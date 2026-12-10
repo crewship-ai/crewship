@@ -316,34 +316,54 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 		return
 	}
 	defer rows.Close()
-	// credentialsFound flips on the first successful Scan, so it stays
-	// false ONLY when the workspace has zero matching credential rows.
+	// found holds every row that scanned, so it is empty ONLY when the
+	// workspace has zero matching credential rows (or none was readable).
 	// We deliberately don't track "assigned count" for the empty-event
 	// gate: if rows existed but every insert failed, those are already
 	// covered by per-row credential.auto_assign_failed entries — firing
 	// the "empty" entry there too would misreport "no credentials"
 	// when really there were credentials we just couldn't link.
-	credentialsFound := false
+	type candidate struct{ id, name, credType, mode string }
+	var found []candidate
+	var scanErrs []error
 	for rows.Next() {
-		var credID, credName, credType, credMode string
-		if err := rows.Scan(&credID, &credName, &credType, &credMode); err != nil {
-			if logger != nil {
-				logger.Warn("autoAssignCredentials: scan failed",
-					"workspace_id", wsID, "agent_id", agentID, "error", err)
-			}
-			emitFailure("scan", "", err)
+		var c candidate
+		if err := rows.Scan(&c.id, &c.name, &c.credType, &c.mode); err != nil {
+			scanErrs = append(scanErrs, err)
 			continue
 		}
-		credentialsFound = true
+		found = append(found, c)
+	}
+	iterErr := rows.Err()
+	// The inserts and journal entries below need a connection of their own.
+	rows.Close()
+	for _, err := range scanErrs {
+		if logger != nil {
+			logger.Warn("autoAssignCredentials: scan failed",
+				"workspace_id", wsID, "agent_id", agentID, "error", err)
+		}
+		emitFailure("scan", "", err)
+	}
+	// A cursor that failed midway returned an unknown part of the list: assign
+	// nothing rather than a subset reported as success.
+	if iterErr != nil {
+		if logger != nil {
+			logger.Warn("autoAssignCredentials: row iteration error",
+				"workspace_id", wsID, "agent_id", agentID, "error", iterErr)
+		}
+		emitFailure("row_iteration", "", iterErr)
+		return
+	}
+	for _, c := range found {
 		// A PROVIDER_LOGIN (an OpenCode gateway or coding-plan account, a
 		// pasted key login) delivers under its provider's slot, not under
 		// the credential's display name: the delivery resolver keys env
 		// delivery off the slot, and the sidecar's auth-file renderer maps
 		// the slot to the native provider id. An empty mode field reads as
 		// api_key — the same default providerlogin.Split applies on store.
-		slot := credName
-		if credType == "PROVIDER_LOGIN" {
-			slot = providerlogin.DeliveryFor(agentProvider, credMode).Target
+		slot := c.name
+		if c.credType == "PROVIDER_LOGIN" {
+			slot = providerlogin.DeliveryFor(agentProvider, c.mode).Target
 			if slot == "" {
 				// No known slot for this provider/mode: skip rather than
 				// invent a name the delivery layer would misread.
@@ -352,26 +372,17 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 		}
 		if _, err := db.ExecContext(ctx, `
 			INSERT OR IGNORE INTO agent_credentials (id, agent_id, credential_id, env_var_name, created_at)
-			VALUES (?, ?, ?, ?, ?)`, generateCUID(), agentID, credID, slot, now); err != nil {
+			VALUES (?, ?, ?, ?, ?)`, generateCUID(), agentID, c.id, slot, now); err != nil {
 			if logger != nil {
 				logger.Warn("autoAssignCredentials: insert failed",
 					"workspace_id", wsID, "agent_id", agentID,
-					"credential_id", credID, "error", err)
+					"credential_id", c.id, "error", err)
 			}
-			emitFailure("insert", credID, err)
+			emitFailure("insert", c.id, err)
 			continue
 		}
 	}
-	// Surface late cursor failures (network blip, conn drop mid-iteration)
-	// — without this, partial assignments could be reported as success.
-	if err := rows.Err(); err != nil {
-		if logger != nil {
-			logger.Warn("autoAssignCredentials: row iteration error",
-				"workspace_id", wsID, "agent_id", agentID, "error", err)
-		}
-		emitFailure("row_iteration", "", err)
-	}
-	if !credentialsFound {
+	if len(found) == 0 {
 		// Most common cause of "agent created but chat returns empty":
 		// no Anthropic creds in the workspace yet. Log so operators
 		// know to add a credential, and surface in the journal so it
