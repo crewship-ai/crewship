@@ -122,6 +122,46 @@ sum(increase(crewshipd_llm_cost_usd_total[1h])) > 5
 | Metric | Type | Description |
 | --- | --- | --- |
 | `crewshipd_db_migration_version` | gauge | Highest applied schema migration version. Compare across a fleet to catch a node running old code against a newer schema. |
+| `crewshipd_wal_bytes` | gauge | Size of the SQLite `-wal` file |
+| `crewshipd_wal_autocheckpoint_frames` | gauge | SQLite's inline autocheckpoint threshold on the main pool; `0` means the background checkpointer owns the WAL |
+
+#### Waiting, writing and checkpoints
+
+These series tell apart the reasons a request can be slow in the database:
+no free connection, another writer, a slow statement, or a checkpoint.
+
+| Metric | Type | Labels | Description |
+| --- | --- | --- | --- |
+| `crewshipd_db_pool_connections` | gauge | `state` (`in_use`, `idle`) | Connections of the main pool |
+| `crewshipd_db_pool_max_connections` | gauge | — | Connection limit of the main pool |
+| `crewshipd_db_pool_waits_total` | counter | — | Times a caller had to wait for a connection |
+| `crewshipd_db_pool_wait_seconds_total` | counter | — | Total time spent waiting for a connection |
+| `crewshipd_db_write_wait_seconds` | histogram | `handle` | Time a write transaction waited to begin. Refused attempts count; waiting for a connection does not. |
+| `crewshipd_db_write_held_seconds` | histogram | `handle` | Time a write transaction held the single writer, from begin to the end of commit or rollback |
+| `crewshipd_db_slow_statements_total` | counter | `handle`, `op` (`select`, `with`, `insert`, `update`, `delete`, `pragma`, `commit`, `other`) | Statements that took at least 100 ms. A query lasts until its rows are closed, so a result the server reads slowly counts too: it occupies a connection all that time. |
+| `crewshipd_db_checkpoints_total` | counter | `mode` (`passive`, `truncate`), `result` (`ok`, `busy`, `error`) | Checkpoints run by the background checkpointer. `busy` means another connection kept it from finishing. |
+| `crewshipd_db_checkpoint_seconds` | histogram | `mode` | Checkpoint duration, busy ones included |
+
+`handle` is `main` (the server's pool), `acceptance` (the separate connections
+that accept webhooks and scheduled work) or `other` (any other database the
+process opens, such as a restore drill). The counters belong to the process and
+start at zero after a restart.
+
+A single write outside an explicit transaction waits for the writer inside the
+statement itself. Such a wait is not in `crewshipd_db_write_wait_seconds`; from
+100 ms on it shows as a slow statement.
+
+```promql
+# Average wait for a connection, and the 95th percentile of waiting for the writer
+rate(crewshipd_db_pool_wait_seconds_total[5m]) / rate(crewshipd_db_pool_waits_total[5m])
+histogram_quantile(0.95, sum by (le) (rate(crewshipd_db_write_wait_seconds_bucket{handle="main"}[5m])))
+```
+
+For the `main` and `acceptance` handles the server also logs
+`slow database statement` at info level with the statement kind, the duration
+and the function that issued it. The log never contains SQL text or arguments.
+It is limited to one line per second and handle; `suppressed` is the number of
+lines left out since the previous one.
 
 ### Issue sessions and deliveries — the §19.3 service levels
 

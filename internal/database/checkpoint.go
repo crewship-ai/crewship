@@ -168,18 +168,29 @@ func Checkpoint(ctx context.Context, db *DB, mode CheckpointMode) (CheckpointRes
 	}
 	res := CheckpointResult{Mode: mode, WALBytesBefore: db.walBytes()}
 
+	stats := checkpointMetricsFor(mode)
+	// Taken separately so that Duration is the checkpoint alone and not the
+	// wait for a pooled connection in front of it.
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		stats.failed.Add(1)
+		return res, fmt.Errorf("checkpoint(%s): %w", mode, err)
+	}
+	defer conn.Close()
+
 	var busy, logFrames, checkpointed int
 	start := time.Now()
 	// The pragma takes no bind parameters, and mode is a package-local
 	// constant of an unexported-value type — never caller input — so the
 	// concatenation cannot carry anything but PASSIVE or TRUNCATE.
-	err := db.QueryRowContext(ctx, `PRAGMA wal_checkpoint(`+string(mode)+`)`).
+	err = conn.QueryRowContext(ctx, `PRAGMA wal_checkpoint(`+string(mode)+`)`).
 		Scan(&busy, &logFrames, &checkpointed)
 	res.Duration = time.Since(start)
 	if err != nil {
 		if err == sql.ErrNoRows {
 			return res, ErrNotWAL
 		}
+		stats.failed.Add(1)
 		return res, fmt.Errorf("checkpoint(%s): %w", mode, err)
 	}
 	// A database that is not in WAL mode — `journal_mode=memory` for the
@@ -195,6 +206,7 @@ func Checkpoint(ctx context.Context, db *DB, mode CheckpointMode) (CheckpointRes
 	res.LogFrames = logFrames
 	res.Checkpointed = checkpointed
 	res.WALBytesAfter = db.walBytes()
+	stats.record(res)
 	return res, nil
 }
 
@@ -256,8 +268,11 @@ func (c CheckpointerConfig) withDefaults() CheckpointerConfig {
 func StartCheckpointerAsync(db *DB, logger *slog.Logger, cfg CheckpointerConfig) (stop func()) {
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan struct{})
+	// Announced before returning, not when the goroutine gets scheduled.
+	release := announceCheckpointer(db)
 	go func() {
 		defer close(done)
+		defer release()
 		StartCheckpointer(ctx, db, logger, cfg)
 	}()
 	var once sync.Once
@@ -267,6 +282,20 @@ func StartCheckpointerAsync(db *DB, logger *slog.Logger, cfg CheckpointerConfig)
 			<-done
 		})
 	}
+}
+
+// announceCheckpointer tells handles opened with WithSharedCheckpointer that a
+// loop is responsible for the file until release is called.
+func announceCheckpointer(db *DB) (release func()) {
+	if db == nil {
+		return func() {}
+	}
+	running := checkpointersOf(db.path)
+	if running == nil {
+		return func() {}
+	}
+	running.Add(1)
+	return func() { running.Add(-1) }
 }
 
 // StartCheckpointer runs the WAL checkpoint loop until ctx is cancelled,
@@ -291,6 +320,7 @@ func StartCheckpointer(ctx context.Context, db *DB, logger *slog.Logger, cfg Che
 		logger = slog.Default()
 	}
 	cfg = cfg.withDefaults()
+	defer announceCheckpointer(db)()
 
 	t := time.NewTicker(cfg.Interval)
 	defer t.Stop()
