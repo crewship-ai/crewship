@@ -37,6 +37,10 @@ const (
 	DrillCheckHeld        = "routines_held"
 	DrillCheckServiceData = "service_data_staged"
 	DrillCheckDatabase    = "database_integrity"
+	// DrillCheckEnvironments: every captured crew environment the bundle
+	// lists has its records and layers, and the layers open with the key the
+	// bundle carries. Only run when the bundle captured environments.
+	DrillCheckEnvironments = "environments_staged"
 
 	DrillStatusOK      = "ok"
 	DrillStatusFailed  = "failed"
@@ -59,32 +63,32 @@ type DrillOptions struct {
 
 // DrillCheck is one check's outcome.
 type DrillCheck struct {
-	Name    string `json:"name"`
-	Status  string `json:"status"`
-	Checked int    `json:"checked"`
-	Failed  int    `json:"failed"`
-	Detail  string `json:"detail"`
+	Name    string `json:"name" yaml:"name"`
+	Status  string `json:"status" yaml:"status"`
+	Checked int    `json:"checked" yaml:"checked"`
+	Failed  int    `json:"failed" yaml:"failed"`
+	Detail  string `json:"detail" yaml:"detail"`
 	// MissingAttachments names up to 20 attachment rows whose file did not
 	// open (attachments_open only), by id, workspace id and chat id; file
 	// names are never included. MissingAttachmentsMore counts the missing
 	// rows beyond that list.
-	MissingAttachments     []MissingAttachment `json:"missing_attachments,omitempty"`
-	MissingAttachmentsMore int                 `json:"missing_attachments_more,omitempty"`
+	MissingAttachments     []MissingAttachment `json:"missing_attachments,omitempty" yaml:"missing_attachments,omitempty"`
+	MissingAttachmentsMore int                 `json:"missing_attachments_more,omitempty" yaml:"missing_attachments_more,omitempty"`
 }
 
 // DrillReport is the drill's result — what `--post` sends to the server.
 type DrillReport struct {
-	Result     string         `json:"result"`
-	Summary    string         `json:"summary"`
-	BundlePath string         `json:"bundle_path"`
-	SHA256     string         `json:"sha256"`
-	Isolation  string         `json:"isolation"`
-	KeySource  string         `json:"key_source"`
-	Checks     []DrillCheck   `json:"checks"`
-	Restore    *RecoverReport `json:"restore,omitempty"`
-	Error      string         `json:"error,omitempty"`
-	StartedAt  time.Time      `json:"started_at"`
-	FinishedAt time.Time      `json:"finished_at"`
+	Result     string         `json:"result" yaml:"result"`
+	Summary    string         `json:"summary" yaml:"summary"`
+	BundlePath string         `json:"bundle_path" yaml:"bundle_path"`
+	SHA256     string         `json:"sha256" yaml:"sha256"`
+	Isolation  string         `json:"isolation" yaml:"isolation"`
+	KeySource  string         `json:"key_source" yaml:"key_source"`
+	Checks     []DrillCheck   `json:"checks" yaml:"checks"`
+	Restore    *RecoverReport `json:"restore,omitempty" yaml:"restore,omitempty"`
+	Error      string         `json:"error,omitempty" yaml:"error,omitempty"`
+	StartedAt  time.Time      `json:"started_at" yaml:"started_at"`
+	FinishedAt time.Time      `json:"finished_at" yaml:"finished_at"`
 }
 
 // Failures lists every check that did not pass, with its detail — the "what
@@ -160,6 +164,9 @@ func DrillInstance(ctx context.Context, opts DrillOptions) (*DrillReport, error)
 		drillJournal(ctx, db.DB, chainSeed, restore.Kit()),
 		drillHeld(ctx, db.DB),
 	)
+	if n := len(m.Contents.Environments); n > 0 {
+		rep.Checks = append(rep.Checks, drillEnvironments(restore, n))
+	}
 	if restore.ServiceSnapshots > 0 {
 		checked, err := LandRecoveredServices(ctx, db.DB, dataDir, nil, ServiceLandingOptions{DryRun: true})
 		c := DrillCheck{Name: DrillCheckServiceData, Checked: checked, Status: DrillStatusOK, Detail: "disk images, ownership, fresh generations and maintenance verified; physical helper import is a separate host check"}
@@ -191,6 +198,29 @@ func DrillInstance(ctx context.Context, opts DrillOptions) (*DrillReport, error)
 	}
 	rep.FinishedAt = time.Now().UTC()
 	return rep, nil
+}
+
+// drillEnvironments turns the restore's environment gaps (missing or locked
+// layers, absent or unreadable environments archives) into a check.
+func drillEnvironments(restore *RecoverReport, environments int) DrillCheck {
+	c := DrillCheck{Name: DrillCheckEnvironments, Checked: environments}
+	var details []string
+	for _, it := range restore.Incomplete {
+		if it.Kind != IncompleteEnvironment {
+			continue
+		}
+		c.Failed++
+		details = append(details, it.Detail)
+	}
+	if c.Failed == 0 {
+		c.Status = DrillStatusOK
+		c.Detail = fmt.Sprintf("%d crew environment(s) have their records and layers", environments)
+		return c
+	}
+	c.Failed = min(c.Failed, environments)
+	c.Status = DrillStatusFailed
+	c.Detail = strings.Join(details, "; ")
+	return c
 }
 
 // drillKeys picks the keys a drill unlocks with — the bundle's recovery kit,
@@ -300,9 +330,16 @@ func drillAttachmentOpens(outputDir, ws, sha, chatKey string) bool {
 	return err == nil && got == sha
 }
 
+// drillMemory reads every memory version's content back. A persona history
+// row (tier persona, payload_ref the live PERSONA.md, a digest no other tier
+// uses) whose content is not there is a reference by design — the persona
+// editor never stored earlier saves — and is reported, not failed.
 func drillMemory(ctx context.Context, db *sql.DB) DrillCheck {
 	c := DrillCheck{Name: DrillCheckMemory}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT sha256, payload_ref FROM memory_versions`)
+	rows, err := db.QueryContext(ctx, `SELECT m.sha256, m.payload_ref, m.path,
+		COALESCE(m.tier, '') = 'persona' AND m.payload_ref = m.path
+		AND NOT EXISTS (SELECT 1 FROM memory_versions o WHERE o.sha256 = m.sha256 AND COALESCE(o.tier, '') != 'persona')
+		FROM memory_versions m`)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
 			c.Status, c.Detail = DrillStatusOK, "no memory history"
@@ -312,23 +349,46 @@ func drillMemory(ctx context.Context, db *sql.DB) DrillCheck {
 		return c
 	}
 	defer func() { _ = rows.Close() }()
+	type ref struct{ sha, payload string }
+	seen := map[ref]bool{}
+	references := map[string]bool{}
 	var bad []string
 	for rows.Next() {
-		var sha, ref string
-		if err := rows.Scan(&sha, &ref); err != nil {
+		var sha, payload, path string
+		var personaRow bool
+		if err := rows.Scan(&sha, &payload, &path, &personaRow); err != nil {
 			c.Status, c.Detail = DrillStatusFailed, err.Error()
 			return c
 		}
+		k := ref{sha, payload}
+		if seen[k] {
+			continue
+		}
+		seen[k] = true
+		got, err := fileSHA(payload)
+		if err == nil && got == sha {
+			c.Checked++
+			continue
+		}
+		if personaRow && isPersonaReferencePath(path) && validSha256Hex(sha) {
+			references[sha] = true
+			continue
+		}
 		c.Checked++
-		got, err := fileSHA(ref)
-		if err != nil || got != sha {
-			c.Failed++
-			if len(bad) < 5 && len(sha) >= 12 {
-				bad = append(bad, sha[:12])
-			}
+		c.Failed++
+		if len(bad) < 5 && len(sha) >= 12 {
+			bad = append(bad, sha[:12])
 		}
 	}
-	return finishCheck(c, "memory version(s) load", "memory version(s) have no readable content", bad)
+	if err := rows.Err(); err != nil {
+		c.Status, c.Detail = DrillStatusFailed, err.Error()
+		return c
+	}
+	c = finishCheck(c, "memory version(s) load", "memory version(s) have no readable content", bad)
+	if n := len(references); n > 0 {
+		c.Detail += fmt.Sprintf("; %d earlier persona version(s) are history references without content (the persona editor never stored them)", n)
+	}
+	return c
 }
 
 func drillCredentials(ctx context.Context, db *sql.DB, keys map[string][]byte, source string) DrillCheck {

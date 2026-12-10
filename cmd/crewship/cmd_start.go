@@ -25,6 +25,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/admission"
 	api "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/automation"
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/buildinfo"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/chatnotify"
@@ -127,6 +128,11 @@ var startCmd = &cobra.Command{
 			return fmt.Errorf("resolve data directory: %w", err)
 		}
 		if err := database.CheckResetPending(root); err != nil {
+			return err
+		}
+		// A `crewship recover` that stopped part way leaves the source's
+		// raw snapshot here; never boot it.
+		if err := backup.CheckRecoveryIncomplete(root); err != nil {
 			return err
 		}
 		dataDir := &database.DataDir{Root: root}

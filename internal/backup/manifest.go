@@ -293,6 +293,10 @@ type IncompleteItem struct {
 	Detail    string `json:"detail" yaml:"detail"`
 	Count     int    `json:"count" yaml:"count"`
 	Workspace string `json:"workspace,omitempty" yaml:"workspace,omitempty"`
+	// AttachmentIDs names attachment rows the gap affects (attachment_missing
+	// only), up to the same limit the Detail text lists. Bundles written
+	// before this field carry the ids in Detail only.
+	AttachmentIDs []string `json:"attachment_ids,omitempty" yaml:"attachment_ids,omitempty"`
 }
 
 // WorkspaceSummary carries workspace-level identity fields.

@@ -107,7 +107,15 @@ Examples:
 			}
 			return fmt.Errorf("recover failed: %w", err)
 		}
-		return newFormatter().AutoHuman(rep, func() { printRecoverReport(cmd.OutOrStdout(), rep) })
+		if err := newFormatter().AutoHuman(rep, func() { printRecoverReport(cmd.OutOrStdout(), rep) }); err != nil {
+			return err
+		}
+		if rep.Result == backup.RestoreResultPartial {
+			// Distinct from failed (1): the data directory is usable, with
+			// the gaps listed above.
+			return newPartialResultError("the recovery was partial: what is missing is listed above")
+		}
+		return nil
 	},
 }
 
@@ -164,6 +172,8 @@ Then it checks what a real recovery would be judged on:
                       (or this machine's ENCRYPTION_KEY… with --env-keys)
   journal_verifies    every workspace's journal hash chain verifies
   routines_held       routines, webhooks and queued work are held
+  environments_staged every captured crew environment has its records and
+                      layers, and the layers open (bundles with environments)
 
 The result is ok, partial (what did not pass is listed) or failed. --post
 records it on the server as the bundle's test restore (proof level 3) and in
@@ -226,6 +236,9 @@ Examples:
 			if rep.Restore != nil {
 				for _, it := range rep.Restore.Incomplete {
 					fmt.Fprintf(w, "  gap      %s ×%d — %s\n", it.Kind, it.Count, it.Detail)
+				}
+				for _, x := range rep.Restore.Warnings {
+					fmt.Fprintf(w, "  warning  %s\n", x)
 				}
 			}
 			if posted != nil {

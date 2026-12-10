@@ -147,6 +147,7 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 	var index *InstanceIndex
 	dbSeen, kitSeen := false, false
 	crews := map[string]bool{}
+	environments := map[string]bool{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -233,6 +234,22 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 				return err
 			}
 			crews[strings.TrimSuffix(strings.TrimPrefix(name, instanceCrewsPrefix), instanceCrewsSuffix)] = true
+		case strings.HasPrefix(name, instanceEnvPrefix) && strings.HasSuffix(name, instanceCrewsSuffix):
+			inner, err := NewTarZstReader(tr, ctx)
+			if err == nil {
+				var ids []string
+				ids, err = environmentIDsInTar(ctx, inner)
+				_ = inner.Close()
+				for _, id := range ids {
+					environments[id] = true
+				}
+			}
+			if err != nil {
+				if resourceFailure(err) || ctx.Err() != nil {
+					return err
+				}
+				res.Problems = append(res.Problems, fmt.Sprintf("the environments archive %s does not open: %v", path.Base(name), err))
+			}
 		default:
 			if _, err := io.Copy(io.Discard, tr); err != nil {
 				return err
@@ -258,6 +275,11 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 	for _, id := range inst.CrewArchives {
 		if !crews[id] {
 			res.Problems = append(res.Problems, "crew archive for workspace "+id+" is missing")
+		}
+	}
+	for _, e := range m.Contents.Environments {
+		if !environments[e.ID] {
+			res.Problems = append(res.Problems, "the environment of crew "+e.Crew+" is listed in the manifest and in no environments archive of the payload")
 		}
 	}
 	if index == nil {

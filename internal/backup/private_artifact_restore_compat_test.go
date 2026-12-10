@@ -116,6 +116,10 @@ func TestPrivateArtifactPortableRestorePreflight(t *testing.T) {
 	}
 }
 
+// A no-kit recovery runs every key-independent migration, the privacy
+// classification included, so the unbackfilled proof is classified before
+// the runtime reset clears creation consents (it used to be deferred to the
+// first boot, and the recovery refused instead).
 func TestPrivateArtifactNoKitRecoveryPreservesUnbackfilledProof(t *testing.T) {
 	t.Setenv("ENCRYPTION_KEY", "")
 	dir := t.TempDir()
@@ -126,8 +130,6 @@ func TestPrivateArtifactNoKitRecoveryPreservesUnbackfilledProof(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	err = database.MigrateSkipping(t.Context(), db.DB, logger, "private_artifact_conversation_context")
 	if err != nil && strings.Contains(err.Error(), "no migration is named") {
-		// Tests-first predecessor predates this migration. Future qualification
-		// skips ONLY the new privacy migration; shipped registries are not edited.
 		err = database.Migrate(t.Context(), db.DB, logger)
 	}
 	if err != nil {
@@ -143,27 +145,21 @@ func TestPrivateArtifactNoKitRecoveryPreservesUnbackfilledProof(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	_, _, pending, err := database.PendingMigrations(t.Context(), db.DB)
-	if err != nil {
-		t.Fatal(err)
-	}
-	t.Logf("pending=%d (pre-migration baseline may be zero)", pending)
 	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
 	report := &RecoverReport{DatabasePath: filepath.Join(dir, "crewship.db"), Stores: map[string]StoreRestore{}}
-	err = finishRecoveredDatabase(t.Context(), report, nil, dir, logger)
-	if err == nil || !strings.Contains(err.Error(), "private artifact conversation classification") {
-		t.Errorf("unsafe deferred privacy migration did not stop recovery: %v", err)
+	if err := finishRecoveredDatabase(t.Context(), report, nil, dir, logger); err != nil {
+		t.Fatalf("a key-independent privacy migration must run during a no-kit recovery: %v", err)
 	}
 	restored, openErr := database.Open("file:" + report.DatabasePath)
 	if openErr != nil {
 		t.Fatal(openErr)
 	}
 	defer restored.Close()
-	var count int
-	if err := restored.QueryRow(`SELECT count(*) FROM document_creation_consents WHERE workspace_id=?`, ws).Scan(&count); err != nil || count != 1 {
-		t.Errorf("unbackfilled proof discarded: count=%d err=%v", count, err)
+	var author sql.NullString
+	if err := restored.QueryRow(`SELECT private_artifact_author_user_id FROM chats WHERE id='old-private-chat' AND workspace_id=?`, ws).Scan(&author); err != nil || author.String != "u_cov_no-kit-private" {
+		t.Errorf("private conversation was not classified before the reset: %q err=%v", author.String, err)
 	}
 }
 

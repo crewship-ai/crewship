@@ -15,9 +15,9 @@ const maxNamedMissingAttachments = 20
 // open. It carries ids only: an attachment's file name is the uploader's
 // label and can be private, so it never goes into a report or manifest.
 type MissingAttachment struct {
-	ID          string `json:"id"`
-	WorkspaceID string `json:"workspace_id,omitempty"`
-	ChatID      string `json:"chat_id,omitempty"`
+	ID          string `json:"id" yaml:"id"`
+	WorkspaceID string `json:"workspace_id,omitempty" yaml:"workspace_id,omitempty"`
+	ChatID      string `json:"chat_id,omitempty" yaml:"chat_id,omitempty"`
 }
 
 // attachmentKey is one distinct (workspace, blob, output key) reference, the
@@ -49,12 +49,14 @@ func (m missingAttachments) noteRow(ws, id string) {
 }
 
 // items is missingByWorkspace.items with the affected attachment ids added
-// to each item's detail.
+// to each item's detail and, sorted, to its AttachmentIDs.
 func (m missingAttachments) items(kind, detail string) []IncompleteItem {
 	out := m.missingByWorkspace.items(kind, detail)
 	for i := range out {
 		if ids := m.ids[out[i].Workspace]; len(ids) > 0 {
 			out[i].Detail += "; " + attachmentIDList(ids, m.more[out[i].Workspace])
+			out[i].AttachmentIDs = append([]string(nil), ids...)
+			sort.Strings(out[i].AttachmentIDs)
 		}
 	}
 	return out

@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 )
 
 // TestExtractInstancePayload_RefusesTraversalEntries pins the guards that
@@ -34,9 +36,9 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 			bundle := filepath.Join(root, "bundle.tar.zst")
-			m := writeInstanceBundleWithEntry(t, bundle, name)
+			m, id := writeInstanceBundleWithEntry(t, bundle, name)
 
-			_, err := extractInstancePayload(t.Context(), RecoverOptions{BundlePath: bundle, DataDir: dataDir}, m, dataDir)
+			_, err := extractInstancePayload(t.Context(), RecoverOptions{BundlePath: bundle, DataDir: dataDir, Identities: []age.Identity{id}}, m, dataDir)
 			if err == nil || !strings.Contains(err.Error(), "refuse unsafe payload path") {
 				t.Fatalf("extract %q: want unsafe payload refusal, got %v", name, err)
 			}
@@ -50,12 +52,21 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 	}
 }
 
-// writeInstanceBundleWithEntry writes an unencrypted instance bundle whose
-// payload holds one regular-file entry called name.
-func writeInstanceBundleWithEntry(t *testing.T, path, name string) *Manifest {
+// writeInstanceBundleWithEntry writes an age-encrypted instance bundle, as
+// every release writes them, whose payload holds one regular-file entry
+// called name, and returns the identity that opens it.
+func writeInstanceBundleWithEntry(t *testing.T, path, name string) (*Manifest, age.Identity) {
 	t.Helper()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var payload bytes.Buffer
-	tw, err := NewTarZstWriter(&payload)
+	enc, err := EncryptStream(&payload, id.Recipient())
+	if err != nil {
+		t.Fatal(err)
+	}
+	tw, err := NewTarZstWriter(enc)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -69,12 +80,15 @@ func writeInstanceBundleWithEntry(t *testing.T, path, name string) *Manifest {
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
 	}
+	if err := enc.Close(); err != nil {
+		t.Fatal(err)
+	}
 	m := &Manifest{
 		Scope:             ScopeInstance,
 		CompatibleTargets: []Target{TargetAnyInstance},
 		CreatedAt:         nonZeroTime(),
 		CreatedBy:         Actor{UserID: "u_test"},
-		Encryption:        Encryption{Enabled: false},
+		Encryption:        Encryption{Enabled: true, Algorithm: EncryptionAlgorithm, Recipients: []string{id.Recipient().String()}},
 		Checksums:         Checksums{PayloadSHA256: "sha256:deadbeef"},
 		Contents: Contents{Instance: &InstanceContents{Stores: map[string]StoreSummary{
 			StoreOutput: {Configured: true},
@@ -88,5 +102,5 @@ func writeInstanceBundleWithEntry(t *testing.T, path, name string) *Manifest {
 	if err := WriteBundleStream(f, m, bytes.NewReader(payload.Bytes()), int64(payload.Len())); err != nil {
 		t.Fatal(err)
 	}
-	return m
+	return m, id
 }

@@ -17,12 +17,18 @@ import (
 	"strings"
 
 	"filippo.io/age"
+
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // RestoreChecks is the answer to POST …/backups/restore/checks.
 type RestoreChecks struct {
-	Space     SpaceCheck     `json:"space"`
-	Format    FormatCheck    `json:"format"`
+	Space  SpaceCheck  `json:"space"`
+	Format FormatCheck `json:"format"`
+	// Schema: whether this binary knows every database migration the bundle
+	// records. A bundle from a newer Crewship also fails Format, so a client
+	// that predates this check still stops.
+	Schema    SchemaCheck    `json:"schema"`
 	Runtime   RuntimeCheck   `json:"runtime"`
 	Unsafe    []string       `json:"unsafe"`
 	Conflicts ConflictsCheck `json:"conflicts"`
@@ -46,6 +52,14 @@ type FormatCheck struct {
 	OK        bool `json:"ok"`
 	Version   int  `json:"version"`
 	Converter bool `json:"converter"`
+}
+
+// SchemaCheck: the bundle's recorded schema against this binary's migration
+// registry. Unknown lists the versions this binary does not know.
+type SchemaCheck struct {
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail"`
+	Unknown []int  `json:"unknown,omitempty"`
 }
 
 // RuntimeCheck: Docker and architecture.
@@ -157,6 +171,11 @@ func EvaluateRestoreChecks(in RestoreCheckInput) RestoreChecks {
 	case m.FormatVersion >= OldestRecoverableFormatVersion && m.FormatVersion < FormatVersion:
 		out.Format.OK, out.Format.Converter = true, true
 	}
+	out.Schema = evaluateSchemaCheck(m)
+	if !out.Schema.OK {
+		// The bundle's database cannot be read by this binary either.
+		out.Format.OK = false
+	}
 
 	host := in.HostPlatform
 	if host == "" {
@@ -252,6 +271,16 @@ func EvaluateRestoreChecks(in RestoreCheckInput) RestoreChecks {
 		out.Conflicts = ConflictsCheck{OK: true, Detail: detail}
 	}
 	return out
+}
+
+func evaluateSchemaCheck(m *Manifest) SchemaCheck {
+	if err := checkBundleSchemaKnown(m.SchemaMigrationVersions, m.CrewshipVersionAtBackup); err != nil {
+		return SchemaCheck{Detail: err.Error(), Unknown: database.UnknownVersions(m.SchemaMigrationVersions)}
+	}
+	if len(m.SchemaMigrationVersions) == 0 {
+		return SchemaCheck{OK: true, Detail: "the bundle records no schema versions"}
+	}
+	return SchemaCheck{OK: true, Detail: fmt.Sprintf("this Crewship knows all %d migration(s) the bundle records", len(m.SchemaMigrationVersions))}
 }
 
 func archOf(platform string) string {
