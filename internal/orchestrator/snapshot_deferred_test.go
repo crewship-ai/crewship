@@ -20,6 +20,7 @@ type inventoryEmitter struct {
 	mu      sync.Mutex
 	entries []JournalEntry
 	runIDs  []string
+	written func() // runs before Emit returns, when set
 }
 
 func (e *inventoryEmitter) Emit(ctx context.Context, entry JournalEntry) (string, error) {
@@ -28,6 +29,9 @@ func (e *inventoryEmitter) Emit(ctx context.Context, entry JournalEntry) (string
 		defer e.mu.Unlock()
 		e.entries = append(e.entries, entry)
 		e.runIDs = append(e.runIDs, journal.RunIDFromContext(ctx))
+		if e.written != nil {
+			e.written()
+		}
 	}
 	return "id", nil
 }
@@ -89,6 +93,31 @@ func (r *inventoryRig) run(t *testing.T, agent string, after <-chan struct{}) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("RunAgent waited for the inventory")
 	}
+}
+
+// runWithoutInventory is a run whose process may have started before it failed.
+func (r *inventoryRig) runWithoutInventory(t *testing.T, agent string) {
+	t.Helper()
+	base := r.container.route
+	r.container.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		if strings.Contains(strings.Join(cfg.Cmd, " "), "claude") {
+			return nil, fmt.Errorf("attach lost")
+		}
+		return base(cfg)
+	}
+	defer func() { r.container.route = base }()
+	req := covRunReq()
+	req.AgentID, req.RunID = agent, "run-"+agent
+	if err := r.o.RunAgent(context.Background(), req, nil); err == nil {
+		t.Error("the run was meant to fail")
+	}
+}
+
+// changePackages makes the next inventory find a state it has not recorded.
+func (r *inventoryRig) changePackages() {
+	r.o.snapshotHashMu.Lock()
+	defer r.o.snapshotHashMu.Unlock()
+	clear(r.o.snapshotHashCache)
 }
 
 func (r *inventoryRig) waitStarted(t *testing.T) {
@@ -427,24 +456,46 @@ func TestInventoryAfterARunWithoutOneNamesNoRun(t *testing.T) {
 	if r.journal.count() != 1 || r.journal.entries[0].AgentID != "a1" {
 		t.Fatalf("a run alone in the container is not named: %+v", r.journal.entries)
 	}
-	base := r.container.route
-	r.container.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
-		if strings.Contains(strings.Join(cfg.Cmd, " "), "claude") {
-			return nil, fmt.Errorf("attach lost") // the process may have started
-		}
-		return base(cfg)
-	}
-	failed := covRunReq()
-	failed.AgentID, failed.RunID = "a2", "run-a2"
-	if err := r.o.RunAgent(t.Context(), failed, nil); err == nil {
-		t.Fatal("the run was meant to fail")
-	}
-	r.container.route = base
-	r.o.snapshotHashMu.Lock()
-	clear(r.o.snapshotHashCache) // as if a2 changed the packages
-	r.o.snapshotHashMu.Unlock()
+	r.runWithoutInventory(t, "a2")
+	r.changePackages()
 	r.run(t, "a3", nil)
 	if r.journal.count() != 2 || r.journal.entries[1].AgentID != "" {
 		t.Fatalf("a2's packages are attributed: %+v", r.journal.entries[1:])
+	}
+}
+
+// a2 ends without an inventory while a1's is being written. Finishing a1's must
+// not forget that a2's packages are still unrecorded.
+func TestInventoryKeepsARunMissedWhileItIsWritten(t *testing.T) {
+	r := newInventoryRig(t)
+	close(r.release)
+	r.journal.written = func() { r.runWithoutInventory(t, "a2") }
+	r.run(t, "a1", nil)
+	r.journal.written = nil
+	r.changePackages()
+	r.run(t, "a3", nil)
+	if r.journal.count() != 2 || r.journal.entries[1].AgentID != "" || r.journal.entries[1].Payload["run_id"] != nil {
+		t.Fatalf("a2's packages are attributed: %+v", r.journal.entries)
+	}
+	// a3's inventory settled the matter, so the next run is named again.
+	r.changePackages()
+	r.run(t, "a4", nil)
+	if r.journal.count() != 3 || r.journal.entries[2].AgentID != "a4" {
+		t.Fatalf("a run alone in the container is not named: %+v", r.journal.entries[2:])
+	}
+}
+
+// a2 runs and is inventoried before a1's reply is saved, so a1's packages are
+// first found by a2's inventory.
+func TestInventoryNamesNoRunWhileAnEarlierOneWaits(t *testing.T) {
+	r := newInventoryRig(t)
+	close(r.release)
+	settled := make(chan struct{})
+	r.run(t, "a1", settled)
+	r.run(t, "a2", nil)
+	close(settled)
+	r.o.snapshotWg.Wait()
+	if r.journal.count() != 1 || r.journal.entries[0].AgentID != "" || r.journal.entries[0].Payload["run_id"] != nil {
+		t.Fatalf("a1's packages are attributed: %+v", r.journal.entries)
 	}
 }

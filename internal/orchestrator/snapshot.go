@@ -75,9 +75,14 @@ func (o *Orchestrator) enterContainer(containerID string) (run snapshotRun, leav
 	defer r.mu.Unlock()
 	run.shared = r.active > 0
 	r.started++
-	r.active++
 	run.number = r.started
-	return run, sync.OnceFunc(func() {
+	return run, r.stay()
+}
+
+// stay counts one more run as active until leave. The caller holds mu.
+func (r *containerRuns) stay() (leave func()) {
+	r.active++
+	return sync.OnceFunc(func() {
 		r.mu.Lock()
 		r.active--
 		r.mu.Unlock()
@@ -135,6 +140,12 @@ func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunR
 	if !accepting {
 		return
 	}
+	// Until this inventory may start, another run's could find this run's
+	// packages first.
+	runs := o.runsIn(req.ContainerID)
+	runs.mu.Lock()
+	leave := runs.stay()
+	runs.mu.Unlock()
 	releaseCrew := o.RetainCrewContainer(req.CrewID, req.ContainerID)
 	held, _ := use.Retain() // nil when the provider has no reservations
 	yieldCtx, yield := context.WithCancel(o.snapshotCtx)
@@ -158,8 +169,10 @@ func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunR
 		case <-req.InventoryAfter:
 		case <-yieldCtx.Done():
 			o.missedInventories.Store(req.ContainerID, true)
+			leave()
 			return
 		}
+		leave()
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotProbeTimeout)
 		defer cancel()
 		defer context.AfterFunc(o.snapshotCtx, cancel)()
@@ -257,12 +270,12 @@ func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req 
 	lock.Lock()
 	defer lock.Unlock()
 
-	_, missed := o.missedInventories.Load(containerID)
+	// Taken before the probe: a run that ends without an inventory from here on
+	// sets it again, and this inventory must not clear that.
+	_, missed := o.missedInventories.LoadAndDelete(containerID)
 	known := false // the journal has the state this inventory read
 	defer func() {
-		if known {
-			o.missedInventories.Delete(containerID)
-		} else {
+		if !known {
 			o.missedInventories.Store(containerID, true)
 		}
 	}()
