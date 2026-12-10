@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"strings"
 )
@@ -56,4 +57,71 @@ func countTargetTombstonesTx(ctx context.Context, tx *sql.Tx, table string, rows
 		total += n
 	}
 	return total, nil
+}
+
+// revivedCrew is a target crew tombstone that this restore brings back: the
+// bundle holds the crew live under the same id.
+type revivedCrew struct {
+	workspaceID, slug, deletedAt string
+}
+
+// revivedCrewsTx lists the target crews soft-deleted under an id the bundle
+// holds live. Read before purgeTombstonesTx removes those tombstones.
+func revivedCrewsTx(ctx context.Context, tx *sql.Tx, rows []map[string]any) ([]revivedCrew, error) {
+	var revived []revivedCrew
+	for _, row := range rows {
+		id, ok := row["id"].(string)
+		if !ok || id == "" || rowString(row, "deleted_at") != "" {
+			continue
+		}
+		var c revivedCrew
+		err := tx.QueryRowContext(ctx,
+			`SELECT workspace_id, COALESCE(slug,''), deleted_at FROM crews WHERE id = ? AND deleted_at IS NOT NULL AND deleted_at != ''`, id,
+		).Scan(&c.workspaceID, &c.slug, &c.deletedAt)
+		if errors.Is(err, sql.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return nil, fmt.Errorf("backup: read revived crew: %w", err)
+		}
+		if c.slug != "" {
+			revived = append(revived, c)
+		}
+	}
+	return revived, nil
+}
+
+// reviveCrewServiceCredentialsTx purges the tombstones of the auto-managed
+// sidecar credentials that deleting a revived crew retired
+// (removeCrewAutoCredentials, #2771). That retirement is a side effect of the
+// crew deletion, not a revocation of a leaked secret: restoring the crew
+// without them leaves its restored services without their passwords. Only a
+// system-minted AUTO_MANAGED row tagged for that crew and deleted at or after
+// the crew's own deletion qualifies; a credential someone deleted earlier, or
+// any other credential, keeps its tombstone. Only ids the bundle holds live
+// are touched.
+func reviveCrewServiceCredentialsTx(ctx context.Context, tx *sql.Tx, rows []map[string]any, crews []revivedCrew) error {
+	if len(crews) == 0 {
+		return nil
+	}
+	for _, row := range rows {
+		id, ok := row["id"].(string)
+		if !ok || id == "" || rowString(row, "deleted_at") != "" {
+			continue
+		}
+		for _, c := range crews {
+			prefix := c.slug + "/"
+			if _, err := tx.ExecContext(ctx, `DELETE FROM credentials
+				WHERE id = ? AND workspace_id = ? AND deleted_at IS NOT NULL AND deleted_at != ''
+				  AND provider = 'AUTO_MANAGED' AND created_by_actor_type = 'system'
+				  AND provisioned_for_service IS NOT NULL
+				  AND substr(provisioned_for_service, 1, ?) = ?
+				  AND julianday(deleted_at) >= julianday(?)`,
+				id, c.workspaceID, len(prefix), prefix, c.deletedAt,
+			); err != nil {
+				return fmt.Errorf("backup: revive crew service credential: %w", err)
+			}
+		}
+	}
+	return nil
 }

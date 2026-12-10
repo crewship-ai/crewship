@@ -1294,6 +1294,10 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	}
 	var restoredImageCrews []string
 	insertedCrewImages := map[string]string{}
+	// Crews this restore brings back from a target tombstone; their
+	// crew-deletion side effects are undone with them (see
+	// reviveCrewServiceCredentialsTx).
+	var revivedCrews []revivedCrew
 	var stats RestoreStats
 	if err := rejectRunAdmissionInput(dump, false); err != nil {
 		return stats, err
@@ -1460,6 +1464,18 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		// authority. Their tombstones stay, the colliding bundle rows are
 		// ignored, and the count is reported (see revocationTombstoneTables).
 		if allowed["id"] && allowed["deleted_at"] {
+			if table == "crews" {
+				revived, err := revivedCrewsTx(ctx, tx, rows)
+				if err != nil {
+					return stats, err
+				}
+				revivedCrews = revived
+			}
+			if table == "credentials" {
+				if err := reviveCrewServiceCredentialsTx(ctx, tx, rows, revivedCrews); err != nil {
+					return stats, err
+				}
+			}
 			if revocationTombstoneTables[table] {
 				kept, err := countTargetTombstonesTx(ctx, tx, table, rows)
 				if err != nil {

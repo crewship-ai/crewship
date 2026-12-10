@@ -307,3 +307,55 @@ func TestRestoreDump_DoesNotReviveTargetDeletedCredential(t *testing.T) {
 		t.Fatalf("kept revocation not reported: %v", stats.RevokedRowsKept)
 	}
 }
+
+// Deleting a crew retires its auto-managed sidecar credentials (#2771).
+// Restoring that crew brings them back with it; a credential someone deleted
+// on purpose stays deleted.
+func TestRestoreDump_RevivedCrewKeepsItsServiceCredentials(t *testing.T) {
+	source := openMigratedDBCov(t)
+	ws, crew := seedCovWorkspace(t, source, "crew-revive")
+	user := "u_cov_crew-revive"
+	execAll(t, source,
+		[]any{`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('crew-revive-owner',?,?,'OWNER')`, ws, user},
+		[]any{`INSERT INTO credentials(id,workspace_id,name,encrypted_value,created_by,provider,created_by_actor_type,provisioned_for_service) VALUES('crew-revive-auto',?,'PG_PASSWORD','cipher',?,'AUTO_MANAGED','system','crew-crew-revive/postgres')`, ws, user},
+		[]any{`INSERT INTO credentials(id,workspace_id,name,encrypted_value,created_by) VALUES('crew-revive-manual',?,'LEAKED','cipher',?)`, ws, user},
+	)
+	dump, err := DumpWorkspace(t.Context(), source, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	target := openMigratedDBCov(t)
+	if err := RestoreDump(t.Context(), target, dump); err != nil {
+		t.Fatal(err)
+	}
+	execAll(t, target,
+		[]any{`UPDATE credentials SET deleted_at='2026-11-30T00:00:00Z' WHERE id='crew-revive-manual'`},
+		[]any{`UPDATE agents SET deleted_at='2026-12-01T00:00:00Z' WHERE crew_id=?`, crew},
+		[]any{`UPDATE crews SET deleted_at='2026-12-01T00:00:00Z' WHERE id=?`, crew},
+		[]any{`UPDATE credentials SET deleted_at='2026-12-01T00:00:02Z' WHERE id='crew-revive-auto'`},
+	)
+	stats, err := RestoreDumpTx(t.Context(), target, dump, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	state := func(id string) bool {
+		var deleted sql.NullString
+		if err := target.QueryRow(`SELECT deleted_at FROM credentials WHERE id=?`, id).Scan(&deleted); err != nil {
+			t.Fatal(err)
+		}
+		return deleted.Valid && deleted.String != ""
+	}
+	var crewDeleted sql.NullString
+	if err := target.QueryRow(`SELECT deleted_at FROM crews WHERE id=?`, crew).Scan(&crewDeleted); err != nil || crewDeleted.Valid {
+		t.Fatalf("crew not revived: %v %v", crewDeleted, err)
+	}
+	if state("crew-revive-auto") {
+		t.Fatal("revived crew lost its auto-managed service credential")
+	}
+	if !state("crew-revive-manual") {
+		t.Fatal("restore revived a credential deleted on purpose")
+	}
+	if stats.RevokedRowsKept["credentials"] != 1 {
+		t.Fatalf("kept revocation not reported: %v", stats.RevokedRowsKept)
+	}
+}
