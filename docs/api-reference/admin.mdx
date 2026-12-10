@@ -4797,7 +4797,7 @@ Anything else is left as it was and reported with its reason.
 | Status | Condition |
 |--------|-----------|
 | `200` | The batch ran; per-row failures are in `skipped` and `rows` |
-| `400` | `dry_run` is not `true`/`false`, or `limit` is outside 1–500 |
+| `400` | `dry_run` is not `true`/`false`, `limit` is outside 1–500, or `after` names no attachment of the workspace (it was deleted: start again without it) |
 | `401` | No or invalid credentials |
 | `403` | MEMBER, MANAGER or VIEWER role |
 | `500` | The attachment rows could not be read |

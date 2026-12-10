@@ -303,11 +303,15 @@ func (h *ProxyHandler) DeleteAgentChatAttachment(w http.ResponseWriter, r *http.
 		// A row the administrator migration moved here still has its old copy
 		// in the agent's tree. That copy goes first, and a failure keeps the
 		// row, so a delete never reports success while every agent of the
-		// crew can still read the file. A key outside this chat's current
-		// directory (a restored copy, a renamed agent) names no file this
-		// crew owns and is left alone.
-		if legacyOutputKey != "" && chatAttachmentKeyInChat(legacyOutputKey, chatID, scope) {
-			if !h.deleteChatOutputCopy(w, r, scope, legacyOutputKey, attachmentID) {
+		// crew can still read the file. The copy is in the crew the agent
+		// belonged to when the row moved, which may not be its crew now.
+		if legacyOutputKey != "" {
+			crewID, err := h.legacyOutputCrew(r.Context(), workspaceID, chatID, attachmentID, legacyOutputKey)
+			if err != nil {
+				replyInternalError(w, h.logger, "resolve the old copy of a chat attachment", err)
+				return
+			}
+			if crewID != "" && !h.deleteChatOutputCopy(w, r, crewID, legacyOutputKey, attachmentID) {
 				return
 			}
 		}
@@ -326,7 +330,7 @@ func (h *ProxyHandler) DeleteAgentChatAttachment(w http.ResponseWriter, r *http.
 		return
 	}
 
-	if !h.deleteChatOutputCopy(w, r, scope, storageKey, attachmentID) {
+	if !h.deleteChatOutputCopy(w, r, scope.crewID, storageKey, attachmentID) {
 		return
 	}
 	res, err := h.db.ExecContext(r.Context(),
@@ -351,12 +355,30 @@ func (h *ProxyHandler) DeleteAgentChatAttachment(w http.ResponseWriter, r *http.
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// legacyOutputCrew returns the crew whose tree holds the old copy of a moved
+// attachment: the first segment of its legacy key
+// (<crew>/<agent>/attachments/<chat>/<id>/<file>). The key must name exactly
+// this chat and attachment, and the crew must be this workspace's. It returns
+// "" when that crew no longer exists, because no agent can read its tree.
+func (h *ProxyHandler) legacyOutputCrew(ctx context.Context, workspaceID, chatID, attachmentID, key string) (string, error) {
+	segs := strings.Split(key, "/")
+	if path.Clean(key) != key || len(segs) != 6 || segs[2] != "attachments" || segs[3] != chatID || segs[4] != attachmentID {
+		return "", fmt.Errorf("attachment %s: the recorded output path does not name it", attachmentID)
+	}
+	var crewID string
+	err := h.db.QueryRowContext(ctx, `SELECT id FROM crews WHERE id = ? AND workspace_id = ?`, segs[0], workspaceID).Scan(&crewID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return crewID, err
+}
+
 // deleteChatOutputCopy removes a chat attachment's file (its id directory
 // when the key has one) from the agent's tree through crewshipd. It writes the
 // error response and returns false when the removal failed.
-func (h *ProxyHandler) deleteChatOutputCopy(w http.ResponseWriter, r *http.Request, scope chatAttachmentScope, storageKey, attachmentID string) bool {
+func (h *ProxyHandler) deleteChatOutputCopy(w http.ResponseWriter, r *http.Request, crewID, storageKey, attachmentID string) bool {
 	ipcPath := fmt.Sprintf("/crews/%s/files/delete?path=%s",
-		url.PathEscape(scope.crewID), url.QueryEscape(chatAttachmentUnlinkTarget(storageKey, attachmentID)))
+		url.PathEscape(crewID), url.QueryEscape(chatAttachmentUnlinkTarget(storageKey, attachmentID)))
 	resp, err := h.ipcDelete(r.Context(), ipcPath)
 	if err != nil {
 		replyError(w, http.StatusBadGateway, "Failed to delete attachment")

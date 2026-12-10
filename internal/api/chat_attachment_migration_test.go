@@ -237,6 +237,9 @@ func TestChatAttachmentMigration_ContinuesBehindSkippedRows(t *testing.T) {
 		}
 		after = res.NextAfter
 	}
+	if code, _ := runChatAttachmentMigration(t, h, userID, wsID, "after=att-nope"); code != http.StatusBadRequest {
+		t.Fatalf("unknown cursor: %d", code)
+	}
 	if moved != 2 || skipped[migrationSkipHashMismatch] != 1 || skipped[migrationSkipBadDigest] != 1 {
 		t.Fatalf("moved %d skipped %v", moved, skipped)
 	}
@@ -261,13 +264,36 @@ func TestChatAttachmentMigration_DeleteRemovesTheOldCopy(t *testing.T) {
 		t.Fatalf("the crew share must survive the move: %q %v", shared, err)
 	}
 
-	req := httptest.NewRequest(http.MethodDelete, "/x", nil)
-	req.SetPathValue("agentId", agentID)
-	req.SetPathValue("chatId", chatID)
-	req.SetPathValue("attachmentId", "att-a")
-	req = withWorkspaceUser(req, userID, wsID, "OWNER")
-	rr := httptest.NewRecorder()
-	h.DeleteAgentChatAttachment(rr, req)
+	// The agent moves to another crew; its old copy stays in the first one.
+	mustExecDB(t, h, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('crew-next', ?, 'Next', 'next')`, wsID)
+	mustExecDB(t, h, `UPDATE agents SET crew_id = 'crew-next' WHERE id = ?`, agentID)
+
+	del := func() *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodDelete, "/x", nil)
+		req.SetPathValue("agentId", agentID)
+		req.SetPathValue("chatId", chatID)
+		req.SetPathValue("attachmentId", "att-a")
+		req = withWorkspaceUser(req, userID, wsID, "OWNER")
+		rr := httptest.NewRecorder()
+		h.DeleteAgentChatAttachment(rr, req)
+		return rr
+	}
+	// The old copy cannot be removed: the row stays, so the delete can be
+	// tried again.
+	store.mu.Lock()
+	store.deleteStatus = http.StatusInternalServerError
+	store.mu.Unlock()
+	if failed := del(); failed.Code != http.StatusInternalServerError {
+		t.Fatalf("refused removal: %d %s", failed.Code, failed.Body)
+	}
+	store.mu.Lock()
+	store.deleteStatus = 0
+	store.mu.Unlock()
+	if s, _ := attachmentStorageOf(t, h, "att-a"); s != attachmentStorageBlob {
+		t.Fatalf("row after a failed delete: %s", s)
+	}
+
+	rr := del()
 	if rr.Code != http.StatusNoContent {
 		t.Fatalf("delete: %d %s", rr.Code, rr.Body)
 	}

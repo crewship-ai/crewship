@@ -137,6 +137,19 @@ func (h *ProxyHandler) MigrateChatAttachmentsToBlobs(w http.ResponseWriter, r *h
 	}
 
 	after := strings.TrimSpace(q.Get("after"))
+	if after != "" {
+		// A cursor that names nothing would silently start over.
+		var known int
+		if err := h.db.QueryRowContext(r.Context(), `SELECT count(*) FROM attachments WHERE id = ? AND workspace_id = ?`,
+			after, workspaceID).Scan(&known); err != nil {
+			replyInternalError(w, h.logger, "look up the migration cursor", err)
+			return
+		}
+		if known == 0 {
+			replyError(w, http.StatusBadRequest, "after does not name an attachment of this workspace; start again without it")
+			return
+		}
+	}
 
 	started := time.Now()
 	rows, err := h.chatOutputRows(r.Context(), workspaceID, after, limit)
@@ -183,7 +196,7 @@ func (h *ProxyHandler) MigrateChatAttachmentsToBlobs(w http.ResponseWriter, r *h
 // chatOutputRows lists the workspace's stored output chat rows in
 // (created_at, id) order, behind the row `after` when it is given. The cursor
 // row is looked up by id alone, so it keeps working after that row moved to
-// the blob store; an unknown id is treated as the start.
+// the blob store. The caller has checked that it exists.
 func (h *ProxyHandler) chatOutputRows(ctx context.Context, workspaceID, after string, limit int) ([]chatOutputRow, error) {
 	rs, err := h.db.QueryContext(ctx, `
 		WITH cursor AS (
