@@ -525,7 +525,7 @@ func TestEnsureOnboardingSetupCrew_SystemPromptCarriesLanguageBlock(t *testing.T
 	if !strings.Contains(sysPrompt, "[LANGUAGE PREFERENCE]") {
 		t.Error("system prompt missing [LANGUAGE PREFERENCE] block")
 	}
-	if !strings.Contains(sysPrompt, "Always respond in: Czech") {
+	if !strings.Contains(sysPrompt, "Default reply language: Czech") {
 		t.Error("system prompt missing the Czech language directive")
 	}
 	if !strings.Contains(sysPrompt, "Crewship Guide") {

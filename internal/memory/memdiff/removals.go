@@ -8,11 +8,8 @@ import (
 	"sort"
 )
 
-// Removal is one declared deleted span, exactly as §8 defines it: "Removals
-// jsou seznam {start_line, line_count, old_sha256} v původním normalizovaném
-// podkladu, číslování od 1, neprotínající se intervaly. Hash je SHA256 přes
-// přesné bajty odstraněných řádků včetně jejich LF; poslední řádek LF nemít
-// může."
+// Removal identifies a non-overlapping span of one-based lines in the normalized base.
+// Its hash covers the exact removed bytes, including any terminating line feeds.
 type Removal struct {
 	StartLine int    `json:"start_line"` // 1-based, in the base revision
 	LineCount int    `json:"line_count"` // >= 1
@@ -49,7 +46,7 @@ var (
 
 	// ErrSpuriousRemoval is the mirror image: a declared span covers a base
 	// line that the real diff keeps. §8 folds this into `undeclared_removal`
-	// ("undeclared_removal pro neshodu diffu"), but the two are different
+	// for a diff mismatch, but the two are different
 	// client bugs and worth telling apart in logs.
 	ErrSpuriousRemoval = errors.New("memdiff: line declared removed but kept by the diff")
 )
@@ -123,8 +120,7 @@ func checkSpan(base [][]byte, span Removal, index int) error {
 // each hashed with HashSpan.
 //
 // A pure append removes nothing and yields an empty (nil) slice — which is what
-// makes "append expressed as replace" carry `removals: []` per §8 ("I append
-// přes replace musí nést expected_revision a prázdné removals").
+// makes an append expressed as a replace carry `removals: []` per §8.
 //
 // Both inputs must already be Normalize'd and SplitLines'd.
 func Removals(base, target [][]byte) []Removal {
@@ -159,8 +155,7 @@ func Removals(base, target [][]byte) []Removal {
 }
 
 // VerifyRemovals reports whether declared matches exactly what base->target
-// actually removes. This is the server-side guard §8 asks for: "server ji
-// používá pro kontrolu removals".
+// actually removes, as required by §8.
 //
 // It returns nil only when every check passes. Checks run in this order, and
 // the first failure is returned, so the error a client sees is the most

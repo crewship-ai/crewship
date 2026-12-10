@@ -183,7 +183,7 @@ it("keeps an access refusal terminal when the startup deadline later expires", a
   } finally { vi.useRealTimers() }
 })
 it.each([
-  [413, "artifact_storage_quota", "Kapacita úložiště neumožňuje další uložení"],
+  [413, "artifact_storage_quota", "Storage is full"],
   [507, "storage_headroom", "The server doesn't have enough space to save."],
 ] as const)("shows storage refusal %s, keeps the local draft and does not reload over it", async (status, code, message) => {
   const t = await open()

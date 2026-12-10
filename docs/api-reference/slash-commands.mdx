@@ -26,9 +26,9 @@ not a `403` -- the palette still opens, just with no actions in it.
 
 ## i18n
 
-Entries carry both `label` (English) and `label_cs` (Czech) so the dashboard
-can pick by locale without a translation step. The shape is open -- additional
-`label_*` fields may be added without breaking clients.
+The interface is in English, and `label` is what it shows. Built-in entries
+repeat their English label under the legacy `label_cs` key so older clients
+keep working; a routine may still store its own `label_cs`.
 
 ---
 
@@ -50,7 +50,7 @@ order.
   {
     "id": "routine",
     "label": "Create routine from this conversation",
-    "label_cs": "Vytvořit rutinu z této konverzace",
+    "label_cs": "Create routine from this conversation",
     "icon": "calendar-clock",
     "capability": "routine.create",
     "form_schema": [
@@ -68,7 +68,7 @@ order.
 |---|---|---|
 | `id` | string | Command ID |
 | `label` | string | English label |
-| `label_cs` | string? | Czech label |
+| `label_cs` | string? | Legacy key; the English label on built-in entries |
 | `icon` | string? | Lucide icon name |
 | `capability` | string | Capability required to invoke this command |
 | `form_schema` | array? | Form fields the action modal renders |

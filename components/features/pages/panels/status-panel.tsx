@@ -33,7 +33,7 @@ import type { PanelProps, StatusItem, StatusPayload } from "./types"
  * moment it existed for.
  *
  * So the signature this panel hands `useKeyedChanges` is the STATE WORD and
- * nothing else. Deliberately not the label: on the live `síť` page the labels
+ * nothing else. Deliberately not the label: on the live `sit` page the labels
  * are round-trip times that read `6 ms` then `7 ms` every five seconds, and
  * including them would mark all four rows on all 17 280 pushes a day to catch
  * the two that mattered. `disk /` going `ok` → `warning` is worth a mark; the

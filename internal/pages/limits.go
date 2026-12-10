@@ -26,7 +26,7 @@ import (
 //  2. A minimum interval between two stored payloads for one panel, checked
 //     against produced_at IN THE SAME TRANSACTION AS THE INSERT. config/
 //     rate-limits.yml's own header records why this exists — "MVP:
-//     per-process, neskaluje přes více instancí". With N replicas every bucket
+//     per-process, applies independently to each instance". With N replicas every bucket
 //     in layer 1 becomes N×; the floor is enforced by the database and is
 //     therefore the same floor no matter how many processes are serving.
 //

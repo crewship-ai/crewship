@@ -54,13 +54,13 @@ func TestChatRunReportsInterruptedOutput(t *testing.T) {
 		message        string
 	}{
 		{"deadline with exit zero", orchestrator.RunOutputDeadline, "TIMEOUT", orchestrator.RunDeadlineAgent,
-			"Agent překročil časový limit (1 s). Zvyšte limit v nastavení agenta."},
+			"The agent exceeded its time limit (1 s). Increase the limit in the agent settings."},
 		{"earlier parent deadline", orchestrator.RunOutputDeadline, "TIMEOUT", orchestrator.RunDeadlineParent,
-			"Vypršel časový limit požadavku."},
+			"The request reached its time limit."},
 		{"paired tools with exit zero and no envelope", orchestrator.RunOutputMissing, "FAILED", "",
-			"Agent skončil před odesláním finálního výsledku."},
+			"The agent exited before sending its final result."},
 		{"reader failure", orchestrator.RunOutputReader, "FAILED", "",
-			"Spojení se přerušilo při čtení odpovědi agenta."},
+			"The connection stopped while reading the agent’s response."},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			info := baseInfo()
@@ -175,8 +175,8 @@ func TestChatTimeoutMessageNamesTheConfiguredMinutes(t *testing.T) {
 		Reason:         orchestrator.RunOutputDeadline,
 		DeadlineSource: orchestrator.RunDeadlineAgent,
 		Limit:          3 * time.Minute,
-	}, "cs-CZ")
-	if message != "Agent překročil časový limit (3 min). Zvyšte limit v nastavení agenta." || fields["timeout_seconds"] != 180 {
+	})
+	if message != "The agent exceeded its time limit (3 min). Increase the limit in the agent settings." || fields["timeout_seconds"] != 180 {
 		t.Fatalf("unexpected timeout message and metadata: %q, %v", message, fields)
 	}
 }

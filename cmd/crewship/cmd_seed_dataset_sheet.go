@@ -18,7 +18,16 @@ import (
 // datasetSheetMatches accepts only the unchanged fixture workbook. The server
 // keeps a Sheet as its xlsx file, so any edit changes the bytes.
 func datasetSheetMatches(snapshot, fixture []byte) bool {
-	return len(fixture) > 0 && bytes.Equal(snapshot, fixture)
+	if len(fixture) == 0 {
+		return false
+	}
+	if bytes.Equal(snapshot, fixture) {
+		return true
+	}
+	// Workspaces seeded before the English example keep the original workbook.
+	const legacyQuoteSHA256 = "a772d5f9b2ea8120b9bc75802b1594c066e1e8502a0537938b884bb76040f3a5"
+	sum := sha256.Sum256(snapshot)
+	return hex.EncodeToString(sum[:]) == legacyQuoteSHA256
 }
 
 // Read the current workbook through the human native session. Only publish

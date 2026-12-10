@@ -156,7 +156,7 @@ func (s *Server) projectRecoveredStop(ctx context.Context, run orchestrator.RunS
 		payload := map[string]any{"reason": reason, "metadata": map[string]any{"stop_origin": origin}}
 		if !startRecorded {
 			kind = journal.EntryRunRecoveredStop
-			summary = "Zastaveno během obnovy, začátek nebyl zaznamenán."
+			summary = "Stopped during recovery. The start was not recorded."
 			if run.StopOrigin == orchestrator.DetachedConfirmedGoneOrigin {
 				summary = "Detached run ended without a verified result; its start was not recorded."
 			}

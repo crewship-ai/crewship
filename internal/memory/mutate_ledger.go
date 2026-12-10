@@ -122,8 +122,7 @@ type intentRow struct {
 }
 
 // writeIntent parks the target content in the content-addressed blob store and
-// commits one `intent` row. §8: "Nepotvrzený intent musí obsahovat durable data
-// pro dokončení." The blob IS that durable data — recovery re-reads it and
+// commits one intent row. Recovery reads that durable blob again and
 // finishes the rename without needing the original caller.
 //
 // The transaction is opened after the blob is on disk and closed before the

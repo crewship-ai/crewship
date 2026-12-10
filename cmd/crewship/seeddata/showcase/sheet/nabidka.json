@@ -1,7 +1,7 @@
 {
   "sheets": [
     {
-      "name": "Nabídka",
+      "name": "Quote",
       "cells": {
         "bands": {
           "0": {
@@ -10,7 +10,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Cenová nabídka: Crewship pro Acme Company"
+                    "v": "Price quote: Crewship for Acme Company"
                   },
                   "formula": null,
                   "style": 1
@@ -20,7 +20,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Položka"
+                    "v": "Item"
                   },
                   "formula": null,
                   "style": 0
@@ -28,7 +28,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Množství"
+                    "v": "Quantity"
                   },
                   "formula": null,
                   "style": 0
@@ -36,7 +36,7 @@
                 "3": {
                   "value": {
                     "t": "Text",
-                    "v": "Jednotková cena"
+                    "v": "Unit price"
                   },
                   "formula": null,
                   "style": 0
@@ -44,7 +44,7 @@
                 "4": {
                   "value": {
                     "t": "Text",
-                    "v": "Sleva"
+                    "v": "Discount"
                   },
                   "formula": null,
                   "style": 0
@@ -52,7 +52,7 @@
                 "5": {
                   "value": {
                     "t": "Text",
-                    "v": "Cena celkem"
+                    "v": "Total price"
                   },
                   "formula": null,
                   "style": 0
@@ -62,7 +62,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Licence Crewship Team"
+                    "v": "Crewship Team license"
                   },
                   "formula": null,
                   "style": 0
@@ -107,7 +107,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Posádka Obchod"
+                    "v": "Sales crew"
                   },
                   "formula": null,
                   "style": 0
@@ -152,7 +152,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Posádka Finance"
+                    "v": "Finance crew"
                   },
                   "formula": null,
                   "style": 0
@@ -197,7 +197,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Onboarding a školení"
+                    "v": "Onboarding and training"
                   },
                   "formula": null,
                   "style": 0
@@ -242,7 +242,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Prioritní podpora"
+                    "v": "Priority support"
                   },
                   "formula": null,
                   "style": 0
@@ -296,7 +296,7 @@
                 "4": {
                   "value": {
                     "t": "Text",
-                    "v": "Mezisoučet"
+                    "v": "Subtotal"
                   },
                   "formula": null,
                   "style": 0
@@ -317,7 +317,7 @@
                 "4": {
                   "value": {
                     "t": "Text",
-                    "v": "DPH 21 %"
+                    "v": "VAT 21%"
                   },
                   "formula": null,
                   "style": 0
@@ -338,7 +338,7 @@
                 "4": {
                   "value": {
                     "t": "Text",
-                    "v": "Celkem s DPH"
+                    "v": "Total including VAT"
                   },
                   "formula": null,
                   "style": 1
@@ -438,7 +438,7 @@
           "totals_row": false,
           "columns": [
             {
-              "name": "Položka",
+              "name": "Item",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -446,7 +446,7 @@
               "xml": null
             },
             {
-              "name": "Množství",
+              "name": "Quantity",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -454,7 +454,7 @@
               "xml": null
             },
             {
-              "name": "Jednotková cena",
+              "name": "Unit price",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -462,7 +462,7 @@
               "xml": null
             },
             {
-              "name": "Sleva",
+              "name": "Discount",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -470,7 +470,7 @@
               "xml": null
             },
             {
-              "name": "Cena celkem",
+              "name": "Total price",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -507,12 +507,12 @@
             "height": 288.0,
             "mode": "MoveAndSize"
           },
-          "title": "Podíl položek na ceně",
+          "title": "Share of total by item",
           "series": [
             {
-              "name": "Nabídka!$F$4",
-              "categories": "Nabídka!$B$5:$B$9",
-              "values": "Nabídka!$F$5:$F$9",
+              "name": "Quote!$F$4",
+              "categories": "Quote!$B$5:$B$9",
+              "values": "Quote!$F$5:$F$9",
               "bubble_sizes": null,
               "color": null,
               "secondary": false,
@@ -777,7 +777,7 @@
           "indent": 0,
           "rotation": 0
         },
-        "num_fmt": "#,##0 \"Kč\"",
+        "num_fmt": "#,##0 \"CZK\"",
         "protection": {
           "locked": true,
           "hidden": false
@@ -846,7 +846,7 @@
           "indent": 0,
           "rotation": 0
         },
-        "num_fmt": "#,##0 \"Kč\"",
+        "num_fmt": "#,##0 \"CZK\"",
         "protection": {
           "locked": true,
           "hidden": false

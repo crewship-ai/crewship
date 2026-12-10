@@ -46,8 +46,8 @@ export function typedMarkers(prefix: string, lines: number[]): string[] {
 
 // The software-rendered canvas can stall the renderer for seconds while typing;
 // a read that does not answer in time is unknown, not "no longer editable".
-// The status line alone is not enough: with unsaved work it reads "Neuložený
-// koncept" also after the custody moved away, so the custody toolbar is read too
+// The status line alone is not enough: with unsaved work it reads "Unsaved
+// draft" also after the custody moved away, so the custody toolbar is read too
 // (lines.ts, editorTakesInput).
 interface EditorState {
   status: string

@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/artifacts"
@@ -571,6 +572,51 @@ func TestSeedShowcase_CancelledContext(t *testing.T) {
 	cancel()
 	if _, err := seedShowcase(ctx, cli.NewClient("http://127.0.0.1:1", "tok", showcaseTestWS), io.Discard); err != context.Canceled {
 		t.Errorf("err = %v, want context.Canceled", err)
+	}
+}
+
+// WordCraft formatting runs partition each paragraph into UTF-8 byte slices.
+func TestShowcaseWordRunLengths(t *testing.T) {
+	type block struct {
+		Kind string
+		Text string
+		Runs []struct{ Len int }
+		Rows []struct{ Cells []struct{ Blocks []block } }
+	}
+	var check func(*testing.T, []block)
+	check = func(t *testing.T, blocks []block) {
+		t.Helper()
+		for _, b := range blocks {
+			if b.Kind == "para" {
+				remaining := b.Text
+				for _, run := range b.Runs {
+					if run.Len < 0 || run.Len > len(remaining) || !utf8.ValidString(remaining[:run.Len]) {
+						t.Fatalf("invalid run of %d bytes in %q", run.Len, b.Text)
+					}
+					remaining = remaining[run.Len:]
+				}
+				if remaining != "" {
+					t.Errorf("formatting runs leave %q uncovered in %q", remaining, b.Text)
+				}
+			}
+			for _, row := range b.Rows {
+				for _, cell := range row.Cells {
+					check(t, cell.Blocks)
+				}
+			}
+		}
+	}
+	for _, c := range seeddata.ShowcaseCrafts {
+		if c.Application != "wordcraft" {
+			continue
+		}
+		t.Run(c.File, func(t *testing.T) {
+			var doc struct{ Body []block }
+			if err := json.Unmarshal(seeddata.ShowcaseFile(c.File), &doc); err != nil {
+				t.Fatal(err)
+			}
+			check(t, doc.Body)
+		})
 	}
 }
 

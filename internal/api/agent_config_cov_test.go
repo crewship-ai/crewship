@@ -274,7 +274,7 @@ func TestCovCfgLoadAgentSystemPromptMinimal(t *testing.T) {
 	if !strings.Contains(prompt, "Name: Solo") {
 		t.Errorf("expected identity block, got %q", prompt)
 	}
-	if strings.Contains(prompt, "[LANGUAGE PREFERENCE]") || strings.Contains(prompt, "Crew:") {
+	if !strings.Contains(prompt, "Default reply language: English") || strings.Contains(prompt, "Crew:") {
 		t.Errorf("unexpected blocks for minimal agent: %q", prompt)
 	}
 }

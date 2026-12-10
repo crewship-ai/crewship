@@ -161,7 +161,7 @@ def one_pass(history: dict[str, list[float | None]]) -> None:
                 # dash. An empty string would be measured emptiness, which
                 # is a different and wrong claim.
                 "odezva": ms,
-                "stav": "ok" if ms is not None else "nedostupné",
+                "stav": "ok" if ms is not None else "unavailable",
             }
         )
 
@@ -186,9 +186,9 @@ def one_pass(history: dict[str, list[float | None]]) -> None:
         "cile",
         {
             "columns": [
-                {"key": "cil", "label": "Cíl"},
-                {"key": "odezva", "label": "Odezva ms", "align": "right"},
-                {"key": "stav", "label": "Stav"},
+                {"key": "cil", "label": "Target"},
+                {"key": "odezva", "label": "Latency ms", "align": "right"},
+                {"key": "stav", "label": "Status"},
             ],
             "rows": rows,
         },

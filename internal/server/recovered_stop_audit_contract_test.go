@@ -60,7 +60,7 @@ func TestRecoveredStopAuditWithoutStartContract(t *testing.T) {
 	if v, ok := p["start_recorded"].(bool); !ok || v {
 		t.Errorf("start_recorded must be explicitly false: %s", payload)
 	}
-	if summary != "Zastaveno během obnovy, začátek nebyl zaznamenán." {
+	if summary != "Stopped during recovery. The start was not recorded." {
 		t.Errorf("misleading recovery summary: %q", summary)
 	}
 	if observed.Load() != 0 {

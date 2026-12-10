@@ -487,7 +487,7 @@ function initialJSON() {
   const p = (id, text) => ({ type: 'paragraph', attrs: { id }, content: text ? [{ type: 'text', text }] : [] });
   const cell = (id, text) => ({ type: 'tableCell', attrs: { id }, content: [p(id + '-p', text)] });
   return { type: 'doc', content: [
-    { type: 'heading', attrs: { id: 'title', level: 1 }, content: [{ type: 'text', text: 'D0 dokument' }] },
+    { type: 'heading', attrs: { id: 'title', level: 1 }, content: [{ type: 'text', text: 'D0 document' }] },
     p('intro', 'Společný text pro dva lidi a agenta.'),
     { type: 'table', attrs: { id: 'table' }, content: [{ type: 'tableRow', attrs: { id: 'row' }, content: [cell('cell-a', 'A'), cell('cell-b', 'B')] }] },
   ] };

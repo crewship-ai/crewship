@@ -53,12 +53,12 @@ describe("Mooring SDK lease view", () => {
       expect(has("Request edit"), name).toBe(controls.canRequestHandoff)
       expect(has("Stop agent"), name).toBe(controls.canStopAgent)
       expect(has("Hand back"), name).toBe(controls.canRelease)
-      for (const target of controls.handoffTargets) expect(has(target.label.replace("Předat uživateli ", "Hand over to ")), name).toBe(true)
+      for (const target of controls.handoffTargets) expect(has(target.label.replace("Hand off to ", "Hand over to ")), name).toBe(true)
       expect(bar.textContent?.includes("local draft kept"), name).toBe(controls.draftKeptReadOnly)
       cleanup()
     }
-    expect(describeLease(held({ mine: false, can_write: false }), true).label).toBe("Upravuje Alice")
-    expect(describeLease(vacant(), true).label).toBe("Volné")
+    expect(describeLease(held({ mine: false, can_write: false }), true).label).toBe("Editing: Alice")
+    expect(describeLease(vacant(), true).label).toBe("Available")
   })
 
   it("never rolls the holder back to an older generation delivered late", () => {
@@ -112,7 +112,7 @@ describe("Mooring SDK lease actions", () => {
     expect(c.calls).toEqual(["flush", "revoke"])
     expect(t.calls).toEqual([`handoff:${JSON.stringify({ generation: "3", request_id: "req-bob" })}`])
     expect(proof.holder?.display_name).toBe("Bob")
-    expect(describeLease(proof, true).label).toBe("Upravuje Bob")
+    expect(describeLease(proof, true).label).toBe("Editing: Bob")
   })
 
   it("never asks the server when the final save or the draft capture is unconfirmed", async () => {

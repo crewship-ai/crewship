@@ -385,7 +385,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// Under a failing lookup an agent configured to REQUIRE timestamps silently
 	// dropped back to accepting an indefinitely replayable body-only HMAC, so
 	// anyone who could make the lookup fail could also downgrade the scheme.
-	// §5 states it directly: "Chyba lookupu není vypnutá policy", and a
+	// §5 states it directly: "a lookup error does not disable policy enforcement", and a
 	// database that cannot answer is the 503 row of the response table.
 	requireTS := false
 	if h.requireTimestamp != nil {

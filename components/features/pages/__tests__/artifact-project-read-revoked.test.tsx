@@ -61,7 +61,7 @@ it.each([
  expect(Boolean(screen.queryByText(/^Page read access was removed/))).toBe(erased)
 })
 // A returning tab heard nothing while it was away, so a kept draft waits for a read
-// asked after the return: "nejdřív ukážeme koncept a až potom zjistíme oprávnění".
+// asked after the return: "the draft appears before permissions are checked".
 describe('a tab coming back',()=>{
  const returns=[['visibilitychange',()=>document.dispatchEvent(new Event('visibilitychange'))],['pageshow',()=>window.dispatchEvent(new Event('pageshow'))],['online',()=>window.dispatchEvent(new Event('online'))]] as const
  let client:QueryClient|undefined

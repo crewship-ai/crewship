@@ -65,19 +65,23 @@ def main():
         return room('messages', channel)['messages']
 
     try:
-        assert room('get', channel)['title'] == 'Týmové plánování · demo'
+        assert room('get', channel)['title'] in ('Team planning · demo', 'Týmové plánování · demo')
         original_job_ids = {job['id'] for job in room('jobs', channel)['jobs']}
         room('activity', channel, '--issues=true', '--routines=true')
         assert room('activity', channel, actor='klara') == {'issues': True, 'routines': True}
         room('activity', channel, '--issues=false', '--routines=false', actor='klara', expected=404)
         passed('Channel creator enables activity; ordinary member reads but cannot reconfigure')
-        title = 'Demo: ověřit plánování v týmovém chatu'
-        found = cli('issue', 'list', '--crew', 'copy-site', '--search', title)
-        found = found if isinstance(found, list) else found['issues']
-        issue = next((item for item in found if item['title'] == title), None)
+        title = 'Demo: verify planning in team chat'
+        issue = None
+        for existing_title in (title, 'Demo: ověřit plánování v týmovém chatu'):
+            found = cli('issue', 'list', '--crew', 'copy-site', '--search', existing_title)
+            found = found if isinstance(found, list) else found['issues']
+            issue = next((item for item in found if item['title'] == existing_title), None)
+            if issue is not None:
+                break
         if issue is None:
             cli('issue', 'create', '--crew', 'copy-site', '--title', title,
-                '--description', 'Označené demo pro týmový Chat. Nejde o skutečný závazek týmu.', '--priority', 'low')
+                '--description', 'Sample issue for the team chat demo.', '--priority', 'low')
             # Legacy issue create reports success on stderr even in JSON mode;
             # verify persistence through its structured list/read commands.
             created = cli('issue', 'list', '--crew', 'copy-site', '--search', title)

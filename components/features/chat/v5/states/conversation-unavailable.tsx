@@ -14,7 +14,7 @@ export interface ConversationUnavailableProps {
 }
 
 /**
- * "This conversation isn't available." (PRD ch. 7 "Relace nedostupná").
+ * "This conversation isn't available." (PRD ch. 7 "Conversation unavailable").
  *
  * The server answers 404 both for a deleted chat and for one the person may
  * not read, on purpose. This screen keeps that neutrality: it names neither the

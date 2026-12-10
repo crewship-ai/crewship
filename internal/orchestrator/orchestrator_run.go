@@ -1761,14 +1761,10 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 		}
 	}
 
-	// Inject workspace language preference so agents respond in the right language
-	if req.PreferredLanguage != "" {
-		promptBuf.WriteString("\n\n[LANGUAGE]\nAlways respond and write comments in ")
-		promptBuf.WriteString(req.PreferredLanguage)
-		promptBuf.WriteString(". All your output, summaries, and handoff descriptions must be in ")
-		promptBuf.WriteString(req.PreferredLanguage)
-		promptBuf.WriteString(".\n[END LANGUAGE]")
-	}
+	// The workspace preference controls conversation, independently of product copy.
+	promptBuf.WriteString("\n\n[LANGUAGE]\n")
+	promptBuf.WriteString(ReplyLanguageInstruction(req.PreferredLanguage))
+	promptBuf.WriteString("\n[END LANGUAGE]")
 
 	req.SystemPrompt = promptBuf.String()
 
@@ -2885,4 +2881,12 @@ if [ ! -e "$f" ] && [ ! -L "$f" ]; then
 fi
 [ -f "$f" ] && [ ! -L "$f" ] && [ -O "$f" ] || exit 0
 chmod 0666 "$f"`
+}
+
+// ReplyLanguageInstruction describes the default for agent conversation.
+func ReplyLanguageInstruction(preference string) string {
+	if preference == "" || preference == "English" {
+		return "Default reply language: English. Use the user’s language when they write or ask to converse in another language."
+	}
+	return "Default reply language: " + preference + ". Write issue comments, summaries and handoffs in it too. Follow the user's requested language when they ask to switch."
 }

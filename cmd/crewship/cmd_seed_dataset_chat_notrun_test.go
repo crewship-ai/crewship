@@ -19,8 +19,19 @@ func TestDatasetNotRunTurnFindsOnlyAnUnansweredBusyPrompt(t *testing.T) {
 		"empty":            {nil, ""},
 		"answer then note": {[]map[string]any{user, reply, note}, ""},
 	} {
-		if got := datasetNotRunTurn(tc.rows, turn); got != tc.want {
+		if got, _ := datasetNotRunTurn(tc.rows, turn); got != tc.want {
 			t.Errorf("%s: got %q, want %q", name, got, tc.want)
 		}
+	}
+}
+
+func TestSeedDatasetRetriesOriginalLegacyPrompt(t *testing.T) {
+	turn := datasetChatTurn{prompt: "Current prompt", legacyPrompt: "Original prompt"}
+	rows := []map[string]any{
+		{"role": "user", "id": "p", "content": turn.legacyPrompt},
+		{"role": "system", "id": "notrun-p"},
+	}
+	if id, text := datasetNotRunTurn(rows, turn); id != "p" || text != turn.legacyPrompt {
+		t.Fatalf("retry selected %q with text %q", id, text)
 	}
 }

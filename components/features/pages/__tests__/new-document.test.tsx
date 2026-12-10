@@ -103,7 +103,7 @@ it("offers commands only when explicitly available and creates only the new empt
   mocks.openCommand.mockResolvedValue({outcome:null,projection:{revision:0}})
   const {created,client}=mount()
   expect(screen.getByLabelText("Format")).toHaveValue("commands")
-  expect(screen.getByRole("option",{name:"WordCraft (test příkazů)"})).toBeInTheDocument()
+  expect(screen.getByRole("option",{name:"WordCraft (command test)"})).toBeInTheDocument()
   fireEvent.click(screen.getByRole("button",{name:"Create Doc"}))
   await waitFor(()=>expect(created).toHaveBeenCalledWith("notes"))
   expect(JSON.parse(mocks.fetch.mock.calls[0][1].body)).toMatchObject({panels:[],allow_empty:true})
@@ -124,7 +124,7 @@ it("checks the same command Page after uncertain creation without repeating init
 })
 it("does not offer command creation while its availability is off",()=>{
   const {client}=mount()
-  expect(screen.queryByRole("option",{name:"WordCraft (test příkazů)"})).toBeNull()
+  expect(screen.queryByRole("option",{name:"WordCraft (command test)"})).toBeNull()
   expect(mocks.openCommand).not.toHaveBeenCalled();client.clear()
 })
 

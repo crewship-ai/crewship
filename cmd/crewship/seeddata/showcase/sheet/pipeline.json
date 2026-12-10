@@ -10,7 +10,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Obchodní pipeline Q4 2026"
+                    "v": "Q4 2026 sales pipeline"
                   },
                   "formula": null,
                   "style": 1
@@ -20,7 +20,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Zákazník"
+                    "v": "Customer"
                   },
                   "formula": null,
                   "style": 0
@@ -28,7 +28,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Fáze"
+                    "v": "Stage"
                   },
                   "formula": null,
                   "style": 0
@@ -36,7 +36,7 @@
                 "3": {
                   "value": {
                     "t": "Text",
-                    "v": "Hodnota (Kč)"
+                    "v": "Value (CZK)"
                   },
                   "formula": null,
                   "style": 0
@@ -44,7 +44,7 @@
                 "4": {
                   "value": {
                     "t": "Text",
-                    "v": "Pravděpodobnost"
+                    "v": "Probability"
                   },
                   "formula": null,
                   "style": 0
@@ -52,7 +52,7 @@
                 "5": {
                   "value": {
                     "t": "Text",
-                    "v": "Vážená hodnota"
+                    "v": "Weighted value"
                   },
                   "formula": null,
                   "style": 0
@@ -60,7 +60,7 @@
                 "6": {
                   "value": {
                     "t": "Text",
-                    "v": "Obchodník"
+                    "v": "Sales representative"
                   },
                   "formula": null,
                   "style": 0
@@ -78,7 +78,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Nabídka"
+                    "v": "Quote"
                   },
                   "formula": null,
                   "style": 0
@@ -131,7 +131,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Jednání"
+                    "v": "Negotiation"
                   },
                   "formula": null,
                   "style": 0
@@ -184,7 +184,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Kvalifikace"
+                    "v": "Qualification"
                   },
                   "formula": null,
                   "style": 0
@@ -237,7 +237,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Uzavřeno"
+                    "v": "Closed"
                   },
                   "formula": null,
                   "style": 0
@@ -272,7 +272,7 @@
                 "6": {
                   "value": {
                     "t": "Text",
-                    "v": "Agent Obchod"
+                    "v": "Sales agent"
                   },
                   "formula": null,
                   "style": 0
@@ -290,7 +290,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Nabídka"
+                    "v": "Quote"
                   },
                   "formula": null,
                   "style": 0
@@ -343,7 +343,7 @@
                 "2": {
                   "value": {
                     "t": "Text",
-                    "v": "Jednání"
+                    "v": "Negotiation"
                   },
                   "formula": null,
                   "style": 0
@@ -378,7 +378,7 @@
                 "6": {
                   "value": {
                     "t": "Text",
-                    "v": "Agent Obchod"
+                    "v": "Sales agent"
                   },
                   "formula": null,
                   "style": 0
@@ -397,7 +397,7 @@
                 "4": {
                   "value": {
                     "t": "Text",
-                    "v": "Vážená pipeline"
+                    "v": "Weighted pipeline"
                   },
                   "formula": null,
                   "style": 1
@@ -505,7 +505,7 @@
           "totals_row": false,
           "columns": [
             {
-              "name": "Zákazník",
+              "name": "Customer",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -513,7 +513,7 @@
               "xml": null
             },
             {
-              "name": "Fáze",
+              "name": "Stage",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -521,7 +521,7 @@
               "xml": null
             },
             {
-              "name": "Hodnota (Kč)",
+              "name": "Value (CZK)",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -529,7 +529,7 @@
               "xml": null
             },
             {
-              "name": "Pravděpodobnost",
+              "name": "Probability",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -537,7 +537,7 @@
               "xml": null
             },
             {
-              "name": "Vážená hodnota",
+              "name": "Weighted value",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -545,7 +545,7 @@
               "xml": null
             },
             {
-              "name": "Obchodník",
+              "name": "Sales representative",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -582,7 +582,7 @@
             "height": 288.0,
             "mode": "MoveAndSize"
           },
-          "title": "Vážená hodnota podle zákazníka",
+          "title": "Weighted value by customer",
           "series": [
             {
               "name": "Pipeline!$F$4",
@@ -852,7 +852,7 @@
           "indent": 0,
           "rotation": 0
         },
-        "num_fmt": "#,##0 \"Kč\"",
+        "num_fmt": "#,##0 \"CZK\"",
         "protection": {
           "locked": true,
           "hidden": false
@@ -921,7 +921,7 @@
           "indent": 0,
           "rotation": 0
         },
-        "num_fmt": "#,##0 \"Kč\"",
+        "num_fmt": "#,##0 \"CZK\"",
         "protection": {
           "locked": true,
           "hidden": false

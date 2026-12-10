@@ -13,7 +13,7 @@ The command host integration must:
 2. Call `beginConnection()` when starting a transport. Keep the returned epoch
    on every callback. Call `disconnected(epoch)` on close/error; no application
    message within the limit also marks the status disconnected. A transport
-   opening or heartbeat cannot restore `Uloženo`.
+   opening or heartbeat cannot restore `Saved`.
 3. After checking the document/session, message shape and revision, pass valid
    server liveness messages as `heartbeat` and committed results as `receipt`.
    Use `snapshot` for the current authoritative state after resynchronization.

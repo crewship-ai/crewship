@@ -462,7 +462,7 @@ describe("status.v1 marks the row that changed and nothing else", () => {
   })
 
   it("stays completely still when only the labels ticked", async () => {
-    // The live `síť` page: four rows of round-trip times, pushed every five
+    // The live `sit` page: four rows of round-trip times, pushed every five
     // seconds. Every label differs on every push and no state changed. A grid
     // that lit up here would be a grid whose motion means nothing.
     const before = statusSnapshot(["ok", "ok"])

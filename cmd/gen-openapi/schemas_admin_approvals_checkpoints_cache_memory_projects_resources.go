@@ -176,6 +176,17 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 		"totals":      memorySyncWorkspace,
 		"duration_ms": integer(),
 	}, "sweep", "dry_run", "workspaces", "totals", "duration_ms")
+	chatBlobMigration := object(map[string]any{
+		"dry_run":     boolean(),
+		"examined":    integer(),
+		"moved":       integer(),
+		"would_move":  integer(),
+		"skipped":     map[string]any{"type": "object", "additionalProperties": integer()},
+		"remaining":   integer(),
+		"rows":        array(object(map[string]any{"id": str(), "chat_id": str(), "reason": str()}, "id", "chat_id", "reason")),
+		"duration_ms": integer(),
+		"next_after":  str(),
+	}, "dry_run", "examined", "moved", "would_move", "skipped", "remaining", "rows", "duration_ms", "next_after")
 
 	skillAgent := object(map[string]any{
 		"agent_id": str(), "agent_slug": str(), "agent_name": str(), "avatar_seed": nullable(str()),
@@ -623,6 +634,7 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 		"PATCH /api/v1/admin/memory/config":                        {Request: object(map[string]any{"versions_retention_days": integer()}), Response: memoryConfig},
 		"POST /api/v1/admin/memory/user-model-sync":                {Response: memorySync},
 		"POST /api/v1/admin/memory/peer-card-sync":                 {Response: memorySync},
+		"POST /api/v1/admin/attachments/chat-blob-migration":       {Response: chatBlobMigration},
 		"GET /api/v1/admin/memory/versions/{id}/content":           {Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"text/markdown", "application/octet-stream"}},
 		"GET /api/v1/memory/health":                                {Response: memoryHealth},
 		"GET /api/v1/agents/{agentId}/memory":                      {Response: memoryInventory},

@@ -1,6 +1,6 @@
 import { test, expect, type Page } from "@playwright/test"
 
-// #3787 (wireframe round 64, Spojení §4): the full-screen states between
+// #3787 (wireframe round 64, Connection §4): the full-screen states between
 // sessions. Every server answer that ends a session is MOCKED here — the suite
 // shares one stored session (global-setup.ts), and a real Log out or a real
 // revocation would sign every other spec out with it.

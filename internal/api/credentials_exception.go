@@ -1,7 +1,7 @@
 package api
 
 // Admin-approved plaintext exception for agent delivery (credentials PRD 1.0
-// §1 "Výjimka", D3, M-03, M-04).
+// §1 "Exception", D3, M-03, M-04).
 //
 // PUT    /api/v1/credentials/{credentialId}/agent-delivery/exception  {"reason": "..."}
 // DELETE /api/v1/credentials/{credentialId}/agent-delivery/exception

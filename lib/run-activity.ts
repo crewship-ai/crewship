@@ -199,7 +199,7 @@ export function humanizeEntry(e: JournalEntry): RunActivityRow | null {
       return {
         ...base,
         tone: "warn",
-        title: "Zastaveno během obnovy, začátek nebyl zaznamenán.",
+        title: "Stopped during recovery. The start was not recorded.",
       }
 
     case "run.cancelled":

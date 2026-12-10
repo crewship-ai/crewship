@@ -67,7 +67,7 @@ it never grants anything, and every advisory check (`ownsLease`,
    with the native host's rules; `createLeaseState().observe(view)` ignores a
    view at an older generation than one already seen.
 2. **Show who edits.** `describeLease(view, mayEdit)` returns the label
-   (`Upravuje Alice` or `Volné`) and the available actions. The parity test
+   (`Editing: Alice` or `Available`) and the available actions. The parity test
    compares the actions with the native lease bar, which uses English labels.
 3. **Acquire.** `createLeaseActions(transport, signal).acquire()`. Writing is
    only attempted while `ownsLease(view, generation)` holds; the server
@@ -83,7 +83,7 @@ it never grants anything, and every advisory check (`ownsLease`,
    autosaves after idle, journals every capture before sending it, and reports
    the phases in `SAVE_PHASES`: `idle`, `dirty`, `saving`, `saved`, `draft`,
    `uncertain`, `read-only`, `stopped`, `revoked`. `saveLabel(state)` gives the default
-   Czech labels.
+   English labels.
 5. **Read revocation.** The host reports terminal `revoked` and requests a
    best-effort journal purge. Clear the document, recovery offers and copied
    text from the view. A transport refusal with `SaveError` reason
@@ -136,7 +136,7 @@ import { createLeaseActions, createLeaseState, describeLease, saveLabel } from "
 
 const lease = createLeaseState(), actions = createLeaseActions(client, signal)
 let view = lease.observe(await client.lease(signal))!
-showLeaseBar(describeLease(view, mayEdit))            // "Upravuje Alice" · buttons
+showLeaseBar(describeLease(view, mayEdit))            // "Editing: Alice" · buttons
 view = lease.observe(await actions.acquire())!
 const doc = await client.read(signal)
 const save = createSingleEditorSave({                  // built by the host

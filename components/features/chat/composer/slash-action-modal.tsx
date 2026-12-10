@@ -117,7 +117,7 @@ function Form({
   // The four platform labels are verb phrases — "Add credential", "Create
   // issue from this conversation" — so using the label as the button reads
   // as an instruction. A routine's label is whatever its author called the
-  // routine, which is a noun: a button reading "Účetní podklady za měsíc"
+  // routine, which is a noun: a button reading "Monthly accounting documents"
   // names the thing and never says what pressing it does. Routines get the
   // verb; everything else keeps the label it has always had.
   const submitLabel = isRoutineRun ? "Run" : command.label

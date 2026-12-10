@@ -1,8 +1,6 @@
 package api
 
-// Capability enforcement helper — paralelní k requireRoleOrForbid
-// (rbac.go:283), ale gates na per-membership capability set místo
-// na 5-tier role rank.
+// Capability enforcement checks per-membership grants alongside the role gate.
 //
 // Layered usage: handlers that want both gates call requireRoleOrForbid
 // first (broad surface gate by role) and then requireCapabilityOrForbid

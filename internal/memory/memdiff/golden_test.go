@@ -8,9 +8,8 @@ import (
 	"testing"
 )
 
-// §8 requires the golden fixtures to ship with the change: "Referenční
-// implementace a golden fixtures jsou součást změny, server ji používá pro
-// kontrolu removals." These files are the wire-level record of what this
+// The reference implementation and golden fixtures ship together (§8).
+// These files are the wire-level record of what this
 // package decides. A change to the algorithm shows up here as a reviewable
 // diff, in the same units the API speaks, rather than as a Go expression
 // buried in a table.

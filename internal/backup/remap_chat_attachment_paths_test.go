@@ -39,6 +39,12 @@ func chatAttachmentDump() *DBDump {
 					"storage_key": crew + "/morgan/attachments/" + chat + "/att-blob-shaped/g.txt"},
 				{"id": "att-other-crew", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "output", "state": "stored", "sha256": "33", "filename": "h.txt",
 					"storage_key": "crew-other/morgan/attachments/" + chat + "/att-other-crew/h.txt"},
+				// Moved to the blob store while the agent was in another crew.
+				{"id": "att-moved", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "blob", "state": "stored", "sha256": "44", "filename": "i.txt",
+					"storage_key": "attachments/" + ws + "/44/44", "legacy_output_key": "crew-other/morgan/attachments/" + chat + "/att-moved/i.txt"},
+				// Its old copy is in a crew this bundle does not carry.
+				{"id": "att-moved-gone", "workspace_id": ws, "owner_type": "chat", "chat_id": chat, "storage": "blob", "state": "stored", "sha256": "55", "filename": "j.txt",
+					"storage_key": "attachments/" + ws + "/55/55", "legacy_output_key": "crew-absent/morgan/attachments/" + chat + "/att-moved-gone/j.txt"},
 			},
 		},
 	}
@@ -67,7 +73,7 @@ func TestRemapIDs_RewritesOutputChatAttachmentKeys(t *testing.T) {
 		if rowString(r, "chat_id") != chat {
 			t.Fatalf("row %d chat_id %q, want the restored chat %q", i, rowString(r, "chat_id"), chat)
 		}
-		got[[]string{"current", "legacy", "foreign", "wrong", "blob", "escape", "dotdot", "blobshaped", "othercrew"}[i]] = rowString(r, "storage_key")
+		got[[]string{"current", "legacy", "foreign", "wrong", "blob", "escape", "dotdot", "blobshaped", "othercrew", "moved", "movedgone"}[i]] = rowString(r, "storage_key")
 	}
 	current := rowString(dump.Tables["attachments"][0], "id")
 	if want := crew + "/morgan/attachments/" + chat + "/" + current + "/a.xlsx"; got["current"] != want {
@@ -81,6 +87,18 @@ func TestRemapIDs_RewritesOutputChatAttachmentKeys(t *testing.T) {
 		if got[name] != before[src] {
 			t.Errorf("%s key changed to %q; a key that does not name its own row stays as it was", name, got[name])
 		}
+	}
+	other := rowString(dump.Tables["crews"][1], "id")
+	moved := dump.Tables["attachments"][9]
+	movedID := rowString(moved, "id")
+	if want := other + "/morgan/attachments/" + chat + "/" + movedID + "/i.txt"; rowString(moved, "legacy_output_key") != want {
+		t.Errorf("moved row legacy key %q, want %q", rowString(moved, "legacy_output_key"), want)
+	}
+	if p := dump.chatAttachmentPaths[other]; p == nil || p.Chats["chat-src"] != chat || p.Attachments["att-moved"] != movedID {
+		t.Errorf("renames for the moved row's old crew: %+v", p)
+	}
+	if v := dump.Tables["attachments"][10]["legacy_output_key"]; v != nil {
+		t.Errorf("a copy outside the bundle must not be named: %v", v)
 	}
 	paths := dump.chatAttachmentPaths[crew]
 	if paths == nil || paths.Chats["chat-src"] != chat || paths.Attachments["att-current"] != current || len(paths.Attachments) != 1 {

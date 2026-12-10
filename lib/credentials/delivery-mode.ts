@@ -44,9 +44,7 @@ export const DELIVERY_MODES: Record<DeliveryMode, DeliveryModeMeta> = {
 
 /**
  * A Claude subscription setup-token reaches the agent process as a long-lived
- * token (owner decision D6). Its exception and mode are named with this label;
- * the Czech wording of the decision is "Dlouhodobý token dostupný procesu
- * agenta" (the UI is English-only).
+ * token (owner decision D6). Its exception and mode share this label.
  */
 export const LONG_LIVED_AGENT_TOKEN_LABEL = "Long-lived token available to the agent process"
 

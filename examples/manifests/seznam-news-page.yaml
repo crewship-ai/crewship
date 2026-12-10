@@ -183,7 +183,7 @@ spec:
               text: "{{ steps.limit.output }}"
 
   schedules:
-    - name: Každou hodinu
+    - name: Every hour
       cron: "0 * * * *"
       timezone: Europe/Prague
       enabled: true

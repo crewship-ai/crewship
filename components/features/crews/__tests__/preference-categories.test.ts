@@ -21,6 +21,6 @@ describe('stable preference categories', () => {
       expect(preferenceCategory(key).id).not.toBe('other')
     }
     expect(preferenceCategory('styl_odpovedi').id).toBe('communication')
-    expect(preferenceLabel('styl_odpovedi')).toBe('Styl odpovědí')
+    expect(preferenceLabel('styl_odpovedi')).toBe('Response style')
   })
 })

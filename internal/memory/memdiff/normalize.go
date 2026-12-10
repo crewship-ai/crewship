@@ -7,8 +7,7 @@ import (
 )
 
 // ErrInvalidUTF8 is returned by Normalize when the input is not valid UTF-8.
-// §8: "UTF-8 vstup normalizovat CRLF na LF před verzováním, zachovat koncový
-// newline; odmítnout nevalidní UTF-8."
+// Section 8 requires CRLF normalization while preserving the final newline.
 var ErrInvalidUTF8 = errors.New("memdiff: content is not valid UTF-8")
 
 var (

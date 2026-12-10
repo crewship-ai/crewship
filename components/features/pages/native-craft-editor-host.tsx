@@ -824,8 +824,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   }
   retrySave.current=()=>{const r=current;if(r&&live(r)&&r.ready&&r.writable&&!r.blocked&&r.coordinator){r.ackedVersion=undefined;void r.coordinator.save().catch(()=>{}).finally(()=>{if(r&&live(r))display(r)})}}
   reconcile.current=(refocus)=>{const r=current;if(r&&live(r)&&r.writable&&r.phase?.phase==='uncertain'){void r.coordinator?.reconcile();if(refocus)r.frame.focus()}}
-  // Back online, ask the server whether an uncertain save landed, as "Ověřit
-  // výsledek" does. Only the reconcile query runs; nothing is resent unasked.
+  // On reconnect, query whether the uncertain save landed. Leave retries to the user.
   const backOnline=()=>{reconcile.current();checkOnReturn()}
   window.addEventListener('online',backOnline)
   // A frozen tab's timers stopped with it, so its return cannot wait for one.

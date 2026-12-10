@@ -1,6 +1,6 @@
 /**
  * Which signed-out screen the login page opens on (#3787, wireframe round 64
- * Spojení §4), and what it may say about the person who was signed in.
+ * Connection §4), and what it may say about the person who was signed in.
  *
  *   expired     the session ran out (401 session_expired, a dead refresh, a
  *               session_invalid token)                → "Your session expired"

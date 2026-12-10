@@ -150,7 +150,7 @@ var registry = []Meta{
 	// until it hurts real users was never going to be that.
 	//
 	// Be clear about what that costs, because §2.6 names this exact number
-	// as the one to avoid ("ne obecných 120/min"): an attacker holding a
+	// as the one to avoid ("avoid the generic limit of 120/min"): an attacker holding a
 	// valid session can now pull 120 plaintext secrets a minute instead of 3.
 	// The compensating control §2.6 pairs with the bucket — alert on breach,
 	// optionally auto-seal the credential — is NOT implemented, so until it
@@ -198,7 +198,7 @@ var registry = []Meta{
 	//   2. At the write — a minimum-interval check on produced_at in the same
 	//      transaction as the INSERT (internal/pages/limits.go). config/
 	//      rate-limits.yml's own header records why that second layer exists:
-	//      "MVP: per-process, neskaluje přes více instancí" — with N replicas
+	//      "MVP: per-process, applies independently to each instance" — with N replicas
 	//      every bucket here becomes N×, and only the DB floor survives that.
 	//
 	// The SIZE and COUNT limits from the same table are deliberately NOT here:

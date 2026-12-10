@@ -9,7 +9,7 @@ package pipeline
 // active definition changes — `crewship routine save`, the agent/internal
 // save door, an import, a manifest apply — walked straight past it and left
 // a plan whose stored preset no longer fits the recipe it points at. PRD §9
-// calls that out by name: "žádný tichý rozbitý plán".
+// calls that out by name: "Never silently leave a broken schedule".
 //
 // The exclusions are deliberate and are pinned here too, because widening a
 // gate is only safe if what it still lets through is what it was always

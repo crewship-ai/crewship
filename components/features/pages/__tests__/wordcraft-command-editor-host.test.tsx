@@ -88,7 +88,7 @@ it("uses a distinct fresh reader admission after writer denial and never enables
 it("explains unsupported isolation before opening a command session or mounting an editor", async () => {
   delete (HTMLIFrameElement.prototype as { credentialless?: unknown }).credentialless
   render(<WordCraftCommandEditorHost workspaceId="ws" pageId="page" />)
-  expect(await screen.findByRole("alert")).toHaveTextContent("Tento prohlížeč zatím není podporován")
+  expect(await screen.findByRole("alert")).toHaveTextContent("This browser is not supported yet")
   expect(screen.getByRole("status")).toHaveTextContent("Editor unavailable")
   expect(document.querySelector("iframe")).toBeNull()
   expect(mocks.open).not.toHaveBeenCalled()

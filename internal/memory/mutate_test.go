@@ -19,8 +19,7 @@ import (
 
 // Every test here runs against a real migrated SQLite database and a real
 // temporary filesystem. A fake would prove the code calls the functions it
-// calls; the invariants under test (§8, and §3's I6 — "zápisy potvrzené memory
-// API se neztratí při konkurenci ani po recovery") are properties of the
+// calls. The durability guarantees in §8 and §3 I6 are properties of the
 // database's constraints and the filesystem's rename, so they have to be
 // exercised against both.
 
@@ -131,8 +130,8 @@ func spanHash(t *testing.T, base string, startLine, lineCount int) string {
 // 1. CAS: two replaces from the same revision. §10 asks for 100 races.
 // ---------------------------------------------------------------------------
 
-// TestMutate_ConcurrentReplace_ExactlyOneWins is §10's memory target: "100
-// závodů dvou replace stejné revize: vždy jeden úspěch a jeden konflikt".
+// TestMutate_ConcurrentReplace_ExactlyOneWins checks that racing replacements
+// of the same revision produce one success and one conflict in each of 100 trials.
 //
 // The barrier is a closed channel, not a sleep: both goroutines are parked on
 // the same receive and released by one close, so they enter Mutate as close to
@@ -328,8 +327,7 @@ func TestMutate_Removals(t *testing.T) {
 // 3 + 4. Idempotency.
 // ---------------------------------------------------------------------------
 
-// TestMutate_IdenticalAppendRetried is §10's other memory target: "100 retry
-// identického append: jeden přírůstek".
+// TestMutate_IdenticalAppendRetried checks that 100 retries append only once.
 func TestMutate_IdenticalAppendRetried(t *testing.T) {
 	f := newMutateFixture(t)
 	f.mustMutate(t, f.req("op_seed", OpAppend, "seed\n"))
@@ -936,7 +934,7 @@ func TestMutate_Normalization(t *testing.T) {
 	})
 
 	t.Run("repeated lines are resolved by position", func(t *testing.T) {
-		// §8: "Opakované řádky určuje jejich pozice v původní revizi."
+		// Repeated lines are identified by their position in the base revision.
 		//
 		// Three identical lines, one goes. Which one is not a matter of
 		// taste: memdiff's tie-break (delete before insert, adjacent
@@ -970,8 +968,7 @@ func TestMutate_Normalization(t *testing.T) {
 	})
 
 	t.Run("a CRLF file on disk needs an explicit import", func(t *testing.T) {
-		// §8: "Existující soubory projdou explicitním importem s novou revizí,
-		// nikoli tichou normalizací při čtení."
+		// Existing files need an explicit import and a new revision.
 		f := newMutateFixture(t)
 		if err := os.WriteFile(f.path, []byte("alpha\r\nbravo\r\n"), 0o644); err != nil {
 			t.Fatal(err)
@@ -1058,8 +1055,7 @@ func TestReadCanonical_RevisionAndProvenance(t *testing.T) {
 	}
 }
 
-// TestReadCanonical_ReadsThroughAStaleIndex is §8's "read-after-write čte
-// potvrzený kanonický obsah i při zpoždění indexu".
+// TestReadCanonical_ReadsThroughAStaleIndex checks read-after-write with a delayed index.
 //
 // The index is deliberately NOT refreshed after the write, and the assertion is
 // two-sided: the index still answers with the old content (so the staleness is

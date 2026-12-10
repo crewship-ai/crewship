@@ -22,8 +22,7 @@ import (
 
 // ---------------------------------------------------------------------------
 // E0 run identity — docs/prd/WEBHOOKS-AGENT-PARALLELISM-MEMORY-1-0-2026-09-10.md
-// §4, IMPLEMENTATION §7, tests T07 ("Start/cleanup/cancel B during A ... A
-// pokračuje").
+// §4, implementation §7, test T07 covers B's lifecycle while A continues.
 //
 // The defect these cover: every runtime name an agent run owned was derived
 // from the agent SLUG, so two runs of one agent shared all of them —

@@ -9,7 +9,7 @@ import type { SignedOutKind } from "@/lib/signed-out"
 import { cn } from "@/lib/utils"
 
 /**
- * The full-screen states between sessions (#3787, wireframe round 64 Spojení
+ * The full-screen states between sessions (#3787, wireframe round 64 Connection
  * §4): a centred card on the app ground with the sail in its blue tile, a
  * title, one sentence and one action. They replace the login form's warn
  * banner ("Your session expired") and the bare form after Log out, and the

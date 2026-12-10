@@ -122,6 +122,7 @@ The operational surface for OWNER and ADMIN roles: workspace stats, user managem
 | `PATCH` | [/api/v1/admin/memory/config](#patch-api-v1-admin-memory-config) | Partial-merge update of memory configuration |
 | `POST` | [/api/v1/admin/memory/user-model-sync](#post-api-v1-admin-memory-user-model-sync) | Run the operator-model sweep now, with the per-workspace summary |
 | `POST` | [/api/v1/admin/memory/peer-card-sync](#post-api-v1-admin-memory-peer-card-sync) | Run the peer-card sweep now, with the per-workspace summary |
+| `POST` | [/api/v1/admin/attachments/chat-blob-migration](#post-api-v1-admin-attachments-chat-blob-migration) | Copy the workspace's older chat attachments out of the agents' output folders |
 | `GET` | [/api/v1/admin/keeper/requests](#get-api-v1-admin-keeper-requests) | Keeper access-request audit log |
 | `GET` | [/api/v1/admin/keeper/requests/\{requestId\}/events](#get-api-v1-admin-keeper-requests-requestid-events) | Append-only transition history for one request |
 | `GET` | [/api/v1/admin/journal/verify](#get-api-v1-admin-journal-verify) | Verify the audit journal hash-chain (tamper-evidence) |
@@ -4740,3 +4741,64 @@ Licenses are verified using Ed25519 digital signatures:
     Configure the AI-powered security gatekeeper.
   </Card>
 </CardGroup>
+
+## POST /api/v1/admin/attachments/chat-blob-migration
+
+```
+POST /api/v1/admin/attachments/chat-blob-migration
+```
+
+Copies chat attachments uploaded before the attachment store into it. Older chat attachments live in the agent's output folder, which every agent of the crew can read; new ones are stored outside every container and an agent run reads one only through the server. This moves the older ones of the session workspace the same way, a batch at a time, oldest first.
+
+It only copies. The file in the agent's folder stays where it is, so an old message that names that path still finds it; removing those files in bulk is a separate step. Deleting a moved attachment from its chat removes that file too. A row moves only when every check holds:
+
+- its stored path is `<crew>/<agent>/attachments/<chat>/<id>/<file>` for the chat's current agent, with the row's id and file name, so the reference in old messages resolves to the moved row;
+- the file read from the agent's folder has the size and SHA-256 recorded at upload;
+- the copy, read back, has the same SHA-256;
+- the row has not changed since it was read.
+
+Anything else is left as it was and reported with its reason.
+
+**Auth:** ADMIN or OWNER (manage permission) in the session workspace.
+
+**Request:** no body. Query parameters:
+
+| Parameter | Type | Description |
+|-----------|------|-------------|
+| `dry_run` | `boolean?` | Defaults to `true`: read and check every file exactly as a real run would, and write nothing. Pass `false` to copy. |
+| `limit` | `integer?` | Rows examined in this call, 1–500. Default 100. |
+| `after` | `string?` | Start behind this attachment id: the `next_after` of the previous call. Without it the call starts from the oldest row. |
+
+**Response:** `200 OK`.
+
+```json
+{
+  "dry_run": false,
+  "examined": 3,
+  "moved": 2,
+  "would_move": 0,
+  "skipped": { "hash_mismatch": 1 },
+  "remaining": 1,
+  "rows": [{ "id": "att_…", "chat_id": "chat_…", "reason": "hash_mismatch" }],
+  "duration_ms": 412,
+  "next_after": ""
+}
+```
+
+| Field | Description |
+|-------|-------------|
+| `examined` | Output rows looked at in this call. |
+| `moved` / `would_move` | Rows copied and switched, or, on a dry run, that passed every check. |
+| `skipped` | Rows left as they were, by reason: `layout` (an older path form, or a path under another crew or agent name), `agent_gone` (the chat's agent is deleted), `missing` (no file), `hash_mismatch` (the file changed since upload), `too_large`, `bad_digest` (no valid SHA-256 was recorded at upload), `read_failed`, `store_failed`, `blob_verify_failed`, `changed` (the row changed during the call). |
+| `remaining` | Stored output chat rows left in the workspace after this call, skipped ones included. |
+| `rows` | The skipped rows, at most 200. |
+| `next_after` | The last row examined when the batch was full; pass it as `after` to continue behind it. Empty when the call reached the end. |
+
+| Status | Condition |
+|--------|-----------|
+| `200` | The batch ran; per-row failures are in `skipped` and `rows` |
+| `400` | `dry_run` is not `true`/`false`, `limit` is outside 1–500, or `after` names no attachment of the workspace (it was deleted: start again without it) |
+| `401` | No or invalid credentials |
+| `403` | MEMBER, MANAGER or VIEWER role |
+| `500` | The attachment rows could not be read |
+| `503` | The server has no attachment storage configured |
