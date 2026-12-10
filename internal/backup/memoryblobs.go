@@ -40,6 +40,7 @@ import (
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -98,6 +99,15 @@ func personaOnlyMemoryVersionShas(dump *DBDump) map[string]bool {
 		delete(out, sha)
 	}
 	return out
+}
+
+// isPersonaReferencePath reports whether p has the shape the persona
+// editor records: an absolute, clean path to a .memory/PERSONA.md file.
+// A persona row with any other payload_ref is not left pointing at a
+// bundle-chosen path on restore.
+func isPersonaReferencePath(p string) bool {
+	return filepath.IsAbs(p) && filepath.Clean(p) == p &&
+		strings.HasSuffix(filepath.ToSlash(p), "/.memory/PERSONA.md")
 }
 
 // distinctMemoryVersionShas extracts the set of sha256 values referenced
@@ -288,7 +298,7 @@ func rewriteMemoryVersionsPayloadRef(dump *DBDump, blobRoot string) {
 		if personaOnly[sha] {
 			ref, _ := row["payload_ref"].(string)
 			src, _ := row["path"].(string)
-			if ref != "" && ref == src {
+			if ref != "" && ref == src && isPersonaReferencePath(src) {
 				continue
 			}
 		}

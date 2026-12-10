@@ -180,3 +180,22 @@ func TestForceRecoveryKeepsSupersededPersonaVersion(t *testing.T) {
 		t.Fatalf("superseded persona version served content %q", got)
 	}
 }
+
+// Only a row shaped like the persona editor's may stay a reference
+// without content. A persona row naming some other file still fails, so
+// a bundle cannot leave an arbitrary payload_ref behind.
+func TestForceRecoveryRefusesPersonaRowOutsidePersonaPath(t *testing.T) {
+	f := newInstanceFixture(t)
+	other := filepath.Join(f.paths.Output, "notes.txt")
+	body := []byte("not a persona")
+	sum := sha256.Sum256(body)
+	if _, err := f.db.Exec(`INSERT INTO memory_versions (id, workspace_id, path, tier, sha256, bytes, payload_ref)
+		VALUES ('mv9', 'ws_lab', ?, 'persona', ?, ?, ?)`, other, hex.EncodeToString(sum[:]), len(body), other); err != nil {
+		t.Fatal(err)
+	}
+	bundle := f.create(t, true)
+	_, err := backup.RecoverInstance(t.Context(), backup.RecoverOptions{DataDir: t.TempDir(), Force: true, BundlePath: bundle.Path, Identities: []age.Identity{f.identity}})
+	if err == nil || !strings.Contains(err.Error(), "no verified memory object") {
+		t.Fatalf("recover --force with a non-persona payload reference: %v", err)
+	}
+}

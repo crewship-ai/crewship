@@ -78,9 +78,16 @@ func rebaseForceMemoryVersionsCounted(ctx context.Context, db *sql.DB, stageDir,
 		// Persona writers historically recorded the mutable PERSONA.md path.
 		// Recover a version's bytes only when the bundled persona still has
 		// them; otherwise the row stays a reference without content.
+		// Only a row shaped like the persona editor's (payload_ref equal
+		// to a PERSONA.md path) may stay a reference: any other
+		// payload_ref without an object would keep a bundle-chosen file
+		// path in SQLite.
 		outputRel := legacyPersonaEntry(sourcePath, workspace)
+		if !personaRef || outputRel == "" {
+			return 0, fmt.Errorf("no verified memory object for %s", sha)
+		}
 		entry, ok := stores[StoreOutput][outputRel]
-		if !personaRef || outputRel == "" || !ok || entry.SHA256 != sha || entry.Size != size {
+		if !ok || entry.SHA256 != sha || entry.Size != size {
 			referenceOnly[sha] = true
 			continue
 		}
