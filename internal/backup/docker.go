@@ -11,6 +11,7 @@ import (
 	"strings"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/client"
 
@@ -242,7 +243,10 @@ func (m *MobyDockerOps) ContainerExists(ctx context.Context, containerID string)
 	if err == nil {
 		return true, nil
 	}
-	if strings.Contains(err.Error(), "No such container") ||
+	// The typed 404 covers Docker and Podman alike. The text match stays for
+	// clients that lose the type: Docker says "No such container: x", rootless
+	// Podman "no container with name or ID \"x\" found: no such container".
+	if cerrdefs.IsNotFound(err) || strings.Contains(strings.ToLower(err.Error()), "no such container") ||
 		strings.Contains(err.Error(), "not found") {
 		return false, nil
 	}
