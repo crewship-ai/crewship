@@ -1274,16 +1274,41 @@ var startCmd = &cobra.Command{
 						// it never double-enters a run started by THIS
 						// process lifetime.
 						WithResumeCutoff(pipelineBootCutoff)
-					if resumed, interrupted, err := resumeExec.ResumeInterruptedRuns(ctx, logger); err != nil {
-						logger.Warn("pipeline run resume scan failed; falling back to interrupted stamp", "error", err)
-						if n, rerr := runStore.RecoverInterruptedAtBoot(ctx); rerr != nil {
-							logger.Warn("pipeline_runs recovery scan failed", "error", rerr)
-						} else {
-							logger.Info("pipeline runs recovered as interrupted", "interrupted_recovered", n)
+					resumeScan := func() {
+						resumed, interrupted, err := resumeExec.ResumeInterruptedRuns(ctx, logger)
+						switch {
+						case errors.Is(err, pipeline.ErrResumeQueueHeld):
+							// The hold came back between the check below and
+							// the scan; the rows are untouched. Wait again.
+							logger.Warn("pipeline boot resume deferred again: the instance queue hold is set")
+						case err != nil:
+							logger.Warn("pipeline run resume scan failed; falling back to interrupted stamp", "error", err)
+							if n, rerr := runStore.RecoverInterruptedAtBoot(ctx); rerr != nil {
+								logger.Warn("pipeline_runs recovery scan failed", "error", rerr)
+							} else {
+								logger.Info("pipeline runs recovered as interrupted", "interrupted_recovered", n)
+							}
+						default:
+							logger.Info("pipeline boot recovery done (resume-from-step)",
+								"resumed", resumed, "interrupted", interrupted)
 						}
+					}
+					if quiesce.DefaultHolds().Held(quiesce.HoldQueue) {
+						// A recovered instance keeps its queue hold until an
+						// administrator resumes it. Re-entering in-flight runs
+						// would restart agent steps with the source's
+						// credentials, so the scan waits for the resume. The
+						// boot cutoff keeps the later scan away from runs this
+						// process starts in the meantime.
+						logger.Warn("pipeline boot resume deferred: the instance queue hold is set; " +
+							"in-flight runs resume after `crewship holds resume queue`")
+						go func() {
+							if pipeline.WaitQueueHoldReleased(ctx, 0) == nil {
+								resumeScan()
+							}
+						}()
 					} else {
-						logger.Info("pipeline boot recovery done (resume-from-step)",
-							"resumed", resumed, "interrupted", interrupted)
+						resumeScan()
 					}
 				} else {
 					// Resume disabled (env gate) or no runner wired —
