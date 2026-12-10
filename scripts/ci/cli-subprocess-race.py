@@ -63,6 +63,10 @@ def main():
     reports = race_reports(logs)
     if reports:
         print('::error::Race reports from acceptance processes: ' + ', '.join(str(p) for p in reports))
+    (output / 'cli-subprocess-summary.json').write_text(json.dumps({
+        'passed': sorted(set(TESTS) - set(missing)), 'missing': missing,
+        'race_reports': len(reports), 'exit_code': status,
+    }) + '\n')
     return status or bool(missing or reports)
 
 

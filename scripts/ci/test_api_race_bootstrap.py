@@ -33,7 +33,7 @@ class BootstrapEvidence(unittest.TestCase):
                   {'Action': 'pass', 'Package': runner.BOOTSTRAP_PACKAGE, 'Test': runner.BOOTSTRAP_TEST, 'Elapsed': 8},
                   {'Action': 'pass', 'Package': runner.BOOTSTRAP_PACKAGE, 'Elapsed': 10}]
         raw_events = ('\n'.join(map(json.dumps, events)) + '\n').encode()
-        (directory / 'go-test.jsonl').write_bytes(raw_events)
+        (directory / 'execution.jsonl').write_bytes(raw_events)
         receipt = {'version': 1, 'package': runner.BOOTSTRAP_PACKAGE, 'test': runner.BOOTSTRAP_TEST,
                    'source_sha': 'a' * 40, 'run_id': '123', 'run_attempt': '1', 'seconds': 10,
                    'race_gcflags': runner.RACE_GCFLAGS, 'metadata_sha256': digest(raw_metadata),
@@ -45,7 +45,7 @@ class BootstrapEvidence(unittest.TestCase):
         raw_metadata = json.dumps(metadata).encode()
         raw_events = ('\n'.join(map(json.dumps, events)) + '\n').encode()
         (directory / 'template-metadata.json').write_bytes(raw_metadata)
-        (directory / 'go-test.jsonl').write_bytes(raw_events)
+        (directory / 'execution.jsonl').write_bytes(raw_events)
         receipt['metadata_sha256'] = digest(raw_metadata)
         receipt['events_sha256'] = digest(raw_events)
         (directory / 'bootstrap-receipt.json').write_text(json.dumps(receipt))
@@ -85,7 +85,7 @@ class BootstrapEvidence(unittest.TestCase):
                 elif bad == 'race': metadata['race'] = False
                 self.rewrite(directory, metadata, events, receipt)
                 if bad in ('database', 'metadata', 'events'):
-                    name = {'database': 'template.db', 'metadata': 'template-metadata.json', 'events': 'go-test.jsonl'}[bad]
+                    name = {'database': 'template.db', 'metadata': 'template-metadata.json', 'events': 'execution.jsonl'}[bad]
                     with (directory / name).open('ab') as output: output.write(b'corrupt')
                 elif bad == 'symlink':
                     (directory / 'template.db').rename(directory / 'other.db')

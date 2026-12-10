@@ -154,7 +154,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 			// A prior default seed may have installed the base before full was
 			// introduced. Preserve those operator-editable objects on adoption.
 			if len(crews) == 0 {
-				return true, runSeedBase(cmd, client, owner, "", true)
+				return true, runSeedBase(cmd, client, owner, true)
 			}
 			owned := map[string]string{}
 			for _, c := range seeddata.ActiveCrews() {

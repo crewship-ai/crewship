@@ -12,6 +12,20 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WorkflowContracts(unittest.TestCase):
+    def test_live_chat_targets_require_exact_authorized_origins(self):
+        import runpy
+        allowed = runpy.run_path(str(ROOT / 'e2e/chat-rebuild-live.py'))['allowed_origin']
+        hosts = 'first.example, dev.example'
+        for url in ('http://localhost:8110', 'https://127.0.0.1/', 'https://dev.example'):
+            self.assertTrue(allowed(url, hosts), url)
+        for url in ('https://other.example', 'https://dev.example.attacker.invalid',
+                    'http://dev.example', 'https://dev.example:443', 'https://dev.example/path',
+                    'https://user@dev.example', 'https://dev.example?', 'https://dev.example#',
+                    'https://localhost:65536', 'https://localhost\\@dev.example', 'https://dev.example\n'):
+            self.assertFalse(allowed(url, hosts), url)
+        self.assertFalse(allowed('https://dev.example', ''))
+        self.assertFalse(allowed('https://dev.example', '*.example'))
+
     def test_claude_action_keeps_explicit_permissions_and_untrusted_pr_restrictions(self):
         workflow = self.text('claude.yml')
         step = self.step(workflow, 'Run Claude Code')
@@ -68,7 +82,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_throwaway_chat_specs_prove_the_named_spec_executed(self):
         step = (ROOT / '.github/workflows/nightly-e2e.yml').read_text()
-        block = step[step.index('Run isolated chat specs'):step.index('Upload Playwright artifacts')]
+        block = step[step.index('Run isolated chat specs'):step.index('  e2e-harbor2:')]
         # A report left by the previous spec must never count for this one.
         self.assertIn('rm -f playwright-nightly-report.json', block)
         for required in ('.stats.expected > 0', '.stats.skipped == 0', '.stats.unexpected == 0',
@@ -225,7 +239,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertLess(lane.index(name), lane.index('Preserve Pages test evidence'))
         preserve = self.step(lane, 'Preserve Pages test evidence')
         self.assertIn('if: always()', preserve)
-        self.assertIn('path: /tmp/crewship-pages-ci\n', preserve)
+        self.assertIn('path: /tmp/crewship-pages-ci/document-durability-measurements.json\n', preserve)
         runner = (ROOT / 'scripts/ci/document-create-acceptance.py').read_text()
         self.assertIn("EVIDENCE_DIR = Path('/tmp/crewship-pages-ci')", runner)
         # The lane is part of the required CI Result.

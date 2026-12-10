@@ -217,9 +217,6 @@ history, its exact comparison, and the label mechanics:
 
 ## Review before merge
 
-CodeRabbit was retired on 2026-10-02. Its status and comments are no longer a
-merge prerequisite; do not queue or wait for bot reviews.
-
 Review the final diff for behavior, permissions, data lifecycle, error handling
 and compatibility. Record material findings and their resolution in the PR,
 along with the exact checks run and any untested acceptance boundaries. Label
@@ -228,8 +225,6 @@ self-review honestly; it does not constitute an independent review.
 Required CI checks must pass. A skipped or neutral check is not evidence that
 the scenario ran. For behavioral fixes, include a regression test that exercises
 the failure at the affected boundary (CLI/API, restart, Docker or restore).
-Historical bot tooling remains available for old PR investigations only; see
-[the archived process](docs/development/coderabbit-review-process.md).
 
 ## Merge through the queue
 

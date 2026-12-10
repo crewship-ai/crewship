@@ -143,14 +143,6 @@ jobs:
           if test -e "$RUNNER_TEMP/native-publisher-fixture-mounted"; then
             sudo umount /var/lib/docker/containers
           fi
-      - name: Preserve native digest canary evidence including failure
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: always()
-        with:
-          name: native-worker-digest-canary-${{ github.sha }}
-          path: ${{ runner.temp }}/native-release-canary/
-          if-no-files-found: warn
-          retention-days: 30
       - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3

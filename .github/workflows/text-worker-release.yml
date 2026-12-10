@@ -154,6 +154,5 @@ jobs:
           name: text-worker-candidate-${{ github.sha }}
           path: |
             text-worker-candidate.json
-            ${{ runner.temp }}/text-worker-tests.jsonl
           if-no-files-found: error
           retention-days: 30

@@ -7,6 +7,7 @@ export default defineConfig({
   ...base,
   test: {
     ...base.test,
+    silent: true,
     coverage: {
       ...base.test?.coverage,
       thresholds: undefined,

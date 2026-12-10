@@ -85,7 +85,10 @@ This opt-in browser probe uses a real provider and rebuilds the specified test
 crew. Run it in an exclusive window against a disposable instance or an assigned
 dev slot, with a pre-provisioned fixture crew and an agent the test account can
 chat with. Set `E2E_EMAIL` and `E2E_PASSWORD` through the fixture credential
-store before invoking it.
+store before invoking it. Remote runs also require `CREWSHIP_E2E_DEV_HOSTS`, a
+comma-separated list of exact lowercase hostnames for authorized dev slots.
+Remote targets require HTTPS on the default port. With an empty list only
+loopback targets are accepted.
 
 ```bash
 python3 e2e/chat-rebuild-live.py --base-url http://127.0.0.1:8110 \

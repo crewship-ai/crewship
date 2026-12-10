@@ -38,7 +38,7 @@ jobs:
         if: always()
         with:
           name: database-race-${{ github.sha }}-${{ matrix.shard }}
-          path: .ci-results/
+          path: .ci-results/timings.json
           include-hidden-files: true
           retention-days: 14
 

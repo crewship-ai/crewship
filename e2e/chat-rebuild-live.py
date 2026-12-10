@@ -5,16 +5,25 @@ import argparse
 from datetime import datetime
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sys
 import time
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+def allowed_origin(url, configured_hosts):
+    # Match the entire authority before passing the URL to the browser. This
+    # excludes credentials, wildcard hosts, alternate delimiters and paths.
+    if re.fullmatch(r"https?://(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?/?", url):
+        try:
+            return urlsplit(url).port != 0
+        except ValueError:
+            return False
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    match = re.fullmatch(rf"https://({label}(?:\.{label})*)/?", url)
+    return bool(match and match[1] in {host.strip() for host in configured_hosts.split(",")})
 
-
-DEV_HOSTS = {f"crewship-dev{n}.unifylab.cz" for n in (1, 2, 3)}
 BUSY_BUILD = {"pending", "running"}
 CHAT_SOCKET = "/ws"
 
@@ -59,6 +68,8 @@ def wait_for(page, seconds, description, probe):
 
 
 def verify_reopened_thread(page, first_question, first_answer, second_question, second_answer):
+    from playwright.sync_api import expect
+
     thread = page.get_by_test_id("v5-thread")
     expect(thread).to_be_visible(timeout=30_000)
     users = thread.locator('[data-role="user"]')
@@ -76,6 +87,8 @@ def verify_reopened_thread(page, first_question, first_answer, second_question, 
 
 
 def run(browser, options, report):
+    from playwright.sync_api import expect
+
     base_url, workspace = options.base_url, options.workspace
     crew = quote(options.crew, safe="")
     session_suffix = secrets.token_hex(4).upper()
@@ -245,6 +258,8 @@ def run(browser, options, report):
 
 
 def main():
+    from playwright.sync_api import sync_playwright
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", type=str, required=True)
     parser.add_argument("--workspace", required=True, help="Workspace ID of the dedicated test fixture")
@@ -253,13 +268,9 @@ def main():
     parser.add_argument("--report", type=Path, required=True, help="Path for a timing-only JSON receipt")
     parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed for build and answer completion")
     options = parser.parse_args()
-    base = urlsplit(options.base_url)
-    if (
-        base.path not in ("", "/") or base.query or base.fragment or base.username
-        or not ((base.scheme == "https" and base.hostname in DEV_HOSTS and base.port is None)
-                or (base.scheme in {"http", "https"} and base.hostname in {"127.0.0.1", "localhost"}))
-    ):
+    if not allowed_origin(options.base_url, os.environ.get("CREWSHIP_E2E_DEV_HOSTS", "")):
         parser.error("--base-url must name a Crewship dev slot or a local disposable instance")
+    base = urlsplit(options.base_url)
     options.base_url = options.base_url.rstrip("/")
     if not os.environ.get("E2E_EMAIL") or not os.environ.get("E2E_PASSWORD"):
         parser.error("E2E_EMAIL and E2E_PASSWORD must name an authorized fixture account")

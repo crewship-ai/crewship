@@ -75,7 +75,7 @@ Configuration files are discoverable entrypoints, not orphaned source code.
 | `vitest.config.ts`, `vitest.setup.ts`, `playwright*.ts`, `.gremlins.yaml` | Unit, browser and mutation-test configuration |
 | `.gitleaks.toml`, `.gitleaksignore` | Secret scanning rules and reviewed historical exceptions |
 | `sentry.*.config.ts` | Error-reporting SDK integration |
-| `.coderabbit.yaml`, `.mailmap` | Historical CodeRabbit configuration (automatic reviews disabled) and contributor identity normalization |
+| `.mailmap` | Contributor identity normalization |
 | `.gitignore`, `.dockerignore`, `.env.example` | Local/build exclusions and documented environment settings |
 | `Makefile`, `dev.sh`, `dev-server.mjs` | Build and development entrypoints |
 
@@ -88,3 +88,20 @@ Generated exports, coverage, browser reports, local databases and dependency
 directories are working output. Keep them ignored; do not move them into
 documentation. Preserve the tracked `web/out/.placeholder.html` even after a
 frontend build; see [the embed contract](web-out-embed.md).
+
+## CI outputs and tracked fixtures
+
+The public index contains no `*.log` or rotated log files. The JSONL seed sheets,
+orchestrator reconnect and CLI transcript fixtures, and source files in the logs
+UI are reproducible inputs. Keep generated browser state, traces, captures,
+screenshots, server logs and raw Go test events in the working environment.
+
+GitHub workflows exchange named build inputs and outputs (including the synthetic
+API race template), release packages, signatures, SBOMs and image archives.
+Other intentional uploads include coverage merge inputs from passing Vitest
+shards, LCOV, SARIF, timing and execution receipts, dependency and fixture
+manifests, fuzz corpus inputs and opt-in synthetic profiler output. Browser
+assertions, race checks and canaries still run in their jobs. The hosting
+service retains its own job transcript. The public repository has no active
+GitLab artifact pipeline. Operators of external pipelines must configure their
+own artifact paths.
