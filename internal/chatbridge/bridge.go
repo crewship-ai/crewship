@@ -347,6 +347,10 @@ type Bridge struct {
 	keyRetries           map[string]int
 	stagedUploads        StagedUploadDeliverer
 	credentialWake       chan struct{}
+
+	// ledger: the work ledger's admission check for chat turns and the
+	// chats waiting for its capacity (ledger_admission.go).
+	ledger ledgerGate
 }
 
 // SetPageChatContextResolver enables server-verified Page references in chat.
@@ -1413,7 +1417,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// is released too (via the defer already registered) so a bounce here
 	// leaves the SAME no-trace guarantee bridge.go documents for the
 	// per-chat case.
-	if !b.agentRunLock.TryStart(info.AgentID) {
+	// A webhook, schedule or other ledger run can hold the agent without
+	// the lock: ask the ledger first, so a turn it cannot admit waits like
+	// one that met a busy agent instead of being saved and refused at
+	// CreateRun (ledger_admission.go).
+	if (usesHostChatAdmission(ctx, info) && !b.ledgerAdmitsChat(ctx, info.AgentID, chatID)) || !b.agentRunLock.TryStart(info.AgentID) {
 		if rerun != nil {
 			return rerunRefusal(ws.RerunAgentBusy, "The agent is busy with another run. Try again once it is free.", rerun.revision)
 		}
@@ -1982,7 +1990,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	ctx = runauthority.WithTriggerMessage(ctx, triggerMessageID)
 	ctx = chataudience.WithReceipt(ctx, info.HumanAuthority)
-	if info.HumanAuthority != nil && runauthority.OriginIDFromContext(ctx) == "" {
+	if usesHostChatAdmission(ctx, info) {
 		ctx = WithHostChatWorkAdmission(ctx)
 	}
 	if msgOpt.HumanResume && msgOpt.NetworkContinuation && msgOpt.UserMessagePersisted {
@@ -2000,12 +2008,24 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			return fmt.Errorf("create durable run: %w", err)
 		}
 		if errors.Is(err, ErrChatCapacityUnavailable) {
-			streamFn(ws.ChatEvent{Type: "error", Content: "The agent is busy: it is still finishing or recovering a previous turn. Try again shortly.", Metadata: map[string]any{"code": ChatCapacityUnavailableCode}})
-			return fmt.Errorf("create durable run: %w", err)
+			// The ledger gave the slot to other work after the admission
+			// check above, while the turn was being saved. The saved
+			// message is kept as not run ("Send again"), never left
+			// without an answer, and the chat waits in the mailbox so the
+			// rest of its queue starts once the slot frees.
+			b.waitInMailbox(info.AgentID, chatID)
+			turn.mailboxAgent = info.AgentID
+			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
+			if errors.Is(refusal, ErrArtifactConsentStale) {
+				return refusal
+			}
+			streamFn(ws.ChatEvent{Type: "error", Content: "The agent is busy with other work, so this message did not run. Send it again once the agent is free.", Metadata: withNotRun(map[string]any{"code": ChatCapacityUnavailableCode}, kept)})
+			return refusal
 		}
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to start a durable run"})
 		return fmt.Errorf("create durable run: %w", err)
 	}
+	b.ledgerTurnStarted(info.AgentID, chatID)
 	// Put the run on the context so every journal entry emitted beneath it
 	// inherits trace_id = runID. The orchestrator's JournalEntry has no
 	// TraceID field of its own — it reads the id from here — so without this

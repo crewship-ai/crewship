@@ -519,6 +519,19 @@ func (s *Store) MailboxChats(ctx context.Context, agentID string, limit int) ([]
 	return chats, rows.Err()
 }
 
+// WaitsForAgent reports whether chatID still has a queued or starting item
+// that waits for agentID.
+func (s *Store) WaitsForAgent(ctx context.Context, chatID, agentID string) (bool, error) {
+	if chatID == "" || agentID == "" {
+		return false, nil
+	}
+	var n int
+	if err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ? AND agent_id = ? AND state IN ('queued', 'starting')`, chatID, agentID).Scan(&n); err != nil {
+		return false, fmt.Errorf("check chat waits for agent: %w", err)
+	}
+	return n > 0, nil
+}
+
 // MailboxAgents lists the agents some queued item waits for.
 func (s *Store) MailboxAgents(ctx context.Context) ([]string, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT agent_id FROM chat_queued_messages WHERE agent_id <> '' AND state = 'queued' ORDER BY agent_id`)

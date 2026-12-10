@@ -120,7 +120,10 @@ func (b *Bridge) claimMailboxItem(agentID string) (chatqueue.Item, bool) {
 		return chatqueue.Item{}, false
 	}
 	for _, chatID := range chats {
-		if b.runInFlight(chatID) {
+		// A chat the work ledger cannot admit now (a webhook, schedule or
+		// other ledger run holds the agent or the server's places) is not
+		// claimed: the ledger wakes the mailbox when that attempt ends.
+		if b.runInFlight(chatID) || !b.ledgerAdmitsChat(ctx, agentID, chatID) {
 			continue
 		}
 		item, ok, err := b.queue.ClaimNext(ctx, chatID)

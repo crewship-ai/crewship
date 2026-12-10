@@ -233,3 +233,38 @@ func TestStore_EnqueueDedupesClientMessageID(t *testing.T) {
 		t.Fatalf("oversized id: %v", err)
 	}
 }
+
+// WaitsForAgent sees a chat's queued and starting items marked for the
+// agent, and stops once none is left (the ledger's chat demand uses it).
+func TestStore_WaitsForAgent(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	it, err := s.Enqueue(ctx, "chat", "alice", "q", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if waits, _ := s.WaitsForAgent(ctx, "chat", "agent"); waits {
+		t.Fatal("an unmarked chat waits for the agent")
+	}
+	if err := s.MarkAgentWait(ctx, "chat", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if waits, err := s.WaitsForAgent(ctx, "chat", "agent"); err != nil || !waits {
+		t.Fatalf("marked chat: %v %v, want waiting", waits, err)
+	}
+	if waits, _ := s.WaitsForAgent(ctx, "chat", "other-agent"); waits {
+		t.Fatal("the chat waits for another agent")
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "chat"); !ok {
+		t.Fatal("claim")
+	}
+	if waits, _ := s.WaitsForAgent(ctx, "chat", "agent"); !waits {
+		t.Fatal("a starting item stopped waiting")
+	}
+	if err := s.Delete(ctx, "chat", it.ID); err != nil {
+		t.Fatal(err)
+	}
+	if waits, _ := s.WaitsForAgent(ctx, "chat", "agent"); waits {
+		t.Fatal("a drained chat still waits")
+	}
+}

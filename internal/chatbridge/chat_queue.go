@@ -400,7 +400,9 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 // afterQueuedTurn is called once a turn that owned the run slot returned.
 // Success continues the queue; a Stop or any failure pauses it.
 func (b *Bridge) afterQueuedTurn(chatID string, runErr error) {
-	if b.queue == nil || errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) {
+	// A ledger capacity refusal is the agent being busy, not a failure of
+	// this chat: the rest of the queue waits in the mailbox for the slot.
+	if b.queue == nil || errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(runErr, ErrChatCapacityUnavailable) {
 		return
 	}
 	if runErr != nil {
@@ -489,7 +491,7 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string) {
 		// does not: the items behind it stay queued and run after it
 		// (chatqueue.ClaimNext holds them), and other chats go on.
 		var notRun *ws.MessageNotRun
-		if errors.As(err, &notRun) {
+		if errors.As(err, &notRun) && !errors.Is(err, ErrChatCapacityUnavailable) {
 			if notRun.Code == notRunCredentialCode {
 				if held, _ := b.queue.HeldByCredentialWait(ctx, item.ChatID); held {
 					b.broadcastQueue(item.ChatID)
