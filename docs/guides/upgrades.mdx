@@ -131,10 +131,10 @@ applied: a migration numbered below it (one that reached this build later
 than its neighbours) and post-deploy migrations count too. For such an
 upgrade the snapshot's `v<from>` and `v<to>` can be the same number.
 
-Until that start has run, diagnostic commands that open the database file
-directly (`crewship doctor`, telemetry and diagnostics) refuse a database with
-pending migrations and tell you to run `crewship start` first. `crewship
-doctor` reports the gap as `vX (CLI expects vY); N migration(s) pending`, and
+Until that start has run, commands that open the database file directly to
+write to it (such as `crewship telemetry`) refuse a database with pending
+migrations and tell you to run `crewship start` first; they never apply the
+migrations themselves. `crewship doctor` only reads, and reports the gap as `vX (CLI expects vY); N migration(s) pending`, and
 lists any applied migration this CLI does not know as "newer than CLI knows
 about".
 

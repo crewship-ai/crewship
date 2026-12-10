@@ -1750,8 +1750,9 @@ webhooks and queued work **held**. Check the restored server, then resume each.
 While `queue` is held, queued assignments are not dispatched, missions in
 progress are not re-attached and dispatch nothing, and in-flight pipeline runs
 are not resumed. After the resume, missions and pipeline runs continue within
-about 5 seconds and queued assignments on the next stuck-queue sweep, up to
-about 5 minutes later. Nothing is dropped.
+about 5 seconds and queued assignments on the next stuck-queue sweep (every
+minute, for assignments queued at least 10 minutes earlier). Nothing is
+dropped.
 
 ```bash
 crewship admin instance holds list

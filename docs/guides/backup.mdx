@@ -387,8 +387,8 @@ output lists attachment counts, a **Not restored** list and one line per
 environment, including the settings not carried over for safety.
 
 A restore is `partial` when anything in the bundle did not come back: crew
-files were not landed (every `--as-workspace` / `--as-crew` fork until
-`--files-only` runs), a credential's security level was clamped, columns were
+files were not landed (a `--as-workspace` / `--as-crew` fork of a bundle
+with crew files, until `--files-only` runs), a credential's security level was clamped, columns were
 dropped, payload row counts do not match the manifest, fewer rows landed than
 recorded, attachments are missing or conflict, the `incomplete` list is not
 empty, or an environment was not restored.
@@ -401,7 +401,8 @@ empty, or an environment was not restored.
 | `2`–`8` | The request itself failed (validation, not found, permission, conflict, server or connection error), as for every CLI command |
 
 So a script can tell "restored, with gaps to review" apart from "did not
-restore". A forked restore exits `10` until its `--files-only` step has run.
+restore". A forked restore of a bundle with crew files exits `10` until its
+`--files-only` step has run.
 With `-f json`, `-f yaml` or `-f ndjson` the server's whole response goes to
 stdout (`result`, `report_id`, `incomplete`, `attachments_restored`,
 `attachments_already_present`, `attachments_missing`,
@@ -1355,7 +1356,8 @@ source's credentials, from boot until it is resumed:
 
 Nothing is dropped. After `holds resume queue`, missions re-attach and
 pipeline runs resume within about 5 seconds, and held assignments drain on the
-next stuck-queue sweep, up to about 5 minutes later. One limit: a mission
+next stuck-queue sweep, which runs every minute and picks up assignments that
+have been queued for at least 10 minutes. One limit: a mission
 started by hand through the API while the hold is set waits, but its 2-hour
 mission timeout keeps counting.
 

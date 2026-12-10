@@ -355,7 +355,7 @@ per environment, including settings not carried over for safety. With
 | Exit code | Meaning |
 |---|---|
 | `0` | The restore is `ok` (or the server is too old to classify it). |
-| `10` | The restore is `partial`: it finished, and something in the bundle did not come back. Every `--as-workspace` / `--as-crew` fork exits `10` until `--files-only` lands its crew files. |
+| `10` | The restore is `partial`: it finished, and something in the bundle did not come back. A `--as-workspace` / `--as-crew` fork of a bundle with crew files exits `10` until `--files-only` lands them. |
 | `1` | The restore `failed`. |
 | `2`–`8` | The request failed before a result: validation (`2`), not found (`3`), permission (`4`), conflict (`5`), rate limit (`6`), server error (`7`), connection (`8`). |
 
