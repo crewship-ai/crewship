@@ -241,6 +241,8 @@ CREATE TABLE IF NOT EXISTS memory_versions (
 );`); err != nil {
 		t.Fatalf("v90 schema: %v", err)
 	}
+	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
+		"20260910205604_memory_mutation_ledger.sql")
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	blobRoot := filepath.Join(outputDir, "versions")

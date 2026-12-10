@@ -74,3 +74,19 @@ func TestMemoryContext_ExcludesVolatileNudgeAndCost(t *testing.T) {
 		t.Errorf("buildCostAwarenessBlock should still produce a block for the user turn, got %q", cost)
 	}
 }
+
+// The guaranteed memory profile (study §6.4) only holds when every write goes
+// through the memory tool, which carries the revision check. A nudge telling
+// the agent to edit ~/.memory/AGENT.md directly invited a write that bypasses
+// it and then reads back as drift (memory_conflict) on the next contract write.
+func TestBuildNudgeBlock_PointsAtMemoryToolNotTheFile(t *testing.T) {
+	o := New(mockContainerForMemory(nil), newMemState(), slog.Default())
+	o.SetMemoryMetrics(highMetrics{})
+	nudge := o.buildNudgeBlock(context.Background(), AgentRunRequest{AgentID: "ag1", WorkspaceID: "ws1"})
+	if !strings.Contains(nudge, "memory.write") {
+		t.Errorf("nudge must direct the agent to the memory.write tool, got %q", nudge)
+	}
+	if strings.Contains(nudge, "~/.memory") {
+		t.Errorf("nudge must not point the agent at the memory file path, got %q", nudge)
+	}
+}
