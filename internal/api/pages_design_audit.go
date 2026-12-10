@@ -139,6 +139,24 @@ func (h *PageHandler) acknowledgeWorkspaceAdminArtifactAudit(ctx context.Context
 	return nil
 }
 
+// designAdminAuditCheckpoint returns a function that restores the request's
+// receipt to its state now. Call it after rolling back a transaction that will
+// run again: its receipt row is gone and must be recorded anew.
+func designAdminAuditCheckpoint(r *http.Request) func() {
+	scope, ok := r.Context().Value(designAdminAuditKey{}).(*designAdminAuditScope)
+	if !ok {
+		return func() {}
+	}
+	scope.mu.Lock()
+	defer scope.mu.Unlock()
+	action, chain, notify := scope.action, scope.chain, scope.notify
+	return func() {
+		scope.mu.Lock()
+		defer scope.mu.Unlock()
+		scope.action, scope.chain, scope.notify = action, chain, notify
+	}
+}
+
 // Call only after the transaction owning this request's receipt committed.
 // Repeated websocket permission probes publish the admission receipt once.
 func notifyDesignAdminAudit(r *http.Request) {

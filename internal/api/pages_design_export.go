@@ -120,7 +120,11 @@ func (h *PageHandler) ExportDesign(w http.ResponseWriter, r *http.Request) {
 	var output []byte
 	var version int64
 	var slug string
-	err := h.designTx(r, k, false, func(ctx context.Context, tx *sql.Tx, _ string) error {
+	// One engine run per Design at a time, and no new version during it.
+	room := h.designRoom(k)
+	room.mu.Lock()
+	readAuth := func() artifacts.VersionAuthorize { return h.designAuthority(r, k, false) }
+	err := h.designWorkTx(r, k, readAuth, func(ctx context.Context, tx *sql.Tx, _ string, work *designWork) error {
 		if paramErr != nil {
 			return paramErr
 		}
@@ -140,13 +144,17 @@ func (h *PageHandler) ExportDesign(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
-		result, e := designRun(ctx, design.Request{State: state})
-		if e != nil {
-			return e
-		}
-		output, e = design.RenderHTML(design.ExportInput{Name: name, Version: version, Nodes: result.Nodes, Order: result.Order}, designExportMaxBytes)
-		return e
+		selected := version
+		return work.need(ctx, tx, k, fmt.Sprintf("%d/%q/%s", selected, name, state), func(ctx context.Context) error {
+			result, err := designRun(ctx, design.Request{State: state})
+			if err != nil {
+				return err
+			}
+			output, err = design.RenderHTML(design.ExportInput{Name: name, Version: selected, Nodes: result.Nodes, Order: result.Order}, designExportMaxBytes)
+			return err
+		})
 	})
+	room.mu.Unlock()
 	if errors.Is(err, errDesignExportRequest) {
 		replyError(w, 400, "invalid Design export request: use format=html and an optional positive version")
 		return

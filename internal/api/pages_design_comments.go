@@ -153,7 +153,9 @@ func (h *PageHandler) CreateDesignComment(w http.ResponseWriter, r *http.Request
 	room := h.designRoom(k)
 	room.mu.Lock()
 	defer room.mu.Unlock()
-	err := h.designAuthorizedTx(r, k, h.designCommentAuthority(r, k), func(ctx context.Context, tx *sql.Tx, actor string) error {
+	var result design.Result
+	commentAuth := func() artifacts.VersionAuthorize { return h.designCommentAuthority(r, k) }
+	err := h.designWorkTx(r, k, commentAuth, func(ctx context.Context, tx *sql.Tx, actor string, work *designWork) error {
 		var latest, shared int64
 		if e := tx.QueryRowContext(ctx, `SELECT latest_version,shared_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&latest, &shared); e != nil {
 			return e
@@ -186,8 +188,10 @@ func (h *PageHandler) CreateDesignComment(w http.ResponseWriter, r *http.Request
 				return e
 			}
 		}
-		result, e := designRun(ctx, design.Request{State: state})
-		if e != nil {
+		if e := work.need(ctx, tx, k, string(state), func(ctx context.Context) (err error) {
+			result, err = designRun(ctx, design.Request{State: state})
+			return err
+		}); e != nil {
 			return e
 		}
 		matches := false
@@ -211,7 +215,7 @@ func (h *PageHandler) CreateDesignComment(w http.ResponseWriter, r *http.Request
 			out.TaskID = generateCUID()
 			out.Status = "pending"
 		}
-		_, e = tx.ExecContext(ctx, `INSERT INTO artifact_project_comments(id,workspace_id,page_id,version,path,selector,quote,text,author,task_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, out.ID, k.WorkspaceID, k.PageID, p.Version, p.Path, p.Selector, p.Quote, p.Text, actor, nullIfEmpty(out.TaskID), out.CreatedAt)
+		_, e := tx.ExecContext(ctx, `INSERT INTO artifact_project_comments(id,workspace_id,page_id,version,path,selector,quote,text,author,task_id,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`, out.ID, k.WorkspaceID, k.PageID, p.Version, p.Path, p.Selector, p.Quote, p.Text, actor, nullIfEmpty(out.TaskID), out.CreatedAt)
 		if e != nil {
 			return e
 		}
