@@ -36,7 +36,8 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		return err
 	}
 
-	if err := applyRegistry(ctx, db, migrations, logger); err != nil {
+	applied, err := applyRegistryCount(ctx, db, migrations, logger)
+	if err != nil {
 		return err
 	}
 
@@ -51,11 +52,18 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	// PRAGMA optimize — the normally-recommended cheaper alternative — was
 	// tried first but produces coarser sampled estimates on this driver
 	// (modernc.org/sqlite) that were NOT precise enough to flip the plan in
-	// the same test; plain ANALYZE was required. Runs once per process
-	// startup (Migrate is called once at boot), which is an acceptable
-	// cost for a self-hosted SQLite instance.
-	if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
-		logger.Warn("post-migration ANALYZE failed", "error", err)
+	// the same test; plain ANALYZE was required.
+	//
+	// It runs only on a boot that applied a foreground migration. A full
+	// ANALYZE reads every index and holds the writer lock before the server
+	// serves, so on a large database a plain restart would pay that cost
+	// for nothing: sqlite_stat1 persists between boots. Post-deploy
+	// migrations are batched backfills and create no indexes; one that did
+	// would need to ANALYZE its index when it completes.
+	if applied > 0 {
+		if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
+			logger.Warn("post-migration ANALYZE failed", "error", err)
+		}
 	}
 
 	return nil
@@ -173,6 +181,13 @@ func MigrateBefore(ctx context.Context, db *sql.DB, logger *slog.Logger, name st
 //
 // The caller owns the _migrations table, the version-skew guard and ANALYZE.
 func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *slog.Logger) error {
+	_, err := applyRegistryCount(ctx, db, regs, logger)
+	return err
+}
+
+// applyRegistryCount is applyRegistry that also reports how many foreground
+// migrations it applied, so Migrate can skip ANALYZE when none ran.
+func applyRegistryCount(ctx context.Context, db *sql.DB, regs []migration, logger *slog.Logger) (int, error) {
 	runStart := time.Now()
 	applied, deferred := 0, 0
 	slowestName, slowestVersion := "", 0
@@ -192,7 +207,7 @@ func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *sl
 				// needs to renumber; an operator whose server will not boot
 				// needs a way out, and the pre-migration snapshot is not one
 				// (it carries the same ledger). Name both.
-				return fmt.Errorf(
+				return applied, fmt.Errorf(
 					"migration version %d collision: database has %q applied, code expects %q. "+
 						"If you are adding a migration, give it a timestamp version "+
 						"(date -u +%%Y%%m%%d%%H%%M%%S) instead of reusing this number. "+
@@ -205,7 +220,7 @@ func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *sl
 			continue
 		}
 		if !errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("check migration %d (%s): %w", m.version, m.name, err)
+			return applied, fmt.Errorf("check migration %d (%s): %w", m.version, m.name, err)
 		}
 
 		// Deferred to the background runner, which batches it while the
@@ -238,11 +253,11 @@ func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *sl
 		// migration MUST be idempotent.
 		if m.fnNoTx != nil {
 			if err := m.fnNoTx(ctx, db, logger); err != nil {
-				return fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
+				return applied, fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
 			}
 			if _, err := db.ExecContext(ctx,
 				"INSERT INTO _migrations (version, name) VALUES (?, ?)", m.version, m.name); err != nil {
-				return fmt.Errorf("record migration %d (%s): %w", m.version, m.name, err)
+				return applied, fmt.Errorf("record migration %d (%s): %w", m.version, m.name, err)
 			}
 			record()
 			continue
@@ -250,7 +265,7 @@ func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *sl
 
 		tx, err := db.BeginTx(ctx, nil)
 		if err != nil {
-			return fmt.Errorf("begin migration %d (%s): %w", m.version, m.name, err)
+			return applied, fmt.Errorf("begin migration %d (%s): %w", m.version, m.name, err)
 		}
 
 		// rollback attempts to undo the migration's tx and surfaces any
@@ -270,22 +285,22 @@ func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *sl
 		if m.fn != nil {
 			if err := m.fn(ctx, tx, logger); err != nil {
 				rollback()
-				return fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
+				return applied, fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
 			}
 		} else {
 			if _, err := tx.ExecContext(ctx, m.sql); err != nil {
 				rollback()
-				return fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
+				return applied, fmt.Errorf("migration %d (%s): %w", m.version, m.name, err)
 			}
 		}
 
 		if _, err := tx.ExecContext(ctx, "INSERT INTO _migrations (version, name) VALUES (?, ?)", m.version, m.name); err != nil {
 			rollback()
-			return fmt.Errorf("record migration %d (%s): %w", m.version, m.name, err)
+			return applied, fmt.Errorf("record migration %d (%s): %w", m.version, m.name, err)
 		}
 
 		if err := tx.Commit(); err != nil {
-			return fmt.Errorf("commit migration %d (%s): %w", m.version, m.name, err)
+			return applied, fmt.Errorf("commit migration %d (%s): %w", m.version, m.name, err)
 		}
 		record()
 	}
@@ -304,7 +319,7 @@ func applyRegistry(ctx context.Context, db *sql.DB, regs []migration, logger *sl
 			"slowest_version", slowestVersion,
 			"slowest_duration", slowest.Round(time.Millisecond))
 	}
-	return nil
+	return applied, nil
 }
 
 // MaxKnownMigrationVersion is the highest schema version this binary can
