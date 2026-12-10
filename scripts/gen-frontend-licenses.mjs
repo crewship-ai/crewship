@@ -32,6 +32,12 @@ const pnpmDir = "node_modules/.pnpm";
 // Adding an entry requires citing where the declaration is observable and a
 // review note; versions not listed here fail hard.
 const EXCEPTIONS = {
+  // Third December dependency batch (2026-12-10): exact registry tarballs
+  // fetched, SHA-512 matched to pnpm-lock.yaml. provider-utils ships a nested
+  // third-party license only; the rolldown bindings ship none.
+  "@ai-sdk/provider-utils@5.0.91": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.91.tgz",
+  "@rolldown/binding-linux-x64-gnu@1.4.0": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.4.0.tgz",
+  "@rolldown/binding-linux-x64-musl@1.4.0": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-x64-musl/-/binding-linux-x64-musl-1.4.0.tgz",
   // The exact locked tarball contains a nested third-party license only.
   "@ai-sdk/provider-utils@5.0.88": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.88.tgz",
   // Combined dependency bump (2026-12-02): exact registry tarballs fetched,
