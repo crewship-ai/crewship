@@ -1087,27 +1087,19 @@ func statusForBackupError(err error) int {
 	}
 }
 
-// resolveCrewContainerName returns the slug→container-name function
-// the backup runner should use. Prefers the injected mapping (set by
-// the router from the active ContainerProvider, so multi-instance
-// prefixes like "crewship-3-team-" are honored), falls back to the
-// default "crewship-team-" prefix only when no provider is wired —
-// keeps unit tests + early-init code paths building without forcing
-// every test to construct a provider stub.
-// backupActorRole is the role a backup or restore acts with: the caller's
-// workspace role, or ADMIN for an instance administrator who is not a
-// member of the workspace (the backup runner requires OWNER or ADMIN, and a
-// restore into a new workspace grants the restoring admin this role there).
 // restoreCallerIsInstanceAdmin reports whether the caller administers the
 // whole instance, not only the workspace in context. The router marks an
 // instance admin who is not a member of the workspace (ctxInstanceAdmin);
 // one who is also a member arrives with only their workspace role, so the
-// users row is consulted as well.
+// users row is consulted as well. That lookup counts only for a session or
+// a token that carries the instance:admin scope, as the instance gate
+// requires, so a workspace-scoped CLI token of an instance admin keeps its
+// workspace role here.
 func (h *BackupHandler) restoreCallerIsInstanceAdmin(ctx context.Context, user *AuthUser) (bool, error) {
 	if ok, _ := ctx.Value(ctxInstanceAdmin).(bool); ok {
 		return true, nil
 	}
-	if user == nil || h.db == nil {
+	if user == nil || h.db == nil || !canScope(ctx, scopeInstanceAdmin) {
 		return false, nil
 	}
 	ok, _, err := instanceAdminStatus(ctx, h.db, user.ID, user.Email)
@@ -1117,6 +1109,10 @@ func (h *BackupHandler) restoreCallerIsInstanceAdmin(ctx context.Context, user *
 	return ok, nil
 }
 
+// backupActorRole is the role a backup or restore acts with: the caller's
+// workspace role, or ADMIN for an instance administrator who is not a
+// member of the workspace (the backup runner requires OWNER or ADMIN, and a
+// restore into a new workspace grants the restoring admin this role there).
 func backupActorRole(ctx context.Context) string {
 	role := RoleFromContext(ctx)
 	if !backup.IsAdminRole(role) && canAdministerInstance(ctx) {
@@ -1125,6 +1121,13 @@ func backupActorRole(ctx context.Context) string {
 	return role
 }
 
+// resolveCrewContainerName returns the slug→container-name function
+// the backup runner should use. Prefers the injected mapping (set by
+// the router from the active ContainerProvider, so multi-instance
+// prefixes like "crewship-3-team-" are honored), falls back to the
+// default "crewship-team-" prefix only when no provider is wired —
+// keeps unit tests + early-init code paths building without forcing
+// every test to construct a provider stub.
 func (h *BackupHandler) resolveCrewContainerName() func(id, slug string) string {
 	if h.crewContainerName != nil {
 		return h.crewContainerName

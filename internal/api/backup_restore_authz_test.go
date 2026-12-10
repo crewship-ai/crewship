@@ -10,6 +10,7 @@ import (
 	"bytes"
 	"context"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -71,6 +72,18 @@ func TestRestore_ReplaceRequiresOwner(t *testing.T) {
 		rr := covRestorePost(t, h, userID, wsID, "ADMIN", `{"path":"`+path+`","replace":true,"dry_run":true}`)
 		if rr.Code == http.StatusForbidden || strings.Contains(rr.Body.String(), replaceDeniedMsg) {
 			t.Fatalf("instance admin replace was refused; status=%d body=%s", rr.Code, rr.Body.String())
+		}
+
+		// The same instance admin through a CLI token without the
+		// instance:admin scope keeps only the workspace ADMIN role.
+		req := httptest.NewRequest("POST", "/api/v1/admin/backups/restore",
+			strings.NewReader(`{"path":"`+path+`","replace":true,"dry_run":true}`))
+		req = withWorkspaceUser(req, userID, wsID, "ADMIN")
+		req = req.WithContext(context.WithValue(req.Context(), ctxTokenScopes, stringSet{"workspace:admin": {}}))
+		scoped := httptest.NewRecorder()
+		h.Restore(scoped, req)
+		if scoped.Code != http.StatusForbidden || !strings.Contains(scoped.Body.String(), replaceDeniedMsg) {
+			t.Fatalf("workspace-scoped token of an instance admin: status=%d body=%s, want 403 naming the replace rule", scoped.Code, scoped.Body.String())
 		}
 	})
 }
