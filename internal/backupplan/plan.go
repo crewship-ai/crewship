@@ -357,7 +357,7 @@ func (r DBRecipients) Resolve(ctx context.Context, ids []string) ([]age.Recipien
 				return nil, nil, fmt.Errorf("unknown recipient %q (give an age1… public key or a recipient id)", id)
 			}
 		}
-		rec, err := age.ParseX25519Recipient(strings.TrimSpace(key))
+		rec, err := backup.ParseRecipient(key)
 		if err != nil {
 			return nil, nil, fmt.Errorf("recipient %q is not a valid age public key: %v", id, err)
 		}

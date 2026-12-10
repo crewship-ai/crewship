@@ -220,7 +220,7 @@ func (req bundleKeyRequest) parseKey() ([]age.Identity, string, error) {
 	if req.Identity != "" {
 		ids, err := age.ParseIdentities(strings.NewReader(req.Identity))
 		if err != nil {
-			return nil, "", errors.New("identity is not an age secret key (AGE-SECRET-KEY-1…)")
+			return nil, "", errors.New("identity is not an age secret key (AGE-SECRET-KEY-1… or AGE-SECRET-KEY-PQ-1…)")
 		}
 		return ids, "", nil
 	}

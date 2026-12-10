@@ -256,9 +256,9 @@ func (h *BackupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if trimmedRecipient != "" {
 		// age public keys are bech32, so trimming-then-parsing is
 		// safe and saves a "spurious whitespace" failure mode.
-		rec, err := age.ParseX25519Recipient(trimmedRecipient)
+		rec, err := backup.ParseRecipient(trimmedRecipient)
 		if err != nil {
-			replyError(w, http.StatusBadRequest, "invalid age1 recipient: "+err.Error())
+			replyError(w, http.StatusBadRequest, "invalid age recipient: "+err.Error())
 			return
 		}
 		recipients = []age.Recipient{rec}
@@ -380,8 +380,9 @@ type restoreRequest struct {
 	RecoverServices bool   `json:"recover_services,omitempty" yaml:"recover_services,omitempty"`
 	Path            string `json:"path"`
 	Passphrase      string `json:"passphrase,omitempty"`
-	// Identity is one age X25519 secret key (the "AGE-SECRET-KEY-1…"
-	// string the admin printed at create-with-recipient time). When
+	// Identity is one age secret key, X25519 ("AGE-SECRET-KEY-1…") or
+	// post-quantum ("AGE-SECRET-KEY-PQ-1…"): the private half of the key
+	// the bundle was sealed to at create-with-recipient time. When
 	// the bundle was sealed with --recipient, the holder of the
 	// matching identity is the only one who can decrypt; the API
 	// previously exposed only Passphrase, which made age-recipient
@@ -516,7 +517,7 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 
 	var identities []age.Identity
 	if id := strings.TrimSpace(req.Identity); id != "" {
-		parsed, err := age.ParseX25519Identity(id)
+		parsed, err := backup.ParseIdentity(id)
 		if err != nil {
 			replyError(w, http.StatusBadRequest, "invalid age identity: "+err.Error())
 			return

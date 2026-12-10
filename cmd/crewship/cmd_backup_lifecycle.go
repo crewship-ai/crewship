@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"filippo.io/age"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -625,7 +624,8 @@ var backupDeleteCmd = &cobra.Command{
 
 // readRestoreIdentity reads the age identity `backup restore --identity`
 // sends to the server. The file is parsed with the same reader the offline
-// commands use (recover, drill), and must hold exactly one X25519 identity:
+// commands use (recover, drill), and must hold exactly one native age
+// identity (X25519 or post-quantum hybrid):
 // the API takes one key, and silently picking one of several would decrypt
 // with a key the operator did not choose. Empty file name → no identity.
 func readRestoreIdentity(file, passphraseFile string, useKeyring bool) (string, error) {
@@ -642,9 +642,9 @@ func readRestoreIdentity(file, passphraseFile string, useKeyring bool) (string, 
 	if len(ids) != 1 {
 		return "", fmt.Errorf("--identity: %s holds %d identities; the server takes exactly one", file, len(ids))
 	}
-	x, ok := ids[0].(*age.X25519Identity)
+	key, ok := backup.IdentityString(ids[0])
 	if !ok {
-		return "", fmt.Errorf("--identity: %s does not hold an X25519 identity (AGE-SECRET-KEY-1…)", file)
+		return "", fmt.Errorf("--identity: %s does not hold an age secret key (AGE-SECRET-KEY-1… or AGE-SECRET-KEY-PQ-1…)", file)
 	}
-	return x.String(), nil
+	return key, nil
 }
