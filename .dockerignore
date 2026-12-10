@@ -118,6 +118,12 @@ dist
 **/*.db-*
 **/*.sqlite
 **/*.sqlite3
+**/*.sqlite-shm
+**/*.sqlite-wal
+**/*.sqlite-journal
+**/*.sqlite3-shm
+**/*.sqlite3-wal
+**/*.sqlite3-journal
 **/*.db.*.bak
 **/*.db.bak
 /.playwright/

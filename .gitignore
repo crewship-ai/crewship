@@ -143,6 +143,13 @@ ehthumbs.db
 !internal/update/testdata/real_checksums.txt.pem
 *.db-shm
 *.db-wal
+*.db-journal
+*.sqlite-shm
+*.sqlite-wal
+*.sqlite-journal
+*.sqlite3-shm
+*.sqlite3-wal
+*.sqlite3-journal
 data/
 # Operator-owned restricted runtime state can contain private scoped input.
 restricted-runtime/

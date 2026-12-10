@@ -15,6 +15,9 @@ class WorkflowContracts(unittest.TestCase):
     def test_artifact_uploads_exclude_generated_logs_and_browser_captures(self):
         for workflow in (ROOT / '.github/workflows').glob('*.yml'):
             for step in re.split(r'^      - ', workflow.read_text(), flags=re.M):
+                if 'uses: docker/build-push-action@' in step:
+                    self.assertRegex(step, r'(?m)^        env:\n          DOCKER_BUILD_RECORD_UPLOAD: "false"$',
+                                     workflow.name)
                 if 'uses: actions/upload-artifact@' not in step:
                     continue
                 paths = re.search(r'^          path: (.*)(?:\n((?: {12}[^\n]*\n)*))', step, re.M)

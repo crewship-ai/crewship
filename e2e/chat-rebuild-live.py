@@ -29,17 +29,71 @@ CHAT_SOCKET = "/ws"
 
 
 def sign_in(browser, base_url, workspace):
-    context = browser.new_context(viewport={"width": 1440, "height": 900}, locale="en-US")
+    # Let the form and CSRF flow run normally, but only release fixture
+    # credentials in the trusted callback request. A redirected page, form or
+    # delayed script can only read the one-use markers typed into the DOM.
+    context = browser.new_context(viewport={"width": 1440, "height": 900}, locale="en-US",
+                                  service_workers="block")
     context.add_init_script(
         f"localStorage.setItem('crewship.workspaceId', {json.dumps(workspace)})"
     )
     page = context.new_page()
-    page.goto(f"{base_url}/login")
-    page.locator("#email").fill(os.environ["E2E_EMAIL"])
-    page.locator("#password").fill(os.environ["E2E_PASSWORD"])
-    page.locator('button[type="submit"]').click()
-    page.wait_for_url(lambda url: urlsplit(url).path.rstrip("/") != "/login", timeout=30_000)
-    return page
+    origin = urlsplit(base_url)
+    port = origin.port or (443 if origin.scheme == "https" else 80)
+
+    def same_origin(url):
+        actual = urlsplit(url)
+        return (actual.scheme == origin.scheme and actual.hostname == origin.hostname
+                and (actual.port or (443 if actual.scheme == "https" else 80)) == port
+                and actual.username is None and actual.password is None)
+
+    marker = secrets.token_hex(16)
+    email = f"probe-{marker}@example.invalid"
+    callback = "/api/auth/callback/credentials"
+    authenticated = False
+
+    def submit(route):
+        nonlocal authenticated
+        request = route.request
+        if (authenticated or request.method != "POST" or request.redirected_from
+                or request.frame != page.main_frame or not same_origin(request.frame.url)
+                or not same_origin(request.url) or urlsplit(request.url).path != callback):
+            return route.abort()
+        payload = request.post_data_json
+        if not isinstance(payload, dict) or payload.get("email") != email or payload.get("password") != marker:
+            return route.abort()
+        payload.update(email=os.environ["E2E_EMAIL"], password=os.environ["E2E_PASSWORD"])
+        # APIRequestContext shares the browser's cookie jar. A redirect must
+        # never forward the POST or present a successful login to the caller.
+        response = route.fetch(url=f"{base_url}{callback}", post_data=payload, max_redirects=0)
+        try:
+            if 300 <= response.status < 400:
+                return route.abort()
+            authenticated = response.ok
+            return route.fulfill(response=response)
+        finally:
+            response.dispose()
+
+    context.route("**" + callback, submit)
+    try:
+        page.goto(f"{base_url}/login")
+        if not same_origin(page.url):
+            raise AssertionError("Login navigation left the fixture origin")
+        button = page.locator('button[type="submit"]')
+        action = button.evaluate("(button) => button.hasAttribute('formaction') ? button.formAction : button.form.action")
+        if not same_origin(action):
+            raise AssertionError("Login form targets another origin")
+        page.locator("#email").fill(email)
+        page.locator("#password").fill(marker)
+        button.click()
+        page.wait_for_url(lambda url: urlsplit(url).path.rstrip("/") != "/login", timeout=30_000)
+        if not authenticated or not same_origin(page.url):
+            raise AssertionError("Login did not complete on the fixture origin")
+        context.unroute("**" + callback, submit)
+        return page
+    except Exception:
+        context.close()
+        raise
 
 
 def api(page, workspace, path, *, method="GET", expected=200, **query):

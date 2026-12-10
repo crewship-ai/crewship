@@ -1091,6 +1091,12 @@ jobs:
         uses: ./.github/actions/setup-playwright-browser
         with:
           browser: chromium
+      - name: Verify the fixture login stays on its authorized origin
+        timeout-minutes: 3
+        run: |
+          python3 -m venv "$RUNNER_TEMP/fixture-login-venv"
+          "$RUNNER_TEMP/fixture-login-venv/bin/python" -m pip install playwright==1.65.3
+          "$RUNNER_TEMP/fixture-login-venv/bin/python" e2e/test_chat_rebuild_login.py
       - name: Start ephemeral browser server
         env:
           CREWSHIP_STORAGE_BASE_PATH: ${{ github.workspace }}/.crewship-data
