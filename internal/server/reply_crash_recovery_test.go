@@ -95,7 +95,7 @@ func replyCrashServer(t *testing.T, root string, retained bool) *Server {
 	}
 	t.Cleanup(func() { _ = state.Close() })
 	cfg := config.Default()
-	cfg.Auth.JWTSecret = "test-secret-for-reply-crash-test-32ch"
+	cfg.Auth.JWTSecret = "test-secret-for-server-tests-32-chars"
 	cfg.Auth.InternalToken = replyCrashToken
 	cfg.Storage.BasePath = filepath.Join(root, "storage")
 	cfg.Storage.LogPath = filepath.Join(root, "logs")
