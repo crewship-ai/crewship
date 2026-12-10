@@ -228,6 +228,12 @@ func RestoreEnvironment(ctx context.Context, ops DockerOps, env *Environment, op
 		return out
 	}
 	if opts.DryRun {
+		if !env.Managed && !opts.Recreate {
+			// Report what the real restore will: the image comes back,
+			// the container does not.
+			out.Result, out.Reason = EnvSkipped, "dry run: "+unrecreatedReason(env, "would be loaded")
+			return out
+		}
 		out.Result, out.Reason = EnvRestored, "dry run: "+chk.Detail
 		return out
 	}
@@ -247,11 +253,7 @@ func RestoreEnvironment(ctx context.Context, ops DockerOps, env *Environment, op
 	if !opts.Recreate {
 		// The image is back, but nothing runs from it: Crewship does not
 		// manage this container, and this restore does not recreate one.
-		out.Result = EnvSkipped
-		out.Reason = "the image was loaded as " + env.ImageRef + ", but the container was not recreated: Crewship does not manage it and this restore does not recreate unmanaged containers"
-		if n := envDataMounts(env); n > 0 {
-			out.Reason += fmt.Sprintf("; the captured content of %d mount(s) was not landed", n)
-		}
+		out.Result, out.Reason = EnvSkipped, unrecreatedReason(env, "was loaded")
 		return out
 	}
 	id, vols, notes, dropped, err := recreateContainer(ctx, eo, env, opts)
@@ -289,6 +291,16 @@ func tagAsSourceImage(ctx context.Context, eo EnvironmentOps, env *Environment) 
 		return "could not tag the restored image as " + env.SourceImage + ": " + err.Error()
 	}
 	return "tagged as " + env.SourceImage + ", the image the crew runs from"
+}
+
+// unrecreatedReason says why a workspace or crew restore leaves an
+// unmanaged environment's container alone.
+func unrecreatedReason(env *Environment, loaded string) string {
+	r := "the image " + loaded + " as " + env.ImageRef + ", but the container was not recreated: Crewship does not manage it and this restore does not recreate unmanaged containers"
+	if n := envDataMounts(env); n > 0 {
+		r += fmt.Sprintf("; the captured content of %d mount(s) was not landed", n)
+	}
+	return r
 }
 
 // envDataMounts counts the mounts whose captured content a recreate lands.

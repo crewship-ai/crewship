@@ -161,7 +161,7 @@ func TestRecreateContainerResanitizesHostileRecord(t *testing.T) {
 			ops := newFakeEnvOps()
 			env := &Environment{Format: EnvironmentFormat, ID: "e1", Crew: "ops", ImageRef: hardeningRef, Config: EnvironmentConfig{
 				User: "0", NetworkMode: mode,
-				SecurityOpt: []string{"no-new-privileges", "seccomp=unconfined", "apparmor=unconfined", "label=disable", "label=type:spc_t", "label:type:unconfined_t", "label=level:s0:c1,c2"},
+				SecurityOpt: []string{"no-new-privileges", "seccomp=unconfined", "apparmor=unconfined", "label=disable", "label=type:spc_t", "label:type:unconfined_t", "label=level:s0:c1,c2", `seccomp={"defaultAction":"SCMP_ACT_ALLOW"}`, "seccomp=builtin"},
 				Labels:      map[string]string{"managed-by": "crewship", "crewship.crew-id": "c-other", "app": "db", FlushHookLabel: "sync"},
 			}}
 			id, _, _, dropped, err := recreateContainer(context.Background(), ops, env, EnvironmentRestoreOptions{Name: "restored"})
@@ -172,7 +172,7 @@ func TestRecreateContainerResanitizesHostileRecord(t *testing.T) {
 			if spec.Config.NetworkMode != "bridge" {
 				t.Errorf("network = %q", spec.Config.NetworkMode)
 			}
-			if want := []string{"no-new-privileges", "label=level:s0:c1,c2"}; !slices.Equal(spec.Config.SecurityOpt, want) {
+			if want := []string{"no-new-privileges", "label=level:s0:c1,c2", "seccomp=builtin"}; !slices.Equal(spec.Config.SecurityOpt, want) {
 				t.Errorf("security opts = %v, want %v", spec.Config.SecurityOpt, want)
 			}
 			if spec.Config.Labels["managed-by"] != "" || spec.Config.Labels["crewship.crew-id"] != "" {
@@ -181,11 +181,11 @@ func TestRecreateContainerResanitizesHostileRecord(t *testing.T) {
 			if spec.Config.Labels["app"] != "db" || spec.Config.Labels[FlushHookLabel] != "sync" || spec.Config.Labels["crewship.restored-environment"] != "e1" {
 				t.Errorf("labels = %v", spec.Config.Labels)
 			}
-			// one network mode, five options, two labels
-			if len(dropped) != 8 {
+			// one network mode, six options (one an allow-all profile), two labels
+			if len(dropped) != 9 {
 				t.Errorf("dropped = %+v", dropped)
 			}
-			if env.Config.NetworkMode != mode || len(env.Config.SecurityOpt) != 7 || env.Config.Labels["managed-by"] != "crewship" {
+			if env.Config.NetworkMode != mode || len(env.Config.SecurityOpt) != 9 || env.Config.Labels["managed-by"] != "crewship" {
 				t.Errorf("the record itself was changed: %+v", env.Config)
 			}
 		})
@@ -442,6 +442,13 @@ func TestEnvironmentGCKeepsLayersOfTooNewBundle(t *testing.T) {
 	if !store.Has(d) {
 		t.Fatal("a layer a too-new bundle names was collected")
 	}
+	gc, err := CollectEnvironmentGarbage(context.Background(), db, store, time.Now())
+	if err != nil || gc.Deferred != "" {
+		t.Fatalf("a too-new bundle must be read, not defer collection: %+v %v", gc, err)
+	}
+	if refCount(t, db, path) != 1 {
+		t.Errorf("refs of the too-new bundle not taken from its manifest")
+	}
 }
 
 func TestEnvironmentGCFailsClosedOnUnreadableBundle(t *testing.T) {
@@ -478,6 +485,10 @@ func TestRestoreBundleEnvironments_UnmanagedNotReportedRestored(t *testing.T) {
 	ex := &ExtractedPayload{}
 	ex.EnvironmentBySlug = map[string]*Environment{"ops": env}
 	ex.envKeys = store.ServerKeys()
+	dry := restoreBundleEnvironments(context.Background(), RestoreOptions{DockerOps: ops, EnvironmentStore: store}, ex, true)
+	if len(dry) != 1 || dry[0].Result != EnvSkipped || !strings.Contains(dry[0].Reason, "would be loaded") || len(ops.loaded) != 0 {
+		t.Errorf("dry run must say what the restore does: %+v", dry)
+	}
 	var logged []string
 	outs := restoreBundleEnvironments(context.Background(), RestoreOptions{DockerOps: ops, EnvironmentStore: store, Logger: func(s string) { logged = append(logged, s) }}, ex, false)
 	if len(outs) != 1 {

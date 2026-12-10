@@ -531,7 +531,7 @@ func SanitizeRestoredConfig(c EnvironmentConfig) (EnvironmentConfig, []UnsafeSet
 	}
 	out.SecurityOpt = nil
 	for _, o := range c.SecurityOpt {
-		if unsafeSecurityOpt(o) {
+		if unsafeSecurityOpt(o) || customSeccompProfile(o) {
 			dropped = append(dropped, UnsafeSetting{Kind: UnsafeSecurityOpt, Detail: o})
 			continue
 		}
@@ -554,6 +554,24 @@ func SanitizeRestoredConfig(c EnvironmentConfig) (EnvironmentConfig, []UnsafeSet
 		}
 	}
 	return out, dropped
+}
+
+// customSeccompProfile reports a seccomp option that carries its own
+// profile (inline JSON or a path) instead of the daemon's default. The
+// daemon applies such a profile as written, so one whose default action is
+// SCMP_ACT_ALLOW is seccomp=unconfined under another spelling. A record read
+// back from a bundle cannot be told apart from that, so a recreated
+// container gets the default profile and the option is listed as dropped.
+func customSeccompProfile(o string) bool {
+	v, ok := strings.CutPrefix(strings.ToLower(strings.TrimSpace(o)), "seccomp")
+	if !ok || len(v) == 0 || (v[0] != '=' && v[0] != ':') {
+		return false
+	}
+	switch strings.TrimSpace(v[1:]) {
+	case "builtin", "default":
+		return false
+	}
+	return true
 }
 
 // environmentImageRefPattern is the shape environmentImageRef produces:
