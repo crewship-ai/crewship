@@ -649,7 +649,7 @@ class ApiRetryTests(unittest.TestCase):
             with self.assertRaisesRegex(m.Rejected, 'API response exceeds limit'):
                 api('repos/' + repo + '/compare/' + base + '...' + head + '?per_page=1&page=2')
         self.assertEqual(m.LIMIT, 256 * 1024)
-        self.assertEqual(m.TREE_LIMIT, 5 * 1024 * 1024)
+        self.assertEqual(m.TREE_LIMIT, 8 * 1024 * 1024)
 
     def test_direct_parent_rejects_wrong_identity_and_malformed_parents(self):
         repo, base, head = m.REPOSITORY, 'b' * 40, 'a' * 40

@@ -1,0 +1,1 @@
+- **CI:** the Inventory Guard reads the repository tree up to 8 MiB. Main's tree had reached the old 5 MiB cap, so a pull request that added a few dozen files failed with "API response exceeds limit". A truncated tree, or one with more than 30000 entries, is still refused.
