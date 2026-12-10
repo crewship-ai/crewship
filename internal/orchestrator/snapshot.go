@@ -4,9 +4,11 @@ import (
 	"context"
 	"fmt"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/containerstate"
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // snapshotLock returns the per-container mutex used to serialize concurrent
@@ -35,6 +37,84 @@ func (o *Orchestrator) snapshotLock(containerID string) *sync.Mutex {
 // to exercise the hang-resilience path without adding 30s to the suite.
 var snapshotProbeTimeout = 30 * time.Second
 
+// snapshotStopTimeout bounds how long shutdown waits for cancelled inventories.
+const snapshotStopTimeout = 2 * time.Second
+
+// snapshotRun is the end of the run an inventory follows.
+type snapshotRun struct {
+	endedAt time.Time
+	// runs is the container's run count at that moment. A higher count after
+	// the probe means a later run may already have changed the packages.
+	runs uint64
+}
+
+func (o *Orchestrator) containerRunCount(containerID string) *atomic.Uint64 {
+	n, _ := o.containerRuns.LoadOrStore(containerID, new(atomic.Uint64))
+	return n.(*atomic.Uint64)
+}
+
+func (o *Orchestrator) endedSnapshotRun(containerID string) snapshotRun {
+	return snapshotRun{endedAt: time.Now().UTC(), runs: o.containerRunCount(containerID).Load()}
+}
+
+// deferContainerSnapshot takes the inventory after the caller of RunAgent has
+// settled the run (req.InventoryAfter). The run's admission is released
+// meanwhile, so the next turn does not wait either; the container itself stays
+// reserved against the reaper and against replacement until the probe ends.
+//
+// One deadline covers the wait for the container's snapshot lock and the
+// probe, so inventories of a container that no longer answers cannot queue up.
+func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunRequest, use *provider.RuntimeUse) {
+	if req.ContainerID == "" || o.container == nil {
+		return
+	}
+	// Under mu with accepting, so no Add can follow the Wait in shutdown.
+	o.mu.RLock()
+	accepting := o.accepting
+	if accepting {
+		o.snapshotWg.Add(1)
+	}
+	o.mu.RUnlock()
+	if !accepting {
+		return
+	}
+	run := o.endedSnapshotRun(req.ContainerID)
+	releaseCrew := o.RetainCrewContainer(req.CrewID, req.ContainerID)
+	held, _ := use.Retain() // nil when the provider has no reservations
+	go func() {
+		defer o.snapshotWg.Done()
+		defer held.Release()
+		defer releaseCrew()
+		select {
+		case <-req.InventoryAfter:
+		case <-o.snapshotCtx.Done():
+			return
+		}
+		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotProbeTimeout)
+		defer cancel()
+		defer context.AfterFunc(o.snapshotCtx, cancel)()
+		o.captureContainerSnapshot(probeCtx, req, req.ContainerID, run)
+	}()
+}
+
+// stopDeferredSnapshots cancels inventories still running and waits briefly
+// for them, so none writes into a journal that is being closed. A dropped one
+// is not lost state: the dedup cache is in memory, so the first inventory
+// after the restart is written again.
+func (o *Orchestrator) stopDeferredSnapshots() {
+	if o.snapshotCancel == nil {
+		return
+	}
+	o.snapshotCancel()
+	done := make(chan struct{})
+	go func() { o.snapshotWg.Wait(); close(done) }()
+	select {
+	case <-done:
+	case <-time.After(snapshotStopTimeout):
+		o.logger.Warn("container inventories did not stop in time", "timeout", snapshotStopTimeout)
+	}
+}
+
 // recordContainerSnapshot probes the container's actual installed package
 // state (apt + pip + npm + os-release) and emits a container.snapshot
 // journal entry — but only when the resulting hash differs from the last
@@ -46,7 +126,20 @@ var snapshotProbeTimeout = 30 * time.Second
 // probe must never block agent run completion — a missing snapshot is
 // strictly less bad than a successful run that crewshipd reports as
 // failed because the post-hook panicked.
+//
+// An entry names the run (agent, mission, chat, trace) only when no other run
+// started in the container between that run's end and the end of the probe.
+// Otherwise the state may be the later run's work, and the entry describes the
+// container alone. A run that was already active when this one ended is not
+// told apart: both shared the container all along.
 func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRunRequest, containerID string) {
+	// Decouple from the request ctx so a user cancelling chat right at
+	// run-end doesn't cancel the snapshot probe (snapshot survives the
+	// "I clicked Stop" case).
+	o.captureContainerSnapshot(context.WithoutCancel(ctx), req, containerID, o.endedSnapshotRun(containerID))
+}
+
+func (o *Orchestrator) captureContainerSnapshot(ctx context.Context, req AgentRunRequest, containerID string, run snapshotRun) {
 	if containerID == "" || o.container == nil {
 		return
 	}
@@ -67,11 +160,9 @@ func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRun
 	lock.Lock()
 	defer lock.Unlock()
 
-	// Decouple from the request ctx so a user cancelling chat right at
-	// run-end doesn't cancel the snapshot probe (snapshot survives the
-	// "I clicked Stop" case). The probe still has a hard upper bound so
-	// a hung dpkg-query / npm ls can't wedge run completion.
-	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotProbeTimeout)
+	// A hard upper bound, so a hung dpkg-query / npm ls can't wedge run
+	// completion.
+	probeCtx, cancel := context.WithTimeout(ctx, snapshotProbeTimeout)
 	defer cancel()
 
 	snap, err := containerstate.Capture(probeCtx, o.container, containerID)
@@ -79,6 +170,14 @@ func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRun
 		o.logger.Debug("container snapshot capture failed", "container_id", containerID, "error", err)
 		return
 	}
+	if probeCtx.Err() != nil {
+		// The sources cut off by the deadline or by shutdown are missing, not
+		// empty; recording them would report every package as removed.
+		o.logger.Debug("container snapshot incomplete", "container_id", containerID, "error", probeCtx.Err())
+		return
+	}
+	capturedAt := time.Now().UTC()
+	attributed := o.containerRunCount(containerID).Load() == run.runs
 
 	hash := snap.Hash()
 	// Atomic claim under the lock: skip if (a) an identical snapshot was
@@ -135,6 +234,7 @@ func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRun
 			"pip": len(snap.Pip),
 			"npm": len(snap.Npm),
 		},
+		"captured_at": capturedAt.Format(time.RFC3339Nano),
 	}
 	summary := fmt.Sprintf("crew %s container snapshot: %d apt + %d pip + %d npm",
 		req.CrewSlug, len(snap.APT), len(snap.Pip), len(snap.Npm))
@@ -146,19 +246,29 @@ func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRun
 	emitCtx, emitCancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotProbeTimeout)
 	defer emitCancel()
 
-	if _, err := o.getJournal().Emit(emitCtx, JournalEntry{
+	entry := JournalEntry{
 		WorkspaceID: req.WorkspaceID,
 		CrewID:      req.CrewID,
-		AgentID:     req.AgentID,
-		MissionID:   req.MissionID,
 		Type:        "container.snapshot",
 		Severity:    "info",
 		ActorType:   "system",
 		ActorID:     containerID,
 		Summary:     summary,
 		Payload:     payload,
-		Refs:        map[string]any{"chat_id": req.ChatID, "container_id": containerID},
-	}); err != nil {
+		Refs:        map[string]any{"container_id": containerID},
+	}
+	if attributed {
+		entry.AgentID, entry.MissionID = req.AgentID, req.MissionID
+		entry.Refs["chat_id"] = req.ChatID
+		payload["run_id"] = req.RunID
+		payload["run_ended_at"] = run.endedAt.Format(time.RFC3339Nano)
+	} else {
+		// The journal fills run, mission and span from the context.
+		var cancelDetached context.CancelFunc
+		emitCtx, cancelDetached = context.WithTimeout(context.Background(), snapshotProbeTimeout)
+		defer cancelDetached()
+	}
+	if _, err := o.getJournal().Emit(emitCtx, entry); err != nil {
 		// Don't poison the dedup cache: leaving prev (or absence) intact
 		// means the next run with the same state retries the emit. A
 		// successful write is the only signal that this snapshot really

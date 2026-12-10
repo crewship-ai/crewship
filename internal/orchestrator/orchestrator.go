@@ -60,6 +60,12 @@ type AgentRunRequest struct {
 	// fresh bounded context; this does not authorize or report cancellation.
 	ObservedTerminalAfterStop func()
 
+	// InventoryAfter moves the post-run package inventory out of RunAgent: it
+	// starts once the channel is closed, so a caller that still has to save the
+	// agent's reply never waits for it. The caller must close the channel on
+	// every path. Nil takes the inventory before RunAgent returns.
+	InventoryAfter <-chan struct{}
+
 	// OnContextReport receives what the composed context contains (history,
 	// summarised older messages, token estimates) once the prompt is
 	// assembled and before the CLI starts. Chat runs forward it to the
@@ -798,6 +804,17 @@ type Orchestrator struct {
 	// duplicate journal entry. Different containers don't contend.
 	snapshotInFlightMu sync.Mutex
 	snapshotInFlight   map[string]*sync.Mutex
+
+	// containerRuns counts the agent runs started per container (container ID
+	// to *atomic.Uint64). An inventory compares it to tell whether the state it
+	// read can still be attributed to the run it follows.
+	containerRuns sync.Map
+
+	// Inventories that run after RunAgent returned (deferContainerSnapshot).
+	// StopAccepting cancels snapshotCtx and waits for them.
+	snapshotCtx    context.Context
+	snapshotCancel context.CancelFunc
+	snapshotWg     sync.WaitGroup
 
 	// journal is the Crew Journal emitter. Nil-safe: SetJournal replaces it
 	// with a no-op. Used by Crow's Nest emit points (exec.command,
@@ -1556,7 +1573,10 @@ func New(
 			"default", defaultRunSemCap,
 			"warn_threshold", runSemCapWarnThreshold)
 	}
+	snapshotCtx, snapshotCancel := context.WithCancel(context.Background())
 	return &Orchestrator{
+		snapshotCtx:          snapshotCtx,
+		snapshotCancel:       snapshotCancel,
 		managedLaunchCrews:   managedLaunchPilots(),
 		container:            container,
 		state:                state,

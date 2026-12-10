@@ -2006,6 +2006,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			return err
 		}
 	}
+	// The package inventory waits until this turn is settled: the reply must
+	// not be lost, or held back, while the container lists its packages.
+	settled := make(chan struct{})
+	defer close(settled)
+	req.InventoryAfter = settled
 	var runErr error
 	if auditErr != nil {
 		b.logger.Warn("cannot start durable chat audit", "run_id", runID, "error", auditErr)

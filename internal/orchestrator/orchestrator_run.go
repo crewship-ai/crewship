@@ -509,6 +509,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(network.AllowPrivateEndpoints)
 	}
 	spans.Mark("admission")
+	o.containerRunCount(req.ContainerID).Add(1)
 	releaseRunSlot := func() { runtimeUse.Release(); releaseServer(); releaseAgent() }
 	// slotTransferredToHold is set when a detached exec whose stop could not
 	// be confirmed hands the slot to a detached hold (#2626): the watcher
@@ -1602,7 +1603,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// to hash-based dedup. Best-effort: failures are swallowed inside
 	// recordContainerSnapshot so a probe error never breaks the run.
 	if !req.strictContentPrivacy {
-		o.recordContainerSnapshot(ctx, req, req.ContainerID)
+		if req.InventoryAfter != nil {
+			o.deferContainerSnapshot(ctx, req, runtimeUse)
+		} else {
+			o.recordContainerSnapshot(ctx, req, req.ContainerID)
+		}
 	}
 
 	return execErr

@@ -1,0 +1,214 @@
+package orchestrator
+
+import (
+	"context"
+	"io"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/provider"
+)
+
+// inventoryEmitter keeps container.snapshot entries with the run ID the real
+// journal would take from the context.
+type inventoryEmitter struct {
+	mu      sync.Mutex
+	entries []JournalEntry
+	runIDs  []string
+}
+
+func (e *inventoryEmitter) Emit(ctx context.Context, entry JournalEntry) (string, error) {
+	if entry.Type == "container.snapshot" {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		e.entries = append(e.entries, entry)
+		e.runIDs = append(e.runIDs, journal.RunIDFromContext(ctx))
+	}
+	return "id", nil
+}
+
+func (e *inventoryEmitter) count() int {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	return len(e.entries)
+}
+
+// inventoryRig runs agents whose package listing stops until release is closed.
+type inventoryRig struct {
+	o       *Orchestrator
+	journal *inventoryEmitter
+	probes  atomic.Int32
+	started chan struct{}
+	release chan struct{}
+}
+
+func newInventoryRig(t *testing.T) *inventoryRig {
+	t.Helper()
+	r := &inventoryRig{journal: &inventoryEmitter{}, started: make(chan struct{}, 8), release: make(chan struct{})}
+	c := covNewRunContainer(covRunOpts{})
+	base := c.route
+	c.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		if !strings.Contains(covScript(cfg), "dpkg-query") {
+			return base(cfg)
+		}
+		r.probes.Add(1)
+		// Like an attached docker exec: the stream ignores the context.
+		pr, pw := io.Pipe()
+		go func() {
+			<-r.release
+			_, _ = pw.Write([]byte("git\t2.43.0-1\n"))
+			_ = pw.Close()
+		}()
+		r.started <- struct{}{}
+		return &provider.ExecResult{ExecID: "inventory", Reader: pr}, nil
+	}
+	r.o = New(c, newLockedMemState(), covQuietLogger())
+	r.o.SetJournal(r.journal)
+	return r
+}
+
+func (r *inventoryRig) run(t *testing.T, agent string, after <-chan struct{}) {
+	t.Helper()
+	req := covRunReq()
+	req.AgentID, req.RunID, req.ChatID = agent, "run-"+agent, "chat-"+agent
+	req.InventoryAfter = after
+	done := make(chan error, 1)
+	go func() { done <- r.o.RunAgent(journal.WithRunID(context.Background(), req.RunID), req, nil) }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(10 * time.Second):
+		t.Fatal("RunAgent waited for the inventory")
+	}
+}
+
+func (r *inventoryRig) waitStarted(t *testing.T) {
+	t.Helper()
+	select {
+	case <-r.started:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the inventory never started")
+	}
+}
+
+func (r *inventoryRig) holds() int {
+	r.o.mu.RLock()
+	defer r.o.mu.RUnlock()
+	return r.o.crews["crew1"].holds
+}
+
+func closedChan() <-chan struct{} {
+	c := make(chan struct{})
+	close(c)
+	return c
+}
+
+func TestDeferredInventoryFollowsSettledRun(t *testing.T) {
+	r := newInventoryRig(t)
+	settled := make(chan struct{})
+	r.run(t, "a1", settled)
+	if r.probes.Load() != 0 {
+		t.Fatal("the inventory started before the caller settled the run")
+	}
+	close(settled)
+	r.waitStarted(t)
+	if r.holds() != 1 {
+		t.Fatalf("container holds during the inventory = %d, want 1", r.holds())
+	}
+	close(r.release)
+	r.o.snapshotWg.Wait()
+	if r.holds() != 0 {
+		t.Fatalf("container holds after the inventory = %d, want 0", r.holds())
+	}
+	if r.journal.count() != 1 {
+		t.Fatalf("entries = %d, want 1", r.journal.count())
+	}
+	e := r.journal.entries[0]
+	if e.AgentID != "a1" || r.journal.runIDs[0] != "run-a1" || e.Payload["run_id"] != "run-a1" || e.Refs["chat_id"] != "chat-a1" {
+		t.Fatalf("entry does not name its run: %+v, context run %q", e, r.journal.runIDs[0])
+	}
+
+	r.run(t, "a2", closedChan())
+	r.o.snapshotWg.Wait()
+	if r.probes.Load() != 2 || r.journal.count() != 1 {
+		t.Fatalf("unchanged packages: %d probes, %d entries, want 2 and 1", r.probes.Load(), r.journal.count())
+	}
+}
+
+func TestDeferredInventoryDoesNotNameARunOvertakenByAnother(t *testing.T) {
+	r := newInventoryRig(t)
+	r.run(t, "a1", closedChan())
+	r.waitStarted(t)
+	r.run(t, "a2", closedChan()) // ends while a1's inventory still reads
+	close(r.release)
+	r.o.snapshotWg.Wait()
+	if r.journal.count() != 1 {
+		t.Fatalf("entries = %d, want the changed state once", r.journal.count())
+	}
+	e := r.journal.entries[0]
+	_, hasRun := e.Payload["run_id"]
+	_, hasChat := e.Refs["chat_id"]
+	if e.AgentID != "" || e.MissionID != "" || r.journal.runIDs[0] != "" || hasRun || hasChat {
+		t.Fatalf("state read after a newer run started is attributed: %+v, context run %q", e, r.journal.runIDs[0])
+	}
+	if e.CrewID != "crew1" || e.Refs["container_id"] != covRunReq().ContainerID {
+		t.Fatalf("entry lost its container: %+v", e)
+	}
+}
+
+func TestInventoryWithoutChannelEndsBeforeRunAgentReturns(t *testing.T) {
+	r := newInventoryRig(t)
+	close(r.release)
+	r.run(t, "a1", nil)
+	if r.journal.count() != 1 {
+		t.Fatalf("entries when RunAgent returned = %d, want 1", r.journal.count())
+	}
+}
+
+func TestDeferredInventorySkipsStrictContentPrivacy(t *testing.T) {
+	r := newInventoryRig(t)
+	close(r.release)
+	req := covRunReq().WithStrictContentPrivacy()
+	req.InventoryAfter = closedChan()
+	_ = r.o.RunAgent(t.Context(), req, nil)
+	r.o.snapshotWg.Wait()
+	if r.probes.Load() != 0 || r.journal.count() != 0 {
+		t.Fatalf("private run was inventoried: %d probes, %d entries", r.probes.Load(), r.journal.count())
+	}
+}
+
+func TestStopAcceptingEndsDeferredInventories(t *testing.T) {
+	r := newInventoryRig(t)
+	defer close(r.release)
+	r.run(t, "a1", closedChan())
+	r.waitStarted(t)                    // reading a stream that never ends
+	r.run(t, "a2", closedChan())        // queued behind it
+	r.run(t, "a3", make(chan struct{})) // its caller never settles
+	start := time.Now()
+	r.o.StopAccepting()
+	if took := time.Since(start); took >= snapshotStopTimeout {
+		t.Fatalf("shutdown waited %s", took)
+	}
+	if r.holds() != 0 || r.journal.count() != 0 {
+		t.Fatalf("after shutdown: %d holds, %d entries, want none", r.holds(), r.journal.count())
+	}
+}
+
+// Missing sources of a cut-off inventory must not read as removed packages.
+func TestInventoryCutOffByDeadlineIsNotRecorded(t *testing.T) {
+	orig := snapshotProbeTimeout
+	snapshotProbeTimeout = 100 * time.Millisecond
+	defer func() { snapshotProbeTimeout = orig }()
+	r := newInventoryRig(t)
+	defer close(r.release)
+	r.run(t, "a1", nil) // os-release answers, the package listing hangs
+	if r.probes.Load() != 1 || r.journal.count() != 0 {
+		t.Fatalf("%d probes, %d entries, want 1 and 0", r.probes.Load(), r.journal.count())
+	}
+}
