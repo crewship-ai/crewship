@@ -64,6 +64,12 @@ type DrillCheck struct {
 	Checked int    `json:"checked"`
 	Failed  int    `json:"failed"`
 	Detail  string `json:"detail"`
+	// MissingAttachments names up to 20 attachment rows whose file did not
+	// open (attachments_open only), by id, workspace id and chat id; file
+	// names are never included. MissingAttachmentsMore counts the missing
+	// rows beyond that list.
+	MissingAttachments     []MissingAttachment `json:"missing_attachments,omitempty"`
+	MissingAttachmentsMore int                 `json:"missing_attachments_more,omitempty"`
 }
 
 // DrillReport is the drill's result — what `--post` sends to the server.
@@ -221,8 +227,12 @@ func drillAttachments(ctx context.Context, db *sql.DB, outputDir string) DrillCh
 		c.Status, c.Detail = DrillStatusFailed, err.Error()
 		return c
 	}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT workspace_id, sha256,
-		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END FROM attachments`)
+	// Every row is read so each attachment whose file fails can be named;
+	// Checked and Failed still count distinct (workspace, blob, output key)
+	// references, each opened once.
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(id, ''), workspace_id, COALESCE(chat_id, ''), sha256,
+		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END
+		FROM attachments ORDER BY workspace_id, id`)
 	if err != nil {
 		if strings.Contains(err.Error(), "no such table") {
 			c.Status, c.Detail = DrillStatusOK, "no attachments"
@@ -232,38 +242,62 @@ func drillAttachments(ctx context.Context, db *sql.DB, outputDir string) DrillCh
 		return c
 	}
 	defer func() { _ = rows.Close() }()
-	var bad []string
+	seen := map[attachmentKey]bool{} // distinct reference -> file failed
 	for rows.Next() {
-		var ws, sha, chatKey string
-		if err := rows.Scan(&ws, &sha, &chatKey); err != nil {
+		var id, ws, chatID, sha, chatKey string
+		if err := rows.Scan(&id, &ws, &chatID, &sha, &chatKey); err != nil {
 			c.Status, c.Detail = DrillStatusFailed, err.Error()
 			return c
 		}
-		c.Checked++
-		if !validSha256Hex(sha) {
-			c.Failed++
+		key := attachmentKey{ws, sha, chatKey}
+		bad, dup := seen[key]
+		if !dup {
+			bad = !drillAttachmentOpens(outputDir, ws, sha, chatKey)
+			seen[key] = bad
+			c.Checked++
+			if bad {
+				c.Failed++
+			}
+		}
+		if !bad || id == "" {
 			continue
 		}
-		p := filepath.Join(outputDir, "attachments", ws, sha[:2], sha)
-		if chatKey != "" {
-			var ok bool
-			if p, ok = chatAttachmentKeyPath(outputDir, chatKey); !ok {
-				c.Failed++
-				if len(bad) < 5 {
-					bad = append(bad, sha[:12])
-				}
-				continue
-			}
-		}
-		got, err := fileSHA(p)
-		if err != nil || got != sha {
-			c.Failed++
-			if len(bad) < 5 {
-				bad = append(bad, sha[:12])
-			}
+		if len(c.MissingAttachments) < maxNamedMissingAttachments {
+			c.MissingAttachments = append(c.MissingAttachments, MissingAttachment{ID: id, WorkspaceID: ws, ChatID: chatID})
+		} else {
+			c.MissingAttachmentsMore++
 		}
 	}
-	return finishCheck(c, "attachment file(s) open with the right content", "attachment file(s) missing or corrupt", bad)
+	if err := rows.Err(); err != nil {
+		c.Status, c.Detail = DrillStatusFailed, err.Error()
+		return c
+	}
+	c = finishCheck(c, "attachment file(s) open with the right content", "attachment file(s) missing or corrupt", nil)
+	if len(c.MissingAttachments) > 0 {
+		ids := make([]string, 0, len(c.MissingAttachments))
+		for _, a := range c.MissingAttachments {
+			ids = append(ids, a.ID)
+		}
+		c.Detail += "; " + attachmentIDList(ids, c.MissingAttachmentsMore)
+	}
+	return c
+}
+
+// drillAttachmentOpens reports whether one attachment reference's file opens
+// in the restored output store with the recorded content.
+func drillAttachmentOpens(outputDir, ws, sha, chatKey string) bool {
+	if !validSha256Hex(sha) {
+		return false
+	}
+	p := filepath.Join(outputDir, "attachments", ws, sha[:2], sha)
+	if chatKey != "" {
+		var ok bool
+		if p, ok = chatAttachmentKeyPath(outputDir, chatKey); !ok {
+			return false
+		}
+	}
+	got, err := fileSHA(p)
+	return err == nil && got == sha
 }
 
 func drillMemory(ctx context.Context, db *sql.DB) DrillCheck {

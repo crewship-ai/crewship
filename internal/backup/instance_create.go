@@ -1124,63 +1124,80 @@ func (m missingByWorkspace) items(kind, detail string) []IncompleteItem {
 }
 
 // checkStagedAttachments counts distinct attachment blobs present in the
-// staged storage root and those referenced but absent, per workspace.
-func checkStagedAttachments(ctx context.Context, db *sql.DB, out *stagedStore) (int, missingByWorkspace, error) {
-	missing := missingByWorkspace{}
+// staged storage root and those referenced but absent, per workspace. The
+// returned gaps also carry the ids (never file names, which can be private)
+// of up to maxNamedMissingAttachments attachment rows per workspace whose
+// file is missing, so the manifest item says which attachments are affected.
+func checkStagedAttachments(ctx context.Context, db *sql.DB, out *stagedStore) (int, missingAttachments, error) {
+	missing := newMissingAttachments()
 	// A chat attachment lives at storage_key in the output store, not in the
 	// content-addressed tree (#5588). It is checked there and, being part of
 	// the output store rather than a separate blob, not counted in included.
 	// A blob-stored chat attachment is in the content-addressed tree.
 	hasStorage, err := attachmentsHaveStorageColumn(ctx, db)
 	if err != nil {
-		return 0, nil, fmt.Errorf("backup: inspect attachments: %w", err)
+		return 0, missingAttachments{}, fmt.Errorf("backup: inspect attachments: %w", err)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT workspace_id, sha256,
-		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END FROM attachments`)
+	// Every row is read so each missing one can be named; counts stay per
+	// distinct (workspace, blob, output key) as before.
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(id, ''), workspace_id, sha256,
+		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END
+		FROM attachments ORDER BY workspace_id, id`)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
 			return 0, missing, nil
 		}
-		return 0, nil, fmt.Errorf("backup: list attachments: %w", err)
+		return 0, missingAttachments{}, fmt.Errorf("backup: list attachments: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	included := 0
+	seen := map[attachmentKey]bool{} // distinct reference -> file missing
 	for rows.Next() {
+		var id string
 		var ws, sha sql.NullString
 		var chatKey string
-		if err := rows.Scan(&ws, &sha, &chatKey); err != nil {
-			return 0, nil, err
+		if err := rows.Scan(&id, &ws, &sha, &chatKey); err != nil {
+			return 0, missingAttachments{}, err
 		}
-		if chatKey != "" {
-			if !validChatAttachmentKey(chatKey) || out == nil {
-				missing[ws.String]++
-				continue
+		key := attachmentKey{ws.String, sha.String, chatKey}
+		gone, dup := seen[key]
+		if !dup {
+			gone = !stagedAttachmentPresent(ws.String, sha.String, chatKey, out)
+			seen[key] = gone
+			if gone {
+				missing.missingByWorkspace[ws.String]++
+			} else if chatKey == "" {
+				included++
 			}
-			if e, ok := out.byPath[chatKey]; !ok || e.SHA256 != sha.String {
-				missing[ws.String]++
-			}
-			continue
 		}
-		if !validSha256Hex(sha.String) {
-			missing[ws.String]++
-			continue
+		if gone {
+			missing.noteRow(ws.String, id)
 		}
-		if _, err := safepath.ValidateComponent(ws.String); err != nil || ws.String == "" {
-			missing[ws.String]++
-			continue
-		}
-		rel := "attachments/" + ws.String + "/" + sha.String[:2] + "/" + sha.String
-		if out == nil {
-			missing[ws.String]++
-			continue
-		}
-		if e, ok := out.byPath[rel]; ok && e.SHA256 == sha.String {
-			included++
-			continue
-		}
-		missing[ws.String]++
 	}
 	return included, missing, rows.Err()
+}
+
+// stagedAttachmentPresent reports whether one attachment reference's file is
+// in the staged output store with the recorded content.
+func stagedAttachmentPresent(ws, sha, chatKey string, out *stagedStore) bool {
+	if chatKey != "" {
+		if !validChatAttachmentKey(chatKey) || out == nil {
+			return false
+		}
+		e, ok := out.byPath[chatKey]
+		return ok && e.SHA256 == sha
+	}
+	if !validSha256Hex(sha) {
+		return false
+	}
+	if _, err := safepath.ValidateComponent(ws); err != nil || ws == "" {
+		return false
+	}
+	if out == nil {
+		return false
+	}
+	e, ok := out.byPath["attachments/"+ws+"/"+sha[:2]+"/"+sha]
+	return ok && e.SHA256 == sha
 }
 
 // checkStagedMemoryBlobs does the same for memory_versions rows against the
