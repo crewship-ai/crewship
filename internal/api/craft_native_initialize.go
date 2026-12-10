@@ -134,10 +134,12 @@ func (d *craftNativeDocumentsHTTP) importInitialize(w http.ResponseWriter, r *ht
 	d.initializeFrom(w, r, &craftNativeImportSource{job: job, native: native})
 }
 
-// craftNativeImportSource is the server-held document initialize publishes.
+// craftNativeImportSource is the server-held document initialize publishes:
+// a finished import job, or a crew's shared file (crew_shared_document_create.go).
 type craftNativeImportSource struct {
 	job    *craftNativeImportJob
 	native []byte
+	crew   *crewSharedPublication
 }
 
 func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http.Request, held *craftNativeImportSource) {
@@ -162,6 +164,14 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	recForUpload, e := m.pages.loadPageForRead(r.Context(), WorkspaceIDFromContext(r.Context()), r.PathValue("slug"))
 	if e != nil {
 		craftNativeInitializeRefused(w, "page", e)
+		return
+	}
+	// A crew's document starts only from its shared file, published by the server.
+	if allowed, e := crewSharedInitializeAllowed(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), recForUpload.ID, held); e != nil || !allowed {
+		if e == nil {
+			e = errCraftNativeAccess
+		}
+		craftNativeInitializeRefused(w, "crew_shared", e)
 		return
 	}
 	// X-Craft-Chat: the Sheet is opened from a file in this chat and belongs to it from version 1.
@@ -377,10 +387,15 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if chatNamed {
 		record = craftChatRefRecord(record, chat, scope, entry.source.UserID)
 	}
+	if held != nil && held.crew != nil {
+		record = crewSharedRecord(record, held.crew)
+	}
 	lease, receipt, err := mooring.NewNativeStore(m.pages.db, cfg).InitializeRecorded(nativeCtx, scope, craftNativePrincipal(entry), body.Bytes, record)
 	if err != nil {
 		if errors.Is(err, errCraftPrivateRequired) {
 			replyCode(w, 409, "private_required", "This Sheet could not be made private, so nothing was saved. Try again.")
+		} else if errors.Is(err, errCrewSharedSourceGone) {
+			replyCode(w, 409, "source_changed", "The shared file changed or is no longer shared, so no document was made.")
 		} else if errors.Is(err, errWordDocumentProfileUnavailable) {
 			craftNativeDocumentError(w, err)
 		} else if storeRefused || errors.Is(err, sql.ErrNoRows) {
@@ -394,7 +409,7 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	m.sessionsByHash[entry.tokenHash] = entry
 	published = true
 	m.mu.Unlock()
-	if held != nil {
+	if held != nil && held.job != nil {
 		d.importer().discard(held.job.id) // consumed: the document is published
 	}
 	w.Header().Set("Cache-Control", "no-store")

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } fro
 import type { ChatTurn } from "@/hooks/use-chat"
 import type { WSReason } from "@/hooks/use-websocket"
 import { getModelLabel } from "@/lib/cli-adapters"
+import { AttachmentAudienceContext } from "../composer/attachment-audience"
 import type { AgentStripAgent } from "../agent-strip"
 import type { ChatKind } from "../chat-kind"
 import { VirtualConversation } from "../virtual-conversation"
@@ -378,6 +379,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       notice={sharedRestrictedChat ? <p className="border-b px-4 py-2 text-label text-muted-foreground" role="note">Shared conversation: messages are visible to the explicit participants. Changing participants starts a new context.</p> : null}
       thread={<>{thread}<V5RunAnnouncer streaming={isStreaming} stopped={stopped} agentName={name} /></>}
       composer={hideComposer ? null : (
+        <AttachmentAudienceContext.Provider value={agentMeta?.crew?.name ? { crewName: agentMeta.crew.name } : null}>
         <V5Composer
           agentName={name}
           modelLabel={modelLabel}
@@ -414,6 +416,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
         >
           {composer}
         </V5Composer>
+        </AttachmentAudienceContext.Provider>
       )}
       rightPanel={rightPanel}
       overlays={<>

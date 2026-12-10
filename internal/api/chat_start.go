@@ -462,7 +462,7 @@ func (h *ChatStartHandler) storeAttachment(r *http.Request, workspaceID, chatID 
 	if err != nil {
 		return chatStartAttachment{}, http.StatusBadRequest, "read upload body"
 	}
-	ref, status, msg := h.proxy.storeChatAttachment(r, workspaceID, chatID, filename, body, scope)
+	ref, status, msg := h.proxy.storeChatAttachment(r, workspaceID, chatID, filename, body, scope, "")
 	if status != 0 {
 		return chatStartAttachment{}, status, msg
 	}
