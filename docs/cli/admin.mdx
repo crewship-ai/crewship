@@ -1332,10 +1332,10 @@ crewship admin instance backups run --scope workspaces --workspace lab --preset 
 | `--preset` | no | `complete`, `workspace` or `custom`. |
 | `--contents` | no | A custom run's categories. |
 | `--env-mode` | no | `files` or `complete`. |
-| `--recipient` | no | Encrypt to these age public keys (`age1…`) or recipient ids; repeatable. The covering plan's by default. |
+| `--recipient` | no | Encrypt to these age public keys (`age1…`, or post-quantum `age1pq1…`) or recipient ids; repeatable, all of one kind. The covering plan's by default. |
 | `--passphrase-file` | no | Encrypt with the passphrase in this file instead of recipients. |
 | `--note` | no | A note shown with the run, such as "before upgrade". |
-| `--wait` | no | Wait for the runs to finish and print what they wrote. Exits non-zero when one failed, was interrupted or was skipped. |
+| `--wait` | no | Wait for the runs to finish and print what they wrote. Exits `1` when one failed, was interrupted or was skipped, and `10` when every run finished but one wrote an `incomplete` bundle (a failure wins over incomplete). |
 | `--timeout` | no | With `--wait`: how long to wait, 3h by default. |
 
 ### backups run-status \<id\>
@@ -1343,8 +1343,13 @@ crewship admin instance backups run --scope workspaces --workspace lab --preset 
 `GET /api/v1/admin/instance/backups/run/{runId}`. One run, with the same
 fields as a row of `backups runs`: its status (`running`, `done`,
 `incomplete`, `failed`, `interrupted` or `skipped`), each phase, the bundle it
-wrote, how long writes were held, and every gap. Exits non-zero when the run
-failed, was interrupted or was skipped.
+wrote, how long writes were held, and every gap.
+
+| Exit code | Run status |
+|---|---|
+| `0` | `done` or `running` |
+| `10` | `incomplete`: the bundle was written, and its gaps are listed (missing attachment files with their ids, memory versions without content, crews without a container, environment layers, `file_unreadable`, `link_skipped`, `mode_lost`) |
+| `1` | `failed`, `interrupted` or `skipped` |
 
 ### backups overview
 
@@ -1390,7 +1395,14 @@ audit log.
 checked: the server decrypts the bundle, reads every section to the end and
 compares table row counts and file digests with the manifest. Nothing is
 restored. The key is sent for this request only and never stored. Exits
-non-zero when the check fails.
+non-zero when the check fails. It also checks that every complete container
+environment has its archive, and refuses an unencrypted bundle.
+
+The identity file is read on your machine and only its `AGE-SECRET-KEY-…`
+lines are sent; comments stay local, and a file with no identity is refused
+before anything is sent. The same transport check as `backup restore` runs
+first: a malformed `--server` is refused, and plain HTTP to a host other than
+this machine prints a warning and waits one second before sending the key.
 
 ```bash
 crewship admin instance backups check /var/lib/crewship/backups/crewship-instance-all-20260930T030000Z.tar.zst --identity ops.key
@@ -1398,7 +1410,7 @@ crewship admin instance backups check /var/lib/crewship/backups/crewship-instanc
 
 | Flag | Required | Description |
 |---|---|---|
-| `--identity` | one of | age identity file (`AGE-SECRET-KEY-1…`) that opens the bundle. |
+| `--identity` | one of | age identity file (`AGE-SECRET-KEY-1…` or post-quantum `AGE-SECRET-KEY-PQ-1…`) that opens the bundle. |
 | `--passphrase-file` | one of | Read the passphrase that opens the bundle from a file. |
 | `--timeout` | no | How long to wait for the server, 30m by default. |
 
@@ -1416,6 +1428,17 @@ bundle with complete container environments it prints one line per
 environment: `restore`, `rebuild` (another architecture, or layers not
 available here: the data comes back, the environment is rebuilt from the crew
 image) or `skip` (no Docker), and the layers count toward the space check.
+
+The format check also covers the schema: a bundle whose database has a
+migration this build does not know (even one numbered between known
+migrations) fails `format`, and `-f json` lists the versions under
+`schema.unknown`. `--identity` is handled as for `backups check`: parsed
+locally, only the key lines sent, after the same transport check.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | Space, format, runtime and conflicts all pass. |
+| `1` | At least one of them fails; the error names them ("restore checks failed: format, conflicts"). Runtime warnings and unsafe settings alone do not fail the command. |
 
 | Flag | Required | Description |
 |---|---|---|
@@ -1442,10 +1465,17 @@ container environments `crewship recover` staged under
 with Docker. Each image is loaded back — a Crewship crew's under its crew
 image tag, so the crew is recreated from the captured environment — and a
 container Crewship does not manage is recreated with its sanitized settings.
-Every environment is reported `restored`, `rebuilt` or `skipped` with the
-reason, and the settings not carried over for safety (Docker socket,
-privileged mode, host paths, added capabilities, devices) stay off. Processes
-start fresh. Written to the instance audit log. See
+For each crew whose environment was captured, it also puts the home and tools
+volumes (`/home/agent`, `/opt/crew-tools`) back from
+`<data-dir>/restore-staging/crews/`; other crews' staged files are not landed
+by this command. Every environment is reported `restored`, `rebuilt` or
+`skipped` with the reason, and the settings not carried over for safety
+(Docker socket, privileged mode, host paths, added capabilities, devices,
+host or shared network namespaces, unconfined security options,
+`label=disable`, the SELinux types `spc_t`/`unconfined_t`, Crewship's own
+labels) stay off and are listed as unsafe. An image archive that names any
+image other than its own `crewship-env/…` tag is refused. Processes start
+fresh. Written to the instance audit log. See
 [Complete container environments](/guides/backup#complete-container-environments).
 
 ```bash
@@ -1465,7 +1495,10 @@ archive, up to 64 GiB, with an instance-admin token and no selected workspace.
 No private key is sent. The returned path is catalogued with checksum proof;
 contents checks and a test restore are separate. The command sets no overall
 timeout, so a slow link can take as long as it needs; Ctrl+C cancels the request.
-Legacy archives needing conversion are marked explicitly.
+Legacy archives needing conversion are marked explicitly. An unencrypted
+archive is refused. An archive from a newer Crewship is refused with `422`
+and a message naming its format, the formats this server reads and "Upgrade
+Crewship".
 
 ```bash
 crewship admin instance backups upload ./backup.tar.zst
@@ -1548,9 +1581,12 @@ server. `backups keys` is the same command.
 
 ### backups recipients add
 
-`POST /api/v1/admin/instance/backups/recipients`. Adds a public key (`age1…`).
-Name its id in a plan's `--recipient` to encrypt to it. A private key
-(`AGE-SECRET-KEY-1…`) is refused. Keep at least two keys held by different
+`POST /api/v1/admin/instance/backups/recipients`. Adds a public key: a
+classic `age1…` key or a post-quantum `age1pq1…` key (what `age-keygen` makes
+by default from age v1.4; about 2,000 characters). Name its id in a plan's
+`--recipient` to encrypt to it. A plan's keys must all be of one kind: saving
+a plan that mixes them is refused, and `age-keygen -pq=false` makes a classic
+key. A private key (`AGE-SECRET-KEY-…`) is refused. Keep at least two keys held by different
 people, so one lost key is not a lost backup. Written to the instance audit
 log.
 
@@ -1561,7 +1597,7 @@ crewship admin instance backups recipients add --name ops-2026 --public-key age1
 | Flag | Required | Description |
 |---|---|---|
 | `--name` | yes | A name for the key. |
-| `--public-key` | yes | The age public key, `age1…`. |
+| `--public-key` | yes | The age public key, `age1…` or `age1pq1…`. |
 | `--holder` | no | Who holds the private half. |
 
 ### backups recipients remove \<id\>
@@ -1674,7 +1710,10 @@ server's backups directory, each verified, so it can be restored or drilled
 like a local bundle. The server runs it as a job and answers at once — a large
 download is never cut by the CLI's request timeout. `--wait` follows the job
 and prints where the bundle landed and the `crewship recover` command for it.
-A bundle already on this server is refused with its path.
+A bundle already on this server is refused with its path. A copy whose
+manifest says it is unencrypted, or names an encryption other than `age-v1`,
+ends the job `failed`: it was changed or was not written by Crewship, so
+fetch another copy.
 
 ```bash
 crewship admin instance backups copies fetch --destination bdst_… \
@@ -1707,6 +1746,12 @@ webhooks and queued work **held**. Check the restored server, then resume each.
 
 `POST /api/v1/admin/instance/holds/resume`. Resumes `routines`, `webhooks`,
 `queue` or `all`. Written to the instance audit log.
+
+While `queue` is held, queued assignments are not dispatched, missions in
+progress are not re-attached and dispatch nothing, and in-flight pipeline runs
+are not resumed. After the resume, missions and pipeline runs continue within
+about 5 seconds and queued assignments on the next stuck-queue sweep, up to
+about 5 minutes later. Nothing is dropped.
 
 ```bash
 crewship admin instance holds list
