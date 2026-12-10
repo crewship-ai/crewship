@@ -1,0 +1,1 @@
+- **PDF files open in PdfCraft.** The PdfCraft package joins the Craft catalog, so an uploaded PDF opens in its editor through Mooring like CAD and FigCraft files.
