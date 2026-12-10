@@ -1,3 +1,0 @@
-- A routine's run history and step timeline now load quickly on workspaces with a long activity history, and one activity entry with a damaged payload no longer makes the run list fail to load.
-- Saving a routine under the name of a deleted one no longer pauses other work on large instances while its old history is cleared, and a damaged activity entry no longer makes that save fail.
-- A routine run that was interrupted by a server restart now shows its end time in the run list, and chains that contain such a run show the right last activity, sort order and duration.

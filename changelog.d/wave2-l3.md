@@ -1,3 +1,0 @@
-- Starting chat turns and delegated tasks stays fast in workspaces with a long work history, because the server no longer reads that history once per running task while it holds the database write lock.
-- Posting in a channel no longer waits behind the once-a-second issue and routine activity check when nothing new has happened in the workspace.
-- Saving an issue, comment or mention no longer waits behind other database writes for a delivery check that finds nothing to deliver.

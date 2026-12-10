@@ -1,2 +1,0 @@
-- Document requests no longer fail for good in a chat that already holds a very long reply (over 1 MiB, for example one with a lot of tool output).
-- Restarting the server no longer re-analyses the whole database when there is nothing to migrate, so large instances come back up faster.
