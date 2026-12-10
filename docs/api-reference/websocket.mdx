@@ -144,6 +144,7 @@ the behaviour described above, unchanged.
 | `defer_on_missing_credential` | In a private chat whose agent has no model credential, the message is saved, marked not run and recorded as waiting; it runs once, automatically, after a credential that pays for the agent's model is added. The `error` event and the not-run note carry `metadata.waiting_for_credential: true` only when that wait was recorded. |
 | `native_attachments` | Files named in the message's attachment block also go to the runtime as native arguments where it supports them (Codex `--image` for images, OpenCode `--file` up to 10 MiB). The paths stay in the text either way. |
 | `stream_reasoning` | Runtimes that stream reasoning only behind a flag (OpenCode `--thinking`) get it. |
+| `client_message_id` | String, 1–128 ASCII letters, digits or `.` `_` `:` `-`. The sender's own stable id for the composed message; send the same id again when retrying it. If the chat's queue already holds an item with this id from the same sender, the answer is `message_queued` with that item's `item_id` and nothing is queued again. The same id from another sender is refused. A malformed id is refused with an `error` (`invalid client_message_id`), never trimmed. |
 
 ```json
 {"type":"send_message","channel":"session:chat_abc123",
@@ -183,7 +184,8 @@ A queued send is answered privately:
 it appears in the transcript like any other run. Send a `receipt_id` (up to 64
 characters) with the message to recognise its ack: the client then replaces
 its own optimistic message with the queued item instead of waiting for a
-reply. `item_id` names the item in `queue_updated` and in the queue verbs.
+reply. `item_id` names the item in `queue_updated` and in the queue verbs. A retried send with the same `client_message_id`
+gets the same `item_id` again.
 
 A queue that is full (20 messages per chat) answers with an ordinary `error`
 frame on the session channel and saves nothing.
@@ -611,7 +613,7 @@ credential waits change, and as the answer to `queue_list`:
 
 ```json
 {"type":"queue_updated","channel":"session:chat_abc123","payload":{
-  "chat_id":"chat_abc123","paused":false,
+  "chat_id":"chat_abc123","paused":false,"held_reason":"model_credential_missing",
   "items":[{"id":"cq_0f3a…","chat_id":"chat_abc123","user_id":"usr_…","content":"…",
             "attachments":[{"name":"q3.xlsx","path":"attachments/chat_abc123/att_…/q3.xlsx"}],
             "position":1,"state":"queued","created_at":"2026-12-02T10:00:00.000Z"}],
@@ -624,8 +626,17 @@ credential waits change, and as the answer to `queue_list`:
   leaves the queue once saved as a message).
 - When a run ends successfully, the first `queued` message starts as its
   author. A Stop, a failed run, or a queued run that was refused pauses every
-  `queued` message. A server restart pauses every message; nothing runs on
-  its own after boot.
+  `queued` message.
+- `held_reason` is present when `queued` messages do not start although
+  nothing runs in the chat. They still start on their own once it clears.
+  `model_credential_missing`: a message of this chat waits for a model
+  credential (see `credential_waits`) and the queue runs after it. Treat an
+  unknown value as a generic wait for the agent.
+- The queue survives a server restart. A chat whose messages waited only for
+  their agent to finish work elsewhere stays `queued` and continues on its
+  own once the agent is free. A chat whose message waited for its own,
+  interrupted run is paused as a whole and waits for `queue_send_now`.
+  Messages paused before the restart stay paused.
 - Each message keeps its author (`user_id`). In a group chat it runs as that
   person.
 - A run started from the queue is stopped with the author's ordinary

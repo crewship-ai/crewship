@@ -1,0 +1,48 @@
+import { render, screen } from "@testing-library/react"
+import { describe, expect, it, vi } from "vitest"
+
+import { V5Queue, queueStatusText } from "../composer/v5-queue"
+import { V5RunHeldContext } from "../composer/run-held"
+import { parseQueueState, type ChatQueueState } from "@/lib/chat-v5-api"
+
+const item = { id: "q1", chatId: "c1", userId: "u1", content: "Then the totals", attachments: [], position: 1, state: "queued", createdAt: new Date(0) }
+const queue = (over: Partial<ChatQueueState> = {}): ChatQueueState =>
+  ({ chatId: "c1", items: [item], paused: false, credentialWaits: [], ...over }) as ChatQueueState
+
+function renderQueue(state: ChatQueueState) {
+  return render(<V5Queue state={state} userId="u1" agentName="Sam" onRemove={vi.fn()} onSendNow={vi.fn()} />)
+}
+
+describe("the queue says why queued messages wait (held_reason)", () => {
+  it("reads held_reason from queue_updated and drops an empty one", () => {
+    expect(parseQueueState({ chat_id: "c1", items: [], held_reason: "model_credential_missing" })?.heldReason).toBe("model_credential_missing")
+    expect(parseQueueState({ chat_id: "c1", items: [] })).not.toHaveProperty("heldReason")
+  })
+
+  it("a missing model credential: waits for the credential, starts on its own, no Send now", () => {
+    renderQueue(queue({ heldReason: "model_credential_missing" }))
+    const status = screen.getByRole("status")
+    expect(status).toHaveTextContent("Waiting for a model credential: these start on their own once one is added, in this order.")
+    const region = screen.getByRole("region", { name: "Queued messages" })
+    expect(region).toHaveAccessibleDescription(status.textContent ?? "")
+    expect(region).toHaveAttribute("data-held-reason", "model_credential_missing")
+    expect(screen.queryByRole("button", { name: /send now/i })).toBeNull()
+  })
+
+  it("an unknown reason reads as waiting for the agent and wins over the run preflight", () => {
+    render(<V5RunHeldContext.Provider value="budget_reached"><V5Queue state={queue({ heldReason: "something_new" })} userId="u1" agentName="Sam" onRemove={vi.fn()} onSendNow={vi.fn()} /></V5RunHeldContext.Provider>)
+    expect(screen.getByRole("status")).toHaveTextContent("Waiting for Sam: these start on their own once Sam can run, in this order.")
+  })
+
+  it("a paused queue asks for Send now and ignores held_reason", () => {
+    renderQueue(queue({ paused: true, heldReason: "model_credential_missing", items: [{ ...item, state: "paused" }] as ChatQueueState["items"] }))
+    expect(screen.getByRole("status")).toHaveTextContent("Paused: these wait until you send one now.")
+    expect(screen.getByRole("region", { name: "Queued messages" })).not.toHaveAttribute("data-held-reason")
+    expect(screen.getByRole("button", { name: /send now/i })).toBeInTheDocument()
+  })
+
+  it("an ordinary queue (also as found after a restart) starts on its own", () => {
+    expect(queueStatusText({ paused: false }, null, "Sam")).toBe("Runs after Sam finishes, in this order. They start on their own, also after a restart.")
+    expect(queueStatusText({ paused: false }, null, " ")).toContain("Runs after the agent finishes")
+  })
+})
