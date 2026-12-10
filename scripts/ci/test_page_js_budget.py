@@ -25,8 +25,8 @@ class PageJsBudgetTests(unittest.TestCase):
                   '<script src="/chunks/a.js"></script><script src="/chunks/old.js" noModule=""></script>'
                   '<script>"/chunks/late.js"</script>')
 
-    def page(self, html):
-        (self.export / 'page.html').write_text(html)
+    def page(self, html, end='</body></html>'):
+        (self.export / 'page.html').write_text(html + end)
 
     def run_with(self, limit):
         out = io.StringIO()
@@ -49,6 +49,8 @@ class PageJsBudgetTests(unittest.TestCase):
         self.page('<p>placeholder</p>')
         self.assertEqual(self.run_with(1000)[0], 1)
         self.page('<script src="/chunks/missing.js"></script>')
+        self.assertEqual(self.run_with(1000)[0], 1)
+        self.page('<script src="/chunks/a.js"></script>', end='')
         self.assertEqual(self.run_with(1000)[0], 1)
         (self.export / 'page.html').unlink()
         self.assertEqual(self.run_with(1000)[0], 1)

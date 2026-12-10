@@ -58,12 +58,6 @@ Returns a paginated list of runs with KPI tiles (`stats`) and pagination metadat
 
 A `kind: "pipeline"` row also carries `pipeline_slug`, the routine it ran (empty for an agent run), and its `trigger_type` is derived from `pipeline_runs.triggered_via` in the same `USER` / `CRON` / `WEBHOOK` vocabulary as agent runs.
 
-### Running agents
-
-`GET /api/v1/runs?view=running_agents` is for a surface that polls what is running now. Its rows are the `kind: "agent"` rows of `?status=RUNNING`, with the same fields, but the server does not aggregate the finished runs to find them. The response is `{"data": [...]}`, without `stats` and `pagination`.
-
-Only `limit` combines with it; `status`, `agent_id`, `mission_id`, `trigger`, `tag` or `page` beside it → `400`. For routine runs in flight use [`GET /api/v1/workspaces/{workspaceId}/pipeline-runs?status=active`](/api-reference/pipelines).
-
 **Response:** `200 OK`
 
 ```json
@@ -155,6 +149,12 @@ Only `limit` combines with it; `status`, `agent_id`, `mission_id`, `trigger`, `t
 | 401 | Authenticated request has no resolved workspace context. |
 | 403 | Authenticated, but not a member of the resolved workspace. |
 | 500 | DB error. |
+
+### Running agents
+
+`GET /api/v1/runs?view=running_agents` is for a surface that polls what is running now. Its rows are the `kind: "agent"` rows of `?status=RUNNING`, with the same fields, but the server does not aggregate the finished runs to find them. The response is `{"data": [...]}`, without `stats` and `pagination`.
+
+Only `limit` combines with it; `status`, `agent_id`, `mission_id`, `trigger`, `tag` or `page` beside it → `400`. For routine runs in flight use [`GET /api/v1/workspaces/{workspaceId}/pipeline-runs?status=active`](/api-reference/pipelines).
 
 ---
 

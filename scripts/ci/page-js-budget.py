@@ -35,7 +35,10 @@ class Scripts(HTMLParser):
 def page_scripts(export, page):
     """The page's first-load scripts as {path: gzipped bytes}."""
     parser = Scripts()
-    parser.feed((export / page).read_text(encoding='utf-8'))
+    html = (export / page).read_text(encoding='utf-8')
+    if '</html>' not in html[-200:]:
+        raise ValueError(f'{page} is cut off: no closing </html>')
+    parser.feed(html)
     if not parser.paths:
         raise ValueError(f'{page} names no scripts: not a page of the export')
     return {path: len(gzip.compress((export / path).read_bytes(), mtime=0)) for path in parser.paths}

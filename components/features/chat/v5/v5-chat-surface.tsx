@@ -28,10 +28,11 @@ export function V5ChatSurface({ header, notice, thread, composer, rightPanel, ov
   overlays?: React.ReactNode
 }) {
   const column = useRef<HTMLDivElement>(null)
-  // Typing can grow the box or scroll the column to the caret: bring Send back
-  // (scrollTop 0 is the column's end in a short window). Nothing else moves it.
+  // Typing a message can grow the box or scroll the column to the caret: bring
+  // Send back (scrollTop 0 is the column's end in a short window). Other fields
+  // in the column, such as an agent's form, must stay where they are typed in.
   const keepComposerInView = (event: React.FormEvent) => {
-    if (!(event.target instanceof HTMLTextAreaElement) || !window.matchMedia("(max-height: 640px)").matches) return
+    if (!(event.target instanceof Element) || !event.target.matches("[data-chat-composer-input]") || !window.matchMedia("(max-height: 640px)").matches) return
     requestAnimationFrame(() => { if (column.current) column.current.scrollTop = 0 })
   }
   return (

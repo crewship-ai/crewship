@@ -22,6 +22,7 @@ const observed: Element[] = []
 vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} observe(el: Element) { observers.push(this.cb); observed.push(el) } disconnect() {} })
 
 import { VirtualConversation } from "../../virtual-conversation"
+import { revealThreadTurn } from "../thread/v5-thread-window"
 
 afterEach(() => { observers.length = 0; observed.length = 0 })
 
@@ -62,5 +63,14 @@ describe("V12 the virtual thread stays at the end after a jump", () => {
     scroller.scrollTop = 500
     grow(100)
     expect(scroller.scrollTop).toBe(500)
+  })
+
+  it("stays at the turn search jumped to", () => {
+    const { scroller, grow } = setup()
+    act(() => revealThreadTurn("u1"))
+    expect(virtuoso.scrollToIndex).toHaveBeenLastCalledWith({ index: 0, align: "center" })
+    scroller.scrollTop = 100
+    grow(232)
+    expect(scroller.scrollTop).toBe(100)
   })
 })
