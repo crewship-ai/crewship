@@ -159,7 +159,8 @@ export function VirtualConversation({
     scroller.addEventListener("keydown", onKey)
     // Virtuoso's viewport box is height: 100% of the scroller and never
     // grows; the scroll height comes from its children (the item list with
-    // its padding for unmounted rows, the header, the footer). Watch those.
+    // its padding for unmounted rows, the header, the footer). Watch those,
+    // and the scroller: a taller composer or a shorter window shrinks it.
     let observer: ResizeObserver | undefined
     let children: MutationObserver | undefined
     const viewport = scroller.firstElementChild
@@ -168,6 +169,7 @@ export function VirtualConversation({
       observer = resize
       const watch = () => { for (const child of Array.from(viewport.children)) resize.observe(child) }
       watch()
+      resize.observe(scroller)
       if (typeof MutationObserver !== "undefined") {
         children = new MutationObserver(watch)
         children.observe(viewport, { childList: true })

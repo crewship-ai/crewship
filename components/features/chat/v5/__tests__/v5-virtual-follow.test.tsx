@@ -41,8 +41,9 @@ describe("V12 the virtual thread stays at the end after a jump", () => {
   it("follows growth Virtuoso leaves (rows measured after the jump, the footer) until the reader scrolls up", () => {
     const { scroller, grow } = setup()
     // Virtuoso's viewport box stays 100% of the scroller; the growth is in its
-    // children (the item list, the footer). Those are what is watched.
-    expect(observed).toEqual([screen.getByTestId("list"), screen.getByTestId("footer")])
+    // children (the item list, the footer). Those are watched, and the scroller,
+    // which a taller composer or a shorter window shrinks.
+    expect(observed).toEqual([screen.getByTestId("list"), screen.getByTestId("footer"), scroller])
     act(() => virtuoso.atBottom(false))
     fireEvent.wheel(scroller, { deltaY: -300 })
     scroller.scrollTop = 100

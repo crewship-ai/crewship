@@ -1,5 +1,7 @@
 "use client"
 
+import { useRef } from "react"
+
 /**
  * The v5 conversation surface's frame (PRD V1/V2): header, the reading
  * column, the composer, and the right panel beside them. Every part is a
@@ -25,13 +27,24 @@ export function V5ChatSurface({ header, notice, thread, composer, rightPanel, ov
   /** Dialogs and palettes. */
   overlays?: React.ReactNode
 }) {
+  const column = useRef<HTMLDivElement>(null)
+  // Typing can grow the box or scroll the column to the caret: bring Send back
+  // (scrollTop 0 is the column's end in a short window). Nothing else moves it.
+  const keepComposerInView = (event: React.FormEvent) => {
+    if (!(event.target instanceof HTMLTextAreaElement) || !window.matchMedia("(max-height: 640px)").matches) return
+    requestAnimationFrame(() => { if (column.current) column.current.scrollTop = 0 })
+  }
   return (
     <div data-testid="v5-chat-surface" data-design="v5" className="relative flex h-full min-h-0 bg-background">
-      <div id="chat-conversation-column" className="flex min-w-0 flex-1 flex-col">
-        {header}
-        {notice}
-        <div className="flex min-h-0 flex-1 flex-col overflow-hidden">{thread}</div>
-        {composer}
+      {/* A short window (a phone held sideways, a banner above): the column scrolls and starts at its
+          end, so the composer stays in view and the header scrolls away. The thread keeps its own scroll. */}
+      <div ref={column} onInputCapture={keepComposerInView} id="chat-conversation-column" data-slot="compact-chat-scroll" className="flex min-w-0 flex-1 flex-col [@media(max-height:640px)]:flex-col-reverse [@media(max-height:640px)]:overflow-y-auto [@media(max-height:640px)]:[overflow-anchor:none]">
+        <div className="flex min-h-0 flex-1 flex-col [@media(max-height:640px)]:min-h-min">
+          {header}
+          {notice}
+          <div data-slot="chat-transcript" className="flex min-h-0 flex-1 flex-col overflow-hidden [@media(max-height:640px)]:min-h-24 [@media(max-height:640px)]:basis-0 [@media(max-height:640px)]:[contain:size]">{thread}</div>
+          {composer}
+        </div>
       </div>
       {rightPanel}
       {overlays}
