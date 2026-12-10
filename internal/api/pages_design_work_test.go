@@ -523,3 +523,33 @@ func TestDesignEditMergesOrConflictsWithForeignWriter(t *testing.T) {
 		})
 	}
 }
+
+// A member without the right to create must not occupy an engine process, and
+// the early check leaves no trace of its own.
+func TestDesignCreateChecksRightsBeforeEngine(t *testing.T) {
+	f := newDesignWorkFixture(t)
+	var runs atomic.Int32
+	hookDesignEngine(t, func(design.Request) error { runs.Add(1); return nil })
+	f.member(t, "viewer", "read")
+	if _, err := f.h.db.Exec(`UPDATE workspace_members SET role='VIEWER' WHERE user_id='viewer'`); err != nil {
+		t.Fatal(err)
+	}
+	create := func(user, slug string) *httptest.ResponseRecorder {
+		w := httptest.NewRecorder()
+		f.h.CreateDesign(w, f.request(t, user, "POST", "", fmt.Sprintf(`{"slug":%q,"name":"Board"}`, slug)))
+		return w
+	}
+	before := f.count(t, `SELECT COUNT(*) FROM pages`)
+	if w := create("viewer", "refused"); w.Code != http.StatusNotFound && w.Code != http.StatusForbidden {
+		t.Fatalf("viewer create = %d %s, want refusal", w.Code, w.Body)
+	}
+	if runs.Load() != 0 {
+		t.Errorf("engine ran %d times for a refused create", runs.Load())
+	}
+	if w := create(f.owner, "allowed"); w.Code != http.StatusCreated {
+		t.Fatalf("owner create = %d %s", w.Code, w.Body)
+	}
+	if after := f.count(t, `SELECT COUNT(*) FROM pages`); after != before+1 || runs.Load() != 1 {
+		t.Errorf("pages %d -> %d, engine runs %d; want one new page from one run", before, after, runs.Load())
+	}
+}

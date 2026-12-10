@@ -436,11 +436,6 @@ func (h *PageHandler) CreateDesign(w http.ResponseWriter, r *http.Request) {
 		}
 		r = ensureDesignAdminAuditRequest(r, true)
 	}
-	result, err := designRun(r.Context(), design.Request{State: initial})
-	if err != nil {
-		designError(w, err)
-		return
-	}
 	k := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context()), PageID: generateCUID()}
 	raw, _ := json.Marshal(spec)
 	staged := false
@@ -472,6 +467,17 @@ func (h *PageHandler) CreateDesign(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return user.ID, nil
+	}
+	// Someone who may not create a Design must not occupy an engine process.
+	// Nothing is kept from this check; the store repeats it with the write.
+	if err := h.designCreatePrecheck(r, currentCreateAuthority); err != nil {
+		designError(w, err)
+		return
+	}
+	result, err := designRun(r.Context(), design.Request{State: initial})
+	if err != nil {
+		designError(w, err)
+		return
 	}
 	auth := func(ctx context.Context, tx *sql.Tx) (string, error) {
 		if _, err := currentCreateAuthority(ctx, tx); err != nil {
@@ -520,6 +526,19 @@ func (h *PageHandler) CreateDesign(w http.ResponseWriter, r *http.Request) {
 	}
 	notifyDesignAdminAudit(r)
 	writeJSON(w, 201, designCreateResponse{PageID: k.PageID, Slug: p.Slug, Version: receipt.Version})
+}
+
+// designCreatePrecheck runs authorize in a transaction that is always rolled
+// back, together with the administrator receipt it may have recorded.
+func (h *PageHandler) designCreatePrecheck(r *http.Request, authorize artifacts.VersionAuthorize) error {
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	defer designAdminAuditCheckpoint(r)()
+	_, err = authorize(r.Context(), tx)
+	return err
 }
 func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 	k, r, ok := h.designKey(w, r)
