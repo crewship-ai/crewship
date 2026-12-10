@@ -13,12 +13,12 @@ The Chat v5 panel supplies these capabilities to the send hook. Queued and rerun
 
 | field | gates |
 |---|---|
-| `queue_if_busy` | B4 queueing instead of the busy refusal |
+| `queue_if_busy` | B4 queueing instead of the busy refusal, also when the agent is busy in another chat or task (serial mailbox) |
 | `defer_on_missing_credential` | B9 wait instead of starting a run that fails |
 | `native_attachments` | B8 `--image` / `--file` / Claude Code content blocks |
 | `stream_reasoning` | OpenCode `--thinking` |
 
-Without them a send behaves exactly as before. The v5 new-chat route (`POST /agents/{id}/chats/start`) sets all of them, and so do runs the server starts for a queued message, a credential wait or an ask_person answer, since those exist only because a v5 client opted in.
+Without them a send behaves exactly as before: a send to an agent busy elsewhere gets `agent_busy` (or is kept as not run), never `message_queued`. `CHAT_V5_SEND_OPT_INS` carries all four, so every plain v5 send opts in; `sendMessage` then adds a `receipt_id`, and its own `message_queued` removes the optimistic turn and stops the spinner (the queue shows the item). The v5 new-chat route (`POST /agents/{id}/chats/start`) sets the three run opt-ins itself, and so do runs the server starts for a queued message, a credential wait or an ask_person answer, since those exist only because a v5 client opted in. The route queues only when the request carries `queue_if_busy: true` (the page does): it answers `202 {state:"queued", item_id}`, and a retry with the same `client_request_id` answers the same item without queuing again.
 
 **Restricted chat:** no socket, so no queue and no WS verbs. `sendOrQueue` during a reply shows "The agent is still answering your previous message. Try again when it finishes." (`RESTRICTED_STILL_ANSWERING`), the same text the restricted-run 409 (`run_in_progress`) produces.
 
@@ -73,8 +73,8 @@ Send the ordinary `send_message` with `queue_if_busy: true`. Helper: `queuedSend
 ```
 
 What happens:
-- **Idle chat:** the flag is ignored and the message runs as usual.
-- **Live run:** the message is stored, not run and not added to the transcript. The sender alone receives:
+- **Idle chat and agent:** the flag is ignored and the message runs as usual.
+- **Live run, or the agent busy in another chat or task:** the message is stored, not run and not added to the transcript. The sender alone receives:
 
   ```json
   {"type":"message_queued","channel":"session:<chatId>","payload":{"session_id":"<chatId>","item_id":"cq_…","position":2,"receipt_id":"optional"}}

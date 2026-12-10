@@ -1431,11 +1431,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			b.waitInMailbox(info.AgentID, chatID)
 			return fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy)
 		}
-		// Serial mailbox (T-F01): an ordinary send of a chat whose agent
-		// works elsewhere is accepted into this chat's durable queue and
-		// runs, in its own chat, once the agent is free. A full or missing
-		// queue keeps the refusal below.
-		if b.queue != nil && !userTurnSaved && queueable(msgOpt, resend) && !instructionOnly &&
+		// Serial mailbox (T-F01): a send whose agent works elsewhere is
+		// accepted into this chat's durable queue and runs, in its own chat,
+		// once the agent is free — but only when its client opted in
+		// (queue_if_busy) and so understands message_queued. Every other
+		// sender (CLI `crewship run`, older UIs, REST) keeps the agent_busy /
+		// not_run refusal it relies on (#2416). A full or missing queue keeps
+		// the refusal below too.
+		if msgOpt.QueueIfBusy && b.queue != nil && !userTurnSaved && queueable(msgOpt, resend) && !instructionOnly &&
 			askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil {
 			queued, err := b.enqueueMessage(ctx, userID, chatID, originalContent, msgOpt)
 			if err == nil {

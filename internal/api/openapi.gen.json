@@ -6098,6 +6098,10 @@
             "description": "Message metadata, validated like a socket send's.",
             "type": "object"
           },
+          "queue_if_busy": {
+            "description": "When the agent is busy with another run, accept the message into the new chat's queue and answer 202 state queued with item_id. Without it a busy agent keeps the message as not run or answers 409 agent_busy.",
+            "type": "boolean"
+          },
           "send": {
             "description": "False stores files and creates the chat; true sends the message once.",
             "type": "boolean"
@@ -6119,6 +6123,10 @@
           "chat_id": {
             "type": "string"
           },
+          "item_id": {
+            "description": "The chat queue item of a queued first message (state queued, 202). A retry with the same key answers the same item.",
+            "type": "string"
+          },
           "message_id": {
             "type": "string"
           },
@@ -6130,7 +6138,8 @@
               "prepared",
               "sent",
               "not_run",
-              "sending"
+              "sending",
+              "queued"
             ],
             "type": "string"
           }

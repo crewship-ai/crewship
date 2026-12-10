@@ -31,6 +31,10 @@ type fakeChatSubmitter struct {
 	hold        chan struct{}
 	holdContent string
 	lastOpt     atomic.Pointer[ws.ChatMessageOption]
+	// queueItem, when set, plays an agent busy with another run: a send that
+	// opted in (QueueIfBusy) is queued as this item, any other is refused
+	// with agent_busy.
+	queueItem string
 }
 
 func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (ws.SubmitResult, error) {
@@ -43,6 +47,12 @@ func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatI
 		}
 	}
 	n := f.calls.Add(1)
+	if f.queueItem != "" {
+		if opt.QueueIfBusy {
+			return ws.SubmitResult{Queued: true, QueuedItemID: f.queueItem}, nil
+		}
+		return ws.SubmitResult{}, ws.ErrAgentBusy
+	}
 	if f.err != nil {
 		return ws.SubmitResult{}, f.err
 	}
@@ -82,6 +92,7 @@ func newChatStartFixture(t *testing.T, ipc http.HandlerFunc) (*ChatStartHandler,
 type chatStartReq struct {
 	key, content string
 	send         bool
+	queueIfBusy  bool
 	files        map[string]string
 	agentID      string
 	userID       string
@@ -99,6 +110,9 @@ func doChatStart(t *testing.T, h *ChatStartHandler, wsID string, in chatStartReq
 		if in.send {
 			_ = mw.WriteField("send", "true")
 		}
+		if in.queueIfBusy {
+			_ = mw.WriteField("queue_if_busy", "true")
+		}
 		for name, data := range in.files {
 			fw, err := mw.CreateFormFile("file", name)
 			if err != nil {
@@ -109,7 +123,7 @@ func doChatStart(t *testing.T, h *ChatStartHandler, wsID string, in chatStartReq
 		_ = mw.Close()
 		contentType = mw.FormDataContentType()
 	} else {
-		_ = json.NewEncoder(&body).Encode(map[string]any{"client_request_id": in.key, "content": in.content, "send": in.send})
+		_ = json.NewEncoder(&body).Encode(map[string]any{"client_request_id": in.key, "content": in.content, "send": in.send, "queue_if_busy": in.queueIfBusy})
 		contentType = "application/json"
 	}
 	agentID := in.agentID
@@ -468,5 +482,65 @@ func TestChatStart_SendIsBoundToTheSession(t *testing.T) {
 	}
 	if got := fake.lastOpt.Load(); got == nil || got.OriginalCredential != source {
 		t.Fatalf("send carried %+v, want the session credential %+v", got, source)
+	}
+}
+
+// An opted-in first send whose agent is busy elsewhere is queued: 202
+// state "queued" with the item id, recorded against the key, so a retry with
+// the same key answers the same item and never queues a second copy.
+func TestChatStart_QueuedIsAcceptedAndRetryIsIdempotent(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueItem = "item-q1"
+	req := chatStartReq{key: "key-queued-first", content: "Hi", send: true, queueIfBusy: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || out["state"] != "queued" || out["item_id"] != "item-q1" || out["chat_id"] == "" || out["message_id"] != nil {
+		t.Fatalf("queued: status=%d out=%v", rr.Code, out)
+	}
+	if opt := fake.lastOpt.Load(); opt == nil || !opt.QueueIfBusy {
+		t.Fatalf("the opt-in did not reach the send: %+v", opt)
+	}
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || again["state"] != "queued" || again["item_id"] != "item-q1" || again["chat_id"] != out["chat_id"] || again["replayed"] != true {
+		t.Fatalf("retry: status=%d out=%v", rr.Code, again)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message submitted %d times, want 1 (one queue item)", got)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE chat_id = ? AND queued_item_id = 'item-q1' AND message_id IS NULL`, out["chat_id"]); n != 1 {
+		t.Fatalf("queued key rows = %d, want 1", n)
+	}
+	// The queued chat is a real chat the person was told about: listed.
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chats c WHERE c.id = ? AND `+chatStartVisibleSQL, out["chat_id"]); n != 1 {
+		t.Fatal("a chat whose first message is queued must be listed")
+	}
+
+	// The queue ran the message: the key now answers it as sent.
+	if _, err := h.db.Exec(`INSERT INTO conversation_messages (id, session_id, agent_id, role, content) VALUES ('msg-from-queue', ?, 'agent-st', 'user', 'Hi')`, out["chat_id"]); err != nil {
+		t.Fatal(err)
+	}
+	rr, sent := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || sent["state"] != "sent" || sent["message_id"] != "msg-from-queue" || sent["chat_id"] != out["chat_id"] {
+		t.Fatalf("after the queue ran: status=%d out=%v", rr.Code, sent)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message submitted %d times after the queue ran, want 1", got)
+	}
+}
+
+// A client that did not opt in (the CLI, older pages) keeps the agent_busy
+// refusal: nothing is queued and a retry may send.
+func TestChatStart_NoOptInKeepsAgentBusy(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueItem = "item-never"
+	req := chatStartReq{key: "key-legacy-busy", content: "Hi", send: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusConflict || out["code"] != "agent_busy" || out["item_id"] != nil {
+		t.Fatalf("legacy busy: status=%d out=%v", rr.Code, out)
+	}
+	if opt := fake.lastOpt.Load(); opt == nil || opt.QueueIfBusy {
+		t.Fatalf("a send without the opt-in asked to queue: %+v", opt)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE queued_item_id IS NOT NULL`); n != 0 {
+		t.Fatalf("queued keys = %d, want 0", n)
 	}
 }

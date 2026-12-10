@@ -140,7 +140,7 @@ the behaviour described above, unchanged.
 
 | Field | Effect |
 | --- | --- |
-| `queue_if_busy` | When the chat already has a live run, the message is stored in the chat's queue instead of being refused, and the sender alone receives `message_queued`. The queued message runs automatically after the current run ends successfully (see [Chat queue](#chat-queue)). Ignored when the chat is idle, and for sends that carry `metadata`, which keep the busy refusal. |
+| `queue_if_busy` | When the chat already has a live run, or its agent is busy with a run elsewhere (another chat, an assignment, a routine step), the message is stored in the chat's queue instead of being refused, and the sender alone receives `message_queued`. The queued message runs automatically after the current run ends successfully, or once the agent is free (see [Chat queue](#chat-queue)). Ignored when the chat and its agent are idle, and for sends that carry `metadata`, which keep the busy refusal. Without this field a busy agent is answered with `agent_busy`, as before. |
 | `defer_on_missing_credential` | In a private chat whose agent has no model credential, the message is saved, marked not run and recorded as waiting; it runs once, automatically, after a credential that pays for the agent's model is added. The `error` event and the not-run note carry `metadata.waiting_for_credential: true` only when that wait was recorded. |
 | `native_attachments` | Files named in the message's attachment block also go to the runtime as native arguments where it supports them (Codex `--image` for images, OpenCode `--file` up to 10 MiB). The paths stay in the text either way. |
 | `stream_reasoning` | Runtimes that stream reasoning only behind a flag (OpenCode `--thinking`) get it. |
@@ -177,6 +177,13 @@ A queued send is answered privately:
 ```json
 {"type":"message_queued","channel":"session:chat_abc123","payload":{"session_id":"chat_abc123","item_id":"cq_0f3a…","position":2,"receipt_id":"optional"}}
 ```
+
+`message_queued` is a success, and the end of this send's exchange: no
+`user_message` echo and no `done` follow until the queued message runs, when
+it appears in the transcript like any other run. Send a `receipt_id` (up to 64
+characters) with the message to recognise its ack: the client then replaces
+its own optimistic message with the queued item instead of waiting for a
+reply. `item_id` names the item in `queue_updated` and in the queue verbs.
 
 A queue that is full (20 messages per chat) answers with an ordinary `error`
 frame on the session channel and saves nothing.
@@ -591,7 +598,7 @@ owner named and the workspace OWNER.
 | `thinking` | Agent thinking/reasoning |
 | `status` | Status update |
 | `done` | Agent finished responding — the terminal frame of a normal exchange. Its `metadata` carries the durable id of the reply: `message_id` (the persisted assistant message, which a live turn rendered under a client-generated id until now — reactions and feedback should target this one), `replied_at` (the persist timestamp, RFC3339 UTC with millisecond precision, e.g. `2026-09-15T22:41:07.123Z`), and `trace_id` when telemetry is on. A `done` with `no_reply: true` and no `message_id` closes a group-chat turn the agent was not @mentioned in: the user message was persisted, nothing replied, and this is not an error. |
-| `agent_busy` | **Sender-only, and terminal with no `done` after it.** The agent already had a live run, so this message was rejected and never reached it — nothing ran and nothing was persisted. Sent only to the socket that posted; not broadcast to other subscribers of the session. A client that waits for `done` after this frame waits forever: treat `agent_busy` as the end of the exchange and retry once the live run finishes (`crewship run` / `ask` exit non-zero on it). Assignment dispatches do not bounce this way — an `/assign` or `@mention` of a busy agent is queued with `queued_reason: agent_busy` instead. `content` is the user-facing notice; `metadata.chat_id` names the session. |
+| `agent_busy` | **Sender-only, and terminal with no `done` after it.** The agent already had a live run, so this message was rejected and never reached it — nothing ran and nothing was persisted. Sent only to the socket that posted; not broadcast to other subscribers of the session. A client that waits for `done` after this frame waits forever: treat `agent_busy` as the end of the exchange and retry once the live run finishes (`crewship run` / `ask` exit non-zero on it). A send with `queue_if_busy` is queued instead and answered with `message_queued`; only a full queue still answers it with a refusal. Assignment dispatches do not bounce this way — an `/assign` or `@mention` of a busy agent is queued with `queued_reason: agent_busy` instead. `content` is the user-facing notice; `metadata.chat_id` names the session. |
 | `error` | Error occurred |
 | `result` | Final result (includes metadata: `total_cost_usd`, `num_turns`, `usage`) |
 | `system` | System message |

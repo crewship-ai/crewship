@@ -90,6 +90,8 @@ describe("the submission envelope reaches the wire", () => {
     expect(lastSentPayload()).toEqual({
       session_id: "chat-1",
       content: "hello",
+      queue_if_busy: true,
+      receipt_id: expect.any(String),
       defer_on_missing_credential: true,
       native_attachments: true,
       stream_reasoning: true,

@@ -274,6 +274,7 @@ type chatStartResult struct {
 	ChatID      string           `json:"chat_id" yaml:"chat_id"`
 	MessageID   string           `json:"message_id,omitempty" yaml:"message_id,omitempty"`
 	State       string           `json:"state" yaml:"state"`
+	ItemID      string           `json:"item_id,omitempty" yaml:"item_id,omitempty"`
 	Replayed    bool             `json:"replayed" yaml:"replayed"`
 	Attachments []map[string]any `json:"attachments" yaml:"attachments"`
 }
@@ -376,6 +377,9 @@ Examples:
 			cli.PrintSuccess(fmt.Sprintf("Started chat %s. Follow the answer with `crewship chat stream %s`.", out.ChatID, out.ChatID))
 		case "prepared":
 			cli.PrintSuccess(fmt.Sprintf("Prepared chat %s with %d file(s); nothing was sent.", out.ChatID, len(out.Attachments)))
+		case "queued":
+			// Only a client that sends queue_if_busy is answered this way.
+			cli.PrintSuccess(fmt.Sprintf("Chat %s: the agent is busy, so your message is queued (%s) and runs once it is free.", out.ChatID, out.ItemID))
 		default:
 			cli.PrintSuccess(fmt.Sprintf("Chat %s saved your message but did not run it (%s). See `crewship chat %s`.", out.ChatID, out.State, out.ChatID))
 		}

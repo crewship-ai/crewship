@@ -569,6 +569,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // Our latest optimistic message, kept across a history reload until the
   // server echoes it (awaitingOwnEchoRef).
   const pendingOwnTurnIdRef = useRef<string | null>(null)
+  // A queue_if_busy send (Chat v5 opt-in) waiting to learn whether it ran or
+  // was queued: a message_queued ack with this receipt replaces its optimistic
+  // turn with the queued item.
+  const pendingQueueReceiptRef = useRef<{ id: string; turnId: string } | null>(null)
   const runStateRef = useRef<ChatRunState | null>(null)
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
   // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
@@ -1681,6 +1685,21 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (!isCurrentAuthority()) return
       const channelSessionId = msg.channel?.startsWith("session:") ? msg.channel.slice(8) : undefined
       const envSeq = typeof msg.seq === "number" ? (msg.seq as number) : 0
+      // Our own send was queued (the chat or its agent was busy): it is not a
+      // turn yet. Drop its optimistic bubble and the spinner; the queue shows
+      // it (queue_updated, or the refresh handleFrame asks for).
+      if (msg.type === QUEUE_FRAME.messageQueued) {
+        const ack = parseMessageQueued(msg.payload)
+        const pending = pendingQueueReceiptRef.current
+        if (ack && pending && ack.receiptId === pending.id && ack.sessionId === sessionId && channelSessionId === sessionId) {
+          pendingQueueReceiptRef.current = null
+          if (pendingOwnTurnIdRef.current === pending.turnId) pendingOwnTurnIdRef.current = null
+          awaitingOwnEchoRef.current = false
+          isStreamingRef.current = false
+          setIsStreaming(false)
+          setTurns(prev => prev.filter(turn => turn.id !== pending.turnId))
+        }
+      }
       if (queueFrameRef.current(msg, channelSessionId)) return
       if (msg.type === "cancel_result") {
         const payload = typeof msg.payload === "object" && msg.payload
@@ -2116,6 +2135,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       if (pendingAsksRef.current.size || pendingSheetSendRef.current) return false
       const optimisticId = uuid()
       const receiptId = refreshedSheet ? uuid() : undefined
+      // An opted-in plain send may be queued instead of run; its receipt ties
+      // the private message_queued ack to this optimistic turn.
+      const queueReceiptId = !receiptId && !metadata && sendOptIns?.queue_if_busy ? uuid() : undefined
       let confirmation: Promise<boolean> | undefined
       if (submissionId) {
         confirmation = new Promise<boolean>((resolve, reject) => {
@@ -2139,7 +2161,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         payload: JSON.stringify({
           session_id: sessionId,
           content: content.trim(),
-          ...(receiptId ? { receipt_id: receiptId } : {}),
+          ...(receiptId ?? queueReceiptId ? { receipt_id: receiptId ?? queueReceiptId } : {}),
           ...(metadata ? { metadata } : {}),
           ...sendOptIns,
         }),
@@ -2163,6 +2185,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
 
       setTurns((prev) => [...prev, userTurn])
       pendingOwnTurnIdRef.current = optimisticId
+      pendingQueueReceiptRef.current = queueReceiptId ? { id: queueReceiptId, turnId: optimisticId } : null
       isStreamingRef.current = true
       setIsStreaming(true)
       textBufferRef.current = ""

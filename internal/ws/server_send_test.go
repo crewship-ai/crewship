@@ -141,3 +141,23 @@ func TestSubmitChatMessage_NoHandler(t *testing.T) {
 		t.Fatalf("nil hub err = %v", err)
 	}
 }
+
+// A send the handler put in the chat's queue (agent busy elsewhere, sender
+// opted in) is a success: the caller learns the queue item, nothing was saved,
+// and nothing is announced on the shared channel as a failure.
+func TestSubmitChatMessage_QueuedIsSuccess(t *testing.T) {
+	hub := newSubmitHub(t, submitHandler(func(context.Context, string, string, string, func(ChatEvent)) error {
+		return &MessageQueued{ItemID: "item-7", Position: 1}
+	}))
+	res, err := hub.SubmitChatMessage(context.Background(), "u1", "chat-q", "hi", ChatMessageOption{QueueIfBusy: true})
+	if err != nil || !res.Queued || res.QueuedItemID != "item-7" || res.MessageID != "" || res.NotRun {
+		t.Fatalf("res=%+v err=%v, want queued item-7", res, err)
+	}
+	deadline := time.Now().Add(2 * time.Second)
+	for hub.ChatRunActive("u1", "chat-q") {
+		if time.Now().After(deadline) {
+			t.Fatal("a queued send left a run registered")
+		}
+		time.Sleep(5 * time.Millisecond)
+	}
+}
