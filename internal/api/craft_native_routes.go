@@ -173,8 +173,7 @@ func (r *Router) registerCraftNativeRoutes() {
 	if socketPath == "" {
 		socketPath = config.DefaultSocketPath()
 	}
-	d.sharedFiles = NewProxyHandler(r.db, r.logger, socketPath)
-	d.sharedFiles.SetStoragePath(r.storagePath)
+	d.sharedFiles = r.crewSharedFilesReader(socketPath)
 	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
 	r.authedMut("POST", "/api/v1/crews/{crewId}/shared-files/{attachmentId}/document", roleSelf, d.crewSharedDocument)
 	// openapi: responses 200,401,403,404,503
@@ -276,4 +275,12 @@ func (r *Router) qualifyStartupProfiles() (map[string]craftNativeApplication, ma
 		applications[app], profiles[app] = a[app], q[app]
 	}
 	return applications, profiles, nil
+}
+
+// crewSharedFilesReader reads the bytes of files shared from chats: blob rows
+// from the storage root, older output-tree rows through crewshipd.
+func (r *Router) crewSharedFilesReader(socketPath string) *ProxyHandler {
+	p := NewProxyHandler(r.db, r.logger, socketPath)
+	p.SetStoragePath(r.storagePath)
+	return p
 }

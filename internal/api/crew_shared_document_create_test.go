@@ -18,6 +18,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"mime/multipart"
 )
 
 type crewDocRig struct {
@@ -419,5 +420,74 @@ func TestCrewSharedDocumentNeedsPageCreationNow(t *testing.T) {
 	}
 	if n := g.count(t, `SELECT count(*) FROM pages WHERE slug LIKE 'shared-%'`); n != 0 {
 		t.Fatalf("pages made: %d", n)
+	}
+}
+
+// A workbook uploaded today lands in the blob store. Shared with the crew and
+// opened as a Sheet through the reader the Craft route wires, its version 1 is
+// the uploaded file byte for byte, and crewshipd is never asked for it.
+func TestCrewSharedDocumentFromABlobUpload(t *testing.T) {
+	g := newCrewDocRig(t)
+	root := t.TempDir()
+	ipcCalls := 0
+	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		g.mu.Lock()
+		ipcCalls++
+		g.mu.Unlock()
+		w.WriteHeader(http.StatusInternalServerError)
+	}))
+	router := &Router{db: g.f.db, logger: newTestLogger(), storagePath: root}
+	g.d.sharedFiles = router.crewSharedFilesReader(sock)
+
+	var body bytes.Buffer
+	mw := multipart.NewWriter(&body)
+	fw, _ := mw.CreateFormFile("file", "Forecast.xlsx")
+	_, _ = fw.Write(g.file)
+	_ = mw.WriteField("share", "crew")
+	_ = mw.Close()
+	req := httptest.NewRequest(http.MethodPost, "/api/v1/agents/agent-doc/chats/chat-doc/attachments", &body)
+	req.Header.Set("Content-Type", mw.FormDataContentType())
+	req.SetPathValue("agentId", "agent-doc")
+	req.SetPathValue("chatId", "chat-doc")
+	w := httptest.NewRecorder()
+	// The chat's own upload handler stores it; only the open goes through the
+	// reader the Craft route wires.
+	uploads := NewProxyHandler(g.f.db, newTestLogger(), sock)
+	uploads.SetStoragePath(root)
+	uploads.AgentChatAttachment(w, withWorkspaceUser(req, g.f.userID, g.f.wsID, "MANAGER"))
+	var up struct {
+		ID       string            `json:"id"`
+		Storage  string            `json:"storage"`
+		Audience map[string]string `json:"audience"`
+	}
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &up) != nil || up.Storage != "blob" || up.Audience["kind"] != "crew" {
+		t.Fatalf("upload: %d %s", w.Code, w.Body)
+	}
+
+	req = httptest.NewRequest(http.MethodPost, "/api/v1/crews/"+g.crew+"/shared-files/"+up.ID+"/document", nil).WithContext(g.upload)
+	req.SetPathValue("crewId", g.crew)
+	req.SetPathValue("attachmentId", up.ID)
+	w = httptest.NewRecorder()
+	g.d.crewSharedDocument(w, req)
+	var got craftNativeInitializeResponse
+	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &got) != nil || got.Version != "1" {
+		t.Fatalf("open: %d %s", w.Code, w.Body)
+	}
+	v := artifacts.NewVersionStore(g.f.db, artifacts.VersionOptions{Enabled: true, ContentType: "gridcraft"})
+	m, err := v.ReadVersion(t.Context(), artifacts.VersionKey{WorkspaceID: g.f.wsID, PageID: got.PageID}, 1, func(context.Context, *sql.Tx) (string, error) { return "user:" + g.f.userID, nil })
+	if err != nil || !bytes.Equal(m.Files[m.EntryPoint].Content, g.file) {
+		t.Fatalf("version 1 is not the uploaded file: %v", err)
+	}
+	var digest string
+	if err := g.f.db.QueryRow(`SELECT source_sha256 FROM crew_shared_documents WHERE attachment_id = ?`, up.ID).Scan(&digest); err != nil {
+		t.Fatal(err)
+	}
+	if sum := sha256.Sum256(g.file); digest != hex.EncodeToString(sum[:]) {
+		t.Fatalf("document digest %s does not match the upload", digest)
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if ipcCalls != 0 {
+		t.Fatalf("a blob upload was read through crewshipd (%d calls)", ipcCalls)
 	}
 }
