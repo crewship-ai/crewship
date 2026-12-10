@@ -43,6 +43,12 @@ import (
 //   - the browser imports a workbook into a Sheet tied to the chat, if any.
 //   - `send=true` with the content: send the message once. The message id is
 //     recorded; a repeat answers it instead of sending again.
+//   - `queue_if_busy=true` (the Chat v5 page): when the agent is busy with
+//     another run, the message is accepted into the new chat's queue and the
+//     request answers 202 `state:"queued"` with the queue `item_id`. The item
+//     id is recorded against the key, so a repeat answers "queued" again
+//     instead of queuing a second copy. Without it a busy agent keeps the
+//     message as not run (`state:"not_run"`), as before.
 //
 // A request that fails after the chat exists answers with the chat id, so the
 // client keeps the text and files in the composer and retries with the same
@@ -97,19 +103,23 @@ type chatStartAttachment struct {
 }
 
 type chatStartResponse struct {
-	ChatID      string                `json:"chat_id"`
-	MessageID   string                `json:"message_id,omitempty"`
-	State       string                `json:"state"` // prepared · sent · not_run · sending
+	ChatID    string `json:"chat_id"`
+	MessageID string `json:"message_id,omitempty"`
+	State     string `json:"state"` // prepared · sent · not_run · sending · queued
+	// ItemID is the chat queue item of a queued first message (state queued).
+	ItemID      string                `json:"item_id,omitempty"`
 	Replayed    bool                  `json:"replayed"`
 	Attachments []chatStartAttachment `json:"attachments"`
 }
 
 type chatStartInput struct {
-	key      string
-	content  string
-	send     bool
-	metadata map[string]any
-	files    []*multipart.FileHeader
+	key     string
+	content string
+	send    bool
+	// queueIfBusy: the client understands a queued answer (Chat v5).
+	queueIfBusy bool
+	metadata    map[string]any
+	files       []*multipart.FileHeader
 }
 
 // Start handles POST /api/v1/agents/{agentId}/chats/start.
@@ -159,7 +169,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	defer release()
 
-	chatID, messageID, created, status, msg := h.claim(r.Context(), workspaceID, user.ID, agentID, in.key)
+	chatID, messageID, queuedItemID, created, status, msg := h.claim(r.Context(), workspaceID, user.ID, agentID, in.key)
 	if status != 0 {
 		replyError(w, status, msg)
 		return
@@ -192,6 +202,29 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	if messageID != "" {
 		out.MessageID, out.State, out.Replayed = messageID, "sent", true
 		writeJSON(w, http.StatusOK, out)
+		return
+	}
+	if queuedItemID != "" {
+		// An earlier request with this key queued the message. Once the
+		// queue has run it, the chat holds it and the key answers it as
+		// sent; until then the answer is the same queue item, never a
+		// second copy.
+		saved, err := h.savedFirstMessage(r.Context(), chatID)
+		if err != nil {
+			replyInternalError(w, h.logger, "read first chat message", err)
+			return
+		}
+		if saved != "" {
+			if err := h.recordMessage(r.Context(), workspaceID, user.ID, in.key, saved); err != nil {
+				replyInternalError(w, h.logger, "record first chat message", err)
+				return
+			}
+			out.MessageID, out.State, out.Replayed = saved, "sent", true
+			writeJSON(w, http.StatusOK, out)
+			return
+		}
+		out.State, out.ItemID, out.Replayed = "queued", queuedItemID, true
+		writeJSON(w, http.StatusAccepted, out)
 		return
 	}
 	if h.submit == nil {
@@ -227,6 +260,8 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		DeferOnMissingCredential: true,
 		NativeAttachments:        true,
 		StreamReasoning:          true,
+		// Queue instead of refuse only for a client that reads "queued".
+		QueueIfBusy: in.queueIfBusy,
 	}
 	// The run, and a message kept waiting for a model credential, are bound
 	// to the session that sent it, as on the socket: revoking the session
@@ -236,6 +271,12 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.submit.SubmitChatMessage(ctx, user.ID, chatID, in.content, opt)
 	switch {
+	case err == nil && res.Queued && res.QueuedItemID != "":
+		if rerr := h.recordQueued(r.Context(), workspaceID, user.ID, in.key, res.QueuedItemID); rerr != nil {
+			h.logger.Error("record queued first chat message", "error", rerr, "chat_id", chatID)
+		}
+		out.State, out.ItemID = "queued", res.QueuedItemID
+		writeJSON(w, http.StatusAccepted, out)
 	case err == nil && res.MessageID != "":
 		if rerr := h.recordMessage(r.Context(), workspaceID, user.ID, in.key, res.MessageID); rerr != nil {
 			h.logger.Error("record first chat message", "error", rerr, "chat_id", chatID)
@@ -309,6 +350,7 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 		in.key = r.FormValue("client_request_id")
 		in.content = r.FormValue("content")
 		in.send = r.FormValue("send") == "true" || r.FormValue("send") == "1"
+		in.queueIfBusy = r.FormValue("queue_if_busy") == "true" || r.FormValue("queue_if_busy") == "1"
 		rawMeta = r.FormValue("metadata")
 		if r.MultipartForm != nil {
 			in.files = r.MultipartForm.File["file"]
@@ -318,13 +360,14 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 			ClientRequestID string          `json:"client_request_id"`
 			Content         string          `json:"content"`
 			Send            bool            `json:"send"`
+			QueueIfBusy     bool            `json:"queue_if_busy"`
 			Metadata        json.RawMessage `json:"metadata"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 			replyError(w, http.StatusBadRequest, "Invalid request")
 			return in, false
 		}
-		in.key, in.content, in.send = body.ClientRequestID, body.Content, body.Send
+		in.key, in.content, in.send, in.queueIfBusy = body.ClientRequestID, body.Content, body.Send, body.QueueIfBusy
 		if len(body.Metadata) > 0 && string(body.Metadata) != "null" {
 			rawMeta = string(body.Metadata)
 		}
@@ -362,44 +405,44 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 
 // claim returns the chat this key names, creating it on first use. A key
 // reused for another agent is a conflict, never a silent second chat.
-func (h *ChatStartHandler) claim(ctx context.Context, workspaceID, userID, agentID, key string) (chatID, messageID string, created bool, status int, msg string) {
+func (h *ChatStartHandler) claim(ctx context.Context, workspaceID, userID, agentID, key string) (chatID, messageID, queuedItemID string, created bool, status int, msg string) {
 	var existingAgent string
-	var existingMessage sql.NullString
-	err := h.db.QueryRowContext(ctx, `SELECT s.agent_id, s.chat_id, s.message_id FROM chat_start_requests s
+	var existingMessage, existingQueued sql.NullString
+	err := h.db.QueryRowContext(ctx, `SELECT s.agent_id, s.chat_id, s.message_id, s.queued_item_id FROM chat_start_requests s
 		JOIN chats c ON c.id = s.chat_id AND c.workspace_id = s.workspace_id
 		WHERE s.workspace_id = ? AND s.user_id = ? AND s.client_request_id = ?`,
-		workspaceID, userID, key).Scan(&existingAgent, &chatID, &existingMessage)
+		workspaceID, userID, key).Scan(&existingAgent, &chatID, &existingMessage, &existingQueued)
 	if err == nil {
 		if existingAgent != agentID {
-			return "", "", false, http.StatusConflict, "This request already started a chat with another agent."
+			return "", "", "", false, http.StatusConflict, "This request already started a chat with another agent."
 		}
-		return chatID, existingMessage.String, false, 0, ""
+		return chatID, existingMessage.String, existingQueued.String, false, 0, ""
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		h.logger.Error("chat start lookup", "error", err)
-		return "", "", false, http.StatusInternalServerError, "Internal server error"
+		return "", "", "", false, http.StatusInternalServerError, "Internal server error"
 	}
 
 	found, err := agentExists(ctx, h.db, agentID, workspaceID)
 	if err != nil {
 		h.logger.Error("chat start agent lookup", "error", err)
-		return "", "", false, http.StatusInternalServerError, "Internal server error"
+		return "", "", "", false, http.StatusInternalServerError, "Internal server error"
 	}
 	if !found {
-		return "", "", false, http.StatusNotFound, "Agent not found"
+		return "", "", "", false, http.StatusNotFound, "Agent not found"
 	}
 
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		h.logger.Error("chat start begin", "error", err)
-		return "", "", false, http.StatusInternalServerError, "Internal server error"
+		return "", "", "", false, http.StatusInternalServerError, "Internal server error"
 	}
 	defer func() { _ = tx.Rollback() }()
 	// A ledger row whose chat was deleted is stale: the key starts over.
 	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_start_requests WHERE workspace_id = ? AND user_id = ? AND client_request_id = ?`,
 		workspaceID, userID, key); err != nil {
 		h.logger.Error("chat start clear stale", "error", err)
-		return "", "", false, http.StatusInternalServerError, "Internal server error"
+		return "", "", "", false, http.StatusInternalServerError, "Internal server error"
 	}
 	chatID = generateCUID()
 	res, err := tx.ExecContext(ctx,
@@ -409,28 +452,37 @@ func (h *ChatStartHandler) claim(ctx context.Context, workspaceID, userID, agent
 		chatID, agentID, workspaceID, userID, isoMillisNow(), agentID, workspaceID)
 	if err != nil {
 		h.logger.Error("chat start create chat", "error", err)
-		return "", "", false, http.StatusInternalServerError, "Internal server error"
+		return "", "", "", false, http.StatusInternalServerError, "Internal server error"
 	}
 	if n, _ := res.RowsAffected(); n == 0 {
-		return "", "", false, http.StatusNotFound, "Agent not found"
+		return "", "", "", false, http.StatusNotFound, "Agent not found"
 	}
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO chat_start_requests (workspace_id, user_id, client_request_id, agent_id, chat_id) VALUES (?, ?, ?, ?, ?)`,
 		workspaceID, userID, key, agentID, chatID); err != nil {
 		h.logger.Error("chat start record key", "error", err)
-		return "", "", false, http.StatusInternalServerError, "Internal server error"
+		return "", "", "", false, http.StatusInternalServerError, "Internal server error"
 	}
 	if err := tx.Commit(); err != nil {
 		h.logger.Error("chat start commit", "error", err)
-		return "", "", false, http.StatusInternalServerError, "Internal server error"
+		return "", "", "", false, http.StatusInternalServerError, "Internal server error"
 	}
-	return chatID, "", true, 0, ""
+	return chatID, "", "", true, 0, ""
 }
 
 func (h *ChatStartHandler) recordMessage(ctx context.Context, workspaceID, userID, key, messageID string) error {
 	_, err := h.db.ExecContext(ctx,
 		`UPDATE chat_start_requests SET message_id = ? WHERE workspace_id = ? AND user_id = ? AND client_request_id = ? AND message_id IS NULL`,
 		messageID, workspaceID, userID, key)
+	return err
+}
+
+// recordQueued stores the queue item of a first message that was queued, so a
+// retry with the same key answers it instead of queuing the message again.
+func (h *ChatStartHandler) recordQueued(ctx context.Context, workspaceID, userID, key, itemID string) error {
+	_, err := h.db.ExecContext(ctx,
+		`UPDATE chat_start_requests SET queued_item_id = ? WHERE workspace_id = ? AND user_id = ? AND client_request_id = ? AND message_id IS NULL AND queued_item_id IS NULL`,
+		itemID, workspaceID, userID, key)
 	return err
 }
 

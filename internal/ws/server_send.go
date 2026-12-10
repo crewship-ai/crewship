@@ -36,6 +36,12 @@ type SubmitResult struct {
 	// (the agent was busy, its environment was unavailable). The person can
 	// send it again from the chat.
 	NotRun bool
+	// Queued is true when the message was not saved or run but accepted into
+	// the chat's durable queue (a QueueIfBusy send whose agent was busy). It
+	// runs, and is saved, once the agent is free. QueuedItemID names the
+	// queue item; MessageID is empty.
+	Queued       bool
+	QueuedItemID string
 }
 
 // SubmitChatMessage persists content as the user's message on chatID and
@@ -145,6 +151,14 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 			// Saved, not run. Nothing goes on the shared channel: a busy
 			// refusal must never finish another user's live turn.
 			reply(SubmitResult{MessageID: notRun.MessageID, NotRun: true}, nil)
+			return
+		}
+		var queued *MessageQueued
+		if errors.As(err, &queued) && queued.ItemID != "" {
+			// Accepted into the chat's queue: a success, not a failure. Nothing
+			// was saved and nothing goes on the shared channel; the handler
+			// already announced the queue (queue_updated).
+			reply(SubmitResult{Queued: true, QueuedItemID: queued.ItemID}, nil)
 			return
 		}
 		if errors.Is(err, ErrAgentBusy) {
