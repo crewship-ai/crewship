@@ -83,8 +83,8 @@ jobs:
         with:
           name: diagnostic-api-profile-${{ github.sha }}-${{ github.run_id }}-${{ github.run_attempt }}
           path: |
-            .ci-api-profile/*.pprof
-            .ci-api-profile/*.txt
+            .ci-api-profile/*-top.txt
+            .ci-api-profile/*-cumulative.txt
             .ci-api-profile/profile-receipt.json
             .ci-results/api-race-shard.json
           include-hidden-files: true

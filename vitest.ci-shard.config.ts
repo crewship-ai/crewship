@@ -7,7 +7,8 @@ export default defineConfig({
   ...base,
   test: {
     ...base.test,
-    silent: true,
+    // Send console output to the job transcript instead of the shard blob.
+    disableConsoleIntercept: true,
     coverage: {
       ...base.test?.coverage,
       thresholds: undefined,

@@ -100,7 +100,7 @@ GitHub workflows exchange named build inputs and outputs (including the syntheti
 API race template), release packages, signatures, SBOMs and image archives.
 Other intentional uploads include coverage merge inputs from passing Vitest
 shards, LCOV, SARIF, timing and execution receipts, dependency and fixture
-manifests, fuzz corpus inputs and opt-in synthetic profiler output. Browser
+manifests, fuzz corpus inputs and opt-in synthetic profiler summaries. Browser
 assertions, race checks and canaries still run in their jobs. The hosting
 service retains its own job transcript. The public repository has no active
 GitLab artifact pipeline. Operators of external pipelines must configure their
