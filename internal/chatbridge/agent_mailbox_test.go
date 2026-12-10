@@ -372,8 +372,10 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedHoldsOnlyItsChat(t *testing.T)
 		t.Fatal("an item ran while the credential was missing")
 	}
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{claudeLoginCredential} })
-	b.SweepCredentialWaits(ctx)
 	waitFor(t, "the kept messages to run", func() bool {
+		// Both waits are of one agent: the one that loses the agent to the
+		// other goes back to waiting for a later sweep.
+		b.SweepCredentialWaits(ctx)
 		w1, _ := store.ChatWaits(ctx, "chat-m1")
 		w2, _ := store.ChatWaits(ctx, "chat-m2")
 		return len(w1) == 0 && len(w2) == 0 && ctr.starts.Load() >= 2
