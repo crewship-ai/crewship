@@ -250,9 +250,16 @@ func exec(ctx context.Context, c provider.ContainerProvider, containerID string,
 		return "", err
 	}
 	defer res.Reader.Close()
+	// An attached stream does not end with ctx; closing it is what makes the
+	// caller's deadline hold for a probe that never finishes.
+	defer context.AfterFunc(ctx, func() { _ = res.Reader.Close() })()
 	const cap = 1 << 20
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, io.LimitReader(res.Reader, cap)); err != nil {
+	_, err = io.Copy(&buf, io.LimitReader(res.Reader, cap))
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
 		return "", err
 	}
 	return buf.String(), nil
