@@ -2,6 +2,7 @@ package restricteddispatch
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"slices"
 
@@ -34,6 +35,15 @@ func (p RunProof) Check(ctx context.Context, store access.Store, user, workspace
 func (p RunProof) ReadWorkflow(ctx context.Context, store access.Store, user, workspace, agent, chat, job string) ([]access.ContextEntry, error) {
 	entries, err := p.Read(ctx, store, user, workspace, agent, chat)
 	if err != nil || store.CheckWorkflowContextAttempt(ctx, p.handle, job) != nil {
+		return nil, access.ErrDenied
+	}
+	return entries, nil
+}
+
+// ReadWorkflowIn runs ReadWorkflow inside the caller's transaction.
+func (p RunProof) ReadWorkflowIn(ctx context.Context, tx *sql.Tx, store access.Store, user, workspace, agent, chat, job string) ([]access.ContextEntry, error) {
+	entries, err := store.CompletedContextIn(ctx, tx, p.handle, user, workspace, agent, chat, p.sources)
+	if err != nil || store.CheckWorkflowContextAttemptIn(ctx, tx, p.handle, job) != nil {
 		return nil, access.ErrDenied
 	}
 	return entries, nil
