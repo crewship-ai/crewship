@@ -210,6 +210,11 @@ func (h *InternalHandler) resolveMCPGatewayServers(r *http.Request, wsID, crewID
 		}
 		bindings[sid] = binding{credID: cid, credType: ct, credHeader: ch, approvedBy: approved, enabled: enabled == 1}
 	}
+	// A scan cut short leaves out opt-out rows; only Err reports why.
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		return nil, nil, err
+	}
 	if err := rows.Close(); err != nil {
 		return nil, nil, err
 	}

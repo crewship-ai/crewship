@@ -122,6 +122,11 @@ func (h *ChatArtifactsAudienceHandler) Audience(w http.ResponseWriter, r *http.R
 		}
 		candidates = append(candidates, id)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		replyInternalError(w, h.logger, "artifacts audience: members", err)
+		return
+	}
 	if err := rows.Close(); err != nil {
 		replyInternalError(w, h.logger, "artifacts audience: members", err)
 		return

@@ -1,1 +1,2 @@
 - Escalations raised automatically by the low-confidence gate now show up in the daily standup and sort in the right place in a crew's escalation list. Existing ones are corrected on upgrade.
+- An MCP server an agent was opted out of can no longer reach that agent when a database read fails partway; the request now fails instead. The chat footer likewise reports an error instead of wrongly confirming who can read the agent's files.

@@ -128,6 +128,11 @@ func (h *AgentCardHandler) Card(w http.ResponseWriter, r *http.Request) {
 		s.Enabled = enabled == 1
 		out.Skills = append(out.Skills, s)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		replyInternalError(w, h.logger, "agent card: skills", err)
+		return
+	}
 	if err := rows.Close(); err != nil {
 		replyInternalError(w, h.logger, "agent card: skills", err)
 		return
