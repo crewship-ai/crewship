@@ -334,6 +334,182 @@ func checkFileMigrations(baseRef string) ([]string, error) {
 	return violations, nil
 }
 
+// --- back-dated migrations ---------------------------------------------------
+//
+// Versions are timestamps taken when the author creates the migration, so a
+// branch cut before a later migration merged can land with a LOWER stamp than
+// one main already ships. Migrate applies by set membership and copes, but
+// everything that reasons about MAX(version) does not: older pre-migration
+// snapshot code sees "nothing pending", and an older binary's version-skew
+// guard sees "same schema" while the database carries a migration it has
+// never heard of. Nightlies shipped seven such gaps before this check.
+//
+// A NEW migration (version not on the base ref) must therefore be stamped
+// above the base ref's newest. The escape hatch is explicit: list the version
+// with a reason in allowBackdatedFile.
+
+// allowBackdatedFile lists versions allowed to land below the base ref's
+// newest migration, one per line as "<version> <reason>". Lines starting with
+// '#' are comments.
+const allowBackdatedFile = "scripts/lint-migrations/allow-backdated.txt"
+
+var migrationFileVersion = regexp.MustCompile(`^(\d+)_[a-z0-9_]+\.sql$`)
+
+// fileMigrationVersion returns the version a migration file name declares.
+func fileMigrationVersion(path string) (int, bool) {
+	m := migrationFileVersion.FindStringSubmatch(filepath.Base(path))
+	if m == nil {
+		return 0, false
+	}
+	v, err := strconv.Atoi(m[1])
+	if err != nil {
+		return 0, false
+	}
+	return v, true
+}
+
+// listBaseMigrationVersions returns version -> file name for every .sql
+// migration on baseRef. An absent root is not an error.
+func listBaseMigrationVersions(baseRef string) (map[int]string, error) {
+	cmd := exec.Command("git", "ls-tree", "-r", "--name-only", baseRef, "--", fileMigrationRoot)
+	var out, errBuf bytes.Buffer
+	cmd.Stdout = &out
+	cmd.Stderr = &errBuf
+	if err := cmd.Run(); err != nil {
+		return nil, fmt.Errorf("git ls-tree %s: %v (%s)", baseRef, err, errBuf.String())
+	}
+	versions := map[int]string{}
+	for _, line := range strings.Split(out.String(), "\n") {
+		if v, ok := fileMigrationVersion(strings.TrimSpace(line)); ok {
+			versions[v] = filepath.Base(strings.TrimSpace(line))
+		}
+	}
+	return versions, nil
+}
+
+// listHeadMigrationVersions returns version -> file name for every .sql
+// migration in the working tree. An absent root is not an error.
+func listHeadMigrationVersions() (map[int]string, error) {
+	versions := map[int]string{}
+	err := filepath.WalkDir(fileMigrationRoot, func(p string, d os.DirEntry, err error) error {
+		if err != nil {
+			if os.IsNotExist(err) && p == fileMigrationRoot {
+				return filepath.SkipDir
+			}
+			return err
+		}
+		if d.IsDir() {
+			return nil
+		}
+		if v, ok := fileMigrationVersion(p); ok {
+			versions[v] = d.Name()
+		}
+		return nil
+	})
+	if err != nil {
+		return nil, fmt.Errorf("walk %s: %w", fileMigrationRoot, err)
+	}
+	return versions, nil
+}
+
+// readAllowBackdated parses allowBackdatedFile. A missing file allows
+// nothing. An entry without a reason is an error: the reason is what a
+// reviewer approves.
+func readAllowBackdated() (map[int]string, error) {
+	body, err := os.ReadFile(allowBackdatedFile)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return map[int]string{}, nil
+		}
+		return nil, fmt.Errorf("read %s: %w", allowBackdatedFile, err)
+	}
+	allowed := map[int]string{}
+	for i, line := range strings.Split(string(body), "\n") {
+		line = strings.TrimSpace(line)
+		if line == "" || strings.HasPrefix(line, "#") {
+			continue
+		}
+		fields := strings.Fields(line)
+		v, convErr := strconv.Atoi(fields[0])
+		if convErr != nil {
+			return nil, fmt.Errorf("%s:%d: %q is not a migration version", allowBackdatedFile, i+1, fields[0])
+		}
+		if len(fields) < 2 {
+			return nil, fmt.Errorf("%s:%d: v%d has no reason; write \"<version> <why this order is safe>\"",
+				allowBackdatedFile, i+1, v)
+		}
+		allowed[v] = strings.Join(fields[1:], " ")
+	}
+	return allowed, nil
+}
+
+// checkBackdatedMigrations reports every migration added on top of baseRef,
+// in migrate.go or as a .sql file, whose version is below the newest version
+// baseRef already has.
+func checkBackdatedMigrations(baseRef string, baseMap, headMap map[int]entry) ([]string, error) {
+	baseFiles, err := listBaseMigrationVersions(baseRef)
+	if err != nil {
+		return nil, err
+	}
+	headFiles, err := listHeadMigrationVersions()
+	if err != nil {
+		return nil, err
+	}
+	allowed, err := readAllowBackdated()
+	if err != nil {
+		return nil, err
+	}
+
+	baseMax := 0
+	onBase := map[int]bool{}
+	for v := range baseMap {
+		onBase[v] = true
+		if v > baseMax {
+			baseMax = v
+		}
+	}
+	for v := range baseFiles {
+		onBase[v] = true
+		if v > baseMax {
+			baseMax = v
+		}
+	}
+
+	added := map[int]string{}
+	for v, e := range headMap {
+		if !onBase[v] {
+			added[v] = e.name
+		}
+	}
+	for v, name := range headFiles {
+		if !onBase[v] {
+			added[v] = name
+		}
+	}
+
+	versions := make([]int, 0, len(added))
+	for v := range added {
+		versions = append(versions, v)
+	}
+	sort.Ints(versions)
+	var violations []string
+	for _, v := range versions {
+		if v >= baseMax {
+			continue
+		}
+		if _, ok := allowed[v]; ok {
+			continue
+		}
+		violations = append(violations, fmt.Sprintf(
+			"v%d (%s) is NEW but older than v%d, the newest migration on %s. A database already at v%d would "+
+				"apply it out of order, which older builds cannot see (no pre-migration snapshot, a blind "+
+				"version-skew guard). Re-stamp it with `date -u +%%Y%%m%%d%%H%%M%%S`. If this order is "+
+				"deliberate, add \"%d <reason>\" to %s",
+			v, added[v], baseMax, baseRef, baseMax, v, allowBackdatedFile))
+	}
+	return violations, nil
+}
+
 func shortSum(b []byte) string {
 	sum := sha256.Sum256(b)
 	return hex.EncodeToString(sum[:])[:12]
@@ -419,6 +595,13 @@ func main() {
 		os.Exit(2)
 	}
 	violations = append(violations, fileViolations...)
+
+	backdated, err := checkBackdatedMigrations(baseRef, baseMap, headMap)
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "check migration order: %v\n", err)
+		os.Exit(2)
+	}
+	violations = append(violations, backdated...)
 
 	if len(violations) > 0 {
 		fmt.Fprintf(os.Stderr, "migration-lint: %d violation(s) against %s:\n", len(violations), baseRef)
