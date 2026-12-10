@@ -114,28 +114,12 @@ func (h *GoogleAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Atomically consume the state token (prevents replay attacks)
-	var redirectURI, createdAt string
-	err := h.db.QueryRowContext(r.Context(),
-		`DELETE FROM oauth_states WHERE state = ? RETURNING redirect_uri, created_at`,
-		state).Scan(&redirectURI, &createdAt)
+	stored, err := consumeOAuthState(r.Context(), h.db, state)
 	if err != nil {
-		h.logger.Warn("invalid oauth state", "error", err)
-		replyError(w, http.StatusBadRequest, "Invalid or expired state")
+		replyOAuthStateError(w, h.logger, "Invalid or expired state", err)
 		return
 	}
-
-	// Reject states older than 15 minutes (fail closed on parse error)
-	t, parseErr := time.Parse(time.RFC3339, createdAt)
-	if parseErr != nil {
-		h.logger.Warn("invalid oauth state timestamp", "error", parseErr)
-		replyError(w, http.StatusBadRequest, "Invalid state")
-		return
-	}
-	if time.Since(t) > 15*time.Minute {
-		replyError(w, http.StatusBadRequest, "OAuth state expired")
-		return
-	}
+	redirectURI := stored.redirectURI
 
 	// Exchange code for token
 	token, err := h.oauthCfg.Exchange(r.Context(), code)
