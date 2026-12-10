@@ -92,6 +92,37 @@ func TestCrewCreate_ReplacesSoftDeletedCrewWithRanIssue(t *testing.T) {
 	}
 }
 
+// Re-creating "ops" must not touch another deleted crew whose slug only
+// looks like a renamed "ops" to LIKE, where "_" matches any character.
+func TestCrewCreate_KeepsLookalikeDeletedCrew(t *testing.T) {
+	db := setupTestDB(t)
+	userID := seedTestUser(t, db)
+	wsID := seedTestWorkspace(t, db, userID)
+	h := NewCrewHandler(db, newTestLogger())
+	seedCrewRow(t, db, "crew-other", wsID, "Other", "ops-deleted-archive")
+	agentID := seedAgentRow(t, db, "agent-other", wsID, "crew-other", "Lead", "lead-other", "LEAD")
+	seedRanIssueMission(t, db, wsID, "crew-other", agentID, "m-other", "DONE")
+	execOrFatal(t, db, `UPDATE crews SET deleted_at = '2026-12-02T00:00:00Z' WHERE id = 'crew-other'`)
+
+	req := httptest.NewRequest("POST", "/api/v1/crews",
+		bytes.NewBufferString(`{"name":"Ops","slug":"ops"}`))
+	req = withWorkspaceUser(req, userID, wsID, "OWNER")
+	rr := httptest.NewRecorder()
+	h.Create(rr, req)
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create status = %d, body: %s", rr.Code, rr.Body.String())
+	}
+	if n := countExecRefRows(t, db, `SELECT COUNT(*) FROM missions WHERE id = 'm-other'`); n != 1 {
+		t.Errorf("another deleted crew's mission was removed")
+	}
+	if n := countExecRefRows(t, db, `SELECT COUNT(*) FROM mission_tasks WHERE mission_id = 'm-other'`); n == 0 {
+		t.Errorf("another deleted crew's tasks were removed")
+	}
+	if n := countExecRefRows(t, db, `SELECT COUNT(*) FROM assignments WHERE issue_execution_id IS NOT NULL AND mission_id = 'm-other'`); n == 0 {
+		t.Errorf("another deleted crew's execution pointers were cleared")
+	}
+}
+
 // A cancelled issue that ran can be deleted through the mission route.
 func TestMissionDelete_CancelledIssueThatRan(t *testing.T) {
 	db := setupTestDB(t)

@@ -319,14 +319,16 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 	// old one left it and cannot land on a leftover. The delete stays because a
 	// deleted crew's issues should not show up in the workspace's lists.
 	// Only this workspace's rows are touched, and only this workspace's ever
-	// mattered. Match by exact slug OR already-renamed "{slug}_deleted_*" pattern.
+	// mattered. Match by exact slug OR the exact name a previous re-create gave
+	// it, "{slug}_deleted_{its own id}". Not LIKE: "_" is a wildcard there, so
+	// "ops" would also match another deleted crew such as "ops-deleted-x".
 	//
 	// A failed step fails the request: SQLite undoes only the failing
 	// statement, so carrying on would commit a half-applied cascade.
 	if err := releaseIssueExecutionRefsTx(r.Context(), tx,
 		`SELECT id FROM missions WHERE crew_id IN
 			(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
-			 AND (slug = ? OR slug LIKE ? || '_deleted_%'))`,
+			 AND (slug = ? OR slug = ? || '_deleted_' || id))`,
 		workspaceID, req.Slug, req.Slug); err != nil {
 		replyInternalError(w, h.logger, "release old crew issue execution pointers", err)
 		return
@@ -335,7 +337,7 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		`DELETE FROM mission_tasks WHERE mission_id IN
 			(SELECT id FROM missions WHERE crew_id IN
 				(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
-				 AND (slug = ? OR slug LIKE ? || '_deleted_%')))`,
+				 AND (slug = ? OR slug = ? || '_deleted_' || id)))`,
 		workspaceID, req.Slug, req.Slug); err != nil {
 		replyInternalError(w, h.logger, "cascade delete mission_tasks for old crew", err)
 		return
@@ -343,7 +345,7 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if _, err := tx.ExecContext(r.Context(),
 		`DELETE FROM missions WHERE crew_id IN
 			(SELECT id FROM crews WHERE workspace_id = ? AND deleted_at IS NOT NULL
-			 AND (slug = ? OR slug LIKE ? || '_deleted_%'))`,
+			 AND (slug = ? OR slug = ? || '_deleted_' || id))`,
 		workspaceID, req.Slug, req.Slug); err != nil {
 		replyInternalError(w, h.logger, "cascade delete missions for old crew", err)
 		return
