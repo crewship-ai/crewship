@@ -564,6 +564,13 @@ var startCmd = &cobra.Command{
 		// is there (its run ends the wait, so a finished one never returns).
 		if deps.DB != nil {
 			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
+			// A webhook, schedule or other ledger run can hold an agent
+			// without its run lock: chat sends check the ledger before they
+			// save, wait in the mailbox when it is full, and are woken when
+			// a ledger attempt ends. Background claims yield to them.
+			bridge.SetChatLedger(work.NewStore(deps.DB))
+			work.SetAgentWaker(bridge.LedgerWaker())
+			work.SetChatDemand(bridge)
 			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB).WithBlobRoot(cfg.Storage.BasePath))
 			if deps.Storage != nil && deps.Container != nil {
 				staged := &stagedupload.Deliverer{Storage: deps.Storage, Container: deps.Container, Logger: logger}

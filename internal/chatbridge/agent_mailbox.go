@@ -1,5 +1,7 @@
 package chatbridge
 
+import "context"
+
 // Serial mailbox (study STUDY-AGENT-FORK-PARALLELISM §6.2, phase 1, T-F01).
 //
 // An agent runs one live exec at a time (AgentRunLock). A person who writes
@@ -82,10 +84,16 @@ func (b *Bridge) wakeAgentMailbox(agentID string) {
 	}
 }
 
+// WakeAgentMailbox tells the mailbox that agentID may have become free. It
+// is idempotent, non-blocking and safe from any goroutine.
+func (b *Bridge) WakeAgentMailbox(agentID string) { b.wakeAgentMailbox(agentID) }
+
 // wakeChatIfAgentFree starts chatID's queue when its agent is already free,
-// covering a release that happened before the chat could be started.
+// covering a release that happened before the chat could be started. An
+// agent whose ledger slot is still held is not free: the ledger wakes the
+// mailbox when that attempt ends (ledger_admission.go).
 func (b *Bridge) wakeChatIfAgentFree(agentID, chatID string) {
-	if b.queue == nil || agentID == "" || b.agentRunLock.InFlight(agentID) {
+	if b.queue == nil || agentID == "" || b.agentRunLock.InFlight(agentID) || !b.ledgerAdmitsChat(context.Background(), agentID, chatID) {
 		return
 	}
 	go b.drainQueue(chatID)

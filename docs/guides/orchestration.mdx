@@ -99,13 +99,40 @@ Several limits apply to the same agent work. Each one bounds something different
 |---|---|---|
 | Per agent | 1 | Each agent runs one thing at a time today: a chat reply, a webhook, a schedule or an assignment. The two-at-once profile (one chat plus one background run) stays off until an adapter passes its verification tests. |
 | Server cap | 8 | `orchestrator.max_concurrent_runs` (above). The work queue admits against this same number, so there is one server cap, not two. |
-| Chat reserve | 2 of 8 | Places background work (webhooks, schedules, assignments) may not take, so a chat can start on a full server. It is a quarter of the server cap, rounded up, and always leaves at least one place for background work: 4 of 16, 1 of 4, none with a cap of 1. |
+| Chat reserve | 2 of 8 | Places background work (webhooks, schedules, assignments) may not take, so a chat can start on a full server. It is a quarter of the server cap, rounded up, and always leaves at least one place for background work: 4 of 16, 1 of 4, none with a cap of 1. With a cap of 1, chat and background share the single place; see below. |
 | Crew budget | from container memory | Concurrent assignment runs in one crew: `floor(container_memory_mb / agent memory minimum)`, at least 1, or the crew's own `max_concurrent_agents` override. |
 | Delegation and missions | see below | [Delegation limits](#delegation-limits) bound `/assign` chains; [mission limits](#mission-limits) bound missions. |
 
-Work that does not fit waits; it is not rejected. A chat message sent while the
-agent is busy stays queued and starts when the agent's current run ends.
-Queued work that has waited longer than 60 seconds goes ahead of newer work.
+What waits and what is refused:
+
+- **Background work waits.** A webhook, schedule or assignment that does not
+  fit stays queued and starts when a place frees. Queued background work that
+  has waited longer than 60 seconds goes ahead of newer background work.
+- **A chat message waits when the agent is busy**, whether with another chat,
+  an assignment, a routine step, or a webhook or scheduled run. A client that
+  supports the chat queue (the web app) gets the message back as *queued*: it
+  is not saved yet, and it starts in its own chat, in the order sent, as soon
+  as the agent's current run ends. A queued message that is woken while the
+  agent is still busy simply goes back to waiting; the chat's queue is not
+  paused.
+- **While a chat waits for a place, background work yields to it.** New
+  webhooks or schedules for that agent do not start, and on a full server they
+  do not take the place the waiting chat needs, so a stream of webhooks cannot
+  keep a chat waiting indefinitely: at most one background run that was
+  already being started can go ahead of it.
+- **Refused instead of queued:** a send whose chat queue is full, a send from a
+  client without the chat queue (for example `crewship run`), and sends whose
+  purpose is checked again when they run (Ask, page and document requests,
+  reruns). In a private chat the message is saved and marked *not run* with
+  the reason, and **Send again** runs it once the agent is free; elsewhere it
+  is not saved and the client keeps it for you to send again. The same
+  happens in the rare case where other work takes the place in the moment
+  between the check and the start of the run.
+
+With `max_concurrent_runs: 1` there is no chat reserve: one run of any kind
+occupies the whole server. A chat sent while a webhook or schedule runs waits
+for it to finish (it is never cut short), then starts before the next queued
+background item.
 
 ## Task States
 
