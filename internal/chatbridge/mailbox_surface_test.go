@@ -152,7 +152,7 @@ func modelCredential(value string) orchestrator.Credential {
 
 func queueSend(t *testing.T, b *Bridge, user, chat, text string) *ws.MessageQueued {
 	t.Helper()
-	err := b.HandleChatMessage(context.Background(), user, chat, text, func(ws.ChatEvent) {})
+	err := b.HandleChatMessage(context.Background(), user, chat, text, func(ws.ChatEvent) {}, ws.ChatMessageOption{QueueIfBusy: true})
 	var queued *ws.MessageQueued
 	if !errors.As(err, &queued) {
 		t.Fatalf("%s in %s: %v, want it queued for the busy agent", user, chat, err)
@@ -272,7 +272,7 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedKeepsLaterItems(t *testing.T) 
 	items, _ := store.List(ctx, queueChat)
 	for _, it := range items {
 		if it.State == chatqueue.StatePaused {
-			t.Skipf("needs par-mailbox: a credential wait of item 1 pauses the items behind it (%q is %s); the person must resume them by hand", it.Content, it.State)
+			t.Fatalf("a credential wait of item 1 paused the items behind it (%q is %s); the person would have to resume them by hand", it.Content, it.State)
 		}
 	}
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{claudeLoginCredential} })
@@ -383,8 +383,8 @@ func TestAgentMailbox_RevokedAfterAcknowledgementDoesNotRun(t *testing.T) {
 	if ctr.runs.Load() != 0 || chatUserTurns(conv, "chat-m1", "") != 0 {
 		t.Fatalf("revoked turn ran: runs=%d", ctr.runs.Load())
 	}
-	if b.mailboxAgentOf("chat-m1") != "" {
-		t.Fatal("a chat with nothing to start still waits in the mailbox")
+	if chats, _ := store.MailboxChats(ctx, "agent-1", 10); len(chats) != 0 {
+		t.Fatalf("a chat with nothing to start still waits in the mailbox: %v", chats)
 	}
 }
 
@@ -477,7 +477,7 @@ func TestAgentMailbox_WakeDoesNotResolveForLosers(t *testing.T) {
 	close(ctr.proceed)
 	waitFor(t, "the queue to settle", func() bool { return settled(b, chats...) })
 	if resolving > 1 {
-		t.Skipf("needs par-mailbox: one release resolved %d chats (credentials decrypted for every loser), want 1", resolving)
+		t.Fatalf("one release resolved %d chats (credentials decrypted for every loser), want 1", resolving)
 	}
 	if resolving == 0 {
 		t.Fatal("the started chat was never resolved")
