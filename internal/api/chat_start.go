@@ -1,20 +1,15 @@
 package api
 
 import (
-	"bytes"
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"io"
 	"log/slog"
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -89,11 +84,16 @@ const (
 	chatStartMaxMetadata = 64 << 10
 )
 
+// chatStartAttachment is one stored file as both chat upload doors answer it.
+// AgentPath is empty for a blob-stored attachment (Storage "blob"): its bytes
+// are outside the container and an agent reads them by ID.
 type chatStartAttachment struct {
 	Filename  string `json:"filename"`
 	Size      int    `json:"size"`
 	Path      string `json:"path"`
 	AgentPath string `json:"agent_path"`
+	ID        string `json:"id"`
+	Storage   string `json:"storage"`
 }
 
 type chatStartResponse struct {
@@ -445,8 +445,9 @@ func (h *ChatStartHandler) savedFirstMessage(ctx context.Context, chatID string)
 }
 
 // storeAttachment is AgentChatAttachment's reserve → write → publish, for one
-// file of this request. The attachments row is unique per chat, digest and
-// name, so storing the same file again adopts the existing row.
+// file of this request (ProxyHandler.storeChatAttachment). The attachments row
+// is unique per chat, digest and name, so storing the same file again adopts
+// the existing row.
 func (h *ChatStartHandler) storeAttachment(r *http.Request, workspaceID, chatID string, scope chatAttachmentScope, fh *multipart.FileHeader) (chatStartAttachment, int, string) {
 	filename := filepath.Base(fh.Filename)
 	if filename == "" || filename == "." || filename == ".." || strings.ContainsAny(filename, "/\\") || len(filename) > 255 {
@@ -461,27 +462,9 @@ func (h *ChatStartHandler) storeAttachment(r *http.Request, workspaceID, chatID 
 	if err != nil {
 		return chatStartAttachment{}, http.StatusBadRequest, "read upload body"
 	}
-	sum := sha256.Sum256(body)
-	ref, err := h.proxy.reserveChatAttachment(r, workspaceID, chatID, filename, hex.EncodeToString(sum[:]), len(body), scope)
-	if err != nil {
-		h.logger.Error("chat start reserve attachment", "error", err)
-		return chatStartAttachment{}, http.StatusInternalServerError, "The attachment could not be saved."
+	ref, status, msg := h.proxy.storeChatAttachment(r, workspaceID, chatID, filename, body, scope, "")
+	if status != 0 {
+		return chatStartAttachment{}, status, msg
 	}
-	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s", url.PathEscape(scope.crewID), url.QueryEscape(ref.storageKey))
-	resp, err := h.proxy.ipcPut(r.Context(), ipcPath, bytes.NewReader(body))
-	if err != nil {
-		h.proxy.abandonChatAttachment(r, ref)
-		return chatStartAttachment{}, http.StatusBadGateway, "Failed to save attachment"
-	}
-	defer resp.Body.Close()
-	if resp.StatusCode >= 400 {
-		h.proxy.abandonChatAttachment(r, ref)
-		buf, _ := io.ReadAll(io.LimitReader(resp.Body, 8*1024))
-		return chatStartAttachment{}, resp.StatusCode, attachmentSaveErrorMessage(buf)
-	}
-	if err := h.proxy.publishChatAttachment(r, ref); err != nil {
-		h.logger.Error("chat start publish attachment", "error", err)
-		return chatStartAttachment{}, http.StatusInternalServerError, "The attachment could not be saved."
-	}
-	return chatStartAttachment{Filename: filename, Size: len(body), Path: ref.relPath, AgentPath: chatAttachmentAgentPath(scope.slug, ref.relPath)}, 0, ""
+	return ref.uploadResponse(filename, len(body), scope), 0, ""
 }

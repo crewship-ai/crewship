@@ -9,6 +9,8 @@ import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
 import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
 import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
+import { FileCraftEditorHost } from "@/components/features/pages/file-craft-editor-host"
+import { isCraftFileApp } from "@/lib/mooring/craft-apps"
 import { NativeCraftReaderHistory } from "@/components/features/pages/native-craft-reader-history"
 import { ArtifactAgentMode, ArtifactDrawerSection, useArtifactFrame } from "./frame"
 
@@ -64,7 +66,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   const session = useSessionSafe()
   const humanId = session.status === "authenticated" ? session.data?.user?.id ?? null : null
   const scope = humanId ? JSON.stringify([humanId, workspaceId, pageId]) : null
-  const [availability, setAvailability] = useState<{ scope: string; state: State; app?: string }>()
+  const [availability, setAvailability] = useState<{ scope: string; state: State; app?: string; application?: string }>()
   const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (!scope) return
@@ -81,7 +83,7 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
       const off = nativeAppOff(fields)
       const state: State = off ? "off" : fields.enabled === true && fields.can_edit === true ? "enabled" : fields.preview_enabled === true ? "preview" : fields.enabled === true ? "readonly" : "disabled"
       if (abort.signal.aborted) return
-      setAvailability({ scope, state, app: off ?? undefined })
+      setAvailability({ scope, state, app: off ?? undefined, application: typeof fields.application === "string" ? fields.application : undefined })
       if (state !== "enabled") proveReadLoss()
     }).catch(() => { if (!abort.signal.aborted) { setAvailability({ scope, state: "error" }); proveReadLoss() } })
     return () => abort.abort()
@@ -94,6 +96,9 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   useEffect(() => { onAvailability?.(reported) }, [reported]) // eslint-disable-line react-hooks/exhaustive-deps -- report each answer once
   if (!scope || !humanId) return <>{fallback}</>
   if (state === "loading") return <p role="status" className="p-4 text-sm text-muted-foreground">Connecting…</p>
+  // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease.
+  const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
+  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} />
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return <div data-testid="native-editor" className={editorHidden ? "flex flex-col" : "flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
     <NativeCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId}

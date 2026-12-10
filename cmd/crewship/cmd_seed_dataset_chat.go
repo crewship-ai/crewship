@@ -41,7 +41,7 @@ func datasetChatID(workspace, agent, scenario string) string {
 // Match the response following this exact user turn. A later conversation,
 // including a person's subsequent edits and replies, belongs to the user.
 var sheetQuantity = regexp.MustCompile(`(?i)^(?:Licence Crewship Team: 25 kusů|Crewship Team license: 25 units)\.?$`)
-var sheetPrice = regexp.MustCompile(`(?i)^(?:Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč|Crewship Team license: 2[ ,]?500 CZK)\.?$`)
+var sheetPrice = regexp.MustCompile(`(?i)^(?:Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč|Crewship Team license: 2[ ,\x{a0}\x{202f}]?500 CZK)\.?$`)
 
 // datasetFinalLine returns the last non-empty line of an agent reply. A reply
 // that read a file carries the agent's progress notes before the answer, so

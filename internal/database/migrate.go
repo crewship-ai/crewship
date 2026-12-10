@@ -2141,6 +2141,8 @@ END;
 	// Classify the value shape of every credential type. See
 	// migrate_consts_credential_value_shape.go.
 	{version: 20261205210000, name: "credential_value_shape_all_types", sql: migrationCredentialValueShapeAllTypes},
+	// The Craft document tables admit the file applications. See migrate_craft_file_apps.go.
+	{version: 20261208010000, name: "craft_file_apps", fn: migrationCraftFileApps},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

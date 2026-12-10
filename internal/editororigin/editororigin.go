@@ -101,8 +101,11 @@ const StudioHSTS = "max-age=31536000; includeSubDomains"
 const dedicatedHSTS = "max-age=31536000"
 
 const (
-	maxBundles       = 4
-	maxBundleBytes   = 64 << 20
+	maxBundles = 4
+	// maxBundleBytes matches craftassets' editor limit. A served bundle is held
+	// in memory, so each installed Craft application costs its editor's size
+	// (PdfCraft's is about 91 MB, the others 28–53 MB).
+	maxBundleBytes   = 128 << 20
 	maxManifestBytes = 1 << 20
 	maxBundleFiles   = 512
 )
@@ -712,7 +715,7 @@ func readRegular(root *os.Root, name string, limit int) ([]byte, error) {
 		return nil, err
 	}
 	if len(body) > limit {
-		return nil, errors.New("bundle exceeds 64 MiB")
+		return nil, errors.New("bundle exceeds 128 MiB")
 	}
 	return body, nil
 }

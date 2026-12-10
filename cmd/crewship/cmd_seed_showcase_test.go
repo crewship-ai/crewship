@@ -15,6 +15,7 @@ import (
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
 // A 64-hex session value built at run time, so no literal resembles a credential.
@@ -34,6 +35,7 @@ type showcaseKnobs struct {
 	designStatus           int            // design create; 0 = 201
 	designOpsStatus        int            // design operations; 0 = 200
 	docs                   bool           // documents/status enabled (Docs mirrors); their own tests turn it on
+	fileApps               bool           // documents/status craft_files: PDF, CAD and FigCraft installed
 }
 
 type fakeShowcasePage struct {
@@ -119,7 +121,11 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 				refuse(k.statusCode)
 				return
 			}
-			reply(200, map[string]any{"enabled": k.docs, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative, "applications": map[string]string{"gridcraft": k.gridMode}})
+			body := map[string]any{"enabled": k.docs, "wordcraft_native": k.wordNative, "gridcraft_native": k.gridNative, "applications": map[string]string{"gridcraft": k.gridMode}}
+			if k.fileApps {
+				body["craft_files"] = map[string]bool{"pdfcraft": true, "cadcraft": true, "figcraft": true}
+			}
+			reply(200, body)
 		case r.Method == "GET" && path == "/api/v1/feature-flags":
 			var list []map[string]any
 			for key, f := range s.flags {
@@ -212,6 +218,10 @@ func (s *showcaseServer) handler(t *testing.T) http.Handler {
 					t.Errorf("initialize %s: missing document bytes", slug)
 				} else if body.Application == "gridcraft" && !bytes.HasPrefix(body.Bytes, []byte("PK\x03\x04")) {
 					t.Errorf("initialize %s: a Sheet must start from an xlsx workbook", slug)
+				} else if craftapps.IsFileApp(body.Application) {
+					if app, _ := craftapps.Lookup(body.Application); len(app.Files) == 0 {
+						t.Errorf("initialize %s: %s has no file kind", slug, body.Application)
+					}
 				} else if body.Application != "gridcraft" && !json.Valid(body.Bytes) {
 					t.Errorf("initialize %s: bytes are not the native JSON document", slug)
 				}
@@ -376,6 +386,17 @@ func runShowcaseOnce(t *testing.T, s *showcaseServer, url string, want showcaseW
 
 var allOn = showcaseKnobs{wordNative: true, gridNative: true}
 
+// showcaseFileCrafts counts the showcase files of file applications (PDF, CAD, FigCraft).
+func showcaseFileCrafts() int {
+	n := 0
+	for _, c := range seeddata.ShowcaseCrafts {
+		if c.Application != "wordcraft" && c.Application != "gridcraft" {
+			n++
+		}
+	}
+	return n
+}
+
 // mirrorSlugPrefix marks the mirrored reference artifacts each
 // seeddata/mirror_<slug>.go appends to the catalogue (showcase/mirror).
 const mirrorSlugPrefix = "ref-"
@@ -425,6 +446,12 @@ func TestSeedShowcase_Phase(t *testing.T) {
 		{name: "administrator closed GridCraft", runs: []showcaseKnobs{{wordNative: true, gridMode: "closed"}}, want: []showcaseWant{{stats: showcaseStats{Created: 9, Unavailable: 3, ClosedGrid: 3}, pageCreates: 4, initializes: 4, releases: 4, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7}}},
 		{name: "administrator opened GridCraft", runs: []showcaseKnobs{{wordNative: true, gridNative: true, gridMode: "open"}}, want: []showcaseWant{full}},
 		{name: "everything available", runs: []showcaseKnobs{allOn}, want: []showcaseWant{full}},
+		{
+			name: "file applications installed seed a PDF, a CAD drawing and a FigCraft file", runs: []showcaseKnobs{{wordNative: true, gridNative: true, fileApps: true}},
+			want: []showcaseWant{{stats: showcaseStats{Created: 15}, pageCreates: 10, initializes: 10, releases: 10,
+				artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
+				lines: []string{"+ formular-smlouvy", "+ pudorys-bytu", "+ navrh-aplikace"}}},
+		},
 		{
 			name: "native craft unavailable skips documents only", runs: []showcaseKnobs{{}},
 			want: []showcaseWant{{stats: showcaseStats{Created: 5, Unavailable: 7}, artifactCreates: 4, dataWrites: 2, designOps: 1, overrides: 7,
@@ -504,7 +531,12 @@ func TestSeedShowcase_Phase(t *testing.T) {
 			defer srv.Close()
 			for i, knobs := range tc.runs {
 				s.setKnobs(knobs)
-				runShowcaseOnce(t, s, srv.URL, tc.want[i])
+				want := tc.want[i]
+				if !knobs.fileApps {
+					// Without craft_files the PDF, CAD and FigCraft files are skipped as unavailable.
+					want.stats.Unavailable += showcaseFileCrafts()
+				}
+				runShowcaseOnce(t, s, srv.URL, want)
 			}
 		})
 	}
@@ -595,6 +627,7 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 	wantSlugs := []string{
 		"obchodni-nabidka", "zapis-z-porady", "shrnuti-smlouvy", "playbook-onboarding",
 		"cenova-nabidka", "rozpocet-2027", "pipeline-q4",
+		"formular-smlouvy", "pudorys-bytu", "navrh-aplikace",
 		"obchod-dashboard", "hlasovani-akce", "kalkulacka-roi", "prodejni-prezentace",
 		"landing-page",
 	}
@@ -602,11 +635,17 @@ func TestShowcaseCatalogue_FilesExist(t *testing.T) {
 	seen := map[string]bool{}
 	for _, c := range seeddata.ShowcaseCrafts {
 		got = append(got, c.Slug)
-		if c.Application != "wordcraft" && c.Application != "gridcraft" {
+		if _, ok := craftapps.Lookup(c.Application); !ok {
 			t.Errorf("%s: application %q", c.Slug, c.Application)
 		}
 		raw := seeddata.ShowcaseFile(c.File)
 		switch c.Application {
+		case "pdfcraft", "cadcraft", "figcraft":
+			// A file application keeps the file itself; it must be a kind its application opens.
+			app, _ := craftapps.Lookup(c.Application)
+			if _, ok := app.FileKindOf(c.File); !ok || len(raw) > craftNativeBytesLimit {
+				t.Errorf("%s: %s is not a %s file within the limit", c.Slug, c.File, app.Label)
+			}
 		case "gridcraft":
 			// The server keeps Sheets as workbook files and refuses native JSON.
 			if !bytes.HasPrefix(raw, []byte("PK\x03\x04")) || !strings.HasSuffix(c.File, ".xlsx") || len(raw) > craftNativeBytesLimit {

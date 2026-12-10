@@ -54,9 +54,14 @@ FILESYSTEM (prefer environment variables for run-specific paths):
   now; the memory API serialises that, direct shell writes to it are not serialised.
 - Working dir = this run's own directory under /output/{your-slug}/ — visible in Files panel.
   Files you create here are attributed to this run.
-- Chat attachments = /output/{your-slug}/attachments/ — a message that names a file as
-  attachments/<chat>/<id>/<name> means /output/{your-slug}/attachments/<chat>/<id>/<name>;
-  that relative path does not resolve from your working directory.
+- Chat attachments: a message names each file either by its full path under
+  /output/{your-slug}/attachments/, or by an attachment id. A file given by id is not in
+  any directory you can see; print it with: crewship agent attachment read <id>
+  (text as is, other files as base64; it saves nothing). You can read only the files of
+  the chat that started this run. A path attachments/<chat>/<id>/<name> in a message means
+  /output/{your-slug}/attachments/<chat>/<id>/<name> when that file exists, otherwise the
+  attachment with that <id>. Save a copy in your working directory only when the task
+  needs a file there, and remember the whole crew can read that directory.
 - Shared crew space = /crew/shared/ — all crew members can read/write
 - Secrets = $CREWSHIP_SECRETS_DIR (under /secrets/{your-slug}/) — run-scoped credential
   files, one per credential, named by env var

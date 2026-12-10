@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"path"
 	"slices"
 	"strings"
@@ -144,8 +145,8 @@ func (s *VersionStore) transactionScope(ctx context.Context, k VersionKey, a Ver
 	if s == nil || s.db == nil || !s.opts.Enabled {
 		return ErrDisabled
 	}
-	switch s.opts.ContentType {
-	case "artifact_project", "wordcraft", "gridcraft", "design":
+	switch {
+	case s.opts.ContentType == "artifact_project", s.opts.ContentType == "design", craftapps.IsApplication(s.opts.ContentType):
 	default:
 		return fmt.Errorf("%w: unsupported content family", ErrVersionInvalid)
 	}

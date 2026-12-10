@@ -1,4 +1,4 @@
-import { AppWindow, FileText, Frame, LayoutDashboard, NotebookText, PanelsTopLeft, Presentation, Sheet, type LucideIcon } from "lucide-react"
+import { AppWindow, DraftingCompass, FileText, FileType, Frame, LayoutDashboard, NotebookText, PanelsTopLeft, Presentation, Shapes, Sheet, type LucideIcon } from "lucide-react"
 import type { PageView } from "@/hooks/use-pages"
 import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
 
@@ -7,7 +7,7 @@ import { ACCENT, type Accent, type AccentName } from "@/lib/concept-accents"
  * the chat "+" menu all read it, so a new kind is one entry here and no UI
  * change. Keys match the library's kinds and the server's `artifact_kind`.
  */
-export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design"
+export type ArtifactKindKey = "project" | "dashboard" | "page" | "docs" | "word" | "sheet" | "slides" | "design" | "pdf" | "cad" | "fig"
 
 /** Web kinds render as screens or panels; document kinds are files with an editor. */
 export type ArtifactFamily = "web" | "document"
@@ -17,7 +17,7 @@ export type ArtifactFamily = "web" | "document"
  * an empty Craft holding the lock (`edit`), or an empty Page waits for crews
  * to add panels (`panels`).
  */
-export type ArtifactMake = "agent" | "edit" | "panels" | "canvas"
+export type ArtifactMake = "agent" | "edit" | "panels" | "canvas" | "upload"
 
 /** What the current workspace and build can actually serve. Unknown is false. */
 export interface ArtifactCapabilities {
@@ -42,6 +42,8 @@ export interface ArtifactCapabilities {
   sheets: boolean
   /** The instance administrator's mode for Word and Sheet ("open", "draining", "closed"), when the server reports it. */
   craftModes?: Partial<Record<"wordcraft" | "gridcraft", "open" | "draining" | "closed">>
+  /** File applications a new file can be created in (`craft_files`): PDF, CAD and FigCraft each need their own package. */
+  craftFiles?: Partial<Record<"pdfcraft" | "cadcraft" | "figcraft", boolean>>
   /** The caller may create Pages at all (role or page.create). Every kind needs it, agent-made ones too. */
   pages: boolean
 }
@@ -71,6 +73,10 @@ export interface ArtifactKindEntry {
   drafted: boolean
   /** Starters for the chat "+" menu; the person edits them before sending. */
   starterPrompts: string[]
+  /** The Craft application that opens a file kind (pdfcraft, cadcraft, figcraft); the Page is stored as a file. */
+  craftApp?: string
+  /** A small example file the person can start from instead of uploading one. */
+  sample?: { path: string; name: string }
   /** Creatable now. False for a planned kind whatever the capabilities say. */
   live: (caps: ArtifactCapabilities) => boolean
 }
@@ -108,7 +114,7 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     live: caps => caps.pages && caps.docs === true,
   },
   {
-    key: "word", drafted: true, family: "document", accent: "blue", label: "Word", newLabel: "Word document", plural: "Word", icon: FileText,
+    key: "word", drafted: true, family: "document", accent: "sky", label: "Word", newLabel: "Word document", plural: "Word", icon: FileText,
     description: "A document, one editor at a time", viewer: "Read-only preview · Edit in WordCraft", make: "edit",
     placeholder: "Partner brief", templates: ["Proposal", "Contract summary", "Meeting minutes", "Playbook"], uploadExtensions: [".docx"],
     starterPrompts: ["A partner brief from this chat", "Turn the weekly report into a two-page memo"],
@@ -137,6 +143,28 @@ export const ARTIFACT_KINDS: readonly ArtifactKindEntry[] = [
     starterPrompts: ["Add a Cart screen and unify the colors on this Design"],
     live: caps => caps.pages && caps.designs === true,
   },
+  // PDF, CAD and FigCraft are each their own kind, offered only where their package is installed and allowed.
+  {
+    key: "pdf", drafted: false, family: "document", accent: "red", label: "PDF", newLabel: "PDF document", plural: "PDFs", icon: FileType,
+    description: "Fill, annotate and sign a PDF in PdfCraft", viewer: "PdfCraft", make: "upload", craftApp: "pdfcraft",
+    placeholder: "Signed contract", templates: [], uploadExtensions: [".pdf"], starterPrompts: [],
+    sample: { path: "/craft-samples/form.pdf", name: "form.pdf" },
+    live: caps => caps.pages && caps.craftFiles?.pdfcraft === true,
+  },
+  {
+    key: "cad", drafted: false, family: "document", accent: "amber", label: "CAD", newLabel: "CAD drawing", plural: "CAD drawings", icon: DraftingCompass,
+    description: "Draw and edit a DXF drawing in CADCraft", viewer: "CADCraft", make: "upload", craftApp: "cadcraft",
+    placeholder: "Site plan", templates: [], uploadExtensions: [".dxf"], starterPrompts: [],
+    sample: { path: "/craft-samples/apartment.dxf", name: "apartment.dxf" },
+    live: caps => caps.pages && caps.craftFiles?.cadcraft === true,
+  },
+  {
+    key: "fig", drafted: false, family: "document", accent: "purple", label: "FigCraft", newLabel: "FigCraft design", plural: "FigCraft designs", icon: Shapes,
+    description: "Vector design and layouts in FigCraft", viewer: "FigCraft", make: "upload", craftApp: "figcraft",
+    placeholder: "Onboarding screens", templates: [], uploadExtensions: [".figcraft"], starterPrompts: [],
+    sample: { path: "/craft-samples/glass-and-vectors.figcraft", name: "glass-and-vectors.figcraft" },
+    live: caps => caps.pages && caps.craftFiles?.figcraft === true,
+  },
 ]
 
 const BY_KEY = new Map(ARTIFACT_KINDS.map(k => [k.key, k]))
@@ -155,11 +183,13 @@ export function creatableKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] 
 
 /** Listed in a "Coming" line rather than offered. */
 export function comingKinds(caps: ArtifactCapabilities): ArtifactKindEntry[] {
-  return ARTIFACT_KINDS.filter(k => !k.live(caps) && (k.key !== "design" || caps.designs === true) && (k.key !== "docs" || caps.docs === true))
+  // A file application that is not installed is not "coming": the administrator installs it.
+  return ARTIFACT_KINDS.filter(k => !k.live(caps) && !k.craftApp && (k.key !== "design" || caps.designs === true) && (k.key !== "docs" || caps.docs === true))
 }
 
 /** The kind of an existing Page: the version head first, then the storage it reports; a plain Page is a Page. */
 export function artifactKindOfPage(page: PageView): ArtifactKindKey {
+  if (page.artifactKind === "file") return page.nativeCraftApplication === "cadcraft" ? "cad" : page.nativeCraftApplication === "figcraft" ? "fig" : "pdf"
   if (page.artifactKind) return page.artifactKind
   if (page.hasWorkbook) return "sheet"
   if (page.hasSlides) return "slides"

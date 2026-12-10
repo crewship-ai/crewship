@@ -61,12 +61,15 @@ package api
 //
 // NOT collected:
 //
-//   - PUBLISHED chat attachment blobs. They are not content-addressed and live
-//     outside <root>/attachments/ entirely (proxy_attachments.go); a live one
-//     is removed by DELETE …/chats/{chatId}/attachments/{attachmentId}, and a
-//     whole chat's tree by cleanupChatAttachments when the chat is deleted.
-//     The tree sweep never leaves the attachments/ directory, which is what
-//     keeps that true;
+//   - PUBLISHED chat attachments stored in the agent's output tree
+//     (attachments.storage = 'output', uploaded before the blob store took
+//     over). They are not content-addressed and live outside
+//     <root>/attachments/ entirely; a live one is removed by
+//     DELETE …/chats/{chatId}/attachments/{attachmentId}, and a whole chat's
+//     tree by cleanupChatAttachments when the chat is deleted. The tree sweep
+//     never leaves the attachments/ directory, which is what keeps that true.
+//     Chat attachments with storage = 'blob' ARE in the tree and are counted
+//     and collected like issue attachments (attachmentContentAddressedPredicate);
 //   - anything in the tree that is not named like a sha256 and is not a .tmp-*
 //     file. An operator's own file is not this collector's to delete;
 //   - empty shard/workspace DIRECTORIES. They cost an inode and removing them
@@ -298,7 +301,7 @@ func reclaimUnpublishedChatAttachments(ctx context.Context, db *sql.DB, logger *
 	}
 	cutoff := time.Now().UTC().Add(-grace).Format(time.RFC3339)
 	rows, err := db.QueryContext(ctx, `
-		SELECT id, storage_key FROM attachments
+		SELECT id, storage_key, storage, workspace_id, sha256 FROM attachments
 		 WHERE owner_type = ? AND state <> ? AND created_at < ?
 		 LIMIT 500`,
 		string(attachmentOwnerChat), attachmentStateStored, cutoff)
@@ -308,11 +311,11 @@ func reclaimUnpublishedChatAttachments(ctx context.Context, db *sql.DB, logger *
 		}
 		return 0
 	}
-	type pending struct{ id, key string }
+	type pending struct{ id, key, storage, workspaceID, sha string }
 	var stale []pending
 	for rows.Next() {
 		var p pending
-		if err := rows.Scan(&p.id, &p.key); err != nil {
+		if err := rows.Scan(&p.id, &p.key, &p.storage, &p.workspaceID, &p.sha); err != nil {
 			rows.Close()
 			if logger != nil {
 				logger.Warn("chat attachment GC: scan unpublished row", "error", err)
@@ -327,6 +330,23 @@ func reclaimUnpublishedChatAttachments(ctx context.Context, db *sql.DB, logger *
 	for _, p := range stale {
 		if err := ctx.Err(); err != nil {
 			return removed
+		}
+		if p.storage == attachmentStorageBlob {
+			// A blob row's bytes are content-addressed and may be shared, so
+			// the row goes first and the blob only when nothing names it any
+			// more. A blob left behind is unreferenced and the tree sweep
+			// collects it, so the row-last ordering below is not needed here.
+			if _, err := db.ExecContext(ctx,
+				`DELETE FROM attachments WHERE id = ? AND state <> ?`, p.id, attachmentStateStored); err != nil {
+				if logger != nil && !errors.Is(err, context.Canceled) {
+					logger.Warn("chat attachment GC: delete unpublished row",
+						"attachment_id", p.id, "error", err)
+				}
+				continue
+			}
+			unlinkAttachmentBlobIfUnreferenced(ctx, db, logger, root, p.workspaceID, p.sha)
+			removed++
+			continue
 		}
 		// The row is the ONLY thing that names these bytes — they are outside
 		// the content-addressed tree sweepAttachmentBlobs walks — so a failed

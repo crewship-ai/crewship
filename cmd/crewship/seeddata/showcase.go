@@ -8,7 +8,7 @@ import "embed"
 // (see showcase/README.md for how each one was produced) and posted verbatim;
 // the server is what judges the bytes.
 //
-//go:embed showcase/word/*.json showcase/sheet/*.xlsx showcase/art/*.json showcase/mirror
+//go:embed showcase/word/*.json showcase/sheet/*.xlsx showcase/file/*.pdf showcase/file/*.dxf showcase/file/*.figcraft showcase/art/*.json showcase/mirror
 var showcaseFS embed.FS
 
 // ShowcaseFile returns one embedded showcase file. Panics on a missing path:
@@ -23,11 +23,11 @@ func ShowcaseFile(path string) []byte {
 }
 
 // ShowcaseCraftDef is one native Craft document: an empty Page initialized
-// with native WordCraft or GridCraft bytes.
+// with native WordCraft, GridCraft or file-application (PDF, CAD, FigCraft) bytes.
 type ShowcaseCraftDef struct {
 	Slug        string
 	Name        string
-	Application string // "wordcraft" or "gridcraft"
+	Application string // "wordcraft", "gridcraft", "pdfcraft", "cadcraft" or "figcraft"
 	File        string
 }
 
@@ -78,6 +78,11 @@ var ShowcaseCrafts = []ShowcaseCraftDef{
 	{"cenova-nabidka", "Price quote (estimate)", "gridcraft", "sheet/nabidka.xlsx"},
 	{"rozpocet-2027", "2027 budget", "gridcraft", "sheet/rozpocet.xlsx"},
 	{"pipeline-q4", "Q4 sales pipeline", "gridcraft", "sheet/pipeline.xlsx"},
+	// File applications: each file is copied unchanged from its upstream
+	// examples (showcase/file/SOURCE.md) and becomes version 1 as it is.
+	{"formular-smlouvy", "Form: agreement application", "pdfcraft", "file/smlouva-formular.pdf"},
+	{"pudorys-bytu", "Apartment floor plan", "cadcraft", "file/pudorys-bytu.dxf"},
+	{"navrh-aplikace", "Design: weather and vectors", "figcraft", "file/navrh-aplikace.figcraft"},
 }
 
 // ShowcaseArtifacts are the artifact projects, in creation order.

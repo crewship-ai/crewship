@@ -135,7 +135,7 @@ The system prompt is built in two stages:
 **Stage 1** — Static prompt (`internal/api/agent_config.go`):
 ```
 1. [CREWSHIP ETHOS] — role-specific adventure context
-2. [LANGUAGE PREFERENCE] — workspace preferred language (optional)
+2. [LANGUAGE PREFERENCE] — default reply language (workspace preference, otherwise English)
 3. [AGENT IDENTITY] — name, role, crew
 4. [PERSONA] — user-defined system prompt
 5. [SKILLS AVAILABLE] — injected skill playbooks

@@ -2866,5 +2866,5 @@ func ReplyLanguageInstruction(preference string) string {
 	if preference == "" || preference == "English" {
 		return "Default reply language: English. Use the user’s language when they write or ask to converse in another language."
 	}
-	return "Default reply language: " + preference + ". Follow the user's requested language when they ask to switch."
+	return "Default reply language: " + preference + ". Write issue comments, summaries and handoffs in it too. Follow the user's requested language when they ask to switch."
 }

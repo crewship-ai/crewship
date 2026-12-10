@@ -28,8 +28,9 @@ type CraftNativeConfig struct {
 	// ComponentURL replaces where the packages are downloaded from (a
 	// mirror). A package is installed only if it matches a pin.
 	ComponentURL string `yaml:"component_url"`
-	// RetainedWordPin names a second trusted WordCraft package. The release
-	// supplies its previous pin by default. "off" explicitly revokes it.
+	// RetainedWordPin names one earlier trusted WordCraft package instead of
+	// the release's earlier packages (by default every earlier release pin).
+	// "off" explicitly revokes them.
 	RetainedWordPin string `yaml:"retained_word_pin"`
 	// RetainedWordArchive optionally stages the package from a local file,
 	// including on an offline restore. Its manifest must match the pin.

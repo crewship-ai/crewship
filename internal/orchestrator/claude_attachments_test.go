@@ -182,3 +182,39 @@ func TestB8_Claude_GuardWithoutStreamJSONInput(t *testing.T) {
 		t.Fatalf("supported CLI lost its blocks: %d", len(req.claudeBlocks))
 	}
 }
+
+// A blob-stored attachment arrives with its bytes already read on the host.
+// Claude Code sends them as a block without touching the container; Codex and
+// OpenCode get no argument for it (it has no container path) — the agent
+// reads it with `crewship agent attachment read`.
+func TestBlobAttachment_ClaudeUsesBytesOthersSkip(t *testing.T) {
+	png := []byte("\x89PNG blob bytes")
+	blob := []RunAttachment{
+		{ID: "att-img", Filename: "screen.png", ContentType: "image/png", Size: int64(len(png)), Data: png},
+		{ID: "att-pdf", Filename: "doc.pdf", Size: 4, Data: []byte("%PDF")},
+		{ID: "att-txt", Filename: "notes.txt", ContentType: "text/plain", Size: 3},
+	}
+	ctr := &attachmentFileContainer{files: map[string][]byte{}}
+	o := New(ctr, nil, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	req := AgentRunRequest{CLIAdapter: "CLAUDE_CODE", AgentSlug: "scout", ContainerID: "c-blob", UserMessage: "look", Attachments: blob}
+	o.loadClaudeAttachmentBlocks(context.Background(), &req)
+	if len(ctr.reads) != 0 {
+		t.Fatalf("blob attachments were read from the container: %v", ctr.reads)
+	}
+	if len(req.claudeBlocks) != 2 || req.claudeBlocks[0].Kind != "image" || req.claudeBlocks[0].MediaType != "image/png" ||
+		req.claudeBlocks[0].Data != base64.StdEncoding.EncodeToString(png) || req.claudeBlocks[1].Kind != "document" {
+		t.Fatalf("blocks = %+v", req.claudeBlocks)
+	}
+
+	if got := codexImageArgs(blob); len(got) != 0 {
+		t.Errorf("codex got blob arguments %v", got)
+	}
+	if got := opencodeFileArgs(blob); len(got) != 0 {
+		t.Errorf("opencode got blob arguments %v", got)
+	}
+	// A blob attachment larger than one block stays on the tool path.
+	big := []RunAttachment{{ID: "att-big", Filename: "big.png", ContentType: "image/png", Data: make([]byte, claudeMaxBlockBytes+1)}}
+	if len(claudeNativeCandidates(big)) != 0 {
+		t.Errorf("an oversized blob was sent natively")
+	}
+}

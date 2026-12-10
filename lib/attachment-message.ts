@@ -2,10 +2,14 @@
  * Turning a composer draft + its uploaded attachments into the one string
  * that actually goes over the wire.
  *
- * Why a string at all: the upload endpoint puts the file in the agent's
- * container at `/output/<slug>/attachments/<chatId>/<filename>` and hands the
- * browser back `path` (`attachments/<chatId>/<filename>`) and `agent_path`
- * (the absolute one). Nothing else ever told the agent the file existed — the
+ * Why a string at all: the upload endpoint stores the file and hands the
+ * browser back `path` (`attachments/<chatId>/<attachmentId>/<filename>`), the
+ * reference this module names. A new upload is kept outside the agent's
+ * container (`storage: "blob"`, empty `agent_path`); the server rewrites the
+ * reference into the attachment id and the command the agent reads it with
+ * (internal/chatbridge agentTurnContent). An older upload (`storage:
+ * "output"`) is a file in the agent's output tree, and the agent is told its
+ * absolute path. Nothing else ever told the agent the file existed — the
  * WS `send_message` frame carried the user's text and nothing more, so an
  * attached document was uploaded, stored, and never mentioned. Uploading a
  * file the recipient is never told about is worse than refusing the upload.
@@ -15,12 +19,10 @@
  * that works across every CLI adapter without the agent being trained for a
  * new envelope. So the file references are appended to the message text.
  *
- * The RELATIVE path is what gets named, not the absolute one. The agent's
- * working directory IS its output directory — `preparePreflightDirs` sets
- * `workDir = /output/<slug>` (internal/orchestrator/orchestrator_run.go) — so
- * `attachments/<chatId>/<file>` opens with no further guessing, it is the form
- * the PRD fixed (§7.4), and it keeps the crew slug out of the user's own
- * transcript.
+ * The RELATIVE reference is what gets named, never an absolute path: it is the
+ * form the PRD fixed (§7.4), it is what the server resolves back to the
+ * attachment row whichever way the bytes are stored, and it keeps the crew
+ * slug out of the user's own transcript.
  *
  * Pure and dependency-free on purpose: the exact bytes the agent receives are
  * worth pinning in a table-driven test, and worth NOT rebuilding inline in a
@@ -53,7 +55,7 @@ export interface AttachmentOwner {
  *  once the upload has come back. */
 export interface OutgoingAttachment {
   name: string
-  /** `attachments/<chatId>/<filename>`, from the upload response. */
+  /** `attachments/<chatId>/<attachmentId>/<filename>`, from the upload response. */
   path?: string
   /** Only `"ready"` can be named in a message — see `sendableAttachments`. */
   status?: "validating" | "uploading" | "ready" | "error" | "cancelled"
