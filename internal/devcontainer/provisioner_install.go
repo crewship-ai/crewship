@@ -696,9 +696,6 @@ func (p *Provisioner) installFeatureRetryingNetwork(ctx context.Context, contain
 			return err
 		case <-time.After(time.Duration(attempt) * buildRetryBackoff):
 		}
-		if cleanErr := p.installer.removeStagedFeature(ctx, containerID, feature.Metadata.ID); cleanErr != nil {
-			return fmt.Errorf("%w (retry: %w)", err, cleanErr)
-		}
 	}
 	return err
 }

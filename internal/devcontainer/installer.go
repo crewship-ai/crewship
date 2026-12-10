@@ -24,9 +24,6 @@ import (
 
 var featureIDRe = regexp.MustCompile(`^[a-zA-Z0-9][a-zA-Z0-9._-]{0,49}$`)
 
-// featureStagingDir holds a feature's files in the container while it installs.
-const featureStagingDir = "/tmp/devcontainer-features"
-
 // DockerClient is the subset of the Docker API needed for feature installation.
 // A real *client.Client satisfies this interface.
 type DockerClient interface {
@@ -81,7 +78,7 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 		return fmt.Errorf("invalid feature ID %q: must be alphanumeric with dots/hyphens/underscores", featureID)
 	}
 
-	destBase := featureStagingDir
+	destBase := "/tmp/devcontainer-features"
 	destDir := destBase + "/" + featureID
 
 	// Apply a 30-minute timeout for the entire feature installation.
@@ -100,6 +97,15 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 		return fmt.Errorf("mkdir %s in container: exit code %d: %s", destBase, exitCode, output)
 	}
 	inst.logger.Debug("destBase created", "path", destBase, "output", output)
+
+	// Remove the feature's files whatever happens: the rootless Podman copy
+	// never overwrites (tar -k), so a rerun after a failure needs them gone.
+	defer func() {
+		out, code, err := inst.execInContainer(installCtx, containerID, []string{"rm", "-rf", destDir}, nil)
+		if err != nil || code != 0 {
+			inst.logger.Warn("failed to clean up feature directory", "id", featureID, "exit_code", code, "output", out, "error", err)
+		}
+	}()
 
 	// 2. Create tar archive of the feature directory (no prefix — tar entries
 	// are relative paths that Docker extracts into destBase).
@@ -135,29 +141,7 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 		return fmt.Errorf("install.sh for feature %s exited with code %d: %s", featureID, exitCode, output)
 	}
 
-	// 5. Clean up feature files inside the container.
-	_, _, cleanupErr := inst.execInContainer(installCtx, containerID, []string{"rm", "-rf", destDir}, nil)
-	if cleanupErr != nil {
-		inst.logger.Warn("failed to clean up feature directory", "id", featureID, "error", cleanupErr)
-	}
-
 	inst.logger.Info("feature installed", "id", featureID)
-	return nil
-}
-
-// removeStagedFeature deletes the files a failed install left behind. The
-// rootless Podman copy never overwrites (tar -k), so a rerun needs them gone.
-func (inst *Installer) removeStagedFeature(ctx context.Context, containerID, featureID string) error {
-	if !featureIDRe.MatchString(featureID) {
-		return fmt.Errorf("invalid feature ID %q", featureID)
-	}
-	output, code, err := inst.execInContainer(ctx, containerID, []string{"rm", "-rf", featureStagingDir + "/" + featureID}, nil)
-	if err != nil {
-		return fmt.Errorf("remove staged feature %s: %w", featureID, err)
-	}
-	if code != 0 {
-		return fmt.Errorf("remove staged feature %s: exit code %d: %s", featureID, code, output)
-	}
 	return nil
 }
 
