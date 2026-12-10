@@ -36,8 +36,20 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		return err
 	}
 
-	applied, err := applyRegistryCount(ctx, db, migrations, logger)
+	// Record that an ANALYZE is owed before the first migration commits, so
+	// a boot that dies after migrating but before ANALYZE finishes still
+	// analyzes on the next start, when nothing is left to migrate.
+	pending, err := PendingForegroundMigrations(ctx, db)
 	if err != nil {
+		return err
+	}
+	if pending > 0 {
+		if err := setAnalyzeOwed(ctx, db, true); err != nil {
+			return err
+		}
+	}
+
+	if _, err := applyRegistryCount(ctx, db, migrations, logger); err != nil {
 		return err
 	}
 
@@ -54,18 +66,52 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 	// (modernc.org/sqlite) that were NOT precise enough to flip the plan in
 	// the same test; plain ANALYZE was required.
 	//
-	// It runs only on a boot that applied a foreground migration. A full
+	// It runs only while an ANALYZE is owed: set above when a foreground
+	// migration is pending and cleared only once ANALYZE succeeds. A full
 	// ANALYZE reads every index and holds the writer lock before the server
 	// serves, so on a large database a plain restart would pay that cost
-	// for nothing: sqlite_stat1 persists between boots. Post-deploy
-	// migrations are batched backfills and create no indexes; one that did
-	// would need to ANALYZE its index when it completes.
-	if applied > 0 {
+	// for nothing: sqlite_stat1 persists between boots. A failed or
+	// interrupted ANALYZE leaves the mark in place and the next boot retries.
+	// Post-deploy migrations are batched backfills and create no indexes; one
+	// that did would need to ANALYZE its index when it completes.
+	owed, err := analyzeOwed(ctx, db)
+	if err != nil {
+		return err
+	}
+	if owed {
 		if _, err := db.ExecContext(ctx, "ANALYZE"); err != nil {
-			logger.Warn("post-migration ANALYZE failed", "error", err)
+			logger.Warn("post-migration ANALYZE failed, retrying on next start", "error", err)
+		} else if err := setAnalyzeOwed(ctx, db, false); err != nil {
+			return err
 		}
 	}
 
+	return nil
+}
+
+// analyzeOwedMark is the PRAGMA user_version value that means "migrations
+// were applied and ANALYZE has not completed since". user_version lives in
+// the database header, so the mark is durable across restarts, survives a
+// copy or restore of the file, and needs no table. Nothing else in Crewship
+// uses user_version.
+const analyzeOwedMark = 0x414E4C5A // "ANLZ"
+
+func analyzeOwed(ctx context.Context, db *sql.DB) (bool, error) {
+	var v int64
+	if err := db.QueryRowContext(ctx, "PRAGMA user_version").Scan(&v); err != nil {
+		return false, fmt.Errorf("read analyze mark: %w", err)
+	}
+	return v == analyzeOwedMark, nil
+}
+
+func setAnalyzeOwed(ctx context.Context, db *sql.DB, owed bool) error {
+	v := 0
+	if owed {
+		v = analyzeOwedMark
+	}
+	if _, err := db.ExecContext(ctx, fmt.Sprintf("PRAGMA user_version = %d", v)); err != nil {
+		return fmt.Errorf("write analyze mark: %w", err)
+	}
 	return nil
 }
 
