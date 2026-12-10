@@ -345,7 +345,7 @@ Restarts a `DONE`, `FAILED`, or `CANCELLED` mission. Resets non-COMPLETED tasks 
 POST /api/v1/crews/{crewId}/missions/{missionId}/resume?workspace_id={workspaceId}
 ```
 
-Resumes a `FAILED` mission from the point of failure. The handler atomically claims the mission into `RESUMING`, resets the FAILED/AWAITING_APPROVAL tasks plus their downstream dependents, validates the DAG, and re-engages the MissionEngine. COMPLETED tasks are preserved. (`internal/api/task_state.go:103`)
+Resumes a `FAILED` mission from the point of failure. The handler validates the DAG, then in one transaction moves the mission to `IN_PROGRESS` and resets the FAILED/AWAITING_APPROVAL tasks plus their downstream dependents, and re-engages the MissionEngine. COMPLETED tasks are preserved. (`internal/api/task_state.go:103`)
 
 **Request:** `crewId` and `missionId` are required path parameters; `workspace_id` selects the workspace. No request body.
 
