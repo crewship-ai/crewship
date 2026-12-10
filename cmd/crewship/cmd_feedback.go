@@ -214,16 +214,20 @@ func init() {
 	rootCmd.AddCommand(feedbackCmd)
 }
 
+var feedbackPreferenceLabels = []string{
+	"Next time, keep answers concise.",
+	"Next time, start with the conclusion.",
+}
+
 // feedbackPreferenceCatalogueV1 is usermodel.FeedbackPreferenceOptionsV1's
 // keys, restated rather than imported: the CLI-side commands stay out of the
 // daemon packages, which the clionly build leaves out with cmd_start.go.
 // TestFeedbackPreferenceCatalogueMatchesServer pins the two together.
-var feedbackPreferenceCatalogueV1 = []string{
-	"Next time, keep answers concise.",
-	"Next time, start with the conclusion.",
+// Older clients can still submit the original catalogue entries.
+var feedbackPreferenceCatalogueV1 = append(slices.Clone(feedbackPreferenceLabels),
 	"Příště piš stručněji.",
 	"Příště nejdřív ukaž závěr.",
-}
+)
 
 // feedbackPreferenceOps are the three self-service preference commands over
 // the agent peers API, each with its own help.
@@ -308,7 +312,7 @@ func init() {
 			}
 			reason, _ := cmd.Flags().GetString("reason")
 			if op == "edit-preference" && !slices.Contains(feedbackPreferenceCatalogueV1, reason) {
-				return fmt.Errorf("--reason must be one of the catalogue v1 preferences: %q", feedbackPreferenceCatalogueV1)
+				return fmt.Errorf("--reason must be one of the catalogue v1 preferences: %q", feedbackPreferenceLabels)
 			}
 			userID, err := feedbackSubjectID(client)
 			if err != nil {
@@ -356,7 +360,7 @@ func init() {
 			c.Flags().Int("revision", 0, "expected entry revision (required)")
 		}
 		if op == "edit-preference" {
-			c.Flags().String("reason", "", "exact catalogue v1 preference: "+strings.Join(quoteAll(feedbackPreferenceCatalogueV1), " | "))
+			c.Flags().String("reason", "", "exact catalogue v1 preference: "+strings.Join(quoteAll(feedbackPreferenceLabels), " | "))
 		}
 		feedbackCmd.AddCommand(c)
 	}

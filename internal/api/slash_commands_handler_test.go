@@ -79,6 +79,9 @@ func TestSlashCommandsList_FiltersByCapability(t *testing.T) {
 			}
 			gotIDs := make([]string, 0, len(got))
 			for _, sc := range got {
+				if sc.Label == "" || sc.LabelCS != sc.Label {
+					t.Errorf("built-in command %s has inconsistent display labels: %q, %q", sc.ID, sc.Label, sc.LabelCS)
+				}
 				gotIDs = append(gotIDs, sc.ID)
 			}
 			if !stringSliceEqual(gotIDs, tc.wantIDs) {

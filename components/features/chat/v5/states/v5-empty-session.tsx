@@ -13,7 +13,7 @@ export interface V5EmptySessionAgent {
 }
 
 /**
- * A confirmed new, empty session (state "Nová prázdná relace"): the agent's
+ * A confirmed new, empty session (state "New conversation"): the agent's
  * face, a greeting, what it does, and up to three suggestions. A suggestion
  * sends like a typed message; writing in the composer works the same.
  */

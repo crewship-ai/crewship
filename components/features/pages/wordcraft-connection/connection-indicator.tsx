@@ -4,11 +4,11 @@ import { useSyncExternalStore } from "react"
 import type { WordCraftConnectionMonitor, WordCraftConnectionState } from "./connection-monitor"
 
 export function wordCraftConnectionLabel(state: WordCraftConnectionState): string {
-  if (state.phase === "disconnected") return state.hasUnconfirmedDraft ? "nespojeno · neuloženo, rozepsaný text zachován" : "nespojeno · stav uložení nepotvrzen"
-  if (state.phase === "connecting") return state.hasUnconfirmedDraft ? "připojování · neuloženo, rozepsaný text zachován" : "připojování · stav uložení nepotvrzen"
-  if (state.hasUnconfirmedDraft) return "neuloženo · rozepsaný text zachován"
-  if (state.serverSaveState === "saved") return "Uloženo"
-  return state.serverSaveState === "saving" ? "Ukládání…" : "stav uložení nepotvrzen"
+  if (state.phase === "disconnected") return state.hasUnconfirmedDraft ? "Disconnected · Unsaved, draft text preserved" : "Disconnected · Save status unconfirmed"
+  if (state.phase === "connecting") return state.hasUnconfirmedDraft ? "Connecting · Unsaved, draft text preserved" : "Connecting · Save status unconfirmed"
+  if (state.hasUnconfirmedDraft) return "Unsaved · draft text preserved"
+  if (state.serverSaveState === "saved") return "Saved"
+  return state.serverSaveState === "saving" ? "Saving…" : "Save status unconfirmed"
 }
 
 /** Opt-in status line for the command editor. Render beside the mounted editor;

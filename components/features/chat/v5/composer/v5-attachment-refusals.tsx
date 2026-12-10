@@ -19,7 +19,7 @@ export function refusalReason(reason: AttachmentRefusal, limits: AttachmentLimit
 }
 
 /**
- * Files refused before upload (state "Příloha selhala", PRD ch. 7): one chip
+ * Files refused before upload (state "Attachment failed", PRD ch. 7): one chip
  * each over the box with the reason and Remove, instead of a toast. The text in
  * the box stays. There is no Retry: the same file would be refused again.
  */

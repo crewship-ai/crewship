@@ -394,15 +394,15 @@ describe("OnboardingSetupChat — once connected", () => {
     )
   })
 
-  it("greets an empty conversation with starter prompts, in the language picked on step 1", async () => {
+  it("greets an empty conversation with starter prompts, in English", async () => {
     startSetupAgentSessionMock.mockResolvedValue({
       ok: true,
       session: { agentId: "a1", sessionId: "s1", workspaceId: "ws-test" },
     })
     mockUseChat([])
-    render(<OnboardingSetupChat onUnavailable={vi.fn()} onProposalApplied={vi.fn()} language="Czech" />)
+    render(<OnboardingSetupChat onUnavailable={vi.fn()} onProposalApplied={vi.fn()} />)
     await waitFor(() => expect(screen.getByTestId("onboarding-chat-welcome")).toBeTruthy())
-    expect(screen.getByText(/Ahoj, jsem Crewship Guide/)).toBeTruthy()
+    expect(screen.getByText(/Hi, I'm Crewship Guide/)).toBeTruthy()
     // Four concrete openers, none of them the old single grey line.
     expect(screen.getAllByTestId("onboarding-starter-prompt")).toHaveLength(4)
     expect(screen.queryByText(/What work should this crew take off your hands/)).toBeNull()
@@ -800,7 +800,7 @@ describe("onboarding chat transport and asynchronous boundaries", () => {
   it.each(["http", "network", "invalid"])("opens the history gate after %s failure", async (failure) => {
     if (failure === "network") apiFetchMock.mockRejectedValue(new Error("offline"))
     else apiFetchMock.mockResolvedValue({ ok: failure !== "http", json: async () => null })
-    render(<OnboardingSetupChat onUnavailable={vi.fn()} onProposalApplied={vi.fn()} language="Unknown" />)
+    render(<OnboardingSetupChat onUnavailable={vi.fn()} onProposalApplied={vi.fn()} />)
     await screen.findByTestId("onboarding-chat-welcome")
     const chat = useChatMock.mock.results[0].value
     if (failure === "invalid") expect(chat.loadHistory).toHaveBeenCalledWith([])

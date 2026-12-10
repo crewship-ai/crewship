@@ -30,7 +30,7 @@ export function historyLoadErrorDetails(requestId: string | undefined, at: Date)
 }
 
 /**
- * "Couldn't load this conversation." (PRD 6.0 O1, ch. 7 "Načtení selhalo").
+ * "Couldn't load this conversation." (PRD 6.0 O1, ch. 7 "Loading failed").
  *
  * Shown instead of the empty-chat screen when the history read failed on a
  * fresh mount. It never claims the conversation is empty and never shows

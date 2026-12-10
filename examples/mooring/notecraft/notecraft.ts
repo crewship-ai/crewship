@@ -43,14 +43,14 @@ const decode = (bytes: Uint8Array) => new TextDecoder("utf-8", { fatal: true }).
 
 export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
   root.innerHTML = `<section class="notecraft" aria-label="NoteCraft">
-<div role="toolbar" aria-label="Úpravy dokumentu"><span data-lease>Načítám…</span><span data-lease-actions></span></div>
-<output role="status" data-save>Pouze čtení</output>
-<label>Poznámka<textarea data-note readonly rows="10"></textarea></label>
-<button type="button" data-save-now disabled>Uložit</button><button type="button" data-reconcile hidden>Ověřit výsledek</button>
-<button type="button" data-keep-retry hidden>Znovu uchovat koncept</button><button type="button" data-keep-discard hidden>Zahodit místní kopii</button>
+<div role="toolbar" aria-label="Document editing"><span data-lease>Loading…</span><span data-lease-actions></span></div>
+<output role="status" data-save>Read only</output>
+<label>Note<textarea data-note readonly rows="10"></textarea></label>
+<button type="button" data-save-now disabled>Save</button><button type="button" data-reconcile hidden>Check save result</button>
+<button type="button" data-keep-retry hidden>Retry saving draft</button><button type="button" data-keep-discard hidden>Discard local copy</button>
 <p role="alert" data-error hidden></p>
-<section data-recovery hidden><h2>Místní koncepty</h2><ul data-offers></ul><p data-compare></p><label>Kopie konceptu<textarea data-copy readonly rows="4"></textarea></label></section>
-<section><h2>Verze</h2><ol data-versions></ol></section>
+<section data-recovery hidden><h2>Local drafts</h2><ul data-offers></ul><p data-compare></p><label>Draft copy<textarea data-copy readonly rows="4"></textarea></label></section>
+<section><h2>Versions</h2><ol data-versions></ol></section>
 </section>`
   const $ = <T extends HTMLElement>(name: string) => root.querySelector<T>(`[data-${name}]`)!
   const note = $<HTMLTextAreaElement>("note"), status = $<HTMLOutputElement>("save"), alert = $("error")
@@ -98,7 +98,7 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
   /** Text no journal could store durably. It stays in the note, editable, and
    * nothing loads over it until it is stored or deliberately discarded. */
   let localCopy: { generation: string; baseVersion: string } | undefined
-  const LOCAL_COPY_ONLY = "Koncept se nepodařilo uchovat v prohlížeči. Text zůstává jen v tomto okně; zkopírujte si ho, než okno zavřete."
+  const LOCAL_COPY_ONLY = "The browser could not keep a draft. Copy the text before closing this window."
 
   function fail(message: string) { alert.hidden = false; alert.textContent = localCopy && message !== LOCAL_COPY_ONLY ? `${message} ${LOCAL_COPY_ONLY}` : message }
   async function run(task: () => Promise<void>, message: string) {
@@ -126,7 +126,7 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
     $("offers").replaceChildren(); $("recovery").hidden = true; $("compare").textContent = ""
     $<HTMLTextAreaElement>("copy").value = ""; $("versions").replaceChildren()
     alert.hidden = false
-    alert.textContent = reason === "revoked" ? "Přístup ke čtení byl odebrán. Text byl z tohoto okna odstraněn." : "Úpravy byly ukončeny. Text byl z tohoto okna odstraněn."
+    alert.textContent = reason === "revoked" ? "Read access was revoked. The text was removed from this window." : "Editing ended. The text was removed from this window."
     lifetime.abort()
     if (reason === "revoked" && controller && !hostRevoked) void controller.revokeRead().catch(() => {})
     render()
@@ -137,23 +137,23 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
   function render() {
     const view = lease.current
     if (terminated) {
-      $("lease").textContent = "Pouze čtení"; $("lease-actions").replaceChildren()
-      status.textContent = terminated === "revoked" ? "Přístup ke čtení byl odebrán" : "Úpravy ukončeny"
+      $("lease").textContent = "Read only"; $("lease-actions").replaceChildren()
+      status.textContent = terminated === "revoked" ? "Read access was revoked" : "Editing ended"
       $("keep-retry").hidden = $("keep-discard").hidden = true
       $<HTMLButtonElement>("save-now").disabled = true; $("reconcile").hidden = true
       return
     }
     if (view) {
       const c = describeLease(view, host.mayEdit)
-      $("lease").textContent = c.label + (c.readOnly ? " · Pouze čtení" : "") + (c.draftKeptReadOnly ? " · Pouze čtení · místní koncept zachován" : "")
+      $("lease").textContent = c.label + (c.readOnly ? " · Read only" : "") + (c.draftKeptReadOnly ? " · Read only · local draft preserved" : "")
       const bar = $("lease-actions"); bar.replaceChildren()
-      if (c.canAcquire) bar.append(button("Převzít úpravy", () => void run(acquire, "Převzetí nebylo potvrzeno.")))
-      if (c.canRequestHandoff) bar.append(button("Požádat o předání", () => void run(async () => { lease.observe(await actions.requestHandoff()) }, "Žádost nebyla potvrzena.")))
-      if (c.canRelease && editing) bar.append(button("Uvolnit úpravy", () => void run(() => transfer(), "Uvolnění nebylo potvrzeno. Koncept zůstává zachován.")))
-      if (editing) for (const t of c.handoffTargets) bar.append(button(t.label, () => void run(() => transfer(t.request_id), "Předání nebylo potvrzeno. Koncept zůstává zachován.")))
+      if (c.canAcquire) bar.append(button("Start editing", () => void run(acquire, "Editing access was not confirmed.")))
+      if (c.canRequestHandoff) bar.append(button("Request handoff", () => void run(async () => { lease.observe(await actions.requestHandoff()) }, "The request was not confirmed.")))
+      if (c.canRelease && editing) bar.append(button("Release editing access", () => void run(() => transfer(), "Release was not confirmed. Your draft is preserved.")))
+      if (editing) for (const t of c.handoffTargets) bar.append(button(t.label, () => void run(() => transfer(t.request_id), "Handoff was not confirmed. Your draft is preserved.")))
     }
     // The SDK's own wording for a draft its journal could not store.
-    status.textContent = localCopy ? saveLabel({ phase: "draft", dirty: true, reason: "storage" }) : editing ? saveLabel(editing.state) : "Pouze čtení"
+    status.textContent = localCopy ? saveLabel({ phase: "draft", dirty: true, reason: "storage" }) : editing ? saveLabel(editing.state) : "Read only"
     $("keep-retry").hidden = $("keep-discard").hidden = !localCopy
     $<HTMLButtonElement>("keep-retry").disabled = $<HTMLButtonElement>("keep-discard").disabled = busy
     if (localCopy && alert.hidden) fail(LOCAL_COPY_ONLY)
@@ -236,7 +236,7 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
       // Without the server bytes it is unknown whether the text differs, so
       // text no lifecycle captured is kept (journal row, else local copy)
       // before the failure is reported. A read revocation already terminated.
-      if (!terminated && !clean && !captured) await preserve(text, current.generation, base, "Váš neuložený koncept")
+      if (!terminated && !clean && !captured) await preserve(text, current.generation, base, "Your unsaved draft")
       throw error
     }
     if (terminated) return
@@ -245,7 +245,7 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
     // and never load the server version over text no journal holds.
     // Every await below may end in a read revocation (e.g. a retired save's
     // late reply); text is never put back into a terminated view.
-    if (unsaved && !captured && !await preserve(text, current.generation, base, "Váš neuložený koncept")) {
+    if (unsaved && !captured && !await preserve(text, current.generation, base, "Your unsaved draft")) {
       if (terminated) return
       if (stray !== undefined) { note.value = stray; stray = undefined } // the newest text wins the note
       server = latest; return
@@ -254,7 +254,7 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
     if (terminated) return
     if (!strayKept) { server = latest; return }
     server = latest; note.value = decode(latest.bytes)
-    if (unsaved && captured) keep(text, current.generation, base, "Váš neuložený koncept")
+    if (unsaved && captured) keep(text, current.generation, base, "Your unsaved draft")
   }
   /** Stores text in a fresh journal row (compare/copy only, never a write).
    * On failure the text becomes the editable local copy and the alert says it
@@ -293,8 +293,8 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
     const text = stray
     stray = undefined
     if (text === undefined || text === before) return true
-    if (!await preserve(text, generation, baseVersion, "Text psaný bez úprav")) return false
-    fail("Text napsaný během přepínání nebyl uložen; je nabídnut ke zkopírování.")
+    if (!await preserve(text, generation, baseVersion, "Text entered without editing access")) return false
+    fail("Text entered during the switch could not be saved. You can copy it here.")
     return true
   }
   /** Compare and copy are the only actions; there is deliberately no "save". */
@@ -305,21 +305,21 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
     $("recovery").hidden = false
     for (const o of offers) {
       const item = document.createElement("li")
-      item.append(`${o.label ?? "Místní koncept"} nad verzí ${o.draft.baseVersion}`,
-        button("Porovnat", () => { if (!terminated) void o.compare(server).then(describe) }),
-        button("Kopírovat", () => { if (terminated) return; const text = decode(o.copy()); $<HTMLTextAreaElement>("copy").value = text; void navigator.clipboard?.writeText(text).catch(() => {}) }))
+      item.append(`${o.label ?? "Local draft"} based on version ${o.draft.baseVersion}`,
+        button("Compare", () => { if (!terminated) void o.compare(server).then(describe) }),
+        button("Copy", () => { if (terminated) return; const text = decode(o.copy()); $<HTMLTextAreaElement>("copy").value = text; void navigator.clipboard?.writeText(text).catch(() => {}) }))
       $("offers").append(item)
     }
   }
-  const describe = (c: RecoveryComparison) => { if (terminated) return; $("compare").textContent = c.equal ? `Shodné se serverovou verzí ${c.serverVersion}` : `Liší se od serverové verze ${c.serverVersion}` }
+  const describe = (c: RecoveryComparison) => { if (terminated) return; $("compare").textContent = c.equal ? `Matches server version ${c.serverVersion}` : `Differs from server version ${c.serverVersion}` }
   async function listVersions() {
     const listed = await history.list(signal)
     if (terminated) return
     const ol = $("versions"); ol.replaceChildren()
     for (const v of listed) {
       const li = document.createElement("li")
-      li.append(`Verze ${v.version}${v.current ? " · aktuální" : ""}${v.restoredFrom ? ` · obnoveno z ${v.restoredFrom}` : ""}`)
-      if (editing && !v.current) li.append(button(`Obnovit verzi ${v.version}`, () => void run(() => restore(v.version), "Obnovení nebylo potvrzeno.")))
+      li.append(`Version ${v.version}${v.current ? " · current" : ""}${v.restoredFrom ? ` · restored from ${v.restoredFrom}` : ""}`)
+      if (editing && !v.current) li.append(button(`Restore version ${v.version}`, () => void run(() => restore(v.version), "Restore was not confirmed.")))
       ol.append(li)
     }
   }
@@ -350,7 +350,7 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
     const current = editing
     if (!current) return
     const base = current.controller.confirmedVersion()
-    if (base === undefined) { fail("Nejdřív uložte koncept; obnovení ho nepřepíše."); return }
+    if (base === undefined) { fail("Save the draft before restoring a version."); return }
     // The note is confirmed at `base` right now; freeze it before any await.
     const before = note.value
     note.readOnly = true
@@ -378,10 +378,10 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
     const copy = localCopy, text = note.value
     if (!copy) return
     localCopy = undefined; note.readOnly = true
-    if (!await preserve(text, copy.generation, copy.baseVersion, "Místní kopie") || !await keepStray(text, copy.generation, copy.baseVersion)) return
+    if (!await preserve(text, copy.generation, copy.baseVersion, "Local copy") || !await keepStray(text, copy.generation, copy.baseVersion)) return
     await load(); await refresh()
-  }, "Stav úprav se nepodařilo načíst."))
-  $("keep-discard").addEventListener("click", () => void run(async () => { localCopy = undefined; stray = undefined; note.readOnly = true; await load(); await refresh() }, "Stav úprav se nepodařilo načíst."))
+  }, "Could not load editing status."))
+  $("keep-discard").addEventListener("click", () => void run(async () => { localCopy = undefined; stray = undefined; note.readOnly = true; await load(); await refresh() }, "Could not load editing status."))
   $("save-now").addEventListener("click", () => { void editing?.controller.save(`notecraft-${++tickets}`).catch(() => {}) })
   $("reconcile").addEventListener("click", () => { void editing?.controller.reconcile() })
   const ready = (async () => {
@@ -424,7 +424,7 @@ export function mountNoteCraft(root: HTMLElement, host: NoteCraftHost) {
   }
   return {
     ready,
-    refresh: () => run(refresh, "Stav úprav se nepodařilo načíst."),
+    refresh: () => run(refresh, "Could not load editing status."),
     /** See closeOnce and NoteCraftCloseResult. */
     close(): Promise<NoteCraftCloseResult> { return closed ??= closeOnce() },
   }

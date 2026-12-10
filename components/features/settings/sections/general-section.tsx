@@ -168,7 +168,7 @@ export function GeneralSection({
             </SettingsRow>
             <SettingsRow
               label="Agent language"
-              description="Agents will respond in this language"
+              description="Default language for agent replies"
               lock="Admins and owners"
               border={false}
             >
@@ -199,7 +199,7 @@ export function GeneralSection({
                 className={cn(settingsControl, "text-right")}
               />
             </SettingsRow>
-            <SettingsRow label="Agent language" description="Agents will respond in this language" border={false}>
+            <SettingsRow label="Agent language" description="Default language for agent replies" border={false}>
               <Popover open={langOpen} onOpenChange={setLangOpen}>
                 <PopoverTrigger asChild>
                   <button
@@ -236,7 +236,6 @@ export function GeneralSection({
                           <CommandItem key={lang.code} value={lang.name} onSelect={() => pickLanguage(lang.name)} className="text-xs">
                             <span className="mr-2">{lang.flag}</span>
                             <span>{lang.name}</span>
-                            <span className="ml-auto text-micro text-muted-foreground">{lang.native}</span>
                             {draftLanguage === lang.name && <Check className="ml-1 h-3 w-3 text-primary" />}
                           </CommandItem>
                         ))}

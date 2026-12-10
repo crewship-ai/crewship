@@ -23,8 +23,7 @@ import (
 // fresh hire. Populated AgentBrief layers the parent's selections
 // on top of those tiers, marked as "briefed from parent <id>".
 //
-// Auditor framing (PR-F7): "PR-D ephemeral agents brzdí na tomto —
-// ephemerální agent dostane buď nic, nebo plný kontext leadu."
+// PR-F7 identified missing or overly broad context for ephemeral agents.
 // Boolean SkipConvHistory was the only knob: either dump the full
 // lead conversation into the sub-agent or hand it nothing. AgentBrief
 // is the middle option — the lead chooses what to share, the

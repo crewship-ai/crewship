@@ -72,7 +72,7 @@ export interface PhoneListDetail<S> {
   /**
    * True when the list is being returned to — a detail opened from it is (or
    * was just) on screen, or the page was reloaded — rather than entered anew,
-   * which opens the area's default (MOBIL-DOPORUCENI §2, "Běžný vstup").
+   * which opens the area's default (MOBIL-DOPORUCENI §2, "Default view").
    */
   returning: () => boolean
   /** The list is on screen again: the detail under it is gone. */

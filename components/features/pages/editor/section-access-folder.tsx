@@ -2,7 +2,7 @@
 
 /**
  * From folder <name> — what this Page inherits from the folder it is in
- * (#2533, folder permissions F3′ §7 "Access sekce stránky").
+ * (#2533, folder permissions F3′ §7 "Page access section").
  *
  * The cards above it are the Page's OWN access: its grants, its tokens, its
  * links. This one is what the folder adds — every subject on the folder's

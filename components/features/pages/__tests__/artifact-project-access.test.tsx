@@ -24,7 +24,7 @@ it('keeps a draft sealed after a real save403 while retiring server content and 
  fireEvent.click(await screen.findByRole('button',{name:'Edit source'}))
  fireEvent.change(screen.getByLabelText('Source file'),{target:{value:'Private human source'}})
  fireEvent.click(screen.getByRole('button',{name:'Save project'}))
- expect(await screen.findByRole('alert')).toHaveTextContent('Nemáte oprávnění tuto změnu uložit. Váš koncept zůstává v tomto prohlížeči.')
+ expect(await screen.findByRole('alert')).toHaveTextContent('You do not have permission to save this change. Your draft remains in this browser.')
  expect(screen.queryByText('write revoked')).toBeNull()
  expect(screen.queryByLabelText('Source recovery draft')).toBeNull()
  expect(document.body.textContent).not.toContain('Private human source')

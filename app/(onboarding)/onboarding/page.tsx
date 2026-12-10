@@ -94,31 +94,6 @@ import type { ApplyProposalResult, OnboardingProposal } from "@/components/featu
 const STEP_LABELS = ["Workspace", "Model", "Crew"]
 
 /**
- * Map the browser's reported language tag (navigator.language, e.g.
- * "cs-CZ") to one of the entries in our shared LANGUAGES catalog so
- * the picker opens on something familiar. Matches on the leading
- * ISO-639 subtag and prefers exact regional matches (cs-CZ → Czech,
- * pt-BR → Portuguese (Brazil)).
- *
- * Returns the English `name` field, which is what we store verbatim
- * in workspaces.preferred_language and what the orchestrator drops
- * into the system prompt. Falls through to "English" on anything we
- * don't recognise.
- */
-function detectDefaultLanguage(): string {
-  if (typeof navigator === "undefined") return "English"
-  const tag = (navigator.language || "en").toLowerCase()
-  // Exact match first (covers pt-BR, zh-TW)
-  const exact = LANGUAGES.find((l) => l.code.toLowerCase() === tag)
-  if (exact) return exact.name
-  // Fall back to leading subtag (covers "en-US" → "en")
-  const lead = tag.split(/[-_]/)[0]
-  const partial = LANGUAGES.find((l) => l.code.toLowerCase() === lead)
-  if (partial) return partial.name
-  return "English"
-}
-
-/**
  * Look up an agent's slug from its id.
  *
  * POST /onboarding/setup answers with `agent_id`, and chat is addressed by
@@ -383,14 +358,6 @@ export default function OnboardingPage() {
       .then((r) => (r.ok ? r.json() : { enabled: false }))
       .then((d) => setTelemetryOptIn(Boolean(d.enabled)))
       .catch(() => undefined)
-  }, [])
-
-  // Seed the language picker from the browser locale so a Czech
-  // visitor gets "Čeština" preselected and English speakers see
-  // "English" without having to touch the picker. Effect runs once
-  // on mount; if the user overrides we never re-detect.
-  useEffect(() => {
-    setLanguage(detectDefaultLanguage())
   }, [])
 
   useEffect(() => {
@@ -1423,7 +1390,6 @@ export default function OnboardingPage() {
                 onUnavailable={handleSetupAgentUnavailable}
                 onProposalApplied={handleProposalApplied}
                 onProposalPrepared={setPreparedProposal}
-                language={language}
               />
             </div>
 
@@ -1723,7 +1689,6 @@ function LanguagePicker({
             <span className="inline-flex items-center gap-2 truncate">
               <span className="leading-none">{selected.flag}</span>
               <span className="truncate">{selected.name}</span>
-              <span className="truncate text-label text-muted-foreground">· {selected.native}</span>
             </span>
           ) : (
             <span className="text-muted-foreground">Select language…</span>
@@ -1763,7 +1728,6 @@ function LanguagePicker({
                 >
                   <span className="mr-2 leading-none">{lang.flag}</span>
                   <span>{lang.name}</span>
-                  <span className="ml-auto text-micro text-muted-foreground">{lang.native}</span>
                   {value === lang.name && <Check className="ml-2 size-3.5 text-primary" />}
                 </CommandItem>
               ))}

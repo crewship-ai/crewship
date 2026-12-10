@@ -285,7 +285,7 @@ const LeaseExpiredReasonPrefix = "lease expired"
 
 // ── Journal ─────────────────────────────────────────────────────────────
 //
-// §10: "IDs patří do strukturovaného auditu" — ids belong in the structured
+// Section 10 puts identifiers in the structured
 // audit. These four entries are that audit. Every one carries the work id, and
 // the three that have one carry the run id, in the PAYLOAD; none of them ever
 // reaches a metric label.

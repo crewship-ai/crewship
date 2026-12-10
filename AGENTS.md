@@ -157,6 +157,7 @@ Frontend: `app/` (Next.js App Router), `components/` (`ui/` = shadcn), `hooks/`,
   Details for errors", which described about 17% of the code — #1919.)
 - **DB**: `snake_case`, plural tables; CUID ids (`internal/api/cuid.go`); soft delete
   via `deleted_at`; timestamps TEXT (RFC 3339).
+- **Language**: Write product labels, errors, defaults, examples and source comments in English. Agent replies follow the conversation language preference. Preserve user content, stored identifiers and multilingual input support.
 - **Frontend**: Next.js 16 App Router (static export), Tailwind 4 + Radix/shadcn,
   Zod, CASL (`lib/permissions/`). ES modules only. `@/*` path alias.
 - **Responsive**: two axes, and picking the wrong one is how tablets broke

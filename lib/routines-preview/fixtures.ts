@@ -9,9 +9,8 @@
 // routine: six of its seven steps are `agent_run`, and the prompts of
 // those steps describe deterministic work in prose —
 //
-//   "spusť v containeru: date -d ... +%Y-%m"     → date arithmetic
-//   "ověř POMOCÍ SKRIPTU (ne odhadem)"            → a script that exists
-//   "Zapiš parse výstup do souboru /tmp/parsed.json"
+//   Run date in the container to calculate the reporting month.
+//   Verify with a script and write the parsed output to /tmp/parsed.json.
 //
 // GRANULAR_DSL is the same routine expressed with the step kinds the
 // executor already has. Nothing here needs a backend change: transform,

@@ -5,7 +5,7 @@ import { createSingleEditorSave } from "../../../lib/mooring/single-editor-save"
 import { createFakeCraftServer, createMemoryJournalProfiles } from "./fake-server"
 import { mountNoteCraft } from "./notecraft"
 
-const server = createFakeCraftServer("Ahoj z NoteCraft.")
+const server = createFakeCraftServer("Hello from NoteCraft.")
 const openDemoJournal = createMemoryJournalProfiles()
 const people = [{ actor_id: "u-alice", display_name: "Alice", kind: "human" as const }, { actor_id: "u-bob", display_name: "Bob", kind: "human" as const }]
 const apps = people.map((actor, i) => {

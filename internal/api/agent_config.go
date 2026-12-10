@@ -19,6 +19,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/credpolicy"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/policy"
 )
@@ -826,20 +827,15 @@ func (h *InternalHandler) loadAgentSystemPrompt(r *http.Request, data *agentConf
 	// [CREWSHIP ETHOS] section -- non-overridable, injected for every agent
 	promptParts = append(promptParts, buildEthosBlock(roleStr))
 
-	// [LANGUAGE PREFERENCE] section -- injected when workspace has a preferred language
+	// Resolve the reply preference without changing the saved workspace setting.
 	var preferredLanguage sql.NullString
 	if err := h.db.QueryRowContext(r.Context(),
 		"SELECT preferred_language FROM workspaces WHERE id = ?", data.wsID).Scan(&preferredLanguage); err != nil &&
 		!errors.Is(err, sql.ErrNoRows) {
 		h.logger.Warn("preferred language lookup failed", "error", err)
 	}
-	if preferredLanguage.Valid && preferredLanguage.String != "" {
-		lang := preferredLanguage.String
-		data.preferredLanguage = lang
-		promptParts = append(promptParts, fmt.Sprintf(
-			"[LANGUAGE PREFERENCE]\nAlways respond in: %s\nAll output, thinking, and communication must be in %s.\nIf the user writes in a different language, still respond in %s unless explicitly asked otherwise.\n[END LANGUAGE PREFERENCE]",
-			lang, lang, lang))
-	}
+	data.preferredLanguage = preferredLanguage.String
+	promptParts = append(promptParts, "[LANGUAGE PREFERENCE]\n"+orchestrator.ReplyLanguageInstruction(data.preferredLanguage)+"\n[END LANGUAGE PREFERENCE]")
 
 	// [AGENT IDENTITY] section
 	identityLines := []string{"[AGENT IDENTITY]"}

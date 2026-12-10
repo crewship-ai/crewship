@@ -71,26 +71,26 @@ var ShowcaseFeatureFlagsCreateFirst = []string{"craft_version_history"}
 
 // ShowcaseCrafts are the native documents, in the order the seed creates them.
 var ShowcaseCrafts = []ShowcaseCraftDef{
-	{"obchodni-nabidka", "Obchodní nabídka – Acme Company", "wordcraft", "word/01-nabidka.json"},
-	{"zapis-z-porady", "Zápis z porady vedení 7. 11.", "wordcraft", "word/02-zapis-z-porady.json"},
-	{"shrnuti-smlouvy", "Shrnutí smlouvy o službách", "wordcraft", "word/03-shrnuti-smlouvy.json"},
-	{"playbook-onboarding", "Playbook: první týden obchodníka", "wordcraft", "word/04-playbook-onboarding.json"},
-	{"cenova-nabidka", "Cenová nabídka (kalkulace)", "gridcraft", "sheet/nabidka.xlsx"},
-	{"rozpocet-2027", "Rozpočet 2027", "gridcraft", "sheet/rozpocet.xlsx"},
-	{"pipeline-q4", "Obchodní pipeline Q4", "gridcraft", "sheet/pipeline.xlsx"},
+	{"obchodni-nabidka", "Sales proposal – Acme Company", "wordcraft", "word/01-nabidka.json"},
+	{"zapis-z-porady", "Leadership meeting minutes, November 7", "wordcraft", "word/02-zapis-z-porady.json"},
+	{"shrnuti-smlouvy", "Service agreement summary", "wordcraft", "word/03-shrnuti-smlouvy.json"},
+	{"playbook-onboarding", "Sales onboarding: the first week", "wordcraft", "word/04-playbook-onboarding.json"},
+	{"cenova-nabidka", "Price quote (estimate)", "gridcraft", "sheet/nabidka.xlsx"},
+	{"rozpocet-2027", "2027 budget", "gridcraft", "sheet/rozpocet.xlsx"},
+	{"pipeline-q4", "Q4 sales pipeline", "gridcraft", "sheet/pipeline.xlsx"},
 }
 
 // ShowcaseArtifacts are the artifact projects, in creation order.
 var ShowcaseArtifacts = []ShowcaseArtifactDef{
-	{Slug: "obchod-dashboard", Name: "Dashboard: Obchod Q4 2026", File: "art/m-dash.json", Kind: "dashboard",
+	{Slug: "obchod-dashboard", Name: "Sales dashboard: Q4 2026", File: "art/m-dash.json", Kind: "dashboard",
 		Data: []ShowcaseDataDef{{Collection: "pipeline", File: "art/data-pipeline.json"}}},
-	{Slug: "hlasovani-akce", Name: "Hlasování: vánoční akce", File: "art/m-poll.json", Kind: "interactive",
+	{Slug: "hlasovani-akce", Name: "Poll: holiday event", File: "art/m-poll.json", Kind: "interactive",
 		Data: []ShowcaseDataDef{{Collection: "votes", File: "art/data-votes.json"}}},
-	{Slug: "kalkulacka-roi", Name: "Kalkulačka návratnosti", File: "art/m-roi.json", Kind: "interactive"},
-	{Slug: "prodejni-prezentace", Name: "Prezentace: Crewship pro vaši firmu", File: "art/m-deck.json", Kind: "slides"},
+	{Slug: "kalkulacka-roi", Name: "Return on investment calculator", File: "art/m-roi.json", Kind: "interactive"},
+	{Slug: "prodejni-prezentace", Name: "Presentation: Crewship for your business", File: "art/m-deck.json", Kind: "slides"},
 }
 
 // ShowcaseDesigns are the Design canvases.
 var ShowcaseDesigns = []ShowcaseDesignDef{
-	{Slug: "landing-page", Name: "Design: Landing page Crewship", File: "art/design-landing.json"},
+	{Slug: "landing-page", Name: "Crewship landing page design", File: "art/design-landing.json"},
 }

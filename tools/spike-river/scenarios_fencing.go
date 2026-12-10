@@ -6,8 +6,7 @@ import (
 	"time"
 )
 
-// scenarioFencing answers protocol step 3: "Zjistit, co River sám odmítne a kde
-// Crewship musí přidat fencing generation."
+// scenarioFencing checks what River rejects and where Crewship needs a fencing generation.
 //
 // River v0.47.0's completion statement is, verbatim from
 // riverdriver/riversqlite/internal/dbsqlc/river_job.sql:595-623

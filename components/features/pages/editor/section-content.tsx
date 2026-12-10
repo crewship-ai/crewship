@@ -4,7 +4,7 @@
  * Content — the first of the editor's four sections (PRD
  * `docs/prd/pages-settings-editor-review-proposal-2026-09-10.md` §3).
  *
- * The P0 row reads *"Content — panelový obsah, aplikační kontrola, metadata"*:
+ * The P0 row reads *"Content — panel content, application controls, metadata"*:
  * all three, on every Page that has them. So this section is not a switch
  * between two screens. Every Page shows its own identity, facts and panels;
  * an application Page shows the review of a submitted change ABOVE them.

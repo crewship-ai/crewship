@@ -393,7 +393,7 @@ describe("recovered stop audit", () => {
   it("explains the missing start without inventing a normal run outcome", () => {
     const audit = entry({ entry_type: "run.recovered_stop", summary: "legacy wording", payload: { start_recorded: false } })
     const row = humanizeEntry(audit)
-    expect(row?.title).toBe("Zastaveno během obnovy, začátek nebyl zaznamenán.")
+    expect(row?.title).toBe("Stopped during recovery. The start was not recorded.")
     expect(row?.tone).toBe("warn")
     expect(row?.meta).toBeUndefined()
     expect(extractVerdict([audit])).toBeNull()

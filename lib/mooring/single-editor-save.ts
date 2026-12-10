@@ -549,7 +549,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       // A manual ticket owns this exact prepared snapshot. Wait for the bounded
       // transport, but never replay a queued ticket after an unknown ACK.
       // A full quota refused one save; it is no fence for a press. Nothing
-      // committed, so Ctrl+S or "Uložit znovu" asks the server again at the
+      // committed, so Ctrl+S or "Save again" asks the server again at the
       // same base: once space is free it saves this draft (#5124). The fence
       // itself lifts only when this press actually transmits (or proves the
       // content already committed), so a press stopped by a hold or another

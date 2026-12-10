@@ -1,5 +1,5 @@
 // Package memdiff is the reference line diff behind Crewship's memory write
-// contract (PRD "Crewship 1.0: implementační a akceptační kontrakt", §8).
+// contract (PRD "Crewship 1.0: implementation and acceptance contract", §8).
 //
 // The server uses it to check the `removals` a client declares on a memory
 // `replace`. A replace that removes a line the client did not declare is

@@ -226,26 +226,24 @@ func TestResolveChat_WithCredentials(t *testing.T) {
 
 func TestResolveChat_LanguagePreference(t *testing.T) {
 	tests := []struct {
-		name      string
-		lang      *string
-		wantBlock bool
-		wantLang  string
+		name     string
+		lang     *string
+		wantLang string
 	}{
 		{
-			name:      "WithLanguage",
-			lang:      strPtr("Czech"),
-			wantBlock: true,
-			wantLang:  "Czech",
+			name:     "WithLanguage",
+			lang:     strPtr("Czech"),
+			wantLang: "Czech",
 		},
 		{
-			name:      "NoLanguage",
-			lang:      nil,
-			wantBlock: false,
+			name:     "NoLanguage",
+			lang:     nil,
+			wantLang: "English",
 		},
 		{
-			name:      "EmptyLanguage",
-			lang:      strPtr(""),
-			wantBlock: false,
+			name:     "EmptyLanguage",
+			lang:     strPtr(""),
+			wantLang: "English",
 		},
 	}
 
@@ -306,20 +304,14 @@ func TestResolveChat_LanguagePreference(t *testing.T) {
 			}
 			sysPrompt, _ := resp["system_prompt"].(string)
 
-			if tt.wantBlock {
-				if !strings.Contains(sysPrompt, "[LANGUAGE PREFERENCE]") {
-					t.Error("system_prompt missing [LANGUAGE PREFERENCE] block")
-				}
-				if !strings.Contains(sysPrompt, "Always respond in: "+tt.wantLang) {
-					t.Errorf("system_prompt missing language directive for %s", tt.wantLang)
-				}
-				if !strings.Contains(sysPrompt, "[END LANGUAGE PREFERENCE]") {
-					t.Error("system_prompt missing [END LANGUAGE PREFERENCE]")
-				}
-			} else {
-				if strings.Contains(sysPrompt, "[LANGUAGE PREFERENCE]") {
-					t.Error("system_prompt should not contain [LANGUAGE PREFERENCE] when language is not set")
-				}
+			if !strings.Contains(sysPrompt, "[LANGUAGE PREFERENCE]") {
+				t.Error("system_prompt missing [LANGUAGE PREFERENCE] block")
+			}
+			if !strings.Contains(sysPrompt, "Default reply language: "+tt.wantLang) {
+				t.Errorf("system_prompt missing language directive for %s", tt.wantLang)
+			}
+			if !strings.Contains(sysPrompt, "[END LANGUAGE PREFERENCE]") {
+				t.Error("system_prompt missing [END LANGUAGE PREFERENCE]")
 			}
 		})
 	}

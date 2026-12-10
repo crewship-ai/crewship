@@ -651,7 +651,7 @@ func configuredPublicViewsPerHour() int {
 // pagePublicLimiter is one token bucket per key, refilling per HOUR.
 //
 // Per-process by construction, like every other limiter in this codebase
-// (config/rate-limits.yml: "MVP: per-process, neskaluje přes více instancí").
+// (config/rate-limits.yml: "MVP: per-process, applies independently to each instance").
 // With N replicas the effective cap is N×. That is acceptable here in a way it
 // is not for the panel push path — a view is a read, it takes no write lock,
 // and the cap exists to bound the value of a leaked link rather than to protect

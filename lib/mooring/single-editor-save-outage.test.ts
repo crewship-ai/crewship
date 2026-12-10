@@ -117,7 +117,7 @@ it("resumes saving after an outage in which the uncertain save never reached the
   expect(e.remote.calls).toEqual([])
 
   e.remote.setOffline(false)
-  // "Ověřit výsledek": the server answers that nothing landed as version 3.
+  // "Check save result": the server answers that nothing landed as version 3.
   await e.controller.reconcile()
   expect(e.remote.calls).toEqual(["reconcile"])
   // The pipeline resumes with a fresh capture of the current bytes.

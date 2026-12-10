@@ -1,29 +1,29 @@
-# Playbook: první týden nového obchodníka
+# Sales onboarding: the first week
 
-Tento playbook provede nového kolegu prvním týdnem. Každý krok má vlastníka a agent hlídá, aby nic nevypadlo.
+This playbook guides new sales team members through their first week. Each step has an owner, and an agent tracks completion.
 
-## Den 1: přístupy a orientace
+## Day 1: access and orientation
 
-- Přihlášení do Crewship a nastavení profilu.
-- Prohlídka knihovny artefaktů: nabídky, ceníky, dashboard obchodu.
-- Seznámení s posádkou Obchod a jejími agenty.
+- Sign in to Crewship and set up your profile.
+- Explore the artifact library for proposals, price lists and the sales dashboard.
+- Meet the sales crew and its agents.
 
-## Den 2–3: první nabídka
+## Days 2–3: your first proposal
 
-1. Otevřete šablonu **Obchodní nabídka** a převezměte úpravy.
-2. Požádejte agenta o doplnění kalkulace z ceníku.
-3. Zkontrolujte čísla v sešitu **Cenová nabídka** a pošlete ke schválení.
+1. Open the **Sales proposal** template and take over editing.
+2. Ask the agent to calculate prices from the price list.
+3. Check the figures in the **Price quote** workbook and send it for approval.
 
-## Den 4–5: pipeline a reporting
+## Days 4–5: pipeline and reporting
 
-| Aktivita | Nástroj | Výstup |
+| Activity | Tool | Output |
 |---|---|---|
-| Kontrola pipeline | Dashboard obchodu | seznam příležitostí |
-| Týdenní report | Word šablona | report pro vedení |
-| Plán na další týden | Sheet | prioritizované úkoly |
+| Review the pipeline | Sales dashboard | List of opportunities |
+| Weekly report | Word template | Management report |
+| Plan next week | Sheet | Prioritized tasks |
 
-## Pravidla spolupráce s agenty
+## Working with agents
 
-- Agent navrhuje, **člověk rozhoduje**.
-- Když dokument upravujete vy, agent čeká. Zámek úprav uvidíte v horní liště.
-- Každou verzi lze obnovit z historie.
+- Agents propose changes and **people decide**.
+- The agent waits while you edit. The toolbar shows the editing lock.
+- Restore any version from the version history.

@@ -45,7 +45,7 @@ type pageProjectPublishRequest struct {
 	// workspace whose history was reclaimed could not publish a sound
 	// candidate at all. So the server refuses by default and takes an explicit
 	// statement instead of assuming one (docs/prd/pages-settings-editor-review-
-	// proposal-2026-09-10.md §3, "Chybějící historie": the alternative to full
+	// proposal-2026-09-10.md §3, "Missing history": the alternative to full
 	// review is stated, never inferred).
 	//
 	// What it proves: somebody said, on this request, that there was no

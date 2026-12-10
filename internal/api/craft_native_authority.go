@@ -19,7 +19,7 @@ var errCraftNativeShareOwner = errors.New("only the page owner may share a versi
 // craftNativeShareIntentKey marks the authorization of a shared-pin write.
 type craftNativeShareIntentKey struct{}
 
-// craftNativeMayShare is PRD §5's "sdílet verzi smí jen vlastník" over a proof
+// craftNativeMayShare is PRD §5's "only the owner can share a version" over a proof
 // read in the caller's transaction. Owner is the person named on the Page. Edit
 // rights, a folder ACL and the workspace OWNER/ADMIN roles never qualify, and a
 // crew-owned Page names no person, so nobody shares it, as on Project and Design.

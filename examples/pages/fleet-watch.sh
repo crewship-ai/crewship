@@ -63,9 +63,9 @@ collect_status() {
   for n in "${CLONES[@]}"; do
     local state label
     if systemctl is-active --quiet "crewship-ws@$n"; then
-      state=ok;       label="běží"
+      state=ok;       label="running"
     else
-      state=critical; label="stojí"
+      state=critical; label="stopped"
     fi
     items=$(jq -c --arg n "crewship-ws@$n" --arg s "$state" --arg l "$label" \
       '. + [{name:$n, state:$s, label:$l}]' <<<"$items")
@@ -75,9 +75,9 @@ collect_status() {
   # this panel type. 90% is critical because that is where SQLite starts
   # failing writes, not because it is a round number.
   local used; used=$(df --output=pcent / | tail -1 | tr -dc '0-9')
-  local dstate=ok dlabel="${used}% využito"
-  if   [ "$used" -ge 90 ]; then dstate=critical; dlabel="${used}% — dochází místo"
-  elif [ "$used" -ge 75 ]; then dstate=warning;  dlabel="${used}% využito"
+  local dstate=ok dlabel="${used}% used"
+  if   [ "$used" -ge 90 ]; then dstate=critical; dlabel="${used}% — low disk space"
+  elif [ "$used" -ge 75 ]; then dstate=warning;  dlabel="${used}% used"
   fi
   items=$(jq -c --arg s "$dstate" --arg l "$dlabel" '. + [{name:"disk /", state:$s, label:$l}]' <<<"$items")
 
@@ -130,7 +130,7 @@ collect_disk_series() {
     values=$(jq -c --argjson v "${mb:-0}" '. + [$v]' <<<"$values")
   done
   jq -nc --argjson l "$labels" --argjson v "$values" \
-    '{unit: "MB", labels: $l, series: [{name: "na disku", values: $v}]}'
+    '{unit: "MB", labels: $l, series: [{name: "on disk", values: $v}]}'
 }
 
 # ── table.v1 ───────────────────────────────────────────────────────────────
@@ -154,11 +154,11 @@ collect_clones() {
   done
   jq -nc --argjson r "$rows" '{
     columns: [
-      {key:"klon",  label:"Klon"},
+      {key:"klon",  label:"Clone"},
       {key:"port",  label:"Port", align:"right"},
-      {key:"vetev", label:"Větev"},
+      {key:"vetev", label:"Branch"},
       {key:"head",  label:"HEAD"},
-      {key:"od",    label:"Běží od"}
+      {key:"od",    label:"Running since"}
     ],
     rows: $r
   }'
@@ -178,22 +178,22 @@ collect_narrative() {
 
   local verdict text
   if [ "$down" -eq 0 ] && [ "$used" -lt 75 ]; then
-    verdict="Nic nehoří"
-    text="Všechny tři workstationy běží a na kořenovém svazku je ${used} % využito. Nic nevyžaduje pozornost."
+    verdict="All systems healthy"
+    text="All three workstations are running. The root volume is ${used}% full."
   elif [ "$down" -gt 0 ]; then
-    verdict="$down workstation(ů) stojí"
-    text="Neběží:${names}. Klon je to, co je v něm checknuté — restart ho vrátí na tentýž commit, takže restartovat je bezpečné, ale neřekne to, proč spadl."
+    verdict="Workstations offline: $down"
+    text="Offline:${names}. Restarting uses the same commit. Check the logs to find out why it stopped."
   else
-    verdict="Dochází místo"
-    text="Workstationy běží, ale kořenový svazek je na ${used} %. SQLite začne selhávat na zápisech dřív, než se disk zaplní úplně."
+    verdict="Low disk space"
+    text="The workstations are running, but the root volume is ${used}% full. SQLite writes can fail before the disk fills up."
   fi
 
   jq -nc --arg v "$verdict" --arg t "$text" --arg u "$used" '{
     verdict: $v,
     blocks: [
       {kind: "paragraph", text: $t},
-      {kind: "list", text: "Co skript měří: stav tří systemd unit, využití kořenového svazku, volnou paměť, velikost každého klonu a commit, který v něm běží."},
-      {kind: "paragraph", text: "Tento text píše skript, ne agent. Kdyby ho psal agent, platila by pro něj stejná schémata — a proto v nich není pole pro obrázek ani pro odkaz."}
+      {kind: "list", text: "The script measures three systemd units, root volume usage, free memory, clone sizes and the commit running in each clone."},
+      {kind: "paragraph", text: "A script generates this report. Agent reports use the same schema, which has no image or link fields."}
     ]
   }'
 }

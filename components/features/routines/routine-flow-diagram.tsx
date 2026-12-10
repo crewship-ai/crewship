@@ -22,7 +22,7 @@ import { brandIconByKey, BrandGlyph } from "./brand-icons"
 // centerpiece of the routine detail redesign. Renders the node chain from
 // buildFlowNodes (trigger → steps → resources → output) as color-coded
 // cards joined by → connectors. NOT live — a static derivation of the DSL
-// + manifest ("co se kam pošle, náhled, ne živé").
+// + manifest ("preview what will be sent and where without running it").
 
 const ICONS: Record<FlowIconKey, LucideIcon> = {
   trigger: Clock,

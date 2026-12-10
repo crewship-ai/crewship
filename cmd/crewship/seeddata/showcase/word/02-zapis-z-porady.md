@@ -1,38 +1,38 @@
-# Zápis z porady vedení
+# Leadership meeting minutes
 
-**Datum:** 7. 11. 2026 · **Místo:** zasedací místnost Praha a online · **Zapsal:** agent Keeper
+**Date:** November 7, 2026 · **Location:** Prague meeting room and online · **Minutes by:** Keeper agent
 
-## Účastníci
+## Attendees
 
-| Jméno | Role | Přítomnost |
+| Name | Role | Attendance |
 |---|---|---|
-| Pavel Srba | CEO | ano |
-| Jana Nováková | finance | ano |
-| Tomáš Dvořák | obchod | online |
-| Agent Keeper | zapisovatel | ano |
+| Pavel Srba | CEO | present |
+| Jana Nováková | finance | present |
+| Tomáš Dvořák | sales | online |
+| Keeper agent | minute taker | present |
 
-## Program
+## Agenda
 
-1. Výsledky třetího kvartálu
-2. Rozpočet na rok 2027
-3. Zavedení Crewship do obchodního týmu
+1. Third-quarter results
+2. Budget for 2027
+3. Introducing Crewship to the sales team
 
-## Výsledky třetího kvartálu
+## Third-quarter results
 
-Tržby vzrostly o **14 %** proti stejnému období loni. Nejsilnější růst měl region *Morava* (+22 %). Marže se udržela na 31 %.
+Revenue grew **14%** year over year. *Moravia* had the strongest growth (+22%). The margin held at 31%.
 
-## Rozhodnutí
+## Decisions
 
-- Rozpočet 2027 schválen v navrhované výši **18,4 mil. Kč**.
-- Obchodní tým přechází na nabídky připravované agentem od 1. 12.
-- Finance připraví měsíční dashboard cash flow v knihovně artefaktů.
+- The proposed 2027 budget of **CZK 18.4 million** was approved.
+- The sales team will use agent-prepared proposals starting December 1.
+- Finance will prepare a monthly cash flow dashboard in the artifact library.
 
-## Úkoly
+## Action items
 
-| Úkol | Odpovídá | Termín |
+| Task | Owner | Due date |
 |---|---|---|
-| Dokončit šablonu nabídky | Tomáš Dvořák | 14. 11. |
-| Nastavit dashboard cash flow | Jana Nováková | 21. 11. |
-| Proškolit obchodní tým | agent Keeper | 28. 11. |
+| Finish the proposal template | Tomáš Dvořák | November 14 |
+| Set up the cash flow dashboard | Jana Nováková | November 21 |
+| Train the sales team | Keeper agent | November 28 |
 
-> Další porada proběhne 5. 12. 2026 v 10:00.
+> The next meeting is on December 5, 2026 at 10:00.

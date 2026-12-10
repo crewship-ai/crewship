@@ -3,7 +3,7 @@
 import { AlertCircle, RotateCw, X } from "lucide-react"
 
 /**
- * An attachment that failed to upload (state "Příloha selhala"): a chip with
+ * An attachment that failed to upload (state "Attachment failed"): a chip with
  * the error, Retry and Remove. The typed text stays in the composer; this chip
  * is the one place the failure is said (no toast).
  */

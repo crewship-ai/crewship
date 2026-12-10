@@ -78,9 +78,9 @@ func main() {
 			d, err := dial(t.addr)
 			switch {
 			case err != nil:
-				items = append(items, statusItem{t.name, "critical", "nedostupné"})
+				items = append(items, statusItem{t.name, "critical", "unavailable"})
 			case d > t.warn:
-				items = append(items, statusItem{t.name, "warning", fmt.Sprintf("%d ms — pomalé", d.Milliseconds())})
+				items = append(items, statusItem{t.name, "warning", fmt.Sprintf("%d ms — slow", d.Milliseconds())})
 			default:
 				items = append(items, statusItem{t.name, "ok", fmt.Sprintf("%d ms", d.Milliseconds())})
 			}

@@ -2192,7 +2192,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if outputErr != nil && !outputErr.FinishedAt.IsZero() {
 			cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
 			defer cancel()
-			status, message, fields := chatOutputFailure(outputErr, info.PreferredLanguage)
+			status, message, fields := chatOutputFailure(outputErr)
 			if auditIncomplete || logErr != nil || errors.Is(runErr, orchestrator.ErrRunOutputIncomplete) {
 				fields["audit_incomplete"] = true
 			}

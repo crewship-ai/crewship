@@ -7,7 +7,7 @@ import { useAppBannerSlot } from "@/components/layout/app-banners"
 import type { WSReason } from "@/hooks/use-websocket"
 
 /**
- * The connection is lost (state "Spojení ztraceno"): one bar above the
+ * The connection is lost (state "Connection lost"): one bar above the
  * composer, "Connection lost. Reconnecting…" and Retry now. It replaces
  * ReconnectBanner under v5 and goes away by itself when the socket is back.
  * Like the banner it waits out the first seconds of a drop, so a blip shows

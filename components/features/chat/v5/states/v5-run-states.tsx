@@ -86,7 +86,7 @@ export function modelRetryText({ runtime, reason, retryInSeconds, attempt, maxAt
   return `${runtime} can’t reach the model API${why}. ${when}${which}`
 }
 
-/** The model is unavailable and the run retries (state "Model nedostupný"). One quiet line, no action. */
+/** The model is unavailable and the run retries (state "Model unavailable"). One quiet line, no action. */
 export function V5ModelRetry({ retry }: { retry: ModelRetryInfo }) {
   return (
     <p role="status" data-testid="v5-model-retry" className="flex items-center gap-2 text-label text-muted-foreground">

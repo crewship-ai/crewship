@@ -88,7 +88,7 @@ func TmuxSessionPrefix(agentSlug string) string {
 // unconditional opening `tmux kill-session`), and before that it overwrote A's
 // args and env files, so A's own wrapper could exec B's argv with B's
 // credentials. See docs/prd/WEBHOOKS-AGENT-PARALLELISM-MEMORY-1-0-2026-09-10.md
-// §4: "Opětovné použití agent slug jako mutable runtime klíče je chyba."
+// §4: "An agent slug must not be used as a mutable runtime key."
 //
 // runID must satisfy ValidRunID (run_identity.go) — the result is single-quoted
 // into `sh -c` scripts and interpolated into /tmp paths. Callers inside a run

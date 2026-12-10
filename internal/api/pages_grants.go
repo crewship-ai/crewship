@@ -618,8 +618,7 @@ const (
 		"the owner must issue a new grant"
 )
 
-// mayDelegateAgentEdit answers R71 §0.14/1 (which overrides §0.3/4): "Edit
-// agentovi uděluje jen vlastník". It is page ownership and nothing else — the
+// mayDelegateAgentEdit applies the ownership rule in R71 §0.14/1, which overrides §0.3/4. The
 // owning user, or a member of the owning crew. A workspace ADMIN/OWNER role
 // reads everything with audit and administers ordinary grants, but "read,
 // edit and grant access are different capabilities" and delegating Edit to

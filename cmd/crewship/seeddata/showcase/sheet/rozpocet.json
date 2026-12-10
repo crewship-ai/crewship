@@ -1,7 +1,7 @@
 {
   "sheets": [
     {
-      "name": "Rozpočet 2027",
+      "name": "2027 budget",
       "cells": {
         "bands": {
           "0": {
@@ -10,7 +10,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Rozpočet 2027 (tis. Kč)"
+                    "v": "2027 budget (CZK thousands)"
                   },
                   "formula": null,
                   "style": 1
@@ -20,7 +20,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Oblast"
+                    "v": "Category"
                   },
                   "formula": null,
                   "style": 0
@@ -60,7 +60,7 @@
                 "6": {
                   "value": {
                     "t": "Text",
-                    "v": "Celkem"
+                    "v": "Total"
                   },
                   "formula": null,
                   "style": 0
@@ -68,7 +68,7 @@
                 "7": {
                   "value": {
                     "t": "Text",
-                    "v": "Skutečnost 2026"
+                    "v": "2026 actuals"
                   },
                   "formula": null,
                   "style": 0
@@ -76,7 +76,7 @@
                 "8": {
                   "value": {
                     "t": "Text",
-                    "v": "Změna"
+                    "v": "Change"
                   },
                   "formula": null,
                   "style": 0
@@ -86,7 +86,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Personál"
+                    "v": "Personnel"
                   },
                   "formula": null,
                   "style": 0
@@ -230,7 +230,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "IT a licence"
+                    "v": "IT and licenses"
                   },
                   "formula": null,
                   "style": 0
@@ -302,7 +302,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Kanceláře"
+                    "v": "Offices"
                   },
                   "formula": null,
                   "style": 0
@@ -374,7 +374,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Cestovné"
+                    "v": "Travel"
                   },
                   "formula": null,
                   "style": 0
@@ -446,7 +446,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Rezerva"
+                    "v": "Reserve"
                   },
                   "formula": null,
                   "style": 0
@@ -518,7 +518,7 @@
                 "1": {
                   "value": {
                     "t": "Text",
-                    "v": "Celkem"
+                    "v": "Total"
                   },
                   "formula": null,
                   "style": 1
@@ -652,7 +652,7 @@
           "totals_row": false,
           "columns": [
             {
-              "name": "Oblast",
+              "name": "Category",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -692,7 +692,7 @@
               "xml": null
             },
             {
-              "name": "Celkem",
+              "name": "Total",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -700,7 +700,7 @@
               "xml": null
             },
             {
-              "name": "Skutečnost 2026",
+              "name": "2026 actuals",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -708,7 +708,7 @@
               "xml": null
             },
             {
-              "name": "Změna",
+              "name": "Change",
               "totals": "None",
               "totals_label": null,
               "formula": null,
@@ -745,12 +745,12 @@
             "height": 288.0,
             "mode": "MoveAndSize"
           },
-          "title": "Rozpočet po kvartálech",
+          "title": "Quarterly budget",
           "series": [
             {
-              "name": "'Rozpočet 2027'!$C$4",
-              "categories": "'Rozpočet 2027'!$B$5:$B$10",
-              "values": "'Rozpočet 2027'!$C$5:$C$10",
+              "name": "'2027 budget'!$C$4",
+              "categories": "'2027 budget'!$B$5:$B$10",
+              "values": "'2027 budget'!$C$5:$C$10",
               "bubble_sizes": null,
               "color": null,
               "secondary": false,
@@ -760,9 +760,9 @@
               "trendlines": []
             },
             {
-              "name": "'Rozpočet 2027'!$D$4",
-              "categories": "'Rozpočet 2027'!$B$5:$B$10",
-              "values": "'Rozpočet 2027'!$D$5:$D$10",
+              "name": "'2027 budget'!$D$4",
+              "categories": "'2027 budget'!$B$5:$B$10",
+              "values": "'2027 budget'!$D$5:$D$10",
               "bubble_sizes": null,
               "color": null,
               "secondary": false,
@@ -772,9 +772,9 @@
               "trendlines": []
             },
             {
-              "name": "'Rozpočet 2027'!$E$4",
-              "categories": "'Rozpočet 2027'!$B$5:$B$10",
-              "values": "'Rozpočet 2027'!$E$5:$E$10",
+              "name": "'2027 budget'!$E$4",
+              "categories": "'2027 budget'!$B$5:$B$10",
+              "values": "'2027 budget'!$E$5:$E$10",
               "bubble_sizes": null,
               "color": null,
               "secondary": false,
@@ -784,9 +784,9 @@
               "trendlines": []
             },
             {
-              "name": "'Rozpočet 2027'!$F$4",
-              "categories": "'Rozpočet 2027'!$B$5:$B$10",
-              "values": "'Rozpočet 2027'!$F$5:$F$10",
+              "name": "'2027 budget'!$F$4",
+              "categories": "'2027 budget'!$B$5:$B$10",
+              "values": "'2027 budget'!$F$5:$F$10",
               "bubble_sizes": null,
               "color": null,
               "secondary": false,
@@ -802,7 +802,7 @@
           "style": 1,
           "x_title": null,
           "y_title": null,
-          "source": "'Rozpočet 2027'!B4:F10",
+          "source": "'2027 budget'!B4:F10",
           "by_rows": false,
           "pivot": null
         }

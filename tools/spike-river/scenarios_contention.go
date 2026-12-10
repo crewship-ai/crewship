@@ -15,7 +15,7 @@ func failed(res scenarioResult, err error) scenarioResult {
 
 // holdWriteLock opens a second, independent connection to the same file and
 // keeps an IMMEDIATE transaction open for d. This is protocol step 5's
-// "držet write transaction druhým klientem" — the case where the acceptance
+// "hold a write transaction with a second client" — the case where the acceptance
 // path must either commit inside its budget or fail retryably, never answer a
 // false 202.
 func holdWriteLock(ctx context.Context, dbPath, syncMode string, d time.Duration) (release func(), err error) {
@@ -247,8 +247,8 @@ func errString(err error) string {
 	return err.Error()
 }
 
-// scenarioPool answers the protocol's "odhalit opětovné získávání connection z
-// poolu uvnitř již otevřené transakce". River's SQLite driver recommends
+// scenarioPool detects attempts to acquire a second connection inside an open
+// transaction. River's SQLite driver recommends
 // SetMaxOpenConns(1); Crewship runs 5. With a pool of 1, any code that opens a
 // *sql.Tx and then needs a second connection from the same pool deadlocks
 // until the transaction ends — which is exactly the shape of an acceptance

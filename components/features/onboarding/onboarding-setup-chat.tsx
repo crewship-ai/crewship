@@ -55,69 +55,22 @@ async function getWsToken(): Promise<string | null> {
  *  row with its own `suggested_prompts`, so there is nothing to read one
  *  from). Reuses the same `FollowUps` chip rail the main chat renders —
  *  only the prompt strings are onboarding-specific. */
-// Follow-up chips, in the language the person picked on step 1.
-//
-// These are sent verbatim as the user's own next message, so an English chip
-// in a Czech conversation does not merely look wrong — it puts words in the
-// user's mouth in a language they did not choose, and the Guide then has to
-// decide which language to answer in. Only the languages the wizard's own
-// picker offers need an entry; anything else falls back to English, which is
-// the same default the system prompt uses when no LANGUAGE block is present.
-const FOLLOW_UP_PROMPTS_BY_LANGUAGE: Record<string, string[]> = {
-  English: [
-    "Tell me more about what it would do",
-    "Give me an example task it could run",
-    "Let's try a different crew",
+const FOLLOW_UP_PROMPTS = [
+  "Tell me more about what it would do",
+  "Give me an example task it could run",
+  "Let's try a different crew",
+]
+
+const starters = {
+  greeting: "Hi, I'm Crewship Guide.",
+  lead: "Tell me what you'd like to hand off and I'll propose a crew of agents for it. Nothing is created until you click Create.",
+  footer: "Or describe it in your own words below.",
+  prompts: [
+    { title: "Watch a codebase", prompt: "I want a crew that reviews pull requests in my GitHub repo and flags risky changes." },
+    { title: "Scrape and summarise", prompt: "I need a crew that collects listings from a website every morning and sends me a summary." },
+    { title: "Write content", prompt: "I need a crew that drafts blog posts and social media updates from my notes." },
+    { title: "Keep the books", prompt: "I want a crew that sorts invoices, checks them against orders and prepares a monthly report." },
   ],
-  Czech: [
-    "Řekni mi víc o tom, co by dělala",
-    "Dej mi příklad úkolu, který by zvládla",
-    "Zkusme jinou crew",
-  ],
-}
-
-function followUpPrompts(language?: string): string[] {
-  return FOLLOW_UP_PROMPTS_BY_LANGUAGE[language ?? "English"] ?? FOLLOW_UP_PROMPTS_BY_LANGUAGE.English
-}
-
-/** What the person sees before their first message — the chat used to open
- *  on a single grey line ("What work should this crew take off your hands?")
- *  above an empty box, which is the one screen in the wizard where a
- *  first-time user has to invent something from nothing. These are concrete
- *  openers, sent verbatim as the user's own message, in the language they
- *  picked on step 1 (same rule as the follow-up chips above). */
-interface StarterPrompt {
-  title: string
-  prompt: string
-}
-
-const STARTER_PROMPTS_BY_LANGUAGE: Record<string, { greeting: string; lead: string; footer: string; prompts: StarterPrompt[] }> = {
-  English: {
-    greeting: "Hi, I'm Crewship Guide.",
-    lead: "Tell me what you'd like to hand off and I'll propose a crew of agents for it. Nothing is created until you click Create.",
-    footer: "Or describe it in your own words below.",
-    prompts: [
-      { title: "Watch a codebase", prompt: "I want a crew that reviews pull requests in my GitHub repo and flags risky changes." },
-      { title: "Scrape and summarise", prompt: "I need a crew that collects listings from a website every morning and sends me a summary." },
-      { title: "Write content", prompt: "I need a crew that drafts blog posts and social media updates from my notes." },
-      { title: "Keep the books", prompt: "I want a crew that sorts invoices, checks them against orders and prepares a monthly report." },
-    ],
-  },
-  Czech: {
-    greeting: "Ahoj, jsem Crewship Guide.",
-    lead: "Napište mi, co chcete delegovat, a navrhnu vám pro to tým agentů. Nic se nevytvoří, dokud nekliknete na Create.",
-    footer: "Nebo to popište vlastními slovy níže.",
-    prompts: [
-      { title: "Hlídat kód", prompt: "Chci tým, který kontroluje pull requesty v mém GitHub repozitáři a upozorní na riskantní změny." },
-      { title: "Stahovat a shrnovat", prompt: "Potřebuji tým, který každé ráno stáhne inzeráty z webu a pošle mi souhrn." },
-      { title: "Psát obsah", prompt: "Potřebuji tým, který z mých poznámek připraví články na blog a příspěvky na sociální sítě." },
-      { title: "Vést účetnictví", prompt: "Chci tým, který třídí faktury, kontroluje je proti objednávkám a připraví měsíční report." },
-    ],
-  },
-}
-
-function starterPrompts(language?: string) {
-  return STARTER_PROMPTS_BY_LANGUAGE[language ?? "English"] ?? STARTER_PROMPTS_BY_LANGUAGE.English
 }
 
 /** A one-shot latch the composer can await instead of being refused.
@@ -167,11 +120,6 @@ interface OnboardingSetupChatProps {
   /** Mirrors the current server-materialised proposal into the left pane.
    *  This is display-only; Create remains exclusively inside ProposalCard. */
   onProposalPrepared?: (proposal: OnboardingProposal | null) => void
-  /** The language chosen on step 1, used for the follow-up chips. The chips
-   *  are sent as the USER's message, so they have to be in the user's own
-   *  language. The agent's own replies are handled separately, by the
-   *  LANGUAGE block the server injects into its system prompt. */
-  language?: string
   /** Inside the setup card's body: no card chrome of its own, fill the column. */
   embedded?: boolean
 }
@@ -205,7 +153,6 @@ export function OnboardingSetupChat({
   onUnavailable,
   onProposalApplied,
   onProposalPrepared,
-  language,
   embedded = false,
 }: OnboardingSetupChatProps) {
   const [session, setSession] = useState<SetupAgentSession | null>(null)
@@ -284,7 +231,6 @@ export function OnboardingSetupChat({
         workspaceId={session.workspaceId}
         onProposalApplied={onProposalApplied}
         onProposalPrepared={onProposalPrepared}
-        language={language}
         embedded={embedded}
       />
     </RealtimeProvider>
@@ -334,7 +280,6 @@ function ConnectedSetupChat({
   workspaceId,
   onProposalApplied,
   onProposalPrepared,
-  language,
   embedded = false,
 }: {
   agentId: string
@@ -342,7 +287,6 @@ function ConnectedSetupChat({
   workspaceId: string
   onProposalApplied: (result: ApplyProposalResult, proposal: OnboardingProposal) => void
   onProposalPrepared?: (proposal: OnboardingProposal | null) => void
-  language?: string
   embedded?: boolean
 }) {
   const session = useSession()
@@ -653,7 +597,6 @@ function ConnectedSetupChat({
     await historyGateRef.current?.open
     return true
   }, [])
-  const starters = starterPrompts(language)
   const handleCopy = copyToClipboard
   const noopFileClick = useCallback(() => {}, [])
 
@@ -846,7 +789,7 @@ function ConnectedSetupChat({
       </div>
 
       <FollowUps
-        prompts={followUpPrompts(language)}
+        prompts={FOLLOW_UP_PROMPTS}
         onPick={sendMessageTracked}
         show={historyReady && connectionStatus === "connected" && !isStreaming && turns.length > 0 && !proposal && !pendingResume}
       />

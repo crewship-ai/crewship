@@ -168,7 +168,7 @@ it("on storage_full keeps the editor visible, saves the submitted changes as a l
   const first = await open()
   await act(async () => { mocks.connect.mock.calls[0][5].state("draft"); await new Promise(resolve => setTimeout(resolve, 10)) })
   await act(async () => { mocks.connect.mock.calls[0][5].stopped("storage_full"); await new Promise(resolve => setTimeout(resolve, 10)) })
-  expect(screen.getAllByRole("alert")[0]).toHaveTextContent("Kapacita úložiště neumožňuje další uložení")
+  expect(screen.getAllByRole("alert")[0]).toHaveTextContent("Storage is full")
   expect(screen.getByRole("status")).toHaveTextContent("Not saved · local draft retained")
   // The stopped editor stays readable so its content can be copied.
   expect(first.frame.hidden).toBe(false)
@@ -177,12 +177,12 @@ it("on storage_full keeps the editor visible, saves the submitted changes as a l
   expect(stored).toHaveLength(1)
   expect(JSON.parse(stored[0][0])[1]).toBe("wordcraft-pending")
   expect(JSON.parse(stored[0][1])).toMatchObject({ format: "crewship-wordcraft-draft-v1", workspace_id: "workspace", page_id: "page", originals: ['{"type":"submit_changes","request_id":"r1"}'] })
-  expect(screen.getByRole("group", { name: "Místní koncept" })).toBeInTheDocument()
+  expect(screen.getByRole("group", { name: "Local draft" })).toBeInTheDocument()
   // Reopen: a fresh mount finds the stored draft and offers it again.
   cleanup(); ports.splice(0).forEach(port => port.close()); windowMock.postMessage.mockClear()
   render(<WordCraftEditorHost workspaceId="workspace" pageId="page" name="Original title" />)
-  await waitFor(() => expect(screen.getByRole("group", { name: "Místní koncept" })).toBeInTheDocument())
-  expect(screen.getByText("Stáhnout koncept")).toBeInTheDocument()
+  await waitFor(() => expect(screen.getByRole("group", { name: "Local draft" })).toBeInTheDocument())
+  expect(screen.getByText("Download draft")).toBeInTheDocument()
 })
 it("other stops still hide the editor and save no draft", async () => {
   const t = await open()
@@ -194,11 +194,11 @@ const draftText = (originals: string[]) => JSON.stringify({ format: "crewship-wo
 it("G4 B3: a recovered draft of one person is not offered to another person after the identity changes", async () => {
   drafts.store.set(JSON.stringify(["human-one", "wordcraft-pending", "workspace", "page"]), draftText(["secret of A"]))
   const view = render(<WordCraftEditorHost workspaceId="workspace" pageId="page" name="Original title" />)
-  await waitFor(() => expect(screen.getByRole("group", { name: "Místní koncept" })).toBeInTheDocument())
+  await waitFor(() => expect(screen.getByRole("group", { name: "Local draft" })).toBeInTheDocument())
   identity.id = "human-two"
   view.rerender(<WordCraftEditorHost workspaceId="workspace" pageId="page" name="Original title" />)
-  await waitFor(() => expect(screen.queryByRole("group", { name: "Místní koncept" })).toBeNull())
-  expect(screen.queryByText("Stáhnout koncept")).toBeNull()
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Local draft" })).toBeNull())
+  expect(screen.queryByText("Download draft")).toBeNull()
 })
 it("G4 B4: a second storage_full stop keeps the earlier recovery draft instead of overwriting it", async () => {
   const key = JSON.stringify(["human-one", "wordcraft-pending", "workspace", "page"])
@@ -229,15 +229,15 @@ it("G4 round 2: two tabs stopping at once keep both sets of changes (cross-tab l
 it("G4 B3: a recovered draft is no longer offered after sign-out", async () => {
   drafts.store.set(JSON.stringify(["human-one", "wordcraft-pending", "workspace", "page"]), draftText(["secret of A"]))
   const view = render(<WordCraftEditorHost workspaceId="workspace" pageId="page" name="Original title" />)
-  await waitFor(() => expect(screen.getByRole("group", { name: "Místní koncept" })).toBeInTheDocument())
+  await waitFor(() => expect(screen.getByRole("group", { name: "Local draft" })).toBeInTheDocument())
   identity.status = "unauthenticated"
   view.rerender(<WordCraftEditorHost workspaceId="workspace" pageId="page" name="Original title" />)
-  await waitFor(() => expect(screen.queryByRole("group", { name: "Místní koncept" })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Local draft" })).toBeNull())
 })
 it("G4 B3: a recovered draft of one Page is not offered on another Page", async () => {
   drafts.store.set(JSON.stringify(["human-one", "wordcraft-pending", "workspace", "page"]), draftText(["draft of page"]))
   const view = render(<WordCraftEditorHost workspaceId="workspace" pageId="page" name="Original title" />)
-  await waitFor(() => expect(screen.getByRole("group", { name: "Místní koncept" })).toBeInTheDocument())
+  await waitFor(() => expect(screen.getByRole("group", { name: "Local draft" })).toBeInTheDocument())
   view.rerender(<WordCraftEditorHost workspaceId="workspace" pageId="other-page" name="Original title" />)
-  await waitFor(() => expect(screen.queryByRole("group", { name: "Místní koncept" })).toBeNull())
+  await waitFor(() => expect(screen.queryByRole("group", { name: "Local draft" })).toBeNull())
 })

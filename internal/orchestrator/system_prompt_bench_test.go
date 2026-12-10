@@ -7,7 +7,7 @@ import (
 
 // The RunAgent path assembles the final system prompt from up to 5 pieces:
 // the base prompt, a LEAD or PEER crew context, an optional memory block,
-// and an optional language directive. Each piece is 1–5 kB in typical use.
+// and the reply language directive. Each piece is 1–5 kB in typical use.
 //
 // These benchmarks compare the previous `+`-concat pattern (O(n²) because
 // each step copies the whole accumulated prompt) against a single
@@ -38,9 +38,7 @@ func BenchmarkSystemPromptAssembly_Concat(b *testing.B) {
 		out := base
 		out = out + "\n\n" + lead
 		out = out + "\n\n" + mem
-		out = out + "\n\n[LANGUAGE]\nAlways respond and write comments in " +
-			benchLang + ". All your output, summaries, and handoff descriptions must be in " +
-			benchLang + ".\n[END LANGUAGE]"
+		out = out + "\n\n[LANGUAGE]\n" + ReplyLanguageInstruction(benchLang) + "\n[END LANGUAGE]"
 		_ = out
 	}
 }
@@ -62,11 +60,9 @@ func BenchmarkSystemPromptAssembly_Builder(b *testing.B) {
 		sb.WriteString(lead)
 		sb.WriteString("\n\n")
 		sb.WriteString(mem)
-		sb.WriteString("\n\n[LANGUAGE]\nAlways respond and write comments in ")
-		sb.WriteString(benchLang)
-		sb.WriteString(". All your output, summaries, and handoff descriptions must be in ")
-		sb.WriteString(benchLang)
-		sb.WriteString(".\n[END LANGUAGE]")
+		sb.WriteString("\n\n[LANGUAGE]\n")
+		sb.WriteString(ReplyLanguageInstruction(benchLang))
+		sb.WriteString("\n[END LANGUAGE]")
 		_ = sb.String()
 	}
 }
