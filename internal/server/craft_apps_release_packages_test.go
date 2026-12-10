@@ -50,7 +50,20 @@ func TestReleaseCraftPackagesInstallAndRun(t *testing.T) {
 	if err != nil || out.Install == nil {
 		t.Fatalf("native config: %v", err)
 	}
+	// Every application the catalog pins installs and runs; one the catalog
+	// leaves out (PdfCraft until it builds reproducibly) has no package here.
+	pinned := map[string]bool{}
+	for _, pin := range strings.Split(strings.TrimSpace(string(pins)), ",") {
+		pinned[strings.SplitN(pin, "=", 2)[0]] = true
+	}
+	if !pinned["wordcraft"] || !pinned["gridcraft"] {
+		t.Fatalf("catalog must pin Word and Sheet: %s", pins)
+	}
 	for _, app := range craftapps.Applications {
+		if !pinned[app] {
+			t.Logf("%s: not in the catalog", app)
+			continue
+		}
 		f, err := os.Open(filepath.Join(dir, craftassets.AssetName(app)))
 		if err != nil {
 			t.Fatal(err)
