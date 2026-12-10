@@ -93,11 +93,12 @@ func IdentityString(id age.Identity) (string, bool) {
 	}
 }
 
-// checkRecipientMix refuses post-quantum and classic recipients in one
+// CheckRecipientMix refuses post-quantum and classic recipients in one
 // bundle. age refuses the mix itself (a classic recipient would undo the
 // post-quantum protection), but with an opaque error from deep inside
-// Encrypt; this names the fix.
-func checkRecipientMix(recipients []age.Recipient) error {
+// Encrypt; this names the fix. Plan validation calls it too, so a plan that
+// mixes the two kinds is refused when it is saved, not at every run.
+func CheckRecipientMix(recipients []age.Recipient) error {
 	var hybrid, classic bool
 	for _, r := range recipients {
 		if _, ok := r.(*age.HybridRecipient); ok {

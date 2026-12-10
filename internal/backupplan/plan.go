@@ -367,6 +367,11 @@ func (r DBRecipients) Resolve(ctx context.Context, ids []string) ([]age.Recipien
 		}
 		names = append(names, name)
 	}
+	// age cannot seal one bundle to post-quantum and classic keys together;
+	// refuse the mix here so saving such a plan fails, not every later run.
+	if err := backup.CheckRecipientMix(recs); err != nil {
+		return nil, nil, err
+	}
 	return recs, names, nil
 }
 

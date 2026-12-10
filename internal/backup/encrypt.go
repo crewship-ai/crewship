@@ -56,7 +56,7 @@ func EncryptStream(out io.Writer, recipients ...age.Recipient) (io.WriteCloser, 
 			return nil, fmt.Errorf("backup: passphrase (scrypt) recipient must be the only recipient")
 		}
 	}
-	if err := checkRecipientMix(recipients); err != nil {
+	if err := CheckRecipientMix(recipients); err != nil {
 		return nil, err
 	}
 	w, err := age.Encrypt(out, recipients...)
