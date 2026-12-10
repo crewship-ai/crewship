@@ -185,7 +185,8 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 		"remaining":   integer(),
 		"rows":        array(object(map[string]any{"id": str(), "chat_id": str(), "reason": str()}, "id", "chat_id", "reason")),
 		"duration_ms": integer(),
-	}, "dry_run", "examined", "moved", "would_move", "skipped", "remaining", "rows", "duration_ms")
+		"next_after":  str(),
+	}, "dry_run", "examined", "moved", "would_move", "skipped", "remaining", "rows", "duration_ms", "next_after")
 
 	skillAgent := object(map[string]any{
 		"agent_id": str(), "agent_slug": str(), "agent_name": str(), "avatar_seed": nullable(str()),

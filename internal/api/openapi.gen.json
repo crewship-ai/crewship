@@ -30188,6 +30188,14 @@
         "parameters": [
           {
             "in": "query",
+            "name": "after",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
             "name": "dry_run",
             "required": false,
             "schema": {
@@ -30229,6 +30237,9 @@
                     },
                     "moved": {
                       "type": "integer"
+                    },
+                    "next_after": {
+                      "type": "string"
                     },
                     "remaining": {
                       "type": "integer"
@@ -30273,7 +30284,8 @@
                     "skipped",
                     "remaining",
                     "rows",
-                    "duration_ms"
+                    "duration_ms",
+                    "next_after"
                   ],
                   "type": "object"
                 }

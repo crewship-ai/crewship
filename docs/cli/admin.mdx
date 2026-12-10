@@ -1942,14 +1942,16 @@ crewship admin attachments migrate-chat --apply --limit 500 -f json
 | Flag | Meaning |
 |---|---|
 | `--apply` | Copy the attachments. Without it every file is read and checked exactly as a real run would, and nothing is written. |
-| `--limit` | Attachments examined in this run, 1–500 (default 100). Run again until `remaining` stops falling. |
+| `--limit` | Attachments examined in this run, 1–500 (default 100). |
+| `--after` | Start behind this attachment id. A full batch prints the id to continue with (`next_after` in JSON); repeat until it is empty. Without it the run starts from the oldest attachment, including the ones skipped before. |
 | `--timeout` | How long to wait for the batch (default 10m). |
 
 An attachment is copied only when its file still has the size and SHA-256
 recorded at upload and the copy reads back the same; anything else is listed
 under `LEFT AS IS` with its reason (`hash_mismatch`, `missing`, `layout`,
 `agent_gone`, …) and stays where it is. The files in the agents' folders are
-never removed by this command.
+never removed by this command; deleting a copied attachment from its chat
+removes its old file as well.
 
 Requires `OWNER` or `ADMIN` (`canRole "manage"`).
 

@@ -40,6 +40,7 @@ type chatBlobMigrationResult struct {
 	WouldMove  int                    `json:"would_move" yaml:"would_move"`
 	Skipped    map[string]int         `json:"skipped" yaml:"skipped"`
 	Remaining  int                    `json:"remaining" yaml:"remaining"`
+	NextAfter  string                 `json:"next_after" yaml:"next_after"`
 	Rows       []chatBlobMigrationRow `json:"rows" yaml:"rows"`
 	DurationMs int64                  `json:"duration_ms" yaml:"duration_ms"`
 }
@@ -77,10 +78,14 @@ Examples:
 		}
 		apply, _ := cmd.Flags().GetBool("apply")
 		limit, _ := cmd.Flags().GetInt("limit")
+		after, _ := cmd.Flags().GetString("after")
 		timeout, _ := cmd.Flags().GetDuration("timeout")
 		q := url.Values{}
 		q.Set("dry_run", strconv.FormatBool(!apply))
 		q.Set("limit", strconv.Itoa(limit))
+		if after != "" {
+			q.Set("after", after)
+		}
 		resp, err := newAPIClient().WithTimeout(timeout).Post("/api/v1/admin/attachments/chat-blob-migration?"+q.Encode(), nil)
 		if err != nil {
 			return err
@@ -120,11 +125,15 @@ func printChatBlobMigration(out chatBlobMigrationResult) {
 		}
 	}
 	fmt.Printf("%d older chat attachment(s) remain in the agents' folders.\n", out.Remaining)
+	if out.NextAfter != "" {
+		fmt.Printf("The batch was full. Continue behind it with --after %s\n", out.NextAfter)
+	}
 }
 
 func init() {
 	adminAttachmentsMigrateChatCmd.Flags().Bool("apply", false, "Copy the attachments; without it nothing is written")
 	adminAttachmentsMigrateChatCmd.Flags().Int("limit", 100, "Attachments to examine in this run (1-500)")
+	adminAttachmentsMigrateChatCmd.Flags().String("after", "", "Start behind this attachment id (next_after of the previous run)")
 	adminAttachmentsMigrateChatCmd.Flags().Duration("timeout", 10*time.Minute, "How long to wait for the batch")
 	adminAttachmentsCmd.AddCommand(adminAttachmentsMigrateChatCmd)
 	adminCmd.AddCommand(adminAttachmentsCmd)

@@ -54,6 +54,7 @@ const (
 	migrationSkipReadFailed   = "read_failed"
 	migrationSkipStoreFailed  = "store_failed"
 	migrationSkipTooLarge     = "too_large"
+	migrationSkipBadDigest    = "bad_digest"
 	migrationOutcomeMoved     = "moved"
 	migrationOutcomeWouldMove = "would_move"
 )
@@ -83,6 +84,10 @@ type chatAttachmentMigrationResult struct {
 	// Rows lists the skipped rows (at most 200), so each can be looked at.
 	Rows       []chatAttachmentMigrationSkip `json:"rows"`
 	DurationMs int64                         `json:"duration_ms"`
+	// NextAfter is the last row examined when the batch was full: pass it as
+	// `after` to examine the rows behind it. Empty when the call reached the
+	// end of the workspace's output rows.
+	NextAfter string `json:"next_after"`
 }
 
 type chatOutputRow struct {
@@ -95,9 +100,12 @@ type chatOutputRow struct {
 // POST /api/v1/admin/attachments/chat-blob-migration.
 //
 // It examines up to `limit` stored output chat rows of the caller's workspace,
-// oldest first. `dry_run` defaults to true: a dry run reads and checks every
-// file exactly as a real run would and writes nothing. Rows that were skipped
-// stay `output`; a later call examines them again after the rows moved since.
+// oldest first, starting behind the row named by `after` when given.
+// `dry_run` defaults to true: a dry run reads and checks every file exactly as
+// a real run would and writes nothing. Rows that were skipped stay `output`.
+// A full batch returns `next_after`, so rows that are always skipped (a
+// deleted agent, an old layout) cannot hide the rows behind them; a call
+// without `after` starts from the oldest again.
 func (h *ProxyHandler) MigrateChatAttachmentsToBlobs(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
 	if workspaceID == "" {
@@ -128,8 +136,10 @@ func (h *ProxyHandler) MigrateChatAttachmentsToBlobs(w http.ResponseWriter, r *h
 		limit = v
 	}
 
+	after := strings.TrimSpace(q.Get("after"))
+
 	started := time.Now()
-	rows, err := h.chatOutputRows(r.Context(), workspaceID, limit)
+	rows, err := h.chatOutputRows(r.Context(), workspaceID, after, limit)
 	if err != nil {
 		replyInternalError(w, h.logger, "list chat output attachments", err)
 		return
@@ -159,6 +169,9 @@ func (h *ProxyHandler) MigrateChatAttachmentsToBlobs(w http.ResponseWriter, r *h
 		replyInternalError(w, h.logger, "count chat output attachments", err)
 		return
 	}
+	if len(rows) == limit && res.Examined == limit {
+		res.NextAfter = rows[len(rows)-1].id
+	}
 	res.DurationMs = time.Since(started).Milliseconds()
 	h.logger.Info("chat attachment blob migration",
 		"workspace_id", workspaceID, "dry_run", dryRun, "examined", res.Examined,
@@ -167,15 +180,25 @@ func (h *ProxyHandler) MigrateChatAttachmentsToBlobs(w http.ResponseWriter, r *h
 	writeJSON(w, http.StatusOK, res)
 }
 
-func (h *ProxyHandler) chatOutputRows(ctx context.Context, workspaceID string, limit int) ([]chatOutputRow, error) {
+// chatOutputRows lists the workspace's stored output chat rows in
+// (created_at, id) order, behind the row `after` when it is given. The cursor
+// row is looked up by id alone, so it keeps working after that row moved to
+// the blob store; an unknown id is treated as the start.
+func (h *ProxyHandler) chatOutputRows(ctx context.Context, workspaceID, after string, limit int) ([]chatOutputRow, error) {
 	rs, err := h.db.QueryContext(ctx, `
+		WITH cursor AS (
+			SELECT created_at, id FROM attachments WHERE id = ? AND workspace_id = ?
+		)
 		SELECT a.id, a.chat_id, a.filename, a.storage_key, a.sha256, a.size_bytes, ag.crew_id, ag.slug
 		FROM attachments a
 		LEFT JOIN chats c ON c.id = a.chat_id AND c.workspace_id = a.workspace_id
 		LEFT JOIN agents ag ON ag.id = c.agent_id AND ag.workspace_id = a.workspace_id AND ag.deleted_at IS NULL
+		LEFT JOIN cursor cur ON 1 = 1
 		WHERE a.workspace_id = ? AND a.owner_type = ? AND a.storage = ? AND a.state = ?
+		  AND (cur.id IS NULL OR a.created_at > cur.created_at OR (a.created_at = cur.created_at AND a.id > cur.id))
 		ORDER BY a.created_at, a.id
 		LIMIT ?`,
+		after, workspaceID,
 		workspaceID, string(attachmentOwnerChat), attachmentStorageOutput, attachmentStateStored, limit)
 	if err != nil {
 		return nil, err
@@ -203,7 +226,10 @@ func (h *ProxyHandler) migrateChatOutputRow(ctx context.Context, workspaceID str
 	if !chatOutputKeyMigratable(row, scope) {
 		return migrationSkipLayout
 	}
-	if row.size < 0 || row.size > maxAttachmentBytes || !isAttachmentDigest(row.digest) {
+	if !isAttachmentDigest(row.digest) {
+		return migrationSkipBadDigest
+	}
+	if row.size < 0 || row.size > maxAttachmentBytes {
 		return migrationSkipTooLarge
 	}
 
@@ -240,10 +266,12 @@ func (h *ProxyHandler) migrateChatOutputRow(ctx context.Context, workspaceID str
 	if chatAttachmentMigrationBeforeSwitch != nil {
 		chatAttachmentMigrationBeforeSwitch(row.id)
 	}
-	res, err := h.db.ExecContext(ctx, `UPDATE attachments SET storage = ?, storage_key = ?
+	// legacy_output_key keeps where the copy in the tree is, so deleting the
+	// attachment later removes that copy as well.
+	res, err := h.db.ExecContext(ctx, `UPDATE attachments SET storage = ?, storage_key = ?, legacy_output_key = ?
 		WHERE id = ? AND workspace_id = ? AND owner_type = ? AND chat_id = ?
 		  AND storage = ? AND state = ? AND storage_key = ? AND sha256 = ? AND filename = ?`,
-		attachmentStorageBlob, attachmentStorageKey(workspaceID, row.digest),
+		attachmentStorageBlob, attachmentStorageKey(workspaceID, row.digest), row.storageKey,
 		row.id, workspaceID, string(attachmentOwnerChat), row.chatID,
 		attachmentStorageOutput, attachmentStateStored, row.storageKey, row.digest, row.filename)
 	if err != nil {

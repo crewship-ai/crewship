@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chatqueue"
@@ -198,6 +199,86 @@ func TestChatAttachmentMigration_StaysInItsWorkspace(t *testing.T) {
 	}
 	if s, _ := attachmentStorageOf(t, h, "att-a"); s != attachmentStorageOutput {
 		t.Fatalf("switched from another workspace: %s", s)
+	}
+}
+
+// Rows that can never move do not hide the rows behind them: a full batch
+// names where to continue, also after the named row itself moved.
+func TestChatAttachmentMigration_ContinuesBehindSkippedRows(t *testing.T) {
+	h, store, userID, wsID, _, chatID := newChatAttachmentFixture(t)
+	for i, id := range []string{"att-1", "att-2", "att-3", "att-4"} {
+		rel := seedOutputChatAttachment(t, h, store, wsID, chatID, id, id+".txt", "content "+id)
+		mustExecDB(t, h, `UPDATE attachments SET created_at = ? WHERE id = ?`, "2026-08-0"+string(rune('1'+i))+"T00:00:00Z", id)
+		if i < 2 {
+			store.mu.Lock()
+			store.files[storageKeyForRelPath(rel)] = "edited"
+			store.mu.Unlock()
+		}
+	}
+	mustExecDB(t, h, `UPDATE attachments SET sha256 = ? WHERE id = 'att-2'`, strings.Repeat("z", 64))
+
+	after, moved, calls := "", 0, 0
+	skipped := map[string]int{}
+	for {
+		calls++
+		if calls > 10 {
+			t.Fatal("the cursor does not advance")
+		}
+		code, res := runChatAttachmentMigration(t, h, userID, wsID, "dry_run=false&limit=1&after="+after)
+		if code != http.StatusOK {
+			t.Fatalf("call %d: %d", calls, code)
+		}
+		moved += res.Moved
+		for k, n := range res.Skipped {
+			skipped[k] += n
+		}
+		if res.NextAfter == "" {
+			break
+		}
+		after = res.NextAfter
+	}
+	if moved != 2 || skipped[migrationSkipHashMismatch] != 1 || skipped[migrationSkipBadDigest] != 1 {
+		t.Fatalf("moved %d skipped %v", moved, skipped)
+	}
+	for _, id := range []string{"att-3", "att-4"} {
+		if s, _ := attachmentStorageOf(t, h, id); s != attachmentStorageBlob {
+			t.Fatalf("%s behind the skipped rows was not reached: %s", id, s)
+		}
+	}
+}
+
+// Deleting a moved attachment removes the copy left in the agent's tree as
+// well as the blob, and the crew share recorded at upload survives the move.
+func TestChatAttachmentMigration_DeleteRemovesTheOldCopy(t *testing.T) {
+	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	rel := seedOutputChatAttachment(t, h, store, wsID, chatID, "att-a", "a.txt", "alpha")
+	mustExecDB(t, h, `UPDATE attachments SET shared_crew_id = 'crew-ipc' WHERE id = 'att-a'`)
+	if code, res := runChatAttachmentMigration(t, h, userID, wsID, "dry_run=false"); code != http.StatusOK || res.Moved != 1 {
+		t.Fatalf("migrate: %d %+v", code, res)
+	}
+	var shared string
+	if err := h.db.QueryRow(`SELECT COALESCE(shared_crew_id, '') FROM attachments WHERE id = 'att-a'`).Scan(&shared); err != nil || shared != "crew-ipc" {
+		t.Fatalf("the crew share must survive the move: %q %v", shared, err)
+	}
+
+	req := httptest.NewRequest(http.MethodDelete, "/x", nil)
+	req.SetPathValue("agentId", agentID)
+	req.SetPathValue("chatId", chatID)
+	req.SetPathValue("attachmentId", "att-a")
+	req = withWorkspaceUser(req, userID, wsID, "OWNER")
+	rr := httptest.NewRecorder()
+	h.DeleteAgentChatAttachment(rr, req)
+	if rr.Code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", rr.Code, rr.Body)
+	}
+	store.mu.Lock()
+	_, kept := store.files[storageKeyForRelPath(rel)]
+	store.mu.Unlock()
+	if kept {
+		t.Fatal("the deleted attachment is still readable in the agent's folder")
+	}
+	if files := blobFiles(t, h); len(files) != 0 {
+		t.Fatalf("blob left behind: %v", files)
 	}
 }
 
