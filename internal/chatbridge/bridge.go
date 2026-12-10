@@ -342,7 +342,7 @@ type Bridge struct {
 	mailboxMu     sync.Mutex
 	mailbox       map[string][]string
 	mailboxChatOf map[string]string
-	keyRetryMu       sync.Mutex
+	keyRetryMu    sync.Mutex
 	// continuationFailures counts failed starts of one network continuation
 	// (queue item ID); guarded by keyRetryMu.
 	continuationFailures map[string]int
