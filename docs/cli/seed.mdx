@@ -404,24 +404,24 @@ The async-by-default model means a plain `crewship seed` returns quickly (~secon
 ## Showcase documents and artifacts
 
 A fresh install (and every `crew reset --yes` on a dev slot) opens with
-content for each editor, in Czech, created through the same routes as the CLI
+content for each editor, created through the same routes as the CLI
 commands named below. It needs no provider credential, so `--offline-demo`
 seeds it too; `--skip-showcase` leaves it out.
 
 | Slug | Name | Kind | Created like |
 | --- | --- | --- | --- |
-| `obchodni-nabidka` | Obchodní nabídka – Acme Company | Word | `crewship page create --allow-empty` + `crewship craft initialize --application word` |
-| `zapis-z-porady` | Zápis z porady vedení 7. 11. | Word | same |
-| `shrnuti-smlouvy` | Shrnutí smlouvy o službách | Word | same |
-| `playbook-onboarding` | Playbook: první týden obchodníka | Word | same |
-| `cenova-nabidka` | Cenová nabídka (kalkulace) | Sheet | `crewship craft initialize --application sheet` |
-| `rozpocet-2027` | Rozpočet 2027 | Sheet | same |
-| `pipeline-q4` | Obchodní pipeline Q4 | Sheet | same |
-| `obchod-dashboard` | Dashboard: Obchod Q4 2026 | Dashboard + `pipeline` data | `crewship page artifact create` + `page artifact data batch` |
-| `hlasovani-akce` | Hlasování: vánoční akce | Interactive poll + `votes` data | same |
-| `kalkulacka-roi` | Kalkulačka návratnosti | Interactive | `crewship page artifact create` |
-| `prodejni-prezentace` | Prezentace: Crewship pro vaši firmu | Slides | `crewship page artifact create` |
-| `landing-page` | Design: Landing page Crewship | Design | `crewship page design create` + `apply` + `snapshot` |
+| `obchodni-nabidka` | Sales proposal – Acme Company | Word | `crewship page create --allow-empty` + `crewship craft initialize --application word` |
+| `zapis-z-porady` | Leadership meeting minutes, November 7 | Word | same |
+| `shrnuti-smlouvy` | Service agreement summary | Word | same |
+| `playbook-onboarding` | Sales onboarding: the first week | Word | same |
+| `cenova-nabidka` | Price quote (estimate) | Sheet | `crewship craft initialize --application sheet` |
+| `rozpocet-2027` | 2027 budget | Sheet | same |
+| `pipeline-q4` | Q4 sales pipeline | Sheet | same |
+| `obchod-dashboard` | Sales dashboard: Q4 2026 | Dashboard + `pipeline` data | `crewship page artifact create` + `page artifact data batch` |
+| `hlasovani-akce` | Poll: holiday event | Interactive poll + `votes` data | same |
+| `kalkulacka-roi` | Return on investment calculator | Interactive | `crewship page artifact create` |
+| `prodejni-prezentace` | Presentation: Crewship for your business | Slides | `crewship page artifact create` |
+| `landing-page` | Crewship landing page design | Design | `crewship page design create` + `apply` + `snapshot` |
 
 Before the items, the phase enables seven feature flags **for the seeded
 workspace only** — the one the seed bootstrapped or the one selected for the

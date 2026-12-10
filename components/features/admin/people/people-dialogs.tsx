@@ -140,7 +140,7 @@ const slugify = (s: string) => s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]
 const NO_LANGUAGE = "none"
 const languageOptions: ComboboxOption[] = [
   { value: NO_LANGUAGE, label: "Not set", description: "The workspace owner can set it later" },
-  ...LANGUAGES.map((l) => ({ value: l.name, label: `${l.flag} ${l.name}`, description: l.native, keywords: [l.code, l.native] })),
+  ...LANGUAGES.map((l) => ({ value: l.name, label: `${l.flag} ${l.name}`, keywords: [l.code, l.native] })),
 ]
 
 /** New workspace: owned by someone you pick, and you are not added to it. */

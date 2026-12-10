@@ -9,9 +9,8 @@ import (
 	"strings"
 )
 
-// ReadCanonical is §8's read: "Read vrací content, revision, content_sha256,
-// scope a provenance. Revision je monotónní per scope/key; hash se kontroluje
-// vůči skutečnému souboru."
+// ReadCanonical returns content, revision, content hash, scope and provenance.
+// Revisions increase per scope and key. The hash is checked against the file.
 //
 // Three things about it are load-bearing:
 //

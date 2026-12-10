@@ -180,7 +180,7 @@ it("an explicit save after a conflict still sends nothing", async () => {
 
 // #5124: a full quota used to block every save until the editor closed, so work
 // typed meanwhile lived only in this browser. An explicit save (Ctrl+S or
-// "Uložit znovu") asks the server again; once space is free it commits.
+// "Save again") asks the server again; once space is free it commits.
 it.each([undefined, "ticket"])("an explicit save (%s) retries a quota refusal and commits once space is free", async requestId => {
   const r = rig()
   r.transport.save.mockRejectedValueOnce(new NativeSaveError("quota")).mockRejectedValueOnce(new NativeSaveError("quota"))

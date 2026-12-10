@@ -24,7 +24,7 @@ function AskAdmin({ onAskAdmin }: Pick<RoleActions, "onAskAdmin">) {
 }
 
 /**
- * The agent has no model credential (state "Chybí přihlašovací údaj modelu").
+ * The agent has no model credential (state "Missing model credential").
  * One block in the thread instead of today's Error badge, bar, toast and card.
  * "will be answered" only when the server re-runs kept messages (B9) — the
  * caller says so with `willAnswerAfter`; by default the neutral sentence.
@@ -54,7 +54,7 @@ export function V5MissingCredential({ agentName, crewName, messageKept = false, 
   )
 }
 
-/** The agent reached its budget (state "Rozpočet vyčerpán"). */
+/** The agent reached its budget (state "Budget exhausted"). */
 export function V5BudgetReached({ agentName, canManage, onAskAdmin, budgetHref = "/crews" }: RoleActions & { agentName: string; budgetHref?: string }) {
   return (
     <V5StateBlock

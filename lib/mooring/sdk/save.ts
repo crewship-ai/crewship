@@ -25,19 +25,19 @@ export type SaveController = ReturnType<typeof createSingleEditorSave>
  * closing and sign-out retirement report `stopped`. */
 export const SAVE_PHASES: readonly SavePhase[] = Object.freeze(["idle", "dirty", "saving", "saved", "draft", "uncertain", "read-only", "stopped", "revoked"] as const)
 
-/** Default Czech labels for the reference app. Only `saved` with no
+/** Default English labels for the reference app. Only `saved` with no
  * dirty input may be shown as saved; every other phase keeps the draft. */
 export function saveLabel(state: NativeSaveState): string {
-  if (state.phase === "saved" && !state.dirty) return "Uloženo"
+  if (state.phase === "saved" && !state.dirty) return "Saved"
   switch (state.phase) {
-    case "uncertain": return "Výsledek nepotvrzen"
-    case "saving": return "Ukládám…"
-    case "draft": return state.reason ? "Koncept zůstává v tomto editoru" : "Neuložený koncept"
-    case "read-only": return "Pouze čtení"
-    case "stopped": return "Úpravy ukončeny"
-    case "revoked": return "Přístup ke čtení byl odebrán"
-    case "idle": return "Připraveno k úpravám"
-    default: return "Neuložený koncept"
+    case "uncertain": return "Save unconfirmed"
+    case "saving": return "Saving…"
+    case "draft": return state.reason ? "Draft kept in this editor" : "Unsaved draft"
+    case "read-only": return "Read only"
+    case "stopped": return "Editing ended"
+    case "revoked": return "Read access was revoked"
+    case "idle": return "Ready to edit"
+    default: return "Unsaved draft"
   }
 }
 /** True only when nothing local is unconfirmed: the app may close silently. */

@@ -15,8 +15,7 @@
 // [Verdict.Reason] is one of the Reason* constants below and nothing else. The
 // expected signature, the secret, and any derived key bytes never appear in a
 // Reason or in any error this package produces, so a Reason is safe to put in
-// an audit record or an HTTP body. §5 requires this ("Neprozrazovat očekávaný
-// podpis").
+// an audit record or an HTTP body without revealing the expected signature (§5).
 //
 // # How Key.Secret is interpreted
 //
@@ -46,13 +45,12 @@
 //
 // # Key rotation
 //
-// At most [MaxKeys] keys may be supplied, old and new, per §5's "nejvýše dva
-// aktivní ověřovací klíče". Every eligible key is tried and each comparison is
+// At most [MaxKeys] keys may be supplied, old and new. Every eligible key is tried and each comparison is
 // constant time. A key whose NotAfter has passed relative to Now is not
 // eligible — the overlap window has a real end. Rotation cannot buy a request
 // past the timestamp check: for "standard-webhooks" the timestamp is validated
 // before any key is consulted, so a second key changes nothing about freshness
-// (§5, "Rotace nesmí obejít timestamp kontrolu").
+// (§5, timestamp checks during rotation).
 package profiles
 
 import (
@@ -66,8 +64,7 @@ import (
 
 // Profile names an inbound signature scheme. §5 defines exactly two for 1.0;
 // an endpoint's profile is configured explicitly and is never sniffed from the
-// headers present on a request ("Legacy endpointy nezmění své profily
-// heuristicky podle přítomnosti hlavičky").
+// headers present on a request (§5).
 type Profile string
 
 const (

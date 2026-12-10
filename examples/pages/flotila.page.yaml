@@ -1,9 +1,9 @@
 apiVersion: crewship/v1
 kind: Page
 metadata:
-  name: Flotila
+  name: Fleet
   slug: flotila
-  description: Tři workstationy na crewship-dev, jak je vidí skript uvnitř té mašiny.
+  description: Three development workstations as seen by the monitoring script on the host.
 spec:
   panels:
     # status.v1 — the question a human actually arrives with. It is first
@@ -11,7 +11,7 @@ spec:
     - id: sluzby
       schema: status.v1
       icon: container
-      title: Jede to?
+      title: Service status
       owner: crew/ops
       producer: script/fleet-watch.sh
       sla: 90s
@@ -23,7 +23,7 @@ spec:
     - id: pamet
       schema: metric.v1
       icon: memory
-      title: Volná paměť
+      title: Free memory
       owner: crew/ops
       producer: script/fleet-watch.sh
       sla: 90s
@@ -34,7 +34,7 @@ spec:
     - id: disk
       schema: series.v1
       icon: disk
-      title: Místo na disku podle klonu
+      title: Disk usage by clone
       owner: crew/engineering
       producer: script/fleet-watch.sh
       sla: 5m
@@ -46,7 +46,7 @@ spec:
     - id: klony
       schema: table.v1
       icon: deploy
-      title: Co kde běží
+      title: Running deployments
       owner: crew/engineering
       producer: script/fleet-watch.sh
       sla: 5m
@@ -58,7 +58,7 @@ spec:
     - id: rozbor
       schema: narrative.v1
       icon: alert
-      title: Co s tím
+      title: Next steps
       owner: crew/ops
       producer: script/fleet-watch.sh
       sla: 5m

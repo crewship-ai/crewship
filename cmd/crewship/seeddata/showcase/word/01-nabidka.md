@@ -1,41 +1,41 @@
-# Obchodní nabídka: Crewship pro Acme Company
+# Sales proposal: Crewship for Acme Company
 
-**Připravil:** obchodní tým Crewship · **Platnost:** do 31. 12. 2026 · **Verze:** 1.0
+**Prepared by:** Crewship sales team · **Valid until:** December 31, 2026 · **Version:** 1.0
 
-## Shrnutí
+## Summary
 
-Acme Company dnes ztrácí přibližně **38 hodin týdně** ručním přepisováním výkazů, schvalováním nabídek a dohledáváním podkladů. Crewship tuto práci převezme posádkou AI agentů, kteří pracují *ve stejných dokumentech jako vaši lidé*: Word, Excel, prezentace a dashboardy na jednom místě, s plnou auditní stopou.
+Acme Company spends about **38 hours a week** copying reports, approving proposals and finding supporting documents. Crewship agents take on this work *in the same documents as your team*, with Word, Excel, presentations and dashboards in one place and a full audit trail.
 
-> Agent nikdy nepřepíše práci člověka. Každá změna jde přes zámek úprav a je vratná.
+> Editing locks protect human changes. Every change can be reversed.
 
-## Co dodáme
+## Deliverables
 
-- **Posádka pro obchod:** připraví nabídku z CRM, spočítá marži a pošle ji ke schválení.
-- **Posádka pro finance:** sloučí výkazy, zkontroluje rozpočet a upozorní na odchylky.
-- **Knihovna artefaktů:** dokumenty, sešity, dashboardy a interaktivní aplikace v jednom katalogu.
-- **Nativní editory:** Word a Sheet přímo v prohlížeči, bez instalace a bez převodu formátů.
+- **Sales crew:** prepares a proposal from CRM data, calculates the margin and submits it for approval.
+- **Finance crew:** consolidates reports, checks the budget and flags discrepancies.
+- **Artifact library:** documents, workbooks, dashboards and interactive apps in one catalog.
+- **Native editors:** use Word and Sheet in the browser without installation or format conversion.
 
-## Cenová kalkulace
+## Pricing
 
-| Položka | Množství | Cena za měsíc |
+| Item | Quantity | Monthly price |
 |---|---:|---:|
-| Licence Crewship Team (25 uživatelů) | 25 | 62 500 Kč |
-| Posádka Obchod (3 agenti) | 1 | 18 000 Kč |
-| Posádka Finance (2 agenti) | 1 | 12 000 Kč |
-| Onboarding a školení | jednorázově | 45 000 Kč |
-| **Celkem měsíčně** | | **92 500 Kč** |
+| Crewship Team license (25 users) | 25 | CZK 62,500 |
+| Sales crew (3 agents) | 1 | CZK 18,000 |
+| Finance crew (2 agents) | 1 | CZK 12,000 |
+| Onboarding and training | one-time | CZK 45,000 |
+| **Monthly total** | | **CZK 92,500** |
 
-## Harmonogram zavedení
+## Rollout schedule
 
-1. **Týden 1:** připojení CRM a účetnictví, import šablon dokumentů.
-2. **Týden 2:** pilot s obchodním týmem, první nabídky připravené agentem.
-3. **Týden 3:** finance, dashboard cash flow, nastavení schvalování.
-4. **Týden 4:** předání do provozu, vyhodnocení úspory času.
+1. **Week 1:** connect the CRM and accounting systems and import document templates.
+2. **Week 2:** run a sales pilot and prepare the first agent-assisted proposals.
+3. **Week 3:** bring in finance, create a cash flow dashboard and configure approvals.
+4. **Week 4:** hand over operations and measure time saved.
 
-## Návratnost
+## Return on investment
 
-Při průměrné ceně práce 650 Kč za hodinu představuje úspora 38 hodin týdně **přibližně 107 000 Kč měsíčně**. Investice se vrátí během prvního měsíce provozu.
+At an average labor cost of CZK 650 per hour, saving 38 hours per week saves **about CZK 107,000 per month**. The investment pays back in the first month of operation.
 
-## Další krok
+## Next step
 
-Navrhujeme 30minutovou ukázku na vašich datech. Stačí odpovědět na tento dokument komentářem nebo napsat agentovi do chatu.
+Schedule a 30-minute demo with your data. Leave a comment on this document or message the agent in chat.

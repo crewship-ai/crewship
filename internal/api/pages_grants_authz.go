@@ -59,9 +59,8 @@ package api
 // gone before this query runs. NOT NULL is §7.1b rule 1 in the schema — only a
 // human issues a grant — and the cascade is the same rule's second half.
 //
-// A LOST STANDING IS FINAL (#5069). The owner's decision: "Grant zaniká, pokud
-// vydavatel ztratí oprávnění potřebné k jeho udělení. Obnovení role starý grant
-// neoživí. Nové udělení je nová operace." So a grant is live while its issuer
+// A grant expires when its issuer loses the authority to grant it (#5069).
+// Restoring the role requires a new grant. A grant is live while its issuer
 // has had standing without a break since it was issued, which a read alone
 // cannot tell: demote then promote with no read between leaves nothing to see.
 // The standing rule therefore lives in the view page_grant_verdicts, and the

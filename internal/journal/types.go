@@ -763,9 +763,8 @@ const (
 	// Four entries, not one per state edge. work_events already holds the
 	// complete per-item history in the ledger itself; these exist for the
 	// operator-facing stream, and §10 is explicit about the division of
-	// labour: "Metriky exportovat bez raw payloadu, credentials a
-	// high-cardinality run IDs v labels. IDs patří do strukturovaného
-	// auditu." So the work id, run id, generation and attempt live HERE, in
+	// labour. Metrics omit raw payloads, credentials and run IDs. The work id,
+	// run id, generation and attempt live here, in
 	// the structured payload, and never in a metric label.
 	//
 	// None of them carries an input payload, a raw webhook body or a

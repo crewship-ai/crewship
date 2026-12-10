@@ -55,7 +55,7 @@ export function ownsLease(view: LeaseView, generation?: string, now = Date.now()
 }
 
 export interface LeaseControls {
-  /** Default Czech label for the reference app. */
+  /** Default English label for the reference app. */
   label: string
   holderName: string | null
   holderKind: "human" | "agent" | null
@@ -74,9 +74,9 @@ export interface LeaseControls {
 export function describeLease(view: LeaseView, mayEdit: boolean): LeaseControls {
   const generation = validNativeVersion(view.generation) && view.generation !== "0" ? view.generation : undefined
   const mine = mayEdit && view.mine && view.can_write && generation !== undefined
-  const name = view.holder ? view.holder.display_name.trim() || (view.holder.kind === "agent" ? "Agent" : "Někdo") : null
+  const name = view.holder ? view.holder.display_name.trim() || (view.holder.kind === "agent" ? "Agent" : "Someone") : null
   return {
-    label: name ? `Upravuje ${name}` : "Volné",
+    label: name ? `Editing: ${name}` : "Available",
     holderName: name,
     holderKind: view.holder?.kind ?? null,
     generation,
@@ -85,7 +85,7 @@ export function describeLease(view: LeaseView, mayEdit: boolean): LeaseControls 
     canRequestHandoff: mayEdit && !!view.holder && !view.mine,
     canStopAgent: mayEdit && view.holder?.kind === "agent" && view.can_stop_agent === true,
     canRelease: mine,
-    handoffTargets: mine ? view.handoff_requested_by.map(r => ({ request_id: r.request_id, label: `Předat uživateli ${r.display_name.trim() || (r.kind === "agent" ? "Agent" : "Uživatel")}` })) : [],
+    handoffTargets: mine ? view.handoff_requested_by.map(r => ({ request_id: r.request_id, label: `Hand off to ${r.display_name.trim() || (r.kind === "agent" ? "Agent" : "User")}` })) : [],
     draftKeptReadOnly: mayEdit && view.mine && !view.can_write,
   }
 }

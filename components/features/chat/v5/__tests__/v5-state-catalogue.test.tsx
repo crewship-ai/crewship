@@ -99,7 +99,7 @@ describe("Loading history (ch. 7)", () => {
     expect(screen.getByTestId("empty")).toBeInTheDocument()
   })
 
-  // PRD ch. 7 "Načítání historie: do 2 s nic, potom kostra" (v5-thread-skeleton).
+  // PRD ch. 7 "Show the skeleton if history takes more than two seconds to load" (v5-thread-skeleton).
   it("draws a skeleton after 2 s of loading, and nothing before", () => {
     const { container } = render(thread(true))
     act(() => { vi.advanceTimersByTime(1999) })

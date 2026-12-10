@@ -1,4 +1,4 @@
-// #3787 (wireframe round 64, Spojení §4): the login page opens on a
+// #3787 (wireframe round 64, Connection §4): the login page opens on a
 // full-screen state when it was reached because a session ended — expired,
 // revoked elsewhere, or a plain Log out — and only shows the form once the
 // person chooses to sign in. After signing in they return to the address

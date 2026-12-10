@@ -119,7 +119,7 @@ export interface PanelSpec {
   sealed?: boolean
   /**
    * The crew that owns the sealed panel, so the placeholder can say *"Hidden ·
-   * crew Účetní"* rather than leaving a blank rectangle. The server takes
+   * Accounting crew"* rather than leaving a blank rectangle. The server takes
    * trouble to send it precisely so the reader knows who to ask.
    *
    * Spelled camelCase because `hooks/use-pages.ts` normalises it — the wire

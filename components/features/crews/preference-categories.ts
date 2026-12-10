@@ -29,7 +29,7 @@ export function preferenceCategory(key: string) {
 }
 
 export function preferenceLabel(key: string) {
-  const labels: Record<string, string> = { jazyk: "Jazyk", styl_odpovedi: "Styl odpovědí", vzhled_aplikace: "Vzhled aplikace", overeni_prace: "Ověření práce", ukazka: "Ukázková data" }
+  const labels: Record<string, string> = { jazyk: "Language", styl_odpovedi: "Response style", vzhled_aplikace: "Appearance", overeni_prace: "Work verification", ukazka: "Sample data" }
   if (Object.hasOwn(labels, key)) return labels[key]
   const category = preferenceCategory(key)
   const prefix = key.trim().split(/[.:/]/)[0]

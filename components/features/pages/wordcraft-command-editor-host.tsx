@@ -74,7 +74,7 @@ export function WordCraftCommandEditorHost({ workspaceId, pageId, name, unavaila
     setState("connecting"); setError(undefined)
     void (async () => {
       try {
-        if (!editorFrameSupported()) { stop("Tento prohlížeč zatím není podporován"); return }
+        if (!editorFrameSupported()) { stop("This browser is not supported yet"); return }
         if (!human || unavailableRef.current) { stop(); return }
         let write = true, opened
         try { opened = await commandRequest(workspaceId, pageId, { action: "open", write: true }, abort.signal) }

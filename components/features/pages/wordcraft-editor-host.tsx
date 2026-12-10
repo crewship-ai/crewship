@@ -13,7 +13,7 @@ const labels: Record<WordCraftHostState, string> = {
   connecting: "Connecting…", ready: "No unsaved changes", draft: "Not saved · draft", pending: "Saving…",
   saved: "Saved", unknown: "Not confirmed", "unsaved-draft": "Not saved · local draft retained", stopped: "Editor closed",
 }
-const STORAGE_FULL_MESSAGE = "Kapacita úložiště neumožňuje další uložení. Vaše neuložené změny zůstávají v tomto prohlížeči."
+const STORAGE_FULL_MESSAGE = "Storage is full. Your unsaved changes remain in this browser."
 const WORDCRAFT_DRAFT_FORMAT = "crewship-wordcraft-draft-v1"
 const exact = (message: Record<string, unknown>, keys: string[]) => Object.keys(message).length === keys.length && keys.every(key => key in message)
 
@@ -68,7 +68,7 @@ export function WordCraftEditorHost({ workspaceId, pageId, name, onDirtyChange, 
     const key = draftKey.current
     if (!key) return
     const text = recovered
-    void clearArtifactDraft(key, text, artifactDraftRevision(key)).then(() => setRecovered(""), () => setError("Místní koncept se nepodařilo odstranit."))
+    void clearArtifactDraft(key, text, artifactDraftRevision(key)).then(() => setRecovered(""), () => setError("Could not remove the local draft."))
   }
   const unavailableCallback = React.useRef(onUnavailable)
   React.useEffect(() => { unavailableCallback.current = onUnavailable }, [onUnavailable])
@@ -111,7 +111,7 @@ export function WordCraftEditorHost({ workspaceId, pageId, name, onDirtyChange, 
           const stop = JSON.stringify({ format: WORDCRAFT_DRAFT_FORMAT, workspace_id: workspaceId, page_id: pageId, originals })
           const merged = mergeArtifactDraft(key, existing => combineDrafts(workspaceId, pageId, [existing, stop]), parts => combineDrafts(workspaceId, pageId, parts))
           merged.then(text => { if (!abort.signal.aborted) setRecovered(text) }, () => {
-            if (!abort.signal.aborted) setError(`${STORAGE_FULL_MESSAGE} Místní koncept se nepodařilo uložit; obsah zůstává viditelný v editoru.`)
+            if (!abort.signal.aborted) setError(`${STORAGE_FULL_MESSAGE} Could not save the local draft. The content is still visible in the editor.`)
           })
         }
         return
@@ -210,7 +210,7 @@ export function WordCraftEditorHost({ workspaceId, pageId, name, onDirtyChange, 
   return <section className="flex h-full min-h-0 flex-col" aria-label={`${name ?? "WordCraft"} editor`}>
     <div className="px-4 py-2 text-sm" role="status">{labels[state]}</div>
     {error && <p className="px-4 py-2 text-sm" role="alert">{error}</p>}
-    {recovered && <div className="flex items-center gap-2 px-4 py-2 text-sm" role="group" aria-label="Místní koncept"><span>V tomto prohlížeči je uložený koncept neodeslaných změn.</span><button type="button" className="underline" onClick={downloadRecovered}>Stáhnout koncept</button><button type="button" className="underline" onClick={discardRecovered}>Zahodit koncept</button></div>}
+    {recovered && <div className="flex items-center gap-2 px-4 py-2 text-sm" role="group" aria-label="Local draft"><span>This browser has a draft with unsent changes.</span><button type="button" className="underline" onClick={downloadRecovered}>Download draft</button><button type="button" className="underline" onClick={discardRecovered}>Discard draft</button></div>}
     <div className="relative min-h-0 flex-1" ref={mount} />
   </section>
 }

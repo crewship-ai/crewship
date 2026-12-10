@@ -165,8 +165,7 @@ func TestWorkLedgerBucketsCoverEveryState(t *testing.T) {
 	}
 }
 
-// TestCollectWorkMetrics_QueueDepthByClass covers §10's "queue length / oldest
-// age podle třídy".
+// TestCollectWorkMetrics_QueueDepthByClass covers queue length and oldest age by class.
 //
 // The split by class is the point: §6 reserves capacity for chat that
 // background may not borrow, so one aggregate depth would let a background
@@ -398,8 +397,7 @@ func TestCollectWorkMetrics_ReconciliationAndLeaseLoss(t *testing.T) {
 }
 
 // TestCollectWorkMetrics_NoIDShapedLabels is the label-hygiene rule §10 states
-// outright: "Metriky exportovat bez raw payloadu, credentials a
-// high-cardinality run IDs v labels. IDs patří do strukturovaného auditu."
+// outright. IDs belong in the structured audit.
 //
 // It is an ALLOW-list, not a search for id-looking strings. A deny-list only
 // catches the id shapes somebody thought of, and the failure this guards
@@ -491,7 +489,7 @@ func TestCollectWorkMetrics_NoIDShapedLabels(t *testing.T) {
 	}
 }
 
-// TestCollectWorkMetrics_CapacityInvariant covers §10's "Kapacitní invariant"
+// TestCollectWorkMetrics_CapacityInvariant covers §10's "capacity invariant"
 // row. The gauge is a canary, not a load signal: §6's caps are enforced
 // atomically inside the claim transaction, so a non-zero value means admission
 // did not hold.

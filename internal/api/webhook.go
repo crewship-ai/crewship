@@ -801,7 +801,7 @@ func (h *WebhookHandler) acceptDelivery(ctx context.Context, crewID, agentID str
 
 // receiptOrRefusal answers a gate rejection or a failed acceptance write.
 //
-// §5: "Duplicate již přijaté práce není odmítnuta kvůli zaplnění" — a delivery
+// Under §5, a delivery
 // that has already been accepted is not refused because the ingress is full, it
 // gets its receipt back. So a refusal consults the ledger first and only
 // returns the refusal when this really is new work.

@@ -2,7 +2,7 @@ import { describe, it, expect } from "vitest"
 
 import { describeCron } from "@/lib/cron-describe"
 
-// "Nechci to ve formátu 0 nebo hvězdička, chci kalendář."
+// "I want a calendar instead of zeros and asterisks."
 //
 // There were two of these, privately, in two files. The routines copy
 // rendered `0 8 * * 1` as "weekly (dow 1)" — cron jargon with a word

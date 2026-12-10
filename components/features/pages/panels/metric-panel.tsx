@@ -346,7 +346,7 @@ function sparkPoints(values?: (number | null)[] | null): (number | null)[] {
  * data space rather than in screen space: each point travels towards its own
  * new value, and the min/max the line is scaled against is recomputed from the
  * frame. That is what makes a rolling window slide instead of jumping — on the
- * live `sít'` page this is forty latency samples that shift by one every five
+ * live `sit` page this is forty latency samples that shift by one every five
  * seconds, and rescaling to the final domain while the points are still moving
  * would kink the whole line on every push.
  *

@@ -1,7 +1,7 @@
 /**
  * Content, on an ordinary panel Page — the independent review's U02.
  *
- * *"Běžný případ musí vypadat celistvě, ne jako ukázka s vypnutými funkcemi."*
+ * *"The normal view should look complete, even when optional features are disabled."*
  * That is not a styling note; it is the acceptance test for this section, and
  * it decomposes into assertions a regression can actually trip:
  *

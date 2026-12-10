@@ -8,7 +8,7 @@ import BootstrapPage from "../bootstrap/page"
 import { serverFetch } from "@/lib/server-base"
 
 // The auth screens as the owner approved them on 2026-10-18 (wireframe v75,
-// view "Přihlášení", #3583): the sail panel from main is back beside the form,
+// view "Sign in", #3583): the sail panel from main is back beside the form,
 // and the fields carry the details people expect from a sign-in page.
 
 const nav = vi.hoisted(() => ({

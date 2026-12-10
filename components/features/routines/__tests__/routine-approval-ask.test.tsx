@@ -3,7 +3,7 @@ import { render, screen } from "@testing-library/react"
 
 import { RoutineProposalAsk } from "../routine-proposal-ask"
 
-// "Nevím, co schvaluju."
+// "I cannot tell what I am approving."
 //
 // The banner said the routine was flagged because it "requires
 // credentials" — the risk CATEGORY. Which credentials, which

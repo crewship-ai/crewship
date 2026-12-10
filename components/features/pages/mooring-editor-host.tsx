@@ -13,7 +13,7 @@ import { editorFrameSrc } from "@/lib/workbooks/editor-client"
 import { createEditorFrame, editorFrameSupported } from "./workbook-editor-host"
 
 /** Manifest-driven application host. App IDs never select executable host code. */
-const STORAGE_FULL_MESSAGE = "Kapacita úložiště neumožňuje další uložení. Vaše neuložené změny zůstávají v tomto prohlížeči."
+const STORAGE_FULL_MESSAGE = "Storage is full. Your unsaved changes remain in this browser."
 
 export function MooringEditorHost({ workspaceId, pageId, name, onDirtyChange }: { workspaceId: string; pageId: string; name?: string; onDirtyChange?: (value: boolean) => void }) {
   const mount = React.useRef<HTMLDivElement>(null)

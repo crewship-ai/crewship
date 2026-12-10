@@ -24,8 +24,13 @@ import (
 
 type datasetChatTurn struct {
 	agent, scenario, turn, prompt, expected string
-	actor                                   string
+	actor, legacyPrompt, legacyExpected     string
 	metadata                                map[string]any
+}
+
+// A previously submitted turn keeps its original prompt and reservation.
+func (turn datasetChatTurn) matchesPrompt(text string) bool {
+	return text == turn.prompt || (turn.legacyPrompt != "" && text == turn.legacyPrompt)
 }
 
 func datasetChatID(workspace, agent, scenario string) string {
@@ -35,8 +40,8 @@ func datasetChatID(workspace, agent, scenario string) string {
 
 // Match the response following this exact user turn. A later conversation,
 // including a person's subsequent edits and replies, belongs to the user.
-var sheetQuantity = regexp.MustCompile(`(?i)^Licence Crewship Team: 25 kusů\.?$`)
-var sheetPrice = regexp.MustCompile(`(?i)^Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč\.?$`)
+var sheetQuantity = regexp.MustCompile(`(?i)^(?:Licence Crewship Team: 25 kusů|Crewship Team license: 25 units)\.?$`)
+var sheetPrice = regexp.MustCompile(`(?i)^(?:Licence Crewship Team: 2[ \x{a0}\x{202f}]?500 Kč|Crewship Team license: 2[ ,\x{a0}\x{202f}]?500 CZK)\.?$`)
 
 // datasetFinalLine returns the last non-empty line of an agent reply. A reply
 // that read a file carries the agent's progress notes before the answer, so
@@ -56,47 +61,51 @@ func datasetFinalLine(text string) string {
 	return strings.TrimSpace(lines[len(lines)-1])
 }
 
-// datasetNotRunTurn returns the id of the turn's prompt when the server saved
+// datasetNotRunTurn returns the saved prompt ID and exact text when the server saved
 // it without running it (the agent was busy) and no answer followed, so the
-// seed may send it again; otherwise "".
-func datasetNotRunTurn(rows []map[string]any, turn datasetChatTurn) string {
-	prompt, notRun := "", false
+// seed may resend it.
+func datasetNotRunTurn(rows []map[string]any, turn datasetChatTurn) (id, text string) {
+	notRun := false
 	for _, row := range rows {
-		id, _ := row["id"].(string)
+		rowID, _ := row["id"].(string)
 		switch row["role"] {
 		case "user":
-			if text, _ := retryContent(row); text == turn.prompt && prompt == "" {
-				prompt = id
+			if content, _ := retryContent(row); turn.matchesPrompt(content) && id == "" {
+				id, text = rowID, content
 			}
 		case "assistant":
-			if prompt != "" {
-				return ""
+			if id != "" {
+				return "", ""
 			}
 		default:
-			if prompt != "" && id == "notrun-"+prompt {
+			if id != "" && rowID == "notrun-"+id {
 				notRun = true
 			}
 		}
 	}
 	if notRun {
-		return prompt
+		return id, text
 	}
-	return ""
+	return "", ""
 }
 
-func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID string) {
+func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, replyID, expected string) {
+	expected = turn.expected
 	for _, row := range rows {
 		switch row["role"] {
 		case "user":
 			if sent {
-				return true, ""
+				return true, "", expected
 			}
 			prompt, slug := retryContent(row)
-			sent = prompt == turn.prompt
+			sent = turn.matchesPrompt(prompt)
+			if prompt == turn.legacyPrompt && turn.legacyExpected != "" {
+				expected = turn.legacyExpected
+			}
 			if sent && turn.scenario == "sheet-quote" {
 				page := eventMeta(eventMeta(row["metadata"])["page_context"])
 				if slug != "cenova-nabidka" || metaStr(page, "snapshot_at") == "" || metaStr(page, "page_id") == "" {
-					return true, ""
+					return true, "", expected
 				}
 			}
 		case "assistant":
@@ -104,7 +113,7 @@ func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, r
 				continue
 			}
 			content, _ := row["content"].(string)
-			matches := strings.Contains(strings.ToLower(content), strings.ToLower(turn.expected))
+			matches := strings.Contains(strings.ToLower(content), strings.ToLower(expected))
 			if turn.scenario == "sheet-quote" {
 				if turn.turn == "quantity" || turn.turn == "file-quantity" || turn.turn == "workbook-quantity" {
 					matches = sheetQuantity.MatchString(datasetFinalLine(content))
@@ -114,12 +123,12 @@ func datasetTurnState(rows []map[string]any, turn datasetChatTurn) (sent bool, r
 			}
 			if matches {
 				if id, _ := row["id"].(string); id != "" {
-					return true, id
+					return true, id, expected
 				}
 			}
 		}
 	}
-	return sent, ""
+	return sent, "", expected
 }
 
 type datasetSearchHit struct {
@@ -176,14 +185,16 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 	if cli.CheckError(r) != nil || cli.ReadJSON(r, &chat) != nil || chat.ID != id {
 		return result, errors.New("server did not confirm scenario chat identity")
 	}
-	notRun := ""
+	notRun, resendPrompt := "", ""
+	query := turn.expected
 	read := func() (bool, string, error) {
 		rows, err := fetchChatMessages(client, id)
 		if err != nil {
 			return false, "", errors.New("cannot read scenario transcript")
 		}
-		sent, complete := datasetTurnState(rows, turn)
-		notRun = datasetNotRunTurn(rows, turn)
+		sent, complete, expected := datasetTurnState(rows, turn)
+		query = expected
+		notRun, resendPrompt = datasetNotRunTurn(rows, turn)
 		return sent, complete, nil
 	}
 	var socket *cli.WSClient
@@ -262,7 +273,7 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 				for k, v := range turn.metadata {
 					metadata[k] = v
 				}
-				_ = sendRunMessage(socket, "agent:"+turn.agent, id, turn.prompt, 8, metadata)
+				_ = sendRunMessage(socket, "agent:"+turn.agent, id, resendPrompt, 8, metadata)
 			}
 		}
 	}
@@ -271,7 +282,6 @@ func seedDatasetTurn(ctx context.Context, client *cli.Client, dir, channel strin
 	}
 	// Search the mirror independently of the transcript. Missing indexing is
 	// recoverable and never authorizes another paid send.
-	query := turn.expected
 	if turn.scenario == "sheet-quote" {
 		query = "Crewship Team"
 	}
@@ -388,8 +398,9 @@ func seedDatasetSheetConversation(ctx context.Context, client *cli.Client, lead,
 	// workbook-quantity replaces file-quantity: without the workbook's layout
 	// the agent spent its turn finding the sheet inside the zip and ended
 	// before reading it. A new turn name gives a fresh reservation.
-	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "workbook-quantity", prompt: "Přečti z připojeného sešitu cenova-nabidka.xlsx list Nabídka a najdi množství u položky Licence Crewship Team. Sešit načti v python3: s openpyxl přes load_workbook(cesta, data_only=True), jinak přes zipfile. Uvnitř zipu je list Nabídka v souboru xl/worksheets/sheet1.xml (cesta bez úvodního lomítka) a texty jsou přímo v buňkách jako inlineStr. Odpověz až po přečtení hodnoty a jako poslední řádek odpovědi uveď přesně: Licence Crewship Team: <množství> kusů.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
+	sheet := datasetChatTurn{agent: lead, scenario: "sheet-quote", turn: "workbook-quantity", prompt: "Read the attached cenova-nabidka.xlsx workbook and find the quantity for the Crewship Team license in its first worksheet. Use python3 with openpyxl load_workbook(path, data_only=True), or zipfile to read xl/worksheets/sheet1.xml and its inline strings. After checking the cell, end your reply with exactly: Crewship Team license: <quantity> units.", expected: "25", metadata: map[string]any{"page_context": map[string]string{"slug": "cenova-nabidka"}}}
 	sheet.prompt = composeMessageWithAttachments(sheet.prompt, []string{path})
+	sheet.legacyPrompt = composeMessageWithAttachments("Přečti z připojeného sešitu cenova-nabidka.xlsx list Nabídka a najdi množství u položky Licence Crewship Team. Sešit načti v python3: s openpyxl přes load_workbook(cesta, data_only=True), jinak přes zipfile. Uvnitř zipu je list Nabídka v souboru xl/worksheets/sheet1.xml (cesta bez úvodního lomítka) a texty jsou přímo v buňkách jako inlineStr. Odpověz až po přečtení hodnoty a jako poslední řádek odpovědi uveď přesně: Licence Crewship Team: <množství> kusů.", []string{path})
 	if _, err := os.Stat(filepath.Join(dir, chat+"-quantity.submitted")); err == nil {
 		if err := memory.WriteFileDurable(filepath.Join(dir, chat+"-quantity.superseded"), []byte("file-quantity\n"), 0600); err != nil {
 			return err
@@ -401,7 +412,8 @@ func seedDatasetSheetConversation(ctx context.Context, client *cli.Client, lead,
 		return err
 	}
 	sheet.turn = "price"
-	sheet.prompt = "Ve stejném řádku vyhledej ještě jednotkovou cenu. Použij jediný řádek přesně ve formátu Licence Crewship Team: <jednotková cena> Kč."
+	sheet.prompt = "Find the unit price in the same row. Use this exact final line: Crewship Team license: <unit price> CZK."
+	sheet.legacyPrompt = "Ve stejném řádku vyhledej ještě jednotkovou cenu. Použij jediný řádek přesně ve formátu Licence Crewship Team: <jednotková cena> Kč."
 	sheet.expected = "2500"
 	if err := run(sheet); err != nil {
 		return err
@@ -447,7 +459,7 @@ func seedDatasetDocumentConversation(client *cli.Client, agent, actor string, ou
 	const scenario = "create-document"
 	chat := datasetChatID(client.GetWorkspaceID()+"/"+actor, agent, scenario)
 	submission := uuid.NewSHA1(uuid.NameSpaceOID, []byte(chat+"/create")).String()
-	if err := run(datasetChatTurn{agent: agent, scenario: scenario, turn: "create", prompt: "V tomto soukromém chatu vytvoř nový dokument s názvem Expedice a napiš do něj krátký postup pro vzorovou zásilku. Po uložení potvrď název Expedice.", expected: "expedice", metadata: map[string]any{documents.ComposerCreationMetadataKey: map[string]any{"submission_id": submission, "drafting": true}}}); err != nil {
+	if err := run(datasetChatTurn{agent: agent, scenario: scenario, turn: "create", prompt: "Create a document named Shipping in this private chat and write a short procedure for the sample shipment. Confirm the full name after saving.", legacyPrompt: "V tomto soukromém chatu vytvoř nový dokument s názvem Expedice a napiš do něj krátký postup pro vzorovou zásilku. Po uložení potvrď název Expedice.", expected: "shipping", legacyExpected: "expedice", metadata: map[string]any{documents.ComposerCreationMetadataKey: map[string]any{"submission_id": submission, "drafting": true}}}); err != nil {
 		return err
 	}
 	var result struct {

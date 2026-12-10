@@ -6,7 +6,7 @@ import (
 )
 
 // OpKind discriminates the three edit-script operations. §8 has no "change"
-// operation: "Přepsaný řádek je delete + insert."
+// operation. A rewritten line is a deletion and an insertion.
 type OpKind int
 
 const (
@@ -57,9 +57,7 @@ type Op struct {
 const unset = -1
 
 // Diff returns the deterministic line-based shortest edit script that turns
-// base into target, per §8: "Diff je deterministický line-based shortest edit
-// script (Myers; při shodě preferovat delete před insert, sloučit sousední
-// deletions)."
+// base into target. Section 8 specifies Myers with deletion preferred on ties.
 //
 // Both inputs must already be Normalize'd and SplitLines'd.
 //
@@ -171,8 +169,7 @@ func (f frontier) set(k, x int) { f.x[(k+f.d)/2] = x }
 // textbook formulation skips these checks and can park the frontier outside
 // the grid, where "x >= n && y >= m" then reports a bogus endpoint.
 //
-// The tie-break is the classic one, and it is what §8's "při shodě preferovat
-// delete před insert" buys: when both predecessors reach the same x, the right
+// When both predecessors reach the same x, the right
 // (delete) edge lands one column further and wins.
 func chooseStep(prev frontier, k, d, n, m int) (x int, down bool, ok bool) {
 	if d == 0 {
@@ -254,7 +251,7 @@ func backtrack(frontiers []frontier, base, target [][]byte, d int) []Op {
 
 // coalesce reverses the backtracked moves into forward order and merges runs
 // of the same kind. Adjacent deletions become one op, which §8 requires
-// ("sloučit sousední deletions") and which is what makes Removals emit one
+// and which makes Removals emit one
 // interval per contiguous deleted span.
 func coalesce(rev []rawOp, base, target [][]byte) []Op {
 	if len(rev) == 0 {

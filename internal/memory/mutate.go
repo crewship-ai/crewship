@@ -120,9 +120,7 @@ var (
 	ErrOperationConflict = errors.New("operation_conflict")
 
 	// ErrProtectedRemoval is an attempt to remove a protected record without
-	// an explicitly authorized operation. §8: "Chráněný záznam lze odstranit
-	// jen explicitně autorizovanou operací, samotná removals deklarace
-	// oprávnění nedává." Declaring the removal correctly is a correctness
+	// an explicitly authorized operation. Declaring the removal is a correctness
 	// statement, never a permission.
 	ErrProtectedRemoval = errors.New("protected_removal")
 
@@ -838,8 +836,7 @@ func (r MutateRequest) validate(db *sql.DB) error {
 // This is the one place the distinction between a nil slice and an empty one
 // carries meaning, and it is load-bearing.
 //
-// §8 says an append expressed as a replace "musí nést expected_revision a
-// prázdné removals" — must carry expected_revision AND EMPTY removals. So an
+// An append expressed as a replace must carry expected_revision and empty removals. An
 // EMPTY (non-nil) Removals is a positive assertion: this replace deletes
 // nothing. It is verified, and a replace that actually drops a line is refused
 // with undeclared_removal.

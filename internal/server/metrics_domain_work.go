@@ -1,24 +1,19 @@
 package server
 
 // §10 metrics for the durable work ledger (WEBHOOKS-AGENT-PARALLELISM-
-// IMPLEMENTATION-1-0.md): "Počítadla: accept/reject/duplicate, queue
-// length/oldest age podle třídy, attempts/retries, lease loss, reconciliation,
-// memory conflict, WAL/checkpoint a cleanup failure" plus the release-target
+// IMPLEMENTATION-1-0.md) cover acceptance, rejection, duplicates, queue length and
+// oldest age by class, retries, lease loss, reconciliation, memory conflicts,
+// WAL checkpoints and cleanup failures, plus the release-target
 // rows of the same section's table — acceptance latency, queue age, start
 // latency, the capacity invariant, and the ledger balance.
 //
-// The label rule is the section's own sentence and it is a hard constraint,
-// not a style note:
-//
-//	"Metriky exportovat bez raw payloadu, credentials a high-cardinality run
-//	IDs v labels. IDs patří do strukturovaného auditu."
+// Metrics exclude raw payloads, credentials and high-cardinality run IDs.
 //
 // So every label in this file comes from a closed set — a work state, a class,
 // a bucket name, a reject reason — and no work id, run id, workspace id, agent
 // id or session id ever appears in one. Those live in the journal entries
 // internal/work/metrics.go emits (work.accepted / work.claimed /
-// work.needs_reconciliation / work.lease_lost), which is the "strukturovaný
-// audit" the sentence sends them to. TestCollectWorkMetrics_NoIDShapedLabels
+// work.needs_reconciliation / work.lease_lost). TestCollectWorkMetrics_NoIDShapedLabels
 // enforces the rule on the rendered text rather than on reviewer attention,
 // because this is exactly the kind of constraint that rots one careless label
 // at a time.
@@ -181,15 +176,14 @@ func (s *Server) collectWorkStateMetrics(ctx context.Context, b *strings.Builder
 		statusSamples(workStateSet, "state", counts))
 }
 
-// collectWorkQueueMetrics reports §10's "queue length / oldest age podle
-// třídy" for the two capacity classes.
+// collectWorkQueueMetrics reports queue length and oldest age for both capacity classes.
 //
 // Both queued and retry_wait count as queue depth: an item waiting out its
 // backoff is work the server has accepted and not yet done, and leaving it out
 // would make a retry storm look like an emptying queue.
 //
 // Age is measured from created_at, not from eligible_at, and that is the
-// "celkový queue age" §10 asks to report separately from CLI preparation time:
+// "total queue age" §10 asks to report separately from CLI preparation time:
 // eligible_at is rewritten by every retry, so an age taken from it would reset
 // the clock on exactly the items that have been waiting longest.
 //
@@ -353,7 +347,7 @@ func (s *Server) collectWorkDeliveryMetrics(ctx context.Context, b *strings.Buil
 // collectWorkCapacityMetrics reports the live set per class and the number of
 // capacity dimensions currently exceeding their cap.
 //
-// §10's "Kapacitní invariant" row targets no slot overrun at all under 50
+// §10's "capacity invariant" row targets no slot overrun at all under 50
 // concurrent producers, so the violation gauge's alarm is on it being non-zero
 // — there is no threshold to tune. A non-zero value does not mean the server
 // is busy; it means the atomic admission in Claim (I3) did not hold, which is
@@ -517,16 +511,13 @@ func (s *Server) collectWorkLedgerBalanceMetrics(ctx context.Context, b *strings
 
 // collectWorkLatencyMetrics reports the three §10 timing rows.
 //
-// They are three series and not one on purpose. §10: "Zvlášť reportovat
-// celkový queue age a čas přípravy CLI; žádné skrytí čekání za tuto metriku" —
-// report total queue age and runtime preparation separately, and hide no
-// waiting behind either.
+// Report queue age and CLI preparation separately so neither hides time spent waiting.
 //
 //   - acceptance: complete body to HTTP answer. Process samples; no column
 //     records either end (internal/work/metrics.go).
 //   - queue age: eligible_at to the claim that took the item.
 //   - start latency: the claim to the runtime being confirmed live. This is
-//     the "čas přípravy CLI" — container start, session setup — and keeping it
+//     the "CLI preparation time" — container start, session setup — and keeping it
 //     out of queue age is what stops a slow runtime from reading as a fast
 //     queue.
 //

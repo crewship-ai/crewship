@@ -66,8 +66,7 @@ export const ALL_CAPABILITIES: CapabilityValue[] = [
  *  and any tooltip/confirm copy. The `description` is rendered inline
  *  next to each toggle — it used to hide in a column header's `title`,
  *  which is exactly where nobody looks before handing out
- *  `credentials:reveal`. EN + CS so the dashboard can pick by locale
- *  without a translation step. */
+ *  `credentials:reveal`. The legacy cs field carries the English label for older consumers. */
 export const CAPABILITY_LABELS: Record<
   CapabilityValue,
   { en: string; cs: string; description: string }
@@ -79,51 +78,51 @@ export const CAPABILITY_LABELS: Record<
   },
   [Capability.RoutineCreate]: {
     en: "Create routines",
-    cs: "Vytvářet rutiny",
+    cs: "Create routines",
     description: "Schedule recurring pipeline runs.",
   },
   [Capability.RoutineRun]: {
     en: "Run routines",
-    cs: "Spouštět rutiny",
+    cs: "Run routines",
     description:
       "Invoke an existing routine, and see it in the slash palette. Separate from creating one: a run executes inside the author crew's container with its credentials and integrations, right now. Not floored by role — a VIEWER granted this can run routines.",
   },
   [Capability.IssueCreate]: {
     en: "Create issues",
-    cs: "Vytvářet issues",
+    cs: "Create issues",
     description: "File tickets from conversations.",
   },
   [Capability.PageCreate]: {
     en: "Create pages",
-    cs: "Vytvářet stránky",
+    cs: "Create pages",
     description:
       "Author a Page — a workspace-visible surface that names crews as panel owners and routines as producers.",
   },
   [Capability.MemoryWrite]: {
     en: "Write memory",
-    cs: "Zapisovat do paměti",
+    cs: "Write memory",
     description: "Persist remembered facts via /remember.",
   },
   [Capability.SkillCreate]: {
     en: "Create skills",
-    cs: "Vytvářet skilly",
+    cs: "Create skills",
     description:
       "Generate new SKILL.md authoring instructions for agents. High-stakes — skills run inside agent prompts.",
   },
   [Capability.CredentialCreate]: {
     en: "Create credentials",
-    cs: "Vytvářet credentials",
+    cs: "Create credentials",
     description: "Add new secrets to the workspace vault. High-stakes.",
   },
   [Capability.CredentialRotate]: {
     en: "Rotate credentials",
-    cs: "Rotovat credentials",
+    cs: "Rotate credentials",
     description:
       "Change the value of an existing credential. Separate from create so an oncall user can rotate without vault-add reach.",
   },
   [Capability.CredentialReveal]: {
     en: "Reveal secrets",
-    cs: "Odkrývat hodnoty",
+    cs: "Reveal secrets",
     description:
       "Read a stored secret back in plaintext. Being an OWNER is not sufficient — this is granted per person, deliberately, and never to a whole tier. SEALED credentials stay unreadable to everyone.",
   },

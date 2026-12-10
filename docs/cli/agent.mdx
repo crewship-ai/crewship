@@ -505,8 +505,8 @@ rules; a missing-start audit does not settle its attempt. Retries, including a
 restart between journal commit and marker acknowledgement, cannot duplicate the
 entry. Late lifecycle writes for the audited identity are rejected.
 
-The journal explains the record as “Zastaveno během obnovy, začátek nebyl
-zaznamenán.” It remains readable through the journal UI and CLI, including the
+The journal explains the record as “Stopped during recovery. The start was not
+recorded.” It remains readable through the journal UI and CLI, including the
 live journal stream:
 
 ```bash

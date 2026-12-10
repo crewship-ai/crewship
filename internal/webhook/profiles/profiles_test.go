@@ -372,8 +372,7 @@ func TestUndecodableWhsecSecretIsAConfigurationFault(t *testing.T) {
 	}
 }
 
-// TestReasonsNeverLeakKeyMaterial is the §5 rule ("Neprozrazovat očekávaný
-// podpis") as an assertion: sweep every rejection this package can produce and
+// TestReasonsNeverLeakKeyMaterial checks every rejection this package can produce and
 // check that no Reason contains a secret, a key, an expected signature, or any
 // encoding of them.
 func TestReasonsNeverLeakKeyMaterial(t *testing.T) {

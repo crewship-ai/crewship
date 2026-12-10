@@ -886,7 +886,7 @@ test.describe("role matrix", () => {
       if (refused) expect(REFUSED, `the late save → ${refused.status()}`).toContain(refused.status())
       expect(recoveryFields, "no recovery field offers the draft without the right").toBe(0)
       expect(kept, "the draft is kept in this browser").toBeGreaterThan(0)
-      if (refused) expect(messages.join(" | "), "the refusal is a sentence that says the draft is kept").toContain("Nemáte oprávnění tuto změnu uložit. Váš koncept zůstává v tomto prohlížeči.")
+      if (refused) expect(messages.join(" | "), "the refusal is a sentence that says the draft is kept").toContain("You do not have permission to save this change. Your draft remains in this browser.")
       expect(mid.latest_version, "nothing reached the server").toBe(1)
       expect(back, "the restored draft is what the person typed").toBe(typed)
       expect(resavedStatus, "with the right back the draft saves").toBe(200)
@@ -981,7 +981,7 @@ test.describe("role matrix", () => {
       const headAfter = returned
         ? await expect.poll(async () => (await getDesign(request, ws.id, d.slug)).nodes.some((n) => n.text === WORK), { timeout: 30_000 }).toBe(true).then(() => true, () => false)
         : false
-      const toldKept = messages.some((m) => /neodeslané změny zůstaly v tomto prohlížeči/.test(m))
+      const toldKept = messages.some((m) => /unsent changes stay in this browser/.test(m))
       await prd.evidence("result.json", {
         mode: prd.mode, appSha: prd.appSha, workspace: ws.id, design: d.slug, messages, workStillOnCanvas: onCanvas.includes(WORK), serverTookWork: midOnServer, returnedAfterRegrant: returned, serverHasItAfterRegrant: headAfter,
       })

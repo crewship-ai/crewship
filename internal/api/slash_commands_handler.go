@@ -17,10 +17,8 @@ package api
 // wire — UI doesn't have to render-then-hide, CLI doesn't have to
 // tab-complete-then-error.
 //
-// i18n: catalog entries carry both `label` (en) and `label_cs` (cs)
-// so the dashboard can pick by user locale without a translation
-// step. The shape is open — adding `label_de`, `label_es`, ... later
-// is a non-breaking field addition.
+// Built-in entries also expose their English label under the legacy label_cs key.
+// Routine authors can supply their own labels.
 
 import (
 	"net/http"
@@ -96,7 +94,6 @@ var slashCommandCatalog = []slashCommand{
 	{
 		ID:         "routine",
 		Label:      "Create routine from this conversation",
-		LabelCS:    "Vytvořit rutinu z této konverzace",
 		Icon:       "calendar-clock",
 		Capability: CapabilityRoutineCreate,
 		FormSchema: []slashFormField{
@@ -108,7 +105,6 @@ var slashCommandCatalog = []slashCommand{
 	{
 		ID:         "issue",
 		Label:      "Create issue from this conversation",
-		LabelCS:    "Vytvořit issue z této konverzace",
 		Icon:       "alert-circle",
 		Capability: CapabilityIssueCreate,
 		FormSchema: []slashFormField{
@@ -129,7 +125,6 @@ var slashCommandCatalog = []slashCommand{
 	{
 		ID:         "skill",
 		Label:      "Create skill from this conversation",
-		LabelCS:    "Vytvořit skill z této konverzace",
 		Icon:       "sparkles",
 		Capability: CapabilitySkillCreate,
 		FormSchema: []slashFormField{
@@ -140,7 +135,6 @@ var slashCommandCatalog = []slashCommand{
 	{
 		ID:         "credential",
 		Label:      "Add credential",
-		LabelCS:    "Přidat credential",
 		Icon:       "key",
 		Capability: CapabilityCredentialCreate,
 		FormSchema: []slashFormField{
@@ -216,6 +210,7 @@ func (h *SlashCommandsHandler) List(w http.ResponseWriter, r *http.Request) {
 	out := make([]slashCommand, 0, len(slashCommandCatalog))
 	for _, sc := range slashCommandCatalog {
 		if HasCapability(caps, sc.Capability) {
+			sc.LabelCS = sc.Label // Compatibility field for older clients.
 			out = append(out, sc)
 		}
 	}

@@ -11,8 +11,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
-// T07 — "Start/cleanup/cancel B during A; auth write/remove; attach/logs.
-// A pokračuje, credentials/policy/memory attribution A beze změny."
+// T07 checks that starting, cleaning up or canceling B does not change A's
+// credentials, policy, memory attribution or continued execution.
 // (docs/prd/WEBHOOKS-AGENT-PARALLELISM-IMPLEMENTATION-1-0.md §11.)
 //
 // This is the whole E0 cut in one shape: TWO RUNS OF ONE AGENT in ONE

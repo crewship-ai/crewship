@@ -176,9 +176,7 @@ func asStrings(lines [][]byte) []string {
 //
 // The contract this package therefore commits to: Normalize is applied exactly
 // once, at the ingest boundary, and canonical stored content is never
-// re-normalized. §8's "Existující soubory projdou explicitním importem s novou
-// revizí, nikoli tichou normalizací při čtení" is the rule that keeps this
-// safe; this test is here so nobody "fixes" Normalize into a loop.
+// re-normalized. Section 8 requires an explicit import with a new revision.
 func TestNormalizeIsNotIdempotent(t *testing.T) {
 	once, err := Normalize([]byte("a\r\r\n"))
 	if err != nil {

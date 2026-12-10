@@ -89,7 +89,7 @@ it("normalizes registry entries without adding blanks or altering caller arrays"
 })
 it.each([
   ["work", "work", "Work"], ["work.", "work", "Work."], ["communication.reply_style", "communication", "Reply style"],
-  ["jazyk", "language", "Jazyk"], ["unknown.custom_note", "other", "Unknown.custom note"], ["design_preferences", "appearance", "Design preferences"],
+  ["jazyk", "language", "Language"], ["unknown.custom_note", "other", "Unknown.custom note"], ["design_preferences", "appearance", "Design preferences"],
 ])("keeps the preference %s visible with a useful category and label", (key, category, label) => {
   expect(preferenceCategory(key).id).toBe(category)
   expect(preferenceLabel(key)).toBe(label)

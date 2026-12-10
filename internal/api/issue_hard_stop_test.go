@@ -247,7 +247,7 @@ func seedRunStartedEntry(t *testing.T, db *sql.DB, wsID, assignmentID, runID str
 
 // TestIssue_Stop_Hard_TwoRunsOfOneAgent is the case that could not exist
 // before E0 and is now the whole point of it: ONE agent with TWO live runs in
-// one crew container (T07 — "Start/cleanup/cancel B během A ... A pokračuje").
+// one crew container (T07 — "Start, clean up or cancel B while A continues").
 //
 // The session name used to be "agent-worker" for both, so a hard stop aimed at
 // one of them would have ended whichever was up. Now each run owns

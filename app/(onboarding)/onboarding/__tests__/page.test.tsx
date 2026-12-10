@@ -63,7 +63,7 @@ it("persists workspace before credentials, reuses unchanged tokens and patches r
   expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
   fireEvent.change(screen.getByPlaceholderText("e.g. Acme Engineering"), { target: { value: "Acme" } }); click("Continue")
   await screen.findByLabelText("Claude Code CLI token")
-  expect(mocks.workspace).toHaveBeenCalledWith({ workspaceId: "ws-1", name: "Acme", preferredLanguage: "English (US)" })
+  expect(mocks.workspace).toHaveBeenCalledWith({ workspaceId: "ws-1", name: "Acme", preferredLanguage: "English" })
   expect(screen.getByRole("button", { name: "Continue" })).toBeDisabled()
   token(); click("Show token"); expect(screen.getByLabelText("Claude Code CLI token")).toHaveAttribute("type", "text"); click("Hide token")
   click("Continue"); await screen.findByRole("region", { name: "Guide" })
@@ -207,16 +207,17 @@ it.each(["workspace", "credential"])("requires a resolved workspace before writi
   await waitFor(() => expect(screen.getByText(/Could not find your workspace/)).toBeVisible())
   expect(mocks.workspace).not.toHaveBeenCalled(); expect(mocks.create).not.toHaveBeenCalled()
 })
-it.each(["cs-CZ", "xx-unknown", ""])("detects browser language %s without blocking setup", async (locale) => {
+it.each(["cs-CZ", "xx-unknown", ""])("defaults agent replies to English for browser locale %s", async (locale) => {
   vi.spyOn(navigator, "language", "get").mockReturnValue(locale)
   await open(); click("Continue"); await screen.findByLabelText("Claude Code CLI token")
-  expect(mocks.workspace).toHaveBeenCalledWith(expect.objectContaining({ preferredLanguage: locale === "cs-CZ" ? "Czech" : "English" }))
+  expect(mocks.workspace).toHaveBeenCalledWith(expect.objectContaining({ preferredLanguage: "English" }))
 })
-it("lets the user search and select the agent language", async () => {
+it("keeps English controls when Czech is selected for agent replies", async () => {
   await open(); click("Pick a language")
   fireEvent.change(screen.getByPlaceholderText("Search language…"), { target: { value: "Čeština" } })
   fireEvent.click(await screen.findByRole("option", { name: /Czech/ }))
   expect(screen.getByRole("button", { name: "Pick a language" })).toHaveTextContent("Czech")
+  expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled()
   click("Continue"); await screen.findByLabelText("Claude Code CLI token")
   expect(mocks.workspace).toHaveBeenCalledWith(expect.objectContaining({ preferredLanguage: "Czech" }))
 })

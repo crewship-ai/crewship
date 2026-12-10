@@ -1,31 +1,31 @@
-# Shrnutí smlouvy o poskytování služeb
+# Service agreement summary
 
-**Smluvní strany:** Acme Company s.r.o. a Crewship · **Stav:** připraveno k revizi právním oddělením
+**Parties:** Acme Company s.r.o. and Crewship · **Status:** ready for legal review
 
-## Klíčové parametry
+## Key terms
 
-| Parametr | Hodnota |
+| Term | Value |
 |---|---|
-| Doba trvání | 24 měsíců s automatickým prodloužením |
-| Výpovědní lhůta | 3 měsíce |
-| Dostupnost služby (SLA) | 99,9 % měsíčně |
-| Odezva podpory | do 4 pracovních hodin |
-| Umístění dat | EU (Praha, Frankfurt) |
+| Duration | 24 months with automatic renewal |
+| Notice period | 3 months |
+| Service availability (SLA) | 99.9% per month |
+| Support response | Within 4 business hours |
+| Data location | EU (Prague, Frankfurt) |
 
-## Povinnosti poskytovatele
+## Provider responsibilities
 
-- Zajistit provoz služby a pravidelné zálohy.
-- Oznámit bezpečnostní incident **do 24 hodin**.
-- Nepoužívat data zákazníka k tréninku modelů.
+- Operate the service and perform regular backups.
+- Report security incidents **within 24 hours**.
+- Exclude customer data from model training.
 
-## Povinnosti zákazníka
+## Customer responsibilities
 
-- Určit správce workspace a schvalovatele agentů.
-- Hradit fakturu do 14 dnů od vystavení.
+- Appoint a workspace administrator and agent approvers.
+- Pay invoices within 14 days of issue.
 
-## Rizika k posouzení
+## Risks for review
 
-1. *Odpovědnost za škodu* je omezena na roční cenu služby. Doporučujeme ověřit, zda pokrývá kritické procesy.
-2. Smlouva neřeší přenos dat při ukončení. **Doporučení:** doplnit exportní povinnost ve standardních formátech (docx, xlsx, PDF).
+1. *Liability for damages* is capped at the annual service price. Check whether this covers critical processes.
+2. The agreement does not address data transfer on termination. **Recommendation:** require export in standard formats (docx, xlsx, PDF).
 
-> Shrnutí připravil agent. Rozhodnutí vždy schvaluje člověk.
+> An agent prepared this summary. A person approves the decisions.

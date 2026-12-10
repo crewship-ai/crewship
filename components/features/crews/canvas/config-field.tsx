@@ -8,7 +8,7 @@ import { cn } from "@/lib/utils"
 // =============================================================================
 // Direct-control config rows.
 //
-// The old detail screens put an "Upravit" affordance on every row, which on a
+// The old detail screens put an "Edit" affordance on every row, which on a
 // phone stacks into a column of identical blue words and reads as noise. These
 // rows drop the edit mode entirely: the value IS the control. A text field
 // commits on blur, a select/switch/preset commits on change, and every commit

@@ -179,8 +179,7 @@ const (
 )
 
 // LongLivedTokenLabel is how the mode view names a Claude setup-token that
-// reaches the agent process. Its Czech form, from the owner's decision D6, is
-// "Dlouhodobý token dostupný procesu agenta"; the product UI is English-only.
+// reaches the agent process (owner decision D6).
 const LongLivedTokenLabel = "Long-lived token available to the agent process"
 
 // ReasonMessage is a sentence for a person reading a refusal, for the reasons
