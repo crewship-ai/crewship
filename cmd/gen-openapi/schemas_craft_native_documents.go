@@ -121,6 +121,14 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	routes["POST /api/v1/pages/{slug}/craft/initialize"] = DomainSchema{Request: ref("NativeCraftInitializeRequest"), Response: ref("NativeCraftInitializeReceipt"), RequestRequired: true, SuccessStatuses: []string{"201"}, Parameters: []map[string]any{
 		{"name": "X-Craft-Chat", "in": "header", "schema": str(), "description": "Optional chat owned by the caller. Attach the new Sheet in the same transaction as version 1."},
 	}}
+	// The crew's document made from a shared chat file: 201 with the
+	// initialize receipt when this request made it, 200 with the document
+	// when it exists. The server reads the stored file; no body.
+	schemas["CrewSharedDocument"] = obj(map[string]any{"page_id": str(), "slug": str(), "application": map[string]any{"type": "string", "enum": []string{"gridcraft", "wordcraft"}}, "state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}}}, "page_id", "slug", "application", "state")
+	routes["POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document"] = DomainSchema{
+		NoRequest: true, Response: map[string]any{"oneOf": []any{ref("NativeCraftInitializeReceipt"), ref("CrewSharedDocument")}},
+		SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"403", "404", "409", "413", "422", "502", "503"},
+	}
 	importPath := "/api/v1/pages/{slug}/craft/import"
 	jobPath := importPath + "/{id}"
 	routes["POST "+importPath] = DomainSchema{

@@ -94,6 +94,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"craft_version_signature_breaks": IntentInclude,        // signature warnings for saved versions
 	"craft_workbook_migrations":      IntentInclude,        // durable Sheet conversion and exact source references
 	"craft_native_documents":         IntentInclude,        // immutable native compatibility pins, never runtime authority
+	"crew_shared_documents":          IntentInclude,        // the crew's content access to a shared chat file's document
 	"craft_native_proposals":         IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
 	"craft_native_retired_attempts":  IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
 	"craft_realtime_attempts":        IntentExcludeRuntime, // receipts and fences expire with the originating chat editor admission

@@ -212,7 +212,23 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 			"backup_status": map[string]any{"type": "string", "enum": []string{"available", "none", "unavailable"}},
 		}, "folders", "folders_available", "folders_partial", "latest_backup", "backup_status")},
 		"GET /api/v1/crews/{crewId}/files/download": {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
-		"PUT /api/v1/crews/{crewId}/files/save":     {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
+		// Files from chats shared with the crew: named by attachment id, no chat metadata.
+		"GET /api/v1/crews/{crewId}/shared-files": {Response: object(map[string]any{
+			"files": array(object(map[string]any{
+				"id": stringSchema(), "filename": stringSchema(), "content_type": stringSchema(),
+				"size_bytes": intSchema(), "sha256": stringSchema(), "created_at": stringSchema(),
+				"uploaded_by": stringSchema(),
+				// can_open: the caller may open the file as a document now; false
+				// until the person who shared it opened it first.
+				"can_open": map[string]any{"type": "boolean"},
+				"document": object(map[string]any{
+					"page_id": stringSchema(), "slug": stringSchema(), "application": stringSchema(),
+					"state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}},
+				}, "page_id", "slug", "application", "state"),
+			}, "id", "filename", "content_type", "size_bytes", "sha256", "created_at", "can_open")),
+		}, "files")},
+		"GET /api/v1/crews/{crewId}/shared-files/{attachmentId}": {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
+		"PUT /api/v1/crews/{crewId}/files/save":                  {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
 		// Crew file explorer operations (docs/specs/crew-files.md). Paths are content paths: `<crewId>/…` or `shared/…`.
 		"POST /api/v1/crews/{crewId}/files/mkdir": {Request: object(map[string]any{"path": stringSchema()}, "path"), Response: anyObject()},
 		"POST /api/v1/crews/{crewId}/files/move": {Request: object(map[string]any{

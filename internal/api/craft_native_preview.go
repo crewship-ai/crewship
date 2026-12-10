@@ -21,6 +21,10 @@ const journalCraftNativePreviewShared journal.EntryType = "craft.native_preview_
 
 var errCraftNativeShareAudit = errors.New("native preview audit unavailable")
 
+// craftNativePreviewAfterProof runs between the reader's proof and the read in
+// tests, which change the reader's access there.
+var craftNativePreviewAfterProof func()
+
 type craftNativePreviewResponse struct {
 	Version       string `json:"version"`
 	Format        string `json:"format,omitempty"`
@@ -29,6 +33,9 @@ type craftNativePreviewResponse struct {
 	EnginePin     string `json:"enginePin"`
 	EditorBundle  string `json:"editorBundle"`
 	EditorURL     string `json:"editorURL"`
+	// Latest: this is the document's latest saved version (a crew reader of
+	// the crew's document), not the version its owner published.
+	Latest bool `json:"latest,omitempty"`
 }
 
 func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Request) {
@@ -59,9 +66,18 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	scope.ArtifactID = rec.ID
 	proof, err := h.pageAuthorityForView(ctx, tx, source, scope, false, true)
 	_ = tx.Rollback()
+	// The crew works on one document, so a reader who reaches it through the
+	// crew (a crew VIEWER, or a member while someone else holds the lock)
+	// previews its latest saved version. Anyone else, including a person the
+	// owner granted read or comment, keeps getting the published version. The
+	// choice is this reader's, and is held again in the read's transaction.
+	latest := proof.crewRead
 	if err != nil {
 		craftNativeHTTPError(w, err)
 		return
+	}
+	if craftNativePreviewAfterProof != nil {
+		craftNativePreviewAfterProof()
 	}
 	qualified, ok := d.resolveDocument(proof.application, proof.pin)
 	if !ok {
@@ -75,12 +91,15 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	var readRecord *pageRecord
 	cfg.Authorize = func(ctx context.Context, tx *sql.Tx, k mooring.EditLeaseScope, intent string) (mooring.EditLeasePrincipal, error) {
 		readRecord = nil
-		if k != scope || intent != "preview" {
+		if k != scope || !(intent == "preview" && !latest || intent == "read" && latest) {
 			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
 		}
 		current, err := h.pageAuthorityForView(ctx, tx, source, k, false, true)
 		if err != nil {
 			return mooring.EditLeasePrincipal{}, err
+		}
+		if current.crewRead != latest {
+			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
 		}
 		if current.application != proof.application || (proof.application == "wordcraft" && current.pin != proof.pin) || current.workspaceEpoch != proof.workspaceEpoch || current.memberID != proof.memberID || current.memberRevision != proof.memberRevision || current.record == nil || current.record.ID != rec.ID {
 			return mooring.EditLeasePrincipal{}, errCraftNativeAccess
@@ -90,7 +109,12 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 		return mooring.EditLeasePrincipal{ActorID: "user:" + source.UserID}, nil
 	}
 	store := mooring.NewNativeStore(h.pages.db, cfg)
-	state, err := store.ReadShared(r.Context(), scope)
+	var state artifacts.VersionState
+	if latest {
+		state, err = store.Read(r.Context(), scope)
+	} else {
+		state, err = store.ReadShared(r.Context(), scope)
+	}
 	if errors.Is(err, artifacts.ErrVersionNotFound) {
 		replyError(w, 404, "shared native preview unavailable")
 		return
@@ -114,7 +138,7 @@ func (d *craftNativeDocumentsHTTP) preview(w http.ResponseWriter, r *http.Reques
 	if !h.pages.auditPrivateOwnerAccess(w, r, readRecord) {
 		return
 	}
-	writeJSON(w, 200, craftNativePreviewResponse{Version: strconv.FormatInt(state.Manifest.Version, 10), Bytes: file.Content, Format: format, ApplicationID: proof.application, EnginePin: store.EnginePin(), EditorBundle: cfg.EditorBundle, EditorURL: profile.EditorURL})
+	writeJSON(w, 200, craftNativePreviewResponse{Version: strconv.FormatInt(state.Manifest.Version, 10), Bytes: file.Content, Format: format, ApplicationID: proof.application, EnginePin: store.EnginePin(), EditorBundle: cfg.EditorBundle, EditorURL: profile.EditorURL, Latest: latest})
 }
 
 type craftNativeShareBody struct {

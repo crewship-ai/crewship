@@ -7,6 +7,8 @@ import type { CrewFilesPeople } from "@/components/features/crew-files/places"
 import { apiFetch } from "@/lib/api-fetch"
 import { fileErrorMessage, fileRequestError, networkFileError } from "@/lib/crew-files/errors"
 
+import { CrewSharedFiles } from "./crew-shared-files"
+
 import type { V5PanelFile } from "../types"
 
 export { fileKindIcon } from "@/components/features/crew-files/file-kind"
@@ -68,7 +70,11 @@ export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, o
   if (agent.status === "error") return <div role="alert" className="space-y-2 p-3 text-sm"><p className="text-destructive">Files couldn’t be loaded: {agent.message}</p>
     <button type="button" onClick={() => setNonce(n => n + 1)} className="rounded-md border px-2 py-1 text-xs hover:bg-accent">Try again</button></div>
   if (agent.status === "none") return <p className="p-3 text-sm text-muted-foreground">This agent is not in a crew, so it has no crew files.</p>
-  return <CrewFilesPanel workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} agentSlug={agent.slug} agentName={agent.name} people={agent.people}
+  // Files people shared from their chats with the crew (#5824) sit above the explorer.
+  return <div className="flex min-h-full flex-col">
+    <div className="px-3 pt-3 empty:hidden"><CrewSharedFiles workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} /></div>
+    <CrewFilesPanel workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} agentSlug={agent.slug} agentName={agent.name} people={agent.people}
     agentId={agentId} chatId={chatId} onAddToChat={onAddFileToMessage} onPreviewFile={onPreviewFile}
     onExpand={agent.slug ? () => window.open(`/crews?agent=${encodeURIComponent(agent.slug!)}&tab=files`, "_blank", "noopener") : undefined} />
+  </div>
 }
