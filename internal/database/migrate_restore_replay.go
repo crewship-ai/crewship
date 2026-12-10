@@ -1,0 +1,253 @@
+package database
+
+import (
+	"context"
+	"database/sql"
+	"encoding/json"
+	"fmt"
+)
+
+// Restore replay for SQL-file migrations.
+//
+// A migration that transforms existing rows (an UPDATE backfill, an
+// INSERT…SELECT, a DELETE repair) only reaches the rows that exist when it
+// runs. A workspace bundle written before that migration carries rows in the
+// old shape, and restoring it into a newer instance inserts them AFTER the
+// migration already ran there. Without a replay the restored copy ends up
+// different from what an in-place upgrade of the same data would have
+// produced: approvals missing, revoked grants back.
+//
+// A Go migration can carry a restoreBackfill hook. A .sql file cannot, so the
+// replays for file migrations live here, keyed by version. Unlike
+// restoreBackfill hooks, a replay is SCOPED: it receives the ids of the
+// workspaces the restore just wrote and must not touch rows outside them. A
+// restore into a live instance must not re-run a data migration over
+// workspaces that were never part of the bundle.
+//
+// # Contract
+//
+//   - Scoped: every statement filters on the given workspace ids. An empty
+//     list is a no-op.
+//   - Idempotent: a restore that fails after a replay committed is re-run,
+//     and the replay runs again over the same rows. Use conditional updates
+//     (`WHERE col IS NULL`), INSERT OR IGNORE, and deletes whose condition
+//     the delete itself falsifies.
+//   - Same result as the migration: a replay restates the migration's
+//     transform with the workspace filter added. When the two drift, the
+//     restored copy and the upgraded copy drift too.
+//
+// The caller (internal/backup) runs the replay for every version the target
+// has applied and the bundle's manifest does not list, in version order, each
+// in its own transaction.
+//
+// TestFileMigrationsWithDMLDeclareRestoreReplay keeps this list honest: a new
+// file migration that rewrites rows must either register a replay here or be
+// exempted there with a reason.
+
+// RestoreReplayFunc re-applies one file migration's data transform to the
+// rows a restore just wrote, limited to the given workspaces.
+type RestoreReplayFunc func(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error
+
+// restoreReplays maps a file migration's version to its scoped replay.
+var restoreReplays = map[int]RestoreReplayFunc{
+	20261119175019: replayRevokeDeletedAgentCredentialGrants,
+	20261205151434: replayMCPBindingCredentialApproval,
+	20261205185757: replayRoutineHTTPCredentialApprovals,
+}
+
+// RestoreReplayFor returns the scoped restore replay registered for the given
+// migration version, or nil when the migration needs none.
+func RestoreReplayFor(version int) func(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	fn, ok := restoreReplays[version]
+	if !ok {
+		return nil
+	}
+	return fn
+}
+
+// workspaceScopeJSON encodes the workspace ids as the JSON array the replay
+// statements read through json_each(?1). One bound parameter, whatever the
+// number of workspaces.
+func workspaceScopeJSON(workspaceIDs []string) (string, bool, error) {
+	ids := make([]string, 0, len(workspaceIDs))
+	for _, id := range workspaceIDs {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return "", false, nil
+	}
+	b, err := json.Marshal(ids)
+	if err != nil {
+		return "", false, fmt.Errorf("encode workspace scope: %w", err)
+	}
+	return string(b), true, nil
+}
+
+func runScopedReplay(ctx context.Context, tx *sql.Tx, version int, workspaceIDs []string, statements ...string) error {
+	scope, ok, err := workspaceScopeJSON(workspaceIDs)
+	if err != nil || !ok {
+		return err
+	}
+	for i, stmt := range statements {
+		if _, err := tx.ExecContext(ctx, stmt, scope); err != nil {
+			return fmt.Errorf("restore replay v%d statement %d: %w", version, i+1, err)
+		}
+	}
+	return nil
+}
+
+// replayRevokeDeletedAgentCredentialGrants restates
+// 20261119175019_revoke_deleted_agent_credential_grants: grants held by a
+// tombstoned (or vanished) agent are removed, each with a REVOKE audit row on
+// a credential that still exists. A bundle from before #5529 carries those
+// grants; restored as-is they count in `credential list`, cannot be
+// unassigned, and follow the agent if it is ever revived.
+//
+// Scope: a grant whose credential or agent belongs to a restored workspace.
+// Idempotent: once the grants are gone both statements match nothing, so a
+// second run writes no second audit row.
+func replayRevokeDeletedAgentCredentialGrants(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261119175019, workspaceIDs,
+		`INSERT INTO credential_audit
+		    (id, credential_id, workspace_id, event_type, agent_id, metadata_json, occurred_at)
+		SELECT 'c' || lower(hex(randomblob(12))),
+		       ac.credential_id,
+		       cr.workspace_id,
+		       'REVOKE',
+		       a.id,
+		       json_object(
+		           'reason', 'agent_deleted_repair',
+		           'grant_source', 'explicit',
+		           'assignment_id', ac.id,
+		           'agent_id', ac.agent_id,
+		           'env_var_name', ac.env_var_name,
+		           'expires_at', ac.expires_at,
+		           'lease_source', ac.lease_source,
+		           'agent_deleted_at', a.deleted_at,
+		           'restored', 1),
+		       strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		  FROM agent_credentials ac
+		  JOIN credentials cr ON cr.id = ac.credential_id
+		  LEFT JOIN agents a ON a.id = ac.agent_id
+		 WHERE (a.id IS NULL OR a.deleted_at IS NOT NULL)
+		   AND (cr.workspace_id IN (SELECT value FROM json_each(?1))
+		        OR a.workspace_id IN (SELECT value FROM json_each(?1)))`,
+		`DELETE FROM agent_credentials
+		 WHERE NOT EXISTS (SELECT 1 FROM agents a
+		                    WHERE a.id = agent_credentials.agent_id AND a.deleted_at IS NULL)
+		   AND (credential_id IN (SELECT c.id FROM credentials c
+		                           WHERE c.workspace_id IN (SELECT value FROM json_each(?1)))
+		        OR agent_id IN (SELECT a.id FROM agents a
+		                         WHERE a.workspace_id IN (SELECT value FROM json_each(?1))))`,
+	)
+}
+
+// replayMCPBindingCredentialApproval restates the backfill of
+// 20261205151434_mcp_binding_credential_approval on restored bindings: a
+// bundle from before it lands every credential_approved_by NULL, which the MCP
+// gateway then refuses, while an in-place upgrade marked the same bindings
+// 'legacy' or 'legacy-composio'.
+//
+// Scope: bindings of agents in a restored workspace whose approval is still
+// NULL. The migration ran over a column it had just added, so every row was
+// NULL; here only NULL rows are candidates, so an approval or a deliberate
+// re-save is never overwritten and a second run changes nothing. A NULL
+// binding the target workspace already had and that matches the same rule
+// gets the same marker the upgrade would have given it.
+func replayMCPBindingCredentialApproval(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261205151434, workspaceIDs,
+		`UPDATE agent_mcp_bindings
+		SET credential_approved_by = CASE
+		        WHEN mcp_server_id IN (SELECT id FROM workspace_mcp_servers WHERE COALESCE(icon, '') = 'composio')
+		         AND credential_id IN (SELECT id FROM credentials WHERE name = 'composio-managed-key')
+		        THEN 'legacy-composio'
+		        ELSE 'legacy'
+		    END
+		WHERE credential_approved_by IS NULL
+		  AND agent_id IN (SELECT a.id FROM agents a WHERE a.workspace_id IN (SELECT value FROM json_each(?1)))
+		  AND COALESCE(credential_id, '') <> ''
+		  AND mcp_server_scope = 'workspace'
+		  AND credential_id IN (
+		      SELECT c.id FROM credentials c
+		      WHERE COALESCE(c.sensitivity, '') <> 'SEALED'
+		        AND COALESCE(c.type, '') NOT IN ('PROVIDER_LOGIN', 'AI_CLI_TOKEN')
+		        AND COALESCE(c.provider, '') NOT GLOB '*[^ -~]*'
+		        AND NOT (COALESCE(c.type, '') = 'API_KEY'
+		                 AND UPPER(TRIM(COALESCE(c.provider, ''))) IN (
+		                     'ANTHROPIC', 'OPENAI', 'GOOGLE', 'CURSOR', 'FACTORY', 'XAI', 'GROQ',
+		                     'OPENROUTER', 'DEEPSEEK', 'MOONSHOT', 'ZAI', 'MINIMAX', 'OPENCODE',
+		                     'OPENCODE_GO', 'ZAI_CODING_PLAN', 'AWS_BEDROCK',
+		                     'AMAZON-BEDROCK', 'AWS-BEDROCK', 'OPENCODE-GO', 'ZAI-CODING-PLAN'))
+		  )`,
+	)
+}
+
+// replayRoutineHTTPCredentialApprovals restates the backfill of
+// 20261205185757_routine_http_credential_approvals on restored routines: a
+// bundle from before it has no routine_http_credential_approvals rows at all,
+// so every http credential step of a restored routine is refused at delivery,
+// while an in-place upgrade approved the steps of OWNER/ADMIN-authored
+// versions.
+//
+// Scope: routines of a restored workspace that have no approval row yet. A
+// routine that already has one was approved under the current rules (by an
+// admin save or by an earlier run of this replay) and is left alone, so this
+// never widens what an admin approved. INSERT OR IGNORE keeps a second run a
+// no-op.
+func replayRoutineHTTPCredentialApprovals(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261205185757, workspaceIDs,
+		`WITH steps AS (
+		    SELECT p.id AS pipeline_id, p.workspace_id, COALESCE(p.author_crew_id, '') AS author_crew_id,
+		           TRIM(json_extract(t.value, '$.credential_ref.type')) AS ref,
+		           json_extract(t.value, '$.url') AS url_template,
+		           COALESCE(json_extract(t.value, '$.credential_ref.inject_as'), '') AS inject_as,
+		           COALESCE(json_extract(t.value, '$.credential_ref.header_name'), '') AS header_name,
+		           COALESCE(json_extract(t.value, '$.credential_ref.query_name'), '') AS query_name,
+		           v.definition_hash, v.author_id
+		    FROM pipeline_versions v
+		    JOIN pipelines p ON p.id = v.pipeline_id
+		    JOIN workspace_members m ON m.workspace_id = p.workspace_id AND m.user_id = v.author_id AND m.role IN ('OWNER', 'ADMIN')
+		    JOIN json_tree(CASE WHEN json_valid(v.definition_json) THEN v.definition_json ELSE '{}' END) t
+		    WHERE v.author_type = 'user'
+		      AND p.workspace_id IN (SELECT value FROM json_each(?1))
+		      AND NOT EXISTS (SELECT 1 FROM routine_http_credential_approvals ap WHERE ap.pipeline_id = p.id)
+		      AND t.type = 'object'
+		      AND json_type(t.value, '$.url') = 'text'
+		      AND json_type(t.value, '$.credential_ref.type') = 'text'
+		      AND TRIM(json_extract(t.value, '$.credential_ref.type')) <> ''
+		),
+		resolved AS (
+		    SELECT s.*, (
+		        SELECT c.id FROM credentials c
+		        WHERE c.workspace_id = s.workspace_id
+		          AND CASE WHEN LOWER(SUBSTR(s.ref, 1, 5)) = 'name.' AND LENGTH(TRIM(SUBSTR(s.ref, 6))) > 0
+		                   THEN c.name = TRIM(SUBSTR(s.ref, 6))
+		                   ELSE UPPER(c.type) = UPPER(s.ref) END
+		          AND UPPER(COALESCE(c.provider, '')) NOT IN ('AWS_BEDROCK', 'OPENAI_COMPAT')
+		          AND c.status = 'ACTIVE' AND c.deleted_at IS NULL
+		          AND (
+		            EXISTS (SELECT 1 FROM credential_crews cc
+		                    JOIN crews cr ON cr.id = cc.crew_id AND cr.workspace_id = c.workspace_id AND cr.deleted_at IS NULL
+		                    WHERE cc.credential_id = c.id AND cc.crew_id = s.author_crew_id)
+		            OR (c.scope = 'WORKSPACE' AND COALESCE(c.crew_id, '') = ''
+		                AND NOT EXISTS (SELECT 1 FROM credential_crews cc WHERE cc.credential_id = c.id))
+		          )
+		        ORDER BY EXISTS (SELECT 1 FROM credential_crews cc
+		                         JOIN crews cr ON cr.id = cc.crew_id AND cr.workspace_id = c.workspace_id AND cr.deleted_at IS NULL
+		                         WHERE cc.credential_id = c.id AND cc.crew_id = s.author_crew_id) DESC,
+		                 c.created_at DESC, c.id
+		        LIMIT 1
+		    ) AS credential_id
+		    FROM steps s
+		)
+		INSERT OR IGNORE INTO routine_http_credential_approvals
+		    (pipeline_id, workspace_id, credential_id, credential_type, url_template, inject_as, header_name, query_name,
+		     step_id, definition_hash, approved_by, approved_at)
+		SELECT pipeline_id, workspace_id, credential_id, LOWER(ref), url_template, inject_as, header_name, query_name,
+		       NULL, definition_hash, author_id, datetime('now')
+		FROM resolved
+		WHERE credential_id IS NOT NULL`,
+	)
+}
