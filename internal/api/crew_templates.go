@@ -351,8 +351,8 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 			}
 		}
 		if _, err := db.ExecContext(ctx, `
-			INSERT OR IGNORE INTO agent_credentials (agent_id, credential_id, env_var_name, created_at)
-			VALUES (?, ?, ?, ?)`, agentID, credID, slot, now); err != nil {
+			INSERT OR IGNORE INTO agent_credentials (id, agent_id, credential_id, env_var_name, created_at)
+			VALUES (?, ?, ?, ?, ?)`, generateCUID(), agentID, credID, slot, now); err != nil {
 			if logger != nil {
 				logger.Warn("autoAssignCredentials: insert failed",
 					"workspace_id", wsID, "agent_id", agentID,

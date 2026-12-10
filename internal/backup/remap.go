@@ -614,6 +614,7 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 	}
 	remapDocumentCreationRuns(dump)
 	remapChatEntityHistory(dump, idMap)
+	remapChatAttachmentKeys(dump, idMap)
 	if err := remapChatProposals(dump, idMap); err != nil {
 		return err
 	}
