@@ -13,6 +13,8 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"io"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -22,6 +24,7 @@ import (
 var chatOutputFiles = map[string]string{
 	"alice/attachments/chat-files/att-cur/report.xlsx": "quarterly numbers\n",
 	"alice/attachments/chat-files/notes.txt":           "older upload without an id folder\n",
+	"alice/attachments/chat-files/att-moved/moved.txt": "moved to the blob store, old copy kept\n",
 }
 
 // outputOps serves a crew's /output tree with the chat attachment files and
@@ -96,12 +99,30 @@ func TestE2E_ForkedRestoreMovesOutputChatAttachmentsToTheirNewIDs(t *testing.T) 
 		}
 	}
 
+	// Moved by the administrator migration: the row is a blob, and the old
+	// copy is still in the agent's tree.
+	movedBody := chatOutputFiles["alice/attachments/chat-files/att-moved/moved.txt"]
+	movedSum := digest(movedBody)
+	if _, err := db.Exec(`INSERT INTO attachments(id,workspace_id,owner_type,chat_id,filename,content_type,size_bytes,sha256,storage,storage_key,legacy_output_key,state)
+		VALUES('att-moved',?,'chat','chat-files','moved.txt','text/plain',?,?,'blob',?,'c_alpha/alice/attachments/chat-files/att-moved/moved.txt','stored')`,
+		ws, len(movedBody), movedSum, "attachments/"+ws+"/"+movedSum[:2]+"/"+movedSum); err != nil {
+		t.Fatalf("seed moved attachment: %v", err)
+	}
+	blobRoot := t.TempDir()
+	blobDir := filepath.Join(blobRoot, "attachments", ws, movedSum[:2])
+	if err := os.MkdirAll(blobDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(blobDir, movedSum), []byte(movedBody), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
 	containerFor := func(id, slug string) string { return "crewship-team-" + slug + "-" + id }
 	const passphrase = "dr-chat-attachment-paths"
 	actor := backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"}
 	created, err := backup.CreateBackup(ctx, db, backup.CreateOptions{
 		Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor,
-		Passphrase: passphrase, CrewContainerName: containerFor, DockerOps: &outputOps{},
+		Passphrase: passphrase, CrewContainerName: containerFor, DockerOps: &outputOps{}, AttachmentRoot: blobRoot,
 	})
 	if err != nil {
 		t.Fatalf("CreateBackup: %v", err)
@@ -112,7 +133,7 @@ func TestE2E_ForkedRestoreMovesOutputChatAttachmentsToTheirNewIDs(t *testing.T) 
 
 	fork, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
 		Path: created.Path, Passphrase: passphrase, AsWorkspace: "files-copy", Actor: actor,
-		DockerOps: &outputOps{}, ContainerFor: containerFor,
+		DockerOps: &outputOps{}, ContainerFor: containerFor, AttachmentRoot: blobRoot,
 	})
 	if err != nil {
 		t.Fatalf("forked restore: %v", err)
@@ -179,8 +200,20 @@ func TestE2E_ForkedRestoreMovesOutputChatAttachmentsToTheirNewIDs(t *testing.T) 
 			t.Errorf("%s landed with different bytes", file)
 		}
 	}
+	// The moved row's old copy lands where its rewritten legacy key points, so
+	// deleting the attachment in the copy finds the file.
+	var movedLegacy string
+	if err := db.QueryRow(`SELECT COALESCE(legacy_output_key,'') FROM attachments WHERE id=?`, ids["moved.txt"]).Scan(&movedLegacy); err != nil {
+		t.Fatal(err)
+	}
+	if want := crewID + "/alice/attachments/" + chatID + "/" + ids["moved.txt"] + "/moved.txt"; movedLegacy != want {
+		t.Errorf("moved row legacy key %q, want %q", movedLegacy, want)
+	}
+	if got := landed[strings.TrimPrefix(movedLegacy, crewID+"/")]; got != movedBody {
+		t.Errorf("the moved row's old copy did not land at %s; landed %v", movedLegacy, landed)
+	}
 	for rel := range landed {
-		if strings.Contains(rel, "chat-files") || strings.Contains(rel, "att-cur") {
+		if strings.Contains(rel, "chat-files") || strings.Contains(rel, "att-cur") || strings.Contains(rel, "att-moved") {
 			t.Errorf("an entry kept the bundle's ids: %s", rel)
 		}
 	}

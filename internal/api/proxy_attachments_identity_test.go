@@ -74,6 +74,12 @@ func (s *fakeCrewFileStore) handler() http.Handler {
 			s.mu.Unlock()
 			writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
 		case r.Method == http.MethodDelete && strings.HasSuffix(r.URL.Path, "/files/delete"):
+			// Like the real route, a crew's delete takes only keys of that crew.
+			crew := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/crews/"), "/files/delete")
+			if !strings.HasPrefix(p, crew+"/") {
+				writeJSON(w, http.StatusBadRequest, map[string]string{"error": "invalid path"})
+				return
+			}
 			s.mu.Lock()
 			status, errBody := s.deleteStatus, s.deleteBody
 			// Recorded whatever the answer is, so a test can tell a removal

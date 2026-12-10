@@ -19,6 +19,11 @@ package backup
 // restore provenance (RestoreOriginCrew.AttachmentPaths), because the resume
 // is a later request that applies no database rows and could not otherwise
 // pair a bundle id with the id the fork gave it.
+//
+// A row the administrator migration moved to the blob store still has its
+// old copy in /output, named by legacy_output_key. The /output section
+// carries that copy too, so its key and its place are rewritten the same way;
+// otherwise deleting the attachment in the restored copy would miss the file.
 
 import (
 	"archive/tar"
@@ -41,8 +46,18 @@ func (p *ChatAttachmentPaths) empty() bool {
 
 const chatAttachmentStorageOutput = "output"
 
-// remapChatAttachmentKeys rewrites the storage_key of every output-stored
-// chat attachment row to the ids RemapIDs gave its crew, chat and row, and
+// chatAttachmentOutputKeyColumn names the column that holds a chat
+// attachment row's place in the /output tree: storage_key for an
+// output-stored row, legacy_output_key for a row moved to the blob store.
+func chatAttachmentOutputKeyColumn(row map[string]any) string {
+	if storage, ok := row["storage"].(string); ok && storage != "" && storage != chatAttachmentStorageOutput {
+		return "legacy_output_key"
+	}
+	return "storage_key"
+}
+
+// remapChatAttachmentKeys rewrites the /output key of every chat attachment
+// row that has one (chatAttachmentOutputKeyColumn) to the ids RemapIDs gave its crew, chat and row, and
 // records the directory renames per restored crew id. A key that does not
 // have one of the two supported shapes, or does not name the row's own chat
 // and attachment under the crew of that chat's agent, is left as it was: it
@@ -65,13 +80,12 @@ func remapChatAttachmentKeys(dump *DBDump, idMap map[string]map[string]string) {
 		chatCrew[rowString(c, "id")] = agentCrew[rowString(c, "agent_id")]
 	}
 	for _, row := range rows {
-		if !isChatAttachmentRow(row) {
+		if owner, _ := row["owner_type"].(string); owner != attachmentOwnerChat {
 			continue
 		}
-		if storage, ok := row["storage"].(string); ok && storage != "" && storage != chatAttachmentStorageOutput {
-			continue
-		}
-		key := rowString(row, "storage_key")
+		column := chatAttachmentOutputKeyColumn(row)
+		moved := column == "legacy_output_key"
+		key := rowString(row, column)
 		if !validChatAttachmentKey(key) {
 			continue
 		}
@@ -82,7 +96,17 @@ func remapChatAttachmentKeys(dump *DBDump, idMap map[string]map[string]string) {
 		newCrew := idMap["crews"][segs[0]]
 		newChat := rowString(row, "chat_id")
 		newID := rowString(row, "id")
-		if newCrew == "" || newChat == "" || newID == "" || oldChat[newChat] != segs[3] || chatCrew[newChat] != newCrew {
+		if newCrew == "" || newChat == "" || newID == "" || oldChat[newChat] != segs[3] {
+			// A moved row whose old copy belongs to a crew outside this
+			// restore has no copy here.
+			if moved && newCrew == "" {
+				row[column] = nil
+			}
+			continue
+		}
+		// The agent may have changed crews since its attachment moved; the
+		// old copy stays in the crew the migration verified it in.
+		if !moved && chatCrew[newChat] != newCrew {
 			continue
 		}
 		if len(segs) == 6 && oldAttachment[newID] != segs[4] {
@@ -102,7 +126,7 @@ func remapChatAttachmentKeys(dump *DBDump, idMap map[string]map[string]string) {
 			paths.Attachments[segs[4]] = newID
 			segs[4] = newID
 		}
-		row["storage_key"] = strings.Join(segs, "/")
+		row[column] = strings.Join(segs, "/")
 	}
 }
 
