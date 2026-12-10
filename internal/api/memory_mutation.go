@@ -61,6 +61,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -763,7 +764,13 @@ var errMemoryRunNotCurrent = errors.New("memory mutation refused: run is not the
 //   - the attempt's generation is the item's CURRENT generation, and equals the
 //     one the caller declared. generation is bumped on every claim, so a worker
 //     that lost its lease carries a stale term and is refused here rather than
-//     overwriting the attempt that replaced it (I5).
+//     overwriting the attempt that replaced it (I5);
+//   - the attempt's lease has not expired (INV-6). An expired attempt keeps
+//     its generation until recovery ends it, so the generation alone would
+//     still let a worker whose lease lapsed publish memory.
+//
+// Mutate calls it twice: as the permission check and again right before the
+// publication rename, so authority lost in between publishes nothing.
 //
 // It queries work_items / work_attempts directly rather than through
 // work.Store: internal/memory must not import internal/work (hence the
@@ -779,14 +786,15 @@ func (h *MemoryMutationHandler) authorizeRun(wsID, agentID, runID string, genera
 			itemGeneration int64
 			attemptGen     int64
 			endedAt        sql.NullString
+			leaseExpiresAt string
 		)
 		err := h.db.QueryRowContext(ctx, `
 			SELECT wi.workspace_id, wi.agent_id, wi.state, wi.generation,
-			       wa.generation, wa.ended_at
+			       wa.generation, wa.ended_at, wa.lease_expires_at
 			  FROM work_attempts wa
 			  JOIN work_items wi ON wi.id = wa.work_id
 			 WHERE wa.run_id = ?`, runID).
-			Scan(&itemWorkspace, &itemAgent, &itemState, &itemGeneration, &attemptGen, &endedAt)
+			Scan(&itemWorkspace, &itemAgent, &itemState, &itemGeneration, &attemptGen, &endedAt, &leaseExpiresAt)
 		if errors.Is(err, sql.ErrNoRows) {
 			return fmt.Errorf("%w: run %q is not in the work ledger", errMemoryRunNotCurrent, runID)
 		}
@@ -811,6 +819,14 @@ func (h *MemoryMutationHandler) authorizeRun(wsID, agentID, runID string, genera
 		if generation != itemGeneration {
 			return fmt.Errorf("%w: request declared generation %d but the live term is %d",
 				errMemoryRunNotCurrent, generation, itemGeneration)
+		}
+		expires, perr := time.Parse(time.RFC3339Nano, leaseExpiresAt)
+		if perr != nil {
+			// An unreadable lease is not a valid one.
+			return fmt.Errorf("%w: attempt %q has an unreadable lease %q", errMemoryRunNotCurrent, runID, leaseExpiresAt)
+		}
+		if !time.Now().Before(expires) {
+			return fmt.Errorf("%w: attempt %q lease expired at %s", errMemoryRunNotCurrent, runID, leaseExpiresAt)
 		}
 		scoped, err := artifactScopedRun(ctx, h.db, runID)
 		if err != nil {

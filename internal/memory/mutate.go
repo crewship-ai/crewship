@@ -734,6 +734,22 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 		}
 	}
 
+	// 8a. Publication fence (INV-6). Authority checked in step 1 may have
+	// been lost since: the lease expired or the work was re-claimed under a
+	// newer generation. Check again as the last step before the rename and,
+	// when it is gone, settle the durable intent so recovery never publishes
+	// it on the lost attempt's behalf.
+	if req.Authorize != nil {
+		if err := req.Authorize(ctx); err != nil {
+			if mutationID != "" {
+				if merr := markConflicted(context.WithoutCancel(ctx), db, mutationID); merr != nil {
+					return res, errors.Join(err, merr)
+				}
+			}
+			return res, err
+		}
+	}
+
 	// 8. fsync tempfile, atomic rename, fsync parent dir.
 	if err := file.write(effective); err != nil {
 		return res, fmt.Errorf("durable write: %w", err)
