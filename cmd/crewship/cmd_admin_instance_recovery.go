@@ -20,12 +20,14 @@ package main
 import (
 	"errors"
 	"fmt"
-	"os"
 	"strings"
 	"text/tabwriter"
 	"time"
 
 	"github.com/spf13/cobra"
+
+	"github.com/crewship-ai/crewship/internal/backup/convert"
+	"github.com/crewship-ai/crewship/internal/cli"
 )
 
 type vaultKeyRow struct {
@@ -120,6 +122,12 @@ type holdResumed struct {
 
 // bundleKeyBody reads --identity / --passphrase-file into the request body.
 // The key goes to the server for this one request and is never stored.
+//
+// The identity file is parsed here and only the identity lines are sent:
+// comments, public-key notes and anything else in the file stay on this
+// machine. Before a key leaves, the same transport pre-flight `backup
+// restore` runs is applied: a broken --server is refused and plaintext HTTP
+// to a non-loopback host is warned about.
 func bundleKeyBody(cmd *cobra.Command, body map[string]any) error {
 	identity, _ := cmd.Flags().GetString("identity")
 	passFile, _ := cmd.Flags().GetString("passphrase-file")
@@ -127,11 +135,11 @@ func bundleKeyBody(cmd *cobra.Command, body map[string]any) error {
 		return errors.New("supply only one of --identity or --passphrase-file")
 	}
 	if identity != "" {
-		data, err := os.ReadFile(identity)
+		lines, err := readIdentityLines(identity)
 		if err != nil {
-			return fmt.Errorf("read identity file: %w", err)
+			return err
 		}
-		body["identity"] = string(data)
+		body["identity"] = lines
 	}
 	if passFile != "" {
 		p, err := readPassphrase(passFile, false)
@@ -140,7 +148,33 @@ func bundleKeyBody(cmd *cobra.Command, body map[string]any) error {
 		}
 		body["passphrase"] = p
 	}
+	if body["identity"] != nil || body["passphrase"] != nil {
+		if err := preflightServerURL(cmd.ErrOrStderr(), cli.EffectiveServer(flagServer, flagProfile, cliCfg)); err != nil {
+			return err
+		}
+	}
 	return nil
+}
+
+// readIdentityLines parses an age identity file and returns just its
+// identities, one per line, in the form the server parses.
+func readIdentityLines(file string) (string, error) {
+	ids, err := convert.ParseIdentityFile(file)
+	if err != nil {
+		return "", fmt.Errorf("--identity: %w", err)
+	}
+	lines := make([]string, 0, len(ids))
+	for _, id := range ids {
+		s, ok := id.(fmt.Stringer)
+		if !ok {
+			return "", fmt.Errorf("--identity: %s holds an identity of type %T that cannot be sent to the server", file, id)
+		}
+		lines = append(lines, s.String())
+	}
+	if len(lines) == 0 {
+		return "", fmt.Errorf("--identity: %s holds no age identity (AGE-SECRET-KEY-1…)", file)
+	}
+	return strings.Join(lines, "\n") + "\n", nil
 }
 
 var adminInstanceBackupsVaultKeysCmd = &cobra.Command{
@@ -292,7 +326,7 @@ restore applies.`,
 		if err := postJSON(client.WithTimeout(timeout), "/api/v1/admin/instance/backups/restore/checks", body, &out); err != nil {
 			return err
 		}
-		return resolvedFormatter(cmd).AutoHuman(out, func() {
+		if err := resolvedFormatter(cmd).AutoHuman(out, func() {
 			w := cmd.OutOrStdout()
 			mark := func(ok bool) string {
 				if ok {
@@ -320,8 +354,35 @@ restore applies.`,
 				fmt.Fprintf(w, "     not carried over for safety: %s\n", x)
 			}
 			fmt.Fprintf(w, "%s conflicts  %s\n", mark(out.Conflicts.OK), out.Conflicts.Detail)
-		})
+		}); err != nil {
+			return err
+		}
+		// A pre-restore gate (`restore-checks … && restore …`) must stop
+		// when a check fails, as `check` does. Runtime warnings and unsafe
+		// settings are reported, not failures.
+		if failed := out.failedChecks(); len(failed) > 0 {
+			return fmt.Errorf("restore checks failed: %s", strings.Join(failed, ", "))
+		}
+		return nil
 	},
+}
+
+// failedChecks names the checks that did not pass, in display order.
+func (v restoreChecksView) failedChecks() []string {
+	var failed []string
+	if !v.Space.OK {
+		failed = append(failed, "space")
+	}
+	if !v.Format.OK {
+		failed = append(failed, "format")
+	}
+	if !v.Runtime.OK {
+		failed = append(failed, "runtime")
+	}
+	if !v.Conflicts.OK {
+		failed = append(failed, "conflicts")
+	}
+	return failed
 }
 
 var adminInstanceBackupsDrillsCmd = &cobra.Command{
