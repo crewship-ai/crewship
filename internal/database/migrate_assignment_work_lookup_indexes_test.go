@@ -1,7 +1,11 @@
 package database
 
 import (
+	"context"
 	"database/sql"
+	"io"
+	"log/slog"
+	"path/filepath"
 	"strings"
 	"testing"
 )
@@ -83,5 +87,69 @@ func TestAssignmentWorkLookupsUseDomainIndex(t *testing.T) {
 				t.Errorf("%s: full scan of work_items per assignment:\n%s", tc.name, plan)
 			}
 		}
+	}
+}
+
+// A terminal assignment with no work item can never be projected, so without
+// the backfill it would stay in idx_assignments_work_unprojected and every
+// projection flush would walk it. The backfill stamps exactly those rows: an
+// assignment whose terminal work still waits for projection, and one that is
+// still running, keep their NULL.
+func TestAssignmentProjectedBackfillStampsOnlyUnownedTerminalRows(t *testing.T) {
+	db, err := Open(filepath.Join(t.TempDir(), "unprojected.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { db.Close() })
+	ctx := context.Background()
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	if err := MigrateBefore(ctx, db.DB, logger, "assignment_work_unprojected_index"); err != nil {
+		t.Fatal(err)
+	}
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// One connection, so foreign_keys=OFF holds for every seed statement.
+	for _, stmt := range []string{
+		`PRAGMA foreign_keys=OFF`,
+		`INSERT INTO workspaces (id, name, slug) VALUES ('ws1','Work','work')`,
+		`INSERT INTO assignments (id, workspace_id, chat_id, assigned_by_id, assigned_to_id, task, status) VALUES
+ ('legacy_done','ws1','c','g','g','t','COMPLETED'),
+ ('legacy_failed','ws1','c','g','g','t','FAILED'),
+ ('cancelled_queued','ws1','c','g','g','t','CANCELLED'),
+ ('owned_done','ws1','c','g','g','t','COMPLETED'),
+ ('other_ws_owner','ws1','c','g','g','t','COMPLETED'),
+ ('running','ws1','c','g','g','t','RUNNING')`,
+		`INSERT INTO work_items (id, workspace_id, source, domain_kind, domain_id, state, eligible_at, created_at, updated_at) VALUES
+ ('w1','ws1','assignment','assignment','owned_done','succeeded','2026-01-01','2026-01-01','2026-01-01'),
+ ('w2','ws2','assignment','assignment','other_ws_owner','succeeded','2026-01-01','2026-01-01','2026-01-01')`,
+		`PRAGMA foreign_keys=ON`,
+	} {
+		if _, err := conn.ExecContext(ctx, stmt); err != nil {
+			t.Fatalf("seed: %v\n%s", err, stmt)
+		}
+	}
+	if err := conn.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if err := Migrate(ctx, db.DB, logger); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := db.Query(`SELECT id FROM assignments WHERE work_projected_at IS NULL ORDER BY id`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	var left []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			t.Fatal(err)
+		}
+		left = append(left, id)
+	}
+	if strings.Join(left, ",") != "owned_done,running" {
+		t.Fatalf("unprojected after the upgrade = %v, want [owned_done running]", left)
 	}
 }
