@@ -625,7 +625,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 
 	spans.Mark("run_state")
-	if err := o.assembleSystemPrompt(ctx, &req); err != nil {
+	prompt := &promptTimings{}
+	if err := o.assembleSystemPrompt(withPromptTimings(ctx, prompt), &req); err != nil {
 		if req.managedLaunch != nil {
 			o.failRun(ctx, req, runState.ID, "error")
 		}
@@ -808,7 +809,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// and the sanitised argv keeps the flags and the command shape an operator
 	// is actually reading it for.
 	spans.Mark("exec_setup")
-	spans.Log(o.loggerForRun(req), "agent launch timings", "agent_id", req.AgentID, "container_id", cIDShort)
+	spans.Log(o.loggerForRun(req), "agent launch timings", append([]any{"agent_id", req.AgentID, "run_id", req.RunID, "container_id", cIDShort}, prompt.attrs()...)...)
 	o.loggerForRun(req).Info("exec agent", "agent_id", req.AgentID, "container_id", cIDShort, "cmd", journalCmd.argv)
 
 	// Crow's Nest: emit the command start so the live terminal UI can
@@ -1641,7 +1642,9 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	var contextReport *ContextReport
 	if o.convStore != nil && req.ChatID != "" && !req.SkipConvHistory {
+		historyStart := time.Now()
 		history, compaction := o.buildConversationContextWithStats(ctx, req.ChatID, convTokenBudget)
+		promptTimingsFrom(ctx).historyDone(historyStart, compaction.SummarizeTime)
 		o.emitCompactionEvent(ctx, *req, compaction)
 		if history != "" {
 			volatile.WriteString(history)
@@ -1692,6 +1695,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	// service never blocks a run. Budget is 2 KB of the 8 KB headroom
 	// reserved in promptBuf.Grow above.
 	if recaller := o.getEpisodicRecall(); recaller != nil && req.UserMessage != "" && !req.strictContentPrivacy && !req.withoutMemory {
+		recallStart := time.Now()
 		recallCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		rendered, err := recaller.Recall(recallCtx, EpisodicRecallInput{
 			WorkspaceID: req.WorkspaceID,
@@ -1702,6 +1706,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 			MaxChars:    2000,
 		})
 		cancel()
+		promptTimingsFrom(ctx).recallDone(recallStart)
 		if err != nil {
 			// "Ollama unreachable" is the common dev-mode case (no embedder
 			// running). It's expected, not a bug, but with N parallel agent

@@ -1,7 +1,10 @@
 package chatbridge
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
+	"log/slog"
 	"strings"
 	"sync"
 	"testing"
@@ -92,4 +95,32 @@ func TestReplyIsSavedAndDoneSentWhileInventoryHangs(t *testing.T) {
 	case <-time.After(10 * time.Second):
 		t.Fatal("the inventory was lost")
 	}
+}
+
+func TestReplyTimingsAreLoggedWithoutContent(t *testing.T) {
+	var logs bytes.Buffer
+	b := testBridgeWithContainer(t, &capResolver{info: baseInfo()}, &scriptedContainer{agentOutput: claudeSuccessOutput(1)})
+	b.logger = slog.New(slog.NewJSONHandler(&logs, nil))
+	if err := b.HandleChatMessage(context.Background(), "user-1", "sess-timings", "hello", func(ws.ChatEvent) {}); err != nil {
+		t.Fatal(err)
+	}
+	for line := range strings.Lines(logs.String()) {
+		if !strings.Contains(line, `"chat reply timings"`) {
+			continue
+		}
+		var got map[string]any
+		if err := json.Unmarshal([]byte(line), &got); err != nil {
+			t.Fatal(err)
+		}
+		for _, key := range []string{"run_id", "agent_id", "run_end_ms", "save_ms", "last_text_to_saved_ms"} {
+			if _, ok := got[key]; !ok {
+				t.Errorf("%s missing in %s", key, line)
+			}
+		}
+		if strings.Contains(line, "Hello") {
+			t.Errorf("reply text in the log: %s", line)
+		}
+		return
+	}
+	t.Fatal("no chat reply timings logged")
 }

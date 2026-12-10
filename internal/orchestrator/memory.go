@@ -1179,6 +1179,7 @@ func (o *Orchestrator) execExitStatus(ctx context.Context, execID, what string) 
 // Entry names are returned raw; callers must validate them before using
 // them to build a path (see parseDailyLogName).
 func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir string) ([]string, error) {
+	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
 		Cmd:         []string{"ls", "-1", dir},
@@ -1225,6 +1226,7 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 // Returns the file content as a string, or empty string + error if the file
 // doesn't exist or can't be read.
 func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, filePath string) (string, error) {
+	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
 		Cmd:         []string{"cat", filePath},

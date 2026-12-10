@@ -56,8 +56,9 @@ const (
 	// history overflows the context budget and the orchestrator either
 	// summarizes the overflow into a compaction block or (no summarizer
 	// wired / summarize failed) drops it by truncation. Payload carries
-	// session_id, overflow_messages, summarized (bool), summary_bytes —
-	// the audit trail for "what fell out of the window this turn".
+	// session_id, overflow_messages, summarized (bool), summary_bytes and,
+	// when the summarizer was called, summarize_ms (the turn's wait) — the
+	// audit trail for "what fell out of the window this turn".
 	EntryConversationCompacted EntryType = "conversation.compacted"
 
 	// Mission / task

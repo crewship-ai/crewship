@@ -1833,6 +1833,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	turnCounts := &turnStepCounter{}
 	contextCompacted := false
+	var lastTextAt time.Time
 	handler := func(event orchestrator.AgentEvent) {
 		// B5/V14: what the runtime reports the model read replaces nothing in
 		// the estimate; it rides beside it on the context report.
@@ -1869,6 +1870,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// run row — so this makes the live badge agree with the record instead
 		// of disagreeing with it.
 		turnCounts.observe(event)
+		if event.Type == "text" {
+			lastTextAt = time.Now()
+		}
 		if event.Type == "result" {
 			if meta, ok := event.Metadata.(map[string]interface{}); ok {
 				if resolved := acc.ResolvedModel(); resolved != "" {
@@ -2018,6 +2022,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	} else {
 		runErr = b.orch.RunAgent(runCtx, req, handler)
 	}
+	runReturnedAt := time.Now()
 	chatWork.Stop()
 	// Settlement keeps the turn's own context. Only a work-item stop that was
 	// delivered before the run returned, and that the run reported, makes
@@ -2352,6 +2357,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		_ = updateRun(ctx, runID, "FAILED", nil, &msg, terminalRunMeta(startedAt, acc, map[string]any{"reason": "run_record_incomplete"}))
 		streamFn(ws.ChatEvent{Type: "error", Content: msg})
 		return orchestrator.ErrRunOutputIncomplete
+	}
+	if !lastTextAt.IsZero() {
+		savedAt := time.Now()
+		b.logger.Info("chat reply timings", "agent_id", info.AgentID, "run_id", runID,
+			"run_end_ms", runReturnedAt.Sub(lastTextAt).Milliseconds(),
+			"save_ms", savedAt.Sub(runReturnedAt).Milliseconds(),
+			"last_text_to_saved_ms", savedAt.Sub(lastTextAt).Milliseconds())
 	}
 	if err := updateRun(ctx, runID, "COMPLETED", &exitCode, nil, completedMeta); err != nil {
 		b.logger.Warn("failed to update run status", "run_id", runID, "error", err)
