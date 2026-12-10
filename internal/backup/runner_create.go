@@ -550,6 +550,13 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 			slog.Warn("backup: memory_versions rows reference blobs missing on disk",
 				"count", len(memoryBlobsResult.Missing), "workspace_id", target.ID)
 		}
+		if memoryBlobsResult.ReferenceOnly > 0 {
+			// Persona history rows point at the live PERSONA.md and never
+			// had a version-store object. They are not a gap, so they stay
+			// out of MemoryBlobsMissing and the Incomplete list.
+			slog.Debug("backup: persona versions carried as references without content",
+				"count", memoryBlobsResult.ReferenceOnly, "workspace_id", target.ID)
+		}
 	}
 	// 5e. Attachment blobs referenced by the dump's attachments rows —
 	// same ordering constraint as 5d. See attachmentblobs.go.
