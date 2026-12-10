@@ -10,7 +10,8 @@ import (
 
 // revocationTombstoneTables are the tables whose deleted row is a revocation:
 // a leaked webhook token, a deleted credential, a withdrawn invitation or
-// public link, a closed port exposure, a withdrawn trust grant. A restore
+// public link, a closed port exposure, a withdrawn trust grant, a deleted
+// outbound notification channel (its endpoint and secret). A restore
 // re-asserts the bundle's truth for user data and purges a colliding target
 // tombstone (purgeTombstonesTx), but for these tables that would bring the
 // revoked capability back live. Their target tombstones are kept and the
@@ -28,6 +29,7 @@ var revocationTombstoneTables = map[string]bool{
 	"page_webhooks":          true,
 	"port_exposures":         true,
 	"waitpoint_trust_grants": true,
+	"notification_channels":  true,
 }
 
 // countTargetTombstonesTx counts target rows of table that are soft-deleted
