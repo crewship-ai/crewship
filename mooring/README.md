@@ -1,12 +1,18 @@
 # Mooring Rust workspace
 
 Application-independent collaboration code. Crewship runs it only behind the
-default-off `CREWSHIP_MOORING_ENABLED` session profile: a release build embeds the
-`mooring-collab` runtime (`scripts/build-mooring-runtime.py`,
-`internal/mooringassets`) which `internal/server/mooring.go` verifies and unpacks; the API starts one
-process per collaboration session.
-Ordinary Go builds embed only an unavailable marker, and with the flag off no Rust
-service starts. Native Word/Sheet (`crewship craft`, `internal/api/craft_native_*`)
+default-off `CREWSHIP_MOORING_ENABLED` session profile.
+
+**Status: not shipped.** No release workflow builds the `mooring-collab` runtime.
+The published v0.1.0-rc.4 archive for Linux amd64 embeds only the unavailable
+marker, like every ordinary Go build, and a server built that way refuses to start
+with the flag on. CI builds the runtime from source and runs the integration cases
+(`mooring-actual`), but the profile has not been accepted in the product.
+
+A build that runs `scripts/build-mooring-runtime.py` first embeds the runtime
+through `internal/mooringassets`; `internal/server/mooring.go` verifies and unpacks
+it, and the API starts one process per collaboration session. With the flag off no
+Rust service starts. Native Word/Sheet (`crewship craft`, `internal/api/craft_native_*`)
 and the GridCraft workbook have their own contracts and do not start this runtime.
 The Go host remains the authority for permissions, fencing, durable writes and
 receipts. Draining a Rust batch never means the changes have been saved.

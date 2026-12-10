@@ -11,7 +11,9 @@ native GridCraft adapter. All of these commands are off by default:
 `CREWSHIP_GRIDCRAFT_ENABLED=true` and an operator-qualified GridCraft engine; `session`, `command-session`, `connect`,
 `task` and `provenance` need `CREWSHIP_MOORING_ENABLED=true`, and `command-session` also
 `CREWSHIP_MOORING_COMMANDS_ENABLED=true` (see the
-[session transport](/specs/mooring-session-transport)). Native Word and Sheet
+[session transport](/specs/mooring-session-transport)). Published releases do not
+include the Mooring runtime, so the commands that need `CREWSHIP_MOORING_ENABLED`
+work only with a server built with it. Native Word and Sheet
 Pages are not Mooring application documents; use [`crewship craft`](/cli/craft).
 
 ## crewship mooring apps
