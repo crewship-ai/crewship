@@ -1071,26 +1071,23 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// Bundles from rc.4 and earlier recorded persona history references as
 	// memory_blob_missing gaps. Recount from the dump and the blobs the
 	// bundle carries, by today's create rule, before anything classifies the
-	// restore (see reconcileDumpMemoryGaps).
-	manifestIncomplete := manifest.Contents.Incomplete
-	if !opts.FilesOnly {
-		items, personaRefs, err := reconcileDumpMemoryGaps(ctx, manifest.Contents.Incomplete, extracted)
-		if err != nil {
-			return nil, err
-		}
-		manifestIncomplete = items
-		if personaRefs > 0 {
-			note := personaReferenceNote(personaRefs)
-			slog.Info("backup restore: " + note)
-			if opts.Logger != nil {
-				opts.Logger("note: " + note)
-			}
+	// restore (see reconcileDumpMemoryGaps). A FilesOnly resume classifies
+	// with the same list, so it is recounted there too.
+	recordedIncomplete, personaRefs, err := reconcileDumpMemoryGaps(ctx, manifest.Contents.Incomplete, extracted)
+	if err != nil {
+		return nil, err
+	}
+	if personaRefs > 0 {
+		note := personaReferenceNote(personaRefs)
+		slog.Info("backup restore: " + note)
+		if opts.Logger != nil {
+			opts.Logger("note: " + note)
 		}
 	}
 	// restoreIncomplete is the report's list of gaps: what the manifest
 	// already recorded, plus what this restore found.
 	restoreIncomplete := func() []IncompleteItem {
-		out := append([]IncompleteItem(nil), manifestIncomplete...)
+		out := append([]IncompleteItem(nil), recordedIncomplete...)
 		if missing := missingAgentTranscripts(extracted.DBDump); missing > 0 {
 			known := false
 			for _, item := range out {
