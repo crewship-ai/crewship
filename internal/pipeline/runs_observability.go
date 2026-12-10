@@ -10,6 +10,7 @@ import (
 	"fmt"
 	"regexp"
 	"strings"
+	"time"
 )
 
 // MaxRunMetadataBytes caps a run's metadata_json so repeated appends
@@ -154,8 +155,8 @@ func (s *RunStore) UpdateMetadata(ctx context.Context, workspaceID, runID string
 		return nil, fmt.Errorf("run metadata would exceed %d bytes (%d) — prune before appending", MaxRunMetadataBytes, len(out))
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE pipeline_runs SET metadata_json = ?, updated_at = datetime('now','subsec') WHERE id = ? AND workspace_id = ?`,
-		string(out), runID, workspaceID); err != nil {
+		`UPDATE pipeline_runs SET metadata_json = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`,
+		string(out), formatRFC3339(time.Now()), runID, workspaceID); err != nil {
 		return nil, err
 	}
 	if err := tx.Commit(); err != nil {

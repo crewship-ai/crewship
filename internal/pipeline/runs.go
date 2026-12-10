@@ -360,8 +360,8 @@ INSERT INTO pipeline_runs (
 func (s *RunStore) MarkRunning(ctx context.Context, runID, stepID string) error {
 	_, err := s.db.ExecContext(ctx, `
 UPDATE pipeline_runs
-SET status = 'running', current_step_id = ?, updated_at = datetime('now','subsec')
-WHERE id = ? AND status IN ('queued','running','waiting')`, stepID, runID)
+SET status = 'running', current_step_id = ?, updated_at = ?
+WHERE id = ? AND status IN ('queued','running','waiting')`, stepID, formatRFC3339(time.Now()), runID)
 	return err
 }
 
@@ -372,8 +372,8 @@ WHERE id = ? AND status IN ('queued','running','waiting')`, stepID, runID)
 func (s *RunStore) MarkWaiting(ctx context.Context, runID, stepID string) error {
 	res, err := s.db.ExecContext(ctx, `
 UPDATE pipeline_runs
-SET status = 'waiting', current_step_id = ?, updated_at = datetime('now','subsec')
-WHERE id = ? AND status IN ('queued','running','waiting')`, stepID, runID)
+SET status = 'waiting', current_step_id = ?, updated_at = ?
+WHERE id = ? AND status IN ('queued','running','waiting')`, stepID, formatRFC3339(time.Now()), runID)
 	if err != nil {
 		return fmt.Errorf("pipeline_runs: mark waiting: %w", err)
 	}
@@ -427,8 +427,8 @@ outcome_evidence_json=COALESCE(excluded.outcome_evidence_json,pipeline_run_step_
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE pipeline_runs
-SET cost_usd = ?, duration_ms = ?, updated_at = datetime('now','subsec')
-WHERE id = ?`, costUSD, durationMs, runID); err != nil {
+SET cost_usd = ?, duration_ms = ?, updated_at = ?
+WHERE id = ?`, costUSD, durationMs, formatRFC3339(time.Now()), runID); err != nil {
 		return fmt.Errorf("pipeline_runs: update cost/duration: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -483,8 +483,8 @@ outcome_evidence_json=COALESCE(excluded.outcome_evidence_json,pipeline_run_step_
 	}
 	if _, err := tx.ExecContext(ctx, `
 UPDATE pipeline_runs
-SET cost_usd = ?, duration_ms = ?, updated_at = datetime('now','subsec')
-WHERE id = ?`, costUSD, durationMs, runID); err != nil {
+SET cost_usd = ?, duration_ms = ?, updated_at = ?
+WHERE id = ?`, costUSD, durationMs, formatRFC3339(time.Now()), runID); err != nil {
 		return fmt.Errorf("pipeline_runs: flush update cost/duration: %w", err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -706,11 +706,11 @@ SET status = ?, output = ?, error_message = ?, failed_at_step = ?,
     error_fingerprint = ?,
     cost_usd = ?, duration_ms = ?, ended_at = ?,
     outcome = ?,
-    updated_at = datetime('now','subsec')
+    updated_at = ?
 WHERE id = ? AND status NOT IN ('completed','failed','cancelled','interrupted','dry_run')`,
 		string(in.Status), nullableStr(in.Output), nullableStr(in.ErrorMessage), nullableStr(in.FailedAtStep),
 		fp,
-		in.CostUSD, in.DurationMs, formatRFC3339(in.EndedAt), outcome, in.RunID)
+		in.CostUSD, in.DurationMs, formatRFC3339(in.EndedAt), outcome, formatRFC3339(time.Now()), in.RunID)
 	if err != nil {
 		return err
 	}
@@ -776,8 +776,8 @@ func (s *RunStore) AppendWarning(ctx context.Context, runID, stage, message stri
 		return fmt.Errorf("pipeline_runs: append warning: marshal: %w", err)
 	}
 	if _, err := tx.ExecContext(ctx,
-		`UPDATE pipeline_runs SET warnings_json = ?, updated_at = datetime('now','subsec') WHERE id = ?`,
-		string(out), runID,
+		`UPDATE pipeline_runs SET warnings_json = ?, updated_at = ? WHERE id = ?`,
+		string(out), formatRFC3339(time.Now()), runID,
 	); err != nil {
 		return fmt.Errorf("pipeline_runs: append warning: write: %w", err)
 	}
@@ -900,14 +900,15 @@ func (s *RunStore) MarkInterrupted(ctx context.Context, runID, reason string) er
 	// than through DeriveOutcome's "no outcome reported" default, which
 	// exists for a run that COMPLETED without saying anything, not one the
 	// server itself declared abandoned.
+	now := formatRFC3339(time.Now())
 	res, err := s.db.ExecContext(ctx, `
 UPDATE pipeline_runs
 SET status = 'interrupted',
-    ended_at = COALESCE(ended_at, datetime('now','subsec')),
+    ended_at = COALESCE(ended_at, ?),
     error_message = ?,
     outcome = COALESCE(outcome, ?),
-    updated_at = datetime('now','subsec')
-WHERE id = ? AND status IN ('queued','running','waiting')`, reason, orchestrator.OutcomeFailed, runID)
+    updated_at = ?
+WHERE id = ? AND status IN ('queued','running','waiting')`, now, reason, orchestrator.OutcomeFailed, now, runID)
 	if err != nil {
 		return fmt.Errorf("pipeline_runs: mark interrupted: %w", err)
 	}
@@ -958,14 +959,15 @@ func (s *RunStore) RecoverInterruptedAtBoot(ctx context.Context) (int, error) {
 		}
 	}
 
+	now := formatRFC3339(time.Now())
 	res, err := s.db.ExecContext(ctx, `
 UPDATE pipeline_runs
 SET status = 'interrupted',
-    ended_at = COALESCE(ended_at, datetime('now','subsec')),
+    ended_at = COALESCE(ended_at, ?),
     error_message = COALESCE(NULLIF(error_message, ''), 'process restarted with run in flight'),
     outcome = COALESCE(outcome, ?),
-    updated_at = datetime('now','subsec')
-WHERE status IN ('queued','running')`, orchestrator.OutcomeFailed)
+    updated_at = ?
+WHERE status IN ('queued','running')`, now, orchestrator.OutcomeFailed, now)
 	if err != nil {
 		return 0, fmt.Errorf("pipeline_runs: recover: %w", err)
 	}
@@ -1108,11 +1110,17 @@ func formatRFC3339(t time.Time) string {
 }
 
 // parseRFC3339Opt parses an optional RFC3339Nano string; empty → zero time.
+// It also reads SQLite's datetime('now','subsec') form ("2006-01-02
+// 15:04:05.000", UTC), which older binaries wrote into ended_at and
+// updated_at, so a row the backfill has not reached yet still parses.
 func parseRFC3339Opt(s string) (time.Time, error) {
 	if s == "" {
 		return time.Time{}, nil
 	}
 	if t, err := time.Parse(time.RFC3339Nano, s); err == nil {
+		return t, nil
+	}
+	if t, err := time.ParseInLocation("2006-01-02 15:04:05.999999999", s, time.UTC); err == nil {
 		return t, nil
 	}
 	return time.Parse(time.RFC3339, s)
