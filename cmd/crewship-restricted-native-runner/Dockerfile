@@ -3,8 +3,17 @@
 # and complete modified LGPL source, including the build recipe, in the image.
 ARG BASE=debian@sha256:918311b7b6c4c6f68b232ba516584925f6c78ad82b6fd534b98979df6438e483
 ARG BWRAP_SOURCE=debian@sha256:3783cc01769c7b2b1b83a5c5ad96c815348e28ed7da68e2e3687004faa906251
+# The build toolchain comes from a fixed Debian snapshot, so the compiled bwrap
+# stays byte-identical to the pinned hash below. Live bookworm updates changed
+# it in December 2026. apt still verifies the archive signatures; snapshot Release
+# files are past their Valid-Until date by design.
+ARG BWRAP_SNAPSHOT=20261207T000000Z
 FROM ${BWRAP_SOURCE} AS bubblewrap-package
-RUN sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
+ARG BWRAP_SNAPSHOT
+RUN sed -i -e "s#http://deb.debian.org/debian-security\$#http://snapshot.debian.org/archive/debian-security/${BWRAP_SNAPSHOT}#" \
+           -e "s#http://deb.debian.org/debian\$#http://snapshot.debian.org/archive/debian/${BWRAP_SNAPSHOT}#" \
+           -e '/^URIs:/a Check-Valid-Until: no' /etc/apt/sources.list.d/debian.sources \
+    && sed -i 's/^Types: deb$/Types: deb deb-src/' /etc/apt/sources.list.d/debian.sources \
     && apt-get update \
     && apt-get install -y --no-install-recommends build-essential dpkg-dev \
     && apt-get build-dep -y --no-install-recommends bubblewrap=0.8.0-2+deb12u1
