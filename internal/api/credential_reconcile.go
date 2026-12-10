@@ -156,35 +156,24 @@ func isCodexProviderLogin(credType, provider, mode string) bool {
 // (the file it points at is gone) and rewriting a 0400 file adds shell/portability
 // risk for no security gain. It clears on the next container boot.
 func buildCredRemoveScript(agentSlug, envVar, credType, provider, mode string, fieldKeys []string) string {
-	return credRemoveScript(credSecretPaths(agentSlug, envVar, credType, provider, mode, fieldKeys), sql.NullInt64{})
+	return credRemoveScript(credSecretPaths(agentSlug, envVar, credType, provider, mode, fieldKeys))
 }
 
-// credRemoveScript removes paths and fails if any removal failed. A run writes
-// its /secrets files when it starts, so one written credRunStartMargin after
-// undeliveredSince holds another credential and stays; an older one, or one
-// whose time cannot be read, is removed. Login files in a HOME are rewritten by
-// their CLI, so their time proves nothing and they are always removed.
-func credRemoveScript(paths []string, undeliveredSince sql.NullInt64) string {
+// credRemoveScript removes paths, also when another credential has taken over
+// the slot and the file may already be its own. Nothing on disk proves whose
+// value a file holds (its time does not: a run can write long after it read the
+// credentials), and a removed file comes back with the next run while a kept
+// secret stays readable.
+func credRemoveScript(paths []string) string {
 	if len(paths) == 0 {
 		return ""
 	}
 	quoted := make([]string, len(paths))
-	guard := undeliveredSince.Valid
 	for i, p := range paths {
 		quoted[i] = quoteWithGlob(p)
-		guard = guard && strings.HasPrefix(p, "/secrets/")
 	}
-	list := strings.Join(quoted, " ")
-	if !guard {
-		return "rm -f " + list
-	}
-	return fmt.Sprintf(`(rc=0; for f in %s; do [ "$(stat -c %%Y "$f" 2>/dev/null)" -gt %d ] 2>/dev/null || rm -f "$f" || rc=1; done; exit $rc)`,
-		list, undeliveredSince.Int64+int64(credRunStartMargin/time.Second))
+	return "rm -f " + strings.Join(quoted, " ")
 }
-
-// credRunStartMargin covers a run that read its credentials just before the
-// change and wrote the files after it.
-const credRunStartMargin = 2 * time.Minute
 
 // joinCredRemovals runs every removal and fails if any of them did.
 func joinCredRemovals(lines []string) string {
@@ -281,11 +270,6 @@ type credentialFiles struct {
 
 type credentialFileTarget struct {
 	agentSlug, crewID, crewSlug, envVar, credType, provider, adapter string
-	// undeliveredSince is the Unix second from which no new run gets this
-	// credential in this slot, or NULL: a more specific binding took the slot
-	// over, or the credential stopped being ACTIVE (every status change sets
-	// updated_at; a later write only moves the time towards removal).
-	undeliveredSince sql.NullInt64
 }
 
 // listCredentialFiles reads who holds the credential and which files it has.
@@ -305,20 +289,14 @@ func listCredentialFiles(ctx context.Context, q interface {
 	// fall out below when credSecretPaths returns no paths. Only live agents
 	// in live crews have a running container to reach.
 	rows, err := q.QueryContext(ctx, `
-		SELECT a.slug, cr.id, cr.slug, ac.env_var_name, c.type, c.provider, a.cli_adapter, NULL,
-		  CASE WHEN c.status <> 'ACTIVE' THEN CAST(strftime('%s', c.updated_at) AS INTEGER) END
+		SELECT a.slug, cr.id, cr.slug, ac.env_var_name, c.type, c.provider, a.cli_adapter
 		FROM agent_credentials ac
 		JOIN agents a       ON a.id = ac.agent_id AND a.deleted_at IS NULL
 		JOIN credentials c  ON c.id = ac.credential_id
 		JOIN crews cr       ON cr.id = a.crew_id AND cr.deleted_at IS NULL
 		WHERE ac.credential_id = ? AND c.workspace_id = ?
 		UNION
-		SELECT a.slug, cr.id, cr.slug, b.slot, c.type, c.provider, a.cli_adapter,
-		  (SELECT MIN(CAST(strftime('%s', x.created_at) AS INTEGER)) FROM credential_bindings x
-		    WHERE x.workspace_id = b.workspace_id AND x.slot = b.slot AND x.credential_id <> b.credential_id
-		      AND ((x.scope = 'AGENT' AND x.agent_id = a.id AND b.scope <> 'AGENT')
-		        OR (x.scope = 'CREW' AND x.crew_id = a.crew_id AND b.scope = 'WORKSPACE'))),
-		  CASE WHEN c.status <> 'ACTIVE' THEN CAST(strftime('%s', c.updated_at) AS INTEGER) END
+		SELECT a.slug, cr.id, cr.slug, b.slot, c.type, c.provider, a.cli_adapter
 		FROM credential_bindings b
 		JOIN credentials c ON c.id = b.credential_id
 		JOIN agents a ON a.workspace_id = b.workspace_id AND a.deleted_at IS NULL
@@ -328,8 +306,7 @@ func listCredentialFiles(ctx context.Context, q interface {
 		JOIN crews cr ON cr.id = a.crew_id AND cr.deleted_at IS NULL
 		WHERE b.credential_id = ? AND c.workspace_id = ?
 		UNION
-		SELECT a.slug, cr.id, cr.slug, c.name, c.type, c.provider, a.cli_adapter, NULL,
-		  CASE WHEN c.status <> 'ACTIVE' THEN CAST(strftime('%s', c.updated_at) AS INTEGER) END
+		SELECT a.slug, cr.id, cr.slug, c.name, c.type, c.provider, a.cli_adapter
 		FROM credential_crews cc
 		JOIN credentials c ON c.id = cc.credential_id
 		JOIN agents a ON a.crew_id = cc.crew_id AND a.workspace_id = c.workspace_id AND a.deleted_at IS NULL
@@ -342,12 +319,8 @@ func listCredentialFiles(ctx context.Context, q interface {
 	defer rows.Close()
 	for rows.Next() {
 		var t credentialFileTarget
-		var inactiveSince sql.NullInt64
-		if err := rows.Scan(&t.agentSlug, &t.crewID, &t.crewSlug, &t.envVar, &t.credType, &t.provider, &t.adapter, &t.undeliveredSince, &inactiveSince); err != nil {
+		if err := rows.Scan(&t.agentSlug, &t.crewID, &t.crewSlug, &t.envVar, &t.credType, &t.provider, &t.adapter); err != nil {
 			return files, fmt.Errorf("scan holder: %w", err)
-		}
-		if inactiveSince.Valid && (!t.undeliveredSince.Valid || inactiveSince.Int64 < t.undeliveredSince.Int64) {
-			t.undeliveredSince = inactiveSince
 		}
 		files.targets = append(files.targets, t)
 	}
@@ -414,14 +387,14 @@ func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provide
 		}
 		paths := credSecretPaths(t.agentSlug, envVar, t.credType, t.provider, files.loginMode, files.fieldKeys)
 		var lines []string
-		if script := credRemoveScript(paths, t.undeliveredSince); script != "" {
+		if script := credRemoveScript(paths); script != "" {
 			lines = append(lines, script)
 		}
 		if t.adapter == "OPENCODE" {
 			// This file is a complete per-run projection of authorized keys.
 			// Removing it is conservative when one grant is revoked; the next
 			// run reconstructs it from the remaining grants, never stale disk.
-			lines = append(lines, credRemoveScript(agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel), sql.NullInt64{}))
+			lines = append(lines, credRemoveScript(agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel)))
 		}
 		if len(lines) == 0 {
 			continue // type has no on-disk form

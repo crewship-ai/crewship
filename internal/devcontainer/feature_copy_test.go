@@ -134,6 +134,14 @@ type retryCopyEngine struct {
 	staged   bool
 	installs int
 	exitCode int
+	onBash   func()
+}
+
+func (f *retryCopyEngine) ExecCreate(ctx context.Context, id string, opts client.ExecCreateOptions) (client.ExecCreateResult, error) {
+	if err := ctx.Err(); err != nil {
+		return client.ExecCreateResult{}, err
+	}
+	return f.featureCopyEngine.ExecCreate(ctx, id, opts)
 }
 
 func (f *retryCopyEngine) ExecAttach(ctx context.Context, id string, opts client.ExecAttachOptions) (client.ExecAttachResult, error) {
@@ -149,6 +157,9 @@ func (f *retryCopyEngine) ExecAttach(ctx context.Context, id string, opts client
 		f.staged = false
 	case "bash":
 		f.installs++
+		if f.onBash != nil {
+			f.onBash()
+		}
 		if f.installs == 1 {
 			f.exitCode = 56
 			conn := newMockConn("curl: (56) Recv failure: Connection reset by peer\n")
@@ -176,5 +187,20 @@ func TestFeatureRetryAfterNetworkFailureReplacesStagedFiles(t *testing.T) {
 		&ResolvedFeature{Dir: dir, Metadata: FeatureMetadata{ID: "test-feature"}}, nil)
 	if err != nil || f.installs != 2 {
 		t.Fatalf("retry after a broken download: err=%v installs=%d", err, f.installs)
+	}
+}
+
+func TestInstallFeatureCancelledStillRemovesStagedFiles(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "install.sh"), []byte("true\n"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	f := &retryCopyEngine{featureCopyEngine: featureCopyEngine{engine: "Podman Engine", rootless: true}, onBash: cancel}
+	err := NewInstaller(f, testLogger()).InstallFeature(ctx, "scratch-id",
+		&ResolvedFeature{Dir: dir, Metadata: FeatureMetadata{ID: "test-feature"}}, nil)
+	if err == nil || f.staged {
+		t.Fatalf("cancelled install: err=%v, files left behind=%v", err, f.staged)
 	}
 }

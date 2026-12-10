@@ -6,3 +6,4 @@
 - **`/metrics` shows why the database is slow.** New series cover waiting for a connection, waiting for the writer, checkpoints and slow statements.
 - ⚠️ **Behaviour change:** approving a credential that no longer waits for approval answers `409` and leaves the escalation open, deleting a credential fails as a whole if its links cannot be removed, and manual OAuth exchange refuses a stored state older than 15 minutes.
 - On rootless Podman, building a crew environment now recovers when a feature download breaks off. The retry used to fail with "File exists".
+- Deleting a credential removes its file from running agents even if another credential has taken over the same name. An agent that loses the newer file this way gets it back with its next run.

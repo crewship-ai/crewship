@@ -3,7 +3,6 @@ package api
 import (
 	"bytes"
 	"context"
-	"database/sql"
 	"io"
 	"log/slog"
 	"net/http"
@@ -68,10 +67,9 @@ func TestCredentialDelete_RemovesFilesFromRunningContainers(t *testing.T) {
 	}
 }
 
-// Deleting a workspace-wide default must not take the file of a credential
-// that overrides it for a crew, but must reach a run that started before the
-// override existed.
-func TestCredentialDelete_KeepsTheOverridingCredentialsFile(t *testing.T) {
+// A run that read the default credential may write its file long after an
+// override was created, so the file goes whatever its time says.
+func TestCredentialDelete_RemovesAnOverriddenSlotsFile(t *testing.T) {
 	db := setupTestDB(t)
 	wsID, credID := seedFileMountCred(t, db, "SECRET")
 	execOrFatal(t, db, `DELETE FROM agent_credentials WHERE id = 'ac-rec'`)
@@ -80,112 +78,45 @@ func TestCredentialDelete_KeepsTheOverridingCredentialsFile(t *testing.T) {
 	execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, scope, slot) VALUES ('b-default', ?, ?, 'WORKSPACE', 'GH_TOKEN')`, wsID, credID)
 	execOrFatal(t, db, `INSERT INTO credential_bindings (id, workspace_id, credential_id, scope, crew_id, slot, created_at) VALUES ('b-override', ?, 'cred-override', 'CREW', 'crew-rec', 'GH_TOKEN', '2026-01-01T00:00:00Z')`, wsID)
 
-	list := func(id string) credentialFileTarget {
-		t.Helper()
-		files, err := listCredentialFiles(t.Context(), db, id, wsID)
-		if err != nil || len(files.targets) != 1 {
-			t.Fatalf("listCredentialFiles(%s) = %+v, %v; want one target", id, files.targets, err)
-		}
-		return files.targets[0]
+	files, err := listCredentialFiles(t.Context(), db, credID, wsID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	since := list(credID).undeliveredSince
-	if want := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix(); !since.Valid || since.Int64 != want {
-		t.Fatalf("default overridden since %+v, want %d", since, want)
-	}
-	if got := list("cred-override").undeliveredSince; got.Valid {
-		t.Errorf("the overriding credential counts as overridden: %+v", got)
-	}
-}
-
-// Runs the script for real. A fake stat covers systems without GNU's -c.
-func TestCredRemoveScript_OverriddenSlotKeepsOnlyNewerFiles(t *testing.T) {
-	dir := t.TempDir()
-	for name, mtime := range map[string]string{"older": "100", "same": "200", "starting": "320", "newer": "321", "unreadable": ""} {
-		if err := os.MkdirAll(filepath.Join(dir, name), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, name, "GH_TOKEN"), []byte(mtime), 0o600); err != nil {
-			t.Fatal(err)
-		}
-	}
-	script := credRemoveScript([]string{"/secrets/writer/GH_TOKEN", "/secrets/writer/*/GH_TOKEN"}, sql.NullInt64{Int64: 200, Valid: true})
-	script = `stat() { cat "$3"; }; ` + strings.ReplaceAll(script, "/secrets/writer", dir)
-	if out, err := exec.Command("sh", "-c", script).CombinedOutput(); err != nil {
-		t.Fatalf("script: %v\n%s", err, out)
-	}
-	for name, want := range map[string]bool{"older": false, "same": false, "starting": false, "newer": true, "unreadable": false} {
-		_, err := os.Stat(filepath.Join(dir, name, "GH_TOKEN"))
-		if got := err == nil; got != want {
-			t.Errorf("%s file kept = %v, want %v", name, got, want)
-		}
-	}
-	if s := credRemoveScript(agentHomeCredPaths("writer", "auth.json"), sql.NullInt64{Int64: 200, Valid: true}); !strings.HasPrefix(s, "rm -f ") {
-		t.Errorf("login files must always be removed, got %s", s)
-	}
-}
-
-// An expired credential's slot may already hold its replacement, whatever kind
-// of link delivers either of them.
-func TestListCredentialFiles_InactiveCredentialKeepsLaterFiles(t *testing.T) {
-	for name, link := range map[string]string{
-		"agent grant": `SELECT 1`,
-		"binding": `DELETE FROM agent_credentials WHERE id = 'ac-rec';
-			INSERT INTO credential_bindings (id, workspace_id, credential_id, scope, slot) SELECT 'b', workspace_id, id, 'WORKSPACE', 'GH_TOKEN' FROM credentials`,
-		"crew link": `DELETE FROM agent_credentials WHERE id = 'ac-rec';
-			INSERT INTO credential_crews (credential_id, crew_id) SELECT id, 'crew-rec' FROM credentials`,
-	} {
-		t.Run(name, func(t *testing.T) {
-			db := setupTestDB(t)
-			wsID, credID := seedFileMountCred(t, db, "SECRET")
-			execOrFatal(t, db, link)
-			for status, want := range map[string]sql.NullInt64{
-				"ACTIVE":  {},
-				"EXPIRED": {Int64: time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC).Unix(), Valid: true},
-			} {
-				execOrFatal(t, db, `UPDATE credentials SET status = ?, updated_at = '2026-01-01T00:00:00Z' WHERE id = ?`, status, credID)
-				files, err := listCredentialFiles(t.Context(), db, credID, wsID)
-				if err != nil || len(files.targets) != 1 || files.targets[0].undeliveredSince != want {
-					t.Errorf("%s: targets = %+v, %v; want one undelivered since %+v", status, files.targets, err, want)
-				}
-			}
-		})
+	var calls []provider.ExecConfig
+	removeCredentialFiles(t.Context(), newTestLogger(), newRecordingCtr(&calls, nil), files, nil)
+	if len(calls) != 1 || !strings.Contains(calls[0].Cmd[2], "rm -f '/secrets/writer/GH_TOKEN' '/secrets/writer/'*'/GH_TOKEN'") {
+		t.Fatalf("calls = %+v, want one unconditional removal", calls)
 	}
 }
 
 // Runs the joined script: a failure must show even when later removals work.
 func TestJoinCredRemovals_ReportsAnyFailure(t *testing.T) {
 	// rm -f without -r fails on a directory, also when the tests run as root.
-	since := sql.NullInt64{Int64: 200, Valid: true}
-	for name, guard := range map[string]sql.NullInt64{"plain": {}, "guarded": since} {
-		t.Run(name, func(t *testing.T) {
-			dir := t.TempDir()
-			if err := os.MkdirAll(filepath.Join(dir, "a", "GH_TOKEN"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.MkdirAll(filepath.Join(dir, "b"), 0o755); err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(dir, "b", "GH_TOKEN"), nil, 0o600); err != nil {
-				t.Fatal(err)
-			}
-			run := func(paths ...[]string) error {
-				var lines []string
-				for _, p := range paths {
-					lines = append(lines, credRemoveScript(p, guard))
-				}
-				script := "stat() { echo 0; }\n" + strings.ReplaceAll(joinCredRemovals(lines), "/secrets", dir)
-				return exec.Command("sh", "-c", script).Run()
-			}
-			if err := run([]string{"/secrets/a/GH_TOKEN", "/secrets/none/GH_TOKEN"}, []string{"/secrets/b/GH_TOKEN"}); err == nil {
-				t.Error("a failed removal was hidden by a later one")
-			}
-			if _, err := os.Stat(filepath.Join(dir, "b", "GH_TOKEN")); !os.IsNotExist(err) {
-				t.Errorf("the failure stopped the next removal: %v", err)
-			}
-			if err := run([]string{"/secrets/b/GH_TOKEN"}); err != nil {
-				t.Errorf("removing a missing file failed: %v", err)
-			}
-		})
+	dir := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(dir, "a", "GH_TOKEN"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(dir, "b"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "b", "GH_TOKEN"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	run := func(paths ...string) error {
+		var lines []string
+		for _, p := range paths {
+			lines = append(lines, credRemoveScript([]string{p}))
+		}
+		return exec.Command("sh", "-c", strings.ReplaceAll(joinCredRemovals(lines), "/secrets", dir)).Run()
+	}
+	if err := run("/secrets/a/GH_TOKEN", "/secrets/b/GH_TOKEN"); err == nil {
+		t.Error("a failed removal was hidden by a later one")
+	}
+	if _, err := os.Stat(filepath.Join(dir, "b", "GH_TOKEN")); !os.IsNotExist(err) {
+		t.Errorf("the failure stopped the next removal: %v", err)
+	}
+	if err := run("/secrets/b/GH_TOKEN"); err != nil {
+		t.Errorf("removing a missing file failed: %v", err)
 	}
 }
 
