@@ -133,6 +133,12 @@ type ExtractedPayload struct {
 	attachmentBlobsPath string
 	agentChatsPath      string
 
+	// Incomplete lists what ExtractPayload left out of the sections on
+	// purpose: absolute symlinks in a crew's /output or /crew tree (see
+	// payloadLinkPolicy). A restore report merges these into its own
+	// Incomplete list. nil when nothing was left out.
+	Incomplete []IncompleteItem
+
 	// Complete environments (environment_payload.go).
 	environments
 	serviceImages            map[string]string
@@ -366,6 +372,8 @@ func ExtractPayload(ctx context.Context, payload io.Reader, stagingParents ...st
 	}()
 	var pageBytes int64
 	var serviceImageBytes int64
+	skipped := skippedLinks{}
+	kept := sectionLinks{}
 	pageEntries := 0
 	sinkFor := func(key string) (*sink, error) {
 		if s, ok := sinks[key]; ok {
@@ -401,48 +409,32 @@ func ExtractPayload(ctx context.Context, payload io.Reader, stagingParents ...st
 		// container rootfs. Docker enforces its own containment but
 		// we reject the entry up front so the failure mode is "bad
 		// bundle", not "unexpected file where it should not be".
-		if strings.Contains(name, "..") {
-			return nil, fmt.Errorf("%w: payload entry %q contains parent reference", ErrInvalidManifest, hdr.Name)
+		//
+		// Only a real ".." segment counts. A substring test refused
+		// ordinary names such as Next.js "[...slug]" or "notes..md",
+		// which create and verify accept.
+		if !safeEntryName(name) {
+			return nil, fmt.Errorf("%w: payload entry %q contains parent reference or an absolute path", ErrInvalidManifest, hdr.Name)
 		}
 		// Hardlinks (TypeLink) and symlinks (TypeSymlink) get a NUL-free
 		// check unconditionally, then section-aware policy on the
-		// target path.
+		// target path (see payloadLinkPolicy).
 		//
-		// Docker's CopyTo bounds extraction to the dst container, so a
-		// rogue link cannot reach the host — but a tampered bundle
-		// could still smuggle a `/etc/shadow` or `../../etc/passwd`
-		// link INTO the restored container's rootfs (especially the
-		// uid-0 /var/lib path).
-		//
-		// Section policy:
-		//
-		//   workspace/  — user code section. Legitimate node_modules,
-		//                 mise, pnpm, pyenv all use `..` parent
-		//                 references for symlink dedup. Allow `..`
-		//                 and absolute targets; Docker's CopyTo
-		//                 containment is the security boundary.
-		//   volumes/    — user dotfiles + tooling. Same as workspace.
-		//   memory/     — agent-written markdown. Strict (memory should
-		//                 never legitimately contain `..` symlinks).
-		//   system/     — /var/lib service data. Strict — anything
-		//                 escaping a service's data dir is suspicious.
-		//
-		// Pre-fix this check was unconditional and broke restores for
-		// any workspace containing a Node.js/Python repo (bug #1).
-		if hdr.Typeflag == tar.TypeLink || hdr.Typeflag == tar.TypeSymlink {
-			if strings.ContainsRune(hdr.Linkname, 0) {
-				return nil, fmt.Errorf("%w: payload entry %q link target contains NUL", ErrInvalidManifest, hdr.Name)
-			}
-			clean := path.Clean(hdr.Linkname)
-			if symlinkSectionIsStrict(name) && !isRunHomeMemoryLink(hdr, name) {
-				if path.IsAbs(clean) {
-					return nil, fmt.Errorf("%w: payload entry %q link target is absolute (%q)", ErrInvalidManifest, hdr.Name, clean)
-				}
-				if clean == ".." || strings.HasPrefix(clean, "../") {
-					return nil, fmt.Errorf("%w: payload entry %q link target escapes via parent reference (%q)", ErrInvalidManifest, hdr.Name, clean)
-				}
-			}
+		// Pre-fix the workspace check was unconditional and broke
+		// restores for any workspace containing a Node.js/Python repo
+		// (bug #1).
+		drop, err := payloadLinkPolicy(hdr, name)
+		if err != nil {
+			return nil, err
 		}
+		if drop {
+			skipped.add(name, hdr.Linkname)
+			continue
+		}
+		if err := kept.checkParents(hdr.Name, name); err != nil {
+			return nil, err
+		}
+		kept.remember(hdr, name)
 
 		switch {
 		case strings.HasPrefix(name, serviceSnapshotsPrefix):
@@ -611,6 +603,7 @@ func ExtractPayload(ctx context.Context, payload io.Reader, stagingParents ...st
 		}
 	}
 
+	out.Incomplete = skipped.items(firstWorkspaceID(out.DBDump))
 	success = true
 	return out, nil
 }

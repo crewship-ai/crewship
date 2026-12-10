@@ -336,7 +336,7 @@ func AssembleImageArchive(ctx context.Context, env *Environment, w io.Writer, op
 		if err := ctx.Err(); err != nil {
 			return err
 		}
-		if strings.Contains(e.Path, "..") || strings.HasPrefix(e.Path, "/") {
+		if !safeEntryName(e.Path) {
 			return fmt.Errorf("backup: environment archive entry %q is not relative", e.Path)
 		}
 		hdr := &tar.Header{Name: e.Path, Mode: e.Mode, ModTime: epoch}

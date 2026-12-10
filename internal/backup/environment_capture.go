@@ -309,7 +309,7 @@ func (c *environmentCapture) ingest(ctx context.Context) error {
 			return fmt.Errorf("backup: read saved image: %w", err)
 		}
 		name := strings.TrimPrefix(hdr.Name, "./")
-		if strings.Contains(name, "..") {
+		if !safeEntryName(name) {
 			return fmt.Errorf("backup: saved image entry %q climbs out of the archive", hdr.Name)
 		}
 		e := ArchiveEntry{Path: name, Mode: hdr.Mode}
