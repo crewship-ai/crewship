@@ -71,7 +71,7 @@ func loadFileAccess(r *http.Request, db *sql.DB, crewID string) (*fileAccess, er
 			return nil, err
 		}
 		if expires.Valid && expires.String != "" {
-			if t, perr := time.Parse(time.RFC3339Nano, expires.String); perr == nil && !t.After(now) {
+			if t, perr := time.Parse(time.RFC3339Nano, expires.String); perr == nil && !t.After(now) { // tsformat:allow: parsed and compared in Go, never ordered in SQL
 				continue
 			}
 		}
