@@ -5,32 +5,95 @@ import argparse
 from datetime import datetime
 import json
 import os
+import re
 from pathlib import Path
 import secrets
 import sys
 import time
 from urllib.parse import parse_qs, quote, urlencode, urlsplit
 
-from playwright.sync_api import expect, sync_playwright
+def allowed_origin(url, configured_hosts):
+    # Match the entire authority before passing the URL to the browser. This
+    # excludes credentials, wildcard hosts, alternate delimiters and paths.
+    if re.fullmatch(r"https?://(?:localhost|127\.0\.0\.1)(?::[0-9]{1,5})?/?", url):
+        try:
+            return urlsplit(url).port != 0
+        except ValueError:
+            return False
+    label = r"[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?"
+    match = re.fullmatch(rf"https://({label}(?:\.{label})*)/?", url)
+    return bool(match and match[1] in {host.strip() for host in configured_hosts.split(",")})
 
-
-DEV_HOSTS = {f"crewship-dev{n}.unifylab.cz" for n in (1, 2, 3)}
 BUSY_BUILD = {"pending", "running"}
 CHAT_SOCKET = "/ws"
 
 
 def sign_in(browser, base_url, workspace):
-    context = browser.new_context(viewport={"width": 1440, "height": 900}, locale="en-US")
+    # Let the form and CSRF flow run normally, but only release fixture
+    # credentials in the trusted callback request. A redirected page, form or
+    # delayed script can only read the one-use markers typed into the DOM.
+    context = browser.new_context(viewport={"width": 1440, "height": 900}, locale="en-US",
+                                  service_workers="block")
     context.add_init_script(
         f"localStorage.setItem('crewship.workspaceId', {json.dumps(workspace)})"
     )
     page = context.new_page()
-    page.goto(f"{base_url}/login")
-    page.locator("#email").fill(os.environ["E2E_EMAIL"])
-    page.locator("#password").fill(os.environ["E2E_PASSWORD"])
-    page.locator('button[type="submit"]').click()
-    page.wait_for_url(lambda url: urlsplit(url).path.rstrip("/") != "/login", timeout=30_000)
-    return page
+    origin = urlsplit(base_url)
+    port = origin.port or (443 if origin.scheme == "https" else 80)
+
+    def same_origin(url):
+        actual = urlsplit(url)
+        return (actual.scheme == origin.scheme and actual.hostname == origin.hostname
+                and (actual.port or (443 if actual.scheme == "https" else 80)) == port
+                and actual.username is None and actual.password is None)
+
+    marker = secrets.token_hex(16)
+    email = f"probe-{marker}@example.invalid"
+    callback = "/api/auth/callback/credentials"
+    authenticated = False
+
+    def submit(route):
+        nonlocal authenticated
+        request = route.request
+        if (authenticated or request.method != "POST" or request.redirected_from
+                or request.frame != page.main_frame or not same_origin(request.frame.url)
+                or not same_origin(request.url) or urlsplit(request.url).path != callback):
+            return route.abort()
+        payload = request.post_data_json
+        if not isinstance(payload, dict) or payload.get("email") != email or payload.get("password") != marker:
+            return route.abort()
+        payload.update(email=os.environ["E2E_EMAIL"], password=os.environ["E2E_PASSWORD"])
+        # APIRequestContext shares the browser's cookie jar. A redirect must
+        # never forward the POST or present a successful login to the caller.
+        response = route.fetch(url=f"{base_url}{callback}", post_data=payload, max_redirects=0)
+        try:
+            if 300 <= response.status < 400:
+                return route.abort()
+            authenticated = response.ok
+            return route.fulfill(response=response)
+        finally:
+            response.dispose()
+
+    context.route("**" + callback, submit)
+    try:
+        page.goto(f"{base_url}/login")
+        if not same_origin(page.url):
+            raise AssertionError("Login navigation left the fixture origin")
+        button = page.locator('button[type="submit"]')
+        action = button.evaluate("(button) => button.hasAttribute('formaction') ? button.formAction : button.form.action")
+        if not same_origin(action):
+            raise AssertionError("Login form targets another origin")
+        page.locator("#email").fill(email)
+        page.locator("#password").fill(marker)
+        button.click()
+        page.wait_for_url(lambda url: urlsplit(url).path.rstrip("/") != "/login", timeout=30_000)
+        if not authenticated or not same_origin(page.url):
+            raise AssertionError("Login did not complete on the fixture origin")
+        context.unroute("**" + callback, submit)
+        return page
+    except Exception:
+        context.close()
+        raise
 
 
 def api(page, workspace, path, *, method="GET", expected=200, **query):
@@ -59,6 +122,8 @@ def wait_for(page, seconds, description, probe):
 
 
 def verify_reopened_thread(page, first_question, first_answer, second_question, second_answer):
+    from playwright.sync_api import expect
+
     thread = page.get_by_test_id("v5-thread")
     expect(thread).to_be_visible(timeout=30_000)
     users = thread.locator('[data-role="user"]')
@@ -76,6 +141,8 @@ def verify_reopened_thread(page, first_question, first_answer, second_question, 
 
 
 def run(browser, options, report):
+    from playwright.sync_api import expect
+
     base_url, workspace = options.base_url, options.workspace
     crew = quote(options.crew, safe="")
     session_suffix = secrets.token_hex(4).upper()
@@ -245,6 +312,8 @@ def run(browser, options, report):
 
 
 def main():
+    from playwright.sync_api import sync_playwright
+
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--base-url", type=str, required=True)
     parser.add_argument("--workspace", required=True, help="Workspace ID of the dedicated test fixture")
@@ -253,13 +322,9 @@ def main():
     parser.add_argument("--report", type=Path, required=True, help="Path for a timing-only JSON receipt")
     parser.add_argument("--timeout", type=int, default=240, help="Seconds allowed for build and answer completion")
     options = parser.parse_args()
-    base = urlsplit(options.base_url)
-    if (
-        base.path not in ("", "/") or base.query or base.fragment or base.username
-        or not ((base.scheme == "https" and base.hostname in DEV_HOSTS and base.port is None)
-                or (base.scheme in {"http", "https"} and base.hostname in {"127.0.0.1", "localhost"}))
-    ):
+    if not allowed_origin(options.base_url, os.environ.get("CREWSHIP_E2E_DEV_HOSTS", "")):
         parser.error("--base-url must name a Crewship dev slot or a local disposable instance")
+    base = urlsplit(options.base_url)
     options.base_url = options.base_url.rstrip("/")
     if not os.environ.get("E2E_EMAIL") or not os.environ.get("E2E_PASSWORD"):
         parser.error("E2E_EMAIL and E2E_PASSWORD must name an authorized fixture account")

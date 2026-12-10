@@ -26,4 +26,4 @@ with open(os.environ.get('GITHUB_STEP_SUMMARY', os.devnull), 'a') as out:
     for t in timings[:25]:
         name = t['Package'] + (' / ' + t['Test'] if 'Test' in t else '')
         print(f"| {name.replace('|', '/')} | {t['Elapsed']:.3f} | {t['Action']} |", file=out)
-    print(f'\nSkipped events: {skips}. Full evidence is attached to this job.', file=out)
+    print(f'\nSkipped events: {skips}. The job transcript includes test output.', file=out)

@@ -22,8 +22,7 @@ It fails on exactly one thing:
 That is the #2237 shape. Two Dependabot PRs each moved `@sentry/nextjs`
 10.71.0 → 10.72.0 — the version the alias above works around — with
 `package.json` still saying `^10.70.0` on both, because Dependabot regenerates
-the whole lockfile per branch. Nothing declared it, nothing reviewed it
-(CodeRabbit ignores both `dependabot[bot]` and the lockfile), and CI reported
+the whole lockfile per branch. The change went undeclared and CI reported
 it as eleven suites failing to import. A normal bump moves the spec and the
 resolution together and stays green; everything else — added and removed
 dependencies, a spec widened with nothing new resolving, a `go.sum`-only

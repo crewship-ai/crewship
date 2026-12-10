@@ -136,8 +136,5 @@ jobs:
             ${{ runner.temp }}/native-context/image-inspect.json
             ${{ runner.temp }}/native-context/tested-source.txt
             ${{ steps.scan.outputs.sarif }}
-            ${{ runner.temp }}/native-red/
-            ${{ runner.temp }}/native-green/
-            ${{ runner.temp }}/native-relatime-control/
           if-no-files-found: warn
           retention-days: 14

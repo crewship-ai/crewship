@@ -151,7 +151,6 @@ instance; resetting a shared developer database is not test setup.
 | Script | Side effects |
 | --- | --- |
 | [claim-issue.sh](claim-issue.sh) | Posts issue claims/releases; `--check` and `--list` inspect existing claims |
-| [review-status.sh](review-status.sh) | Reads reviews; retrigger options post review requests |
 | [setup-branch-protection.sh](setup-branch-protection.sh) | Changes remote repository protection settings |
 | [deploy-dev.sh](deploy-dev.sh) | Can publish a branch and deploy/restart a remote development instance |
 | [install.sh](install.sh) | Downloads/installs the product; inspect installation options |

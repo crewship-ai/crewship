@@ -95,3 +95,35 @@ func TestPrivateWorkingFilesFailsClosedWithoutGitIndex(t *testing.T) {
 		t.Fatalf("missing Git index should fail: %v", got)
 	}
 }
+
+func TestSQLiteGuardReadsIndexHeaderRegardlessOfFilename(t *testing.T) {
+	root := t.TempDir()
+	git := func(args ...string) {
+		t.Helper()
+		cmd := exec.Command("git", args...)
+		cmd.Dir = root
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git: %v: %s", err, out)
+		}
+	}
+	git("init", "-q")
+	for path, body := range map[string]string{
+		"innocent image.png": "SQLite format 3\x00fixture", "documentation": "prefix\nSQLite format 3\x00", "short": "SQLite format 3",
+	} {
+		if err := os.WriteFile(filepath.Join(root, path), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	git("add", ".")
+	if err := os.Remove(filepath.Join(root, "innocent image.png")); err != nil {
+		t.Fatal(err)
+	}
+	got := noSQLiteDatabases(root)
+	if len(got) != 1 || got[0].detail != "innocent image.png" {
+		t.Fatalf("unexpected findings: %v", got)
+	}
+	git("rm", "--cached", "innocent image.png")
+	if got := noSQLiteDatabases(root); len(got) != 0 {
+		t.Fatal(got)
+	}
+}

@@ -100,7 +100,6 @@ Nightly retains the existing `nightly-YYYYMMDD-rN` grammar required by installed
 
 The full hosted CI for `efdccf88` passed, including all three race groups, image boot and release packaging rehearsal. The next follow-up strengthens two evidence boundaries discovered during acceptance:
 
-- `review-status.sh` requires a real review covering the current head. A genuine review of an older commit remains visible as evidence, but cannot produce the `reviewed` verdict or suppress a scoped retrigger.
 - Nightly drift reports validate complete file/test inventory and distinguish intentional skips from unexecuted serial tests. Global errors, empty reports and unknown outcomes fail closed. Recovery cannot close #1592 on an incomplete report.
 - `scripts/ci/e2e-drift-baseline.json` records individual outcomes from hosted run 34620139212 at source 81984158: 50 passed, 70 failed, 6 deliberate skips, 47 not run. New failures, flakes, skips, unexecuted tests and missing tests fail the regression gate. Existing failures remain reported; the baseline is not a claim of full E2E health. Test fixes pass without expanding allowances. Promote repaired specs into the gate and remove their baseline entries together in review; never regenerate a baseline merely to make a failing run green.
 
