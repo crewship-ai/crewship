@@ -1830,6 +1830,8 @@ The keys above read the **environment**. The rest read what the instance has act
 - `privileged_credentials_enabled` (**high**) — at least one workspace has `allow_privileged_credentials` on, which removes the fail-closed boundary between privileged crews and stored secrets.
 - `private_endpoints_in_use` (**medium**) — crews have opted into private-endpoint egress *and* the instance ceiling is open, so the reach is live rather than merely permitted.
 - `seed_account_default_password` (**high**) — the `crewship seed` demo account still authenticates with the password printed in these docs.
+- `seed_account_default_password_suspended` (**info**) — the demo account keeps that password but is suspended, so it cannot sign in until the suspension is lifted.
+- `seed_account_check_failed` (**medium**) — the demo account could not be checked. Unknown, not safe; the server log has the error.
 - `no_backup_recorded` (**medium**) — no `backup.*` action appears in the audit trail. Reported only when that query succeeds: a failed probe is unknown state, not a missing backup.
 
 The same data backs the **Admin → Runtime → Security posture** card in the dashboard.
