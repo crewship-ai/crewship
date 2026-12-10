@@ -272,26 +272,38 @@ func (h *PageHandler) artifactProjectComments(r *http.Request, k artifacts.Versi
 				return e
 			}
 		}
-		for i := range out {
-			out[i].DeliveryRetryable = retryable[out[i].ID]
-			replies, e := tx.QueryContext(ctx, `SELECT text,version,needs_clarification,author,created_at FROM artifact_project_comment_replies WHERE comment_id=? AND (?=0 OR version=?) ORDER BY created_at,id`, out[i].ID, sharedOnly, version)
+		// One statement for the replies of every selected comment: this runs
+		// under the writer lock on each poll, so no query per comment.
+		byComment := map[string][]artifactProjectReply{}
+		if len(out) > 0 {
+			args := make([]any, 0, len(out)+2)
+			for i := range out {
+				args = append(args, out[i].ID)
+			}
+			args = append(args, sharedOnly, version)
+			replies, e := tx.QueryContext(ctx, `SELECT comment_id,text,version,needs_clarification,author,created_at FROM artifact_project_comment_replies WHERE comment_id IN (?`+strings.Repeat(",?", len(out)-1)+`) AND (?=0 OR version=?) ORDER BY comment_id,created_at,id`, args...)
 			if e != nil {
 				return e
 			}
 			for replies.Next() {
+				var commentID string
 				var reply artifactProjectReply
-				if e = replies.Scan(&reply.Text, &reply.Version, &reply.NeedsClarification, &reply.Author, &reply.CreatedAt); e != nil {
+				if e = replies.Scan(&commentID, &reply.Text, &reply.Version, &reply.NeedsClarification, &reply.Author, &reply.CreatedAt); e != nil {
 					replies.Close()
 					return e
 				}
 				reply.AuthorKind = artifactProjectAuthorKind(reply.Author)
-				out[i].Replies = append(out[i].Replies, reply)
+				byComment[commentID] = append(byComment[commentID], reply)
 			}
 			e = replies.Err()
 			replies.Close()
 			if e != nil {
 				return e
 			}
+		}
+		for i := range out {
+			out[i].DeliveryRetryable = retryable[out[i].ID]
+			out[i].Replies = append(out[i].Replies, byComment[out[i].ID]...)
 			if sharedOnly {
 				// A private answer cannot reveal a newer version or queue state
 				// to somebody entitled only to the selected shared pin.
