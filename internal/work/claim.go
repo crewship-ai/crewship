@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -15,10 +16,16 @@ import (
 // profile is 8 active executions per server, at most 6 of them background, and
 // 2 places reserved for chat that background may not borrow in 1.0.
 //
-// Per agent: the verified Claude profile is chat<=1, background<=1, total<=2.
-// Every other adapter is total<=1 until it passes the same tests — that is the
-// release profile, not a default someone may raise in config and still call
-// supported.
+// The server total is not a second knob: it is the orchestrator's run cap,
+// orchestrator.max_concurrent_runs (env CREWSHIP_MAX_CONCURRENT_RUNS), handed
+// to ConfigureServerTotal once at startup. The chat reserve scales with it
+// (see LimitsForServerTotal).
+//
+// Per agent: the parallel profile is chat<=1, background<=1, total<=2, and no
+// adapter is verified for it yet — the 1.0 candidate (CODEX_CLI) has not passed
+// T06/T07. Until one does, every production dispatcher runs SerialAgentLimits,
+// total<=1. That is the release profile, not a default someone may raise in
+// config and still call supported.
 type Limits struct {
 	ServerTotal      int
 	ServerBackground int
@@ -29,17 +36,53 @@ type Limits struct {
 	AgentBackground int
 }
 
-// DefaultLimits is §6's reference profile. A deployment configured below the
-// 1+1 shape must not advertise the parallel profile in the UI.
-func DefaultLimits() Limits {
+// referenceServerTotal is §6's reference server total, used until
+// ConfigureServerTotal supplies the resolved orchestrator cap.
+const referenceServerTotal = 8
+
+// configuredServerTotal holds the resolved orchestrator run cap; zero means
+// "not configured", i.e. the reference profile.
+var configuredServerTotal atomic.Int64
+
+// ConfigureServerTotal makes total (the orchestrator's resolved
+// max_concurrent_runs) the ledger's server total for every later
+// DefaultLimits/SerialAgentLimits call. A non-positive total restores the
+// reference profile. Call it once at startup, before dispatchers start.
+func ConfigureServerTotal(total int) {
+	if total < 0 {
+		total = 0
+	}
+	configuredServerTotal.Store(int64(total))
+}
+
+// LimitsForServerTotal is the parallel-profile shape for a server that runs at
+// most total executions at once. The chat reserve is a quarter of the total
+// (rounded up; 2 of the reference 8) and never more than total-1, so a
+// background item can always run; the rest may be background. A non-positive
+// total means the reference profile.
+func LimitsForServerTotal(total int) Limits {
+	if total <= 0 {
+		total = referenceServerTotal
+	}
+	reserve := (total + 3) / 4
+	if reserve > total-1 {
+		reserve = total - 1
+	}
 	return Limits{
-		ServerTotal:      8,
-		ServerBackground: 6,
-		ServerChatReserv: 2,
+		ServerTotal:      total,
+		ServerBackground: total - reserve,
+		ServerChatReserv: reserve,
 		AgentTotal:       2,
 		AgentChat:        1,
 		AgentBackground:  1,
 	}
+}
+
+// DefaultLimits is the parallel profile at the configured server total (§6's
+// reference profile when none is configured). A deployment configured below
+// the 1+1 shape must not advertise the parallel profile in the UI.
+func DefaultLimits() Limits {
+	return LimitsForServerTotal(int(configuredServerTotal.Load()))
 }
 
 // AgingThreshold is §6's: work that has been eligible for longer than this
