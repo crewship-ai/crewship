@@ -372,7 +372,8 @@ Restore a bundle into the current workspace.
 | Field | Notes |
 |---|---|
 | `path` | Required. Subject to the same path-safety checks as `inspect`. |
-| `passphrase` | Required for passphrase-encrypted bundles. Empty for recipient-encrypted bundles and for legacy plaintext bundles. A bundle whose manifest says it is unencrypted is refused with `400` when a passphrase or identity is supplied. |
+| `passphrase` | Required for passphrase-encrypted bundles. Empty for recipient-encrypted bundles. A bundle whose manifest says it is unencrypted is refused with `400` when a passphrase or identity is supplied. |
+| `allow_plaintext_legacy` | Accept a bundle whose manifest says its payload is not encrypted. No Crewship release writes such a bundle, and the manifest is not protected by any key, so without this field a plaintext bundle is refused with `400` and nothing is restored. Set it only for a legacy development bundle written before encryption was required. CLI: `--allow-plaintext-legacy`. |
 | `identity` | age secret key for bundles sealed with `--recipient`: classic X25519 (`AGE-SECRET-KEY-1…`) or post-quantum hybrid (`AGE-SECRET-KEY-PQ-1…`). Invalid values return 400. |
 | `as_workspace` | Land the workspace under a new slug. Docker phase is skipped; finish with `files_only` (below). |
 | `as_crew` | Land the crew under a new slug (crew-scope bundles only). Docker phase is skipped; finish with `files_only`. |
@@ -411,7 +412,12 @@ Restore a bundle into the current workspace.
   "incomplete": [],
   "environments": [],
   "result": "ok",
-  "report_id": "…"
+  "report_id": "…",
+  "users_created": 0,
+  "instance_roles_dropped": 0,
+  "revoked_rows_kept": null,
+  "environment_rebuilds": [],
+  "migration_replays": []
 }
 ```
 
@@ -434,6 +440,27 @@ credential field, agent grant, invitation, page public link, page webhook,
 port exposure or trust grant deleted on the target after the backup) are not
 restored and are not counted in `rows_inserted_shortfalls`. A user the
 restore creates never gets an instance role.
+
+`users_created` counts the bundle users this restore created here; each is an
+account that can now sign in on this instance. `instance_roles_dropped` counts
+those whose bundle row carried an instance role: a workspace or crew bundle
+never grants instance authority, so they were created without it. Both are `0`
+on a `dry_run`.
+
+`revoked_rows_kept` counts, per table, the bundle rows that were not restored
+because this instance holds a revoked row with the same id: a webhook,
+credential, grant, invitation or public link revoked here after the bundle was
+taken stays revoked. `null` on a `dry_run` and when nothing was kept back.
+
+`environment_rebuilds` names the restored crews whose recorded environment
+image is neither in the bundle nor on this instance; they rebuild their
+environment on their next start, which may install newer dependencies.
+`migration_replays` lists the database migrations this instance has run that
+the bundle predates and that were re-applied to the restored rows (on a
+`dry_run`, the ones that would be). Both are always arrays.
+
+The `backup.restore` and `backup.restore.dry_run` audit rows carry the same five
+fields, plus `allow_plaintext_legacy`.
 
 `capability_tokens_reminted` is non-null only on a **forked** restore
 (`as_workspace` / `as_crew`): per-table counts of the capability tokens that
@@ -468,7 +495,7 @@ Neither field causes the restore to fail or roll back; both are reported so the 
 
 | Status | Condition |
 |---|---|
-| `400` | Invalid path, format too new/old (`ErrFormatTooNew`, `ErrFormatTooOld`; the message names the bundle's format and the range this server reads), a schema with a migration this server does not know (`ErrSchemaTooOld`), invalid manifest, invalid checksum, decryption failure (wrong passphrase / corrupted bundle), an unencrypted manifest with a key supplied, or a payload whose workspace id, name or any row's `workspace_id` differs from the workspace the manifest names. |
+| `400` | Invalid path, format too new/old (`ErrFormatTooNew`, `ErrFormatTooOld`; the message names the bundle's format and the range this server reads), a schema with a migration this server does not know (`ErrSchemaTooOld`), invalid manifest, invalid checksum, decryption failure (wrong passphrase / corrupted bundle), a bundle whose manifest says it is not encrypted (with a key supplied, or without `allow_plaintext_legacy`), or a payload whose workspace id, name or any row's `workspace_id` differs from the workspace the manifest names. |
 | `403` | Bundle is not bound to the caller's current workspace (by id or slug) and the instance already has at least one workspace. The cross-tenant write guard (`allowRestore`) refuses the restore; restore on the source instance or use a fresh instance for cross-tenant DR. Also: `replace` by a workspace ADMIN who is not an instance administrator, and a bundle whose manifest names no workspace on an instance that already has workspaces, unless the caller is an instance administrator. |
 | `404` | Bundle file does not exist on disk (`ErrBundleNotFound`). |
 | `409` | `ErrNoOpRestore` — bundle would insert zero rows; treated as "nothing to do". `ErrRestoreNameTaken` — with `replace`, the bundle's workspace id and slug belong to two different live workspaces; both are named. |
