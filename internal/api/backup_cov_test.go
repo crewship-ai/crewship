@@ -177,8 +177,10 @@ func TestAllowRestore_IDMatchAllows(t *testing.T) {
 
 func TestAllowRestore_NoWorkspaceAnchorDefers(t *testing.T) {
 	h, _, wsID, dir := covBk2Rig(t)
-	// Hand-build a bundle with no Contents.Workspace — allowRestore must
-	// defer (allow) and let the restore flow fail loudly later.
+	// Hand-build a bundle with no Contents.Workspace. For an instance
+	// administrator allowRestore defers (allows) and lets the restore flow
+	// fail loudly later. Anyone else is refused, because nothing binds the
+	// bundle to their workspace (TestAllowRestore_AnchorlessBundleDeniedOnPopulatedInstance).
 	path := filepath.Join(dir, backup.BundleFileName(backup.ScopeInstance, "inst", time.Now().UTC()))
 	m := &backup.Manifest{
 		FormatVersion:           backup.FormatVersion,
@@ -198,12 +200,13 @@ func TestAllowRestore_NoWorkspaceAnchorDefers(t *testing.T) {
 		t.Fatalf("WriteBundle: %v", err)
 	}
 
-	allowed, reason, aerr := allowRestore(context.Background(), h.db, path, wsID, false)
+	adminCtx := context.WithValue(context.Background(), ctxInstanceAdmin, true)
+	allowed, reason, aerr := allowRestore(adminCtx, h.db, path, wsID, false)
 	if aerr != nil {
 		t.Fatalf("err = %v", aerr)
 	}
 	if !allowed {
-		t.Errorf("anchorless bundle should defer to restore flow, got deny: %q", reason)
+		t.Errorf("anchorless bundle should defer to restore flow for an instance admin, got deny: %q", reason)
 	}
 }
 

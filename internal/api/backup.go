@@ -440,6 +440,23 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "discard_workbooks applies only to replace")
 		return
 	}
+	instanceAdmin, err := h.restoreCallerIsInstanceAdmin(ctx, user)
+	if err != nil {
+		replyInternalError(w, h.logger, "authorize restore", err)
+		return
+	}
+	// Replace wipes the whole workspace, its membership included, and lands
+	// the bundle's members and roles in its place. That is more than a
+	// workspace ADMIN may do through the API: removing members above their
+	// own role and deleting the workspace are both OWNER-only. Without this
+	// gate an ADMIN could restore an older bundle to bring back an OWNER role
+	// they were demoted from, or drop owners added since. The dry run is
+	// refused too, so a preview never promises a restore the caller cannot run.
+	if req.Replace && RoleFromContext(ctx) != "OWNER" && !instanceAdmin {
+		h.logger.Warn("backup restore replace denied", "workspace_id", workspaceID, "user", user.ID, "role", RoleFromContext(ctx))
+		replyError(w, http.StatusForbidden, "replace requires the workspace OWNER or an instance administrator, because it wipes the workspace and its membership; ask an owner to run it, or restore without replace")
+		return
+	}
 	if err := validateBackupPath(req.Path); err != nil {
 		// Log the specific reason (which may include the backups directory
 		// path) server-side only; return a generic message so the
@@ -475,7 +492,15 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	// comment, internal/api/backup.go:348). This re-introduces the
 	// check in a way that allows DR while blocking cross-tenant
 	// abuse.
-	allowed, denyReason, err := allowRestore(ctx, h.db, req.Path, workspaceID, req.FilesOnly)
+	authCtx := ctx
+	if instanceAdmin {
+		// allowRestore reads the instance-admin mark from the context. An
+		// instance admin who is also a member of this workspace reaches the
+		// handler through the member path, which does not set the mark, so
+		// stamp what the lookup above established.
+		authCtx = context.WithValue(ctx, ctxInstanceAdmin, true)
+	}
+	allowed, denyReason, err := allowRestore(authCtx, h.db, req.Path, workspaceID, req.FilesOnly)
 	if err != nil {
 		h.logger.Warn("backup restore authorization probe failed", "error", err, "path", req.Path)
 		replyError(w, http.StatusInternalServerError, "authorize restore: "+err.Error())
@@ -870,10 +895,16 @@ func allowRestore(ctx context.Context, db *sql.DB, bundlePath, callerWorkspaceID
 		return false, "could not read bundle manifest for authorization", nil
 	}
 	if m.Contents.Workspace == nil {
-		// No workspace anchor in manifest (instance-scope or
-		// custom-built dump). Defer the decision; restore will
-		// fail loudly if the bundle isn't workspace-scoped.
-		return true, "", nil
+		// No workspace anchor in the manifest: an instance-scope bundle or
+		// a hand-built one. Every workspace and crew bundle this server
+		// writes names its workspace, so there is nothing to bind the
+		// bundle to the caller's workspace with, and the payload may name
+		// any workspace on this instance. Only an instance administrator,
+		// who already answers for every workspace, may restore it.
+		if isAdmin, _ := ctx.Value(ctxInstanceAdmin).(bool); isAdmin {
+			return true, "", nil
+		}
+		return false, "this bundle names no workspace, so it cannot be bound to your current workspace; an instance administrator must restore it", nil
 	}
 	bundleID := m.Contents.Workspace.ID
 	bundleSlug := m.Contents.Workspace.Slug
@@ -1067,6 +1098,25 @@ func statusForBackupError(err error) int {
 // workspace role, or ADMIN for an instance administrator who is not a
 // member of the workspace (the backup runner requires OWNER or ADMIN, and a
 // restore into a new workspace grants the restoring admin this role there).
+// restoreCallerIsInstanceAdmin reports whether the caller administers the
+// whole instance, not only the workspace in context. The router marks an
+// instance admin who is not a member of the workspace (ctxInstanceAdmin);
+// one who is also a member arrives with only their workspace role, so the
+// users row is consulted as well.
+func (h *BackupHandler) restoreCallerIsInstanceAdmin(ctx context.Context, user *AuthUser) (bool, error) {
+	if ok, _ := ctx.Value(ctxInstanceAdmin).(bool); ok {
+		return true, nil
+	}
+	if user == nil || h.db == nil {
+		return false, nil
+	}
+	ok, _, err := instanceAdminStatus(ctx, h.db, user.ID, user.Email)
+	if err != nil {
+		return false, fmt.Errorf("look up instance administrator: %w", err)
+	}
+	return ok, nil
+}
+
 func backupActorRole(ctx context.Context) string {
 	role := RoleFromContext(ctx)
 	if !backup.IsAdminRole(role) && canAdministerInstance(ctx) {
