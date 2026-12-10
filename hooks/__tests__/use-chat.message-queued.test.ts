@@ -74,5 +74,27 @@ describe("a send that the server queues (serial mailbox)", () => {
     const payload = payloadOf(sends()[0])
     expect(payload.queue_if_busy).toBeUndefined()
     expect(payload.receipt_id).toBeUndefined()
+    expect(payload.client_message_id).toBeUndefined()
+  })
+
+  it("sends the same client_message_id when the same message is sent again after a failed send", () => {
+    const { result } = start()
+    transport.send.mockReturnValueOnce(false)
+    act(() => { expect(result.current.sendMessage("hello")).toBe(false) })
+    act(() => { result.current.sendMessage("hello") })
+    const [first, retry] = sends().map(payloadOf)
+    expect(typeof first.client_message_id).toBe("string")
+    expect(retry.client_message_id).toBe(first.client_message_id)
+    // Each attempt still has its own receipt.
+    expect(retry.receipt_id).not.toBe(first.receipt_id)
+  })
+
+  it("starts a new client_message_id once the send is confirmed queued", () => {
+    const { result } = start()
+    act(() => { result.current.sendMessage("hello") })
+    const first = payloadOf(sends()[0])
+    act(() => { queued(first.receipt_id as string) })
+    act(() => { result.current.sendMessage("hello") })
+    expect(payloadOf(sends()[1]).client_message_id).not.toBe(first.client_message_id)
   })
 })

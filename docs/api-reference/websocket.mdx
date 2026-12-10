@@ -145,6 +145,12 @@ the behaviour described above, unchanged.
 | `native_attachments` | Files named in the message's attachment block also go to the runtime as native arguments where it supports them (Codex `--image` for images, OpenCode `--file` up to 10 MiB). The paths stay in the text either way. |
 | `stream_reasoning` | Runtimes that stream reasoning only behind a flag (OpenCode `--thinking`) get it. |
 
+A client may also send `client_message_id`, its own id for the composed
+message: 1 to 128 ASCII letters, digits, `.`, `_`, `:` or `-`. Send the same id
+when the same message goes again after a send that did not leave or whose
+answer was lost in a reconnect, and a new id for every new message. A send
+with a malformed id is refused with `invalid client_message_id`.
+
 ```json
 {"type":"send_message","channel":"session:chat_abc123",
  "payload":{"session_id":"chat_abc123","content":"And the Q3 numbers?","queue_if_busy":true,
