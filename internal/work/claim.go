@@ -238,6 +238,12 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 		if err != nil {
 			return nil, err
 		}
+		if ok && backgroundYieldsToChat(it, opts.Limits, live) {
+			// A chat waits for this agent or for the last free place: the
+			// background item stays queued and the next poll after the chat
+			// started takes it (chat_waiters.go).
+			continue
+		}
 		if !ok {
 			// The scan already filtered on every per-row rule, so this branch
 			// means the SQL and the Go rules disagree. Keep going — but see the
