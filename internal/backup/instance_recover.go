@@ -216,6 +216,11 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 	if m.Scope != ScopeInstance || m.Contents.Instance == nil {
 		return rep, fmt.Errorf("%w (scope %s): restore a workspace or crew bundle with `crewship backup restore`", ErrNotInstanceBundle, m.Scope)
 	}
+	// A newer Crewship's database cannot be recovered by this binary: nothing
+	// would migrate it, and the server would refuse to start on it later.
+	if err := checkBundleSchemaKnown(m.SchemaMigrationVersions, m.CrewshipVersionAtBackup); err != nil {
+		return rep, err
+	}
 	rep.SourceHost = m.SourceInstance.Hostname
 	rep.BundleCreatedAt = m.CreatedAt
 	rep.Workspaces = m.Contents.Instance.Workspaces
@@ -1063,7 +1068,12 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 			return fmt.Errorf("backup: open restored database: %w", err)
 		}
 		defer func() { retErr = errors.Join(retErr, db.Close()) }()
-		before := len(AppliedMigrationVersions(ctx, db.DB))
+		applied := AppliedMigrationVersions(ctx, db.DB)
+		// The ledger is authoritative; the manifest was checked before any write.
+		if err := checkBundleSchemaKnown(applied, ""); err != nil {
+			return err
+		}
+		before := len(applied)
 		pending, err := database.PendingForegroundMigrations(ctx, db.DB)
 		if err != nil {
 			return err
@@ -1552,4 +1562,24 @@ func recordRecoverReport(ctx context.Context, rep *RecoverReport, opts RecoverOp
 	}
 	rep.ReportID = saved.ID
 	return nil
+}
+
+// checkBundleSchemaKnown refuses a database migrated by a newer Crewship. The
+// recovered directory would boot into the version-skew guard, and an offline
+// drill would report a restore this binary cannot run.
+func checkBundleSchemaKnown(versions []int, producedBy string) error {
+	if len(versions) == 0 {
+		return nil
+	}
+	newest := slices.Max(versions)
+	known := database.MaxKnownMigrationVersion()
+	if newest <= known {
+		return nil
+	}
+	by := ""
+	if producedBy != "" {
+		by = " (" + producedBy + ")"
+	}
+	return fmt.Errorf("%w: the bundle's database is at schema v%d, this Crewship understands up to v%d. Install the Crewship version that made the bundle%s or a newer one, then recover again",
+		ErrSchemaTooOld, newest, known, by)
 }
