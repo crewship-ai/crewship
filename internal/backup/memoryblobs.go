@@ -110,6 +110,60 @@ func isPersonaReferencePath(p string) bool {
 		strings.HasSuffix(filepath.ToSlash(p), "/.memory/PERSONA.md")
 }
 
+// ownedPersonaEntries returns the persona layouts (as legacyPersonaEntry
+// spells them, relative to the output root) that belong to the crews and
+// agents dump carries: crews/<crew>/shared/.memory/PERSONA.md and
+// crews/<crew>/agents/<slug>/.memory/PERSONA.md for a crew of the dump's
+// workspace, and solo/<workspace>/agents/<slug>/.memory/PERSONA.md for an
+// agent of that workspace with no crew. Rows the payload anchor has already
+// tied to the restoring workspace are the only source, so a persona
+// reference can never name another workspace's file. The ids are read after
+// any fork remap; a forked crew's old path is not among them and is
+// rewritten to the version store.
+func ownedPersonaEntries(dump *DBDump) map[string]bool {
+	out := map[string]bool{}
+	if dump == nil {
+		return out
+	}
+	crews := map[string]bool{}
+	for _, r := range dump.Tables["crews"] {
+		id := rowString(r, "id")
+		if !personaSegment(id) {
+			continue
+		}
+		if ws := rowString(r, "workspace_id"); dump.WorkspaceID != "" && ws != "" && ws != dump.WorkspaceID {
+			continue
+		}
+		crews[id] = true
+		out["crews/"+id+"/shared/.memory/PERSONA.md"] = true
+	}
+	for _, r := range dump.Tables["agents"] {
+		slug := rowString(r, "slug")
+		if !personaSegment(slug) {
+			continue
+		}
+		if crew := rowString(r, "crew_id"); crew != "" {
+			if crews[crew] {
+				out["crews/"+crew+"/agents/"+slug+"/.memory/PERSONA.md"] = true
+			}
+			continue
+		}
+		ws := rowString(r, "workspace_id")
+		if ws == "" {
+			ws = dump.WorkspaceID
+		}
+		if personaSegment(ws) && (dump.WorkspaceID == "" || ws == dump.WorkspaceID) {
+			out["solo/"+ws+"/agents/"+slug+"/.memory/PERSONA.md"] = true
+		}
+	}
+	return out
+}
+
+// personaSegment reports whether s can stand as one path segment.
+func personaSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00")
+}
+
 // distinctMemoryVersionShas extracts the set of sha256 values referenced
 // by dump's memory_versions rows, in first-seen order. Returns nil when
 // the dump carries no such table — crew-scope bundles never do (DumpCrew
@@ -280,7 +334,11 @@ func writeMemoryBlobEntry(dst *TarZstWriter, blobPath, sha string, size int64, n
 // to path) and whose digest no other tier shares are left alone: no blob
 // was ever recorded for them, so pointing them into the version store
 // would name a file that never exists and turn a readable reference into
-// a read error.
+// a read error. Only a path in the persona layout of a crew or agent this
+// same dump carries for the row's own workspace qualifies (see
+// ownedPersonaEntries): any other path, such as another workspace's
+// PERSONA.md, is a bundle-chosen host path and is rewritten like every
+// other row.
 func rewriteMemoryVersionsPayloadRef(dump *DBDump, blobRoot string) {
 	if dump == nil || blobRoot == "" {
 		return
@@ -290,6 +348,7 @@ func rewriteMemoryVersionsPayloadRef(dump *DBDump, blobRoot string) {
 		return
 	}
 	personaOnly := personaOnlyMemoryVersionShas(dump)
+	owned := ownedPersonaEntries(dump)
 	for _, row := range rows {
 		sha, _ := row["sha256"].(string)
 		if !validSha256Hex(sha) {
@@ -298,7 +357,8 @@ func rewriteMemoryVersionsPayloadRef(dump *DBDump, blobRoot string) {
 		if personaOnly[sha] {
 			ref, _ := row["payload_ref"].(string)
 			src, _ := row["path"].(string)
-			if ref != "" && ref == src && isPersonaReferencePath(src) {
+			workspace, _ := row["workspace_id"].(string)
+			if ref != "" && ref == src && isPersonaReferencePath(src) && owned[legacyPersonaEntry(src, workspace)] {
 				continue
 			}
 		}
