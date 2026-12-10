@@ -3,6 +3,7 @@ package conversation
 import (
 	"errors"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"strings"
 	"sync"
 	"testing"
 
@@ -112,6 +113,23 @@ func TestDocumentCreationParallelStoresReserveSubmissionBeforeJSONL(t *testing.T
 		t.Fatalf("parallel exact submission left %d durable lines: %v", len(lines), err)
 	}
 	if n := creationCount(t, first.db, `SELECT count(*) FROM document_creation_consents`); n != 1 {
+		t.Fatalf("consents%d", n)
+	}
+}
+
+func TestDocumentCreationReplayCheckReadsTurnsLargerThanOneMiB(t *testing.T) {
+	s, receipt, intent, msg := creationStore(t, true)
+	large := Message{ID: "large-assistant-turn", AgentID: receipt.AgentID, Role: RoleAssistant, Content: strings.Repeat("x", 2*1024*1024)}
+	if err := s.Append(t.Context(), receipt.ChatID, large); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckDocumentCreationSubmission(t.Context(), receipt.ChatID, msg, intent, receipt); err != nil {
+		t.Fatalf("check after a large stored turn: %v", err)
+	}
+	if err := s.AppendDocumentCreation(t.Context(), receipt.ChatID, msg, intent, receipt); err != nil {
+		t.Fatalf("append after a large stored turn: %v", err)
+	}
+	if n := creationCount(t, s.db, `SELECT count(*) FROM document_creation_consents`); n != 1 {
 		t.Fatalf("consents%d", n)
 	}
 }

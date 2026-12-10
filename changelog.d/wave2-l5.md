@@ -1,0 +1,1 @@
+- Document requests no longer fail for good in a chat that already holds a very long reply (over 1 MiB, for example one with a lot of tool output).
