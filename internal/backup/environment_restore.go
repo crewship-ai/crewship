@@ -207,11 +207,18 @@ func RestoreEnvironment(ctx context.Context, ops DockerOps, env *Environment, op
 		host, dockerErr = eo.RuntimeInfo(ctx)
 	}
 	chk := CheckEnvironment(env.Summary(false), host.Platform(), dockerErr, opts.Has)
-	switch chk.Action {
-	case EnvActionSkip:
+	if chk.Action == EnvActionSkip {
 		out.Result, out.Reason = EnvSkipped, chk.Detail
 		return out
-	case EnvActionRebuild:
+	}
+	// A record this Crewship cannot read correctly, or one naming an image
+	// outside Crewship's environment repository, is refused before any
+	// other answer, so the outcome says why.
+	if err := validateEnvironmentRecord(env); err != nil {
+		out.Result, out.Reason = EnvSkipped, err.Error()
+		return out
+	}
+	if chk.Action == EnvActionRebuild {
 		out.Result, out.Reason = EnvRebuilt, chk.Detail
 		return out
 	}
@@ -230,31 +237,27 @@ func RestoreEnvironment(ctx context.Context, ops DockerOps, env *Environment, op
 	}
 	out.Image = env.ImageRef
 	if env.Managed && env.SourceImage != "" && env.SourceImage != env.ImageRef {
-		// Crewship addresses a crew's image by its cache tag; give the
-		// restored image that tag when the host has none, so the crew runs
-		// from the captured environment instead of a rebuild.
-		exists, err := eo.ImageExists(ctx, env.SourceImage)
-		switch {
-		case err != nil:
-			out.Notes = append(out.Notes, "could not check for "+env.SourceImage+": "+err.Error())
-		case !exists:
-			if err := eo.TagImage(ctx, env.ImageRef, env.SourceImage); err != nil {
-				out.Notes = append(out.Notes, "could not tag the restored image as "+env.SourceImage+": "+err.Error())
-			} else {
-				out.Notes = append(out.Notes, "tagged as "+env.SourceImage+", the image the crew runs from")
-			}
-		default:
-			out.Notes = append(out.Notes, env.SourceImage+" is already on this server and was left as it is; the captured image is "+env.ImageRef)
-		}
+		out.Notes = append(out.Notes, tagAsSourceImage(ctx, eo, env))
 	}
-	if env.Managed || !opts.Recreate {
+	if env.Managed {
 		out.Result = EnvRestored
-		if env.Managed {
-			out.Notes = append(out.Notes, "Crewship recreates the crew container from this image with the runtime settings it manages; the crew's files land through the restore")
+		out.Notes = append(out.Notes, "Crewship recreates the crew container from this image with the runtime settings it manages; the crew's files land through the restore")
+		return out
+	}
+	if !opts.Recreate {
+		// The image is back, but nothing runs from it: Crewship does not
+		// manage this container, and this restore does not recreate one.
+		out.Result = EnvSkipped
+		out.Reason = "the image was loaded as " + env.ImageRef + ", but the container was not recreated: Crewship does not manage it and this restore does not recreate unmanaged containers"
+		if n := envDataMounts(env); n > 0 {
+			out.Reason += fmt.Sprintf("; the captured content of %d mount(s) was not landed", n)
 		}
 		return out
 	}
-	id, vols, notes, err := recreateContainer(ctx, eo, env, opts)
+	id, vols, notes, dropped, err := recreateContainer(ctx, eo, env, opts)
+	for _, u := range dropped {
+		out.Unsafe = append(out.Unsafe, u.Sentence(env.Crew))
+	}
 	out.Notes = append(out.Notes, notes...)
 	out.Volumes = vols
 	if err != nil {
@@ -263,6 +266,55 @@ func RestoreEnvironment(ctx context.Context, ops DockerOps, env *Environment, op
 	}
 	out.Result, out.Container = EnvRestored, id
 	return out
+}
+
+// tagAsSourceImage gives a managed crew's restored image the tag Crewship
+// addresses the crew's image by, when the host has none, so the crew runs
+// from the captured environment instead of a rebuild. Only a Crewship cache
+// or feature tag is ever given: the record is read from the bundle, and any
+// other name could be one the host's other containers run from. It returns
+// the note the outcome carries.
+func tagAsSourceImage(ctx context.Context, eo EnvironmentOps, env *Environment) string {
+	if !sourceImagePattern.MatchString(env.SourceImage) {
+		return "not tagged as " + env.SourceImage + ": a restored image only gets a Crewship crew image name (crewship-cache:, crewship-feat:); the captured image is " + env.ImageRef
+	}
+	exists, err := eo.ImageExists(ctx, env.SourceImage)
+	switch {
+	case err != nil:
+		return "could not check for " + env.SourceImage + ": " + err.Error()
+	case exists:
+		return env.SourceImage + " is already on this server and was left as it is; the captured image is " + env.ImageRef
+	}
+	if err := eo.TagImage(ctx, env.ImageRef, env.SourceImage); err != nil {
+		return "could not tag the restored image as " + env.SourceImage + ": " + err.Error()
+	}
+	return "tagged as " + env.SourceImage + ", the image the crew runs from"
+}
+
+// envDataMounts counts the mounts whose captured content a recreate lands.
+func envDataMounts(env *Environment) int {
+	n := 0
+	for _, m := range env.Mounts {
+		if m.Restore == MountRestoreVolume && m.Data != "" {
+			n++
+		}
+	}
+	return n
+}
+
+// validateEnvironmentRecord checks what a restore takes from a bundle's
+// environment record before it reaches the daemon: a record from a newer
+// Crewship is refused (its fields may mean something this reader does not
+// know), and the image reference must be the capture tag shape, the only
+// name the reassembled archive may carry.
+func validateEnvironmentRecord(env *Environment) error {
+	if env.Format > EnvironmentFormat {
+		return fmt.Errorf("%w: the environment record of %s is format %d and this Crewship reads up to format %d; upgrade Crewship to restore this environment", ErrFormatTooNew, env.Crew, env.Format, EnvironmentFormat)
+	}
+	if !environmentImageRefPattern.MatchString(env.ImageRef) {
+		return fmt.Errorf("backup: environment of %s names image %q, which is not a Crewship environment tag (crewship-env/<crew>:<id>); it is not loaded", env.Crew, env.ImageRef)
+	}
+	return nil
 }
 
 // restoreBundleEnvironments brings back every environment a workspace or
@@ -321,17 +373,37 @@ func loadEnvironmentImage(ctx context.Context, eo EnvironmentOps, env *Environme
 	if err != nil {
 		return err
 	}
-	if !ok {
-		return fmt.Errorf("backup: docker load finished but %s is not on this server", env.ImageRef)
+	if ok {
+		return nil
 	}
-	return nil
+	// Podman names a committed short name localhost/<name>, and that is the
+	// name its saved archive carries; Docker may keep the docker.io/library/
+	// spelling. AssembleImageArchive allowed only those spellings of
+	// ImageRef, so a loaded image under one of them is this environment's.
+	for _, alt := range []string{"localhost/" + env.ImageRef, "docker.io/library/" + env.ImageRef} {
+		found, err := eo.ImageExists(ctx, alt)
+		if err != nil || !found {
+			continue
+		}
+		if err := eo.TagImage(ctx, alt, env.ImageRef); err != nil {
+			return fmt.Errorf("backup: docker load named the image %s; tag it as %s: %w", alt, env.ImageRef, err)
+		}
+		if ok, err := eo.ImageExists(ctx, env.ImageRef); err == nil && ok {
+			return nil
+		}
+	}
+	return fmt.Errorf("backup: docker load finished but %s is not on this server", env.ImageRef)
 }
 
 // AssembleImageArchive writes the saved image archive back out from its
 // entries, reading each file from open.
 func AssembleImageArchive(ctx context.Context, env *Environment, w io.Writer, open BlobOpener) error {
+	if !environmentImageRefPattern.MatchString(env.ImageRef) {
+		return fmt.Errorf("backup: environment image %q is not a Crewship environment tag", env.ImageRef)
+	}
 	tw := tar.NewWriter(RestoreWriter(ctx, w))
 	epoch := time.Unix(0, 0)
+	names := 0
 	for _, e := range env.Image.Entries {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -340,6 +412,12 @@ func AssembleImageArchive(ctx context.Context, env *Environment, w io.Writer, op
 			return fmt.Errorf("backup: environment archive entry %q is not relative", e.Path)
 		}
 		hdr := &tar.Header{Name: e.Path, Mode: e.Mode, ModTime: epoch}
+		if imageNameBase(e.Path) && (e.Type != "file" || !imageNameFile(e.Path)) {
+			// A link, a directory or a copy below the root (reachable through
+			// a link to the root) would let the daemon read names this check
+			// never saw. A saved image has its naming files at the root only.
+			return fmt.Errorf("backup: environment archive entry %s (%s) is not a naming file at the archive root", e.Path, e.Type)
+		}
 		switch e.Type {
 		case "dir":
 			hdr.Typeflag = tar.TypeDir
@@ -357,13 +435,34 @@ func AssembleImageArchive(ctx context.Context, env *Environment, w io.Writer, op
 				return err
 			}
 			hdr.Typeflag, hdr.Size = tar.TypeReg, n
+			// Stored layers are replayed work, including decrypted external files.
+			// Charge the same operation budget as archive decoding.
+			input := &restoreReadGuard{ctx: ctx, r: rc, b: readBudget(ctx), decoded: true}
+			if imageNameFile(e.Path) {
+				// docker load gives the image every name these files list:
+				// read them first and refuse any name but ImageRef.
+				body, err := readImageNameFile(input, n)
+				_ = rc.Close()
+				if err != nil {
+					return fmt.Errorf("backup: environment archive %s: %w", e.Path, err)
+				}
+				c, err := checkImageNames(e.Path, body, env.ImageRef)
+				if err != nil {
+					return err
+				}
+				names += c
+				if err := tw.WriteHeader(hdr); err != nil {
+					return err
+				}
+				if _, err := tw.Write(body); err != nil {
+					return err
+				}
+				continue
+			}
 			if err := tw.WriteHeader(hdr); err != nil {
 				_ = rc.Close()
 				return err
 			}
-			// Stored layers are replayed work, including decrypted external files.
-			// Charge the same operation budget as archive decoding.
-			input := &restoreReadGuard{ctx: ctx, r: rc, b: readBudget(ctx), decoded: true}
 			_, err = io.CopyN(tw, input, n)
 			_ = rc.Close()
 			if err != nil {
@@ -371,17 +470,29 @@ func AssembleImageArchive(ctx context.Context, env *Environment, w io.Writer, op
 			}
 		}
 	}
+	if names == 0 {
+		return fmt.Errorf("backup: environment archive names no image; it must name %s", env.ImageRef)
+	}
 	return tw.Close()
 }
 
 // recreateContainer creates the container from the restored image with the
 // sanitized configuration, lands every mount's content, and starts it.
-func recreateContainer(ctx context.Context, eo EnvironmentOps, env *Environment, opts EnvironmentRestoreOptions) (string, []string, []string, error) {
+func recreateContainer(ctx context.Context, eo EnvironmentOps, env *Environment, opts EnvironmentRestoreOptions) (string, []string, []string, []UnsafeSetting, error) {
 	var notes, vols []string
-	cfg := env.Config
-	cfg.Labels = map[string]string{}
-	for k, v := range env.Config.Labels {
-		cfg.Labels[k] = v
+	// The record comes from the bundle: filter it again exactly as a
+	// capture does, so a crafted record cannot switch host namespaces or
+	// confinement back on.
+	cfg, dropped := SanitizeRestoredConfig(env.Config)
+	if cfg.Labels == nil {
+		cfg.Labels = map[string]string{}
+	}
+	if cfg.Tmpfs != nil {
+		tmpfs := make(map[string]string, len(cfg.Tmpfs))
+		for k, v := range cfg.Tmpfs {
+			tmpfs[k] = v
+		}
+		cfg.Tmpfs = tmpfs
 	}
 	cfg.Labels["crewship.restored-environment"] = env.ID
 	spec := ContainerCreateSpec{Name: opts.Name, Image: env.ImageRef, Volumes: map[string]string{}, ReadOnly: map[string]bool{}}
@@ -421,13 +532,13 @@ func recreateContainer(ctx context.Context, eo EnvironmentOps, env *Environment,
 		id, err = eo.CreateContainer(ctx, spec)
 	}
 	if err != nil {
-		return "", vols, notes, err
+		return "", vols, notes, dropped, err
 	}
-	fail := func(err error) (string, []string, []string, error) {
+	fail := func(err error) (string, []string, []string, []UnsafeSetting, error) {
 		rctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
 		_ = eo.RemoveContainer(rctx, id)
-		return "", vols, notes, err
+		return "", vols, notes, dropped, err
 	}
 	for _, m := range env.Mounts {
 		if m.Restore != MountRestoreVolume || m.Data == "" || opts.MountData == nil {
@@ -450,7 +561,7 @@ func recreateContainer(ctx context.Context, eo EnvironmentOps, env *Environment,
 	if err := eo.StartContainer(ctx, id); err != nil {
 		return fail(err)
 	}
-	return id, vols, notes, nil
+	return id, vols, notes, dropped, nil
 }
 
 func isBuiltinNetwork(mode string) bool {
