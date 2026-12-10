@@ -3,10 +3,10 @@ import { renderHook, waitFor } from "@testing-library/react"
 import { apiFetch } from "@/lib/api-fetch"
 import { useActiveRuns } from "@/hooks/use-active-runs"
 
-// The Activity bar builds a per-row href from two feeds. Agent (chat) runs
-// and routine (pipeline) runs must NOT share the same href: an agent run id
-// has no pipeline trace, so /activity?run=<id> 404s ("Trace unavailable").
-// Agent rows must deep-link to the agent's chat instead (#846).
+// Agent (chat) runs must not link to /activity?run=<id>: an agent run id has no
+// pipeline trace, so that 404s ("Trace unavailable"). They deep-link to the
+// agent's chat instead (#846). Routine runs come from useActiveRoutineRuns;
+// activity-bell-feeds.test.tsx covers both feeds together.
 
 vi.mock("@/lib/api-fetch", () => ({
   apiFetch: vi.fn(),
@@ -27,26 +27,17 @@ function okJSON(body: unknown): Response {
   } as unknown as Response
 }
 
-// Route each mocked call by URL: the agent feed vs the routine feed.
-function mockFeeds(agentRows: unknown[], routineRows: unknown[]) {
-  vi.mocked(apiFetch).mockImplementation((input: RequestInfo | URL) => {
-    const url = String(input)
-    if (url.includes("/api/v1/runs?")) return Promise.resolve(okJSON({ data: agentRows }))
-    if (url.includes("/pipelines/runs/active")) return Promise.resolve(okJSON(routineRows))
-    return Promise.resolve(okJSON({}))
-  })
+function mockRuns(rows: unknown[]) {
+  vi.mocked(apiFetch).mockImplementation(() => Promise.resolve(okJSON({ data: rows })))
 }
 
-describe("useActiveRuns href per kind", () => {
+describe("useActiveRuns", () => {
   beforeEach(() => {
     vi.mocked(apiFetch).mockReset()
   })
 
   it("routes agent runs to the agent chat, not the pipeline trace", async () => {
-    mockFeeds(
-      [{ id: "a1", status: "RUNNING", agent_name: "Casey", agent_slug: "casey" }],
-      [],
-    )
+    mockRuns([{ id: "a1", status: "RUNNING", agent_name: "Casey", agent_slug: "casey" }])
     const { result } = renderHook(() => useActiveRuns("ws-1"))
 
     await waitFor(() => expect(result.current.runs.length).toBe(1))
@@ -55,21 +46,37 @@ describe("useActiveRuns href per kind", () => {
     expect(agent!.href).toBe("/chat/casey")
   })
 
-  it("keeps routine runs on the pipeline trace canvas", async () => {
-    mockFeeds([], [{ id: "r1", pipeline_slug: "digest", pipeline_name: "Digest" }])
+  it("asks only for the running-agents view, once per refresh", async () => {
+    mockRuns([{ id: "a1", status: "RUNNING", agent_slug: "casey" }])
     const { result } = renderHook(() => useActiveRuns("ws-1"))
 
     await waitFor(() => expect(result.current.runs.length).toBe(1))
-    const routine = result.current.runs.find((r) => r.kind === "routine")
-    expect(routine).toBeDefined()
-    expect(routine!.href).toBe("/activity?run=r1")
+    expect(vi.mocked(apiFetch).mock.calls.map(([url]) => url)).toEqual([
+      "/api/v1/runs?workspace_id=ws-1&view=running_agents&limit=50",
+    ])
+  })
+
+  it("never turns a routine run into an agent row", async () => {
+    mockRuns([
+      { id: "r1", kind: "pipeline", status: "RUNNING", pipeline_slug: "digest" },
+      { id: "a1", kind: "agent", status: "RUNNING", agent_slug: "casey" },
+    ])
+    const { result } = renderHook(() => useActiveRuns("ws-1"))
+
+    await waitFor(() => expect(result.current.runs.map((r) => r.id)).toEqual(["a1"]))
+  })
+
+  it("shows nothing live when the request fails", async () => {
+    vi.mocked(apiFetch).mockRejectedValue(new Error("offline"))
+    const { result } = renderHook(() => useActiveRuns("ws-1"))
+
+    await waitFor(() => expect(apiFetch).toHaveBeenCalled())
+    await waitFor(() => expect(result.current.loading).toBe(false))
+    expect(result.current.runs).toEqual([])
   })
 
   it("encodes agent slugs that need escaping", async () => {
-    mockFeeds(
-      [{ id: "a2", status: "RUNNING", agent_name: "Doc Grabber", agent_slug: "sběrač dokladů" }],
-      [],
-    )
+    mockRuns([{ id: "a2", status: "RUNNING", agent_name: "Doc Grabber", agent_slug: "sběrač dokladů" }])
     const { result } = renderHook(() => useActiveRuns("ws-1"))
 
     await waitFor(() => expect(result.current.runs.length).toBe(1))
@@ -78,7 +85,7 @@ describe("useActiveRuns href per kind", () => {
   })
 
   it("falls back to the /chat index when an agent run has no slug", async () => {
-    mockFeeds([{ id: "a3", status: "RUNNING", agent_name: "Nameless" }], [])
+    mockRuns([{ id: "a3", status: "RUNNING", agent_name: "Nameless" }])
     const { result } = renderHook(() => useActiveRuns("ws-1"))
 
     await waitFor(() => expect(result.current.runs.length).toBe(1))

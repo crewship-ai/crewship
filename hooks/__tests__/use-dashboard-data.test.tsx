@@ -9,6 +9,7 @@ import {
   useCrewSummaries,
   useProjectSummaries,
   useDashboardMissions,
+  useDashboardActiveRuns,
   useMissionMetrics,
   useRecentRuns,
   usePendingEscalationCount,
@@ -75,6 +76,16 @@ describe("use-dashboard-data", () => {
   })
 
   const fetchedUrl = (n = 0) => mockFetch.mock.calls[n][0] as string
+
+  it("reads live agent runs from the running-agents view and keeps routines out", async () => {
+    mockFetch.mockResolvedValue(okJSON({ data: [
+      { id: "a1", kind: "agent", status: "RUNNING" },
+      { id: "r1", kind: "pipeline", status: "RUNNING" },
+    ] }))
+    const { result } = renderHook(() => useDashboardActiveRuns("ws-1"), { wrapper: makeWrapper(qc) })
+    await waitFor(() => expect(result.current.data?.map((run) => run.id)).toEqual(["a1"]))
+    expect(fetchedUrl()).toContain("/api/v1/runs?workspace_id=ws-1&view=running_agents&limit=50")
+  })
 
   describe("workspace gating", () => {
     it("every list hook is disabled without a workspaceId — no fetch fires", async () => {

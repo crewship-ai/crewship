@@ -186,7 +186,7 @@ export function useDashboardActiveRuns(workspaceId: string | null, opts?: Dashbo
   return useQuery<DashboardActiveRun[]>({
     queryKey: ["dashboard-active-runs", workspaceId ?? ""],
     queryFn: async ({ signal }) => {
-      const res = await apiFetch(`/api/v1/runs?workspace_id=${encodeURIComponent(workspaceId!)}&status=RUNNING&limit=50`, { signal })
+      const res = await apiFetch(`/api/v1/runs?workspace_id=${encodeURIComponent(workspaceId!)}&view=running_agents&limit=50`, { signal })
       if (!res.ok) throw new Error("Could not load active runs")
       const data: unknown = await res.json()
       if (!data || typeof data !== "object" || !Array.isArray((data as { data?: unknown }).data)) throw new Error("Invalid active runs response")
