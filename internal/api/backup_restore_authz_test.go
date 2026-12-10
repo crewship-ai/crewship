@@ -21,8 +21,19 @@ import (
 
 const replaceDeniedMsg = "replace requires the workspace OWNER or an instance administrator"
 
+// restoreAuthzRig is covBk2Rig with the one-time instance-admin bootstrap
+// already done. Otherwise the first admin lookup would promote the seeded
+// user, the OWNER of the only workspace, and every caller would look like
+// an instance administrator.
+func restoreAuthzRig(t *testing.T) (h *BackupHandler, userID, wsID, dir string) {
+	t.Helper()
+	h, userID, wsID, dir = covBk2Rig(t)
+	mustExec(t, h.db, `INSERT INTO app_settings (key, value) VALUES (?, 'test')`, instanceAdminBootstrapKey)
+	return h, userID, wsID, dir
+}
+
 func TestRestore_ReplaceRequiresOwner(t *testing.T) {
-	h, userID, wsID, dir := covBk2Rig(t)
+	h, userID, wsID, dir := restoreAuthzRig(t)
 	path := covBk2WriteBundle(t, dir, wsID)
 
 	t.Run("workspace ADMIN replace refused", func(t *testing.T) {
@@ -93,7 +104,7 @@ func writeAnchorlessBundle(t *testing.T, dir string) string {
 }
 
 func TestAllowRestore_AnchorlessBundleDeniedOnPopulatedInstance(t *testing.T) {
-	h, userID, wsID, dir := covBk2Rig(t)
+	h, userID, wsID, dir := restoreAuthzRig(t)
 	path := writeAnchorlessBundle(t, dir)
 
 	allowed, reason, err := allowRestore(context.Background(), h.db, path, wsID, false)
