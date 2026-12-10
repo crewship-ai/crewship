@@ -447,7 +447,7 @@ def _exception(application, name, version, license, checksum, folder, files):
 #  - jpeg-encoder (IJG): the IJG notice obliges an acknowledgement.
 #  - imbl (MPL-2.0+, FigCraft's document model): unmodified, file-level
 #    copyleft; the package carries the license and where its source is.
-#    PENDING OWNER APPROVAL (8 Dec 2026): without it FigCraft leaves the recipe.
+#    Approved by the owner on 10 Dec 2026 for exactly these pinned versions.
 LICENSE_EXCEPTIONS = [
     ('wordcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
      ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
