@@ -20,7 +20,6 @@ package main
 import (
 	"errors"
 	"fmt"
-	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -380,15 +379,6 @@ restore applies.`,
 		}
 		return nil
 	},
-}
-
-// joinInts renders migration versions as a comma-separated list.
-func joinInts(v []int) string {
-	parts := make([]string, len(v))
-	for i, n := range v {
-		parts[i] = strconv.Itoa(n)
-	}
-	return strings.Join(parts, ", ")
 }
 
 // failedChecks names the checks that did not pass, in display order.
