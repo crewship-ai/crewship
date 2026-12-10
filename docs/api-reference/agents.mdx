@@ -1830,18 +1830,29 @@ A token limited to some scopes gets `403` `scoped_token_chat_unavailable`, as on
 the chat socket: the send runs with the person's authority, not the token's scopes.
 
 **Request:** `multipart/form-data` with `client_request_id`, `content`, `send`
-(`true` or `false`), optional `metadata` (a JSON object, validated like a
-socket send's) and zero or more `file` fields; or a JSON object with
-`client_request_id`, `content`, `send` and `metadata` when there are no files.
+(`true` or `false`), optional `queue_if_busy` (`true` or `false`), optional
+`metadata` (a JSON object, validated like a socket send's) and zero or more
+`file` fields; or a JSON object with `client_request_id`, `content`, `send`,
+`queue_if_busy` and `metadata` when there are no files.
 
-**Response:** `{ "chat_id", "message_id", "state", "replayed", "attachments" }`.
+`queue_if_busy: true` is for a client that can show a queued message (the Chat
+v5 page sends it). When the agent is busy with another run, the message is not
+saved yet but accepted into the new chat's queue, and the request answers
+`202` with `state: "queued"` and the queue `item_id`. The item is recorded
+against the key: a repeat answers the same item and never queues a second
+copy, and once the queue has run the message a repeat answers it as `sent`.
+Without the field a busy agent is answered as before (`not_run` or
+`409 agent_busy`).
+
+**Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "attachments" }`.
 `state` is `prepared` (chat and files ready, no message), `sent`, `not_run`
-(saved, but the agent was busy) or `sending` (still being saved; repeat the
-request). `attachments` lists `{ filename, size, path, agent_path }` for the
+(saved, but the agent was busy), `queued` (waiting in the chat's queue as
+`item_id`; only with `queue_if_busy`) or `sending` (still being saved; repeat
+the request). `attachments` lists `{ filename, size, path, agent_path }` for the
 files of this request.
 
 **Status:** `201` created now; `200` an earlier request with the key already
-did it; `202` still sending; `400` invalid key, content or form; `403` denied;
+did it; `202` still sending, or queued; `400` invalid key, content or form; `403` denied;
 `404` agent not found; `409` the key belongs to another agent, the first
 message is still being sent (`in_progress`) or the agent is busy
 (`agent_busy`); `413` content or metadata too large; `502` an attachment or

@@ -21,7 +21,8 @@ import { requireApiPathSegment } from "@/lib/api-path-segment"
  * chat, and `send: true` sends the message once.
  * ======================================================================== */
 
-export type ChatStartState = "prepared" | "sent" | "not_run" | "sending"
+/** `queued`: the agent was busy with another run; the message waits in the new chat's queue (`item_id`) and runs once the agent is free. */
+export type ChatStartState = "prepared" | "sent" | "not_run" | "sending" | "queued"
 
 export interface ChatStartAttachment {
   /** The attachment's id; the agent reads a blob attachment by it. */
@@ -40,6 +41,8 @@ export interface ChatStartResult {
   chat_id: string
   message_id?: string
   state: ChatStartState
+  /** The queue item of a queued first message (state `queued`). */
+  item_id?: string
   /** An earlier request with the same key already did this. */
   replayed: boolean
   attachments: ChatStartAttachment[]
@@ -104,6 +107,7 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     form.append("client_request_id", req.clientRequestId)
     form.append("content", req.content ?? "")
     form.append("send", req.send ? "true" : "false")
+    form.append("queue_if_busy", "true")
     if (req.metadata) form.append("metadata", JSON.stringify(req.metadata))
     for (const file of req.files) form.append("file", file, file.name)
     init = { method: "POST", body: form }
@@ -111,7 +115,7 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     init = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_request_id: req.clientRequestId, content: req.content ?? "", send: req.send, ...(req.metadata ? { metadata: req.metadata } : {}) }),
+      body: JSON.stringify({ client_request_id: req.clientRequestId, content: req.content ?? "", send: req.send, queue_if_busy: true, ...(req.metadata ? { metadata: req.metadata } : {}) }),
     }
   }
   let res: Response
@@ -126,6 +130,7 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     return {
       chat_id: String(body.chat_id ?? ""),
       ...(body.message_id ? { message_id: body.message_id } : {}),
+      ...(body.item_id ? { item_id: String(body.item_id) } : {}),
       state: (body.state ?? "prepared") as ChatStartState,
       replayed: !!body.replayed,
       attachments: Array.isArray(body.attachments) ? body.attachments : [],
@@ -389,6 +394,8 @@ export type ChatV5Frame = {
 
 /** Per-send opt-ins of a Chat v5 client. A send without them gets the pre-v5 server behaviour exactly. */
 export const CHAT_V5_SEND_OPT_INS = {
+  /** B4 / serial mailbox: when the chat or its agent is busy, queue the message (private message_queued ack) instead of refusing it. */
+  queue_if_busy: true,
   /** B9: keep a message whose agent has no model credential and run it once a credential is added. */
   defer_on_missing_credential: true,
   /** B8: pass attachments to runtimes that take files natively. */
@@ -402,7 +409,7 @@ export function queuedSendFrame(sessionId: string, content: string, receiptId?: 
   return {
     type: "send_message",
     channel: `session:${sessionId}`,
-    payload: JSON.stringify({ session_id: sessionId, content, queue_if_busy: true, ...CHAT_V5_SEND_OPT_INS, ...(receiptId ? { receipt_id: receiptId } : {}) }),
+    payload: JSON.stringify({ session_id: sessionId, content, ...CHAT_V5_SEND_OPT_INS, ...(receiptId ? { receipt_id: receiptId } : {}) }),
   }
 }
 
