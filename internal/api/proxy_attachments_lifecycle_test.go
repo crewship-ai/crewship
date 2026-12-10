@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -115,27 +116,18 @@ func deleteChatAttachment(t *testing.T, h *ProxyHandler, userID, wsID, agentID, 
 	return rr.Code, rr.Body.String()
 }
 
-// attachmentIDForPath returns the id of the row whose relative path the upload
-// response reported — the identity a client would hold.
-func attachmentIDForPath(t *testing.T, h *ProxyHandler, chatID, relPath string) string {
-	t.Helper()
-	var id string
-	if err := h.db.QueryRow(
-		`SELECT id FROM attachments WHERE chat_id = ? AND storage_key = ?`,
-		chatID, storageKeyForRelPath(relPath)).Scan(&id); err != nil {
-		t.Fatalf("no attachment row for path %q: %v", relPath, err)
-	}
-	return id
-}
-
-// The list is one chat's attachments, in one workspace, and nothing else.
+// The list is one chat's attachments, in one workspace, and nothing else. A
+// blob attachment lists with its reference path and no agent path; an output
+// attachment (stored the old way) lists exactly as before.
 func TestListChatAttachments_ScopedToChatAndWorkspace(t *testing.T) {
-	h, _, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
 	other := seedSecondChatForAttachment(t, h, wsID, userID, agentID)
 
-	if code, _, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "mine.txt", "mine"); code != http.StatusCreated {
+	code, mine, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "mine.txt", "mine")
+	if code != http.StatusCreated {
 		t.Fatalf("seed upload: status=%d body=%s", code, body)
 	}
+	oldRel := seedOutputChatAttachment(t, h, store, wsID, chatID, "att-old", "old.txt", "old")
 	if code, _, body := uploadChatAttachment(t, h, userID, wsID, agentID, other, "theirs.txt", "theirs"); code != http.StatusCreated {
 		t.Fatalf("seed upload (other chat): status=%d body=%s", code, body)
 	}
@@ -144,25 +136,29 @@ func TestListChatAttachments_ScopedToChatAndWorkspace(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("list status = %d, want 200; body=%s", code, body)
 	}
-	if len(items) != 1 {
-		t.Fatalf("list returned %d attachments, want 1 (only this chat's); body=%s", len(items), body)
+	if len(items) != 2 {
+		t.Fatalf("list returned %d attachments, want 2 (only this chat's); body=%s", len(items), body)
 	}
-	got := items[0]
-	if got["filename"] != "mine.txt" {
-		t.Errorf("filename = %v, want mine.txt — the list is leaking another chat's files", got["filename"])
-	}
-	// The list is what a caller uses to REACH an attachment, so it has to carry
-	// both the identity and the agent-visible path.
-	for _, k := range []string{"id", "sha256", "size_bytes", "path", "agent_path", "created_at"} {
-		if _, ok := got[k]; !ok {
-			t.Errorf("list row is missing %q — %v", k, got)
+	byName := map[string]map[string]any{}
+	for _, it := range items {
+		for _, k := range []string{"id", "sha256", "size_bytes", "path", "agent_path", "storage", "created_at"} {
+			if _, ok := it[k]; !ok {
+				t.Errorf("list row is missing %q — %v", k, it)
+			}
 		}
+		byName[it["filename"].(string)] = it
 	}
-	if p, _ := got["path"].(string); !strings.HasPrefix(p, "attachments/"+chatID+"/") {
-		t.Errorf("path = %q, want it under attachments/%s/", p, chatID)
+	if _, leaked := byName["theirs.txt"]; leaked {
+		t.Fatalf("the list is leaking another chat's files: %s", body)
 	}
-	if ap, _ := got["agent_path"].(string); ap != "/output/alex/"+got["path"].(string) {
-		t.Errorf("agent_path = %q does not match path %q", ap, got["path"])
+	blob := byName["mine.txt"]
+	if blob["id"] != mine.ID || blob["storage"] != "blob" || blob["agent_path"] != "" ||
+		blob["path"] != "attachments/"+chatID+"/"+mine.ID+"/mine.txt" {
+		t.Errorf("blob row = %v", blob)
+	}
+	old := byName["old.txt"]
+	if old["storage"] != "output" || old["path"] != oldRel || old["agent_path"] != "/output/alex/"+oldRel {
+		t.Errorf("output row = %v, want it listed exactly as before", old)
 	}
 
 	// Cross-tenant: another workspace's caller cannot enumerate this chat, and
@@ -198,20 +194,15 @@ func TestListChatAttachments_OmitsUnpublishedRows(t *testing.T) {
 	}
 }
 
-// Delete removes the row AND the bytes, and says the same thing the second
-// time it is called.
+// Delete of an output attachment removes the row AND the bytes in the agent's
+// tree, and says the same thing the second time it is called — unchanged for
+// rows stored the old way.
 func TestDeleteChatAttachment_RemovesRowAndBytesIdempotently(t *testing.T) {
 	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
-	code, resp, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "evidence.pdf", "bytes-A")
-	if code != http.StatusCreated {
-		t.Fatalf("upload: status=%d body=%s", code, body)
-	}
-	attID := attachmentIDForPath(t, h, chatID, resp.Path)
-	if _, ok := store.get(storageKeyForRelPath(resp.Path)); !ok {
-		t.Fatalf("upload stored nothing at %q", resp.Path)
-	}
+	rel := seedOutputChatAttachment(t, h, store, wsID, chatID, "att-ev", "evidence.pdf", "bytes-A")
+	attID := "att-ev"
 
-	code, body = deleteChatAttachment(t, h, userID, wsID, agentID, chatID, attID)
+	code, body := deleteChatAttachment(t, h, userID, wsID, agentID, chatID, attID)
 	if code != http.StatusNoContent {
 		t.Fatalf("delete status = %d, want 204; body=%s", code, body)
 	}
@@ -222,9 +213,9 @@ func TestDeleteChatAttachment_RemovesRowAndBytesIdempotently(t *testing.T) {
 	if rows != 0 {
 		t.Errorf("delete left the metadata row behind")
 	}
-	if _, ok := store.get(storageKeyForRelPath(resp.Path)); ok {
+	if _, ok := store.get(storageKeyForRelPath(rel)); ok {
 		t.Errorf("delete left the bytes at %q — they are now unreachable: no row names them and "+
-			"the content-addressed sweep never walks this tree", resp.Path)
+			"the content-addressed sweep never walks this tree", rel)
 	}
 	// What it asked the storage layer to remove is the attachment's OWN
 	// directory, so a deleted upload leaves no empty directory behind. It must
@@ -242,29 +233,58 @@ func TestDeleteChatAttachment_RemovesRowAndBytesIdempotently(t *testing.T) {
 	}
 }
 
+// Delete of a blob attachment removes the row, then the blob only when no
+// other row names it — another chat's upload of the same bytes keeps it. No
+// IPC call is made either way.
+func TestDeleteChatAttachment_BlobIsRefcounted(t *testing.T) {
+	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	other := seedSecondChatForAttachment(t, h, wsID, userID, agentID)
+	_, a, _ := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "same.txt", "shared bytes")
+	_, b, _ := uploadChatAttachment(t, h, userID, wsID, agentID, other, "same.txt", "shared bytes")
+	sha := attachmentDigest([]byte("shared bytes"))
+
+	if code, body := deleteChatAttachment(t, h, userID, wsID, agentID, chatID, a.ID); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if _, err := readAttachmentBlob(h.storagePath, wsID, sha); err != nil {
+		t.Fatalf("deleting one row removed a blob another chat's row still names: %v", err)
+	}
+	if code, body := deleteChatAttachment(t, h, userID, wsID, agentID, other, b.ID); code != http.StatusNoContent {
+		t.Fatalf("delete: %d %s", code, body)
+	}
+	if _, err := readAttachmentBlob(h.storagePath, wsID, sha); !os.IsNotExist(err) {
+		t.Fatalf("the last row is gone but the blob stays (err=%v)", err)
+	}
+	if code, body := deleteChatAttachment(t, h, userID, wsID, agentID, other, b.ID); code != http.StatusNoContent {
+		t.Errorf("second delete status = %d, want 204 (idempotent); body=%s", code, body)
+	}
+	if got := store.deletedPaths(); len(got) != 0 {
+		t.Errorf("a blob delete called the IPC file routes: %v", got)
+	}
+}
+
 // Another workspace's attachment is refused, and survives the attempt.
 func TestDeleteChatAttachment_CrossTenantRefused(t *testing.T) {
-	h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	h, _, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
 	code, resp, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "private.pdf", "secret")
 	if code != http.StatusCreated {
 		t.Fatalf("upload: status=%d body=%s", code, body)
 	}
-	attID := attachmentIDForPath(t, h, chatID, resp.Path)
 
 	foreignUser, foreignWS := seedForeignTenant(t, h)
-	code, body = deleteChatAttachment(t, h, foreignUser, foreignWS, agentID, chatID, attID)
+	code, body = deleteChatAttachment(t, h, foreignUser, foreignWS, agentID, chatID, resp.ID)
 	if code != http.StatusNotFound {
 		t.Errorf("cross-tenant delete status = %d, want 404; body=%s", code, body)
 	}
 	var rows int
-	if err := h.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE id = ?`, attID).Scan(&rows); err != nil {
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM attachments WHERE id = ?`, resp.ID).Scan(&rows); err != nil {
 		t.Fatal(err)
 	}
 	if rows != 1 {
 		t.Errorf("cross-tenant delete removed the row")
 	}
-	if _, ok := store.get(storageKeyForRelPath(resp.Path)); !ok {
-		t.Errorf("cross-tenant delete removed another workspace's bytes")
+	if _, err := readAttachmentBlob(h.storagePath, wsID, attachmentDigest([]byte("secret"))); err != nil {
+		t.Errorf("cross-tenant delete removed another workspace's bytes: %v", err)
 	}
 }
 
@@ -335,8 +355,8 @@ func TestChatAttachments_LegacyPathRowsStillWork(t *testing.T) {
 	}
 }
 
-// A delete that could not remove the bytes must not remove the row that names
-// them.
+// A delete of an output attachment that could not remove the bytes must not
+// remove the row that names them.
 //
 // This is the ordering the whole surface rests on. A chat blob sits outside the
 // content-addressed tree the sweep walks, so a row deleted in front of surviving
@@ -370,17 +390,15 @@ func TestDeleteChatAttachment_UnlinkFailureKeepsTheRow(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h, store, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
-			code, resp, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "evidence.pdf", "bytes-A")
-			if code != http.StatusCreated {
-				t.Fatalf("upload: status=%d body=%s", code, body)
-			}
-			attID := attachmentIDForPath(t, h, chatID, resp.Path)
+			rel := seedOutputChatAttachment(t, h, store, wsID, chatID, "att-ev", "evidence.pdf", "bytes-A")
+			resp := uploadResponse{Path: rel}
+			attID := "att-ev"
 
 			store.mu.Lock()
 			store.deleteStatus, store.deleteBody = tc.ipcStatus, tc.ipcBody
 			store.mu.Unlock()
 
-			code, body = deleteChatAttachment(t, h, userID, wsID, agentID, chatID, attID)
+			code, body := deleteChatAttachment(t, h, userID, wsID, agentID, chatID, attID)
 			if code != tc.wantStatus {
 				t.Fatalf("delete status = %d, want %d; body=%s", code, tc.wantStatus, body)
 			}
@@ -429,39 +447,24 @@ func TestDeleteChatAttachment_UnlinkFailureKeepsTheRow(t *testing.T) {
 // A promotion that updates no row is not a 201.
 //
 // The handler's contract is that a 201 means there is a `stored` row AND bytes
-// at its storage_key. The UPDATE that promotes the reservation can match nothing
-// — the row can have gone underneath the request, which is exactly what a
+// behind it. The UPDATE that promotes the reservation can match nothing — the
+// row can have gone underneath the request, which is exactly what a
 // concurrent delete of the same attachment does — and an UPDATE matching zero
 // rows is not an error to the driver. Answering 201 for it would tell the
 // composer an attachment exists that no row records.
 //
-// The seam is the IPC save: the fake removes the reservation while the bytes are
-// being published, which is the same interleaving without the timing.
+// The seam is a trigger that removes the reservation as soon as it is
+// inserted, which is the same interleaving without the timing.
 func TestChatAttachment_PromotionThatMatchesNoRowIsNotSuccess(t *testing.T) {
-	var h *ProxyHandler
-	var deleted int
-	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		res, err := h.db.Exec(`DELETE FROM attachments WHERE state = ?`, attachmentStatePending)
-		if err != nil {
-			t.Errorf("remove the reservation mid-flight: %v", err)
-		} else {
-			n, _ := res.RowsAffected()
-			deleted += int(n)
-		}
-		writeJSON(w, http.StatusOK, map[string]string{"status": "saved"})
-	}))
-	h = newProxyHandlerForTest(t, sock)
-	userID := seedTestUser(t, h.db)
-	wsID := seedTestWorkspace(t, h.db, userID)
-	agentID, chatID := seedChatForAttachment(t, h, wsID, userID)
+	h, _, userID, wsID, agentID, chatID := newChatAttachmentFixture(t)
+	if _, err := h.db.Exec(`CREATE TRIGGER test_vanish AFTER INSERT ON attachments
+		BEGIN DELETE FROM attachments WHERE id = NEW.id; END`); err != nil {
+		t.Fatal(err)
+	}
 
 	code, _, body := uploadChatAttachment(t, h, userID, wsID, agentID, chatID, "evidence.pdf", "bytes")
-	if deleted != 1 {
-		t.Fatalf("the seam removed %d reservation(s); this test needs exactly 1", deleted)
-	}
 	if code == http.StatusCreated {
-		t.Fatalf("upload answered 201 after a promotion that updated no row — a 201 means there is a "+
-			"`stored` row and bytes at its storage_key, and there is no row at all; body=%s", body)
+		t.Fatalf("upload answered 201 after a promotion that updated no row; body=%s", body)
 	}
 	if code != http.StatusInternalServerError {
 		t.Errorf("status = %d, want 500 (the promotion failed); body=%s", code, body)
@@ -472,5 +475,10 @@ func TestChatAttachment_PromotionThatMatchesNoRowIsNotSuccess(t *testing.T) {
 	}
 	if rows != 0 {
 		t.Errorf("recorded %d row(s) for an upload that failed to publish", rows)
+	}
+	// The blob was written before the publish failed; nothing names it now,
+	// so the abandon removes it rather than leaving it to the hourly sweep.
+	if files := blobFiles(t, h); len(files) != 0 {
+		t.Errorf("a failed publish left blob(s) %v", files)
 	}
 }

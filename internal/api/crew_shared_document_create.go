@@ -9,9 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"github.com/crewship-ai/crewship/internal/artifacts"
-	"io"
 	"net/http"
-	"net/url"
 	"path/filepath"
 	"strings"
 	"time"
@@ -87,7 +85,7 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	}
 	db := m.pages.db
 	attachmentID := r.PathValue("attachmentId")
-	filename, _, storageKey, digest, err := loadCrewSharedFile(r, db, crewID, ws, attachmentID)
+	shared, err := loadCrewSharedFile(r, db, crewID, ws, attachmentID)
 	if errors.Is(err, sql.ErrNoRows) {
 		replyError(w, http.StatusNotFound, "File not found")
 		return
@@ -96,6 +94,7 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 		replyInternalError(w, d.sharedFiles.logger, "load crew shared file", err)
 		return
 	}
+	filename, digest := shared.filename, shared.digest
 	var uploader string
 	if err = db.QueryRowContext(r.Context(), `SELECT COALESCE(uploaded_by_user_id, '') FROM attachments WHERE id = ?`, attachmentID).Scan(&uploader); err != nil {
 		replyInternalError(w, d.sharedFiles.logger, "load crew shared file uploader", err)
@@ -152,14 +151,8 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	}
 
 	// The stored bytes, checked against what was recorded at upload.
-	resp, err := d.sharedFiles.ipcGet(r.Context(), fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID), url.QueryEscape(storageKey)))
+	data, _, err := d.sharedFiles.crewSharedFileBytes(r.Context(), crewID, ws, shared, crewSharedDocumentMaxBytes)
 	if err != nil {
-		replyError(w, http.StatusBadGateway, "The file could not be read")
-		return
-	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, crewSharedDocumentMaxBytes+1))
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusOK || err != nil {
 		replyError(w, http.StatusBadGateway, "The file could not be read")
 		return
 	}

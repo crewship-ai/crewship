@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -60,7 +61,9 @@ func TestCrewSharedFilesThroughTheRouter(t *testing.T) {
 		}
 	}))
 	const secret = "test-secret-for-jwt-signing-32chars!!"
-	router, err := NewRouter(db, secret, newTestLogger(), WithSocketPath(sock))
+	// Uploads land in the blob store under a real storage root.
+	storageRoot := t.TempDir()
+	router, err := NewRouter(db, secret, newTestLogger(), WithSocketPath(sock), WithStoragePath(storageRoot))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -167,14 +170,15 @@ func TestCrewSharedFilesThroughTheRouter(t *testing.T) {
 	if rr := get(owner, "/api/v1/crews/"+crew+"/shared-files?workspace_id="+other); rr.Code != http.StatusNotFound {
 		t.Fatalf("cross-workspace listing: %d", rr.Code)
 	}
-	// A file whose stored bytes changed (the agent can write its folder) is not served.
-	mu.Lock()
-	for k := range stored {
-		if strings.HasSuffix(k, "/plan.xlsx") {
-			stored[k] = []byte("tampered")
-		}
+	// A file whose stored bytes changed is not served. The blob lies outside
+	// every container, but the digest check still guards the bytes on disk.
+	blob, err := attachmentBlobPath(storageRoot, ws, attachmentDigest([]byte("shared-bytes")))
+	if err != nil {
+		t.Fatal(err)
 	}
-	mu.Unlock()
+	if err := os.WriteFile(blob, []byte("tampered"), 0o600); err != nil {
+		t.Fatal(err)
+	}
 	if rr := get("u-bob", file(shared["id"])); rr.Code != http.StatusConflict || strings.Contains(rr.Body.String(), "tampered") {
 		t.Fatalf("tampered shared file served: %d %s", rr.Code, rr.Body.String())
 	}

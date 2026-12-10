@@ -29,5 +29,6 @@ export function useArtifactCapabilities(workspaceId: string): ArtifactCapabiliti
     words: documents.wordcraftNative === true || Boolean(documents.wordcraftSDKPrefix) || documents.wordcraftCommands === true,
     // Why Word or Sheet is missing, when the administrator turned it off (#5381).
     craftModes: documents.applications,
+    craftFiles: documents.craftFiles,
   }
 }

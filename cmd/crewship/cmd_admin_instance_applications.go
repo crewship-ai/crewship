@@ -9,6 +9,7 @@ package main
 import (
 	"context"
 	"fmt"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"net/http"
 	"os"
 	"strings"
@@ -91,19 +92,15 @@ type adminCraftDiagnostics struct {
 
 // craftSubject maps the names people use to the API's identifiers.
 func craftSubject(name string, agents bool) (string, error) {
-	switch strings.ToLower(strings.TrimSpace(name)) {
-	case "word", "wordcraft":
-		return "wordcraft", nil
-	case "sheet", "gridcraft":
-		return "gridcraft", nil
-	case "agents":
-		if agents {
-			return "agents", nil
-		}
+	if app, ok := craftapps.ByAlias(name); ok {
+		return app.ID, nil
 	}
-	want := "word or sheet"
+	if agents && strings.ToLower(strings.TrimSpace(name)) == "agents" {
+		return "agents", nil
+	}
+	want := "word, sheet, pdf, cad or fig"
 	if agents {
-		want = "word, sheet or agents"
+		want += ", or agents"
 	}
 	return "", cli.WithExitCode(fmt.Errorf("unknown application %q: use %s", name, want), cli.ExitValidation)
 }

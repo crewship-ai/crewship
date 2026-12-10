@@ -35,7 +35,7 @@ type craftApps struct {
 	components map[string]craftapps.Component
 	// installed are the packages found in the store at startup.
 	installed                map[string]*craftassets.Installed
-	retainedWord             *craftassets.Installed
+	retainedWord             []*craftassets.Installed
 	requireWordCompatibility bool
 	locked                   map[string]bool
 	logger                   *slog.Logger
@@ -93,15 +93,23 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 	if err := a.store.Sweep(); err != nil {
 		logger.Warn("could not remove an interrupted Craft component installation", "error", err)
 	}
-	retainedPin, retainErr := retainedWordPackagePin(n.RetainedWordPin, catalog)
-	a.requireWordCompatibility = retainedPin.ManifestSHA256 != "" || retainErr != nil
+	retainedPins, retainErr := retainedWordPackagePins(n.RetainedWordPin, catalog)
+	a.requireWordCompatibility = len(retainedPins) > 0 || retainErr != nil
 	if retainErr != nil {
 		logger.Error("retained WordCraft catalog refused", "error", retainErr)
-	} else if retainedPin.ManifestSHA256 != "" {
-		a.retainedWord, retainErr = openRetainedWordPackage(a.store, retainedPin, n.RetainedWordArchive)
-		if retainErr != nil {
-			logger.Warn("retained WordCraft package is unavailable", "version", retainedPin.Version, "error", retainErr)
+	}
+	for _, retainedPin := range retainedPins {
+		// The archive stages the one package an operator named; release defaults are verified in the store.
+		archive := ""
+		if n.RetainedWordPin != "" {
+			archive = n.RetainedWordArchive
 		}
+		inst, err := openRetainedWordPackage(a.store, retainedPin, archive)
+		if err != nil {
+			logger.Warn("retained WordCraft package is unavailable", "version", retainedPin.Version, "error", err)
+			continue
+		}
+		a.retainedWord = append(a.retainedWord, inst)
 	}
 	for _, app := range craftapps.Applications {
 		if p, ok := a.operator[app]; ok {
@@ -130,30 +138,40 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 	return a
 }
 
-// The published release manifest pin, independently of the new default.
-const previousWordPackagePin = "wordcraft=0.11.0+b0fb5cb571b6=50a30fdc4bb6ffc9c040cdeca2af4930a2cdbfecf0cbd18c5fdf7624bc7636e4"
+// The published WordCraft packages documents were written with, independently
+// of the new default. A Word document stays pinned to the engine that wrote it,
+// so every earlier release package keeps serving its documents.
+var previousWordPackagePins = []string{
+	"wordcraft=0.11.0+b0fb5cb571b6=50a30fdc4bb6ffc9c040cdeca2af4930a2cdbfecf0cbd18c5fdf7624bc7636e4",
+	"wordcraft=0.18.1+5796c665b9fe=a8d3fbb8646dcf4360cdbac46329f392cc1456fe917aea8cf5f188d33881b7ac",
+}
 
-func retainedWordPackagePin(setting string, catalog craftassets.Catalog) (craftassets.Pin, error) {
-	var zero craftassets.Pin
+// retainedWordPackagePins are the earlier WordCraft packages this server keeps
+// serving: the release defaults, or the one an operator names, never the current one.
+func retainedWordPackagePins(setting string, catalog craftassets.Catalog) ([]craftassets.Pin, error) {
 	if setting == "off" {
-		return zero, nil
+		return nil, nil
 	}
 	current := catalog.Pins["wordcraft"]
+	settings := []string{setting}
 	if setting == "" {
 		if catalog.Operator || current.ManifestSHA256 == "" {
-			return zero, nil
+			return nil, nil
 		}
-		setting = previousWordPackagePin
+		settings = previousWordPackagePins
 	}
-	pins, err := craftassets.ParsePins(setting)
-	pin, ok := pins["wordcraft"]
-	if err != nil || len(pins) != 1 || !ok {
-		return zero, errors.New("retained WordCraft package needs exactly one WordCraft manifest pin")
+	var out []craftassets.Pin
+	for _, s := range settings {
+		pins, err := craftassets.ParsePins(s)
+		pin, ok := pins["wordcraft"]
+		if err != nil || len(pins) != 1 || !ok {
+			return nil, errors.New("retained WordCraft package needs exactly one WordCraft manifest pin")
+		}
+		if pin != current {
+			out = append(out, pin)
+		}
 	}
-	if current == pin {
-		return zero, nil
-	}
-	return pin, nil
+	return out, nil
 }
 
 func openRetainedWordPackage(store craftassets.Store, pin craftassets.Pin, archive string) (*craftassets.Installed, error) {
@@ -208,7 +226,7 @@ func craftAppsOr(cfg *config.Config, craft *craftApps) *craftApps {
 
 // enabled reports whether Word or Sheet runs or can be installed.
 func (a *craftApps) enabled() bool {
-	return a != nil && (len(a.operator) > 0 || len(a.catalog.Pins) > 0 || a.retainedWord != nil)
+	return a != nil && (len(a.operator) > 0 || len(a.catalog.Pins) > 0 || len(a.retainedWord) > 0)
 }
 
 // installable reports whether packages can be installed while running.
@@ -242,8 +260,8 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 	// cap; the process RSS is higher, see the artifacts configuration). The run limit is the
 	// ceiling of every caller's own deadline (a validation may take up to 5 minutes).
 	limits := craftengine.Limits{MemoryMiB: 1024, Timeout: mooring.MaxValidationTime}
-	if c.Application == "gridcraft" {
-		limits.MemoryMiB = 2048
+	if app, ok := craftapps.Lookup(c.Application); ok && app.MemoryMiB > 0 {
+		limits.MemoryMiB = app.MemoryMiB
 	}
 	wasm, err := craftengine.NewLazyWASM(c.Application, c.Engine.SHA256, inst.EngineLoader(), limits)
 	if err != nil {
@@ -302,7 +320,7 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 	}
 	return goapi.CraftNativeDocumentProfile{Application: c.Application, EngineRevision: c.EngineRevision, EngineBuild: build, Engine: engine,
 		CLISHA256: c.Engine.SHA256, EditorBundle: c.Editor.Digest, EditorURL: editor.IndexURL(c.Editor.Digest), EngineModule: &goapi.EngineModuleSource{Load: inst.EngineLoader()}, CompatEditors: craftCompatEditors[c.Application], Bundled: true,
-		Workbook: workbook, ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
+		Workbook: workbook, File: c.DocumentFormat == craftassets.DocumentFormatFile, ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
 }
 
 const hostedGridCraftEngineSHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb67683fe8eaf1f2697ba7d4"

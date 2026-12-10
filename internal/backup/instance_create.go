@@ -1130,8 +1130,13 @@ func checkStagedAttachments(ctx context.Context, db *sql.DB, out *stagedStore) (
 	// A chat attachment lives at storage_key in the output store, not in the
 	// content-addressed tree (#5588). It is checked there and, being part of
 	// the output store rather than a separate blob, not counted in included.
+	// A blob-stored chat attachment is in the content-addressed tree.
+	hasStorage, err := attachmentsHaveStorageColumn(ctx, db)
+	if err != nil {
+		return 0, nil, fmt.Errorf("backup: inspect attachments: %w", err)
+	}
 	rows, err := db.QueryContext(ctx, `SELECT DISTINCT workspace_id, sha256,
-		CASE WHEN owner_type = ? THEN COALESCE(storage_key, '') ELSE '' END FROM attachments`, attachmentOwnerChat)
+		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END FROM attachments`)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
 			return 0, missing, nil

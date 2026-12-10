@@ -1,5 +1,6 @@
 import { engineBuildToken } from "./native-editor-port"
 import {validNativeVersion} from "./native-draft"
+import {isCraftApp} from "./craft-apps"
 
 /**
  * Native Word/Sheet version history (`GET .../craft/document/versions`).
@@ -62,7 +63,7 @@ export function parseNativeRestoreReceipt(raw:unknown):NativeRestoreReceipt|null
 /** One saved version with its bytes (`GET .../craft/document/versions/{version}`), read-only. */
 export interface NativeVersionDocument {
  version:string;currentVersion:string;current:boolean;createdAt:string;author:NativeVersionAuthor;restoredFrom?:string
- applicationId:"wordcraft"|"gridcraft";enginePin:string;editorBundle:string;editorURL:string;bytes:Uint8Array
+ applicationId:string;enginePin:string;editorBundle:string;editorURL:string;bytes:Uint8Array
  /** The file format and qualified engine build of a workbook Sheet. */
  format?:"xlsx"|"xlsm"|"native";engineBuild?:string
 }
@@ -74,7 +75,7 @@ export function parseNativeVersionDocument(raw:unknown,expected:string):NativeVe
  if(!text(raw.createdAt,64)||!object(raw.author)||raw.restoredFrom!==undefined&&!positive(raw.restoredFrom))return null
  const a=raw.author
  if(!text(a.actorId)||!text(a.displayName)||a.kind!=="human"&&a.kind!=="agent"&&a.kind!=="system")return null
- if(raw.applicationId!=="wordcraft"&&raw.applicationId!=="gridcraft"||!pinned(raw.enginePin)||!pinned(raw.editorBundle)||typeof raw.editorURL!=="string"||!raw.editorURL.endsWith(`/b/${raw.editorBundle}/index.html`))return null
+ if(!isCraftApp(raw.applicationId)||!pinned(raw.enginePin)||!pinned(raw.editorBundle)||typeof raw.editorURL!=="string"||!raw.editorURL.endsWith(`/b/${raw.editorBundle}/index.html`))return null
  if(typeof raw.bytes!=="string"||!raw.bytes.length||raw.bytes.length>44739244||raw.bytes.length%4!==0)return null
  let bytes:Uint8Array
  try{

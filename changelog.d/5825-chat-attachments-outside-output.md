@@ -1,0 +1,1 @@
+- **New chat attachments are kept out of the crew's shared agent folder (#5825).** Files attached in a chat are stored by the server outside every container, and an agent run reads one only through the server, which serves it only to a run of that chat. Attachments from before stay where they were.

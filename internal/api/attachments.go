@@ -38,10 +38,11 @@ package api
 // an upload cannot inflate the count.
 //
 // The storage_key half of that predicate is not belt-and-braces. A chat
-// attachment's blob is NOT content-addressed — it stays at
-// <crew>/<agent>/attachments/<chat>/<filename>, which is the agent-visible
-// contract — so a chat row can carry the same digest while naming an entirely
-// different file. Counting by digest alone let that unrelated file pin an issue
+// attachment uploaded before the blob store took over is NOT content-addressed
+// — it stays at <crew>/<agent>/attachments/<chat>/<id>/<filename> in the
+// agent's tree (attachments.storage = 'output') — so such a row can carry the
+// same digest while naming an entirely different file. A newer chat row with
+// storage = 'blob' is content-addressed like an issue row and counts. Counting by digest alone let that unrelated file pin an issue
 // attachment's bytes forever: the user deleted the file, the API said ok, and the
 // bytes stayed. The refcount is a question about ONE blob, so it is asked about
 // the key, not about the hash — but "the key" means the key a READ of that row
@@ -451,13 +452,23 @@ func readAttachmentBlob(root, workspaceID, sha string) ([]byte, error) {
 // workspace's blob tree. Deriving the path from (workspace, digest) is the
 // tenancy guarantee; the refcount is what had to move.
 //
+// A third branch covers chat rows stored in the blob tree:
+//
+//   - storage = 'blob'. A chat attachment uploaded since the blob store took
+//     over (migration 20261208160057_attachment_storage.sql) is read from
+//     (workspace_id, sha256) like an issue attachment, so it pins that blob
+//     whatever its key says — the same forked-restore argument as above.
+//     Pending rows count too: a reservation names its blob before the write,
+//     which is what keeps the sweep off an upload in flight.
+//
 // The remaining inaccuracy is in the safe direction: a future non-chat owner
 // that keeps its own layout would be counted here and its digest's
 // content-addressed blob kept alive. That leaks reclaimable bytes, which the
 // sweep can still collect once the predicate learns about it; the other
 // direction deletes bytes a live row is serving.
 const attachmentContentAddressedPredicate = `(storage_key = 'attachments/' || workspace_id || '/' || substr(sha256, 1, 2) || '/' || sha256
-	   OR owner_type <> '` + string(attachmentOwnerChat) + `')`
+	   OR owner_type <> '` + string(attachmentOwnerChat) + `'
+	   OR storage = '` + attachmentStorageBlob + `')`
 
 // attachmentBlobIsUnreferenced reports whether the content-addressed blob for
 // (workspace, digest) has no row naming it.
@@ -593,6 +604,33 @@ func attachmentDigestsOfIssue(
 			(SELECT c.mission_id FROM mission_comments c WHERE c.id = a.comment_id))
 		WHERE a.workspace_id = ? AND m.identifier = ? AND m.crew_id = ? AND m.workspace_id = ?`,
 		workspaceID, identifier, crewID, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, err
+		}
+		out = append(out, sha)
+	}
+	return out, rows.Err()
+}
+
+// chatAttachmentBlobDigests returns the digests of a chat's blob-stored
+// attachments, for a caller about to delete the chat.
+//
+// Read BEFORE the DELETE, in the deleting transaction: the chats(id) ON DELETE
+// CASCADE takes the rows with no Go on the stack, and only a caller that knew
+// the digests can then ask the refcount about each one. Missing one is not
+// data loss — the hourly sweep collects any blob nothing names — only a later
+// reclaim.
+func chatAttachmentBlobDigests(ctx context.Context, tx *sql.Tx, workspaceID, chatID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT DISTINCT sha256 FROM attachments
+		WHERE workspace_id = ? AND chat_id = ? AND owner_type = ? AND storage = ?`,
+		workspaceID, chatID, string(attachmentOwnerChat), attachmentStorageBlob)
 	if err != nil {
 		return nil, err
 	}

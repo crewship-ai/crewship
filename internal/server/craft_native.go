@@ -56,13 +56,13 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 		out.Profiles[app], out.Components[app] = p, c
 	}
 	out.RequireWordCompatibility = craft.requireWordCompatibility
-	if craft.retainedWord != nil {
-		profile, _, err := craft.activate(editor, craft.retainedWord)
+	for _, retained := range craft.retainedWord {
+		profile, _, err := craft.activate(editor, retained)
 		if err != nil {
-			craft.logger.Error("retained WordCraft profile cannot run", "error", err)
-		} else {
-			out.RetainedWordProfiles = []goapi.CraftNativeDocumentProfile{profile}
+			craft.logger.Error("retained WordCraft profile cannot run", "version", retained.Component.Version, "error", err)
+			continue
 		}
+		out.RetainedWordProfiles = append(out.RetainedWordProfiles, profile)
 	}
 	if craft.installable() && editor != nil {
 		out.Install = craft.installer(editor)

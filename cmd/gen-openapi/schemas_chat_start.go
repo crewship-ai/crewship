@@ -17,7 +17,10 @@ func chatStartSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"metadata":          map[string]any{"type": "object", "additionalProperties": true, "description": "Message metadata, validated like a socket send's."},
 		"file":              map[string]any{"type": "array", "maxItems": 8, "items": map[string]any{"type": "string", "format": "binary"}, "description": "Files stored on the chat (multipart only)."},
 	}, "client_request_id")
-	attachment := obj(map[string]any{"filename": str(), "size": map[string]any{"type": "integer"}, "path": str(), "agent_path": str()}, "filename", "size", "path", "agent_path")
+	storage := map[string]any{"type": "string", "enum": []string{"output", "blob"}, "description": "Where the bytes are: blob (outside every container; the agent reads it by id) or output (a file in the agent's tree, uploaded before the blob store)."}
+	attachment := obj(map[string]any{"id": str(), "filename": str(), "size": map[string]any{"type": "integer"}, "path": str(),
+		"agent_path": map[string]any{"type": "string", "description": "Absolute path inside the crew container; empty for a blob attachment."},
+		"storage":    storage}, "id", "filename", "size", "path", "agent_path", "storage")
 	response := obj(map[string]any{
 		"chat_id":     str(),
 		"message_id":  str(),

@@ -147,7 +147,10 @@ class VerifyCraftSource(unittest.TestCase):
         spec.loader.exec_module(module)
         src = module.load_source(ROOT / "tools" / "craft-components" / "nightly-source.json")
         pins = (ROOT / "tools" / "craft-components" / "catalog.txt").read_text().strip().split(",")
-        self.assertEqual(sorted(p.split("=")[0] for p in pins), sorted(n.split("-")[-1].split(".")[0] for n in src["archives"]))
+        # Every signed nightly archive is pinned. Applications added to the
+        # catalog after the source release (PDF, CAD, Fig) are not in it yet.
+        signed = {n.split("-")[-1].split(".")[0] for n in src["archives"]}
+        self.assertLessEqual(signed, {p.split("=")[0] for p in pins})
 
 
 if __name__ == "__main__":

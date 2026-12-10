@@ -6038,9 +6038,13 @@
       "ChatStartAttachment": {
         "properties": {
           "agent_path": {
+            "description": "Absolute path inside the crew container; empty for a blob attachment.",
             "type": "string"
           },
           "filename": {
+            "type": "string"
+          },
+          "id": {
             "type": "string"
           },
           "path": {
@@ -6048,13 +6052,23 @@
           },
           "size": {
             "type": "integer"
+          },
+          "storage": {
+            "description": "Where the bytes are: blob (outside every container; the agent reads it by id) or output (a file in the agent's tree, uploaded before the blob store).",
+            "enum": [
+              "output",
+              "blob"
+            ],
+            "type": "string"
           }
         },
         "required": [
+          "id",
           "filename",
           "size",
           "path",
-          "agent_path"
+          "agent_path",
+          "storage"
         ],
         "type": "object"
       },
@@ -20998,6 +21012,13 @@
             "size_bytes": {
               "type": "integer"
             },
+            "storage": {
+              "enum": [
+                "output",
+                "blob"
+              ],
+              "type": "string"
+            },
             "uploaded_by_agent_id": {
               "type": "string"
             },
@@ -21042,6 +21063,13 @@
           },
           "size": {
             "type": "integer"
+          },
+          "storage": {
+            "enum": [
+              "output",
+              "blob"
+            ],
+            "type": "string"
           }
         },
         "type": "object"
@@ -116721,6 +116749,24 @@
               }
             },
             "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
           }
         },
         "security": [
