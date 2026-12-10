@@ -5,6 +5,7 @@ import { AlertCircle, Bot, Check, ChevronDown, ChevronRight, Code2, File, FileIm
 
 import { Spinner } from "@/components/ui/spinner"
 import { apiFetch } from "@/lib/api-fetch"
+import { CrewSharedFiles } from "./crew-shared-files"
 import { cn } from "@/lib/utils"
 
 import { buildTopLevelTree, findTreeNode, insertTreeChildren, type FileEntry, type TreeNode } from "../../../chat-tree-row"
@@ -102,7 +103,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
     ;(async () => {
       const agentResponse = await apiFetch(`/api/v1/agents/${encodeURIComponent(agentId)}?workspace_id=${ws}`, { signal: controller.signal })
       if (!agentResponse.ok) throw httpError(agentResponse.status)
-      const agent: { crew_id?: string | null; crew_name?: string | null; slug?: string | null; name?: string | null } = await agentResponse.json()
+      const agent: { crew_id?: string | null; crew_name?: string | null; crew?: { name?: string | null } | null; slug?: string | null; name?: string | null } = await agentResponse.json()
       const crewId = agent?.crew_id ?? null
       if (!crewId) { if (gen === generation.current) setListing({ status: "ready", crewId: null, root: "crew", tree: [] }); return }
       const slug = agent?.slug || null
@@ -117,7 +118,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
         if (!filesResponse.ok) throw httpError(filesResponse.status)
         rows = await filesResponse.json()
       }
-      if (gen === generation.current) setListing({ status: "ready", crewId, crewName: agent?.crew_name, agentSlug: slug, agentName: agent?.name, root: actual, tree: buildTopLevelTree(rows ?? []) })
+      if (gen === generation.current) setListing({ status: "ready", crewId, crewName: agent?.crew?.name ?? agent?.crew_name, agentSlug: slug, agentName: agent?.name, root: actual, tree: buildTopLevelTree(rows ?? []) })
     })().catch((error: unknown) => {
       if (controller.signal.aborted || gen !== generation.current) return
       setListing({ status: "error", message: scopeErrorMessage(error) })
@@ -219,6 +220,7 @@ export function V5FilesTab({ agentId, workspaceId, onAddFileToMessage, onPreview
 
   return <div className={cn("min-h-full p-3", dropTarget === "" && "bg-primary/5")}
     onDragOver={event => dragOver(event, "")} onDragLeave={() => setDropTarget(t => t === "" ? null : t)} onDrop={event => void drop(event, "")}>
+    <CrewSharedFiles workspaceId={workspaceId} crewId={crewId} crewName={listing.crewName} />
     {listing.agentSlug && <div role="radiogroup" aria-label="Show files of" className="mx-1 mb-2.5 inline-flex rounded-lg bg-muted p-0.5 text-xs">
       {(["agent", "crew"] as const).map(value => <button key={value} type="button" role="radio" aria-checked={listing.root === value} data-testid={`v5-files-root-${value}`}
         onClick={() => { if (root !== value) { setStatus(null); setRoot(value) } }}

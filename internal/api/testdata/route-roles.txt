@@ -313,6 +313,7 @@ POST /api/v1/crews/{crewId}/provision/lock-resolve roleManage
 POST /api/v1/crews/{crewId}/rebuild roleCreate
 POST /api/v1/crews/{crewId}/refresh-image roleCreate
 POST /api/v1/crews/{crewId}/restart-agents roleCreate
+POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document roleSelf
 POST /api/v1/escalations/sweep-expired roleManage
 POST /api/v1/escalations/{escalationId}/cancel roleCreate
 POST /api/v1/escalations/{escalationId}/supply roleCreate

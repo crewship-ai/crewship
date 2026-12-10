@@ -1397,6 +1397,78 @@ insufficient role/capability; `404` crew not found in the workspace; `500`
 storage/delete failure; `502` sidecar unavailable. A missing storage provider
 may return `503` from the sidecar.
 
+### List Files Shared With the Crew
+
+`GET /api/v1/crews/{crewId}/shared-files`
+
+Lists files people uploaded into a chat with one of the crew's agents and
+chose to share with the crew. The chat's text and metadata stay private: a
+file is named by its attachment id only, with no chat id, title or message.
+
+**Auth:** Authenticated workspace OWNER or ADMIN, or a member enrolled in the
+crew. Guests (restricted members) are not served.
+
+**Request:** No body. No query parameters besides the workspace.
+
+**Response:** `200 OK` with `{ "files": [...] }`, newest first. Each file has
+`id`, `filename`, `content_type`, `size_bytes`, `sha256`, `created_at`,
+`uploaded_by`, `can_open` (the caller may open it as a document now; false
+for colleagues until the person who shared it opens it first), and, once the
+uploader opened it as a document, `document` (`page_id`, `slug`,
+`application`, `state`).
+
+**Statuses:** `401` unauthenticated; `403` not a member of the crew
+(`crew_members_only`); `404` crew not found in the workspace; `500` storage
+failure.
+
+### Download a File Shared With the Crew
+
+`GET /api/v1/crews/{crewId}/shared-files/{attachmentId}`
+
+**Auth:** As for the list above.
+
+**Request:** No body. `attachmentId` is the `id` from the list.
+
+**Response:** `200 OK` with the file's bytes, served sandboxed
+(`Content-Security-Policy: sandbox`, `nosniff`, `no-store`).
+
+**Statuses:** `401` unauthenticated; `403` not a member of the crew; `404` crew
+or file not found, or the file is not shared with this crew; `409`
+`source_changed` the stored file no longer matches the digest recorded at
+upload, so nothing is served; `502` the file could not be read from storage.
+
+The server reads the whole file (at most 32 MiB) to check its digest before
+sending any byte.
+
+### Open a Shared File as the Crew's Document
+
+`POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document`
+
+Makes, or returns, the crew's document for a shared Excel file. The person
+who shared the file opens it first: the server creates a Page owned by them,
+reads the stored file, checks it against the digest recorded at upload and
+publishes it as version 1. Crew members then edit it in the Sheet editor
+(workspace VIEWERs read it); an agent only proposes changes to it. The crew's
+access comes from the workspace, not from the Page's folder: moving the Page
+into a restricted folder does not take it from the crew. Word files
+are not yet opened this way and stay downloadable.
+
+**Auth:** Authenticated workspace OWNER or ADMIN, or a member enrolled in the
+crew, with an interactive session or CLI token (not an agent).
+
+**Request:** No body.
+
+**Response:** `201 Created` with the editor session (`token`, `session_id`,
+`page_id`, `version`) when this request made the document; `200 OK` with
+`page_id`, `slug`, `application` and `state` when it exists.
+
+**Statuses:** `403` not a member of the crew, or `cannot_create` (the person
+who shared the file may no longer create Pages); `404` crew or file not found;
+`409` `not_opened` (the uploader has not opened it yet), `preparing` (being
+made; retry) or `source_changed` (the stored file no longer matches);
+`413` larger than 32 MiB; `422` `unsupported` file type; `502` the file could
+not be read; `503` documents unavailable.
+
 ## Crew Git Diff
 
 ### Crew Git Diff
