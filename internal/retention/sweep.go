@@ -56,6 +56,13 @@ const (
 	// logged and continues on the next tick.
 	sweepBatch      = 1000
 	sweepMaxBatches = 100
+
+	// chatSweepBatch bounds one chat sweep transaction. One unit is a whole
+	// chat with its messages (each one an FTS delete), read cursors, reply
+	// items and cascades, not one row, so it is far smaller than sweepBatch.
+	// chatSweepMaxBatches keeps the per-tick cap at the same number of chats.
+	chatSweepBatch      = 50
+	chatSweepMaxBatches = sweepBatch * sweepMaxBatches / chatSweepBatch
 )
 
 // ChatReplyItemsSQL matches a chat's "agent replied" inbox items, whose
@@ -157,7 +164,7 @@ func SweepChats(ctx context.Context, db *sql.DB, workspaceID string, d int, now 
 	}
 	c := cutoff(now, d)
 	deleted := 0
-	for i := 0; i < sweepMaxBatches; i++ {
+	for i := 0; i < chatSweepMaxBatches; i++ {
 		if err := ctx.Err(); err != nil {
 			return deleted, false, err
 		}
@@ -169,7 +176,7 @@ func SweepChats(ctx context.Context, db *sql.DB, workspaceID string, d int, now 
 		if err != nil {
 			return deleted, false, fmt.Errorf("retention: sweep chats for %s: %w", workspaceID, err)
 		}
-		if n < sweepBatch {
+		if n < chatSweepBatch {
 			return deleted, false, nil
 		}
 	}
@@ -182,7 +189,7 @@ func sweepChatBatch(ctx context.Context, db *sql.DB, workspaceID, c string) (int
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ids, err := selectIDs(ctx, tx, `SELECT c.id FROM chats c WHERE `+chatEligible+` LIMIT ?`, workspaceID, c, c, sweepBatch)
+	ids, err := selectIDs(ctx, tx, `SELECT c.id FROM chats c WHERE `+chatEligible+` LIMIT ?`, workspaceID, c, c, chatSweepBatch)
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}

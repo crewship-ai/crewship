@@ -346,3 +346,30 @@ func TestSweepChatsKeepsReplyItemsOfAChatWithALongerID(t *testing.T) {
 		t.Fatalf("chats left = %q, want c10", got)
 	}
 }
+
+// One chat sweep transaction holds the single writer while it deletes whole
+// chats with all their messages, so it takes a small batch of chats, not the
+// 1000 rows an inbox batch takes. The backlog still goes, over more batches.
+func TestSweepChatsDeletesABoundedBatchPerTransaction(t *testing.T) {
+	db := newDB(t)
+	exec(t, db, `INSERT INTO agents (id, workspace_id, name, slug) VALUES ('ag1','ws1','Agent','agent')`)
+	const total = 120
+	for i := 0; i < total; i++ {
+		exec(t, db, `INSERT INTO chats (id, agent_id, workspace_id, created_at, updated_at, last_activity_at) VALUES (?, 'ag1','ws1',?,?,?)`,
+			fmt.Sprintf("c%03d", i), ago(40), ago(40), ago(40))
+	}
+	n, err := sweepChatBatch(context.Background(), db, "ws1", cutoff(time.Now(), 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n > 50 {
+		t.Fatalf("one chat sweep transaction deleted %d chats, want at most 50", n)
+	}
+	deleted, capped, err := SweepChats(context.Background(), db, "ws1", 30, time.Now())
+	if err != nil || capped {
+		t.Fatalf("sweep: capped=%v err=%v", capped, err)
+	}
+	if n+deleted != total || count(t, db, `SELECT COUNT(*) FROM chats`) != 0 {
+		t.Fatalf("deleted %d+%d chats of %d", n, deleted, total)
+	}
+}
