@@ -1,0 +1,132 @@
+---
+title: "Files"
+description: "Crew files across places: list, upload, copy, move, trash, restore and activity, with the same access rules as the web explorer."
+icon: "folder"
+stability: early
+tag: Early
+---
+
+# Files
+
+`crewship files` works with every place a crew keeps files in, through the same routes and the same access rules as the Files explorer in the web app (`cmd/crewship/cmd_files.go`, spec in `docs/specs/crew-files.md`). `crewship crew files` and `crewship agent files` keep working as before.
+
+## Addresses
+
+A file address names the place and the path inside it. The place decides who sees the file.
+
+| Address | Place | In the container |
+|---|---|---|
+| `agent:<agent>/<path>` | The agent's home. Crew members see it. | `/output/<agent>/<path>` |
+| `crew:<crew>/shared/<path>` | The crew's shared folder. Crew members see it. | `/crew/shared/<path>` |
+| `chat:<agent>/<chat-id>/<path>` | One chat's attachments. Chat participants see them. Read and copy out only. | — |
+| `run:<agent>/<run-id>/<path>` | One run's records, written by the runtime. Read and copy out only. | `/output/<agent>/runs/<run-id>/<path>` |
+
+An address that ends in `/` is a folder. A path may not climb out of its place (`..`).
+
+## Commands
+
+| Command | What it does |
+|---|---|
+| `files ls <address> [-r]` | List a folder, with what you may do on each item (`read`, `write`, `organize`, `share`, `purge`). |
+| `files tree <address>` | Show a folder and everything below it. |
+| `files get <address> [local]` | Download to stdout, a local file or a local folder. |
+| `files put <local> <address> [-r]` | Upload a file, or a folder with `-r`. A taken name is refused unless `--replace` (overwrite) or `--keep-both` (save as `name (2).ext`). |
+| `files mv <from> <to>` | Move or rename within a crew. Run records, place roots and an agent's home as a whole do not move. |
+| `files cp <from> <to>` | Copy within a crew. A chat attachment or a run record can be copied into a home or Crew shared. |
+| `files mkdir <address>` | Create a folder. |
+| `files rm <address>` | Move to the crew's trash. Nothing is deleted at once. |
+| `files trash ls <crew:crew \| agent:agent>` | What is in the trash that you may see. |
+| `files restore <crew:crew \| agent:agent> <trash-id> [--to <address>]` | Put an item back. A taken name answers 409; restore elsewhere with `--to`. |
+| `files purge <crew:crew \| agent:agent> <trash-id> [-y]` | Delete a trashed item for good. |
+| `files share <address> <user-id> [viewer\|editor\|manager] [--expires]` | Share one item with a workspace member outside the crew. The member's workspace role still caps the level. |
+| `files shares <address>` | Who an item is shared with. |
+| `files unshare <crew:crew \| agent:agent> <grant-id>` | Remove a share. |
+| `files shared-with-me <crew:crew>` | Items of a crew you are not in that were shared with you. |
+| `files log <address>` | Activity on an item or folder: people (web, CLI) and agents (from the run journal). |
+
+## `crewship files ls`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--recursive`, `-r` | bool | `false` | List everything below the folder, with paths relative to it. |
+| `--filter <jq>` | string | (unset) | Filter the JSON listing with a jq expression. |
+
+## `crewship files tree`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--filter <jq>` | string | (unset) | Filter the JSON listing with a jq expression. |
+
+## `crewship files put`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--replace` | bool | `false` | Overwrite a file that is already there. |
+| `--keep-both` | bool | `false` | Save under a free name (`name (2).ext`) when the name is taken. |
+| `--recursive`, `-r` | bool | `false` | Upload a local folder with everything below it, keeping its layout. |
+
+## `crewship files trash ls`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--filter <jq>` | string | (unset) | Filter the JSON listing with a jq expression. |
+
+## `crewship files restore`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--to <address>` | string | (unset) | Restore to this address instead of where the item was. |
+
+## `crewship files purge`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--yes`, `-y` | bool | `false` | Skip the confirmation. |
+
+## `crewship files log`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--filter <jq>` | string | (unset) | Filter the JSON events with a jq expression. |
+
+## `crewship files share`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--expires <time>` | string | (unset) | When the share ends (RFC 3339). |
+
+## `crewship files shares`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--filter <jq>` | string | (unset) | Filter the JSON listing with a jq expression. |
+
+## `crewship files shared-with-me`
+
+| Flag | Type | Default | Effect |
+|---|---|---|---|
+| `--filter <jq>` | string | (unset) | Filter the JSON listing with a jq expression. |
+
+## Access
+
+The server decides every request:
+
+- A crew member reads, writes and organizes the agents' homes and Crew shared; a workspace VIEWER reads.
+- A workspace member outside the crew sees nothing, unless an item was shared with them. A share opens that item only, never its siblings or the names of the folders above it.
+- Each chat's attachments follow the chat's audience.
+- An API token's scopes cap what the person may do: a read-only token reads.
+
+Every mutating command sends an `Idempotency-Key`, so a request the server already carried out is not done twice. The global `--format json|yaml` works on every listing.
+
+## Examples
+
+```bash
+crewship files ls agent:alex/
+crewship files put ./brief.pdf crew:ops/shared/briefs/
+crewship files cp run:alex/r_123/report.md agent:alex/
+crewship files mv agent:alex/draft.md crew:ops/shared/final.md
+crewship files rm agent:alex/old.csv
+crewship files trash ls crew:ops
+crewship files restore crew:ops t_8f2c
+crewship files log crew:ops/shared/
+```

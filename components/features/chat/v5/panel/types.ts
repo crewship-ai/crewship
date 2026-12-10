@@ -41,6 +41,10 @@ export interface V5PanelFile {
   name: string
   size: number
   crewId: string
+  /** The server lets this person change the file. */
+  canEdit?: boolean
+  /** Where it is, in words ("Alex’s files › Test · visible to …"). */
+  where?: string
 }
 
 export type V5ExecutionProfile = "trusted" | "restricted" | "pending"

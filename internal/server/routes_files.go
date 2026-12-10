@@ -128,6 +128,13 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	listed := withPending(files, nil)
+	if pending, perr := stagedupload.Pending(r.Context(), s.storage, crewID, dir, recursive); perr != nil {
+		s.logger.Warn("staged uploads not listed", "crew_id", crewID, "error", perr)
+	} else {
+		listed = withPending(files, pending)
+	}
+
 	// When listing an agent's namespace, also include root-level crew files
 	// (files the agent saved to /output/ instead of /output/<agent-slug>/)
 	if agentSlug != "" {
@@ -139,13 +146,61 @@ func (s *Server) handleFileList(w http.ResponseWriter, r *http.Request) {
 		if err == nil {
 			for _, f := range rootFiles {
 				if !f.IsDir {
-					files = append(files, f)
+					listed = append(listed, listedFile{FileInfo: f})
 				}
 			}
 		}
 	}
 
-	writeJSON(w, http.StatusOK, map[string]interface{}{"crew_id": crewID, "files": files})
+	// The trash folders are the trash API's, not part of any listing.
+	visible := listed[:0]
+	for _, f := range listed {
+		if !inTrash(crewID, f.Path) {
+			f.ETag = etagOf(f.FileInfo)
+			visible = append(visible, f)
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]interface{}{"crew_id": crewID, "files": visible})
+}
+
+// inTrash reports a key in (or naming) one of the crew's trash folders.
+func inTrash(crewID, key string) bool {
+	for _, t := range []string{crewID + "/" + trashDir, "crews/" + crewID + "/shared/" + trashDir} {
+		if key == t || strings.HasPrefix(key, t+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// listedFile is one listing row: the stored file, or one accepted while the
+// crew was idle that waits for the runtime (Pending). A pending row that
+// replaces a stored file carries the waiting version's size and time.
+type listedFile struct {
+	provider.FileInfo
+	Pending bool   `json:"pending,omitempty"`
+	ETag    string `json:"etag,omitempty"`
+}
+
+func withPending(files, pending []provider.FileInfo) []listedFile {
+	out := make([]listedFile, 0, len(files)+len(pending))
+	index := make(map[string]int, len(files))
+	for _, f := range files {
+		index[f.Path] = len(out)
+		out = append(out, listedFile{FileInfo: f})
+	}
+	for _, p := range pending {
+		if i, ok := index[p.Path]; ok {
+			if !p.IsDir {
+				out[i].Size, out[i].ModTime = p.Size, p.ModTime
+				out[i].Pending = true
+			}
+			continue
+		}
+		index[p.Path] = len(out)
+		out = append(out, listedFile{FileInfo: p, Pending: true})
+	}
+	return out
 }
 
 var errProtectedConfig = errors.New("protected agent configuration")
@@ -217,17 +272,24 @@ func (s *Server) handleFileDownload(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 
-	reader, err := s.readDownload(r.Context(), crewID, storageKey)
+	// A staged copy is the newest accepted version (it waits for an idle
+	// crew's runtime), so it is what a download returns — whether the file
+	// is new or replaces one that is still in the tree.
+	var (
+		reader io.ReadCloser
+		err    = fs.ErrNotExist
+	)
+	if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
+		if staged, serr := s.storage.Read(r.Context(), stagedKey); serr == nil {
+			reader, err = staged, nil
+		}
+	}
+	if err != nil {
+		reader, err = s.readDownload(r.Context(), crewID, storageKey)
+	}
 	if errors.Is(err, errProtectedConfig) {
 		http.Error(w, "file contains protected agent configuration", http.StatusForbidden)
 		return
-	}
-	if err != nil {
-		if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
-			if staged, serr := s.storage.Read(r.Context(), stagedKey); serr == nil {
-				reader, err = staged, nil
-			}
-		}
 	}
 	if err == nil {
 		defer reader.Close()
@@ -391,12 +453,37 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Run records are written by the runtime alone (inside the container),
+	// whichever door a write comes through; the generated agent configuration
+	// is the orchestrator's. Neither is a place a person or a script saves to.
+	if refused, msg := refusedCrewWrite(crewID, storageKey); refused {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+		return
+	}
+
 	if s.storage == nil {
 		http.Error(w, "storage not configured", http.StatusServiceUnavailable)
 		return
 	}
 
 	defer r.Body.Close()
+
+	// A delivery of a staged copy of this path must not run between this
+	// write and the removal of that copy (stagedupload.LockPath). The lock
+	// covers this path only, so other paths and the crew's start never wait
+	// for this upload.
+	defer stagedupload.LockPath(crewID, storageKey)()
+
+	// Replace binds to the version the person saw (If-Match, else 412); a new
+	// file never lands on a taken name (If-None-Match: *, else 409).
+	if code, body := s.checkSavePrecondition(r.Context(), crewID, storageKey, r.Header); code != 0 {
+		writeJSON(w, code, body)
+		return
+	}
+	if inTrash(crewID, storageKey) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "Nothing is saved into the trash."})
+		return
+	}
 
 	// Both crew trees are chowned to the agent UID 1001 when the crew is
 	// provisioned (#922) — the shared tree by the container entrypoint, the
@@ -416,6 +503,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		capture := &captureReader{r: r.Body, limit: maxCrewFileSaveBytes}
 		werr := s.storage.Write(r.Context(), storageKey, capture)
 		if werr == nil {
+			s.dropStaged(r.Context(), crewID, storageKey)
 			writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "path": filePath})
 			return
 		}
@@ -424,7 +512,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to save file"})
 			return
 		}
-		s.saveViaContainer(r.Context(), w, crewID, filePath, cpath, fence, capture.replay)
+		s.saveViaContainer(r.Context(), w, crewID, filePath, storageKey, cpath, fence, capture.replay)
 		return
 	}
 
@@ -461,6 +549,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		equal, cmpErr := readerEqualsBytes(existing, body)
 		existing.Close()
 		if cmpErr == nil && equal {
+			s.dropStaged(r.Context(), crewID, storageKey)
 			writeJSON(w, http.StatusOK, map[string]string{"status": "unchanged", "path": filePath})
 			return
 		}
@@ -474,7 +563,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		// write through the container as 1001 — the tree owner — mirroring the
 		// exec-as-1001 pattern the credential materializer uses.
 		if replayable && errors.Is(werr, fs.ErrPermission) {
-			s.saveViaContainer(r.Context(), w, crewID, filePath, cpath, fence,
+			s.saveViaContainer(r.Context(), w, crewID, filePath, storageKey, cpath, fence,
 				func() ([]byte, bool) { return body, true })
 			return
 		}
@@ -483,7 +572,21 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	s.dropStaged(r.Context(), crewID, storageKey)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "path": filePath})
+}
+
+// dropStaged removes a staged copy of storageKey after the file was written
+// directly: the staged bytes are older, and delivering them on the next start
+// would put the previous version back.
+func (s *Server) dropStaged(ctx context.Context, crewID, storageKey string) {
+	stagedKey, ok := stagedupload.Key(crewID, storageKey)
+	if !ok {
+		return
+	}
+	if err := s.storage.Delete(ctx, stagedKey); err != nil {
+		s.logger.Warn("remove superseded staged upload failed", "path", sanitizeLogPath(storageKey), "error", err)
+	}
 }
 
 // saveViaContainer replays a write the host refused with EACCES (#922) through
@@ -498,7 +601,7 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 // remainder could not be read) — the one failure here that starting the crew
 // would not fix, so it gets its own status and its own sentence.
 func (s *Server) saveViaContainer(ctx context.Context, w http.ResponseWriter,
-	crewID, filePath, containerPath, fence string, content func() ([]byte, bool)) {
+	crewID, filePath, storageKey, containerPath, fence string, content func() ([]byte, bool)) {
 	if s.container == nil {
 		s.logger.Error("file save failed: destination is owned by the crew runtime and no container runtime is configured",
 			"path", sanitizeLogPath(filePath))
@@ -515,18 +618,24 @@ func (s *Server) saveViaContainer(ctx context.Context, w http.ResponseWriter,
 		return
 	}
 	if cerr := s.writeCrewFileViaContainer(ctx, crewID, containerPath, fence, body); cerr != nil {
-		// Chat v5 V15/B8: a chat attachment on a crew whose container is not
-		// running (the first message of a fresh chat) waits in server storage
-		// and is written to this same path when the next chat run starts.
-		if errors.Is(cerr, errCrewContainerUnavailable) && fence == containerOutputRoot {
-			if stagedKey, ok := stagedupload.Key(crewID, crewID+"/"+strings.TrimPrefix(containerPath, containerOutputRoot+"/")); ok {
+		// An idle crew has no running container — the usual case, not an
+		// exception. A file for a working target (an agent's home, chat
+		// attachments included, or the shared tree) waits in server storage
+		// and is written to this same path as UID 1001 when the crew runtime
+		// next comes up, whatever starts it (crewstart runtime-ready hook).
+		// The answer says so: "staged" is accepted, not yet visible to the
+		// agent.
+		// errCrewNotFound (no such crew) is not staged: nothing would ever
+		// deliver it.
+		if errors.Is(cerr, errCrewContainerUnavailable) {
+			if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
 				serr := s.storage.Write(ctx, stagedKey, bytes.NewReader(body))
 				if serr == nil {
-					s.logger.Info("chat attachment staged until the crew container runs", "path", sanitizeLogPath(filePath))
-					writeJSON(w, http.StatusOK, map[string]string{"status": "staged", "path": filePath})
+					s.logger.Info("upload staged until the crew container runs", "path", sanitizeLogPath(filePath))
+					writeJSON(w, http.StatusOK, stagedSaveResponse(filePath))
 					return
 				}
-				s.logger.Error("staging chat attachment failed", "path", sanitizeLogPath(filePath), "error", serr)
+				s.logger.Error("staging upload failed", "path", sanitizeLogPath(filePath), "error", serr)
 			}
 		}
 		s.logger.Error("file save via container failed", "path", sanitizeLogPath(filePath), "error", cerr)
@@ -534,7 +643,31 @@ func (s *Server) saveViaContainer(ctx context.Context, w http.ResponseWriter,
 		writeJSON(w, status, map[string]string{"error": msg})
 		return
 	}
+	s.dropStaged(ctx, crewID, storageKey)
 	writeJSON(w, http.StatusOK, map[string]string{"status": "saved", "path": filePath})
+}
+
+// stagedSaveResponse is the answer to a save that was accepted but waits for
+// the crew runtime: status "staged" (as chat attachments always had) with the
+// sentence the UI shows.
+func stagedSaveResponse(filePath string) map[string]string {
+	return map[string]string{
+		"status": "staged",
+		"path":   filePath,
+		"detail": "Saved. The crew is idle, so the agent sees this file when the crew next starts.",
+	}
+}
+
+// refusedCrewWrite reports whether a storage key may not be written or
+// removed through the file routes, and why.
+func refusedCrewWrite(crewID, storageKey string) (bool, string) {
+	if stagedupload.IsRunRecord(crewID, storageKey) {
+		return true, "Run records are written by the runtime only."
+	}
+	if api.IsProtectedCrewConfigPath(crewID, storageKey) {
+		return true, "This is the agent's generated configuration; it is written by Crewship only."
+	}
+	return false, ""
 }
 
 // errNoContainerRuntimeMsg is what a caller sees when the destination belongs
@@ -626,9 +759,39 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if stagedKey, ok := stagedupload.Key(crewID, storageKey); ok {
+	// Deleting run records — directly, or by removing a folder that holds
+	// them (the crew root, an agent's home) — is the runtime's alone.
+	if refused, msg := refusedCrewWrite(crewID, storageKey); refused {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": msg})
+		return
+	}
+	if s.holdsRunRecords(r.Context(), crewID, storageKey) {
+		writeJSON(w, http.StatusForbidden, map[string]string{"error": "This folder holds run records, which are removed by the runtime only."})
+		return
+	}
+
+	defer stagedupload.LockPath(crewID, storageKey)()
+	// DirKey covers a file and a folder (an agent's home too), so a delete
+	// leaves nothing staged beneath it for the next start to put back.
+	if stagedKey, ok := stagedupload.DirKey(crewID, storageKey); ok && stagedKey != stagedupload.Root+"/"+crewID {
 		if serr := s.storage.Delete(r.Context(), stagedKey); serr != nil {
 			s.logger.Warn("remove staged upload failed", "path", sanitizeLogPath(filePath), "error", serr)
+		}
+	}
+	// Delete forever of a file trashed while it waited for an idle crew: it
+	// lies in the server's own trash, and the crew's trash may hold nothing.
+	if isTrashKey(crewID, storageKey+"/") {
+		pending := pendingTrashKey(storageKey)
+		if entries, lerr := s.storage.List(r.Context(), pending); lerr == nil && len(entries) > 0 {
+			if derr := s.storage.Delete(r.Context(), pending); derr != nil {
+				s.logger.Error("delete pending trash failed", "path", sanitizeLogPath(filePath), "error", derr)
+				writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete"})
+				return
+			}
+			if _, found, _ := s.statRaw(r.Context(), storageKey); !found {
+				writeJSON(w, http.StatusOK, map[string]string{"status": "deleted", "path": filePath})
+				return
+			}
 		}
 	}
 	err := s.storage.Delete(r.Context(), storageKey)
@@ -658,6 +821,34 @@ func (s *Server) handleFileDelete(w http.ResponseWriter, r *http.Request) {
 
 	s.logger.Error("file delete failed", "path", sanitizeLogPath(filePath), "error", err)
 	writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to delete file"})
+}
+
+// holdsRunRecords reports whether removing storageKey would remove run
+// records with it: the crew's output root always may, an agent's home when it
+// has a runs folder (any letter case).
+func (s *Server) holdsRunRecords(ctx context.Context, crewID, storageKey string) bool {
+	rel, ok := strings.CutPrefix(filepath.ToSlash(filepath.Clean(storageKey)), crewID)
+	if !ok {
+		return false
+	}
+	rel = strings.Trim(rel, "/")
+	if rel == "" {
+		return true
+	}
+	if strings.Contains(rel, "/") {
+		return false
+	}
+	children, err := s.storage.List(ctx, storageKey)
+	if err != nil {
+		// Unknown: refuse rather than risk the records.
+		return !errors.Is(err, fs.ErrNotExist)
+	}
+	for _, c := range children {
+		if c.IsDir && strings.EqualFold(c.Name, stagedupload.RunsSegment) {
+			return true
+		}
+	}
+	return false
 }
 
 // deleteCrewFileViaContainer removes containerPath inside the crew container

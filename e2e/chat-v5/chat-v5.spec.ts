@@ -276,14 +276,15 @@ test.describe("Chat v5 browser contract", () => {
   test("opens a crew file from the keyboard through the authorized Files preview", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Check the crew files", "The notes are ready")
     const crewId = "fixture-v5-file-crew"
-    const file = { path: `${crewId}/notes.txt`, name: "notes.txt", size: 15, is_dir: false, mod_time: "" }
+    const file = { path: `${crewId}/${scope.agent.slug}/notes.txt`, name: "notes.txt", size: 15, is_dir: false, mod_time: "", id: "f-notes", place: "agent_home", actions: ["read"] }
     const downloads: string[] = []
     await page.route("**/api/v1/**", async route => {
       const url = new URL(route.request().url())
       if (url.pathname === `/api/v1/agents/${scope.agent.id}`) {
         await route.fulfill({ json: { ...scope.agent, crew_id: crewId } })
       } else if (url.pathname === `/api/v1/crews/${crewId}/files`) {
-        await route.fulfill({ json: [file] })
+        // The file sits in the agent's own folder; the other places are empty.
+        await route.fulfill({ json: url.searchParams.get("subdir") === scope.agent.slug ? [file] : [] })
       } else if (url.pathname === `/api/v1/crews/${crewId}/files/download`) {
         expect(route.request().method()).toBe("GET")
         expect(url.searchParams.get("workspace_id")).toBe(scope.workspaceId)
@@ -298,8 +299,10 @@ test.describe("Chat v5 browser contract", () => {
     const panel = page.getByTestId("v5-right-panel")
     const files = panel.getByTestId("v5-tab-files")
     if (!(await files.isVisible())) await page.getByTestId("v5-rail-files").click()
-    const preview = files.getByRole("button", { name: "Preview notes.txt" })
-    await expect(files.getByRole("button", { name: "Add notes.txt to your message" })).toBeVisible()
+    const preview = files.getByRole("treeitem", { name: /notes\.txt/ })
+    // The row's own actions show on hover or focus (always on touch).
+    await preview.hover()
+    await expect(files.getByRole("button", { name: "Add notes.txt to chat" })).toBeVisible()
     await preview.focus()
     await preview.press("Enter")
     const reader = panel.getByRole("region", { name: "File workspace notes.txt" })

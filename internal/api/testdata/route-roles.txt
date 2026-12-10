@@ -47,7 +47,9 @@ DELETE /api/v1/crew-connections/{connectionId} roleCreate
 DELETE /api/v1/crews/{crewId} roleManage
 DELETE /api/v1/crews/{crewId}/budget roleManage
 DELETE /api/v1/crews/{crewId}/escalations roleManage
-DELETE /api/v1/crews/{crewId}/files/delete roleCreate
+DELETE /api/v1/crews/{crewId}/files/delete roleInline
+DELETE /api/v1/crews/{crewId}/files/grants/{grantId} roleInline
+DELETE /api/v1/crews/{crewId}/files/trash/{trashId} roleInline
 DELETE /api/v1/crews/{crewId}/integrations/{integrationId} roleManage
 DELETE /api/v1/crews/{crewId}/issues/{identifier} roleCreate
 DELETE /api/v1/crews/{crewId}/issues/{identifier}/attachments/{attachmentId} roleCreate
@@ -286,6 +288,11 @@ POST /api/v1/crews roleCreate
 POST /api/v1/crews/{crewId}/apply-avatar-style roleManage
 POST /api/v1/crews/{crewId}/container-start roleCreate
 POST /api/v1/crews/{crewId}/container-stop roleCreate
+POST /api/v1/crews/{crewId}/files/grants roleInline
+POST /api/v1/crews/{crewId}/files/mkdir roleInline
+POST /api/v1/crews/{crewId}/files/move roleInline
+POST /api/v1/crews/{crewId}/files/trash roleInline
+POST /api/v1/crews/{crewId}/files/trash/{trashId}/restore roleInline
 POST /api/v1/crews/{crewId}/integrations roleCreate
 POST /api/v1/crews/{crewId}/integrations/{integrationId}/test roleCreate
 POST /api/v1/crews/{crewId}/integrations/{integrationId}/tools/refresh roleManage
@@ -528,7 +535,7 @@ PUT /api/v1/admin/log-level roleInstance
 PUT /api/v1/admin/rate-limits/{key} roleInstance
 PUT /api/v1/agents/{agentId}/avatar roleInline
 PUT /api/v1/agents/{agentId}/chats/{chatId}/read roleSelf
-PUT /api/v1/agents/{agentId}/files/save roleCreate
+PUT /api/v1/agents/{agentId}/files/save roleInline
 PUT /api/v1/agents/{agentId}/persona roleCreate
 PUT /api/v1/agents/{agentId}/restricted-execution roleInline
 PUT /api/v1/conversations/{conversationId}/activity roleSelf
@@ -541,7 +548,7 @@ PUT /api/v1/credentials/{credentialId}/sensitivity roleInline
 PUT /api/v1/crew-connections/{connectionId}/file-access roleCreate
 PUT /api/v1/crews/{crewId} roleInline
 PUT /api/v1/crews/{crewId}/budget roleManage
-PUT /api/v1/crews/{crewId}/files/save roleCreate
+PUT /api/v1/crews/{crewId}/files/save roleInline
 PUT /api/v1/crews/{crewId}/issues/{identifier}/review-policy roleCreate
 PUT /api/v1/crews/{crewId}/persona roleCreate
 PUT /api/v1/crews/{crewId}/policy roleCreate

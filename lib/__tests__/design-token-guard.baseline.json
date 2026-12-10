@@ -124,7 +124,6 @@
   "components/features/chat/conversations-sidebar.tsx": 15,
   "components/features/chat/crew-provisioning-card.tsx": 1,
   "components/features/chat/files/file-workspace.tsx": 1,
-  "components/features/chat/files/scope-section.tsx": 1,
   "components/features/chat/issue-pull-requests.tsx": 1,
   "components/features/chat/messages/editable-user-message.tsx": 2,
   "components/features/chat/messages/turn-user-avatar.tsx": 2,

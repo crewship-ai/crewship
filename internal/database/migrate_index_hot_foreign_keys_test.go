@@ -241,11 +241,19 @@ func unindexedForeignKeyCount(t *testing.T, db *DB) {
 	// chat_credential_waits.user_id and chat_ask_followups.user_id, all users
 	// FKs left unindexed by the same rule. Their chat_id FKs, whose parent IS
 	// hard-deleted, lead an index or the primary key.
+	// The 38th to 43rd are the crew file rows (v20261209075941,
+	// v20261209091500): the workspace_id and the users FK (created_by,
+	// actor_user_id, deleted_by) of crew_file_grants, crew_file_events and
+	// crew_file_trash. Users are only soft-deleted, and a workspace is
+	// hard-deleted only by a backup replace (internal/backup/replace.go),
+	// a rare one-off that may scan these tables once; each table's crew_id,
+	// the parent deleted in normal operation and the column every read
+	// filters on, leads an index.
 	//
 	// The remainder are the documented exclusions: parents that are never
 	// hard-deleted (`users`) or child tables that do not grow (settings rows,
 	// small config tables).
-	const want = 37
+	const want = 43
 	if len(unindexed) != want {
 		sort.Strings(unindexed)
 		t.Errorf("unindexed foreign key columns = %d, want %d.\n"+

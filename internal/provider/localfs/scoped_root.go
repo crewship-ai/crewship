@@ -39,6 +39,7 @@ func (s *scopedRoot) Chmod(rel string, m fs.FileMode) error    { return s.root.C
 func (s *scopedRoot) Remove(rel string) error                  { return s.root.Remove(s.in(rel)) }
 func (s *scopedRoot) RemoveAll(rel string) error               { return s.root.RemoveAll(s.in(rel)) }
 func (s *scopedRoot) MkdirAll(rel string, m fs.FileMode) error { return s.root.MkdirAll(s.in(rel), m) }
+func (s *scopedRoot) Rename(from, to string) error             { return s.root.Rename(s.in(from), s.in(to)) }
 
 // FS serves base-relative names that lie inside the unit.
 func (s *scopedRoot) FS() fs.FS { return scopedFS{s} }

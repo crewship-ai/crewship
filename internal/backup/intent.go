@@ -444,6 +444,9 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// Chat v5 queue (B4) and credential waits (B9): messages addressed to a
 	// live run of THIS instance. A restored copy must not start them; their
 	// authors resend in the restored workspace.
+	"crew_file_grants":              IntentInclude,        // who may open which crew file
+	"crew_file_events":              IntentInclude,        // crew file activity
+	"crew_file_trash":               IntentInclude,        // the crew file trash follows the restored bytes
 	"crew_network_requests":         IntentInclude,        // request history and human approvals
 	"crew_network_request_feedback": IntentInclude,        // reasons associated with the source chat
 	"crew_network_request_runs":     IntentExcludeRuntime, // current-run authority must be re-established after restore

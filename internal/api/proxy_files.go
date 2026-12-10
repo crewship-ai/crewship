@@ -9,6 +9,8 @@ import (
 	"net/url"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/files/authz"
 )
 
 func (h *ProxyHandler) AgentFiles(w http.ResponseWriter, r *http.Request) {
@@ -40,9 +42,11 @@ func (h *ProxyHandler) AgentFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, []interface{}{})
 		return
 	}
-	if !requireCrewReach(w, r, h.db, crewID.String) {
+	fa, ok := requireFileReach(w, r, h.db, crewID.String)
+	if !ok {
 		return
 	}
+	folderKey := crewID.String + "/" + slug.String
 
 	ipcPath := fmt.Sprintf("/crews/%s/files?agent_slug=%s", url.PathEscape(crewID.String), url.QueryEscape(slug.String))
 	if r.URL.Query().Get("recursive") == "true" {
@@ -55,6 +59,7 @@ func (h *ProxyHandler) AgentFiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ipcPath += "&subdir=" + url.QueryEscape(cleanSub)
+		folderKey += "/" + cleanSub
 	}
 	resp, err := h.ipcGet(r.Context(), ipcPath)
 	if err != nil {
@@ -63,10 +68,11 @@ func (h *ProxyHandler) AgentFiles(w http.ResponseWriter, r *http.Request) {
 	}
 	defer resp.Body.Close()
 
+	fa.setFolderActions(w, folderKey)
 	var data map[string]interface{}
 	if json.NewDecoder(resp.Body).Decode(&data) == nil {
 		if files, ok := data["files"]; ok && files != nil {
-			visible, err := visibleFiles(r, h.db, crewID.String, files)
+			visible, err := fa.annotate(files)
 			if err != nil {
 				replyError(w, http.StatusInternalServerError, "Failed to check file access")
 				return
@@ -252,7 +258,8 @@ func (h *ProxyHandler) AgentFileDownload(w http.ResponseWriter, r *http.Request)
 		replyError(w, http.StatusNotFound, "Agent not found")
 		return
 	}
-	if !requireCrewReach(w, r, h.db, crewID.String) {
+	fa, ok := requireFileReach(w, r, h.db, crewID.String)
+	if !ok {
 		return
 	}
 
@@ -272,7 +279,7 @@ func (h *ProxyHandler) AgentFileDownload(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	if !requireAttachmentAccess(w, r, h.db, crewID.String, fullPath) {
+	if !fa.require(w, authz.Read, fullPath, false) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID.String), url.QueryEscape(fullPath))
@@ -310,9 +317,11 @@ func (h *ProxyHandler) AgentFileDownload(w http.ResponseWriter, r *http.Request)
 func (h *ProxyHandler) AgentFileSave(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
 	workspaceID := WorkspaceIDFromContext(r.Context())
-	role := RoleFromContext(r.Context())
-	// V-21: Require create permission for file save operations
-	if !canRole(role, "create") {
+	// V-21: saving is gated per item by internal/files/authz (Write) below:
+	// a crew member is an Editor whatever the workspace role, a workspace
+	// VIEWER never writes.
+	if !canRole(RoleFromContext(r.Context()), "read") || strings.EqualFold(RoleFromContext(r.Context()), "VIEWER") {
+		// A workspace VIEWER never writes, whatever a grant says.
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
@@ -331,7 +340,8 @@ func (h *ProxyHandler) AgentFileSave(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Agent not found")
 		return
 	}
-	if !requireCrewReach(w, r, h.db, crewID.String) {
+	fa, ok := requireFileReach(w, r, h.db, crewID.String)
+	if !ok {
 		return
 	}
 
@@ -349,17 +359,11 @@ func (h *ProxyHandler) AgentFileSave(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if !requireAttachmentAccess(w, r, h.db, crewID.String, fullPath) {
+	if !fa.require(w, authz.Write, fullPath, false) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s", url.PathEscape(crewID.String), url.QueryEscape(fullPath))
-
-	resp, err := h.ipcPut(r.Context(), ipcPath, r.Body)
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to save file")
-		return
-	}
-	h.proxyJSON(w, resp)
+	h.saveWithEvent(w, r, crewID.String, ipcPath, fullPath)
 }
 
 // CrewFiles lists files in a crew's shared directory via the sidecar.
@@ -381,14 +385,17 @@ func (h *ProxyHandler) CrewFiles(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Crew not found")
 		return
 	}
-	if !requireCrewReach(w, r, h.db, crewID) {
+	fa, ok := requireFileReach(w, r, h.db, crewID)
+	if !ok {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files", url.PathEscape(crewID))
+	folderKey := crewID
 	sep := "?"
 	if agentSlug := r.URL.Query().Get("agent_slug"); agentSlug != "" {
 		ipcPath += sep + "agent_slug=" + url.QueryEscape(agentSlug)
 		sep = "&"
+		folderKey += "/" + agentSlug
 	}
 	if r.URL.Query().Get("recursive") == "true" {
 		ipcPath += sep + "recursive=true"
@@ -401,6 +408,11 @@ func (h *ProxyHandler) CrewFiles(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		ipcPath += sep + "subdir=" + url.QueryEscape(cleanSub)
+		if cleanSub == "shared" || strings.HasPrefix(cleanSub, "shared/") {
+			folderKey = contentKey(crewID, cleanSub)
+		} else {
+			folderKey += "/" + cleanSub
+		}
 	}
 	resp, err := h.ipcGet(r.Context(), ipcPath)
 	if err != nil {
@@ -408,10 +420,11 @@ func (h *ProxyHandler) CrewFiles(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer resp.Body.Close()
+	fa.setFolderActions(w, folderKey)
 	var data map[string]interface{}
 	if json.NewDecoder(resp.Body).Decode(&data) == nil {
 		if files, ok := data["files"]; ok && files != nil {
-			visible, err := visibleFiles(r, h.db, crewID, files)
+			visible, err := fa.annotate(files)
 			if err != nil {
 				replyError(w, http.StatusInternalServerError, "Failed to check file access")
 				return
@@ -446,7 +459,8 @@ func (h *ProxyHandler) CrewFileDownload(w http.ResponseWriter, r *http.Request) 
 		replyError(w, http.StatusNotFound, "Crew not found")
 		return
 	}
-	if !requireCrewReach(w, r, h.db, crewID) {
+	fa, ok := requireFileReach(w, r, h.db, crewID)
+	if !ok {
 		return
 	}
 	cleanPath, ok := normalizeRequestPath(filePath)
@@ -465,7 +479,7 @@ func (h *ProxyHandler) CrewFileDownload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 
-	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) {
+	if !fa.requireContent(w, authz.Read, cleanPath) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/download?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
@@ -500,9 +514,9 @@ func (h *ProxyHandler) CrewFileDownload(w http.ResponseWriter, r *http.Request) 
 func (h *ProxyHandler) CrewFileSave(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("crewId")
 	workspaceID := WorkspaceIDFromContext(r.Context())
-	role := RoleFromContext(r.Context())
-	// V-21: Require create permission for file save operations
-	if !canRole(role, "create") {
+	// V-21: saving is gated per item by internal/files/authz (Write) below.
+	if !canRole(RoleFromContext(r.Context()), "read") || strings.EqualFold(RoleFromContext(r.Context()), "VIEWER") {
+		// A workspace VIEWER never writes, whatever a grant says.
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
@@ -520,7 +534,8 @@ func (h *ProxyHandler) CrewFileSave(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Crew not found")
 		return
 	}
-	if !requireCrewReach(w, r, h.db, crewID) {
+	fa, ok := requireFileReach(w, r, h.db, crewID)
+	if !ok {
 		return
 	}
 	cleanPath, ok := normalizeRequestPath(filePath)
@@ -528,26 +543,20 @@ func (h *ProxyHandler) CrewFileSave(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid file path")
 		return
 	}
-	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) {
+	if !fa.requireContent(w, authz.Write, cleanPath) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/save?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
-	resp, err := h.ipcPut(r.Context(), ipcPath, r.Body)
-	if err != nil {
-		replyError(w, http.StatusBadGateway, "Failed to save file")
-		return
-	}
-	h.proxyJSON(w, resp)
+	h.saveWithEvent(w, r, crewID, ipcPath, contentKey(crewID, cleanPath))
 }
 
 // CrewFileDelete removes a file from a crew's shared directory via the sidecar.
 func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("crewId")
 	workspaceID := WorkspaceIDFromContext(r.Context())
-	role := RoleFromContext(r.Context())
-	// Same RBAC as the upload route (CrewFileSave): mutating a crew's shared
-	// files requires the "create" tier.
-	if !canRole(role, "create") {
+	// A delete is for good (no trash behind this route), so it needs Purge,
+	// which internal/files/authz gives crew managers.
+	if !canRole(RoleFromContext(r.Context()), "read") {
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
 	}
@@ -565,7 +574,8 @@ func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusNotFound, "Crew not found")
 		return
 	}
-	if !requireCrewReach(w, r, h.db, crewID) {
+	fa, ok := requireFileReach(w, r, h.db, crewID)
+	if !ok {
 		return
 	}
 	cleanPath, ok := normalizeRequestPath(filePath)
@@ -573,7 +583,7 @@ func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid file path")
 		return
 	}
-	if !requireAttachmentAccess(w, r, h.db, crewID, cleanPath) || !requireAttachmentSafeDelete(w, r, h.db, crewID, cleanPath) {
+	if !requireAttachmentSafeDelete(w, r, h.db, crewID, cleanPath) || !fa.requireContent(w, authz.Purge, cleanPath) {
 		return
 	}
 	ipcPath := fmt.Sprintf("/crews/%s/files/delete?path=%s", url.PathEscape(crewID), url.QueryEscape(cleanPath))
@@ -582,7 +592,7 @@ func (h *ProxyHandler) CrewFileDelete(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadGateway, "Failed to delete file")
 		return
 	}
-	h.proxyJSON(w, resp)
+	h.relay(w, r, resp, crewID, "purge", contentKey(crewID, cleanPath), "")
 }
 
 // AgentLogs returns collected log entries for a running agent.

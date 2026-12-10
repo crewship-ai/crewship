@@ -60,7 +60,7 @@ function PreviewContent({ url, name, onClose, showHeader, bytes: sourceBytes }: 
       <img src={loaded.blobUrl} alt={name} className="max-h-full max-w-full object-contain" onError={() => setError('The image could not be decoded. Download the original file to inspect it.')} />
     </div>}
     {loaded?.mime === 'application/pdf' && <PdfCanvas key={attempt} bytes={loaded.bytes} />}
-    {loaded && !loaded.mime && <p className="p-4 text-sm text-muted-foreground">Preview is available for PDF, PNG, JPEG and WebP files. Download this file to open it.</p>}
+    {loaded && !loaded.mime && <p className="p-4 text-sm text-muted-foreground">{noPreviewText(name)}</p>}
   </section>
 }
 
@@ -139,4 +139,13 @@ function PdfDocument({ bytes, onRetry }: { bytes: Uint8Array<ArrayBuffer>; onRet
     {!error && rendering && <p role="status" className="p-2 text-xs text-muted-foreground">Rendering PDF…</p>}
     <div ref={container} className="min-h-0 flex-1 overflow-auto p-3"><canvas ref={canvas} aria-label={`PDF page ${page}`} className="mx-auto bg-white" /></div>
   </div>
+}
+
+/** What to say when a file has no preview here, by what the file is. */
+export function noPreviewText(name: string): string {
+  const ext = name.split(".").pop()?.toLowerCase() ?? ""
+  const app = ext === "docx" || ext === "doc" ? "Word" : ["xlsx", "xls", "xlsm"].includes(ext) ? "Excel" : ["pptx", "ppt"].includes(ext) ? "PowerPoint" : null
+  return app
+    ? `There is no preview for ${app} files here yet. Download it to open it in ${app}.`
+    : "There is no preview for this kind of file. Download it to open it. Previews are shown for text, PDF and images."
 }
