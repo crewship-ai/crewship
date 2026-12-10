@@ -4,6 +4,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // maxNamedMissingAttachments caps how many missing attachments a manifest
@@ -71,4 +73,49 @@ func attachmentIDList(ids []string, more int) string {
 		s += fmt.Sprintf(" (and %d more)", more)
 	}
 	return s
+}
+
+// missingAttachmentRowIDs returns the sorted, distinct ids of the dump's
+// content-addressed attachment rows that did not get their file: every row
+// attachmentRefs rejects as invalid, and every valid row for which missing
+// (workspace, sha256) holds. Output chat attachments are not counted here;
+// their bytes ride the crew's /output section.
+func missingAttachmentRowIDs(dump *DBDump, missing func(ws, sha string) bool) []string {
+	if dump == nil {
+		return nil
+	}
+	seen := map[string]bool{}
+	var out []string
+	for _, row := range dump.Tables["attachments"] {
+		if isChatAttachmentRow(row) {
+			continue
+		}
+		id := rowString(row, "id")
+		if id == "" || seen[id] {
+			continue
+		}
+		sha := rowString(row, "sha256")
+		ws := rowString(row, "workspace_id")
+		_, wsErr := safepath.ValidateComponent(ws)
+		invalid := !validSha256Hex(sha) || wsErr != nil || ws == ""
+		if invalid || missing(ws, sha) {
+			seen[id] = true
+			out = append(out, id)
+		}
+	}
+	sort.Strings(out)
+	return out
+}
+
+// namedAttachmentIDs renders "; attachment ids: …" for an incomplete item's
+// detail, naming at most maxNamedMissingAttachments ids ("" when none).
+func namedAttachmentIDs(ids []string) string {
+	if len(ids) == 0 {
+		return ""
+	}
+	named, more := ids, 0
+	if len(named) > maxNamedMissingAttachments {
+		named, more = ids[:maxNamedMissingAttachments], len(ids)-maxNamedMissingAttachments
+	}
+	return "; " + attachmentIDList(named, more)
 }

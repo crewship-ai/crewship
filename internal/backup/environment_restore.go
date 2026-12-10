@@ -389,10 +389,10 @@ func loadEnvironmentImage(ctx context.Context, eo EnvironmentOps, env *Environme
 		return nil
 	}
 	// Podman names a committed short name localhost/<name>, and that is the
-	// name its saved archive carries; Docker may keep the docker.io/library/
-	// spelling. AssembleImageArchive allowed only those spellings of
+	// name its saved archive carries; Docker may keep the fully qualified
+	// Docker Hub spelling. AssembleImageArchive allowed only spellings of
 	// ImageRef, so a loaded image under one of them is this environment's.
-	for _, alt := range []string{"localhost/" + env.ImageRef, "docker.io/library/" + env.ImageRef} {
+	for _, alt := range qualifiedImageNames(env.ImageRef) {
 		found, err := eo.ImageExists(ctx, alt)
 		if err != nil || !found {
 			continue
@@ -405,6 +405,31 @@ func loadEnvironmentImage(ctx context.Context, eo EnvironmentOps, env *Environme
 		}
 	}
 	return fmt.Errorf("backup: docker load finished but %s is not on this server", env.ImageRef)
+}
+
+// qualifiedImageNames returns the fully qualified spellings an engine may
+// give a short image name after a load: Podman's localhost/<name>, and the
+// Docker Hub form, which is docker.io/library/<name> for a single-component
+// repository but docker.io/<name> when the repository already has a path
+// (crewship-env/<crew>), as Docker's reference normalisation does. A name
+// whose first component is already a registry host gets no alternates.
+func qualifiedImageNames(ref string) []string {
+	repo := ref
+	if i := strings.LastIndex(repo, "@"); i >= 0 {
+		repo = repo[:i]
+	}
+	if i := strings.LastIndex(repo, ":"); i > strings.LastIndex(repo, "/") {
+		repo = repo[:i]
+	}
+	first, _, hasPath := strings.Cut(repo, "/")
+	if hasPath && (strings.ContainsAny(first, ".:") || first == "localhost") {
+		return nil
+	}
+	hub := "docker.io/" + ref
+	if !hasPath {
+		hub = "docker.io/library/" + ref
+	}
+	return []string{"localhost/" + ref, hub}
 }
 
 // AssembleImageArchive writes the saved image archive back out from its

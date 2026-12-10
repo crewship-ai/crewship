@@ -63,6 +63,10 @@ type AttachmentBlobsResult struct {
 	// RootUnset is true when rows referenced blobs but no attachment root
 	// was configured, so nothing could be collected at all.
 	RootUnset bool
+	// MissingIDs are the ids of the attachment rows whose file was not
+	// collected, sorted. Ids only: a file name is the uploader's label and
+	// can be private, so it never goes into a manifest.
+	MissingIDs []string
 }
 
 // attachmentRefs returns, per distinct valid sha256 referenced by the dump's
@@ -226,12 +230,19 @@ func WriteAttachmentBlobsSection(dst *TarZstWriter, root string, dump *DBDump, n
 	res := &AttachmentBlobsResult{}
 	order, byWorkspace, invalid := attachmentRefs(dump)
 	res.Missing = append(res.Missing, invalid...)
+	notFound := map[string]bool{}
+	defer func() {
+		res.MissingIDs = missingAttachmentRowIDs(dump, func(_, sha string) bool { return notFound[sha] })
+	}()
 	if len(order) == 0 {
 		return res, nil
 	}
 	if root == "" {
 		res.RootUnset = true
 		res.Missing = append(res.Missing, order...)
+		for _, sha := range order {
+			notFound[sha] = true
+		}
 		return res, nil
 	}
 	for _, sha := range order {
@@ -257,6 +268,7 @@ func WriteAttachmentBlobsSection(dst *TarZstWriter, root string, dump *DBDump, n
 		}
 		if found == "" {
 			res.Missing = append(res.Missing, sha)
+			notFound[sha] = true
 			continue
 		}
 		if err := writeAttachmentBlobEntry(dst, found, sha, size, now); err != nil {
@@ -289,6 +301,7 @@ func attachmentIncomplete(res *AttachmentBlobsResult, workspaceID string) *Incom
 	if res.RootUnset {
 		detail = fmt.Sprintf("attachment storage was not configured for this backup, so none of the %d attached file(s) were collected", len(res.Missing))
 	}
+	detail += namedAttachmentIDs(res.MissingIDs)
 	return &IncompleteItem{Kind: IncompleteAttachmentMissing, Detail: detail, Count: len(res.Missing), Workspace: workspaceID}
 }
 
@@ -301,6 +314,22 @@ type AttachmentRestoreStats struct {
 	Conflicts      int
 	// RootUnset: the target has no attachment root, so nothing could land.
 	RootUnset bool
+	// MissingIDs are the ids (after any remap: the restored rows' ids) of
+	// the attachment rows whose file did not land, sorted. Ids only, never
+	// file names.
+	MissingIDs []string
+
+	// missing holds the (workspace, sha256) destinations counted in Missing.
+	missing map[[2]string]bool
+}
+
+// noteMissing counts one destination that did not get its file.
+func (s *AttachmentRestoreStats) noteMissing(ws, sha string) {
+	s.Missing++
+	if s.missing == nil {
+		s.missing = map[[2]string]bool{}
+	}
+	s.missing[[2]string{ws, sha}] = true
 }
 
 // Incomplete returns the restore-side gap items for these stats.
@@ -311,6 +340,7 @@ func (s AttachmentRestoreStats) Incomplete(workspaceID string) []IncompleteItem 
 		if s.RootUnset {
 			detail = fmt.Sprintf("this instance has no attachment storage configured, so %d attached file(s) were not written", s.Missing)
 		}
+		detail += namedAttachmentIDs(s.MissingIDs)
 		out = append(out, IncompleteItem{Kind: IncompleteAttachmentMissing, Detail: detail, Count: s.Missing, Workspace: workspaceID})
 	}
 	if s.Conflicts > 0 {
@@ -337,6 +367,7 @@ func RestoreAttachmentBlobs(ctx context.Context, root string, payload *Extracted
 	order, byWorkspace, invalid := attachmentRefs(dump)
 	st.Missing += len(invalid)
 	if len(order) == 0 {
+		st.MissingIDs = missingAttachmentRowIDs(dump, func(string, string) bool { return false })
 		return st, nil
 	}
 	pending := make(map[string]pendingBlob, len(byWorkspace))
@@ -350,8 +381,11 @@ func RestoreAttachmentBlobs(ctx context.Context, root string, payload *Extracted
 	}
 	// Whatever no bundle entry matched is missing.
 	for _, pb := range pending {
-		st.Missing += len(pb.workspaces)
+		for _, ws := range pb.workspaces {
+			st.noteMissing(ws, pb.sha)
+		}
 	}
+	st.MissingIDs = missingAttachmentRowIDs(dump, func(ws, sha string) bool { return st.missing[[2]string{ws, sha}] })
 	return st, nil
 }
 
@@ -416,7 +450,7 @@ func restoreOneAttachmentBlob(ctx context.Context, root, sha string, wss []strin
 		if root != "" {
 			p, err := safepath.JoinUnder(root, "attachments", ws, sha[:2], sha)
 			if err != nil {
-				st.Missing++
+				st.noteMissing(ws, sha)
 				continue
 			}
 			dst = p
@@ -454,7 +488,9 @@ func restoreOneAttachmentBlob(ctx context.Context, root, sha string, wss []strin
 			// Refuse to plant them under a name that lies; report the file
 			// as missing instead.
 			slog.Warn("backup restore: attachment blob in bundle does not match its sha256; not restored", "sha256", sha)
-			st.Missing += len(wss) - i
+			for _, rest := range wss[i:] {
+				st.noteMissing(rest, sha)
+			}
 			return nil
 		}
 		if err != nil {

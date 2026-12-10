@@ -620,7 +620,9 @@ var adminInstanceBackupsRunCmd = &cobra.Command{
 	Short: "Start a backup now: a plan, the whole instance, or selected workspaces",
 	Long: `POST /api/v1/admin/instance/backups/run. The run executes in the server's
 backup service (never through an agent) and the command answers at once with
-its id; --wait follows it until it ends and prints what it wrote.
+its id; --wait follows it until it ends and prints what it wrote, and then
+exits like run-status: 1 when a run failed, was interrupted or was skipped,
+10 when a run is incomplete (a bundle with gaps).
 
 With --plan, runs that plan now. Without it, --scope says what to back up:
 instance writes one instance bundle (the whole database, every file store
@@ -752,8 +754,11 @@ var adminInstanceBackupsRunStatusCmd = &cobra.Command{
 	Use:   "run-status <id>",
 	Short: "Show one backup run: status, phases, the bundle it wrote",
 	Long: `GET /api/v1/admin/instance/backups/run/{runId}. The same fields as a row
-of 'backups runs'. Exits non-zero when the run failed, was interrupted or was
-skipped.`,
+of 'backups runs'.
+
+Exit codes: 0 when the run is done (or still running), 1 when it failed, was
+interrupted or was skipped (no usable bundle), and 10 when it is incomplete:
+the bundle was written but is missing what is listed under "missing:".`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := requireInstanceAdminClient()

@@ -101,20 +101,16 @@ func restorable(format int, schema []int) *string {
 }
 
 // schemaNewerThanBinary reports whether a bundle's schema lists a migration
-// this binary does not know. Migrations are forward-only and this binary has
-// no code for a version above its newest, so any such version means the
-// bundle was written by a newer Crewship.
+// this binary does not know. Any such version means the bundle was written by
+// a Crewship that ran migrations this binary has never heard of: a version
+// above this binary's newest, and also an out-of-order ("gap") migration
+// stamped below it that a newer build added. Restore refuses both, so the
+// label checks the whole set, not only the highest version.
 func schemaNewerThanBinary(schema []int) bool {
 	if len(schema) == 0 {
 		return false
 	}
-	known := database.MaxKnownMigrationVersion()
-	for _, v := range schema {
-		if v > known {
-			return true
-		}
-	}
-	return false
+	return len(database.UnknownVersions(schema)) > 0
 }
 
 // drillNote pulls a one-line note out of a drill report, when it has one.

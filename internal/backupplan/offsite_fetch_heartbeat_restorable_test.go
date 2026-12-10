@@ -174,8 +174,9 @@ func TestPingHeartbeat_RedactsURL(t *testing.T) {
 // manifest lists a migration this binary does not know, a restore refuses
 // it, so the label must not say "direct".
 func TestRestorableLabel_SchemaNewer(t *testing.T) {
-	known := database.MaxKnownMigrationVersion()
-	if got := restorable(backup.FormatVersion, []int{known - 1, known}); got == nil || *got != "direct" {
+	versions := database.KnownMigrationVersions()
+	known := versions[len(versions)-1]
+	if got := restorable(backup.FormatVersion, []int{versions[len(versions)-2], known}); got == nil || *got != "direct" {
 		t.Fatalf("current schema: %v want direct", got)
 	}
 	if got := restorable(backup.FormatVersion, []int{known, known + 1}); got == nil || *got != "unsupported" {
