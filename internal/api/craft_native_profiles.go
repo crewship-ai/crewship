@@ -7,6 +7,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftengine"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -43,6 +44,9 @@ type CraftNativeDocumentProfile struct {
 	// Workbook keeps a Sheet as its xlsx or xlsm file (mooring.NativeFormatWorkbook): only with an
 	// editor that opens and saves the file itself. Sheet (gridcraft) only.
 	Workbook bool
+	// File keeps a file application's own native file (PDF, CAD, FigCraft) as each version
+	// (mooring.NativeFormatFile); its editor speaks the craft-web-host contract on the private port.
+	File bool
 	// ChatSheetPreviewOnly is set by the bundled release until its exact editor and engine are qualified for concurrent chat editing.
 	ChatSheetPreviewOnly bool
 }
@@ -76,7 +80,8 @@ func qualifyCraftNativeProfiles(input map[string]CraftNativeDocumentProfile, tru
 	profiles := make(map[string]craftNativeApplication, len(input))
 	resolved := make(map[string]CraftNativeDocumentProfile, len(input))
 	for key, p := range input {
-		if key != p.Application || (key != "wordcraft" && key != "gridcraft") || !craftNativePin(p.EngineRevision, 40) || !craftNativePin(p.EditorBundle, 64) {
+		app, known := craftapps.Lookup(key)
+		if key != p.Application || !known || p.File != (app.Format == craftapps.FormatFile) || !craftNativePin(p.EngineRevision, 40) || !craftNativePin(p.EditorBundle, 64) {
 			return nil, nil, errors.New("invalid native document release profile")
 		}
 		if p.Engine == nil {
@@ -98,13 +103,17 @@ func qualifyCraftNativeProfiles(input map[string]CraftNativeDocumentProfile, tru
 		if err != nil || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.RawPath != "" || !((u.Scheme == "" && u.Host == "" && u.Path == sameHost) || (u.Scheme == "https" && u.Host != "" && u.Path == dedicated)) {
 			return nil, nil, errors.New("invalid native editor bundle URL")
 		}
-		if p.Workbook && key != "gridcraft" {
+		if p.Workbook && key != "gridcraft" || p.Workbook && p.File {
 			return nil, nil, errors.New("invalid native document release profile")
 		}
 		validator := craftNativeValidator(p, trusted)
 		store := mooring.NativeStoreConfig{Application: p.Application, EngineRevision: p.EngineRevision, EngineSHA256: p.CLISHA256, EditorBundle: p.EditorBundle, CompatEditorBundles: compatEditorList(p.CompatEditors), Validate: validator.Validate}
-		if p.Workbook {
+		switch {
+		case p.Workbook:
 			store.Format, store.Validate = mooring.NativeFormatWorkbook, mooring.ValidateWorkbook
+		case p.File:
+			kinds := craftNativeFileKinds(app)
+			store.Format, store.FileKinds, store.Validate = mooring.NativeFormatFile, kinds, mooring.ValidateNativeFile(kinds)
 		}
 		profiles[key] = craftNativeApplication{Store: store, EditorURL: p.EditorURL, EngineBuild: p.EngineBuild, ChatSheetPreviewOnly: p.ChatSheetPreviewOnly}
 		resolved[key] = p
@@ -123,6 +132,15 @@ func craftNativeValidator(p CraftNativeDocumentProfile, trusted func(CraftNative
 		v.Trusted = func(b []byte) bool { return trusted(p, b) }
 	}
 	return v
+}
+
+// craftNativeFileKinds are the store's file kinds of a file application, from the registry.
+func craftNativeFileKinds(app craftapps.App) []mooring.NativeFileKind {
+	kinds := make([]mooring.NativeFileKind, 0, len(app.Files))
+	for _, k := range app.Files {
+		kinds = append(kinds, mooring.NativeFileKind{Extension: k.Extension, MediaType: k.MediaType, Magic: k.Magic})
+	}
+	return kinds
 }
 
 func compatEditorList(s string) []string {

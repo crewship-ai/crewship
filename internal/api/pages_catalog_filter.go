@@ -78,7 +78,7 @@ func pageCatalogQueryRows(r *http.Request, index *pageIndex, rows []pageIndexRow
 	query := r.URL.Query()
 	facets := make(map[string]map[string]bool)
 	allowed := map[string]string{
-		"kind":    "project,dashboard,page,docs,word,sheet,slides,design",
+		"kind":    "project,dashboard,page,docs,word,sheet,slides,design,file",
 		"access":  "private,open",
 		"version": "shared,unshared,unversioned",
 	}

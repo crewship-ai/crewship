@@ -45,7 +45,7 @@ _spec.loader.exec_module(mooring)
 
 HEX40 = re.compile(r'[0-9a-f]{40}')
 HEX64 = re.compile(r'[0-9a-f]{64}')
-MAX_EDITOR_BYTES = 64 * 1024 * 1024  # editororigin's bundle limit
+MAX_EDITOR_BYTES = 128 * 1024 * 1024  # editororigin's bundle limit (maxBundleBytes)
 
 
 def sha256_bytes(raw):
@@ -66,9 +66,11 @@ def load_recipe():
         raise ValueError('unsupported components.json')
     if not HEX40.fullmatch(recipe['fonts']['commit']):
         raise ValueError('fonts must be pinned to a commit')
+    if any('fonts_commit' in c and not HEX40.fullmatch(str(c['fonts_commit'])) for c in recipe['components']):
+        raise ValueError('a component fonts_commit must be a full commit id')
     seen = set()
     for c in recipe['components']:
-        if c['application'] not in ('wordcraft', 'gridcraft') or c['application'] in seen:
+        if c['application'] not in APPLICATIONS or c['application'] in seen:
             raise ValueError('unknown or repeated application')
         seen.add(c['application'])
         if not HEX40.fullmatch(c['commit']) or not HEX64.fullmatch(c['patch_sha256']):
@@ -79,15 +81,35 @@ def load_recipe():
     return recipe
 
 
+# The bundled applications (internal/craftapps/registry.go). A file application keeps its own
+# native file as each version and is hosted through crewship-host.js (FILE_APPLICATIONS).
+FILE_APPLICATIONS = ('pdfcraft', 'cadcraft', 'figcraft')
+APPLICATIONS = ('wordcraft', 'gridcraft') + FILE_APPLICATIONS
+HOST_BRIDGE = RECIPE / 'crewship-host.js'
+
+
 def document_format(c):
     """The manifest field telling the server how a component's documents are stored: a Sheet
-    whose editor and engine keep the xlsx/xlsm file as the document says "workbook". A
-    component without it keeps native documents, as every package before it did."""
+    whose editor and engine keep the xlsx/xlsm file as the document says "workbook", a file
+    application says "file". A component without it keeps native documents, as every package
+    before it did."""
+    if c['application'] in FILE_APPLICATIONS:
+        if c.get('document_format') != 'file':
+            raise ValueError(c['application'] + ': a file application needs document_format "file"')
+        return {'document_format': 'file'}
     if 'document_format' not in c:
         return {}
     if c['application'] != 'gridcraft' or c['document_format'] != 'workbook':
         raise ValueError(c['application'] + ': unknown document_format')
     return {'document_format': c['document_format']}
+
+
+def web_profile(c):
+    """The Cargo profile of the editor build: release, or the component's own web profile."""
+    profile = c.get('web_profile', 'release')
+    if not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', profile):
+        raise ValueError(c['application'] + ': invalid web_profile')
+    return profile
 
 
 def rust_env(rust_bin, version, targets):
@@ -131,9 +153,19 @@ def fetch_source(c, temp):
     return source
 
 
-def fetch_fonts(recipe, temp):
-    fonts = temp / 'craft-fonts'
-    mooring.pinned_git(recipe['fonts']['repository'], recipe['fonts']['commit'], fonts)
+def component_fonts_commit(recipe, c):
+    """The craft-fonts commit a component builds with: its own pin when its
+    release needs newer faces (FigCraft's web build requires Inter), else the
+    recipe's."""
+    return c.get('fonts_commit') or recipe['fonts']['commit']
+
+
+def fetch_fonts(recipe, temp, commit=None):
+    commit = commit or recipe['fonts']['commit']
+    fonts = temp / ('craft-fonts' if commit == recipe['fonts']['commit'] else 'craft-fonts-' + commit[:12])
+    if (fonts / 'fonts/manifest.txt').is_file():
+        return fonts
+    mooring.pinned_git(recipe['fonts']['repository'], commit, fonts)
     run(['git', '-C', fonts, 'checkout', '--quiet', 'FETCH_HEAD'], env=mooring.git_environment())
     if not (fonts / 'fonts/manifest.txt').is_file():
         raise ValueError('craft-fonts checkout has no fonts/manifest.txt')
@@ -162,8 +194,8 @@ def remap(env, source, fonts, target_dir, application):
     return env
 
 
-def cargo_build(cargo, source, env, target_dir, target, package, artifacts):
-    args = [str(cargo), 'build', '--release', '--locked', '--target', target, '-p', package]
+def cargo_build(cargo, source, env, target_dir, target, package, artifacts, profile='release'):
+    args = [str(cargo), 'build', '--release' if profile == 'release' else '--profile=' + profile, '--locked', '--target', target, '-p', package]
     if artifacts is None:
         run(args, cwd=source, env=env)
         return
@@ -217,9 +249,12 @@ def build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, te
         profile['rust_opt_level'] = 'z'
     # The editor reports the same build identity as the engine (gridcraft:ready build).
     env.update(CRAFT_SOURCE_COMMIT=c['commit'], CRAFT_PATCH_SHA256=c['patch_sha256'])
-    cargo_build(cargo, source, env, target_dir, 'wasm32-unknown-unknown', package, artifacts)
+    cargo_profile = web_profile(c)
+    if cargo_profile != 'release':
+        profile['cargo_profile'] = cargo_profile
+    cargo_build(cargo, source, env, target_dir, 'wasm32-unknown-unknown', package, artifacts, cargo_profile)
     out = temp / (app + '-web')
-    raw_wasm = target_dir / 'wasm32-unknown-unknown/release' / (package + '.wasm')
+    raw_wasm = target_dir / 'wasm32-unknown-unknown' / cargo_profile / (package + '.wasm')
     print(f'{app}: Rust editor WASM {raw_wasm.stat().st_size} bytes', flush=True)
     run([bindgen / 'wasm-bindgen', raw_wasm,
          '--target', 'web', '--weak-refs', '--no-typescript', '--out-name', package, '--out-dir', out])
@@ -229,14 +264,27 @@ def build_editor(c, source, fonts, cargo, env, target_dir, bindgen, binaryen, te
     run([binaryen / 'bin/wasm-opt', '-Oz', '--all-features', wasm, '-o', optimized])
     optimized.replace(wasm)
     html = (source / 'apps' / package / 'index.html').read_text()
+    file_app = app in FILE_APPLICATIONS
+    if file_app:
+        # The editor origin runs no workers (worker-src 'none'): a worker bundle (PdfCraft's OCR)
+        # is left out, and the app reports that feature unavailable.
+        html, workers = re.subn(r'[ \t]*(<!--[^\n]*-->\n[ \t]*)?<link data-trunk rel="rust"[^\n]*data-type="worker"[^\n]*\n', '', html)
+        bridge = f'<script defer src="./crewship-host.js" data-app="{app}"></script>'
+        shutil.copyfile(HOST_BRIDGE, out / 'crewship-host.js')
+    else:
+        bridge = ''
     icon = f'{app}.ico'
-    html, icons = re.subn(r'  <link data-trunk rel="icon"[^\n]*\n', f'  <link rel="icon" href="./{icon}" />\n', html)
-    html, rusts = re.subn(r'  <link data-trunk rel="rust"[^\n]*\n',
-                          f'  <script type="module">import init from "./{package}.js";await init();</script>\n', html)
-    if icons != 1 or rusts != 1 or 'data-trunk' in html:
+    html, icons = re.subn(r'[ \t]*<link data-trunk rel="icon"[^\n]*\n', f'  <link rel="icon" href="./{icon}" />\n', html)
+    html, rusts = re.subn(r'([ \t]*)<link data-trunk rel="rust"[^\n]*\n',
+                          lambda m: (m.group(1) + bridge + '\n' if bridge else '') +
+                          f'{m.group(1)}<script type="module">import init from "./{package}.js";await init();</script>\n', html)
+    if icons != (0 if file_app else 1) or rusts != 1 or 'data-trunk' in html:
         raise ValueError(app + ': unexpected editor index.html')
+    if file_app and html.count('<canvas') != 1:
+        raise ValueError(app + ': the editor page must hold exactly one canvas')
     (out / 'index.html').write_text(html)
-    shutil.copyfile(source / 'assets/app-icon' / icon, out / icon)
+    if icons:
+        shutil.copyfile(source / 'assets/app-icon' / icon, out / icon)
     assets = [p for p in sorted(out.rglob('*')) if p.is_file()]
     sizes = {str(p.relative_to(out)): p.stat().st_size for p in assets}
     for name, size in sizes.items():
@@ -374,19 +422,67 @@ WORD_JPEG_LOCK_PIN = {
 }
 
 
+CAD_JPEG_LICENSE = {
+    'name': 'jpeg-encoder',
+    'version': '0.6.1',
+    'license': '(MIT OR Apache-2.0) AND IJG',
+}
+CAD_JPEG_LOCK_PIN = {
+    'name': CAD_JPEG_LICENSE['name'],
+    'version': CAD_JPEG_LICENSE['version'],
+    'source': 'registry+https://github.com/rust-lang/crates.io-index',
+    'checksum': 'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f',
+}
+REGISTRY = 'registry+https://github.com/rust-lang/crates.io-index'
+
+
+def _exception(application, name, version, license, checksum, folder, files):
+    return (application, {'name': name, 'version': version, 'license': license},
+            {'name': name, 'version': version, 'source': REGISTRY, 'checksum': checksum}, folder, files)
+
+
+# Crates outside ALLOWED_LICENSES that a package may still carry, each named by
+# application, exact crate and Cargo.lock entry, so another version, source or
+# application still stops. The package carries the crate's notices.
+#  - jpeg-encoder (IJG): the IJG notice obliges an acknowledgement.
+#  - imbl (MPL-2.0+, FigCraft's document model): unmodified, file-level
+#    copyleft; the package carries the license and where its source is.
+#    Approved by the owner on 10 Dec 2026 for exactly these pinned versions.
+LICENSE_EXCEPTIONS = [
+    ('wordcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
+     ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
+    ('cadcraft', CAD_JPEG_LICENSE, CAD_JPEG_LOCK_PIN, 'jpeg-encoder-0.6.1',
+     ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
+    _exception('figcraft', 'jpeg-encoder', '0.7.1', '(MIT OR Apache-2.0) AND IJG',
+               'a0370574b86f7eca156b9f298392b5e69a23f8c86f3f865add60bbc2e79467a6',
+               'figcraft-jpeg-encoder-0.7.1', ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
+    _exception('figcraft', 'imbl', '7.0.2', 'MPL-2.0+',
+               '46bad832b9b463ed9398b8506488cc2e3b897a9d44f13af115f382aac71f4fec',
+               'imbl-7.0.2', ('LICENCE.md', 'SOURCE.md')),
+    _exception('figcraft', 'imbl-sized-chunks', '0.2.0', 'MPL-2.0+',
+               '2a0813be332553f857953298749fa19549e8b61b80589757c29b4e2a804fa9c6',
+               'imbl-sized-chunks-0.2.0', ('LICENCE.md', 'SOURCE.md')),
+]
+
+
 def check_licenses(crates, application=None, lock_path=None):
     notices = {}
     refused = []
+    packages = None
     for crate in crates:
         if license_allowed(crate['license']):
             continue
-        if application == 'wordcraft' and crate == WORD_JPEG_LICENSE and lock_path is not None:
-            packages = tomllib.loads(lock_path.read_text())['package']
-            matches = [p for p in packages if p['name'] == crate['name'] and p['version'] == crate['version']]
-            if matches == [WORD_JPEG_LOCK_PIN]:
-                directory = RECIPE / 'notices/jpeg-encoder-0.7.1'
-                notices.update({f'jpeg-encoder-0.7.1/{name}': (directory / name).read_bytes()
-                                for name in ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')})
+        exception = next((e for e in LICENSE_EXCEPTIONS if e[0] == application and e[1] == crate), None)
+        if exception and lock_path is not None:
+            _, _, lock_pin, folder, files = exception
+            if packages is None:
+                packages = tomllib.loads(lock_path.read_text())['package']
+            # The lock entry's identity; its dependency list is not part of the pin.
+            matches = [{k: p.get(k) for k in lock_pin} for p in packages
+                       if p['name'] == crate['name'] and p['version'] == crate['version']]
+            if matches == [lock_pin]:
+                directory = RECIPE / 'notices' / folder
+                notices.update({f'{folder}/{name}': (directory / name).read_bytes() for name in files})
                 continue
         refused.append(f'{crate["name"]} {crate["version"]}: {crate["license"]}')
     if refused:
@@ -470,6 +566,7 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
         components = []
         for c in recipe['components']:
             app = c['application']
+            fonts = fetch_fonts(recipe, temp, component_fonts_commit(recipe, c))
             component_env = gridcraft_cargo_env(env) if app == 'gridcraft' else env
             source = fetch_source(c, temp)
             target_dir = build_root / ('target-' + app)

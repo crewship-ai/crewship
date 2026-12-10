@@ -591,7 +591,7 @@ func TestSeedShowcaseMirrorQakf(t *testing.T) {
 func TestSeedShowcase_RunsTheQakfMirror(t *testing.T) {
 	t.Parallel()
 	s := &mirrorQakfServer{t: t, docs: true}
-	shared := newShowcaseServer(showcaseKnobs{wordNative: true, gridNative: true, docs: true})
+	shared := newShowcaseServer(showcaseKnobs{wordNative: true, gridNative: true, docs: true, fileApps: true})
 	shared.fill()
 	mux := http.NewServeMux()
 	mirror := "/api/v1/pages/" + seeddata.MirrorQakfDoc.Slug

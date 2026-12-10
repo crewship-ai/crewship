@@ -543,7 +543,7 @@ func (a *CraftNativeAgentCLIAdapter) run(ctx context.Context, p CraftNativeDocum
 	if p.Application == "gridcraft" {
 		expected = "wrote " + seenOutput + " (" + strconv.FormatInt(info.Size(), 10) + " bytes)\n"
 	}
-	if stdout.Len() != 0 || stderr.String() != expected {
+	if !mooring.EngineWroteOnly(stdout.String(), stderr.String(), expected) {
 		return nil, ErrCraftNativeAgentEngine
 	}
 	result, err := os.ReadFile(output)

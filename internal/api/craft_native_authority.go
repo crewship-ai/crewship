@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
@@ -106,7 +107,7 @@ func (m *craftNativeHTTP) pageAuthorityForView(ctx context.Context, tx *sql.Tx, 
 	if err = tx.QueryRowContext(ctx, `SELECT d.application_id,d.engine_revision,d.engine_sha256,d.editor_bundle,CAST(w.authority_revision AS TEXT),wm.id,wm.access_revision FROM craft_native_documents d JOIN workspaces w ON w.id=d.workspace_id JOIN workspace_members wm ON wm.workspace_id=w.id WHERE d.page_id=? AND d.workspace_id=? AND wm.user_id=? AND w.deleted_at IS NULL`, scope.ArtifactID, scope.WorkspaceID, source.UserID).Scan(&result.application, &result.pin.revision, &result.pin.sha256, &result.pin.bundle, &result.workspaceEpoch, &result.memberID, &result.memberRevision); err != nil {
 		return result, err
 	}
-	if result.application != "wordcraft" && result.application != "gridcraft" {
+	if !craftapps.IsApplication(result.application) {
 		return result, errCraftNativeAccess
 	}
 	if result.memberID == "" || result.memberRevision < 1 || result.workspaceEpoch == "" || !expiry.IsZero() && !time.Now().Before(expiry) {

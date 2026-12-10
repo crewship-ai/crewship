@@ -6,6 +6,7 @@ vi.mock('@/hooks/use-auth',()=>({useSessionSafe:()=>({status:'authenticated',dat
 vi.mock('@/lib/api-fetch',()=>({apiFetch:m.fetch}))
 vi.mock('@/lib/mooring/native-read-loss',()=>({verifyNativeReadLoss:m.readLoss}))
 vi.mock('@/components/features/pages/native-craft-editor-host',()=>({NativeCraftEditorHost:()=><div>host</div>}))
+vi.mock('@/components/features/pages/file-craft-editor-host',()=>({FileCraftEditorHost:()=><div>file host</div>}))
 vi.mock('@/components/features/pages/native-craft-preview',()=>({NativeCraftPreview:()=><div>preview</div>}))
 vi.mock('@/components/features/pages/native-craft-reader-history',()=>({NativeCraftReaderHistory:()=>null}))
 const body=(value:unknown)=>Promise.resolve(new Response(JSON.stringify(value)))

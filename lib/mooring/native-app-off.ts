@@ -3,7 +3,9 @@
  * (#5381). The server answers 503 with `reason` `app_draining` or
  * `app_disabled` and the `application`; the editor shows reading only.
  */
-const LABEL: Record<string, string> = { wordcraft: "Word", gridcraft: "Sheet" }
+import { CRAFT_APPS } from "./craft-apps"
+
+const LABEL: Record<string, string> = Object.fromEntries(CRAFT_APPS.map(app => [app.id, app.label]))
 
 export type NativeAppOffReason = "app_draining" | "app_disabled"
 

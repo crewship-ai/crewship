@@ -18,7 +18,7 @@ IFS=, read -ra pins <<<"$catalog"
 [ "${#pins[@]}" -ge 1 ] || fail "empty catalog"
 declare -A seen=()
 for pin in "${pins[@]}"; do
-  [[ "$pin" =~ ^(wordcraft|gridcraft)=([A-Za-z0-9.+_-]{1,64})=([0-9a-f]{64})$ ]] || fail "malformed pin: $pin"
+  [[ "$pin" =~ ^(wordcraft|gridcraft|pdfcraft|cadcraft|figcraft)=([A-Za-z0-9.+_-]{1,64})=([0-9a-f]{64})$ ]] || fail "malformed pin: $pin"
   app="${BASH_REMATCH[1]}"; sha="${BASH_REMATCH[3]}"
   [ -z "${seen[$app]:-}" ] || fail "$app is pinned twice"
   seen[$app]=1

@@ -38,6 +38,7 @@ import {
   useRealtimeStatusSafe,
 } from "@/hooks/use-realtime"
 import { pageLiveness, type PageLiveness } from "@/components/features/pages/live-indicator"
+import { isCraftApp } from "@/lib/mooring/craft-apps"
 import {
   normalizePanelActions,
   type PageAction,
@@ -505,7 +506,7 @@ export interface PageView {
   createdByTest?: boolean
   archived?: boolean
   archivedAt?: string
-  nativeCraftApplication?: "wordcraft" | "gridcraft"
+  nativeCraftApplication?: string
   /** Actual validated wire ID only; never the legacy slug-derived row key. */
   immutablePageId?: string
   /** Unknown on legacy servers; never infer from ownership or folder. */
@@ -519,7 +520,7 @@ export interface PageView {
   /** A published application exists (`has_application`); a Page without one is static. */
   hasApplication?: boolean
   /** Versioned artifact kind from the version head; undefined for any other Page. */
-  artifactKind?: "project" | "word" | "sheet" | "dashboard" | "slides" | "design"
+  artifactKind?: "project" | "word" | "sheet" | "dashboard" | "slides" | "design" | "file"
   /** From the same selected manifest as `artifactKind`: an App that runs its own scripts, or a design system. */
   artifactProfile?: "interactive" | "design_system"
   /** The version readers see; undefined when nothing is shared. */
@@ -681,8 +682,8 @@ export function toPageView(raw: WirePage): PageView {
     hasSlides: raw.has_slides === true,
     hasWorkbook: raw.has_workbook === true,
     hasApplication: raw.has_application === true,
-    ...(raw.native_craft_application === "wordcraft" || raw.native_craft_application === "gridcraft" ? { nativeCraftApplication: raw.native_craft_application } : {}),
-    ...(raw.artifact_kind === "project" || raw.artifact_kind === "word" || raw.artifact_kind === "sheet" || raw.artifact_kind === "dashboard" || raw.artifact_kind === "slides" || raw.artifact_kind === "design" ? { artifactKind: raw.artifact_kind } : {}),
+    ...(isCraftApp(raw.native_craft_application) ? { nativeCraftApplication: raw.native_craft_application } : {}),
+    ...(raw.artifact_kind === "project" || raw.artifact_kind === "word" || raw.artifact_kind === "sheet" || raw.artifact_kind === "dashboard" || raw.artifact_kind === "slides" || raw.artifact_kind === "design" || raw.artifact_kind === "file" ? { artifactKind: raw.artifact_kind } : {}),
     ...(raw.artifact_profile === "interactive" || raw.artifact_profile === "design_system" ? { artifactProfile: raw.artifact_profile } : {}),
     ...(Number.isSafeInteger(raw.artifact_shared_version) && raw.artifact_shared_version! > 0 ? { artifactSharedVersion: raw.artifact_shared_version } : {}),
     hasMooring: raw.has_mooring === true,

@@ -312,7 +312,7 @@ export function NewArtifactGuide({ available, onNew, onBrowse, onDismiss, reason
     </div>
     <div className="grid grid-cols-[repeat(auto-fit,minmax(min(100%,260px),1fr))] gap-2.5">
       {way("Artifact", "Artifacts", "Docs, dashboards, slides, designs and apps. Live, versioned and shareable.")}
-      {way("Craft", "Craft", "Word documents in WordCraft and sheets in GridCraft. Agents propose changes while you hold the lock.")}
+      {way("Craft", "Craft", "Word, Sheet, PDF, CAD and FigCraft files, each in its own Craft editor, one person at a time. In Word and Sheet agents propose changes while you hold the lock.")}
     </div>
   </section>
 }

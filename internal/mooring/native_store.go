@@ -21,9 +21,13 @@ type NativeAuthorize func(context.Context, *sql.Tx, EditLeaseScope, string) (Edi
 type NativeStoreConfig struct {
 	Enabled                                                 bool
 	Application, EngineRevision, EngineSHA256, EditorBundle string
-	// Format is "" for a native JSON document, or NativeFormatWorkbook: each version is the
-	// xlsx/xlsm file itself (native_workbook.go). Validate then checks the archive.
+	// Format is "" for a native JSON document, NativeFormatWorkbook: each version is the
+	// xlsx/xlsm file itself (native_workbook.go), Validate then checks the archive; or
+	// NativeFormatFile: each version is the application's own file (native_file.go).
 	Format string
+	// FileKinds are the file types a NativeFormatFile application keeps; the first is the kind
+	// a new document is saved as.
+	FileKinds []NativeFileKind
 	// CompatEditorBundles are earlier editor bundles of THIS engine (same revision
 	// and module digest) whose documents this editor opens unchanged: the
 	// document format and the engine did not change, only the editor did. A
@@ -85,7 +89,23 @@ func (s *NativeStore) ready() error {
 		return ErrNativeDisabled
 	}
 	c := s.config
-	if s.db == nil || c.Leases == nil || c.Authorize == nil || c.Validate == nil || c.Application != "wordcraft" && c.Application != "gridcraft" || !nativeHex(c.EngineRevision, 40) || !nativeHex(c.EngineSHA256, 64) || !nativeHex(c.EditorBundle, 64) || !compatBundlesValid(c) || c.Format != "" && (c.Format != NativeFormatWorkbook || c.Application != "gridcraft") {
+	if s.db == nil || c.Leases == nil || c.Authorize == nil || c.Validate == nil || !nativeHex(c.EngineRevision, 40) || !nativeHex(c.EngineSHA256, 64) || !nativeHex(c.EditorBundle, 64) || !compatBundlesValid(c) {
+		return ErrInvalid
+	}
+	switch c.Format {
+	case "":
+		if c.Application != "wordcraft" && c.Application != "gridcraft" || len(c.FileKinds) != 0 {
+			return ErrInvalid
+		}
+	case NativeFormatWorkbook:
+		if c.Application != "gridcraft" || len(c.FileKinds) != 0 {
+			return ErrInvalid
+		}
+	case NativeFormatFile:
+		if !fileConfigValid(c) {
+			return ErrInvalid
+		}
+	default:
 		return ErrInvalid
 	}
 	return nil
@@ -94,6 +114,9 @@ func nativeVersionKey(k EditLeaseScope) artifacts.VersionKey {
 	return artifacts.VersionKey{WorkspaceID: k.WorkspaceID, PageID: k.ArtifactID}
 }
 func (s *NativeStore) profile(ctx context.Context, tx *sql.Tx, k EditLeaseScope) error {
+	if s.fileStore() {
+		return s.fileProfile(ctx, tx, k)
+	}
 	var app, revision, hash, bundle string
 	var migrated, workbook bool
 	if err := tx.QueryRowContext(ctx, `SELECT d.application_id,d.engine_revision,d.engine_sha256,d.editor_bundle,
@@ -184,16 +207,18 @@ func (s *NativeStore) holderAuthority(l EditLease, intent string) artifacts.Vers
 	}
 }
 func (s *NativeStore) candidate(ctx context.Context, raw []byte) ([]byte, error) {
-	if !s.workbookStore() && (len(raw) == 0 || len(raw) > 32<<20) {
-		return nil, ErrInvalid
-	}
-	if s.workbookStore() {
+	switch {
+	case s.fileStore():
+		if _, err := s.DetectFile(raw); err != nil {
+			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
+		}
+	case s.workbookStore():
 		if _, err := DetectWorkbook(raw); err != nil {
 			return nil, fmt.Errorf("%w: %w", ErrInvalid, err)
 		}
-	} else {
+	default:
 		trimmed := bytes.TrimSpace(raw)
-		if len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
+		if len(raw) == 0 || len(raw) > 32<<20 || len(trimmed) == 0 || trimmed[0] != '{' || !json.Valid(trimmed) {
 			return nil, ErrInvalid
 		}
 	}
