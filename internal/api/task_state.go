@@ -109,9 +109,8 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	missionID := r.PathValue("missionId")
 	wsID := WorkspaceIDFromContext(r.Context())
 
-	// Validate the DAG first, through the pool, before taking the writer
-	// lock (deps may have been modified while FAILED). Only for a mission in
-	// this crew and workspace; the claim below re-checks the status.
+	// Answer 404/409 before taking the writer lock. The claim below
+	// re-checks the status.
 	var preStatus string
 	if err := h.db.QueryRowContext(r.Context(),
 		`SELECT status FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ?`,
@@ -127,13 +126,6 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 		writeProblem(w, r, http.StatusConflict,
 			fmt.Sprintf("can only resume FAILED missions, current status: %s", preStatus))
 		return
-	}
-	if h.missionEngine != nil {
-		if dagErr := h.missionEngine.ValidateDAG(r.Context(), missionID); dagErr != nil {
-			h.logger.Error("resume: invalid DAG", "error", dagErr, "mission_id", missionID)
-			writeProblem(w, r, http.StatusBadRequest, "Invalid task DAG: "+dagErr.Error())
-			return
-		}
 	}
 
 	// One write transaction claims the FAILED mission, reads its tasks and
@@ -203,6 +195,20 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
 		return
+	}
+
+	// Validate the graph read in this transaction (deps may have been
+	// modified while FAILED), so the check and the reset see the same tasks.
+	if h.missionEngine != nil {
+		graph := make([]resumeDAGTask, len(tasks))
+		for i, t := range tasks {
+			graph[i] = resumeDAGTask{ID: t.ID, DependsOn: t.DependsOn}
+		}
+		if dagErr := validateResumeDAG(graph); dagErr != nil {
+			h.logger.Error("resume: invalid DAG", "error", dagErr, "mission_id", missionID)
+			writeProblem(w, r, http.StatusBadRequest, "Invalid task DAG: "+dagErr.Error())
+			return
+		}
 	}
 
 	// Build reverse dependency map: taskID -> list of tasks that depend on it
