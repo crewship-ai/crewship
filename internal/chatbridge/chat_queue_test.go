@@ -26,6 +26,7 @@ type queueResolver struct {
 	countingResolver
 	mu      sync.Mutex
 	users   []string
+	chats   []string
 	revoked map[string]bool
 	titles  []string
 }
@@ -40,6 +41,7 @@ func (r *queueResolver) UpdateChatTitle(_ context.Context, _, title string) erro
 func (r *queueResolver) ResolveHumanChat(ctx context.Context, user, chat string) (*ChatInfo, error) {
 	r.mu.Lock()
 	r.users = append(r.users, user)
+	r.chats = append(r.chats, chat)
 	info := *r.info
 	revoked := r.revoked[user]
 	r.mu.Unlock()

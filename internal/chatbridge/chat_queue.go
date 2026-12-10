@@ -32,7 +32,11 @@ import (
 //     automatically, as its own author, through HandleChatMessage;
 //   - a Stop or a failed run pauses the queue: queued messages stay, nothing
 //     starts, the client offers "Send now" and Remove;
-//   - after a restart every queued message is paused;
+//   - after a restart every queued message is paused, except a chat whose
+//     queue waited only for its agent to finish elsewhere (serial mailbox,
+//     agent_mailbox.go): it stays queued and starts once the agent is free;
+//   - a message waiting for a model credential holds the items queued
+//     behind it in its chat (they stay queued, not paused);
 //   - a message that waits for a model credential (B9) runs once when a
 //     credential that pays for the agent's model appears.
 
@@ -117,7 +121,8 @@ func (b *Bridge) deliverStagedUploads(ctx context.Context, crewID, containerID s
 }
 
 // RecoverQueueAfterRestart pauses ordinary messages and recovers claimed
-// waits. Call once at boot, before the server accepts sends.
+// waits; mailbox items stay queued for the sweeper's first mailbox wake.
+// Call once at boot, before the server accepts sends.
 func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 	if b.queue == nil {
 		return nil
@@ -275,6 +280,11 @@ type QueueState struct {
 	// CredentialWaits are this chat's saved messages that run automatically
 	// once a model credential is added (B9).
 	CredentialWaits []chatqueue.Wait `json:"credential_waits"`
+	// HeldReason says why queued items do not start although nothing runs
+	// in the chat: "model_credential_missing" while a message of the chat
+	// waits for a model credential (the items run after it). Empty
+	// otherwise.
+	HeldReason string `json:"held_reason,omitempty"`
 }
 
 // ChatQueue returns the queue of a chat. Callers check chat access first.
@@ -292,10 +302,17 @@ func (b *Bridge) ChatQueue(ctx context.Context, chatID string) (QueueState, erro
 		return state, err
 	}
 	state.Items, state.CredentialWaits = items, waits
+	queued := false
 	for _, it := range items {
-		if it.State == chatqueue.StatePaused {
+		switch it.State {
+		case chatqueue.StatePaused:
 			state.Paused = true
+		case chatqueue.StateQueued:
+			queued = true
 		}
+	}
+	if queued && len(waits) > 0 {
+		state.HeldReason = notRunCredentialCode
 	}
 	return state, nil
 }
@@ -412,15 +429,27 @@ func (b *Bridge) drainQueue(chatID string) {
 		return
 	}
 	if !ok {
-		b.leaveMailbox(chatID)
 		return
 	}
 	b.runQueuedItem(item)
 }
 
 // runQueuedItem runs one claimed item as its author and settles the row
-// when the send did not save it.
+// when the send did not save it. An item that lost its agent to work
+// elsewhere wakes the agent's mailbox, which covers an agent that ended
+// while the item was still starting (its own wake found nothing to start).
 func (b *Bridge) runQueuedItem(item chatqueue.Item) {
+	if agentID := b.runClaimedItem(item); agentID != "" {
+		b.WakeAgentMailbox(agentID)
+	}
+}
+
+// runClaimedItem is runQueuedItem without the wake. waitsFor is the agent
+// the item went back to waiting for, "" when it did not. The mailbox waker
+// uses it directly: it looks again itself when a wake arrives, and must not
+// wake itself into a loop while the agent stays busy for a reason the run
+// lock does not show.
+func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string) {
 	b.broadcastQueue(item.ChatID)
 	authority := decodeAuthority(item.Authority)
 	if authority == nil || authority.UserID != item.UserID || authority.ChatID != item.ChatID {
@@ -455,10 +484,18 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	if _, getErr := b.queue.Get(ctx, item.ChatID, item.ID); errors.Is(getErr, chatqueue.ErrNotFound) {
 		// Saved as a transcript message: the turn's own outcome already
 		// continued or paused the queue (afterQueuedTurn), except when the
-		// send was refused after saving (kept as not run, e.g. a missing
-		// credential), which must stop the queue too.
+		// send was refused after saving (kept as not run), which must stop
+		// the queue too. A message kept waiting for a model credential
+		// does not: the items behind it stay queued and run after it
+		// (chatqueue.ClaimNext holds them), and other chats go on.
 		var notRun *ws.MessageNotRun
 		if errors.As(err, &notRun) {
+			if notRun.Code == notRunCredentialCode {
+				if held, _ := b.queue.HeldByCredentialWait(ctx, item.ChatID); held {
+					b.broadcastQueue(item.ChatID)
+					return
+				}
+			}
 			if n, _ := b.queue.PauseChat(ctx, item.ChatID); n > 0 {
 				b.broadcastQueue(item.ChatID)
 			}
@@ -480,12 +517,7 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	if errors.Is(err, ErrAgentBusyElsewhere) {
 		// The agent works on another chat or run: the item keeps its place
 		// and waits in the mailbox for the agent's release.
-		if relErr := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); relErr != nil {
-			b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
-		}
-		b.broadcastQueue(item.ChatID)
-		b.wakeChatIfAgentFree(b.mailboxAgentOf(item.ChatID), item.ChatID)
-		return
+		return b.returnToMailbox(ctx, item)
 	}
 	next := chatqueue.StatePaused
 	if errors.Is(err, ws.ErrAgentBusy) && !errors.Is(err, ErrAgentBusyElsewhere) {
@@ -503,6 +535,21 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		go b.drainQueue(item.ChatID)
 	}
 	b.broadcastQueue(item.ChatID)
+	return ""
+}
+
+// returnToMailbox puts a claimed item that lost its agent back to queued and
+// returns the agent it waits for. The send marked the chat as waiting for
+// the agent before it returned, so the row names the agent.
+func (b *Bridge) returnToMailbox(ctx context.Context, item chatqueue.Item) string {
+	if err := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); err != nil {
+		b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+	}
+	b.broadcastQueue(item.ChatID)
+	if it, err := b.queue.Get(ctx, item.ChatID, item.ID); err == nil && it.AgentID != "" {
+		return it.AgentID
+	}
+	return item.AgentID
 }
 
 func (b *Bridge) retireQueuedNetworkContinuation(item chatqueue.Item) {
@@ -757,6 +804,8 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(credentialWaitSweepInterval)
 		defer ticker.Stop()
+		// Chats that waited for their agent before a restart start now.
+		b.wakeWaitingMailboxes(ctx)
 		for {
 			select {
 			case <-ctx.Done():
@@ -778,6 +827,8 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 					go b.drainQueue(chat)
 				}
 			}
+			// Backstop for a mailbox wake that never came.
+			b.wakeWaitingMailboxes(ctx)
 		}
 	}()
 }
@@ -987,6 +1038,11 @@ func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 	defer cancelAfter()
 	b.settleCredentialWait(after, w, err)
 	b.broadcastQueue(w.ChatID)
+	// The items queued behind the wait were held while it existed; the
+	// run's own end found them held, so start them now.
+	if !b.runInFlight(w.ChatID) {
+		go b.drainQueue(w.ChatID)
+	}
 }
 
 // settleCredentialWait records how a replayed credential wait ended.

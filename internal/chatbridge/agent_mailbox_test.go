@@ -4,10 +4,14 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
+	"sync"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -144,5 +148,250 @@ func TestAgentMailbox_MetadataSendKeepsRefusal(t *testing.T) {
 	}
 	if items, _ := store.List(ctx, queueChat); len(items) != 0 {
 		t.Fatalf("metadata send queued: %+v", items)
+	}
+}
+
+// queueWhileBusy sends text in chatID while the agent is held elsewhere and
+// expects it queued in the mailbox.
+func queueWhileBusy(t *testing.T, b *Bridge, chatID, text string) {
+	t.Helper()
+	var queued *ws.MessageQueued
+	if err := b.HandleChatMessage(context.Background(), "user-1", chatID, text, func(ws.ChatEvent) {}); !errors.As(err, &queued) {
+		t.Fatalf("%s %q: %v, want it queued", chatID, text, err)
+	}
+}
+
+func resolvedChats(r *queueResolver) []string {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return append([]string(nil), r.chats...)
+}
+
+func resetResolved(r *queueResolver) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	r.users, r.chats = nil, nil
+}
+
+func firstSeen(chats []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, c := range chats {
+		if !seen[c] {
+			seen[c] = true
+			out = append(out, c)
+		}
+	}
+	return out
+}
+
+// Fair order across chats (audit risk 6): when the agent frees, the chat
+// whose message was queued first starts first, one item per release, not in
+// the order the chats happen to reach the agent.
+func TestAgentMailbox_ReleaseStartsOldestChatFirst(t *testing.T) {
+	b, _, resolver, ctr, conv := queueBridge(t, queueChatInfo())
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
+	for _, chat := range []string{"chat-m3", "chat-m1", "chat-m2"} {
+		queueWhileBusy(t, b, chat, "question "+chat)
+		time.Sleep(5 * time.Millisecond) // distinct queue times
+	}
+	resetResolved(resolver)
+	b.AgentRunLock().End("agent-1")
+	for _, chat := range []string{"chat-m3", "chat-m1", "chat-m2"} {
+		waitFor(t, chat+" to run", func() bool { return chatUserTurns(conv, chat, "question "+chat) == 1 })
+	}
+	waitFor(t, "the agent to be free", func() bool { return !b.AgentRunLock().InFlight("agent-1") })
+	if got := firstSeen(resolvedChats(resolver)); len(got) != 3 || got[0] != "chat-m3" || got[1] != "chat-m1" || got[2] != "chat-m2" {
+		t.Fatalf("chats started in order %v, want [chat-m3 chat-m1 chat-m2]", got)
+	}
+	if got := ctr.starts.Load(); got != 3 {
+		t.Fatalf("%d runs, want 3", got)
+	}
+}
+
+// Wakes while the agent is still busy start nothing and resolve nothing: no
+// loser decrypts credentials or refreshes MCP tokens for a run it cannot
+// get.
+func TestAgentMailbox_WakesWhileBusyResolveNothing(t *testing.T) {
+	b, store, resolver, ctr, _ := queueBridge(t, queueChatInfo())
+	b.AgentRunLock().TryStart("agent-1")
+	defer b.AgentRunLock().End("agent-1")
+	for _, chat := range []string{"chat-m1", "chat-m2", "chat-m3"} {
+		queueWhileBusy(t, b, chat, "q")
+	}
+	resetResolved(resolver)
+	for range 10 {
+		b.WakeAgentMailbox("agent-1")
+	}
+	b.wakeWaitingMailboxes(context.Background())
+	time.Sleep(100 * time.Millisecond)
+	if got := resolvedChats(resolver); len(got) != 0 || ctr.starts.Load() != 0 {
+		t.Fatalf("wakes while busy resolved %v and started %d runs", got, ctr.starts.Load())
+	}
+	for _, chat := range []string{"chat-m1", "chat-m2", "chat-m3"} {
+		if items, _ := store.List(context.Background(), chat); len(items) != 1 || items[0].State != chatqueue.StateQueued || items[0].AgentID != "agent-1" {
+			t.Fatalf("%s: %+v, want one queued item waiting for agent-1", chat, items)
+		}
+	}
+}
+
+// releaseHookHost is a queue host whose server-run registration release
+// runs a hook once: the moment after the send returned and before the queue
+// settles the item.
+type releaseHookHost struct {
+	once sync.Once
+	hook func()
+}
+
+func (h *releaseHookHost) BeginSessionRun(string) ws.SessionRun { return nopSessionRun{} }
+func (h *releaseHookHost) RegisterServerRun(string, string, context.CancelFunc) (func(bool), bool) {
+	return func(bool) { h.once.Do(h.hook) }, true
+}
+func (h *releaseHookHost) ServerRunContext() context.Context            { return context.Background() }
+func (h *releaseHookHost) BroadcastChannel(string, string, string, any) {}
+
+// Audit risk 4a: a queued item that lost the agent is still "starting" when
+// the agent ends, so the agent's own wake finds nothing to start. Returning
+// the item to the queue must wake the mailbox again, or the message waits
+// until someone sends another.
+func TestAgentMailbox_ReleaseWhileItemStartingDoesNotStrand(t *testing.T) {
+	b, store, _, _, conv := queueBridge(t, queueChatInfo())
+	host := &releaseHookHost{hook: func() {
+		// The agent ends while the lost item is still starting; its wake
+		// runs to the end and finds nothing to start.
+		b.AgentRunLock().End("agent-1")
+		time.Sleep(100 * time.Millisecond)
+	}}
+	b.SetChatQueue(store, host)
+	b.AgentRunLock().TryStart("agent-1")
+	queueWhileBusy(t, b, "chat-m1", "stranded?")
+	b.drainQueue("chat-m1")
+	waitFor(t, "the item to run after the agent freed", func() bool { return chatUserTurns(conv, "chat-m1", "stranded?") == 1 })
+}
+
+// Audit risk 4b: many simultaneous wakes and drains never start two items
+// of one chat, so the chat keeps the order it was written in.
+func TestAgentMailbox_ConcurrentWakesKeepChatFIFO(t *testing.T) {
+	b, store, _, _, conv := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	b.AgentRunLock().TryStart("agent-1")
+	for _, text := range []string{"first", "second", "third"} {
+		queueWhileBusy(t, b, "chat-m1", text)
+	}
+	var wg sync.WaitGroup
+	start := make(chan struct{})
+	for range 12 {
+		wg.Add(2)
+		go func() { defer wg.Done(); <-start; b.WakeAgentMailbox("agent-1") }()
+		go func() { defer wg.Done(); <-start; b.drainQueue("chat-m1") }()
+	}
+	b.AgentRunLock().End("agent-1")
+	close(start)
+	wg.Wait()
+	waitFor(t, "the chat to settle", func() bool {
+		items, _ := store.List(ctx, "chat-m1")
+		for _, it := range items {
+			if it.State == chatqueue.StateStarting {
+				return false
+			}
+		}
+		return chatUserTurns(conv, "chat-m1", "") >= 1 && !b.runInFlight("chat-m1") && !b.AgentRunLock().InFlight("agent-1")
+	})
+	// The test environment fails every run, and a failed run pauses the
+	// rest of its chat: so exactly the first message ran.
+	if chatUserTurns(conv, "chat-m1", "first") != 1 || chatUserTurns(conv, "chat-m1", "") != 1 {
+		msgs, _ := conv.Read(ctx, "chat-m1", 0, 50)
+		t.Fatalf("transcript %+v, want only the first message", msgs)
+	}
+	items, _ := store.List(ctx, "chat-m1")
+	if len(items) != 2 || items[0].Content != "second" || items[1].Content != "third" {
+		t.Fatalf("rest of the queue: %+v", items)
+	}
+}
+
+// Durable mailbox: messages that waited for their agent when the server
+// stopped stay queued and start on their own after the restart, without
+// "Send now".
+func TestAgentMailbox_RestartStartsWaitingChats(t *testing.T) {
+	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
+	b.AgentRunLock().TryStart("agent-1")
+	queueWhileBusy(t, b, "chat-m1", "before restart 1")
+	queueWhileBusy(t, b, "chat-m2", "before restart 2")
+	// A new process: new bridge (and run lock), same database.
+	b2 := New(b.orch, ctr, b.convStore, b.logWriter, b.resolver, BridgeConfig{}, slog.Default())
+	b2.SetChatQueue(store, nil)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	if err := b2.RecoverQueueAfterRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, chat := range []string{"chat-m1", "chat-m2"} {
+		if items, _ := store.List(ctx, chat); len(items) != 1 || items[0].State != chatqueue.StateQueued {
+			t.Fatalf("%s after restart: %+v, want queued", chat, items)
+		}
+	}
+	b2.StartCredentialWaitSweeper(ctx)
+	waitFor(t, "both waiting chats to run", func() bool {
+		return chatUserTurns(conv, "chat-m1", "before restart 1") == 1 && chatUserTurns(conv, "chat-m2", "before restart 2") == 1
+	})
+}
+
+// Audit risk 7: a queued message whose agent lost its model credential is
+// kept waiting for the credential. The items behind it in its chat stay
+// queued (not paused) and say why; another chat's item is not held by it.
+// Once the credential is back, the kept message runs first.
+func TestAgentMailbox_CredentialRemovedWhileQueuedHoldsOnlyItsChat(t *testing.T) {
+	b, store, resolver, ctr, conv := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	b.AgentRunLock().TryStart("agent-1")
+	queueWhileBusy(t, b, "chat-m1", "a")
+	queueWhileBusy(t, b, "chat-m1", "b")
+	queueWhileBusy(t, b, "chat-m2", "c")
+	resolver.setInfo(func(i *ChatInfo) { i.Credentials = nil })
+	b.AgentRunLock().End("agent-1")
+	waitFor(t, "both chats' first items to be kept waiting for the credential", func() bool {
+		w1, _ := store.ChatWaits(ctx, "chat-m1")
+		w2, _ := store.ChatWaits(ctx, "chat-m2")
+		return len(w1) == 1 && len(w2) == 1
+	})
+	time.Sleep(50 * time.Millisecond)
+	items, _ := store.List(ctx, "chat-m1")
+	if len(items) != 1 || items[0].Content != "b" || items[0].State != chatqueue.StateQueued {
+		t.Fatalf("chat-m1 queue: %+v, want b still queued", items)
+	}
+	if items, _ := store.List(ctx, "chat-m2"); len(items) != 0 {
+		t.Fatalf("chat-m2 queue: %+v, want its item handled", items)
+	}
+	state, _ := b.ChatQueue(ctx, "chat-m1")
+	if state.Paused || state.HeldReason != notRunCredentialCode {
+		t.Fatalf("queue state: %+v, want held for the credential, not paused", state)
+	}
+	if chatUserTurns(conv, "chat-m1", "b") != 0 || ctr.starts.Load() != 0 {
+		t.Fatal("an item ran while the credential was missing")
+	}
+	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{claudeLoginCredential} })
+	b.SweepCredentialWaits(ctx)
+	waitFor(t, "the kept messages to run", func() bool {
+		w1, _ := store.ChatWaits(ctx, "chat-m1")
+		w2, _ := store.ChatWaits(ctx, "chat-m2")
+		return len(w1) == 0 && len(w2) == 0 && ctr.starts.Load() >= 2
+	})
+	waitFor(t, "chat-m1 to settle", func() bool {
+		items, _ := store.List(ctx, "chat-m1")
+		return len(items) == 0 || items[0].State != chatqueue.StateStarting && !b.runInFlight("chat-m1")
+	})
+	// "a" ran before "b": "b" is either still waiting its turn (here paused,
+	// because the test environment fails a's run) or ran after a.
+	msgs, _ := conv.Read(ctx, "chat-m1", 0, 50)
+	var order []string
+	for _, m := range msgs {
+		if m.Role == conversation.RoleUser {
+			order = append(order, m.Content)
+		}
+	}
+	if len(order) == 0 || order[0] != "a" {
+		t.Fatalf("chat-m1 user turns %v, want a first", order)
 	}
 }
