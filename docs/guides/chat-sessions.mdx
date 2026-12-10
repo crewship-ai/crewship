@@ -597,6 +597,12 @@ The bottom-of-page composer is a single textarea with two superpowers:
 
 Enter sends; Shift-Enter inserts a newline. `Ctrl+K` opens the palette unconditionally.
 
+### When the agent is busy
+
+An agent runs one thing at a time: a chat reply, an assignment, a routine step, a webhook or a scheduled run. A message you send while it is busy is **queued** in the web app instead of refused. It appears in the chat's queue, not yet in the transcript, and starts on its own as soon as the agent frees. Several people can write to the same busy agent this way: each message waits in its own chat, the agent takes them one at a time with the longest-waiting chat first, and each message gets one reply in the chat it was sent from. Waiting messages are stored on the server, so a message waiting for the agent survives a reload and a server restart. A chat holds at most 20 waiting messages; a send to a full queue is refused with an error and nothing is saved.
+
+Clients that do not ask for queueing get the earlier answer: `crewship run`, `crewship ask`, `crewship chat start`, older pages and plain REST calls are told `agent_busy` (or, in a private chat, the message is saved and marked *not run* with **Send again**) and must retry themselves. Sends whose purpose is checked when they run — Ask, page and document requests, reruns — are never queued. The opt-in is `queue_if_busy`; see [the chat queue](/api-reference/websocket#chat-queue) and [what waits and what is refused](/guides/orchestration#how-the-limits-fit-together).
+
 ### Edit-and-resend
 
 Hovering over a user message reveals an "Edit" button. Editing the message rewrites that turn and **truncates** the conversation — every message after it is dropped. The new edit is sent as a fresh user turn. This matches the ChatGPT/Claude UX and lets operators reroll an agent's response without abandoning the whole session.
