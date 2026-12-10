@@ -3,11 +3,12 @@
 -- Credential delete is a soft delete (credentials.deleted_at), so the
 -- ON DELETE CASCADE / SET NULL on its links never fires; the delete paths
 -- clear them by hand. Before #5843 that clean-up ran outside the delete's
--- transaction, so a failure after the soft delete left grants, slot claims,
--- crew links and MCP binding credentials pointing at a credential the vault
--- no longer lists. A stale slot claim blocks binding a replacement credential
--- to that slot. This removes what the delete paths now remove in the same
--- transaction:
+-- transaction, so a failure after the soft delete left grants, slot claims
+-- and MCP binding credentials pointing at a credential the vault no longer
+-- lists. A stale slot claim blocks binding a replacement credential to that
+-- slot. This removes those leftovers, and as a one-time cleanup also the crew
+-- links of deleted credentials (the user delete keeps those; they are not
+-- leftovers of a failed delete, only links to nothing):
 --
 --   * agent_credentials rows (grants and leases): deleted
 --   * credential_bindings rows (slot claims): deleted
