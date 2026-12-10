@@ -2,6 +2,7 @@ package orchestrator
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"sync"
 	"sync/atomic"
@@ -40,21 +41,43 @@ var snapshotProbeTimeout = 30 * time.Second
 // snapshotStopTimeout bounds how long shutdown waits for cancelled inventories.
 const snapshotStopTimeout = 2 * time.Second
 
+// inventoryYieldTimeout bounds how long a container teardown waits for an
+// inventory to finish the probe it is in.
+const inventoryYieldTimeout = 5 * time.Second
+
 // snapshotRun is the end of the run an inventory follows.
 type snapshotRun struct {
 	endedAt time.Time
-	// runs is the container's run count at that moment. A higher count after
-	// the probe means a later run may already have changed the packages.
+	// runs is the container's run count when the run's output ended. A higher
+	// count after the probe means a later run may already have changed the
+	// packages.
 	runs uint64
+}
+
+// deferredInventory is one inventory running after its run. yield asks it to
+// stop before the next probe; done is closed once it released the container.
+type deferredInventory struct {
+	yield context.CancelFunc
+	done  chan struct{}
+}
+
+// yieldingContainer starts no further probe once yield is done. A probe that
+// already runs finishes, so no process stays behind in the container.
+type yieldingContainer struct {
+	provider.ContainerProvider
+	yield context.Context
+}
+
+func (c yieldingContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	if c.yield.Err() != nil {
+		return nil, errors.New("container inventory stopped")
+	}
+	return c.ContainerProvider.Exec(ctx, cfg)
 }
 
 func (o *Orchestrator) containerRunCount(containerID string) *atomic.Uint64 {
 	n, _ := o.containerRuns.LoadOrStore(containerID, new(atomic.Uint64))
 	return n.(*atomic.Uint64)
-}
-
-func (o *Orchestrator) endedSnapshotRun(containerID string) snapshotRun {
-	return snapshotRun{endedAt: time.Now().UTC(), runs: o.containerRunCount(containerID).Load()}
 }
 
 // deferContainerSnapshot takes the inventory after the caller of RunAgent has
@@ -64,7 +87,7 @@ func (o *Orchestrator) endedSnapshotRun(containerID string) snapshotRun {
 //
 // One deadline covers the wait for the container's snapshot lock and the
 // probe, so inventories of a container that no longer answers cannot queue up.
-func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunRequest, use *provider.RuntimeUse) {
+func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunRequest, run snapshotRun, use *provider.RuntimeUse) {
 	if req.ContainerID == "" || o.container == nil {
 		return
 	}
@@ -78,23 +101,61 @@ func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunR
 	if !accepting {
 		return
 	}
-	run := o.endedSnapshotRun(req.ContainerID)
 	releaseCrew := o.RetainCrewContainer(req.CrewID, req.ContainerID)
 	held, _ := use.Retain() // nil when the provider has no reservations
+	yieldCtx, yield := context.WithCancel(o.snapshotCtx)
+	inventory := &deferredInventory{yield: yield, done: make(chan struct{})}
+	o.snapshotInFlightMu.Lock()
+	o.deferredInventories[inventory] = req.CrewID
+	o.snapshotInFlightMu.Unlock()
 	go func() {
 		defer o.snapshotWg.Done()
-		defer held.Release()
-		defer releaseCrew()
+		defer func() {
+			yield()
+			// The hold first: whoever gets the container next checks it.
+			releaseCrew()
+			held.Release()
+			o.snapshotInFlightMu.Lock()
+			delete(o.deferredInventories, inventory)
+			o.snapshotInFlightMu.Unlock()
+			close(inventory.done)
+		}()
 		select {
 		case <-req.InventoryAfter:
-		case <-o.snapshotCtx.Done():
+		case <-yieldCtx.Done():
 			return
 		}
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotProbeTimeout)
 		defer cancel()
 		defer context.AfterFunc(o.snapshotCtx, cancel)()
-		o.captureContainerSnapshot(probeCtx, req, req.ContainerID, run)
+		o.captureContainerSnapshot(probeCtx, yieldCtx, req, req.ContainerID, run)
 	}()
+}
+
+// YieldCrewInventories ends the inventories that still reserve the crew's
+// container after their runs, so an explicit restart or removal is not refused
+// because of them. It waits for the probe in progress, within
+// inventoryYieldTimeout; the provider then decides whether the container is
+// free. The next run takes a new inventory.
+func (o *Orchestrator) YieldCrewInventories(ctx context.Context, crewID string) {
+	ctx, cancel := context.WithTimeout(ctx, inventoryYieldTimeout)
+	defer cancel()
+	var stopping []*deferredInventory
+	o.snapshotInFlightMu.Lock()
+	for inventory, crew := range o.deferredInventories {
+		if crew == crewID {
+			inventory.yield()
+			stopping = append(stopping, inventory)
+		}
+	}
+	o.snapshotInFlightMu.Unlock()
+	for _, inventory := range stopping {
+		select {
+		case <-inventory.done:
+		case <-ctx.Done():
+			return
+		}
+	}
 }
 
 // stopDeferredSnapshots cancels inventories still running and waits briefly
@@ -132,14 +193,14 @@ func (o *Orchestrator) stopDeferredSnapshots() {
 // Otherwise the state may be the later run's work, and the entry describes the
 // container alone. A run that was already active when this one ended is not
 // told apart: both shared the container all along.
-func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRunRequest, containerID string) {
+func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRunRequest, containerID string, run snapshotRun) {
 	// Decouple from the request ctx so a user cancelling chat right at
 	// run-end doesn't cancel the snapshot probe (snapshot survives the
 	// "I clicked Stop" case).
-	o.captureContainerSnapshot(context.WithoutCancel(ctx), req, containerID, o.endedSnapshotRun(containerID))
+	o.captureContainerSnapshot(context.WithoutCancel(ctx), context.Background(), req, containerID, run)
 }
 
-func (o *Orchestrator) captureContainerSnapshot(ctx context.Context, req AgentRunRequest, containerID string, run snapshotRun) {
+func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req AgentRunRequest, containerID string, run snapshotRun) {
 	if containerID == "" || o.container == nil {
 		return
 	}
@@ -165,15 +226,16 @@ func (o *Orchestrator) captureContainerSnapshot(ctx context.Context, req AgentRu
 	probeCtx, cancel := context.WithTimeout(ctx, snapshotProbeTimeout)
 	defer cancel()
 
-	snap, err := containerstate.Capture(probeCtx, o.container, containerID)
+	snap, err := containerstate.Capture(probeCtx, yieldingContainer{o.container, yield}, containerID)
 	if err != nil {
 		o.logger.Debug("container snapshot capture failed", "container_id", containerID, "error", err)
 		return
 	}
-	if probeCtx.Err() != nil {
-		// The sources cut off by the deadline or by shutdown are missing, not
-		// empty; recording them would report every package as removed.
-		o.logger.Debug("container snapshot incomplete", "container_id", containerID, "error", probeCtx.Err())
+	if err := errors.Join(probeCtx.Err(), yield.Err()); err != nil {
+		// The sources cut off by the deadline, a teardown or shutdown are
+		// missing, not empty; recording them would report every package as
+		// removed.
+		o.logger.Debug("container snapshot incomplete", "container_id", containerID, "error", err)
 		return
 	}
 	capturedAt := time.Now().UTC()

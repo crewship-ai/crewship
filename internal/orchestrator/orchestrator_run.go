@@ -1250,6 +1250,10 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return fmt.Errorf("run aborted: agent repeated the same tool call %d times (stuck loop)", loopGuardThreshold)
 	}
 
+	// Read as soon as the output ended: a run admitted during the analysis
+	// and bookkeeping below is newer than this one.
+	runsAtEnd := o.containerRunCount(req.ContainerID).Load()
+
 	var running bool
 	var exitCode int
 	var inspErr error
@@ -1604,10 +1608,11 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// to hash-based dedup. Best-effort: failures are swallowed inside
 	// recordContainerSnapshot so a probe error never breaks the run.
 	if !req.strictContentPrivacy {
+		ended := snapshotRun{endedAt: finishedAt, runs: runsAtEnd}
 		if req.InventoryAfter != nil {
-			o.deferContainerSnapshot(ctx, req, runtimeUse)
+			o.deferContainerSnapshot(ctx, req, ended, runtimeUse)
 		} else {
-			o.recordContainerSnapshot(ctx, req, req.ContainerID)
+			o.recordContainerSnapshot(ctx, req, req.ContainerID, ended)
 		}
 	}
 
