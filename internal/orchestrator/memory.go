@@ -421,7 +421,7 @@ func (o *Orchestrator) buildNudgeBlock(ctx context.Context, req AgentRunRequest)
 		return ""
 	}
 	return fmt.Sprintf(
-		"\n[MEMORY NUDGE]\nYou have %d new journal entries since your last memory update. Consider appending any recurring pattern you've noticed to ~/.memory/AGENT.md before the session ends — the consolidator won't replace your personal observations.\n[END MEMORY NUDGE]\n\n",
+		"\n[MEMORY NUDGE]\nYou have %d new journal entries since your last memory update. Consider recording any recurring pattern you've noticed with the memory.write tool (tier AGENT, mode append) before the session ends — the consolidator won't replace your personal observations. Do not edit memory files directly: only memory.write keeps the revision check.\n[END MEMORY NUDGE]\n\n",
 		newEntries,
 	)
 }
