@@ -28,7 +28,7 @@ func putTestBundle(t *testing.T, dst *memDest, key string, rcpt age.Recipient) {
 	t.Helper()
 	m := &backup.Manifest{
 		FormatVersion: backup.FormatVersion, Scope: backup.ScopeInstance,
-		CreatedAt: time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC), CreatedBy: "u1",
+		CreatedAt: time.Date(2026, 12, 1, 2, 0, 0, 0, time.UTC), CreatedBy: backup.Actor{UserID: "u1"},
 		CompatibleTargets: []backup.Target{backup.TargetAnyInstance},
 	}
 	opts := backup.WriteBundleOptions{NoEncrypt: true}
