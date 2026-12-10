@@ -148,12 +148,18 @@ test.describe("short chat viewport", () => {
     await expect(editor).toBeInViewport({ ratio: 0.5 })
 
     const transcript = page.locator('[data-slot="chat-transcript"]').getByRole("log")
-    const history = transcript.locator(":scope > div").first()
+    const history = transcript.getByTestId("virtuoso-scroller")
     await expect.poll(() => history.evaluate((element) => element.scrollHeight - element.clientHeight)).toBeGreaterThan(80)
     const pane = page.locator('[data-slot="compact-chat-scroll"]')
     await expect.poll(() => pane.evaluate(element => element.scrollTop)).toBeCloseTo(0, 0)
-    await history.evaluate(element => { element.scrollTop = 60 })
-    const jumpToLatest = transcript.getByRole("button", { name: "Scroll to bottom" })
+    // A real wheel: the thread stops following its end when the reader scrolls up.
+    // At the edge, because the jump button appears over the middle.
+    await history.hover({ position: { x: 20, y: 20 } })
+    await page.mouse.wheel(0, -10_000)
+    await expect.poll(() => history.evaluate(element => element.scrollTop)).toBeCloseTo(0, 0)
+    await page.mouse.wheel(0, 60)
+    await expect.poll(() => history.evaluate(element => element.scrollTop)).toBeCloseTo(60, 0)
+    const jumpToLatest = transcript.getByRole("button", { name: /^Jump to latest/ })
     await expect(jumpToLatest).toBeVisible()
     await expect(newest).not.toBeInViewport()
 
