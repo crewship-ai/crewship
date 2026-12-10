@@ -436,7 +436,7 @@ func (h *PageHandler) CreateDesign(w http.ResponseWriter, r *http.Request) {
 		}
 		r = ensureDesignAdminAuditRequest(r, true)
 	}
-	result, err := design.Run(r.Context(), design.Request{State: initial})
+	result, err := designRun(r.Context(), design.Request{State: initial})
 	if err != nil {
 		designError(w, err)
 		return
@@ -596,7 +596,7 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		var err error
-		result, err = design.Run(ctx, design.Request{State: state})
+		result, err = designRun(ctx, design.Request{State: state})
 		return err
 	})
 	if err != nil {
@@ -624,7 +624,7 @@ func (h *PageHandler) designApplyLocked(r *http.Request, k artifacts.VersionKey,
 			return e
 		}
 		var e error
-		result, e = design.Run(ctx, input)
+		result, e = designRun(ctx, input)
 		if e != nil {
 			return e
 		}
@@ -774,7 +774,7 @@ func (h *PageHandler) designVersionedMutationLocked(r *http.Request, k artifacts
 		return design.Result{}, artifacts.VersionReceipt{}, err
 	}
 	input.State = state
-	result, err := design.Run(r.Context(), input)
+	result, err := designRun(r.Context(), input)
 	if err != nil {
 		return result, artifacts.VersionReceipt{}, err
 	}

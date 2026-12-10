@@ -140,7 +140,7 @@ func (h *PageHandler) ExportDesign(w http.ResponseWriter, r *http.Request) {
 		if e != nil {
 			return e
 		}
-		result, e := design.Run(ctx, design.Request{State: state})
+		result, e := designRun(ctx, design.Request{State: state})
 		if e != nil {
 			return e
 		}

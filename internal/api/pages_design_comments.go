@@ -186,7 +186,7 @@ func (h *PageHandler) CreateDesignComment(w http.ResponseWriter, r *http.Request
 				return e
 			}
 		}
-		result, e := design.Run(ctx, design.Request{State: state})
+		result, e := designRun(ctx, design.Request{State: state})
 		if e != nil {
 			return e
 		}

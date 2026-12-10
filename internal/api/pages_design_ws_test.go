@@ -109,8 +109,8 @@ func TestDesignWebsocketReaderSyncRunsEngineOutsideWriterFence(t *testing.T) {
 	reader := "design-ws-fence-reader"
 	f.reader(t, reader)
 	var calls, blocked atomic.Int32
-	real := designWSRun
-	designWSRun = func(ctx context.Context, request design.Request) (design.Result, error) {
+	real := designRun
+	designRun = func(ctx context.Context, request design.Request) (design.Result, error) {
 		if len(request.Frame) > 1 && request.Frame[0] == 0 && request.Frame[1] == 0 {
 			calls.Add(1)
 			done := make(chan error, 1)
@@ -131,7 +131,7 @@ func TestDesignWebsocketReaderSyncRunsEngineOutsideWriterFence(t *testing.T) {
 		}
 		return real(ctx, request)
 	}
-	t.Cleanup(func() { designWSRun = real })
+	t.Cleanup(func() { designRun = real })
 	_ = f.dial(t, reader)
 	if calls.Load() == 0 {
 		t.Fatal("reader sync step 1 did not reach the Design engine")
