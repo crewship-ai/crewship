@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 )
 
@@ -466,7 +467,23 @@ func (m *Manifest) WriteTo(w io.Writer) (int64, error) {
 
 // ReadManifest parses MANIFEST.json bytes into a Manifest and validates
 // it structurally. Unknown fields are tolerated (forward-compat rule).
+//
+// format_version is read first. A newer format may legitimately drop or
+// retype a field, or add a scope this reader does not know, so a manifest
+// from a newer format that this reader cannot decode or validate is
+// reported as a *FormatTooNewError ("upgrade Crewship"), never as an
+// invalid or corrupt bundle. A newer manifest that still decodes and
+// validates is returned without an error, as before: the bundle readers
+// then return it together with the FormatTooNewError from
+// CompatibilityReason, so callers can still show what the bundle holds.
 func ReadManifest(data []byte) (*Manifest, error) {
+	if written, by, ok := peekFormatVersion(data); ok && written > FormatVersion {
+		var m Manifest
+		if json.Unmarshal(data, &m) == nil && m.Validate() == nil {
+			return &m, nil
+		}
+		return nil, &FormatTooNewError{Written: written, CrewshipVersion: by}
+	}
 	var m Manifest
 	if err := json.Unmarshal(data, &m); err != nil {
 		return nil, fmt.Errorf("%w: %v", ErrInvalidManifest, err)
@@ -475,6 +492,30 @@ func ReadManifest(data []byte) (*Manifest, error) {
 		return nil, err
 	}
 	return &m, nil
+}
+
+// peekFormatVersion reads only format_version (and, when it is a string,
+// crewship_version_at_backup) from a manifest, ignoring every other field,
+// so the version gate does not depend on the rest of the layout.
+func peekFormatVersion(data []byte) (written int, crewshipVersion string, ok bool) {
+	var head map[string]json.RawMessage
+	if json.Unmarshal(data, &head) != nil {
+		return 0, "", false
+	}
+	raw, present := head["format_version"]
+	if !present || json.Unmarshal(raw, &written) != nil {
+		return 0, "", false
+	}
+	if raw, present := head["crewship_version_at_backup"]; present {
+		var v string
+		// Shown in an error message, so only a plain version string.
+		if json.Unmarshal(raw, &v) == nil && len(v) <= 64 && strings.IndexFunc(v, func(r rune) bool {
+			return !(r >= 'a' && r <= 'z' || r >= 'A' && r <= 'Z' || r >= '0' && r <= '9' || strings.ContainsRune(".-+_", r))
+		}) < 0 {
+			crewshipVersion = v
+		}
+	}
+	return written, crewshipVersion, true
 }
 
 // countingWriter wraps an io.Writer to count how many bytes have passed
