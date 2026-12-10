@@ -4,12 +4,14 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"testing"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/hooks"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // ---------------------------------------------------------------------------
@@ -176,7 +178,7 @@ func TestMemoryMetricsAdapter_EntriesSinceLastMemoryUpdate_CountsPostMemoryEntri
 }
 
 func TestMemoryMetricsAdapter_EntriesSinceLastMemoryUpdate_NoMemoryUpdated_30DayWindow(t *testing.T) {
-	// Source comment: "fallback to datetime('now','-30 days')" when no
+	// Source comment: "fallback to 30 days ago" when no
 	// memory.updated row exists. Entries within 30d count; entries
 	// older than 30d don't.
 	db := openTestDB(t)
@@ -329,5 +331,39 @@ func TestMemoryMetricsAdapter_AgentSpendLast24h_ScopedByWorkspace(t *testing.T) 
 	}
 	if usdB != 999.0 || callsB != 1 {
 		t.Errorf("workspace_b got (%v, %d), want (999.0, 1)", usdB, callsB)
+	}
+}
+
+// Rows a minute either side of each window's edge, in the layouts the journal
+// and both ledger writers store.
+func TestMemoryMetricsAdapter_WindowsEndWhereTheySay(t *testing.T) {
+	db := openTestDB(t)
+	if _, err := db.Exec(`INSERT INTO workspaces (id, name, slug) VALUES ('ws-edge', 'WS', 'ws-edge')`); err != nil {
+		t.Fatal(err)
+	}
+	const millis = "2006-01-02T15:04:05.000Z"
+	now := time.Now().UTC()
+	a := newMemoryMetricsAdapter(db)
+
+	for _, offset := range []time.Duration{time.Minute, -time.Minute} {
+		seedJournalRowAtTime(t, db, "ws-edge", "agent-edge", "tool_call", now.Add(-30*24*time.Hour+offset).Format(millis))
+	}
+	n, err := a.EntriesSinceLastMemoryUpdate(t.Context(), "ws-edge", "agent-edge")
+	if err != nil || n != 1 {
+		t.Errorf("entries in the last 30 days = %d, %v; want 1", n, err)
+	}
+
+	for _, layout := range []string{millis, tsformat.Layout} {
+		for cost, offset := range map[float64]time.Duration{1: time.Minute, 100: -time.Minute} {
+			id := fmt.Sprintf("edge-%d-%v", len(layout), cost)
+			seedCostLedgerRow(t, db, id, "ws-edge", "agent-edge", cost, 0, 0, now)
+			if _, err := db.Exec(`UPDATE cost_ledger SET ts = ? WHERE id = ?`, now.Add(-24*time.Hour+offset).Format(layout), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	usd, _, calls, err := a.AgentSpendLast24h(t.Context(), "ws-edge", "agent-edge")
+	if err != nil || usd != 2 || calls != 2 {
+		t.Errorf("last 24 hours = $%v over %d calls, %v; want $2 over 2", usd, calls, err)
 	}
 }
