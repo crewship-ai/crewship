@@ -1098,6 +1098,7 @@ func TestHandleChatMessage_StampsRunIDOnTheJournalContext(t *testing.T) {
 	if err := b.HandleChatMessage(context.Background(), "user-1", "sess-trace", "hello", func(ws.ChatEvent) {}); err != nil {
 		t.Fatalf("HandleChatMessage: %v", err)
 	}
+	b.orch.StopAccepting() // the inventory may still be emitting
 	if len(seen) == 0 {
 		t.Fatal("the orchestrator emitted no journal entries — nothing to correlate")
 	}
