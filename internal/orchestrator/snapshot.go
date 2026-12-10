@@ -53,6 +53,9 @@ type snapshotRun struct {
 	number uint64
 	// shared is set when another run was in the container at its start.
 	shared bool
+	// locked, when set, is called once the inventory holds the container's
+	// snapshot lock.
+	locked func()
 }
 
 // containerRuns counts the runs started in one container and those still in it.
@@ -140,12 +143,13 @@ func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunR
 	if !accepting {
 		return
 	}
-	// Until this inventory may start, another run's could find this run's
-	// packages first.
+	// Until this inventory holds the snapshot lock, another run's could find
+	// this run's packages first.
 	runs := o.runsIn(req.ContainerID)
 	runs.mu.Lock()
 	leave := runs.stay()
 	runs.mu.Unlock()
+	run.locked = leave
 	releaseCrew := o.RetainCrewContainer(req.CrewID, req.ContainerID)
 	held, _ := use.Retain() // nil when the provider has no reservations
 	yieldCtx, yield := context.WithCancel(o.snapshotCtx)
@@ -155,6 +159,7 @@ func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunR
 	o.snapshotInFlightMu.Unlock()
 	go func() {
 		defer o.snapshotWg.Done()
+		defer leave()
 		defer func() {
 			yield()
 			// The hold first: whoever gets the container next checks it.
@@ -169,10 +174,8 @@ func (o *Orchestrator) deferContainerSnapshot(ctx context.Context, req AgentRunR
 		case <-req.InventoryAfter:
 		case <-yieldCtx.Done():
 			o.missedInventories.Store(req.ContainerID, true)
-			leave()
 			return
 		}
-		leave()
 		probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), snapshotProbeTimeout)
 		defer cancel()
 		defer context.AfterFunc(o.snapshotCtx, cancel)()
@@ -269,6 +272,9 @@ func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req 
 	lock := o.snapshotLock(containerID)
 	lock.Lock()
 	defer lock.Unlock()
+	if run.locked != nil {
+		run.locked()
+	}
 
 	// Taken before the probe: a run that ends without an inventory from here on
 	// sets it again, and this inventory must not clear that.

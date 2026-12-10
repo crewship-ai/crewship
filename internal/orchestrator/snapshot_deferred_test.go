@@ -499,3 +499,34 @@ func TestInventoryNamesNoRunWhileAnEarlierOneWaits(t *testing.T) {
 		t.Fatalf("a1's packages are attributed: %+v", r.journal.entries)
 	}
 }
+
+// Between the saved reply and its turn at the container, an inventory can still
+// be overtaken, so its run stays counted until it holds the lock. It is not
+// counted during the probe: a run that starts then can be told apart.
+func TestDeferredInventoryCountsItsRunUntilItHoldsTheLock(t *testing.T) {
+	r := newInventoryRig(t)
+	id := covRunReq().ContainerID
+	active := func() int {
+		runs := r.o.runsIn(id)
+		runs.mu.Lock()
+		defer runs.mu.Unlock()
+		return runs.active
+	}
+	lock := r.o.snapshotLock(id)
+	lock.Lock()
+	r.run(t, "a1", closedChan())
+	for range 50 {
+		if active() != 1 {
+			lock.Unlock()
+			t.Fatal("a run could start unnoticed and be inventoried first")
+		}
+		time.Sleep(time.Millisecond)
+	}
+	lock.Unlock()
+	r.waitStarted(t)
+	if n := active(); n != 0 {
+		t.Fatalf("runs counted during the probe = %d, want 0", n)
+	}
+	close(r.release)
+	r.o.snapshotWg.Wait()
+}
