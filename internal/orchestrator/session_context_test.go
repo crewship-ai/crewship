@@ -82,11 +82,20 @@ func TestMemoryContext_ExcludesVolatileNudgeAndCost(t *testing.T) {
 func TestBuildNudgeBlock_PointsAtMemoryToolNotTheFile(t *testing.T) {
 	o := New(mockContainerForMemory(nil), newMemState(), slog.Default())
 	o.SetMemoryMetrics(highMetrics{})
-	nudge := o.buildNudgeBlock(context.Background(), AgentRunRequest{AgentID: "ag1", WorkspaceID: "ws1"})
-	if !strings.Contains(nudge, "memory.write") {
-		t.Errorf("nudge must direct the agent to the memory.write tool, got %q", nudge)
-	}
-	if strings.Contains(nudge, "~/.memory") {
-		t.Errorf("nudge must not point the agent at the memory file path, got %q", nudge)
+	for name, a := range adapterRegistry {
+		nudge := o.buildNudgeBlock(context.Background(), AgentRunRequest{AgentID: "ag1", WorkspaceID: "ws1", CLIAdapter: name})
+		if !a.SupportsMCP() {
+			// No MCP means no memory tool: the file is the only way.
+			if !strings.Contains(nudge, "~/.memory/AGENT.md") || strings.Contains(nudge, "memory.write") {
+				t.Errorf("%s loads no MCP tools; its nudge must point at the file, got %q", name, nudge)
+			}
+			continue
+		}
+		if !strings.Contains(nudge, "memory.write") {
+			t.Errorf("%s: nudge must direct the agent to the memory.write tool, got %q", name, nudge)
+		}
+		if strings.Contains(nudge, "~/.memory") {
+			t.Errorf("%s: nudge must not point the agent at the memory file path, got %q", name, nudge)
+		}
 	}
 }

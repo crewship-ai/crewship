@@ -20,8 +20,12 @@ import (
 // string is identical for every agent run on a given day — we cache it and
 // swap atomically when the date rolls over.
 type memoryInstructionsEntry struct {
-	date         string
-	instructions string
+	date string
+	// withTool is the text for an adapter that loads MCP tools, which is
+	// where the crewship-memory server is offered; fileOnly is the text for
+	// one that cannot (Cursor today).
+	withTool string
+	fileOnly string
 }
 
 var memoryInstructionsCache atomic.Pointer[memoryInstructionsEntry]
@@ -206,7 +210,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 		}
 		early.WriteString(o.buildFeedbackPreferenceBlock(ctx, req))
 		early.WriteString(budgetBlock)
-		early.WriteString(buildMemoryInstructions(today))
+		early.WriteString(buildMemoryInstructions(today, getAdapter(req.CLIAdapter).SupportsMCP()))
 		return early.String()
 	}
 
@@ -254,7 +258,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 	}
 	b.WriteString(o.buildFeedbackPreferenceBlock(ctx, req))
 	b.WriteString(budgetBlock)
-	b.WriteString(buildMemoryInstructions(today))
+	b.WriteString(buildMemoryInstructions(today, getAdapter(req.CLIAdapter).SupportsMCP()))
 	// PR-Z Z.1: the curl-based [MEMORY TOOLS] block that used to be
 	// appended here is gone. F1 in PR-A wires native function-calling
 	// tools per CLI adapter (memory.read/write/search/append_daily)
@@ -420,9 +424,14 @@ func (o *Orchestrator) buildNudgeBlock(ctx context.Context, req AgentRunRequest)
 	if err != nil || newEntries < nudgeThreshold {
 		return ""
 	}
+	how := "with the memory.write tool (tier AGENT, mode append) before the session ends — the consolidator won't replace your personal observations. Do not edit memory files directly: only memory.write keeps the revision check."
+	if !getAdapter(req.CLIAdapter).SupportsMCP() {
+		// No MCP, so no memory tool to point at (see renderMemoryInstructionsFor).
+		how = "by appending it to ~/.memory/AGENT.md before the session ends — the consolidator won't replace your personal observations."
+	}
 	return fmt.Sprintf(
-		"\n[MEMORY NUDGE]\nYou have %d new journal entries since your last memory update. Consider recording any recurring pattern you've noticed with the memory.write tool (tier AGENT, mode append) before the session ends — the consolidator won't replace your personal observations. Do not edit memory files directly: only memory.write keeps the revision check.\n[END MEMORY NUDGE]\n\n",
-		newEntries,
+		"\n[MEMORY NUDGE]\nYou have %d new journal entries since your last memory update. Consider recording any recurring pattern you've noticed %s\n[END MEMORY NUDGE]\n\n",
+		newEntries, how,
 	)
 }
 
@@ -1079,28 +1088,72 @@ func assembleSectionsEmitted(startMarker, endMarker string, sections []memorySec
 }
 
 // buildMemoryInstructions returns the instruction block that teaches the agent
-// how to use persistent memory, including crew shared memory.
-func buildMemoryInstructions(today string) string {
-	if cached := memoryInstructionsCache.Load(); cached != nil && cached.date == today {
-		return cached.instructions
+// how to use persistent memory, including crew shared memory. toolCapable is
+// whether the run's CLI adapter loads MCP tools (CLIAdapter.SupportsMCP):
+// every one that does is offered the crewship-memory server whenever the
+// sidecar is up, and is told to write through it.
+func buildMemoryInstructions(today string, toolCapable bool) string {
+	cached := memoryInstructionsCache.Load()
+	if cached == nil || cached.date != today {
+		cached = &memoryInstructionsEntry{
+			date:     today,
+			withTool: renderMemoryInstructionsFor(today, true),
+			fileOnly: renderMemoryInstructionsFor(today, false),
+		}
+		memoryInstructionsCache.Store(cached)
 	}
-	rendered := renderMemoryInstructions(today)
-	memoryInstructionsCache.Store(&memoryInstructionsEntry{date: today, instructions: rendered})
-	return rendered
+	if toolCapable {
+		return cached.withTool
+	}
+	return cached.fileOnly
 }
 
-// renderMemoryInstructions formats the template. Kept separate from the
-// cached accessor so tests can exercise the raw template when needed.
+// renderMemoryInstructions formats the template for an adapter that has the
+// memory tool. Kept separate from the cached accessor so tests can exercise
+// the raw template when needed.
 func renderMemoryInstructions(today string) string {
-	return fmt.Sprintf(`[MEMORY INSTRUCTIONS]
+	return renderMemoryInstructionsFor(today, true)
+}
+
+// renderMemoryInstructionsFor formats the template. With the tool, writes go
+// through memory.write / memory.append_daily: only they take the per-file lock
+// other runs of the agent share and keep the revision the memory ledger
+// checks, so a direct edit can lose a concurrent write and makes the next
+// tool write of that file fail as edited outside the contract. The file paths
+// stay as the fallback for a session in which the tool is not offered (the
+// sidecar was not reachable when the run started), and are the only way for an
+// adapter that loads no MCP tools.
+func renderMemoryInstructionsFor(today string, toolCapable bool) string {
+	var writing, crewWrite string
+	if toolCapable {
+		writing = fmt.Sprintf(`WRITING MEMORY:
+- Write with the %[2]s tools, never by editing the memory files:
+  - lasting facts, preferences and project context: memory.write tier=AGENT mode=append
+  - daily session notes and decisions: memory.append_daily (today is %[1]s)
+- Other runs of you may be writing at the same time. The tools serialise that and check
+  the file's revision; a direct edit is not serialised, can lose another run's entry, and
+  makes your next tool write to that file fail as an edit outside the memory contract.
+- If this session has no %[2]s tools, and only then, append to the files instead:
+  ~/.memory/AGENT.md for facts and ~/.memory/daily/%[1]s.md for today's notes.
+- If memory.write refuses a write, do not work around it by editing the file. Tell the
+  person the note was not saved.
+- Write early and often -- do not wait until the end of the session.`, today, MemoryMCPServerName)
+		crewWrite = "- If you are the Lead: record important crew decisions with memory.write tier=CREW mode=append."
+	} else {
+		writing = fmt.Sprintf(`WRITING MEMORY:
+- This session has no memory tools, so memory is written to files:
+- Write lasting facts, preferences, and project context to: ~/.memory/AGENT.md
+- Write daily session notes and decisions to: ~/.memory/daily/%[1]s.md
+- Use today's date (%[1]s) for the daily log filename.
+- Add to the end of a file; do not rewrite it. Other runs of you may be writing too.
+- Write early and often -- do not wait until the end of the session.`, today)
+		crewWrite = "- If you are the Lead: write important crew decisions to /crew/shared/.memory/CREW.md."
+	}
+	return `[MEMORY INSTRUCTIONS]
 You have persistent memory across sessions. Your long-term memory and recent daily
 logs are shown above (if any exist).
 
-WRITING MEMORY:
-- Write lasting facts, preferences, and project context to: ~/.memory/AGENT.md
-- Write daily session notes and decisions to: ~/.memory/daily/%s.md
-- Use today's date (%s) for the daily log filename.
-- Write early and often -- do not wait until the end of the session.
+` + writing + `
 
 GUIDELINES:
 - AGENT.md is for curated, evergreen facts (identity, learned facts, preferences).
@@ -1133,10 +1186,10 @@ CREW SHARED MEMORY:
 - CREW.md: crew-level decisions, conventions, and shared context (Lead maintains).
 - /crew/shared/.memory/daily/{date}.md: crew daily log.
 - /crew/shared/.memory/topics/*.md: domain-specific crew knowledge.
-- If you are the Lead: write important crew decisions to /crew/shared/.memory/CREW.md.
+` + crewWrite + `
 - If you are an Agent: read crew memory for context. Write personal notes to YOUR agent memory.
 - Do not duplicate facts across agent and crew memory.
-[END MEMORY INSTRUCTIONS]`, today, today)
+[END MEMORY INSTRUCTIONS]`
 }
 
 // execExitStatus reports whether a finished exec ended cleanly, and turns
