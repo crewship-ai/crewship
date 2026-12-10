@@ -112,12 +112,13 @@ func (h *PageHandler) canSeePanel(viewer *pageViewer, p *panelRecord) bool {
 // these strings, and the crew-bearing ones carry the crew's slug after the
 // colon.
 const (
-	pageReachOwner     = "owner"       // owner_user_id is the caller
-	pageReachRole      = "role"        // the caller's workspace role carries manage
-	pageReachCrew      = "crew:"       // + slug: the caller belongs to the owning crew
-	pageReachPanelCrew = "panel_crew:" // + slug: the caller belongs to a crew owning a panel
-	pageReachFolder    = "folder:"     // + slug: the folder the page is in names the caller in its ACL (#2533)
-	pageReachGrant     = "grant"       // a live grant names the caller or one of their crews
+	pageReachOwner      = "owner"       // owner_user_id is the caller
+	pageReachRole       = "role"        // the caller's workspace role carries manage
+	pageReachCrew       = "crew:"       // + slug: the caller belongs to the owning crew
+	pageReachCrewShared = "crew_shared" // a document shared with a crew the caller is in: content only
+	pageReachPanelCrew  = "panel_crew:" // + slug: the caller belongs to a crew owning a panel
+	pageReachFolder     = "folder:"     // + slug: the folder the page is in names the caller in its ACL (#2533)
+	pageReachGrant      = "grant"       // a live grant names the caller or one of their crews
 )
 
 // pageReach lists the paths by which THIS viewer reaches the page, in a fixed

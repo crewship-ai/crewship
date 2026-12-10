@@ -174,6 +174,7 @@ var formatContractExempt = map[string]string{
 	"crewship ai config": "exports a client configuration document in the chosen client syntax (TOML or JSON), not the global display format",
 	"crewship ai skill":  "exports the embedded SKILL.md verbatim; installation receipts go to stderr",
 	"crewship mcp serve": "stdout is the MCP JSON-RPC transport, never a CLI rendering",
+	"crewship files get": "streams the file's own bytes to stdout (or writes a local file); the file is the output, not a rendering of a result",
 
 	// Manifest export. Verified in cmd_export.go: both build a
 	// `cli.ManifestDoc` and hand it to yaml.Marshal unconditionally, with no

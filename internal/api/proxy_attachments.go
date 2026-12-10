@@ -131,6 +131,29 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 	}
 	defer file.Close()
 
+	// Who besides the chat's audience may use the file, chosen by the uploader
+	// and stored with it: "crew" shares it with the crew of the chat's agent
+	// (the message text stays private), anything else keeps it in the chat.
+	// The default is the chat: a client shares only after it showed the
+	// audience to the person uploading.
+	sharedCrew := ""
+	switch r.FormValue("share") {
+	case "", "chat":
+	case "crew":
+		if scope.crewID == "" {
+			replyError(w, http.StatusBadRequest, "this chat's agent has no crew to share the file with")
+			return
+		}
+		// Only someone who can use the crew's files shares into them.
+		if !requireCrewReach(w, r, h.db, scope.crewID) {
+			return
+		}
+		sharedCrew = scope.crewID
+	default:
+		replyError(w, http.StatusBadRequest, `share must be "chat" or "crew"`)
+		return
+	}
+
 	// Sanitise filename: keep only basename (strip directory components),
 	// reject empties, hidden, and traversal attempts. Length cap mirrors
 	// most filesystems (255 bytes).
@@ -157,6 +180,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 
 	// (1) Reserve the identity. Nothing reaches storage until this row exists.
 	ref, err := h.reserveChatAttachment(r, workspaceID, chatID, filename, digest, len(body), scope)
+	ref.sharedCrewID = sharedCrew
 	if err != nil {
 		replyInternalError(w, h.logger, "reserve chat attachment", err)
 		return
@@ -195,6 +219,13 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 	if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
 		return
 	}
+	// The stored rule, not the requested one: a re-upload keeps an earlier share.
+	var stored sql.NullString
+	if err := h.db.QueryRowContext(r.Context(), `SELECT shared_crew_id FROM attachments WHERE id = ?`, ref.id).Scan(&stored); err != nil {
+		replyInternalError(w, h.logger, "read chat attachment audience", err)
+		return
+	}
+	sharedCrew = stored.String
 	writeJSON(w, http.StatusCreated, map[string]any{
 		"filename": filename,
 		"size":     len(body),
@@ -202,6 +233,9 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		// Agent-side absolute path — handy for the LLM prompt so the
 		// agent can read the attachment without guessing.
 		"agent_path": chatAttachmentAgentPath(scope.slug, ref.relPath),
+		"id":         ref.id,
+		// Who may use the file: "chat" (the chat's audience) or "crew".
+		"audience": attachmentAudience(sharedCrew),
 	})
 }
 
@@ -565,6 +599,9 @@ type chatAttachmentRef struct {
 	id         string
 	relPath    string
 	storageKey string
+	// sharedCrewID, when set, shares the attachment with that crew as it is
+	// published. Only its uploader widens it; a re-upload never narrows it.
+	sharedCrewID string
 }
 
 // reserveChatAttachment writes the metadata row BEFORE anything is stored, in
@@ -666,8 +703,10 @@ func (h *ProxyHandler) reserveChatAttachment(r *http.Request, workspaceID, chatI
 // re-publishes over them, and a chat delete takes the whole tree).
 func (h *ProxyHandler) publishChatAttachment(r *http.Request, ref chatAttachmentRef) error {
 	res, err := h.db.ExecContext(r.Context(),
-		`UPDATE attachments SET state = ?, storage_key = ? WHERE id = ?`,
-		attachmentStateStored, ref.storageKey, ref.id)
+		`UPDATE attachments SET state = ?, storage_key = ?,
+		        shared_crew_id = CASE WHEN shared_crew_id IS NULL AND uploaded_by_user_id = ? THEN ? ELSE shared_crew_id END
+		  WHERE id = ?`,
+		attachmentStateStored, ref.storageKey, requestUserID(r), nullIfEmpty(ref.sharedCrewID), ref.id)
 	if err != nil {
 		return err
 	}
@@ -791,4 +830,12 @@ func attachmentIPCErrorMessage(verb string, body []byte) string {
 		return "failed to " + verb + " attachment"
 	}
 	return "failed to " + verb + " attachment: " + msg
+}
+
+// requestUserID is the signed-in caller's id, or "".
+func requestUserID(r *http.Request) string {
+	if u := UserFromContext(r.Context()); u != nil {
+		return u.ID
+	}
+	return ""
 }

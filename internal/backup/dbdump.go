@@ -189,6 +189,9 @@ var BackupTables = []string{
 	"credentials",
 	// Depth 2: workspace via crews
 	"crew_members",
+	"crew_file_grants", // FK crews, users; one person's access to one crew file
+	"crew_file_events", // FK crews, users; what people did with crew files
+	"crew_file_trash",  // FK crews, users; where a trashed crew file came from
 	"crew_network_requests",
 	"crew_network_request_feedback",
 	"agents",
@@ -330,6 +333,7 @@ var BackupTables = []string{
 	"page_folder_acl", // FK folder_id → page_folders; nullable set_by_user_id → users
 	"pages",
 	"craft_native_documents", // immutable native profile, Page/workspace FKs remap on fork
+	"crew_shared_documents",  // a crew's content access to a shared chat file's document
 	"craft_native_proposals", // agent candidates awaiting a human decision; FK craft_native_documents
 	"artifact_version_heads",
 	"artifact_design_documents",

@@ -226,6 +226,13 @@ func (h *PageHandler) localDraftRead(ctx context.Context, key artifacts.VersionK
 		return err
 	}
 	if !visible {
+		// A crew member editing a document shared with their crew keeps
+		// their unsaved draft like the owner does.
+		if visible, _, err = crewSharedContentAccess(ctx, tx, key.WorkspaceID, rec.ID, human.ID, viewer.Role); err != nil {
+			return err
+		}
+	}
+	if !visible {
 		return errLocalDraftReadDenied
 	}
 	return nil

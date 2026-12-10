@@ -21,6 +21,16 @@ import (
 // crewshipd, for listing, download, save and delete on both the agent and the
 // crew door.
 func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
+	testPrivateChatFilesStayInTheChat(t, false)
+}
+
+// The records of a run (<agent>/runs/<run>/…) follow the chat the run belonged
+// to, exactly like that chat's attachments.
+func TestCrewColleagueCannotReachAnotherPrivateChatsRunRecords(t *testing.T) {
+	testPrivateChatFilesStayInTheChat(t, true)
+}
+
+func testPrivateChatFilesStayInTheChat(t *testing.T, runs bool) {
 	db := setupTestDB(t)
 	owner := seedTestUser(t, db)
 	ws := seedTestWorkspace(t, db, owner)
@@ -39,6 +49,20 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 	report := crew + "/alex/report.md"
 	// Bytes left behind by a chat that no longer exists.
 	orphan := crew + "/alex/attachments/chat-gone/att-9/old.xlsx"
+	folder, hidden, orphanName := "attachments", "chat-alice", "chat-gone"
+	agentRel := "attachments/chat-alice/att-1/offer.xlsx"
+	if runs {
+		// A run of Alice's private chat, a scheduled run without a chat, and a
+		// run folder no run of the workspace explains.
+		seedRunFixture(t, db, "msg_1_alice", agent, ws, "COMPLETED", "USER", "")
+		execOrFatal(t, db, `UPDATE journal_entries SET payload = '{"trigger_type":"USER","chat_id":"chat-alice"}' WHERE trace_id = 'msg_1_alice' AND entry_type = 'run.started'`)
+		seedRunFixture(t, db, "sched-1", agent, ws, "COMPLETED", "SCHEDULE", "")
+		attachment = crew + "/alex/runs/msg_1_alice/offer.xlsx"
+		orphan = crew + "/alex/runs/msg_9_gone/old.xlsx"
+		folder, hidden, orphanName = "runs", "msg_1_alice", "msg_9_gone"
+		agentRel = "runs/msg_1_alice/offer.xlsx"
+		report = crew + "/alex/runs/sched-1/report.md"
+	}
 	var mu sync.Mutex
 	var reached []string
 	sock := newUnixIPCServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -50,8 +74,8 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/files"):
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(map[string]any{"files": []map[string]any{
-				{"path": crew + "/alex/attachments", "name": "attachments", "is_dir": true},
-				{"path": crew + "/alex/attachments/chat-alice", "name": "chat-alice", "is_dir": true},
+				{"path": crew + "/alex/" + folder, "name": folder, "is_dir": true},
+				{"path": crew + "/alex/" + folder + "/" + hidden, "name": hidden, "is_dir": true},
 				{"path": attachment, "name": "offer.xlsx"},
 				{"path": orphan, "name": "old.xlsx"},
 				{"path": report, "name": "report.md"},
@@ -94,11 +118,11 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 		return rr, len(reached) - before
 	}
 	q := "?workspace_id=" + ws + "&path="
-	agentDownload := "/api/v1/agents/" + agent + "/files/download" + q + url.QueryEscape("attachments/chat-alice/att-1/offer.xlsx")
+	agentDownload := "/api/v1/agents/" + agent + "/files/download" + q + url.QueryEscape(agentRel)
 	crewDownload := "/api/v1/crews/" + crew + "/files/download" + q + url.QueryEscape(attachment)
 	crewSave := "/api/v1/crews/" + crew + "/files/save" + q + url.QueryEscape(attachment)
 	crewDelete := "/api/v1/crews/" + crew + "/files/delete" + q + url.QueryEscape(attachment)
-	agentSave := "/api/v1/agents/" + agent + "/files/save" + q + url.QueryEscape("attachments/chat-alice/att-1/offer.xlsx")
+	agentSave := "/api/v1/agents/" + agent + "/files/save" + q + url.QueryEscape(agentRel)
 	listings := []string{
 		"/api/v1/agents/" + agent + "/files?workspace_id=" + ws + "&recursive=true",
 		"/api/v1/crews/" + crew + "/files?workspace_id=" + ws + "&recursive=true",
@@ -108,7 +132,7 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 	// Alice's private chat.
 	for _, l := range listings {
 		rr, _ := call("u-bob", http.MethodGet, l)
-		if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), "chat-alice") || !strings.Contains(rr.Body.String(), "report.md") {
+		if rr.Code != http.StatusOK || strings.Contains(rr.Body.String(), hidden) || !strings.Contains(rr.Body.String(), "report.md") {
 			t.Fatalf("bob lists %s: %d %s", l, rr.Code, rr.Body.String())
 		}
 	}
@@ -126,9 +150,29 @@ func TestCrewColleagueCannotReachAnotherPrivateChatsAttachment(t *testing.T) {
 		t.Fatalf("bob downloads an orphaned attachment: %d (%d calls)", rr.Code, n)
 	}
 	for _, l := range listings {
-		if rr, _ := call("u-bob", http.MethodGet, l); strings.Contains(rr.Body.String(), "chat-gone") {
+		if rr, _ := call("u-bob", http.MethodGet, l); strings.Contains(rr.Body.String(), orphanName) {
 			t.Fatalf("bob sees an orphaned attachment in %s: %s", l, rr.Body.String())
 		}
+	}
+	if runs {
+		// A run without a chat is the crew's; the owner reads every run.
+		if rr, n := call("u-bob", http.MethodGet, "/api/v1/crews/"+crew+"/files/download"+q+url.QueryEscape(report)); rr.Code != http.StatusOK || n != 1 {
+			t.Fatalf("bob downloads a scheduled run's record: %d (%d calls)", rr.Code, n)
+		}
+		if rr, n := call("u-bob", http.MethodGet, "/api/v1/crews/"+crew+"/files/download"+q+url.QueryEscape(crew+"/alex/RUNS/msg_1_alice/offer.xlsx")); rr.Code != http.StatusNotFound || n != 0 {
+			t.Fatalf("bob downloads through a case variant: %d (%d calls)", rr.Code, n)
+		}
+		for _, p := range []string{crewDownload, "/api/v1/crews/" + crew + "/files/download" + q + url.QueryEscape(orphan)} {
+			if rr, n := call(owner, http.MethodGet, p); rr.Code != http.StatusOK || n != 1 {
+				t.Fatalf("owner downloads %s: %d (%d calls)", p, rr.Code, n)
+			}
+		}
+		for _, p := range []string{agentDownload, crewDownload} {
+			if rr, n := call("u-alice", http.MethodGet, p); rr.Code != http.StatusOK || n != 1 {
+				t.Fatalf("alice downloads %s: %d (%d calls)", p, rr.Code, n)
+			}
+		}
+		return
 	}
 	// crewshipd deletes folders recursively: no folder that holds attachments.
 	for _, folder := range []string{crew + "/alex/attachments", crew + "/alex", crew, "alex/attachments"} {

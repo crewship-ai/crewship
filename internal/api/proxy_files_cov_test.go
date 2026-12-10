@@ -33,7 +33,7 @@ func covPFRigServer(t *testing.T) (sock string, calls *[]covPFCall, respond func
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(`{"files":[{"path":"a.txt","name":"a.txt"}]}`))
+		_, _ = w.Write([]byte(`{"files":[{"path":"crew-pf2/pf-agent/a.txt","name":"a.txt"}]}`))
 	}))
 	return sock, &recorded, func(w http.ResponseWriter, r *http.Request) {}
 }
@@ -401,7 +401,7 @@ func TestCrewFileDownload_Matrix(t *testing.T) {
 		}
 	})
 	t.Run("sidecar 404 maps to 404", func(t *testing.T) {
-		rr := run("?path=missing.csv", crewID)
+		rr := run("?path=shared/missing.csv", crewID)
 		if rr.Code != http.StatusNotFound {
 			t.Errorf("status = %d, want 404", rr.Code)
 		}

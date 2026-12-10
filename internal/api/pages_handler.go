@@ -828,6 +828,13 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
 		return nil, err
 	}
 
+	// Documents shared with a crew the caller is in, one statement for the
+	// scope; each candidate is then held to the same rule the page read uses.
+	crewShared, err := crewSharedPagesFor(ctx, h.pageAuthReader(ctx), wsID, viewer)
+	if err != nil {
+		return nil, err
+	}
+
 	out := &pageIndex{folders: folders, acl: acl, rows: make([]pageIndexRow, 0, len(records))}
 	for i := range records {
 		rec := records[i]
@@ -851,6 +858,15 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
 		reach := h.pageReach(&rec, ownerCrewSlug, panels, rowViewer,
 			folderReachSlug(&rec, folders, acl, rowViewer),
 			anyGrantReachesPage(liveGrantsIn(grantsByPage[rec.ID], mine)))
+		if len(reach) == 0 && crewShared[rec.ID] && !rec.PrivateAudience {
+			read, _, err := crewSharedContentAccess(ctx, h.pageAuthReader(ctx), wsID, rec.ID, viewer.UserID, viewer.Role)
+			if err != nil {
+				return nil, err
+			}
+			if read {
+				reach = []string{pageReachCrewShared}
+			}
+		}
 		if len(reach) == 0 {
 			if !scope.keepUnreached {
 				continue
@@ -1009,6 +1025,19 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "resolve page reach", err)
 		return
 	}
+	// A crew member reaches a document shared with their crew to read it;
+	// managing the page (spec, name, deletion) stays with its owner. The
+	// edit routes keep using canSeePage alone, and authored is withheld here
+	// as well, should a later rule let such a caller edit specs.
+	crewReadOnly := false
+	if !reachable {
+		crewRead, _, err := crewSharedContentAccess(r.Context(), h.pageAuthReader(r.Context()), wsID, rec.ID, user.ID, RoleFromContext(r.Context()))
+		if err != nil {
+			replyInternalError(w, h.logger, "resolve crew document reach", err)
+			return
+		}
+		reachable, crewReadOnly = crewRead, crewRead
+	}
 	if !reachable {
 		replyError(w, http.StatusNotFound, fmt.Sprintf("page %q not found", slug))
 		return
@@ -1021,7 +1050,7 @@ func (h *PageHandler) Get(w http.ResponseWriter, r *http.Request) {
 	// A caller who may edit the spec gets the authored half back, so the
 	// document the editor renders is the whole page rather than a copy that
 	// loses its gates on save.
-	authored := h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
+	authored := !crewReadOnly && h.mayEditSpec(r.Context(), wsID, user.ID, RoleFromContext(r.Context()), rec)
 	out := h.pageDocumentFor(producerAuthorizationContext(r), rec, panels, viewer, authored)
 	if !h.finishMetadataRead(w, r, read) {
 		return

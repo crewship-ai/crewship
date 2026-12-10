@@ -227,6 +227,13 @@ func (d *craftNativeDocumentsHTTP) importStart(w http.ResponseWriter, r *http.Re
 	if err == nil {
 		_, err = m.initializeOwnerProof(ctx, tx, source, mooring.EditLeaseScope{WorkspaceID: ws, ArtifactID: rec.ID}, true)
 	}
+	if err == nil {
+		// A crew's document starts only from its shared file.
+		var shared bool
+		if shared, err = pageIsCrewShared(ctx, tx, ws, rec.ID); err == nil && shared {
+			err = errCraftNativeAccess
+		}
+	}
 	_ = tx.Rollback()
 	if err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

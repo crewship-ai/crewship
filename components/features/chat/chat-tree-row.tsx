@@ -20,6 +20,8 @@ import { isPreviewable } from "@/lib/file-format"
 export interface TreeNode {
   path: string; name: string; size: number; is_dir: boolean
   children: TreeNode[]; childrenLoaded?: boolean
+  /** Accepted while the crew was idle; the agent sees it when the crew next starts. */
+  pending?: boolean
 }
 
 export interface FileEntry {
@@ -28,6 +30,8 @@ export interface FileEntry {
   size: number
   is_dir: boolean
   mod_time: string
+  /** Accepted while the crew was idle; the agent sees it when the crew next starts. */
+  pending?: boolean
 }
 
 export function buildTopLevelTree(files: FileEntry[]): TreeNode[] {

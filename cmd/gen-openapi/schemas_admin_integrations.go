@@ -211,8 +211,57 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 			}, "created_at", "home_captured")),
 			"backup_status": map[string]any{"type": "string", "enum": []string{"available", "none", "unavailable"}},
 		}, "folders", "folders_available", "folders_partial", "latest_backup", "backup_status")},
-		"GET /api/v1/crews/{crewId}/files/download":    {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
-		"PUT /api/v1/crews/{crewId}/files/save":        {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
+		"GET /api/v1/crews/{crewId}/files/download": {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
+		// Files from chats shared with the crew: named by attachment id, no chat metadata.
+		"GET /api/v1/crews/{crewId}/shared-files": {Response: object(map[string]any{
+			"files": array(object(map[string]any{
+				"id": stringSchema(), "filename": stringSchema(), "content_type": stringSchema(),
+				"size_bytes": intSchema(), "sha256": stringSchema(), "created_at": stringSchema(),
+				"uploaded_by": stringSchema(),
+				// can_open: the caller may open the file as a document now; false
+				// until the person who shared it opened it first.
+				"can_open": map[string]any{"type": "boolean"},
+				"document": object(map[string]any{
+					"page_id": stringSchema(), "slug": stringSchema(), "application": stringSchema(),
+					"state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}},
+				}, "page_id", "slug", "application", "state"),
+			}, "id", "filename", "content_type", "size_bytes", "sha256", "created_at", "can_open")),
+		}, "files")},
+		"GET /api/v1/crews/{crewId}/shared-files/{attachmentId}": {Response: binary(), ResponseMedia: []string{"application/octet-stream"}},
+		"PUT /api/v1/crews/{crewId}/files/save":                  {Request: binaryRequest(), RequestMedia: []string{"application/octet-stream"}, Response: anyObject()},
+		// Crew file explorer operations (docs/specs/crew-files.md). Paths are content paths: `<crewId>/…` or `shared/…`.
+		"POST /api/v1/crews/{crewId}/files/mkdir": {Request: object(map[string]any{"path": stringSchema()}, "path"), Response: anyObject()},
+		"POST /api/v1/crews/{crewId}/files/move": {Request: object(map[string]any{
+			"from": stringSchema(), "to": stringSchema(), "copy": boolSchema(),
+		}, "from", "to"), Response: anyObject()},
+		"POST /api/v1/crews/{crewId}/files/trash":                   {Request: object(map[string]any{"path": stringSchema()}, "path"), Response: anyObject()},
+		"POST /api/v1/crews/{crewId}/files/trash/{trashId}/restore": {Request: object(map[string]any{"to": stringSchema()}), Response: anyObject()},
+		"GET /api/v1/crews/{crewId}/files/activity": {Response: list(object(map[string]any{
+			"id": stringSchema(), "action": stringSchema(), "path": stringSchema(), "to": stringSchema(),
+			"actor_kind": map[string]any{"type": "string", "enum": []string{"person", "agent"}},
+			"actor":      stringSchema(), "actor_name": stringSchema(), "source": stringSchema(), "run_id": stringSchema(), "at": stringSchema(),
+		}, "id", "action", "path", "actor_kind", "source", "at"))},
+		"GET /api/v1/crews/{crewId}/files/grants": {Response: list(object(map[string]any{
+			"id": stringSchema(), "path": stringSchema(), "user_id": stringSchema(), "email": stringSchema(), "name": stringSchema(),
+			"level":      map[string]any{"type": "string", "enum": []string{"viewer", "editor", "manager"}},
+			"created_by": stringSchema(), "created_at": stringSchema(), "expires_at": stringSchema(),
+		}, "id", "path", "user_id", "level", "created_at"))},
+		"DELETE /api/v1/crews/{crewId}/files/grants/{grantId}": {SuccessStatuses: []string{"204"}},
+		"GET /api/v1/crews/{crewId}/files/shared-with-me": {Response: list(object(map[string]any{
+			"id": stringSchema(), "path": stringSchema(), "name": stringSchema(), "place": stringSchema(),
+			"level": stringSchema(), "actions": array(stringSchema()),
+		}, "id", "path", "name", "place", "level", "actions"))},
+		"GET /api/v1/crews/{crewId}/files/trash": {Response: list(object(map[string]any{
+			"id": stringSchema(), "name": stringSchema(), "original_path": stringSchema(), "is_dir": boolSchema(),
+			"size":       map[string]any{"type": "integer", "format": "int64"},
+			"deleted_by": stringSchema(), "deleted_at": stringSchema(), "actions": array(stringSchema()),
+		}, "id", "name", "original_path", "is_dir", "size", "deleted_at", "actions"))},
+		"DELETE /api/v1/crews/{crewId}/files/trash/{trashId}": {SuccessStatuses: []string{"204"}},
+		"POST /api/v1/crews/{crewId}/files/grants": {Request: object(map[string]any{
+			"path": stringSchema(), "user_id": stringSchema(),
+			"level":      map[string]any{"type": "string", "enum": []string{"viewer", "editor", "manager"}},
+			"expires_at": map[string]any{"type": "string", "format": "date-time"},
+		}, "path", "user_id", "level"), Response: anyObject()},
 		"GET /api/v1/agents/{agentId}/container-files": {Response: list(anyObject())},
 		"GET /api/v1/users/{id}/avatar":                {Response: binary(), ResponseMedia: []string{"image/svg+xml"}},
 		"POST /api/v1/users/me/avatar":                 {Request: binary(), Response: anyObject()},
