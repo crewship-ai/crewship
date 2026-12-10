@@ -361,14 +361,11 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 		// delivery off the slot, and the sidecar's auth-file renderer maps
 		// the slot to the native provider id. An empty mode field reads as
 		// api_key — the same default providerlogin.Split applies on store.
-		slot := c.name
-		if c.credType == "PROVIDER_LOGIN" {
-			slot = providerlogin.DeliveryFor(agentProvider, c.mode).Target
-			if slot == "" {
-				// No known slot for this provider/mode: skip rather than
-				// invent a name the delivery layer would misread.
-				continue
-			}
+		slot, ok := autoAssignSlot(agentProvider, c.credType, c.name, c.mode)
+		if !ok {
+			// No known slot for this provider/mode: skip rather than
+			// invent a name the delivery layer would misread.
+			continue
 		}
 		if _, err := db.ExecContext(ctx, `
 			INSERT OR IGNORE INTO agent_credentials (id, agent_id, credential_id, env_var_name, created_at)
@@ -407,6 +404,24 @@ func autoAssignCredentials(ctx context.Context, db *sql.DB, logger *slog.Logger,
 				"workspace_id", wsID, "agent_id", agentID, "error", err)
 		}
 	}
+}
+
+// autoAssignTypes are the credential types autoAssignCredentials attaches.
+var autoAssignTypes = map[string]bool{"API_KEY": true, "AI_CLI_TOKEN": true, "PROVIDER_LOGIN": true}
+
+// autoAssignSlot reports the env slot autoAssignCredentials binds a credential
+// under, and false when it would not attach it at all: a type it does not
+// auto-assign, or a PROVIDER_LOGIN with no known delivery slot for the
+// agent's provider and mode.
+func autoAssignSlot(agentProvider, credType, name, mode string) (string, bool) {
+	if !autoAssignTypes[credType] {
+		return "", false
+	}
+	if credType != "PROVIDER_LOGIN" {
+		return name, true
+	}
+	slot := providerlogin.DeliveryFor(agentProvider, mode).Target
+	return slot, slot != ""
 }
 
 // CrewTemplateHandler provides endpoints for listing and applying crew templates.

@@ -370,13 +370,9 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 	if agentCreated || refreshed {
 		autoAssignCredentials(ctx, db, logger, noopEmitter{}, workspaceID, agentID, now)
 	} else {
-		var bound bool
-		if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agent_credentials ac
-			JOIN credentials c ON c.id = ac.credential_id
-			WHERE ac.agent_id = ? AND c.workspace_id = ? AND c.provider = ?
-			  AND c.deleted_at IS NULL AND c.status = 'ACTIVE')`,
-			agentID, workspaceID, runtime.Provider).Scan(&bound); err != nil {
-			return nil, fmt.Errorf("read setup agent credentials: %w", err)
+		bound, err := setupAgentHasUsableCredential(ctx, db, workspaceID, agentID, runtime.Provider)
+		if err != nil {
+			return nil, err
 		}
 		if !bound {
 			autoAssignCredentials(ctx, db, logger, noopEmitter{}, workspaceID, agentID, now)
@@ -384,6 +380,40 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 	}
 
 	return &setupCrewInfo{CrewID: crewID, AgentID: agentID, ChatID: chatID}, nil
+}
+
+// setupAgentHasUsableCredential reports whether the setup agent already holds
+// an active credential of its provider that autoAssignCredentials itself would
+// attach. Any other bound credential does not count: otherwise a leftover of a
+// type auto-assign never uses would keep a usable replacement from being
+// attached after the only usable one was removed.
+func setupAgentHasUsableCredential(ctx context.Context, db *sql.DB, workspaceID, agentID, provider string) (bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT c.type, c.name, COALESCE(f.value, '')
+		FROM agent_credentials ac
+		JOIN credentials c ON c.id = ac.credential_id
+		LEFT JOIN credential_fields f ON f.credential_id = c.id AND f.key = 'mode'
+		WHERE ac.agent_id = ? AND c.workspace_id = ? AND c.provider = ?
+		  AND c.deleted_at IS NULL AND c.status = 'ACTIVE'`,
+		agentID, workspaceID, provider)
+	if err != nil {
+		return false, fmt.Errorf("read setup agent credentials: %w", err)
+	}
+	defer rows.Close()
+	agentProvider := strings.ToUpper(strings.TrimSpace(provider))
+	usable := false
+	for rows.Next() {
+		var credType, name, mode string
+		if err := rows.Scan(&credType, &name, &mode); err != nil {
+			return false, fmt.Errorf("read setup agent credentials: %w", err)
+		}
+		if _, ok := autoAssignSlot(agentProvider, credType, name, mode); ok {
+			usable = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("read setup agent credentials: %w", err)
+	}
+	return usable, nil
 }
 
 // setupAgentStaleSQL is true for a setup agent row whose configuration differs

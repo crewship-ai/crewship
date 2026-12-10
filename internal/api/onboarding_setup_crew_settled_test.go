@@ -123,3 +123,57 @@ func TestEnsureOnboardingSetupCrew_KeepsAnAdminsUnbind(t *testing.T) {
 		t.Fatal("the Guide was left without its provider's remaining credential")
 	}
 }
+
+// A bound credential of a type auto-assign never attaches must not count as
+// the Guide's usable credential: once the only usable one is removed, the
+// next poll attaches the remaining usable credential of the provider.
+func TestEnsureOnboardingSetupCrew_IgnoresUnusableBoundCredential(t *testing.T) {
+	setTestEncryptionKeyParallelSafe(t)
+	db := setupTestDB(t)
+	userID := seedTestUser(t, db)
+	wsID := seedTestWorkspace(t, db, userID)
+	for _, name := range []string{"Usable", "Other"} {
+		if err := insertOnboardingCredential(context.Background(), db, userID, wsID, name, "ANTHROPIC", "", "test-value", isoMillisNow()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// "Other" is a credential auto-assign never attaches (not an API key,
+	// CLI token or provider login), bound to the Guide by hand.
+	if _, err := db.Exec(`UPDATE credentials SET type = 'SECRET' WHERE name = 'Other'`); err != nil {
+		t.Fatal(err)
+	}
+	info, err := ensureOnboardingSetupCrew(context.Background(), db, testLogger(), wsID, userID)
+	if err != nil {
+		t.Fatal(err)
+	}
+	bound := func(name string) bool {
+		t.Helper()
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM agent_credentials ac JOIN credentials c ON c.id = ac.credential_id
+			WHERE ac.agent_id = ? AND c.name = ?`, info.AgentID, name).Scan(&n); err != nil {
+			t.Fatal(err)
+		}
+		return n == 1
+	}
+	if _, err := db.Exec(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name, created_at)
+		SELECT 'ac-other', ?, id, 'OTHER', ? FROM credentials WHERE name = 'Other'`, info.AgentID, isoMillisNow()); err != nil {
+		t.Fatal(err)
+	}
+	if !bound("Usable") || !bound("Other") {
+		t.Fatal("setup did not bind the usable credential")
+	}
+
+	// The only usable credential goes away; a new usable one is added.
+	if _, err := db.Exec(`UPDATE credentials SET deleted_at = ? WHERE name = 'Usable'`, isoMillisNow()); err != nil {
+		t.Fatal(err)
+	}
+	if err := insertOnboardingCredential(context.Background(), db, userID, wsID, "Replacement", "ANTHROPIC", "", "test-value", isoMillisNow()); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := ensureOnboardingSetupCrew(context.Background(), db, testLogger(), wsID, userID); err != nil {
+		t.Fatal(err)
+	}
+	if !bound("Replacement") {
+		t.Fatal("a bound credential auto-assign never uses blocked the usable replacement")
+	}
+}
