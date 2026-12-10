@@ -10,9 +10,9 @@
     {
       "application": "wordcraft",
       "repository": "https://github.com/storytold/wordcraft.git",
-      "commit": "5796c665b9fe9936c9decda2c7ff42930d24b6ad",
+      "commit": "683cf4f8c89b7cad951f6189aa57696f8acd20a4",
       "patch": "patches/wordcraft-wasi.patch",
-      "patch_sha256": "99356f9a8afebe90de4c4c5eaa3d84ee6a3e3c4b0dde46247c72c4ab016371de",
+      "patch_sha256": "21c2cb7508d5e21dc349861b57a5ad64caed4fc86426078be382d4848e6dbe31",
       "cli_package": "wordcraft-cli",
       "web_package": "wordcraft-web",
       "license": {"name": "WordCraft", "spdx": "MIT OR Apache-2.0"},
@@ -29,6 +29,32 @@
       "web_package": "gridcraft-web",
       "license": {"name": "GridCraft", "spdx": "MIT OR Apache-2.0"},
       "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"]
+    },
+    {
+      "application": "cadcraft",
+      "repository": "https://github.com/storytold/cadcraft.git",
+      "commit": "8c0f7658a3cadea9c9b303bd1cc80b5108328bc6",
+      "patch": "patches/cadcraft-wasi.patch",
+      "document_format": "file",
+      "cli_package": "cadcraft-cli",
+      "web_package": "cadcraft-web",
+      "license": {"name": "CADCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
+      "patch_sha256": "a123ab3af6ee78e144d73b444d294ba1ccfecd90dbc830a78c5537646b8de539"
+    },
+    {
+      "application": "figcraft",
+      "fonts_commit": "16bbfc3d451fad51971ca3f2a28c1e69e279b67c",
+      "repository": "https://github.com/storytold/figcraft.git",
+      "commit": "7caa0f2a188a0ce83e7d50562dfff50d81705d20",
+      "patch": "patches/figcraft-wasi.patch",
+      "document_format": "file",
+      "cli_package": "figcraft-cli",
+      "web_package": "figcraft-web",
+      "license": {"name": "FigCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
+      "web_profile": "web-release",
+      "patch_sha256": "81808e2f42f43a4417af49c948148b2b205a7e522e28c89adc36301214adddb4"
     }
   ]
 }

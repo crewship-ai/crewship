@@ -285,3 +285,30 @@ func TestCraftNativeAgentTaskRejectsReadOnlyOriginalCredentialBeforeAccept(t *te
 		t.Fatal("original writable human calibration", err)
 	}
 }
+
+// A file application (PDF, CAD, FigCraft) keeps its own format, which no agent
+// tool edits: a task is refused before it could take the edit lease.
+func TestCraftNativeAgentTaskRefusedForAFileApplication(t *testing.T) {
+	f, source := originalSessionFixture(t)
+	f.rig.seedPage(t, "native-file-page", "native-file-page", "PDF", source.UserID, "")
+	cfg := mooring.NativeStoreConfig{
+		Application: "pdfcraft", Format: mooring.NativeFormatFile, EngineRevision: strings.Repeat("a", 40),
+		EngineSHA256: strings.Repeat("b", 64), EditorBundle: strings.Repeat("c", 64),
+	}
+	mustExec(t, f.rig.db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES('native-file-page',?,?,?,?,?)`, f.rig.wsID, cfg.Application, cfg.EngineRevision, cfg.EngineSHA256, cfg.EditorBundle)
+	seedNativeAgentAdmission(t, f, f.a.MessageID)
+	u := &AuthUser{ID: source.UserID, SessionID: source.ID, OriginalCredential: source}
+	ctx := auth.WithOriginalCredential(context.WithValue(context.WithValue(context.WithValue(t.Context(), ctxUser, u), ctxAuthKind, AuthKindSession), ctxWorkspaceID, f.rig.wsID), *source)
+	h := newCraftNativeHTTP(f.pages, true, &collaborationAdmissionTestClock{boot: "native-agent-file", now: time.Second})
+	d := newCraftNativeDocumentsHTTP(h, map[string]craftNativeApplication{cfg.Application: {Store: cfg}})
+	m := newCraftNativeAgentManager(h, d, CraftNativeHTTPConfig{AgentsEnabled: true})
+
+	accepted, err := m.produceTask(ctx, "@native-file-page", craftNativeAgentTaskRequest{ChatID: f.a.ChatID, MessageID: f.a.MessageID, WholeDocument: true, Mode: craftNativeAgentModeApply})
+	if !errors.Is(err, mooring.ErrNativeDisabled) || accepted.WorkID != "" {
+		t.Fatalf("task admitted on a file application: receipt=%+v err=%v", accepted, err)
+	}
+	var items int
+	if err = f.rig.db.QueryRow(`SELECT count(*) FROM work_items WHERE domain_kind=?`, craftNativeAgentDomain).Scan(&items); err != nil || items != 0 {
+		t.Fatal("refused task left a work item", items, err)
+	}
+}

@@ -79,7 +79,11 @@ func (m *craftNativeAgentManager) produceTask(ctx context.Context, slug string, 
 	if len(m.entries) >= 128 {
 		return zero, refuse(craftNativeAgentReasonCapacity)
 	}
-	if application, ok := m.documents.resolveDocument(proof.application, proof.pin); !ok || application.application.Store.Format == mooring.NativeFormatWorkbook {
+	if application, ok := m.documents.resolveDocument(proof.application, proof.pin); !ok || application.application.Store.Format == mooring.NativeFormatWorkbook ||
+		application.application.Store.Format == mooring.NativeFormatFile {
+		// An agent edits only a document it can read and write: a file
+		// application's bytes are its own format, which no agent tool edits, so
+		// a task would only hold the edit lease until it expired.
 		return zero, mooring.ErrNativeDisabled
 	}
 	original, err := chataudience.CaptureTrustedQuery(ctx, tx, input.ChatID, source.UserID, nil)

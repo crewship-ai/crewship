@@ -1,0 +1,39 @@
+diff --git a/crates/engine/src/atomic_write.rs b/crates/engine/src/atomic_write.rs
+index de0fa21..3fefce4 100644
+--- a/crates/engine/src/atomic_write.rs
++++ b/crates/engine/src/atomic_write.rs
+@@ -10,7 +10,7 @@
+ //! it. The handle is retained for the whole write, and only its own fresh file is renamed into
+ //! place.
+ 
+-#![cfg(not(target_arch = "wasm32"))]
++#![cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ 
+ use std::fs::{File, OpenOptions, Permissions};
+ use std::io::{self, Write};
+diff --git a/crates/engine/src/lib.rs b/crates/engine/src/lib.rs
+index 70b906d..b6b1dd9 100644
+--- a/crates/engine/src/lib.rs
++++ b/crates/engine/src/lib.rs
+@@ -10,7 +10,7 @@
+ pub mod array_live;
+ 
+ pub mod assoc;
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ pub mod atomic_write;
+ pub mod audit;
+ pub mod autosave;
+diff --git a/crates/io/src/roundtrip.rs b/crates/io/src/roundtrip.rs
+index e801e66..c928b27 100644
+--- a/crates/io/src/roundtrip.rs
++++ b/crates/io/src/roundtrip.rs
+@@ -19,7 +19,7 @@ use serde::Serialize;
+ use serde_json::Value;
+ 
+ mod census;
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(not(all(target_arch = "wasm32", target_os = "unknown")))]
+ pub mod corpus;
+ 
+ pub use census::{Census, census, census_of, compare_census};

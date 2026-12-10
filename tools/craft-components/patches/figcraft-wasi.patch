@@ -1,0 +1,148 @@
+diff --git a/apps/figcraft-cli/src/files.rs b/apps/figcraft-cli/src/files.rs
+index a84c6a4..a52e6db 100644
+--- a/apps/figcraft-cli/src/files.rs
++++ b/apps/figcraft-cli/src/files.rs
+@@ -152,8 +152,14 @@ pub fn write_doc(doc: &Document, page: NodeId, out: &str, strict: bool, io: &mut
+             figcraft_engine::file_access::create_dir_all(dir).map_err(|e| CliError::Failed(e.to_string()))?;
+         }
+         let thumb = figcraft_engine::cmd::file::thumbnail(doc);
++        #[cfg(not(target_os = "wasi"))]
+         figcraft_engine::file_access::save_native_file(out, doc, thumb.as_deref(), &[], &[], &[], || Ok(()))
+             .map_err(|e| CliError::Failed(e.to_string()))?;
++        #[cfg(target_os = "wasi")]
++        {
++            let bytes = figcraft_format::save_bytes(doc, thumb.as_deref()).map_err(|e| CliError::Failed(e.to_string()))?;
++            std::fs::write(out, bytes).map_err(|e| CliError::Failed(format!("{out}: {e}")))?;
++        }
+         return Ok(());
+     }
+     let bytes = match e.as_str() {
+diff --git a/apps/figcraft-cli/src/lib.rs b/apps/figcraft-cli/src/lib.rs
+index 0d120d2..67a0140 100644
+--- a/apps/figcraft-cli/src/lib.rs
++++ b/apps/figcraft-cli/src/lib.rs
+@@ -27,7 +27,15 @@ macro_rules! errln {
+ mod args;
+ mod diff;
+ mod files;
++#[cfg(not(target_os = "wasi"))]
+ mod live;
++/// No window to reach from a WASI build: MCP runs headless.
++#[cfg(target_os = "wasi")]
++mod live {
++    pub fn launcher_allows() -> bool {
++        false
++    }
++}
+ mod perf;
+ 
+ use std::ffi::OsString;
+@@ -182,6 +190,7 @@ enum McpPlan {
+     /// No window: `--headless`, or the ArtCraft Launcher's switch doesn't let agents use FigCraft.
+     Headless(figcraft_engine::file_access::Roots),
+     /// The open window while the launcher's switch lets agents in, otherwise headless (#2740).
++    #[cfg(not(target_os = "wasi"))]
+     Live(live::Options),
+ }
+ 
+@@ -192,7 +201,14 @@ fn mcp_plan(a: &McpArgs, allowed: &dyn Fn() -> bool) -> CliResult<McpPlan> {
+     if let Some(addr) = &a.attach {
+         return Ok(McpPlan::Attach { addr: addr.clone(), timeout });
+     }
++    #[cfg(target_os = "wasi")]
++    {
++        let _ = allowed;
++        return Ok(McpPlan::Headless(mcp_roots(&a.roots, &a.automation_allow_servers)?));
++    }
++    #[cfg(not(target_os = "wasi"))]
+     let config_dir = live::settings_dir();
++    #[cfg(not(target_os = "wasi"))]
+     match config_dir {
+         Some(config_dir) if !a.headless && allowed() => {
+             let servers = allowed_servers(&a.automation_allow_servers)?;
+@@ -222,6 +238,7 @@ fn mcp(plan: McpPlan, io: &mut Io) -> CliResult<i32> {
+             );
+             let no_app = |e: std::io::Error| format!("can't reach the FigCraft app at {addr}: {e} (start it with `figcraft --control PORT`)");
+             let mut b = figcraft_mcp::Attached::connect(&addr).map_err(no_app)?;
++            #[cfg(not(target_os = "wasi"))]
+             if let Some(token) = attach_token(&addr, &live::control_app()) {
+                 b = b.with_token(token);
+             }
+@@ -233,6 +250,7 @@ fn mcp(plan: McpPlan, io: &mut Io) -> CliResult<i32> {
+         }
+         McpPlan::Headless(roots) => (Box::new(figcraft_mcp::Headless::new()), Some(roots)),
+         // Each route confines itself: the window by the app's own roots, a headless session by its folders.
++        #[cfg(not(target_os = "wasi"))]
+         McpPlan::Live(options) => (Box::new(live::LiveBackend::new(options)), None),
+     };
+     errln!(io, "figcraft MCP server ({}) on stdio", backend.describe());
+diff --git a/crates/mcp/src/backend.rs b/crates/mcp/src/backend.rs
+index cb960af..aa065d2 100644
+--- a/crates/mcp/src/backend.rs
++++ b/crates/mcp/src/backend.rs
+@@ -174,6 +174,12 @@ impl Attached {
+     }
+ 
+     /// The challenge handshake on a new connection (see [`Attached::signed_in`]).
++    #[cfg(target_os = "wasi")]
++    fn sign_in(&mut self, _token: &str) -> std::io::Result<()> {
++        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no FigCraft window to attach to in this build"))
++    }
++
++    #[cfg(not(target_os = "wasi"))]
+     fn sign_in(&mut self, token: &str) -> std::io::Result<()> {
+         use craft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
+         let refused = |why: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, why);
+@@ -252,7 +258,10 @@ impl Backend for Attached {
+         }
+         let line = line.to_string();
+         // The agents channel takes requests up to its limit; a longer one would only be refused.
++        #[cfg(not(target_os = "wasi"))]
+         let limit = craft_automation::security::MAX_REQUEST_BYTES;
++        #[cfg(target_os = "wasi")]
++        let limit = usize::MAX;
+         if self.challenge.is_some() && line.len() >= limit {
+             return Err(format!(
+                 "the request is {} bytes, more than the {} the open FigCraft window takes from agents (request was not sent): send less at a time, or put large images in a file in the agent folder and open it",
+diff --git a/crates/mcp/src/headless.rs b/crates/mcp/src/headless.rs
+index 107001e..ded32f1 100644
+--- a/crates/mcp/src/headless.rs
++++ b/crates/mcp/src/headless.rs
+@@ -323,7 +323,10 @@ impl Backend for Headless {
+     }
+ 
+     fn agent_folders(&mut self) -> Result<Value, String> {
+-        Ok(figcraft_engine::file_access::folders_answer(figcraft_engine::file_access::current().as_deref()))
++        #[cfg(not(target_os = "wasi"))]
++        return Ok(figcraft_engine::file_access::folders_answer(figcraft_engine::file_access::current().as_deref()));
++        #[cfg(target_os = "wasi")]
++        return Err("agent folders are not available in this build".into());
+     }
+ 
+     fn render_png(&mut self, ids: &[u64], scale: f64) -> Result<Vec<u8>, String> {
+diff --git a/crates/mcp/src/tools.rs b/crates/mcp/src/tools.rs
+index 47e389b..b2886f0 100644
+--- a/crates/mcp/src/tools.rs
++++ b/crates/mcp/src/tools.rs
+@@ -486,7 +486,7 @@ fn tools() -> Vec<Value> {
+             ),
+             true,
+         ),
+-        tool(craft_control::agents::FOLDERS_TOOL, "Agent folders", craft_control::agents::FOLDERS_TOOL_DESCRIPTION, empty(), true),
++        tool(FOLDERS_TOOL, "Agent folders", FOLDERS_TOOL_DESCRIPTION, empty(), true),
+     ]
+ }
+ 
+@@ -1440,3 +1440,12 @@ fn type_text(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult,
+         None => b.call("ui.type", json!({"text": text})).map(|v| ToolResult::json(&v)),
+     }
+ }
++
++#[cfg(not(target_os = "wasi"))]
++const FOLDERS_TOOL: &str = craft_control::agents::FOLDERS_TOOL;
++#[cfg(not(target_os = "wasi"))]
++const FOLDERS_TOOL_DESCRIPTION: &str = craft_control::agents::FOLDERS_TOOL_DESCRIPTION;
++#[cfg(target_os = "wasi")]
++const FOLDERS_TOOL: &str = "agent_folders";
++#[cfg(target_os = "wasi")]
++const FOLDERS_TOOL_DESCRIPTION: &str = "Agent folders are not available in this build.";

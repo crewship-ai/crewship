@@ -90,6 +90,14 @@ func (r *Router) documentAvailability(req *http.Request) DocumentAvailability {
 		status.GridCraftNative = grid && d.human.apps.allows(req.Context(), craftapps.Sheet, craftapps.OpCreate)
 		status.GridCraftWorkbook = status.GridCraftNative && sheet.Store.Format == mooring.NativeFormatWorkbook
 		status.Applications = map[string]craftapps.Mode{craftapps.Word: d.human.apps.mode(req.Context(), craftapps.Word), craftapps.Sheet: d.human.apps.mode(req.Context(), craftapps.Sheet)}
+		status.CraftFiles = map[string]bool{}
+		for _, app := range craftapps.Apps() {
+			if app.Format != craftapps.FormatFile {
+				continue
+			}
+			_, running := d.application(app.ID)
+			status.CraftFiles[app.ID] = running && d.human.apps.allows(req.Context(), app.ID, craftapps.OpCreate)
+		}
 	}
 	if m := r.mooringHTTP; m != nil && m.commandFactory != nil && m.commandFactory.editorBundle != nil {
 		f := m.commandFactory

@@ -118,7 +118,10 @@ func (m *craftNativeHTTP) availability(w http.ResponseWriter, r *http.Request) {
 	}
 	var modes map[string]craftapps.Mode
 	if m.enabled {
-		modes = map[string]craftapps.Mode{craftapps.Word: m.apps.mode(r.Context(), craftapps.Word), craftapps.Sheet: m.apps.mode(r.Context(), craftapps.Sheet)}
+		modes = make(map[string]craftapps.Mode, len(craftapps.Applications))
+		for _, app := range craftapps.Applications {
+			modes[app] = m.apps.mode(r.Context(), app)
+		}
 		agentsEnabled = agentsEnabled && m.apps.mode(r.Context(), craftapps.Agents) == craftapps.ModeOpen
 	}
 	w.Header().Set("Cache-Control", "no-store")

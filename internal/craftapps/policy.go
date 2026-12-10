@@ -1,5 +1,6 @@
 // Package craftapps holds the instance administrator's policy for the
-// bundled Craft applications (Word = WordCraft, Sheet = GridCraft) and the
+// bundled Craft applications (see registry.go: Word = WordCraft, Sheet = GridCraft,
+// PDF, CAD and FigCraft) and the
 // separate switch for agents working in them (#5315).
 //
 // The policy is a desired state, stored in the database, that takes effect on
@@ -34,27 +35,28 @@ const (
 	Agents = "agents"
 )
 
-// Applications lists the bundled applications in display order.
-var Applications = []string{Word, Sheet}
+// Applications lists the bundled applications in display order (the registry).
+var Applications = ids()
 
 // Label is the product name of a subject.
 func Label(subject string) string {
-	switch subject {
-	case Word:
-		return "Word"
-	case Sheet:
-		return "Sheet"
-	case Agents:
+	if subject == Agents {
 		return "Agents in Word and Sheet"
+	}
+	if a, ok := Lookup(subject); ok {
+		return a.Label
 	}
 	return subject
 }
 
 // IsSubject reports whether s names a policy subject.
-func IsSubject(s string) bool { return s == Word || s == Sheet || s == Agents }
+func IsSubject(s string) bool { return s == Agents || IsApplication(s) }
 
 // IsApplication reports whether s names a bundled application.
-func IsApplication(s string) bool { return s == Word || s == Sheet }
+func IsApplication(s string) bool {
+	_, ok := Lookup(s)
+	return ok
+}
 
 // Desired is the administrator's requested state.
 type Desired string

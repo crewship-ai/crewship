@@ -29,6 +29,8 @@ import (
 	"sync"
 	"testing/fstest"
 
+	"github.com/crewship-ai/crewship/internal/craftapps"
+
 	"github.com/klauspost/compress/zstd"
 )
 
@@ -65,8 +67,8 @@ var (
 	pathPattern     = regexp.MustCompile(`^[A-Za-z0-9_.-]+(/[A-Za-z0-9_.-]+)*$`)
 )
 
-// Applications are the applications a package may hold.
-var Applications = []string{"wordcraft", "gridcraft"}
+// Applications are the applications a package may hold: the Craft registry.
+var Applications = craftapps.Applications
 
 // Source records where a component was built from.
 type Source struct {
@@ -112,8 +114,22 @@ type Component struct {
 	DocumentFormat string `json:"document_format,omitempty"`
 }
 
-// DocumentFormatWorkbook is the one DocumentFormat a package may name (Sheet only).
-const DocumentFormatWorkbook = "workbook"
+// DocumentFormatWorkbook is the Sheet's DocumentFormat; DocumentFormatFile marks a file
+// application's editor (PDF, CAD, FigCraft), which opens and saves its own native file.
+const (
+	DocumentFormatWorkbook = craftapps.FormatWorkbook
+	DocumentFormatFile     = craftapps.FormatFile
+)
+
+// documentFormatAllowed reports whether application may name format in its manifest:
+// exactly the format the registry gives it (none for Word's native document).
+func documentFormatAllowed(application, format string) bool {
+	if format == "" {
+		return true
+	}
+	a, ok := craftapps.Lookup(application)
+	return ok && a.Format == format && format != craftapps.FormatNative
+}
 
 // Manifest is a package's manifest.json.
 type Manifest struct {
@@ -153,7 +169,7 @@ func parseManifest(raw []byte, pin Pin) (Manifest, error) {
 	if !validFile(c.Engine, c.Application+"/") || !sha256Pattern.MatchString(c.Editor.Digest) || len(c.Editor.Files) == 0 {
 		return Manifest{}, fmt.Errorf("%w: %s: invalid file entries", ErrIntegrity, c.Application)
 	}
-	if c.DocumentFormat != "" && (c.DocumentFormat != DocumentFormatWorkbook || c.Application != "gridcraft") {
+	if !documentFormatAllowed(c.Application, c.DocumentFormat) {
 		return Manifest{}, fmt.Errorf("%w: %s: unsupported document format", ErrIntegrity, c.Application)
 	}
 	if c.Engine.Size > maxEngineBytes {
