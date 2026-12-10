@@ -50,7 +50,14 @@ type RestoreReport struct {
 // but the report names something skipped, missing or lowered — crew files
 // not landed, credential tiers clamped, columns dropped, payload or insert
 // row counts short, attachment files missing or in conflict, or any gap the
-// bundle itself recorded. Everything else is ok.
+// bundle itself recorded, or a captured environment rebuilt or skipped.
+// Everything else is ok.
+//
+// A crew marked for a rebuild because its recorded image is not on this
+// server (EnvironmentRebuilds) does not make the restore partial: no captured
+// environment was lost, every row and file landed, and the crew builds its
+// environment on its next start. The dry run, which cannot know which images
+// the server will lack at commit time, judges it the same way.
 func ClassifyRestore(res *RestoreResult, err error) string {
 	if err != nil || res == nil {
 		return RestoreResultFailed

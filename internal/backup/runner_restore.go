@@ -447,24 +447,22 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// would silently drop on INSERT because RestoreDumpTx skips
 	// unknown columns). Fail loudly rather than silently corrupting
 	// a restore.
+	//
+	// One rule decides (checkRestoreSchema, shared with the restore checks):
+	// superseded versions count as applied when their adopting migration is,
+	// and a post-deployment migration still running here is named as such.
+	// The ledger is read with its errors: a failed read is not "nothing
+	// missing", and the same list selects the scoped replays below.
+	var targetApplied []int
 	if len(manifest.SchemaMigrationVersions) > 0 {
-		applied := AppliedMigrationVersions(ctx, db)
-		appliedSet := map[int]bool{}
-		for _, v := range applied {
-			appliedSet[v] = true
+		applied, err := database.ReadAppliedMigrationVersions(ctx, db)
+		if err != nil {
+			return nil, fmt.Errorf("backup: read this server's migration ledger: %w", err)
 		}
-		var missing []int
-		for _, v := range manifest.SchemaMigrationVersions {
-			if !appliedSet[v] {
-				missing = append(missing, v)
-			}
+		if err := checkRestoreSchema(manifest.SchemaMigrationVersions, applied, manifest.CrewshipVersionAtBackup); err != nil {
+			return nil, err
 		}
-		if len(missing) > 0 {
-			return nil, fmt.Errorf(
-				"%w — missing migrations %v. Upgrade Crewship on this host to at least the version that introduced those migrations, then retry restore",
-				ErrSchemaTooOld, missing,
-			)
-		}
+		targetApplied = applied
 	}
 
 	// Wrap the sealed stream with a hashing reader so we can verify
@@ -1070,10 +1068,29 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		}
 		return nil
 	}
+	// Bundles from rc.4 and earlier recorded persona history references as
+	// memory_blob_missing gaps. Recount from the dump and the blobs the
+	// bundle carries, by today's create rule, before anything classifies the
+	// restore (see reconcileDumpMemoryGaps).
+	manifestIncomplete := manifest.Contents.Incomplete
+	if !opts.FilesOnly {
+		items, personaRefs, err := reconcileDumpMemoryGaps(ctx, manifest.Contents.Incomplete, extracted)
+		if err != nil {
+			return nil, err
+		}
+		manifestIncomplete = items
+		if personaRefs > 0 {
+			note := personaReferenceNote(personaRefs)
+			slog.Info("backup restore: " + note)
+			if opts.Logger != nil {
+				opts.Logger("note: " + note)
+			}
+		}
+	}
 	// restoreIncomplete is the report's list of gaps: what the manifest
 	// already recorded, plus what this restore found.
 	restoreIncomplete := func() []IncompleteItem {
-		out := append([]IncompleteItem(nil), manifest.Contents.Incomplete...)
+		out := append([]IncompleteItem(nil), manifestIncomplete...)
 		if missing := missingAgentTranscripts(extracted.DBDump); missing > 0 {
 			known := false
 			for _, item := range out {
@@ -1131,7 +1148,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// version list (a hand-built bundle) cannot say what it predates.
 	var replayVersions []int
 	if !opts.FilesOnly && extracted.DBDump != nil && len(manifest.SchemaMigrationVersions) > 0 {
-		replayVersions = restoreReplayVersions(AppliedMigrationVersions(ctx, db), manifest.SchemaMigrationVersions)
+		replayVersions = restoreReplayVersions(targetApplied, manifest.SchemaMigrationVersions)
 	}
 
 	// Dry-run short-circuit: all validation already ran (manifest
@@ -1937,7 +1954,8 @@ func checkPlaintextBundle(m *Manifest, opts RestoreOptions) error {
 		return fmt.Errorf("%w. A passphrase or identity was given, but this bundle's manifest says its payload is not encrypted. "+
 			"No Crewship release writes unencrypted bundles, and the manifest is not protected by the key, "+
 			"so this is either a development bundle from before encryption was required or a bundle whose encryption was stripped after it was written. "+
-			"Nothing was restored. Restore an unmodified copy of the bundle; only if you know this is a legacy unencrypted bundle, restore it without a passphrase or identity",
+			"Nothing was restored. Restore an unmodified copy of the bundle; only if you know this is a legacy unencrypted bundle, "+
+			"retry with --allow-plaintext-legacy (API: allow_plaintext_legacy)",
 			ErrPlaintextBundleRefused)
 	}
 	msg := "restoring an unencrypted legacy bundle: its contents are vouched for only by its own manifest"

@@ -356,7 +356,8 @@ func (h *InstanceBackupsHandler) RestoreChecks(w http.ResponseWriter, r *http.Re
 		return
 	}
 	in := backup.RestoreCheckInput{Manifest: m, BundleSize: entry.Size, Target: req.Target,
-		AsWorkspace: strings.TrimSpace(req.AsWorkspace), AsCrew: strings.TrimSpace(req.AsCrew), Slugs: backup.DBSlugLookup(h.db)}
+		AsWorkspace: strings.TrimSpace(req.AsWorkspace), AsCrew: strings.TrimSpace(req.AsCrew), Slugs: backup.DBSlugLookup(h.db),
+		TargetLedger: func() ([]int, error) { return database.ReadAppliedMigrationVersions(ctx, h.db) }}
 	cfg := h.recoveryConfig()
 	dataDir := cfg.DataDir
 	if dataDir == "" {

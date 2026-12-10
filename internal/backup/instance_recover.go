@@ -214,6 +214,12 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 		rep.FormatVersion = m.FormatVersion
 	}
 	if !vr.Valid {
+		// A format this binary does not read is not a damaged bundle: say
+		// "too new, upgrade" (or "too old, convert") without the checksum
+		// prefix, which would send the operator looking for corruption.
+		if errors.Is(vr.Err, ErrFormatTooNew) || errors.Is(vr.Err, ErrFormatTooOld) {
+			return rep, vr.Err
+		}
 		return rep, fmt.Errorf("backup: bundle failed its checksum: %w", vr.Err)
 	}
 	if m.Scope != ScopeInstance || m.Contents.Instance == nil {
@@ -280,6 +286,14 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 			if err := recoveryRoot.RemoveAll(name); err != nil {
 				return rep, err
 			}
+		}
+		// An earlier recover into this directory that stopped part way left
+		// its recovery-incomplete marker, and the clone carried it into the
+		// stage. This recovery replaces that one: publishing the stage with
+		// the marker would make `crewship start` refuse a finished recovery.
+		// A failure from here on discards the stage, so the target keeps it.
+		if err := removeRecoveryMarker(recoveryRoot); err != nil {
+			return rep, fmt.Errorf("backup: remove the earlier recovery-incomplete marker: %w", err)
 		}
 	}
 	var ex *extractedInstance
@@ -1347,6 +1361,12 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 			rep.PersonaReferences = personaRefs
 			rep.Notes = append(rep.Notes, fmt.Sprintf("%d earlier persona version(s) are history references without content: the persona editor never stored their text, only the current PERSONA.md was backed up", personaRefs))
 		}
+		// Bundles from rc.4 and earlier counted those references as
+		// memory_blob_missing gaps. Recount from the recovered database and
+		// store by today's create rule before the result is decided.
+		if err := reconcileRecoveredMemoryGaps(ctx, rep, db.DB, dataDir, serviceArgs); err != nil {
+			return err
+		}
 		if err := settleRecoveredMemoryIntents(ctx, rep, db.DB, RecoveredStoreDir(dataDir, StoreOutput), RecoveredStoreDir(rep.DataDir, StoreOutput)); err != nil {
 			return err
 		}
@@ -1712,10 +1732,10 @@ func checkBundleSchemaKnown(versions []int, producedBy string) error {
 	newest := slices.Max(versions)
 	known := database.MaxKnownMigrationVersion()
 	if newest > known {
-		return fmt.Errorf("%w: the bundle's database is at schema v%d, this Crewship understands up to v%d. Install the Crewship version that made the bundle%s or a newer one, then recover again",
+		return fmt.Errorf("%w: the bundle's database is at schema v%d, this Crewship understands up to v%d. Install the Crewship version that made the bundle%s or a newer one, then try again",
 			ErrSchemaTooNew, newest, known, by)
 	}
-	return fmt.Errorf("%w: the bundle's database has %d migration(s) this Crewship does not know (%s), although none is newer than v%d: a newer or differently built release made it. Install the Crewship version that made the bundle%s or a newer one, then recover again",
+	return fmt.Errorf("%w: the bundle's database has %d migration(s) this Crewship does not know (%s), although none is newer than v%d: a newer or differently built release made it. Install the Crewship version that made the bundle%s or a newer one, then try again",
 		ErrSchemaTooNew, len(unknown), versionList(unknown), known, by)
 }
 
@@ -1731,4 +1751,38 @@ func versionList(versions []int) string {
 		parts = append(parts, fmt.Sprintf("v%d", v))
 	}
 	return strings.Join(parts, ", ")
+}
+
+// reconcileRecoveredMemoryGaps lowers the memory_blob_missing gaps the
+// bundle's manifest recorded to a recount of the recovered database against
+// the recovered version store, by the rule create applies today
+// (recountDatabaseMemoryBlobGaps). Releases up to rc.4 counted persona
+// history references as missing; those are dropped and named in a note.
+func reconcileRecoveredMemoryGaps(ctx context.Context, rep *RecoverReport, db *sql.DB, dataDir string, serviceArgs []instanceServiceRecovery) error {
+	if !hasMemoryBlobGap(rep.Incomplete) {
+		return nil
+	}
+	var indexed map[string]IndexEntry
+	if len(serviceArgs) > 0 && serviceArgs[0].restoredStores != nil {
+		indexed = serviceArgs[0].restoredStores[StoreMemory]
+	}
+	versions := filepath.Join(RecoveredStoreDir(dataDir, StoreMemory), "versions")
+	hasObject := func(sha string) bool {
+		rel := "versions/" + sha[:2] + "/" + sha
+		if e, ok := indexed[rel]; ok && e.SHA256 == sha {
+			return true
+		}
+		info, err := os.Lstat(filepath.Join(versions, sha[:2], sha))
+		return err == nil && info.Mode().IsRegular()
+	}
+	missing, ok, err := recountDatabaseMemoryBlobGaps(ctx, db, hasObject)
+	if err != nil || !ok {
+		return err
+	}
+	items, removed := capMemoryBlobGaps(rep.Incomplete, func(ws string) (int, bool) { return missing[ws], true })
+	rep.Incomplete = items
+	if removed > 0 {
+		rep.Notes = append(rep.Notes, personaReferenceNote(removed))
+	}
+	return nil
 }

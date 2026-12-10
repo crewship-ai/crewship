@@ -22,9 +22,11 @@ package backup
 import (
 	"archive/tar"
 	"context"
+	"database/sql"
 	"errors"
 	"fmt"
 	"io"
+	"path"
 	"strings"
 )
 
@@ -266,4 +268,196 @@ func completenessSkipReason(encrypted bool, dumpFound bool, hasRecordedCounts bo
 	default:
 		return ""
 	}
+}
+
+// Memory gaps recorded by older releases.
+//
+// Releases up to and including rc.4 counted every memory_versions digest
+// without a version-store object as a memory_blob_missing gap, persona
+// history rows included. The persona editor never writes such an object, so
+// every bundle of a workspace with an edited persona recorded a gap that is
+// not one. Create no longer records them (personaOnlyMemoryVersionShas,
+// checkStagedMemoryBlobs). Restore, recover and drill recount the gap from
+// what the bundle actually carries, by the rule create applies today, and
+// never report more than that recount: a bundle written today keeps its
+// count, an older one loses only the persona part.
+
+// memoryBlobGapDetail is the Detail of a memory_blob_missing item.
+func memoryBlobGapDetail(n int) string {
+	return fmt.Sprintf("%d memory version(s) had no content file in the version store; their history rows are in the bundle without content", n)
+}
+
+// hasMemoryBlobGap reports whether items record any memory_blob_missing gap.
+func hasMemoryBlobGap(items []IncompleteItem) bool {
+	for _, it := range items {
+		if it.Kind == IncompleteMemoryBlobMissing && it.Count > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// capMemoryBlobGaps lowers every memory_blob_missing item to the recount
+// limit gives for its workspace, dropping an item that falls to zero. limit
+// reporting false leaves the item as recorded. It returns the new list and
+// how many recorded gaps were persona history references, not lost content.
+func capMemoryBlobGaps(items []IncompleteItem, limit func(workspace string) (int, bool)) ([]IncompleteItem, int) {
+	out := make([]IncompleteItem, 0, len(items))
+	removed := 0
+	for _, it := range items {
+		if it.Kind != IncompleteMemoryBlobMissing {
+			out = append(out, it)
+			continue
+		}
+		capN, ok := limit(it.Workspace)
+		if !ok || it.Count <= capN {
+			out = append(out, it)
+			continue
+		}
+		if capN < 0 {
+			capN = 0
+		}
+		removed += it.Count - capN
+		if capN == 0 {
+			continue
+		}
+		it.Count = capN
+		it.Detail = memoryBlobGapDetail(capN)
+		out = append(out, it)
+	}
+	return out, removed
+}
+
+// personaReferenceNote is the note a restore or recover adds when it dropped
+// gaps an older release recorded for persona history.
+func personaReferenceNote(n int) string {
+	return fmt.Sprintf("the bundle recorded %d memory version(s) without content that are persona history references: the persona editor never stores a copy of earlier PERSONA.md versions, so they are not counted as missing", n)
+}
+
+// recountDumpMemoryBlobGaps counts the memory versions of a workspace
+// bundle's dump that have no content in the bundle, by the rule
+// WriteMemoryBlobsSection applies: a malformed digest is missing, a carried
+// one is not, and a digest only persona rows use is a reference. ok is false
+// when the dump has no memory_versions table, so there is nothing to recount.
+func recountDumpMemoryBlobGaps(dump *DBDump, carried map[string]bool) (missing int, ok bool) {
+	if dump == nil {
+		return 0, false
+	}
+	if _, has := dump.Tables["memory_versions"]; !has {
+		return 0, false
+	}
+	personaOnly := personaOnlyMemoryVersionShas(dump)
+	for _, sha := range distinctMemoryVersionShas(dump) {
+		switch {
+		case !validSha256Hex(sha):
+			missing++
+		case carried[sha]:
+		case personaOnly[sha]:
+		default:
+			missing++
+		}
+	}
+	return missing, true
+}
+
+// carriedMemoryBlobs lists the digests the payload's memory-blobs section
+// holds.
+func carriedMemoryBlobs(ctx context.Context, payload *ExtractedPayload) (map[string]bool, error) {
+	out := map[string]bool{}
+	if payload == nil {
+		return out, nil
+	}
+	r, ok, err := payload.OpenMemoryBlobs(ctx)
+	if err != nil || !ok {
+		return out, err
+	}
+	defer func() { _ = r.Close() }()
+	tr := newRestoreTarReader(ctx, r)
+	defer tr.Close()
+	for {
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return out, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("backup: list memory blob section: %w", err)
+		}
+		if hdr.Typeflag != tar.TypeReg {
+			continue
+		}
+		if sha := path.Base(hdr.Name); validSha256Hex(sha) {
+			out[sha] = true
+		}
+	}
+}
+
+// reconcileDumpMemoryGaps applies the recount to the gaps a workspace or
+// crew bundle's manifest recorded. Nothing is read when the manifest records
+// no memory gap or the dump has no persona-only digest.
+func reconcileDumpMemoryGaps(ctx context.Context, items []IncompleteItem, payload *ExtractedPayload) ([]IncompleteItem, int, error) {
+	if payload == nil || !hasMemoryBlobGap(items) || len(personaOnlyMemoryVersionShas(payload.DBDump)) == 0 {
+		return items, 0, nil
+	}
+	carried, err := carriedMemoryBlobs(ctx, payload)
+	if err != nil {
+		return nil, 0, err
+	}
+	missing, ok := recountDumpMemoryBlobGaps(payload.DBDump, carried)
+	if !ok {
+		return items, 0, nil
+	}
+	out, removed := capMemoryBlobGaps(items, func(string) (int, bool) { return missing, true })
+	return out, removed, nil
+}
+
+// recountDatabaseMemoryBlobGaps counts, per workspace, the memory versions of
+// a recovered instance database that have no content, by the rule
+// checkStagedMemoryBlobs applies at create: hasObject decides what the
+// recovered version store holds, and a digest only persona rows use is a
+// reference. A missing digest is counted under every workspace that uses it,
+// so the count is never below what create attributed to one of them. ok is
+// false when the schema has no memory_versions tiers to judge by.
+func recountDatabaseMemoryBlobGaps(ctx context.Context, db *sql.DB, hasObject func(sha string) bool) (map[string]int, bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(workspace_id,''), sha256, MIN(COALESCE(tier,'') = 'persona')
+		FROM memory_versions WHERE sha256 IS NOT NULL AND sha256 != '' GROUP BY COALESCE(workspace_id,''), sha256`)
+	if err != nil {
+		msg := strings.ToLower(err.Error())
+		if strings.Contains(msg, "no such table") || strings.Contains(msg, "no such column") {
+			return nil, false, nil
+		}
+		return nil, false, fmt.Errorf("backup: recount memory versions: %w", err)
+	}
+	defer func() { _ = rows.Close() }()
+	persona := map[string]bool{}
+	users := map[string][]string{}
+	var order []string
+	for rows.Next() {
+		var ws, sha string
+		var personaRow bool
+		if err := rows.Scan(&ws, &sha, &personaRow); err != nil {
+			return nil, false, err
+		}
+		p, seen := persona[sha]
+		if !seen {
+			p = true
+			order = append(order, sha)
+		}
+		// Persona-only across every workspace that uses the digest.
+		persona[sha] = p && personaRow
+		users[sha] = append(users[sha], ws)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, false, err
+	}
+	missing := map[string]int{}
+	for _, sha := range order {
+		valid := validSha256Hex(sha)
+		if valid && (hasObject(sha) || persona[sha]) {
+			continue
+		}
+		for _, ws := range users[sha] {
+			missing[ws]++
+		}
+	}
+	return missing, true, nil
 }
