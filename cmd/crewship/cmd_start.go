@@ -1561,7 +1561,10 @@ var startCmd = &cobra.Command{
 			usermodel.StartFeedbackPreferenceWorker(deps.DB, logger, peerStop, &peerWg)
 			consolidate.StartPeerCardSyncWorker(
 				deps.DB, logger,
-				consolidate.PeerCardWorkerConfig{BasePath: cfg.Storage.BasePath},
+				consolidate.PeerCardWorkerConfig{
+					BasePath: cfg.Storage.BasePath,
+					BlobRoot: memoryVersionsBlobRoot(cfg.Storage.MemoryRoot),
+				},
 				peerStop, &peerWg,
 			)
 			defer func() {
@@ -1604,6 +1607,7 @@ var startCmd = &cobra.Command{
 				consolidate.UserModelWorkerConfig{
 					BasePath:  cfg.Storage.BasePath,
 					Extractor: userModelExtractor,
+					BlobRoot:  memoryVersionsBlobRoot(cfg.Storage.MemoryRoot),
 				},
 				userModelStop, &userModelWg,
 			)
@@ -2025,4 +2029,14 @@ func relativeDatabaseURL(databaseURL string) bool {
 		return false
 	}
 	return !filepath.IsAbs(path)
+}
+
+// memoryVersionsBlobRoot is {memoryRoot}/versions, the blob store the memory
+// mutation ledger and memory_versions share, or "" when no memory root is
+// configured (the sweeps then write without a ledger).
+func memoryVersionsBlobRoot(memoryRoot string) string {
+	if memoryRoot == "" {
+		return ""
+	}
+	return filepath.Join(memoryRoot, "versions")
 }
