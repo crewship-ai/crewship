@@ -509,8 +509,17 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(network.AllowPrivateEndpoints)
 	}
 	spans.Mark("admission")
-	o.containerRunCount(req.ContainerID).Add(1)
-	releaseRunSlot := func() { runtimeUse.Release(); releaseServer(); releaseAgent() }
+	inventory, leaveContainer := o.enterContainer(req.ContainerID)
+	launched, inventoried := false, false
+	releaseRunSlot := func() {
+		if launched && !inventoried {
+			o.missedInventories.Store(req.ContainerID, true)
+		}
+		leaveContainer()
+		runtimeUse.Release()
+		releaseServer()
+		releaseAgent()
+	}
 	// slotTransferredToHold is set when a detached exec whose stop could not
 	// be confirmed hands the slot to a detached hold (#2626): the watcher
 	// owns the release from there, because capacity must stay occupied for
@@ -914,6 +923,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	}
 	privateExecMayLive = req.strictContentPrivacy
+	launched = true // from here on the agent may change packages
 	var result *provider.ExecResult
 	if req.HostOutputDir != "" {
 		result, err = o.startHostExec(execCtx, req, runState, execCfg, secretValues)
@@ -1152,9 +1162,6 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	})
 	rawOutput, outputErr := o.streamOutput(execCtx, result, req, tappedHandler, secretValues)
-	// Read as soon as the output ended: a run admitted during the analysis
-	// and bookkeeping below is newer than this one.
-	runsAtEnd := o.containerRunCount(req.ContainerID).Load()
 	var streamErr *RunOutputError
 	if errors.As(outputErr, &streamErr) && streamErr.DeadlineSource == RunDeadlineAgent {
 		streamErr.Limit = timeout
@@ -1607,11 +1614,12 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// to hash-based dedup. Best-effort: failures are swallowed inside
 	// recordContainerSnapshot so a probe error never breaks the run.
 	if !req.strictContentPrivacy {
-		ended := snapshotRun{endedAt: finishedAt, runs: runsAtEnd}
+		inventoried = true
+		inventory.endedAt = finishedAt
 		if req.InventoryAfter != nil {
-			o.deferContainerSnapshot(ctx, req, ended, runtimeUse)
+			o.deferContainerSnapshot(ctx, req, inventory, runtimeUse)
 		} else {
-			o.recordContainerSnapshot(ctx, req, req.ContainerID, ended)
+			o.recordContainerSnapshot(ctx, req, req.ContainerID, inventory)
 		}
 	}
 

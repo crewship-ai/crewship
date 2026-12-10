@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -1173,6 +1172,10 @@ func (o *Orchestrator) execExitStatus(ctx context.Context, execID, what string) 
 	return nil
 }
 
+// memoryReadMax bounds one single read. The files belong to the agent, and the
+// server holds the result in memory.
+const memoryReadMax = 8 << 20
+
 // listContainerDir lists a directory inside the container with a SINGLE
 // Exec("ls", "-1", dir). This is the whole point of the #1628 scan: one
 // round trip tells us every day that has notes, where probing candidate
@@ -1203,9 +1206,12 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 	defer result.Reader.Close()
 	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
-	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, result.Reader); err != nil {
+	out, err := io.ReadAll(io.LimitReader(result.Reader, memoryReadMax+1))
+	if err != nil {
 		return nil, fmt.Errorf("read listing %s: %w", dir, err)
+	}
+	if len(out) > memoryReadMax {
+		return nil, fmt.Errorf("list %s: longer than %d bytes", dir, memoryReadMax)
 	}
 
 	// Status first, text second: whatever is on the stream is only a
@@ -1214,7 +1220,7 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 		return nil, err
 	}
 
-	return parseListing(dir, buf.String())
+	return parseListing(dir, string(out))
 }
 
 // parseListing returns the entries of a successful ls -1.
@@ -1259,9 +1265,15 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 	defer result.Reader.Close()
 	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
-	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, result.Reader); err != nil {
+	out, err := io.ReadAll(io.LimitReader(result.Reader, memoryReadMax+1))
+	if err != nil {
 		return "", fmt.Errorf("read %s: %w", filePath, err)
+	}
+	if len(out) > memoryReadMax {
+		// The prompt keeps the start of a file and far less than this. cat is
+		// still running, so it has no exit status to ask for.
+		o.logger.Warn("memory file is too large, reading only its start", "path", filePath, "limit_bytes", memoryReadMax)
+		return memoryFileContent(filePath, truncateUTF8(string(out), memoryReadMax)), nil
 	}
 
 	// Same merged-stream problem as the listing (#1637): a missing or
@@ -1281,7 +1293,7 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 		return "", nil
 	}
 
-	return memoryFileContent(filePath, buf.String()), nil
+	return memoryFileContent(filePath, string(out)), nil
 }
 
 // memoryFileContent is the part of a file that counts as memory.

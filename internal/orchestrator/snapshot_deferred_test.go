@@ -375,3 +375,76 @@ func TestNewLetsTeardownStopInventories(t *testing.T) {
 		t.Fatalf("holds = %d after the provider asked to stop, want 0", r.holds())
 	}
 }
+
+// Two runs shared the container, so the packages can be the work of either,
+// whichever started or ended first.
+func TestInventoryNamesNoRunThatSharedTheContainer(t *testing.T) {
+	for _, first := range []string{"outer", "inner"} {
+		t.Run(first+" run inventoried first", func(t *testing.T) {
+			r := newInventoryRig(t)
+			close(r.release)
+			inventory := r.container.route
+			agent := covNewRunContainer(covRunOpts{stream: `{"type":"assistant","message":{"content":[{"type":"text","text":"done"}]}}` + "\n"}).route
+			r.container.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+				if strings.Contains(covScript(cfg), "dpkg-query") {
+					return inventory(cfg)
+				}
+				return agent(cfg)
+			}
+			innerAfter := make(chan struct{})
+			if first == "inner" {
+				innerAfter = nil
+			}
+			req := covRunReq()
+			req.AgentID, req.RunID, req.ChatID = "outer", "run-outer", "chat-outer"
+			var once sync.Once
+			overlapped := false
+			err := r.o.RunAgent(journal.WithRunID(context.Background(), req.RunID), req, func(AgentEvent) {
+				once.Do(func() { overlapped = true; r.run(t, "inner", innerAfter) }) // the outer run still writes
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			r.o.StopAccepting()
+			if !overlapped || r.journal.count() != 1 {
+				t.Fatalf("overlapped %v, entries %d, want true and 1", overlapped, r.journal.count())
+			}
+			if e := r.journal.entries[0]; e.AgentID != "" || e.Payload["run_id"] != nil {
+				t.Fatalf("shared work is attributed to %q, run %v", e.AgentID, e.Payload["run_id"])
+			}
+		})
+	}
+}
+
+// A run that takes no inventory leaves its packages to the next one.
+func TestInventoryAfterARunWithoutOneNamesNoRun(t *testing.T) {
+	r := newInventoryRig(t)
+	close(r.release)
+	req := covRunReq()
+	_, leave := r.o.enterContainer(req.ContainerID)
+	leave()
+	r.run(t, "a1", nil)
+	if r.journal.count() != 1 || r.journal.entries[0].AgentID != "a1" {
+		t.Fatalf("a run alone in the container is not named: %+v", r.journal.entries)
+	}
+	base := r.container.route
+	r.container.route = func(cfg provider.ExecConfig) (*provider.ExecResult, error) {
+		if strings.Contains(strings.Join(cfg.Cmd, " "), "claude") {
+			return nil, fmt.Errorf("attach lost") // the process may have started
+		}
+		return base(cfg)
+	}
+	failed := covRunReq()
+	failed.AgentID, failed.RunID = "a2", "run-a2"
+	if err := r.o.RunAgent(t.Context(), failed, nil); err == nil {
+		t.Fatal("the run was meant to fail")
+	}
+	r.container.route = base
+	r.o.snapshotHashMu.Lock()
+	clear(r.o.snapshotHashCache) // as if a2 changed the packages
+	r.o.snapshotHashMu.Unlock()
+	r.run(t, "a3", nil)
+	if r.journal.count() != 2 || r.journal.entries[1].AgentID != "" {
+		t.Fatalf("a2's packages are attributed: %+v", r.journal.entries[1:])
+	}
+}

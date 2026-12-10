@@ -380,3 +380,33 @@ func TestMemoryBatchReadsOnlyWhatTheRequestAllows(t *testing.T) {
 		})
 	}
 }
+
+type endlessReader struct{ read int }
+
+func (r *endlessReader) Read(p []byte) (int, error) {
+	for i := range p {
+		p[i] = 'x'
+	}
+	r.read += len(p)
+	return len(p), nil
+}
+
+func (*endlessReader) Close() error { return nil }
+
+// A file or listing the agent made huge must not end up in the server's memory.
+func TestSingleMemoryReadsAreBounded(t *testing.T) {
+	c := &covContainer{}
+	var stream *endlessReader
+	c.route = func(provider.ExecConfig) (*provider.ExecResult, error) {
+		stream = &endlessReader{}
+		return &provider.ExecResult{ExecID: "endless", Reader: stream}, nil
+	}
+	o := New(c, newMemState(), covQuietLogger())
+	got, err := o.readContainerFile(t.Context(), "ctr", "/crew/agents/alex/.memory/AGENT.md")
+	if err != nil || len(got) != memoryReadMax || stream.read > 2*memoryReadMax {
+		t.Fatalf("file: %d bytes kept, %d read, %v; want its start", len(got), stream.read, err)
+	}
+	if names, err := o.listContainerDir(t.Context(), "ctr", "/crew/agents/alex/.memory/daily"); err == nil || stream.read > 2*memoryReadMax {
+		t.Fatalf("listing: %d names, %d bytes read, want an error", len(names), stream.read)
+	}
+}

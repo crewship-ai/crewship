@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"sync"
-	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/containerstate"
@@ -45,13 +44,53 @@ const snapshotStopTimeout = 2 * time.Second
 // inventory to finish the probe it is in.
 const inventoryYieldTimeout = 5 * time.Second
 
-// snapshotRun is the end of the run an inventory follows.
+// snapshotRun is the run an inventory follows.
 type snapshotRun struct {
 	endedAt time.Time
-	// runs is the container's run count when the run's output ended. A higher
-	// count after the probe means a later run may already have changed the
-	// packages.
-	runs uint64
+	// number is the run's place among the runs started in its container. A
+	// higher count after the probe means another run may have changed the
+	// packages, during this run or after it.
+	number uint64
+	// shared is set when another run was in the container at its start.
+	shared bool
+}
+
+// containerRuns counts the runs started in one container and those still in it.
+type containerRuns struct {
+	mu      sync.Mutex
+	started uint64
+	active  int
+}
+
+func (o *Orchestrator) runsIn(containerID string) *containerRuns {
+	r, _ := o.containerRuns.LoadOrStore(containerID, new(containerRuns))
+	return r.(*containerRuns)
+}
+
+// enterContainer registers a run. Call leave once its process can no longer
+// change the container.
+func (o *Orchestrator) enterContainer(containerID string) (run snapshotRun, leave func()) {
+	r := o.runsIn(containerID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	run.shared = r.active > 0
+	r.started++
+	r.active++
+	run.number = r.started
+	return run, sync.OnceFunc(func() {
+		r.mu.Lock()
+		r.active--
+		r.mu.Unlock()
+	})
+}
+
+// aloneIn reports whether no other run has been in the container since the
+// run started.
+func (o *Orchestrator) aloneIn(containerID string, run snapshotRun) bool {
+	r := o.runsIn(containerID)
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	return !run.shared && r.started == run.number
 }
 
 // deferredInventory is one inventory running after its run. yield asks it to
@@ -73,11 +112,6 @@ func (c yieldingContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*
 		return nil, errors.New("container inventory stopped")
 	}
 	return c.ContainerProvider.Exec(ctx, cfg)
-}
-
-func (o *Orchestrator) containerRunCount(containerID string) *atomic.Uint64 {
-	n, _ := o.containerRuns.LoadOrStore(containerID, new(atomic.Uint64))
-	return n.(*atomic.Uint64)
 }
 
 // deferContainerSnapshot takes the inventory after the caller of RunAgent has
@@ -190,11 +224,11 @@ func (o *Orchestrator) stopDeferredSnapshots() {
 // failed because the post-hook panicked.
 //
 // An entry names the run (agent, mission, chat, trace) only when no other run
-// started in the container between that run's end and the end of the probe.
-// Otherwise the state may be the later run's work, and the entry describes the
-// container alone. The same holds after an inventory that was dropped: its
-// run's packages are found only now. A run that was already active when this
-// one ended is not told apart: both shared the container all along.
+// was in the container from that run's start to the end of the probe.
+// Otherwise the state may be the other run's work, and the entry describes the
+// container alone. The same holds after a run without a completed inventory:
+// its packages are found only now. Both are known only since the server
+// started.
 func (o *Orchestrator) recordContainerSnapshot(ctx context.Context, req AgentRunRequest, containerID string, run snapshotRun) {
 	// Decouple from the request ctx so a user cancelling chat right at
 	// run-end doesn't cancel the snapshot probe (snapshot survives the
@@ -251,7 +285,7 @@ func (o *Orchestrator) captureContainerSnapshot(ctx, yield context.Context, req 
 		return
 	}
 	capturedAt := time.Now().UTC()
-	attributed := !missed && o.containerRunCount(containerID).Load() == run.runs
+	attributed := !missed && o.aloneIn(containerID, run)
 
 	hash := snap.Hash()
 	// Atomic claim under the lock: skip if (a) an identical snapshot was

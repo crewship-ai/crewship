@@ -41,7 +41,7 @@ def page_scripts(export, page):
     parser.feed(html)
     if not parser.paths:
         raise ValueError(f'{page} names no scripts: not a page of the export')
-    return {path: len(gzip.compress((export / path).read_bytes(), mtime=0)) for path in parser.paths}
+    return {path: len(gzip.compress((export / path).read_bytes(), compresslevel=9, mtime=0)) for path in parser.paths}
 
 
 def main(argv):

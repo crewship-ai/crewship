@@ -805,13 +805,14 @@ type Orchestrator struct {
 	snapshotInFlightMu sync.Mutex
 	snapshotInFlight   map[string]*sync.Mutex
 
-	// containerRuns counts the agent runs started per container (container ID
-	// to *atomic.Uint64). An inventory compares it to tell whether the state it
-	// read can still be attributed to the run it follows.
+	// containerRuns tracks the agent runs per container (container ID to
+	// *containerRuns). An inventory uses it to tell whether the state it read
+	// can only be the work of the run it follows.
 	containerRuns sync.Map
 
-	// missedInventories holds the containers (by ID) whose last inventory was
-	// dropped. The next one may find that run's packages, so it names no run.
+	// missedInventories holds the containers (by ID) where a run ended without
+	// a completed inventory. The next one may find that run's packages, so it
+	// names no run.
 	missedInventories sync.Map
 
 	// Inventories that run after RunAgent returned (deferContainerSnapshot).
