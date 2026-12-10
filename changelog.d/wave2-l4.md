@@ -1,0 +1,1 @@
+- A routine's run history and step timeline now load quickly on workspaces with a long activity history, and one activity entry with a damaged payload no longer makes the run list fail to load.
