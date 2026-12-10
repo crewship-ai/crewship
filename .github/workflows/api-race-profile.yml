@@ -19,7 +19,7 @@ permissions:
   contents: read
 
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 # No push, PR, queue or schedule trigger; no required aggregate or gate change.
 concurrency:
