@@ -136,7 +136,7 @@ func TestBackupRestore_AuthorizedButUnrestorablePayload(t *testing.T) {
 	// statusForBackupError instead of 200-ing.
 	h, userID, wsID, dir := covBk2Rig(t)
 	path := covBk2WriteBundle(t, dir, wsID)
-	rr := covRestorePost(t, h, userID, wsID, "OWNER", `{"path":"`+path+`","dry_run":true}`)
+	rr := covRestorePost(t, h, userID, wsID, "OWNER", `{"path":"`+path+`","dry_run":true,"allow_plaintext_legacy":true}`)
 	if rr.Code == http.StatusOK || rr.Code == http.StatusForbidden || rr.Code == http.StatusNotFound {
 		t.Fatalf("status = %d; expected an error mapped from RestoreBackup; body=%s", rr.Code, rr.Body.String())
 	}

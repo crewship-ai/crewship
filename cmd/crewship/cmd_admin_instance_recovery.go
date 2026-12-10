@@ -20,6 +20,7 @@ package main
 import (
 	"errors"
 	"fmt"
+	"strconv"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -68,6 +69,14 @@ type restoreChecksView struct {
 		Version   int  `json:"version" yaml:"version"`
 		Converter bool `json:"converter" yaml:"converter"`
 	} `json:"format" yaml:"format"`
+	// Schema: whether the server knows every database migration the bundle
+	// records. nil from a server that predates the check; such a server
+	// still fails Format for a bundle from a newer Crewship.
+	Schema *struct {
+		OK      bool   `json:"ok" yaml:"ok"`
+		Detail  string `json:"detail" yaml:"detail"`
+		Unknown []int  `json:"unknown,omitempty" yaml:"unknown,omitempty"`
+	} `json:"schema,omitempty" yaml:"schema,omitempty"`
 	Runtime struct {
 		OK       bool     `json:"ok" yaml:"ok"`
 		Detail   string   `json:"detail" yaml:"detail"`
@@ -340,6 +349,12 @@ restore applies.`,
 				how = "through a converter"
 			}
 			fmt.Fprintf(w, "%s format     v%d, %s\n", mark(out.Format.OK), out.Format.Version, how)
+			if s := out.Schema; s != nil {
+				fmt.Fprintf(w, "%s schema     %s\n", mark(s.OK), s.Detail)
+				if len(s.Unknown) > 0 {
+					fmt.Fprintf(w, "     unknown    migration(s) %s\n", joinInts(s.Unknown))
+				}
+			}
 			fmt.Fprintf(w, "%s runtime    %s\n", mark(out.Runtime.OK), out.Runtime.Detail)
 			for _, x := range out.Runtime.Warnings {
 				fmt.Fprintf(w, "     warning    %s\n", x)
@@ -367,6 +382,15 @@ restore applies.`,
 	},
 }
 
+// joinInts renders migration versions as a comma-separated list.
+func joinInts(v []int) string {
+	parts := make([]string, len(v))
+	for i, n := range v {
+		parts[i] = strconv.Itoa(n)
+	}
+	return strings.Join(parts, ", ")
+}
+
 // failedChecks names the checks that did not pass, in display order.
 func (v restoreChecksView) failedChecks() []string {
 	var failed []string
@@ -375,6 +399,9 @@ func (v restoreChecksView) failedChecks() []string {
 	}
 	if !v.Format.OK {
 		failed = append(failed, "format")
+	}
+	if v.Schema != nil && !v.Schema.OK {
+		failed = append(failed, "schema")
 	}
 	if !v.Runtime.OK {
 		failed = append(failed, "runtime")

@@ -246,10 +246,13 @@ var backupRestoreCmd = &cobra.Command{
 		}
 
 		// In a non-interactive environment without --passphrase-file we
-		// let the caller through with an empty passphrase so unencrypted
-		// bundles restore from CI / scripts. The server will surface a
-		// 400 if the bundle turns out to be encrypted and no passphrase
-		// was supplied — cleaner than "no passphrase on stdin" from us.
+		// let the caller through with an empty passphrase so a legacy
+		// unencrypted bundle restores from CI / scripts with
+		// --allow-plaintext-legacy. The server will surface a 400 if the
+		// bundle turns out to be encrypted and no passphrase was supplied,
+		// or if it is unencrypted and the flag is missing — cleaner than
+		// "no passphrase on stdin" from us.
+		allowPlaintext, _ := cmd.Flags().GetBool("allow-plaintext-legacy")
 		var passphrase string
 		ws := cli.ResolveWorkspace(flagWorkspace, cliCfg)
 		// Mirror the error-propagation policy used during create: the
@@ -272,7 +275,9 @@ var backupRestoreCmd = &cobra.Command{
 			}
 		}
 		if passphrase == "" && identity == "" {
-			if passphraseFile == "" && !term.IsTerminal(int(os.Stdin.Fd())) {
+			// --allow-plaintext-legacy without a key names a bundle that
+			// needs none: do not prompt for one.
+			if passphraseFile == "" && (allowPlaintext || !term.IsTerminal(int(os.Stdin.Fd()))) {
 				passphrase = ""
 			} else {
 				p, err := readPassphrase(passphraseFile, false /*no confirm*/)
@@ -306,6 +311,9 @@ var backupRestoreCmd = &cobra.Command{
 		}
 		if discardWorkbooks {
 			body["discard_workbooks"] = true
+		}
+		if allowPlaintext {
+			body["allow_plaintext_legacy"] = true
 		}
 		if identity != "" {
 			body["identity"] = identity
@@ -362,6 +370,15 @@ var backupRestoreCmd = &cobra.Command{
 			// environment outcome.
 			Incomplete   []backup.IncompleteItem     `json:"incomplete" yaml:"incomplete"`
 			Environments []backup.EnvironmentOutcome `json:"environments" yaml:"environments"`
+			// Users created here and the instance roles their bundle rows
+			// carried but did not get; rows kept out because the target had
+			// revoked them; crews that rebuild their environment; file
+			// migrations re-applied to the restored rows.
+			UsersCreated         int            `json:"users_created" yaml:"users_created"`
+			InstanceRolesDropped int            `json:"instance_roles_dropped" yaml:"instance_roles_dropped"`
+			RevokedRowsKept      map[string]int `json:"revoked_rows_kept" yaml:"revoked_rows_kept"`
+			EnvironmentRebuilds  []string       `json:"environment_rebuilds" yaml:"environment_rebuilds"`
+			MigrationReplays     []int          `json:"migration_replays" yaml:"migration_replays"`
 			// ok | partial | failed, as the server classified it, and the
 			// restore_reports row it was recorded as. Empty from a server
 			// older than the classification.
@@ -604,6 +621,13 @@ var backupRestoreCmd = &cobra.Command{
 		}
 		printRestoreGaps(out.AttachmentsRestored, out.AttachmentsAlreadyPresent, out.AttachmentsMissing, out.AttachmentsConflicts,
 			out.Incomplete, out.Environments, dryRun)
+		printRestoreIdentityAndRepairs(restoreRepairs{
+			UsersCreated:         out.UsersCreated,
+			InstanceRolesDropped: out.InstanceRolesDropped,
+			RevokedRowsKept:      out.RevokedRowsKept,
+			EnvironmentRebuilds:  out.EnvironmentRebuilds,
+			MigrationReplays:     out.MigrationReplays,
+		}, dryRun)
 		if out.Result != "" {
 			line := "Result: " + out.Result
 			if out.ReportID != "" {
@@ -661,6 +685,57 @@ func printRestoreGaps(restored, present, missing, conflicts int, incomplete []ba
 		} else {
 			cli.PrintWarning(line)
 		}
+	}
+}
+
+// restoreRepairs is what a restore changed on its way in that the operator
+// has to be told: identities it created, authority it did not grant, rows it
+// kept revoked, environments it rebuilds and migrations it re-applied.
+type restoreRepairs struct {
+	UsersCreated         int
+	InstanceRolesDropped int
+	RevokedRowsKept      map[string]int
+	EnvironmentRebuilds  []string
+	MigrationReplays     []int
+}
+
+// printRestoreIdentityAndRepairs prints restoreRepairs in the human form.
+// Created users are a warning, not a success line: each is an account that
+// can sign in on this instance and could not before.
+func printRestoreIdentityAndRepairs(r restoreRepairs, dryRun bool) {
+	if r.UsersCreated > 0 {
+		msg := fmt.Sprintf("%d user account(s) from the bundle were created here and can sign in on this instance. Review them in the member list and remove any that should not have access.", r.UsersCreated)
+		if r.InstanceRolesDropped > 0 {
+			msg += fmt.Sprintf("\n  %d of them carried an instance role in the bundle; a workspace or crew bundle never grants instance authority, so they were created without it.", r.InstanceRolesDropped)
+		}
+		cli.PrintWarning(msg)
+	}
+	if len(r.RevokedRowsKept) > 0 {
+		tables := make([]string, 0, len(r.RevokedRowsKept))
+		n := 0
+		for table, count := range r.RevokedRowsKept {
+			tables = append(tables, fmt.Sprintf("%s (%d)", table, count))
+			n += count
+		}
+		sort.Strings(tables)
+		cli.PrintSuccess(fmt.Sprintf("Kept revoked: %d bundle row(s) across %s were not restored because they were revoked on this instance after the bundle was taken.",
+			n, strings.Join(tables, ", ")))
+	}
+	if len(r.EnvironmentRebuilds) > 0 {
+		verb := "rebuild"
+		if dryRun {
+			verb = "would rebuild"
+		}
+		cli.PrintWarning(fmt.Sprintf("Crews that %s their environment on next start (the recorded image is neither in the bundle nor on this instance, so newer dependencies may be installed): %s.",
+			verb, strings.Join(r.EnvironmentRebuilds, ", ")))
+	}
+	if len(r.MigrationReplays) > 0 {
+		verb := "were re-applied"
+		if dryRun {
+			verb = "would be re-applied"
+		}
+		cli.PrintSuccess(fmt.Sprintf("The bundle predates %d database migration(s) this instance has run; they %s to the restored rows: %s.",
+			len(r.MigrationReplays), verb, joinInts(r.MigrationReplays)))
 	}
 }
 

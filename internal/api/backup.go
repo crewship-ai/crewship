@@ -407,6 +407,35 @@ type restoreRequest struct {
 	// disaster-recovery flow, and it is authorised by the provenance row
 	// the rewriting restore wrote — never by the flag alone (#1716).
 	FilesOnly bool `json:"files_only,omitempty"`
+	// AllowPlaintextLegacy accepts a bundle whose manifest says its payload
+	// is not encrypted. No released Crewship writes such a bundle and upload
+	// refuses one, so without this flag a plaintext bundle is refused: with a
+	// key by backup.RestoreBackup (RestoreOptions.AllowPlaintextLegacy), and
+	// without one here (refusePlaintextWithoutKey). Only a caller restoring a
+	// legacy development bundle written before encryption was required sets it.
+	AllowPlaintextLegacy bool `json:"allow_plaintext_legacy,omitempty"`
+}
+
+// errPlaintextBundleNoFlag is the refusal for a no-key restore of a bundle
+// whose manifest says it is not encrypted.
+const errPlaintextBundleNoFlag = "this bundle's manifest says its payload is not encrypted. No Crewship release writes unencrypted bundles, " +
+	"and the manifest is not protected by any key, so this is either a development bundle from before encryption was required or a bundle whose encryption was stripped after it was written. " +
+	"Nothing was restored. Restore an unmodified copy of the bundle; only if you know this is a legacy unencrypted bundle, set allow_plaintext_legacy (CLI: --allow-plaintext-legacy)"
+
+// refusePlaintextWithoutKey reports whether a restore that supplies no key
+// must be refused because the bundle claims to be plaintext and the caller
+// did not opt in. With a key, backup.RestoreBackup makes the same refusal
+// itself (checkPlaintextBundle). A manifest that cannot be read is left to
+// the restore, which reports why.
+func refusePlaintextWithoutKey(ctx context.Context, req restoreRequest, identities []age.Identity) bool {
+	if req.AllowPlaintextLegacy || req.Passphrase != "" || len(identities) > 0 {
+		return false
+	}
+	m, err := backup.Inspect(ctx, req.Path)
+	if err != nil || m == nil {
+		return false
+	}
+	return !m.Encryption.Enabled
 }
 
 // Restore handles POST /api/v1/admin/backups/restore.
@@ -524,6 +553,11 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		}
 		identities = []age.Identity{parsed}
 	}
+	if refusePlaintextWithoutKey(ctx, req, identities) {
+		h.logger.Warn("backup restore of an unencrypted bundle refused", "path", req.Path, "workspace_id", workspaceID, "user", user.ID)
+		replyError(w, http.StatusBadRequest, errPlaintextBundleNoFlag)
+		return
+	}
 
 	result, err := backup.RestoreBackup(ctx, h.db, backup.RestoreOptions{
 		Path:                      req.Path,
@@ -547,6 +581,7 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		LockTranscripts:           h.lockTranscripts,
 		ServiceSnapshots:          h.serviceSnapshots,
 		RecoverServiceMaintenance: req.RecoverServices,
+		AllowPlaintextLegacy:      req.AllowPlaintextLegacy,
 		Logger: func(msg string) {
 			h.logger.Info("backup restore", "message", msg, "path", req.Path, "workspace_id", workspaceID)
 		},
@@ -608,6 +643,17 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		// the same reason: "which of my webhooks stopped working and
 		// when" is a question asked days later.
 		"capability_tokens_reminted": result.CapabilityTokensReminted,
+		// Who can now sign in here that could not before, which instance
+		// roles the bundle carried and did not get, which rows stayed revoked
+		// because the target had revoked them, which crews rebuild their
+		// environment, and which file migrations were re-applied to the
+		// restored rows. Each is a question an auditor asks after the fact.
+		"users_created":          result.UsersCreated,
+		"instance_roles_dropped": result.InstanceRolesDropped,
+		"revoked_rows_kept":      result.RevokedRowsKept,
+		"environment_rebuilds":   result.EnvironmentRebuilds,
+		"migration_replays":      result.MigrationReplays,
+		"allow_plaintext_legacy": req.AllowPlaintextLegacy,
 	})
 	if result.ColumnsDropped > 0 {
 		h.logger.Warn("backup restore dropped columns the target schema does not have",
@@ -720,7 +766,28 @@ func restoreResponseFrom(result *backup.RestoreResult) backupRestoreResponse {
 		AttachmentsConflicts:       result.AttachmentsConflicts,
 		Incomplete:                 nonNilIncomplete(result.Incomplete),
 		Environments:               nonNilEnvironments(result.Environments),
+		UsersCreated:               result.UsersCreated,
+		InstanceRolesDropped:       result.InstanceRolesDropped,
+		RevokedRowsKept:            result.RevokedRowsKept,
+		EnvironmentRebuilds:        nonNilStrings(result.EnvironmentRebuilds),
+		MigrationReplays:           nonNilInts(result.MigrationReplays),
 	}
+}
+
+// nonNilStrings keeps a string list an array on the wire.
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+// nonNilInts keeps an integer list an array on the wire.
+func nonNilInts(v []int) []int {
+	if v == nil {
+		return []int{}
+	}
+	return v
 }
 
 // nonNilEnvironments keeps `environments` an array on the wire.
@@ -811,6 +878,22 @@ type backupRestoreResponse struct {
 	// rebuilt (architecture or missing layers) or skipped, with the reason
 	// and the settings not carried over for safety. Always an array.
 	Environments []backup.EnvironmentOutcome `json:"environments"`
+	// UsersCreated counts bundle users this restore created here, each an
+	// identity that can now sign in; InstanceRolesDropped those whose bundle
+	// row carried an instance role that a workspace or crew bundle never
+	// grants, so it was written empty. Zero on a dry run.
+	UsersCreated         int `json:"users_created"`
+	InstanceRolesDropped int `json:"instance_roles_dropped"`
+	// RevokedRowsKept counts, per table, bundle rows not landed because the
+	// target holds a revoked row with the same id: what was revoked here
+	// stays revoked. null on a dry run and when nothing was kept back.
+	RevokedRowsKept map[string]int `json:"revoked_rows_kept"`
+	// EnvironmentRebuilds names restored crews whose recorded environment
+	// image neither the bundle nor the target has; they rebuild it on their
+	// next start. MigrationReplays lists the file migrations re-applied to
+	// the restored workspaces because the bundle predates them. Always arrays.
+	EnvironmentRebuilds []string `json:"environment_rebuilds"`
+	MigrationReplays    []int    `json:"migration_replays"`
 	// Result is ok | partial | failed (backup.ClassifyRestore): partial when
 	// the report names anything skipped, missing or lowered. ReportID is the
 	// restore_reports row this restore was recorded as ("" if the record
