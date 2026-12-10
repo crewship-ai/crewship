@@ -228,6 +228,8 @@ func TestOAuthRefresh_OnlyDefinitiveRejectionExpires(t *testing.T) {
 		{"refused client", 401, `{"error":"invalid_client"}`, "EXPIRED"},
 		{"dead grant on a 403", 403, `{"error":"invalid_grant"}`, "EXPIRED"},
 		{"rejection sent as 200", 200, `{"error":"bad_refresh_token"}`, "EXPIRED"},
+		{"wrong client sent as 200", 200, `{"error":"incorrect_client_credentials"}`, "EXPIRED"},
+		{"outage sent as 200", 200, `{"ok":false,"error":"internal_error"}`, "ACTIVE"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			rig := newOAuthRaceRig(t)

@@ -421,16 +421,16 @@ func classifyOAuthRefreshFailure(status int, body []byte) error {
 		return errors.New(msg + ": " + answer.Error)
 	case "invalid_grant", "invalid_client", "unauthorized_client", "unsupported_grant_type",
 		// Not in RFC 6749; sent by providers that answer a rejection with 200.
-		"bad_refresh_token", "invalid_refresh_token":
+		"bad_refresh_token", "invalid_refresh_token", "incorrect_client_credentials",
+		"invalid_client_id", "bad_client_secret", "token_revoked", "token_expired":
 		return &oauthRefreshRejectedError{msg + ": " + answer.Error}
 	}
-	// RFC 6749 section 5.2 answers a refused grant with 400 or 401; some
-	// providers send 200 with an error code of their own. 410 says the endpoint
-	// is gone for good. Anything else, such as a proxy's 403 or a 404 during a
-	// deployment, is not a verdict on the token.
+	// RFC 6749 section 5.2 answers a refused grant with 400 or 401. 410 says the
+	// endpoint is gone for good. Anything else is not a verdict on the token: a
+	// proxy's 403, a 404 during a deployment, or an unknown code sent with 200,
+	// which is also how some providers report their own outage.
 	switch {
-	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status == http.StatusGone,
-		status == http.StatusOK && answer.Error != "":
+	case status == http.StatusBadRequest, status == http.StatusUnauthorized, status == http.StatusGone:
 		return &oauthRefreshRejectedError{msg}
 	}
 	return errors.New(msg)
