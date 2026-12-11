@@ -398,3 +398,57 @@ func TestHandleChatMessage_ServerFullAfterSaveKeepsNotRunAsServerCapacity(t *tes
 		t.Fatalf("error event metadata = %#v, want the server_capacity code and the kept message", meta)
 	}
 }
+
+// A turn that won its agent ends its mailbox wait (ClearAgentWait) before it
+// takes the ledger place. A prune in that window must keep the chat's
+// starting wait, or background work takes the place and BeginHostChat
+// refuses the turn.
+func TestLedgerAdmission_PruneKeepsWaitOfChatWhoseTurnIsStarting(t *testing.T) {
+	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	ledger := &fakeLedger{}
+	b.SetChatLedger(ledger)
+	if b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("closed ledger admitted")
+	}
+	ledger.open.Store(true)
+	if !b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("open ledger refused")
+	}
+	// The turn holds the chat's run slot; the queue no longer lists the chat
+	// as waiting for the agent (nothing queued for it).
+	if !b.tryMarkRunStart(queueChat) {
+		t.Fatal("chat slot taken")
+	}
+	if waits, err := store.WaitsForAgent(ctx, queueChat, "agent-1"); err != nil || waits {
+		t.Fatalf("WaitsForAgent = %v %v, want false", waits, err)
+	}
+	b.pruneLedgerWaits(ctx)
+	if _, forAgent := b.ChatsStarting("agent-1"); !forAgent {
+		t.Fatal("prune dropped the starting wait of a chat whose turn is in flight")
+	}
+	b.markRunEnd(queueChat)
+	b.pruneLedgerWaits(ctx)
+	if agents, forAgent := b.ChatsWaiting("agent-1"); agents != 0 || forAgent {
+		t.Fatalf("ChatsWaiting after the turn ended = %d %v, want none", agents, forAgent)
+	}
+}
+
+// A wait noted again after prune read the queue is not dropped by that
+// prune's stale answer.
+func TestLedgerAdmission_PruneKeepsWaitRecreatedAfterItsRead(t *testing.T) {
+	b, _, _, _, _ := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	b.SetChatLedger(&fakeLedger{})
+	if b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("closed ledger admitted")
+	}
+	snap := b.ledgerWaitSnapshot()
+	if b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("closed ledger admitted")
+	}
+	b.forgetLedgerWaits(snap)
+	if _, forAgent := b.ChatsWaiting("agent-1"); !forAgent {
+		t.Fatal("a stale prune dropped a wait noted after its read")
+	}
+}

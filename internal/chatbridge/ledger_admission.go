@@ -48,14 +48,18 @@ type ledgerGate struct {
 	mu      sync.Mutex
 	ledger  ChatLedger
 	waiting map[string]map[string]ledgerWait
+	seq     uint64 // last ledgerWait.seq handed out
 }
 
 // ledgerWait is one waiting chat. server: it waits for a server or crew
 // place, not only for its own agent. starting: its last probe answered open
-// and its turn has not yet taken the place.
+// and its turn has not yet taken the place. seq changes each time the wait
+// is noted, so a prune that read the queue before a newer refusal does not
+// drop that newer wait.
 type ledgerWait struct {
 	server   bool
 	starting bool
+	seq      uint64
 }
 
 // SetChatLedger wires the ledger admission check (call at startup).
@@ -116,7 +120,8 @@ func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string) (a
 		if b.ledger.waiting[agentID] == nil {
 			b.ledger.waiting[agentID] = map[string]ledgerWait{}
 		}
-		b.ledger.waiting[agentID][chatID] = ledgerWait{server: !got.AgentBusy}
+		b.ledger.seq++
+		b.ledger.waiting[agentID][chatID] = ledgerWait{server: !got.AgentBusy, seq: b.ledger.seq}
 	} else if w, ok := b.ledger.waiting[agentID][chatID]; ok {
 		w.starting = false
 		b.ledger.waiting[agentID][chatID] = w
@@ -148,34 +153,61 @@ func (b *Bridge) forgetLedgerWaitLocked(agentID, chatID string) {
 // The mailbox is durable (chatqueue agent_id), so this reads the queue, and
 // it runs off the ledger's hot paths: on the waker's goroutine and on each
 // sweep, never inside a claim. An unreadable queue keeps the chat counted.
+//
+// A chat whose turn is in flight is kept: a turn that won its agent ends
+// its mailbox wait (ClearAgentWait) before BeginHostChat takes the ledger
+// place, and its wait must hold the place until then. ledgerTurnStarted
+// drops it when the turn takes the place or ends.
 func (b *Bridge) pruneLedgerWaits(ctx context.Context) {
-	type pair struct{ agentID, chatID string }
-	b.ledger.mu.Lock()
-	var pairs []pair
-	for agentID, chats := range b.ledger.waiting {
-		for chatID := range chats {
-			pairs = append(pairs, pair{agentID, chatID})
-		}
-	}
-	b.ledger.mu.Unlock()
-	if len(pairs) == 0 {
+	snap := b.ledgerWaitSnapshot()
+	if len(snap) == 0 {
 		return
 	}
-	var gone []pair
+	var gone []ledgerWaitRef
 	if b.queue == nil {
-		gone = pairs
+		gone = snap
 	} else {
 		ctx, cancel := context.WithTimeout(ctx, ledgerProbeTimeout)
 		defer cancel()
-		for _, p := range pairs {
+		for _, p := range snap {
 			if waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID); err == nil && !waits {
 				gone = append(gone, p)
 			}
 		}
 	}
+	b.forgetLedgerWaits(gone)
+}
+
+// ledgerWaitRef names one noted wait as it was when read.
+type ledgerWaitRef struct {
+	agentID, chatID string
+	seq             uint64
+}
+
+func (b *Bridge) ledgerWaitSnapshot() []ledgerWaitRef {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
-	for _, p := range gone {
+	var refs []ledgerWaitRef
+	for agentID, chats := range b.ledger.waiting {
+		for chatID, w := range chats {
+			refs = append(refs, ledgerWaitRef{agentID, chatID, w.seq})
+		}
+	}
+	return refs
+}
+
+// forgetLedgerWaits drops the given waits unless one was noted again since
+// it was read, or its chat's turn has started meanwhile.
+func (b *Bridge) forgetLedgerWaits(refs []ledgerWaitRef) {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
+	for _, p := range refs {
+		if w, ok := b.ledger.waiting[p.agentID][p.chatID]; !ok || w.seq != p.seq {
+			continue
+		}
+		if b.runInFlight(p.chatID) {
+			continue
+		}
 		b.forgetLedgerWaitLocked(p.agentID, p.chatID)
 	}
 }
