@@ -616,6 +616,33 @@ class WorkflowContracts(unittest.TestCase):
                                             capture_output=True, text=True)
                     self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
 
+    def test_doctor_probes_accept_exit_1_only_with_a_matching_report(self):
+        # Exit 1 is doctor's FAIL code and also any other error, so a probe
+        # that accepted every exit 1 passed even when doctor stopped early.
+        def report(statuses, failed=None):
+            checks = [{'name': 'sidecar binary', 'status': 'PASS', 'detail': ''}]
+            checks += [{'name': f'check {i}', 'status': s, 'detail': ''} for i, s in enumerate(statuses)]
+            if failed is None:
+                failed = statuses.count('FAIL')
+            return json.dumps({'checks': checks, 'failed': failed, 'warned': statuses.count('WARN')})
+        cases = [(1, report(['FAIL', 'WARN']), True), (0, report(['WARN', 'INFO']), True),
+                 (1, '', False), (1, report(['WARN'])[:40], False), (1, report(['WARN']), False),
+                 (0, report(['FAIL']), False), (1, report(['FAIL'], failed=2), False),
+                 (2, report(['FAIL']), False), (1, json.dumps({'checks': [], 'failed': 1}), False),
+                 (1, json.dumps({'checks': [{'name': 'x', 'status': 'BROKEN'}], 'failed': 1}), False)]
+        for workflow in ('smoke-test.yml', 'nightly-smoke.yml'):
+            step = self.step(self.job(self.text(workflow), 'binary'), 'Probe `crewship doctor --format json`')
+            script = textwrap.dedent(step.split('run: |\n', 1)[1])
+            for rc, out, valid in cases:
+                with self.subTest(workflow=workflow, rc=rc, out=out[:60]), tempfile.TemporaryDirectory() as temp:
+                    (Path(temp) / 'out.json').write_text(out)
+                    fake = Path(temp) / 'crewship'
+                    fake.write_text(f'#!/bin/sh\ncat "{temp}/out.json"\nexit {rc}\n')
+                    fake.chmod(0o755)
+                    env = dict(os.environ, RUNNER_TEMP=temp)
+                    result = subprocess.run(['bash', '-c', script], cwd=temp, env=env, capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+
     def test_release_package_smoke_runs_its_bash_scripts_in_bash(self):
         # A container job defaults to sh, which is dash on Debian and refuses pipefail.
         job = self.job(self.text('smoke-test.yml'), 'packages')

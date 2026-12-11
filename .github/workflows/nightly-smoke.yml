@@ -244,17 +244,30 @@ jobs:
             exit 1
           fi
 
-      - name: Probe `crewship doctor --no-color`
+      - name: Probe `crewship doctor --format json`
         # Proves doctor runs to the end on a fresh runner. doctor exits 1 when
         # any check FAILs (WARN/INFO stay 0), and a fresh runner with no
-        # server or data dir can FAIL some checks, so exit 1 is accepted;
-        # any other non-zero code (a crash, a panic) fails the step.
+        # server or data dir can FAIL some checks, so exit 1 is accepted with
+        # a complete report that names the FAIL; anything else fails the step.
         run: |
           set -euo pipefail
           rc=0
-          ./crewship doctor --no-color || rc=$?
+          ./crewship doctor --format json > "$RUNNER_TEMP/doctor.json" || rc=$?
+          cat "$RUNNER_TEMP/doctor.json"
           if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
             echo "::error::crewship doctor did not run to the end (exit $rc)"
+            exit 1
+          fi
+          # Exit 1 is also any other error, so it counts only with a complete
+          # report whose FAILs it matches: 1 exactly when a check FAILs.
+          if ! jq -e --argjson rc "$rc" '
+              (.checks | type == "array" and length > 0)
+              and all(.checks[]; (.name | type == "string" and length > 0)
+                                 and (.status | IN("PASS", "WARN", "FAIL", "INFO")))
+              and .failed == ([.checks[] | select(.status == "FAIL")] | length)
+              and (if $rc == 1 then .failed > 0 else .failed == 0 end)
+            ' "$RUNNER_TEMP/doctor.json" >/dev/null; then
+            echo "::error::crewship doctor exited $rc without a complete report that matches it"
             exit 1
           fi
 
