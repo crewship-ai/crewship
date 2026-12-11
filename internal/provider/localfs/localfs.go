@@ -12,6 +12,7 @@ import (
 	"sync"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/safepath"
 	"github.com/fsnotify/fsnotify"
 )
 
@@ -211,15 +212,15 @@ func (p *Provider) Read(_ context.Context, path string) (io.ReadCloser, error) {
 var ErrGuardedFile = errors.New("guarded file")
 
 // ReadGuarded opens the file at path like Read, then refuses it with
-// ErrGuardedFile when it is the same file as <dir>/<name> for any directory
-// <dir> directly inside the path's storage unit and any name in names.
+// ErrGuardedFile when it matches the identity of a protected name at an agent
+// root or a run's output directory.
 //
 // The comparison is by file identity (device and inode) of the descriptor
 // that was opened, so it holds whatever name reached the file: the guarded
 // name, a symbolic link, a hard link, or a link swapped in between the path
-// check and the open. A guarded name the server cannot stat is skipped; the
-// opened file could only be that file if the server could reach it.
-func (p *Provider) ReadGuarded(_ context.Context, path string, names []string) (io.ReadCloser, error) {
+// check and the open. A failure to inspect the protected directories or their
+// candidates stops the read.
+func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string) (io.ReadCloser, error) {
 	root, rel, err := p.openRoot(path, false)
 	if err != nil {
 		return nil, err
@@ -234,28 +235,27 @@ func (p *Provider) ReadGuarded(_ context.Context, path string, names []string) (
 		_ = f.Close()
 		return nil, fmt.Errorf("stat %s: %w", path, err)
 	}
-	dir, err := root.root.Open(".")
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("open storage unit: %w", err)
-	}
-	entries, err := dir.ReadDir(-1)
-	_ = dir.Close()
-	if err != nil {
-		_ = f.Close()
-		return nil, fmt.Errorf("list storage unit: %w", err)
-	}
-	for _, e := range entries {
-		if !e.IsDir() {
-			continue
-		}
+	ctx, cancel := context.WithTimeout(ctx, safepath.CrewConfigScanTimeout)
+	defer cancel()
+	open := func(name string) (*os.File, error) { return safepath.OpenCrewConfigDirectory(root.root, name) }
+	err = safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
 		for _, name := range names {
-			guarded, serr := root.root.Stat(filepath.Join(e.Name(), filepath.FromSlash(name)))
-			if serr == nil && os.SameFile(opened, guarded) {
-				_ = f.Close()
-				return nil, ErrGuardedFile
+			guarded, err := root.root.Stat(filepath.Join(dir, filepath.FromSlash(name)))
+			if safepath.MissingConfigCandidate(err) {
+				continue
+			}
+			if err != nil {
+				return err
+			}
+			if os.SameFile(opened, guarded) {
+				return ErrGuardedFile
 			}
 		}
+		return nil
+	})
+	if err != nil {
+		_ = f.Close()
+		return nil, err
 	}
 	return f, nil
 }

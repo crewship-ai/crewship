@@ -12,12 +12,16 @@ Every CLI adapter implements MCP (Model Context Protocol) differently. Crewship'
 
 | CLI | Config file | Top-level key | Env-var syntax | Bearer token field | Approve flag |
 |---|---|---|---|---|---|
-| Claude Code | `/crew/agents/<slug>/.mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
-| Codex | `/crew/agents/<slug>/.codex/config.toml` | `[mcp_servers.X]` | TOML literal | `bearer_token_env_var = "VAR"` | none |
-| Gemini | `/output/<slug>/.gemini/settings.json` | `mcpServers` | `${VAR}` or `$VAR` | (in `headers`) | none |
-| OpenCode | `/output/<slug>/opencode.json` | `mcp` | `{env:VAR}` | (in `headers`) | none |
-| Cursor | `/output/<slug>/.cursor/mcp.json` | `mcpServers` | `${env:VAR}` | (in `headers`) | `--approve-mcps` |
-| Factory Droid | `/output/<slug>/.factory/mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
+| Claude Code | `/crew/runs/<slug>/<run-id>/.mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
+| Codex | `/crew/runs/<slug>/<run-id>/.codex/config.toml` | `[mcp_servers.X]` | TOML literal | `bearer_token_env_var = "VAR"` | none |
+| Gemini | `/output/<slug>/runs/<run-id>/.gemini/settings.json` | `mcpServers` | `${VAR}` or `$VAR` | (in `headers`) | none |
+| OpenCode | `/output/<slug>/runs/<run-id>/opencode.json` | `mcp` | `{env:VAR}` | (in `headers`) | none |
+| Cursor | Disabled in headless mode | `mcpServers` | `${env:VAR}` | (in `headers`) | `--approve-mcps` |
+| Factory Droid | `/output/<slug>/runs/<run-id>/.factory/mcp.json` | `mcpServers` | `${VAR}` | (in `headers`) | none |
+
+Crewship protects generated configuration at the root of each run's output and at the older agent output root. A document such as `runs/<run-id>/docs/opencode.json` follows the usual file permissions. Run cleanup removes the temporary HOME and secrets directory. Configuration in retained output can outlive the run.
+
+If a download requires a container read and Crewship returns HTTP 409 because the sidecar is outdated, rebuild the crew with the updated runtime and retry.
 
 ## Schema differences
 
@@ -100,7 +104,7 @@ Cursor's `${env:VAR}` and Anthropic's `${VAR}` are NOT recognised by OpenCode. C
 
 ### 4. Codex config in `$HOME`, not project root
 
-Codex's project-scoped `.codex/config.toml` is only loaded for "trusted" projects, with trust established interactively. Headless invocations skip it. Crewship writes to `/crew/agents/<slug>/.codex/config.toml` (HOME) so Codex picks it up unconditionally.
+Codex's project-scoped `.codex/config.toml` is only loaded for "trusted" projects, with trust established interactively. Headless invocations skip it. Crewship writes to `/crew/runs/<slug>/<run-id>/.codex/config.toml` (HOME) so Codex picks it up unconditionally.
 
 ## Verifying MCP config
 

@@ -14,10 +14,10 @@ func TestReadCrewFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := os.Mkdir(filepath.Join(dir, "agent"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "agent", "runs", "run-fixture", "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{"agent/report.md": "report", "agent/config.json": "placeholder"} {
+	for name, data := range map[string]string{"agent/report.md": "report", "agent/config.json": "placeholder", "agent/runs/run-fixture/config.json": "fixture", "agent/runs/run-fixture/docs/config.json": "report"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -34,6 +34,9 @@ func TestReadCrewFile(t *testing.T) {
 	if err := os.Link(filepath.Join(dir, "agent", "config.json"), filepath.Join(dir, "agent", "shared-inode.json")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("runs/run-fixture/config.json", filepath.Join(dir, "agent/run-alias.json")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, body string
 		code       int
@@ -42,6 +45,9 @@ func TestReadCrewFile(t *testing.T) {
 		{name: "agent/latest.md", body: "report"},
 		{name: "agent/absolute.md", body: "report"},
 		{name: "agent/config.json", code: 5},
+		{name: "agent/runs/run-fixture/config.json", code: 5},
+		{name: "agent/run-alias.json", code: 5},
+		{name: "agent/runs/run-fixture/docs/config.json", body: "report"},
 		{name: "agent-alias/config.json", code: 5},
 		{name: "agent/shared-inode.json", code: 5},
 		{name: "agent/missing.md", code: 4},
@@ -53,5 +59,50 @@ func TestReadCrewFile(t *testing.T) {
 				t.Fatalf("code %d, body %q; want %d, %q", code, out.String(), tc.code, tc.body)
 			}
 		})
+	}
+}
+
+func TestReadCrewFileHistoricalConfigParentIsFile(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("agent/runs/prior", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"agent/report.md", "agent/runs/prior/.codex"} {
+		if err := root.WriteFile(name, []byte("ordinary"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	code := readCrewFile(root, dir, "agent/report.md", []string{".codex/auth.json"}, &out)
+	if code != 0 || out.String() != "ordinary" {
+		t.Fatalf("report: code %d, body %q", code, out.String())
+	}
+}
+
+func TestReadCrewFileUnresolvedConfigFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("agent/runs/prior", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("agent/report.md", []byte("ordinary"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink(".codex", "agent/runs/prior/.codex"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code := readCrewFile(root, dir, "agent/report.md", []string{".codex/auth.json"}, &out)
+	if code != 3 || out.Len() != 0 {
+		t.Fatalf("unresolved config: code %d, bytes %d", code, out.Len())
 	}
 }

@@ -84,6 +84,9 @@ func TestCrewDoorHonoursProtectedAgentConfigDenial(t *testing.T) {
 		".codex/config.toml",
 	}
 
+	for _, name := range protectedRelPaths {
+		protectedRelPaths = append(protectedRelPaths, "runs/run-a/"+name)
+	}
 	for _, rel := range protectedRelPaths {
 		t.Run("crew door/"+rel, func(t *testing.T) {
 			fullPath := crewID + "/" + agentSlug + "/" + rel

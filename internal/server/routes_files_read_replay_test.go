@@ -239,3 +239,22 @@ func TestHandleFileDownload_MissingHostFileDoesNotReplay(t *testing.T) {
 		t.Errorf("spent %d container execs on an absent file", ctr.execs)
 	}
 }
+
+func TestHandleFileDownload_ProtectedOutputRequiresCurrentReader(t *testing.T) {
+	base, _ := localfs.New(t.TempDir())
+	const key = "crewX/fixture/report.txt"
+	stor := &permReadStorage{StorageProvider: base, failKey: key}
+	ctr := &replayContainer{mockContainer: &mockContainer{}, stdout: "unused fixture bytes", exitCode: 2}
+	s := newContainerFallbackServer(t, stor, ctr)
+	req := httptest.NewRequest("GET", "/crews/crewX/files/download?path="+key, nil)
+	req.SetPathValue("id", "crewX")
+	rec := httptest.NewRecorder()
+	s.ipcMux.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict || strings.Contains(rec.Body.String(), "unused fixture bytes") {
+		t.Fatalf("unsupported protected read protocol served content: %d %q", rec.Code, rec.Body.String())
+	}
+	const currentCommand = "--crew-file-read-v2"
+	if ctr.execs != 1 || len(ctr.gotCfg.Cmd) < 2 || ctr.gotCfg.Cmd[1] != currentCommand {
+		t.Fatalf("got %d calls with %v, want one %s call", ctr.execs, ctr.gotCfg.Cmd, currentCommand)
+	}
+}

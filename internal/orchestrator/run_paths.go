@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	"github.com/crewship-ai/crewship/internal/provider"
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // Per-run container paths — E0 §4 (docs/prd/WEBHOOKS-AGENT-PARALLELISM-MEMORY-1-0-2026-09-10.md).
@@ -101,7 +102,7 @@ func agentHomeDir(agentSlug, runID string) string {
 // (internal/api/proxy_attachments.go), so every uploaded file would have been
 // attributed to a run called "attachments". A reserved name costs one path
 // segment and removes the whole class.
-const ContainerRunOutputSegment = "runs"
+const ContainerRunOutputSegment = safepath.CrewRunOutputSegment
 
 // agentRunOutputDir is where THIS run's artifacts land:
 // /output/<slug>/runs/<runID>.
