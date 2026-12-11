@@ -3,6 +3,7 @@ package chatqueue
 import (
 	"context"
 	"errors"
+	"github.com/crewship-ai/crewship/internal/database"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -454,6 +455,20 @@ func TestMailboxSameMillisecondPreservesEnqueueOrder(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	var name, path string
+	var seq int
+	if err := s.db.QueryRow("PRAGMA database_list").Scan(&seq, &name, &path); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	reopened, err := database.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer reopened.Close()
+	s = NewStore(reopened.DB)
 	chats, err := s.MailboxChats(ctx, "agent", 2)
 	if err != nil || len(chats) != 2 || chats[0] != "other" {
 		t.Errorf("want insertion order [other chat], got %v %v", chats, err)
@@ -463,5 +478,20 @@ func TestMailboxSameMillisecondPreservesEnqueueOrder(t *testing.T) {
 		if err != nil || older != (id == "chat") {
 			t.Errorf("older than %s: %v %v", id, older, err)
 		}
+	}
+
+	first, ok, err := s.ClaimNext(ctx, "other")
+	if err != nil || !ok {
+		t.Fatalf("claim first: %v %v", ok, err)
+	}
+	if err := s.DeleteSaved(ctx, "other", first.ID, "saved-first"); err != nil {
+		t.Fatal(err)
+	}
+	chats, err = s.MailboxChats(ctx, "agent", 2)
+	if err != nil || len(chats) != 1 || chats[0] != "chat" {
+		t.Fatalf("remaining chats %v %v", chats, err)
+	}
+	if older, err := s.OlderChatWaits(ctx, "agent", "chat"); err != nil || older {
+		t.Fatalf("already released chat still ahead: %v %v", older, err)
 	}
 }

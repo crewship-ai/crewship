@@ -3,8 +3,11 @@
 package chatbridge
 
 import (
+	"bytes"
+	"context"
 	"database/sql/driver"
 	"errors"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -109,5 +112,144 @@ func TestMailboxEnqueueIncludesAgentAtInsert(t *testing.T) {
 	item, err := s.Get(t.Context(), "chat-d1", queued.ItemID)
 	if err != nil || item.AgentID != "agent-1" {
 		t.Fatalf("accepted row: %+v %v", item, err)
+	}
+}
+
+func TestQueuedRestartIsolatesUnreadableTranscript(t *testing.T) {
+	for _, bad := range []string{"chat-d1", "chat-d2"} {
+		t.Run(bad, func(t *testing.T) {
+			ctx := t.Context()
+			f := newDedupeFixture(t)
+			ctr := &countingFailContainer{}
+			b, s := f.bridge(ctr)
+			ids := map[string]string{}
+			for _, chat := range []string{"chat-d1", "chat-d2"} {
+				it, _, err := s.EnqueueItem(ctx, chatqueue.NewItem{ChatID: chat, UserID: "user-1", Content: "saved", ClientMessageID: "client"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok, err := s.ClaimNext(ctx, chat); err != nil || !ok {
+					t.Fatalf("claim: %v %v", ok, err)
+				}
+				ids[chat] = it.ID
+				if err := f.conv.Append(ctx, chat, conversation.Message{ID: queuedMessageID(it.ID), Role: conversation.RoleUser, AuthorUserID: "user-1", Content: "saved"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.conv.SyncSession(ctx, chat); err != nil {
+					t.Fatal(err)
+				}
+			}
+			good := "chat-d1"
+			if good == bad {
+				good = "chat-d2"
+			}
+			if _, _, err := s.ReserveSend(ctx, good, "user-1", "unwritten"); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.AddWait(ctx, chatqueue.Wait{ChatID: good, MessageID: "waiting", UserID: "user-1", AgentID: "agent-1", Provider: "provider"}); err != nil {
+				t.Fatal(err)
+			}
+			if ok, err := s.ClaimWait(ctx, good, "waiting"); err != nil || !ok {
+				t.Fatalf("claim wait %v %v", ok, err)
+			}
+			path := filepath.Join(f.dir, "conversations", bad+".jsonl")
+			if err := os.Rename(path, path+".saved"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Mkdir(path, 0700); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.RecoverQueueAfterRestart(ctx); err == nil {
+				t.Fatal("unreadable transcript reported as recovered")
+			}
+			if _, err := s.Get(ctx, good, ids[good]); !errors.Is(err, chatqueue.ErrNotFound) {
+				t.Fatalf("healthy queue item: %v", err)
+			}
+			if _, found, err := s.AcceptedSend(ctx, good, "user-1", "unwritten"); err != nil || found {
+				t.Fatalf("pending reservation: found %v err %v", found, err)
+			}
+			waits, err := s.WaitingWaits(ctx, 10)
+			if err != nil || len(waits) != 1 || waits[0].ChatID != good {
+				t.Fatalf("credential wait not recovered: %+v %v", waits, err)
+			}
+			if _, ok, err := s.ClaimNext(ctx, bad); err != nil || ok {
+				t.Fatalf("unsafe claim: %v %v", ok, err)
+			}
+			if _, err := s.Promote(ctx, bad, ids[bad], "user-1"); !errors.Is(err, chatqueue.ErrNotFound) {
+				t.Fatalf("unsafe manual replay: %v", err)
+			}
+			if err := os.Remove(path); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.Rename(path+".saved", path); err != nil {
+				t.Fatal(err)
+			}
+			if err := b.RecoverQueueAfterRestart(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for chat, id := range ids {
+				rows, err := s.List(ctx, chat)
+				if err != nil || len(rows) != 0 {
+					t.Fatalf("%s queue %+v %v", chat, rows, err)
+				}
+				turns := userTurnIDs(f.conv, chat)
+				if len(turns) != 1 || turns[0] != queuedMessageID(id) {
+					t.Fatalf("%s turns %+v", chat, turns)
+				}
+			}
+			if ctr.starts.Load() != 0 {
+				t.Fatalf("unexpected runtime starts: %d", ctr.starts.Load())
+			}
+		})
+	}
+}
+
+type cancelMirrorWrite struct{ cancel context.CancelFunc }
+
+func (w cancelMirrorWrite) Write(p []byte) (int, error) {
+	if bytes.Contains(p, []byte("conversation search mirror write failed")) {
+		w.cancel()
+	}
+	return len(p), nil
+}
+
+func TestQueuedAppendSyncFailureCannotReplay(t *testing.T) {
+	f := newDedupeFixture(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	defer cancel()
+	// The mirror runs after the real JSONL append and before its fsync.
+	f.conv = conversation.NewStore(f.dir, slog.New(slog.NewTextHandler(cancelMirrorWrite{cancel}, nil)), conversation.WithDB(f.db.DB))
+	if _, err := f.db.Exec("CREATE TRIGGER stop_mirror BEFORE INSERT ON conversation_messages BEGIN SELECT RAISE(ABORT,'test mirror failure'); END"); err != nil {
+		t.Fatal(err)
+	}
+	ctr := &countingFailContainer{}
+	b, s := f.bridge(ctr)
+	it, _, err := s.EnqueueItem(ctx, chatqueue.NewItem{ChatID: "chat-d1", UserID: "user-1", Content: "sync failure", ClientMessageID: "client"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := s.ClaimNext(ctx, it.ChatID); err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	err = b.HandleChatMessage(ctx, it.UserID, it.ChatID, it.Content, func(ws.ChatEvent) {}, ws.ChatMessageOption{QueuedItemID: it.ID})
+	if !errors.Is(err, errQueuedAppendUnsettled) {
+		t.Fatalf("ambiguous append allowed normal queue release: %v", err)
+	}
+	if _, err := s.Promote(t.Context(), it.ChatID, it.ID, it.UserID); !errors.Is(err, chatqueue.ErrNotFound) {
+		t.Fatalf("unsafe manual retry %v", err)
+	}
+	if _, err := f.db.Exec("DROP TRIGGER stop_mirror"); err != nil {
+		t.Fatal(err)
+	}
+	if err := b.RecoverQueueAfterRestart(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	rows, err := s.List(t.Context(), it.ChatID)
+	if err != nil || len(rows) != 0 {
+		t.Fatalf("queue %+v %v", rows, err)
+	}
+	turns := userTurnIDs(f.conv, it.ChatID)
+	if len(turns) != 1 || turns[0] != queuedMessageID(it.ID) || ctr.starts.Load() != 0 {
+		t.Fatalf("turns %v starts %d", turns, ctr.starts.Load())
 	}
 }
