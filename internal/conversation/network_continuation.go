@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"time"
 
@@ -93,8 +94,14 @@ func (s *Store) savedNetworkContinuation(ctx context.Context, session, id string
 		return Message{}, false, err
 	}
 	defer f.Close()
+	// A parseable final object without its newline is still a partial write.
+	// Accept the stable ID only from a complete snapshot of this descriptor.
+	size, err := completeJSONLSize(f)
+	if err != nil {
+		return Message{}, false, err
+	}
 	key, _ := json.Marshal(id)
-	scanner := newMessageScanner(f)
+	scanner := newMessageScanner(io.NewSectionReader(f, 0, size))
 	for scanner.Scan() {
 		if err := ctx.Err(); err != nil {
 			return Message{}, false, err
