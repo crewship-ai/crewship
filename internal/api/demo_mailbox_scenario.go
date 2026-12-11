@@ -188,6 +188,13 @@ func (r *Router) demoChatMailbox(ctx context.Context, ownerID string) (string, b
 				ChatID: chatID, UserID: author, Content: m.text, Authority: authority,
 				ClientMessageID: fmt.Sprintf("demo-mailbox-%s-%d", c.key, j+1),
 			})
+			var accepted *chatqueue.AlreadyAcceptedError
+			if errors.As(err, &accepted) {
+				// An earlier run queued this message and it has run (or was
+				// removed) since: the send is accepted once (safe retry), so
+				// a re-run does not queue it again.
+				continue
+			}
 			if err != nil {
 				return "", false, fmt.Errorf("demo mailbox queue %s: %w", c.key, err)
 			}

@@ -276,6 +276,7 @@ type chatStartResult struct {
 	State       string           `json:"state" yaml:"state"`
 	ItemID      string           `json:"item_id,omitempty" yaml:"item_id,omitempty"`
 	Replayed    bool             `json:"replayed" yaml:"replayed"`
+	Duplicate   bool             `json:"duplicate,omitempty" yaml:"duplicate,omitempty"`
 	Attachments []map[string]any `json:"attachments" yaml:"attachments"`
 }
 
@@ -378,6 +379,11 @@ Examples:
 		f := newFormatter()
 		if !f.RoutesToHuman() {
 			return f.Machine(out)
+		}
+		if out.Duplicate {
+			cli.PrintSuccess(fmt.Sprintf("Chat %s: this message was already sent with this request id (%s); nothing ran again.", out.ChatID, out.State))
+			fmt.Fprintln(os.Stderr, "request id: "+requestID)
+			return nil
 		}
 		switch out.State {
 		case "sent", "sending":

@@ -8,7 +8,7 @@
 
 ## 1. Stav jednou větou
 
-Varianta A je implementovaná a oponentura ji schválila jako směr: více lidí může zadávat práci jednomu agentovi a agent ji vyřizuje postupně z trvalé fronty napříč chaty (`queue_if_busy`). **PR #5850 ale ještě není připravený ke sloučení.** CI je červená, deduplikace po převzetí zprávy chybí a garance zápisu paměti je v kódu slabší, než tvrdí popis.
+Varianta A je implementovaná a oponentura ji schválila jako směr: více lidí může zadávat práci jednomu agentovi a agent ji vyřizuje postupně z trvalé fronty napříč chaty (`queue_if_busy`). **PR #5850 ale ještě není připravený ke sloučení.** CI je červená, deduplikace po převzetí zprávy je hotová jen ve větvi `agent/dev4/pz-dedupe` a garance zápisu paměti je v kódu slabší, než tvrdí popis.
 
 ## 2. Rozhodnutí (platí)
 
@@ -29,7 +29,7 @@ Varianta A je implementovaná a oponentura ji schválila jako směr: více lidí
 - Probuzení: `WakeAgentMailbox(agentID)` po konci běhu, sweep každých 30 s jako pojistka (`StartCredentialWaitSweeper`), sonda přijetí ledgeru, `ClearAgentWait`.
 - Práce na pozadí ustupuje čekajícím chatům, po 60 s má přednost (aging).
 - Odmítnutí `server_capacity` (globální `max_concurrent_runs`) a `chat_session_busy`.
-- `client_message_id`: deduplikace jen dokud položka čeká ve frontě (§5.2).
+- `client_message_id`: trvalé potvrzení přijetí per chat, odesílatel a ID (7 dní), přežije převzetí, běh i restart (§5.2, větev `agent/dev4/pz-dedupe`).
 - Událost `ws.MessageQueued`, `SubmitResult.Queued/QueuedItemID`, `held_reason` ve webu a CLI.
 - CLI: `crewship chat queue list | remove | send-now`.
 - Migrace `20261210232124_chat_start_queued_item.sql` a `20261210232205_chat_queue_agent_mailbox.sql` jsou aditivní.
@@ -80,15 +80,22 @@ Běh [48709430524](https://github.com/crewship-ai/crewship/actions/runs/48709430
 | CI Inventory Guard / inventory | „control changes require a separate administrator dispatch“. V diffu nejsou soubory `.github/`, ani zjevné řídicí soubory. | **nezjištěno** | Stáhnout artefakt `ci-inventory-48709424546-1` a zjistit, který soubor guard považuje za řídicí. Případně požádat správce o dispatch. |
 | (šum) | `pnpm install` přes 8 minut, stahování prohlížeče | infrastruktura | znovu spustit |
 
-### 5.2 Deduplikace po převzetí zprávy (bezpečné opakování)
+### 5.2 Deduplikace po převzetí zprávy (bezpečné opakování) — hotovo ve větvi `agent/dev4/pz-dedupe`
 
-**Problém (oponentura, potvrzeno):** Deduplikace podle `client_message_id` drží jen, dokud řádek čeká ve frontě. Když klient ztratí potvrzení a zopakuje odeslání až po vyzvednutí položky, stejné `client_message_id` spustí druhý tah. Ten může zopakovat nástroje s vedlejšími efekty. Kontrakt přitom požaduje bezpečné opakování.
+**Problém (oponentura, potvrzeno):** Deduplikace podle `client_message_id` držela jen, dokud řádek čekal ve frontě. Opakované odeslání po vyzvednutí položky (nebo po přímém tahu) spustilo druhý tah a mohlo zopakovat nástroje s vedlejšími efekty.
 
-**Návrh:**
-- Trvalé potvrzení přijetí: tabulka (nebo sloupec s unikátním indexem) `(chat_id, sender_user_id, client_message_id)`, záznam přežije převzetí, spuštění i smazání položky fronty a má retenci (např. 7 dní).
-- Opakované odeslání vrátí původní výsledek (`queued_item_id` / `message_id`, stav „already accepted“) a nespustí nic.
-- Testy: opakování před převzetím, po převzetí, během běhu, po dokončení, po restartu. Současně: dva souběžné sendy se stejným ID, právě jeden projde.
-- Web: při reconnectu použít stejné `client_message_id`, odpověď „already accepted“ zobrazit jako úspěch.
+**Řešení:**
+- Tabulka `chat_send_acceptances` (migrace `20261211121942_chat_send_acceptances.sql`), primární klíč `(chat_id, user_id, client_message_id)`, stav `pending | accepted`, `queued_item_id`, `message_id`. Kaskáda se smazáním chatu, bez FK na `users` (mazání řeší GDPR erase, klíč `chat_send_acceptances_removed`). Záloha: `IntentExcludeRuntime`.
+- Odeslání s ID si nejdřív vezme rezervaci (`pending`, `ReserveSend`). Socket a `SubmitChatMessage` ji berou před kontrolou fronty a před zámkem osoby, bridge pro ostatní volající. Rezervace se stane přijetím ve stejné transakci jako vložení do fronty (`EnqueueItem` s `Reservation`), nebo těsně před uložením lidského tahu u přímého běhu (`AcceptReservedSend`, pád mezi tím znamená „přijato“, ne dvojí běh). Odmítnutí bez uložení rezervaci uvolní. Restart maže jen `pending` (`RecoverQueueAfterRestart`).
+- Když se položka fronty uloží do přepisu, `DeleteSaved` v jedné transakci smaže řádek fronty a zapíše `message_id` do přijetí.
+- Opakování vrátí `*ws.MessageAlreadyAccepted`: socket `message_accepted` (`duplicate: true`, `status` `saved | removed`, `message_id`, `item_id`), nebo `message_queued` s `duplicate: true`, dokud originál čeká. `POST …/chats/start` odpoví originálem s `duplicate: true` (`200 sent`, `202 queued`, `409 queued_removed`, `409 in_progress`). CLI `crewship run --chat X --client-message-id ID` skončí s „already accepted“ a kódem 0.
+- Souběh: druhá kopie čeká v procesu na vyřízení rezervace první (nejvýš 30 s, pak `ErrSendInProgress`) a dostane duplicitní odpověď. Stejné ID jiného odesílatele nebo v jiném chatu se nededuplikuje; unikátní index fronty je nově `(chat_id, user_id, client_message_id)`.
+- Retence 7 dní v hodinovém průchodu `StartChatStartRetention`; záznam, jehož položka ještě čeká ve frontě, zůstává.
+- Web: ID zprávy se drží přes reconnect (`createClientMessageIds`), `message_accepted` i duplicitní `message_queued` se berou jako úspěch.
+
+**Testy:** `internal/chatqueue/acceptances_test.go` (před převzetím, po převzetí, po uložení, po odebrání, rezervace, souběh, jiný odesílatel, znovu otevřená databáze, retence), `internal/chatbridge/send_dedupe_test.go` (přímý tah po dokončení, během běhu, fronta po převzetí a po dokončení, restart, souběžné kopie přímo i do fronty, jiný uživatel, odmítnutí uvolní ID), `internal/ws/send_dedupe_test.go`, `internal/api/chat_start_test.go` (`DuplicateClientMessageID`), `internal/database/migrate_chat_send_acceptances_test.go`, CLI `cmd/crewship/run_queue_test.go`, web `hooks/__tests__/use-chat.message-queued.test.ts`.
+
+**Zbývá:** ověření přes `crew-client-test` a v Playwright; druhá kopie mimo tento proces (více serverů nad jednou databází) by na `pending` rezervaci čekala jen dotazováním, což jedna instalace nepotřebuje.
 
 ### 5.3 Okno v garanci zápisu paměti (T-F07)
 
@@ -125,7 +132,7 @@ PR tedy může tvrdit „memory writes through Crewship are fenced at publicatio
 - Web nezobrazuje text důvodu `chat_session_busy`.
 - Po restartu se nedostupný resolver zkouší znovu každých 5 s bez horní meze (`resolverRetryDelay`, `resolverUnreachable` v `internal/chatbridge/chat_queue.go`). Přidat backoff nebo limit a po něm pozastavit s důvodem.
 - Boot wake (`wakeWaitingMailboxes`) pořád běží dřív, než HTTP server naslouchá. Oprava `584c88a1f` to toleruje, nepřesouvá to. Čistší je navázat na hook připravenosti serveru, pokud vznikne.
-- Demo: při opakovaném spuštění scénáře se `demo-mailbox-paul-1` zařadí za pozastavený `paul-2`, takže se pořadí obrátí.
+- Demo: při opakovaném spuštění scénáře se `demo-mailbox-paul-1` zařadí za pozastavený `paul-2`, takže se pořadí obrátí. Po §5.2 se zprávy, které už proběhly, při opakovaném spuštění znovu nezařadí (přijetí podle `client_message_id` platí 7 dní); obrácené pořadí zůstává jen pro položky ještě ve frontě.
 - Vlastník a admin vidí frontu cizího soukromého chatu. Je to záměr a stejné pravidlo platí pro přepis (`internal/chataudience/audience.go:40-41`), branch ho nemění. Chybí ale dokumentace v `docs/security/rbac.mdx` a auditní záznam u čtení běžného soukromého chatu vlastníkem. To je samostatné téma mimo PR.
 - Opravit `crew-ci package-dev4` pro Python 3.9 na Macu (`extractall(filter="data")` až od 3.12 / backportů). Patří do infrastruktury.
 
@@ -148,8 +155,8 @@ Profil 1+1 na `CODEX_CLI` (brána: reálné T06/T07), fork jako životní cyklus
 
 1. Pracovat ve worktree `~/Development/Crewship/dev4/worktrees/crewship/par-integration` (větev `agent/dev4/par-integration`). Stash „fix-agent-wip“ ignorovat. Nic nepřepisovat, žádný force-push. Po případném rebase použít novou větev `agent/dev4/par-integration-2` a nový PR.
 2. §5.1: lint a registr PRD požadavků (rychlé), potom rozlišit test férovosti, potom kontrakt `queue_if_busy` pro Playwright, potom inventory guard.
-3. §5.3: hotovo na `agent/dev4/pz-memory-window` (paměť). Převzít do integrační větve. Transkript JSONL zůstává otevřený.
-4. §5.2: trvalé potvrzení přijetí + migrace + testy + web.
+3. §5.3: hotovo (`agent/dev4/pz-memory-window`, sloučeno). Transkript JSONL zůstává otevřený.
+4. §5.2: hotovo (`agent/dev4/pz-dedupe`, sloučeno).
 5. Push na `backup` i `origin`, počkat na zelenou CI. Na Macu jen cílené testy, nejvýš jedna těžká úloha (`go test ./...` ne).
 6. Nový balíček (`crew-ci package-dev4`, ověření ručně kvůli §5.4) a předat operátorovi plné SHA, cestu a seznam z §7.
 7. `crew-client-test` přes M6-2, nezávislé review, teprve potom „ready“.

@@ -1833,7 +1833,15 @@ the chat socket: the send runs with the person's authority, not the token's scop
 (`true` or `false`), optional `queue_if_busy` (`true` or `false`), optional
 `metadata` (a JSON object, validated like a socket send's) and zero or more
 `file` fields; or a JSON object with `client_request_id`, `content`, `send`,
-`queue_if_busy` and `metadata` when there are no files.
+`queue_if_busy`, `client_message_id` and `metadata` when there are no files.
+
+`client_message_id` (1–128 ASCII letters, digits or `.` `_` `:` `-`; the key
+itself when omitted) is the message's own id, as on the socket. The server
+accepts it at most once per chat and sender and remembers it for seven days:
+a repeat whose send was already accepted answers the original with
+`"duplicate": true` (`200 sent` with its `message_id`, `202 queued` with its
+`item_id`, or `409 queued_removed`) and sends nothing; one whose original is
+still being admitted answers `409 in_progress`.
 
 `queue_if_busy: true` is for a client that can show a queued message (the Chat
 v5 page sends it). When the agent is busy with another run, the message is not
@@ -1848,7 +1856,8 @@ refused with `429 server_capacity` instead, or, when the message was kept,
 answered `not_run` with a transcript note that names the full server. With
 `queue_if_busy: true` such a message is queued like one for a busy agent.
 
-**Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "attachments" }`.
+**Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "duplicate", "attachments" }`
+(`duplicate` only when true).
 `state` is `prepared` (chat and files ready, no message), `sent`, `not_run`
 (saved, but the agent was busy), `queued` (waiting in the chat's queue as
 `item_id`; only with `queue_if_busy`) or `sending` (still being saved; repeat

@@ -120,6 +120,31 @@ were waiting for:
 Runs that were in progress at the restart are reported as interrupted; see
 `crewship chat state <chat-id>`.
 
+## Sending the same message again
+
+A connection can drop after you press Send and before the answer arrives.
+The web chat then sends the message again when it reconnects, under the same
+message id (`client_message_id`), and the server never runs it twice:
+
+- if the first copy was already accepted (queued, running, answered, or kept
+  as not run), the repeat starts nothing and the chat shows the first copy;
+- if the first copy is still being admitted, the repeat waits for it and is
+  answered the same way;
+- if the first copy was refused before anything was saved (for example the
+  agent was busy and the message could not be queued), the repeat is sent as
+  usual.
+
+This holds also after the message ran, after it left the queue and after a
+server restart. The server remembers each id for seven days, per chat and per
+person: another person who happens to use the same id sends their own
+message. A message that you removed from the queue stays removed; send it as
+a new message to run it.
+
+Clients other than the web chat get the same protection by sending their own
+`client_message_id`: the socket ([Safe retry](/api-reference/websocket#safe-retry-of-a-send)),
+`POST /api/v1/agents/{id}/chats/start` (`duplicate: true` in the answer), and
+`crewship run --chat <id> --client-message-id <id>`.
+
 ## Group chats
 
 In a group chat several people share one conversation with the agent:
@@ -216,6 +241,13 @@ the busy answer (`run` and `ask` exit non-zero; `chat start` reports the
 message as saved but not run, or `409 agent_busy`). Retry once the agent is
 free, pass `--queue-if-busy`, or send from the web chat to have the message
 queued. See [`crewship chat`](/cli/chat).
+
+To retry a send from a script without running it twice, give it your own id:
+
+```bash
+crewship run atlas --chat c_abc123 --client-message-id q3-report-1 "Summarise the Q3 loan book"
+# Run the same command again: "[already accepted] ... nothing ran again"
+```
 
 ## Related
 

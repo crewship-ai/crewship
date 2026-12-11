@@ -163,23 +163,31 @@ type NewItem struct {
 	MaxTurns    int
 	// Authority is the sender's chat authority receipt (JSON), or "".
 	Authority string
-	// ClientMessageID, when set, makes the enqueue idempotent: the chat's
-	// item that already carries this id is returned instead of a new one.
+	// ClientMessageID, when set, makes the enqueue idempotent for the chat
+	// and sender: the send is recorded as accepted (chat_send_acceptances) in
+	// the same transaction as the insert, and a send that repeats the id is
+	// answered from that record instead of queuing a second copy.
 	ClientMessageID string
+	// Reservation is the pending reservation the send already holds for
+	// ClientMessageID (ReserveSend). The insert turns it into the
+	// acceptance; ErrReservationLost when it is no longer pending.
+	Reservation string
 }
 
 // EnqueueItem appends n at the end of its chat's queue in state queued.
-// existed is true when n.ClientMessageID was already queued in the chat by
-// the same sender; that item is returned and nothing is added. The id of
-// another sender is refused with ErrInvalid.
+//
+// With a ClientMessageID the send is accepted at most once per chat and
+// sender. existed is true when the id is still queued in the chat: that
+// item is returned and nothing is added. When the id was accepted before but
+// its item is gone (claimed and saved, or removed), or another send holds it
+// pending, the error is *AlreadyAcceptedError with the record, and nothing is
+// added either.
 func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bool, err error) {
 	if n.ChatID == "" || n.UserID == "" || strings.TrimSpace(n.Content) == "" || len(n.Content) > MaxContentBytes || n.MaxTurns < 0 || len(n.ClientMessageID) > MaxClientMessageIDBytes {
 		return Item{}, false, ErrInvalid
 	}
-	if n.ClientMessageID != "" {
-		if it, found, err := s.byClientMessageID(ctx, n.ChatID, n.UserID, n.ClientMessageID); err != nil || found {
-			return it, found, err
-		}
+	if n.Reservation != "" && n.ClientMessageID == "" {
+		return Item{}, false, ErrInvalid
 	}
 	attachments := n.Attachments
 	if attachments == nil {
@@ -189,9 +197,39 @@ func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bo
 	if err != nil {
 		return Item{}, false, fmt.Errorf("encode attachments: %w", err)
 	}
-	id, err := insertQueuedItem(ctx, s.db, s.now(), n.ChatID, n.UserID, n.Content, string(rawAttachments), n.MaxTurns, n.Authority, n.ClientMessageID)
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return Item{}, false, fmt.Errorf("enqueue chat message: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	now := formatTime(s.now())
+	if n.ClientMessageID != "" && n.Reservation == "" {
+		// The insert is the uniqueness check, so of two concurrent sends
+		// with the same id exactly one is accepted.
+		res, err := tx.ExecContext(ctx, `INSERT INTO chat_send_acceptances
+			(chat_id, user_id, client_message_id, state, created_at, updated_at)
+			VALUES (?, ?, ?, 'accepted', ?, ?)
+			ON CONFLICT(chat_id, user_id, client_message_id) DO NOTHING`,
+			n.ChatID, n.UserID, n.ClientMessageID, now, now)
+		if err != nil {
+			return Item{}, false, fmt.Errorf("accept queued send: %w", err)
+		}
+		if affected, _ := res.RowsAffected(); affected != 1 {
+			a, found, err := readAcceptance(ctx, tx, n.ChatID, n.UserID, n.ClientMessageID)
+			_ = tx.Rollback()
+			if err != nil {
+				return Item{}, false, err
+			}
+			if !found {
+				return Item{}, false, fmt.Errorf("accept queued send: record vanished")
+			}
+			return s.answerAccepted(ctx, a)
+		}
+	}
+	id, err := insertQueuedItem(ctx, tx, s.now(), n.ChatID, n.UserID, n.Content, string(rawAttachments), n.MaxTurns, n.Authority, n.ClientMessageID)
 	if err != nil && n.ClientMessageID != "" && isUniqueViolation(err) {
-		// A concurrent enqueue of the same id won the insert.
+		// The id is still queued, but its acceptance expired: answer the item.
+		_ = tx.Rollback()
 		if it, found, ferr := s.byClientMessageID(ctx, n.ChatID, n.UserID, n.ClientMessageID); ferr != nil || found {
 			return it, found, ferr
 		}
@@ -199,14 +237,45 @@ func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bo
 	if err != nil {
 		return Item{}, false, err
 	}
+	if n.ClientMessageID != "" {
+		res, err := tx.ExecContext(ctx, `UPDATE chat_send_acceptances
+			SET state = 'accepted', queued_item_id = ?, updated_at = ?
+			WHERE chat_id = ? AND user_id = ? AND client_message_id = ?
+			  AND ((? = '' AND state = 'accepted' AND queued_item_id IS NULL) OR (? <> '' AND reservation = ? AND state = 'pending'))`,
+			id, now, n.ChatID, n.UserID, n.ClientMessageID, n.Reservation, n.Reservation, n.Reservation)
+		if err != nil {
+			return Item{}, false, fmt.Errorf("accept queued send: %w", err)
+		}
+		if affected, _ := res.RowsAffected(); affected != 1 {
+			return Item{}, false, ErrReservationLost
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return Item{}, false, fmt.Errorf("enqueue chat message: %w", err)
+	}
 	it, err = s.Get(ctx, n.ChatID, id)
 	return it, false, err
 }
 
+// answerAccepted answers a send whose id is already recorded: the item, when
+// it still waits in the queue, or the record itself.
+func (s *Store) answerAccepted(ctx context.Context, a Acceptance) (Item, bool, error) {
+	if a.State == AcceptanceAccepted && a.QueuedItemID != "" && a.MessageID == "" {
+		it, err := s.Get(ctx, a.ChatID, a.QueuedItemID)
+		if err == nil {
+			return it, true, nil
+		}
+		if !errors.Is(err, ErrNotFound) {
+			return Item{}, false, err
+		}
+	}
+	return Item{}, false, &AlreadyAcceptedError{Acceptance: a}
+}
+
 // ByClientMessageID finds the chat's item that a sender queued under its own
 // message id. found is false when no such item is in the queue (never
-// queued, already saved as a transcript message, or removed). An id queued
-// by another sender is refused with ErrInvalid.
+// queued, already saved as a transcript message, or removed). Another
+// sender's item with the same id is not this sender's.
 func (s *Store) ByClientMessageID(ctx context.Context, chatID, userID, clientMessageID string) (it Item, found bool, err error) {
 	if chatID == "" || userID == "" || clientMessageID == "" || len(clientMessageID) > MaxClientMessageIDBytes {
 		return Item{}, false, ErrInvalid
@@ -216,15 +285,12 @@ func (s *Store) ByClientMessageID(ctx context.Context, chatID, userID, clientMes
 
 // byClientMessageID finds the chat's item carrying a sender's message id.
 func (s *Store) byClientMessageID(ctx context.Context, chatID, userID, clientMessageID string) (Item, bool, error) {
-	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND client_message_id = ?`, chatID, clientMessageID))
+	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND user_id = ? AND client_message_id = ?`, chatID, userID, clientMessageID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Item{}, false, nil
 	}
 	if err != nil {
 		return Item{}, false, fmt.Errorf("find queued message by client id: %w", err)
-	}
-	if it.UserID != userID {
-		return Item{}, false, ErrInvalid
 	}
 	return it, true, nil
 }

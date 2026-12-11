@@ -67,6 +67,11 @@ type ChatMessageOption struct {
 	// mailbox can answer the retry with the item it already queued. Validated
 	// by validClientMessageID; "" when the client sent none.
 	ClientMessageID string `json:"-"`
+	// SendReservation is the pending reservation of ClientMessageID this
+	// send holds (SendReserver.ReserveSend), taken by the socket or the
+	// server send before the handler runs. Server-owned; "" when the
+	// handler reserves the id itself, or there is none.
+	SendReservation string `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int

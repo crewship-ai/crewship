@@ -136,6 +136,11 @@ func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 	if b.queue == nil {
 		return nil
 	}
+	// No send that was being admitted survives the restart, and none of
+	// them saved or queued anything: their client message ids are free.
+	if err := b.queue.ReleasePendingSends(ctx); err != nil {
+		return err
+	}
 	return b.queue.PauseAllAfterRestart(ctx)
 }
 
@@ -254,9 +259,11 @@ func (b *Bridge) EnqueueIfBusy(ctx context.Context, userID, chatID, content stri
 // new queue. If the run it waited for ended in the meantime, the queue
 // continues at once, through the agent's mailbox.
 //
-// A send that carries a client_message_id already queued in this chat by the
-// same person (a retry after a lost message_queued ack) answers that item
-// again: nothing is added, announced or started.
+// A send with a client_message_id is accepted at most once per chat and
+// sender (send_dedupe.go): the queue insert turns its reservation into the
+// durable acceptance in one transaction. A send that repeats an accepted id
+// gets *ws.MessageAlreadyAccepted as its error: nothing is added, announced
+// or started.
 func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, content string, opt ws.ChatMessageOption) (*ws.MessageQueued, error) {
 	if b.queue == nil {
 		return nil, errors.New("chat queue unavailable")
@@ -274,6 +281,7 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 		MaxTurns:        opt.MaxTurns,
 		Authority:       encodeAuthority(opt.HumanAuthority),
 		ClientMessageID: opt.ClientMessageID,
+		Reservation:     opt.SendReservation,
 	})
 	if errors.Is(err, chatqueue.ErrQueueFull) {
 		return nil, &queueRefusal{"The queue for this chat is full. Wait for the agent to answer, or remove a queued message."}
@@ -281,11 +289,21 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 	if errors.Is(err, chatqueue.ErrInvalid) {
 		return nil, &queueRefusal{"This message cannot be queued."}
 	}
+	var accepted *chatqueue.AlreadyAcceptedError
+	if errors.As(err, &accepted) {
+		if accepted.Acceptance.State != chatqueue.AcceptanceAccepted {
+			return nil, ws.ErrSendInProgress
+		}
+		return nil, b.alreadyAccepted(ctx, accepted.Acceptance)
+	}
 	if err != nil {
 		return nil, err
 	}
 	if existed {
-		return &ws.MessageQueued{ItemID: item.ID, Position: item.Position}, nil
+		return nil, &ws.MessageAlreadyAccepted{ClientMessageID: opt.ClientMessageID, QueuedItemID: item.ID, Position: item.Position, Status: ws.AcceptedStatusQueued}
+	}
+	if opt.SendReservation != "" {
+		b.settleSendWait(opt.SendReservation)
 	}
 	b.broadcastQueue(chatID)
 	if !b.runInFlight(chatID) {
@@ -296,36 +314,16 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 	return &ws.MessageQueued{ItemID: item.ID, Position: item.Position}, nil
 }
 
-// alreadyQueued answers a retried send whose client_message_id the person
-// already has in this chat's queue (the message_queued ack was lost, then the
-// client sent again). The retry must not run the message a second time, even
-// when the agent is free by now or the item waits paused: it gets the same
-// ack, and nothing is saved, announced or started. ok is false when the send
-// carries no id, is not a queue_if_busy send, or no such item is queued; an
-// item that already ran is in the transcript, not the queue.
-func (b *Bridge) alreadyQueued(ctx context.Context, userID, chatID string, opt ws.ChatMessageOption) (*ws.MessageQueued, bool) {
-	if b.queue == nil || opt.ClientMessageID == "" || !opt.QueueIfBusy || opt.QueuedItemID != "" || opt.Rerun != nil || opt.HumanResume {
-		return nil, false
-	}
-	item, found, err := b.queue.ByClientMessageID(ctx, chatID, userID, opt.ClientMessageID)
-	if err != nil || !found {
-		if err != nil && !errors.Is(err, chatqueue.ErrInvalid) {
-			b.logger.Warn("cannot look up queued message by client id", "chat_id", chatID, "error", err)
-		}
-		return nil, false
-	}
-	return &ws.MessageQueued{ItemID: item.ID, Position: item.Position}, true
-}
-
 // dequeueSaved removes a queued item once the send that ran it saved it as
 // a transcript message.
-func (b *Bridge) dequeueSaved(chatID, itemID string) {
+func (b *Bridge) dequeueSaved(chatID, itemID, messageID string) {
 	if b.queue == nil {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
-	if err := b.queue.Delete(ctx, chatID, itemID); err != nil {
+	// The item's acceptance (safe retry) names the saved message from now on.
+	if err := b.queue.DeleteSaved(ctx, chatID, itemID, messageID); err != nil {
 		b.logger.Warn("queued message saved but not removed from the queue", "chat_id", chatID, "item_id", itemID, "error", err)
 	}
 	b.broadcastQueue(chatID)

@@ -412,3 +412,92 @@ func TestQueueWait_BusyRunErrorDoesNotDecideTheSend(t *testing.T) {
 		t.Fatalf("collected %+v, want only this send's answer", res)
 	}
 }
+
+// `run --chat X --client-message-id ID`: the send carries the id; a repeat
+// the server answers as already accepted ends at once, successfully, with
+// no stream and nothing run again.
+func TestRunNoStream_ClientMessageIDDuplicateEndsWithoutRun(t *testing.T) {
+	accepted := frameOf(t, wsproto.ServerMessage{Type: wsproto.MessageAcceptedFrameType, Channel: "session:chat1",
+		Payload: map[string]any{"session_id": "chat1", "client_message_id": "cm-cli", "duplicate": true, "status": wsproto.AcceptedStatusSaved, "message_id": "msg-1"}})
+	url, sent := queueSendServer(t, []string{
+		rawFrame(t, chatFrame(t, "text", "another run's text", nil)),
+		rawFrame(t, accepted),
+	})
+	runClientMessageID = "cm-cli"
+	t.Cleanup(func() { runClientMessageID = "" })
+	out, err := captureStdoutCov(t, func() error {
+		return runNoStream(url, "ws-tok", covAgentID, "chat1", "hi", true, nil, nil, 0)
+	})
+	if err != nil {
+		t.Fatalf("runNoStream: %v", err)
+	}
+	if strings.TrimSpace(out) != "" {
+		t.Errorf("stdout = %q, want nothing (nothing ran)", out)
+	}
+	got := sent()
+	if len(got) != 1 || got[0]["client_message_id"] != "cm-cli" {
+		t.Fatalf("sends = %v, want one send with the client_message_id", got)
+	}
+	if _, ok := got[0]["queue_if_busy"]; ok {
+		t.Errorf("--client-message-id alone sent queue_if_busy: %v", got[0])
+	}
+}
+
+// A repeat whose original was queued and then removed is an error: nothing
+// ran, and it says so.
+func TestRunStream_ClientMessageIDDuplicateRemoved(t *testing.T) {
+	accepted := frameOf(t, wsproto.ServerMessage{Type: wsproto.MessageAcceptedFrameType, Channel: "session:chat1",
+		Payload: map[string]any{"session_id": "chat1", "client_message_id": "cm-gone", "duplicate": true, "status": wsproto.AcceptedStatusRemoved, "item_id": "cq_1"}})
+	url, _ := queueSendServer(t, []string{rawFrame(t, accepted)})
+	runClientMessageID = "cm-gone"
+	t.Cleanup(func() { runClientMessageID = "" })
+	_, err := captureStdoutCov(t, func() error {
+		return runStream(url, "ws-tok", covAgentID, "viktor", "chat1", "hi", true, nil, nil, 0)
+	})
+	if err == nil || !strings.Contains(err.Error(), "removed") {
+		t.Fatalf("err = %v, want the removed original named", err)
+	}
+}
+
+// A repeat whose original still waits in the queue (message_queued with
+// duplicate) waits for that original's turn like any queued send.
+func TestQueueWait_DuplicateStillQueuedWaitsForTheOriginal(t *testing.T) {
+	dup := frameOf(t, wsproto.ServerMessage{Type: wsproto.MessageQueuedFrameType, Channel: "session:chat1",
+		Payload: map[string]any{"session_id": "chat1", "item_id": "cq_7", "position": 1, "duplicate": true}})
+	src := newScriptedSource(t,
+		dup,
+		chatFrame(t, "user_message", "hi", map[string]any{"queue_item_id": "cq_7"}),
+		chatFrame(t, "text", "the original's answer", nil),
+		chatFrame(t, "done", "", nil),
+	)
+	w := newQueueWait(src, "chat1", 0, true)
+	w.interrupt = make(chan os.Signal)
+	defer w.close()
+	turn, err := awaitTurnBounded(t, w)
+	if err != nil {
+		t.Fatalf("awaitTurn: %v", err)
+	}
+	if res := collectAgentStream(turn, 5*time.Second); res.Text != "the original's answer" {
+		t.Fatalf("collected %+v", res)
+	}
+}
+
+func TestRunCmd_ClientMessageIDNeedsChat(t *testing.T) {
+	newRunServerCov(t, &wsCapture{}, nil, http.StatusOK, http.StatusOK)
+	setFlagCov(t, runCmd, "client-message-id", "cm-1")
+	err := runCmd.RunE(runCmd, []string{"viktor"})
+	if err == nil || !strings.Contains(err.Error(), "--chat") {
+		t.Fatalf("err = %v, want --client-message-id to need --chat", err)
+	}
+}
+
+func TestValidCLIClientMessageID(t *testing.T) {
+	for id, want := range map[string]bool{
+		"cm-1": true, "web:01HZX.abc_DEF-9": true, strings.Repeat("a", 128): true,
+		"": false, strings.Repeat("a", 129): false, "has space": false, "ünicode": false,
+	} {
+		if got := validCLIClientMessageID(id); got != want {
+			t.Errorf("validCLIClientMessageID(%q) = %v, want %v", id, got, want)
+		}
+	}
+}

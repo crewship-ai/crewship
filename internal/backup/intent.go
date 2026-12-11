@@ -453,6 +453,9 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"chat_queued_messages":          IntentExcludeRuntime,
 	"chat_credential_waits":         IntentExcludeRuntime,
 	"chat_ask_followups":            IntentExcludeRuntime,
+	// Safe-retry records of accepted sends (client_message_id): they answer
+	// a retry to THIS instance; a restored copy starts fresh, like its queue.
+	"chat_send_acceptances": IntentExcludeRuntime,
 	// New-chat first-send idempotency keys (Chat v5 B10): retry protection for
 	// a request in flight; a restored copy starts fresh.
 	"chat_start_requests": IntentExcludeRuntime,

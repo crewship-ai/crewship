@@ -337,6 +337,11 @@ type Bridge struct {
 	queue            *chatqueue.Store
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
+	// sendWaits: a channel per pending send reservation of this process,
+	// closed once the send is accepted or released, so a concurrent copy
+	// of the same send waits for its outcome (send_dedupe.go).
+	sendWaitMu sync.Mutex
+	sendWaits  map[string]chan struct{}
 	// mailbox hands a free agent to the chats waiting for it, one item at
 	// a time (agent_mailbox.go). The waiting itself is durable in queue.
 	mailbox    agentMailbox
@@ -616,10 +621,22 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return fmt.Errorf("resolve chat: queued human authority changed: %w", ErrHumanAuthorityRefused)
 	}
 	msgOpt.HumanAuthority = info.HumanAuthority
-	// A retry of a send already in this chat's queue (same client_message_id)
-	// answers that item; it never runs or saves the message again.
-	if queued, ok := b.alreadyQueued(ctx, userID, chatID, msgOpt); ok {
-		return queued
+	// Safe retry (send_dedupe.go): a send that repeats an accepted
+	// client_message_id answers the original outcome and never runs or
+	// saves the message again. The socket and the server send reserve the
+	// id before they call here; any other caller's send is reserved now.
+	if !dedupeEligible(msgOpt) || b.queue == nil {
+		msgOpt.SendReservation = ""
+	} else if msgOpt.SendReservation == "" {
+		reservation, duplicate, err := b.ReserveSend(ctx, userID, chatID, msgOpt.ClientMessageID)
+		if duplicate != nil {
+			return duplicate
+		}
+		if err != nil {
+			return err
+		}
+		msgOpt.SendReservation = reservation
+		defer b.ReleaseSend(reservation)
 	}
 	// "Answer again" / edit of the last message (chat v5, B1): validated now,
 	// committed below once this send holds the chat's run slot.
@@ -959,10 +976,29 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	// A queued message (B4) leaves the queue the moment it is a transcript
 	// message, whatever happens to its run afterwards.
+	sendAccepted := false
 	persistUserMsg := func() error {
+		// Safe retry: the send is accepted under its client message id
+		// before its human turn is saved, so a crash in between answers a
+		// retry as already accepted rather than running it twice.
+		accepting := msgOpt.SendReservation != "" && !sendAccepted
+		if accepting {
+			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
+				return fmt.Errorf("record send acceptance: %w", err)
+			}
+		}
 		err := persistUserMsgOnce()
+		if accepting {
+			if err != nil && !errors.Is(err, ErrArtifactConsentStale) {
+				// Nothing was saved; the release at the end frees the id.
+				b.unacceptDirectSend(msgOpt.SendReservation)
+			} else {
+				sendAccepted = true
+				b.settleSendWait(msgOpt.SendReservation)
+			}
+		}
 		if err == nil && msgOpt.QueuedItemID != "" {
-			b.dequeueSaved(chatID, msgOpt.QueuedItemID)
+			b.dequeueSaved(chatID, msgOpt.QueuedItemID, triggerMessageID)
 		}
 		if err == nil {
 			// The chat card delivered an ask_person answer itself, directly
@@ -1414,6 +1450,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
 			if queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt); err == nil {
 				return queued
+			} else if duplicate := (*ws.MessageAlreadyAccepted)(nil); errors.As(err, &duplicate) {
+				return duplicate
 			} else {
 				b.logger.Info("queue_if_busy could not queue", "chat_id", chatID, "error", err)
 			}
@@ -1498,6 +1536,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.waitInMailbox(info.AgentID, chatID)
 				turn.mailboxAgent = info.AgentID
 				return queued
+			}
+			var duplicate *ws.MessageAlreadyAccepted
+			if errors.As(err, &duplicate) {
+				return duplicate
 			}
 			b.logger.Info("busy agent: send could not be queued", "chat_id", chatID, "error", err)
 		}

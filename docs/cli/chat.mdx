@@ -545,10 +545,13 @@ crewship chat memory undo c_abc123 cms_0f3a91c2
 Sends `POST /api/v1/agents/{agentId}/chats/start` (JSON, or multipart with
 files): the chat is created, the files attached and the first message sent as
 one step. The request id is printed on stderr; a retry with it returns the
-same chat (`replayed: true`) instead of creating another. Restricted members
+same chat (`replayed: true`) instead of creating another. The request id is
+also the message's `client_message_id`: a retry whose first message the
+server already accepted answers that message (`duplicate: true`) and sends
+nothing again, also after it ran. Restricted members
 get `403 restricted_member` and start chats with `crewship run`. With
 `--format json` it prints the start result (`chat_id`, `state`,
-`message_id`, `item_id`, `attachments`). With `--queue-if-busy` a busy agent
+`message_id`, `item_id`, `duplicate`, `attachments`). With `--queue-if-busy` a busy agent
 answers `state: queued`; the message runs once the agent is free and can be
 removed with `crewship chat queue remove`.
 

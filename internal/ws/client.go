@@ -790,6 +790,26 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 	go func() {
 		channel := "session:" + payload.ChatID
 
+		// Safe retry: a send that repeats an accepted client_message_id is
+		// answered with the original outcome and starts nothing. The id is
+		// claimed before the queue check and the per-person guard below, so
+		// of two concurrent copies exactly one goes on.
+		reservation, releaseReservation, duplicate, reserveErr := c.hub.reserveSend(c.hub.baseRunContext(), c.userID, payload.ChatID, payload.ClientMessageID)
+		defer releaseReservation()
+		if duplicate != nil {
+			c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, duplicate)
+			return
+		}
+		if reserveErr != nil {
+			c.hub.logger.Info("send refused: client message id not reserved", "session_id", payload.ChatID, "user_id", c.userID, "error", reserveErr)
+			if errors.Is(reserveErr, ErrSendInProgress) {
+				sendRefusal(channel, "This message is still being sent. Send it again in a moment.")
+			} else {
+				sendRefusal(channel, "Your message could not be sent. Try again.")
+			}
+			return
+		}
+
 		// Derive the run context from the HUB's server-lifetime context, NOT the
 		// client socket (c.ctx). A client disconnect (navigating away, refresh,
 		// network blip) must not cancel an in-flight generation — the run has to
@@ -807,6 +827,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			Metadata:           payload.Metadata,
 			QueueIfBusy:        true,
 			ClientMessageID:    payload.ClientMessageID,
+			SendReservation:    reservation,
 		}, func(message string) { sendRefusal(channel, message) }) {
 			return
 		}
@@ -940,6 +961,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				NativeAttachments:        payload.NativeAttachments,
 				StreamReasoning:          payload.StreamReasoning,
 				ClientMessageID:          payload.ClientMessageID,
+				SendReservation:          reservation,
 			},
 		)
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)
@@ -994,6 +1016,11 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			var queued *MessageQueued
 			if errors.As(err, &queued) {
 				c.sendMessageQueued(channel, payload.ChatID, payload.ReceiptID, queued)
+				return
+			}
+			var accepted *MessageAlreadyAccepted
+			if errors.As(err, &accepted) {
+				c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, accepted)
 				return
 			}
 			if errors.Is(err, ErrAgentBusy) {

@@ -28,6 +28,7 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"os/signal"
@@ -44,6 +45,9 @@ import (
 var (
 	runQueueIfBusy  bool
 	runQueueTimeout time.Duration
+	// runClientMessageID is `run --client-message-id`: the send's own id,
+	// so a retry of the same command never runs the message twice.
+	runClientMessageID string
 )
 
 // setRunQueueIfBusy sets the queue mode for one command; timeoutSecs > 0
@@ -196,6 +200,9 @@ func (w *queueWait) awaitTurn() (chatEventSource, error) {
 					w.pending = append(w.pending, r)
 					return w.replay(), nil
 				}
+				if accepted, ok := w.messageAccepted(r.msg); ok {
+					return nil, accepted
+				}
 				if item, pos, ok := w.messageQueued(r.msg); ok {
 					w.itemID, w.position = item, pos
 					w.pending = nil
@@ -262,6 +269,73 @@ func (w *queueWait) messageQueued(msg *cli.WSMessage) (string, int, bool) {
 		return "", 0, false
 	}
 	return p.ItemID, p.Position, true
+}
+
+// sendAlreadyAccepted ends a wait whose send repeated a client message id
+// the server had already accepted in this chat and that no longer waits in
+// the queue: nothing ran now. It is an outcome, not a failure
+// (alreadyAcceptedOutcome).
+type sendAlreadyAccepted struct {
+	ChatID          string `json:"chat_id" yaml:"chat_id"`
+	ClientMessageID string `json:"client_message_id,omitempty" yaml:"client_message_id,omitempty"`
+	Status          string `json:"status" yaml:"status"`
+	MessageID       string `json:"message_id,omitempty" yaml:"message_id,omitempty"`
+	ItemID          string `json:"item_id,omitempty" yaml:"item_id,omitempty"`
+}
+
+func (e *sendAlreadyAccepted) Error() string {
+	return fmt.Sprintf("message %q was already accepted in chat %s (%s)", e.ClientMessageID, e.ChatID, e.Status)
+}
+
+// messageAccepted parses this chat's private message_accepted frame.
+func (w *queueWait) messageAccepted(msg *cli.WSMessage) (*sendAlreadyAccepted, bool) {
+	if msg == nil || msg.Type != wsproto.MessageAcceptedFrameType {
+		return nil, false
+	}
+	var p struct {
+		SessionID       string `json:"session_id"`
+		ClientMessageID string `json:"client_message_id"`
+		Status          string `json:"status"`
+		MessageID       string `json:"message_id"`
+		ItemID          string `json:"item_id"`
+	}
+	if json.Unmarshal(msg.Payload, &p) != nil || (p.SessionID != "" && p.SessionID != w.chatID) {
+		return nil, false
+	}
+	return &sendAlreadyAccepted{ChatID: w.chatID, ClientMessageID: p.ClientMessageID, Status: p.Status, MessageID: p.MessageID, ItemID: p.ItemID}, true
+}
+
+// alreadyAcceptedOutcome reports a wait that ended because the send was a
+// repeat: done is true, and the command ends with err (nil, after saying
+// what the original became, unless the original was removed).
+func alreadyAcceptedOutcome(waitErr error, chatID string, quiet bool) (done bool, err error) {
+	var accepted *sendAlreadyAccepted
+	if !errors.As(waitErr, &accepted) {
+		return false, nil
+	}
+	if accepted.Status == wsproto.AcceptedStatusRemoved {
+		return true, fmt.Errorf("message %q was accepted earlier as queue item %s and removed before it ran; send it with a new --client-message-id to run it", accepted.ClientMessageID, accepted.ItemID)
+	}
+	if !quiet {
+		fmt.Fprintf(os.Stderr, "%s[already accepted]%s this message was sent earlier (message %s); nothing ran again. Follow the chat with `crewship chat stream %s`.\n",
+			cli.Yellow, cli.Reset, accepted.MessageID, chatID)
+	}
+	return true, nil
+}
+
+// validCLIClientMessageID is the server's client_message_id rule.
+func validCLIClientMessageID(id string) bool {
+	if id == "" || len(id) > 128 {
+		return false
+	}
+	for _, r := range id {
+		switch {
+		case r >= 'a' && r <= 'z', r >= 'A' && r <= 'Z', r >= '0' && r <= '9', r == '.', r == '_', r == ':', r == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // decidedDirect reports a frame that shows the send was not queued: its own

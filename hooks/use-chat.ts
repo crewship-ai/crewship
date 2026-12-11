@@ -18,7 +18,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
-import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, createClientMessageIds, type ClientMessageIds, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
+import { parseMessageQueued, parseMessageAccepted, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, createClientMessageIds, type ClientMessageIds, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -579,6 +579,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   const clientMessageIdsRef = useRef<ClientMessageIds | null>(null)
   clientMessageIdsRef.current ??= createClientMessageIds(uuid)
   const pendingClientMessageIdRef = useRef<string | undefined>(undefined)
+  // The frame of that unconfirmed send, sent once more (same
+  // client_message_id) when the socket reconnects: the server runs it at
+  // most once and answers a repeat as already accepted.
+  const pendingSendFrameRef = useRef<{ sessionId: string; clientMessageId: string; frame: WSMessage } | null>(null)
   const runStateRef = useRef<ChatRunState | null>(null)
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
   // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
@@ -1712,6 +1716,41 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           setTurns(prev => prev.filter(turn => turn.id !== pending.turnId))
         }
       }
+      // Safe retry: this send repeated a message the server had already
+      // accepted (the first answer was lost, e.g. in a reconnect). It is a
+      // success: nothing ran again, and the original stands in the chat.
+      if (msg.type === QUEUE_FRAME.messageAccepted) {
+        const ack = parseMessageAccepted(msg.payload)
+        const pending = pendingQueueReceiptRef.current
+        const ownId = pendingClientMessageIdRef.current
+        const ours = !!ack && ack.sessionId === sessionId && channelSessionId === sessionId &&
+          ((!!pending && ack.receiptId === pending.id) || (!!ownId && ack.clientMessageId === ownId))
+        if (ack && ours) {
+          const turnId = pending?.turnId ?? pendingOwnTurnIdRef.current
+          pendingQueueReceiptRef.current = null
+          clientMessageIdsRef.current?.settle(ownId)
+          pendingClientMessageIdRef.current = undefined
+          if (pendingOwnTurnIdRef.current === turnId) pendingOwnTurnIdRef.current = null
+          awaitingOwnEchoRef.current = false
+          // The original's run, if it still streams, keeps the chat busy
+          // through its own events; this send has nothing more to wait for.
+          if (!activeRunIdRef.current) {
+            isStreamingRef.current = false
+            setIsStreaming(false)
+          }
+          const messageId = ack.messageId
+          if (ack.status === "removed") {
+            setTurns(prev => prev.filter(turn => turn.id !== turnId))
+            toast.info("This message was already sent and then removed from the queue, so it did not run. Send it as a new message to run it.")
+          } else {
+            // Keep one copy: the original already in the transcript, or this
+            // optimistic turn standing for it.
+            setTurns(prev => messageId && prev.some(turn => turn.id === messageId || (turn.id !== turnId && turn.originalMessageId === messageId))
+              ? prev.filter(turn => turn.id !== turnId)
+              : prev.map(turn => turn.id === turnId && messageId ? { ...turn, originalMessageId: messageId } : turn))
+          }
+        }
+      }
       if (queueFrameRef.current(msg, channelSessionId)) return
       if (msg.type === "cancel_result") {
         const payload = typeof msg.payload === "object" && msg.payload
@@ -2039,6 +2078,21 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
     return () => { sendRef.current?.({ type: "unsubscribe", channel }) }
   }, [sessionId, status, subscribeAndResume])
 
+  // Safe retry on reconnect: a plain send that the server never confirmed
+  // (no echo, no queued ack) before the socket dropped goes again with the
+  // same client_message_id. The server runs it at most once: a send it had
+  // already accepted is answered message_accepted / message_queued with
+  // duplicate, which settles it like the lost answer would have.
+  const lastStatusRef = useRef(status)
+  useEffect(() => {
+    const was = lastStatusRef.current
+    lastStatusRef.current = status
+    if (status !== "connected" || was === "connected") return
+    const pending = pendingSendFrameRef.current
+    if (!pending || pending.sessionId !== sessionId || pendingClientMessageIdRef.current !== pending.clientMessageId || !awaitingOwnEchoRef.current) return
+    sendRef.current?.(pending.frame)
+  }, [status, sessionId])
+
   // …but that subscribe is DENIED for a draft session.
   //
   // A conversation the user has opened and not yet sent into has no `chats`
@@ -2166,7 +2220,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           pendingSheetSendRef.current = { id: receiptId, turnId: optimisticId, resolve, timer }
         })
       }
-      const sent = send({
+      const frame: WSMessage = {
         type: "send_message",
         // Name the channel this send is about. The server echoes it on any
         // frame-level refusal, so errors can be attributed to this chat.
@@ -2179,7 +2233,9 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           ...(metadata ? { metadata } : {}),
           ...sendOptIns,
         }),
-      })
+      }
+      const sent = send(frame)
+      pendingSendFrameRef.current = clientMessageId && sent !== false ? { sessionId, clientMessageId, frame } : null
       if (sent === false) {
         if (submissionId) settleAsk(submissionId, new AskSubmissionError("Not connected — your answers are still here."))
         if (receiptId) settleSheetSend(false, receiptId)
@@ -2850,6 +2906,12 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     if (msg.type === QUEUE_FRAME.queueUpdated) {
       const next = parseQueueState(msg.payload)
       if (next && channelSessionId === sessionRef.current && next.chatId === sessionRef.current) setState(next)
+      return true
+    }
+    if (msg.type === QUEUE_FRAME.messageAccepted) {
+      // A repeated queue send whose original already ran or was removed.
+      const ack = parseMessageAccepted(msg.payload)
+      if (ack?.sessionId === sessionRef.current) clientMessageIds.current?.settle(ack.receiptId ?? ack.clientMessageId)
       return true
     }
     if (msg.type === QUEUE_FRAME.messageQueued) {

@@ -138,6 +138,7 @@ packet for you.
 | `-q`, `--quiet` | `false` | Suppress `[agent: …]` / `[thinking]` / `[done]` stderr chatter. |
 | `--timeout <secs>` | `0` | HTTP timeout (`0` = unbounded). With `--queue-if-busy` it also bounds the wait in the queue. |
 | `--queue-if-busy` | `false` | If the agent is busy, queue the message instead of failing with `agent_busy`, then wait for its answer. See [Queue when the agent is busy](#queue-when-the-agent-is-busy). Not with `--interactive`. |
+| `--client-message-id <id>` | — | Your own id for this message (1–128 letters, digits, `.` `_` `:` `-`), with `--chat`. Running the command again with the same id never runs the message twice. See [Retry without running twice](#retry-without-running-twice). Not with `--interactive`. |
 | `--with-git-diff` | `false` | Append `git diff` as context. |
 | `--with-git-staged` | `false` | Append `git diff --staged`. |
 | `--with-git-log` | `false` | Append the last 20 commits. |
@@ -246,6 +247,26 @@ message is running, Ctrl-C stops it like any run. If the message leaves the
 queue without running (someone removed it), the command exits non-zero. A
 paused queue is reported with the `crewship chat queue send-now` command that
 resumes it. Restricted chats have no queue and reject the flag.
+
+### Retry without running twice
+
+```bash
+crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check the deploy"
+# the connection drops before the answer; run the same command again:
+crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check the deploy"
+# [already accepted] this message was sent earlier (message msg_…); nothing ran again. …
+```
+
+The server accepts a `--client-message-id` at most once per chat and person
+and remembers it for seven days, also after the message ran and across a
+restart. A repeat starts nothing: when the first send is saved (it ran, runs
+now, or was kept as not run) the command says so and exits `0` without
+streaming (follow the chat with `crewship chat stream <chat-id>`); when it
+still waits in the queue, the command waits for that queued message like
+`--queue-if-busy`; when it was removed from the queue before it ran, the
+command exits non-zero. Use a new id for every new message. The flag needs
+`--chat`: an id is remembered per chat. Combine it with `--queue-if-busy` to
+queue the first send when the agent is busy.
 
 ### Attach files, a Page or a form
 

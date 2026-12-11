@@ -274,6 +274,11 @@ export interface ChatQueueState {
 export const QUEUE_FRAME = {
   /** Server → sender: the send was queued. */
   messageQueued: "message_queued",
+  /**
+   * Server → sender: the send repeated a client_message_id the server had
+   * already accepted (safe retry). Nothing ran again; the original is named.
+   */
+  messageAccepted: "message_accepted",
   /** Server → session channel: the chat's whole queue. */
   queueUpdated: "queue_updated",
   /** Server → requesting socket: result of queue_remove / queue_send_now. */
@@ -287,6 +292,22 @@ export interface MessageQueuedAck {
   sessionId: string
   itemId: string
   position: number
+  receiptId?: string
+  /** True when this ack answers a repeat of a send still waiting in the queue. */
+  duplicate?: boolean
+}
+
+/**
+ * The answer to a send that repeated an accepted client_message_id and no
+ * longer waits in the queue: `saved` (the original is a transcript message)
+ * or `removed` (it was queued and removed before it ran).
+ */
+export interface MessageAcceptedAck {
+  sessionId: string
+  status: "saved" | "removed"
+  clientMessageId?: string
+  messageId?: string
+  itemId?: string
   receiptId?: string
 }
 
@@ -372,7 +393,22 @@ export function parseQueueState(payload: unknown): ChatQueueState | undefined {
 export function parseMessageQueued(payload: unknown): MessageQueuedAck | undefined {
   const m = record(payload)
   if (!m || !str(m.item_id) || !str(m.session_id)) return undefined
-  return { sessionId: str(m.session_id), itemId: str(m.item_id), position: finiteInt(m.position), ...(str(m.receipt_id) ? { receiptId: str(m.receipt_id) } : {}) }
+  return { sessionId: str(m.session_id), itemId: str(m.item_id), position: finiteInt(m.position), ...(str(m.receipt_id) ? { receiptId: str(m.receipt_id) } : {}), ...(m.duplicate === true ? { duplicate: true } : {}) }
+}
+
+/** Reads a message_accepted payload (a repeated send, safe retry). */
+export function parseMessageAccepted(payload: unknown): MessageAcceptedAck | undefined {
+  const m = record(payload)
+  const status = str(m?.status)
+  if (!m || !str(m.session_id) || m.duplicate !== true || (status !== "saved" && status !== "removed")) return undefined
+  return {
+    sessionId: str(m.session_id),
+    status,
+    ...(str(m.client_message_id) ? { clientMessageId: str(m.client_message_id) } : {}),
+    ...(str(m.message_id) ? { messageId: str(m.message_id) } : {}),
+    ...(str(m.item_id) ? { itemId: str(m.item_id) } : {}),
+    ...(str(m.receipt_id) ? { receiptId: str(m.receipt_id) } : {}),
+  }
 }
 
 /** Reads a queue_action_result payload. */
