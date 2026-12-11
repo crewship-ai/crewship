@@ -518,6 +518,7 @@ crewship chat memory undo c_abc123 cms_0f3a91c2
 | `-t`, `--text <text>` | — | The first message. Without it the chat is only prepared. |
 | `--file <path>` | — | Attach a file (repeatable; 25 MB per start). |
 | `--request-id <id>` | new per call | Retry an earlier start: the same id returns the same chat. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the first message (`state: queued`, with its `item_id`) instead of saving it unrun. |
 
 Sends `POST /api/v1/agents/{agentId}/chats/start` (JSON, or multipart with
 files): the chat is created, the files attached and the first message sent as
@@ -525,7 +526,9 @@ one step. The request id is printed on stderr; a retry with it returns the
 same chat (`replayed: true`) instead of creating another. Restricted members
 get `403 restricted_member` and start chats with `crewship run`. With
 `--format json` it prints the start result (`chat_id`, `state`,
-`message_id`, `attachments`).
+`message_id`, `item_id`, `attachments`). With `--queue-if-busy` a busy agent
+answers `state: queued`; the message runs once the agent is free and can be
+removed with `crewship chat queue remove`.
 
 ```bash
 crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx

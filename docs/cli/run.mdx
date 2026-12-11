@@ -136,7 +136,8 @@ packet for you.
 | `--wait` | `false` | Alias for `--no-stream` — same spelling as `crewship pipeline run --wait` / `crewship hire --wait` / `crewship mission start --wait`, for scripts that want one consistent "block until done" flag across commands. |
 | `--max-turns <n>` | `0` | Cap the agent loop at N turns for this run (`0` = adapter default, `50` interactive). |
 | `-q`, `--quiet` | `false` | Suppress `[agent: …]` / `[thinking]` / `[done]` stderr chatter. |
-| `--timeout <secs>` | `0` | HTTP timeout (`0` = unbounded). |
+| `--timeout <secs>` | `0` | HTTP timeout (`0` = unbounded). With `--queue-if-busy` it also bounds the wait in the queue. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the message instead of failing with `agent_busy`, then wait for its answer. See [Queue when the agent is busy](#queue-when-the-agent-is-busy). Not with `--interactive`. |
 | `--with-git-diff` | `false` | Append `git diff` as context. |
 | `--with-git-staged` | `false` | Append `git diff --staged`. |
 | `--with-git-log` | `false` | Append the last 20 commits. |
@@ -219,6 +220,32 @@ or a supervisor stops the run server-side instead of orphaning it. A confirmed
 stop exits 0 with whatever output arrived. If no confirmation arrives within
 30 seconds the command exits non-zero. To stop a run from another terminal, use
 [`crewship chat stop`](/cli/chat).
+
+### Queue when the agent is busy
+
+```bash
+crewship run daniel --chat c_abc123 --queue-if-busy "and then check the tests"
+# [queued] the agent is busy; your message waits in the queue (position 1) …
+# [running] your queued message is running now
+# … the answer streams as usual
+```
+
+By default a message sent while the agent is still working bounces with
+`agent_busy` and exits non-zero. With `--queue-if-busy` the send carries
+`queue_if_busy`; a busy agent answers with a private `message_queued` frame and
+the message waits in the chat's queue. The command keeps the connection open,
+skips the frames of the run that is still going, and prints the answer once its
+own queued message runs. When the agent is free the message runs at once, as
+without the flag.
+
+While the message waits, Ctrl-C, SIGTERM or `--timeout` end the wait, not the
+message: it stays queued, the command exits non-zero and says how to remove it
+(`crewship chat queue remove <chat-id> <item-id>`) or follow it
+(`crewship chat stream <chat-id>`). Ctrl-C sends no stop then; once the queued
+message is running, Ctrl-C stops it like any run. If the message leaves the
+queue without running (someone removed it), the command exits non-zero. A
+paused queue is reported with the `crewship chat queue send-now` command that
+resumes it. Restricted chats have no queue and reject the flag.
 
 ### Attach files, a Page or a form
 
