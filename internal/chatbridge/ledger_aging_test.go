@@ -76,6 +76,18 @@ func TestLedgerAdmission_AgedBackgroundRunsDespiteWaitingChat(t *testing.T) {
 	if err := b.HandleChatMessage(ctx, "user-1", queueChat, "next in the stream", func(ws.ChatEvent) {}, ledgerQueueOptIn); !errors.As(err, &queued) {
 		t.Fatalf("send while agent-1 is busy: %v, want queued", err)
 	}
+	// The send probes once and schedules an asynchronous enqueue wake.
+	// Finish that wake while the agent is busy. Two wakes seeing AgedWork
+	// would deliberately give the second turn back to the waiting chat.
+	waitForProbe := func(after int32) {
+		t.Helper()
+		waitFor(t, "the mailbox to finish its ledger probe", func() bool {
+			b.mailbox.mu.Lock()
+			defer b.mailbox.mu.Unlock()
+			return ledger.calls.Load() > after && !b.mailbox.waking["agent-1"]
+		})
+	}
+	waitForProbe(1)
 	if err := claimWebhook(s); !errors.Is(err, work.ErrNoWork) {
 		t.Fatalf("young webhook claim while a chat waits for agent-1: %v, want ErrNoWork (chat first)", err)
 	}
@@ -86,7 +98,7 @@ func TestLedgerAdmission_AgedBackgroundRunsDespiteWaitingChat(t *testing.T) {
 	ledger.aged.Store(true)
 	before := ledger.calls.Load()
 	b.LedgerWaker().WakeAgentMailbox("agent-1")
-	waitFor(t, "the mailbox to probe the ledger again", func() bool { return ledger.calls.Load() > before })
+	waitForProbe(before)
 	if waits, err := store.WaitsForAgent(ctx, queueChat, "agent-1"); err != nil || !waits {
 		t.Fatalf("chat waits for agent-1 = %v (%v), want it still waiting behind the aged work", waits, err)
 	}
