@@ -151,6 +151,9 @@ function ScopedOAuthForm({
   const [pendingCredId, setPendingCredId] = useState<string | null>(null)
   const [pendingCredName, setPendingCredName] = useState("")
   const [pendingRedirectUri, setPendingRedirectUri] = useState("")
+  // State token of the running flow. The server stored this flow's PKCE
+  // verifier under it, so a manually pasted code can only be exchanged with it.
+  const [pendingState, setPendingState] = useState("")
   const pollRef = useRef<ReturnType<typeof setInterval> | null>(null)
 
   const manualTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
@@ -325,6 +328,7 @@ function ScopedOAuthForm({
       onAddCredential(created)
       setPendingCredId(created.id)
       setPendingCredName(credName)
+      setPendingState("")
 
       // Step 2: Pick the right OAuth mechanism based on deployment topology
       const hostname = window.location.hostname
@@ -354,6 +358,7 @@ function ScopedOAuthForm({
         const result = await res.json()
         if (!isCurrent()) return
         oauthRedirectUrl = result.auth_url
+        setPendingState(typeof result.state === "string" ? result.state : "")
         try {
           const authParams = new URL(oauthRedirectUrl)
           setPendingRedirectUri(authParams.searchParams.get("redirect_uri") ?? "")
@@ -379,6 +384,7 @@ function ScopedOAuthForm({
         const result = await res.json()
         if (!isCurrent()) return
         oauthRedirectUrl = result.auth_url
+        setPendingState(typeof result.state === "string" ? result.state : "")
       } else {
         // PRIVATE IP: loopback + manual paste (callback won't reach browser)
         const res = await apiFetch(`/api/v1/oauth/loopback?workspace_id=${encodeURIComponent(workspaceId)}`, {
@@ -398,6 +404,7 @@ function ScopedOAuthForm({
         const result = await res.json()
         if (!isCurrent()) return
         oauthRedirectUrl = result.auth_url
+        setPendingState(typeof result.state === "string" ? result.state : "")
         try {
           const authParams = new URL(oauthRedirectUrl)
           setPendingRedirectUri(authParams.searchParams.get("redirect_uri") ?? "")
@@ -475,14 +482,17 @@ function ScopedOAuthForm({
     exchanging.current = true
     setAuthorizing(true)
 
-    // Extract code from URL or raw code
+    // Extract code (and state, when present) from URL or raw code
     let code = manualCode.trim()
+    let pastedState: string | null = null
     try {
       const url = new URL(code)
+      pastedState = url.searchParams.get("state")
       code = url.searchParams.get("code") ?? code
     } catch {
       // Not a URL, use as-is (raw code)
     }
+    const state = pendingState || pastedState || ""
 
     try {
       const res = await apiFetch(`/api/v1/oauth/exchange?workspace_id=${encodeURIComponent(workspaceId)}`, {
@@ -492,6 +502,7 @@ function ScopedOAuthForm({
           credential_id: pendingCredId,
           code,
           redirect_uri: pendingRedirectUri,
+          ...(state ? { state } : {}),
         }),
       })
 

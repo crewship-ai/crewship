@@ -24,7 +24,8 @@ import (
 //	                                   back an authorize URL pointed at it, and
 //	                                   a goroutine does the code exchange when
 //	                                   the browser lands. Needs the browser on
-//	                                   the same host as the API.
+//	                                   the same host as the API; otherwise its
+//	                                   state finishes through `oauth exchange`.
 //	authorize  POST /oauth/initiate  — the server stores state + PKCE verifier
 //	  + exchange POST /oauth/exchange  and hands back an authorize URL pointed
 //	                                   at its own /oauth/callback. When the
@@ -33,11 +34,12 @@ import (
 //	                                   `oauth exchange --code … --state …`.
 //
 // The `--state` on exchange is load-bearing and easy to lose: the server only
-// recovers the PKCE code_verifier it stored during initiate when a state token
-// comes back with the code (internal/api/oauth_flow.go:247). Omit it and the
-// exchange goes out with no verifier, which a PKCE-enforcing provider (Google,
-// Linear) rejects with invalid_grant. `oauth authorize` therefore prints the
-// state next to the URL rather than burying it in --format json.
+// recovers the PKCE code_verifier it stored during initiate or loopback when a
+// state token comes back with the code (Exchange in internal/api/oauth_flow.go).
+// The server refuses an exchange that carries neither a state nor a
+// --code-verifier, and so does this command before any request is sent.
+// `oauth authorize` therefore prints the state next to the URL rather than
+// burying it in --format json.
 //
 // There is no OAuth-specific "is it done yet" endpoint. The only truthful
 // completion signal is the credential flipping to ACTIVE, which
@@ -223,17 +225,30 @@ var oauthExchangeCmd = &cobra.Command{
 encrypted against the credential.
 
 --state is what lets the server recover the PKCE code_verifier it stored during
-` + "`oauth authorize`" + `. Pass it whenever you have it; a provider that
-enforces PKCE rejects an exchange without a verifier.
+` + "`oauth authorize`" + ` or ` + "`oauth connect`" + `. Each state works once
+and expires after 15 minutes.
 
---code-verifier is the escape hatch for a flow this CLI did not start, where no
-server-side state row exists to recover it from.`,
+--code-verifier is for a flow this CLI did not start, where no server-side
+state row exists to recover it from. With --state as well, it must equal the
+stored verifier or the server refuses the exchange.
+
+One of --state or --code-verifier is required.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		code, _ := cmd.Flags().GetString("code")
 		if strings.TrimSpace(code) == "" {
 			return cli.WithExitCode(
 				fmt.Errorf("--code is required (the ?code= parameter from the OAuth redirect)"),
+				cli.ExitValidation)
+		}
+		state, _ := cmd.Flags().GetString("state")
+		verifier, _ := cmd.Flags().GetString("code-verifier")
+		redirect, _ := cmd.Flags().GetString("redirect-uri")
+		if state == "" && verifier == "" {
+			// The server answers 400 to an exchange without a PKCE source;
+			// say so before the round trip.
+			return cli.WithExitCode(
+				fmt.Errorf("--state or --code-verifier is required (the state printed by `oauth authorize` or `oauth connect`)"),
 				cli.ExitValidation)
 		}
 
@@ -248,17 +263,6 @@ server-side state row exists to recover it from.`,
 		credID, err := resolveCredentialID(client, args[0])
 		if err != nil {
 			return err
-		}
-
-		state, _ := cmd.Flags().GetString("state")
-		verifier, _ := cmd.Flags().GetString("code-verifier")
-		redirect, _ := cmd.Flags().GetString("redirect-uri")
-		if state == "" && verifier == "" {
-			// Not fatal — a provider that does not enforce PKCE will accept it,
-			// and the loopback leg never had a state to give out. But an
-			// invalid_grant from here is otherwise very hard to read.
-			cli.PrintWarning("No --state and no --code-verifier: the exchange will run without a PKCE verifier, " +
-				"which a provider that enforces PKCE rejects with invalid_grant.")
 		}
 
 		body := map[string]string{"credential_id": credID, "code": code}
@@ -316,8 +320,10 @@ var oauthConnectCmd = &cobra.Command{
 own 127.0.0.1, hands back an authorize URL pointed at it, and completes the
 token exchange itself when the browser lands on the redirect.
 
-The browser must therefore be on the same host as the API. If it is not, use
-` + "`crewship oauth authorize`" + ` + ` + "`crewship oauth exchange`" + ` instead.
+The browser must therefore be on the same host as the API. If it is not, copy
+the ?code= out of the failed redirect and finish with
+` + "`crewship oauth exchange <credential> --code <code> --state <state>`" + `
+using the state this command prints, or use ` + "`crewship oauth authorize`" + `.
 
 By default the command waits until the credential reports ACTIVE, because that
 is the only signal that the tokens actually landed — there is no OAuth-specific
@@ -391,6 +397,7 @@ Examples:
 			fmt.Println("  " + started.AuthURL)
 			fmt.Println()
 			fmt.Printf("Loopback listener: 127.0.0.1:%d\n", started.LoopbackPort)
+			fmt.Printf("State token: %s (for `crewship oauth exchange --state` if the browser is elsewhere)\n", started.State)
 		}
 		if open, _ := cmd.Flags().GetBool("open"); open {
 			if err := browserOpen(started.AuthURL); err != nil && human {

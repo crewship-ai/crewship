@@ -456,7 +456,7 @@ func TestOAuth_Exchange_TokenEndpointUnreachable(t *testing.T) {
 	// Token URL is unroutable — Exchange should respond with 502 BadGateway.
 	seedOAuthCredential(t, db, wsID, "cred-x", "c1", "s1", "https://p/auth", "http://192.0.2.1:1/token")
 
-	body := `{"credential_id":"cred-x","code":"abc","redirect_uri":"https://app/cb"}`
+	body := `{"credential_id":"cred-x","code":"abc","redirect_uri":"https://app/cb","code_verifier":"v"}`
 	req := httptest.NewRequest("POST", "/api/v1/oauth/exchange", strings.NewReader(body))
 	ctx := withWorkspace(req.Context(), wsID, "OWNER")
 	req = req.WithContext(ctx)

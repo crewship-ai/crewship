@@ -48,7 +48,10 @@ your network allows.
 
     The browser must be able to reach `127.0.0.1:<port>` **on the API host**.
     On a laptop or a dev box that is the same machine; against a remote server
-    it is not.
+    it is not. In that case the redirect fails, but the flow can still be
+    finished: copy the `?code=` out of the failed redirect and run
+    `crewship oauth exchange <credential> --code <code> --state <state>` with
+    the state `connect` printed, within 15 minutes.
   </Tab>
   <Tab title="Browser elsewhere">
     `authorize` + `exchange` puts you in the middle: the server stores the
@@ -65,10 +68,10 @@ your network allows.
 
 <Warning>
 **Keep the state token.** The server stored the PKCE `code_verifier` against it
-and can only recover the verifier when the state comes back with the code. An
-exchange with neither `--state` nor `--code-verifier` goes out with no verifier,
-which a provider that enforces PKCE (Google, Linear) rejects with
-`invalid_grant`. The command warns when you are about to do that.
+and can only recover the verifier when the state comes back with the code. A
+state works once and expires after 15 minutes. An exchange with neither
+`--state` nor `--code-verifier` is refused: the command exits `2` without a
+round trip, and the server answers `400`.
 </Warning>
 
 ---
@@ -251,8 +254,11 @@ crewship oauth exchange my-linear-cred --code <code> --state <state>
 | Flag | Type | Description |
 |---|---|---|
 | `--code` | `string` | The `?code=` from the redirect. **Required** — a missing code is exit `2`, with no round trip. |
-| `--state` | `string` | The state token from `authorize`. Lets the server recover the stored PKCE verifier. |
-| `--code-verifier` | `string` | PKCE verifier, for a flow this CLI did not start and that has no server-side state row. |
+| `--state` | `string` | The state token from `authorize` or `connect`. Lets the server recover the stored PKCE verifier. Single use, valid for 15 minutes. |
+| `--code-verifier` | `string` | PKCE verifier, for a flow this CLI did not start and that has no server-side state row. With `--state`, it must equal the stored verifier. |
+
+One of `--state` or `--code-verifier` is required; without either the command
+exits `2` before sending anything.
 | `--redirect-uri` | `string` | The redirect URI the code was issued for, when it differs from the stored one. |
 
 ---

@@ -1365,9 +1365,17 @@ Exchanges an authorization code for access and refresh tokens.
 
 **Auth:** `MANAGER+` role, or a member with the `credential.create` capability.
 
-**Request Body:** `credential_id` and `code` are required; `redirect_uri`,
-`code_verifier`, and `state` are optional. When `state` is supplied without a
-`code_verifier`, the server recovers the stored PKCE verifier.
+**Request Body:** `credential_id` and `code` are required, and so is at least
+one of `state` or `code_verifier`. `redirect_uri` is optional.
+
+- `state` is the value returned by [Initiate](#initiate-oauth-flow) or
+  [Loopback](#loopback). The server consumes it on first use (it works once
+  and expires after 15 minutes) and exchanges the code with the PKCE verifier
+  it stored for that flow. When `redirect_uri` is omitted, the stored one is
+  used. A `code_verifier` sent with a `state` must equal the stored verifier;
+  a different one is refused with `400` and the state is spent.
+- `code_verifier` without `state` is for a flow Crewship did not start; it is
+  sent to the provider as given.
 
 ```json
 { "credential_id": "cred_oauth", "code": "provider-code", "state": "..." }
@@ -1375,8 +1383,13 @@ Exchanges an authorization code for access and refresh tokens.
 
 **Response:** `200 OK` — `{ "status": "ok", "credential_id": "cred_oauth" }`.
 
-A credential without an OAuth client ID or token URL is refused with `400
-Credential missing OAuth configuration` before any provider call.
+| Status | Condition |
+|---|---|
+| `400` | Missing `credential_id` or `code`; neither `state` nor `code_verifier`; unknown, used, or expired `state`; `state` issued for another credential; `code_verifier` that does not match the stored one; credential without an OAuth client ID or token URL |
+| `404` | Credential not found |
+| `409` | Token endpoint host is not approved for the credential |
+| `500` | State, credential, or token-storage failure |
+| `502` | Provider token exchange failed |
 
 ### Loopback
 
@@ -1395,6 +1408,12 @@ Handles loopback redirect for local OAuth flows.
 ```json
 { "auth_url": "https://provider.example/authorize?...", "loopback_port": 43127, "state": "..." }
 ```
+
+The server listens on its own `127.0.0.1` for two minutes and completes the
+exchange when the browser lands there. When the browser runs on another
+machine, the redirect fails; pass the `code` from the failed redirect URL and
+the returned `state` to [Exchange Token](#exchange-token) within 15 minutes.
+The state works once, whichever path uses it first.
 
 ### Discover OAuth Endpoints
 

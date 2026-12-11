@@ -28,9 +28,9 @@ import (
 //
 //   - `oauth exchange` MUST send `state`. The server only recovers the
 //     server-side PKCE verifier when a state token comes back with the code
-//     (internal/api/oauth_flow.go:247-275); drop it and the exchange runs
-//     without a verifier, which a PKCE-enforcing provider rejects with
-//     invalid_grant. The web UI drops it today.
+//     (Exchange in internal/api/oauth_flow.go). The server refuses an
+//     exchange with neither a state nor a code_verifier, and the command
+//     refuses it before sending anything.
 //   - `oauth connect` MUST NOT report success on a flow that never completed.
 //     There is no OAuth-specific wait endpoint, so the only truthful signal is
 //     the credential flipping to ACTIVE; a timeout is a non-zero exit, not a
@@ -347,6 +347,38 @@ func TestAcceptance_OAuthExchangeRequiresCode(t *testing.T) {
 	stub.mu.Unlock()
 	if reached != nil {
 		t.Errorf("a codeless exchange reached the server: %v", reached)
+	}
+}
+
+// An exchange with neither --state nor --code-verifier has no PKCE source.
+// The server answers 400, so the command refuses it before the round trip.
+func TestAcceptance_OAuthExchangeRequiresStateOrVerifier(t *testing.T) {
+	stub := &oauthStubServer{}
+	srv := stub.start(t)
+	cfg := oauthStubConfig(t, srv.URL)
+
+	out, err := runOAuthCLI(t, cfg, "oauth", "exchange", "linear-oauth", "--code", "c")
+	if err == nil {
+		t.Fatalf("exchange with no --state and no --code-verifier succeeded\noutput: %s", out)
+	}
+	if got := exitCodeOf(t, err); got != cli.ExitValidation {
+		t.Errorf("exit code = %d, want ExitValidation (%d)\noutput: %s", got, cli.ExitValidation, out)
+	}
+	stub.mu.Lock()
+	reached := stub.posted["/api/v1/oauth/exchange"]
+	stub.mu.Unlock()
+	if reached != nil {
+		t.Errorf("an exchange without a PKCE source reached the server: %v", reached)
+	}
+
+	// --code-verifier alone is still a valid request.
+	out, err = runOAuthCLI(t, cfg, "oauth", "exchange", "linear-oauth", "--code", "c", "--code-verifier", "v1")
+	if err != nil {
+		t.Fatalf("exchange with --code-verifier: %v\noutput: %s", err, out)
+	}
+	body := stub.body(t, "/api/v1/oauth/exchange")
+	if body["code_verifier"] != "v1" {
+		t.Errorf("code_verifier = %v, want v1", body["code_verifier"])
 	}
 }
 
