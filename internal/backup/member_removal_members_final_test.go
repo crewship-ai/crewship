@@ -260,7 +260,9 @@ func TestMemberRemovedAfterBackup_SourceClockAheadStillKeepsThemOut(t *testing.T
 	}{
 		{"plain", func(p string) backup.RestoreOptions { return backup.RestoreOptions{Path: p} }},
 		{"replace", func(p string) backup.RestoreOptions { return backup.RestoreOptions{Path: p, Replace: true} }},
-		{"fork", func(p string) backup.RestoreOptions { return backup.RestoreOptions{Path: p, AsWorkspace: "members-skew-fork"} }},
+		{"fork", func(p string) backup.RestoreOptions {
+			return backup.RestoreOptions{Path: p, AsWorkspace: "members-skew-fork"}
+		}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			db := openMigratedDB(t)
