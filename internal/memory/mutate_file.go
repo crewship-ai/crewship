@@ -165,20 +165,70 @@ func readRegularRootNoFollow(root *os.Root, name string) ([]byte, error) {
 }
 
 func (f *mutationFile) write(content []byte) error {
+	prepared, err := f.prepare(content)
+	if err != nil {
+		return err
+	}
+	return prepared.publish()
+}
+
+// preparedPublication is a canonical write that has done all of its I/O
+// except the step that makes it visible. publish is that step and nothing
+// else; discard abandons it and leaves no trace.
+type preparedPublication struct {
+	file    *mutationFile
+	content []byte
+	// temp is the durable tempfile beside the canonical file. nil means the
+	// publication goes through deniedWrite (the host may not write the tree),
+	// which has no local prepare step.
+	temp *durableTemp
+}
+
+// prepare does the durable half of the write: tempfile created beside the
+// canonical file, written, fsynced and closed. On error nothing is left on
+// disk.
+func (f *mutationFile) prepare(content []byte) (*preparedPublication, error) {
 	if f.missing && f.deniedWrite != nil {
 		// The parent directory could not be created from the host.
-		return f.deniedWrite(content)
+		return &preparedPublication{file: f, content: content}, nil
 	}
-	var err error
+	var (
+		temp *durableTemp
+		err  error
+	)
 	if f.root == nil {
-		err = writeFileDurable(f.path, content, 0o644)
+		temp, err = prepareFileDurable(f.path, content, 0o644)
 	} else {
-		err = WriteFileDurableRoot(f.root, f.name, content, 0o644)
+		temp, err = prepareFileDurableRoot(f.root, f.name, content, 0o644, false)
 	}
-	if err != nil && f.deniedWrite != nil && HostAccessDenied(err) {
-		return f.deniedWrite(content)
+	if err != nil {
+		if f.deniedWrite != nil && HostAccessDenied(err) {
+			return &preparedPublication{file: f, content: content}, nil
+		}
+		return nil, err
+	}
+	return &preparedPublication{file: f, content: content, temp: temp}, nil
+}
+
+// publish makes the prepared content the canonical file: the atomic rename and
+// the parent-directory fsync, or the container-side write when the host is
+// refused access.
+func (p *preparedPublication) publish() error {
+	if p.temp == nil {
+		return p.file.deniedWrite(p.content)
+	}
+	err := p.temp.publish()
+	if err != nil && p.file.deniedWrite != nil && HostAccessDenied(err) {
+		return p.file.deniedWrite(p.content)
 	}
 	return err
+}
+
+// discard removes the prepared tempfile. No-op after publish.
+func (p *preparedPublication) discard() {
+	if p != nil && p.temp != nil {
+		p.temp.discard()
+	}
 }
 
 func (f *mutationFile) lock() interface {

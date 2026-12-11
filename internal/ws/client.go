@@ -419,6 +419,10 @@ func (c *Client) closeSend() {
 // ChatEventType union and the switch that routes it to the error bubble);
 // nothing ties the two languages together, so a rename here means editing
 // that file too.
+//
+// The same frame answers a send refused because the server, not the agent,
+// is full: metadata.code is then ServerCapacityCode. Keeping the frame type
+// lets every existing client settle the send without a new case.
 const AgentBusyEventType = "agent_busy"
 
 // CrewProvisioningEventType is the chat event a send receives when it was
@@ -433,6 +437,13 @@ const agentBusyNotice = "The agent is busy with another run right now. Please wa
 
 // agentBusySavedNotice answers a send that was saved and marked not run.
 const agentBusySavedNotice = "Your message is saved. The agent is busy with another run, so it did not run yet. Send it again once the agent is free."
+
+// serverCapacityNotice is the sender-only refusal when the agent is free but
+// the server or its crew has no run place left (ErrServerCapacity).
+const serverCapacityNotice = "The server has no free place to run agents right now (its run limit is reached). Please try again in a moment."
+
+// serverCapacitySavedNotice answers such a send that was saved and marked not run.
+const serverCapacitySavedNotice = "Your message is saved. The server has no free place to run agents right now, so it did not run yet. Send it again in a moment."
 
 type sendMessagePayload struct {
 	ChatID  string `json:"session_id"`
@@ -462,6 +473,34 @@ type sendMessagePayload struct {
 	DeferOnMissingCredential bool `json:"defer_on_missing_credential,omitempty"`
 	NativeAttachments        bool `json:"native_attachments,omitempty"`
 	StreamReasoning          bool `json:"stream_reasoning,omitempty"`
+	// ClientMessageID is the sender's stable id for this composed message,
+	// reused on retry so a queued send is not queued twice. Untrusted:
+	// validClientMessageID bounds it before it goes anywhere.
+	ClientMessageID string `json:"client_message_id,omitempty"`
+}
+
+// maxClientMessageIDBytes matches chatqueue.MaxClientMessageIDBytes, the
+// column the id is stored in.
+const maxClientMessageIDBytes = 128
+
+// validClientMessageID accepts an omitted id, or 1–128 bytes of ASCII letters,
+// digits and . _ : - (UUIDs, ULIDs and prefixed ids all fit). Anything else
+// is refused rather than trimmed, so a client never has its retry silently
+// matched against a different id.
+func validClientMessageID(id string) bool {
+	if len(id) > maxClientMessageIDBytes {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9':
+		case ch == '.' || ch == '_' || ch == ':' || ch == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // maxAllowedTurns is the hard ceiling on a client-supplied turn cap. The whole
@@ -724,6 +763,13 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		return
 	}
 
+	if !validClientMessageID(payload.ClientMessageID) {
+		c.hub.logger.Warn("send_message invalid client_message_id",
+			"user_id", c.userID, "remote_addr", c.remoteAddr(), "chat_id", payload.ChatID, "id_len", len(payload.ClientMessageID))
+		sendRefusal(errCh, "invalid client_message_id")
+		return
+	}
+
 	// Validate session access: user must be authorized for this chat's channel
 	if c.hub.channelAuth != nil {
 		sessionCh := "session:" + payload.ChatID
@@ -744,6 +790,26 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 	go func() {
 		channel := "session:" + payload.ChatID
 
+		// Safe retry: a send that repeats an accepted client_message_id is
+		// answered with the original outcome and starts nothing. The id is
+		// claimed before the queue check and the per-person guard below, so
+		// of two concurrent copies exactly one goes on.
+		reservation, releaseReservation, duplicate, reserveErr := c.hub.reserveSend(c.hub.baseRunContext(), c.userID, payload.ChatID, payload.ClientMessageID)
+		defer releaseReservation()
+		if duplicate != nil {
+			c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, duplicate)
+			return
+		}
+		if reserveErr != nil {
+			c.hub.logger.Info("send refused: client message id not reserved", "session_id", payload.ChatID, "user_id", c.userID, "error", reserveErr)
+			if errors.Is(reserveErr, ErrSendInProgress) {
+				sendRefusal(channel, "This message is still being sent. Send it again in a moment.")
+			} else {
+				sendRefusal(channel, "Your message could not be sent. Try again.")
+			}
+			return
+		}
+
 		// Derive the run context from the HUB's server-lifetime context, NOT the
 		// client socket (c.ctx). A client disconnect (navigating away, refresh,
 		// network blip) must not cancel an in-flight generation — the run has to
@@ -760,6 +826,8 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			MaxTurns:           clampMaxTurns(payload.MaxTurns),
 			Metadata:           payload.Metadata,
 			QueueIfBusy:        true,
+			ClientMessageID:    payload.ClientMessageID,
+			SendReservation:    reservation,
 		}, func(message string) { sendRefusal(channel, message) }) {
 			return
 		}
@@ -892,6 +960,8 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				DeferOnMissingCredential: payload.DeferOnMissingCredential,
 				NativeAttachments:        payload.NativeAttachments,
 				StreamReasoning:          payload.StreamReasoning,
+				ClientMessageID:          payload.ClientMessageID,
+				SendReservation:          reservation,
 			},
 		)
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)
@@ -913,7 +983,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				if privateError == "" {
 					privateError = "The form could not be sent. Your answers have not been saved."
 				}
-				if errors.Is(err, ErrAgentBusy) {
+				if errors.Is(err, ErrServerCapacity) {
+					privateError = serverCapacityNotice
+				} else if errors.Is(err, ErrAgentBusy) {
 					privateError = agentBusyNotice
 				}
 				c.sendAskSubmissionError(channel, submissionID, privateError, nil)
@@ -946,16 +1018,27 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				c.sendMessageQueued(channel, payload.ChatID, payload.ReceiptID, queued)
 				return
 			}
+			var accepted *MessageAlreadyAccepted
+			if errors.As(err, &accepted) {
+				c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, accepted)
+				return
+			}
 			if errors.Is(err, ErrAgentBusy) {
 				c.hub.logger.Info("send rejected: agent busy",
 					"session_id", payload.ChatID, "user_id", c.userID)
 				meta := map[string]any{"chat_id": payload.ChatID}
-				notice := agentBusyNotice
+				notice, savedNotice := agentBusyNotice, agentBusySavedNotice
+				if errors.Is(err, ErrServerCapacity) {
+					// Same frame, so every client settles the send; the code
+					// tells the person the server, not the agent, is full.
+					meta["code"] = ServerCapacityCode
+					notice, savedNotice = serverCapacityNotice, serverCapacitySavedNotice
+				}
 				var saved *MessageNotRun
 				if errors.As(err, &saved) {
 					// The message is saved as not run; the client offers "Send again" for it.
 					meta["message_id"], meta["status"] = saved.MessageID, "not_run"
-					notice = agentBusySavedNotice
+					notice = savedNotice
 				}
 				busy, merr := json.Marshal(ServerMessage{
 					Type:    "chat_event",

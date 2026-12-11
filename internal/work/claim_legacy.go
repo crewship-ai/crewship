@@ -34,7 +34,7 @@ var liveSlotsCTE = `WITH live_slots AS (
 // Match the existing crew budget contract inside the same admission transaction.
 // Only validated integers enter the SQL expression; crewID is a fixed SQL
 // expression supplied by these claim methods, never caller text.
-func crewBudgetExpression(ctx context.Context, tx *sql.Tx, crewID string) (string, error) {
+func crewBudgetExpression(ctx context.Context, tx rowQuerier, crewID string) (string, error) {
 	minMB := 2048
 	var raw string
 	err := tx.QueryRowContext(ctx, `SELECT value FROM app_settings WHERE key='runtime.agent_min_memory_mb'`).Scan(&raw)

@@ -6,6 +6,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // The sidecar asks this endpoint about a run it cannot account for locally.
@@ -199,6 +202,13 @@ func TestRunStatus_AgreesWithTheMemoryMutationFence(t *testing.T) {
 
 	seedWorkItem(t, db, seededWork{ID: "wk-agree", WorkspaceID: ws, State: "running", Generation: 5, AgentID: "ag-1"})
 	seedWorkAttempt(t, db, "wk-agree", "run-agree", 5)
+	// The memory fence also refuses an expired lease (INV-6), which run
+	// status deliberately does not: that is the safe direction of drift.
+	// Compare them on an attempt whose lease is valid.
+	if _, err := db.Exec(`UPDATE work_attempts SET lease_expires_at = ? WHERE run_id = 'run-agree'`,
+		tsformat.Format(time.Now().Add(time.Hour))); err != nil {
+		t.Fatal(err)
+	}
 
 	active, _, err := runIsLiveAttempt(context.Background(), db, ws, "run-agree")
 	if err != nil {

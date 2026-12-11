@@ -235,8 +235,15 @@ func (h *MemoryMutationHandler) AddUserEntry(w http.ResponseWriter, r *http.Requ
 		Op:           memory.OpAppend,
 		Content:      "- " + entry + "\n",
 		Authorize:    h.authorizeMemoryEntry(wsID, target.agentID, target.crewID),
-		BlobRoot:     h.blobRoot,
-		DeniedWrite:  h.deniedWrite(target),
+		// A run's intent left pending on this key is republished only
+		// while that run still holds its authority.
+		RecoverAuthorize: h.recoveryAuthority,
+		BlobRoot:         h.blobRoot,
+		// Each entry is its own revision in the file's history. The audit
+		// watcher records one version per burst of writes it sees, so
+		// entries added back to back would otherwise share one.
+		RecordVersion: true,
+		DeniedWrite:   h.deniedWrite(target),
 		Cfg: memory.WriteConfig{
 			MaxBytes:     target.byteCap,
 			Scrubber:     h.scrub,
@@ -287,7 +294,7 @@ func (h *MemoryMutationHandler) authorizeMemoryEntry(wsID, agentID, crewID strin
 			return fmt.Errorf("%w: it is no longer in this workspace", errMemoryEntryAgentGone)
 		}
 		if err != nil {
-			return err
+			return fmt.Errorf("%w: verify the agent: %w", memory.ErrAuthorityUnavailable, err)
 		}
 		if crew.String != crewID {
 			return fmt.Errorf("%w: it moved to another crew", errMemoryEntryAgentGone)

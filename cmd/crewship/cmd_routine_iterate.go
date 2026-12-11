@@ -515,6 +515,9 @@ func askAgentText(client *cli.Client, agentID, prompt string, maxTurns int, time
 		// Bounced off the per-agent run lock (#2269): nothing ran, so this
 		// is not an agent error and the iterate step should say so — the
 		// remedy is to retry once the agent's live run finishes.
+		if res.ServerFull {
+			return "", fmt.Errorf("server at capacity: %s", res.BusyNotice)
+		}
 		return "", fmt.Errorf("agent busy: %s", res.BusyNotice)
 	case res.StreamErr != "":
 		return "", fmt.Errorf("agent error: %s", res.StreamErr)

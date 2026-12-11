@@ -49,7 +49,7 @@ func TestQueue_RevokedSenderAuthorityRefusesRun(t *testing.T) {
 	}
 	resolver.revoke("user-2")
 	b.markRunEnd(queueChat)
-	b.afterQueuedTurn(queueChat, nil)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
 
 	waitFor(t, "both items to be refused", func() bool {
 		a, _ := store.Get(ctx, queueChat, q.ItemID)
@@ -166,7 +166,7 @@ func TestQueue_KeyHeldBacksOffAndPauses(t *testing.T) {
 	}
 	b.markRunEnd(queueChat)
 	begin := time.Now()
-	b.afterQueuedTurn(queueChat, nil)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
 	// A tight loop would register hundreds of times within the first delay.
 	time.Sleep(20 * time.Millisecond)
 	if n := host.registers.Load(); n > int32(serverRunRegisterAttempts) {

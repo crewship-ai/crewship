@@ -108,3 +108,33 @@ func TestWriteFileDurableRootExactModeConfinesPublication(t *testing.T) {
 		t.Fatalf("unexpected files after rejected publication: %v", entries)
 	}
 }
+
+func TestWriteFileDurablePinsStandaloneParent(t *testing.T) {
+	base := t.TempDir()
+	parent := filepath.Join(base, "original")
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	target := filepath.Join(parent, "AGENT.md")
+	prepared, err := prepareFileDurable(target, []byte("pinned"), 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer prepared.discard()
+	moved := filepath.Join(base, "moved")
+	if err := os.Rename(parent, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Mkdir(parent, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := prepared.publish(); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(moved, "AGENT.md")); err != nil || string(got) != "pinned" {
+		t.Fatalf("pinned target: %q, %v", got, err)
+	}
+	if _, err := os.Stat(target); !os.IsNotExist(err) {
+		t.Fatalf("replacement directory should be untouched, stat: %v", err)
+	}
+}

@@ -328,7 +328,7 @@ func upsertAnchorTx(ctx context.Context, tx *sql.Tx, workspaceID, auditPath, sco
 // declared drifted. A conflicted intent is NOT an error: it means a third party
 // changed the file, and §8 forbids resolving that by overwriting.
 func RecoverPending(ctx context.Context, db *sql.DB, blobRoot string) (recovered, conflicted int, err error) {
-	return recoverPending(ctx, db, blobRoot, "", false)
+	return recoverPending(ctx, db, blobRoot, "", false, nil)
 }
 
 // RecoverPendingUnderRoot is the host boot path. The ledger stores absolute
@@ -337,10 +337,19 @@ func RecoverPending(ctx context.Context, db *sql.DB, blobRoot string) (recovered
 // the currently configured storage root, with its parent pinned through
 // os.Root, before recovery may read, lock, or write it.
 func RecoverPendingUnderRoot(ctx context.Context, db *sql.DB, blobRoot, storageRoot string) (recovered, conflicted int, err error) {
-	return recoverPending(ctx, db, blobRoot, storageRoot, true)
+	return recoverPending(ctx, db, blobRoot, storageRoot, true, nil)
 }
 
-func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot string, confined bool) (recovered, conflicted int, err error) {
+// RecoverPendingAuthorized is RecoverPendingUnderRoot with the run authority
+// re-checked before an intent is republished. An intent whose run lost its
+// authority while the process was down is settled as conflicted and counted
+// with the conflicted ones; nothing is published on its behalf. A transient
+// authority failure fails recovery, which leaves the intent pending.
+func RecoverPendingAuthorized(ctx context.Context, db *sql.DB, blobRoot, storageRoot string, authority RunAuthority) (recovered, conflicted int, err error) {
+	return recoverPending(ctx, db, blobRoot, storageRoot, true, authority)
+}
+
+func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot string, confined bool, authority RunAuthority) (recovered, conflicted int, err error) {
 	if db == nil {
 		return 0, 0, fmt.Errorf("%w: recovery needs the mutation ledger", ErrLedgerRequired)
 	}
@@ -391,9 +400,10 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 			file.close()
 			return recovered, conflicted, fmt.Errorf("recovery lock %s: %w", k.canonical, lerr)
 		}
-		n, rerr := recoverFileLocked(ctx, db, k.ws, k.auditPath, file, blobRoot, confined)
+		n, fenced, rerr := recoverFileLocked(ctx, db, k.ws, k.auditPath, file, blobRoot, confined, authority)
 		_ = lk.Unlock()
 		file.close()
+		conflicted += fenced
 		if rerr != nil {
 			if errors.Is(rerr, ErrMemoryConflict) {
 				conflicted++
@@ -427,20 +437,30 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 //	                                belong to somebody, and the ledger cannot
 //	                                say who.
 //
+// An intent recorded under a run (run_id set) is republished from the BASE
+// state only after authority confirms the run may still publish. When the run
+// lost it, the intent is marked conflicted and counted as fenced; the file and
+// the anchor stay at the base, and recovery moves on. A transient authority
+// failure is returned and leaves the intent pending. The authority is checked
+// again after the tempfile is durable, so only the rename follows the last
+// check. The TARGET state needs no check: the rename already happened, under
+// the authority Mutate verified immediately before it.
+//
 // The anchor is deliberately left stale on the drift path. That is what makes
 // the NEXT write of this key fail its drift check too, instead of the file
 // quietly rejoining the contract at whatever a third party left behind.
-func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath string, file *mutationFile, blobRoot string, confined bool) (int, error) {
+func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath string, file *mutationFile, blobRoot string, confined bool, authority RunAuthority) (recovered, fenced int, err error) {
 	canonicalPath := file.path
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, operation_id, state, base_sha256, target_sha256, target_blob_ref,
-		       base_revision, new_revision, target_bytes, scope, tier
+		       base_revision, new_revision, target_bytes, scope, tier,
+		       actor_type, actor_id, run_id, generation
 		  FROM memory_mutations
 		 WHERE workspace_id = ? AND path = ? AND state IN (?, ?)
 		 ORDER BY recorded_at, id`,
 		workspaceID, auditPath, mutationStateIntent, mutationStateRenamed)
 	if err != nil {
-		return 0, fmt.Errorf("list unconfirmed mutations for %s: %w", auditPath, err)
+		return 0, 0, fmt.Errorf("list unconfirmed mutations for %s: %w", auditPath, err)
 	}
 	type pending struct {
 		id, operationID, state      string
@@ -448,30 +468,32 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 		baseRevision, newRevision   int64
 		targetBytes                 int64
 		scope, tier                 string
+		actorType, actorID, runID   string
+		generation                  int64
 	}
 	var todo []pending
 	for rows.Next() {
 		var p pending
 		if err := rows.Scan(&p.id, &p.operationID, &p.state, &p.baseSHA, &p.targetSHA,
-			&p.blobRef, &p.baseRevision, &p.newRevision, &p.targetBytes, &p.scope, &p.tier); err != nil {
+			&p.blobRef, &p.baseRevision, &p.newRevision, &p.targetBytes, &p.scope, &p.tier,
+			&p.actorType, &p.actorID, &p.runID, &p.generation); err != nil {
 			rows.Close()
-			return 0, fmt.Errorf("scan unconfirmed mutation: %w", err)
+			return 0, 0, fmt.Errorf("scan unconfirmed mutation: %w", err)
 		}
 		todo = append(todo, p)
 	}
 	rows.Close()
 	if err := rows.Err(); err != nil {
-		return 0, fmt.Errorf("iterate unconfirmed mutations: %w", err)
+		return 0, 0, fmt.Errorf("iterate unconfirmed mutations: %w", err)
 	}
 	if len(todo) == 0 {
-		return 0, nil
+		return 0, 0, nil
 	}
 
-	recovered := 0
 	for _, p := range todo {
 		onDisk, rerr := file.read()
 		if rerr != nil && !errors.Is(rerr, os.ErrNotExist) {
-			return recovered, fmt.Errorf("recovery read %s: %w", canonicalPath, rerr)
+			return recovered, fenced, fmt.Errorf("recovery read %s: %w", canonicalPath, rerr)
 		}
 		diskSHA := sha256Hex(onDisk)
 
@@ -479,17 +501,49 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 		case p.targetSHA:
 			// The rename landed. Only the confirmation is missing.
 			if err := markRenamed(ctx, db, p.id); err != nil {
-				return recovered, err
+				return recovered, fenced, err
 			}
 			if err := finishConfirm(ctx, db, workspaceID, auditPath, p.scope, p.tier,
 				p.id, p.newRevision, p.targetSHA, int(p.targetBytes)); err != nil {
-				return recovered, err
+				return recovered, fenced, err
 			}
 			recovered++
 
 		case p.baseSHA:
-			// The rename never happened. The parked blob is the durable data
-			// §8 requires the intent to carry; redo the write from it.
+			// The rename never happened. Republishing is a publication on
+			// the recording run's behalf, so that run must still hold its
+			// authority (INV-6). It is asked twice, as Mutate does: first
+			// before any work, so a fenced intent is settled without its
+			// blob, and again as the publication fence once the blob is read
+			// and verified and the tempfile is durable, so the last check is
+			// followed by the rename alone.
+			fence := func() (settled bool, err error) {
+				if authority == nil || p.runID == "" {
+					return false, nil
+				}
+				aerr := authority(ctx, IntentAuthority{
+					WorkspaceID: workspaceID, ActorType: p.actorType, ActorID: p.actorID,
+					RunID: p.runID, Generation: p.generation,
+				})
+				if aerr == nil {
+					return false, nil
+				}
+				if authorityUnavailable(aerr) {
+					return false, fmt.Errorf("recovery of mutation %s: %w", p.id, aerr)
+				}
+				if err := markConflicted(ctx, db, p.id); err != nil {
+					return false, err
+				}
+				fenced++
+				return true, nil
+			}
+			if settled, err := fence(); err != nil {
+				return recovered, fenced, err
+			} else if settled {
+				continue
+			}
+			// The parked blob is the durable data §8 requires the intent to
+			// carry; redo the write from it.
 			var blob []byte
 			var berr error
 			if confined {
@@ -500,34 +554,45 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 				blob, berr = readIntentBlob(p.blobRef, blobRoot, p.targetSHA)
 			}
 			if berr != nil {
-				return recovered, fmt.Errorf("recovery blob for mutation %s: %w", p.id, berr)
+				return recovered, fenced, fmt.Errorf("recovery blob for mutation %s: %w", p.id, berr)
 			}
 			if got := sha256Hex(blob); got != p.targetSHA {
-				return recovered, fmt.Errorf("recovery blob for mutation %s hashes to %s, expected %s",
+				return recovered, fenced, fmt.Errorf("recovery blob for mutation %s hashes to %s, expected %s",
 					p.id, short(got), short(p.targetSHA))
 			}
-			if err := file.write(blob); err != nil {
-				return recovered, fmt.Errorf("recovery write %s: %w", canonicalPath, err)
+			prepared, perr := file.prepare(blob)
+			if perr != nil {
+				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, perr)
+			}
+			if settled, err := fence(); err != nil || settled {
+				prepared.discard()
+				if err != nil {
+					return recovered, fenced, err
+				}
+				continue
+			}
+			if err := prepared.publish(); err != nil {
+				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, err)
 			}
 			if err := markRenamed(ctx, db, p.id); err != nil {
-				return recovered, err
+				return recovered, fenced, err
 			}
 			if err := finishConfirm(ctx, db, workspaceID, auditPath, p.scope, p.tier,
 				p.id, p.newRevision, p.targetSHA, len(blob)); err != nil {
-				return recovered, err
+				return recovered, fenced, err
 			}
 			recovered++
 
 		default:
 			if err := markConflicted(ctx, db, p.id); err != nil {
-				return recovered, err
+				return recovered, fenced, err
 			}
-			return recovered, fmt.Errorf(
+			return recovered, fenced, fmt.Errorf(
 				"%w: %s has an unconfirmed mutation (operation %q) whose file now hashes to %s, matching neither the base %s nor the target %s — it was changed by something outside the contract and will not be overwritten",
 				ErrMemoryConflict, auditPath, p.operationID, short(diskSHA), short(p.baseSHA), short(p.targetSHA))
 		}
 	}
-	return recovered, nil
+	return recovered, fenced, nil
 }
 
 func readRootedIntentBlob(blobRoot, sha string) ([]byte, error) {
