@@ -514,3 +514,140 @@ func TestCredentialDelete_StatusProbeKeepsTheDeadline(t *testing.T) {
 		t.Fatalf("DELETE took %v with a 300ms deadline", waited)
 	}
 }
+
+func secretFilesFor(credID, envVar string) credentialFiles {
+	return credentialFiles{credentialID: credID, targets: []credentialFileTarget{{
+		agentSlug: "writer", crewID: "crew-rec", crewSlug: "recrew", envVar: envVar, credType: "SECRET",
+	}}}
+}
+
+// blockingCtr records each removal script and can hold an exec until the test
+// lets it finish.
+type blockingCtr struct {
+	*mockContainerExec
+	mu      sync.Mutex
+	scripts []string
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (c *blockingCtr) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	c.mu.Lock()
+	c.scripts = append(c.scripts, cfg.Cmd[2])
+	entered, release := c.entered, c.release
+	c.entered, c.release = nil, nil
+	c.mu.Unlock()
+	if entered != nil {
+		close(entered)
+		<-release
+	}
+	return c.mockContainerExec.Exec(ctx, cfg)
+}
+
+func (c *blockingCtr) lastScript() string {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if len(c.scripts) == 0 {
+		return ""
+	}
+	return c.scripts[len(c.scripts)-1]
+}
+
+// A second withdrawal that records different paths adds to the first; it does
+// not replace it.
+func TestRecordCredentialRemovals_KeepsEarlierPaths(t *testing.T) {
+	db := setupTestDB(t)
+	_, credID, _ := seedDeletableCred(t, db)
+	ctr := &blockingCtr{mockContainerExec: &mockContainerExec{}}
+	for _, envVar := range []string{"GH_TOKEN", "RENAMED_TOKEN"} {
+		if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", secretFilesFor(credID, envVar), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := runCredentialRemovals(t.Context(), db, newTestLogger(), ctr, credID); err != nil {
+		t.Fatal(err)
+	}
+	script := ctr.lastScript()
+	for _, want := range []string{"'/secrets/writer/GH_TOKEN'", "'/secrets/writer/RENAMED_TOKEN'"} {
+		if !strings.Contains(script, want) {
+			t.Errorf("removal does not reach %s: %s", want, script)
+		}
+	}
+	if pendingCleanups(t, db, credID) != 0 {
+		t.Fatal("finished items were kept")
+	}
+}
+
+// A removal that loaded its items before a newer item was recorded drops only
+// what it ran: the newer item stays pending and the next removal runs it.
+func TestRunCredentialRemovals_DoesNotConfirmNewerWork(t *testing.T) {
+	db := setupTestDB(t)
+	_, credID, _ := seedDeletableCred(t, db)
+	ctr := &blockingCtr{mockContainerExec: &mockContainerExec{}, entered: make(chan struct{}), release: make(chan struct{})}
+	entered, release := ctr.entered, ctr.release
+	if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", secretFilesFor(credID, "GH_TOKEN"), nil); err != nil {
+		t.Fatal(err)
+	}
+
+	done := make(chan error, 1)
+	go func() {
+		_, err := runCredentialRemovals(t.Context(), db, newTestLogger(), ctr, credID)
+		done <- err
+	}()
+	<-entered // A has loaded its items and is executing them.
+	// B records new work, as DELETE does in its transaction before it takes
+	// the removal hold.
+	if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", secretFilesFor(credID, "NEWER_TOKEN"), nil); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(ctr.lastScript(), "NEWER_TOKEN") {
+		t.Fatal("A ran B's item although it loaded before B recorded it; the test does not interleave")
+	}
+	if n := pendingCleanups(t, db, credID); n != 1 {
+		t.Fatalf("pending items after A = %d, want B's 1 still pending", n)
+	}
+
+	// The crew's next start (or B's own removal) runs B's item.
+	if err := CrewCredentialRemovalGate(db, ctr, newTestLogger())(t.Context(), "crew-rec", "c1"); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(ctr.lastScript(), "'/secrets/writer/NEWER_TOKEN'") {
+		t.Fatalf("B's item was not run: %s", ctr.lastScript())
+	}
+	if pendingCleanups(t, db, credID) != 0 {
+		t.Fatal("B's item was kept after it ran")
+	}
+}
+
+// The gate loads a credential's items only under its removal hold and looks
+// again until nothing is pending, so an item recorded while it ran is run
+// before the start is allowed.
+func TestCrewCredentialRemovalGate_RunsItemsRecordedWhileItRan(t *testing.T) {
+	db := setupTestDB(t)
+	_, credID, _ := seedDeletableCred(t, db)
+	ctr := &blockingCtr{mockContainerExec: &mockContainerExec{}, entered: make(chan struct{}), release: make(chan struct{})}
+	entered, release := ctr.entered, ctr.release
+	if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", secretFilesFor(credID, "GH_TOKEN"), nil); err != nil {
+		t.Fatal(err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- CrewCredentialRemovalGate(db, ctr, newTestLogger())(t.Context(), "crew-rec", "c1") }()
+	<-entered
+	if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", secretFilesFor(credID, "NEWER_TOKEN"), nil); err != nil {
+		t.Fatal(err)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if pendingCleanups(t, db, credID) != 0 {
+		t.Fatal("the gate allowed the start with an item still pending")
+	}
+	if !strings.Contains(ctr.lastScript(), "'/secrets/writer/NEWER_TOKEN'") {
+		t.Fatalf("the newer item was not run: %s", ctr.lastScript())
+	}
+}

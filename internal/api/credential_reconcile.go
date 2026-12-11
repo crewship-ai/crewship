@@ -34,6 +34,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/google/uuid"
+
 	"github.com/crewship-ai/crewship/internal/codexauth"
 	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/credname"
@@ -524,21 +526,23 @@ func filesForCrew(files credentialFiles, crewID string) credentialFiles {
 	return out
 }
 
-// recordCredentialRemovals stores one removal per crew files reaches (except
-// the crews keepCrew names), replacing any earlier one for the same crew.
+// recordCredentialRemovals records one removal item per crew files reaches
+// (except the crews keepCrew names). Items are immutable and each has its own
+// id: a later record never replaces or merges into an earlier one, so paths an
+// earlier withdrawal recorded stay to be removed, and whoever completes a
+// removal drops exactly the items it ran and nothing recorded after it loaded.
 func recordCredentialRemovals(ctx context.Context, q interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, ctr provider.ContainerProvider, workspaceID string, files credentialFiles, keepCrew func(crewID string) bool) error {
-	now := time.Now().UTC().Format(time.RFC3339)
+	now := time.Now().UTC().Format(time.RFC3339Nano)
 	for _, cr := range planCrewRemovals(slog.New(slog.DiscardHandler), ctr, files, keepCrew) {
 		raw, err := filesForCrew(files, cr.crewID).marshal()
 		if err != nil {
 			return err
 		}
 		if _, err := q.ExecContext(ctx, `
-			INSERT INTO credential_file_cleanups (credential_id, crew_id, workspace_id, files, created_at) VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT(credential_id, crew_id) DO UPDATE SET workspace_id = excluded.workspace_id, files = excluded.files`,
-			files.credentialID, cr.crewID, workspaceID, raw, now); err != nil {
+			INSERT INTO credential_file_cleanups (id, credential_id, crew_id, workspace_id, files, created_at) VALUES (?, ?, ?, ?, ?, ?)`,
+			uuid.NewString(), files.credentialID, cr.crewID, workspaceID, raw, now); err != nil {
 			return err
 		}
 	}
@@ -553,38 +557,68 @@ type credentialRemovalReport struct {
 	Deferred int
 }
 
-// recordedRemoval is one credential_file_cleanups row.
-type recordedRemoval struct {
-	credentialID, crewID string
-	files                credentialFiles
+// recordedItem is one credential_file_cleanups row.
+type recordedItem struct {
+	id    string
+	files credentialFiles
 }
 
-func loadRecordedRemovals(ctx context.Context, db *sql.DB, where string, arg string) ([]recordedRemoval, error) {
-	rows, err := db.QueryContext(ctx, `SELECT credential_id, crew_id, files FROM credential_file_cleanups WHERE `+where+` ORDER BY credential_id, crew_id`, arg)
+// recordedRemoval is every item recorded for one credential in one crew, run
+// as one exec.
+type recordedRemoval struct {
+	credentialID, crewID string
+	items                []recordedItem
+}
+
+func (r recordedRemoval) itemIDs() []string {
+	ids := make([]string, len(r.items))
+	for i, it := range r.items {
+		ids[i] = it.id
+	}
+	return ids
+}
+
+// loadRecordedRemovals reads the items matching where, grouped by credential
+// and crew. Callers that run them hold the credential's removal hold first, so
+// what they load is everything recorded before they could run.
+func loadRecordedRemovals(ctx context.Context, db *sql.DB, where string, args ...any) ([]recordedRemoval, error) {
+	rows, err := db.QueryContext(ctx, `SELECT id, credential_id, crew_id, files FROM credential_file_cleanups WHERE `+where+
+		` ORDER BY credential_id, crew_id, created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
 	var out []recordedRemoval
 	for rows.Next() {
-		var r recordedRemoval
-		var raw string
-		if err := rows.Scan(&r.credentialID, &r.crewID, &raw); err != nil {
+		var id, credID, crewID, raw string
+		if err := rows.Scan(&id, &credID, &crewID, &raw); err != nil {
 			return nil, err
 		}
-		if r.files, err = unmarshalCredentialFiles(r.credentialID, raw); err != nil {
-			return nil, fmt.Errorf("credential %s crew %s: %w", r.credentialID, r.crewID, err)
+		files, err := unmarshalCredentialFiles(credID, raw)
+		if err != nil {
+			return nil, fmt.Errorf("credential %s crew %s item %s: %w", credID, crewID, id, err)
 		}
-		out = append(out, r)
+		if n := len(out); n == 0 || out[n-1].credentialID != credID || out[n-1].crewID != crewID {
+			out = append(out, recordedRemoval{credentialID: credID, crewID: crewID})
+		}
+		out[len(out)-1].items = append(out[len(out)-1].items, recordedItem{id: id, files: files})
 	}
 	return out, rows.Err()
 }
 
-func dropRecordedRemoval(ctx context.Context, db *sql.DB, credentialID, crewID string) error {
+// dropRecordedItems deletes exactly the items a removal ran.
+func dropRecordedItems(ctx context.Context, db *sql.DB, ids []string) error {
+	if len(ids) == 0 {
+		return nil
+	}
 	// A removal that finished at the deadline must still be recorded as done.
 	dctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credRemoveTimeout)
 	defer cancel()
-	_, err := db.ExecContext(dctx, `DELETE FROM credential_file_cleanups WHERE credential_id = ? AND crew_id = ?`, credentialID, crewID)
+	args := make([]any, len(ids))
+	for i, id := range ids {
+		args[i] = id
+	}
+	_, err := db.ExecContext(dctx, `DELETE FROM credential_file_cleanups WHERE id IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
 	return err
 }
 
@@ -616,7 +650,7 @@ func runCredentialRemovals(ctx context.Context, db *sql.DB, logger *slog.Logger,
 			defer func() { <-slots }()
 			outcome, err := removeRecorded(ctx, logger, ctr, rec, "")
 			if outcome == removalDone {
-				if derr := dropRecordedRemoval(ctx, db, rec.credentialID, rec.crewID); derr != nil {
+				if derr := dropRecordedItems(ctx, db, rec.itemIDs()); derr != nil {
 					logger.Warn("revoke reconcile: drop finished removal", "credential_id", rec.credentialID, "crew_id", rec.crewID, "error", derr)
 				}
 			}
@@ -652,20 +686,22 @@ const (
 	removalDeferred
 )
 
-// removeRecorded runs one recorded removal. container, when set, is the
-// container to run it in (a start knows the id); otherwise the crew's
-// container name is used. A removal with nothing left to remove is done.
+// removeRecorded runs every item of one recorded removal as one exec.
+// container, when set, is the container to run it in (a start knows the id);
+// otherwise the crew's container name is used. A removal with nothing left to
+// remove is done.
 func removeRecorded(ctx context.Context, logger *slog.Logger, ctr provider.ContainerProvider, rec recordedRemoval, container string) (removalOutcome, error) {
-	plan := planCrewRemovals(logger, ctr, rec.files, nil)
-	if len(plan) == 0 {
-		return removalDone, nil
-	}
 	var lines []string
-	for _, cr := range plan {
-		if container == "" {
-			container = cr.container
+	for _, it := range rec.items {
+		for _, cr := range planCrewRemovals(logger, ctr, it.files, nil) {
+			if container == "" {
+				container = cr.container
+			}
+			lines = append(lines, cr.lines...)
 		}
-		lines = append(lines, cr.lines...)
+	}
+	if len(lines) == 0 {
+		return removalDone, nil
 	}
 	cctx, cancel := context.WithTimeout(ctx, credRemoveTimeout)
 	defer cancel()
@@ -685,7 +721,8 @@ func removeRecorded(ctx context.Context, logger *slog.Logger, ctr provider.Conta
 func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provider.ContainerProvider, files credentialFiles, keepCrew func(crewID string) bool) error {
 	var unfinished []string
 	for _, cr := range planCrewRemovals(logger, ctr, files, keepCrew) {
-		rec := recordedRemoval{credentialID: files.credentialID, crewID: cr.crewID, files: filesForCrew(files, cr.crewID)}
+		rec := recordedRemoval{credentialID: files.credentialID, crewID: cr.crewID,
+			items: []recordedItem{{files: filesForCrew(files, cr.crewID)}}}
 		if outcome, err := removeRecorded(ctx, logger, ctr, rec, ""); outcome != removalDone {
 			logger.Warn("revoke reconcile: removal did not finish", "credential_id", files.credentialID, "crew_id", cr.crewID, "error", err)
 			unfinished = append(unfinished, cr.crewID)
@@ -697,35 +734,70 @@ func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provide
 	return nil
 }
 
+// crewGatePasses bounds how often the gate looks again for removals recorded
+// while it was running others. Each pass runs everything it found; a crew
+// that is still being given new removals after this many refuses to start.
+const crewGatePasses = 8
+
 // CrewCredentialRemovalGate runs every removal recorded for a crew in its
 // container, which has just started (or been found running), before anything
-// else executes in it. Each is taken under the credential's removal hold, like
-// any other removal. Any removal that does not provably finish fails the
-// start: an agent must not run in a container that may still hold a value
-// that was withdrawn while it was stopped.
+// else executes in it. Each credential's items are loaded only after its
+// removal hold is taken, run, and exactly those items dropped. The gate looks
+// again until no item is left, so one recorded while it ran is not missed.
+// Any removal that does not provably finish fails the start: an agent must not
+// run in a container that may still hold a value withdrawn while it was
+// stopped.
 func CrewCredentialRemovalGate(db *sql.DB, ctr provider.ContainerProvider, logger *slog.Logger) func(ctx context.Context, crewID, containerID string) error {
 	return func(ctx context.Context, crewID, containerID string) error {
-		recorded, err := loadRecordedRemovals(ctx, db, "crew_id = ?", crewID)
-		if err != nil {
-			return fmt.Errorf("read withdrawn credentials for crew %s: %w", crewID, err)
-		}
-		for _, rec := range recorded {
-			err := afterInFlightDeliveries(ctx, rec.credentialID, func(rctx context.Context) error {
-				outcome, err := removeRecorded(rctx, logger, ctr, rec, containerID)
-				if outcome != removalDone {
-					return fmt.Errorf("%w: %v", errCredCleanupUnfinished, err)
-				}
-				if err := dropRecordedRemoval(rctx, db, rec.credentialID, rec.crewID); err != nil {
-					logger.Warn("crew start: drop finished credential removal", "credential_id", rec.credentialID, "crew_id", crewID, "error", err)
-				}
-				return nil
-			})
+		for range crewGatePasses {
+			credIDs, err := pendingCredentialsForCrew(ctx, db, crewID)
 			if err != nil {
-				return fmt.Errorf("remove withdrawn credential %s from crew %s: %w", rec.credentialID, crewID, err)
+				return fmt.Errorf("read withdrawn credentials for crew %s: %w", crewID, err)
+			}
+			if len(credIDs) == 0 {
+				return nil
+			}
+			for _, credID := range credIDs {
+				err := afterInFlightDeliveries(ctx, credID, func(rctx context.Context) error {
+					recorded, err := loadRecordedRemovals(rctx, db, "credential_id = ? AND crew_id = ?", credID, crewID)
+					if err != nil {
+						return fmt.Errorf("%w: read recorded removals: %v", errCredCleanupUnfinished, err)
+					}
+					for _, rec := range recorded {
+						outcome, err := removeRecorded(rctx, logger, ctr, rec, containerID)
+						if outcome != removalDone {
+							return fmt.Errorf("%w: %v", errCredCleanupUnfinished, err)
+						}
+						if err := dropRecordedItems(rctx, db, rec.itemIDs()); err != nil {
+							logger.Warn("crew start: drop finished credential removal", "credential_id", credID, "crew_id", crewID, "error", err)
+						}
+					}
+					return nil
+				})
+				if err != nil {
+					return fmt.Errorf("remove withdrawn credential %s from crew %s: %w", credID, crewID, err)
+				}
 			}
 		}
-		return nil
+		return fmt.Errorf("%w: crew %s kept receiving new removals", errCredCleanupUnfinished, crewID)
 	}
+}
+
+func pendingCredentialsForCrew(ctx context.Context, db *sql.DB, crewID string) ([]string, error) {
+	rows, err := db.QueryContext(ctx, `SELECT DISTINCT credential_id FROM credential_file_cleanups WHERE crew_id = ? ORDER BY credential_id`, crewID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		ids = append(ids, id)
+	}
+	return ids, rows.Err()
 }
 
 // containerNotRunning reports whether container is shown to be absent or
