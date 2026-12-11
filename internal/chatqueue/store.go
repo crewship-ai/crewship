@@ -156,11 +156,13 @@ func (s *Store) EnqueueWithAuthority(ctx context.Context, chatID, userID, conten
 
 // NewItem is a message to append to a chat's queue.
 type NewItem struct {
-	ChatID      string
-	UserID      string
-	Content     string
-	Attachments []Attachment
-	MaxTurns    int
+	// MailboxAgentID is set only when the agent is busy outside this chat.
+	MailboxAgentID string
+	ChatID         string
+	UserID         string
+	Content        string
+	Attachments    []Attachment
+	MaxTurns       int
 	// Authority is the sender's chat authority receipt (JSON), or "".
 	Authority string
 	// ClientMessageID, when set, makes the enqueue idempotent for the chat
@@ -226,7 +228,7 @@ func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bo
 			return s.answerAccepted(ctx, a)
 		}
 	}
-	id, err := insertQueuedItem(ctx, tx, s.now(), n.ChatID, n.UserID, n.Content, string(rawAttachments), n.MaxTurns, n.Authority, n.ClientMessageID)
+	id, err := insertQueuedItem(ctx, tx, s.now(), n.ChatID, n.UserID, n.Content, string(rawAttachments), n.MaxTurns, n.Authority, n.ClientMessageID, n.MailboxAgentID)
 	if err != nil && n.ClientMessageID != "" && isUniqueViolation(err) {
 		// The id is still queued, but its acceptance expired: answer the item.
 		_ = tx.Rollback()
@@ -236,6 +238,12 @@ func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bo
 	}
 	if err != nil {
 		return Item{}, false, err
+	}
+	if n.MailboxAgentID != "" {
+		// Transfer earlier items in this chat in the same commit as the new row.
+		if err := markAgentWait(ctx, tx, n.ChatID, n.MailboxAgentID, now); err != nil {
+			return Item{}, false, err
+		}
 	}
 	if n.ClientMessageID != "" {
 		res, err := tx.ExecContext(ctx, `UPDATE chat_send_acceptances
@@ -307,10 +315,10 @@ type execer interface {
 // position and the insert cannot race a concurrent enqueue into a duplicate
 // position or past the cap.
 func insertQueued(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int, authority string) (string, error) {
-	return insertQueuedItem(ctx, ex, now, chatID, userID, content, rawAttachments, maxTurns, authority, "")
+	return insertQueuedItem(ctx, ex, now, chatID, userID, content, rawAttachments, maxTurns, authority, "", "")
 }
 
-func insertQueuedItem(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int, authority, clientMessageID string) (string, error) {
+func insertQueuedItem(ctx context.Context, ex execer, now time.Time, chatID, userID, content, rawAttachments string, maxTurns int, authority, clientMessageID, mailboxAgentID string) (string, error) {
 	id, err := newID()
 	if err != nil {
 		return "", err
@@ -320,10 +328,10 @@ func insertQueuedItem(ctx context.Context, ex execer, now time.Time, chatID, use
 		clientID = sql.NullString{String: clientMessageID, Valid: true}
 	}
 	res, err := ex.ExecContext(ctx, `INSERT INTO chat_queued_messages
-		(id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, updated_at, authority, client_message_id)
-		SELECT ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) FROM chat_queued_messages WHERE chat_id = ?), 0) + 1, 'queued', ?, ?, ?, ?
+		(id, chat_id, user_id, content, attachments, max_turns, position, state, created_at, updated_at, authority, client_message_id, agent_id)
+		SELECT ?, ?, ?, ?, ?, ?, COALESCE((SELECT MAX(position) FROM chat_queued_messages WHERE chat_id = ?), 0) + 1, 'queued', ?, ?, ?, ?, ?
 		WHERE (SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ?) < ?`,
-		id, chatID, userID, content, rawAttachments, maxTurns, chatID, formatTime(now), formatTime(now), authority, clientID, chatID, MaxQueuedPerChat)
+		id, chatID, userID, content, rawAttachments, maxTurns, chatID, formatTime(now), formatTime(now), authority, clientID, mailboxAgentID, chatID, MaxQueuedPerChat)
 	if err != nil {
 		return "", fmt.Errorf("enqueue chat message: %w", err)
 	}
@@ -527,6 +535,25 @@ func (s *Store) PauseChat(ctx context.Context, chatID string) (int, error) {
 	return int(n), nil
 }
 
+// StartingHumanItems lists human sends whose transcript append may have happened
+// before the process stopped. Network continuations have a separate admission path.
+func (s *Store) StartingHumanItems(ctx context.Context) ([]Item, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT id, chat_id, user_id FROM chat_queued_messages WHERE state='starting' AND NOT `+isNetworkContinuation)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []Item
+	for rows.Next() {
+		var item Item
+		if err := rows.Scan(&item.ID, &item.ChatID, &item.UserID); err != nil {
+			return nil, err
+		}
+		items = append(items, item)
+	}
+	return items, rows.Err()
+}
+
 // PauseAllAfterRestart pauses ordinary chat turns and resets claimed waits.
 // An explicit network wait keeps its pending wake, including an interrupted
 // claim. So does a chat whose whole queue waited for its agent to finish
@@ -567,7 +594,11 @@ func (s *Store) MarkAgentWait(ctx context.Context, chatID, agentID string) error
 	if chatID == "" || agentID == "" {
 		return ErrInvalid
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET agent_id = ?, updated_at = ? WHERE chat_id = ? AND state IN ('queued', 'starting')`, agentID, formatTime(s.now()), chatID); err != nil {
+	return markAgentWait(ctx, s.db, chatID, agentID, formatTime(s.now()))
+}
+
+func markAgentWait(ctx context.Context, ex execer, chatID, agentID, now string) error {
+	if _, err := ex.ExecContext(ctx, `UPDATE chat_queued_messages SET agent_id = ?, updated_at = ? WHERE chat_id = ? AND state IN ('queued', 'starting') AND agent_id <> ?`, agentID, now, chatID, agentID); err != nil {
 		return fmt.Errorf("mark chat waiting for agent: %w", err)
 	}
 	return nil
@@ -633,7 +664,7 @@ func (s *Store) OlderChatWaits(ctx context.Context, agentID, chatID string) (boo
 	var n int
 	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_queued_messages
 		WHERE agent_id = ? AND chat_id <> ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart+`
-		AND created_at < (SELECT MIN(p.created_at) FROM chat_queued_messages p WHERE p.chat_id = ? AND p.state IN ('queued', 'starting'))`,
+		AND (created_at, rowid) < (SELECT p.created_at, p.rowid FROM chat_queued_messages p WHERE p.chat_id = ? AND p.state IN ('queued', 'starting') ORDER BY p.created_at, p.rowid LIMIT 1)`,
 		agentID, chatID, chatID).Scan(&n)
 	if err != nil {
 		return false, fmt.Errorf("check older mailbox chats: %w", err)
@@ -649,9 +680,12 @@ func (s *Store) MailboxChats(ctx context.Context, agentID string, limit int) ([]
 	if limit <= 0 {
 		limit = 10
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT chat_id FROM chat_queued_messages
-		WHERE agent_id = ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart+`
-		GROUP BY chat_id ORDER BY MIN(created_at), chat_id LIMIT ?`, agentID, limit)
+	rows, err := s.db.QueryContext(ctx, `SELECT chat_id FROM (
+			SELECT chat_id, created_at, rowid AS insertion_order,
+				ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY created_at, rowid) AS rank
+			FROM chat_queued_messages WHERE agent_id = ? AND state = 'queued'
+				AND `+networkRequestsActive+` AND `+chatMayStart+`
+		) WHERE rank = 1 ORDER BY created_at, insertion_order LIMIT ?`, agentID, limit)
 	if err != nil {
 		return nil, fmt.Errorf("list mailbox chats: %w", err)
 	}

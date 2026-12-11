@@ -142,7 +142,46 @@ func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 	for _, send := range prepared {
 		recoveryErr = errors.Join(recoveryErr, b.reconcilePreparedDirectSend(ctx, send))
 	}
+	items, err := b.queue.StartingHumanItems(ctx)
+	if err != nil {
+		return errors.Join(recoveryErr, err)
+	}
+	for _, item := range items {
+		if err := b.reconcileQueuedAppend(ctx, item); err != nil {
+			// A failed transcript read must not make the item eligible for replay.
+			return errors.Join(recoveryErr, err)
+		}
+	}
 	return errors.Join(recoveryErr, b.queue.ReleasePendingSends(ctx), b.queue.PauseAllAfterRestart(ctx))
+}
+
+func queuedMessageID(itemID string) string { return "msg_queued_" + itemID }
+
+// Called before resetting interrupted claims. The append and dequeue live in
+// different stores, so verify the stable transcript ID before allowing replay.
+func (b *Bridge) reconcileQueuedAppend(ctx context.Context, item chatqueue.Item) error {
+	id := queuedMessageID(item.ID)
+	messages, err := b.convStore.ReadTranscript(ctx, item.ChatID)
+	if err != nil {
+		return err
+	}
+	var saved, reported bool
+	for _, m := range messages {
+		saved = saved || (m.Role == conversation.RoleUser && m.ID == id && m.AuthorUserID == item.UserID)
+		reported = reported || m.ID == "notrun-"+id
+	}
+	if !saved {
+		return nil
+	}
+	if !reported {
+		if err := b.recordNotRun(ctx, item.ChatID, id, "The message was saved, but execution was interrupted before it could start.", nil); err != nil {
+			return err
+		}
+	}
+	if err := b.convStore.SyncSession(ctx, item.ChatID); err != nil {
+		return err
+	}
+	return b.queue.DeleteSaved(ctx, item.ChatID, item.ID, id)
 }
 
 // ErrHumanAuthorityRefused: the authority a queued, waiting or follow-up turn
@@ -249,7 +288,7 @@ func (b *Bridge) EnqueueIfBusy(ctx context.Context, userID, chatID, content stri
 	}
 	// The run resumes fenced on the sender's authority as of now.
 	opt.HumanAuthority = info.HumanAuthority
-	queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, content, opt)
+	queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, content, opt, false)
 	if err != nil {
 		return nil, err
 	}
@@ -265,7 +304,7 @@ func (b *Bridge) EnqueueIfBusy(ctx context.Context, userID, chatID, content stri
 // durable acceptance in one transaction. A send that repeats an accepted id
 // gets *ws.MessageAlreadyAccepted as its error: nothing is added, announced
 // or started.
-func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, content string, opt ws.ChatMessageOption) (*ws.MessageQueued, error) {
+func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, content string, opt ws.ChatMessageOption, mailboxWait bool) (*ws.MessageQueued, error) {
 	if b.queue == nil {
 		return nil, errors.New("chat queue unavailable")
 	}
@@ -274,7 +313,12 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 	for _, f := range files {
 		attachments = append(attachments, chatqueue.Attachment{Name: path.Base(f), Path: f})
 	}
+	var mailboxAgentID string
+	if mailboxWait {
+		mailboxAgentID = agentID
+	}
 	item, existed, err := b.queue.EnqueueItem(ctx, chatqueue.NewItem{
+		MailboxAgentID:  mailboxAgentID,
 		ChatID:          chatID,
 		UserID:          userID,
 		Content:         content,
@@ -303,6 +347,9 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 	if existed {
 		return nil, &ws.MessageAlreadyAccepted{ClientMessageID: opt.ClientMessageID, QueuedItemID: item.ID, Position: item.Position, Status: ws.AcceptedStatusQueued}
 	}
+	if mailboxWait {
+		b.mailbox.setPending(agentID, true)
+	}
 	if opt.SendReservation != "" {
 		b.settleSendWait(opt.SendReservation)
 	}
@@ -317,17 +364,17 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 
 // dequeueSaved removes a queued item once the send that ran it saved it as
 // a transcript message.
-func (b *Bridge) dequeueSaved(chatID, itemID, messageID string) {
-	if b.queue == nil {
-		return
-	}
+var errQueuedAppendUnsettled = errors.New("saved queued message awaits reconciliation")
+
+func (b *Bridge) dequeueSaved(chatID, itemID, messageID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
 	// The item's acceptance (safe retry) names the saved message from now on.
 	if err := b.queue.DeleteSaved(ctx, chatID, itemID, messageID); err != nil {
-		b.logger.Warn("queued message saved but not removed from the queue", "chat_id", chatID, "item_id", itemID, "error", err)
+		return errors.Join(errQueuedAppendUnsettled, err)
 	}
 	b.broadcastQueue(chatID)
+	return nil
 }
 
 // QueueState is the queue of one chat as clients see it.
@@ -599,6 +646,11 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)
+	if errors.Is(err, errQueuedAppendUnsettled) {
+		// Leave the claim in starting until its durable transcript is reconciled.
+		b.logger.Warn("queued transcript saved but dequeue failed", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+		return
+	}
 	if item.NetworkContinuation && (errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(err, ErrHumanAuthorityRefused)) {
 		b.retireQueuedNetworkContinuation(item)
 		return

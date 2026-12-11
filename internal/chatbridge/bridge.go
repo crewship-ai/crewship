@@ -753,6 +753,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return ErrArtifactRefUnavailable
 	}
 	triggerMessageID := generateMsgID()
+	if msgOpt.QueuedItemID != "" {
+		triggerMessageID = queuedMessageID(msgOpt.QueuedItemID)
+	}
 	if msgOpt.NetworkContinuation {
 		triggerMessageID = conversation.NetworkContinuationMessageID(msgOpt.QueuedItemID)
 	}
@@ -994,7 +997,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			b.settleSendWait(msgOpt.SendReservation)
 		}
 		if err == nil && msgOpt.QueuedItemID != "" {
-			b.dequeueSaved(chatID, msgOpt.QueuedItemID, triggerMessageID)
+			if err := b.dequeueSaved(chatID, msgOpt.QueuedItemID, triggerMessageID); err != nil {
+				return err
+			}
 		}
 		if err == nil {
 			// The chat card delivered an ask_person answer itself, directly
@@ -1444,7 +1449,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			return fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy)
 		}
 		if msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
-			if queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt); err == nil {
+			if queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt, false); err == nil {
 				return queued
 			} else if duplicate := (*ws.MessageAlreadyAccepted)(nil); errors.As(err, &duplicate) {
 				return duplicate
@@ -1527,9 +1532,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// the refusal below too.
 		if msgOpt.QueueIfBusy && b.queue != nil && !userTurnSaved && queueable(msgOpt, resend) && !instructionOnly &&
 			askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil {
-			queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt)
+			queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt, true)
 			if err == nil {
-				b.waitInMailbox(info.AgentID, chatID)
 				turn.mailboxAgent = info.AgentID
 				return queued
 			}
