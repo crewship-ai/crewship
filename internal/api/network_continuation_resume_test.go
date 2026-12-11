@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
@@ -69,7 +72,11 @@ func TestNetworkContinuationRevalidatesAfterDeferredBuild(t *testing.T) {
 	for _, tt := range []struct {
 		name   string
 		revoke bool
-	}{{name: "still active"}, {name: "revoked while building", revoke: true}} {
+		cut    int
+	}{
+		{name: "still active"}, {name: "revoked while building", revoke: true},
+		{name: "missing newline", cut: 1}, {name: "torn body then revoked", cut: 8, revoke: true},
+	} {
 		t.Run(tt.name, func(t *testing.T) {
 			ctx := t.Context()
 			h, workspace, agent := covIRunFixture(t)
@@ -115,15 +122,66 @@ func TestNetworkContinuationRevalidatesAfterDeferredBuild(t *testing.T) {
 					WorkspaceID: workspace, CLIAdapter: "CLAUDE_CODE", Visibility: "private"},
 			}
 			dir := t.TempDir()
+			opts := ws.ChatMessageOption{NetworkContinuation: true, QueuedItemID: item.ID, HumanAuthority: receipt}
+			if tt.cut > 0 {
+				// Model a write interrupted before the SQLite claim was consumed.
+				store := conversation.NewStore(dir, logger)
+				if err := store.Append(ctx, chat, conversation.Message{ID: conversation.NetworkContinuationMessageID(item.ID), Role: conversation.RoleUser, AgentID: agent, AuthorUserID: user, Content: content}); err != nil {
+					t.Fatal(err)
+				}
+				store.Close()
+				path := filepath.Join(dir, "conversations", chat+".jsonl")
+				full, err := os.ReadFile(path)
+				if err != nil || len(full) <= tt.cut || full[len(full)-1] != '\n' {
+					t.Fatalf("read complete fixture: %v", err)
+				}
+				torn := full[:len(full)-tt.cut]
+				if err := os.Truncate(path, int64(len(torn))); err != nil {
+					t.Fatal(err)
+				}
+				for restart := range 2 {
+					queue := chatqueue.NewStore(h.db)
+					if err := queue.PauseAllAfterRestart(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if _, err := queue.QueueReadyNetworkRuns(ctx); err != nil {
+						t.Fatal(err)
+					}
+					if claim, ok, err := queue.ClaimNext(ctx, chat); err != nil || !ok || claim.ID != item.ID {
+						t.Fatalf("restart %d claim: %+v, %v", restart, claim, err)
+					}
+					store := conversation.NewStore(dir, logger, conversation.WithDB(h.db))
+					runtime := &networkResumeRuntime{}
+					bridge := chatbridge.New(orchestrator.New(runtime, nil, logger), runtime, store, logcollector.NewWriter(dir, logger), resolver, chatbridge.BridgeConfig{}, logger)
+					build := &networkResumeBuild{}
+					bridge.SetProvisioningEnqueuer(build)
+					err := bridge.HandleChatMessage(ctx, user, chat, content, func(ws.ChatEvent) {}, opts)
+					store.Close()
+					if err == nil || errors.Is(err, ws.ErrCrewProvisioning) || build.pending.ChatID != "" || resolver.run != "" {
+						t.Fatalf("restart %d admitted damaged turn: err=%v, pending=%q, run=%q", restart, err, build.pending.ChatID, resolver.run)
+					}
+					if kept, err := queue.Get(ctx, chat, item.ID); err != nil || kept.State != chatqueue.StateStarting {
+						t.Fatalf("restart %d lost claim: %+v, %v", restart, kept, err)
+					}
+					if got, err := os.ReadFile(path); err != nil || !bytes.Equal(got, torn) {
+						t.Fatalf("restart %d changed damaged transcript: %v", restart, err)
+					}
+					var mirrors int
+					if err := h.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM conversation_messages WHERE session_id=?", chat).Scan(&mirrors); err != nil || mirrors != 0 {
+						t.Fatalf("restart %d mirrored damaged record: %d, %v", restart, mirrors, err)
+					}
+				}
+				if err := os.WriteFile(path, full, 0600); err != nil {
+					t.Fatal(err)
+				}
+			}
 			transcript := conversation.NewStore(dir, logger, conversation.WithDB(h.db))
 			runtime := &networkResumeRuntime{}
 			bridge := chatbridge.New(orchestrator.New(runtime, nil, logger), runtime, transcript, logcollector.NewWriter(dir, logger), resolver, chatbridge.BridgeConfig{}, logger)
 			build := &networkResumeBuild{}
 			bridge.SetProvisioningEnqueuer(build)
 			emit := func(ws.ChatEvent) {}
-			err = bridge.HandleChatMessage(ctx, user, chat, content, emit, ws.ChatMessageOption{
-				NetworkContinuation: true, QueuedItemID: item.ID, HumanAuthority: receipt,
-			})
+			err = bridge.HandleChatMessage(ctx, user, chat, content, emit, opts)
 			if !errors.Is(err, ws.ErrCrewProvisioning) || !build.pending.Opts.UserMessagePersisted || resolver.run != "" {
 				t.Fatalf("defer provision: %v, options=%+v, admitted run=%q", err, build.pending.Opts, resolver.run)
 			}
