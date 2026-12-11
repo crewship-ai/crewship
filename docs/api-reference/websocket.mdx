@@ -631,7 +631,9 @@ credential waits change, and as the answer to `queue_list`:
   `queue_send_now` or removal) or `starting` (being handed to the run; it
   leaves the queue once saved as a message).
 - When a run ends successfully, the first `queued` message starts as its
-  author. A Stop, a failed run, or a queued run that was refused pauses every
+  author. The agent takes waiting messages in the order they were accepted
+  across all its chats, so a message another chat queued earlier for the
+  same agent starts first. A Stop, a failed run, or a queued run that was refused pauses every
   `queued` message.
 - `held_reason` is present when `queued` messages do not start although
   nothing runs in the chat. They still start on their own once it clears.
@@ -639,8 +641,9 @@ credential waits change, and as the answer to `queue_list`:
   credential (see `credential_waits`) and the queue runs after it. Treat an
   unknown value as a generic wait for the agent.
 - The queue survives a server restart. A chat whose messages waited only for
-  their agent to finish work elsewhere stays `queued` and continues on its
-  own once the agent is free. A chat whose message waited for its own,
+  their agent (it worked elsewhere, or the chat's last run had ended
+  successfully and the next message had not started) stays `queued` and
+  continues on its own once the agent is free. A chat whose message waited for its own,
   interrupted run is paused as a whole and waits for `queue_send_now`.
   Messages paused before the restart stay paused.
 - Each message keeps its author (`user_id`). In a group chat it runs as that

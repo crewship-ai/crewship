@@ -559,17 +559,22 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 			// place, so background work stops yielding to it now.
 			b.ledgerTurnStarted(turn.agentID, chatID)
 		}
-		b.afterQueuedTurn(chatID, err)
+		b.afterQueuedTurn(chatID, turn.agentID, err)
 	}
 	if turn.mailboxAgent != "" {
 		// The agent may have been released while this send still held the
 		// chat's slot, when the mailbox wake could not start it.
 		b.WakeAgentMailbox(turn.mailboxAgent)
+	} else if turn.slotAgent != "" && b.mailbox.isPending(turn.slotAgent) {
+		// A mailbox wake that met this chat's slot held stopped there
+		// rather than pass the chat over (claimMailboxItem): wake it again
+		// now that the slot is free.
+		b.WakeAgentMailbox(turn.slotAgent)
 	}
 	return err
 }
 
-func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) error {
+func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) (turnErr error) {
 	b.logger.Debug("HandleChatMessage", "chat_id", chatID, "content_len", len(content))
 
 	// Per-message run overrides (currently just MaxTurns from the `--max-turns`
@@ -1402,7 +1407,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			return fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy)
 		}
 		if msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
-			if queued, err := b.enqueueMessage(ctx, userID, chatID, originalContent, msgOpt); err == nil {
+			if queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt); err == nil {
 				return queued
 			} else {
 				b.logger.Info("queue_if_busy could not queue", "chat_id", chatID, "error", err)
@@ -1412,6 +1417,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return refusal
 	}
 	defer b.markRunEnd(chatID)
+	turn.slotAgent = info.AgentID
 
 	// Cross-surface exclusivity: at most one live RunAgent exec per AGENT,
 	// not just per chat. The check above stops two sends racing in THIS
@@ -1428,7 +1434,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// the lock: ask the ledger first, so a turn it cannot admit waits like
 	// one that met a busy agent instead of being saved and refused at
 	// CreateRun (ledger_admission.go).
-	if (usesHostChatAdmission(ctx, info) && !b.ledgerAdmitsChat(ctx, info.AgentID, chatID)) || !b.agentRunLock.TryStart(info.AgentID) {
+	// FIFO across the agent's chats (F6): a queued item that the mailbox
+	// did not pick yields to an older waiting chat like it would to a busy
+	// agent, and waits in the mailbox for its turn.
+	mailboxOwed := !msgOpt.NetworkContinuation && b.olderChatWaits(ctx, info.AgentID, chatID, msgOpt.QueuedItemID)
+	if mailboxOwed || (usesHostChatAdmission(ctx, info) && !b.ledgerAdmitsChat(ctx, info.AgentID, chatID)) || !b.agentRunLock.TryStart(info.AgentID) {
 		if rerun != nil {
 			return rerunRefusal(ws.RerunAgentBusy, "The agent is busy with another run. Try again once it is free.", rerun.revision)
 		}
@@ -1455,7 +1465,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		// the refusal below too.
 		if msgOpt.QueueIfBusy && b.queue != nil && !userTurnSaved && queueable(msgOpt, resend) && !instructionOnly &&
 			askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil {
-			queued, err := b.enqueueMessage(ctx, userID, chatID, originalContent, msgOpt)
+			queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt)
 			if err == nil {
 				b.waitInMailbox(info.AgentID, chatID)
 				turn.mailboxAgent = info.AgentID
@@ -1474,6 +1484,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// pumper (not wired, or a test) is a no-op — see assignmentPumper's
 	// field doc.
 	defer func() {
+		// The chat's queue is settled while this turn still holds the
+		// agent, so the release below hands the agent to the oldest waiting
+		// message of any of its chats, this chat's next one included.
+		b.settleQueueBeforeRelease(chatID, info.AgentID, turnErr)
 		b.agentRunLock.End(info.AgentID)
 		if b.assignmentPumper != nil {
 			b.assignmentPumper.PumpForAgent(context.Background(), info.AgentID)
@@ -1483,16 +1497,21 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// chat's queue continues (B4, afterQueuedTurn).
 	turn.claimed = true
 	turn.agentID = info.AgentID
-	// A queued item that won its agent ends the chat's mailbox wait before
-	// it is saved: the rest of the queue now waits for this chat's run, and
-	// a restart after the save pauses the item instead of running it again
-	// (chatqueue.ClearAgentWait).
-	if msgOpt.QueuedItemID != "" && b.queue != nil {
+	// A turn that won its agent ends the chat's mailbox wait before it is
+	// saved: the rest of the queue now waits for this chat's run, and a
+	// restart after the save pauses it like any queue behind an interrupted
+	// run instead of running a saved item again (chatqueue.ClearAgentWait).
+	// A queued item always clears; a direct send only when the agent has
+	// chats in its mailbox, which may include this one.
+	if b.queue != nil && (msgOpt.QueuedItemID != "" || b.mailbox.isPending(info.AgentID)) {
 		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
 		err := b.queue.ClearAgentWait(clearCtx, chatID)
 		cancel()
-		if err != nil {
+		if err != nil && msgOpt.QueuedItemID != "" {
 			return fmt.Errorf("end the chat's mailbox wait: %w", err)
+		}
+		if err != nil {
+			b.logger.Warn("cannot end the chat's mailbox wait", "chat_id", chatID, "error", err)
 		}
 	}
 

@@ -210,7 +210,7 @@ func TestQueue_AutoStartOnCompletionKeepsAuthor(t *testing.T) {
 	resolver.users = nil
 	resolver.mu.Unlock()
 	b.markRunEnd(queueChat)
-	b.afterQueuedTurn(queueChat, nil)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
 
 	waitFor(t, "the first queued message to run", func() bool { return userTurns(t, conv, "queued by user 2") == 1 })
 	waitFor(t, "the queue to settle", func() bool {
@@ -245,7 +245,7 @@ func TestQueue_StopPausesQueue(t *testing.T) {
 	b.tryMarkRunStart(queueChat)
 	q, _ := b.EnqueueIfBusy(ctx, "user-1", queueChat, "after stop", ws.ChatMessageOption{})
 	b.markRunEnd(queueChat)
-	b.afterQueuedTurn(queueChat, ws.ErrRunCancelled)
+	b.afterQueuedTurn(queueChat, "agent-1", ws.ErrRunCancelled)
 	time.Sleep(100 * time.Millisecond)
 	it, err := store.Get(ctx, queueChat, q.ItemID)
 	if err != nil || it.State != chatqueue.StatePaused || ctr.starts.Load() != 0 {
@@ -255,7 +255,7 @@ func TestQueue_StopPausesQueue(t *testing.T) {
 		t.Fatal("queue state does not say paused")
 	}
 	// Another successful turn does not resume a paused queue.
-	b.afterQueuedTurn(queueChat, nil)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
 	time.Sleep(100 * time.Millisecond)
 	if ctr.starts.Load() != 0 {
 		t.Fatal("a paused message started on its own")
@@ -274,7 +274,7 @@ func TestQueue_SurvivesRestartPaused(t *testing.T) {
 	if err := b2.RecoverQueueAfterRestart(ctx); err != nil {
 		t.Fatal(err)
 	}
-	b2.afterQueuedTurn(queueChat, nil)
+	b2.afterQueuedTurn(queueChat, "agent-1", nil)
 	time.Sleep(100 * time.Millisecond)
 	it, err := store.Get(ctx, queueChat, q.ItemID)
 	if err != nil || it.State != chatqueue.StatePaused || ctr.starts.Load() != 0 {

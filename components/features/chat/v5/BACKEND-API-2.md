@@ -137,11 +137,11 @@ The verbs need the same access as subscribing to `session:<chatId>`. Without it 
 
 ### Lifecycle rules
 
-1. **Run ends successfully:** the first `queued` item starts automatically, as its author, through the normal send path. It is saved to the transcript, streamed on the session channel and removed from the queue.
+1. **Run ends successfully:** the first `queued` item starts automatically, as its author, through the normal send path. It is saved to the transcript, streamed on the session channel and removed from the queue. The agent takes its waiting messages in the order they were accepted across all its chats: when another chat's message has waited for the agent longer, that one starts first and this chat's item follows.
 2. **Stop, failed run, or a refused queued run** (such as a missing credential): every `queued` item becomes `paused` and nothing starts. Items added afterwards are `queued` and will run after the next successful run. They also start when Send now starts a paused item.
-3. **Server restart:** the queue is kept in the database. A chat whose queue waited only for its agent to finish elsewhere (serial mailbox) stays `queued` and starts on its own once the agent is free; the UI needs no "Send now" for it. A chat with an item that waited for the chat's own run (interrupted by the restart) becomes `paused` as a whole, so nothing overtakes it; its author uses Send now. Claimed credential waits go back to waiting, and user-paused items stay paused. A client that reconnects reads the state from `queue_list` and shows `queued` items as starting on their own.
+3. **Server restart:** the queue is kept in the database. A chat whose queue waited only for its agent (serial mailbox: the agent worked elsewhere, or the chat's own run had ended successfully and its next item had not started yet) stays `queued` and starts on its own once the agent is free; the UI needs no "Send now" for it. A chat with an item that waited for the chat's own run (interrupted by the restart) becomes `paused` as a whole, so nothing overtakes it; its author uses Send now. Claimed credential waits go back to waiting, and user-paused items stay paused. A client that reconnects reads the state from `queue_list` and shows `queued` items as starting on their own.
 4. **Stopping a queued run:** a run the server started for a queued item is registered under its author. The author's ordinary `cancel_message` stops it. A cancel sent with `origin_only: true` does not match it, because no socket originated the run.
-5. **Busy elsewhere:** if the agent is busy on another chat or assignment when an item is due, the item is paused.
+5. **Busy elsewhere:** if the agent is busy on another chat or assignment when an item is due, the item stays `queued` and starts once the agent is free, in acceptance order with the agent's other waiting chats.
 
 ## B8 · native attachments
 

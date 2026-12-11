@@ -272,7 +272,14 @@ func TestAgentMailbox_ReleaseWhileItemStartingDoesNotStrand(t *testing.T) {
 	b.SetChatQueue(store, host)
 	b.AgentRunLock().TryStart("agent-1")
 	queueWhileBusy(t, b, "chat-m1", "stranded?")
-	b.drainQueue("chat-m1")
+	// The item is claimed and handed to the run while the agent is still
+	// busy (the agent was taken between a wake's check and the item's
+	// start), so it loses the agent.
+	item, ok, err := store.ClaimNext(context.Background(), "chat-m1")
+	if err != nil || !ok {
+		t.Fatalf("claim: %v %v", ok, err)
+	}
+	b.runQueuedItem(item)
 	waitFor(t, "the item to run after the agent freed", func() bool { return chatUserTurns(conv, "chat-m1", "stranded?") == 1 })
 }
 
