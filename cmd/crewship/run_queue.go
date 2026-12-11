@@ -17,7 +17,9 @@ package main
 //     the queued wait, in which every frame is dropped until the saved echo
 //     of this queue item (user_message with metadata.queue_item_id);
 //   - any frame that shows the send ran or was refused at once releases the
-//     held frames to the stream loop unchanged.
+//     held frames to the stream loop unchanged; that includes an error or
+//     done of a run that began after the send (a refusal before the user
+//     turn was saved has no echo).
 //
 // While the message is queued, Ctrl-C and --timeout end the wait but not the
 // message: it stays queued, and the error says how to remove it. Ctrl-C does
@@ -108,6 +110,9 @@ type queueWait struct {
 	position int
 	paused   bool
 	held     string
+	// runBegun: a run_begin on this chat arrived while the send was
+	// undecided, so the run it opened is most likely this send's own.
+	runBegun bool
 
 	reads   chan queueRead
 	done    chan struct{}
@@ -262,9 +267,21 @@ func (w *queueWait) messageQueued(msg *cli.WSMessage) (string, int, bool) {
 // decidedDirect reports a frame that shows the send was not queued: its own
 // saved echo, a refusal, or the start of a build it was parked behind. The
 // busy run's own frames (text, tool calls, done) do not decide anything.
+//
+// A send the server refuses before it saves the user turn (an unavailable
+// Page, conflicting_intent, an artifact that is not available, ...) has no
+// echo: it opens a run on the channel (run_begin) and streams error and
+// done. An error or done therefore decides once a run_begin arrived while
+// the send was undecided. A busy run in the chat began before this command
+// subscribed, so its error or done does not count; neither does a run that
+// another queued item opens (its echo carries a foreign queue_item_id).
 func (w *queueWait) decidedDirect(msg *cli.WSMessage) bool {
 	if _, ok := cli.CloseReason(msg); ok {
 		return true
+	}
+	if msg != nil && msg.Type == "run_begin" && (msg.Channel == "" || msg.Channel == "session:"+w.chatID) {
+		w.runBegun = true
+		return false
 	}
 	event, err := cli.ParseChatEvent(msg)
 	if err != nil || event == nil {
@@ -273,9 +290,15 @@ func (w *queueWait) decidedDirect(msg *cli.WSMessage) bool {
 	switch event.Type {
 	case "user_message":
 		// Another queued item starting carries its own queue_item_id.
-		return metaStr(eventMeta(event.Metadata), "queue_item_id") == ""
+		if metaStr(eventMeta(event.Metadata), "queue_item_id") != "" {
+			w.runBegun = false
+			return false
+		}
+		return true
 	case wsproto.AgentBusyEventType, "ask_submission_error", wsproto.CrewProvisioningEventType:
 		return true
+	case "error", "done":
+		return w.runBegun
 	}
 	return false
 }

@@ -638,11 +638,15 @@ credential waits change, and as the answer to `queue_list`:
   `model_credential_missing`: a message of this chat waits for a model
   credential (see `credential_waits`) and the queue runs after it. Treat an
   unknown value as a generic wait for the agent.
-- The queue survives a server restart. A chat whose messages waited only for
-  their agent to finish work elsewhere stays `queued` and continues on its
-  own once the agent is free. A chat whose message waited for its own,
-  interrupted run is paused as a whole and waits for `queue_send_now`.
-  Messages paused before the restart stay paused.
+- The queue survives a server restart. A chat whose messages all waited
+  only for their agent to finish work elsewhere stays `queued` and continues
+  on its own once the agent is free. A queued continuation of an active crew
+  network request also stays `queued`. Every other chat with a `queued` or
+  `starting` message waited for its own run (usually the reply the restart
+  interrupted), so it is paused as a whole, including any of its messages
+  that waited for the agent, and waits for `queue_send_now`. A credential
+  wait that was starting goes back to `waiting`. Messages paused before the
+  restart stay paused.
 - Each message keeps its author (`user_id`). In a group chat it runs as that
   person.
 - A run started from the queue is stopped with the author's ordinary

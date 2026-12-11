@@ -350,3 +350,65 @@ func TestChatStartForm_QueueIfBusy(t *testing.T) {
 		}
 	}
 }
+
+func runBeginFrame(t *testing.T) *cli.WSMessage {
+	return frameOf(t, wsproto.ServerMessage{Type: "run_begin", Channel: "session:chat1", Payload: map[string]any{}})
+}
+
+func TestQueueWait_RefusedBeforeSaveEndsTheSend(t *testing.T) {
+	// The agent is free, but the server refuses the send before it saves the
+	// user turn (a bad Page context, conflicting_intent, ...): it opens a run
+	// on the channel and streams error + done, with no user_message echo.
+	// The wait must hand that error to the stream loop instead of holding it
+	// until --timeout (or forever).
+	for name, frames := range map[string][]*cli.WSMessage{
+		"error then done": {runBeginFrame(t), chatFrame(t, "error", "the page is not available", nil), chatFrame(t, "done", "", nil)},
+		"done only":       {runBeginFrame(t), chatFrame(t, "done", "", nil)},
+	} {
+		t.Run(name, func(t *testing.T) {
+			w := newQueueWait(newScriptedSource(t, frames...), "chat1", 0, true)
+			w.interrupt = make(chan os.Signal)
+			defer w.close()
+			turn, err := awaitTurnBounded(t, w)
+			if err != nil {
+				t.Fatalf("awaitTurn: %v", err)
+			}
+			res := collectAgentStream(turn, 5*time.Second)
+			if !res.GotDone && res.StreamErr == "" {
+				t.Fatalf("collected %+v, want the refusal", res)
+			}
+			if name == "error then done" && res.StreamErr != "the page is not available" {
+				t.Fatalf("StreamErr = %q, want the server's refusal", res.StreamErr)
+			}
+		})
+	}
+}
+
+func TestQueueWait_BusyRunErrorDoesNotDecideTheSend(t *testing.T) {
+	// The chat's own busy run fails while this send is undecided: its error
+	// and done began before this command subscribed (no run_begin seen), so
+	// they say nothing about this send. Neither does a run another queued
+	// item opens.
+	src := newScriptedSource(t,
+		chatFrame(t, "error", "busy run failed", nil),
+		chatFrame(t, "done", "", nil),
+		runBeginFrame(t),
+		chatFrame(t, "user_message", "other", map[string]any{"queue_item_id": "cq_other"}),
+		chatFrame(t, "error", "other item failed", nil),
+		chatFrame(t, "done", "", nil),
+		queuedFrame(t, "cq_1", 1),
+		chatFrame(t, "user_message", "hi", map[string]any{"queue_item_id": "cq_1"}),
+		chatFrame(t, "text", "my answer", nil),
+		chatFrame(t, "done", "", nil),
+	)
+	w := newQueueWait(src, "chat1", 0, true)
+	w.interrupt = make(chan os.Signal)
+	defer w.close()
+	turn, err := awaitTurnBounded(t, w)
+	if err != nil {
+		t.Fatalf("awaitTurn: %v", err)
+	}
+	if res := collectAgentStream(turn, 5*time.Second); !res.GotDone || res.Text != "my answer" || res.StreamErr != "" {
+		t.Fatalf("collected %+v, want only this send's answer", res)
+	}
+}

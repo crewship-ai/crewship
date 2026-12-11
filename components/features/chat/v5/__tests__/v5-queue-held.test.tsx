@@ -41,8 +41,11 @@ describe("the queue says why queued messages wait (held_reason)", () => {
     expect(screen.getByRole("button", { name: /send now/i })).toBeInTheDocument()
   })
 
-  it("an ordinary queue (also as found after a restart) starts on its own", () => {
-    expect(queueStatusText({ paused: false }, null, "Sam")).toBe("Runs after Sam finishes, in this order. They start on their own, also after a restart.")
+  it("an ordinary queue starts on its own and promises nothing about restarts", () => {
+    // A restart pauses a queue that waited for the chat's own reply; the
+    // server then sends paused, so this text must not claim it survives one.
+    expect(queueStatusText({ paused: false }, null, "Sam")).toBe("Runs after Sam finishes, in this order. They start on their own.")
+    expect(queueStatusText({ paused: false }, null, "Sam")).not.toMatch(/restart/)
     expect(queueStatusText({ paused: false }, null, " ")).toContain("Runs after the agent finishes")
   })
 })

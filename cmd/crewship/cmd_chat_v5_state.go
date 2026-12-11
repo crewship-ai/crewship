@@ -224,11 +224,11 @@ func chatQueueNotes(q chatQueueState) []string {
 		notes = append(notes, fmt.Sprintf("The queue is paused. Run `crewship chat queue send-now %s <id>` to continue.", sanitizeTerminal(q.ChatID)))
 	}
 	for _, w := range q.CredentialWaits {
-		provider := w.Provider
-		if provider == "" {
-			provider = "model"
+		what := "a model credential"
+		if w.Provider != "" {
+			what = "a credential for " + sanitizeTerminal(w.Provider)
 		}
-		notes = append(notes, fmt.Sprintf("Message %s waits for a %s credential (%s); it runs once one is added.", sanitizeTerminal(w.MessageID), sanitizeTerminal(provider), sanitizeTerminal(w.State)))
+		notes = append(notes, fmt.Sprintf("Message %s waits for %s (%s); it runs once one is added.", sanitizeTerminal(w.MessageID), what, sanitizeTerminal(w.State)))
 	}
 	return notes
 }
@@ -336,8 +336,12 @@ func queueActionErrorText(res chatQueueResult) error {
 var chatQueueCmd = &cobra.Command{
 	Use:   "queue",
 	Short: "List, remove or send now the messages queued in a chat while the agent works",
-	Long: `A message sent while the agent is still answering waits in the chat's queue
-and runs when the current run ends. After a stop the queue pauses until
+	Long: `A message sent while the agent is still answering in this chat waits in the
+chat's queue and runs when the current run ends. A sender that opts in to
+queueing (the web chat, or run/ask/chat start with --queue-if-busy) also
+waits here while the agent is busy elsewhere: in another chat, an assignment,
+a routine step, a webhook or a schedule. The agent then takes the chat that
+has waited longest first. After a stop or a failed run the queue pauses until
 someone sends a queued message now. These commands are the queue rows above
 the web chat's composer; they speak the WebSocket queue verbs.`,
 }
