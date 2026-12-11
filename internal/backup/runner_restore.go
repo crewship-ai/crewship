@@ -548,6 +548,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	if err != nil {
 		return nil, err
 	}
+	volumeGaps := extracted.serviceVolumeGaps()
 	serviceDatabaseCommitted := false
 	defer func() {
 		if retErr != nil && !serviceDatabaseCommitted {
@@ -1114,6 +1115,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	if err != nil {
 		return nil, err
 	}
+	recordedIncomplete = withServiceVolumeGaps(recordedIncomplete, volumeGaps)
 	if personaRefs > 0 {
 		note := personaReferenceNote(personaRefs)
 		slog.Info("backup restore: " + note)

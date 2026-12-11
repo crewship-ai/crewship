@@ -263,6 +263,7 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 		}
 		services.serviceConfigKeys = keys
 	}
+	res.Absent = withServiceVolumeGaps(res.Absent, services.serviceVolumeGaps())
 	if _, err := services.prepareServiceRestorePlan(ctx, m.Contents.ServiceSnapshots); err != nil {
 		res.Problems = append(res.Problems, err.Error())
 	}
@@ -373,6 +374,7 @@ func checkWorkspaceContents(ctx context.Context, tr *TarZstReader, m *Manifest, 
 		}
 	}
 	services.DBDump = dump
+	res.Absent = withServiceVolumeGaps(res.Absent, services.serviceVolumeGaps())
 	if _, err := services.prepareServiceRestorePlan(ctx, m.Contents.ServiceSnapshots); err != nil {
 		res.Problems = append(res.Problems, err.Error())
 	}

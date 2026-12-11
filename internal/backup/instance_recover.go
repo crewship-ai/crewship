@@ -1289,12 +1289,13 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d restored host shell hook(s) require instance administrator review; configurations are preserved and disabled. Review in Settings > Lifecycle hooks, then use crewship hooks enable <id>.", count))
 		}
 
+		dump, err := instanceServiceDump(ctx, db.DB)
+		if err != nil {
+			return err
+		}
+		rep.Incomplete = withServiceVolumeGaps(rep.Incomplete, (&ExtractedPayload{DBDump: dump}).serviceVolumeGaps())
 		if force && serviceArgs[0].count == 0 {
 			// A manifest cannot suppress a quota-service image declared by the database.
-			dump, err := instanceServiceDump(ctx, db.DB)
-			if err != nil {
-				return err
-			}
 			if err := requireSupportedDumpServiceBackups(dump, nil); err != nil {
 				return err
 			}

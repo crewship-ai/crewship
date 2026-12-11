@@ -518,7 +518,7 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 	// Everything below reads the staged copy, never the live server.
 	snap := memSnap.DB
 
-	contents := Contents{ServiceSnapshots: len(opts.serviceCapture.snapshots)}
+	contents := Contents{ServiceSnapshots: len(opts.serviceCapture.snapshots), Incomplete: opts.serviceCapture.gaps}
 	inst := &InstanceContents{Stores: map[string]StoreSummary{}, HoldMS: holdMS}
 	for name, s := range stores {
 		inst.Stores[name] = s.summary
@@ -864,6 +864,7 @@ func stageInstanceCopy(ctx context.Context, db *sql.DB, stage string, sc *stagin
 		if err != nil {
 			return nil, nil, err
 		}
+		opts.serviceCapture.gaps = (&ExtractedPayload{DBDump: dump}).serviceVolumeGaps()
 		if err := requireSupportedDumpServiceBackups(dump, opts.serviceCapture.snapshots); err != nil {
 			return nil, nil, err
 		}

@@ -15,6 +15,7 @@ import (
 // The consistent copy stays encrypted on disk while the instance payload is
 // packed. Fences remain owned until publication, including after the window.
 type instanceServiceCapture struct {
+	gaps      []IncompleteItem
 	archive   string
 	fences    []serviceBackupFence
 	snapshots []serviceSnapshot

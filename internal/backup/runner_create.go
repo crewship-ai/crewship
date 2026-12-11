@@ -632,6 +632,7 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 		contents.AttachmentsMissing = len(attachmentBlobsResult.Missing)
 	}
 	contents.Incomplete = buildIncomplete(target, contents, attachmentBlobsResult)
+	contents.Incomplete = append(contents.Incomplete, (&ExtractedPayload{DBDump: dump}).serviceVolumeGaps()...)
 	contents.Incomplete = append(contents.Incomplete, chatIncomplete...)
 	if chatMissing > 0 {
 		contents.Incomplete = append(contents.Incomplete, IncompleteItem{Kind: "agent_chat_transcript_missing", Count: chatMissing, Workspace: target.ID, Detail: "Agent chat transcript files were missing or chat storage was not configured"})
