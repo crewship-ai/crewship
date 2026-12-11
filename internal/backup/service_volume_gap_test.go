@@ -174,3 +174,24 @@ func TestWorkspaceServiceVolumeGaps(t *testing.T) {
 		})
 	}
 }
+
+func TestServiceGapPrivacy(t *testing.T) {
+	p := ExtractedPayload{DBDump: &DBDump{Tables: map[string][]map[string]any{"crews": {
+		{"slug": "bad\ncrew", "services_json": `[{"name":"bad/service","image":"private-marker","volumes":[{"name":"bad\nlabel","mount":"/private-marker"}]}]`},
+		{"slug": "old", "services_json": `[{"name":"deleted","volumes":[{"name":"gone"}]}]`, "deleted_at": "2026-10-10"},
+		{"slug": "empty", "services_json": "[]"},
+		{"slug": "unknown", "services_json": "crewsvc:private-marker"},
+	}}}}
+	gaps := p.serviceVolumeGaps()
+	if len(gaps) != 2 || gaps[0].Kind != IncompleteServiceVolume || gaps[1].Kind != "service_volumes_unverified" {
+		t.Fatalf("gaps: %+v", gaps)
+	}
+	for _, g := range gaps {
+		if strings.ContainsAny(g.Detail, "\r\n") || strings.Contains(g.Detail, "private-marker") || strings.Contains(g.Detail, "bad") {
+			t.Fatal("unexpected service data in public gap")
+		}
+	}
+	if len(withServiceVolumeGaps(gaps, gaps)) != 2 {
+		t.Fatal("duplicated gaps")
+	}
+}

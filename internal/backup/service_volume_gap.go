@@ -26,7 +26,7 @@ func (p *ExtractedPayload) serviceVolumeGaps() []IncompleteItem {
 		return nil
 	}
 	var items []IncompleteItem
-	for _, row := range p.DBDump.Tables["crews"] {
+	for crewIndex, row := range p.DBDump.Tables["crews"] {
 		if rowIsDeleted(row) {
 			continue
 		}
@@ -43,7 +43,7 @@ func (p *ExtractedPayload) serviceVolumeGaps() []IncompleteItem {
 		var specs []snapshotDeclaration
 		if err != nil || (plain != "" && json.Unmarshal([]byte(plain), &specs) != nil) {
 			// Recovery without the original vault key must remain possible.
-			items = append(items, IncompleteItem{Kind: "service_volumes_unverified", Workspace: ws, Count: 1, Detail: "Cannot verify service volumes for crew " + gapLabel(crew, 0) + ". Check the source service configuration and separate exports."})
+			items = append(items, IncompleteItem{Kind: "service_volumes_unverified", Workspace: ws, Count: 1, Detail: "Cannot verify service volumes for crew " + gapLabel(crew, crewIndex) + ". Check the source service configuration and separate exports."})
 			continue
 		}
 		for i, s := range specs {
@@ -51,7 +51,7 @@ func (p *ExtractedPayload) serviceVolumeGaps() []IncompleteItem {
 				continue
 			}
 			for j, v := range s.Volumes {
-				items = append(items, IncompleteItem{Kind: IncompleteServiceVolume, Workspace: ws, Count: 1, Detail: fmt.Sprintf("Crew %s: service volume %s/%s is not included. Restore it from a separate consistent export.", gapLabel(crew, 0), gapLabel(s.Name, i), gapLabel(v.Name, j))})
+				items = append(items, IncompleteItem{Kind: IncompleteServiceVolume, Workspace: ws, Count: 1, Detail: fmt.Sprintf("Crew %s: service volume %s/%s is not included. Restore it from a separate consistent export.", gapLabel(crew, crewIndex), gapLabel(s.Name, i), gapLabel(v.Name, j))})
 			}
 		}
 	}
@@ -64,15 +64,15 @@ func withServiceVolumeGaps(recorded, detected []IncompleteItem) []IncompleteItem
 	if len(detected) == 0 {
 		return recorded
 	}
-	type key struct{ workspace, detail string }
+	type key struct{ kind, workspace, detail string }
 	seen := make(map[key]bool)
 	for _, it := range recorded {
-		if it.Kind == IncompleteServiceVolume {
-			seen[key{it.Workspace, it.Detail}] = true
-		}
+		seen[key{it.Kind, it.Workspace, it.Detail}] = true
 	}
 	for _, it := range detected {
-		if !seen[key{it.Workspace, it.Detail}] {
+		k := key{it.Kind, it.Workspace, it.Detail}
+		if !seen[k] {
+			seen[k] = true
 			recorded = append(recorded, it)
 		}
 	}

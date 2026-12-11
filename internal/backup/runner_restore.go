@@ -1345,9 +1345,8 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 			RestoredWorkspaceID: opts.ResumeWorkspaceID,
 			CrewsCount:          len(manifest.Contents.Crews),
 			CrewsRestored:       crewsRestored,
-			// Only what this run itself left out: links the extraction
-			// dropped from the files it just landed.
-			Incomplete: extracted.Incomplete,
+			// Resuming crew files cannot supply standalone service volumes.
+			Incomplete: withServiceVolumeGaps(extracted.Incomplete, volumeGaps),
 		}, nil
 	}
 
