@@ -55,6 +55,19 @@ class PageJsBudgetTests(unittest.TestCase):
         (self.export / 'page.html').unlink()
         self.assertEqual(self.run_with(1000)[0], 1)
 
+    def test_refuses_scripts_it_cannot_measure_as_the_page_own(self):
+        outside = self.export.parent / (self.export.name + '-outside.js')
+        outside.write_bytes(b'x' * 4096)
+        self.addCleanup(outside.unlink)
+        (self.export / 'chunks' / 'link.js').symlink_to(outside)
+        for src in ('https://cdn.example/chunks/a.js', '//cdn.example/chunks/a.js',
+                    f'/../{outside.name}', f'/%2e%2e/{outside.name}', '/chunks/link.js'):
+            with self.subTest(src=src):
+                self.page(f'<script src="/chunks/a.js"></script><script src="{src}"></script>')
+                with self.assertRaises(ValueError):
+                    budget.page_scripts(self.export, 'page.html')
+                self.assertEqual(self.run_with(1000)[0], 1)
+
     def test_covers_login_dashboard_and_chat(self):
         self.assertEqual(set(budget.BUDGETS), {'login.html', 'index.html', 'chat.html'})
 
