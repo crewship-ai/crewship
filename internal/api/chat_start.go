@@ -74,6 +74,9 @@ type ChatStartHandler struct {
 	inflight   map[string]chan struct{}
 	// wait bounds how long a request waits for the human turn to be saved.
 	wait time.Duration
+	// betweenQueuedReads, when set (tests), runs between the transcript and
+	// queue reads of queuedFirstMessage.
+	betweenQueuedReads func()
 }
 
 // chatSubmitter is the hub's server-side send (ws.Hub). An interface so tests
@@ -222,9 +225,9 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		// queue has run it, the chat holds it and the key answers it as
 		// sent; until then the answer is the same queue item, never a
 		// second copy.
-		saved, err := h.savedFirstMessage(r.Context(), chatID)
+		saved, queued, err := h.queuedFirstMessage(r.Context(), chatID, queuedItemID)
 		if err != nil {
-			replyInternalError(w, h.logger, "read first chat message", err)
+			replyInternalError(w, h.logger, "read queued first chat message", err)
 			return
 		}
 		if saved != "" {
@@ -236,10 +239,7 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
-		if queued, err := h.queuedItemExists(r.Context(), chatID, queuedItemID); err != nil {
-			replyInternalError(w, h.logger, "read queued first chat message", err)
-			return
-		} else if !queued {
+		if !queued {
 			// Removed from the queue before it ran: answering the old item
 			// would point the client at a message that no longer exists.
 			writeJSON(w, http.StatusConflict, map[string]any{"error": "The queued message was removed before it was sent.", "chat_id": chatID, "code": "queued_removed"})
@@ -526,6 +526,26 @@ func (h *ChatStartHandler) recordQueued(ctx context.Context, workspaceID, userID
 }
 
 // queuedItemExists reports whether the chat's queue still holds itemID.
+// queuedFirstMessage reads where a queued first message is now: saved in
+// the chat (its id), still in the queue, or neither (removed before it ran).
+// The queue saves the item as a transcript message before it deletes the
+// queue row, so a message missing from both reads in one order may have
+// moved between them: when the queue row is gone, the transcript is read
+// again before the message counts as removed.
+func (h *ChatStartHandler) queuedFirstMessage(ctx context.Context, chatID, itemID string) (saved string, queued bool, err error) {
+	if saved, err = h.savedFirstMessage(ctx, chatID); err != nil || saved != "" {
+		return saved, false, err
+	}
+	if h.betweenQueuedReads != nil {
+		h.betweenQueuedReads()
+	}
+	if queued, err = h.queuedItemExists(ctx, chatID, itemID); err != nil || queued {
+		return "", queued, err
+	}
+	saved, err = h.savedFirstMessage(ctx, chatID)
+	return saved, false, err
+}
+
 func (h *ChatStartHandler) queuedItemExists(ctx context.Context, chatID, itemID string) (bool, error) {
 	var one int
 	err := h.db.QueryRowContext(ctx, `SELECT 1 FROM chat_queued_messages WHERE chat_id = ? AND id = ?`, chatID, itemID).Scan(&one)

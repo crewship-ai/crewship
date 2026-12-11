@@ -664,3 +664,29 @@ func TestChatStart_QueuedItemRemovedAnswersClearState(t *testing.T) {
 		t.Fatalf("the retry queued the removed message again: %d items", n)
 	}
 }
+
+// The queue saves the first message and then deletes its row. A retry whose
+// transcript read falls before the save and whose queue read falls after
+// the delete must answer the saved message, not queued_removed.
+func TestChatStart_QueuedRetryDuringDequeueAnswersSent(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueBusy = true
+	req := chatStartReq{key: "key-dequeue-race", content: "Hi", send: true, queueIfBusy: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || out["item_id"] == nil {
+		t.Fatalf("queued: status=%d out=%v", rr.Code, out)
+	}
+	h.betweenQueuedReads = func() {
+		h.betweenQueuedReads = nil
+		if _, err := h.db.Exec(`INSERT INTO conversation_messages (id, session_id, agent_id, role, content) VALUES ('msg-raced', ?, 'agent-st', 'user', 'Hi')`, out["chat_id"]); err != nil {
+			t.Error(err)
+		}
+		if _, err := h.db.Exec(`DELETE FROM chat_queued_messages WHERE id = ?`, out["item_id"]); err != nil {
+			t.Error(err)
+		}
+	}
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || again["state"] != "sent" || again["message_id"] != "msg-raced" {
+		t.Fatalf("retry during dequeue: status=%d out=%v, want sent msg-raced", rr.Code, again)
+	}
+}
