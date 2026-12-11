@@ -585,8 +585,15 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	if opts.Replace && !opts.FilesOnly && extracted.DBDump != nil {
 		replaceOpts.credentialHosts = make(map[string]string)
 		for _, row := range extracted.DBDump.Tables["credentials"] {
+			id, ok := row["id"].(string)
+			if !ok || id == "" {
+				return nil, fmt.Errorf("%w: invalid credential ID in replacement bundle", ErrInvalidManifest)
+			}
+			if _, duplicate := replaceOpts.credentialHosts[id]; duplicate {
+				return nil, fmt.Errorf("%w: duplicate credential ID in replacement bundle", ErrInvalidManifest)
+			}
 			raw, _ := normalizeRestoredAllowedHosts(row["allowed_hosts"]).(string)
-			replaceOpts.credentialHosts[rowString(row, "id")] = raw
+			replaceOpts.credentialHosts[id] = raw
 		}
 		if err := rejectPrivateArtifactWorkspaceReplacement(ctx, db, firstWorkspaceID(extracted.DBDump), firstWorkspaceSlug(extracted.DBDump), replaceOpts); err != nil {
 			return nil, err
