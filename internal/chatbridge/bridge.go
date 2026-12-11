@@ -976,11 +976,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	// A queued message (B4) leaves the queue the moment it is a transcript
 	// message, whatever happens to its run afterwards.
+	sendAccepted := false
 	persistUserMsg := func() error {
 		// Safe retry: the send is accepted under its client message id
 		// before its human turn is saved, so a crash in between answers a
 		// retry as already accepted rather than running it twice.
-		accepting := msgOpt.SendReservation != ""
+		accepting := msgOpt.SendReservation != "" && !sendAccepted
 		if accepting {
 			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
 				return fmt.Errorf("record send acceptance: %w", err)
@@ -992,6 +993,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				// Nothing was saved; the release at the end frees the id.
 				b.unacceptDirectSend(msgOpt.SendReservation)
 			} else {
+				sendAccepted = true
 				b.settleSendWait(msgOpt.SendReservation)
 			}
 		}
