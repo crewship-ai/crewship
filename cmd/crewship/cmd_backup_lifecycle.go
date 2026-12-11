@@ -167,13 +167,21 @@ var backupCreateCmd = &cobra.Command{
 			// #2612: provisioned crews whose container was absent from
 			// the daemon — the bundle carries their DB rows and none of
 			// their files.
-			MissingContainerCrews []string `json:"missing_container_crews" yaml:"missing_container_crews"`
+			Incomplete            []backup.IncompleteItem `json:"incomplete" yaml:"incomplete"`
+			MissingContainerCrews []string                `json:"missing_container_crews" yaml:"missing_container_crews"`
 		}
 		if err := cli.ReadJSON(resp, &out); err != nil {
 			return err
 		}
-		return resolvedFormatter(cmd).AutoHuman(out, func() {
-			cli.PrintSuccess(fmt.Sprintf("Backup created: %s", out.Path))
+		if err := resolvedFormatter(cmd).AutoHuman(out, func() {
+			if len(out.Incomplete) == 0 {
+				cli.PrintSuccess(fmt.Sprintf("Backup created: %s", out.Path))
+			} else {
+				cli.PrintWarning(fmt.Sprintf("Backup written with gaps: %s", out.Path))
+				for _, gap := range out.Incomplete {
+					cli.PrintWarning(fmt.Sprintf("%s ×%d — %s", gap.Kind, gap.Count, gap.Detail))
+				}
+			}
 			if len(out.MissingContainerCrews) > 0 {
 				cli.PrintWarning(fmt.Sprintf(
 					"Bundle is DB-rows-only for %d crew(s) whose container is gone from the daemon: %s.\n"+
@@ -191,7 +199,13 @@ var backupCreateCmd = &cobra.Command{
 				truncateLong(out.SHA256, 20),
 			}}
 			f.Table(headers, rows)
-		})
+		}); err != nil {
+			return err
+		}
+		if len(out.Incomplete) > 0 {
+			return newPartialResultError("backup written with %d gap(s); see the incomplete list", len(out.Incomplete))
+		}
+		return nil
 	},
 }
 

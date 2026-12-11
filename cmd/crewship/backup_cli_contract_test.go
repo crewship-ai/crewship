@@ -337,3 +337,27 @@ func TestRunsFailed_IncompleteIsPartial(t *testing.T) {
 		}
 	}
 }
+
+func TestServiceVolumePartialExit(t *testing.T) {
+	for _, step := range []string{"create", "check", "failed-check"} {
+		t.Run(step, func(t *testing.T) {
+			stub := covSetupCli5(t)
+			gaps := []map[string]any{{"kind": "service_volume_missing", "detail": "postgres/pgdata", "count": 1}}
+			cmd, args := adminInstanceBackupsCheckCmd, []string{"/b.tar.zst"}
+			if step == "create" {
+				cmd, args = backupCreateCmd, nil
+				covResetBackupCreateFlags(t)
+				covSetFlagCli5(t, cmd, "recipient", "age1qqqqqqqq")
+				stub.OnPost("/api/v1/admin/backups", clitest.JSONResponse(200, map[string]any{"path": "/b.tar.zst", "incomplete": gaps}))
+			} else {
+				covResetRestoreChecksFlags(t)
+				stub.OnPost("/api/v1/admin/instance/backups/bundles/check", clitest.JSONResponse(200, map[string]any{"ok": step == "check", "absent": gaps}))
+			}
+			var err error
+			out := covCaptureAll(t, func() { err = cmd.RunE(cmd, args) })
+			if err == nil || !strings.Contains(out, "postgres/pgdata") || (cli.ExitCodeFor(err) == exitPartial) != (step != "failed-check") {
+				t.Fatalf("err=%v output=%q", err, out)
+			}
+		})
+	}
+}

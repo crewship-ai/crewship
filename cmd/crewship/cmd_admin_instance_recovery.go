@@ -297,6 +297,9 @@ and never stored. Nothing is restored.`,
 		if !out.OK {
 			return errors.New("the contents check failed")
 		}
+		if len(out.Absent) > 0 {
+			return newPartialResultError("contents verified with %d gap(s); see the absent list", len(out.Absent))
+		}
 		return nil
 	},
 }
