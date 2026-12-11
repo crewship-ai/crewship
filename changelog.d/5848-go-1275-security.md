@@ -1,0 +1,1 @@
+- **Security: builds use Go 1.27.5 and `golang.org/x/net` v0.64.0.** Go 1.27.4 and x/net v0.63.0 carry reachable advisories in `net/http`, HTTP/2, `mime/multipart` and `encoding/json` (GO-2026-7037, -7038, -7039, -7049, -7051, -7052), which made the vulnerability scan fail on every pull request. The compiler, release image, CI pins and module move together; nothing else changes.

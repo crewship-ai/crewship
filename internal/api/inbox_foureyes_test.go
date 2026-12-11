@@ -203,9 +203,11 @@ func TestInboxList_FourEyesMatchesResolve(t *testing.T) {
 			wantStatus: http.StatusOK,
 		},
 		{
+			// Not a four-eyes refusal (403): there is no credential to activate,
+			// so approving answers 409.
 			name:    "dangling credential_id, toggle off: neither side invents a tier",
 			escType: "CREDENTIAL", credID: "ife-ghost", ownedAgent: true,
-			wantStatus: http.StatusOK,
+			wantStatus: http.StatusConflict,
 		},
 		{
 			// The rule compares the approver against agents.created_by_user_id.

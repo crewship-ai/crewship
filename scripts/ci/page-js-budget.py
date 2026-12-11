@@ -29,7 +29,24 @@ class Scripts(HTMLParser):
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
         if tag == 'script' and attrs.get('src') and 'nomodule' not in attrs:
-            self.paths.add(unquote(urlsplit(attrs['src']).path).lstrip('/'))
+            self.paths.add(attrs['src'])
+
+
+def export_file(export, page, src):
+    """The file inside the export that a same-origin script src names.
+
+    A script from another origin, or a path that leaves the export (through
+    .. or a symlink), is not measured here, so the page is refused rather
+    than counted with a size that is not its own.
+    """
+    url = urlsplit(src)
+    if url.scheme or url.netloc:
+        raise ValueError(f'{page} loads a script from another origin: {src}')
+    root = export.resolve()
+    file = (root / unquote(url.path).lstrip('/')).resolve()
+    if not file.is_relative_to(root):
+        raise ValueError(f'{page} names a script outside the export: {src}')
+    return file
 
 
 def page_scripts(export, page):
@@ -41,7 +58,9 @@ def page_scripts(export, page):
     parser.feed(html)
     if not parser.paths:
         raise ValueError(f'{page} names no scripts: not a page of the export')
-    return {path: len(gzip.compress((export / path).read_bytes(), compresslevel=9, mtime=0)) for path in parser.paths}
+    files = {export_file(export, page, src) for src in parser.paths}
+    root = export.resolve()
+    return {file.relative_to(root).as_posix(): len(gzip.compress(file.read_bytes(), compresslevel=9, mtime=0)) for file in files}
 
 
 def main(argv):

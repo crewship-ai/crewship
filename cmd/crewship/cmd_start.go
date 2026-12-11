@@ -1532,7 +1532,7 @@ var startCmd = &cobra.Command{
 		if deps.DB != nil {
 			oauthStop := make(chan struct{})
 			var oauthWg sync.WaitGroup
-			api.StartOAuthRefreshWorker(deps.DB, nil, logger, oauthStop, &oauthWg)
+			api.StartOAuthRefreshWorker(deps.DB, srv.WSHub(), logger, oauthStop, &oauthWg)
 			defer func() {
 				close(oauthStop)
 				oauthWg.Wait()

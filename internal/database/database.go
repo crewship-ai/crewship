@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	_ "modernc.org/sqlite"
+	"modernc.org/sqlite"
 
 	"github.com/crewship-ai/crewship/internal/writerlease"
 )
@@ -41,6 +41,10 @@ type openOptions struct {
 	exclusiveWriter bool
 	synchronous     string
 	busyTimeout     time.Duration
+	// sharedCheckpointer: see WithSharedCheckpointer.
+	sharedCheckpointer bool
+	// metrics overrides the collector the options would select. Tests only.
+	metrics *handleMetrics
 }
 
 // Synchronous levels. FULL fsyncs the WAL at every commit; NORMAL does not,
@@ -74,6 +78,13 @@ func WithManagedWAL() Option {
 		o.exclusiveWriter = true
 	}
 }
+
+// WithSharedCheckpointer is for a second long-lived handle on the file a
+// WithManagedWAL handle already owns. While a StartCheckpointer loop runs on
+// that file in this process, the handle's commits do not checkpoint inline;
+// whenever none runs, SQLite's autocheckpoint is back on. Unlike
+// WithManagedWAL it takes no writer lease and needs no checkpointer of its own.
+func WithSharedCheckpointer() Option { return func(o *openOptions) { o.sharedCheckpointer = true } }
 
 // WithSynchronous sets the `synchronous` pragma. The default is FULL, because
 // the durable-work contract requires an accepted webhook to survive an OS crash,
@@ -257,10 +268,22 @@ func Open(databaseURL string, opts ...Option) (*DB, error) {
 		// per-connection and the pool opens up to five of them.
 		dsn += "&_pragma=wal_autocheckpoint(0)"
 	}
-	db, err := sql.Open("sqlite", dsn)
+	base, err := sqlite.NewConnector(dsn)
 	if err != nil {
 		return nil, fmt.Errorf("open sqlite: %w", err)
 	}
+	connector := &instrumentedConnector{Connector: base, metrics: otherMetrics}
+	switch {
+	case o.managedWAL:
+		connector.metrics = mainMetrics
+	case o.sharedCheckpointer:
+		connector.metrics = acceptanceMetrics
+		connector.checkpointers = checkpointersOf(path)
+	}
+	if o.metrics != nil {
+		connector.metrics = o.metrics
+	}
+	db := sql.OpenDB(connector)
 
 	// SQLite supports one concurrent writer, but WAL mode (enabled
 	// above) lets readers run alongside the writer without blocking.

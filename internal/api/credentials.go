@@ -599,15 +599,38 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// One transaction: a credential that is gone but still holds its links
+	// keeps its slot occupied, and a second DELETE answers 404.
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "delete credential: begin", err)
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck // no-op after Commit
+
+	// Which running containers hold its files, read before the links and fields
+	// that say so are erased below.
+	var files credentialFiles
+	if h.container != nil {
+		if files, err = listCredentialFiles(r.Context(), tx, credID, workspaceID); err != nil {
+			replyInternalError(w, h.logger, "delete credential: list files", err)
+			return
+		}
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := h.db.ExecContext(r.Context(),
+	res, err := tx.ExecContext(r.Context(),
 		"UPDATE credentials SET deleted_at = ? WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL",
 		now, credID, workspaceID)
 	if err != nil {
 		replyInternalError(w, h.logger, "delete credential", err)
 		return
 	}
-	affected, _ := res.RowsAffected()
+	affected, err := res.RowsAffected()
+	if err != nil {
+		replyInternalError(w, h.logger, "delete credential: rows affected", err)
+		return
+	}
 	if affected == 0 {
 		replyError(w, http.StatusNotFound, "Credential not found")
 		return
@@ -615,9 +638,10 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	// Clear credential references from agent bindings so integrations
 	// show a "credential missing" warning in the UI.
-	if _, err := h.db.ExecContext(r.Context(),
+	if _, err := tx.ExecContext(r.Context(),
 		"UPDATE agent_mcp_bindings SET credential_id = NULL, credential_approved_by = NULL WHERE credential_id = ?", credID); err != nil {
-		h.logger.Warn("clear credential from MCP bindings", "credential_id", credID, "error", err)
+		replyInternalError(w, h.logger, "delete credential: clear MCP bindings", err)
+		return
 	}
 
 	// Remove the agent_credentials assignments (#1050). Delete is a SOFT delete
@@ -626,9 +650,10 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// "assigned" and inflating the per-agent credential counts (agents_query.go)
 	// long after it's gone. agent_credentials has no independent value once the
 	// credential is deleted, so a hard delete is correct here.
-	if _, err := h.db.ExecContext(r.Context(),
+	if _, err := tx.ExecContext(r.Context(),
 		"DELETE FROM agent_credentials WHERE credential_id = ?", credID); err != nil {
-		h.logger.Warn("remove credential assignments on delete", "credential_id", credID, "error", err)
+		replyInternalError(w, h.logger, "delete credential: remove assignments", err)
+		return
 	}
 
 	// Same reasoning for credential_bindings, and one consequence more (§2.5b).
@@ -637,9 +662,14 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// replacement account cannot be bound — the write is refused with a 409
 	// naming a credential the vault no longer lists. Deleting the account has
 	// to free the slot it filled.
-	if _, err := h.db.ExecContext(r.Context(),
+	if _, err := tx.ExecContext(r.Context(),
 		"DELETE FROM credential_bindings WHERE credential_id = ?", credID); err != nil {
-		h.logger.Warn("remove credential bindings on delete", "credential_id", credID, "error", err)
+		replyInternalError(w, h.logger, "delete credential: remove bindings", err)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		replyInternalError(w, h.logger, "delete credential: commit", err)
+		return
 	}
 
 	// Stamp the timeline so the audit tab still answers "who deleted
@@ -650,6 +680,8 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	recordCredentialEventBestEffort(r.Context(), h.db, h.logger, credID, AuditEventRevoke, "", clientIP(r),
 		map[string]any{"deleted_by": deletedBy, "soft_delete": true})
 
+	auditFromRequest(r, h.db, "credential.delete", "CREDENTIAL", credID, nil)
+
 	// Reach into any running crew container and remove this credential's
 	// materialized /secrets file(s) so a revoke actually takes effect for a
 	// live agent, not just on the next boot (#814). Detached from the request
@@ -658,9 +690,7 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// already succeeded).
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
-	h.reconcileRevokedCredential(rctx, credID, workspaceID)
-
-	auditFromRequest(r, h.db, "credential.delete", "CREDENTIAL", credID, nil)
+	removeCredentialFiles(rctx, h.logger, h.container, files, nil)
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }

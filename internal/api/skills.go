@@ -386,8 +386,6 @@ func (h *SkillHandler) populateInstalledOn(r *http.Request, rows []skillResponse
 		return err
 	}
 	defer queryRows.Close()
-	// One credential load per agent, and only for skills that need any.
-	envByAgent := map[string]map[string]bool{}
 	for queryRows.Next() {
 		var skillID string
 		var ag skillInstalledAgent
@@ -406,7 +404,24 @@ func (h *SkillHandler) populateInstalledOn(r *http.Request, rows []skillResponse
 			continue
 		}
 		ag.MissingCredentials = []string{}
-		if needs := rows[i].NeedsCredentials; len(needs) > 0 {
+		rows[i].InstalledOn = append(rows[i].InstalledOn, ag)
+	}
+	if err := queryRows.Err(); err != nil {
+		return err
+	}
+	// Give the connection back before the credential lookups below take one:
+	// holding both lets a pool's worth of these requests wait on each other.
+	queryRows.Close()
+
+	// One credential load per agent, and only for skills that need any.
+	envByAgent := map[string]map[string]bool{}
+	for i := range rows {
+		needs := rows[i].NeedsCredentials
+		if len(needs) == 0 {
+			continue
+		}
+		for j := range rows[i].InstalledOn {
+			ag := &rows[i].InstalledOn[j]
 			has, seen := envByAgent[ag.AgentID]
 			if !seen {
 				var lerr error
@@ -421,9 +436,8 @@ func (h *SkillHandler) populateInstalledOn(r *http.Request, rows []skillResponse
 				ag.MissingCredentials = missingFrom(needs, has)
 			}
 		}
-		rows[i].InstalledOn = append(rows[i].InstalledOn, ag)
 	}
-	return queryRows.Err()
+	return nil
 }
 
 // Get handles GET /api/v1/skills/{skillId}

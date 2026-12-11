@@ -24,7 +24,7 @@ jobs:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-embed
         with:
-          go-version: '1.27.4'
+          go-version: '1.27.5'
       - name: Verify the pinned GridCraft engine
         run: bash docker/gridcraft/prepare.sh
       - name: Execute every real pinned engine contract without skips

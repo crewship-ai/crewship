@@ -138,29 +138,13 @@ func (h *OAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Atomically consume the state token (SELECT + DELETE in one operation to prevent race conditions).
-	var credentialID, workspaceID, redirectURI, codeVerifier, createdAt string
-	var target oauthBindTarget
-	err := h.db.QueryRowContext(r.Context(),
-		`DELETE FROM oauth_states WHERE state = ?
-		RETURNING credential_id, workspace_id, redirect_uri, code_verifier, created_at, mcp_origin, mcp_server_id, mcp_server_scope`, state).
-		Scan(&credentialID, &workspaceID, &redirectURI, &codeVerifier, &createdAt, &target.origin, &target.serverID, &target.scope)
+	stored, err := consumeOAuthState(r.Context(), h.db, state)
 	if err != nil {
-		if err == sql.ErrNoRows {
-			replyError(w, http.StatusBadRequest, "Invalid or expired state token")
-		} else {
-			h.logger.Error("query oauth_states", "error", err)
-			replyError(w, http.StatusInternalServerError, "Internal server error")
-		}
+		replyOAuthStateError(w, h.logger, "Invalid or expired state token", err)
 		return
 	}
-	// V-13: Reject states older than 15 minutes
-	if t, parseErr := time.Parse(time.RFC3339, createdAt); parseErr == nil {
-		if time.Since(t) > 15*time.Minute {
-			replyError(w, http.StatusBadRequest, "OAuth state expired")
-			return
-		}
-	}
+	credentialID, workspaceID, redirectURI := stored.credentialID, stored.workspaceID, stored.redirectURI
+	codeVerifier, target := stored.codeVerifier, stored.target
 
 	// V-14: Decrypt PKCE code_verifier
 	if codeVerifier != "" {
@@ -263,32 +247,27 @@ func (h *OAuthHandler) Exchange(w http.ResponseWriter, r *http.Request) {
 	codeVerifier := req.CodeVerifier
 	redirectURI := req.RedirectURI
 	if codeVerifier == "" && req.State != "" {
-		// Atomically consume the state (same as Callback handler)
-		var storedVerifier, storedRedirectURI, storedCredentialID string
-		err := h.db.QueryRowContext(r.Context(),
-			"DELETE FROM oauth_states WHERE state = ? RETURNING code_verifier, redirect_uri, credential_id", req.State).
-			Scan(&storedVerifier, &storedRedirectURI, &storedCredentialID)
+		stored, err := consumeOAuthState(r.Context(), h.db, req.State)
 		if err != nil {
-			replyError(w, http.StatusBadRequest, "Invalid or expired OAuth state")
+			replyOAuthStateError(w, h.logger, "Invalid or expired OAuth state", err)
 			return
 		}
 		// Validate that the state belongs to this credential
-		if storedCredentialID != req.CredentialID {
+		if stored.credentialID != req.CredentialID {
 			replyError(w, http.StatusBadRequest, "OAuth state does not match credential")
 			return
 		}
 		// V-14: Decrypt stored PKCE verifier
-		if storedVerifier != "" {
-			decrypted, decErr := encryption.Decrypt(storedVerifier)
+		if stored.codeVerifier != "" {
+			decrypted, decErr := encryption.Decrypt(stored.codeVerifier)
 			if decErr != nil {
 				replyError(w, http.StatusInternalServerError, "Failed to decrypt state")
 				return
 			}
-			storedVerifier = decrypted
+			codeVerifier = decrypted
 		}
-		codeVerifier = storedVerifier
 		if redirectURI == "" {
-			redirectURI = storedRedirectURI
+			redirectURI = stored.redirectURI
 		}
 	}
 

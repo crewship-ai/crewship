@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/sha256"
 	"database/sql"
@@ -45,6 +46,13 @@ type RecoveryHandler struct {
 	// streams closes open CLI-token streams after a committed reset. Nil in
 	// handler-only tests; the router wires the middleware's registry.
 	streams *auth.StreamCredentials
+	// hashPassword is bcrypt.GenerateFromPassword; a field so tests can observe
+	// when it runs.
+	hashPassword func(password []byte, cost int) ([]byte, error)
+	// resetSlot admits one redemption at a time from the token check to the
+	// commit. Hashing happens before the token is spent, so without it one link
+	// sent many times in parallel would buy a bcrypt per request.
+	resetSlot chan struct{}
 	// publicBase is the validated CREWSHIP_PUBLIC_URL from env, parsed
 	// once at construction. Nil when the env var is unset. Used as the
 	// authoritative origin for reset links — never falls back to
@@ -70,7 +78,10 @@ func NewRecoveryHandler(db *sql.DB, logger *slog.Logger, mail mailer.Mailer, ses
 	if sessionsStore == nil {
 		sessionsStore = sessions.NewDBStore(db)
 	}
-	h := &RecoveryHandler{db: db, logger: logger, mail: mail, sessions: sessionsStore}
+	h := &RecoveryHandler{
+		db: db, logger: logger, mail: mail, sessions: sessionsStore,
+		hashPassword: bcrypt.GenerateFromPassword, resetSlot: make(chan struct{}, 1),
+	}
 
 	raw := strings.TrimSpace(os.Getenv("CREWSHIP_PUBLIC_URL"))
 	if raw == "" {
@@ -244,6 +255,59 @@ type resetRequest struct {
 	Password string `json:"new_password"`
 }
 
+// errResetTokenInvalid covers an unknown token and one whose account is gone;
+// errResetTokenExpired a token past its expiry. Callers answer both the same.
+var (
+	errResetTokenInvalid = errors.New("reset token invalid")
+	errResetTokenExpired = errors.New("reset token expired")
+)
+
+// resetTokenUser resolves a live token to the account it resets.
+//
+// account_setup is accepted alongside password_reset: both redeem to
+// "prove you hold this one-time secret, then set a password". They
+// differ only in lifetime and in who initiated them, so keeping two
+// redemption paths would be duplicate code with one of them
+// under-tested.
+//
+// The authorization gate is the parameterized lookup: a row only comes
+// back when the SHA-256 of the supplied token matches a stored hash. The
+// token column carries the full 256-bit hash, so there is no separate
+// hash field on the row to constant-time compare against.
+func resetTokenUser(ctx context.Context, q interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, tokenHash string) (string, error) {
+	var email, expiresStr string
+	err := q.QueryRowContext(ctx, `
+		SELECT identifier, expires FROM verification_tokens
+		WHERE token = ? AND purpose IN ('password_reset', 'account_setup')`, tokenHash).Scan(&email, &expiresStr)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", errResetTokenInvalid
+	}
+	if err != nil {
+		return "", err
+	}
+	expires, err := time.Parse(time.RFC3339, expiresStr)
+	if err != nil || time.Now().UTC().After(expires) {
+		return "", errResetTokenExpired
+	}
+	var userID string
+	if err := q.QueryRowContext(ctx, "SELECT id FROM users WHERE email = ?", email).Scan(&userID); err != nil {
+		return "", errResetTokenInvalid
+	}
+	return userID, nil
+}
+
+// replyResetTokenError answers a failed token check with the one generic
+// message, or a 500 when the check itself could not run.
+func (h *RecoveryHandler) replyResetTokenError(w http.ResponseWriter, err error) {
+	if errors.Is(err, errResetTokenInvalid) || errors.Is(err, errResetTokenExpired) {
+		replyError(w, http.StatusBadRequest, "Invalid or expired token")
+		return
+	}
+	replyInternalError(w, h.logger, "reset password: token lookup", err)
+}
+
 // Reset consumes a single-use token issued by Forgot and sets a new
 // password. On success, every active session for the user is revoked
 // so a stolen session cookie can't outlive the reset.
@@ -266,10 +330,35 @@ func (h *RecoveryHandler) Reset(w http.ResponseWriter, r *http.Request) {
 
 	tokenHash := hashResetToken(req.Token)
 
-	// Begin the tx up front so token-lookup → DELETE → user-update all
-	// see the same snapshot. Two requests racing the same token will
-	// serialize on the DELETE: only the first observes rowsAffected==1
-	// and proceeds; the loser sees zero rows and bails.
+	select {
+	case h.resetSlot <- struct{}{}:
+		defer func() { <-h.resetSlot }()
+	case <-r.Context().Done():
+		replyInternalError(w, h.logger, "reset password: wait for turn", r.Context().Err())
+		return
+	}
+
+	// Only a live token for an existing account earns the bcrypt below.
+	if _, err := resetTokenUser(r.Context(), h.db, tokenHash); err != nil {
+		if errors.Is(err, errResetTokenExpired) {
+			// Best-effort sweep of the dead token.
+			if _, dbErr := h.db.ExecContext(r.Context(),
+				"DELETE FROM verification_tokens WHERE token = ?", tokenHash); dbErr != nil {
+				h.logger.Warn("reset password: cleanup expired token", "error", dbErr)
+			}
+		}
+		h.replyResetTokenError(w, err)
+		return
+	}
+
+	// Hash before opening the transaction: BeginTx takes the database's single
+	// write lock, and bcrypt is slow on purpose.
+	hashed, err := h.hashPassword([]byte(req.Password), bcryptCost)
+	if err != nil {
+		replyInternalError(w, h.logger, "reset password: hash failed", err)
+		return
+	}
+
 	now := time.Now().UTC().Format(time.RFC3339)
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
@@ -278,86 +367,21 @@ func (h *RecoveryHandler) Reset(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	// Look up the token row inside the tx.
-	var email, expiresStr string
-	err = tx.QueryRowContext(r.Context(), `
-		SELECT identifier, expires FROM verification_tokens
-		WHERE token = ? AND purpose IN ('password_reset', 'account_setup')`, tokenHash).Scan(&email, &expiresStr)
-	if errors.Is(err, sql.ErrNoRows) {
-		replyError(w, http.StatusBadRequest, "Invalid or expired token")
-		return
-	}
+	// The check above is stale by now: the token may have expired, been
+	// replaced by a newer /forgot or been spent by another process.
+	userID, err := resetTokenUser(r.Context(), tx, tokenHash)
 	if err != nil {
-		replyInternalError(w, h.logger, "reset password: token lookup", err)
+		h.replyResetTokenError(w, err)
 		return
 	}
-
-	// account_setup is accepted alongside password_reset: both redeem to
-	// "prove you hold this one-time secret, then set a password". They
-	// differ only in lifetime and in who initiated them, so keeping two
-	// redemption paths would be duplicate code with one of them
-	// under-tested.
-	//
-	// The authorization gate is the parameterized lookup above
-	// (`WHERE token = ? AND purpose IN (…)`): a row only
-	// comes back when the SHA-256 of the supplied token matches a stored
-	// hash. The token column carries the full 256-bit hash, so there is
-	// no separate hash field on the row to constant-time compare against
-	// — an in-process `tokenHash == tokenHash` check would be a no-op,
-	// not a timing defense. Proceed on the row the SQL already vetted.
-
-	expires, err := time.Parse(time.RFC3339, expiresStr)
-	if err != nil || time.Now().UTC().After(expires) {
-		// Sweep the dead token, then commit. This MUST run on the open tx,
-		// not a fresh h.db connection: this tx still holds the read lock
-		// from the SELECT above, and a DELETE on a second connection
-		// self-contends under file-backed SQLite — the writer blocks for the
-		// full busy_timeout (30s) before giving up, stalling every
-		// expired-token reset attempt by exactly that long. The tx has only
-		// read so far, so committing the cleanup is safe and releases the
-		// lock immediately. Best-effort: a failed sweep still returns the
-		// generic error (the deferred Rollback covers the no-commit paths).
-		if _, dbErr := tx.ExecContext(r.Context(),
-			"DELETE FROM verification_tokens WHERE token = ?", tokenHash); dbErr != nil {
-			h.logger.Warn("reset password: cleanup expired token", "error", dbErr)
-		} else if dbErr := tx.Commit(); dbErr != nil {
-			h.logger.Warn("reset password: commit expired-token cleanup", "error", dbErr)
-		}
-		replyError(w, http.StatusBadRequest, "Invalid or expired token")
-		return
-	}
-
-	// Burn the token FIRST. Race-protection lives here: a parallel
-	// /reset with the same token will see rowsAffected == 0 and bail
-	// before touching the user's password. SQLite serializes writes,
-	// so the loser observes the post-DELETE state inside its own tx.
 	delRes, err := tx.ExecContext(r.Context(),
 		"DELETE FROM verification_tokens WHERE token = ?", tokenHash)
 	if err != nil {
 		replyInternalError(w, h.logger, "reset password: delete token", err)
 		return
 	}
-	deleted, _ := delRes.RowsAffected()
-	if deleted != 1 {
-		// Someone else consumed this token in parallel (or the row
-		// was swept between our SELECT and DELETE). Either way the
-		// caller sees the same generic error.
+	if deleted, _ := delRes.RowsAffected(); deleted != 1 {
 		replyError(w, http.StatusBadRequest, "Invalid or expired token")
-		return
-	}
-
-	// Resolve the user. Second query (on the indexed email column)
-	// keeps the SQL readable; we already won the race above.
-	var userID string
-	if err := tx.QueryRowContext(r.Context(),
-		"SELECT id FROM users WHERE email = ?", email).Scan(&userID); err != nil {
-		replyError(w, http.StatusBadRequest, "Invalid or expired token")
-		return
-	}
-
-	hashed, err := bcrypt.GenerateFromPassword([]byte(req.Password), bcryptCost)
-	if err != nil {
-		replyInternalError(w, h.logger, "reset password: hash failed", err)
 		return
 	}
 

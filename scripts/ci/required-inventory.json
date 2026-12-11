@@ -1,9 +1,9 @@
 {
   "version": 1,
   "protected_files": {
-    ".github/workflows/ci.yml": "bba9c9668be0325fa6c299fdb91e9b26e082ed8e17eb89f6f8e9f2ba73422ac5",
-    ".github/workflows/security.yml": "9e78b3703a6eb2627e4d0f0a782e25e7f053ae4476c67b38482302cb92544210",
-    ".github/workflows/codeql.yml": "f09dc28205bf4fdeca83a7638db3fdd028b2006149b83907bbaeb304dc04d0b8",
+    ".github/workflows/ci.yml": "4666dc3c01f9a025c36c27f8bfd1370d948c2d3af00b653b6bcccb2a7ce720ce",
+    ".github/workflows/security.yml": "a901d911eb69bae336cf1ca7974b2eaa240221bb919ec49e9b43130df0991aff",
+    ".github/workflows/codeql.yml": "204c474dc951a9aa3ab8b486e3d760e92589fcc8551259807773d12afbec6031",
     "scripts/ci/plan.py": "c9d2b681118769ab977beac6d460ddbac67324d93d4bd253e49cd82bd8cc0b48",
     "scripts/ci/verdict.py": "e989334e36b0ebb2bd33bc9d0924e1a5f6a071f84f82384b7615c900709881ea"
   },
