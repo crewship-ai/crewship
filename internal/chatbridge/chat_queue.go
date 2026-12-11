@@ -143,16 +143,16 @@ func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 		recoveryErr = errors.Join(recoveryErr, b.reconcilePreparedDirectSend(ctx, send))
 	}
 	items, err := b.queue.StartingHumanItems(ctx)
-	if err != nil {
-		return errors.Join(recoveryErr, err)
-	}
+	recoveryErr = errors.Join(recoveryErr, err)
+	var checked []string
 	for _, item := range items {
 		if err := b.reconcileQueuedAppend(ctx, item); err != nil {
-			// A failed transcript read must not make the item eligible for replay.
-			return errors.Join(recoveryErr, err)
+			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("reconcile queued transcript %s in chat %s: %w", item.ID, item.ChatID, err))
+			continue
 		}
+		checked = append(checked, item.ID)
 	}
-	return errors.Join(recoveryErr, b.queue.ReleasePendingSends(ctx), b.queue.PauseAllAfterRestart(ctx))
+	return errors.Join(recoveryErr, b.queue.ReleasePendingSends(ctx), b.queue.ResetAfterTranscriptCheck(ctx, checked))
 }
 
 func queuedMessageID(itemID string) string { return "msg_queued_" + itemID }
@@ -160,6 +160,9 @@ func queuedMessageID(itemID string) string { return "msg_queued_" + itemID }
 // Called before resetting interrupted claims. The append and dequeue live in
 // different stores, so verify the stable transcript ID before allowing replay.
 func (b *Bridge) reconcileQueuedAppend(ctx context.Context, item chatqueue.Item) error {
+	if b.convStore == nil {
+		return errors.New("conversation store unavailable")
+	}
 	id := queuedMessageID(item.ID)
 	messages, err := b.convStore.ReadTranscript(ctx, item.ChatID)
 	if err != nil {
@@ -646,9 +649,9 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)
-	if errors.Is(err, errQueuedAppendUnsettled) {
+	if !item.NetworkContinuation && errors.Is(err, errQueuedAppendUnsettled) {
 		// Leave the claim in starting until its durable transcript is reconciled.
-		b.logger.Warn("queued transcript saved but dequeue failed", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+		b.logger.Warn("queued transcript write requires recovery", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
 		return
 	}
 	if item.NetworkContinuation && (errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(err, ErrHumanAuthorityRefused)) {

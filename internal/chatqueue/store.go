@@ -565,25 +565,45 @@ func (s *Store) StartingHumanItems(ctx context.Context) ([]Item, error) {
 // whole, so nothing overtakes the paused item. User-paused items stay
 // paused.
 func (s *Store) PauseAllAfterRestart(ctx context.Context) error {
+	return s.resetAfterRestart(ctx, true, nil)
+}
+
+// ResetAfterTranscriptCheck leaves an unreadable human claim in starting.
+// That state excludes automatic claims and manual promotion in the same chat.
+func (s *Store) ResetAfterTranscriptCheck(ctx context.Context, checked []string) error {
+	return s.resetAfterRestart(ctx, false, checked)
+}
+
+func (s *Store) resetAfterRestart(ctx context.Context, all bool, checked []string) error {
+	ids, err := json.Marshal(checked)
+	if err != nil {
+		return err
+	}
+	const eligible = `(state <> 'starting' OR ? OR ` + isNetworkContinuation + ` OR id IN (SELECT value FROM json_each(?)))`
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
 	now := formatTime(s.now())
 	// First, while every row still has its state from before the restart:
 	// a chat with any item that waited for the chat's own run pauses whole.
-	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET state='paused', updated_at=?
-		WHERE state IN ('queued', 'starting') AND agent_id <> '' AND chat_id IN (
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_messages SET state='paused', updated_at=?
+		WHERE state IN ('queued', 'starting') AND `+eligible+` AND agent_id <> '' AND chat_id IN (
 			SELECT chat_id FROM chat_queued_messages WHERE state IN ('queued', 'starting') AND agent_id = '' AND NOT `+isNetworkContinuation+`
-		)`, now); err != nil {
+		)`, now, all, string(ids)); err != nil {
 		return fmt.Errorf("pause queues after restart: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_queued_messages
 		SET state=CASE WHEN `+isNetworkContinuation+` AND `+networkRequestsActive+` THEN 'queued'
 			WHEN agent_id <> '' THEN 'queued' ELSE 'paused' END, updated_at=?
-		WHERE state IN ('queued', 'starting')`, now); err != nil {
+		WHERE state IN ('queued', 'starting') AND `+eligible, now, all, string(ids)); err != nil {
 		return fmt.Errorf("pause queues after restart: %w", err)
 	}
-	if _, err := s.db.ExecContext(ctx, `UPDATE chat_credential_waits SET state = 'waiting', updated_at = ? WHERE state = 'starting'`, now); err != nil {
+	if _, err := tx.ExecContext(ctx, `UPDATE chat_credential_waits SET state = 'waiting', updated_at = ? WHERE state = 'starting'`, now); err != nil {
 		return fmt.Errorf("reset credential waits after restart: %w", err)
 	}
-	return nil
+	return tx.Commit()
 }
 
 // MarkAgentWait records that a chat's queue waits for agentID to finish

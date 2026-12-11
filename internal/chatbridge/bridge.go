@@ -955,10 +955,15 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				return err
 			}
 		} else {
-			if err := b.convStore.Append(ctx, chatID, message); err != nil {
-				return err
+			err := b.convStore.Append(ctx, chatID, message)
+			if err == nil {
+				err = b.convStore.SyncSession(ctx, chatID)
 			}
-			if err := b.convStore.SyncSession(ctx, chatID); err != nil {
+			if err != nil {
+				// A partial write or failed fsync leaves the durable outcome unknown.
+				if msgOpt.QueuedItemID != "" {
+					return errors.Join(errQueuedAppendUnsettled, err)
+				}
 				return err
 			}
 		}
