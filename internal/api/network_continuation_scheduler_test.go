@@ -114,7 +114,9 @@ func TestNetworkContinuationSchedulerRecoversTornRequest(t *testing.T) {
 			server := httptest.NewServer(mux)
 			defer server.Close()
 			resolver := &schedulerResolver{networkResumeResolver: &networkResumeResolver{IPCResolver: chatbridge.NewIPCResolver(server.URL, "tok", logger), db: h.db, info: chatbridge.ChatInfo{
-				AgentID: agent, AgentSlug: "sweeper", CrewID: crew, CrewSlug: crew, WorkspaceID: workspace, CLIAdapter: "CLAUDE_CODE", Visibility: "private", CachedImage: "crewship-cache:ready", CachedRequirements: &devcontainer.AggregatedRequirements{AdapterBinaries: []string{"claude"}, AdapterReleasePolicy: devcontainer.AdapterReleasePolicy([]string{"claude"})},
+				LLMProvider: "ANTHROPIC",
+				Credentials: []orchestrator.Credential{{ID: "test", EnvVarName: "ANTHROPIC_API_KEY", PlainValue: "fixture", Type: "API_KEY", Provider: "ANTHROPIC"}},
+				AgentID:     agent, AgentSlug: "sweeper", CrewID: crew, CrewSlug: crew, WorkspaceID: workspace, CLIAdapter: "CLAUDE_CODE", Visibility: "private", CachedImage: "crewship-cache:ready", CachedRequirements: &devcontainer.AggregatedRequirements{AdapterBinaries: []string{"claude"}, AdapterReleasePolicy: devcontainer.AdapterReleasePolicy([]string{"claude"})},
 			}}, admissions: make(chan schedulerAdmission, 16)}
 			store := conversation.NewStore(dir, logger, conversation.WithDB(h.db))
 			defer store.Close()
