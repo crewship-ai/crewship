@@ -86,7 +86,7 @@ func passesWorkspaceGate(t *testing.T, db *sql.DB, ws, user string) bool {
 	return ok
 }
 
-func countRows(t *testing.T, db *sql.DB, query string, args ...any) int {
+func memberRows(t *testing.T, db *sql.DB, query string, args ...any) int {
 	t.Helper()
 	var n int
 	if err := db.QueryRow(query, args...).Scan(&n); err != nil {
@@ -104,10 +104,10 @@ func assertMemberKeptOut(t *testing.T, db *sql.DB, ws string, result *backup.Res
 	if passesWorkspaceGate(t, db, ws, "u_gone") {
 		t.Fatal("a member removed after the backup is a member again")
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM crew_members cm JOIN crews c ON c.id=cm.crew_id WHERE c.workspace_id=? AND cm.user_id='u_gone'`, ws); n != 0 {
+	if n := memberRows(t, db, `SELECT count(*) FROM crew_members cm JOIN crews c ON c.id=cm.crew_id WHERE c.workspace_id=? AND cm.user_id='u_gone'`, ws); n != 0 {
 		t.Fatalf("removed member is back in %d crew(s)", n)
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM access_grants g JOIN workspace_members m ON m.id=g.member_id WHERE m.workspace_id=?`, ws); n != 0 {
+	if n := memberRows(t, db, `SELECT count(*) FROM access_grants g JOIN workspace_members m ON m.id=g.member_id WHERE m.workspace_id=?`, ws); n != 0 {
 		t.Fatalf("%d grant(s) of the removed member came back", n)
 	}
 	for _, table := range []string{"workspace_members", "crew_members", "access_grants"} {
@@ -143,7 +143,7 @@ func TestMemberRemovedAfterBackup_ReplaceKeepsThemOutAndTheLedger(t *testing.T) 
 
 	result := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, Replace: true})
 	assertMemberKeptOut(t, db, ws, result, true)
-	if n := countRows(t, db, `SELECT count(*) FROM workspace_member_removals WHERE workspace_id=? AND user_id='u_gone'`, ws); n != 1 {
+	if n := memberRows(t, db, `SELECT count(*) FROM workspace_member_removals WHERE workspace_id=? AND user_id='u_gone'`, ws); n != 1 {
 		t.Fatalf("--replace wiped the removal ledger (%d rows)", n)
 	}
 	// A second replace still meets it.
@@ -175,7 +175,7 @@ func TestMemberReaddedAfterRemoval_LedgerClearedAndCurrentRowKept(t *testing.T) 
 	if _, err := db.Exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('wm_back',?,'u_gone','MEMBER')`, ws); err != nil {
 		t.Fatal(err)
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM workspace_member_removals WHERE workspace_id=? AND user_id='u_gone'`, ws); n != 0 {
+	if n := memberRows(t, db, `SELECT count(*) FROM workspace_member_removals WHERE workspace_id=? AND user_id='u_gone'`, ws); n != 0 {
 		t.Fatal("joining again did not clear the removal")
 	}
 
@@ -220,7 +220,7 @@ func TestMemberRemovedBeforeBackup_BundleHasNoRow(t *testing.T) {
 			t.Fatalf("nothing to keep out, yet counted: %v", result.RevokedRowsKept)
 		}
 	}
-	if n := countRows(t, db, `SELECT count(*) FROM workspace_member_removals WHERE workspace_id=? AND user_id='u_gone'`, ws); n != 1 {
+	if n := memberRows(t, db, `SELECT count(*) FROM workspace_member_removals WHERE workspace_id=? AND user_id='u_gone'`, ws); n != 1 {
 		t.Fatalf("the removal ledger did not survive (%d rows)", n)
 	}
 }
