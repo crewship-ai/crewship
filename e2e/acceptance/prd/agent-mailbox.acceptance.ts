@@ -11,6 +11,11 @@
 // scenario never adds members to that shared workspace. The provider-free
 // part of the same requirement (five chats, retry, restart, order) is proved
 // by cmd/crewship/acceptance_chat_mailbox_serial_test.go.
+//
+// The ID names its PRD test (T-F01 of the study, T05 of the implementation
+// contract), not PRD A+B: it is listed under `diagnostic` in
+// required-ids.json, so it is reported but the Craft/Artifacts RC gate does
+// not count it.
 import { randomUUID } from "node:crypto"
 import type { APIRequestContext, Page } from "@playwright/test"
 import { findAgent, type SeededAgent } from "./craft-proposal/agent"
@@ -48,7 +53,7 @@ const says = (messages: Array<{ role: string; content: string }>, role: string, 
 test.describe("agent-mailbox", () => {
   test(
     "a second person's first message to a busy agent is queued, shown as queued, and answered in their own chat",
-    { annotation: prdRequirement("B.agent.mailbox.serial-queued", "Agent busy with another person's chat: a new chat's message is accepted as queued (never agent_busy), shown as queued, and answered in that chat only once the agent is free") },
+    { annotation: prdRequirement("T-F01.agent.mailbox.serial-queued", "Agent busy with another person's chat: a new chat's message is accepted as queued (never agent_busy), shown as queued, and answered in that chat only once the agent is free") },
     async ({ prd, request }) => {
       const seeded = prd.requireAgent()
       prd.requireAccount("member")
