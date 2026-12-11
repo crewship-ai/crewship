@@ -158,17 +158,17 @@ var backupCreateCmd = &cobra.Command{
 			return err
 		}
 		var out struct {
-			Path          string `json:"path" yaml:"path"`
-			Size          int64  `json:"size_bytes" yaml:"size_bytes"`
-			SHA256        string `json:"payload_sha256" yaml:"payload_sha256"`
-			FormatVersion int    `json:"format_version" yaml:"format_version"`
-			Scope         string `json:"scope" yaml:"scope"`
-			Encrypted     bool   `json:"encrypted" yaml:"encrypted"`
+			Path          string                  `json:"path" yaml:"path"`
+			Size          int64                   `json:"size_bytes" yaml:"size_bytes"`
+			SHA256        string                  `json:"payload_sha256" yaml:"payload_sha256"`
+			FormatVersion int                     `json:"format_version" yaml:"format_version"`
+			Scope         string                  `json:"scope" yaml:"scope"`
+			Encrypted     bool                    `json:"encrypted" yaml:"encrypted"`
+			Incomplete    []backup.IncompleteItem `json:"incomplete" yaml:"incomplete"`
 			// #2612: provisioned crews whose container was absent from
 			// the daemon — the bundle carries their DB rows and none of
 			// their files.
-			Incomplete            []backup.IncompleteItem `json:"incomplete" yaml:"incomplete"`
-			MissingContainerCrews []string                `json:"missing_container_crews" yaml:"missing_container_crews"`
+			MissingContainerCrews []string `json:"missing_container_crews" yaml:"missing_container_crews"`
 		}
 		if err := cli.ReadJSON(resp, &out); err != nil {
 			return err

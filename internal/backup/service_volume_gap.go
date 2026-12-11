@@ -6,7 +6,10 @@ import (
 	"regexp"
 )
 
-const IncompleteServiceVolume = "service_volume_missing"
+const (
+	IncompleteServiceVolume     = "service_volume_missing"
+	IncompleteServiceUnverified = "service_volumes_unverified"
+)
 
 // The manifest is public even for encrypted bundles. Copy identifiers only,
 // never a mount path, image URL, environment, raw declaration or parser error.
@@ -43,7 +46,7 @@ func (p *ExtractedPayload) serviceVolumeGaps() []IncompleteItem {
 		var specs []snapshotDeclaration
 		if err != nil || (plain != "" && json.Unmarshal([]byte(plain), &specs) != nil) {
 			// Recovery without the original vault key must remain possible.
-			items = append(items, IncompleteItem{Kind: "service_volumes_unverified", Workspace: ws, Count: 1, Detail: "Cannot verify service volumes for crew " + gapLabel(crew, crewIndex) + ". Check the source service configuration and separate exports."})
+			items = append(items, IncompleteItem{Kind: IncompleteServiceUnverified, Workspace: ws, Count: 1, Detail: "Cannot verify service volumes for crew " + gapLabel(crew, crewIndex) + ". Check the source service configuration and separate exports."})
 			continue
 		}
 		for i, s := range specs {

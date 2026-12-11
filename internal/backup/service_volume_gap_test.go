@@ -9,6 +9,8 @@ import (
 	"testing"
 
 	"filippo.io/age"
+
+	"github.com/crewship-ai/crewship/internal/serviceconfig"
 )
 
 func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
@@ -29,7 +31,15 @@ func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			if _, err := db.Exec("UPDATE crews SET services_json=? WHERE id=?", "["+strings.Join(declarations, ",")+"]", crew); err != nil {
+			body := "[" + strings.Join(declarations, ",") + "]"
+			if mode == "mixed" {
+				sealed, err := serviceconfig.Seal(body)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body = sealed
+			}
+			if _, err := db.Exec("UPDATE crews SET services_json=? WHERE id=?", body, crew); err != nil {
 				t.Fatal(err)
 			}
 			key, err := age.GenerateX25519Identity()
@@ -86,6 +96,13 @@ func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 					t.Fatal(err)
 				}
 				check("recover", r.Incomplete)
+				if legacy && mode == "ordinary" {
+					drill, err := DrillInstance(t.Context(), DrillOptions{BundlePath: path, Identities: []age.Identity{key}, TempRoot: t.TempDir()})
+					if err != nil || drill.Result != RestoreResultPartial || drill.Restore == nil {
+						t.Fatalf("drill: %+v %v", drill, err)
+					}
+					check("drill", drill.Restore.Incomplete)
+				}
 				if (r.Result == RestoreResultPartial) != (mode != "none") {
 					t.Errorf("mode %s legacy %v result %s gaps %+v", mode, legacy, r.Result, r.Incomplete)
 				}

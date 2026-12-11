@@ -1427,7 +1427,8 @@ runtime warnings and unsafe settings alone do not fail it.
 
 Instance backup gaps make a run `incomplete` rather than `done`: missing
 attachment files (with their ids), memory versions without content, a crew
-without its container, environment layers that are missing or locked,
+without its container, ordinary service volumes left out of the bundle,
+environment layers that are missing or locked,
 environments no archive carries, files the server could not read
 (`file_unreadable`), symbolic links (`link_skipped`) and lost executable bits
 (`mode_lost`). `crewship admin instance backups run --wait` and `run-status`
