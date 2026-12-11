@@ -183,3 +183,5 @@ e58cce70ba92b234f6604a14b01758b1167e12e6:internal/orchestrator/credentials_canar
 61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/testdata/m03_resolve_credentials.json:jwt:24
 61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/credentials_m03_login_e2e_test.go:generic-api-key:30
 61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/api/credential_delivery_m03_login_test.go:generic-api-key:45
+# Test fixture: a made-up heartbeat check path segment, not a credential (later commits use a plain word).
+f4016ad5d6dab61a89c5828fb7b81c5336f080c4:internal/backupplan/offsite_fetch_heartbeat_restorable_test.go:generic-api-key:124

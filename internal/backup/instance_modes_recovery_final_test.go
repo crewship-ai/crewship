@@ -121,9 +121,6 @@ func TestInstanceRecoverSkipsCarriedRegenerableCaches(t *testing.T) {
 // Directories a recover creates get the mode the server gives them; files
 // stay 0600.
 func TestInstanceRecoverLandsDirectoriesWithServerModes(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX modes")
-	}
 	f := newInstanceFixture(t)
 	transcript := filepath.Join(f.paths.Output, "conversations", "s_1.jsonl")
 	if err := os.MkdirAll(filepath.Dir(transcript), 0o750); err != nil {

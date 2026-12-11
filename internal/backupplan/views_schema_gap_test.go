@@ -14,7 +14,7 @@ import (
 func TestRestorableLabel_SchemaGapMigration(t *testing.T) {
 	versions := database.KnownMigrationVersions()
 	if len(versions) < 2 {
-		t.Skip("registry too small to have a gap")
+		t.Fatalf("the migration registry has %d version(s); the test needs at least two", len(versions))
 	}
 	known := make(map[int]bool, len(versions))
 	for _, v := range versions {

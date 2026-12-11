@@ -121,7 +121,7 @@ func (s *syncBuffer) String() string {
 // A heartbeat check URL carries its secret in the path. A transport failure
 // (*url.Error) must not copy it into the server log or the stored status.
 func TestPingHeartbeat_RedactsURL(t *testing.T) {
-	const secret = "6f1c2d3e-aaaa-bbbb-cccc-0123456789ab"
+	const secret = "check-path-secret"
 	raw := "https://hc-ping.example.com/" + secret + "?token=qsecret"
 	h := newHarness(t, "2026-09-30T02:00:00Z")
 	logs := &syncBuffer{}
