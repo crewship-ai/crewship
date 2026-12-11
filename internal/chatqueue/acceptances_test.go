@@ -298,38 +298,78 @@ func TestAcceptance_SurvivesReopenAndBootReleasesPending(t *testing.T) {
 	}
 }
 
-// Retention: records older than the cutoff go, except one whose queue item
-// still waits.
 func TestAcceptance_Expire(t *testing.T) {
 	db := queueTestDB(t)
 	s := NewStore(db)
-	ctx := context.Background()
-	old := time.Now().UTC().Add(-8 * 24 * time.Hour)
-	s.now = func() time.Time { return old }
-	token, _, _ := s.ReserveSend(ctx, "chat", "alice", "cm-old")
-	if err := s.AcceptReservedSend(ctx, token, "msg-old"); err != nil {
+	ctx := t.Context()
+	now := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
+	const day = 24 * time.Hour
+
+	direct := func(id string, age time.Duration, accepted bool) {
+		t.Helper()
+		s.now = func() time.Time { return now.Add(-age) }
+		token, _, err := s.ReserveSend(ctx, "chat", "alice", id)
+		if err != nil || token == "" {
+			t.Fatalf("reserve %s: %q, %v", id, token, err)
+		}
+		if accepted {
+			if err := s.AcceptReservedSend(ctx, token, "msg-"+id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	direct("seven-days", 7*day, true)
+	direct("eight-days", 8*day, true)
+	direct("thirty-days", 30*day, true)
+	direct("older-than-thirty", 30*day+time.Second, true)
+	direct("pending", 31*day, false)
+
+	enqueue := func(id string) Item {
+		t.Helper()
+		item, _, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "alice", Content: id, ClientMessageID: id})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return item
+	}
+	starting := enqueue("starting")
+	if _, ok, err := s.ClaimNext(ctx, "chat"); err != nil || !ok {
+		t.Fatalf("claim: %v, %v", ok, err)
+	}
+	if err := s.DeleteSaved(ctx, "chat", starting.ID, "msg-starting"); err != nil {
 		t.Fatal(err)
 	}
-	waiting, _, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "alice", Content: "still queued", ClientMessageID: "cm-waiting"})
+	_, err := db.ExecContext(ctx, `INSERT INTO work_items
+		(id, workspace_id, source, source_ref, session_id, class, state, eligible_at, created_at, updated_at)
+		VALUES ('work', 'ws', 'chat', 'msg-starting', 'chat', 'chat', 'needs_reconciliation', ?, ?, ?)`,
+		formatTime(s.now()), formatTime(s.now()), formatTime(s.now()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	s.now = func() time.Time { return time.Now().UTC() }
-	fresh, _, _ := s.ReserveSend(ctx, "chat", "alice", "cm-fresh")
-	if err := s.AcceptReservedSend(ctx, fresh, "msg-fresh"); err != nil {
+	enqueue("waiting")
+
+	sweep := func(want int64) {
+		t.Helper()
+		n, err := ExpireAcceptedSends(ctx, db, now.Add(-AcceptanceRetention))
+		if err != nil || n != want {
+			t.Fatalf("expired %d, want %d: %v", n, want, err)
+		}
+	}
+	retained := func(id string, want bool) {
+		t.Helper()
+		if _, found, err := s.AcceptedSend(ctx, "chat", "alice", id); err != nil || found != want {
+			t.Fatalf("%s: retained=%v, want %v: %v", id, found, want, err)
+		}
+	}
+	sweep(1)
+	retained("older-than-thirty", false)
+	for _, id := range []string{"seven-days", "eight-days", "thirty-days", "pending", "starting", "waiting"} {
+		retained(id, true)
+	}
+
+	if _, err := db.ExecContext(ctx, `UPDATE work_items SET state = 'succeeded', terminal_at = ? WHERE id = 'work'`, formatTime(now)); err != nil {
 		t.Fatal(err)
 	}
-	n, err := ExpireAcceptedSends(ctx, db, time.Now().Add(-AcceptanceRetention))
-	if err != nil || n != 1 {
-		t.Fatalf("expired %d %v, want 1", n, err)
-	}
-	if _, found, _ := s.AcceptedSend(ctx, "chat", "alice", "cm-old"); found {
-		t.Fatal("the old record survived retention")
-	}
-	if a, found, _ := s.AcceptedSend(ctx, "chat", "alice", "cm-waiting"); !found || a.QueuedItemID != waiting.ID {
-		t.Fatal("the record of a still queued item expired")
-	}
-	if _, found, _ := s.AcceptedSend(ctx, "chat", "alice", "cm-fresh"); !found {
-		t.Fatal("a fresh record expired")
-	}
+	sweep(1)
+	retained("starting", false)
 }

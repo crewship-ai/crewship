@@ -135,7 +135,8 @@ message id (`client_message_id`), and the server never runs it twice:
   usual.
 
 This holds also after the message ran, after it left the queue and after a
-server restart. The server remembers each id for seven days, per chat and per
+server restart. The server remembers each ID for at least 30 days and while its
+work is still pending, per chat and per
 person: another person who happens to use the same id sends their own
 message. A message that you removed from the queue stays removed; send it as
 a new message to run it.

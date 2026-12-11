@@ -30,10 +30,9 @@ const (
 	AcceptanceAccepted = "accepted"
 )
 
-// AcceptanceRetention is how long an accepted send is remembered. A retry
-// comes seconds to hours after the send; a week covers a laptop closed over
-// a long weekend, like the first-send keys (chat_start_requests).
-const AcceptanceRetention = 7 * 24 * time.Hour
+// AcceptanceRetention is the minimum time a client message ID stays
+// reserved after acceptance. Nonterminal sends can outlive that window.
+const AcceptanceRetention = 30 * 24 * time.Hour
 
 // Acceptance is the record of one accepted (or pending) client message id.
 type Acceptance struct {
@@ -245,14 +244,23 @@ func (s *Store) ReleasePendingSends(ctx context.Context) error {
 	return nil
 }
 
-// ExpireAcceptedSends deletes acceptances older than before. A record whose
-// queue item still waits is kept: the queue's own client id index answers a
-// retry of it, and the record names the message once it runs.
+// ExpireAcceptedSends keeps pending admissions, queued or claimed rows,
+// and saved turns still tracked by nonterminal work. The updated_at cutoff
+// covers the handoff from the queue row to the ledger and legacy direct
+// turns: a message saved today must not expire just because it waited for
+// more than the retention window before being saved.
 func ExpireAcceptedSends(ctx context.Context, db *sql.DB, before time.Time) (int64, error) {
+	cutoff := formatTime(before)
 	res, err := db.ExecContext(ctx, `DELETE FROM chat_send_acceptances
-		WHERE created_at < ?
-		  AND (queued_item_id IS NULL OR NOT EXISTS (SELECT 1 FROM chat_queued_messages q WHERE q.id = chat_send_acceptances.queued_item_id))`,
-		formatTime(before))
+		WHERE state = 'accepted' AND created_at < ? AND updated_at < ?
+		  AND NOT EXISTS (
+		      SELECT 1 FROM chat_queued_messages q
+		      WHERE q.id = chat_send_acceptances.queued_item_id)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM work_items w
+		      WHERE w.session_id != '' AND w.session_id = chat_send_acceptances.chat_id
+		        AND w.source = 'chat' AND w.source_ref = chat_send_acceptances.message_id
+		        AND w.terminal_at IS NULL)`, cutoff, cutoff)
 	if err != nil {
 		return 0, fmt.Errorf("expire send acceptances: %w", err)
 	}

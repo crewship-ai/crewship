@@ -60,8 +60,7 @@ func runChatStartRetentionPass(ctx context.Context, db *sql.DB, logger *slog.Log
 	if _, _, err := expireChatStartRequests(wr.Context(), db, logger, storageRoot, chatStartKeyRetention, time.Now()); err != nil {
 		logger.Warn("chat start retention pass failed", "error", err)
 	}
-	// The safe-retry records of accepted chat sends (client_message_id)
-	// expire on the same clock as the first-send keys.
+	// Chat send receipts have their own retention window and keep nonterminal work.
 	if _, err := chatqueue.ExpireAcceptedSends(wr.Context(), db, time.Now().Add(-chatqueue.AcceptanceRetention)); err != nil {
 		logger.Warn("chat send acceptance retention pass failed", "error", err)
 	}
