@@ -91,6 +91,7 @@ describe("the submission envelope reaches the wire", () => {
       session_id: "chat-1",
       content: "hello",
       queue_if_busy: true,
+      client_message_id: expect.any(String),
       receipt_id: expect.any(String),
       defer_on_missing_credential: true,
       native_attachments: true,
