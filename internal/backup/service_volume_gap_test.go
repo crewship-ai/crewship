@@ -1,0 +1,116 @@
+package backup
+
+import (
+	"bytes"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"filippo.io/age"
+)
+
+func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
+	for _, mode := range []string{"none", "ordinary", "mixed"} {
+		t.Run(mode, func(t *testing.T) {
+			db := openMigratedDBCov(t)
+			ws, crew := seedCovWorkspace(t, db, "volume-gap")
+			var declarations []string
+			if mode != "none" {
+				declarations = append(declarations, `{"name":"postgres","env":{"SECRET":"private-marker"},"volumes":[{"name":"pgdata","mount":"/var/lib/postgresql/data"}]}`, `{"name":"redis","volumes":[{"name":"cache","mount":"/data"}]}`)
+			}
+			snapshots := 0
+			if mode == "mixed" {
+				snapshots = 1
+				declarations = append(declarations, `{"name":"database","quota_enforced":true,"volumes":[{"name":"data","mount":"/data","quota_bytes":33554432,"generation":3}]}`)
+				if _, err := db.Exec(`INSERT INTO service_runtime_intents(id,crew_id,service_name,desired_state,version,updated_at) VALUES('mixed-intent',?,'database','running',7,'2026-10-01T16:00:00Z')`, crew); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if _, err := db.Exec("UPDATE crews SET services_json=? WHERE id=?", "["+strings.Join(declarations, ",")+"]", crew); err != nil {
+				t.Fatal(err)
+			}
+			key, err := age.GenerateX25519Identity()
+			if err != nil {
+				t.Fatal(err)
+			}
+			probe := &snapshotProbe{}
+			res, err := CreateInstanceBackup(t.Context(), db, InstanceOptions{OutputDir: t.TempDir(), Actor: covAdminActor(), Recipients: []age.Recipient{key.Recipient()}, ServiceSnapshots: probe})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if res.Manifest.Contents.ServiceSnapshots != snapshots || probe.export != snapshots {
+				t.Fatal("wrong number of exports")
+			}
+			check := func(step string, items []IncompleteItem) {
+				t.Helper()
+				var got []string
+				for _, item := range items {
+					if strings.Contains(item.Detail, "private-marker") {
+						t.Fatal("exposed environment")
+					}
+					if item.Kind == "service_volume_missing" {
+						if item.Workspace != ws || item.Count != 1 {
+							t.Errorf("%s: wrong workspace or count", step)
+						}
+						got = append(got, item.Detail)
+					}
+				}
+				want := 0
+				if mode != "none" {
+					want = 2
+				}
+				if len(got) != want {
+					t.Errorf("%s: got %d volume gaps, want %d", step, len(got), want)
+					return
+				}
+				if want > 0 && (!strings.Contains(strings.Join(got, " "), "postgres/pgdata") || !strings.Contains(strings.Join(got, " "), "redis/cache")) {
+					t.Errorf("%s: missing service/volume", step)
+				}
+			}
+			check("create", res.Manifest.Contents.Incomplete)
+			for _, legacy := range []bool{false, true} {
+				path := res.Path
+				if legacy {
+					src, err := os.Open(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer src.Close()
+					m, payload, closeFn, err := ReadBundleStream(src)
+					if err != nil {
+						t.Fatal(err)
+					}
+					defer closeFn()
+					m.Contents.Incomplete = nil
+					path = filepath.Join(t.TempDir(), filepath.Base(path))
+					out, err := os.Create(path)
+					if err != nil {
+						t.Fatal(err)
+					}
+					data, err := io.ReadAll(payload)
+					if err != nil {
+						t.Fatal(err)
+					}
+					if err = WriteBundleStream(out, m, bytes.NewReader(data), int64(len(data))); err != nil {
+						t.Fatal(err)
+					}
+					if err = out.Close(); err != nil {
+						t.Fatal(err)
+					}
+				}
+				proof, err := CheckBundleContents(t.Context(), path, []age.Identity{key}, "")
+				if err != nil || !proof.OK {
+					t.Fatalf("proof: %v %v", proof, err)
+				}
+				check("check", proof.Absent)
+				r, err := RecoverInstance(t.Context(), RecoverOptions{BundlePath: path, Identities: []age.Identity{key}, DataDir: t.TempDir(), Drill: true})
+				if err != nil {
+					t.Fatal(err)
+				}
+				check("recover", r.Incomplete)
+			}
+		})
+	}
+}
