@@ -441,3 +441,27 @@ func TestStore_OlderChatWaits(t *testing.T) {
 		t.Fatal("yielded to a chat whose item is already starting")
 	}
 }
+
+func TestMailboxSameMillisecondPreservesEnqueueOrder(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := t.Context()
+	s.now = func() time.Time { return time.Unix(12345, 0) }
+	for _, id := range []string{"other", "chat"} {
+		if _, err := s.Enqueue(ctx, id, "alice", "message", nil, 0); err != nil {
+			t.Fatal(err)
+		}
+		if err := s.MarkAgentWait(ctx, id, "agent"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	chats, err := s.MailboxChats(ctx, "agent", 2)
+	if err != nil || len(chats) != 2 || chats[0] != "other" {
+		t.Errorf("want insertion order [other chat], got %v %v", chats, err)
+	}
+	for _, id := range []string{"other", "chat"} {
+		older, err := s.OlderChatWaits(ctx, "agent", id)
+		if err != nil || older != (id == "chat") {
+			t.Errorf("older than %s: %v %v", id, older, err)
+		}
+	}
+}
