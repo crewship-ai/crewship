@@ -293,11 +293,11 @@ func (w *queueWait) messageAccepted(msg *cli.WSMessage) (*sendAlreadyAccepted, b
 		return nil, false
 	}
 	var p struct {
-		SessionID       string `json:"session_id"`
-		ClientMessageID string `json:"client_message_id"`
-		Status          string `json:"status"`
-		MessageID       string `json:"message_id"`
-		ItemID          string `json:"item_id"`
+		SessionID       string `json:"session_id" yaml:"session_id"`
+		ClientMessageID string `json:"client_message_id" yaml:"client_message_id"`
+		Status          string `json:"status" yaml:"status"`
+		MessageID       string `json:"message_id" yaml:"message_id"`
+		ItemID          string `json:"item_id" yaml:"item_id"`
 	}
 	if json.Unmarshal(msg.Payload, &p) != nil || (p.SessionID != "" && p.SessionID != w.chatID) {
 		return nil, false
