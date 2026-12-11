@@ -80,13 +80,113 @@ func WriteFileDurableRootExactMode(root *os.Root, name string, content []byte, p
 	return writeFileDurableRoot(root, name, content, perm, true)
 }
 
-func writeFileDurableRoot(root *os.Root, name string, content []byte, perm os.FileMode, exactMode bool) (err error) {
+func writeFileDurableRoot(root *os.Root, name string, content []byte, perm os.FileMode, exactMode bool) error {
+	temp, err := prepareFileDurableRoot(root, name, content, perm, exactMode)
+	if err != nil {
+		return err
+	}
+	return temp.publish()
+}
+
+// durableTemp is the first half of a durable write: the content is in a
+// sibling tempfile that is written, fsynced and closed, but not yet visible
+// under the target name. publish is the second half (atomic rename, fsync of
+// the parent directory). Splitting them lets a caller run a check between the
+// two with nothing left to do after it but the rename itself (the memory
+// publication fence, INV-6).
+//
+// Exactly one of publish or discard must be called. Both release what the
+// prepare step holds, and both remove the tempfile on every path that does
+// not end with it renamed over the target.
+type durableTemp struct {
+	root     *os.Root // non-nil for a rooted write: tmp and target are names under it
+	ownsRoot bool     // close root when done
+	tmp      string
+	target   string
+	done     bool
+}
+
+func (t *durableTemp) remove() {
+	if t.root != nil {
+		_ = t.root.Remove(t.tmp)
+		return
+	}
+	_ = os.Remove(t.tmp)
+}
+
+func (t *durableTemp) release() {
+	if t.ownsRoot && t.root != nil {
+		_ = t.root.Close()
+	}
+}
+
+// discard removes the prepared tempfile. The target is untouched. Safe to call
+// after publish (it is then a no-op), so callers can defer it.
+func (t *durableTemp) discard() {
+	if t == nil || t.done {
+		return
+	}
+	t.done = true
+	t.remove()
+	t.release()
+}
+
+// publish renames the prepared tempfile over the target and fsyncs the parent
+// directory. A failed rename removes the tempfile and leaves the target as it
+// was. A failure after the rename (the directory fsync) is reported, but the
+// new content is already at the target and is not rolled back.
+func (t *durableTemp) publish() error {
+	if t == nil || t.done {
+		return fmt.Errorf("durable write: tempfile already published or discarded")
+	}
+	t.done = true
+	defer t.release()
+	var dir *os.File
+	if t.root != nil {
+		if err := t.root.Rename(t.tmp, t.target); err != nil {
+			t.remove()
+			return fmt.Errorf("atomic rename: %w", err)
+		}
+		var openErr error
+		dir, openErr = t.root.Open(filepath.Dir(t.target))
+		if openErr != nil {
+			return fmt.Errorf("open parent dir for fsync: %w", openErr)
+		}
+	} else {
+		if err := os.Rename(t.tmp, t.target); err != nil {
+			t.remove()
+			return fmt.Errorf("atomic rename: %w", err)
+		}
+		// fsync the parent dir so the rename's directory-entry update is
+		// durable — on ext4/xfs a crash between rename and the next flush can
+		// otherwise revive the prior entry. Data file is already at the
+		// target, so we do not roll back on dir-fsync failure.
+		var openErr error
+		dir, openErr = os.Open(filepath.Dir(t.target))
+		if openErr != nil {
+			return fmt.Errorf("open parent dir for fsync: %w", openErr)
+		}
+	}
+	syncErr := dir.Sync()
+	closeErr := dir.Close()
+	if syncErr != nil {
+		return fmt.Errorf("fsync parent dir: %w", syncErr)
+	}
+	if closeErr != nil {
+		return fmt.Errorf("close parent dir: %w", closeErr)
+	}
+	return nil
+}
+
+// prepareFileDurableRoot writes, fsyncs and closes the tempfile for a rooted
+// durable write. On error nothing is left behind.
+func prepareFileDurableRoot(root *os.Root, name string, content []byte, perm os.FileMode, exactMode bool) (*durableTemp, error) {
 	if root == nil {
-		return fmt.Errorf("durable root is nil")
+		return nil, fmt.Errorf("durable root is nil")
 	}
 	var randBuf [8]byte
 	if _, rerr := rand.Read(randBuf[:]); rerr != nil {
-		return fmt.Errorf("rand for tempname: %w", rerr)
+		return nil, fmt.Errorf("rand for tempname: %w", rerr)
 	}
 	tmpName := name + ".tmp." + hex.EncodeToString(randBuf[:])
 	shared := false
@@ -99,7 +199,7 @@ func writeFileDurableRoot(root *os.Root, name string, content []byte, perm os.Fi
 	}
 	f, err := root.OpenFile(tmpName, os.O_CREATE|os.O_EXCL|os.O_WRONLY, createMode)
 	if err != nil {
-		return fmt.Errorf("open tempfile: %w", err)
+		return nil, fmt.Errorf("open tempfile: %w", err)
 	}
 	cleanup := func() { _ = root.Remove(tmpName) }
 	if afterDurableTemp != nil {
@@ -108,13 +208,13 @@ func writeFileDurableRoot(root *os.Root, name string, content []byte, perm os.Fi
 	if _, err = f.Write(content); err != nil {
 		_ = f.Close()
 		cleanup()
-		return fmt.Errorf("write tempfile: %w", err)
+		return nil, fmt.Errorf("write tempfile: %w", err)
 	}
 	if exactMode {
 		if err = f.Chmod(perm); err != nil {
 			_ = f.Close()
 			cleanup()
-			return fmt.Errorf("chmod tempfile: %w", err)
+			return nil, fmt.Errorf("chmod tempfile: %w", err)
 		}
 	}
 	if shared {
@@ -123,35 +223,19 @@ func writeFileDurableRoot(root *os.Root, name string, content []byte, perm os.Fi
 		if err = shareFile(f); err != nil {
 			_ = f.Close()
 			cleanup()
-			return fmt.Errorf("chmod tempfile: %w", err)
+			return nil, fmt.Errorf("chmod tempfile: %w", err)
 		}
 	}
 	if err = f.Sync(); err != nil {
 		_ = f.Close()
 		cleanup()
-		return fmt.Errorf("fsync tempfile: %w", err)
+		return nil, fmt.Errorf("fsync tempfile: %w", err)
 	}
 	if err = f.Close(); err != nil {
 		cleanup()
-		return fmt.Errorf("close tempfile: %w", err)
+		return nil, fmt.Errorf("close tempfile: %w", err)
 	}
-	if err = root.Rename(tmpName, name); err != nil {
-		cleanup()
-		return fmt.Errorf("atomic rename: %w", err)
-	}
-	dir, openErr := root.Open(filepath.Dir(name))
-	if openErr != nil {
-		return fmt.Errorf("open parent dir for fsync: %w", openErr)
-	}
-	syncErr := dir.Sync()
-	closeErr := dir.Close()
-	if syncErr != nil {
-		return fmt.Errorf("fsync parent dir: %w", syncErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close parent dir: %w", closeErr)
-	}
-	return nil
+	return &durableTemp{root: root, tmp: tmpName, target: name}, nil
 }
 
 // WriteFileNoFollow durably writes path while refusing an existing leaf symlink.
@@ -159,17 +243,33 @@ func WriteFileNoFollow(path string, content []byte, perm os.FileMode) error {
 	return writeMemoryFileNoFollow(path, content, perm)
 }
 
-func writeFileDurable(path string, content []byte, perm os.FileMode) (err error) {
+func writeFileDurable(path string, content []byte, perm os.FileMode) error {
+	temp, err := prepareFileDurable(path, content, perm)
+	if err != nil {
+		return err
+	}
+	return temp.publish()
+}
+
+// prepareFileDurable is the prepare half of writeFileDurable. A path inside
+// the crew tree is prepared under a root opened here; the returned
+// durableTemp owns that root until publish or discard.
+func prepareFileDurable(path string, content []byte, perm os.FileMode) (*durableTemp, error) {
 	if root, rel, ok, err := crewRootFor(path); ok {
 		if err != nil {
-			return err
+			return nil, err
 		}
-		defer root.Close()
-		return writeFileDurableRoot(root, rel, content, perm, false)
+		temp, err := prepareFileDurableRoot(root, rel, content, perm, false)
+		if err != nil {
+			_ = root.Close()
+			return nil, err
+		}
+		temp.ownsRoot = true
+		return temp, nil
 	}
 	var randBuf [8]byte
 	if _, rerr := rand.Read(randBuf[:]); rerr != nil {
-		return fmt.Errorf("rand for tempname: %w", rerr)
+		return nil, fmt.Errorf("rand for tempname: %w", rerr)
 	}
 	tmpPath := path + ".tmp." + hex.EncodeToString(randBuf[:])
 	shared := inSharedTree(filepath.Dir(path))
@@ -177,14 +277,14 @@ func writeFileDurable(path string, content []byte, perm os.FileMode) (err error)
 	// O_EXCL so we never adopt a crashed writer's leftover tempfile.
 	f, err := os.OpenFile(tmpPath, os.O_CREATE|os.O_EXCL|os.O_WRONLY, perm)
 	if err != nil {
-		return fmt.Errorf("open tempfile: %w", err)
+		return nil, fmt.Errorf("open tempfile: %w", err)
 	}
 	cleanup := func() { _ = os.Remove(tmpPath) }
 
 	if _, err = f.Write(content); err != nil {
 		_ = f.Close()
 		cleanup()
-		return fmt.Errorf("write tempfile: %w", err)
+		return nil, fmt.Errorf("write tempfile: %w", err)
 	}
 	if shared {
 		// In the shared memory tree the rename publishes a file the next
@@ -193,37 +293,17 @@ func writeFileDurable(path string, content []byte, perm os.FileMode) (err error)
 		if err = shareFile(f); err != nil {
 			_ = f.Close()
 			cleanup()
-			return fmt.Errorf("chmod tempfile: %w", err)
+			return nil, fmt.Errorf("chmod tempfile: %w", err)
 		}
 	}
 	if err = f.Sync(); err != nil {
 		_ = f.Close()
 		cleanup()
-		return fmt.Errorf("fsync tempfile: %w", err)
+		return nil, fmt.Errorf("fsync tempfile: %w", err)
 	}
 	if err = f.Close(); err != nil {
 		cleanup()
-		return fmt.Errorf("close tempfile: %w", err)
+		return nil, fmt.Errorf("close tempfile: %w", err)
 	}
-	if err = os.Rename(tmpPath, path); err != nil {
-		cleanup()
-		return fmt.Errorf("atomic rename: %w", err)
-	}
-	// fsync the parent dir so the rename's directory-entry update is
-	// durable — on ext4/xfs a crash between rename and the next flush can
-	// otherwise revive the prior entry. Data file is already at `path`, so
-	// we do not roll back on dir-fsync failure.
-	dir, openErr := os.Open(filepath.Dir(path))
-	if openErr != nil {
-		return fmt.Errorf("open parent dir for fsync: %w", openErr)
-	}
-	syncErr := dir.Sync()
-	closeErr := dir.Close()
-	if syncErr != nil {
-		return fmt.Errorf("fsync parent dir: %w", syncErr)
-	}
-	if closeErr != nil {
-		return fmt.Errorf("close parent dir: %w", closeErr)
-	}
-	return nil
+	return &durableTemp{tmp: tmpPath, target: path}, nil
 }

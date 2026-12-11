@@ -337,13 +337,25 @@ type Bridge struct {
 	queue            *chatqueue.Store
 	queueHost        QueueRunHost
 	attachmentLookup *chatqueue.AttachmentLookup
-	keyRetryMu       sync.Mutex
+	// sendWaits: a channel per pending send reservation of this process,
+	// closed once the send is accepted or released, so a concurrent copy
+	// of the same send waits for its outcome (send_dedupe.go).
+	sendWaitMu sync.Mutex
+	sendWaits  map[string]chan struct{}
+	// mailbox hands a free agent to the chats waiting for it, one item at
+	// a time (agent_mailbox.go). The waiting itself is durable in queue.
+	mailbox    agentMailbox
+	keyRetryMu sync.Mutex
 	// continuationFailures counts failed starts of one network continuation
 	// (queue item ID); guarded by keyRetryMu.
 	continuationFailures map[string]int
 	keyRetries           map[string]int
 	stagedUploads        StagedUploadDeliverer
 	credentialWake       chan struct{}
+
+	// ledger: the work ledger's admission check for chat turns and the
+	// chats waiting for its capacity (ledger_admission.go).
+	ledger ledgerGate
 }
 
 // SetPageChatContextResolver enables server-verified Page references in chat.
@@ -393,7 +405,7 @@ func New(
 	if cfg.DefaultCPUs <= 0 {
 		cfg.DefaultCPUs = 2.0
 	}
-	return &Bridge{
+	b := &Bridge{
 		orch:           orch,
 		container:      container,
 		convStore:      convStore,
@@ -406,6 +418,9 @@ func New(
 		agentRunLock:   NewAgentRunLock(),
 		credentialWake: make(chan struct{}, 1),
 	}
+	b.agentRunLock.SetOnRelease(b.wakeAgentMailbox)
+	b.agentRunLock.SetMailboxWaiting(b.mailbox.isPending)
+	return b
 }
 
 // AgentRunLock returns the Bridge's cross-surface per-agent exclusivity
@@ -543,12 +558,28 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// The run slot is free again here: the deferred releases inside ran.
 	// A turn that owned the slot decides what the chat's queue does next.
 	if turn.claimed {
-		b.afterQueuedTurn(chatID, err)
+		if turn.mailboxAgent == "" {
+			// The turn ran, or ended before it took the ledger slot for a
+			// reason other than capacity: its chat no longer waits for a
+			// place, so background work stops yielding to it now.
+			b.ledgerTurnStarted(turn.agentID, chatID)
+		}
+		b.afterQueuedTurn(chatID, turn.agentID, err)
+	}
+	if turn.mailboxAgent != "" {
+		// The agent may have been released while this send still held the
+		// chat's slot, when the mailbox wake could not start it.
+		b.WakeAgentMailbox(turn.mailboxAgent)
+	} else if turn.slotAgent != "" && b.mailbox.isPending(turn.slotAgent) {
+		// A mailbox wake that met this chat's slot held stopped there
+		// rather than pass the chat over (claimMailboxItem): wake it again
+		// now that the slot is free.
+		b.WakeAgentMailbox(turn.slotAgent)
 	}
 	return err
 }
 
-func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) error {
+func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content string, streamFn func(ws.ChatEvent), turn *chatTurn, opts ...ws.ChatMessageOption) (turnErr error) {
 	b.logger.Debug("HandleChatMessage", "chat_id", chatID, "content_len", len(content))
 
 	// Per-message run overrides (currently just MaxTurns from the `--max-turns`
@@ -590,6 +621,23 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return fmt.Errorf("resolve chat: queued human authority changed: %w", ErrHumanAuthorityRefused)
 	}
 	msgOpt.HumanAuthority = info.HumanAuthority
+	// Safe retry (send_dedupe.go): a send that repeats an accepted
+	// client_message_id answers the original outcome and never runs or
+	// saves the message again. The socket and the server send reserve the
+	// id before they call here; any other caller's send is reserved now.
+	if !dedupeEligible(msgOpt) || b.queue == nil {
+		msgOpt.SendReservation = ""
+	} else if msgOpt.SendReservation == "" {
+		reservation, duplicate, err := b.ReserveSend(ctx, userID, chatID, msgOpt.ClientMessageID)
+		if duplicate != nil {
+			return duplicate
+		}
+		if err != nil {
+			return err
+		}
+		msgOpt.SendReservation = reservation
+		defer b.ReleaseSend(reservation)
+	}
 	// "Answer again" / edit of the last message (chat v5, B1): validated now,
 	// committed below once this send holds the chat's run slot.
 	var rerun *rerunPlan
@@ -928,10 +976,29 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	// A queued message (B4) leaves the queue the moment it is a transcript
 	// message, whatever happens to its run afterwards.
+	sendAccepted := false
 	persistUserMsg := func() error {
+		// Safe retry: the send is accepted under its client message id
+		// before its human turn is saved, so a crash in between answers a
+		// retry as already accepted rather than running it twice.
+		accepting := msgOpt.SendReservation != "" && !sendAccepted
+		if accepting {
+			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
+				return fmt.Errorf("record send acceptance: %w", err)
+			}
+		}
 		err := persistUserMsgOnce()
+		if accepting {
+			if err != nil && !errors.Is(err, ErrArtifactConsentStale) {
+				// Nothing was saved; the release at the end frees the id.
+				b.unacceptDirectSend(msgOpt.SendReservation)
+			} else {
+				sendAccepted = true
+				b.settleSendWait(msgOpt.SendReservation)
+			}
+		}
 		if err == nil && msgOpt.QueuedItemID != "" {
-			b.dequeueSaved(chatID, msgOpt.QueuedItemID)
+			b.dequeueSaved(chatID, msgOpt.QueuedItemID, triggerMessageID)
 		}
 		if err == nil {
 			// The chat card delivered an ask_person answer itself, directly
@@ -1381,8 +1448,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			return fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy)
 		}
 		if msgOpt.QueueIfBusy && queueable(msgOpt, resend) {
-			if queued, err := b.enqueueMessage(ctx, userID, chatID, originalContent, msgOpt); err == nil {
+			if queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt); err == nil {
 				return queued
+			} else if duplicate := (*ws.MessageAlreadyAccepted)(nil); errors.As(err, &duplicate) {
+				return duplicate
 			} else {
 				b.logger.Info("queue_if_busy could not queue", "chat_id", chatID, "error", err)
 			}
@@ -1391,6 +1460,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return refusal
 	}
 	defer b.markRunEnd(chatID)
+	turn.slotAgent = info.AgentID
 
 	// Cross-surface exclusivity: at most one live RunAgent exec per AGENT,
 	// not just per chat. The check above stops two sends racing in THIS
@@ -1403,7 +1473,38 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// is released too (via the defer already registered) so a bounce here
 	// leaves the SAME no-trace guarantee bridge.go documents for the
 	// per-chat case.
-	if !b.agentRunLock.TryStart(info.AgentID) {
+	// A webhook, schedule or other ledger run can hold the agent without
+	// the lock: ask the ledger first, so a turn it cannot admit waits like
+	// one that met a busy agent instead of being saved and refused at
+	// CreateRun (ledger_admission.go).
+	// FIFO across the agent's chats (F6): a queued item that the mailbox
+	// did not pick yields to an older waiting chat like it would to a busy
+	// agent, and waits in the mailbox for its turn.
+	mailboxOwed := !msgOpt.NetworkContinuation && b.olderChatWaits(ctx, info.AgentID, chatID, msgOpt.QueuedItemID)
+	admitted, serverFull := !mailboxOwed, false
+	if admitted && usesHostChatAdmission(ctx, info) {
+		canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
+		switch b.ledgerAdmission(ctx, info.AgentID, chatID, canWait) {
+		case ledgerOpen:
+		case ledgerSessionBusy:
+			// The chat's own previous turn still holds its session
+			// (finishing, or waiting for reconciliation): not a capacity
+			// wait the ledger would wake. A queued item waits in the
+			// mailbox; a direct send goes on, and BeginHostChat refuses it
+			// with the explicit session message below (create durable run).
+			admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
+		case ledgerServerFull:
+			admitted, serverFull = false, true
+		default:
+			admitted = false
+		}
+	}
+	// A release while chats wait in the agent's mailbox is reserved for
+	// the mailbox (AgentRunLock.SetMailboxWaiting): only the item it picked
+	// takes it, so a direct send cannot overtake the chat that has waited
+	// longest (F6).
+	mailboxPick := msgOpt.QueuedItemID != "" && b.mailbox.isPicked(msgOpt.QueuedItemID)
+	if !admitted || !b.agentRunLock.TryStartChat(info.AgentID, mailboxPick) {
 		if rerun != nil {
 			return rerunRefusal(ws.RerunAgentBusy, "The agent is busy with another run. Try again once it is free.", rerun.revision)
 		}
@@ -1414,6 +1515,40 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// queued, and the network wake sweep starts it once the agent
 			// is free.
 			return fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy)
+		}
+		// A queued message that lost the agent goes back to its queue
+		// unsaved and waits for the agent's next release.
+		if msgOpt.QueuedItemID != "" {
+			b.waitInMailbox(info.AgentID, chatID)
+			return fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy)
+		}
+		// Serial mailbox (T-F01): a send whose agent works elsewhere is
+		// accepted into this chat's durable queue and runs, in its own chat,
+		// once the agent is free — but only when its client opted in
+		// (queue_if_busy) and so understands message_queued. Every other
+		// sender (CLI `crewship run`, older UIs, REST) keeps the agent_busy /
+		// not_run refusal it relies on (#2416). A full or missing queue keeps
+		// the refusal below too.
+		if msgOpt.QueueIfBusy && b.queue != nil && !userTurnSaved && queueable(msgOpt, resend) && !instructionOnly &&
+			askEnvelope == nil && pageContext == nil && documentCreation == nil && documentIteration == nil && artifactProject == nil && memoryReview == nil {
+			queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, originalContent, msgOpt)
+			if err == nil {
+				b.waitInMailbox(info.AgentID, chatID)
+				turn.mailboxAgent = info.AgentID
+				return queued
+			}
+			var duplicate *ws.MessageAlreadyAccepted
+			if errors.As(err, &duplicate) {
+				return duplicate
+			}
+			b.logger.Info("busy agent: send could not be queued", "chat_id", chatID, "error", err)
+		}
+		// The agent is free but the server or its crew has no run place
+		// (F11): say so, since waiting for the agent would not help. The
+		// refusal still matches ErrAgentBusy for callers that only retry.
+		if serverFull {
+			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, ws.ErrServerCapacity, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+			return refusal
 		}
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
 		return refusal
@@ -1426,6 +1561,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// pumper (not wired, or a test) is a no-op — see assignmentPumper's
 	// field doc.
 	defer func() {
+		// The chat's queue is settled while this turn still holds the
+		// agent, so the release below hands the agent to the oldest waiting
+		// message of any of its chats, this chat's next one included.
+		b.settleQueueBeforeRelease(chatID, info.AgentID, turnErr)
 		b.agentRunLock.End(info.AgentID)
 		if b.assignmentPumper != nil {
 			b.assignmentPumper.PumpForAgent(context.Background(), info.AgentID)
@@ -1434,6 +1573,24 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// This turn owns the chat's run slot: its outcome decides whether the
 	// chat's queue continues (B4, afterQueuedTurn).
 	turn.claimed = true
+	turn.agentID = info.AgentID
+	// A turn that won its agent ends the chat's mailbox wait before it is
+	// saved: the rest of the queue now waits for this chat's run, and a
+	// restart after the save pauses it like any queue behind an interrupted
+	// run instead of running a saved item again (chatqueue.ClearAgentWait).
+	// A queued item always clears; a direct send only when the agent has
+	// chats in its mailbox, which may include this one.
+	if b.queue != nil && (msgOpt.QueuedItemID != "" || b.mailbox.isPending(info.AgentID)) {
+		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
+		err := b.queue.ClearAgentWait(clearCtx, chatID)
+		cancel()
+		if err != nil && msgOpt.QueuedItemID != "" {
+			return fmt.Errorf("end the chat's mailbox wait: %w", err)
+		}
+		if err != nil {
+			b.logger.Warn("cannot end the chat's mailbox wait", "chat_id", chatID, "error", err)
+		}
+	}
 
 	// A rerun owns the run slot now: check it again against the transcript.
 	// The older version is marked only once the new turn is saved (below),
@@ -1953,7 +2110,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	}
 	ctx = runauthority.WithTriggerMessage(ctx, triggerMessageID)
 	ctx = chataudience.WithReceipt(ctx, info.HumanAuthority)
-	if info.HumanAuthority != nil && runauthority.OriginIDFromContext(ctx) == "" {
+	if usesHostChatAdmission(ctx, info) {
 		ctx = WithHostChatWorkAdmission(ctx)
 	}
 	if msgOpt.HumanResume && msgOpt.NetworkContinuation && msgOpt.UserMessagePersisted {
@@ -1971,12 +2128,52 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			return fmt.Errorf("create durable run: %w", err)
 		}
 		if errors.Is(err, ErrChatCapacityUnavailable) {
-			streamFn(ws.ChatEvent{Type: "error", Content: "The agent is busy: it is still finishing or recovering a previous turn. Try again shortly.", Metadata: map[string]any{"code": ChatCapacityUnavailableCode}})
-			return fmt.Errorf("create durable run: %w", err)
+			// The ledger gave the slot to other work after the admission
+			// check above, while the turn was being saved. The saved
+			// message is kept as not run ("Send again"), never left
+			// without an answer, and the chat waits in the mailbox so the
+			// rest of its queue starts once the slot frees.
+			// A fresh probe tells a full server or crew (server_capacity)
+			// from an agent busy with other work.
+			verdict := ledgerOpen
+			if usesHostChatAdmission(ctx, info) {
+				verdict = b.ledgerAdmission(ctx, info.AgentID, chatID, true)
+			}
+			if verdict == ledgerSessionBusy {
+				// The chat's own previous turn is still finishing or awaits
+				// reconciliation. Nothing frees the place on its own, so the
+				// chat does not wait in the mailbox: the message is kept as
+				// not run, the chat's queue pauses, and the person is told
+				// why instead of being shown a busy agent.
+				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %v", ErrChatSessionBusy, err), notRunSessionBusyCode, notRunSessionBusyReason)
+				if errors.Is(refusal, ErrArtifactConsentStale) {
+					return refusal
+				}
+				streamFn(ws.ChatEvent{Type: "error", Content: chatSessionBusyNotice, Metadata: withNotRun(map[string]any{"code": ChatCapacityUnavailableCode}, kept)})
+				return refusal
+			}
+			serverFull := verdict == ledgerServerFull
+			b.waitInMailbox(info.AgentID, chatID)
+			turn.mailboxAgent = info.AgentID
+			if serverFull {
+				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, ws.ErrServerCapacity, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+				if errors.Is(refusal, ErrArtifactConsentStale) {
+					return refusal
+				}
+				streamFn(ws.ChatEvent{Type: "error", Content: "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", Metadata: withNotRun(map[string]any{"code": ws.ServerCapacityCode}, kept)})
+				return refusal
+			}
+			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
+			if errors.Is(refusal, ErrArtifactConsentStale) {
+				return refusal
+			}
+			streamFn(ws.ChatEvent{Type: "error", Content: "The agent is busy with other work, so this message did not run. Send it again once the agent is free.", Metadata: withNotRun(map[string]any{"code": ChatCapacityUnavailableCode}, kept)})
+			return refusal
 		}
 		streamFn(ws.ChatEvent{Type: "error", Content: "failed to start a durable run"})
 		return fmt.Errorf("create durable run: %w", err)
 	}
+	b.ledgerTurnStarted(info.AgentID, chatID)
 	// Put the run on the context so every journal entry emitted beneath it
 	// inherits trace_id = runID. The orchestrator's JournalEntry has no
 	// TraceID field of its own — it reads the id from here — so without this

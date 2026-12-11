@@ -1,0 +1,260 @@
+---
+title: "Several People, One Agent"
+description: "What happens when several people chat with the same agent at once: queued messages, their order, restarts, held queues, group chat authority and the limits that apply in 1.0."
+icon: "users"
+stability: stable
+tag: Stable
+---
+
+# Several People, One Agent
+
+## Overview
+
+An agent answers **one turn at a time**. When two people write to the same
+agent at once (in two private chats, or in one group chat), or when the agent
+is already busy with an assignment, a routine step, a webhook or a scheduled
+run, the second message does not get a second copy of the agent. It waits in
+its chat's **queue** and starts as soon as the agent is free.
+
+This guide explains what you see while a message waits, in which order waiting
+messages run, what a server restart does to them, and what is deliberately not
+part of 1.0. The run limits behind it are described in
+[Orchestration: how the limits fit together](/guides/orchestration#how-the-limits-fit-together).
+
+## What "queued" means
+
+A queued message is **accepted but not yet sent to the agent**:
+
+- It is not in the transcript yet. It appears above the composer in the web
+  chat, with **Remove** and **Send now** for its author.
+- It is stored in the server's database (`chat_queued_messages`), not in your
+  browser. Closing the tab does not lose it.
+- When it starts, it is saved to the transcript and the agent answers it like
+  any other message, as the person who wrote it.
+
+The web chat (Chat v5) asks for this behaviour on every plain send
+(`queue_if_busy`). The server then answers a busy agent with a private
+`message_queued` acknowledgement instead of a refusal, and the chat replaces
+your optimistic bubble with the queued item. A new chat started while the
+agent is busy works the same way: the New chat page gets `202` with
+`state: "queued"` and the queue item id. See
+[WebSocket: chat queue](/api-reference/websocket#chat-queue) and
+[`POST /agents/{id}/chats/start`](/api-reference/agents) for the wire details.
+
+A client that does **not** ask for the queue keeps the old answer: the send is
+refused with `agent_busy`, or, in a private chat, saved and marked *not run* so
+**Send again** can run it later. This is the case for the CLI's `crewship run`,
+`crewship ask` and `crewship chat start` (see [From the CLI](#from-the-cli)).
+
+Some sends are never queued, because what they ask for is checked again at the
+moment they run: Ask form answers, page and document requests, rerun and
+**Send again**. They keep the busy refusal.
+
+## Order
+
+- **Within one chat**, messages run in the order they were queued. A chat
+  starts one queued message at a time; the next one waits until the previous
+  one has been saved and answered.
+- **Across chats of the same agent**, when the agent becomes free it takes the
+  chat whose **oldest waiting message was queued first**. One message starts,
+  the agent is busy again, and the next free moment goes to the next oldest
+  waiting chat. A chat that has been waiting longest is not overtaken by a
+  newer one.
+- **Send now** moves your own message to the front of its chat's queue. If the
+  chat is idle it starts at once; otherwise it runs right after the current
+  run in that chat.
+- **Background work yields to waiting chats.** While a chat waits for a free
+  place, new webhooks and schedules for that agent do not start ahead of it.
+  At most one background run that was already being started can go first.
+
+When the agent finishes a run, the server wakes its waiting chats straight
+away. A sweep every 30 seconds wakes any agent whose waiting chats were missed,
+as a backstop.
+
+## When the queue stops: paused and held
+
+A queued message that cannot start shows why. There are two different
+situations.
+
+**Paused** means nothing starts until someone acts. The chat offers **Send
+now** and **Remove** for each item. A queue pauses when:
+
+- the run in that chat was **stopped** or **failed**;
+- the server **restarted** while the chat's queue was waiting for a run in the
+  same chat (see [Restart](#restart));
+- the message can no longer run as its author. The item then carries a
+  `not_run_reason`:
+
+| `not_run_reason` | Meaning | What to do |
+|---|---|---|
+| `authority_revoked` | The author's session or token was revoked, the author was removed from the chat, or the chat's audience changed after the message was queued. | The author sends it again with **Send now**, which uses their current access, or removes it. |
+| `authority_required` | The message was queued without a recorded authority, so the server will not run it on its own. | The author uses **Send now**. |
+| `author_busy` | The author's own live run in that chat did not release in time for the server to start the message on their behalf. | The author uses **Send now** once their run has ended. |
+
+**Held** means the queue is waiting for something else and will continue on
+its own. The chat's queue state carries `held_reason`:
+
+| `held_reason` | Meaning |
+|---|---|
+| `model_credential_missing` | An earlier message in this chat is waiting for a model credential for the agent. The queued messages behind it stay queued (not paused) and run after it, once a credential that pays for the agent's model is added. |
+
+A message waiting only because **the agent is busy elsewhere** is neither
+paused nor held: it stays `queued` and starts when the agent is free.
+
+## Restart
+
+Queued messages survive a restart. What happens next depends on what they
+were waiting for:
+
+- **Waiting for the agent to finish work elsewhere** (another chat, an
+  assignment, a routine step, a webhook or schedule), or for its turn after
+  the chat's own reply had ended successfully: the message stays queued. Shortly after the server starts, it wakes those agents and the
+  messages start in the usual order, without anyone pressing anything.
+- **Waiting for a run in the same chat**: that run was interrupted by the
+  restart, so the chat's queue is **paused**, and every waiting message of that
+  chat with it, so nothing overtakes the paused one. The author continues with
+  **Send now**.
+- A message that was being started at the moment of the restart goes back to
+  the same state as the rest of its chat (queued or paused); it is not lost.
+
+Runs that were in progress at the restart are reported as interrupted; see
+`crewship chat state <chat-id>`.
+
+## Sending the same message again
+
+A connection can drop after you press Send and before the answer arrives.
+The web chat then sends the message again when it reconnects, under the same
+message id (`client_message_id`), and the server never runs it twice:
+
+- if the first copy was already accepted (queued, running, answered, or kept
+  as not run), the repeat starts nothing and the chat shows the first copy;
+- if the first copy is still being admitted, the repeat waits for it and is
+  answered the same way;
+- if the first copy was refused before anything was saved (for example the
+  agent was busy and the message could not be queued), the repeat is sent as
+  usual.
+
+This holds also after the message ran, after it left the queue and after a
+server restart. The server remembers each id for seven days, per chat and per
+person: another person who happens to use the same id sends their own
+message. A message that you removed from the queue stays removed; send it as
+a new message to run it.
+
+Clients other than the web chat get the same protection by sending their own
+`client_message_id`: the socket ([Safe retry](/api-reference/websocket#safe-retry-of-a-send)),
+`POST /api/v1/agents/{id}/chats/start` (`duplicate: true` in the answer), and
+`crewship run --chat <id> --client-message-id <id>`.
+
+## Group chats
+
+In a group chat several people share one conversation with the agent:
+
+- A line that does not @mention the agent does not start a turn. It is saved
+  to the transcript straight away and is never queued.
+- A queued message keeps its **author**. When it runs, it runs as that person,
+  with the access they had when they sent it. If that access has gone since
+  (see `authority_revoked` above), the message does not run as anyone else; it
+  pauses for its author.
+- Only the author of a queued message can **Remove** it or **Send now**.
+  Another member gets `not_author`.
+- Everyone in the chat sees the queue change (`queue_updated`), but the
+  `message_queued` acknowledgement goes only to the sender.
+
+## Limits
+
+| Limit | Value | Notes |
+|---|---|---|
+| Turns per agent | 1 | An agent runs one thing at a time: a chat reply, a webhook, a schedule or an assignment. |
+| Queue per chat | 20 messages | A send to a full queue is refused ("The queue for this chat is full") and nothing is saved. |
+| Queued message size | 256 KiB | Larger content is refused. |
+| Server cap | `orchestrator.max_concurrent_runs`, default 8 | One cap for all agent runs on the server. See [Orchestration](/guides/orchestration#how-the-limits-fit-together). |
+| Chat reserve | a quarter of the server cap, rounded up (2 of 8) | Places background work may not take, so a chat can start on a busy server. |
+
+With `max_concurrent_runs: 1` there is **no chat reserve**: one run of any
+kind occupies the whole server. A chat sent while a webhook or schedule runs
+waits for it to finish (it is never cut short), then starts before the next
+queued background item.
+
+The two-at-once profile (one chat plus one background run for the same agent)
+exists in the limits but stays off until an adapter passes its verification
+tests. In 1.0 every agent is limited to one turn.
+
+## Memory when several people use one agent
+
+Every run of the agent, chat or background, writes memory through the memory
+tool, which checks the file's revision and serialises writes. Two runs that
+write the same memory file one after the other both land; a write based on an
+outdated read is refused as `memory_conflict` instead of silently overwriting
+the other run's entry. Routine steps and legacy assignments write memory the
+same way. See [Memory System: writing memory](/guides/agent-memory#1-writing-memory).
+
+A run whose turn was taken from it (its lease ran out, or its work was handed
+to a newer attempt) does not publish memory. The run's authority is checked
+again immediately before the new content becomes visible, after everything
+except the final atomic rename, and a lease with less than 5 seconds left is
+treated as gone. Such a write is refused, nobody reads its content, and restart
+recovery does not finish it. One case remains: a run cancelled in the instant
+between that check and the rename can still have that single write land, and
+it is then recorded as that run's write. See
+[Fencing after a lost lease](/guides/agent-memory#fencing-after-a-lost-lease).
+
+## Not in 1.0
+
+These are design topics for later releases, not features of 1.0:
+
+- **Parallel answers from one agent.** An agent does not answer two people at
+  the same moment; the second message waits as described above.
+- **Forking an agent** into short-lived copies that work side by side.
+- **Merging memory** written by parallel copies. Memory has one writer per
+  file at a time, and a conflict is reported, not merged.
+
+## From the CLI
+
+The queue is available from the `crewship` CLI as well:
+
+```bash
+# The chat's queue: ID, position, state (queued, paused, starting), author, text,
+# plus messages waiting for a model credential
+crewship chat queue list c_abc123
+crewship chat queue list c_abc123 --format json   # includes not_run_reason
+
+# Your own queued message: remove it, or move it to the front
+crewship chat queue remove c_abc123 cq_0f3a
+crewship chat queue send-now c_abc123 cq_0f3a
+
+# Did the last run finish, stop or get interrupted (for example by a restart)?
+crewship chat state c_abc123
+
+# What the agent is busy with: its open work items (chats, webhooks,
+# schedules, assignments admitted through the work queue)
+crewship work list --agent atlas --open
+
+# Routine steps and legacy assignments are not work items; they still keep
+# the agent busy. See its runs instead
+crewship agent runs atlas
+crewship run list
+```
+
+Without `--queue-if-busy`, `crewship run`, `crewship ask` and
+`crewship chat start` do not ask for the queue. Against a busy agent they get
+the busy answer (`run` and `ask` exit non-zero; `chat start` reports the
+message as saved but not run, or `409 agent_busy`). Retry once the agent is
+free, pass `--queue-if-busy`, or send from the web chat to have the message
+queued. See [`crewship chat`](/cli/chat).
+
+To retry a send from a script without running it twice, give it your own id:
+
+```bash
+crewship run atlas --chat c_abc123 --client-message-id q3-report-1 "Summarise the Q3 loan book"
+# Run the same command again: "[already accepted] ... nothing ran again"
+```
+
+## Related
+
+- [Orchestration](/guides/orchestration) — server cap, chat reserve and how
+  background work waits.
+- [Memory System](/guides/agent-memory) — how runs write memory and what a
+  conflict means.
+- [Chat & Sessions](/guides/chat-sessions) — the chat surface itself.
+- [Chat queue and memory runbook](https://github.com/crewship-ai/crewship/blob/main/docs/runbooks/chat-queue-and-memory-intents.md)
+  — for operators: inspecting stuck queued messages and memory intents.

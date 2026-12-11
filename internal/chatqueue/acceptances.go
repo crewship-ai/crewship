@@ -1,0 +1,249 @@
+package chatqueue
+
+import (
+	"context"
+	"crypto/rand"
+	"database/sql"
+	"encoding/hex"
+	"errors"
+	"fmt"
+	"time"
+)
+
+// Safe retry of a chat send (migrations/20261211121942_chat_send_acceptances.sql).
+//
+// A send that carries a client_message_id is accepted at most once per chat
+// and sender. The acceptance record is written in the same transaction as the
+// queue insert, or, for a send that runs at once, right before its human turn
+// is saved, and it stays after the queue row is gone and across a restart.
+// A retry with the same id is answered from the record and starts nothing.
+//
+// A send that runs at once holds a pending reservation while it is admitted
+// (resolve, run slot, agent). That closes the window in which a concurrent
+// copy of the same send could start beside it; the reservation becomes the
+// acceptance when the turn is saved or queued, and is deleted when the send
+// is refused before anything was saved.
+
+// Acceptance states.
+const (
+	AcceptancePending  = "pending"
+	AcceptanceAccepted = "accepted"
+)
+
+// AcceptanceRetention is how long an accepted send is remembered. A retry
+// comes seconds to hours after the send; a week covers a laptop closed over
+// a long weekend, like the first-send keys (chat_start_requests).
+const AcceptanceRetention = 7 * 24 * time.Hour
+
+// Acceptance is the record of one accepted (or pending) client message id.
+type Acceptance struct {
+	ChatID          string
+	UserID          string
+	ClientMessageID string
+	State           string
+	Reservation     string
+	// QueuedItemID is the queue item the send was accepted as, if it was
+	// queued. The item may be gone since (saved, or removed by its author).
+	QueuedItemID string
+	// MessageID is the saved human turn, once there is one.
+	MessageID string
+	CreatedAt time.Time
+}
+
+// AlreadyAcceptedError answers a send whose client message id this chat and
+// sender already used. Nothing was added.
+type AlreadyAcceptedError struct{ Acceptance Acceptance }
+
+func (e *AlreadyAcceptedError) Error() string {
+	return fmt.Sprintf("client message id %q was already accepted in chat %s", e.Acceptance.ClientMessageID, e.Acceptance.ChatID)
+}
+
+// ErrReservationLost: the reservation a send held is no longer pending (it
+// was released, or the server restarted). The send must not go on.
+var ErrReservationLost = errors.New("send reservation is no longer held")
+
+const acceptanceColumns = `chat_id, user_id, client_message_id, state, reservation, COALESCE(queued_item_id, ''), COALESCE(message_id, ''), created_at`
+
+func scanAcceptance(row interface{ Scan(...any) error }) (Acceptance, error) {
+	var a Acceptance
+	var created string
+	if err := row.Scan(&a.ChatID, &a.UserID, &a.ClientMessageID, &a.State, &a.Reservation, &a.QueuedItemID, &a.MessageID, &created); err != nil {
+		return Acceptance{}, err
+	}
+	a.CreatedAt = parseTime(created)
+	return a, nil
+}
+
+type queryer interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func readAcceptance(ctx context.Context, q queryer, chatID, userID, clientMessageID string) (Acceptance, bool, error) {
+	a, err := scanAcceptance(q.QueryRowContext(ctx, `SELECT `+acceptanceColumns+` FROM chat_send_acceptances
+		WHERE chat_id = ? AND user_id = ? AND client_message_id = ?`, chatID, userID, clientMessageID))
+	if errors.Is(err, sql.ErrNoRows) {
+		return Acceptance{}, false, nil
+	}
+	if err != nil {
+		return Acceptance{}, false, fmt.Errorf("read send acceptance: %w", err)
+	}
+	return a, true, nil
+}
+
+func validAcceptanceKey(chatID, userID, clientMessageID string) bool {
+	return chatID != "" && userID != "" && clientMessageID != "" && len(clientMessageID) <= MaxClientMessageIDBytes
+}
+
+func newReservation() (string, error) {
+	b := make([]byte, 12)
+	if _, err := rand.Read(b); err != nil {
+		return "", fmt.Errorf("generate send reservation: %w", err)
+	}
+	return "sr_" + hex.EncodeToString(b), nil
+}
+
+// AcceptedSend returns the record of a client message id in a chat for one
+// sender. found is false when the id is unknown (never sent, refused before
+// anything was saved, or expired).
+func (s *Store) AcceptedSend(ctx context.Context, chatID, userID, clientMessageID string) (Acceptance, bool, error) {
+	if !validAcceptanceKey(chatID, userID, clientMessageID) {
+		return Acceptance{}, false, ErrInvalid
+	}
+	return readAcceptance(ctx, s.db, chatID, userID, clientMessageID)
+}
+
+// ReserveSend claims a client message id for one send that is about to be
+// admitted. On success it returns the reservation the send carries until it
+// is accepted (AcceptReservedSend, or EnqueueItem with NewItem.Reservation)
+// or refused (ReleaseSend). When the id is already taken — accepted, or
+// pending for another send — it returns that record and no reservation.
+// The insert is the uniqueness check: of two concurrent calls exactly one
+// gets the reservation.
+func (s *Store) ReserveSend(ctx context.Context, chatID, userID, clientMessageID string) (reservation string, existing Acceptance, err error) {
+	if !validAcceptanceKey(chatID, userID, clientMessageID) {
+		return "", Acceptance{}, ErrInvalid
+	}
+	token, err := newReservation()
+	if err != nil {
+		return "", Acceptance{}, err
+	}
+	now := formatTime(s.now())
+	res, err := s.db.ExecContext(ctx, `INSERT INTO chat_send_acceptances
+		(chat_id, user_id, client_message_id, state, reservation, created_at, updated_at)
+		VALUES (?, ?, ?, 'pending', ?, ?, ?)
+		ON CONFLICT(chat_id, user_id, client_message_id) DO NOTHING`,
+		chatID, userID, clientMessageID, token, now, now)
+	if err != nil {
+		return "", Acceptance{}, fmt.Errorf("reserve send: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n == 1 {
+		return token, Acceptance{}, nil
+	}
+	a, found, err := readAcceptance(ctx, s.db, chatID, userID, clientMessageID)
+	if err != nil {
+		return "", Acceptance{}, err
+	}
+	if !found {
+		// Released between the insert and the read: the caller tries again.
+		return "", Acceptance{}, nil
+	}
+	return "", a, nil
+}
+
+// AcceptReservedSend turns a pending reservation into the acceptance of a
+// send that runs at once, naming the human turn it is about to save.
+// ErrReservationLost when the reservation is no longer pending.
+func (s *Store) AcceptReservedSend(ctx context.Context, reservation, messageID string) error {
+	if reservation == "" || messageID == "" {
+		return ErrInvalid
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE chat_send_acceptances
+		SET state = 'accepted', message_id = ?, updated_at = ?
+		WHERE reservation = ? AND state = 'pending'`, messageID, formatTime(s.now()), reservation)
+	if err != nil {
+		return fmt.Errorf("accept send: %w", err)
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrReservationLost
+	}
+	return nil
+}
+
+// UnacceptReservedSend returns an acceptance made by AcceptReservedSend to
+// pending, for a send whose human turn could not be saved after all. The
+// send's ReleaseSend then deletes it.
+func (s *Store) UnacceptReservedSend(ctx context.Context, reservation string) error {
+	if reservation == "" {
+		return nil
+	}
+	_, err := s.db.ExecContext(ctx, `UPDATE chat_send_acceptances
+		SET state = 'pending', message_id = NULL, updated_at = ?
+		WHERE reservation = ? AND state = 'accepted' AND queued_item_id IS NULL`, formatTime(s.now()), reservation)
+	if err != nil {
+		return fmt.Errorf("undo send acceptance: %w", err)
+	}
+	return nil
+}
+
+// ReleaseSend deletes a reservation that was never accepted (the send was
+// refused before anything was saved or queued), so the client may send the
+// same id again. An accepted record is kept.
+func (s *Store) ReleaseSend(ctx context.Context, reservation string) error {
+	if reservation == "" {
+		return nil
+	}
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_send_acceptances WHERE reservation = ? AND state = 'pending'`, reservation); err != nil {
+		return fmt.Errorf("release send: %w", err)
+	}
+	return nil
+}
+
+// ReleasePendingSends deletes every pending reservation. Call once at boot:
+// no send that was being admitted survives a restart, and nothing of it was
+// saved or queued (that would have made it accepted).
+func (s *Store) ReleasePendingSends(ctx context.Context) error {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_send_acceptances WHERE state = 'pending'`); err != nil {
+		return fmt.Errorf("release pending sends: %w", err)
+	}
+	return nil
+}
+
+// ExpireAcceptedSends deletes acceptances older than before. A record whose
+// queue item still waits is kept: the queue's own client id index answers a
+// retry of it, and the record names the message once it runs.
+func ExpireAcceptedSends(ctx context.Context, db *sql.DB, before time.Time) (int64, error) {
+	res, err := db.ExecContext(ctx, `DELETE FROM chat_send_acceptances
+		WHERE created_at < ?
+		  AND (queued_item_id IS NULL OR NOT EXISTS (SELECT 1 FROM chat_queued_messages q WHERE q.id = chat_send_acceptances.queued_item_id))`,
+		formatTime(before))
+	if err != nil {
+		return 0, fmt.Errorf("expire send acceptances: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n, nil
+}
+
+// DeleteSaved removes a queued item once the send that ran it saved it as
+// the transcript message messageID, and records that message on the item's
+// acceptance, in one transaction: a retry of the item's client message id
+// then answers the saved message.
+func (s *Store) DeleteSaved(ctx context.Context, chatID, itemID, messageID string) error {
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return fmt.Errorf("delete saved queued message: %w", err)
+	}
+	defer func() { _ = tx.Rollback() }()
+	if messageID != "" {
+		if _, err := tx.ExecContext(ctx, `UPDATE chat_send_acceptances SET message_id = ?, updated_at = ?
+			WHERE chat_id = ? AND queued_item_id = ? AND message_id IS NULL`, messageID, formatTime(s.now()), chatID, itemID); err != nil {
+			return fmt.Errorf("record saved queued message: %w", err)
+		}
+	}
+	if _, err := tx.ExecContext(ctx, `DELETE FROM chat_queued_messages WHERE id = ? AND chat_id = ?`, itemID, chatID); err != nil {
+		return fmt.Errorf("delete queued message: %w", err)
+	}
+	if err := tx.Commit(); err != nil {
+		return fmt.Errorf("delete saved queued message: %w", err)
+	}
+	return nil
+}

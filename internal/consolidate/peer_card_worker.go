@@ -56,6 +56,9 @@ type PeerCardWorkerConfig struct {
 	Threshold PeerCardThreshold
 	// LookbackWindow bounds the chats query. Zero falls back to 14d.
 	LookbackWindow time.Duration
+	// BlobRoot is the memory-version blob store; see
+	// PeerCardSyncOptions.BlobRoot.
+	BlobRoot string
 	// TickInterval defaults to 24h. Override for tests.
 	TickInterval time.Duration
 	// FirstRunDelay is how long to wait after Start before the first
@@ -176,6 +179,7 @@ func runSweepAllWorkspaces(
 		}
 		sum, err := RunPeerCardSync(ctx, db, logger, wsID, PeerCardSyncOptions{
 			OutputBasePath: cfg.BasePath,
+			BlobRoot:       cfg.BlobRoot,
 			Threshold:      cfg.Threshold,
 			Extractor:      cfg.Extractor,
 			LookbackWindow: cfg.LookbackWindow,

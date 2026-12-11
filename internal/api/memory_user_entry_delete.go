@@ -299,6 +299,9 @@ func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.R
 		Removals:         removals,
 		Import:           !base.Canonical,
 		Authorize:        h.authorizeMemoryEntry(wsID, target.agentID, target.crewID),
+		// A run's intent left pending on this key is republished only
+		// while that run still holds its authority.
+		RecoverAuthorize: h.recoveryAuthority,
 		BlobRoot:         h.blobRoot,
 		DeniedWrite:      h.deniedWrite(target),
 		Cfg: memory.WriteConfig{

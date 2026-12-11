@@ -28,7 +28,8 @@ import (
 //   - user_peer_consent gate (opted-out users skipped + purged)
 //   - DB index upkeep (peer_cards INSERT / DELETE)
 //   - Audit log emission (peer_card_audit per write / delete)
-//   - On-disk persistence via memory.WritePeerCard / DeletePeerCard
+//   - On-disk persistence through memory.Mutate (writePeerCard), so the
+//     card's ledger revision advances with its bytes; DeletePeerCard purges
 //
 // The extraction prompt + LLM call live in the routine handler so
 // this package stays free of LLM client dependencies — keeps the
@@ -127,7 +128,7 @@ func SyncPeerCard(
 	paths memory.PeerPaths,
 	now time.Time,
 ) PeerSyncOutcome {
-	return syncPeerCard(ctx, db, logger, threshold, cand, content, paths, now, false)
+	return syncPeerCard(ctx, db, logger, threshold, cand, content, paths, cardLedger{DB: db}, now, false)
 }
 
 // syncPeerCard is SyncPeerCard with the dry-run seam (#1702). With dryRun
@@ -142,6 +143,7 @@ func syncPeerCard(
 	cand PeerCandidate,
 	content string,
 	paths memory.PeerPaths,
+	ledger cardLedger,
 	now time.Time,
 	dryRun bool,
 ) PeerSyncOutcome {
@@ -217,7 +219,7 @@ func syncPeerCard(
 		out.Reason = "dry run: nothing written"
 		return out
 	}
-	if err := memory.WritePeerCard(paths, cand.UserID, cand.WorkspaceID, content); err != nil {
+	if err := writePeerCard(ctx, ledger, cand, paths, content, now); err != nil {
 		out.Action = "write"
 		out.Err = fmt.Errorf("WritePeerCard: %w", err)
 		return out
@@ -256,6 +258,33 @@ func syncPeerCard(
 	out.Action = "write"
 	out.Bytes = len(content)
 	return out
+}
+
+// writePeerCard publishes a card body through memory.Mutate, with the same
+// refusals memory.WritePeerCard makes: an empty body, a body over the cap and
+// a missing user id. The ledger key is the agent's scoped peers/ path.
+func writePeerCard(ctx context.Context, ledger cardLedger, cand PeerCandidate, paths memory.PeerPaths, content string, now time.Time) error {
+	if strings.TrimSpace(content) == "" {
+		return errors.New("peers: empty content rejected (use DeletePeerCard to clear)")
+	}
+	if len(content) > memory.PeerCapBytes {
+		return fmt.Errorf("peers: content %d bytes exceeds cap %d", len(content), memory.PeerCapBytes)
+	}
+	slug := memory.UserSlug(cand.UserID, cand.WorkspaceID)
+	if slug == "" {
+		return errors.New("peers: user_id required")
+	}
+	scope := "agent:" + cand.AgentSlug
+	_, err := replaceCard(ctx, ledger, cardWrite{
+		WorkspaceID: cand.WorkspaceID,
+		OperationID: fmt.Sprintf("peer-card-sync:%s:%s:%d", cand.AgentID, slug, now.UnixNano()),
+		Source:      "consolidator.peer_card_sync",
+		Scope:       scope,
+		Path:        paths.CardPath(slug),
+		AuditPath:   scope + "/peers/" + slug + ".md",
+		Content:     content,
+	})
+	return err
 }
 
 // peerAuditRow + recordAudit are package-private rather than living

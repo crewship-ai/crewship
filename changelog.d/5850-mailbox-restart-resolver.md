@@ -1,0 +1,1 @@
+- **Chats waiting for their agent no longer pause after a server restart.** The mailbox woke them before the server accepted connections, so resolving the sender failed and every waiting chat paused. A sender lookup that cannot reach the server now keeps the message queued and retries; a refusal from the server still pauses it as before.

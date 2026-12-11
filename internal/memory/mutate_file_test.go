@@ -39,9 +39,16 @@ func TestMutate_RootSurvivesParentSwap(t *testing.T) {
 			saved := parent + "-original"
 			req = f.req("next", OpAppend, "next\n")
 			req.StorageRoot = f.dir
+			req.RecoverAuthorize = func(context.Context, IntentAuthority) error { return nil }
 			// Authorize runs after the parent and lock are opened, and before both
 			// recovery and base reads. Swap exactly there, never by scheduler luck.
+			// Authorize also runs as the pre-publication fence; swap once.
+			swapped := false
 			req.Authorize = func(context.Context) error {
+				if swapped {
+					return nil
+				}
+				swapped = true
 				if err := os.Rename(parent, saved); err != nil {
 					return err
 				}

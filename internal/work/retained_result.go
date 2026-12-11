@@ -119,5 +119,5 @@ func (s *Store) RecoverRetainedResult(ctx context.Context, runID string, result 
 	if n, err := res.RowsAffected(); err != nil || n != 1 {
 		return true, fmt.Errorf("%w: retained settlement changed binding", ErrNotBound)
 	}
-	return true, tx.Commit()
+	return true, commitAndWake(tx, it.AgentID)
 }
