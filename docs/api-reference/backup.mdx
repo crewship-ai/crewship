@@ -450,7 +450,12 @@ on a `dry_run`.
 `revoked_rows_kept` counts, per table, the bundle rows that were not restored
 because this instance holds a revoked row with the same id: a webhook,
 credential, grant, invitation or public link revoked here after the bundle was
-taken stays revoked. `null` on a `dry_run` and when nothing was kept back.
+taken stays revoked. It also counts the membership of members removed here
+after the bundle was taken, who stay removed on a plain restore, with
+`replace` and on a fork: their `workspace_members` row, their `crew_members`
+rows in that workspace, and rows hanging off the membership (such as
+`access_grants`), each under its own table. These rows are not reported as
+missing. `null` on a `dry_run` and when nothing was kept back.
 
 `environment_rebuilds` names the restored crews whose recorded environment
 image is neither in the bundle nor on this instance; they rebuild their

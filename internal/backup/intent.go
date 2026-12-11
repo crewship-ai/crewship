@@ -69,6 +69,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"mooring_page_grant_generations": IntentExcludeRuntime, // target-local (Page, recipient) grant tombstones never travel or reset in portable restore
 	"workspace_member_retired_ids":   IntentExcludeRuntime, // target-local tombstones: a restored member row must meet them, not reset them
 	"page_grant_retired_issuances":   IntentExcludeRuntime, // target-local tombstones: a restored grant must meet them, not reset them
+	"workspace_member_removals":      IntentExcludeRuntime, // target-local removals: a restored membership must meet them, not reset them
 	"mooring_delivery_gates":         IntentExcludeRuntime,
 	"mooring_delivery_barriers":      IntentExcludeRuntime,
 	"mooring_collab_documents":       IntentInclude, // durable collaboration state; no runtime capabilities

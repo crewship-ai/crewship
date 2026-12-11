@@ -451,6 +451,19 @@ on:
   deleted. The bundle's copy of that row is skipped, and it is not reported
   as a missing row. (`--replace` is not covered yet; see
   [Known caveats](#known-caveats-v02-roadmap).)
+- **Members removed after the backup.** Removing a workspace member records
+  the removal on this instance. A workspace or crew restore of a bundle taken
+  before the removal skips that person's workspace membership, their crew
+  memberships in that workspace and the access grants on their membership, on
+  a plain restore, with `--replace` and on a fork (`--as-workspace`,
+  `--as-crew`), which checks the removals of the workspace it was copied
+  from. The skipped rows are reported under `revoked_rows_kept`
+  (`workspace_members`, `crew_members`, …) and are not counted as missing.
+  Adding the person back by any route (invitation, adding them directly)
+  ends the removal. The record stays on this instance: it is not in any
+  workspace or crew bundle, `--replace` does not wipe it, and a restore into
+  another instance lands the bundle's members as they were. `crewship recover`
+  returns the whole instance to the backup point, removals included.
 
 ### Older bundles and migration replays
 
@@ -772,7 +785,7 @@ That first warning — **payload row counts** — is the same divergence `verify
 #   a primary-key collision on the target likely swallowed them.
 ```
 
-`--dry-run` reports the payload check (nothing was inserted, so there is nothing to compare for the second one). Neither is a hard refusal — a divergence here is exactly the kind of thing a disaster-recovery operator needs to see and decide about, not something the restore should silently work around or silently block on. Either one makes the restore `partial`, so the CLI exits `10`. Bundle rows skipped because the target kept a revocation (see [What a restore never brings back](#what-a-restore-never-brings-back)) are not counted as a shortfall.
+`--dry-run` reports the payload check (nothing was inserted, so there is nothing to compare for the second one). Neither is a hard refusal — a divergence here is exactly the kind of thing a disaster-recovery operator needs to see and decide about, not something the restore should silently work around or silently block on. Either one makes the restore `partial`, so the CLI exits `10`. Bundle rows skipped because the target kept a revocation or a member removal (see [What a restore never brings back](#what-a-restore-never-brings-back)) are not counted as a shortfall.
 
 ## Delete & rotate
 
@@ -2343,9 +2356,10 @@ The following items are intentionally deferred to v0.2. They do
   `--replace` wipes the target's rows first, so invitations, page public
   links, port exposures and trust grants revoked after the backup come back
   live. Revoke them again after a `--replace`.
-- **Merge restores bring back removed members.** A plain restore re-adds
-  workspace members the OWNER removed after the backup. Review the member
-  list after restoring an older bundle into a live workspace.
+- **Members removed before this release come back.** Removals are recorded
+  from this release on. A member removed earlier, after the backup was taken,
+  is re-added by a restore of that backup. Review the member list after
+  restoring an older bundle into a live workspace.
 - **Instance bundles keep contents, not links or modes.** Symbolic links and
   executable bits in the file stores are reported (`link_skipped`,
   `mode_lost`) but not recreated by `crewship recover`.

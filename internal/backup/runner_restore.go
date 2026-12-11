@@ -275,8 +275,11 @@ type RestoreResult struct {
 	// RevokedRowsKept counts, per table, bundle rows this restore did not
 	// land because the target holds a deleted (revoked) row with the same
 	// id: a webhook, credential, grant, invitation or public link revoked
-	// here after the bundle was taken stays revoked. These rows are not
-	// counted again in RowsInsertedShortfalls. Nil on a dry run.
+	// here after the bundle was taken stays revoked. A member removed after
+	// the bundle was taken stays removed: their workspace_members and
+	// crew_members rows (and rows hanging off the member row) are counted
+	// here too. These rows are not counted again in RowsInsertedShortfalls.
+	// Nil on a dry run.
 	RevokedRowsKept map[string]int
 	// EnvironmentRebuilds names the restored crews whose recorded
 	// environment image this restore did not land and the target does not
@@ -674,7 +677,14 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	var capabilityTokensReminted map[string]int
 	var checkpointSourceWorkspaces []string
 	var checkpointSourceIDs []string
+	// The workspace whose member removals this restore honours, read before
+	// a fork remaps it: a fork honours the removals of its source.
+	var memberRemovals *memberRemovalFence
 	if extracted.DBDump != nil && !opts.FilesOnly {
+		memberRemovals = &memberRemovalFence{workspaceID: firstWorkspaceID(extracted.DBDump), since: manifest.CreatedAt}
+		if memberRemovals.workspaceID == "" && manifest.Contents.Workspace != nil {
+			memberRemovals.workspaceID = manifest.Contents.Workspace.ID
+		}
 		for _, r := range extracted.DBDump.Tables["crews"] {
 			slug, _ := r["slug"].(string)
 			bundleCrewSlugs = append(bundleCrewSlugs, slug)
@@ -1431,6 +1441,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		var existingTranscriptChats map[string]bool
 		hooks := &RestoreDumpHooks{
 			legacySourceVersions: manifest.SchemaMigrationVersions,
+			memberRemovals:       memberRemovals,
 			RejectNoOp:           true,
 			// Provenance for the DR resume (#1716), written only for a
 			// rewritten restore — that is the only case that creates a

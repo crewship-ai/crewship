@@ -1168,8 +1168,9 @@ type RestoreStats struct {
 	// authority: the role is written as NULL.
 	InstanceRolesDropped int
 	// RevokedRowsKept counts, per table, bundle rows that were not restored
-	// because the target holds a deleted (revoked) row with the same id.
-	// See revocationTombstoneTables.
+	// because the target holds a deleted (revoked) row with the same id
+	// (see revocationTombstoneTables), or because they are the membership of
+	// a member removed after the bundle was made (see memberRemovalFence).
 	RevokedRowsKept map[string]int
 	// EnvironmentRebuilds names the restored crews (by slug, or id when the
 	// slug is empty) whose recorded environment image this restore did not
@@ -1241,6 +1242,9 @@ func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legac
 type RestoreDumpHooks struct {
 	// Bundle source versions only strengthen unsupported-transport refusals.
 	legacySourceVersions []int
+	// memberRemovals keeps members removed after the bundle was made out of
+	// the restore (see memberRemovalFence). nil restores every membership row.
+	memberRemovals *memberRemovalFence
 	// RejectNoOp refuses a nonempty dump whose rows all collided, before
 	// PostInsert/PreCommit can publish filesystem or service changes.
 	// The insert transaction rolls back and its statistics remain available.
@@ -1363,6 +1367,11 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		if err := hooks.PreInsert(ctx, tx); err != nil {
 			return stats, fmt.Errorf("backup: pre-insert hook: %w", err)
 		}
+	}
+	// After PreInsert: user ids are reconciled to the target's, and a
+	// --replace wipe (which leaves workspace_member_removals alone) has run.
+	if err := applyMemberRemovalFenceTx(ctx, tx, dump, hooks.memberRemovals, &stats); err != nil {
+		return stats, err
 	}
 
 	// Bundle columns the target schema does not have are dropped from the
