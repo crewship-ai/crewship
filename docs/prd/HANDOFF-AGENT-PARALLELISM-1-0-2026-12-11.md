@@ -1,0 +1,162 @@
+# Předávka: paralelní agent pro 1.0 (stav k 2026-12-11)
+
+**Účel:** jedno místo, odkud může další agent nebo orchestrátor dotáhnout práci na paralelismu agenta do sloučení. Shrnuje, co vzniklo, co se ověřilo, co selhalo, co je otevřené a v jakém pořadí pokračovat.
+**Větev a PR:** `agent/dev4/par-integration`, draft [PR #5850](https://github.com/crewship-ai/crewship/pull/5850). Záloha v `backup` (GitLab `development/crewship-work`).
+**Navazuje na:** [STUDY-AGENT-FORK-PARALLELISM-1-0-2026-12-10.md](STUDY-AGENT-FORK-PARALLELISM-1-0-2026-12-10.md) (dále „studie“), [WEBHOOKS-AGENT-PARALLELISM-IMPLEMENTATION-1-0.md](WEBHOOKS-AGENT-PARALLELISM-IMPLEMENTATION-1-0.md) (dále „kontrakt“), [WEBHOOKS-AGENT-PARALLELISM-MEMORY-1-0-2026-09-10.md](WEBHOOKS-AGENT-PARALLELISM-MEMORY-1-0-2026-09-10.md), [QUEUE-MECHANISM-2026.md](QUEUE-MECHANISM-2026.md), [ADR-QUEUE-RIVER-SQLITE](../decisions/ADR-QUEUE-RIVER-SQLITE-2026-09-10.md).
+
+---
+
+## 1. Stav jednou větou
+
+Varianta A je implementovaná a oponentura ji schválila jako směr: více lidí může zadávat práci jednomu agentovi a agent ji vyřizuje postupně z trvalé fronty napříč chaty (`queue_if_busy`). **PR #5850 ale ještě není připravený ke sloučení.** CI je červená, deduplikace po převzetí zprávy chybí a garance zápisu paměti je v kódu slabší, než tvrdí popis.
+
+## 2. Rozhodnutí (platí)
+
+| Rozhodnutí | Kdo, kdy | Poznámka |
+|---|---|---|
+| Rozsah 1.0 = varianta A (sériová trvalá fronta napříč chaty) | vlastník a oponentura, 2026-12-11 | Profil 1+1, fork, N>2 a slučování paměti jsou samostatné cíle (1.1) |
+| Zůstáváme v Go nad SQLite WAL, bez Redisu, Postgresu, Temporalu a Rustu | studie §8, odpovědi vlastníkovi 2026-12-10 | River zamítnut v ADR |
+| Vzor: trvalé provedení + jeden zapisovatel na klíč (Restate, Temporal, Durable Objects, LangGraph enqueue) | studie | Jednotkou serializace je konverzace, u fronty agent |
+| Reálné T06/T07 na Codexu jsou brána pro **aktivaci 1+1**, ne pro sériovou frontu | oponentura 2026-12-11 | Neblokují ověření fronty |
+| Garanci paměti buď uzavřít a prokázat T-F07, nebo ji v PR zúžit | oponentura 2026-12-11 | Viz §5.3 |
+| Všechno v jednom PR | vlastník | Studie i tento dokument jsou v PR #5850 |
+
+## 3. Co je v PR #5850
+
+**Fronta (mailbox)**
+- `queue_if_busy` je opt-in na WebSocketu, na `POST /chats/start` (`202` + `queued_item_id`) a v CLI (`--queue-if-busy`). Bez něj zůstává původní `agent_busy`.
+- Řádek fronty nese trvalé `agent_id`. Pořadí napříč chaty agenta drží rezervace mailboxu (`TryStartChat`). Zpráva se spouští jménem autora s uloženou autoritou (`encodeAuthority`, receipt bez původního přihlašovacího údaje).
+- Probuzení: `WakeAgentMailbox(agentID)` po konci běhu, sweep každých 30 s jako pojistka (`StartCredentialWaitSweeper`), sonda přijetí ledgeru, `ClearAgentWait`.
+- Práce na pozadí ustupuje čekajícím chatům, po 60 s má přednost (aging).
+- Odmítnutí `server_capacity` (globální `max_concurrent_runs`) a `chat_session_busy`.
+- `client_message_id`: deduplikace jen dokud položka čeká ve frontě (§5.2).
+- Událost `ws.MessageQueued`, `SubmitResult.Queued/QueuedItemID`, `held_reason` ve webu a CLI.
+- CLI: `crewship chat queue list | remove | send-now`.
+- Migrace `20261210232124_chat_start_queued_item.sql` a `20261210232205_chat_queue_agent_mailbox.sql` jsou aditivní.
+
+**Paměť**
+- Všichni zapisovatelé (chat, rutiny, legacy assignments, konsolidátor) jdou přes `memory.Mutate` s fencingem leasu a autority (`SetDefaultRecoverAuthority`).
+- Běhy mimo ledger už nedostávají při zápisu paměti `403`.
+- Celkový limit ledgeru se odvozuje z `max_concurrent_runs`.
+- `AddUserEntry` zapisuje každou položku jako vlastní revizi (`RecordVersion: true`).
+
+**Dokumentace, data, testy**
+- Průvodce `multi-user-chat.mdx`, runbook, regenerované OpenAPI, fragmenty `changelog.d/5850-*.md`.
+- Demo scénář `chat_mailbox` (`internal/api/demo_mailbox_scenario.go`, ověřovač `cmd/crewship/cmd_seed_dataset_mailbox.go`, sdílené adresy `cmd/crewship/seeddata/team_chat.go`).
+- Akceptační testy: `cmd/crewship/acceptance_chat_mailbox_serial_test.go`, `e2e/acceptance/prd/agent-mailbox.acceptance.ts`, Playwright `e2e/chat-v5/chat-v5.spec.ts` (fronta, Stop).
+
+**Klíčové commity:** `5ba4940e3` (konec nočního swarmu), `b3bef39b7` (demo scénář), `584c88a1f` (restart, otestovaný balíček), `0d86483d3` (changelog), poté studie a tento dokument.
+
+## 4. Co se ověřilo a co ne
+
+| Ověření | Výsledek |
+|---|---|
+| Cílené Go testy na Macu: `chatqueue`, `work`, `chatbridge`, `ws`, `memory`, `consolidate` celé, cílené `api`, `server`, `sidecar`, `orchestrator`, `cmd/crewship` | prošlo |
+| Linux přes `crew-ci test-one`: chatbridge (28 testů fronty), chatqueue (51), work (350), memory (101), restart resolveru | prošlo |
+| Upgrade z `origin/main` na plně naplněné databázi, obě migrace za desítky ms | prošlo |
+| Živě na `--no-docker` serveru: restart, CLI `--queue-if-busy`, WebSocket fronta | prošlo |
+| Demo scénář s frontou v plném seedu | po opravě `b3bef39b7` prošlo. Bez Dockeru ale položky nezůstanou ve stavu „čeká na agenta“: agent je volný, běhy selžou na provisioningu a fronta se pozastaví. Je to očekávané. |
+| Balíček macOS `584c88a1f`: SHA-256 `de51ccce69ef29ccf23062cc261b85352f78a91d28693d39f08a21d5f65a7d1d`, verze hlásí čistý commit, `/readyz` 200 za 4 s | prošlo (ručně) |
+| `crew-ci package-dev4` | sestavení prošlo, krok ověření padá na Pythonu 3.9 (`tarfile.extractall(filter=)`). Je to chyba nástroje. |
+| **CI na PR #5850 (head `0d86483d3`)** | **červená**, rozbor v §5.1 |
+| Playwright lokálně | nespuštěno |
+| Kontejnery na dev4, upgrade přes Homebrew | čeká na operátora |
+| Zákaznická zkouška dev1–3 (`crew-client-test`) | čeká, spouští se z M6-2 |
+| T06/T07 se skutečnými agenty | čeká, jen jako brána pro 1+1 |
+
+## 5. Blokery před „ready“ (pořadí práce)
+
+### 5.1 Červená CI
+
+Běh [48709430524](https://github.com/crewship-ai/crewship/actions/runs/48709430524) a inventory [48709424546](https://github.com/crewship-ai/crewship/actions/runs/48709424546).
+
+| Kontrola | Příčina | Typ | Co udělat |
+|---|---|---|---|
+| Go Lint | `internal/chatbridge/mailbox_surface_test.go:417:5: ineffectual assignment to held (ineffassign)` | naše chyba | odstranit zbytečné přiřazení |
+| Go test (shard 5) | `TestAgentMailbox_AssignmentWaiterNotStarvedByChatMailbox`: `mailbox_surface_test.go:555: all 3 queued chats ran before the waiting assignment got the agent`. Lokálně a na `crew-ci` prošel. | regrese nebo časově citlivý test, **nerozlišeno** | Spustit opakovaně (`-count=50 -race`) a pod zátěží. Když selže, je to skutečná chyba férovosti (aging 60 s / ledger-wait) a opravuje se kód, ne test. Test nesmí ztratit význam. |
+| Playwright PR subset | `e2e/chat-v5/chat-v5.spec.ts:366`: čeká 1 odeslání s `queue_if_busy: true`, dostal 2. Web teď posílá `queue_if_busy: true` i u první zprávy, když agent neběží. | nesoulad webu a testu | Rozhodnout kontrakt: posílat `queue_if_busy` vždy (server ho bez běhu ignoruje), nebo jen při běžícím tahu. Podle toho upravit web, nebo test. Pozor, test dál ověřuje, že Stop pozastaví zbytek fronty. |
+| Frontend test types and artifact security | `e2e/acceptance/prd/report.test.mjs:286`: `not required: B.agent.mailbox.serial-queued (agent-mailbox.acceptance.ts)`. Nový akceptační požadavek není zapsaný v seznamu povinných PRD požadavků. | naše chyba | Doplnit `B.agent.mailbox.serial-queued` do registru požadavků, který report test čte. Nejdřív ověřit, kde registr leží (`e2e/acceptance/prd/`). |
+| Frontend Test, CI Result | souhrnné, padají kvůli předchozím | — | znovu po opravách |
+| CI Inventory Guard / inventory | „control changes require a separate administrator dispatch“. V diffu nejsou soubory `.github/`, ani zjevné řídicí soubory. | **nezjištěno** | Stáhnout artefakt `ci-inventory-48709424546-1` a zjistit, který soubor guard považuje za řídicí. Případně požádat správce o dispatch. |
+| (šum) | `pnpm install` přes 8 minut, stahování prohlížeče | infrastruktura | znovu spustit |
+
+### 5.2 Deduplikace po převzetí zprávy (bezpečné opakování)
+
+**Problém (oponentura, potvrzeno):** Deduplikace podle `client_message_id` drží jen, dokud řádek čeká ve frontě. Když klient ztratí potvrzení a zopakuje odeslání až po vyzvednutí položky, stejné `client_message_id` spustí druhý tah. Ten může zopakovat nástroje s vedlejšími efekty. Kontrakt přitom požaduje bezpečné opakování.
+
+**Návrh:**
+- Trvalé potvrzení přijetí: tabulka (nebo sloupec s unikátním indexem) `(chat_id, sender_user_id, client_message_id)`, záznam přežije převzetí, spuštění i smazání položky fronty a má retenci (např. 7 dní).
+- Opakované odeslání vrátí původní výsledek (`queued_item_id` / `message_id`, stav „already accepted“) a nespustí nic.
+- Testy: opakování před převzetím, po převzetí, během běhu, po dokončení, po restartu. Současně: dva souběžné sendy se stejným ID, právě jeden projde.
+- Web: při reconnectu použít stejné `client_message_id`, odpověď „already accepted“ zobrazit jako úspěch.
+
+### 5.3 Okno v garanci zápisu paměti (T-F07)
+
+**Problém (oponentura, potvrzeno v kódu):** `internal/memory/mutate.go` kontroluje autoritu v kroku 8a (`req.Authorize(ctx)`) a teprve potom volá `file.write(effective)`. Ten zapíše dočasný soubor, udělá fsync, přejmenuje ho a udělá fsync adresáře. Mezi kontrolou a přejmenováním může vypršet lease. Komentář v kódu okno sám přiznává („What remains is the window between this check and the rename“).
+
+**Volby:**
+1. **Uzavřít:** rozdělit `file.write` na `prepare` (temp, zápis, fsync) a `publish` (rename, fsync adresáře). Kontrolu autority přesunout mezi ně, aby mezi kontrolou a přejmenováním nebyl žádný I/O kromě samotného rename. K tomu lease s rezervou (odmítnout, když do expirace zbývá méně než N sekund). Dokázat to T-F07: hooky `after_authorize`, `before_rename`, SIGSTOP/SIGCONT, rozlišit publikaci těsně před expirací (projde) a po ní (odmítne se).
+2. **Zúžit:** v PR, changelogu a dokumentaci nepsat „every memory write is fenced“. Napsat přesně, co platí: autorita se kontroluje bezprostředně před publikací, zbývá okno jednoho zápisu a fsync. Sériovou frontu pak vydat samostatně.
+
+Doporučení: volba 1 je malá změna v jednom souboru a odpovídá závěru oponentury. Pokud se nestihne, použít volbu 2 a titul PR přejmenovat (dnes „…and fence every memory write“).
+
+### 5.4 Menší otevřené body
+
+- `held_reason` pro zprávu čekající na obnovu session (`session_recovering`) chybí.
+- Web nezobrazuje text důvodu `chat_session_busy`.
+- Po restartu se nedostupný resolver zkouší znovu každých 5 s bez horní meze (`resolverRetryDelay`, `resolverUnreachable` v `internal/chatbridge/chat_queue.go`). Přidat backoff nebo limit a po něm pozastavit s důvodem.
+- Boot wake (`wakeWaitingMailboxes`) pořád běží dřív, než HTTP server naslouchá. Oprava `584c88a1f` to toleruje, nepřesouvá to. Čistší je navázat na hook připravenosti serveru, pokud vznikne.
+- Demo: při opakovaném spuštění scénáře se `demo-mailbox-paul-1` zařadí za pozastavený `paul-2`, takže se pořadí obrátí.
+- Vlastník a admin vidí frontu cizího soukromého chatu. Je to záměr a stejné pravidlo platí pro přepis (`internal/chataudience/audience.go:40-41`), branch ho nemění. Chybí ale dokumentace v `docs/security/rbac.mdx` a auditní záznam u čtení běžného soukromého chatu vlastníkem. To je samostatné téma mimo PR.
+- Opravit `crew-ci package-dev4` pro Python 3.9 na Macu (`extractall(filter="data")` až od 3.12 / backportů). Patří do infrastruktury.
+
+## 6. Mimo 1.0 (cíle 1.1)
+
+Profil 1+1 na `CODEX_CLI` (brána: reálné T06/T07), fork jako životní cyklus nad ledgerem, N>2 souběžných běhů, čtení potvrzené revize paměti na hranici tahu, klíčované operace paměti, kurátor a slučování paměti (sémantické konflikty rozhoduje člověk), měření zápisové propustnosti SQLite (T-F13). Detail ve studii §6 a §7.
+
+## 7. Nasazení a ověření mimo kód
+
+**Operátor (dev4):**
+- `scripts/crewship-environment apply dev4` s balíčkem `~/Library/Caches/crewship-dev4/packages/crewship-584c88a1f7bcf09384912ce879f6f6fcae3ff263-darwin-arm64.tar.gz` (SHA-256 výše). Po opravách z §5 je potřeba nový balíček z nového headu.
+- Ověřit:
+  - Dva lidé píšou stejnému agentovi současně s `--queue-if-busy`. Druhá zpráva se zařadí do fronty a sama se spustí.
+  - Po restartu služby čekající chat pokračuje a nezůstane pozastavený.
+  - `apply dev4 upgrade-test` (Homebrew).
+
+**Vlastník nebo agent na M6-2:** `crew-client-test` na dev1, dev2 i dev3 nad finálním commitem. Do PR jen „customer install test passed on Docker, rootful and rootless Podman“.
+
+## 8. Postup pro orchestrátora
+
+1. Pracovat ve worktree `~/Development/Crewship/dev4/worktrees/crewship/par-integration` (větev `agent/dev4/par-integration`). Stash „fix-agent-wip“ ignorovat. Nic nepřepisovat, žádný force-push. Po případném rebase použít novou větev `agent/dev4/par-integration-2` a nový PR.
+2. §5.1: lint a registr PRD požadavků (rychlé), potom rozlišit test férovosti, potom kontrakt `queue_if_busy` pro Playwright, potom inventory guard.
+3. §5.3: uzavřít okno a dodat T-F07, nebo zúžit tvrzení.
+4. §5.2: trvalé potvrzení přijetí + migrace + testy + web.
+5. Push na `backup` i `origin`, počkat na zelenou CI. Na Macu jen cílené testy, nejvýš jedna těžká úloha (`go test ./...` ne).
+6. Nový balíček (`crew-ci package-dev4`, ověření ručně kvůli §5.4) a předat operátorovi plné SHA, cestu a seznam z §7.
+7. `crew-client-test` přes M6-2, nezávislé review, teprve potom „ready“.
+
+## 9. Ostatní větve slotu dev4 (inventura 2026-12-11)
+
+- **Zahrnuto v PR #5850:** všechny `agent/dev4/par-*`, `px-*`, `pq-*`, `pd-*`, `pf-*` a `agent-fork-study`. Jsou předky `par-integration` a samostatný PR nepotřebují. Worktree pod `dev4/worktrees/crewship/` je možné po sloučení odstranit.
+- **Sloučeno dřív:** `devcontainer-volume-scope` (#5721), `provision-perf-inventory` (#5781), `provision-run-filesystem` (#5783), `sheet-coedit` (#5696).
+- **Uzavřené drafty:** `demo-agent-timeout` (#5699), `env-refs-reveal` (#5723), `symlink-protected-files` (#5722), `sheet-run-diagnostics` (#5698), `sheet-session-2026-11-29` (#5701), `sheet-write-speed` (#5697), `word-native-mcp-pr-b` (#5700).
+- **Bez PR, z 27.–29. 11. a 1. 12. 2026 (cca 50 větví):** `craft-*`, `sheet-*`, `gridcraft-mcp*`, `chat-run-audit*`, `chat-stop-*`, `mooring-registry`, `run-timeout-*`, `seed-agent-timeout`, `word-native-mcp`, `demo-seed-ci-fix`. Jde o mezikroky jiných relací. Obsah z velké části přistál v `main` pod jinými commity (#5696, #5738, #5740, #5814–#5816, #5820). **Neotevírat hromadně PR.** U každé větve porovnat obsah s `main` (`git diff origin/main...backup/<větev> --stat` a ruční kontrola) a zbylé skutečné změny převést na nový PR z čerstvého `origin/main`, nebo větev označit jako nahrazenou.
+- **`harbor-ui`:** aktivní worktree jiného agenta, drží port 3001 (ui.dev4). Nesahat.
+
+## 10. Co se během práce nepovedlo a poučení
+
+- **Rešerše:** dřívější výzkum nebyl v GitLabu (glab vracel 401), ale v historii GitHubu (`WEBHOOKS-AGENT-PARALLELISM-ANNEX.md`, commit `1a0116796`).
+- **První verze studie** vycházela ze špatného adaptéru (Claude místo `CODEX_CLI`). Oprava v revizi 2. Poučení: ověřit výchozí adaptér agenta v kódu před analýzou.
+- **První build workflow** kolidoval s velkým swarmem. Byl zastaven a jeho WIP zůstal ve stashi „fix-agent-wip“. Poučení: neplánovat opravné kroky do běžícího swarmu nad stejnými soubory.
+- **Audit našel pět blokerů první implementace:**
+  - 502 při první zprávě do fronty
+  - ledger-busy se nezařadil do fronty
+  - chybělo opt-in
+  - ztracené probuzení a dvojí převzetí
+  - 403 paměti pro běhy mimo ledger
+  
+  Následná review našla 17 a pak 9 problémů. Všechny byly skutečné. Poučení: u souběhu vždy samostatné adversariální review proti kontraktu.
+- **Při integraci padaly:** YAML tag guard (`c03d06b3b`), drift OpenAPI (`6c3e93b4f`) a zastaralý vitest (`5ba4940e3`). Poučení: po sloučení paralelních větví vždy znovu vygenerovat OpenAPI a projet guardy.
+- **Demo scénář** selhal živě ze tří důvodů: špatná přípona e-mailu, sloučené revize paměti a chybějící autorita řádků. Unit testy to nezachytily. Poučení: demo data ověřovat živým seedem.
+- **Živý restart** odhalil chybu, kterou zavedla sama větev: boot wake před HTTP serverem pozastavil všechny čekající chaty. Opraveno v `584c88a1f`.
+- **CI na PR** našla problémy, které lokální cílené běhy nezachytily: lint testů, registr PRD a pravděpodobně časování férovosti. Poučení: spustit `golangci-lint` na změněné balíčky a frontendový `report.test.mjs` před otevřením PR.
