@@ -18,6 +18,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -68,6 +69,11 @@ var (
 	serverRunRegisterAttempts = 40
 	serverRunRegisterBackoff  = 50 * time.Millisecond
 )
+
+// chatQueueHeld reports whether queued chat work must not start on its own:
+// the queue hold an instance restore leaves (or a quiet window) is on. A
+// var so tests can set it.
+var chatQueueHeld = quiesce.QueuePaused
 
 // credentialWaitMaxAge is how long a kept message waits for a credential
 // before the promise to answer it ends. A var so tests can shorten it.
@@ -750,6 +756,11 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 			case <-ticker.C:
 			case <-b.credentialWake:
 			}
+			if chatQueueHeld() {
+				// Held work stays as it is; the first tick after the hold
+				// is resumed picks it up.
+				continue
+			}
 			b.SweepCredentialWaits(ctx)
 			// Answered ask_person questions whose delivery timer was lost
 			// (a restart) or whose queue was full.
@@ -772,7 +783,9 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 // credential is no longer missing. Each wait is claimed in one conditional
 // update, so it starts at most once however many sweeps overlap.
 func (b *Bridge) SweepCredentialWaits(ctx context.Context) int {
-	if b.queue == nil {
+	if b.queue == nil || chatQueueHeld() {
+		// While the queue hold is on, waits are neither started, expired
+		// nor refused: they stay waiting until the hold is resumed.
 		return 0
 	}
 	resolver, ok := b.resolver.(HumanChatResolver)

@@ -1415,10 +1415,14 @@ func recoveredHolds(ctx context.Context, db *sql.DB) []quiesce.Hold {
 	pending := countOr0(ctx, db, `SELECT COUNT(*) FROM pending_runs WHERE status = 'pending'`)
 	assignments := countOr0(ctx, db, `SELECT COUNT(*) FROM assignments WHERE status IN ('QUEUED','PENDING')`)
 	missions := countOr0(ctx, db, `SELECT COUNT(*) FROM missions WHERE status = 'IN_PROGRESS'`)
+	// Chat messages queued behind a run or kept until a model credential
+	// appears: the queue hold keeps them from starting on their own.
+	chatQueued := countOr0(ctx, db, `SELECT COUNT(*) FROM chat_queued_messages WHERE state IN ('queued','paused','starting')`) +
+		countOr0(ctx, db, `SELECT COUNT(*) FROM chat_credential_waits WHERE state IN ('waiting','starting')`)
 	const reason = "instance restore"
 	return []quiesce.Hold{
-		{Key: quiesce.HoldQueue, Reason: reason, Count: queued + pending + assignments + missions, CreatedAt: now,
-			Detail: fmt.Sprintf("%d queued work item(s), %d delayed routine run(s), %d queued assignment(s) and %d mission(s) in progress; notification retries paused", queued, pending, assignments, missions)},
+		{Key: quiesce.HoldQueue, Reason: reason, Count: queued + pending + assignments + missions + chatQueued, CreatedAt: now,
+			Detail: fmt.Sprintf("%d queued work item(s), %d delayed routine run(s), %d queued chat message(s), %d queued assignment(s) and %d mission(s) in progress; notification retries paused", queued, pending, chatQueued, assignments, missions)},
 		{Key: quiesce.HoldRoutines, Reason: reason, Count: schedules + recurring, CreatedAt: now,
 			Detail: fmt.Sprintf("%d schedule(s) and %d recurring issue(s) will not fire", schedules, recurring)},
 		{Key: quiesce.HoldWebhooks, Reason: reason, Count: webhooks, CreatedAt: now,
