@@ -17,6 +17,10 @@ import (
 func TestGridCraftCommittedPushOnPageChannel(t *testing.T) {
 	f := gridcraftInstanceFixture(t)
 	hub := ws.NewHub(newTestLogger(), nil, ws.NopValidatorForTests, ws.NopSessionsForTests)
+	// The hub rechecks workbook readers every second. Without an authorizer
+	// that recheck revokes the observer, so a run longer than one second
+	// would receive session_closed instead of the push.
+	hub.SetChannelAuthorizer(ws.NewDBChannelAuthorizer(f.db))
 	ctx, cancel := context.WithCancel(t.Context())
 	t.Cleanup(cancel)
 	go hub.Run(ctx)
