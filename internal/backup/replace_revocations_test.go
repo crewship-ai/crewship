@@ -2,6 +2,7 @@ package backup
 
 import (
 	"errors"
+	"maps"
 	"strings"
 	"testing"
 )
@@ -101,6 +102,19 @@ func TestReplacePreservesTargetCredentialPolicy(t *testing.T) {
 			opts.DryRun = true
 			if _, err := RestoreBackup(ctx, db, opts); err != nil {
 				t.Fatalf("unchanged policy: %v", err)
+			}
+			if tc.name == "restricted_hosts" {
+				duplicate := maps.Clone(dump.Tables["credentials"][0])
+				duplicate["allowed_hosts"] = nil
+				dump.Tables["credentials"] = append(dump.Tables["credentials"], duplicate)
+				invalid := opts
+				invalid.Path = plaintextBundleFromDump(t, dump, AppliedMigrationVersions(ctx, db))
+				for _, dry := range []bool{true, false} {
+					invalid.DryRun = dry
+					if _, err := RestoreBackup(ctx, db, invalid); !errors.Is(err, ErrInvalidManifest) || !strings.Contains(err.Error(), "duplicate credential ID") {
+						t.Fatalf("duplicate credential dry=%v: %v", dry, err)
+					}
+				}
 			}
 			exec("UPDATE credentials SET " + tc.change + " WHERE id='cap'")
 			exec("UPDATE workspaces SET name='keep target' WHERE id='ws_cov_guard'")
