@@ -7,7 +7,6 @@ import (
 	"io"
 	"net/http"
 	"net/url"
-	"sort"
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/files/authz"
@@ -140,44 +139,10 @@ func resolveAgentFilePath(crewID, slug, cleanPath string) (string, bool) {
 	return prefix + cleanPath, true
 }
 
-// protectedAgentConfigRelPaths lists the exact per-agent files Crewship
-// generates with resolved MCP credentials, relative to an agent's own
-// namespace (<crewID>/<slug>/...). The files are deliberately mode 0600
-// inside the container; the file API must not turn its container fallback
-// into a way to read those bytes back over HTTP. Keep this list exact rather
-// than hiding whole dot-directories: .codex/skills, .gemini/skills, and
-// similar user-authored content remain legitimate artefacts.
-//
-// This is the ONE list. isProtectedAgentConfigPath (the agent door, which
-// knows a single slug) and IsProtectedCrewConfigPath (the crew door, which
-// does not) both resolve their candidate path to this same relative form and
-// check it here, so the two doors can never independently drift on which eight
-// files are denied — which is exactly the shape of the defect (#2142) that
-// let the crew door serve what the agent door refused.
-var protectedAgentConfigRelPaths = map[string]bool{
-	".mcp.json":             true,
-	".cursor/mcp.json":      true,
-	".factory/mcp.json":     true,
-	".gemini/settings.json": true,
-	"opencode.json":         true,
-	".codex/config.toml":    true,
-	// The Codex and Gemini logins (#2428): a short-lived access token each.
-	// Written 0600 by the orchestrator's syncLoginFile; must not be
-	// readable back over HTTP.
-	".codex/auth.json":         true,
-	".gemini/oauth_creds.json": true,
-}
-
-// ProtectedAgentConfigRelPaths lists the generated per-agent files, relative to
-// an agent directory, that no download door may serve. A caller that checks the
-// resolved file itself (rather than a request path) uses the same list.
+// ProtectedAgentConfigRelPaths supplies the same generated names to the host
+// and container readers for both agent roots and per-run output.
 func ProtectedAgentConfigRelPaths() []string {
-	paths := make([]string, 0, len(protectedAgentConfigRelPaths))
-	for p := range protectedAgentConfigRelPaths {
-		paths = append(paths, p)
-	}
-	sort.Strings(paths)
-	return paths
+	return authz.ProtectedConfigPaths()
 }
 
 // isProtectedAgentConfigPath identifies the exact per-agent files Crewship
@@ -193,7 +158,7 @@ func isProtectedAgentConfigPath(crewID, slug, cleanPath string) bool {
 		// config. The normal scope resolver handles sibling access separately.
 		return false
 	}
-	return protectedAgentConfigRelPaths[relative]
+	return authz.IsProtectedConfig(relative)
 }
 
 // IsProtectedCrewConfigPath is isProtectedAgentConfigPath generalized for a
@@ -203,12 +168,8 @@ func isProtectedAgentConfigPath(crewID, slug, cleanPath string) bool {
 // agent in the crew, not just one — so the check cannot key off one known
 // slug the way the agent door does.
 //
-// It treats the first path segment after the crew id as that agent's slug,
-// whatever it is, and checks the remainder against the same
-// protectedAgentConfigRelPaths list. A crew-root file (no further segment)
-// and a deeper nested file (matches no relative entry) both correctly fall
-// through as unprotected — this only denies the exact eight generated files,
-// under any agent.
+// The first segment after the crew ID is the agent slug. The remaining
+// path can start at the agent root or at a run's output directory.
 //
 // Exported because internal/server (the crewshipd sidecar, reached over the
 // Unix socket in proxy.go — a separate process from this one) imports this
@@ -222,7 +183,7 @@ func IsProtectedCrewConfigPath(crewID, cleanPath string) bool {
 	if !found {
 		return false
 	}
-	return protectedAgentConfigRelPaths[relative]
+	return authz.IsProtectedConfig(relative)
 }
 
 // AgentFileDownload streams a file from an agent's working directory.

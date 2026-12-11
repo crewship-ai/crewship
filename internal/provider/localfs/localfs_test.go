@@ -194,6 +194,52 @@ func TestReadGuardedRefusesAGuardedFileUnderAnyName(t *testing.T) {
 	}
 }
 
+func TestReadGuardedRefusesHistoricRunConfigAndAliases(t *testing.T) {
+	p := tempProvider(t)
+	ctx := t.Context()
+	const config = "crew1/agent/runs/run-fixture/.mcp.json"
+	const ordinary = "crew1/agent/runs/run-fixture/docs/.mcp.json"
+	for _, name := range []string{config, ordinary} {
+		if err := p.Write(ctx, name, bytes.NewReader([]byte("synthetic fixture"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(p.basePath, config), filepath.Join(p.basePath, "crew1/alias.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{config, "crew1/alias.json"} {
+		r, err := p.ReadGuarded(ctx, name, guardedTestNames)
+		if r != nil {
+			r.Close()
+		}
+		if !errors.Is(err, ErrGuardedFile) {
+			t.Fatalf("%s: got %v, want guarded error", name, err)
+		}
+	}
+	r, err := p.ReadGuarded(ctx, ordinary, guardedTestNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+}
+
+func TestReadGuardedCancellationDoesNotServeBytes(t *testing.T) {
+	p := tempProvider(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	const file = "crew1/agent/report.txt"
+	if err := p.Write(ctx, file, bytes.NewReader([]byte("ordinary fixture"))); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	r, err := p.ReadGuarded(ctx, file, guardedTestNames)
+	if r != nil {
+		r.Close()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want cancelled scan", err)
+	}
+}
+
 func TestReadGuardedServesAnOrdinaryFileThroughALink(t *testing.T) {
 	p := tempProvider(t)
 	ctx := context.Background()

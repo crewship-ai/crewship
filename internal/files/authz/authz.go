@@ -19,6 +19,8 @@ import (
 	"path"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // Action is one operation on a file or folder.
@@ -404,8 +406,8 @@ func Allowed(p Principal, pl Place) []Action {
 	return out
 }
 
-// protectedConfig is the generated per-agent configuration, relative to the
-// agent's home. Written 0600 with resolved credentials; never served.
+// protectedConfig is the generated per-agent configuration, relative to an
+// agent root or run output directory. Never serve these files.
 var protectedConfig = map[string]bool{
 	".mcp.json":             true,
 	".cursor/mcp.json":      true,
@@ -418,8 +420,7 @@ var protectedConfig = map[string]bool{
 	".gemini/oauth_creds.json": true,
 }
 
-// ProtectedConfigPaths lists the generated per-agent files, relative to an
-// agent's home, sorted.
+// ProtectedConfigPaths lists the generated per-agent files, sorted by name.
 func ProtectedConfigPaths() []string {
 	out := make([]string, 0, len(protectedConfig))
 	for p := range protectedConfig {
@@ -429,9 +430,24 @@ func ProtectedConfigPaths() []string {
 	return out
 }
 
-// IsProtectedConfig reports whether rel (relative to an agent's home) is
-// generated configuration.
-func IsProtectedConfig(rel string) bool { return protectedConfig[rel] }
+// IsProtectedConfig reports whether an agent-relative path is generated
+// configuration. Exact matching keeps user documents in subfolders readable.
+func IsProtectedConfig(rel string) bool {
+	return protectedConfig[configRelativePath(rel)]
+}
+
+// A run root can contain the same generated names as the legacy agent root.
+func configRelativePath(rel string) string {
+	segment, rest, ok := strings.Cut(rel, "/")
+	if !ok || !strings.EqualFold(segment, safepath.CrewRunOutputSegment) {
+		return rel
+	}
+	run, name, _ := strings.Cut(rest, "/")
+	if run == "" {
+		return rel
+	}
+	return name
+}
 
 // Classify returns the place of a storage key of crewID:
 //
@@ -479,7 +495,7 @@ func Classify(crewID, storageKey string) Place {
 		return Place{Kind: Outside}
 	}
 	rel := strings.Join(seg[1:], "/")
-	if protectedConfig[rel] {
+	if IsProtectedConfig(rel) {
 		return Place{Kind: Protected, Agent: slug}
 	}
 	switch {
@@ -489,7 +505,7 @@ func Classify(crewID, storageKey string) Place {
 			pl.Chat = seg[2]
 		}
 		return pl
-	case strings.EqualFold(seg[1], "runs"):
+	case strings.EqualFold(seg[1], safepath.CrewRunOutputSegment):
 		pl := Place{Kind: Runs, Agent: slug, Root: len(seg) == 2}
 		if len(seg) >= 3 {
 			pl.Run = seg[2]
@@ -549,9 +565,9 @@ func EnclosesGuarded(crewID, key string) bool {
 		return true
 	}
 	if rel, ok := homeRel(crewID, key); ok {
-		lower := strings.ToLower(rel)
+		lower := strings.ToLower(configRelativePath(rel))
 		for dir := range guardedDirs {
-			if lower == dir || strings.HasPrefix(dir, lower+"/") {
+			if lower == "" || lower == dir || strings.HasPrefix(dir, lower+"/") {
 				return true
 			}
 		}
@@ -562,14 +578,13 @@ func EnclosesGuarded(crewID, key string) bool {
 // LandsInGuarded reports whether key, as the place an item is moved, copied
 // or restored to, is or lies inside a folder that holds generated
 // configuration, so a folder can't be renamed into one. Saving a single
-// non-generated file there stays allowed: the agents' CLIs read their
-// configuration from the run home, not from the output folder.
+// non-generated file there stays allowed.
 func LandsInGuarded(crewID, key string) bool {
 	rel, ok := homeRel(crewID, key)
 	if !ok {
 		return false
 	}
-	lower := strings.ToLower(rel)
+	lower := strings.ToLower(configRelativePath(rel))
 	for dir := range guardedDirs {
 		if lower == dir || strings.HasPrefix(lower, dir+"/") {
 			return true

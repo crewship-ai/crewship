@@ -1,11 +1,14 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
+
+	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
 // Root handles relative links itself. A link using an absolute in-tree
@@ -35,15 +38,22 @@ func statCrewFile(root *os.Root, tree, name string) (fs.FileInfo, error) {
 	return root.Stat(alias)
 }
 
-func readCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
-	file, err := root.OpenFile(name, os.O_RDONLY|crewFileNonblock, 0)
-	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		var alias string
-		alias, err = resolveCrewFileAlias(tree, name)
-		if err == nil {
-			file, err = root.OpenFile(alias, os.O_RDONLY|crewFileNonblock, 0)
-		}
+func openCrewFile(root *os.Root, tree, name string, flags int) (*os.File, error) {
+	file, err := root.OpenFile(name, flags, 0)
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
+		return file, err
 	}
+	alias, err := resolveCrewFileAlias(tree, name)
+	if err != nil {
+		return nil, err
+	}
+	return root.OpenFile(alias, flags, 0)
+}
+
+var errProtectedCrewFile = errors.New("protected crew file")
+
+func readCrewFile(root *os.Root, tree, name string, protected []string, out io.Writer) int {
+	file, err := openCrewFile(root, tree, name, os.O_RDONLY|crewFileNonblock)
 	if errors.Is(err, fs.ErrNotExist) {
 		return 4
 	}
@@ -56,43 +66,40 @@ func readCrewFile(root *os.Root, tree, name string, protected []string, out io.W
 		return 4
 	}
 	if len(protected) > 0 {
-		dir, err := root.Open(".")
-		if err != nil {
-			return 3
+		ctx, cancel := context.WithTimeout(context.Background(), safepath.CrewConfigScanTimeout)
+		defer cancel()
+		open := func(name string) (*os.File, error) {
+			dir, err := safepath.OpenCrewConfigDirectory(root, name)
+			if err == nil || errors.Is(err, fs.ErrNotExist) {
+				return dir, err
+			}
+			alias, err := resolveCrewFileAlias(tree, name)
+			if err != nil {
+				return nil, err
+			}
+			return safepath.OpenCrewConfigDirectory(root, alias)
 		}
-		agents, err := dir.ReadDir(-1)
-		dir.Close()
-		if err != nil {
-			return 3
-		}
-		for _, agent := range agents {
-			if !agent.IsDir() {
-				if agent.Type()&os.ModeSymlink == 0 {
-					continue
-				}
-				target, err := statCrewFile(root, tree, agent.Name())
+		stat := func(name string) (fs.FileInfo, error) { return statCrewFile(root, tree, name) }
+		err := safepath.VisitCrewConfigDirs(ctx, open, stat, func(dir string) error {
+			for _, name := range protected {
+				candidate, err := stat(filepath.Join(dir, name))
 				if errors.Is(err, fs.ErrNotExist) {
 					continue
 				}
 				if err != nil {
-					return 3
-				}
-				if !target.IsDir() {
-					continue
-				}
-			}
-			for _, name := range protected {
-				candidate, err := statCrewFile(root, tree, filepath.Join(agent.Name(), name))
-				if err != nil {
-					if !errors.Is(err, fs.ErrNotExist) {
-						return 3
-					}
-					continue
+					return err
 				}
 				if os.SameFile(info, candidate) {
-					return 5
+					return errProtectedCrewFile
 				}
 			}
+			return nil
+		})
+		if errors.Is(err, errProtectedCrewFile) {
+			return 5
+		}
+		if err != nil {
+			return 3
 		}
 	}
 	if _, err := io.Copy(out, file); err != nil {

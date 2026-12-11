@@ -14,10 +14,10 @@ func TestReadCrewFile(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer root.Close()
-	if err := os.Mkdir(filepath.Join(dir, "agent"), 0o755); err != nil {
+	if err := os.MkdirAll(filepath.Join(dir, "agent", "runs", "run-fixture", "docs"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	for name, data := range map[string]string{"agent/report.md": "report", "agent/config.json": "placeholder"} {
+	for name, data := range map[string]string{"agent/report.md": "report", "agent/config.json": "placeholder", "agent/runs/run-fixture/config.json": "fixture", "agent/runs/run-fixture/docs/config.json": "report"} {
 		if err := os.WriteFile(filepath.Join(dir, name), []byte(data), 0o600); err != nil {
 			t.Fatal(err)
 		}
@@ -34,6 +34,9 @@ func TestReadCrewFile(t *testing.T) {
 	if err := os.Link(filepath.Join(dir, "agent", "config.json"), filepath.Join(dir, "agent", "shared-inode.json")); err != nil {
 		t.Fatal(err)
 	}
+	if err := os.Symlink("runs/run-fixture/config.json", filepath.Join(dir, "agent/run-alias.json")); err != nil {
+		t.Fatal(err)
+	}
 	for _, tc := range []struct {
 		name, body string
 		code       int
@@ -42,6 +45,9 @@ func TestReadCrewFile(t *testing.T) {
 		{name: "agent/latest.md", body: "report"},
 		{name: "agent/absolute.md", body: "report"},
 		{name: "agent/config.json", code: 5},
+		{name: "agent/runs/run-fixture/config.json", code: 5},
+		{name: "agent/run-alias.json", code: 5},
+		{name: "agent/runs/run-fixture/docs/config.json", body: "report"},
 		{name: "agent-alias/config.json", code: 5},
 		{name: "agent/shared-inode.json", code: 5},
 		{name: "agent/missing.md", code: 4},
