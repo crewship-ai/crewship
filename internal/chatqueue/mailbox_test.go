@@ -302,3 +302,49 @@ func TestStore_RestartPausesMailboxItemThatWonItsAgent(t *testing.T) {
 		t.Fatalf("mailbox after restart lists %v, want nothing to wake", agents)
 	}
 }
+
+// Concurrent first sends of one client id race to the insert: exactly one
+// creates the item, the others find it (the unique-index fallback), and no
+// caller sees a raw constraint error.
+func TestStore_EnqueueClientMessageIDConcurrentFirstSend(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	req := NewItem{ChatID: "chat", UserID: "alice", Content: "hello", ClientMessageID: "c-race"}
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	var created atomic.Int32
+	ids := make(chan string, 8)
+	for range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			it, existed, err := s.EnqueueItem(ctx, req)
+			if err != nil {
+				t.Errorf("concurrent first send: %v", err)
+				return
+			}
+			if !existed {
+				created.Add(1)
+			}
+			ids <- it.ID
+		}()
+	}
+	close(start)
+	wg.Wait()
+	close(ids)
+	var first string
+	for id := range ids {
+		if first == "" {
+			first = id
+		} else if id != first {
+			t.Fatalf("two items for one client id: %s and %s", first, id)
+		}
+	}
+	if created.Load() != 1 {
+		t.Fatalf("%d sends created the item, want 1", created.Load())
+	}
+	if items, _ := s.List(ctx, "chat"); len(items) != 1 {
+		t.Fatalf("queue: %+v, want one item", items)
+	}
+}
