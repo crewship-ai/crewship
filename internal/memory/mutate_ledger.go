@@ -125,8 +125,9 @@ type intentRow struct {
 // commits one intent row. Recovery reads that durable blob again and
 // finishes the rename without needing the original caller.
 //
-// The transaction is opened after the blob is on disk and closed before the
-// canonical write starts, so no SQLite write lock is ever held across an fsync
+// The transaction is opened after the blob is on disk, confirms that the orphan
+// sweep has not removed it since, and is closed before the canonical write
+// starts, so no SQLite write lock is ever held across an fsync
 // of the memory file.
 //
 // expected is the anchor the caller read under the lock (nil = none). The
@@ -140,6 +141,9 @@ func writeIntent(ctx context.Context, db *sql.DB, req MutateRequest, expected *r
 	blobPath := blobPathFor(req.BlobRoot, row.targetSHA)
 	if _, err := writeBlobIfMissing(blobPath, row.target); err != nil {
 		return "", fmt.Errorf("park intent blob: %w", err)
+	}
+	if afterBlobParked != nil {
+		afterBlobParked()
 	}
 
 	id, err := newMutationID()
@@ -169,7 +173,9 @@ func writeIntent(ctx context.Context, db *sql.DB, req MutateRequest, expected *r
 		blobPath, string(removalsJSON), boolInt(row.verified), boolInt(row.adopted), boolInt(row.normalized),
 		boolInt(row.override), mutationStateIntent, string(resultJSON), nowStamp(),
 	}, append(anchorArgs, ownerArgs...)...)
-	inserted, err := db.ExecContext(ctx, `
+	var n int64
+	_, err = insertBlobReference(ctx, db, blobPath, row.target, func(tx *sql.Tx) error {
+		inserted, err := tx.ExecContext(ctx, `
 		INSERT INTO memory_mutations (
 			id, workspace_id, path, canonical_path, scope, tier,
 			operation_id, request_sha256, op,
@@ -179,12 +185,15 @@ func writeIntent(ctx context.Context, db *sql.DB, req MutateRequest, expected *r
 			override_drift, state, result_json, recorded_at
 		) SELECT ?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?
 		   WHERE `+anchorCond+` AND `+ownerCond, args...)
-	if err == nil {
-		var n int64
-		if n, err = inserted.RowsAffected(); err == nil && n == 0 {
-			return "", fmt.Errorf("%w: %s changed hands or its revision anchor moved since this write read it (agent deleted or slug released?); nothing was written",
-				ErrMemoryConflict, req.AuditPath)
+		if err != nil {
+			return err
 		}
+		n, err = inserted.RowsAffected()
+		return err
+	})
+	if err == nil && n == 0 {
+		return "", fmt.Errorf("%w: %s changed hands or its revision anchor moved since this write read it (agent deleted or slug released?); nothing was written",
+			ErrMemoryConflict, req.AuditPath)
 	}
 	if err != nil {
 		// The partial unique index idx_memory_mutations_pending is what makes

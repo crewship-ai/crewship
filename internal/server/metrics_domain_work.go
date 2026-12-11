@@ -669,9 +669,8 @@ func (s *Server) collectMemoryMutationMetrics(ctx context.Context, b *strings.Bu
 // it turns "why did one agent's write take 30ms" into a question with a
 // visible answer.
 //
-// A checkpoint COUNTER — how many ran, how many were busy, how long they took
-// — is not here: that lives in internal/database's checkpoint loop, and
-// instrumenting it is a change to that package.
+// How many checkpoints ran, how many were busy and how long they took is
+// collectDatabaseMetrics' part.
 func (s *Server) collectWALMetrics(ctx context.Context, b *strings.Builder, hostname string) {
 	var walBytes, autoCheckpoint float64
 	if s.db != nil {

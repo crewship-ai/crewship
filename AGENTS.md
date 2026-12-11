@@ -206,7 +206,7 @@ and [`docs/guides/migrations.mdx`](docs/guides/migrations.mdx).
 
 ## NEVER DO
 
-Five of these are checked, not promised — `go run ./scripts/agents-invariants`,
+Six of these are checked, not promised — `go run ./scripts/agents-invariants`,
 which the `Shell` CI job runs. They are marked. The rest are about what a person
 does and cannot be, so they are prose and say so.
 
@@ -216,6 +216,7 @@ does and cannot be, so they are prose and say so.
 - Never use `"sqlite3"` as the driver name — `modernc.org/sqlite` registers `"sqlite"`.
 - Never use `npm`/`yarn` — `pnpm` only (a stray lockfile is the evidence).
 - Never change sidecar UID (1002) or agent UID (1001) — it's a security boundary.
+- Never track SQLite database content, including renamed snapshots. The invariant checks the staged blob header.
 - Never track root assistant instructions (`CLAUDE.md`, `CODEX.md`, `GEMINI.md`),
   workspaces (`.claude/`, `.codex/`, `.cursor/`),
   `.github/copilot-instructions.md`, private-context aliases, internal mockups

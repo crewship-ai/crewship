@@ -86,6 +86,8 @@ jobs:
       - name: Build independent immutable candidate
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: context
           platforms: linux/amd64
@@ -154,6 +156,5 @@ jobs:
           name: text-worker-candidate-${{ github.sha }}
           path: |
             text-worker-candidate.json
-            ${{ runner.temp }}/text-worker-tests.jsonl
           if-no-files-found: error
           retention-days: 30

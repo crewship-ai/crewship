@@ -51,7 +51,10 @@ func CanReadVerifiedEscalationJournal(ctx context.Context, db escalationQueryer,
 	return allowed, err
 }
 
-const VerifiedTextInboxReadSQL = `NOT EXISTS(SELECT 1 FROM journal_entries marker WHERE inbox_items.kind='escalation' AND marker.workspace_id=inbox_items.workspace_id AND json_valid(marker.refs) AND json_extract(marker.refs,'$.escalation_id')=inbox_items.source_id AND ` + verifiedTextMarkerSQL + ` AND NOT EXISTS(SELECT 1 FROM escalations source WHERE source.workspace_id=marker.workspace_id AND source.id=inbox_items.source_id)) AND NOT EXISTS (SELECT 1 FROM escalations e WHERE inbox_items.kind='escalation' AND e.id=inbox_items.source_id AND e.workspace_id=inbox_items.workspace_id AND ` + VerifiedTextSourceSQL + ` AND NOT (` + VerifiedTextReadSQL + `))`
+// VerifiedTextInboxReadSQL is the same fence over inbox_items. The CAST spells
+// out the conversion SQLite applies when it compares a JSON value with the TEXT
+// column source_id; idx_journal_question_marker_text is matched only by it.
+const VerifiedTextInboxReadSQL = `NOT EXISTS(SELECT 1 FROM journal_entries marker WHERE inbox_items.kind='escalation' AND marker.workspace_id=inbox_items.workspace_id AND json_valid(marker.refs) AND CAST(json_extract(marker.refs,'$.escalation_id') AS TEXT)=inbox_items.source_id AND ` + verifiedTextMarkerSQL + ` AND NOT EXISTS(SELECT 1 FROM escalations source WHERE source.workspace_id=marker.workspace_id AND source.id=inbox_items.source_id)) AND NOT EXISTS (SELECT 1 FROM escalations e WHERE inbox_items.kind='escalation' AND e.id=inbox_items.source_id AND e.workspace_id=inbox_items.workspace_id AND ` + VerifiedTextSourceSQL + ` AND NOT (` + VerifiedTextReadSQL + `))`
 
 func CanReadVerifiedEscalationInbox(ctx context.Context, db escalationQueryer, workspaceID, inboxID, userID string) (bool, error) {
 	var allowed bool

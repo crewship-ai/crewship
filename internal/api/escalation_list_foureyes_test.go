@@ -273,10 +273,11 @@ func TestListEscalations_FourEyesMatchesResolve(t *testing.T) {
 			// credential_id points at a row that isn't there. The list's LEFT
 			// JOIN yields NULL; resolve's lookup yields sql.ErrNoRows, which it
 			// deliberately does NOT treat as the fail-closed case (only an
-			// unreadable row is). Both must land on "no tier forces it".
+			// unreadable row is). Both must land on "no tier forces it"; resolve
+			// then answers 409, because there is no credential to activate.
 			name:    "dangling credential_id, toggle off: neither side invents a tier",
 			escType: "CREDENTIAL", credID: "fe2-ghost", ownedAgent: true,
-			wantStatus: http.StatusOK,
+			wantStatus: http.StatusConflict,
 		},
 		{
 			// The rule compares the approver against the agent's recorded owner.

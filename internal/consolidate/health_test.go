@@ -3,7 +3,9 @@ package consolidate
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"testing"
+	"time"
 
 	_ "modernc.org/sqlite"
 )
@@ -20,11 +22,11 @@ func TestComputeHealthOnSeed(t *testing.T) {
 	_, err := db.Exec(`
 		INSERT INTO journal_entries (id, workspace_id, ts, entry_type, severity, priority, actor_type, actor_id, summary, payload, refs)
 		VALUES
-		  ('e1', ?, datetime('now','-1 hour'), 'peer.escalation', 'warn', 'normal', 'agent', 'a', 's', '{}', '{}'),
-		  ('e2', ?, datetime('now','-2 hours'), 'summary.generated', 'info', 'normal', 'system', 's', 's', '{}', '{}'),
-		  ('e3', ?, datetime('now','-3 hours'), 'approval.denied', 'notice', 'normal', 'user', 'u', 's', '{}', '{}'),
-		  ('e4', ?, datetime('now','-5 days'), 'peer.escalation', 'warn', 'normal', 'agent', 'a', 's', '{}', '{}'),
-		  ('e5', ?, datetime('now','-6 days'), 'summary.generated', 'info', 'normal', 'system', 's', 's', '{}', '{}')`,
+		  ('e1', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now','-1 hour'), 'peer.escalation', 'warn', 'normal', 'agent', 'a', 's', '{}', '{}'),
+		  ('e2', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now','-2 hours'), 'summary.generated', 'info', 'normal', 'system', 's', 's', '{}', '{}'),
+		  ('e3', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now','-3 hours'), 'approval.denied', 'notice', 'normal', 'user', 'u', 's', '{}', '{}'),
+		  ('e4', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now','-5 days'), 'peer.escalation', 'warn', 'normal', 'agent', 'a', 's', '{}', '{}'),
+		  ('e5', ?, strftime('%Y-%m-%dT%H:%M:%fZ','now','-6 days'), 'summary.generated', 'info', 'normal', 'system', 's', 's', '{}', '{}')`,
 		ws, ws, ws, ws, ws)
 	if err != nil {
 		t.Fatal(err)
@@ -65,6 +67,37 @@ func TestComputeHealthOnSeed(t *testing.T) {
 	// embeddings.
 	if s.Coherence == 0 {
 		t.Errorf("coherence expected > 0 given seeded edges, got %.2f", s.Coherence)
+	}
+}
+
+// Each pair sits a minute either side of a window's edge, in the layout the
+// journal writes.
+func TestComputeHealth_WindowsEndWhereTheySay(t *testing.T) {
+	db := openHealthTestDB(t)
+	defer db.Close()
+	now := time.Now().UTC()
+	for i, age := range []time.Duration{24 * time.Hour, 7 * 24 * time.Hour, 30 * 24 * time.Hour} {
+		for side, ts := range map[string]time.Time{"in": now.Add(-age + time.Minute), "out": now.Add(-age - time.Minute)} {
+			id := fmt.Sprintf("%s-%d", side, i)
+			if _, err := db.Exec(`INSERT INTO journal_entries (id, workspace_id, ts, entry_type) VALUES (?, 'ws', ?, ?)`,
+				id, ts.Format("2006-01-02T15:04:05.000Z"), id); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	s, err := ComputeHealth(t.Context(), db, "ws", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	// in-0 | in-0, out-0, in-1 | those plus out-1 and in-2
+	if got := s.Details["freshness_recent_24h"]; got != 1.0 {
+		t.Errorf("entries in the last 24 hours = %v, want 1", got)
+	}
+	if got := s.Details["freshness_baseline_daily"]; got != 3.0/7.0 {
+		t.Errorf("daily baseline = %v, want 3/7", got)
+	}
+	if got := s.Details["coverage_distinct_types"]; got != 5.0 {
+		t.Errorf("types in the last 30 days = %v, want 5", got)
 	}
 }
 

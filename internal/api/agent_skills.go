@@ -65,8 +65,6 @@ func (h *AgentHandler) ListSkills(w http.ResponseWriter, r *http.Request) {
 	defer rows.Close()
 
 	var result []agentSkillResponse
-	var has map[string]bool
-	hasLoaded := false
 	for rows.Next() {
 		var s agentSkillResponse
 		var enabled int
@@ -81,23 +79,32 @@ func (h *AgentHandler) ListSkills(w http.ResponseWriter, r *http.Request) {
 		s.Enabled = enabled == 1
 		s.Skill.NeedsCredentials = decodeCredentialRequirements(credReqs)
 		s.MissingCredentials = []string{}
-		if len(s.Skill.NeedsCredentials) > 0 {
-			if !hasLoaded {
-				var lerr error
-				if has, lerr = deliveredEnvVars(r, h.db, agentID); lerr != nil {
-					h.logger.Warn("skill credential readiness", "agent_id", agentID, "error", lerr)
-				}
-				hasLoaded = true
-			}
-			if has != nil {
-				s.MissingCredentials = missingFrom(s.Skill.NeedsCredentials, has)
-			}
-		}
 		result = append(result, s)
 	}
 	if err := rows.Err(); err != nil {
 		replyInternalError(w, h.logger, "rows iteration (agent skills)", err)
 		return
+	}
+	// Give the connection back before the credential lookup below takes one:
+	// holding both lets a pool's worth of these requests wait on each other.
+	rows.Close()
+	var has map[string]bool
+	hasLoaded := false
+	for i := range result {
+		needs := result[i].Skill.NeedsCredentials
+		if len(needs) == 0 {
+			continue
+		}
+		if !hasLoaded {
+			var lerr error
+			if has, lerr = deliveredEnvVars(r, h.db, agentID); lerr != nil {
+				h.logger.Warn("skill credential readiness", "agent_id", agentID, "error", lerr)
+			}
+			hasLoaded = true
+		}
+		if has != nil {
+			result[i].MissingCredentials = missingFrom(needs, has)
+		}
 	}
 	if result == nil {
 		result = []agentSkillResponse{}

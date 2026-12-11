@@ -651,6 +651,7 @@ export function KindActions({
           // The lifecycle cascades the inbox row to resolved via
           // ResolveBySource server-side; refresh to pick that up.
           toast.success(`Escalation ${action === "approve" ? "approved" : "rejected"}`)
+          if (res.note) toast.warning(res.note)
           await onRefresh(action === "approve" ? "approved" : "rejected")
         })
 

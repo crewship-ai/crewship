@@ -83,7 +83,7 @@ def validate_bootstrap(directory):
             or receipt.get('test') != BOOTSTRAP_TEST or receipt.get('race_gcflags') != RACE_GCFLAGS):
         raise ValueError('bootstrap receipt format or race runner differs')
     raw_metadata = bundle_file(directory, 'template-metadata.json', 64 << 10)
-    raw_events = bundle_file(directory, 'go-test.jsonl', 16 << 20)
+    raw_events = bundle_file(directory, 'execution.jsonl', 16 << 20)
     for field, raw in [('metadata_sha256', raw_metadata), ('events_sha256', raw_events)]:
         if receipt.get(field) != hashlib.sha256(raw).hexdigest():
             raise ValueError('bootstrap evidence digest differs')
@@ -123,6 +123,12 @@ def bootstrap(directory, timeout):
     if result.returncode:
         return result.returncode
     raw_events = bundle_file(directory, 'go-test.jsonl', 16 << 20)
+    # Export only terminal results. Free-form output and build diagnostics stay local.
+    events = (json.loads(line) for line in raw_events.splitlines())
+    raw_events = b''.join(
+        (json.dumps({k: event[k] for k in ('Package', 'Test', 'Action', 'Elapsed') if k in event}) + '\n').encode()
+        for event in events if event.get('Action') in ('pass', 'fail', 'skip'))
+    (directory / 'execution.jsonl').write_bytes(raw_events)
     raw_metadata = bundle_file(directory, 'template-metadata.json', 64 << 10)
     metadata = json.loads(raw_metadata)
     receipt = {'version': 1, 'package': BOOTSTRAP_PACKAGE, 'test': BOOTSTRAP_TEST,

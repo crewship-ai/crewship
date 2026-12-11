@@ -14,6 +14,9 @@ vi.mock("@/lib/api-fetch", () => ({
   apiFetch: (...args: unknown[]) => apiFetch(...args),
 }))
 
+const toastWarning = vi.fn()
+vi.mock("sonner", () => ({ toast: { warning: (...args: unknown[]) => toastWarning(...args) } }))
+
 const BASE: Escalation = {
   id: "esc1",
   type: "CREDENTIAL",
@@ -180,5 +183,13 @@ describe("EscalationResponseCard credential asks (#2376)", () => {
     const [url, init] = apiFetch.mock.calls[0] as [string, RequestInit]
     expect(url).toContain("/resolve")
     expect(JSON.parse(String(init.body))).toMatchObject({ action: "reject", resolution: "" })
+  })
+
+  it("passes on the server's note that a rejected credential stays active", async () => {
+    const { fireEvent } = await import("@testing-library/react")
+    apiFetch.mockResolvedValue({ ok: true, json: async () => ({ status: "RESOLVED", note: "It was not removed." }) })
+    renderCard({ credential_id: "cred1", credential_status: "ACTIVE" })
+    fireEvent.click(screen.getByRole("button", { name: /reject/i }))
+    await vi.waitFor(() => expect(toastWarning).toHaveBeenCalledWith("It was not removed."))
   })
 })

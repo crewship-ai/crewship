@@ -351,17 +351,23 @@ func (h *InternalHandler) ListCredentials(w http.ResponseWriter, r *http.Request
 					c.RefreshToken = &rt
 				}
 			}
-			// Best-effort USE audit. Empty IP is fine — internal callers are
-			// the sidecar (loopback) and the IP would always be 127.0.0.1
-			// which is no signal. Debounced to one row per credential per
-			// minute so a busy sidecar doesn't flood the timeline.
-			maybeRecordSidecarUse(r.Context(), h.db, h.logger, c.ID, "", crewID)
 		}
 		result = append(result, c)
 	}
 	if err := rows.Err(); err != nil {
 		replyInternalError(w, h.logger, "rows iteration (internal credentials)", err)
 		return
+	}
+	rows.Close()
+	if includeValues {
+		// Best-effort USE audit, after the cursor gave its connection back.
+		// Empty IP is fine — internal callers are the sidecar (loopback) and
+		// the IP would always be 127.0.0.1 which is no signal. Debounced to
+		// one row per credential per minute so a busy sidecar doesn't flood
+		// the timeline.
+		for _, c := range result {
+			maybeRecordSidecarUse(r.Context(), h.db, h.logger, c.ID, "", crewID)
+		}
 	}
 	// #5045: this listing is what the crew sidecar's reaper reconciles its
 	// in-memory copy against, so a host-bound credential the crew no longer

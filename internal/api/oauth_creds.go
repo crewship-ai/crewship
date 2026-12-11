@@ -9,6 +9,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -121,6 +122,75 @@ func (h *OAuthHandler) storeOAuthTokens(ctx context.Context, credID string, resp
 	return nil
 }
 
+// oauthStateTTL is how long a stored OAuth state may be used.
+const oauthStateTTL = 15 * time.Minute
+
+var (
+	errOAuthStateExpired   = errors.New("OAuth state expired")
+	errOAuthStateTimestamp = errors.New("OAuth state timestamp is unreadable")
+)
+
+// checkOAuthStateAge refuses a state older than oauthStateTTL or one whose
+// created_at cannot be read. The column default has had two spellings:
+// datetime('now') in the original schema and an ISO 8601 strftime since.
+func checkOAuthStateAge(createdAt string, now time.Time) error {
+	t, err := time.Parse(time.RFC3339, createdAt)
+	if err != nil {
+		if t, err = time.Parse(time.DateTime, createdAt); err != nil {
+			return fmt.Errorf("%w: %v", errOAuthStateTimestamp, err)
+		}
+	}
+	if now.Sub(t) > oauthStateTTL {
+		return errOAuthStateExpired
+	}
+	return nil
+}
+
+// storedOAuthState is one consumed oauth_states row.
+type storedOAuthState struct {
+	credentialID string
+	workspaceID  string
+	redirectURI  string
+	codeVerifier string // encrypted
+	target       oauthBindTarget
+}
+
+// consumeOAuthState deletes the state and returns its row, so a state is used
+// at most once whatever happens next. It is the only reader of oauth_states
+// in a sign-in or connect flow: every caller gets the same age check. An
+// unknown or already used state is sql.ErrNoRows.
+func consumeOAuthState(ctx context.Context, db *sql.DB, state string) (storedOAuthState, error) {
+	var s storedOAuthState
+	var createdAt string
+	if err := db.QueryRowContext(ctx,
+		`DELETE FROM oauth_states WHERE state = ?
+		RETURNING credential_id, workspace_id, redirect_uri, code_verifier, created_at, mcp_origin, mcp_server_id, mcp_server_scope`, state).
+		Scan(&s.credentialID, &s.workspaceID, &s.redirectURI, &s.codeVerifier, &createdAt,
+			&s.target.origin, &s.target.serverID, &s.target.scope); err != nil {
+		return storedOAuthState{}, err
+	}
+	if err := checkOAuthStateAge(createdAt, time.Now()); err != nil {
+		return storedOAuthState{}, err
+	}
+	return s, nil
+}
+
+// replyOAuthStateError answers a consumeOAuthState failure; invalidMsg is the
+// endpoint's documented message for a state it does not accept.
+func replyOAuthStateError(w http.ResponseWriter, logger *slog.Logger, invalidMsg string, err error) {
+	switch {
+	case errors.Is(err, sql.ErrNoRows):
+		replyError(w, http.StatusBadRequest, invalidMsg)
+	case errors.Is(err, errOAuthStateExpired):
+		replyError(w, http.StatusBadRequest, "OAuth state expired")
+	case errors.Is(err, errOAuthStateTimestamp):
+		logger.Warn("OAuth state refused", "error", err)
+		replyError(w, http.StatusBadRequest, invalidMsg)
+	default:
+		replyInternalError(w, logger, "consume OAuth state", err)
+	}
+}
+
 // storeStateWithPKCE persists the OAuth state, credential context, and PKCE verifier.
 // V-14: The code_verifier is encrypted before storage for defense-in-depth.
 //
@@ -132,8 +202,13 @@ func (h *OAuthHandler) storeStateWithPKCE(ctx context.Context, state, credID, ws
 	if err != nil {
 		return fmt.Errorf("encrypt code_verifier: %w", err)
 	}
-	// V-13: Clean up expired states (older than 15 minutes)
-	h.db.ExecContext(ctx, "DELETE FROM oauth_states WHERE created_at < datetime('now', '-15 minutes')")
+	// V-13: Clean up expired states (oauthStateTTL). julianday reads both
+	// created_at spellings; a text comparison does not order them. A row it
+	// cannot read is one no flow accepts.
+	if _, err := h.db.ExecContext(ctx, `DELETE FROM oauth_states
+		WHERE julianday(created_at) IS NULL OR julianday(created_at) < julianday('now', '-15 minutes')`); err != nil {
+		h.logger.Warn("clean up expired OAuth states", "error", err)
+	}
 
 	_, err = h.db.ExecContext(ctx,
 		`INSERT INTO oauth_states (state, credential_id, workspace_id, redirect_uri, code_verifier, mcp_origin, mcp_server_id, mcp_server_scope)

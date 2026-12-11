@@ -7,9 +7,7 @@ name: Dependency drift
 # that does not import under a DOM test environment (#2235). Neither PR
 # requested it; `package.json` said `^10.70.0` on both and still did after.
 # It moved because Dependabot regenerates the whole lockfile per branch, and
-# nothing in the review path could see it: CodeRabbit is configured to ignore
-# `dependabot[bot]` AND `pnpm-lock.yaml`, the PR title names the declared
-# group only, and a 12,000-line generated file is not a thing a person reads.
+# the PR title names only the declared group.
 # CI caught it as eleven suites failing to import with every assertion inside
 # them passing, which reads like anything but a dependency problem.
 #

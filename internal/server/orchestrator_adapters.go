@@ -235,6 +235,9 @@ func (a *memoryMetricsAdapter) EntriesSinceLastMemoryUpdate(ctx context.Context,
 	// memory.updated emit would land as a +1 on its own bucket and
 	// the threshold-60 nudge would over-fire (plan-agent caught
 	// this cascade during the bundled PR design).
+	//
+	// The fallback bound is in the layout the journal stores ts in; the two
+	// are compared as text.
 	err := a.db.QueryRowContext(ctx, `
 		SELECT COUNT(*)
 		  FROM journal_entries
@@ -243,7 +246,7 @@ func (a *memoryMetricsAdapter) EntriesSinceLastMemoryUpdate(ctx context.Context,
 		   AND ts > COALESCE(
 		     (SELECT MAX(ts) FROM journal_entries
 		        WHERE workspace_id = ? AND agent_id = ? AND entry_type = 'memory.updated'),
-		     datetime('now','-30 days'))`,
+		     strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days'))`,
 		workspaceID, agentID, workspaceID, agentID).Scan(&n)
 	return n, err
 }
@@ -254,13 +257,16 @@ func (a *memoryMetricsAdapter) AgentSpendLast24h(ctx context.Context, workspaceI
 		tokens int64
 		calls  int64
 	)
+	// ts is compared as text. Ledger rows carry either three or nine
+	// fractional digits before the Z; a bound that stops after the third digit
+	// sorts before every row of its own millisecond in both.
 	err := a.db.QueryRowContext(ctx, `
 		SELECT COALESCE(SUM(cost_usd), 0),
 		       COALESCE(SUM(input_tokens + output_tokens), 0),
 		       COUNT(*)
 		  FROM cost_ledger
 		 WHERE workspace_id = ? AND agent_id = ?
-		   AND ts >= datetime('now','-24 hours')`,
+		   AND ts >= strftime('%Y-%m-%dT%H:%M:%f','now','-24 hours')`,
 		workspaceID, agentID).Scan(&usd, &tokens, &calls)
 	return usd, tokens, calls, err
 }
