@@ -880,3 +880,88 @@ func TestRunCredentialRemovals_FailedMiddlePartKeepsTheItem(t *testing.T) {
 		t.Fatalf("pending after the retry = %d, want 0", n)
 	}
 }
+
+func TestCredentialPolicyCleanupTransaction(t *testing.T) {
+	for _, policy := range []string{"revocation", "allowed_hosts"} {
+		t.Run(policy, func(t *testing.T) {
+			shortReconcileDeadline(t)
+			db, wsID, ownerID := seedHostBoundRig(t, "restricted", `["api.github.com"]`, "[]")
+			const id = "hb-cred"
+			ctr := newSwitchableCtr()
+			apply := func() *httptest.ResponseRecorder {
+				if policy == "allowed_hosts" {
+					h := NewCredentialHandler(db, newTestLogger())
+					h.SetContainer(ctr)
+					return hostsPut(t, h, ownerID, wsID, AuthKindSession, nil, "", `{"allowed_hosts":["other.example.test"]}`, nil)
+				}
+				h := NewInternalHandler(db, "tok", newTestLogger())
+				h.SetContainer(ctr)
+				req := httptest.NewRequest("PATCH", "/api/v1/internal/credentials/"+id, strings.NewReader(`{"status":"REVOKED"}`))
+				req.SetPathValue("credentialId", id)
+				rr := httptest.NewRecorder()
+				h.UpdateCredentialStatus(rr, req)
+				return rr
+			}
+			readPolicy := func() (string, string) {
+				var status, hosts string
+				if err := db.QueryRow("SELECT status,allowed_hosts FROM credentials WHERE id=?", id).Scan(&status, &hosts); err != nil {
+					t.Fatal(err)
+				}
+				return status, hosts
+			}
+			status, hosts := readPolicy()
+			execOrFatal(t, db, `CREATE TRIGGER reject_cleanup BEFORE INSERT ON credential_file_cleanups BEGIN SELECT RAISE(ABORT,'test failure'); END`)
+			if rr := apply(); rr.Code != http.StatusInternalServerError {
+				t.Fatalf("queue failure: %d %s", rr.Code, rr.Body.String())
+			}
+			if gotStatus, gotHosts := readPolicy(); gotStatus != status || gotHosts != hosts {
+				t.Fatalf("policy changed after rollback: %s %s", gotStatus, gotHosts)
+			}
+			execOrFatal(t, db, "DROP TRIGGER reject_cleanup")
+
+			release, err := orchestrator.HoldCredentialDelivery(t.Context(), []string{id})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(release)
+			rr := apply()
+			if policy == "revocation" {
+				wantUnfinished(t, rr)
+			} else {
+				var response allowedHostsResponse
+				if rr.Code != http.StatusOK || json.Unmarshal(rr.Body.Bytes(), &response) != nil || response.FilesRemoved == nil || *response.FilesRemoved {
+					t.Fatalf("lock timeout: %d %s", rr.Code, rr.Body.String())
+				}
+			}
+			gotStatus, gotHosts := readPolicy()
+			if (policy == "revocation" && gotStatus != "REVOKED") || (policy == "allowed_hosts" && gotHosts != `["other.example.test"]`) {
+				t.Fatalf("missing committed policy: %s %s", gotStatus, gotHosts)
+			}
+			if ctr.execCount() != 0 || pendingCleanups(t, db, id) != 1 {
+				t.Fatal("expected queued cleanup while delivery holds the lock")
+			}
+			release()
+			var path string
+			if err := db.QueryRow(`SELECT file FROM pragma_database_list WHERE name='main'`).Scan(&path); err != nil {
+				t.Fatal(err)
+			}
+			if err := db.Close(); err != nil {
+				t.Fatal(err)
+			}
+			reopened, err := sql.Open("sqlite", path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer reopened.Close()
+			gate := CrewCredentialRemovalGate(reopened, ctr, newTestLogger())
+			for range 2 {
+				if err := gate(t.Context(), "hb-crew", "restarted-container"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if pendingCleanups(t, reopened, id) != 0 || ctr.execCount() != 1 {
+				t.Fatal("restart did not complete the removal exactly once")
+			}
+		})
+	}
+}

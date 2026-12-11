@@ -37,7 +37,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/crewship-ai/crewship/internal/codexauth"
-	"github.com/crewship-ai/crewship/internal/credhostgate"
+
 	"github.com/crewship-ai/crewship/internal/credname"
 	"github.com/crewship-ai/crewship/internal/geminiauth"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -248,60 +248,19 @@ func afterInFlightDeliveries(ctx context.Context, credentialID string, remove fu
 	return remove(rctx)
 }
 
-// reconcileRevokedCredentialFiles removes a revoked credential's files from
-// every running container that has them: a sidecar-observed REVOKED must remove
-// files just like an operator delete. It needs the credential's links to be in
-// place; the DELETE handler, which erases them, lists the files first instead.
-// workspaceID may be empty (the internal caller doesn't always send it); it is
-// then resolved from the credential row. See runCredentialRemovals for what
-// the result means.
-func reconcileRevokedCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string) (credentialRemovalReport, error) {
-	return reconcileCredentialFiles(ctx, db, logger, ctr, credentialID, workspaceID, nil)
-}
-
-// reconcileHostBoundCredential applies a changed approved-hosts list to running
-// containers (#5045): the credential's /secrets files are removed from every
-// crew the credential is no longer deliverable to, and left in place for crews
-// whose boundary still satisfies the list. A check that cannot be answered
-// removes the file (fail closed).
-func (h *CredentialHandler) reconcileHostBoundCredential(ctx context.Context, credentialID, workspaceID string) (credentialRemovalReport, error) {
-	return reconcileCredentialFiles(ctx, h.db, h.logger, h.container, credentialID, workspaceID, func(crewID string) bool {
-		w, err := credhostgate.WithholdsForCrew(ctx, h.db, crewID, []string{credentialID})
-		return err == nil && len(w) == 0
-	})
-}
-
-// reconcileCredentialFiles is the shared core: it records a removal for every
-// crew holding the credential (keepCrew, when non-nil, names crews whose copy
-// must stay), then runs every removal recorded for the credential, including
-// ones an earlier attempt left unfinished.
-func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string, keepCrew func(crewID string) bool) (credentialRemovalReport, error) {
-	if ctr == nil {
-		return credentialRemovalReport{}, nil
-	}
+// recordPolicyRemovals takes the snapshot in the transaction changing the policy.
+// An incomplete snapshot must roll back the change so it can be retried.
+func recordPolicyRemovals(ctx context.Context, tx *sql.Tx, credentialID, workspaceID string, keepCrew func(string) bool) error {
 	if workspaceID == "" {
-		if err := db.QueryRowContext(ctx,
-			`SELECT workspace_id FROM credentials WHERE id = ?`, credentialID).Scan(&workspaceID); err != nil {
-			logger.Warn("revoke reconcile: resolve workspace", "credential_id", credentialID, "error", err)
-			return credentialRemovalReport{}, fmt.Errorf("%w: resolve workspace: %v", errCredCleanupUnfinished, err)
+		if err := tx.QueryRowContext(ctx, `SELECT workspace_id FROM credentials WHERE id = ?`, credentialID).Scan(&workspaceID); err != nil {
+			return err
 		}
 	}
-	files, listErr := listCredentialFiles(ctx, db, credentialID, workspaceID)
-	if listErr != nil {
-		// An incomplete removal must be loud: it is the difference between "the
-		// secret is gone from the container" and "the operator believes it is".
-		// What was listed is still removed; a partial revoke beats none.
-		logger.Warn("revoke reconcile: list files — some may survive in running containers",
-			"credential_id", credentialID, "error", listErr)
+	files, err := listCredentialFiles(ctx, tx, credentialID, workspaceID)
+	if err != nil {
+		return err
 	}
-	if err := recordCredentialRemovals(ctx, db, ctr, workspaceID, files, keepCrew); err != nil {
-		return credentialRemovalReport{}, fmt.Errorf("%w: record removal: %v", errCredCleanupUnfinished, err)
-	}
-	report, err := runCredentialRemovals(ctx, db, logger, ctr, credentialID)
-	if listErr != nil && err == nil {
-		err = fmt.Errorf("%w: list files: %v", errCredCleanupUnfinished, listErr)
-	}
-	return report, err
+	return recordCredentialRemovals(ctx, tx, nil, workspaceID, files, keepCrew)
 }
 
 // credentialFiles is everything needed to remove a credential's files from
@@ -503,7 +462,10 @@ func planCrewRemovals(logger *slog.Logger, ctr provider.ContainerProvider, files
 		}
 		cr := byCrew[t.crewID]
 		if cr == nil {
-			cr = &crewRemoval{crewID: t.crewID, container: ctr.CrewContainerName(t.crewID, t.crewSlug)}
+			cr = &crewRemoval{crewID: t.crewID}
+			if ctr != nil {
+				cr.container = ctr.CrewContainerName(t.crewID, t.crewSlug)
+			}
 			byCrew[t.crewID] = cr
 			out = append(out, cr)
 		}
@@ -663,12 +625,12 @@ func dropRecordedItems(ctx context.Context, db *sql.DB, ids []string) error {
 // provably run to exit 0; its row is kept for a retry.
 func runCredentialRemovals(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID string) (credentialRemovalReport, error) {
 	var report credentialRemovalReport
-	if ctr == nil {
-		return report, nil
-	}
 	recorded, err := loadRecordedRemovals(ctx, db, "credential_id = ?", credentialID)
 	if err != nil {
 		return report, fmt.Errorf("%w: read recorded removals: %v", errCredCleanupUnfinished, err)
+	}
+	if ctr == nil && len(recorded) != 0 {
+		return report, fmt.Errorf("%w: container provider unavailable", errCredCleanupUnfinished)
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex

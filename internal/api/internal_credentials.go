@@ -539,6 +539,12 @@ func (h *InternalHandler) UpdateCredentialStatus(w http.ResponseWriter, r *http.
 		}
 	}
 
+	if body.Status == "REVOKED" {
+		if err := recordPolicyRemovals(r.Context(), tx, credID, workspaceID, nil); err != nil {
+			replyInternalError(w, h.logger, "record credential removals", err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		replyError(w, http.StatusInternalServerError, "Internal server error")
 		return
@@ -555,7 +561,7 @@ func (h *InternalHandler) UpdateCredentialStatus(w http.ResponseWriter, r *http.
 	// place, so the list of files is read afresh).
 	if body.Status == "REVOKED" {
 		err := afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) error {
-			_, err := reconcileRevokedCredentialFiles(rctx, h.db, h.logger, h.container, credID, workspaceID)
+			_, err := runCredentialRemovals(rctx, h.db, h.logger, h.container, credID)
 			return err
 		})
 		if err != nil {

@@ -135,8 +135,16 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// The write and its audit row commit together: a change a person made is
+	// never missing from the timeline, and an unrecordable change is refused.
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "allowed hosts: begin", err)
+		return
+	}
+	defer tx.Rollback()
 	var prevRaw string
-	err = h.db.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`SELECT COALESCE(allowed_hosts, '[]') FROM credentials WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
 		credID, workspaceID).Scan(&prevRaw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -152,17 +160,9 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 	enc, _ := json.Marshal(hosts)
 	// An unreadable list was fail-closed, so replacing it is always a change.
 	changed := prevErr != nil || !equalHostLists(prev, hosts)
-	// The write and its audit row commit together: a change a person made is
-	// never missing from the timeline, and an unrecordable change is refused.
-	tx, err := h.db.BeginTx(ctx, nil)
-	if err != nil {
-		replyInternalError(w, h.logger, "allowed hosts: begin", err)
-		return
-	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE credentials SET allowed_hosts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`,
 		string(enc), time.Now().UTC().Format(time.RFC3339), credID, workspaceID); err != nil {
-		_ = tx.Rollback()
 		replyInternalError(w, h.logger, "allowed hosts: write", err)
 		return
 	}
@@ -181,10 +181,17 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 			"changed_by":    callerID,
 			"auth_kind":     AuthKindFromContext(ctx),
 		}); recErr != nil {
-			_ = tx.Rollback()
 			replyInternalError(w, h.logger, "allowed hosts: audit", recErr)
 			return
 		}
+	}
+	keepCrew := func(crewID string) bool {
+		withheld, err := credhostgate.WithholdsForCrew(ctx, tx, crewID, []string{credID})
+		return err == nil && len(withheld) == 0
+	}
+	if err := recordPolicyRemovals(ctx, tx, credID, workspaceID, keepCrew); err != nil {
+		replyInternalError(w, h.logger, "allowed hosts: record removals", err)
+		return
 	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "allowed hosts: commit", err)
@@ -203,7 +210,7 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 	// saved either way; the response says whether the removal is shown to be
 	// complete for running containers.
 	err = afterInFlightDeliveries(ctx, credID, func(rctx context.Context) error {
-		_, err := h.reconcileHostBoundCredential(rctx, credID, workspaceID)
+		_, err := runCredentialRemovals(rctx, h.db, h.logger, h.container, credID)
 		return err
 	})
 	if err != nil {
