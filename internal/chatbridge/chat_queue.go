@@ -136,8 +136,26 @@ func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 	if b.queue == nil {
 		return nil
 	}
-	// No send that was being admitted survives the restart, and none of
-	// them saved or queued anything: their client message ids are free.
+	// Reconcile the durable transcript before releasing an unacknowledged
+	// direct send. A crash may have happened on either side of the append.
+	prepared, err := b.queue.PreparedDirectSends(ctx)
+	if err != nil {
+		return err
+	}
+	for _, send := range prepared {
+		messages, err := b.convStore.ReadTranscript(ctx, send.ChatID)
+		if err != nil {
+			return err
+		}
+		for _, message := range messages {
+			if message.ID == send.MessageID && message.Role == conversation.RoleUser {
+				if err := b.acceptDirectSend(ctx, send.Reservation, send.MessageID); err != nil {
+					return err
+				}
+				break
+			}
+		}
+	}
 	if err := b.queue.ReleasePendingSends(ctx); err != nil {
 		return err
 	}

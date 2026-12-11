@@ -978,24 +978,19 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// message, whatever happens to its run afterwards.
 	sendAccepted := false
 	persistUserMsg := func() error {
-		// Safe retry: the send is accepted under its client message id
-		// before its human turn is saved, so a crash in between answers a
-		// retry as already accepted rather than running it twice.
 		accepting := msgOpt.SendReservation != "" && !sendAccepted
 		if accepting {
-			if err := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
-				return fmt.Errorf("record send acceptance: %w", err)
+			if err := b.queue.PrepareDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
+				return fmt.Errorf("prepare send acceptance: %w", err)
 			}
 		}
 		err := persistUserMsgOnce()
-		if accepting {
-			if err != nil && !errors.Is(err, ErrArtifactConsentStale) {
-				// Nothing was saved; the release at the end frees the id.
-				b.unacceptDirectSend(msgOpt.SendReservation)
-			} else {
-				sendAccepted = true
-				b.settleSendWait(msgOpt.SendReservation)
+		if accepting && (err == nil || errors.Is(err, ErrArtifactConsentStale)) {
+			if acceptErr := b.acceptDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); acceptErr != nil {
+				return fmt.Errorf("record send acceptance: %w", acceptErr)
 			}
+			sendAccepted = true
+			b.settleSendWait(msgOpt.SendReservation)
 		}
 		if err == nil && msgOpt.QueuedItemID != "" {
 			b.dequeueSaved(chatID, msgOpt.QueuedItemID, triggerMessageID)

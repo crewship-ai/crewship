@@ -351,3 +351,52 @@ func TestSendDedupe_RefusalBeforeSaveFreesTheID(t *testing.T) {
 		t.Fatalf("the retry did not run as its own send: transcript %v", got)
 	}
 }
+
+func TestSendDedupe_RestartDuringDirectAppend(t *testing.T) {
+	for _, saved := range []bool{false, true} {
+		t.Run(fmt.Sprintf("transcript_saved_%t", saved), func(t *testing.T) {
+			ctx := t.Context()
+			fixture := newDedupeFixture(t)
+			bridge, store := fixture.bridge(&failContainer{})
+			reservation, _, err := bridge.ReserveSend(ctx, "user-1", "chat-d1", "before-crash")
+			if err != nil || reservation == "" {
+				t.Fatalf("reserve: %q, %v", reservation, err)
+			}
+			if err := store.PrepareDirectSend(ctx, reservation, "message-before-crash"); err != nil {
+				t.Fatal(err)
+			}
+			if saved {
+				err := fixture.conv.Append(ctx, "chat-d1", conversation.Message{
+					ID: "message-before-crash", Role: conversation.RoleUser, Content: "message", AuthorUserID: "user-1",
+				})
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			container := &countingFailContainer{}
+			restarted, _ := fixture.bridge(container)
+			if err := restarted.RecoverQueueAfterRestart(ctx); err != nil {
+				t.Fatal(err)
+			}
+			send := func() error {
+				return restarted.HandleChatMessage(ctx, "user-1", "chat-d1", "message", func(ws.ChatEvent) {}, withID("before-crash", false))
+			}
+			if !saved {
+				_ = send() // The fake container fails after the user turn is saved.
+			}
+			duplicate := mustDuplicate(t, send(), ws.AcceptedStatusSaved)
+			ids := userTurnIDs(fixture.conv, "chat-d1")
+			if len(ids) != 1 || duplicate.MessageID != ids[0] {
+				t.Fatalf("transcript turns %v, duplicate %+v", ids, duplicate)
+			}
+			wantStarts := int32(1)
+			if saved {
+				wantStarts = 0
+			}
+			if got := container.starts.Load(); got != wantStarts {
+				t.Fatalf("started %d runtimes, want %d", got, wantStarts)
+			}
+		})
+	}
+}

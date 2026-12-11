@@ -169,6 +169,38 @@ func (s *Store) AcceptReservedSend(ctx context.Context, reservation, messageID s
 	return nil
 }
 
+// PrepareDirectSend records the transcript ID without acknowledging the send.
+func (s *Store) PrepareDirectSend(ctx context.Context, reservation, messageID string) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE chat_send_acceptances SET message_id = ?
+		WHERE reservation = ? AND state = 'pending'`, messageID, reservation)
+	if err != nil {
+		return err
+	}
+	if n, _ := res.RowsAffected(); n != 1 {
+		return ErrReservationLost
+	}
+	return nil
+}
+
+// PreparedDirectSends lists unconfirmed sends whose transcript write may have landed.
+func (s *Store) PreparedDirectSends(ctx context.Context) ([]Acceptance, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT `+acceptanceColumns+` FROM chat_send_acceptances
+		WHERE state = 'pending' AND message_id IS NOT NULL`)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var sends []Acceptance
+	for rows.Next() {
+		send, err := scanAcceptance(rows)
+		if err != nil {
+			return nil, err
+		}
+		sends = append(sends, send)
+	}
+	return sends, rows.Err()
+}
+
 // UnacceptReservedSend returns an acceptance made by AcceptReservedSend to
 // pending, for a send whose human turn could not be saved after all. The
 // send's ReleaseSend then deletes it.
@@ -192,7 +224,7 @@ func (s *Store) ReleaseSend(ctx context.Context, reservation string) error {
 	if reservation == "" {
 		return nil
 	}
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_send_acceptances WHERE reservation = ? AND state = 'pending'`, reservation); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_send_acceptances WHERE reservation = ? AND state = 'pending' AND message_id IS NULL`, reservation); err != nil {
 		return fmt.Errorf("release send: %w", err)
 	}
 	return nil
