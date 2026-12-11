@@ -276,3 +276,23 @@ func TestReadGuardedRefusesALinkOutOfTheCrew(t *testing.T) {
 		t.Fatal("a link into another crew must be refused")
 	}
 }
+
+func TestReadGuardedHistoricalConfigParentIsFile(t *testing.T) {
+	p := tempProvider(t)
+	ctx := t.Context()
+	const report = "crew1/agent/report.md"
+	for _, name := range []string{report, "crew1/agent/runs/prior/.codex"} {
+		if err := p.Write(ctx, name, bytes.NewBufferString("ordinary")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := p.ReadGuarded(ctx, report, guardedTestNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	data, err := io.ReadAll(r)
+	if err != nil || string(data) != "ordinary" {
+		t.Fatalf("report: %q, %v", data, err)
+	}
+}

@@ -61,3 +61,25 @@ func TestReadCrewFile(t *testing.T) {
 		})
 	}
 }
+
+func TestReadCrewFileHistoricalConfigParentIsFile(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("agent/runs/prior", 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{"agent/report.md", "agent/runs/prior/.codex"} {
+		if err := root.WriteFile(name, []byte("ordinary"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var out bytes.Buffer
+	code := readCrewFile(root, dir, "agent/report.md", []string{".codex/auth.json"}, &out)
+	if code != 0 || out.String() != "ordinary" {
+		t.Fatalf("report: code %d, body %q", code, out.String())
+	}
+}
