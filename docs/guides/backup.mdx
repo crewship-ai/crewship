@@ -1862,6 +1862,33 @@ Crew files staged under `restore-staging/crews/` land in two ways:
   workspace bundle of the same workspace, or copy them in from the staged
   archive.
 
+When a crew's environment image did not come back (a bundle taken with
+`--env-mode files`, or a layer that was missing), starting or provisioning
+that crew answers `409` and names the image. Rebuild it on the new host:
+
+```bash
+crewship crew rebuild <crew>
+```
+
+The rebuild installs dependencies again, so they can be newer than on the
+lost host.
+
+The instance bundle does not carry the output store's `.runtime` directory
+(staged agent CLI and launcher copies) or `feature-cache`. The server
+rebuilds both. When recovering an older bundle that still carries them, they
+are skipped and the report says how many files were left out. Recovered
+directories get the modes the server itself uses (`0755` for the output store
+and crew folders, `0750` for attachments and conversations, `0700`
+elsewhere). Files land as `0600`.
+
+Holds stay on until you resume them, and that includes chat messages that
+were queued in the source. A queued message whose sender's authority does not
+survive the recovery is refused after `holds resume queue`, with a note in
+that chat. CLI tokens issued on the source keep working after recovery; only
+browser sessions are dropped. To sign a person out everywhere, CLI tokens
+included, use `crewship admin user sign-out` (see [admin](/cli/admin)), or have
+them run `crewship auth passwd --revoke-cli-tokens`.
+
 ### Limits and the space floor
 
 `crewship admin instance backups settings set` (Admin › Backups › Storage)
