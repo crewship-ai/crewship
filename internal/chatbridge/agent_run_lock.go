@@ -34,15 +34,23 @@ type AgentRunLock struct {
 	// onRelease, when set, runs on its own goroutine each time key's last
 	// claim ends, whichever door held it (chat, assignment, scheduler).
 	onRelease func(key string)
-	// byAcquire[key]: the live claim came through Acquire (a pipeline step
-	// or an owned assignment), not a chat's TryStart.
-	byAcquire map[string]bool
-	// reserved[key]: until when a release is handed to the chat mailbox.
-	// Acquire does not claim a reserved key; TryStart does and ends the
-	// reservation, and so does Unreserve.
-	reserved map[string]time.Time
+	// background[key]: the live claim is not a chat's (TryStart or Acquire:
+	// a pipeline step, an assignment), so its release goes to the chat
+	// mailbox before anyone else.
+	background map[string]bool
+	// reserved[key]: a release handed to the chat mailbox (see End).
+	reserved map[string]lockReservation
 	// mailboxWaiting, when set, reports whether chats wait for key.
 	mailboxWaiting func(key string) bool
+}
+
+// lockReservation holds a released key for the chat mailbox until until.
+// Only the mailbox's own claim (TryStartChat with mailbox) takes a reserved
+// key. acquire: Acquire callers wait for it too; false after a chat's
+// release, which stays open to them so chat and background alternate.
+type lockReservation struct {
+	until   time.Time
+	acquire bool
 }
 
 // mailboxHandoff bounds how long a release stays reserved for the chat
@@ -58,11 +66,15 @@ func (l *AgentRunLock) SetOnRelease(fn func(key string)) {
 }
 
 // SetMailboxWaiting registers fn, which reports from memory whether chats
-// wait in key's mailbox. With it, a release by an Acquire holder goes to a
-// waiting chat first, so back-to-back pipeline steps or assignments, which
-// call Acquire again the moment they end, cannot take every release while a
-// chat waits. Chat and background then alternate; a release by a chat
-// stays open to both, so a waiting assignment is not starved either.
+// wait in key's mailbox. With it, every release while chats wait is handed
+// to the mailbox first: until the mailbox claims it, gives it back
+// (Unreserve) or mailboxHandoff passes, no TryStart takes the agent, so a
+// direct chat send, a routine step or an assignment cannot overtake the
+// chat that has waited longest. A release by a background holder (a
+// pipeline step or an assignment), which may call Acquire again the moment
+// it ends, holds back Acquire too; a release by a chat stays open to
+// Acquire, so chat and background alternate and a waiting assignment is
+// not starved either.
 func (l *AgentRunLock) SetMailboxWaiting(fn func(key string) bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
@@ -90,24 +102,66 @@ func (l *AgentRunLock) wakeWaitersLocked(key string) {
 
 // NewAgentRunLock returns an empty AgentRunLock.
 func NewAgentRunLock() *AgentRunLock {
-	return &AgentRunLock{active: make(map[string]int), released: make(map[string]chan struct{}), byAcquire: make(map[string]bool), reserved: make(map[string]time.Time)}
+	return &AgentRunLock{active: make(map[string]int), released: make(map[string]chan struct{}), background: make(map[string]bool), reserved: make(map[string]lockReservation)}
 }
 
 // TryStart atomically claims the run slot for key: it succeeds (and marks a
-// run started) only if no run is currently active for this key; otherwise it
-// leaves the counter untouched and reports failure. Counter, not bool, so a
-// caller that (legitimately, elsewhere) allows overlapping claims for the
-// same key doesn't have one finishing run clear the slot out from under
-// another still-live one — mirrors markRunStart/markRunEnd's rationale.
+// run started) only if no run is currently active for this key and the key
+// is not reserved for the chat mailbox; otherwise it leaves the counter
+// untouched and reports failure. Counter, not bool, so a caller that
+// (legitimately, elsewhere) allows overlapping claims for the same key
+// doesn't have one finishing run clear the slot out from under another
+// still-live one — mirrors markRunStart/markRunEnd's rationale. The claim
+// is a background one (a pipeline step, an assignment); chat turns use
+// TryStartChat.
 func (l *AgentRunLock) TryStart(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.active[key] > 0 {
+	if l.active[key] > 0 || l.reservedLocked(key, false) > 0 {
 		return false
 	}
+	l.claimLocked(key, true)
+	return true
+}
+
+// TryStartChat is TryStart for a chat turn. mailbox is true only for the
+// item the chat mailbox picked: it may take a key reserved for the mailbox,
+// and ends the reservation.
+func (l *AgentRunLock) TryStartChat(key string, mailbox bool) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if l.active[key] > 0 || (!mailbox && l.reservedLocked(key, false) > 0) {
+		return false
+	}
+	l.claimLocked(key, false)
+	return true
+}
+
+// reservedLocked returns how long key stays reserved for the mailbox, for
+// an Acquire caller when forAcquire, else for a TryStart caller. An expired
+// reservation is dropped.
+func (l *AgentRunLock) reservedLocked(key string, forAcquire bool) time.Duration {
+	res, ok := l.reserved[key]
+	if !ok {
+		return 0
+	}
+	wait := time.Until(res.until)
+	if wait <= 0 {
+		delete(l.reserved, key)
+		return 0
+	}
+	if forAcquire && !res.acquire {
+		return 0
+	}
+	return wait
+}
+
+func (l *AgentRunLock) claimLocked(key string, background bool) {
 	l.active[key]++
 	delete(l.reserved, key)
-	return true
+	if background {
+		l.background[key] = true
+	}
 }
 
 // Acquire claims the run slot for key like TryStart, but when the key is
@@ -120,15 +174,8 @@ func (l *AgentRunLock) Acquire(ctx context.Context, key string) bool {
 		l.mu.Lock()
 		var wait time.Duration
 		if l.active[key] == 0 {
-			if until, ok := l.reserved[key]; ok {
-				wait = time.Until(until)
-				if wait <= 0 {
-					delete(l.reserved, key)
-				}
-			}
-			if wait <= 0 {
-				l.active[key]++
-				l.byAcquire[key] = true
+			if wait = l.reservedLocked(key, true); wait <= 0 {
+				l.claimLocked(key, true)
 				l.mu.Unlock()
 				return true
 			}
@@ -167,10 +214,10 @@ func (l *AgentRunLock) End(key string) {
 	defer l.mu.Unlock()
 	if l.active[key] <= 1 {
 		delete(l.active, key)
-		if l.byAcquire[key] && l.mailboxWaiting != nil && l.mailboxWaiting(key) {
-			l.reserved[key] = time.Now().Add(mailboxHandoff)
+		if l.mailboxWaiting != nil && l.mailboxWaiting(key) {
+			l.reserved[key] = lockReservation{until: time.Now().Add(mailboxHandoff), acquire: l.background[key]}
 		}
-		delete(l.byAcquire, key)
+		delete(l.background, key)
 		l.wakeWaitersLocked(key)
 		if l.onRelease != nil {
 			go l.onRelease(key)

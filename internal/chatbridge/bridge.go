@@ -1461,7 +1461,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			admitted = false
 		}
 	}
-	if !admitted || !b.agentRunLock.TryStart(info.AgentID) {
+	// A release while chats wait in the agent's mailbox is reserved for
+	// the mailbox (AgentRunLock.SetMailboxWaiting): only the item it picked
+	// takes it, so a direct send cannot overtake the chat that has waited
+	// longest (F6).
+	mailboxPick := msgOpt.QueuedItemID != "" && b.mailbox.isPicked(msgOpt.QueuedItemID)
+	if !admitted || !b.agentRunLock.TryStartChat(info.AgentID, mailboxPick) {
 		if rerun != nil {
 			return rerunRefusal(ws.RerunAgentBusy, "The agent is busy with another run. Try again once it is free.", rerun.revision)
 		}

@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math/rand"
@@ -268,5 +269,32 @@ func TestAgentMailbox_DirectSendThatWinsTheAgentEndsTheChatsMailboxWait(t *testi
 	}
 	if probe.marked[0] {
 		t.Fatal("the chat still waited in the mailbox while its direct send ran: a restart would run the queue behind an interrupted run")
+	}
+}
+
+// A direct send that arrives while a release is being handed to the
+// mailbox does not overtake the chat that waited: the release is reserved
+// for the mailbox's pick, so the direct send is queued behind it (F6).
+func TestAgentMailbox_DirectSendDuringHandOffDoesNotOvertake(t *testing.T) {
+	ctr := &overlapContainer{recordingContainer: successContainer()}
+	b, store, _, conv := surfaceBridge(t, queueChatInfo(), ctr)
+	lock := b.AgentRunLock()
+	if !lock.TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
+	queueSend(t, b, "user-1", "chat-m1", "waited")
+	time.Sleep(3 * time.Millisecond)
+	lock.End("agent-1")
+	err := b.HandleChatMessage(context.Background(), "user-1", "chat-m2", "direct", func(ws.ChatEvent) {}, ws.ChatMessageOption{QueueIfBusy: true})
+	var queued *ws.MessageQueued
+	if err != nil && !errors.As(err, &queued) {
+		t.Fatalf("direct send during the hand-off: %v", err)
+	}
+	chats := []string{"chat-m1", "chat-m2"}
+	waitFor(t, "both messages to run", func() bool {
+		return len(savedOrder(conv, chats...)) == 2 && queuesEmpty(store, chats...) && settled(b, chats...)
+	})
+	if got := savedOrder(conv, chats...); fmt.Sprint(got) != fmt.Sprint([]string{"waited", "direct"}) {
+		t.Fatalf("messages ran in order %v, want the waiting chat first", got)
 	}
 }
