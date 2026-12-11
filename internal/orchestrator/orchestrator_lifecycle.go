@@ -94,8 +94,9 @@ func (o *Orchestrator) AcquireContainerCfg(ctx context.Context, cfg provider.Cre
 
 func (o *Orchestrator) StopAccepting() {
 	o.mu.Lock()
-	defer o.mu.Unlock()
 	o.accepting = false
+	o.mu.Unlock()
+	o.stopDeferredSnapshots()
 }
 
 // Boot-time crash recovery lives in internal/server/server_lifecycle.go

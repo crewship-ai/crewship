@@ -291,3 +291,39 @@ func TestActivityIdleTickTakesNoWriter(t *testing.T) {
 		t.Fatal("event after an idle tick was not projected")
 	}
 }
+
+// A terminal the pipeline backfills at boot is about a run that ended in an
+// earlier process lifetime: /runs needs it, the channel does not. The cursor
+// still moves past it, and a live terminal of the same routine still posts.
+func TestActivitySkipsBootReconciledRoutineTerminals(t *testing.T) {
+	s, db, c := activityFixture(t)
+	if err := s.SetActivity(t.Context(), "w", "u0", c.ID, ActivitySettings{Routines: true}); err != nil {
+		t.Fatal(err)
+	}
+	emitActivity(t, db, 1, "pipeline.run.failed", "", `{"pipeline_id":"routine","settled_by":"boot_reconcile"}`)
+	emitActivity(t, db, 2, "pipeline.run.completed", "", `{"pipeline_id":"routine","settled_by":"boot_reconcile","self_announced":true}`)
+	emitActivity(t, db, 3, "pipeline.run.failed", "", `{"pipeline_id":"routine","settled_by":"interrupted"}`)
+	if err := s.ProjectActivity(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	var contents []string
+	rows, err := db.Query(`SELECT content FROM workspace_conversation_messages WHERE source_kind='activity' ORDER BY sequence`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var content string
+		if err := rows.Scan(&content); err != nil {
+			t.Fatal(err)
+		}
+		contents = append(contents, content)
+	}
+	if len(contents) != 1 || !strings.HasPrefix(contents[0], "Routine run failed") {
+		t.Fatalf("activity messages = %q, want only the live failure", contents)
+	}
+	var routines int64
+	if err := db.QueryRow(`SELECT routines_cursor FROM workspace_conversation_activity WHERE conversation_id=?`, c.ID).Scan(&routines); err != nil || routines != 3 {
+		t.Fatalf("routines cursor = %d, %v; want 3", routines, err)
+	}
+}

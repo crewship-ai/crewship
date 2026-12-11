@@ -111,15 +111,20 @@ Emitted by `internal/containerstate` after every successful agent exec. The pack
 
 ```json
 {
-  "os_name": "Debian GNU/Linux 12 (bookworm)",
-  "packages": {
-    "apt": [{"name": "curl", "version": "7.88.1-10+deb12u5"}, ...],
-    "pip": [{"name": "requests", "version": "2.31.0"}, ...],
-    "npm": [{"name": "typescript", "version": "5.4.5"}, ...]
-  },
-  "hash": "sha256:..."
+  "os": "Debian GNU/Linux 12 (bookworm)",
+  "apt": [{"name": "curl", "version": "7.88.1-10+deb12u5"}, ...],
+  "pip": [{"name": "requests", "version": "2.31.0"}, ...],
+  "npm": [{"name": "typescript", "version": "5.4.5"}, ...],
+  "counts": {"apt": 212, "pip": 14, "npm": 3},
+  "errs": null,
+  "hash": "...",
+  "captured_at": "2026-12-10T15:40:43.1Z",
+  "run_id": "msg_...",
+  "run_ended_at": "2026-12-10T15:40:41.9Z"
 }
 ```
+
+In a chat, the inventory starts after the reply is saved and the turn has ended, so it never delays the answer; its entry can follow `run.completed`. Other runs take it before they finish. If another run was in the same container at any time between the start of this run and the end of its inventory, the packages may be that run's work: the entry then names only the crew and container, without agent, mission, chat, `run_id` or `run_ended_at`. The other run's own inventory finds the same packages and adds no entry, so such a change is never assigned to either run; use the `exec.command` entries of both runs to see who installed what. An inventory cut off by its 30-second limit or by a crew restart or prune is not recorded; the next run takes a new one, whose entry names no run either, because it may list the earlier run's packages. The server keeps this only in memory. After a server restart the first inventory of a container is always recorded and names the run it followed, even if some packages are older.
 
 This is **what the container actually has** after agents ran `apt-get install` / `pip install` / `npm install` during a session. Compare with declared intent in [`devcontainer.json`](/guides/devcontainers#container-actuals).
 

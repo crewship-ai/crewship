@@ -1,0 +1,1 @@
+- **The chat page loads less JavaScript at first.** The issue detail panel and the saved-document editor now load when an issue card is opened or Edit here is chosen, not with the chat page. The first open of an issue or a document edit shows a short loading state, which screen readers announce.

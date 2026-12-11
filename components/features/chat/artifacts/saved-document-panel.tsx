@@ -1,17 +1,25 @@
 "use client"
 
 import { useEffect, useRef, useState, type ReactNode } from "react"
+import dynamic from "next/dynamic"
 import { ExternalLink, Pencil } from "lucide-react"
 import { Button } from "@/components/ui/button"
+import { Spinner } from "@/components/ui/spinner"
 import { artifactsLibrary, chatCraftLease } from "@/lib/feature-flags"
 import { useDocumentViewerRead, type DocumentViewerReadInput } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
-import { PageDocument } from "@/components/features/pages/page-document"
 import { DocumentViewer } from "../artifact-viewer/document-viewer"
 import { CraftLockBarView, craftEditorHref } from "../artifact-context/craft/craft-lock-bar"
 import { useCraftLeaseState } from "../artifact-context/craft/use-craft-lease"
 import { chatItemHref } from "../artifact-context/artifacts-href"
 import type { DocumentViewerProps } from "../artifact-viewer/types"
+
+// The Page editor (Tiptap, collaboration, code-block grammars) renders only
+// after "Edit here": load it then, not with the chat page.
+const PageDocument = dynamic(() => import("@/components/features/pages/page-document").then((module) => module.PageDocument), {
+  ssr: false,
+  loading: () => <div className="flex min-h-48 items-center justify-center" role="status"><Spinner className="size-5" /><span className="sr-only">Loading editor</span></div>,
+})
 
 export type SavedDocumentPanelProps = Omit<DocumentViewerReadInput, "hold"> & Pick<DocumentViewerProps,
   "layout" | "expanded" | "onClose" | "onExpandedChange" | "openerRef"> & {

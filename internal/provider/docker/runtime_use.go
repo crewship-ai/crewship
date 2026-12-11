@@ -37,6 +37,15 @@ func (p *Provider) SetRuntimeIdleVerifier(fn func(context.Context, string, strin
 	p.runtimeIdleMu.Unlock()
 }
 
+// SetOptionalRuntimeUseStopper installs the controller's way to end work that
+// reserves a crew's runtime but may be dropped. It returns once that work
+// released the runtime, or after a bounded wait.
+func (p *Provider) SetOptionalRuntimeUseStopper(fn func(context.Context, string)) {
+	p.runtimeIdleMu.Lock()
+	p.stopOptionalUses = fn
+	p.runtimeIdleMu.Unlock()
+}
+
 // SetRuntimeNetworkResolver installs the control plane's effective network
 // policy reader. It is called only after admission to the runtime gate.
 func (p *Provider) SetRuntimeNetworkResolver(fn func(context.Context, string) (provider.CrewRuntimeNetwork, error)) {

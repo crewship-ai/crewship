@@ -323,7 +323,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       onCopy={onCopy}
       onFileClick={onFileClick}
       resolveAuthorName={resolveAuthorName}
-      rowClassName={`${V5_COLUMN} pb-6`}
+      rowClassName={`${V5_COLUMN} pb-6 [@media(max-height:640px)]:pb-2`}
       testId="v5-thread"
       scrollerClassName={V5_SCROLLER_FOCUS}
       keepListWhenEmpty
@@ -332,7 +332,7 @@ export function V5ChatPanelSurface(props: V5ChatPanelSurfaceProps) {
       header={routineOrigin ? <div className={`${V5_COLUMN} pt-6`}>{routineOrigin}</div> : undefined}
       renderTurn={renderTurn}
       renderJump={({ atBottom, jump }) => <VirtualJump atBottom={atBottom} jump={jump} count={turns.length} />}
-      footer={<div className="flex flex-col gap-4 pb-4">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
+      footer={<div className="flex flex-col gap-4 pb-4 [@media(max-height:640px)]:pb-0">{needsPendingMark(turns, isStreaming) && <V5Working label={lastIsReview ? rememberLabel : "Working on it…"} startedAt={pendingSince} stopping={stopping} clock={workingSince} />}{orphanRunState}{strayCards}{threadFooter}</div>}
     />
   ) : (
     <V5Thread

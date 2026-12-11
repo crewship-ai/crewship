@@ -2,7 +2,7 @@ module github.com/crewship-ai/crewship
 
 go 1.27
 
-toolchain go1.27.4
+toolchain go1.27.5
 
 require (
 	cel.dev/cel-go v0.33.4
@@ -52,7 +52,7 @@ require (
 	golang.org/x/crypto v0.60.0
 	golang.org/x/image v0.48.0
 	golang.org/x/mod v0.43.0
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.64.0
 	golang.org/x/oauth2 v0.38.0
 	golang.org/x/sys v0.51.0
 	golang.org/x/term v0.48.0

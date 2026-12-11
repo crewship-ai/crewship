@@ -58,9 +58,9 @@ func (s *stubContainer) CopyToContainer(_ context.Context, _, _ string, _ io.Rea
 	panic("not used")
 }
 
-const aptScript = "command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Package}\t${Version}\n' 2>/dev/null || true"
-const pipScript = `if command -v pip >/dev/null 2>&1; then pip freeze 2>/dev/null; elif command -v pip3 >/dev/null 2>&1; then pip3 freeze 2>/dev/null; else true; fi`
-const npmScript = `command -v npm >/dev/null 2>&1 && npm ls -g --depth=0 --json 2>/dev/null || true`
+const aptScript = boundedProbe + "command -v dpkg-query >/dev/null 2>&1 && $bounded dpkg-query -W -f='${Package}\t${Version}\n' 2>/dev/null || true"
+const pipScript = boundedProbe + `if command -v pip >/dev/null 2>&1; then $bounded pip freeze 2>/dev/null; elif command -v pip3 >/dev/null 2>&1; then $bounded pip3 freeze 2>/dev/null; else true; fi`
+const npmScript = boundedProbe + `command -v npm >/dev/null 2>&1 && $bounded npm ls -g --depth=0 --json 2>/dev/null || true`
 const osScript = `. /etc/os-release 2>/dev/null && printf '%s' "$PRETTY_NAME" || true`
 
 func TestCapture_HappyPath(t *testing.T) {

@@ -170,21 +170,21 @@ func TestRecordContainerSnapshot_EmitsAndDedups(t *testing.T) {
 	}
 
 	// First snapshot — must emit.
-	o.recordContainerSnapshot(context.Background(), req, "ctr-1")
+	o.recordContainerSnapshot(context.Background(), req, "ctr-1", snapshotRun{})
 	if got := countSnapshots(rec); got != 1 {
 		t.Fatalf("first run: want 1 container.snapshot entry, got %d", got)
 	}
 
 	// Identical state on the second run — hash matches the cached one,
 	// so the orchestrator must skip the emit.
-	o.recordContainerSnapshot(context.Background(), req, "ctr-1")
+	o.recordContainerSnapshot(context.Background(), req, "ctr-1", snapshotRun{})
 	if got := countSnapshots(rec); got != 1 {
 		t.Fatalf("second run with identical state: want 1 (no new emit), got %d", got)
 	}
 
 	// State changed (an agent installed php) — hash differs, must emit.
 	stub.apt = "git\t2.43.0-1\nphp\t8.3.1\n"
-	o.recordContainerSnapshot(context.Background(), req, "ctr-1")
+	o.recordContainerSnapshot(context.Background(), req, "ctr-1", snapshotRun{})
 	if got := countSnapshots(rec); got != 2 {
 		t.Fatalf("after install: want 2 entries, got %d", got)
 	}
@@ -225,7 +225,7 @@ func TestRecordContainerSnapshot_PanicRecovery(t *testing.T) {
 	o.recordContainerSnapshot(context.Background(), AgentRunRequest{
 		WorkspaceID: "ws", CrewID: "c1", CrewSlug: "team",
 		ContainerID: "ctr-1",
-	}, "ctr-1")
+	}, "ctr-1", snapshotRun{})
 
 	if got := countSnapshots(rec); got != 0 {
 		t.Errorf("panicking probe must not produce a snapshot entry, got %d", got)
@@ -256,7 +256,7 @@ func TestRecordContainerSnapshot_SurvivesCallerCancel(t *testing.T) {
 	o.recordContainerSnapshot(ctx, AgentRunRequest{
 		WorkspaceID: "ws", CrewID: "c1", CrewSlug: "team",
 		ContainerID: "ctr-1",
-	}, "ctr-1")
+	}, "ctr-1", snapshotRun{})
 
 	if got := countSnapshots(rec); got != 1 {
 		t.Errorf("snapshot must survive a cancelled caller ctx, got %d entries", got)
@@ -277,7 +277,7 @@ func TestRecordContainerSnapshot_ExecError(t *testing.T) {
 	o.recordContainerSnapshot(context.Background(), AgentRunRequest{
 		WorkspaceID: "ws", CrewID: "c1", CrewSlug: "team",
 		ContainerID: "ctr-1",
-	}, "ctr-1")
+	}, "ctr-1", snapshotRun{})
 
 	if got := countSnapshots(rec); got != 0 {
 		t.Errorf("Exec-erroring provider must skip emit, got %d", got)
@@ -311,7 +311,7 @@ func TestRecordContainerSnapshot_ConcurrentDedup(t *testing.T) {
 			o.recordContainerSnapshot(context.Background(), AgentRunRequest{
 				WorkspaceID: "ws", CrewID: "c1", CrewSlug: "team",
 				ContainerID: "ctr-1",
-			}, "ctr-1")
+			}, "ctr-1", snapshotRun{})
 		}()
 	}
 	close(start)
@@ -352,7 +352,7 @@ func TestRecordContainerSnapshot_DifferentHashFallsThrough(t *testing.T) {
 	o.recordContainerSnapshot(context.Background(), AgentRunRequest{
 		WorkspaceID: "ws", CrewID: "c1", CrewSlug: "team",
 		ContainerID: "ctr-1",
-	}, "ctr-1")
+	}, "ctr-1", snapshotRun{})
 
 	if got := countSnapshots(rec); got != 1 {
 		t.Errorf("different-hash call must fall through and emit: want 1 entry, got %d", got)
@@ -389,7 +389,7 @@ func TestRecordContainerSnapshot_HungProbeBoundedByTimeout(t *testing.T) {
 	o.recordContainerSnapshot(context.Background(), AgentRunRequest{
 		WorkspaceID: "ws", CrewID: "c1", CrewSlug: "team",
 		ContainerID: "ctr-1",
-	}, "ctr-1")
+	}, "ctr-1", snapshotRun{})
 	elapsed := time.Since(start)
 
 	// Each of four probes runs with the same timeout. Sequential
@@ -420,7 +420,7 @@ func TestRecordContainerSnapshot_PayloadShape(t *testing.T) {
 	o.recordContainerSnapshot(context.Background(), AgentRunRequest{
 		WorkspaceID: "ws", CrewID: "c1", CrewSlug: "team", AgentID: "a1",
 		ChatID: "chat", ContainerID: "ctr-1",
-	}, "ctr-1")
+	}, "ctr-1", snapshotRun{})
 
 	last := lastSnapshot(rec)
 	if last == nil {
@@ -469,7 +469,7 @@ func TestRecordContainerSnapshot_FailedEmitDoesNotPoisonCache(t *testing.T) {
 
 	// First call — emit fails. Cache must NOT be updated.
 	rec.fail = true
-	o.recordContainerSnapshot(context.Background(), req, "ctr-1")
+	o.recordContainerSnapshot(context.Background(), req, "ctr-1", snapshotRun{})
 	if got := rec.attempts(); got != 1 {
 		t.Fatalf("first call should have attempted one emit, got %d", got)
 	}
@@ -484,7 +484,7 @@ func TestRecordContainerSnapshot_FailedEmitDoesNotPoisonCache(t *testing.T) {
 	// cache wasn't poisoned by the previous failure, this must retry
 	// the emit (and now succeed).
 	rec.fail = false
-	o.recordContainerSnapshot(context.Background(), req, "ctr-1")
+	o.recordContainerSnapshot(context.Background(), req, "ctr-1", snapshotRun{})
 	if got := rec.attempts(); got != 2 {
 		t.Errorf("second call must retry emit after prior failure, total attempts: want 2, got %d", got)
 	}
@@ -493,7 +493,7 @@ func TestRecordContainerSnapshot_FailedEmitDoesNotPoisonCache(t *testing.T) {
 	}
 
 	// Third call — identical state, this time cache IS warm. Must skip.
-	o.recordContainerSnapshot(context.Background(), req, "ctr-1")
+	o.recordContainerSnapshot(context.Background(), req, "ctr-1", snapshotRun{})
 	if got := rec.attempts(); got != 2 {
 		t.Errorf("third call with warm cache must skip emit, total attempts: want 2, got %d", got)
 	}
@@ -507,7 +507,7 @@ func TestRecordContainerSnapshot_NoContainer(t *testing.T) {
 	rec := &chunkRecorder{}
 	o.SetJournal(rec)
 
-	o.recordContainerSnapshot(context.Background(), AgentRunRequest{}, "")
+	o.recordContainerSnapshot(context.Background(), AgentRunRequest{}, "", snapshotRun{})
 	if got := countSnapshots(rec); got != 0 {
 		t.Errorf("empty containerID must skip emit, got %d entries", got)
 	}

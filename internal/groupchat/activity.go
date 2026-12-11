@@ -216,6 +216,13 @@ func activityContent(ctx context.Context, q querier, w, kind, mission, payload s
 		}
 		return fmt.Sprintf("%s · [%s](%s)", label, activityLabel(identifier+" · "+title), "/issues/"+url.PathEscape(identifier)+"?workspace_id="+url.QueryEscape(w)), nil
 	}
+	// A terminal backfilled at boot (internal/pipeline ReconcileJournalTerminals)
+	// is about a run that ended in an earlier process lifetime. It repairs
+	// /runs; announcing it now would post a burst of stale "Routine run
+	// failed" messages on the first boot after an upgrade.
+	if settledBy, _ := p["settled_by"].(string); settledBy == "boot_reconcile" {
+		return "", nil
+	}
 	pipeline, _ := p["pipeline_id"].(string)
 	var slug, name string
 	err := q.QueryRowContext(ctx, `SELECT slug,name FROM pipelines WHERE id=? AND workspace_id=? AND deleted_at IS NULL AND workspace_visible=1 AND ephemeral=0`, pipeline, w).Scan(&slug, &name)

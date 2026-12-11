@@ -173,6 +173,10 @@ b58556de65fe4ee6dd933b3f61563c85c11cb00d:internal/artifacts/data_runs_test.go:jw
 3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:16
 3ec8135f016cc7bd028073049432c4741c869bb3:internal/api/integration_secrets_v2_test.go:generic-api-key:19
 
+# Reply crash test (internal/server/reply_crash_recovery_test.go): a made-up JWT
+# secret of a test server; HEAD uses the value the other server tests share.
+2438eefd6f9bca4569cc623ea2e532d4fa92fcdf:internal/server/reply_crash_recovery_test.go:generic-api-key:98
+
 # K-01 canary test (internal/orchestrator/credentials_canary_k01_test.go): a
 # synthetic "K01-CANARY-…" needle the test searches for; renamed on HEAD so the
 # rule no longer matches, this pins the original commit.

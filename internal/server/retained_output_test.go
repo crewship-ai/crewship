@@ -34,9 +34,8 @@ func seedHostOutputWith(t *testing.T, s *Server, runID, text string, finished bo
 	return seedHostOutputEnded(t, s, runID, text, 0, "")
 }
 
-// seedHostOutputEnded records the capture's own end: an empty reason leaves
-// the source without a terminal record.
-func seedHostOutputEnded(t *testing.T, s *Server, runID, text string, code int, reason string) orchestrator.RunState {
+// requireProtectedHostUID skips identities that may not own a protected spool.
+func requireProtectedHostUID(t *testing.T) {
 	t.Helper()
 	if uid := os.Geteuid(); os.Getenv("CREWSHIP_HOST_CAPTURE_REQUIRE_UNPRIVILEGED") == "1" && (uid == 0 || uid == 1001 || uid == 1002) {
 		t.Fatal("required capture qualification needs distinct unprivileged host UID")
@@ -46,6 +45,13 @@ func seedHostOutputEnded(t *testing.T, s *Server, runID, text string, code int, 
 		// every guarded fixture runs in the required distinct-UID lane.
 		t.Skip("protected capture requires host UID distinct from workload/sidecar; required qualification uses distinct unprivileged UID")
 	}
+}
+
+// seedHostOutputEnded records the capture's own end: an empty reason leaves
+// the source without a terminal record.
+func seedHostOutputEnded(t *testing.T, s *Server, runID, text string, code int, reason string) orchestrator.RunState {
+	t.Helper()
+	requireProtectedHostUID(t)
 	// A private sibling under sticky /tmp also works inside the resource
 	// wrapper, whose build TMPDIR has deliberately shared ancestors.
 	base := os.Getenv("CREWSHIP_HOST_CAPTURE_TEST_TMPDIR")

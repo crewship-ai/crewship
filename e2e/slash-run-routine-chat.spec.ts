@@ -73,7 +73,7 @@ async function seedProbe(page: Page): Promise<Seeded> {
     for (const ws of Array.isArray(workspaces) ? workspaces : []) {
       // Filtered on `slug`, not just on the list being non-empty. An agent
       // record without one yields `/chat/undefined`, and the failure then
-      // surfaces as a missing chat-commands-trigger — which accuses the
+      // surfaces as a missing Commands item — which accuses the
       // palette of a fault in the seed.
       const agents = await (await fetch(`/api/v1/agents?workspace_id=${ws.id}`)).json()
       const agentList = (Array.isArray(agents) ? agents : []).filter(
@@ -131,14 +131,16 @@ async function probeRuns(page: Page, workspaceId: string) {
   )
 }
 
-/** Open the chat slash palette the way the button does. The ⌘/ hotkey is the
- *  other route, but react-hotkeys-hook matches on `event.code`, so a keyboard
- *  layout where Slash sits behind a modifier never fires it — which is why the
- *  host puts a button on screen, and why the button is what this drives. */
+/** Open the chat slash palette from the thread header: More › Commands. The ⌘/
+ *  hotkey is another route, but react-hotkeys-hook matches on `event.code`, so a
+ *  keyboard layout where Slash sits behind a modifier never fires it — which is
+ *  why the header has a control on screen, and why that control is what this
+ *  drives. */
 async function openSlashPalette(page: Page) {
-  const trigger = page.getByTestId("chat-commands-trigger")
-  await expect(trigger).toBeVisible({ timeout: TIMEOUT })
-  await trigger.click()
+  const more = page.getByTestId("v5-thread-header").getByRole("button", { name: "More" })
+  await expect(more).toBeVisible({ timeout: TIMEOUT })
+  await more.click()
+  await page.getByRole("menuitem", { name: /^Commands/ }).click()
   const input = page.locator("[cmdk-input]")
   await expect(input).toBeVisible({ timeout: TIMEOUT })
   return input
