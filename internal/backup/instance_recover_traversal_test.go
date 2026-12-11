@@ -35,7 +35,7 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 			bundle := filepath.Join(root, "bundle.tar.zst")
-			m, id := writeInstanceBundleWithEntries(t, bundle, name)
+			m, id := writeInstanceBundleWithEntries(t, bundle, map[string]string{name: "planted"})
 
 			_, err := extractInstancePayload(t.Context(), RecoverOptions{BundlePath: bundle, DataDir: dataDir, Identities: []age.Identity{id}}, m, dataDir)
 			if err == nil || !strings.Contains(err.Error(), "refuse unsafe payload path") {
@@ -53,7 +53,7 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 
 // writeInstanceBundleWithEntries writes an age-encrypted instance bundle, as
 // every release writes them, whose payload holds the named regular files, and returns the identity that opens it.
-func writeInstanceBundleWithEntries(t *testing.T, path string, names ...string) (*Manifest, age.Identity) {
+func writeInstanceBundleWithEntries(t *testing.T, path string, files map[string]string) (*Manifest, age.Identity) {
 	t.Helper()
 	id, err := age.GenerateX25519Identity()
 	if err != nil {
@@ -64,8 +64,8 @@ func writeInstanceBundleWithEntries(t *testing.T, path string, names ...string) 
 	if err != nil {
 		t.Fatal(err)
 	}
-	for _, name := range names {
-		if err := tw.WriteFile(name, 0600, nonZeroTime(), []byte("planted")); err != nil {
+	for name, body := range files {
+		if err := tw.WriteFile(name, 0600, nonZeroTime(), []byte(body)); err != nil {
 			t.Fatal(err)
 		}
 	}
