@@ -71,3 +71,41 @@ func TestSupplyEscalationCredential_FailedLeaseLeavesNoStandingGrant(t *testing.
 			escStatus, credStatus, credentialStatusRequested)
 	}
 }
+
+// breakLeaseRuleReads makes every read of the workspace lease rule fail.
+func breakLeaseRuleReads(t *testing.T, db *sql.DB) {
+	t.Helper()
+	execOrFatal(t, db, `ALTER TABLE keeper_governance_settings RENAME COLUMN auto_lease_seconds TO auto_lease_seconds_unreadable`)
+}
+
+// A lease rule that cannot be read must not be taken for "leases off": with
+// leases on, supply would then commit a grant that never expires.
+func TestSupplyEscalationCredential_UnreadableLeaseRuleLeavesNoStandingGrant(t *testing.T) {
+	f := newSupplyFixture(t)
+	escID, credID := f.ask(t, askMetadata)
+	enableAutoLease(t, f.h.db, f.wsID, 900)
+	breakLeaseRuleReads(t, f.h.db)
+
+	rr := f.supply(t, escID, map[string]any{"value": "lease-rule-test-value"})
+	if rr.Code != http.StatusInternalServerError {
+		t.Errorf("supply: status = %d, want 500 when the lease rule cannot be read; body=%s", rr.Code, rr.Body.String())
+	}
+	if n := countGrants(t, f.h.db, f.agentID, credID); n != 0 {
+		t.Fatalf("supply left %d grant row(s) without a readable lease rule; want none", n)
+	}
+}
+
+// Approve must not leave a standing grant when the lease rule cannot be read.
+func TestEscalationApprove_UnreadableLeaseRuleLeavesNoGrant(t *testing.T) {
+	h, userID, wsID, crewID, leadID, _ := newQueryHandler(t)
+	escID, credID := seedCredentialEscalation(t, h.db, userID, wsID, crewID, leadID)
+	enableAutoLease(t, h.db, wsID, 900)
+	breakLeaseRuleReads(t, h.db)
+
+	if rr := approveEscalation(t, h, userID, wsID, escID); rr.Code != http.StatusOK {
+		t.Fatalf("approve: status = %d body=%s", rr.Code, rr.Body.String())
+	}
+	if n := countGrants(t, h.db, leadID, credID); n != 0 {
+		t.Fatalf("approve left %d grant row(s) without a readable lease rule; want none", n)
+	}
+}

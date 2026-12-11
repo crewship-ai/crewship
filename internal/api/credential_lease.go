@@ -284,6 +284,31 @@ func (h *QueryHandler) grantLeasedCredentialOnApprove(
 		return
 	}
 	defer func() { _ = tx.Rollback() }()
+	// Re-read the lease rule and the credential's tier under the writer: the
+	// reads above only decide whether to try. If either changed, or cannot be
+	// read, write nothing rather than a grant without an expiry.
+	gov, _, err := governance.Get(ctx, tx, workspaceID)
+	if err != nil {
+		h.logger.Warn("credential lease on approve: lease rule read failed, grant not written",
+			"error", err, "agent_id", agentID, "credential_id", credentialID)
+		return
+	}
+	if gov.AutoLeaseSeconds <= 0 {
+		return
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT `+credentialEffectiveLevelSQL("c")+` FROM credentials c
+		WHERE c.id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL`,
+		credentialID, workspaceID).Scan(&secLevel); err != nil {
+		h.logger.Warn("credential lease on approve: credential re-read failed, grant not written",
+			"error", err, "credential_id", credentialID)
+		return
+	}
+	if !autoLeasedTier(secLevel) {
+		return
+	}
+	in.TTLSeconds = gov.AutoLeaseSeconds
+	in.SecurityLevel = secLevel
 	if _, err := tx.ExecContext(ctx, `
 		INSERT OR IGNORE INTO agent_credentials
 			(id, agent_id, credential_id, env_var_name, priority, created_at)

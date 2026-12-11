@@ -129,10 +129,6 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
-	// Read before BeginTx: the lease is written inside the transaction, and
-	// the transaction must not wait on the pool while it holds the writer.
-	leaseTTL := governance.Resolve(r.Context(), h.db, h.logger, workspaceID).AutoLeaseSeconds
-
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		replyInternalError(w, h.logger, "supply credential: begin tx", err)
@@ -297,6 +293,16 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 		replyInternalError(w, h.logger, "supply credential: audit", err)
 		return
 	}
+	// Read the lease rule under the same writer that writes the grant, so an
+	// admin turning leases on cannot slip in between, and fail on a read
+	// error: treating it as "leases off" would commit a grant that never
+	// expires.
+	gov, _, err := governance.Get(r.Context(), tx, workspaceID)
+	if err != nil {
+		replyInternalError(w, h.logger, "supply credential: read lease rule", err)
+		return
+	}
+	leaseTTL := gov.AutoLeaseSeconds
 	lease, err := issueKeeperLeaseTx(r.Context(), tx, leaseIssueInput{
 		WorkspaceID: workspaceID, CrewID: crewID, AgentID: fromAgentID, AgentName: fromAgentName,
 		CredentialID: credID, CredentialName: credName, SecurityLevel: level,
