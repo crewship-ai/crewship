@@ -67,9 +67,11 @@ func TestMutate_TransientAuthorityFailureKeepsTheWriteRetryable(t *testing.T) {
 	if got := f.onDisk(t); got != "kept\n" {
 		t.Fatalf("file = %q", got)
 	}
-	if len(recoveredFor) != 1 || recoveredFor[0].RunID != "run_1" || recoveredFor[0].Generation != 1 ||
-		recoveredFor[0].ActorID != "alice" || recoveredFor[0].WorkspaceID != "ws_test" {
-		t.Fatalf("recovery checked authority for %+v, want the recorded run_1 at generation 1", recoveredFor)
+	// Recovery asks twice: before any work, and again as the publication
+	// fence once the tempfile is durable. Both ask about the recorded run.
+	want := IntentAuthority{WorkspaceID: "ws_test", ActorType: "agent", ActorID: "alice", RunID: "run_1", Generation: 1}
+	if len(recoveredFor) != 2 || recoveredFor[0] != want || recoveredFor[1] != want {
+		t.Fatalf("recovery checked authority for %+v, want the recorded run_1 at generation 1, twice", recoveredFor)
 	}
 	assertPending(t, f, 0)
 }

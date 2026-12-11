@@ -97,6 +97,11 @@ type MemoryMutationHandler struct {
 	// now is the clock the lease check reads; nil means time.Now. Tests set
 	// it to put the check exactly on a lease boundary.
 	now func() time.Time
+
+	// leaseMargin is how long a lease must still run when it is checked;
+	// zero means memory.DefaultPublicationLeaseMargin, a negative value
+	// none. See memory.LeaseValidForPublication.
+	leaseMargin time.Duration
 }
 
 func (h *MemoryMutationHandler) clock() time.Time {
@@ -104,6 +109,13 @@ func (h *MemoryMutationHandler) clock() time.Time {
 		return h.now()
 	}
 	return time.Now()
+}
+
+func (h *MemoryMutationHandler) publicationLeaseMargin() time.Duration {
+	if h.leaseMargin == 0 {
+		return memory.DefaultPublicationLeaseMargin
+	}
+	return h.leaseMargin
 }
 
 // SetContainerWriter wires the container-side publication used when the
@@ -803,9 +815,12 @@ var errMemoryRunNotCurrent = errors.New("memory mutation refused: run is not the
 //     one the caller declared. generation is bumped on every claim, so a worker
 //     that lost its lease carries a stale term and is refused here rather than
 //     overwriting the attempt that replaced it (I5);
-//   - the attempt's lease has not expired (INV-6). An expired attempt keeps
+//   - the attempt's lease has not expired and will not expire within
+//     memory.DefaultPublicationLeaseMargin (INV-6). An expired attempt keeps
 //     its generation until recovery ends it, so the generation alone would
-//     still let a worker whose lease lapsed publish memory.
+//     still let a worker whose lease lapsed publish memory. The margin is
+//     what makes the publication fence hold through the rename that follows
+//     it: a lease that passes here is still valid when the rename is done.
 //
 // A run the ledger does not hold (a routine step admitted through
 // POST /internal/runs, a legacy assignment) has no attempt, no generation and
@@ -819,8 +834,10 @@ var errMemoryRunNotCurrent = errors.New("memory mutation refused: run is not the
 // that fails is wrapped in memory.ErrAuthorityUnavailable instead, which is not
 // a verdict: Mutate keeps the intent pending and the caller retries.
 //
-// Mutate calls it twice: as the permission check and again right before the
-// publication rename, so authority lost in between publishes nothing.
+// Mutate calls it twice: as the permission check and again as the publication
+// fence, after the tempfile is durable and with only the rename left, so
+// authority lost before the fence publishes nothing. Recovery asks the same
+// question (recoveryAuthority) before it republishes a crashed intent.
 //
 // It queries work_items / work_attempts directly rather than through
 // work.Store: internal/memory must not import internal/work (hence the
@@ -902,8 +919,9 @@ func (h *MemoryMutationHandler) authorizeLedgerRun(ctx context.Context, wsID, ag
 		// An unreadable lease is not a valid one.
 		return true, fmt.Errorf("%w: attempt %q has an unreadable lease %q", errMemoryRunNotCurrent, runID, leaseExpiresAt)
 	}
-	if !h.clock().Before(expires) {
-		return true, fmt.Errorf("%w: attempt %q lease expired at %s", errMemoryRunNotCurrent, runID, leaseExpiresAt)
+	if !memory.LeaseValidForPublication(h.clock(), expires, h.publicationLeaseMargin()) {
+		return true, fmt.Errorf("%w: attempt %q lease expires at %s, within the %s publication margin",
+			errMemoryRunNotCurrent, runID, leaseExpiresAt, h.publicationLeaseMargin())
 	}
 	return true, nil
 }

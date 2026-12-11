@@ -16,7 +16,8 @@ func TestAuthorizeRun_LedgerVerdictMatrix(t *testing.T) {
 	f := newMemMutFixture(t)
 	expires := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
 	h := NewMemoryMutationHandler(f.db, f.storage, f.blobs, newTestLogger(), memMutMaster)
-	h.now = func() time.Time { return expires.Add(-time.Millisecond) }
+	margin := memory.DefaultPublicationLeaseMargin
+	h.now = func() time.Time { return expires.Add(-margin - time.Millisecond) }
 	ctx := context.Background()
 
 	seed := func(run string, gen int64, state, lease string) {
@@ -69,14 +70,17 @@ func TestAuthorizeRun_LedgerVerdictMatrix(t *testing.T) {
 		})
 	}
 
-	// Walk the clock across the boundary of the one valid lease.
+	// Walk the clock across the boundary of the one valid lease. The boundary
+	// is the publication margin before lease_expires_at, not the expiry.
 	authorize := h.authorizeRun(memMutWS, memMutAgent, "run-ok", 1)
 	for _, step := range []struct {
 		at time.Time
 		ok bool
 	}{
 		{expires.Add(-time.Hour), true},
-		{expires.Add(-time.Nanosecond), true},
+		{expires.Add(-margin - time.Nanosecond), true},
+		{expires.Add(-margin), false},
+		{expires.Add(-time.Nanosecond), false},
 		{expires, false},
 		{expires.Add(time.Nanosecond), false},
 		{expires.Add(time.Hour), false},
@@ -89,13 +93,13 @@ func TestAuthorizeRun_LedgerVerdictMatrix(t *testing.T) {
 	// A lease written in another zone is the same instant.
 	execOrFatal(t, f.db, `UPDATE work_attempts SET lease_expires_at = ? WHERE run_id = 'run-ok'`,
 		expires.In(time.FixedZone("CET", 3600)).Format(time.RFC3339Nano))
-	h.now = func() time.Time { return expires.Add(-time.Nanosecond) }
+	h.now = func() time.Time { return expires.Add(-margin - time.Nanosecond) }
 	if err := authorize(ctx); err != nil {
-		t.Fatalf("zoned lease just before expiry: %v", err)
+		t.Fatalf("zoned lease just outside the margin: %v", err)
 	}
-	h.now = func() time.Time { return expires }
+	h.now = func() time.Time { return expires.Add(-margin) }
 	if err := authorize(ctx); !errors.Is(err, errMemoryRunNotCurrent) {
-		t.Fatalf("zoned lease at expiry: %v", err)
+		t.Fatalf("zoned lease at the margin: %v", err)
 	}
 }
 

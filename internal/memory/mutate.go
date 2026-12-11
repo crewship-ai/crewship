@@ -163,6 +163,24 @@ var (
 	ErrAuthorityUnavailable = errors.New("memory_authority_unavailable")
 )
 
+// DefaultPublicationLeaseMargin is how long a lease must still have to run
+// when the publication fence checks it. A lease that expires sooner is treated
+// as already expired: the fence is followed by the rename, and the margin is
+// what keeps a lease that passed the check valid until the rename is done.
+// Work leases last 60 s and are renewed every 10 s (internal/work), so a
+// healthy attempt never comes within this margin of its expiry.
+const DefaultPublicationLeaseMargin = 5 * time.Second
+
+// LeaseValidForPublication reports whether a lease expiring at expires may
+// still back a publication checked at now: it must outlast now by more than
+// margin. A negative margin is treated as zero.
+func LeaseValidForPublication(now, expires time.Time, margin time.Duration) bool {
+	if margin < 0 {
+		margin = 0
+	}
+	return now.Add(margin).Before(expires)
+}
+
 // authorityUnavailable reports whether err is a transient Authorize failure
 // rather than a refusal.
 func authorityUnavailable(err error) bool {
@@ -457,8 +475,14 @@ type MutateRequest struct {
 	// Authorize runs first, under the lock. It is where a caller enforces
 	// what internal/memory cannot see: the permission scope, and I4's check
 	// that RunID/Generation are still the live attempt. nil = no check, which
-	// is what every caller does today and is the honest description of the
-	// pre-existing behaviour, not an improvement on it.
+	// is the honest description of the pre-existing behaviour, not an
+	// improvement on it.
+	//
+	// Mutate calls it twice: as the permission check, and as the publication
+	// fence once the tempfile is durable, immediately before the rename. A
+	// lease-backed implementation must refuse a lease that expires within
+	// DefaultPublicationLeaseMargin of the check, so the authority it vouches
+	// for outlives the rename that follows.
 	Authorize func(ctx context.Context) error
 
 	// RecoverAuthorize re-verifies the run of an unconfirmed intent that the
@@ -487,8 +511,11 @@ type MutateRequest struct {
 	// testHook stops a mutation at a named step so the crash tests can
 	// simulate a process death at exactly that point. Unexported: only
 	// package memory can set it, so it cannot be reached from production
-	// code by accident. Steps: "before_intent", "after_intent",
-	// "after_rename", "before_confirm".
+	// code by accident. Steps, in order: "before_intent", "after_intent",
+	// "after_prepare" (tempfile durable, fence not yet checked),
+	// "after_authorize" (fence passed; the rename is the next and only
+	// operation, so this is also the before-rename point), "after_rename",
+	// "before_confirm".
 	testHook func(step string) error
 }
 
@@ -819,11 +846,25 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 		}
 	}
 
+	// 8. Prepare the publication: the tempfile beside the canonical file is
+	// created, written, fsynced and closed. Nothing is visible yet, and every
+	// path below that does not reach the rename removes the tempfile.
+	prepared, err := file.prepare(effective)
+	if err != nil {
+		return res, fmt.Errorf("durable write: %w", err)
+	}
+	defer prepared.discard()
+	if req.testHook != nil {
+		if herr := req.testHook("after_prepare"); herr != nil {
+			return res, herr
+		}
+	}
+
 	// 8a. Publication fence (INV-6). Authority checked in step 1 may have
 	// been lost since: the lease expired or the work was re-claimed under a
-	// newer generation. Check again as the last step before the rename and,
-	// when it is gone, settle the durable intent so recovery never publishes
-	// it on the lost attempt's behalf.
+	// newer generation. Check again, after all of the write's I/O except the
+	// rename, and when it is gone settle the durable intent so recovery never
+	// publishes it on the lost attempt's behalf.
 	//
 	// A check that could not be made (ErrAuthorityUnavailable, a deadline, a
 	// cancelled request) is not a loss of authority. The intent stays
@@ -833,11 +874,15 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 	// conflicted here would turn a database blip into a permanent
 	// memory_conflict for that operation id.
 	//
-	// The rename is the publication point and nothing re-checks after it.
-	// What remains is the window between this check and the rename (the
-	// tempfile write and its fsync); the confirmation in step 9 records bytes
-	// that are already on disk and were published under the authority
-	// verified here, so it does not re-check either.
+	// The only operation between this check and publication is the rename
+	// itself. A lease-backed Authorize refuses a lease that expires within
+	// DefaultPublicationLeaseMargin, so a lease that passes here outlives the
+	// rename by at least that margin. What the check cannot cover is a
+	// revocation that does not wait for the lease (an explicit cancel or
+	// re-assignment committed while the rename runs); the rename is the
+	// publication point and nothing re-checks after it. The confirmation in
+	// step 9 records bytes published under the authority verified here, so it
+	// does not re-check either.
 	if req.Authorize != nil {
 		if err := req.Authorize(ctx); err != nil {
 			if authorityUnavailable(err) {
@@ -854,9 +899,14 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 			return res, err
 		}
 	}
+	if req.testHook != nil {
+		if herr := req.testHook("after_authorize"); herr != nil {
+			return res, herr
+		}
+	}
 
-	// 8. fsync tempfile, atomic rename, fsync parent dir.
-	if err := file.write(effective); err != nil {
+	// 8b. Publish: atomic rename, fsync parent dir.
+	if err := prepared.publish(); err != nil {
 		return res, fmt.Errorf("durable write: %w", err)
 	}
 	if req.testHook != nil {

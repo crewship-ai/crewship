@@ -116,7 +116,8 @@ func TestInternalMemoryMutation_NonLedgerRunRefusals(t *testing.T) {
 }
 
 // TestAuthorizeRun_LeaseBoundaryWithAnInjectedClock makes the INV-6 lease
-// check deterministic: valid strictly before lease_expires_at, refused at it.
+// check deterministic: valid while more than the publication margin is left
+// before lease_expires_at, refused from the margin on (and after expiry).
 func TestAuthorizeRun_LeaseBoundaryWithAnInjectedClock(t *testing.T) {
 	f := newMemMutFixture(t)
 	expires := time.Date(2026, 12, 11, 12, 0, 0, 0, time.UTC)
@@ -126,9 +127,18 @@ func TestAuthorizeRun_LeaseBoundaryWithAnInjectedClock(t *testing.T) {
 	h := NewMemoryMutationHandler(f.db, f.storage, f.blobs, newTestLogger(), memMutMaster)
 	authorize := h.authorizeRun(memMutWS, memMutAgent, memMutRun, 3)
 
-	h.now = func() time.Time { return expires.Add(-time.Nanosecond) }
+	margin := memory.DefaultPublicationLeaseMargin
+	h.now = func() time.Time { return expires.Add(-margin - time.Nanosecond) }
 	if err := authorize(context.Background()); err != nil {
-		t.Fatalf("one nanosecond before expiry: %v", err)
+		t.Fatalf("one nanosecond outside the margin: %v", err)
+	}
+	h.now = func() time.Time { return expires.Add(-margin) }
+	if err := authorize(context.Background()); !errors.Is(err, errMemoryRunNotCurrent) {
+		t.Fatalf("at the margin: %v, want errMemoryRunNotCurrent", err)
+	}
+	h.now = func() time.Time { return expires.Add(-time.Nanosecond) }
+	if err := authorize(context.Background()); !errors.Is(err, errMemoryRunNotCurrent) {
+		t.Fatalf("inside the margin, before expiry: %v, want errMemoryRunNotCurrent", err)
 	}
 	h.now = func() time.Time { return expires }
 	if err := authorize(context.Background()); !errors.Is(err, errMemoryRunNotCurrent) {

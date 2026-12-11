@@ -163,6 +163,16 @@ outdated read is refused as `memory_conflict` instead of silently overwriting
 the other run's entry. Routine steps and legacy assignments write memory the
 same way. See [Memory System: writing memory](/guides/agent-memory#1-writing-memory).
 
+A run whose turn was taken from it (its lease ran out, or its work was handed
+to a newer attempt) does not publish memory. The run's authority is checked
+again immediately before the new content becomes visible, after everything
+except the final atomic rename, and a lease with less than 5 seconds left is
+treated as gone. Such a write is refused, nobody reads its content, and restart
+recovery does not finish it. One case remains: a run cancelled in the instant
+between that check and the rename can still have that single write land, and
+it is then recorded as that run's write. See
+[Fencing after a lost lease](/guides/agent-memory#fencing-after-a-lost-lease).
+
 ## Not in 1.0
 
 These are design topics for later releases, not features of 1.0:

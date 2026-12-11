@@ -18,7 +18,7 @@ Varianta A je implementovaná a oponentura ji schválila jako směr: více lidí
 | Zůstáváme v Go nad SQLite WAL, bez Redisu, Postgresu, Temporalu a Rustu | studie §8, odpovědi vlastníkovi 2026-12-10 | River zamítnut v ADR |
 | Vzor: trvalé provedení + jeden zapisovatel na klíč (Restate, Temporal, Durable Objects, LangGraph enqueue) | studie | Jednotkou serializace je konverzace, u fronty agent |
 | Reálné T06/T07 na Codexu jsou brána pro **aktivaci 1+1**, ne pro sériovou frontu | oponentura 2026-12-11 | Neblokují ověření fronty |
-| Garanci paměti buď uzavřít a prokázat T-F07, nebo ji v PR zúžit | oponentura 2026-12-11 | Viz §5.3 |
+| Garanci paměti buď uzavřít a prokázat T-F07, nebo ji v PR zúžit | oponentura 2026-12-11 | Uzavřeno pro paměť, transkript zbývá. Viz §5.3 |
 | Všechno v jednom PR | vlastník | Studie i tento dokument jsou v PR #5850 |
 
 ## 3. Co je v PR #5850
@@ -100,6 +100,25 @@ Běh [48709430524](https://github.com/crewship-ai/crewship/actions/runs/48709430
 
 Doporučení: volba 1 je malá změna v jednom souboru a odpovídá závěru oponentury. Pokud se nestihne, použít volbu 2 a titul PR přejmenovat (dnes „…and fence every memory write“).
 
+**Stav 2026-12-11: volba 1 je hotová (větev `agent/dev4/pz-memory-window`).**
+
+- `durable_write.go`: zápis je rozdělený na `prepare` (temp soubor, zápis, fsync, close) a `publish` (rename, fsync adresáře). Temp soubor se maže na každé cestě, která nekončí renamem. Stavy intentu se nemění.
+- `mutate.go`: pořadí je intent → `prepare` → hook `after_prepare` → kontrola autority (fence) → hook `after_authorize` → rename. Po kontrole už následuje jen rename. Odmítnutí fence smaže temp soubor a intent označí `conflicted`. Nedostupná autorita (`ErrAuthorityUnavailable`, zrušený kontext, deadline) zůstává retryable a intent zůstává `intent`.
+- Recovery (`mutate_ledger.go`) dělá totéž: autoritu ověří před čtením blobu (fenced intent se vyřeší i bez blobu) a znovu po `prepare`, těsně před renamem.
+- Lease s rezervou: `memory.DefaultPublicationLeaseMargin` = 5 s, `memory.LeaseValidForPublication`. `authorizeRun` (`internal/api/memory_mutation.go`) odmítne lease, kterému zbývá ≤ 5 s. Expirace leasu se kontrolovala i dřív, chyběla jen rezerva. Lease trvá 60 s a obnovuje se po 10 s, zdravý běh na rezervu nenarazí.
+- T-F07: `internal/memory/mutate_tf07_test.go` (ztráta autority mezi kontrolou a publikací, mezi publikací a potvrzením, po potvrzení; pád před fence; fence v recovery; hranice leasu na falešných hodinách; čtenáři prompt, `memory.read` a FTS; recovery po restartu) a `internal/api/memory_mutation_tf07_test.go` (skutečné `authorizeRun` přes HTTP, hodiny se posunou mezi kontrolou oprávnění a fence).
+
+**Co platí:** zápis paměti přes Crewship se publikuje jen pod autoritou ověřenou po veškerém I/O kromě samotného renamu, a ta autorita má v okamžiku kontroly ještě aspoň 5 s leasu. Zápis bez autority se nepublikuje, čtenáři ho nevidí a recovery ho nedokončí.
+
+**Co zbývá (přesně):**
+- Revokace, která nečeká na lease (cancel, nové přidělení, ukončení pokusu), zapsaná do SQLite v okamžiku mezi fence a renamem: ten jeden rename projde a zápis se potvrdí jako zápis toho běhu. Okno je jeden syscall `rename`, ne zápis a fsync.
+- Rename trvající déle než rezerva 5 s (zaseknutý disk, SIGSTOP procesu serveru přesně mezi fence a renamem) může publikovat po expiraci leasu. SIGSTOP/SIGCONT varianta T-F07 na skutečném procesu není automatizovaná, test používá hooky a falešné hodiny.
+- Cesta `DeniedWrite` (rootless Podman, zápis přes kontejner crew) má po fence místo renamu volání do kontejneru, tedy delší okno než jeden rename.
+- Transkript JSONL fencing nemá. Nejde přes `Mutate`: `conversation.Store.Append` zapisuje host (chatbridge, orchestrátor) jako `O_APPEND` řádek do `conversations/<chat>.jsonl` bez temp souboru, renamu a kontroly leasu nebo generace. Fsync dělá `SyncSession` před spuštěním běhu a periodický `Flush`. Zrcadlo `conversation_messages` (FTS) se plní po zápisu do JSONL. Fencing transkriptu je samostatná práce.
+- Zápisy uvnitř kontejneru mimo Crewship (shell agenta) fence nevidí, chrání je revokace capability a ukončení runtime.
+
+PR tedy může tvrdit „memory writes through Crewship are fenced at publication“, ne „every memory write is fenced“ bez výhrad.
+
 ### 5.4 Menší otevřené body
 
 - `held_reason` pro zprávu čekající na obnovu session (`session_recovering`) chybí.
@@ -129,7 +148,7 @@ Profil 1+1 na `CODEX_CLI` (brána: reálné T06/T07), fork jako životní cyklus
 
 1. Pracovat ve worktree `~/Development/Crewship/dev4/worktrees/crewship/par-integration` (větev `agent/dev4/par-integration`). Stash „fix-agent-wip“ ignorovat. Nic nepřepisovat, žádný force-push. Po případném rebase použít novou větev `agent/dev4/par-integration-2` a nový PR.
 2. §5.1: lint a registr PRD požadavků (rychlé), potom rozlišit test férovosti, potom kontrakt `queue_if_busy` pro Playwright, potom inventory guard.
-3. §5.3: uzavřít okno a dodat T-F07, nebo zúžit tvrzení.
+3. §5.3: hotovo na `agent/dev4/pz-memory-window` (paměť). Převzít do integrační větve. Transkript JSONL zůstává otevřený.
 4. §5.2: trvalé potvrzení přijetí + migrace + testy + web.
 5. Push na `backup` i `origin`, počkat na zelenou CI. Na Macu jen cílené testy, nejvýš jedna těžká úloha (`go test ./...` ne).
 6. Nový balíček (`crew-ci package-dev4`, ověření ručně kvůli §5.4) a předat operátorovi plné SHA, cestu a seznam z §7.
