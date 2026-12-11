@@ -363,7 +363,9 @@ test.describe("Chat v5 browser contract", () => {
     await expect(items).toHaveCount(1)
     await expect(items.first()).toHaveAttribute("data-state", "queued")
     await expect(items.first()).toContainText("Second task")
-    expect(chat.sends.filter(s => s.queue_if_busy === true)).toHaveLength(1)
+    // Every plain send asks for the queue (docs/guides/multi-user-chat.mdx); the
+    // server queues only the one that met the running turn, the fake likewise.
+    expect(chat.sends.map(s => [s.content, s.queue_if_busy])).toEqual([["First task", true], ["Second task", true]])
 
     // The run ends: the queued message starts by itself and leaves the queue.
     chat.finishRun("First task done.")
