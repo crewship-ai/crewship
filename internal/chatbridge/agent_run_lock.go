@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"context"
 	"sync"
+	"time"
 )
 
 // AgentRunLock implements the same per-key exclusivity CAS as
@@ -33,7 +34,20 @@ type AgentRunLock struct {
 	// onRelease, when set, runs on its own goroutine each time key's last
 	// claim ends, whichever door held it (chat, assignment, scheduler).
 	onRelease func(key string)
+	// byAcquire[key]: the live claim came through Acquire (a pipeline step
+	// or an owned assignment), not a chat's TryStart.
+	byAcquire map[string]bool
+	// reserved[key]: until when a release is handed to the chat mailbox.
+	// Acquire does not claim a reserved key; TryStart does and ends the
+	// reservation, and so does Unreserve.
+	reserved map[string]time.Time
+	// mailboxWaiting, when set, reports whether chats wait for key.
+	mailboxWaiting func(key string) bool
 }
+
+// mailboxHandoff bounds how long a release stays reserved for the chat
+// mailbox when its waker never claims it.
+const mailboxHandoff = 5 * time.Second
 
 // SetOnRelease registers fn to run after key's last claim ends. The bridge
 // uses it to start the chat messages that wait for the agent (mailbox).
@@ -43,9 +57,40 @@ func (l *AgentRunLock) SetOnRelease(fn func(key string)) {
 	l.onRelease = fn
 }
 
+// SetMailboxWaiting registers fn, which reports from memory whether chats
+// wait in key's mailbox. With it, a release by an Acquire holder goes to a
+// waiting chat first, so back-to-back pipeline steps or assignments, which
+// call Acquire again the moment they end, cannot take every release while a
+// chat waits. Chat and background then alternate; a release by a chat
+// stays open to both, so a waiting assignment is not starved either.
+func (l *AgentRunLock) SetMailboxWaiting(fn func(key string) bool) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.mailboxWaiting = fn
+}
+
+// Unreserve ends a mailbox reservation of key that the mailbox did not use
+// and wakes the Acquire callers waiting behind it.
+func (l *AgentRunLock) Unreserve(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	if _, ok := l.reserved[key]; !ok {
+		return
+	}
+	delete(l.reserved, key)
+	l.wakeWaitersLocked(key)
+}
+
+func (l *AgentRunLock) wakeWaitersLocked(key string) {
+	if ch, ok := l.released[key]; ok {
+		close(ch)
+		delete(l.released, key)
+	}
+}
+
 // NewAgentRunLock returns an empty AgentRunLock.
 func NewAgentRunLock() *AgentRunLock {
-	return &AgentRunLock{active: make(map[string]int), released: make(map[string]chan struct{})}
+	return &AgentRunLock{active: make(map[string]int), released: make(map[string]chan struct{}), byAcquire: make(map[string]bool), reserved: make(map[string]time.Time)}
 }
 
 // TryStart atomically claims the run slot for key: it succeeds (and marks a
@@ -61,6 +106,7 @@ func (l *AgentRunLock) TryStart(key string) bool {
 		return false
 	}
 	l.active[key]++
+	delete(l.reserved, key)
 	return true
 }
 
@@ -72,10 +118,20 @@ func (l *AgentRunLock) TryStart(key string) bool {
 func (l *AgentRunLock) Acquire(ctx context.Context, key string) bool {
 	for {
 		l.mu.Lock()
+		var wait time.Duration
 		if l.active[key] == 0 {
-			l.active[key]++
-			l.mu.Unlock()
-			return true
+			if until, ok := l.reserved[key]; ok {
+				wait = time.Until(until)
+				if wait <= 0 {
+					delete(l.reserved, key)
+				}
+			}
+			if wait <= 0 {
+				l.active[key]++
+				l.byAcquire[key] = true
+				l.mu.Unlock()
+				return true
+			}
 		}
 		ch, ok := l.released[key]
 		if !ok {
@@ -83,9 +139,21 @@ func (l *AgentRunLock) Acquire(ctx context.Context, key string) bool {
 			l.released[key] = ch
 		}
 		l.mu.Unlock()
+		var timer *time.Timer
+		var expired <-chan time.Time
+		if wait > 0 {
+			timer = time.NewTimer(wait)
+			expired = timer.C
+		}
 		select {
 		case <-ch:
+		case <-expired:
 		case <-ctx.Done():
+		}
+		if timer != nil {
+			timer.Stop()
+		}
+		if ctx.Err() != nil {
 			return false
 		}
 	}
@@ -99,10 +167,11 @@ func (l *AgentRunLock) End(key string) {
 	defer l.mu.Unlock()
 	if l.active[key] <= 1 {
 		delete(l.active, key)
-		if ch, ok := l.released[key]; ok {
-			close(ch)
-			delete(l.released, key)
+		if l.byAcquire[key] && l.mailboxWaiting != nil && l.mailboxWaiting(key) {
+			l.reserved[key] = time.Now().Add(mailboxHandoff)
 		}
+		delete(l.byAcquire, key)
+		l.wakeWaitersLocked(key)
 		if l.onRelease != nil {
 			go l.onRelease(key)
 		}

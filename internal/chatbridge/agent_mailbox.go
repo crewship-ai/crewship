@@ -32,6 +32,31 @@ type agentMailbox struct {
 	mu     sync.Mutex
 	waking map[string]bool
 	again  map[string]bool
+	// pending: agents with chats marked as waiting, as far as this process
+	// knows. A hint for AgentRunLock's hand-off only (SetMailboxWaiting);
+	// the durable marks stay the truth.
+	pending map[string]bool
+}
+
+// setPending records whether chats wait for agentID.
+func (m *agentMailbox) setPending(agentID string, waiting bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !waiting {
+		delete(m.pending, agentID)
+		return
+	}
+	if m.pending == nil {
+		m.pending = map[string]bool{}
+	}
+	m.pending[agentID] = true
+}
+
+// isPending reports the hint for agentID.
+func (m *agentMailbox) isPending(agentID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.pending[agentID]
 }
 
 // begin makes the caller agentID's waker; false when another waker runs, in
@@ -73,7 +98,9 @@ func (b *Bridge) waitInMailbox(agentID, chatID string) {
 	defer cancel()
 	if err := b.queue.MarkAgentWait(ctx, chatID, agentID); err != nil {
 		b.logger.Warn("cannot mark a chat as waiting for its agent", "chat_id", chatID, "agent_id", agentID, "error", err)
+		return
 	}
+	b.mailbox.setPending(agentID, true)
 }
 
 // WakeAgentMailbox tells the mailbox that agentID may have become free. Any
@@ -104,6 +131,9 @@ func (b *Bridge) wakeAgentMailbox(agentID string) {
 			}
 		}
 		if !b.mailbox.next(agentID, started) {
+			// A release reserved for the mailbox that it did not use goes
+			// back to the agent's Acquire callers.
+			b.agentRunLock.Unreserve(agentID)
 			return
 		}
 	}
@@ -118,6 +148,9 @@ func (b *Bridge) claimMailboxItem(agentID string) (chatqueue.Item, bool) {
 	if err != nil {
 		b.logger.Warn("cannot list the agent's waiting chats", "agent_id", agentID, "error", err)
 		return chatqueue.Item{}, false
+	}
+	if len(chats) == 0 {
+		b.mailbox.setPending(agentID, false)
 	}
 	for _, chatID := range chats {
 		// A chat the work ledger cannot admit now (a webhook, schedule or
@@ -153,6 +186,7 @@ func (b *Bridge) wakeWaitingMailboxes(ctx context.Context) {
 		return
 	}
 	for _, agentID := range agents {
+		b.mailbox.setPending(agentID, true)
 		if !b.agentRunLock.InFlight(agentID) {
 			b.WakeAgentMailbox(agentID)
 		}

@@ -414,6 +414,7 @@ func New(
 		credentialWake: make(chan struct{}, 1),
 	}
 	b.agentRunLock.SetOnRelease(b.wakeAgentMailbox)
+	b.agentRunLock.SetMailboxWaiting(b.mailbox.isPending)
 	return b
 }
 

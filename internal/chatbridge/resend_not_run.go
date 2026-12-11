@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/crewship-ai/crewship/internal/ws"
@@ -17,6 +18,12 @@ const ResendOfMetadataKey = "resend_of"
 // ErrResendUnavailable refuses "Send again": the message is not this person's, was never saved
 // as not run, or already has an answer.
 var ErrResendUnavailable = errors.New("message cannot be sent again")
+
+// errResendNoteMissing is ErrResendUnavailable for a saved, unanswered
+// message whose not-run note is not written yet. A credential wait is
+// recorded just before that note (keepWaitingForCredential), so a sweep in
+// between must keep the wait for a later sweep instead of ending it.
+var errResendNoteMissing = fmt.Errorf("%w: not-run note not written yet", ErrResendUnavailable)
 
 const (
 	notRunAgentBusyReason     = "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
@@ -61,7 +68,7 @@ func (b *Bridge) resendNotRun(ctx context.Context, info *ChatInfo, userID, chatI
 		}
 	}
 	if note == nil {
-		return conversation.Message{}, false, nil, ErrResendUnavailable
+		return conversation.Message{}, false, nil, errResendNoteMissing
 	}
 	noteMeta, _ := note.Metadata.(map[string]any)
 	if noteMeta["reason"] == ws.SheetConsentStaleReason {

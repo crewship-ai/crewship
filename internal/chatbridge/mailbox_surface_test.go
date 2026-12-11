@@ -438,7 +438,7 @@ func TestAgentMailbox_QueuedChatNotStarvedByRoutineWaiters(t *testing.T) {
 		cancel()
 		<-done
 		items, _ := store.List(context.Background(), "chat-m1")
-		t.Skipf("needs par-mailbox: the queued chat did not run within %d routine steps (still queued: %d); every release goes to the routine's next Acquire", steps.Load(), len(items))
+		t.Fatalf("the queued chat did not run within %d routine steps (still queued: %d); every release went to the routine's next Acquire", steps.Load(), len(items))
 	}
 	if ranAt > maxReleases {
 		t.Fatalf("chat ran only after %d routine steps, want within %d", ranAt, maxReleases)
@@ -511,7 +511,10 @@ func TestCredentialWait_SweepBeforeNoteKeepsWait(t *testing.T) {
 	})
 	waits, _ := store.ChatWaits(ctx, queueChat)
 	if len(waits) == 0 && ctr.runs.Load() == 0 {
-		t.Skip("needs par-mailbox: a sweep between AddWait and the not-run note deletes the wait (resend_unavailable) and the kept message is never answered")
+		t.Fatal("a sweep between AddWait and the not-run note deleted the wait (resend_unavailable): the kept message is never answered")
+	}
+	if len(waits) == 1 && waits[0].State != "waiting" {
+		t.Fatalf("the kept wait is %q after the sweep, want waiting for a later sweep", waits[0].State)
 	}
 }
 
@@ -541,12 +544,15 @@ func TestAgentMailbox_AssignmentWaiterNotStarvedByChatMailbox(t *testing.T) {
 			lock.End("agent-1")
 		}
 	}()
-	time.Sleep(20 * time.Millisecond) // the assignment is waiting
+	waitFor(t, "the assignment to wait in Acquire", func() bool { return lockHasWaiter(lock, "agent-1") })
 	lock.End("agent-1")
 	select {
 	case ran := <-acquired:
-		if ran > 1 {
-			t.Fatalf("%d queued chats ran before the waiting assignment got the agent, want at most 1", ran)
+		// Acquire has no FIFO: the mailbox's wake may win a release or two.
+		// The contract is that the waiting assignment is not starved by the
+		// whole mailbox.
+		if ran >= len(chats) {
+			t.Fatalf("all %d queued chats ran before the waiting assignment got the agent", ran)
 		}
 	case <-ctx.Done():
 		t.Fatal("the waiting assignment never got the agent")
@@ -561,4 +567,12 @@ func TestAgentMailbox_AssignmentWaiterNotStarvedByChatMailbox(t *testing.T) {
 	if got := ctr.runs.Load(); got != 3 {
 		t.Fatalf("%d chat runs, want 3", got)
 	}
+}
+
+// lockHasWaiter reports whether some Acquire waits for key.
+func lockHasWaiter(l *AgentRunLock, key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	_, ok := l.released[key]
+	return ok
 }

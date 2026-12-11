@@ -1058,9 +1058,10 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
-	case errors.Is(err, ws.ErrAgentBusy):
-		// The agent was busy (here or elsewhere): try again on a later
-		// sweep.
+	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing):
+		// The agent was busy (here or elsewhere), or the sweep came between
+		// recording the wait and writing its "will be answered" note: try
+		// again on a later sweep.
 		if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
 			b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
 		}
