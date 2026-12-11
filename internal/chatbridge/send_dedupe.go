@@ -66,16 +66,7 @@ func (b *Bridge) ReserveSend(ctx context.Context, userID, chatID, clientMessageI
 		// the insert and the read): wait for it to settle, then look again.
 		wait := b.sendWait(existing.Reservation)
 		if wait == nil && existing.MessageID != "" {
-			// The sender may have confirmed and closed its wait after our
-			// first read. Reconcile only an unchanged pending reservation.
-			current, found, err := b.queue.AcceptedSend(ctx, chatID, userID, clientMessageID)
-			if err != nil {
-				return "", nil, err
-			}
-			if !found || current.State != chatqueue.AcceptancePending || current.Reservation != existing.Reservation {
-				continue
-			}
-			if err := b.reconcilePreparedDirectSend(ctx, current); err != nil {
+			if err := b.reconcilePreparedDirectSend(ctx, existing); err != nil {
 				return "", nil, err
 			}
 			continue
@@ -125,6 +116,17 @@ func (b *Bridge) acceptDirectSend(ctx context.Context, reservation, messageID st
 // reconcilePreparedDirectSend runs only after the originating send stopped
 // writing, or before the server admits new requests during startup.
 func (b *Bridge) reconcilePreparedDirectSend(ctx context.Context, send chatqueue.Acceptance) error {
+	// Only one recovery may write and sync the not-run notice before any
+	// concurrent retry can publish the same receipt.
+	b.directSendRecoveryMu.Lock()
+	defer b.directSendRecoveryMu.Unlock()
+	current, found, err := b.queue.AcceptedSend(ctx, send.ChatID, send.UserID, send.ClientMessageID)
+	if err != nil {
+		return err
+	}
+	if !found || current.State != chatqueue.AcceptancePending || current.Reservation != send.Reservation {
+		return nil
+	}
 	messages, err := b.convStore.ReadTranscript(ctx, send.ChatID)
 	if err != nil {
 		return err

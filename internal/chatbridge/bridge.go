@@ -340,8 +340,9 @@ type Bridge struct {
 	// sendWaits: a channel per pending send reservation of this process,
 	// closed once the send is accepted or released, so a concurrent copy
 	// of the same send waits for its outcome (send_dedupe.go).
-	sendWaitMu sync.Mutex
-	sendWaits  map[string]chan struct{}
+	sendWaitMu           sync.Mutex
+	directSendRecoveryMu sync.Mutex
+	sendWaits            map[string]chan struct{}
 	// mailbox hands a free agent to the chats waiting for it, one item at
 	// a time (agent_mailbox.go). The waiting itself is durable in queue.
 	mailbox    agentMailbox
