@@ -69,7 +69,7 @@ Send the ordinary `send_message` with `queue_if_busy: true`. Helper: `queuedSend
 
 ```json
 {"type":"send_message","channel":"session:<chatId>",
- "payload":"{\"session_id\":\"<chatId>\",\"content\":\"...\",\"queue_if_busy\":true,\"receipt_id\":\"optional\"}"}
+ "payload":"{\"session_id\":\"<chatId>\",\"content\":\"...\",\"queue_if_busy\":true,\"receipt_id\":\"optional\",\"client_message_id\":\"optional\"}"}
 ```
 
 What happens:
@@ -80,6 +80,7 @@ What happens:
   {"type":"message_queued","channel":"session:<chatId>","payload":{"session_id":"<chatId>","item_id":"cq_…","position":2,"receipt_id":"optional"}}
   ```
 
+- **`client_message_id` (optional):** the sender's own stable id for the composed message, 1–128 ASCII letters, digits or `. _ : -`; anything else is refused (`invalid client_message_id`), never trimmed. Reuse it when retrying the same message (a reconnect, a lost ack). If the chat already has a queue item with that id from the same sender, the server answers `message_queued` with the existing `item_id` and queues nothing new. The same id from another sender in the chat is refused. Ids are unique per chat only; the dedupe holds while the item is in the queue.
 - **Group chat:** a message that does not mention the agent is never queued. It takes the normal path.
 - **Not queueable:** a send that carries `metadata` keeps today's busy refusal. This covers ask-form answers, Page context, document and artifact intents, Sheet refs and `resend_of`.
 - **Queue refused** (20 items per chat, or invalid content): the sender alone gets a plain `error` frame on the session channel, with text such as "The queue for this chat is full…". Nothing is saved.
@@ -90,6 +91,7 @@ What happens:
 {"type":"queue_updated","channel":"session:<chatId>","payload":{
   "chat_id":"<chatId>",
   "paused":false,
+  "held_reason":"model_credential_missing",
   "items":[{"id":"cq_…","chat_id":"…","user_id":"<author>","content":"…",
             "attachments":[{"name":"a.png","path":"attachments/<chat>/<id>/a.png"}],
             "position":1,"state":"queued","created_at":"…"}],
@@ -110,6 +112,9 @@ What happens:
   "Send now" by the author retries it with their current authority and clears the reason.
 - A queued item, a credential wait and an `ask_person` follow-up run on the authority the author had when they sent the message (or answered the question). If the author's sign-in or access is revoked before then, the item is not run: a queue item pauses with `not_run_reason`, and a credential wait ends with a system note (`credential_wait_refused`).
 - `paused` is true when any item is paused.
+- `held_reason` (omitted when empty) says why `queued` items do not start although nothing runs in the chat. They still start on their own once the reason clears; no "Send now" is needed. Values:
+  - `model_credential_missing`: a message of this chat waits for a model credential (see `credential_waits`); the items run after it.
+  Treat an unknown value as a generic wait for the agent. The v5 queue (`composer/v5-queue.tsx`, `queueStatusText`) shows "Waiting for a model credential: these start on their own once one is added, in this order." for the known value and "Waiting for <agent>: …" for any other; a paused queue shows its Send now text instead.
 - `user_id` is the author. Show Remove and Send now only to the author; the server enforces this.
 
 ### Verbs (client → server; answer goes to the requesting socket only)
@@ -134,7 +139,7 @@ The verbs need the same access as subscribing to `session:<chatId>`. Without it 
 
 1. **Run ends successfully:** the first `queued` item starts automatically, as its author, through the normal send path. It is saved to the transcript, streamed on the session channel and removed from the queue.
 2. **Stop, failed run, or a refused queued run** (such as a missing credential): every `queued` item becomes `paused` and nothing starts. Items added afterwards are `queued` and will run after the next successful run. They also start when Send now starts a paused item.
-3. **Server restart:** every `queued` or `starting` item becomes `paused`. Nothing runs by itself after boot.
+3. **Server restart:** the queue is kept in the database. A chat whose queue waited only for its agent to finish elsewhere (serial mailbox) stays `queued` and starts on its own once the agent is free; the UI needs no "Send now" for it. A chat with an item that waited for the chat's own run (interrupted by the restart) becomes `paused` as a whole, so nothing overtakes it; its author uses Send now. Claimed credential waits go back to waiting, and user-paused items stay paused. A client that reconnects reads the state from `queue_list` and shows `queued` items as starting on their own.
 4. **Stopping a queued run:** a run the server started for a queued item is registered under its author. The author's ordinary `cancel_message` stops it. A cancel sent with `origin_only: true` does not match it, because no socket originated the run.
 5. **Busy elsewhere:** if the agent is busy on another chat or assignment when an item is due, the item is paused.
 

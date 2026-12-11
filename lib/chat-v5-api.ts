@@ -262,6 +262,12 @@ export interface ChatQueueState {
   /** At least one item is paused (after Stop, a failed run, or a restart). */
   paused: boolean
   credentialWaits: ChatCredentialWait[]
+  /**
+   * Why `queued` items do not start although nothing runs in the chat
+   * (`held_reason`), e.g. "model_credential_missing". Absent when nothing
+   * holds them. Unknown values are kept so the UI can show a generic hold.
+   */
+  heldReason?: string
 }
 
 /** WebSocket frame types of the queue. */
@@ -358,7 +364,8 @@ export function parseQueueState(payload: unknown): ChatQueueState | undefined {
   if (!m || !str(m.chat_id)) return undefined
   const items = Array.isArray(m.items) ? m.items.flatMap((i) => parseQueueItem(i) ?? []) : []
   const credentialWaits = Array.isArray(m.credential_waits) ? m.credential_waits.flatMap((w) => parseWait(w) ?? []) : []
-  return { chatId: str(m.chat_id), items, paused: m.paused === true, credentialWaits }
+  const heldReason = str(m.held_reason)
+  return { chatId: str(m.chat_id), items, paused: m.paused === true, credentialWaits, ...(heldReason ? { heldReason } : {}) }
 }
 
 /** Reads a message_queued payload. */
