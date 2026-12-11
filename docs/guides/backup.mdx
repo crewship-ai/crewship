@@ -1475,12 +1475,15 @@ contents of each such volume without quota enforcement. Full coverage of
    data you need. Record the workspace, crew, service, volume and backup time.
 2. Keep the exports and their checksums off the source host with the protected
    backup. Keep the keys separately. A `service_volume_missing` entry names
-   the crew and service/volume even when another service has a quota image.
-   These identifiers appear in the plaintext manifest. Keep secrets out of names.
+   the source workspace and crew IDs and the service/volume in the administrator's
+   receipt. The plaintext manifest records only the total number of these gaps.
 3. For older archives run `crewship admin instance backups check` with the
    decryption key. The check and restore use the captured declarations to find
    gaps that older manifests omitted. If service configuration cannot be opened,
-   supply the original vault key and check again. A checksum alone cannot
+   supply the original vault key and check again. A contents check fails and
+   portable restore stops before applying the database when it cannot verify
+   the service declarations. An empty instance can recover without a kit with
+   a partial result and an unverified service warning. A checksum alone cannot
    establish service coverage.
 4. Restore the exports to the matching services on the new host before resuming
    dependent work. Verify known rows and persistent keys after a service restart.

@@ -361,3 +361,41 @@ func TestServiceVolumePartialExit(t *testing.T) {
 		})
 	}
 }
+
+func TestBackupGapCountsAndLegacyReceipt(t *testing.T) {
+	for _, step := range []string{"create", "check"} {
+		for _, legacy := range []bool{false, true} {
+			name := step
+			if legacy {
+				name += "-legacy"
+			}
+			t.Run(name, func(t *testing.T) {
+				stub := covSetupCli5(t)
+				cmd, args := adminInstanceBackupsCheckCmd, []string{"/b.tar.zst"}
+				route, field := "/api/v1/admin/instance/backups/bundles/check", "absent"
+				if step == "create" {
+					cmd, args = backupCreateCmd, nil
+					route, field = "/api/v1/admin/backups", "incomplete"
+					covResetBackupCreateFlags(t)
+					covSetFlagCli5(t, cmd, "recipient", "age1qqqqqqqq")
+				} else {
+					covResetRestoreChecksFlags(t)
+				}
+				response := map[string]any{"ok": true, "path": "/b.tar.zst"}
+				if !legacy {
+					response[field] = []map[string]any{{"kind": "attachment_missing", "count": 3}, {"kind": "file_unreadable", "count": 2}}
+				}
+				stub.OnPost(route, clitest.JSONResponse(200, response))
+				var err error
+				covCaptureAll(t, func() { err = cmd.RunE(cmd, args) })
+				if legacy {
+					if err != nil {
+						t.Fatalf("legacy response: %v", err)
+					}
+				} else if err == nil || cli.ExitCodeFor(err) != exitPartial || !strings.Contains(err.Error(), "5 gap(s)") {
+					t.Fatalf("wanted five gaps and exit 10, got %v", err)
+				}
+			})
+		}
+	}
+}

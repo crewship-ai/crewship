@@ -203,7 +203,7 @@ var backupCreateCmd = &cobra.Command{
 			return err
 		}
 		if len(out.Incomplete) > 0 {
-			return newPartialResultError("backup written with %d gap(s); see the incomplete list", len(out.Incomplete))
+			return newPartialResultError("backup written with %d gap(s); see the incomplete list", backup.IncompleteCount(out.Incomplete))
 		}
 		return nil
 	},
@@ -409,7 +409,7 @@ var backupRestoreCmd = &cobra.Command{
 			if err := f.Machine(doc); err != nil {
 				return err
 			}
-			return restoreOutcomeError(out.Result, out.ReportID, len(out.Incomplete), dryRun)
+			return restoreOutcomeError(out.Result, out.ReportID, backup.IncompleteCount(out.Incomplete), dryRun)
 		}
 		prefix := "Restore complete"
 		if out.Result == backup.RestoreResultPartial {
@@ -653,7 +653,7 @@ var backupRestoreCmd = &cobra.Command{
 				cli.PrintWarning(line)
 			}
 		}
-		return restoreOutcomeError(out.Result, out.ReportID, len(out.Incomplete), dryRun)
+		return restoreOutcomeError(out.Result, out.ReportID, backup.IncompleteCount(out.Incomplete), dryRun)
 	},
 }
 
@@ -684,7 +684,7 @@ func printRestoreGaps(restored, present, missing, conflicts int, incomplete []ba
 			}
 			lines = append(lines, l)
 		}
-		cli.PrintWarning(fmt.Sprintf("Not restored (%d gap(s)):\n%s", len(incomplete), strings.Join(lines, "\n")))
+		cli.PrintWarning(fmt.Sprintf("Not restored (%d gap(s)):\n%s", backup.IncompleteCount(incomplete), strings.Join(lines, "\n")))
 	}
 	for _, e := range envs {
 		line := fmt.Sprintf("Environment %s: %s", e.Crew, e.Result)

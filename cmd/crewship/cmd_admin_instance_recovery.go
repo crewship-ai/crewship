@@ -26,6 +26,7 @@ import (
 
 	"github.com/spf13/cobra"
 
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/backup/convert"
 	"github.com/crewship-ai/crewship/internal/cli"
 )
@@ -47,14 +48,14 @@ type vaultKeysView struct {
 }
 
 type bundleCheckView struct {
-	OK         bool                       `json:"ok" yaml:"ok"`
-	ProofLevel int                        `json:"proof_level" yaml:"proof_level"`
-	Detail     string                     `json:"detail" yaml:"detail"`
-	Problems   []string                   `json:"problems" yaml:"problems"`
-	Absent     []instanceBackupIncomplete `json:"absent" yaml:"absent"`
-	Entries    int                        `json:"entries" yaml:"entries"`
-	Tables     int                        `json:"tables" yaml:"tables"`
-	Files      int                        `json:"files" yaml:"files"`
+	OK         bool                    `json:"ok" yaml:"ok"`
+	ProofLevel int                     `json:"proof_level" yaml:"proof_level"`
+	Detail     string                  `json:"detail" yaml:"detail"`
+	Problems   []string                `json:"problems" yaml:"problems"`
+	Absent     []backup.IncompleteItem `json:"absent" yaml:"absent"`
+	Entries    int                     `json:"entries" yaml:"entries"`
+	Tables     int                     `json:"tables" yaml:"tables"`
+	Files      int                     `json:"files" yaml:"files"`
 }
 
 type restoreChecksView struct {
@@ -298,7 +299,7 @@ and never stored. Nothing is restored.`,
 			return errors.New("the contents check failed")
 		}
 		if len(out.Absent) > 0 {
-			return newPartialResultError("contents verified with %d gap(s); see the absent list", len(out.Absent))
+			return newPartialResultError("contents verified with %d gap(s); see the absent list", backup.IncompleteCount(out.Absent))
 		}
 		return nil
 	},

@@ -100,8 +100,8 @@ func CheckBundleContents(ctx context.Context, bundlePath string, identities []ag
 		if res.DatabaseCheck != nil && res.RecordedDatabaseCheck == DatabaseCheckUnverified {
 			res.Detail += "; the bundle recorded no database check when it was made (unverified), SQLite's checks on it now: " + res.DatabaseCheck.Status
 		}
-		if n := len(res.Absent); n > 0 {
-			res.Detail += fmt.Sprintf("; the bundle records %d kind(s) of missing content", n)
+		if n := IncompleteCount(res.Absent); n > 0 {
+			res.Detail += fmt.Sprintf("; %d item(s) missing or unverified", n)
 		}
 	} else {
 		res.Detail = fmt.Sprintf("%d mismatch(es): %s", len(res.Problems), strings.Join(res.Problems, "; "))

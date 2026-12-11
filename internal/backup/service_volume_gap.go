@@ -11,7 +11,7 @@ const (
 	IncompleteServiceUnverified = "service_volumes_unverified"
 )
 
-// The manifest is public even for encrypted bundles. Copy identifiers only,
+// Even the authorized report should include identifiers only,
 // never a mount path, image URL, environment, raw declaration or parser error.
 var serviceGapLabel = regexp.MustCompile(`^[A-Za-z0-9][A-Za-z0-9_.-]{0,127}$`)
 
@@ -41,12 +41,14 @@ func (p *ExtractedPayload) serviceVolumeGaps() []IncompleteItem {
 			continue
 		}
 		ws, _ := row["workspace_id"].(string)
-		crew, _ := row["slug"].(string)
+		crew, _ := row["id"].(string)
+		ws = gapLabel(ws, crewIndex)
+		owner := fmt.Sprintf("Workspace %s, crew %s", ws, gapLabel(crew, crewIndex))
 		plain, err := p.openServiceConfig(body)
 		var specs []snapshotDeclaration
 		if err != nil || (plain != "" && json.Unmarshal([]byte(plain), &specs) != nil) {
 			// Recovery without the original vault key must remain possible.
-			items = append(items, IncompleteItem{Kind: IncompleteServiceUnverified, Workspace: ws, Count: 1, Detail: "Cannot verify service volumes for crew " + gapLabel(crew, crewIndex) + ". Check the source service configuration and separate exports."})
+			items = append(items, IncompleteItem{Kind: IncompleteServiceUnverified, Workspace: ws, Count: 1, Detail: owner + ": cannot verify service volumes. Check the original vault key and separate exports."})
 			continue
 		}
 		for i, s := range specs {
@@ -54,30 +56,72 @@ func (p *ExtractedPayload) serviceVolumeGaps() []IncompleteItem {
 				continue
 			}
 			for j, v := range s.Volumes {
-				items = append(items, IncompleteItem{Kind: IncompleteServiceVolume, Workspace: ws, Count: 1, Detail: fmt.Sprintf("Crew %s: service volume %s/%s is not included. Restore it from a separate consistent export.", gapLabel(crew, crewIndex), gapLabel(s.Name, i), gapLabel(v.Name, j))})
+				items = append(items, IncompleteItem{Kind: IncompleteServiceVolume, Workspace: ws, Count: 1, Detail: fmt.Sprintf("%s: service volume %s/%s is not included. Restore it from a separate consistent export.", owner, gapLabel(s.Name, i), gapLabel(v.Name, j))})
 			}
 		}
 	}
 	return items
 }
 
-// A new bundle already records these gaps. Keep other recorded losses even
-// when some declarations cannot be opened on this host.
+// Keep the plaintext manifest independent of the number and names of owners.
+// Detailed identifiers belong only in the authenticated receipt or a check
+// that opened the encrypted payload.
+func serviceVolumeSummary(items []IncompleteItem) []IncompleteItem {
+	var missing, unknown int
+	for _, item := range items {
+		switch item.Kind {
+		case IncompleteServiceVolume:
+			missing += item.Count
+		case IncompleteServiceUnverified:
+			unknown += item.Count
+		}
+	}
+	return volumeCounts(missing, unknown)
+}
+
+func volumeCounts(missing, unknown int) []IncompleteItem {
+	var items []IncompleteItem
+	if missing > 0 {
+		items = append(items, IncompleteItem{Kind: IncompleteServiceVolume, Count: missing, Detail: "Standalone service volumes require separate exports. Check the decrypted bundle for details."})
+	}
+	if unknown > 0 {
+		items = append(items, IncompleteItem{Kind: IncompleteServiceUnverified, Count: unknown, Detail: "Service volume coverage could not be verified. Check the original vault key."})
+	}
+	return items
+}
+
+// Replace the summary with identified gaps, retaining any unmatched counts
+// (for example if a crew configuration remains locked after recovery).
 func withServiceVolumeGaps(recorded, detected []IncompleteItem) []IncompleteItem {
 	if len(detected) == 0 {
 		return recorded
 	}
-	type key struct{ kind, workspace, detail string }
-	seen := make(map[key]bool)
+	out := make([]IncompleteItem, 0, len(recorded)+len(detected))
+	var missing, unknown int
 	for _, it := range recorded {
-		seen[key{it.Kind, it.Workspace, it.Detail}] = true
-	}
-	for _, it := range detected {
-		k := key{it.Kind, it.Workspace, it.Detail}
-		if !seen[k] {
-			seen[k] = true
-			recorded = append(recorded, it)
+		switch it.Kind {
+		case IncompleteServiceVolume:
+			missing += it.Count
+		case IncompleteServiceUnverified:
+			unknown += it.Count
+		default:
+			out = append(out, it)
 		}
 	}
-	return recorded
+	for _, it := range detected {
+		switch it.Kind {
+		case IncompleteServiceVolume:
+			missing -= it.Count
+		case IncompleteServiceUnverified:
+			unknown -= it.Count
+		}
+	}
+	out = append(out, detected...)
+	return append(out, volumeCounts(missing, unknown)...)
+}
+
+// ReportedGaps includes the service identities for the operator creating
+// the backup. The catalog and archive use only the public manifest.
+func (r *CreateResult) ReportedGaps() []IncompleteItem {
+	return withServiceVolumeGaps(r.Manifest.Contents.Incomplete, r.volumeGaps)
 }

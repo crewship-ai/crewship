@@ -792,7 +792,9 @@ func (s *Service) execute(ctx context.Context, r *Run, plan *Plan) {
 	size := res.Size
 	r.BundlePath, r.Size, r.EndedAt = res.Path, &size, &now
 	r.Incomplete = []backup.IncompleteItem{}
-	if res.Manifest != nil && len(res.Manifest.Contents.Incomplete) > 0 {
+	if len(res.ReportedGaps) > 0 {
+		r.Incomplete = res.ReportedGaps
+	} else if res.Manifest != nil && len(res.Manifest.Contents.Incomplete) > 0 {
 		r.Incomplete = res.Manifest.Contents.Incomplete
 	}
 	switch {

@@ -518,7 +518,7 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 	// Everything below reads the staged copy, never the live server.
 	snap := memSnap.DB
 
-	contents := Contents{ServiceSnapshots: len(opts.serviceCapture.snapshots), Incomplete: opts.serviceCapture.gaps}
+	contents := Contents{ServiceSnapshots: len(opts.serviceCapture.snapshots), Incomplete: serviceVolumeSummary(opts.serviceCapture.gaps)}
 	inst := &InstanceContents{Stores: map[string]StoreSummary{}, HoldMS: holdMS}
 	for name, s := range stores {
 		inst.Stores[name] = s.summary
@@ -706,7 +706,7 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 		slog.Warn("backup: could not record which environment layers the bundle needs", "path", finalPath, "error", err)
 	}
 	return &InstanceResult{
-		CreateResult: CreateResult{Path: finalPath, Size: info.Size(), SHA256: sha, Manifest: manifest, MissingContainerCrews: contents.MissingContainerCrews},
+		CreateResult: CreateResult{volumeGaps: opts.serviceCapture.gaps, Path: finalPath, Size: info.Size(), SHA256: sha, Manifest: manifest, MissingContainerCrews: contents.MissingContainerCrews},
 		HoldMS:       holdMS,
 	}, nil
 }

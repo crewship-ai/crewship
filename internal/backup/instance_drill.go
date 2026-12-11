@@ -193,7 +193,7 @@ func DrillInstance(ctx context.Context, opts DrillOptions) (*DrillReport, error)
 	default:
 		rep.Summary = fmt.Sprintf("test restore partial: %d of %d checks did not pass", len(failures), len(rep.Checks))
 		if restore.Result == RestoreResultPartial && len(failures) == 0 {
-			rep.Summary = fmt.Sprintf("test restore partial: every check passed, and the bundle itself records %d gap(s)", len(restore.Incomplete))
+			rep.Summary = fmt.Sprintf("test restore partial: every check passed, and the restore reports %d gap(s)", IncompleteCount(restore.Incomplete))
 		}
 	}
 	rep.FinishedAt = time.Now().UTC()

@@ -299,6 +299,16 @@ type IncompleteItem struct {
 	AttachmentIDs []string `json:"attachment_ids,omitempty" yaml:"attachment_ids,omitempty"`
 }
 
+// IncompleteCount totals affected items, including summaries. Older records
+// without a count still represent one gap.
+func IncompleteCount(items []IncompleteItem) int {
+	total := 0
+	for _, item := range items {
+		total += max(1, item.Count)
+	}
+	return total
+}
+
 // WorkspaceSummary carries workspace-level identity fields.
 type WorkspaceSummary struct {
 	ID   string `json:"id" yaml:"id"`

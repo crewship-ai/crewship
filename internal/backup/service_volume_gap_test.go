@@ -62,7 +62,7 @@ func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 						t.Fatal("exposed environment")
 					}
 					if item.Kind == "service_volume_missing" {
-						if item.Workspace != ws || item.Count != 1 {
+						if item.Workspace != ws || item.Count != 1 || !strings.Contains(item.Detail, ws) || !strings.Contains(item.Detail, crew) {
 							t.Errorf("%s: wrong workspace or count", step)
 						}
 						got = append(got, item.Detail)
@@ -80,7 +80,10 @@ func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 					t.Errorf("%s: missing service/volume", step)
 				}
 			}
-			check("create", res.Manifest.Contents.Incomplete)
+			check("create", res.ReportedGaps())
+			if mode != "none" {
+				checkPublicServiceSummary(t, res.Path, 2, "postgres", "pgdata", "redis", "private-marker")
+			}
 			for _, legacy := range []bool{false, true} {
 				path := res.Path
 				if legacy {
@@ -169,7 +172,8 @@ func TestWorkspaceServiceVolumeGaps(t *testing.T) {
 					t.Errorf("expected exactly one missing Redis volume, got %+v", items)
 				}
 			}
-			check(b.Manifest.Contents.Incomplete)
+			check(b.ReportedGaps())
+			checkPublicServiceSummary(t, b.Path, 1, "redis", "redis/cache")
 			for _, path := range []string{b.Path, withoutRecordedGaps(t, b.Path)} {
 				proof, err := CheckBundleContents(t.Context(), path, nil, pass)
 				if err != nil || !proof.OK {
@@ -205,10 +209,138 @@ func TestServiceGapPrivacy(t *testing.T) {
 	}
 	for _, g := range gaps {
 		if strings.ContainsAny(g.Detail, "\r\n") || strings.Contains(g.Detail, "private-marker") || strings.Contains(g.Detail, "bad") {
-			t.Fatal("unexpected service data in public gap")
+			t.Fatal("unexpected service data in report")
 		}
 	}
 	if len(withServiceVolumeGaps(gaps, gaps)) != 2 {
 		t.Fatal("duplicated gaps")
+	}
+}
+
+func checkPublicServiceSummary(t *testing.T, path string, want int, hidden ...string) {
+	t.Helper()
+	m, err := Inspect(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var buf bytes.Buffer
+	n, err := m.WriteTo(&buf)
+	if err != nil || n > maxBackupManifestBytes {
+		t.Fatalf("manifest %d: %v", n, err)
+	}
+	for _, name := range hidden {
+		if strings.Contains(buf.String(), name) {
+			t.Fatalf("unencrypted manifest includes %q", name)
+		}
+	}
+	rows := 0
+	for _, item := range m.Contents.Incomplete {
+		if item.Kind == IncompleteServiceVolume {
+			rows++
+			if item.Count != want || item.Workspace != "" {
+				t.Errorf("public summary: %+v", item)
+			}
+		}
+	}
+	if rows != 1 {
+		t.Errorf("public service summaries: %d", rows)
+	}
+}
+
+func TestServiceVolumeSummaryBounded(t *testing.T) {
+	items := make([]IncompleteItem, 50000)
+	for i := range items {
+		items[i] = IncompleteItem{Kind: IncompleteServiceVolume, Workspace: "hidden-workspace", Detail: "hidden-crew hidden-name", Count: 1}
+	}
+	m := Manifest{Contents: Contents{Incomplete: serviceVolumeSummary(items)}}
+	var buf bytes.Buffer
+	n, err := m.WriteTo(&buf)
+	if err != nil || n > maxBackupManifestBytes || bytes.Contains(buf.Bytes(), []byte("hidden")) || len(m.Contents.Incomplete) != 1 || m.Contents.Incomplete[0].Count != len(items) {
+		t.Fatalf("unbounded summary (%d bytes): %v", n, err)
+	}
+}
+
+func TestServiceVolumesWithoutVaultKey(t *testing.T) {
+	t.Setenv("ENCRYPTION_KEY", strings.Repeat("12", 32))
+	db := openMigratedDBCov(t)
+	ws, crew := seedCovWorkspace(t, db, "sealed-canary")
+	body, err := serviceconfig.Seal(`[{"name":"hidden-service","image":"redis:7","env":{"PASSWORD":"hidden-marker"},"volumes":[{"name":"hidden-disk","mount":"/data"}]}]`)
+	if err != nil || !strings.HasPrefix(body, "crewsvc:") {
+		t.Fatalf("fixture not sealed: %v", err)
+	}
+	if _, err = db.Exec("UPDATE crews SET services_json=? WHERE id=?", body, crew); err != nil {
+		t.Fatal(err)
+	}
+	key, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
+	recipients := []age.Recipient{key.Recipient()}
+	ids := []age.Identity{key}
+	instance, err := CreateInstanceBackup(t.Context(), db, InstanceOptions{OutputDir: t.TempDir(), Actor: covAdminActor(), Recipients: recipients})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPublicServiceSummary(t, instance.Path, 1, "hidden-service", "hidden-disk", "hidden-marker", ws, crew)
+	portable, err := CreateBackup(t.Context(), db, CreateOptions{Scope: ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: covAdminActor(), Recipients: recipients})
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkPublicServiceSummary(t, portable.Path, 1, "hidden-service", "hidden-disk", "hidden-marker")
+	t.Setenv("ENCRYPTION_KEY", "")
+	if _, err = serviceconfig.Open(body); err == nil {
+		t.Fatal("fixture still readable")
+	}
+	for _, path := range []string{instance.Path, portable.Path} {
+		proof, err := CheckBundleContents(t.Context(), path, ids, "")
+		if err != nil || proof.OK || !strings.Contains(strings.Join(proof.Problems, " "), "cannot be decrypted") {
+			t.Fatalf("check: %+v %v", proof, err)
+		}
+	}
+	target := openMigratedDBCov(t)
+	for _, dry := range []bool{true, false} {
+		_, err = RestoreBackup(t.Context(), target, RestoreOptions{Path: portable.Path, Actor: covAdminActor(), Identities: ids, DryRun: dry})
+		if err == nil || !strings.Contains(err.Error(), "cannot be decrypted") {
+			t.Fatalf("dry %v: %v", dry, err)
+		}
+	}
+	var inserted int
+	if err = target.QueryRow("SELECT COUNT(*) FROM crews WHERE id=?", crew).Scan(&inserted); err != nil || inserted != 0 {
+		t.Fatal("wrote locked crew")
+	}
+	r, err := RecoverInstance(t.Context(), RecoverOptions{BundlePath: instance.Path, Identities: ids, DataDir: t.TempDir()})
+	if err != nil || r.Result != RestoreResultPartial {
+		t.Fatalf("recovery: %+v %v", r, err)
+	}
+	var missing, unverified int
+	for _, it := range r.Incomplete {
+		switch it.Kind {
+		case IncompleteServiceVolume:
+			missing += it.Count
+		case IncompleteServiceUnverified:
+			unverified += it.Count
+		}
+	}
+	if missing != 1 || unverified != 1 {
+		t.Errorf("locked recovery gaps: %+v", r.Incomplete)
+	}
+}
+
+func TestServiceVolumesSeparateOwners(t *testing.T) {
+	const raw = `[{"name":"redis","volumes":[{"name":"cache"}]}]`
+	p := ExtractedPayload{DBDump: &DBDump{Tables: map[string][]map[string]any{"crews": {
+		{"workspace_id": "first-ws", "id": "first-crew", "slug": "same", "services_json": raw},
+		{"workspace_id": "second-ws", "id": "second-crew", "slug": "same", "services_json": raw},
+	}}}}
+	details := p.serviceVolumeGaps()
+	public := serviceVolumeSummary(details)
+	report := withServiceVolumeGaps(public, details)
+	if len(public) != 1 || public[0].Count != 2 || len(report) != 2 || IncompleteCount(report) != 2 {
+		t.Fatalf("public=%+v report=%+v", public, report)
+	}
+	for i, prefix := range []string{"first", "second"} {
+		if !strings.Contains(report[i].Detail, prefix+"-ws") || !strings.Contains(report[i].Detail, prefix+"-crew") {
+			t.Fatalf("ambiguous owner: %+v", report[i])
+		}
 	}
 }

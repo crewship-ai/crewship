@@ -366,7 +366,7 @@ func (h *BackupHandler) Create(w http.ResponseWriter, r *http.Request) {
 		MissingContainerCrews: result.MissingContainerCrews,
 		AttachmentsIncluded:   result.Manifest.Contents.AttachmentsIncluded,
 		AttachmentsMissing:    result.Manifest.Contents.AttachmentsMissing,
-		Incomplete:            nonNilIncomplete(result.Manifest.Contents.Incomplete),
+		Incomplete:            nonNilIncomplete(result.ReportedGaps()),
 	})
 	if len(result.MissingContainerCrews) > 0 {
 		h.logger.Warn("backup created without files for crews whose containers are gone from the daemon",
