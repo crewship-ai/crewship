@@ -1170,7 +1170,7 @@ type RestoreStats struct {
 	// RevokedRowsKept counts, per table, bundle rows that were not restored
 	// because the target holds a deleted (revoked) row with the same id
 	// (see revocationTombstoneTables), or because they are the membership of
-	// a member removed after the bundle was made (see memberRemovalFence).
+	// a member this instance has removed (see memberRemovalFence).
 	RevokedRowsKept map[string]int
 	// EnvironmentRebuilds names the restored crews (by slug, or id when the
 	// slug is empty) whose recorded environment image this restore did not
@@ -1242,8 +1242,8 @@ func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legac
 type RestoreDumpHooks struct {
 	// Bundle source versions only strengthen unsupported-transport refusals.
 	legacySourceVersions []int
-	// memberRemovals keeps members removed after the bundle was made out of
-	// the restore (see memberRemovalFence). nil restores every membership row.
+	// memberRemovals keeps members this instance has removed out of the
+	// restore (see memberRemovalFence). nil restores every membership row.
 	memberRemovals *memberRemovalFence
 	// RejectNoOp refuses a nonempty dump whose rows all collided, before
 	// PostInsert/PreCommit can publish filesystem or service changes.

@@ -5,29 +5,30 @@ import (
 	"database/sql"
 	"fmt"
 	"sort"
-	"time"
 )
 
-// memberRemovalFence keeps a member removed after a bundle was made out of
-// that bundle's restore.
+// memberRemovalFence keeps a member this instance has removed out of a
+// restore.
 //
 // Removing a member deletes the workspace_members row and the person's
 // crew_members rows in that workspace; the API remembers the removal in
 // workspace_member_removals (target-local, outside every workspace and crew
-// bundle, and untouched by --replace). A restore of a bundle made before the
-// removal skips the bundle's membership rows for that person, whatever the
-// mode: a merge, a --replace and a fork (--as-workspace / --as-crew) alike.
-// A fork reads the removals of the SOURCE workspace: the fork is a copy of
-// it, and a person removed there must not reach the copy either.
+// bundle, and untouched by --replace). While that record exists, a restore
+// skips the bundle's membership rows for that person, whatever the mode: a
+// merge, a --replace and a fork (--as-workspace / --as-crew) alike. A fork
+// reads the removals of the SOURCE workspace: the fork is a copy of it, and
+// a person removed there must not reach the copy either.
 //
-// A removal made before the bundle is not consulted: the bundle has no row
-// for the person unless they were added back, which clears the removal.
+// The record alone decides, not the bundle's creation time. The manifest's
+// created_at comes from the clock of the machine that made the bundle, and a
+// clock that runs ahead of this one would make a bundle look newer than a
+// removal it predates. Adding the person back by any path clears the record
+// (trigger workspace_member_removal_cleared), so a record that still exists
+// means the person is removed now.
 type memberRemovalFence struct {
 	// workspaceID is the workspace whose removals apply: the bundle's own
 	// workspace id as the bundle carried it, before any fork remap.
 	workspaceID string
-	// since is the bundle's creation time; only later removals count.
-	since time.Time
 }
 
 // memberRemovalTables lists the tables a removal keeps out, each reported
@@ -39,41 +40,34 @@ const (
 	memberRemovalCrew    = "crew_members"
 )
 
-// removedUsersTx returns the users removed from f.workspaceID after f.since.
+// removedUsersTx returns the users removed from f.workspaceID on this
+// instance and not added back since.
 func (f *memberRemovalFence) removedUsersTx(ctx context.Context, tx *sql.Tx) (map[string]bool, error) {
-	if f == nil || f.workspaceID == "" || f.since.IsZero() {
+	if f == nil || f.workspaceID == "" {
 		return nil, nil
 	}
 	exists, err := tableExistsTx(ctx, tx, "workspace_member_removals")
 	if err != nil || !exists {
 		return nil, err
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT user_id, removed_at FROM workspace_member_removals WHERE workspace_id = ?`, f.workspaceID)
+	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM workspace_member_removals WHERE workspace_id = ?`, f.workspaceID)
 	if err != nil {
 		return nil, fmt.Errorf("backup: read member removals: %w", err)
 	}
 	defer rows.Close()
 	removed := map[string]bool{}
 	for rows.Next() {
-		var userID, removedAt string
-		if err := rows.Scan(&userID, &removedAt); err != nil {
+		var userID string
+		if err := rows.Scan(&userID); err != nil {
 			return nil, fmt.Errorf("backup: scan member removal: %w", err)
 		}
-		at, err := time.Parse(time.RFC3339Nano, removedAt) // tsformat:allow: parses a stored value; the comparison is in Go, not SQL
-		if err != nil {
-			// An unreadable time fails closed: the removal stands.
-			removed[userID] = true
-			continue
-		}
-		if at.After(f.since) {
-			removed[userID] = true
-		}
+		removed[userID] = true
 	}
 	return removed, rows.Err()
 }
 
 // applyMemberRemovalFenceTx drops from dump the membership rows of members
-// removed after the bundle was made, and every row that references a dropped
+// this instance has removed, and every row that references a dropped
 // workspace_members row, and counts them in stats.RevokedRowsKept. It runs
 // inside the restore transaction after PreInsert, so user ids have been
 // reconciled to the target's and a --replace wipe has already run.

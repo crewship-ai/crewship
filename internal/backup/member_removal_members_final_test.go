@@ -248,3 +248,42 @@ func TestMemberRemoval_OtherInstallationRestoresEveryone(t *testing.T) {
 		t.Fatalf("nothing was removed here: %v", result.RevokedRowsKept)
 	}
 }
+
+// The bundle's created_at comes from the clock of the machine that made it.
+// When that clock runs ahead, a removal made after the backup is recorded
+// with an earlier time than the manifest claims. The local removal record
+// still decides, in every restore mode, and it survives the restore.
+func TestMemberRemovedAfterBackup_SourceClockAheadStillKeepsThemOut(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		opts func(path string) backup.RestoreOptions
+	}{
+		{"plain", func(p string) backup.RestoreOptions { return backup.RestoreOptions{Path: p} }},
+		{"replace", func(p string) backup.RestoreOptions { return backup.RestoreOptions{Path: p, Replace: true} }},
+		{"fork", func(p string) backup.RestoreOptions { return backup.RestoreOptions{Path: p, AsWorkspace: "members-skew-fork"} }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := openMigratedDB(t)
+			ws := seedRemovableMember(t, db)
+			created := memberBackup(t, db, ws)
+			// Ten minutes before the manifest's time: the source clock ran ahead.
+			removeMember(t, db, ws, "u_gone", created.Manifest.CreatedAt.Add(-10*time.Minute))
+
+			result := restoreMembers(t, db, tc.opts(created.Path))
+			target := ws
+			if tc.name == "fork" {
+				target = result.RestoredWorkspaceID
+				if target == "" || target == ws {
+					t.Fatalf("workspace was not forked: %q", target)
+				}
+				if passesWorkspaceGate(t, db, ws, "u_gone") {
+					t.Fatal("the fork put the removed member back into the source")
+				}
+			}
+			assertMemberKeptOut(t, db, target, result, tc.name != "plain")
+			if n := memberRows(t, db, `SELECT count(*) FROM workspace_member_removals WHERE workspace_id=? AND user_id='u_gone'`, ws); n != 1 {
+				t.Fatalf("the removal record did not survive the restore (%d rows)", n)
+			}
+		})
+	}
+}

@@ -275,8 +275,8 @@ type RestoreResult struct {
 	// RevokedRowsKept counts, per table, bundle rows this restore did not
 	// land because the target holds a deleted (revoked) row with the same
 	// id: a webhook, credential, grant, invitation or public link revoked
-	// here after the bundle was taken stays revoked. A member removed after
-	// the bundle was taken stays removed: their workspace_members and
+	// here after the bundle was taken stays revoked. A member this instance
+	// has removed (and not added back) stays removed: their workspace_members and
 	// crew_members rows (and rows hanging off the member row) are counted
 	// here too. These rows are not counted again in RowsInsertedShortfalls.
 	// Nil on a dry run.
@@ -681,7 +681,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// a fork remaps it: a fork honours the removals of its source.
 	var memberRemovals *memberRemovalFence
 	if extracted.DBDump != nil && !opts.FilesOnly {
-		memberRemovals = &memberRemovalFence{workspaceID: firstWorkspaceID(extracted.DBDump), since: manifest.CreatedAt}
+		memberRemovals = &memberRemovalFence{workspaceID: firstWorkspaceID(extracted.DBDump)}
 		if memberRemovals.workspaceID == "" && manifest.Contents.Workspace != nil {
 			memberRemovals.workspaceID = manifest.Contents.Workspace.ID
 		}
