@@ -257,6 +257,10 @@ func ExpireAcceptedSends(ctx context.Context, db *sql.DB, before time.Time) (int
 		      SELECT 1 FROM chat_queued_messages q
 		      WHERE q.id = chat_send_acceptances.queued_item_id)
 		  AND NOT EXISTS (
+		      SELECT 1 FROM chat_credential_waits c
+		      WHERE c.chat_id = chat_send_acceptances.chat_id
+		        AND c.message_id = chat_send_acceptances.message_id)
+		  AND NOT EXISTS (
 		      SELECT 1 FROM work_items w
 		      WHERE w.session_id != '' AND w.session_id = chat_send_acceptances.chat_id
 		        AND w.source = 'chat' AND w.source_ref = chat_send_acceptances.message_id

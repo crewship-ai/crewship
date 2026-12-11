@@ -66,7 +66,8 @@ func runChatStartRetentionPass(ctx context.Context, db *sql.DB, logger *slog.Log
 	}
 }
 
-// expireChatStartRequests removes first-send keys older than retention.
+// expireChatStartRequests uses the receipt window for accepted keys and the
+// shorter retention argument for abandoned first-send drafts.
 //
 // A key whose chat got its first message, or whose first message was queued
 // (the person was told so and the chat is listed), is simply deleted: the
@@ -81,10 +82,22 @@ func runChatStartRetentionPass(ctx context.Context, db *sql.DB, logger *slog.Log
 // least recently skipped, so refused chats cannot fill every batch.
 func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logger, storageRoot string, retention time.Duration, now time.Time) (expired, abandoned int, err error) {
 	cutoff := now.UTC().Add(-retention).Format("2006-01-02T15:04:05.000Z")
-	res, err := db.ExecContext(ctx, `DELETE FROM chat_start_requests
-		WHERE created_at < ?
-		  AND (message_id IS NOT NULL OR queued_item_id IS NOT NULL
-		       OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.session_id = chat_start_requests.chat_id))`, cutoff)
+	acceptedCutoff := now.UTC().Add(-chatqueue.AcceptanceRetention).Format("2006-01-02T15:04:05.000Z")
+	res, err := db.ExecContext(ctx, `DELETE FROM chat_start_requests AS s
+		WHERE s.created_at < ?
+		  AND (s.message_id IS NOT NULL OR s.queued_item_id IS NOT NULL
+		       OR EXISTS (SELECT 1 FROM conversation_messages m WHERE m.session_id = s.chat_id))
+		  AND NOT EXISTS (SELECT 1 FROM chat_queued_messages q WHERE q.chat_id = s.chat_id)
+		  AND NOT EXISTS (SELECT 1 FROM chat_credential_waits c WHERE c.chat_id = s.chat_id)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM work_items w
+		      WHERE w.session_id != '' AND w.session_id = s.chat_id AND w.source = 'chat'
+		        AND w.terminal_at IS NULL)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM chat_send_acceptances a
+		      WHERE a.chat_id = s.chat_id
+		        AND (a.message_id = s.message_id OR a.queued_item_id = s.queued_item_id
+		             OR (s.message_id IS NULL AND s.queued_item_id IS NULL)))`, acceptedCutoff)
 	if err != nil {
 		return 0, 0, err
 	}
@@ -98,6 +111,12 @@ func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logge
 		LEFT JOIN agents a ON a.id = c.agent_id
 		WHERE s.created_at < ? AND s.message_id IS NULL AND s.queued_item_id IS NULL
 		  AND NOT EXISTS (SELECT 1 FROM conversation_messages m WHERE m.session_id = s.chat_id)
+		  AND NOT EXISTS (SELECT 1 FROM chat_send_acceptances a WHERE a.chat_id = s.chat_id)
+		  AND NOT EXISTS (SELECT 1 FROM chat_queued_messages q WHERE q.chat_id = s.chat_id)
+		  AND NOT EXISTS (SELECT 1 FROM chat_credential_waits c WHERE c.chat_id = s.chat_id)
+		  AND NOT EXISTS (
+		      SELECT 1 FROM work_items w WHERE w.session_id != '' AND w.session_id = s.chat_id
+		      AND w.source = 'chat' AND w.terminal_at IS NULL)
 		ORDER BY COALESCE(s.retention_skipped_at, ''), s.created_at, s.chat_id
 		LIMIT ?`, cutoff, chatStartRetentionBatch)
 	if err != nil {
@@ -160,8 +179,14 @@ func deleteAbandonedStartChat(ctx context.Context, db *sql.DB, workspaceID, chat
 		EXISTS (SELECT 1 FROM chat_start_requests WHERE chat_id = ? AND created_at < ? AND message_id IS NULL AND queued_item_id IS NULL)
 		AND NOT EXISTS (SELECT 1 FROM chat_start_requests WHERE chat_id = ? AND (created_at >= ? OR message_id IS NOT NULL OR queued_item_id IS NOT NULL))
 		AND NOT EXISTS (SELECT 1 FROM conversation_messages WHERE session_id = ?)
-		AND NOT EXISTS (SELECT 1 FROM assignments WHERE chat_id = ?)`,
-		chatID, cutoff, chatID, cutoff, chatID, chatID).Scan(&still); err != nil {
+		AND NOT EXISTS (SELECT 1 FROM assignments WHERE chat_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM chat_send_acceptances WHERE chat_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM chat_queued_messages WHERE chat_id = ?)
+		AND NOT EXISTS (SELECT 1 FROM chat_credential_waits WHERE chat_id = ?)
+		AND NOT EXISTS (
+		    SELECT 1 FROM work_items WHERE session_id != '' AND session_id = ?
+		    AND source = 'chat' AND terminal_at IS NULL)`,
+		chatID, cutoff, chatID, cutoff, chatID, chatID, chatID, chatID, chatID, chatID).Scan(&still); err != nil {
 		return false, nil, err
 	}
 	if !still {
