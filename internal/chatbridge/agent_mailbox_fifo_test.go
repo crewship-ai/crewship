@@ -246,7 +246,12 @@ func TestAgentMailbox_RestartAfterSuccessfulRunKeepsQueueQueued(t *testing.T) {
 	sweepCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	b2.StartCredentialWaitSweeper(sweepCtx)
-	waitFor(t, "the queued message to run after the restart", func() bool { return chatUserTurns(conv, queueChat, "after the reply") == 1 })
+	// Wait for the run to settle too, not only for the turn to be saved: the
+	// run still writes into the temp dir after the save, and the test's
+	// cleanup would race it.
+	waitFor(t, "the queued message to run after the restart", func() bool {
+		return chatUserTurns(conv, queueChat, "after the reply") == 1 && queuesEmpty(store, queueChat) && settled(b2, queueChat)
+	})
 }
 
 func TestAgentMailbox_DirectSendThatWinsTheAgentEndsTheChatsMailboxWait(t *testing.T) {
