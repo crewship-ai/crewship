@@ -1,0 +1,1 @@
+- ⚠️ **Behaviour change:** **Claude setup-tokens could be saved as metered API keys.** When creating or updating an Anthropic provider login, Crewship now rejects a setup-token in `api_key` mode. Choose `subscription` or omit the mode to let Crewship detect it. Existing logins are unchanged.
