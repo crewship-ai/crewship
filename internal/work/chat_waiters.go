@@ -6,7 +6,11 @@ import (
 	"errors"
 	"fmt"
 	"math"
+	"sync"
 	"sync/atomic"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // Chat sends that wait for an execution slot.
@@ -21,6 +25,15 @@ import (
 //   - ChatDemand: background claims yield to chats that wait. With a server
 //     cap of 1 the chat reserve is 0, and a steady stream of webhooks would
 //     otherwise take the single slot every time it frees.
+//
+// Aging (§6) bounds that yield. A background item eligible for longer than
+// AgingThreshold no longer yields to chats that wait, and HostChatAdmission
+// answers closed for a chat that would take the place such an item needs, so
+// the mailbox leaves the place to it instead of racing the claim for it. The
+// two checks agree on what "aged" means, and an aged item still yields to a
+// chat whose probe already answered open (ChatsStarting): that chat is saving
+// its message and preparing its container, and BeginHostChat must not then
+// find its place gone.
 //
 // Both are process-wide, like ConfigureServerTotal: every Store a handler
 // builds with NewStore sees them. Nil hooks (tests, CLI tools) change nothing.
@@ -41,6 +54,10 @@ type ChatDemand interface {
 	// or crew place (not for their own agent to finish other work), and
 	// whether a chat of agentID waits for any reason.
 	ChatsWaiting(agentID string) (serverAgents int, forAgent bool)
+	// ChatsStarting is ChatsWaiting restricted to chats whose admission
+	// probe answered open and whose turn has not yet taken its ledger place.
+	// An aged background item yields only to these.
+	ChatsStarting(agentID string) (serverAgents int, forAgent bool)
 }
 
 type agentWakerHolder struct{ w AgentWaker }
@@ -102,13 +119,18 @@ func commitAndWake(tx *sql.Tx, agents ...string) error {
 // a server or crew place. A chat that waits only because its own agent is
 // busy does not hold back other agents' work on a server with free places.
 // A chat wait is short (it starts as soon as the slot frees), so background
-// is delayed, never refused.
-func backgroundYieldsToChat(it *Item, lim Limits, live liveCounts) bool {
+// is delayed, never refused. An aged item (agedBackground) yields only to
+// chats that are already starting, so a steady stream of chats delays it by
+// at most AgingThreshold plus one chat turn.
+func backgroundYieldsToChat(it *Item, lim Limits, live liveCounts, aged bool) bool {
 	h := chatDemand.Load()
 	if h == nil || it.Class != ClassBackground {
 		return false
 	}
 	serverAgents, forAgent := h.d.ChatsWaiting(it.AgentID)
+	if aged {
+		serverAgents, forAgent = h.d.ChatsStarting(it.AgentID)
+	}
 	if forAgent {
 		return true
 	}
@@ -123,8 +145,14 @@ type ChatAdmission struct {
 	// (running, or awaiting reconciliation). Capacity is not the reason.
 	SessionBusy bool
 	// AgentBusy: the agent's own run limit refuses the turn (it runs other
-	// work). False with Open false means a server or crew place is missing.
+	// work), or the agent's place belongs to its aged background item. False
+	// with Open false means a server or crew place is missing.
 	AgentBusy bool
+	// AgedWork: the turn would fit, but it would take the place of a
+	// background item that has waited longer than AgingThreshold. The chat
+	// waits; the item's claim no longer yields to it, and the attempt's end
+	// wakes the mailbox again.
+	AgedWork bool
 }
 
 // HostChatAdmission reports, without writing, whether a chat turn for agentID
@@ -161,8 +189,15 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (
 	lim := SerialAgentLimits()
 	turn := &Item{Class: ClassChat, AgentID: agentID, CrewID: crewID}
 	open, err := s.admitsTx(ctx, s.db, turn, lim, live)
-	if err != nil || open {
-		return ChatAdmission{Open: open}, err
+	if err != nil {
+		return ChatAdmission{}, err
+	}
+	if open {
+		aged, err := s.agedBackgroundBehindTx(ctx, s.db, turn, lim, live)
+		if err != nil || aged == nil {
+			return ChatAdmission{Open: err == nil}, err
+		}
+		return ChatAdmission{AgedWork: true, AgentBusy: aged.AgentID == agentID}, nil
 	}
 	// Refused: is it the agent itself, or a server or crew place?
 	agentOnly := lim
@@ -172,4 +207,98 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (
 		return ChatAdmission{}, err
 	}
 	return ChatAdmission{AgentBusy: !ownLimit}, nil
+}
+
+// agedBackground reports whether it is background work that has been
+// eligible for longer than AgingThreshold (scanCandidatesTx sorts the same
+// rows first).
+func agedBackground(it *Item, now time.Time) bool {
+	return it.Class == ClassBackground && !it.EligibleAt.After(now.Add(-AgingThreshold))
+}
+
+// agedCandidates bounds how many aged background items one chat probe
+// examines.
+const agedCandidates = 16
+
+// agedBackgroundBehindTx returns an aged background item that could start now
+// but could not once turn takes its place, or nil. It is the mailbox's half of
+// aging: Claim no longer lets such an item yield to waiting chats, so the chat
+// probe must not hand the same place to a chat. Only items a dispatcher of
+// this process polled for recently count (claimPolledRecently): work nobody
+// claims, a paused queue or an unwired kind, must not hold chats back.
+func (s *Store) agedBackgroundBehindTx(ctx context.Context, q rowsQuerier, turn *Item, lim Limits, live liveCounts) (*Item, error) {
+	now := s.now().UTC()
+	rows, err := q.QueryContext(ctx, `SELECT `+itemColumns+` FROM work_items
+		WHERE state IN ('queued','retry_wait') AND class = 'background' AND eligible_at <= ?
+		ORDER BY agent_id = ? DESC, priority DESC, eligible_at ASC, created_at ASC, id ASC LIMIT ?`,
+		tsformat.Format(now.Add(-AgingThreshold)), turn.AgentID, agedCandidates)
+	if err != nil {
+		return nil, fmt.Errorf("work: scan aged background: %w", err)
+	}
+	var aged []*Item
+	for rows.Next() {
+		it, err := scanItem(rows)
+		if err != nil {
+			_ = rows.Close()
+			return nil, err
+		}
+		if s.claimPolledRecently(it, now) {
+			aged = append(aged, it)
+		}
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	for _, it := range aged {
+		fits, err := s.admitsTx(ctx, q, it, lim, live)
+		if err != nil {
+			return nil, err
+		}
+		if !fits {
+			continue
+		}
+		besideChat, err := s.admitsBesideTx(ctx, q, it, lim, live, turn)
+		if err != nil {
+			return nil, err
+		}
+		if !besideChat {
+			return it, nil
+		}
+	}
+	return nil, nil
+}
+
+// claimPollFresh is how recently a dispatcher must have polled for a work
+// kind for its aged items to hold chats back. Dispatchers poll every 2 s.
+const claimPollFresh = 30 * time.Second
+
+type claimPollKey struct {
+	db   *sql.DB
+	kind Kind
+}
+
+// claimPolls records, per database and work kind, when a Claim last ran.
+// The zero Kind stands for a claim without a kind filter.
+var claimPolls sync.Map // claimPollKey -> time.Time
+
+func (s *Store) noteClaimPoll(kinds []Kind, now time.Time) {
+	if len(kinds) == 0 {
+		claimPolls.Store(claimPollKey{db: s.db}, now)
+		return
+	}
+	for _, k := range kinds {
+		claimPolls.Store(claimPollKey{db: s.db, kind: k}, now)
+	}
+}
+
+func (s *Store) claimPolledRecently(it *Item, now time.Time) bool {
+	for _, k := range []Kind{{}, {Source: it.Source, DomainKind: it.DomainKind}} {
+		if v, ok := claimPolls.Load(claimPollKey{db: s.db, kind: k}); ok && now.Sub(v.(time.Time)) <= claimPollFresh {
+			return true
+		}
+	}
+	return false
 }

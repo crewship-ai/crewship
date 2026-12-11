@@ -19,6 +19,7 @@ import (
 type fakeLedger struct {
 	open      atomic.Bool
 	agentBusy atomic.Bool
+	aged      atomic.Bool // closed for the agent's aged background work
 	calls     atomic.Int32
 	mu        sync.Mutex
 	probed    []string
@@ -29,6 +30,9 @@ func (l *fakeLedger) HostChatAdmission(_ context.Context, _, chatID string) (wor
 	l.mu.Lock()
 	l.probed = append(l.probed, chatID)
 	l.mu.Unlock()
+	if l.aged.Load() {
+		return work.ChatAdmission{AgedWork: true, AgentBusy: true}, nil
+	}
 	open := l.open.Load()
 	return work.ChatAdmission{Open: open, AgentBusy: !open && l.agentBusy.Load()}, nil
 }

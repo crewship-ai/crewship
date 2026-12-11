@@ -108,6 +108,9 @@ func (d countingDemand) ChatsWaiting(agentID string) (int, bool) {
 	return d.agents, d.forAgent[agentID]
 }
 
+// ChatsStarting: none of the waiting chats has been admitted yet.
+func (d countingDemand) ChatsStarting(string) (int, bool) { return 0, false }
+
 // backgroundYieldsToChat, table driven: chat work never yields; background
 // yields to a chat of its own agent, or when taking the place would leave the
 // server short of one place per agent with a waiting chat.
@@ -137,9 +140,13 @@ func TestBackgroundYieldsToChat_Table(t *testing.T) {
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			SetChatDemand(c.demand)
-			got := backgroundYieldsToChat(c.it, LimitsForServerTotal(c.total), liveCounts{total: c.live})
+			got := backgroundYieldsToChat(c.it, LimitsForServerTotal(c.total), liveCounts{total: c.live}, false)
 			if got != c.want {
 				t.Fatalf("yield = %v, want %v", got, c.want)
+			}
+			// Aged work yields only to starting chats, and none starts here.
+			if aged := backgroundYieldsToChat(c.it, LimitsForServerTotal(c.total), liveCounts{total: c.live}, true); aged {
+				t.Fatal("aged background yielded to chats that only wait")
 			}
 		})
 	}

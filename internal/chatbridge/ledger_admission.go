@@ -25,6 +25,13 @@ import (
 // waits for capacity, background claims yield to it (work.ChatDemand), so a
 // server with max_concurrent_runs=1, whose chat reserve is 0, cannot starve
 // chat with a stream of webhooks.
+//
+// Aging (work.AgingThreshold, contract §6) bounds that yield: a background
+// item that waited longer no longer yields to a waiting chat, and the probe
+// answers closed (AgedWork) for a chat that would take that item's place, so
+// the mailbox and the claim agree on who gets it. A waiting chat whose probe
+// answered open is marked starting; even an aged item yields to it, so the
+// place cannot go between the probe and BeginHostChat (F3).
 
 // ChatLedger answers whether a chat turn would be admitted now. The work
 // store implements it; nil (tests, no database) admits every turn and leaves
@@ -36,13 +43,19 @@ type ChatLedger interface {
 // ledgerProbeTimeout bounds the read-only admission check.
 const ledgerProbeTimeout = 5 * time.Second
 
-// ledgerGate tracks chats that wait for ledger capacity, by agent. The value
-// is true when the chat waits for a server or crew place, false when only
-// its own agent is busy.
+// ledgerGate tracks chats that wait for ledger capacity, by agent.
 type ledgerGate struct {
 	mu      sync.Mutex
 	ledger  ChatLedger
-	waiting map[string]map[string]bool
+	waiting map[string]map[string]ledgerWait
+}
+
+// ledgerWait is one waiting chat. server: it waits for a server or crew
+// place, not only for its own agent. starting: its last probe answered open
+// and its turn has not yet taken the place.
+type ledgerWait struct {
+	server   bool
+	starting bool
 }
 
 // SetChatLedger wires the ledger admission check (call at startup).
@@ -58,8 +71,10 @@ func (b *Bridge) SetChatLedger(l ChatLedger) {
 // the turn still saves the message and prepares the container before
 // BeginHostChat takes the slot, and background must not take it meanwhile.
 // ledgerTurnStarted drops it, and so does pruneLedgerWaits once the chat no
-// longer waits in the mailbox. An unreadable ledger admits: BeginHostChat
-// still decides, and its refusal is handled after the save.
+// longer waits in the mailbox. The note is marked starting, so an aged
+// background item does not take the place either; a refusal clears the
+// mark. An unreadable ledger admits: BeginHostChat still decides, and its
+// refusal is handled after the save.
 func (b *Bridge) ledgerAdmitsChat(ctx context.Context, agentID, chatID string) bool {
 	b.ledger.mu.Lock()
 	l := b.ledger.ledger
@@ -74,19 +89,26 @@ func (b *Bridge) ledgerAdmitsChat(ctx context.Context, agentID, chatID string) b
 		b.logger.Warn("chat ledger admission check failed; trying the start", "agent_id", agentID, "chat_id", chatID, "error", err)
 		return true
 	}
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
 	if got.Open {
+		if w, ok := b.ledger.waiting[agentID][chatID]; ok {
+			w.starting = true
+			b.ledger.waiting[agentID][chatID] = w
+		}
 		return true
 	}
 	if !got.SessionBusy {
-		b.ledger.mu.Lock()
-		defer b.ledger.mu.Unlock()
 		if b.ledger.waiting == nil {
-			b.ledger.waiting = map[string]map[string]bool{}
+			b.ledger.waiting = map[string]map[string]ledgerWait{}
 		}
 		if b.ledger.waiting[agentID] == nil {
-			b.ledger.waiting[agentID] = map[string]bool{}
+			b.ledger.waiting[agentID] = map[string]ledgerWait{}
 		}
-		b.ledger.waiting[agentID][chatID] = !got.AgentBusy
+		b.ledger.waiting[agentID][chatID] = ledgerWait{server: !got.AgentBusy}
+	} else if w, ok := b.ledger.waiting[agentID][chatID]; ok {
+		w.starting = false
+		b.ledger.waiting[agentID][chatID] = w
 	}
 	return false
 }
@@ -162,16 +184,30 @@ func (b *Bridge) ledgerWaitingAgents() []string {
 // ChatsWaiting implements work.ChatDemand. It reads only the in-memory gate:
 // Claim calls it while it holds SQLite's writer lock.
 func (b *Bridge) ChatsWaiting(agentID string) (serverAgents int, forAgent bool) {
+	return b.countLedgerWaits(agentID, false)
+}
+
+// ChatsStarting implements work.ChatDemand: ChatsWaiting for the chats whose
+// probe answered open and whose turn has not taken its place yet.
+func (b *Bridge) ChatsStarting(agentID string) (serverAgents int, forAgent bool) {
+	return b.countLedgerWaits(agentID, true)
+}
+
+func (b *Bridge) countLedgerWaits(agentID string, startingOnly bool) (serverAgents int, forAgent bool) {
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
 	for a, chats := range b.ledger.waiting {
-		if a == agentID {
-			forAgent = true
-		}
-		for _, server := range chats {
-			if server {
+		counted := false
+		for _, w := range chats {
+			if startingOnly && !w.starting {
+				continue
+			}
+			if a == agentID {
+				forAgent = true
+			}
+			if w.server && !counted {
 				serverAgents++
-				break
+				counted = true
 			}
 		}
 	}

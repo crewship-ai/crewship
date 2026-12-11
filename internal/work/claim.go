@@ -188,6 +188,10 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 	// conservative hint only: overdue rows still require global maintenance,
 	// even when the caller's filters would exclude them. Positive hints take
 	// the unchanged immediate transaction and recheck everything below.
+	// A poll, even an empty one, tells the chat probe that this kind's aged
+	// work will be claimed if a chat leaves it the place (chat_waiters.go).
+	s.noteClaimPoll(opts.Kinds, s.now().UTC())
+
 	var pending bool
 	hintTime := tsformat.Format(s.now().UTC())
 	err := s.db.QueryRowContext(ctx, claimPendingQuery,
@@ -238,10 +242,11 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 		if err != nil {
 			return nil, err
 		}
-		if ok && backgroundYieldsToChat(it, opts.Limits, live) {
+		if ok && backgroundYieldsToChat(it, opts.Limits, live, agedBackground(it, now)) {
 			// A chat waits for this agent or for the last free place: the
 			// background item stays queued and the next poll after the chat
-			// started takes it (chat_waiters.go).
+			// started takes it (chat_waiters.go). Past AgingThreshold it
+			// yields only to a chat that is already starting.
 			continue
 		}
 		if !ok {
@@ -287,6 +292,12 @@ type liveCounts struct {
 // plain reads that never take SQLite's writer lock.
 type rowQuerier interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// rowsQuerier is a rowQuerier that can also return several rows.
+type rowsQuerier interface {
+	rowQuerier
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
 }
 
 func (s *Store) countLiveTx(ctx context.Context, tx rowQuerier) (liveCounts, error) {
@@ -444,6 +455,29 @@ func (s *Store) scanCandidatesTx(ctx context.Context, tx *sql.Tx, opts ClaimOpti
 // this is where it can be read. TestClaimSQLAndGoAgree pins that they do not
 // drift apart.
 func (s *Store) admitsTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts) (bool, error) {
+	return s.admitsBesideTx(ctx, tx, it, lim, live, nil)
+}
+
+// admitsBesideTx is admitsTx as if beside, a turn that has not started yet,
+// already held its slot. The chat probe uses it to ask whether starting a
+// chat would take the place an aged background item needs. beside is never
+// in its session (a background item has none to share with a chat).
+func (s *Store) admitsBesideTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts, beside *Item) (bool, error) {
+	var sameAgent, sameCrew int
+	if beside != nil {
+		live.total++
+		if beside.Class == ClassChat {
+			live.chat++
+		} else {
+			live.background++
+		}
+		if beside.AgentID != "" && beside.AgentID == it.AgentID {
+			sameAgent = 1
+		}
+		if beside.CrewID != "" && beside.CrewID == it.CrewID {
+			sameCrew = 1
+		}
+	}
 	if live.total >= lim.ServerTotal {
 		return false, nil
 	}
@@ -486,6 +520,14 @@ func (s *Store) admitsTx(ctx context.Context, tx rowQuerier, it *Item, lim Limit
 			it.AgentID).Scan(&agentTotal, &agentChat, &agentBackground); err != nil {
 			return false, fmt.Errorf("work: count agent runs: %w", err)
 		}
+		if sameAgent == 1 {
+			agentTotal++
+			if beside.Class == ClassChat {
+				agentChat++
+			} else {
+				agentBackground++
+			}
+		}
 		if agentTotal >= lim.AgentTotal {
 			return false, nil
 		}
@@ -502,7 +544,7 @@ func (s *Store) admitsTx(ctx context.Context, tx rowQuerier, it *Item, lim Limit
 			return false, err
 		}
 		var allowed bool
-		if err := tx.QueryRowContext(ctx, liveSlotsCTE+`SELECT (SELECT COUNT(*) FROM live_slots WHERE crew_id=?) < `+budget, it.CrewID, it.CrewID).Scan(&allowed); err != nil {
+		if err := tx.QueryRowContext(ctx, liveSlotsCTE+`SELECT (SELECT COUNT(*) FROM live_slots WHERE crew_id=?) + ? < `+budget, it.CrewID, sameCrew, it.CrewID).Scan(&allowed); err != nil {
 			return false, fmt.Errorf("work: count crew slots: %w", err)
 		}
 		if !allowed {
