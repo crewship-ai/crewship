@@ -47,6 +47,18 @@ func integrationsAuthRequestBodySchemaCatalog() (map[string]DomainSchema, map[st
 		"category": str(), "channel_id": str(), "state": map[string]any{"type": "string", "enum": []string{"off", "immediate"}},
 	}, "category", "channel_id", "state")
 
+	// A manual exchange needs a PKCE source: a state from initiate or
+	// loopback (single use, stored verifier), a client code_verifier, or both.
+	oauthExchange := object(map[string]any{
+		"credential_id": str(), "code": str(), "redirect_uri": str(),
+		"code_verifier": map[string]any{"type": "string", "description": "PKCE verifier for a flow Crewship did not start. Sent with state, it must equal the stored verifier."},
+		"state":         map[string]any{"type": "string", "description": "State returned by initiate or loopback. Consumed on first use; expires after 15 minutes."},
+	}, "credential_id", "code")
+	oauthExchange["anyOf"] = []any{
+		map[string]any{"required": []string{"state"}},
+		map[string]any{"required": []string{"code_verifier"}},
+	}
+
 	components := map[string]any{
 		"IntegrationsAuthWorkspaceCreateRequest": integrationCreate,
 		"IntegrationsAuthCrewCreateRequest": object(map[string]any{
@@ -65,11 +77,9 @@ func integrationsAuthRequestBodySchemaCatalog() (map[string]DomainSchema, map[st
 		"IntegrationsAuthComposioSettingsRequest": object(map[string]any{"api_key": str(), "label": str()}, "api_key"),
 		"IntegrationsAuthComposioDefaultRequest":  object(map[string]any{"user_id": str()}),
 		"IntegrationsAuthOAuthInitiateRequest":    object(map[string]any{"credential_id": str(), "redirect_uri": str()}, "credential_id"),
-		"IntegrationsAuthOAuthExchangeRequest": object(map[string]any{
-			"credential_id": str(), "code": str(), "redirect_uri": str(), "code_verifier": str(), "state": str(),
-		}, "credential_id", "code"),
-		"IntegrationsAuthOAuthLoopbackRequest":  object(map[string]any{"credential_id": str()}, "credential_id"),
-		"IntegrationsAuthOAuthDiscoveryRequest": object(map[string]any{"mcp_url": str()}, "mcp_url"),
+		"IntegrationsAuthOAuthExchangeRequest":    oauthExchange,
+		"IntegrationsAuthOAuthLoopbackRequest":    object(map[string]any{"credential_id": str()}, "credential_id"),
+		"IntegrationsAuthOAuthDiscoveryRequest":   object(map[string]any{"mcp_url": str()}, "mcp_url"),
 		"IntegrationsAuthOAuthAutoConnectRequest": object(map[string]any{
 			"mcp_url": str(), "mcp_server_id": str(), "server_name": str(), "provider_hint": str(),
 			"oauth_client_id": str(), "oauth_client_secret": str(),

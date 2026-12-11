@@ -17,6 +17,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -292,12 +293,12 @@ func TestOAuthExchange_Matrix(t *testing.T) {
 			wsID, userID); err != nil {
 			t.Fatalf("seed: %v", err)
 		}
-		if rr := run("OWNER", `{"credential_id":"cred-ex-apikey","code":"c"}`); rr.Code != http.StatusBadRequest {
+		if rr := run("OWNER", `{"credential_id":"cred-ex-apikey","code":"c","code_verifier":"v"}`); rr.Code != http.StatusBadRequest {
 			t.Errorf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
 		}
 	})
 	t.Run("unknown credential 404", func(t *testing.T) {
-		if rr := run("OWNER", `{"credential_id":"ghost","code":"c"}`); rr.Code != http.StatusNotFound {
+		if rr := run("OWNER", `{"credential_id":"ghost","code":"c","code_verifier":"v"}`); rr.Code != http.StatusNotFound {
 			t.Errorf("status = %d, want 404", rr.Code)
 		}
 	})
@@ -311,6 +312,123 @@ func TestOAuthExchange_Matrix(t *testing.T) {
 		rr := run("OWNER", `{"credential_id":"cred-ex","code":"c","state":"state-ex-ok"}`)
 		if rr.Code != http.StatusBadGateway {
 			t.Errorf("status = %d, want 502; body=%q", rr.Code, rr.Body.String())
+		}
+	})
+	t.Run("neither state nor code_verifier 400", func(t *testing.T) {
+		rr := run("OWNER", `{"credential_id":"cred-ex","code":"c","redirect_uri":"http://l/cb"}`)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "state or code_verifier is required") {
+			t.Errorf("status=%d body=%q", rr.Code, rr.Body.String())
+		}
+	})
+
+	// The rest of the matrix reaches a token endpoint that answers, and
+	// records the code_verifier each exchange sent.
+	covSeedOAuthCred(t, db, wsID, userID, "cred-ex-tok", "https://p.example/auth", "https://token.test/token")
+	var mu sync.Mutex
+	var seen []string
+	verifiersSeen := func() []string { mu.Lock(); defer mu.Unlock(); return append([]string(nil), seen...) }
+	resetVerifiers := func() { mu.Lock(); seen = nil; mu.Unlock() }
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_ = r.ParseForm()
+		mu.Lock()
+		seen = append(seen, r.PostForm.Get("code_verifier"))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		fmt.Fprint(w, `{"access_token":"tok","token_type":"Bearer","expires_in":3600}`)
+	}))
+	defer srv.Close()
+	withTestOAuthTokenClient(t, srv)
+	seedState := func(state, verifier, createdAt string) {
+		t.Helper()
+		enc, err := encryption.Encrypt(verifier)
+		if err != nil {
+			t.Fatalf("encrypt: %v", err)
+		}
+		if _, err := db.Exec(`
+			INSERT INTO oauth_states (state, credential_id, workspace_id, redirect_uri, code_verifier, created_at)
+			VALUES (?, 'cred-ex-tok', ?, 'http://l/cb', ?, ?)`, state, wsID, enc, createdAt); err != nil {
+			t.Fatalf("seed state: %v", err)
+		}
+	}
+	now := func() string { return time.Now().UTC().Format(time.RFC3339) }
+
+	t.Run("manual exchange with state uses the stored verifier, once", func(t *testing.T) {
+		resetVerifiers()
+		seedState("state-manual", "stored-verifier-1", now())
+		body := `{"credential_id":"cred-ex-tok","code":"c","state":"state-manual"}`
+		if rr := run("OWNER", body); rr.Code != http.StatusOK {
+			t.Fatalf("first use: status=%d body=%q", rr.Code, rr.Body.String())
+		}
+		if len(verifiersSeen()) != 1 || verifiersSeen()[0] != "stored-verifier-1" {
+			t.Fatalf("token endpoint saw verifiersSeen() %q, want [stored-verifier-1]", verifiersSeen())
+		}
+		rr := run("OWNER", body)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "Invalid or expired OAuth state") {
+			t.Errorf("second use: status=%d body=%q", rr.Code, rr.Body.String())
+		}
+		if len(verifiersSeen()) != 1 {
+			t.Errorf("second use reached the token endpoint")
+		}
+	})
+	t.Run("expired state refused before the token endpoint", func(t *testing.T) {
+		resetVerifiers()
+		seedState("state-manual-old", "stored-verifier-2", time.Now().Add(-20*time.Minute).UTC().Format(time.RFC3339))
+		rr := run("OWNER", `{"credential_id":"cred-ex-tok","code":"c","state":"state-manual-old"}`)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "expired") {
+			t.Errorf("status=%d body=%q", rr.Code, rr.Body.String())
+		}
+		if len(verifiersSeen()) != 0 {
+			t.Errorf("expired state reached the token endpoint")
+		}
+	})
+	t.Run("state with the matching code_verifier accepted", func(t *testing.T) {
+		resetVerifiers()
+		seedState("state-manual-same", "stored-verifier-3", now())
+		rr := run("OWNER", `{"credential_id":"cred-ex-tok","code":"c","state":"state-manual-same","code_verifier":"stored-verifier-3"}`)
+		if rr.Code != http.StatusOK || len(verifiersSeen()) != 1 || verifiersSeen()[0] != "stored-verifier-3" {
+			t.Errorf("status=%d verifiersSeen()=%q body=%q", rr.Code, verifiersSeen(), rr.Body.String())
+		}
+	})
+	t.Run("state with a different code_verifier refused and spent", func(t *testing.T) {
+		resetVerifiers()
+		seedState("state-manual-diff", "stored-verifier-4", now())
+		rr := run("OWNER", `{"credential_id":"cred-ex-tok","code":"c","state":"state-manual-diff","code_verifier":"other"}`)
+		if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "code_verifier does not match") {
+			t.Errorf("status=%d body=%q", rr.Code, rr.Body.String())
+		}
+		if len(verifiersSeen()) != 0 {
+			t.Errorf("mismatched verifier reached the token endpoint")
+		}
+		var n int
+		_ = db.QueryRow(`SELECT COUNT(*) FROM oauth_states WHERE state = 'state-manual-diff'`).Scan(&n)
+		if n != 0 {
+			t.Errorf("state not consumed (rows=%d)", n)
+		}
+	})
+	t.Run("code_verifier without state used as sent", func(t *testing.T) {
+		resetVerifiers()
+		rr := run("OWNER", `{"credential_id":"cred-ex-tok","code":"c","code_verifier":"client-verifier","redirect_uri":"http://l/cb"}`)
+		if rr.Code != http.StatusOK || len(verifiersSeen()) != 1 || verifiersSeen()[0] != "client-verifier" {
+			t.Errorf("status=%d verifiersSeen()=%q body=%q", rr.Code, verifiersSeen(), rr.Body.String())
+		}
+	})
+	t.Run("loopback state finishes through manual exchange with the loopback verifier", func(t *testing.T) {
+		resetVerifiers()
+		port, state := covStartLoopback(t, h, userID, wsID, "cred-ex-tok")
+		rr := run("OWNER", `{"credential_id":"cred-ex-tok","code":"c","state":"`+state+`"}`)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("status=%d body=%q", rr.Code, rr.Body.String())
+		}
+		if len(verifiersSeen()) != 1 || verifiersSeen()[0] == "" {
+			t.Fatalf("token endpoint saw verifiersSeen() %q, want the loopback verifier", verifiersSeen())
+		}
+		// The loopback listener must not run the same flow a second time.
+		body := covGetLoopback(t, port, "?code=c&state="+state)
+		if !strings.Contains(body, "already used or expired") {
+			t.Errorf("loopback after manual exchange: body = %q", body)
+		}
+		if len(verifiersSeen()) != 1 {
+			t.Errorf("loopback reached the token endpoint after the manual exchange")
 		}
 	})
 }

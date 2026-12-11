@@ -15283,11 +15283,24 @@
         "type": "object"
       },
       "IntegrationsAuthOAuthExchangeRequest": {
+        "anyOf": [
+          {
+            "required": [
+              "state"
+            ]
+          },
+          {
+            "required": [
+              "code_verifier"
+            ]
+          }
+        ],
         "properties": {
           "code": {
             "type": "string"
           },
           "code_verifier": {
+            "description": "PKCE verifier for a flow Crewship did not start. Sent with state, it must equal the stored verifier.",
             "type": "string"
           },
           "credential_id": {
@@ -15297,6 +15310,7 @@
             "type": "string"
           },
           "state": {
+            "description": "State returned by initiate or loopback. Consumed on first use; expires after 15 minutes.",
             "type": "string"
           }
         },

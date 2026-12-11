@@ -7,6 +7,7 @@ package api
 
 import (
 	"context"
+	"crypto/subtle"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -242,11 +243,21 @@ func (h *OAuthHandler) Exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// If no code_verifier provided but state is available, recover the
-	// server-side PKCE verifier that was stored during Initiate().
+	// PKCE source. A request must carry a state from Initiate or Loopback, a
+	// code_verifier of its own, or both:
+	//   - state: the stored row is consumed (single use, oauthStateTTL) and
+	//     its verifier is used. A code_verifier sent alongside must equal the
+	//     stored one; a different verifier is refused and the state is spent.
+	//   - code_verifier only: for a flow Crewship did not start (the CLI's
+	//     --code-verifier), used as sent.
+	//   - neither: refused, so no exchange runs without a PKCE verifier.
 	codeVerifier := req.CodeVerifier
 	redirectURI := req.RedirectURI
-	if codeVerifier == "" && req.State != "" {
+	if req.State == "" && req.CodeVerifier == "" {
+		replyError(w, http.StatusBadRequest, "state or code_verifier is required")
+		return
+	}
+	if req.State != "" {
 		stored, err := consumeOAuthState(r.Context(), h.db, req.State)
 		if err != nil {
 			replyOAuthStateError(w, h.logger, "Invalid or expired OAuth state", err)
@@ -258,14 +269,20 @@ func (h *OAuthHandler) Exchange(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		// V-14: Decrypt stored PKCE verifier
+		storedVerifier := ""
 		if stored.codeVerifier != "" {
 			decrypted, decErr := encryption.Decrypt(stored.codeVerifier)
 			if decErr != nil {
 				replyError(w, http.StatusInternalServerError, "Failed to decrypt state")
 				return
 			}
-			codeVerifier = decrypted
+			storedVerifier = decrypted
 		}
+		if req.CodeVerifier != "" && subtle.ConstantTimeCompare([]byte(req.CodeVerifier), []byte(storedVerifier)) != 1 {
+			replyError(w, http.StatusBadRequest, "code_verifier does not match the OAuth state")
+			return
+		}
+		codeVerifier = storedVerifier
 		if redirectURI == "" {
 			redirectURI = stored.redirectURI
 		}
@@ -287,7 +304,7 @@ func (h *OAuthHandler) Exchange(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Exchange code for tokens (with PKCE verifier if available)
+	// Exchange code for tokens with the PKCE verifier chosen above
 	//
 	// NOTE: this manual fallback (used when the automatic redirect can't
 	// reach Crewship — private IP, firewall) has no `iss` to validate: the
@@ -385,6 +402,17 @@ func (h *OAuthHandler) Loopback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Store state + PKCE verifier as Initiate does. The loopback listener
+	// keeps its own copy, but a browser that cannot reach the API host's
+	// 127.0.0.1 finishes through POST /oauth/exchange with this state, and
+	// that path takes the verifier from the stored row.
+	if err := h.storeStateWithPKCE(r.Context(), state, req.CredentialID, workspaceID, redirectURI, codeVerifier, oauthBindTarget{}); err != nil {
+		listener.Close()
+		h.logger.Error("store OAuth loopback state", "error", err)
+		replyError(w, http.StatusInternalServerError, "Failed to store OAuth state")
+		return
+	}
+
 	// Build auth URL with PKCE
 	fullAuthURL := buildOAuthURL(cred.AuthURL, cred.ClientID, redirectURI, state, codeChallenge, cred.Scopes, cred.Resource)
 
@@ -445,6 +473,16 @@ func (h *OAuthHandler) runLoopbackServer(
 			h.logger.Warn("OAuth loopback issuer validation failed", "error", issErr, "credential_id", credentialID)
 			w.Header().Set("Content-Type", "text/html")
 			fmt.Fprint(w, `<html><body><h2>Issuer validation failed</h2><p>You can close this window.</p></body></html>`)
+			return
+		}
+
+		// Spend the stored state so the same flow cannot also finish
+		// through POST /oauth/exchange, and so a flow already finished
+		// there is not run a second time here.
+		if _, err := consumeOAuthState(r.Context(), h.db, state); err != nil {
+			h.logger.Warn("OAuth loopback state refused", "error", err, "credential_id", credentialID)
+			w.Header().Set("Content-Type", "text/html")
+			fmt.Fprint(w, `<html><body><h2>Authorization already used or expired</h2><p>You can close this window.</p></body></html>`)
 			return
 		}
 
