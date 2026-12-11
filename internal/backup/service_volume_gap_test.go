@@ -14,11 +14,12 @@ import (
 func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 	for _, mode := range []string{"none", "ordinary", "mixed"} {
 		t.Run(mode, func(t *testing.T) {
+			t.Setenv("ENCRYPTION_KEY", strings.Repeat("11", 32))
 			db := openMigratedDBCov(t)
 			ws, crew := seedCovWorkspace(t, db, "volume-gap")
 			var declarations []string
 			if mode != "none" {
-				declarations = append(declarations, `{"name":"postgres","env":{"SECRET":"private-marker"},"volumes":[{"name":"pgdata","mount":"/var/lib/postgresql/data"}]}`, `{"name":"redis","volumes":[{"name":"cache","mount":"/data"}]}`)
+				declarations = append(declarations, `{"name":"postgres","image":"postgres:16","env":{"SECRET":"private-marker"},"volumes":[{"name":"pgdata","mount":"/var/lib/postgresql/data"}]}`, `{"name":"redis","image":"redis:7","volumes":[{"name":"cache","mount":"/data"}]}`)
 			}
 			snapshots := 0
 			if mode == "mixed" {
