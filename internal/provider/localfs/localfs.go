@@ -241,7 +241,7 @@ func (p *Provider) ReadGuarded(ctx context.Context, path string, names []string)
 	err = safepath.VisitCrewConfigDirs(ctx, open, root.root.Stat, func(dir string) error {
 		for _, name := range names {
 			guarded, err := root.root.Stat(filepath.Join(dir, filepath.FromSlash(name)))
-			if errors.Is(err, fs.ErrNotExist) {
+			if safepath.MissingConfigCandidate(err) {
 				continue
 			}
 			if err != nil {

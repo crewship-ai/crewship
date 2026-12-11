@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"syscall"
 	"time"
 )
 
@@ -16,6 +17,13 @@ const CrewRunOutputSegment = "runs"
 // CrewConfigScanTimeout bounds the identity scan on either download path.
 // The container fallback's outer execution timeout leaves time to report failure.
 const CrewConfigScanTimeout = 25 * time.Second
+
+// MissingConfigCandidate reports when a generated file cannot exist at the
+// checked path. A regular file in place of its parent also rules it out.
+// Other lookup errors must stop the read.
+func MissingConfigCandidate(err error) bool {
+	return errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR)
+}
 
 // VisitCrewConfigDirs visits agent output roots and their immediate run
 // directories. The caller supplies fenced lookups for its storage system.

@@ -83,3 +83,26 @@ func TestReadCrewFileHistoricalConfigParentIsFile(t *testing.T) {
 		t.Fatalf("report: code %d, body %q", code, out.String())
 	}
 }
+
+func TestReadCrewFileUnresolvedConfigFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer root.Close()
+	if err := root.MkdirAll("agent/runs/prior", 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.WriteFile("agent/report.md", []byte("ordinary"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := root.Symlink(".codex", "agent/runs/prior/.codex"); err != nil {
+		t.Fatal(err)
+	}
+	var out bytes.Buffer
+	code := readCrewFile(root, dir, "agent/report.md", []string{".codex/auth.json"}, &out)
+	if code != 3 || out.Len() != 0 {
+		t.Fatalf("unresolved config: code %d, bytes %d", code, out.Len())
+	}
+}

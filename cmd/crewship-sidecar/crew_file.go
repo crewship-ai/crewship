@@ -28,7 +28,7 @@ func resolveCrewFileAlias(tree, name string) (string, error) {
 
 func statCrewFile(root *os.Root, tree, name string) (fs.FileInfo, error) {
 	info, err := root.Stat(name)
-	if err == nil || errors.Is(err, fs.ErrNotExist) {
+	if err == nil || safepath.MissingConfigCandidate(err) {
 		return info, err
 	}
 	alias, err := resolveCrewFileAlias(tree, name)
@@ -83,7 +83,7 @@ func readCrewFile(root *os.Root, tree, name string, protected []string, out io.W
 		err := safepath.VisitCrewConfigDirs(ctx, open, stat, func(dir string) error {
 			for _, name := range protected {
 				candidate, err := stat(filepath.Join(dir, name))
-				if errors.Is(err, fs.ErrNotExist) {
+				if safepath.MissingConfigCandidate(err) {
 					continue
 				}
 				if err != nil {

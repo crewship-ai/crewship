@@ -296,3 +296,23 @@ func TestReadGuardedHistoricalConfigParentIsFile(t *testing.T) {
 		t.Fatalf("report: %q, %v", data, err)
 	}
 }
+
+func TestReadGuardedUnresolvedConfigFailsClosed(t *testing.T) {
+	p := tempProvider(t)
+	ctx := t.Context()
+	const report = "crew1/agent/runs/prior/report.md"
+	if err := p.Write(ctx, report, bytes.NewBufferString("ordinary")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".codex", filepath.Join(p.basePath, "crew1/agent/runs/prior/.codex")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.ReadGuarded(ctx, report, guardedTestNames)
+	if r != nil {
+		r.Close()
+		t.Fatal("reader returned after failed config lookup")
+	}
+	if err == nil {
+		t.Fatal("missing config lookup error")
+	}
+}

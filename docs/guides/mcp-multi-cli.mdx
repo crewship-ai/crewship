@@ -21,7 +21,7 @@ Every CLI adapter implements MCP (Model Context Protocol) differently. Crewship'
 
 Crewship protects generated configuration at the root of each run's output and at the older agent output root. A document such as `runs/<run-id>/docs/opencode.json` follows the usual file permissions. Run cleanup removes the temporary HOME and secrets directory. Configuration in retained output can outlive the run.
 
-If a download requires a container read and an older sidecar returns HTTP 409, rebuild the crew with the updated runtime and retry.
+If a download requires a container read and Crewship returns HTTP 409 because the sidecar is outdated, rebuild the crew with the updated runtime and retry.
 
 ## Schema differences
 
