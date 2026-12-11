@@ -629,7 +629,9 @@ class WorkflowContracts(unittest.TestCase):
                  (1, '', False), (1, report(['WARN'])[:40], False), (1, report(['WARN']), False),
                  (0, report(['FAIL']), False), (1, report(['FAIL'], failed=2), False),
                  (2, report(['FAIL']), False), (1, json.dumps({'checks': [], 'failed': 1}), False),
-                 (1, json.dumps({'checks': [{'name': 'x', 'status': 'BROKEN'}], 'failed': 1}), False)]
+                 (1, json.dumps({'checks': [{'name': 'x', 'status': 'BROKEN'}], 'failed': 1}), False),
+                 (1, report(['WARN']) + '\n' + report(['FAIL']), False),
+                 (1, report(['FAIL']) + '\n' + report(['FAIL']), False)]
         for workflow in ('smoke-test.yml', 'nightly-smoke.yml'):
             step = self.step(self.job(self.text(workflow), 'binary'), 'Probe `crewship doctor --format json`')
             script = textwrap.dedent(step.split('run: |\n', 1)[1])

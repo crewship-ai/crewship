@@ -185,14 +185,15 @@ jobs:
             echo "::error::crewship doctor did not run to the end (exit $rc)"
             exit 1
           fi
-          # Exit 1 is also any other error, so it counts only with a complete
-          # report whose FAILs it matches: 1 exactly when a check FAILs.
-          if ! jq -e --argjson rc "$rc" '
-              (.checks | type == "array" and length > 0)
+          # Exit 1 is also any other error, so it counts only with exactly one
+          # complete report whose FAILs it matches: 1 exactly when a check FAILs.
+          if ! jq -e -s --argjson rc "$rc" '
+              length == 1 and (.[0]
+              | (.checks | type == "array" and length > 0)
               and all(.checks[]; (.name | type == "string" and length > 0)
                                  and (.status | IN("PASS", "WARN", "FAIL", "INFO")))
               and .failed == ([.checks[] | select(.status == "FAIL")] | length)
-              and (if $rc == 1 then .failed > 0 else .failed == 0 end)
+              and (if $rc == 1 then .failed > 0 else .failed == 0 end))
             ' "$RUNNER_TEMP/doctor.json" >/dev/null; then
             echo "::error::crewship doctor exited $rc without a complete report that matches it"
             exit 1
