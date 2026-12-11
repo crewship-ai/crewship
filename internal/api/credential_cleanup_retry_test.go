@@ -651,3 +651,103 @@ func TestCrewCredentialRemovalGate_RunsItemsRecordedWhileItRan(t *testing.T) {
 		t.Fatalf("the newer item was not run: %s", ctr.lastScript())
 	}
 }
+
+// hookCtr runs onExec on every removal exec, after recording its script.
+type hookCtr struct {
+	*mockContainerExec
+	mu      sync.Mutex
+	scripts []string
+	onExec  func(n int)
+}
+
+func (c *hookCtr) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	c.mu.Lock()
+	c.scripts = append(c.scripts, cfg.Cmd[2])
+	n := len(c.scripts)
+	c.mu.Unlock()
+	if c.onExec != nil {
+		c.onExec(n)
+	}
+	return c.mockContainerExec.Exec(ctx, cfg)
+}
+
+// A queue longer than one batch drains in batches; each exec carries only its
+// own items, and each confirmation drops only the ids that exec ran.
+func TestRunCredentialRemovals_DrainsALongQueueInBatches(t *testing.T) {
+	db := setupTestDB(t)
+	_, credID, _ := seedDeletableCred(t, db)
+	const total = 2*removalBatchItems + 20
+	ctr := &hookCtr{mockContainerExec: &mockContainerExec{}}
+	for i := range total {
+		if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", secretFilesFor(credID, fmt.Sprintf("TOKEN_%03d", i)), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var pendingAtExec []int
+	ctr.onExec = func(int) { pendingAtExec = append(pendingAtExec, pendingCleanups(t, db, credID)) }
+
+	if _, err := runCredentialRemovals(t.Context(), db, newTestLogger(), ctr, credID); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctr.scripts) != 3 {
+		t.Fatalf("%d execs, want 3 batches", len(ctr.scripts))
+	}
+	// Before each exec, exactly the earlier batches are confirmed.
+	if want := []int{total, total - removalBatchItems, total - 2*removalBatchItems}; fmt.Sprint(pendingAtExec) != fmt.Sprint(want) {
+		t.Fatalf("pending before each exec = %v, want %v", pendingAtExec, want)
+	}
+	for b, script := range ctr.scripts {
+		first, last := b*removalBatchItems, min((b+1)*removalBatchItems, total)-1
+		if !strings.Contains(script, fmt.Sprintf("/TOKEN_%03d'", first)) || !strings.Contains(script, fmt.Sprintf("/TOKEN_%03d'", last)) {
+			t.Errorf("batch %d does not carry items %d..%d", b, first, last)
+		}
+		if b+1 < len(ctr.scripts) && strings.Contains(script, fmt.Sprintf("/TOKEN_%03d'", last+1)) {
+			t.Errorf("batch %d carries item %d of the next batch", b, last+1)
+		}
+	}
+	if pendingCleanups(t, db, credID) != 0 {
+		t.Fatal("items left after the queue drained")
+	}
+}
+
+// The gate refuses on its pass limit only when something is still pending.
+func TestCrewCredentialRemovalGate_PassLimitRefusesOnlyWhatIsLeft(t *testing.T) {
+	for _, tc := range []struct {
+		name     string
+		addsUpTo int // execs that record one more item while they run
+		wantErr  bool
+	}{
+		{"last pass empties the queue", crewGatePasses - 1, false},
+		{"items remain after the last pass", crewGatePasses, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := setupTestDB(t)
+			_, credID, _ := seedDeletableCred(t, db)
+			ctr := &hookCtr{mockContainerExec: &mockContainerExec{}}
+			ctr.onExec = func(n int) {
+				if n <= tc.addsUpTo {
+					if err := recordCredentialRemovals(context.Background(), db, ctr, "ws", secretFilesFor(credID, fmt.Sprintf("NEXT_%d", n)), nil); err != nil {
+						t.Error(err)
+					}
+				}
+			}
+			if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", secretFilesFor(credID, "GH_TOKEN"), nil); err != nil {
+				t.Fatal(err)
+			}
+			err := CrewCredentialRemovalGate(db, ctr, newTestLogger())(t.Context(), "crew-rec", "c1")
+			if (err != nil) != tc.wantErr {
+				t.Fatalf("gate err = %v, want error %v (execs %d)", err, tc.wantErr, len(ctr.scripts))
+			}
+			if len(ctr.scripts) != crewGatePasses {
+				t.Errorf("%d execs, want one per pass (%d)", len(ctr.scripts), crewGatePasses)
+			}
+			want := 0
+			if tc.wantErr {
+				want = 1
+			}
+			if n := pendingCleanups(t, db, credID); n != want {
+				t.Errorf("pending after the gate = %d, want %d", n, want)
+			}
+		})
+	}
+}

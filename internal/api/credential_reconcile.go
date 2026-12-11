@@ -648,12 +648,7 @@ func runCredentialRemovals(ctx context.Context, db *sql.DB, logger *slog.Logger,
 		go func() {
 			defer wg.Done()
 			defer func() { <-slots }()
-			outcome, err := removeRecorded(ctx, logger, ctr, rec, "")
-			if outcome == removalDone {
-				if derr := dropRecordedItems(ctx, db, rec.itemIDs()); derr != nil {
-					logger.Warn("revoke reconcile: drop finished removal", "credential_id", rec.credentialID, "crew_id", rec.crewID, "error", derr)
-				}
-			}
+			outcome, err := processRecorded(ctx, db, logger, ctr, rec, "")
 			mu.Lock()
 			defer mu.Unlock()
 			switch outcome {
@@ -685,6 +680,62 @@ const (
 	removalDone
 	removalDeferred
 )
+
+// A removal runs its items in batches: at most removalBatchItems items, and
+// at most removalBatchScriptBytes of script, per exec and per confirming
+// DELETE. Each batch confirms only its own ids, so a long queue drains in
+// steps and a retry is never larger than one batch. 50 items keeps the DELETE
+// far below SQLite's bound-parameter limit and, for an ordinary crew (a few
+// agents, a few paths each), the script well below the 64 KiB byte cap; the
+// byte cap keeps the `sh -c` argument under Linux's 128 KiB per-argument
+// limit (MAX_ARG_STRLEN) for crews with many agents. An item larger than the
+// byte cap on its own still runs, alone.
+const (
+	removalBatchItems       = 50
+	removalBatchScriptBytes = 64 << 10
+)
+
+// splitRecorded cuts rec into batches within both caps, in item order.
+func splitRecorded(logger *slog.Logger, ctr provider.ContainerProvider, rec recordedRemoval) []recordedRemoval {
+	var out []recordedRemoval
+	cur := recordedRemoval{credentialID: rec.credentialID, crewID: rec.crewID}
+	size := 0
+	for _, it := range rec.items {
+		n := 0
+		for _, cr := range planCrewRemovals(logger, ctr, it.files, nil) {
+			for _, l := range cr.lines {
+				n += len(l) + 16 // the joining "|| rc=1" glue
+			}
+		}
+		if len(cur.items) > 0 && (len(cur.items) >= removalBatchItems || size+n > removalBatchScriptBytes) {
+			out = append(out, cur)
+			cur = recordedRemoval{credentialID: rec.credentialID, crewID: rec.crewID}
+			size = 0
+		}
+		cur.items = append(cur.items, it)
+		size += n
+	}
+	if len(cur.items) > 0 {
+		out = append(out, cur)
+	}
+	return out
+}
+
+// processRecorded runs rec batch by batch and drops each finished batch's
+// own ids. It stops at the first batch that does not finish and returns that
+// batch's outcome; batches before it stay confirmed, the rest stay pending.
+func processRecorded(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, rec recordedRemoval, container string) (removalOutcome, error) {
+	for _, batch := range splitRecorded(logger, ctr, rec) {
+		outcome, err := removeRecorded(ctx, logger, ctr, batch, container)
+		if outcome != removalDone {
+			return outcome, err
+		}
+		if derr := dropRecordedItems(ctx, db, batch.itemIDs()); derr != nil {
+			logger.Warn("credential removal: drop finished items", "credential_id", rec.credentialID, "crew_id", rec.crewID, "error", derr)
+		}
+	}
+	return removalDone, nil
+}
 
 // removeRecorded runs every item of one recorded removal as one exec.
 // container, when set, is the container to run it in (a start knows the id);
@@ -764,12 +815,8 @@ func CrewCredentialRemovalGate(db *sql.DB, ctr provider.ContainerProvider, logge
 						return fmt.Errorf("%w: read recorded removals: %v", errCredCleanupUnfinished, err)
 					}
 					for _, rec := range recorded {
-						outcome, err := removeRecorded(rctx, logger, ctr, rec, containerID)
-						if outcome != removalDone {
+						if outcome, err := processRecorded(rctx, db, logger, ctr, rec, containerID); outcome != removalDone {
 							return fmt.Errorf("%w: %v", errCredCleanupUnfinished, err)
-						}
-						if err := dropRecordedItems(rctx, db, rec.itemIDs()); err != nil {
-							logger.Warn("crew start: drop finished credential removal", "credential_id", credID, "crew_id", crewID, "error", err)
 						}
 					}
 					return nil
@@ -778,6 +825,15 @@ func CrewCredentialRemovalGate(db *sql.DB, ctr provider.ContainerProvider, logge
 					return fmt.Errorf("remove withdrawn credential %s from crew %s: %w", credID, crewID, err)
 				}
 			}
+		}
+		// The last pass may have emptied the queue: refuse only what is
+		// actually still pending.
+		credIDs, err := pendingCredentialsForCrew(ctx, db, crewID)
+		if err != nil {
+			return fmt.Errorf("read withdrawn credentials for crew %s: %w", crewID, err)
+		}
+		if len(credIDs) == 0 {
+			return nil
 		}
 		return fmt.Errorf("%w: crew %s kept receiving new removals", errCredCleanupUnfinished, crewID)
 	}
