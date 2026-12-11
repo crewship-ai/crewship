@@ -96,6 +96,45 @@ purpose: a failed assertion is a red line, and the audience still sees the
 steps after it. `scripts/demo/README.md` has the contract; the existing
 twelve are the examples.
 
+## The chat mailbox scenario
+
+The full dataset seed (`crewship seed --dataset full`) also fills the agent
+mailbox of the demo agent `alex` (crew `engineering`), so the queued states of
+the chat surface can be shown without a running agent. It needs the demo
+scenarios enabled on the server (`CREWSHIP_ENV=dev`, `CREWSHIP_DEMO_SCENARIOS=1`,
+`CREWSHIP_DEMO_WORKSPACE_ID`) and the team-chat demo people Paul, Peter and Anna.
+Without the scenario route the step reports `PREREQ`.
+
+| Chat | Written by | What is queued |
+| --- | --- | --- |
+| Oak box price change | Paul | two messages waiting for the agent |
+| Shop price update | Peter | one message waiting for the agent |
+| Product photos check | Anna | one message held behind a message waiting for a model credential (`held_reason: model_credential_missing`) |
+| Storage box launch (group) | the demo owner, with Paul and Anna | one message each from Paul and Anna, waiting for the agent |
+
+The seed also adds three entries to `alex`'s `AGENT.md` through the memory
+entry route, so the file has a revision history. Every row has a fixed client
+message id or operation id: running the seed again reports `EXISTING` and
+adds nothing.
+
+```bash
+crewship seed --dataset full                        # prints CREATED mailbox.chats <group chat id>
+crewship chat queue list <group chat id>            # the two queued messages, oldest first
+crewship memory versions list agent:alex/AGENT.md   # the revision history
+crewship seed verify --dataset full                 # memory.revision-history and mailbox.group-chat rows
+```
+
+In the browser, open the group chat from `/chat`: both queued messages sit
+above the composer as queued. Sign in as Anna to see her chat held for a model
+credential. The direct chats belong to the people who wrote them, so the
+owner's `seed verify` reports them as `POLICY`.
+
+The queue is live. Once `alex` is free the mailbox starts the oldest waiting
+chat first (the sweep runs every 30 seconds), and a credential that pays for
+the agent's model releases Anna's chat. On a server without agents those items
+end as not run or paused. Run the seed again to queue the drained messages
+again.
+
 ## Known limits
 
 - `crewship routine schedules now` runs the target routine directly and
