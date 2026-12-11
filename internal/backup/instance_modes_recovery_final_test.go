@@ -125,6 +125,13 @@ func TestInstanceRecoverLandsDirectoriesWithServerModes(t *testing.T) {
 		t.Skip("POSIX modes")
 	}
 	f := newInstanceFixture(t)
+	transcript := filepath.Join(f.paths.Output, "conversations", "s_1.jsonl")
+	if err := os.MkdirAll(filepath.Dir(transcript), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(transcript, []byte("{}\n"), 0o640); err != nil {
+		t.Fatal(err)
+	}
 	created := f.create(t, true)
 	target := filepath.Join(t.TempDir(), "data")
 	if _, err := backup.RecoverInstance(t.Context(), backup.RecoverOptions{BundlePath: created.Path, Identities: []age.Identity{f.identity}, DataDir: target}); err != nil {
@@ -141,6 +148,8 @@ func TestInstanceRecoverLandsDirectoriesWithServerModes(t *testing.T) {
 		filepath.Join(out, "crews", "c_lab"): 0o755,
 		filepath.Join(out, "attachments"):    0o750,
 		attachments[0]:                       0o750,
+		filepath.Join(out, "conversations"):  0o750,
+		filepath.Join(out, "conversations", "s_1.jsonl"):                                0o600,
 		filepath.Join(out, "crews", "c_lab", "notes.md"):                                0o600,
 		backup.RecoveredStoreDir(target, backup.StoreSkills):                            0o700,
 		filepath.Join(backup.RecoveredStoreDir(target, backup.StoreSkills), "custom"):   0o700,

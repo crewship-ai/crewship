@@ -69,6 +69,8 @@ type cacheSkip struct {
 // the same one the server passes when it creates that directory itself:
 //
 //   - output/attachments/...: 0750 (api.storeAttachmentBlob).
+//   - output/conversations: 0750 (conversation.Store, which also writes the
+//     transcripts there).
 //   - every other output directory: 0755. The docker provider creates the
 //     crew output, workspace and crews/<id>/{shared,agents} directories with
 //     0755 (prepareCrewDirs), the output root with localfs at 0775 and the
@@ -83,7 +85,7 @@ func storeDirMode(store, relDir string) os.FileMode {
 		return 0o700
 	}
 	first, _, _ := strings.Cut(relDir, "/")
-	if first == "attachments" {
+	if first == "attachments" || first == "conversations" {
 		return 0o750
 	}
 	return 0o755
