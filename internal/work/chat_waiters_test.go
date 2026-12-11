@@ -3,6 +3,7 @@ package work
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -34,10 +35,14 @@ func installWaker(t *testing.T) *recordingWaker {
 	return w
 }
 
-type fixedDemand struct{ waiting []string }
+type fixedDemand struct{ waiting, starting []string }
 
 func (d fixedDemand) ChatsWaiting(agentID string) (int, bool) {
 	return len(d.waiting), slices.Contains(d.waiting, agentID)
+}
+
+func (d fixedDemand) ChatsStarting(agentID string) (int, bool) {
+	return len(d.starting), slices.Contains(d.starting, agentID)
 }
 
 func claimBackground(t *testing.T, s *Store, agent string) *Claimed {
@@ -247,4 +252,141 @@ type agentBusyDemand struct{ agents []string }
 
 func (d agentBusyDemand) ChatsWaiting(agentID string) (int, bool) {
 	return 0, slices.Contains(d.agents, agentID)
+}
+
+func (d agentBusyDemand) ChatsStarting(string) (int, bool) { return 0, false }
+
+// Aging (§6) between chat and background work: a steady stream of chats on
+// one agent keeps its webhook item waiting only until the item is older than
+// AgingThreshold. Before that every free slot goes to the next chat; after
+// it the chat probe leaves the slot to the item and the claim no longer
+// yields, so the item runs within the bound plus one chat turn.
+func TestClaim_AgedBackgroundRunsDespiteSteadyChatStream(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	t.Cleanup(func() { SetChatDemand(nil) })
+	const turn = 10 * time.Second
+
+	accept(t, s, db, backgroundReq("a1"))
+	queuedAt := clock.Now()
+	run := 0
+	begin := func() string {
+		t.Helper()
+		run++
+		r := hostChatRequest(fmt.Sprintf("msg_%02d", run))
+		if _, _, err := s.BeginHostChat(t.Context(), r); err != nil {
+			t.Fatalf("chat turn %d: %v", run, err)
+		}
+		return r.RunID
+	}
+	current := begin()
+	// Another chat of a1 always waits behind the running one.
+	SetChatDemand(fixedDemand{waiting: []string{"a1"}})
+
+	for {
+		if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()}); !errors.Is(err, ErrNoWork) {
+			t.Fatalf("background claim while chat turn %d runs: %v, want ErrNoWork", run, err)
+		}
+		clock.Advance(turn)
+		zero := 0
+		if err := s.FinishHostChat(t.Context(), current, HostChatResult{Status: "COMPLETED", ObservedExit: &zero, Result: RunResult{ExitCode: &zero}}); err != nil {
+			t.Fatalf("finish turn %d: %v", run, err)
+		}
+		// The slot is free: the waiting chat probes first, as the mailbox
+		// does on the release's wake.
+		got, err := s.HostChatAdmission(t.Context(), "a1", "chat1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		waited := clock.Now().Sub(queuedAt)
+		if waited < AgingThreshold {
+			if !got.Open {
+				t.Fatalf("after %v the chat was refused (%+v): chat goes first before aging", waited, got)
+			}
+			if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()}); !errors.Is(err, ErrNoWork) {
+				t.Fatalf("after %v background took the slot from the waiting chat: %v", waited, err)
+			}
+			current = begin()
+			continue
+		}
+		if got.Open || !got.AgedWork || !got.AgentBusy {
+			t.Fatalf("after %v the probe = %+v, want closed for a1's aged work", waited, got)
+		}
+		c, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()})
+		if err != nil {
+			t.Fatalf("aged background claim after %v: %v", waited, err)
+		}
+		if c.Item.Class != ClassBackground || waited > AgingThreshold+turn {
+			t.Fatalf("claimed %s after %v, want the background item within %v", c.Item.Class, waited, AgingThreshold+turn)
+		}
+		return
+	}
+}
+
+// An aged item still yields to a chat whose probe already answered open: it
+// is saving its message, and BeginHostChat must find its place (F3).
+func TestClaim_AgedBackgroundYieldsToStartingChat(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	t.Cleanup(func() { SetChatDemand(nil) })
+	accept(t, s, db, backgroundReq("a1"))
+	clock.Advance(AgingThreshold + time.Second)
+
+	SetChatDemand(fixedDemand{waiting: []string{"a1"}, starting: []string{"a1"}})
+	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()}); !errors.Is(err, ErrNoWork) {
+		t.Fatalf("aged claim beside a starting chat: %v, want ErrNoWork", err)
+	}
+	SetChatDemand(fixedDemand{waiting: []string{"a1"}})
+	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()}); err != nil {
+		t.Fatalf("aged claim beside a chat that only waits: %v", err)
+	}
+}
+
+// Aged work nobody claims (a paused queue, a kind without a dispatcher) does
+// not hold chats back: the probe defers only to kinds polled recently.
+func TestHostChatAdmission_IgnoresAgedWorkNoDispatcherPolls(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	accept(t, s, db, backgroundReq("a1"))
+	clock.Advance(AgingThreshold + time.Second)
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || !got.Open {
+		t.Fatalf("aged item nobody polls for: %+v, %v; want the chat open", got, err)
+	}
+	other := []Kind{{Source: SourceManual, DomainKind: "workflow"}}
+	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), Kinds: other}); !errors.Is(err, ErrNoWork) {
+		t.Fatalf("claim of another kind: %v", err)
+	}
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); !got.Open {
+		t.Fatalf("aged webhook item while only another kind is polled: %+v, want open", got)
+	}
+	clock.Advance(claimPollFresh + time.Second)
+	// A webhook dispatcher polls (it yields here to a starting chat).
+	SetChatDemand(fixedDemand{starting: []string{"a1"}})
+	t.Cleanup(func() { SetChatDemand(nil) })
+	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits()}); !errors.Is(err, ErrNoWork) {
+		t.Fatalf("aged claim beside a starting chat: %v, want ErrNoWork", err)
+	}
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); got.Open || !got.AgedWork {
+		t.Fatalf("aged item a dispatcher polls for: %+v, want closed (AgedWork)", got)
+	}
+	clock.Advance(claimPollFresh + time.Second)
+	if got, _ := s.HostChatAdmission(t.Context(), "a1", "chat1"); !got.Open {
+		t.Fatalf("aged item whose dispatcher stopped polling: %+v, want open", got)
+	}
+}
+
+// The aged item of another agent holds a chat back only when the chat would
+// take the server place the item needs.
+func TestHostChatAdmission_AgedWorkOfAnotherAgentOnlyWhenPlaceIsShared(t *testing.T) {
+	s, db, clock := newTestStore(t)
+	accept(t, s, db, backgroundReq("a2"))
+	clock.Advance(AgingThreshold + time.Second)
+	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), AgentID: "a9"}); !errors.Is(err, ErrNoWork) {
+		t.Fatalf("poll: %v", err)
+	}
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || !got.Open {
+		t.Fatalf("room for both: %+v, %v; want open", got, err)
+	}
+	ConfigureServerTotal(1)
+	t.Cleanup(func() { ConfigureServerTotal(0) })
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || got.Open || !got.AgedWork || got.AgentBusy {
+		t.Fatalf("cap 1: %+v, %v; want closed for a server place (AgedWork, not AgentBusy)", got, err)
+	}
 }
