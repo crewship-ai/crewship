@@ -14,20 +14,12 @@ import (
 	"strings"
 )
 
-// The extracted entries contain the digest and length of the bytes actually
+// rebaseForceMemoryVersionsCounted rewrites the recovered memory_versions
+// rows onto the evidenced version store and returns the count of persona
+// versions it kept without content, for a caller that reports them. The
+// extracted entries contain the digest and length of the bytes actually
 // written. A matching file inherited from the target is not bundle evidence.
-//
-// Superseded persona versions are kept as references without content (see
-// rebaseForceMemoryVersionsCounted); every other row either names an
-// evidenced object or fails the recovery.
-func rebaseForceMemoryVersions(ctx context.Context, db *sql.DB, stageDir, finalMemory string, stores map[string]map[string]IndexEntry, verified map[string]int64) error {
-	_, err := rebaseForceMemoryVersionsCounted(ctx, db, stageDir, finalMemory, stores, verified)
-	return err
-}
-
-// rebaseForceMemoryVersionsCounted is rebaseForceMemoryVersions with the
-// count of persona versions it kept without content, for a caller that
-// reports them.
+// Every other row either names an evidenced object or fails the recovery.
 //
 // The persona editor records one memory_versions row per save against the
 // live PERSONA.md and writes no version-store object. Only the newest save
@@ -196,7 +188,7 @@ func verifyForceMemoryVersions(ctx context.Context, db *sql.DB, stageDir, finalM
 		n, ok := verified[sha]
 		if persona && !ok && typed && validSha256Hex(sha) {
 			// A superseded persona save kept as a reference without
-			// content by rebaseForceMemoryVersions. Its payload_ref was
+			// content by rebaseForceMemoryVersionsCounted. Its payload_ref was
 			// deliberately not pointed into the version store.
 			continue
 		}
