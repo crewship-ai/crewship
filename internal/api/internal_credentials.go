@@ -555,7 +555,8 @@ func (h *InternalHandler) UpdateCredentialStatus(w http.ResponseWriter, r *http.
 	// place, so the list of files is read afresh).
 	if body.Status == "REVOKED" {
 		err := afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) error {
-			return reconcileRevokedCredentialFiles(rctx, h.db, h.logger, h.container, credID, workspaceID)
+			_, err := reconcileRevokedCredentialFiles(rctx, h.db, h.logger, h.container, credID, workspaceID)
+			return err
 		})
 		if err != nil {
 			h.logger.Warn("revoke credential: removal from running containers unfinished", "credential_id", credID, "error", err)

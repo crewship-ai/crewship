@@ -6,8 +6,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -26,6 +30,21 @@ type switchableCtr struct {
 	status  *provider.ContainerStatus
 	statErr error
 	calls   []provider.ExecConfig
+	// inspectErr and stillRunning shape what ExecInspect answers.
+	inspectErr   error
+	stillRunning bool
+	// statusHangs makes ContainerStatus wait for its context, like a wedged
+	// daemon.
+	statusHangs bool
+}
+
+func (c *switchableCtr) ExecInspect(context.Context, string) (bool, int, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.inspectErr != nil {
+		return false, 0, c.inspectErr
+	}
+	return c.stillRunning, 0, nil
 }
 
 func newSwitchableCtr() *switchableCtr {
@@ -55,10 +74,16 @@ func (c *switchableCtr) Exec(ctx context.Context, cfg provider.ExecConfig) (*pro
 	return c.mockContainerExec.Exec(ctx, cfg)
 }
 
-func (c *switchableCtr) ContainerStatus(context.Context, string) (*provider.ContainerStatus, error) {
+func (c *switchableCtr) ContainerStatus(ctx context.Context, _ string) (*provider.ContainerStatus, error) {
 	c.mu.Lock()
-	defer c.mu.Unlock()
-	return c.status, c.statErr
+	hangs := c.statusHangs
+	st, err := c.status, c.statErr
+	c.mu.Unlock()
+	if hangs {
+		<-ctx.Done()
+		return nil, ctx.Err()
+	}
+	return st, err
 }
 
 func shortReconcileDeadline(t *testing.T) {
@@ -97,6 +122,20 @@ func wantUnfinished(t *testing.T, rr *httptest.ResponseRecorder) {
 	}
 	if body["code"] != codeCredentialCleanupUnfinished || body["files_removed"] != false || body["success"] == true {
 		t.Fatalf("body = %v, want an unfinished removal that does not claim success", body)
+	}
+}
+
+func wantDeferred(t *testing.T, rr *httptest.ResponseRecorder, crews float64) {
+	t.Helper()
+	if rr.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	var body map[string]any
+	if err := json.Unmarshal(rr.Body.Bytes(), &body); err != nil {
+		t.Fatal(err)
+	}
+	if body["removal_deferred_crews"] != crews {
+		t.Fatalf("body = %v, want %v crews waiting for their next start", body, crews)
 	}
 }
 
@@ -192,6 +231,7 @@ func TestCredentialDelete_ContainerStateDecidesAFailedExec(t *testing.T) {
 		statErr error
 		want    int
 	}{
+		// 200, but the removal stays recorded for the container's next start.
 		{"gone", nil, fmt.Errorf("inspect: %w", provider.ErrContainerNotFound), http.StatusOK},
 		{"stopped", &provider.ContainerStatus{State: "stopped"}, nil, http.StatusOK},
 		{"running", &provider.ContainerStatus{State: "running"}, nil, http.StatusServiceUnavailable},
@@ -206,6 +246,9 @@ func TestCredentialDelete_ContainerStateDecidesAFailedExec(t *testing.T) {
 			h.SetContainer(ctr)
 			if rr := deleteCredential(t, h, wsID, userID, credID); rr.Code != tc.want {
 				t.Fatalf("DELETE = %d, want %d; body=%s", rr.Code, tc.want, rr.Body.String())
+			}
+			if pendingCleanups(t, db, credID) != 1 {
+				t.Fatal("a removal that did not run in the container was dropped")
 			}
 		})
 	}
@@ -250,5 +293,224 @@ func TestUpdateCredentialStatus_RevokedReportsAnUnfinishedRemoval(t *testing.T) 
 	var status string
 	if err := db.QueryRow(`SELECT status FROM credentials WHERE id = ?`, credID).Scan(&status); err != nil || status != "REVOKED" {
 		t.Fatalf("status = %q (%v), want REVOKED throughout", status, err)
+	}
+}
+
+// The removal's exit is read back, not assumed: an exec whose result cannot be
+// read, or that is still running at the deadline, is unfinished and stays
+// recorded.
+func TestCredentialDelete_UnreadableOrUnfinishedExecIsNotSuccess(t *testing.T) {
+	for _, tc := range []struct {
+		name         string
+		inspectErr   error
+		stillRunning bool
+	}{
+		{"inspect error", errors.New("daemon: no such exec"), false},
+		{"still running", nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			shortReconcileDeadline(t)
+			db := setupTestDB(t)
+			wsID, credID, userID := seedDeletableCred(t, db)
+			ctr := newSwitchableCtr()
+			ctr.inspectErr, ctr.stillRunning = tc.inspectErr, tc.stillRunning
+			h := NewCredentialHandler(db, newTestLogger())
+			h.SetContainer(ctr)
+
+			start := time.Now()
+			wantUnfinished(t, deleteCredential(t, h, wsID, userID, credID))
+			if waited := time.Since(start); waited > 5*time.Second {
+				t.Fatalf("DELETE took %v with a 300ms deadline", waited)
+			}
+			if pendingCleanups(t, db, credID) != 1 {
+				t.Fatal("an unconfirmed removal was dropped")
+			}
+
+			ctr.mu.Lock()
+			ctr.inspectErr, ctr.stillRunning = nil, false
+			ctr.mu.Unlock()
+			if rr := deleteCredential(t, h, wsID, userID, credID); rr.Code != http.StatusOK {
+				t.Fatalf("retry = %d; body=%s", rr.Code, rr.Body.String())
+			}
+			if pendingCleanups(t, db, credID) != 0 {
+				t.Fatal("a confirmed removal was kept")
+			}
+		})
+	}
+}
+
+// fsCtr is a crew container backed by a real directory: its exec runs the
+// removal script with sh against that directory, and it can be stopped and
+// started. What it wrote stays on disk while it is stopped, as a HOME on a
+// persistent volume does.
+type fsCtr struct {
+	*mockContainerExec
+	root    string
+	mu      sync.Mutex
+	running bool
+	execs   []string
+}
+
+func (c *fsCtr) setRunning(v bool) { c.mu.Lock(); c.running = v; c.mu.Unlock() }
+
+func (c *fsCtr) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	c.mu.Lock()
+	running := c.running
+	c.execs = append(c.execs, cfg.ContainerID)
+	c.mu.Unlock()
+	if !running {
+		return nil, errors.New("container is not running")
+	}
+	script := strings.NewReplacer("'/secrets", "'"+c.root+"/secrets", "'/crew", "'"+c.root+"/crew").Replace(cfg.Cmd[2])
+	code := "0"
+	if err := exec.Command("sh", "-c", script).Run(); err != nil {
+		code = "1"
+	}
+	return &provider.ExecResult{ExecID: code, Reader: io.NopCloser(strings.NewReader(""))}, nil
+}
+
+func (c *fsCtr) ExecInspect(_ context.Context, execID string) (bool, int, error) {
+	if execID == "0" {
+		return false, 0, nil
+	}
+	return false, 1, nil
+}
+
+func (c *fsCtr) ContainerStatus(context.Context, string) (*provider.ContainerStatus, error) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.running {
+		return &provider.ContainerStatus{State: "running"}, nil
+	}
+	return &provider.ContainerStatus{State: "stopped"}, nil
+}
+
+// Deleted while the crew's container is stopped: nothing can read the file
+// then, but it is still on disk and comes back with the container. The
+// removal stays recorded, and the crew's next start removes it before anything
+// runs there.
+func TestCredentialDelete_StoppedCrewIsClearedBeforeItRunsAgain(t *testing.T) {
+	db := setupTestDB(t)
+	wsID, credID, userID := seedDeletableCred(t, db)
+	root := t.TempDir()
+	secret := filepath.Join(root, "secrets", "writer", "run-1", "GH_TOKEN")
+	if err := os.MkdirAll(filepath.Dir(secret), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("old value"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	ctr := &fsCtr{mockContainerExec: &mockContainerExec{}, root: root}
+	h := NewCredentialHandler(db, newTestLogger())
+	h.SetContainer(ctr)
+
+	wantDeferred(t, deleteCredential(t, h, wsID, userID, credID), 1)
+	if pendingCleanups(t, db, credID) != 1 {
+		t.Fatal("the removal for the stopped crew was not kept")
+	}
+
+	// The crew starts again: the start gate runs before anything else.
+	ctr.setRunning(true)
+	gate := CrewCredentialRemovalGate(db, ctr, newTestLogger())
+	if err := gate(t.Context(), "crew-rec", "started-container"); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if _, err := os.Stat(secret); !os.IsNotExist(err) {
+		t.Fatalf("the deleted credential is readable after the restart: %v", err)
+	}
+	if pendingCleanups(t, db, credID) != 0 {
+		t.Fatal("a finished removal was kept")
+	}
+	ctr.mu.Lock()
+	last := ctr.execs[len(ctr.execs)-1]
+	ctr.mu.Unlock()
+	if last != "started-container" {
+		t.Errorf("gate ran in %q, want the started container", last)
+	}
+	// Nothing left: the next start runs no exec.
+	n := len(ctr.execs)
+	if err := gate(t.Context(), "crew-rec", "started-container"); err != nil || len(ctr.execs) != n {
+		t.Fatalf("second start: err=%v, execs %d -> %d", err, n, len(ctr.execs))
+	}
+}
+
+// A removal that does not finish in the started container refuses the start.
+func TestCrewCredentialRemovalGate_RefusesWhenTheRemovalFails(t *testing.T) {
+	db := setupTestDB(t)
+	wsID, credID, userID := seedDeletableCred(t, db)
+	ctr := newSwitchableCtr()
+	ctr.set(errors.New("not running"), &provider.ContainerStatus{State: "stopped"}, nil)
+	h := NewCredentialHandler(db, newTestLogger())
+	h.SetContainer(ctr)
+	wantDeferred(t, deleteCredential(t, h, wsID, userID, credID), 1)
+
+	ctr.set(nil, &provider.ContainerStatus{State: "running"}, nil)
+	ctr.mu.Lock()
+	ctr.inspectErr = errors.New("no such exec")
+	ctr.mu.Unlock()
+	if err := CrewCredentialRemovalGate(db, ctr, newTestLogger())(t.Context(), "crew-rec", "c1"); err == nil {
+		t.Fatal("the start was cleared although the removal was not confirmed")
+	}
+	if pendingCleanups(t, db, credID) != 1 {
+		t.Fatal("an unconfirmed removal was dropped")
+	}
+}
+
+// Saving the same approved-hosts list again retries a removal the first save
+// could not finish.
+func TestSetAllowedHosts_SameListRetriesAnUnfinishedRemoval(t *testing.T) {
+	db, wsID, ownerID := seedHostBoundRig(t, "restricted", `["api.github.com"]`, "")
+	ctr := newSwitchableCtr()
+	ctr.set(errors.New("exec failed"), &provider.ContainerStatus{State: "running"}, nil)
+	h := NewCredentialHandler(db, newTestLogger())
+	h.SetContainer(ctr)
+	body := `{"allowed_hosts":["evil.example.net"]}`
+	filesRemoved := func(rr *httptest.ResponseRecorder) any {
+		t.Helper()
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%d %s", rr.Code, rr.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rr.Body.Bytes(), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out["files_removed"]
+	}
+
+	if got := filesRemoved(hostsPut(t, h, ownerID, wsID, AuthKindSession, nil, "", body, nil)); got != false {
+		t.Fatalf("files_removed = %v, want false", got)
+	}
+	if pendingCleanups(t, db, "hb-cred") != 1 {
+		t.Fatal("the unfinished removal was not kept")
+	}
+	before := ctr.execCount()
+	ctr.set(nil, &provider.ContainerStatus{State: "running"}, nil)
+	if got := filesRemoved(hostsPut(t, h, ownerID, wsID, AuthKindSession, nil, "", body, nil)); got != true {
+		t.Fatalf("files_removed on the same list = %v, want true", got)
+	}
+	if ctr.execCount() == before {
+		t.Fatal("saving the same list did not run the removal again")
+	}
+	if pendingCleanups(t, db, "hb-cred") != 0 {
+		t.Fatal("a finished removal was kept")
+	}
+}
+
+// The status probe after a failed exec shares the removal's deadline: a
+// wedged daemon cannot stretch the request past it.
+func TestCredentialDelete_StatusProbeKeepsTheDeadline(t *testing.T) {
+	shortReconcileDeadline(t)
+	db := setupTestDB(t)
+	wsID, credID, userID := seedDeletableCred(t, db)
+	ctr := newSwitchableCtr()
+	ctr.set(errors.New("exec create failed"), nil, nil)
+	ctr.statusHangs = true
+	h := NewCredentialHandler(db, newTestLogger())
+	h.SetContainer(ctr)
+
+	start := time.Now()
+	wantUnfinished(t, deleteCredential(t, h, wsID, userID, credID))
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("DELETE took %v with a 300ms deadline", waited)
 	}
 }

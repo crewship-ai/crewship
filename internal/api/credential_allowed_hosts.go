@@ -42,9 +42,9 @@ type allowedHostsResponse struct {
 	AllowedHosts []string `json:"allowed_hosts"`
 	Previous     []string `json:"previous,omitempty"`
 	Note         string   `json:"note"`
-	// FilesRemoved, set when the list changed, says whether the credential's
-	// files were shown to be removed from every running container the new
-	// list no longer allows. false: saving the list again retries.
+	// FilesRemoved says whether the credential's files were shown to be
+	// removed from every running container the list no longer allows. false:
+	// saving the list again retries.
 	FilesRemoved *bool `json:"files_removed,omitempty"`
 }
 
@@ -190,25 +190,27 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 		replyInternalError(w, h.logger, "allowed hosts: commit", err)
 		return
 	}
-	var filesRemoved *bool
 	if changed {
 		// audit_logs is the long-lived trail (credential_audit is pruned by the
 		// retention sweep); both carry the old and the new list.
 		auditFromRequest(r, h.db, "credential.allowed_hosts", "CREDENTIAL", credID, map[string]interface{}{
 			"previous": nonNilHosts(prev), "allowed_hosts": nonNilHosts(hosts),
 		})
-		// A tightened list must not leave the value in running containers.
-		// The list is saved either way; the response says whether the removal
-		// is shown to be complete.
-		err := afterInFlightDeliveries(ctx, credID, func(rctx context.Context) error {
-			return h.reconcileHostBoundCredential(rctx, credID, workspaceID)
-		})
-		if err != nil {
-			h.logger.Warn("allowed hosts: removal from running containers unfinished", "credential_id", credID, "error", err)
-		}
-		removed := err == nil
-		filesRemoved = &removed
 	}
+	// A tightened list must not leave the value in running containers. Run on
+	// every save, changed or not, so saving the same list again retries a
+	// removal that did not finish (its row is kept until it does). The list is
+	// saved either way; the response says whether the removal is shown to be
+	// complete for running containers.
+	err = afterInFlightDeliveries(ctx, credID, func(rctx context.Context) error {
+		_, err := h.reconcileHostBoundCredential(rctx, credID, workspaceID)
+		return err
+	})
+	if err != nil {
+		h.logger.Warn("allowed hosts: removal from running containers unfinished", "credential_id", credID, "error", err)
+	}
+	removed := err == nil
+	filesRemoved := &removed
 	if hosts == nil {
 		hosts = []string{}
 	}
