@@ -14,19 +14,22 @@ package api
 // that dir) and `rm -f` the secret file(s). This mirrors the exec-as-1001
 // path the keeper already uses (internal/api/keeper_execute.go).
 //
-// Best-effort by design: a stopped/absent container or a failed exec is
-// logged, never fatal — the credential is already revoked in the DB (its
-// deleted_at is set), so it will not be re-materialized on the next boot;
-// this pass only closes the window for containers running at revoke time.
+// The change in the DB is never rolled back by a failed removal: the
+// credential is already revoked or deleted, so it will not be re-materialized
+// on the next boot. But the caller is told whether the removal is proven for
+// every running container, and says so to its own caller, who can retry. A
+// stopped or absent container counts as proven: no agent process runs in it.
 
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
 	"regexp"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -213,23 +216,33 @@ func quoteWithGlob(p string) string {
 	return b.String()
 }
 
-// credReconcileTimeout bounds one removal pass once it holds the credential.
-const credReconcileTimeout = 15 * time.Second
+// credReconcileTimeout is the hard deadline of one removal pass: waiting for
+// runs that are writing the credential, then removing it. It stays below the
+// 15 s client timeout of the sidecar's status PATCH, which now waits for it.
+var credReconcileTimeout = 10 * time.Second
+
+// errCredCleanupUnfinished means the credential's files could not be shown to
+// be gone from every running container. The change itself is committed; the
+// removal can be retried.
+var errCredCleanupUnfinished = errors.New("removal from running containers did not finish")
 
 // afterInFlightDeliveries runs remove once no run is writing credentialID into
 // a container, and keeps any run from starting to until remove returns. A run
-// that read the credential before its delete or revoke committed may still be
-// writing it; without the wait, the removal can run first and the write land
-// after it (orchestrator/credential_delivery_guard.go). The caller has
-// committed the delete or revoke. The removal's own time limit starts once the
-// wait is over, so a slow run start cannot use it up. Detached from ctx's
+// that read the credential before the change committed may still be writing
+// it; without the wait, the removal can run first and the write land after it
+// (orchestrator/credential_delivery_guard.go). The caller has committed the
+// change. The wait and the removal share one deadline; a wait that reaches it
+// removes nothing and is reported as unfinished. Detached from ctx's
 // cancellation: a client that goes away must not abort a removal.
-func afterInFlightDeliveries(ctx context.Context, credentialID string, remove func(ctx context.Context)) {
-	release := orchestrator.HoldCredentialRemoval(credentialID)
-	defer release()
+func afterInFlightDeliveries(ctx context.Context, credentialID string, remove func(ctx context.Context) error) error {
 	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credReconcileTimeout)
 	defer cancel()
-	remove(rctx)
+	release, err := orchestrator.HoldCredentialRemoval(rctx, credentialID)
+	if err != nil {
+		return fmt.Errorf("%w: a run start was still writing the credential: %v", errCredCleanupUnfinished, err)
+	}
+	defer release()
+	return remove(rctx)
 }
 
 // reconcileRevokedCredentialFiles removes a revoked credential's files from
@@ -237,18 +250,19 @@ func afterInFlightDeliveries(ctx context.Context, credentialID string, remove fu
 // files just like an operator delete. It needs the credential's links to be in
 // place; the DELETE handler, which erases them, lists the files first instead.
 // workspaceID may be empty (the internal caller doesn't always send it); it is
-// then resolved from the credential row.
-func reconcileRevokedCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string) {
-	reconcileCredentialFiles(ctx, db, logger, ctr, credentialID, workspaceID, nil)
+// then resolved from the credential row. nil means the files are shown to be
+// gone from every running container.
+func reconcileRevokedCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string) error {
+	return reconcileCredentialFiles(ctx, db, logger, ctr, credentialID, workspaceID, nil)
 }
 
 // reconcileHostBoundCredential applies a changed approved-hosts list to running
 // containers (#5045): the credential's /secrets files are removed from every
 // crew the credential is no longer deliverable to, and left in place for crews
 // whose boundary still satisfies the list. A check that cannot be answered
-// removes the file (fail closed). Best-effort, like revocation.
-func (h *CredentialHandler) reconcileHostBoundCredential(ctx context.Context, credentialID, workspaceID string) {
-	reconcileCredentialFiles(ctx, h.db, h.logger, h.container, credentialID, workspaceID, func(crewID string) bool {
+// removes the file (fail closed).
+func (h *CredentialHandler) reconcileHostBoundCredential(ctx context.Context, credentialID, workspaceID string) error {
+	return reconcileCredentialFiles(ctx, h.db, h.logger, h.container, credentialID, workspaceID, func(crewID string) bool {
 		w, err := credhostgate.WithholdsForCrew(ctx, h.db, crewID, []string{credentialID})
 		return err == nil && len(w) == 0
 	})
@@ -256,26 +270,30 @@ func (h *CredentialHandler) reconcileHostBoundCredential(ctx context.Context, cr
 
 // reconcileCredentialFiles is the shared core. keepCrew, when non-nil, names
 // crews whose copy must stay (nil removes from every crew, as revocation does).
-func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string, keepCrew func(crewID string) bool) {
+func reconcileCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string, keepCrew func(crewID string) bool) error {
 	if ctr == nil {
-		return
+		return nil
 	}
 	if workspaceID == "" {
 		if err := db.QueryRowContext(ctx,
 			`SELECT workspace_id FROM credentials WHERE id = ?`, credentialID).Scan(&workspaceID); err != nil {
 			logger.Warn("revoke reconcile: resolve workspace", "credential_id", credentialID, "error", err)
-			return
+			return fmt.Errorf("%w: resolve workspace: %v", errCredCleanupUnfinished, err)
 		}
 	}
-	files, err := listCredentialFiles(ctx, db, credentialID, workspaceID)
-	if err != nil {
+	files, listErr := listCredentialFiles(ctx, db, credentialID, workspaceID)
+	if listErr != nil {
 		// An incomplete removal must be loud: it is the difference between "the
 		// secret is gone from the container" and "the operator believes it is".
 		// What was listed is still removed; a partial revoke beats none.
 		logger.Warn("revoke reconcile: list files — some may survive in running containers",
-			"credential_id", credentialID, "error", err)
+			"credential_id", credentialID, "error", listErr)
 	}
-	removeCredentialFiles(ctx, logger, ctr, files, keepCrew)
+	err := removeCredentialFiles(ctx, logger, ctr, files, keepCrew)
+	if listErr != nil {
+		return fmt.Errorf("%w: list files: %v", errCredCleanupUnfinished, listErr)
+	}
+	return err
 }
 
 // credentialFiles is everything needed to remove a credential's files from
@@ -289,6 +307,53 @@ type credentialFiles struct {
 
 type credentialFileTarget struct {
 	agentSlug, crewID, crewSlug, envVar, credType, provider, adapter string
+}
+
+// storedCredentialFiles is credentialFiles as credential_file_cleanups.files
+// keeps it. No secret value is part of it.
+type storedCredentialFiles struct {
+	Targets []storedCredentialFileTarget `json:"targets"`
+	// FieldKeys are the credential's part names, LoginMode its cleartext
+	// provider-login mode part.
+	FieldKeys []string `json:"field_keys,omitempty"`
+	LoginMode string   `json:"login_mode,omitempty"`
+}
+
+type storedCredentialFileTarget struct {
+	AgentSlug string `json:"agent_slug"`
+	CrewID    string `json:"crew_id"`
+	CrewSlug  string `json:"crew_slug"`
+	EnvVar    string `json:"env_var"`
+	CredType  string `json:"cred_type"`
+	Provider  string `json:"provider"`
+	Adapter   string `json:"adapter"`
+}
+
+func (f credentialFiles) marshal() (string, error) {
+	st := storedCredentialFiles{FieldKeys: f.fieldKeys, LoginMode: f.loginMode}
+	for _, t := range f.targets {
+		st.Targets = append(st.Targets, storedCredentialFileTarget{
+			AgentSlug: t.agentSlug, CrewID: t.crewID, CrewSlug: t.crewSlug, EnvVar: t.envVar,
+			CredType: t.credType, Provider: t.provider, Adapter: t.adapter,
+		})
+	}
+	b, err := json.Marshal(st)
+	return string(b), err
+}
+
+func unmarshalCredentialFiles(credentialID, raw string) (credentialFiles, error) {
+	var st storedCredentialFiles
+	if err := json.Unmarshal([]byte(raw), &st); err != nil {
+		return credentialFiles{}, err
+	}
+	f := credentialFiles{credentialID: credentialID, fieldKeys: st.FieldKeys, loginMode: st.LoginMode}
+	for _, t := range st.Targets {
+		f.targets = append(f.targets, credentialFileTarget{
+			agentSlug: t.AgentSlug, crewID: t.CrewID, crewSlug: t.CrewSlug, envVar: t.EnvVar,
+			credType: t.CredType, provider: t.Provider, adapter: t.Adapter,
+		})
+	}
+	return f, nil
 }
 
 // listCredentialFiles reads who holds the credential and which files it has.
@@ -384,7 +449,12 @@ func listCredentialFiles(ctx context.Context, q interface {
 // removeCredentialFiles removes the listed files from every running container
 // except those of crews keepCrew names. One exec per container, several at a
 // time, so one that hangs does not use up the time of the others.
-func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provider.ContainerProvider, files credentialFiles, keepCrew func(crewID string) bool) {
+//
+// nil means every container that may hold the files is shown not to: the
+// removal exited 0, or the exec failed and the container is gone or stopped,
+// so no agent process can read it. Anything else (a removal that failed or
+// timed out, a container whose state is unknown) is errCredCleanupUnfinished.
+func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provider.ContainerProvider, files credentialFiles, keepCrew func(crewID string) bool) error {
 	type crewScript struct {
 		crewID, container string
 		lines             []string
@@ -428,6 +498,8 @@ func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provide
 	}
 
 	var wg sync.WaitGroup
+	var mu sync.Mutex
+	var unfinished []string
 	slots := make(chan struct{}, 8)
 	for _, cs := range scripts {
 		if keepCrew != nil && keepCrew(cs.crewID) {
@@ -443,18 +515,39 @@ func removeCredentialFiles(ctx context.Context, logger *slog.Logger, ctr provide
 			err := execCredRemove(cctx, ctr, cs.container, joinCredRemovals(cs.lines))
 			switch {
 			case err == nil:
-			case cctx.Err() != nil || errors.Is(err, errCredRemoveFailed):
-				logger.Warn("revoke reconcile: removal did not finish, the secret may still be readable in this container",
+				return
+			case cctx.Err() == nil && !errors.Is(err, errCredRemoveFailed) && containerNotRunning(ctx, ctr, cs.container):
+				// The exec could not start because the container is gone or
+				// stopped: no agent process can read anything in it.
+				logger.Debug("revoke reconcile: exec skipped (container not running)",
 					"credential_id", files.credentialID, "crew_id", cs.crewID, "error", err)
-			default:
-				// Overwhelmingly "container not running" — expected and benign
-				// (nothing to remove; won't re-materialize post-revoke).
-				logger.Debug("revoke reconcile: exec skipped (container likely stopped)",
-					"credential_id", files.credentialID, "crew_id", cs.crewID, "error", err)
+				return
 			}
+			logger.Warn("revoke reconcile: removal did not finish, the secret may still be readable in this container",
+				"credential_id", files.credentialID, "crew_id", cs.crewID, "error", err)
+			mu.Lock()
+			unfinished = append(unfinished, cs.crewID)
+			mu.Unlock()
 		}()
 	}
 	wg.Wait()
+	if len(unfinished) > 0 {
+		slices.Sort(unfinished)
+		return fmt.Errorf("%w: crews %s", errCredCleanupUnfinished, strings.Join(unfinished, ", "))
+	}
+	return nil
+}
+
+// containerNotRunning reports whether container is shown to be absent or
+// stopped. An unknown state is not shown.
+func containerNotRunning(ctx context.Context, ctr provider.ContainerProvider, container string) bool {
+	sctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credRemoveTimeout)
+	defer cancel()
+	st, err := ctr.ContainerStatus(sctx, container)
+	if err != nil {
+		return errors.Is(err, provider.ErrContainerNotFound)
+	}
+	return st != nil && (st.State == "stopped" || st.State == "error")
 }
 
 // credRemoveTimeout bounds the removal in one container.

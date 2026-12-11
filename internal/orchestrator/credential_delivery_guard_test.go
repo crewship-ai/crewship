@@ -32,7 +32,7 @@ func TestPreparePreflightDirs_CredentialRemovedWhileStartingIsNotWritten(t *test
 	req.Credentials = append(req.Credentials,
 		Credential{ID: "c2", EnvVarName: "DB_PASSWORD", PlainValue: "still-granted-value", Type: "CLI_TOKEN"})
 	var asked []string
-	o.SetCredentialLiveness(func(_ context.Context, ids []string) (map[string]bool, error) {
+	o.SetCredentialLiveness(func(_ context.Context, _ string, ids []string) (map[string]bool, error) {
 		asked = ids
 		return map[string]bool{"c2": true}, nil // c1 was removed meanwhile
 	})
@@ -55,7 +55,7 @@ func TestPreparePreflightDirs_CredentialRemovedWhileStartingIsNotWritten(t *test
 // A check that cannot be answered writes nothing and fails the run.
 func TestPreparePreflightDirs_UnconfirmedCredentialsAreNotWritten(t *testing.T) {
 	o, c, req := preflightFixture(t)
-	o.SetCredentialLiveness(func(context.Context, []string) (map[string]bool, error) {
+	o.SetCredentialLiveness(func(context.Context, string, []string) (map[string]bool, error) {
 		return nil, errors.New("database is locked")
 	})
 	if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, true, false, "run-1"); err == nil {
@@ -71,7 +71,7 @@ func TestPreparePreflightDirs_UnconfirmedCredentialsAreNotWritten(t *testing.T) 
 // run until the write has landed, or the write lands after it and stays.
 func TestPreparePreflightDirs_RemovalWaitsForTheWriteInFlight(t *testing.T) {
 	o, c, req := preflightFixture(t)
-	o.SetCredentialLiveness(func(_ context.Context, ids []string) (map[string]bool, error) {
+	o.SetCredentialLiveness(func(_ context.Context, _ string, ids []string) (map[string]bool, error) {
 		live := map[string]bool{}
 		for _, id := range ids {
 			live[id] = true
@@ -101,7 +101,11 @@ func TestPreparePreflightDirs_RemovalWaitsForTheWriteInFlight(t *testing.T) {
 
 	removed := make(chan struct{})
 	go func() {
-		release := HoldCredentialRemoval("c1")
+		release, err := HoldCredentialRemoval(context.Background(), "c1")
+		if err != nil {
+			t.Error(err)
+			return
+		}
 		close(removed)
 		release()
 	}()
@@ -122,13 +126,30 @@ func TestPreparePreflightDirs_RemovalWaitsForTheWriteInFlight(t *testing.T) {
 	}
 }
 
+// mustHold returns a function that fails the test on a hold's error and
+// otherwise returns its release: mustHold(t)(g.holdShared(...)).
+func mustHold(t *testing.T) func(func(), error) func() {
+	return func(release func(), err error) func() {
+		t.Helper()
+		if err != nil {
+			t.Fatal(err)
+		}
+		return release
+	}
+}
+
 func TestCredentialGuard_SharedHoldsBlockOnlyTheirRemoval(t *testing.T) {
-	g := &credentialGuard{entries: map[string]*credentialGuardEntry{}}
-	releaseA := g.holdShared([]string{"b", "a", "a"})
-	releaseB := g.holdShared([]string{"a"}) // deliveries never wait on each other
+	ctx := context.Background()
+	g := newCredentialGuard()
+	releaseA := mustHold(t)(g.holdShared(ctx, []string{"b", "a", "a"}))
+	releaseB := mustHold(t)(g.holdShared(ctx, []string{"a"})) // deliveries never wait on each other
 
 	other := make(chan struct{})
-	go func() { g.holdExclusive("c")(); close(other) }()
+	go func() {
+		release, _ := g.holdExclusive(ctx, "c")
+		release()
+		close(other)
+	}()
 	select {
 	case <-other:
 	case <-time.After(5 * time.Second):
@@ -136,7 +157,11 @@ func TestCredentialGuard_SharedHoldsBlockOnlyTheirRemoval(t *testing.T) {
 	}
 
 	got := make(chan struct{})
-	go func() { g.holdExclusive("a")(); close(got) }()
+	go func() {
+		release, _ := g.holdExclusive(ctx, "a")
+		release()
+		close(got)
+	}()
 	releaseA()
 	releaseA() // a second release is harmless
 	select {
@@ -155,6 +180,52 @@ func TestCredentialGuard_SharedHoldsBlockOnlyTheirRemoval(t *testing.T) {
 	defer g.mu.Unlock()
 	if len(g.entries) != 0 {
 		t.Errorf("guard kept %d entries after every hold was released", len(g.entries))
+	}
+}
+
+// A removal that cannot get the credential before its deadline gives up and
+// says so, rather than holding its request open; and giving up does not leave
+// later deliveries waiting behind it.
+func TestCredentialGuard_RemovalGivesUpAtItsDeadline(t *testing.T) {
+	g := newCredentialGuard()
+	releaseDelivery := mustHold(t)(g.holdShared(context.Background(), []string{"a"}))
+
+	ctx, cancel := context.WithTimeout(context.Background(), 100*time.Millisecond)
+	defer cancel()
+	start := time.Now()
+	if _, err := g.holdExclusive(ctx, "a"); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("removal hold = %v, want the deadline", err)
+	}
+	if waited := time.Since(start); waited > 2*time.Second {
+		t.Fatalf("removal waited %v past a 100ms deadline", waited)
+	}
+
+	// A delivery that arrives after the removal gave up is not blocked by it.
+	sctx, scancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer scancel()
+	releaseLate := mustHold(t)(g.holdShared(sctx, []string{"a"}))
+	releaseLate()
+	releaseDelivery()
+
+	// And the credential can be removed once nobody delivers it.
+	release := mustHold(t)(g.holdExclusive(context.Background(), "a"))
+	release()
+
+	// A delivery also gives up at its deadline, holding nothing.
+	releaseRemoval := mustHold(t)(g.holdExclusive(context.Background(), "b"))
+	dctx, dcancel := context.WithTimeout(context.Background(), 50*time.Millisecond)
+	defer dcancel()
+	if _, err := g.holdShared(dctx, []string{"a", "b"}); !errors.Is(err, context.DeadlineExceeded) {
+		t.Fatalf("delivery hold = %v, want the deadline", err)
+	}
+	releaseRemoval()
+	release = mustHold(t)(g.holdExclusive(context.Background(), "a")) // "a" was released
+	release()
+
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.entries) != 0 {
+		t.Errorf("guard kept %d entries after every hold ended", len(g.entries))
 	}
 }
 

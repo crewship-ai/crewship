@@ -214,6 +214,9 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"agent_credentials":    IntentInclude,
 	"credential_audit":     IntentInclude,
 	"credential_rotations": IntentInclude,
+	// Unfinished removals from this instance's running containers. Those
+	// containers are not in a bundle, so neither is the retry list.
+	"credential_file_cleanups": IntentExcludeRuntime,
 	// OAuth polling sessions and refresh leases belong to this process.
 	// Credential fields already preserve the sealed refresh material; the
 	// monitor reconstructs its schedule after restore. Never restore a lease

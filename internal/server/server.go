@@ -21,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/conversation"
+	"github.com/crewship-ai/crewship/internal/credhostgate"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/editororigin"
 	"github.com/crewship-ai/crewship/internal/episodic"
@@ -1710,12 +1711,14 @@ func agentMayRun(ctx context.Context, db *sql.DB, agentID string) error {
 	return nil
 }
 
-// credentialsLive answers which of ids are neither deleted nor revoked. A
-// transient status (EXPIRED, ERROR, RATE_LIMITED) keeps a credential live: the
-// run start already decided on it, and only a removal is reconciled out of
-// running containers.
+// credentialsLive answers which of ids may still be delivered to agentID:
+// neither deleted nor revoked, and not withheld by approved hosts its crew's
+// egress policy no longer satisfies (the same credhostgate rule every delivery
+// path applies). A transient status (EXPIRED, ERROR, RATE_LIMITED) keeps a
+// credential live: the run start already decided on it, and only a withdrawal
+// is removed from running containers.
 func credentialsLive(db *sql.DB) orchestrator.CredentialLiveness {
-	return func(ctx context.Context, ids []string) (map[string]bool, error) {
+	return func(ctx context.Context, agentID string, ids []string) (map[string]bool, error) {
 		live := make(map[string]bool, len(ids))
 		if len(ids) == 0 {
 			return live, nil
@@ -1740,6 +1743,14 @@ func credentialsLive(db *sql.DB) orchestrator.CredentialLiveness {
 		}
 		if err := rows.Err(); err != nil {
 			return nil, fmt.Errorf("credential liveness: %w", err)
+		}
+		rows.Close()
+		withheld, err := credhostgate.Withholds(ctx, db, agentID, ids)
+		if err != nil {
+			return nil, fmt.Errorf("credential approved hosts: %w", err)
+		}
+		for id := range withheld {
+			delete(live, id)
 		}
 		return live, nil
 	}

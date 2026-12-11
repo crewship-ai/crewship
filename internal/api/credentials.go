@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"encoding/base64"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -632,7 +633,29 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if affected == 0 {
-		replyError(w, http.StatusNotFound, "Credential not found")
+		// Already deleted. If removing it from running containers did not
+		// finish then, the list of what to remove was kept: a repeated DELETE
+		// runs the removal again and only then reports success.
+		var raw string
+		err := tx.QueryRowContext(r.Context(), `
+			SELECT f.files FROM credential_file_cleanups f
+			JOIN credentials c ON c.id = f.credential_id AND c.deleted_at IS NOT NULL
+			WHERE f.credential_id = ? AND f.workspace_id = ?`, credID, workspaceID).Scan(&raw)
+		if errors.Is(err, sql.ErrNoRows) {
+			replyError(w, http.StatusNotFound, "Credential not found")
+			return
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "delete credential: read unfinished removal", err)
+			return
+		}
+		pending, err := unmarshalCredentialFiles(credID, raw)
+		if err != nil {
+			replyInternalError(w, h.logger, "delete credential: read unfinished removal", err)
+			return
+		}
+		_ = tx.Rollback()
+		h.finishCredentialFileRemoval(w, r, credID, pending)
 		return
 	}
 
@@ -667,6 +690,22 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "delete credential: remove bindings", err)
 		return
 	}
+	// Kept until the removal below is shown to be complete, so a failed or
+	// timed-out removal can be retried after the links above are gone.
+	if h.container != nil && len(files.targets) > 0 {
+		raw, err := files.marshal()
+		if err != nil {
+			replyInternalError(w, h.logger, "delete credential: record removal", err)
+			return
+		}
+		if _, err := tx.ExecContext(r.Context(), `
+			INSERT INTO credential_file_cleanups (credential_id, workspace_id, files, created_at) VALUES (?, ?, ?, ?)
+			ON CONFLICT(credential_id) DO UPDATE SET workspace_id = excluded.workspace_id, files = excluded.files, created_at = excluded.created_at`,
+			credID, workspaceID, raw, now); err != nil {
+			replyInternalError(w, h.logger, "delete credential: record removal", err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "delete credential: commit", err)
 		return
@@ -682,18 +721,45 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	auditFromRequest(r, h.db, "credential.delete", "CREDENTIAL", credID, nil)
 
-	// Reach into any running crew container and remove this credential's
-	// materialized /secrets file(s) so a revoke actually takes effect for a
-	// live agent, not just on the next boot (#814). Detached from the request
-	// context + bounded, so a client disconnect can't abort the removal and a
-	// wedged exec can't hang the response; best-effort (the DB revoke above
-	// already succeeded). It waits for runs that are writing this credential
-	// right now, so the response is not sent before their copies are removed.
-	afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) {
-		removeCredentialFiles(rctx, h.logger, h.container, files, nil)
-	})
+	h.finishCredentialFileRemoval(w, r, credID, files)
+}
 
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+// codeCredentialCleanupUnfinished marks a DELETE whose credential is deleted but
+// whose removal from running containers is not shown to be complete.
+const codeCredentialCleanupUnfinished = "credential_cleanup_unfinished"
+
+// finishCredentialFileRemoval removes a deleted credential's materialized files
+// from every running crew container (#814) and answers the DELETE. Success is
+// reported only when the removal is shown to be complete; the kept list of
+// what to remove is then dropped. Otherwise the answer is 503 with
+// deleted=true: the credential is deleted and no run will be given it, but a
+// copy may still be readable in a running container until the same DELETE is
+// sent again and succeeds. It waits for runs that are writing this credential
+// right now, under one hard deadline, so their copies are removed too.
+func (h *CredentialHandler) finishCredentialFileRemoval(w http.ResponseWriter, r *http.Request, credID string, files credentialFiles) {
+	if h.container != nil && len(files.targets) > 0 {
+		err := afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) error {
+			return removeCredentialFiles(rctx, h.logger, h.container, files, nil)
+		})
+		if err != nil {
+			h.logger.Warn("delete credential: removal from running containers unfinished", "credential_id", credID, "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error": "The credential is deleted, but removing it from running agents did not finish. " +
+					"Delete it again to retry.",
+				"code":          codeCredentialCleanupUnfinished,
+				"deleted":       true,
+				"files_removed": false,
+			})
+			return
+		}
+	}
+	// A failure here leaves a list whose removal already succeeded; a later
+	// DELETE would only run it again.
+	if _, err := h.db.ExecContext(context.WithoutCancel(r.Context()),
+		`DELETE FROM credential_file_cleanups WHERE credential_id = ?`, credID); err != nil {
+		h.logger.Warn("delete credential: drop finished removal", "credential_id", credID, "error", err)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"success": true, "deleted": true, "files_removed": true})
 }
 
 // Test validates a credential value against the provider's API without storing it.

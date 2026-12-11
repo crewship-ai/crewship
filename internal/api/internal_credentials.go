@@ -547,21 +547,28 @@ func (h *InternalHandler) UpdateCredentialStatus(w http.ResponseWriter, r *http.
 	// A REVOKED transition must remove the credential's materialized
 	// /secrets file(s) from running crew containers, exactly like the public
 	// DELETE handler — otherwise a sidecar-detected revocation leaves the
-	// cleartext file readable until the next run. Async + bounded: the
-	// sidecar's status PATCH must not stall on a docker exec, and a wedged
-	// daemon must not hold the goroutine forever. Best-effort by design (the
-	// DB status is already REVOKED, so the file is never re-materialized).
+	// cleartext file readable until the next run. The answer waits for the
+	// removal, under the same hard deadline as DELETE (below the caller's own
+	// client timeout), so "revoked" is not confirmed while a copy may still be
+	// readable: an unproven removal answers 503 with revoked=true, and sending
+	// REVOKED again runs the removal again (the credential's links are still in
+	// place, so the list of files is read afresh).
 	if body.Status == "REVOKED" {
-		bctx := context.WithoutCancel(r.Context())
-		h.reconcileWG.Add(1)
-		finish := beginBackgroundWork()
-		go func() {
-			defer finish()
-			defer h.reconcileWG.Done()
-			afterInFlightDeliveries(bctx, credID, func(rctx context.Context) {
-				reconcileRevokedCredentialFiles(rctx, h.db, h.logger, h.container, credID, workspaceID)
+		err := afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) error {
+			return reconcileRevokedCredentialFiles(rctx, h.db, h.logger, h.container, credID, workspaceID)
+		})
+		if err != nil {
+			h.logger.Warn("revoke credential: removal from running containers unfinished", "credential_id", credID, "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error":         "The credential is revoked, but removing it from running agents did not finish. Send the revocation again to retry.",
+				"code":          codeCredentialCleanupUnfinished,
+				"id":            credID,
+				"status":        body.Status,
+				"revoked":       true,
+				"files_removed": false,
 			})
-		}()
+			return
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{"id": credID, "status": body.Status, "last_checked_at": now})

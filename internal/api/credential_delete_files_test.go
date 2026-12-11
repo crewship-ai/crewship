@@ -181,8 +181,11 @@ func TestCredentialDelete_WaitsForARunWritingTheCredential(t *testing.T) {
 	}
 
 	// The run start: it holds the credential while it writes it.
-	releaseDelivery := orchestrator.HoldCredentialDelivery([]string{credID})
-	defer releaseDelivery()
+	releaseDelivery, err := orchestrator.HoldCredentialDelivery(t.Context(), []string{credID})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(releaseDelivery) // the guard is process-wide; never leak a hold
 
 	var calls []provider.ExecConfig
 	h := NewCredentialHandler(db, newTestLogger())

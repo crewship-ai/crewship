@@ -2303,18 +2303,23 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// to close reopens. It is released immediately after the flush below, and
 	// the deferred release covers the fail-loud returns in between.
 	//
-	// The run read its credentials when it was accepted. One deleted or
-	// revoked since then has already been removed from running containers, so
-	// writing it now would put it back for the container's whole life. The
+	// The run read its credentials when it was accepted. One deleted, revoked
+	// or withheld by narrowed approved hosts since then has already been
+	// removed from running containers, so writing it now would put it back for
+	// the container's whole life. The
 	// delivery hold is taken FIRST and the check asked under it: a removal
 	// that commits after the check waits on the hold, and so runs after the
 	// writes below have landed (credential_delivery_guard.go). The hold spans
 	// the flush, like the secrets lock, because that is when the files land.
-	releaseDelivery := HoldCredentialDelivery(deliveredCredentialIDs(req))
+	releaseDelivery, err := HoldCredentialDelivery(ctx, deliveredCredentialIDs(req))
+	if err != nil {
+		o.failRun(ctx, req, runID, "error")
+		return nil, "", fmt.Errorf("wait to deliver credentials for %s: %w", req.AgentSlug, err)
+	}
 	defer releaseDelivery()
 	if check := o.credentialLiveness(); check != nil {
 		if ids := deliveredCredentialIDs(req); len(ids) > 0 {
-			live, err := check(ctx, ids)
+			live, err := check(ctx, req.AgentID, ids)
 			if err != nil {
 				// Unknown is not live: write nothing rather than a value that
 				// may have been removed.
