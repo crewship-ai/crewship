@@ -42,16 +42,35 @@ type AgentRunLock struct {
 	reserved map[string]lockReservation
 	// mailboxWaiting, when set, reports whether chats wait for key.
 	mailboxWaiting func(key string) bool
+	// waiting[key]: Acquire callers blocked on key right now.
+	waiting map[string]int
 }
 
-// lockReservation holds a released key for the chat mailbox until until.
-// Only the mailbox's own claim (TryStartChat with mailbox) takes a reserved
-// key. acquire: Acquire callers wait for it too; false after a chat's
-// release, which stays open to them so chat and background alternate.
+// lockReservation holds a released key until until, for the chat mailbox
+// or, with waiters, for the Acquire callers.
+//
+// A mailbox reservation is taken only by the mailbox's own claim
+// (TryStartChat with mailbox). acquire: Acquire callers wait for it too;
+// false after a chat's release, which stays open to them.
+//
+// waiters: a chat's release while Acquire callers wait and chats still wait
+// in the mailbox. Only an Acquire caller takes it. Without it the mailbox's
+// waker, which goes straight on to its next item once a chat ends, can win
+// every release from a waiting assignment until the mailbox is empty.
 type lockReservation struct {
 	until   time.Time
 	acquire bool
+	waiters bool
 }
+
+// claimKind says who asks for a key, for reservedLocked.
+type claimKind int
+
+const (
+	claimTryStart claimKind = iota // TryStart, or a chat send the mailbox did not pick
+	claimMailbox                   // the item the chat mailbox picked
+	claimAcquire                   // an Acquire caller
+)
 
 // mailboxHandoff bounds how long a release stays reserved for the chat
 // mailbox when its waker never claims it.
@@ -86,7 +105,7 @@ func (l *AgentRunLock) SetMailboxWaiting(fn func(key string) bool) {
 func (l *AgentRunLock) Unreserve(key string) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if _, ok := l.reserved[key]; !ok {
+	if res, ok := l.reserved[key]; !ok || res.waiters {
 		return
 	}
 	delete(l.reserved, key)
@@ -102,7 +121,7 @@ func (l *AgentRunLock) wakeWaitersLocked(key string) {
 
 // NewAgentRunLock returns an empty AgentRunLock.
 func NewAgentRunLock() *AgentRunLock {
-	return &AgentRunLock{active: make(map[string]int), released: make(map[string]chan struct{}), background: make(map[string]bool), reserved: make(map[string]lockReservation)}
+	return &AgentRunLock{active: make(map[string]int), released: make(map[string]chan struct{}), background: make(map[string]bool), reserved: make(map[string]lockReservation), waiting: make(map[string]int)}
 }
 
 // TryStart atomically claims the run slot for key: it succeeds (and marks a
@@ -117,7 +136,7 @@ func NewAgentRunLock() *AgentRunLock {
 func (l *AgentRunLock) TryStart(key string) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.active[key] > 0 || l.reservedLocked(key, false) > 0 {
+	if l.active[key] > 0 || l.reservedLocked(key, claimTryStart) > 0 {
 		return false
 	}
 	l.claimLocked(key, true)
@@ -126,21 +145,24 @@ func (l *AgentRunLock) TryStart(key string) bool {
 
 // TryStartChat is TryStart for a chat turn. mailbox is true only for the
 // item the chat mailbox picked: it may take a key reserved for the mailbox,
-// and ends the reservation.
+// and ends the reservation. A key reserved for Acquire callers refuses it.
 func (l *AgentRunLock) TryStartChat(key string, mailbox bool) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	if l.active[key] > 0 || (!mailbox && l.reservedLocked(key, false) > 0) {
+	by := claimTryStart
+	if mailbox {
+		by = claimMailbox
+	}
+	if l.active[key] > 0 || l.reservedLocked(key, by) > 0 {
 		return false
 	}
 	l.claimLocked(key, false)
 	return true
 }
 
-// reservedLocked returns how long key stays reserved for the mailbox, for
-// an Acquire caller when forAcquire, else for a TryStart caller. An expired
-// reservation is dropped.
-func (l *AgentRunLock) reservedLocked(key string, forAcquire bool) time.Duration {
+// reservedLocked returns how long key stays reserved against a claim of
+// kind by; 0 when by may take it. An expired reservation is dropped.
+func (l *AgentRunLock) reservedLocked(key string, by claimKind) time.Duration {
 	res, ok := l.reserved[key]
 	if !ok {
 		return 0
@@ -150,10 +172,25 @@ func (l *AgentRunLock) reservedLocked(key string, forAcquire bool) time.Duration
 		delete(l.reserved, key)
 		return 0
 	}
-	if forAcquire && !res.acquire {
+	switch {
+	case res.waiters:
+		if by == claimAcquire {
+			return 0
+		}
+	case by == claimMailbox:
+		return 0
+	case by == claimAcquire && !res.acquire:
 		return 0
 	}
 	return wait
+}
+
+// FreeForMailbox reports whether the chat mailbox's pick could take key now:
+// no run holds it and it is not reserved for waiting Acquire callers.
+func (l *AgentRunLock) FreeForMailbox(key string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.active[key] == 0 && l.reservedLocked(key, claimMailbox) == 0
 }
 
 func (l *AgentRunLock) claimLocked(key string, background bool) {
@@ -168,13 +205,22 @@ func (l *AgentRunLock) claimLocked(key string, background bool) {
 // held it waits for the holder to end instead of failing. It returns false,
 // without claiming, once ctx is done. Every release wakes all waiters and
 // one of them wins the claim; the rest wait for the next release. There is
-// no FIFO between waiters, and nothing survives the process.
+// no FIFO between waiters, and nothing survives the process. A chat's
+// release while Acquire callers wait goes to them before the chat mailbox
+// (see End), so a waiting assignment gets the agent between two chats.
 func (l *AgentRunLock) Acquire(ctx context.Context, key string) bool {
+	// counted: this caller is in waiting[key], from its first wait until
+	// it claims or gives up, so a release between two of its wake-ups
+	// still sees it waiting.
+	counted := false
 	for {
 		l.mu.Lock()
 		var wait time.Duration
 		if l.active[key] == 0 {
-			if wait = l.reservedLocked(key, true); wait <= 0 {
+			if wait = l.reservedLocked(key, claimAcquire); wait <= 0 {
+				if counted {
+					l.leaveLocked(key)
+				}
 				l.claimLocked(key, true)
 				l.mu.Unlock()
 				return true
@@ -184,6 +230,10 @@ func (l *AgentRunLock) Acquire(ctx context.Context, key string) bool {
 		if !ok {
 			ch = make(chan struct{})
 			l.released[key] = ch
+		}
+		if !counted {
+			l.waiting[key]++
+			counted = true
 		}
 		l.mu.Unlock()
 		var timer *time.Timer
@@ -201,7 +251,31 @@ func (l *AgentRunLock) Acquire(ctx context.Context, key string) bool {
 			timer.Stop()
 		}
 		if ctx.Err() != nil {
+			l.giveUp(key)
 			return false
+		}
+	}
+}
+
+func (l *AgentRunLock) leaveLocked(key string) {
+	if l.waiting[key] <= 1 {
+		delete(l.waiting, key)
+		return
+	}
+	l.waiting[key]--
+}
+
+// giveUp ends a waiting Acquire caller that stops waiting without a claim.
+// The last caller to give up hands a release reserved for the callers back
+// to the chat mailbox, which it held off.
+func (l *AgentRunLock) giveUp(key string) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.leaveLocked(key)
+	if res, ok := l.reserved[key]; ok && res.waiters && l.waiting[key] == 0 && l.active[key] == 0 {
+		delete(l.reserved, key)
+		if l.onRelease != nil {
+			go l.onRelease(key)
 		}
 	}
 }
@@ -215,7 +289,14 @@ func (l *AgentRunLock) End(key string) {
 	if l.active[key] <= 1 {
 		delete(l.active, key)
 		if l.mailboxWaiting != nil && l.mailboxWaiting(key) {
-			l.reserved[key] = lockReservation{until: time.Now().Add(mailboxHandoff), acquire: l.background[key]}
+			// A background holder's release goes to the mailbox first; a
+			// chat's goes to the Acquire callers that wait, if any, so chat
+			// and background alternate (otherwise it stays open to them).
+			res := lockReservation{until: time.Now().Add(mailboxHandoff), acquire: l.background[key]}
+			if !l.background[key] && l.waiting[key] > 0 {
+				res = lockReservation{until: res.until, waiters: true}
+			}
+			l.reserved[key] = res
 		}
 		delete(l.background, key)
 		l.wakeWaitersLocked(key)

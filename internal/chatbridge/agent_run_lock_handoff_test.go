@@ -124,3 +124,94 @@ func TestAgentRunLock_ChatReleaseStaysOpenToAcquire(t *testing.T) {
 	}
 	l.End("a")
 }
+
+// lockWaiting reports how many Acquire callers wait on key.
+func lockWaiting(l *AgentRunLock, key string) int {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.waiting[key]
+}
+
+// A chat's release while an Acquire caller waits and chats still wait in the
+// mailbox goes to the Acquire caller: neither the mailbox's pick nor any
+// TryStart can take it first, so a waiting assignment is not starved by a
+// mailbox that keeps the agent busy one chat after another.
+func TestAgentRunLock_ChatReleaseGoesToWaitingAcquire(t *testing.T) {
+	l := NewAgentRunLock()
+	l.SetMailboxWaiting(func(string) bool { return true })
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	if !l.TryStartChat("a", false) {
+		t.Fatal("chat claim")
+	}
+	// An Acquire caller blocked on the key, frozen before it wakes: the
+	// hand-off must not depend on how fast it is scheduled.
+	l.mu.Lock()
+	l.waiting["a"]++
+	l.mu.Unlock()
+	l.End("a")
+	if l.FreeForMailbox("a") {
+		t.Fatal("the mailbox sees the agent free while an Acquire caller waits for a chat's release")
+	}
+	if l.TryStartChat("a", true) {
+		t.Fatal("the mailbox's pick took a chat's release that a waiting Acquire caller was owed")
+	}
+	if l.TryStartChat("a", false) || l.TryStart("a") {
+		t.Fatal("a TryStart took a chat's release that a waiting Acquire caller was owed")
+	}
+	l.Unreserve("a") // the mailbox's waker giving its release back must not end the caller's
+	if l.TryStartChat("a", true) {
+		t.Fatal("Unreserve ended a release reserved for the Acquire caller")
+	}
+	l.mu.Lock()
+	l.waiting["a"]-- // the caller wakes
+	l.mu.Unlock()
+	if !l.Acquire(ctx, "a") {
+		t.Fatal("the waiting Acquire caller did not get the chat's release")
+	}
+	l.End("a") // background holder: the mailbox goes next
+	if !l.TryStartChat("a", true) {
+		t.Fatal("the mailbox's pick could not take the assignment's release")
+	}
+	l.End("a")
+}
+
+// An Acquire caller that gives up hands a release reserved for it back to
+// the chat mailbox and wakes it.
+func TestAgentRunLock_GivenUpAcquireReturnsReleaseToMailbox(t *testing.T) {
+	l := NewAgentRunLock()
+	l.SetMailboxWaiting(func(string) bool { return true })
+	woken := make(chan struct{}, 4)
+	l.SetOnRelease(func(string) { woken <- struct{}{} })
+	if !l.TryStartChat("a", false) {
+		t.Fatal("chat claim")
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	got := make(chan bool, 1)
+	go func() { got <- l.Acquire(ctx, "a") }()
+	for lockWaiting(l, "a") == 0 {
+		time.Sleep(time.Millisecond)
+	}
+	// Reserve the release for the waiter without letting it run: End
+	// under the lock's view, then cancel before the waiter wakes.
+	l.mu.Lock()
+	delete(l.active, "a")
+	l.reserved["a"] = lockReservation{until: time.Now().Add(mailboxHandoff), waiters: true}
+	l.mu.Unlock()
+	if l.TryStartChat("a", true) {
+		t.Fatal("the mailbox's pick took a release reserved for the Acquire caller")
+	}
+	cancel()
+	if <-got {
+		t.Fatal("a cancelled Acquire claimed the key")
+	}
+	select {
+	case <-woken:
+	case <-time.After(time.Second):
+		t.Fatal("the mailbox was not woken when the Acquire caller gave up")
+	}
+	if !l.TryStartChat("a", true) {
+		t.Fatal("the mailbox's pick could not take the release the Acquire caller gave back")
+	}
+	l.End("a")
+}

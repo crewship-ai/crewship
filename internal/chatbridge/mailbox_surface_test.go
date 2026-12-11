@@ -540,11 +540,12 @@ func TestAgentMailbox_AssignmentWaiterNotStarvedByChatMailbox(t *testing.T) {
 	lock.End("agent-1")
 	select {
 	case ran := <-acquired:
-		// Acquire has no FIFO: the mailbox's wake may win a release or two.
-		// The contract is that the waiting assignment is not starved by the
-		// whole mailbox.
-		if ran >= len(chats) {
-			t.Fatalf("all %d queued chats ran before the waiting assignment got the agent", ran)
+		// The assignment's release went to the mailbox first, so one chat
+		// may run before it; the chat's release then goes to the waiting
+		// assignment (AgentRunLock.End), however late its goroutine runs,
+		// not to the mailbox's next chat.
+		if ran > 1 {
+			t.Fatalf("%d of %d queued chats ran before the waiting assignment got the agent, want at most 1", ran, len(chats))
 		}
 	case <-ctx.Done():
 		t.Fatal("the waiting assignment never got the agent")

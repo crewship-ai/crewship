@@ -157,7 +157,9 @@ func (b *Bridge) wakeAgentMailbox(agentID string) {
 	var later map[string]bool
 	for {
 		started := false
-		if !b.agentRunLock.InFlight(agentID) {
+		// A release reserved for waiting Acquire callers (an assignment
+		// between two chats) is not the mailbox's: their End wakes it.
+		if b.agentRunLock.FreeForMailbox(agentID) {
 			if item, ok := b.claimMailboxItem(agentID, later); ok {
 				// An item that went back to waiting does not count as
 				// started: the agent's next release wakes the mailbox.
