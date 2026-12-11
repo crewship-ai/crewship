@@ -53,8 +53,8 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
 | `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
 | `chat state <chat-id>` | Whether the latest run is in progress, finished, stopped or interrupted, why it ended, when, and who stopped it. |
-| `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused, and messages waiting for a model credential. |
-| `chat queue remove <chat-id> <item-id>` | Remove one of your queued messages before it runs. Aliases: `rm` / `delete`. |
+| `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused or held and why, and messages waiting for a model credential. |
+| `chat queue remove <chat-id> <item-id>` | Remove (cancel) one of your queued messages before it runs. Aliases: `cancel` / `rm` / `delete`. |
 | `chat queue send-now <chat-id> <item-id>` | Move one of your queued messages to the front; it starts at once when the chat is idle (resumes a paused queue). |
 | `chat memory remember <chat-id>` | Ask the chat's agent what to remember from the chat (Chat v5 Remember from this chat); `--since-last-save` reads only what was said since the last save. Nothing is saved. |
 | `chat memory proposal <chat-id>` | The agent's newest suggestion (or `--proposal mp_…`), one numbered line each with where it would be saved; secret-looking lines are marked and never saved. |
@@ -406,14 +406,30 @@ the agent is free, oldest waiting chat first; after a stop the queue pauses
 until someone sends a queued message now. The command sends `queue_list` over
 the WebSocket and prints the `queue_updated` snapshot: `ID`, `POS`, `STATE`
 (`queued`, `paused`, or `starting` for the item being handed to the agent),
-`FROM` (user id) and the message. Messages saved while the agent had no usable
-model credential are listed under it; they run once one is added, and the
-items behind them wait. `--format json` prints the snapshot (`chat_id`,
-`items` with `not_run_reason` on an item that paused because it could not run
-as its author, `paused`, `credential_waits`). A restricted member's chat has no
-queue. See [Several people, one agent](/guides/multi-user-chat).
+`FROM` (user id) and the message. When the agent is busy in another chat
+and the sender opted in to queueing, the message waits here too and starts
+when the agent is free.
+
+Under the table the command explains what holds the queue:
+
+- `held_reason` `model_credential_missing`: queued messages run after the
+  chat's message that waits for a model credential.
+- A paused item's `not_run_reason`: `authority_revoked` (its author lost
+  access), `authority_required` (its author must confirm access again) or
+  `author_busy` (its author's previous message was still running).
+- A paused queue: run `chat queue send-now` to continue.
+- Messages saved while the agent had no usable model credential; they run
+  once one is added.
+
+`--format json` prints the snapshot (`chat_id`, `items` with
+`client_message_id` when the sender gave one and `not_run_reason` on an item
+that paused because it could not run as its author, `paused`, `held_reason`,
+`credential_waits`). A restricted member's chat has no queue. See
+[Several people, one agent](/guides/multi-user-chat).
 
 ### `chat queue remove <chat-id> <item-id>`
+
+Alias: `chat queue cancel`.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
@@ -437,6 +453,7 @@ run ends. Same author rule and errors as `chat queue remove`.
 
 ```bash
 crewship chat queue list c_abc123
+crewship chat queue cancel c_abc123 cq_0f3a
 crewship chat queue send-now c_abc123 cq_0f3a --format json
 ```
 

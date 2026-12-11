@@ -150,26 +150,87 @@ Examples:
 	},
 }
 
+// chatQueueItem is one queued message (internal/chatqueue Item).
+type chatQueueItem struct {
+	ID              string `json:"id" yaml:"id"`
+	UserID          string `json:"user_id" yaml:"user_id"`
+	Content         string `json:"content" yaml:"content"`
+	Attachments     []any  `json:"attachments" yaml:"attachments"`
+	Position        int    `json:"position" yaml:"position"`
+	State           string `json:"state" yaml:"state"`
+	CreatedAt       string `json:"created_at" yaml:"created_at"`
+	NotRunReason    string `json:"not_run_reason,omitempty" yaml:"not_run_reason,omitempty"`
+	ClientMessageID string `json:"client_message_id,omitempty" yaml:"client_message_id,omitempty"`
+}
+
+// chatQueueWait is one saved message waiting for a model credential
+// (internal/chatqueue Wait).
+type chatQueueWait struct {
+	MessageID string `json:"message_id" yaml:"message_id"`
+	UserID    string `json:"user_id,omitempty" yaml:"user_id,omitempty"`
+	AgentID   string `json:"agent_id,omitempty" yaml:"agent_id,omitempty"`
+	Provider  string `json:"provider,omitempty" yaml:"provider,omitempty"`
+	State     string `json:"state" yaml:"state"`
+	CreatedAt string `json:"created_at" yaml:"created_at"`
+}
+
 // chatQueueState is the queue_updated payload (internal/chatbridge QueueState).
 type chatQueueState struct {
-	ChatID string `json:"chat_id" yaml:"chat_id"`
-	Items  []struct {
-		ID           string `json:"id" yaml:"id"`
-		UserID       string `json:"user_id" yaml:"user_id"`
-		Content      string `json:"content" yaml:"content"`
-		Attachments  []any  `json:"attachments" yaml:"attachments"`
-		Position     int    `json:"position" yaml:"position"`
-		State        string `json:"state" yaml:"state"`
-		CreatedAt    string `json:"created_at" yaml:"created_at"`
-		NotRunReason string `json:"not_run_reason,omitempty" yaml:"not_run_reason,omitempty"`
-	} `json:"items" yaml:"items"`
-	Paused          bool `json:"paused" yaml:"paused"`
-	CredentialWaits []struct {
-		MessageID string `json:"message_id" yaml:"message_id"`
-		Provider  string `json:"provider,omitempty" yaml:"provider,omitempty"`
-		State     string `json:"state" yaml:"state"`
-		CreatedAt string `json:"created_at" yaml:"created_at"`
-	} `json:"credential_waits" yaml:"credential_waits"`
+	ChatID          string          `json:"chat_id" yaml:"chat_id"`
+	Items           []chatQueueItem `json:"items" yaml:"items"`
+	Paused          bool            `json:"paused" yaml:"paused"`
+	CredentialWaits []chatQueueWait `json:"credential_waits" yaml:"credential_waits"`
+	// HeldReason says why queued items do not start although nothing runs
+	// in the chat ("model_credential_missing"); empty otherwise.
+	HeldReason string `json:"held_reason,omitempty" yaml:"held_reason,omitempty"`
+}
+
+// chatQueueHeldText explains a queue held_reason.
+var chatQueueHeldText = map[string]string{
+	"model_credential_missing": "they run after the chat's message that waits for a model credential",
+}
+
+// chatQueueNotRunText explains why a paused item did not start
+// (internal/chatqueue NotRun* reasons).
+var chatQueueNotRunText = map[string]string{
+	"authority_revoked":  "its author no longer has access to the chat or agent",
+	"authority_required": "its author must confirm access again",
+	"author_busy":        "its author's previous message was still running",
+}
+
+// chatQueueNotes are the sentences `chat queue list` prints under the table:
+// why the queue does not move, which items did not start and why, and the
+// messages waiting for a model credential. Server text is sanitized.
+func chatQueueNotes(q chatQueueState) []string {
+	var notes []string
+	if q.HeldReason != "" {
+		why, ok := chatQueueHeldText[q.HeldReason]
+		if !ok {
+			why = "held_reason " + sanitizeTerminal(q.HeldReason)
+		}
+		notes = append(notes, "Queued messages are held: "+why+".")
+	}
+	for _, it := range q.Items {
+		if it.NotRunReason == "" {
+			continue
+		}
+		why, ok := chatQueueNotRunText[it.NotRunReason]
+		if !ok {
+			why = sanitizeTerminal(it.NotRunReason)
+		}
+		notes = append(notes, fmt.Sprintf("Message %s did not start: %s.", sanitizeTerminal(it.ID), why))
+	}
+	if q.Paused {
+		notes = append(notes, fmt.Sprintf("The queue is paused. Run `crewship chat queue send-now %s <id>` to continue.", sanitizeTerminal(q.ChatID)))
+	}
+	for _, w := range q.CredentialWaits {
+		provider := w.Provider
+		if provider == "" {
+			provider = "model"
+		}
+		notes = append(notes, fmt.Sprintf("Message %s waits for a %s credential (%s); it runs once one is added.", sanitizeTerminal(w.MessageID), sanitizeTerminal(provider), sanitizeTerminal(w.State)))
+	}
+	return notes
 }
 
 // chatQueueResult is the queue_action_result payload.
@@ -283,7 +344,7 @@ the web chat's composer; they speak the WebSocket queue verbs.`,
 
 var chatQueueListCmd = &cobra.Command{
 	Use:   "list <chat-id>",
-	Short: "List the chat's queued messages and the messages waiting for a model credential",
+	Short: "List the chat's queued messages, why they are held, and the messages waiting for a model credential",
 	Example: `  crewship chat queue list c_abc123
   crewship chat queue list c_abc123 --format json`,
 	Args: cobra.ExactArgs(1),
@@ -326,15 +387,8 @@ var chatQueueListCmd = &cobra.Command{
 				return err
 			}
 		}
-		if q.Paused {
-			fmt.Printf("The queue is paused. Run `crewship chat queue send-now %s <id>` to continue.\n", chatID)
-		}
-		for _, w := range q.CredentialWaits {
-			provider := w.Provider
-			if provider == "" {
-				provider = "a model"
-			}
-			fmt.Printf("Message %s waits for a %s credential (%s); it runs once one is added.\n", sanitizeTerminal(w.MessageID), sanitizeTerminal(provider), sanitizeTerminal(w.State))
+		for _, line := range chatQueueNotes(q) {
+			fmt.Println(line)
 		}
 		return nil
 	},
@@ -404,10 +458,11 @@ func runChatQueueAction(cmd *cobra.Command, verb, chatID, itemID string) error {
 
 var chatQueueRemoveCmd = &cobra.Command{
 	Use:     "remove <chat-id> <item-id>",
-	Aliases: []string{"rm", "delete"},
-	Short:   "Remove one of your queued messages before it runs",
-	Example: `  crewship chat queue remove c_abc123 cq_0f3a`,
-	Args:    cobra.ExactArgs(2),
+	Aliases: []string{"rm", "delete", "cancel"},
+	Short:   "Remove (cancel) one of your queued messages before it runs",
+	Example: `  crewship chat queue remove c_abc123 cq_0f3a
+  crewship chat queue cancel c_abc123 cq_0f3a --format json`,
+	Args: cobra.ExactArgs(2),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		return runChatQueueAction(cmd, "queue_remove", args[0], args[1])
 	},
