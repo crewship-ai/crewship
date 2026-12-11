@@ -1482,6 +1482,18 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// chat's queue continues (B4, afterQueuedTurn).
 	turn.claimed = true
 	turn.agentID = info.AgentID
+	// A queued item that won its agent ends the chat's mailbox wait before
+	// it is saved: the rest of the queue now waits for this chat's run, and
+	// a restart after the save pauses the item instead of running it again
+	// (chatqueue.ClearAgentWait).
+	if msgOpt.QueuedItemID != "" && b.queue != nil {
+		clearCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
+		err := b.queue.ClearAgentWait(clearCtx, chatID)
+		cancel()
+		if err != nil {
+			return fmt.Errorf("end the chat's mailbox wait: %w", err)
+		}
+	}
 
 	// A rerun owns the run slot now: check it again against the transcript.
 	// The older version is marked only once the new turn is saved (below),

@@ -12,6 +12,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -443,5 +444,54 @@ func TestAgentMailbox_SubmitThroughHubAnswersQueued(t *testing.T) {
 	items, _ := store.List(ctx, queueChat)
 	if len(items) != 1 || items[0].ID != res.QueuedItemID {
 		t.Fatalf("queue: %+v, want the answered item", items)
+	}
+}
+
+// markProbeContainer records, when a run reaches its container, whether any
+// item of the probed chat still waits for its agent in the mailbox.
+type markProbeContainer struct {
+	*countingFailContainer
+	store  *chatqueue.Store
+	chatID string
+	mu     sync.Mutex
+	marked []bool
+}
+
+func (c *markProbeContainer) EnsureCrewRuntime(ctx context.Context, cfg provider.CrewConfig) (string, error) {
+	waits, _ := c.store.WaitsForAgent(context.Background(), c.chatID, "agent-1")
+	c.mu.Lock()
+	c.marked = append(c.marked, waits)
+	c.mu.Unlock()
+	return c.countingFailContainer.EnsureCrewRuntime(ctx, cfg)
+}
+
+// A mailbox item that wins its agent ends its chat's mailbox wait before it
+// is saved. The items behind it then wait for the chat's own run (B4), and
+// a restart after the save pauses them instead of running the saved item a
+// second time (T-F01: one message, not two).
+func TestAgentMailbox_WinningItemClearsChatMarksBeforeTheRun(t *testing.T) {
+	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
+	probe := &markProbeContainer{countingFailContainer: ctr, store: store, chatID: "chat-m1"}
+	b.container = probe
+	b.AgentRunLock().TryStart("agent-1")
+	queueWhileBusy(t, b, "chat-m1", "first")
+	queueWhileBusy(t, b, "chat-m1", "second")
+	if waits, _ := store.WaitsForAgent(context.Background(), "chat-m1", "agent-1"); !waits {
+		t.Fatal("the busy agent's chat is not in the mailbox")
+	}
+	b.AgentRunLock().End("agent-1")
+	waitFor(t, "the first message to run", func() bool { return chatUserTurns(conv, "chat-m1", "first") == 1 })
+	waitFor(t, "the agent to be free", func() bool { return !b.AgentRunLock().InFlight("agent-1") })
+	if waits, _ := store.WaitsForAgent(context.Background(), "chat-m1", "agent-1"); waits {
+		items, _ := store.List(context.Background(), "chat-m1")
+		t.Fatalf("the chat's remaining items still wait for the agent it won: %+v", items)
+	}
+	probe.mu.Lock()
+	defer probe.mu.Unlock()
+	if len(probe.marked) == 0 {
+		t.Fatal("no run reached its container")
+	}
+	if probe.marked[0] {
+		t.Fatal("the chat still waited in the mailbox while its first item ran: a restart would run the saved item again")
 	}
 }

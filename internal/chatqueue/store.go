@@ -454,7 +454,10 @@ func (s *Store) PauseChat(ctx context.Context, chatID string) (int, error) {
 // An explicit network wait keeps its pending wake, including an interrupted
 // claim. So does a chat whose whole queue waited for its agent to finish
 // elsewhere (the mailbox): nothing it waited for was interrupted, and the
-// mailbox wake starts it. A chat whose queue waited for its own run pauses
+// mailbox wake starts it. A starting item still marked never got its agent
+// and was never saved (ClearAgentWait runs before the save), so it goes
+// back to queued too; one whose mark was cleared may have been saved and
+// pauses, which the user resolves. A chat whose queue waited for its own run pauses
 // whole, so nothing overtakes the paused item. User-paused items stay
 // paused.
 func (s *Store) PauseAllAfterRestart(ctx context.Context) error {
@@ -489,6 +492,22 @@ func (s *Store) MarkAgentWait(ctx context.Context, chatID, agentID string) error
 	}
 	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET agent_id = ?, updated_at = ? WHERE chat_id = ? AND state IN ('queued', 'starting')`, agentID, formatTime(s.now()), chatID); err != nil {
 		return fmt.Errorf("mark chat waiting for agent: %w", err)
+	}
+	return nil
+}
+
+// ClearAgentWait drops the mailbox mark from every queued or starting item
+// of a chat: the chat won its agent, so what is left of its queue waits for
+// the chat's own run (B4) again, and a restart pauses it like any queue
+// behind an interrupted run. The chat bridge clears the mark before it saves
+// the started item, so a starting row that still carries a mark was never
+// saved and a restart may safely put it back to queued.
+func (s *Store) ClearAgentWait(ctx context.Context, chatID string) error {
+	if chatID == "" {
+		return ErrInvalid
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET agent_id = '', updated_at = ? WHERE chat_id = ? AND agent_id <> '' AND state IN ('queued', 'starting')`, formatTime(s.now()), chatID); err != nil {
+		return fmt.Errorf("clear chat agent wait: %w", err)
 	}
 	return nil
 }

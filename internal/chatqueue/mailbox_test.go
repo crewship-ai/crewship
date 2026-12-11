@@ -268,3 +268,37 @@ func TestStore_WaitsForAgent(t *testing.T) {
 		t.Fatal("a drained chat still waits")
 	}
 }
+
+// A mailbox item that won its agent clears the chat's marks before it is
+// saved. If the process dies after the save and before the row is deleted,
+// the restart must not run it a second time: the unmarked starting row and
+// the items behind it pause, like a queue behind an interrupted run (B4).
+func TestStore_RestartPausesMailboxItemThatWonItsAgent(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	first, _ := s.Enqueue(ctx, "chat", "alice", "won the agent", nil, 0)
+	second, _ := s.Enqueue(ctx, "chat", "alice", "behind it", nil, 0)
+	if err := s.MarkAgentWait(ctx, "chat", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "chat"); !ok {
+		t.Fatal("claim")
+	}
+	if err := s.ClearAgentWait(ctx, "chat"); err != nil {
+		t.Fatal(err)
+	}
+	if waits, _ := s.WaitsForAgent(ctx, "chat", "agent"); waits {
+		t.Fatal("the chat still waits for its agent after it won it")
+	}
+	if err := s.PauseAllAfterRestart(ctx); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{first.ID, second.ID} {
+		if it, _ := s.Get(ctx, "chat", id); it.State != StatePaused {
+			t.Fatalf("item after restart: %+v, want paused (no automatic rerun)", it)
+		}
+	}
+	if agents, _ := s.MailboxAgents(ctx); len(agents) != 0 {
+		t.Fatalf("mailbox after restart lists %v, want nothing to wake", agents)
+	}
+}
