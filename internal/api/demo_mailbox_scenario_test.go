@@ -180,4 +180,32 @@ func TestDemoChatMailboxScenario(t *testing.T) {
 	if err := f.db.QueryRow(`SELECT COUNT(*) FROM chat_queued_messages`).Scan(&total); err != nil || total != 6 {
 		t.Fatalf("queued rows after the repair run = %d (%v)", total, err)
 	}
+
+	// Once the queued messages ran (saved as transcript messages), a re-run
+	// does not queue them again: each was accepted once under its client
+	// message id (safe retry).
+	rows, err = f.db.Query(`SELECT chat_id, id FROM chat_queued_messages`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var ran [][2]string
+	for rows.Next() {
+		var chat, id string
+		if err := rows.Scan(&chat, &id); err != nil {
+			t.Fatal(err)
+		}
+		ran = append(ran, [2]string{chat, id})
+	}
+	rows.Close()
+	for _, r := range ran {
+		if err := q.DeleteSaved(ctx, r[0], r[1], "msg-"+r[1]); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if again := post(); again["status"] != "EXISTING" {
+		t.Fatalf("run after the queue ran: %v", again)
+	}
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM chat_queued_messages`).Scan(&total); err != nil || total != 0 {
+		t.Fatalf("a re-run queued %d messages that already ran (%v)", total, err)
+	}
 }

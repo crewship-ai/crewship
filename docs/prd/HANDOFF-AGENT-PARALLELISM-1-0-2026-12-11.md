@@ -113,7 +113,7 @@ Doporučení: volba 1 je malá změna v jednom souboru a odpovídá závěru opo
 - Web nezobrazuje text důvodu `chat_session_busy`.
 - Po restartu se nedostupný resolver zkouší znovu každých 5 s bez horní meze (`resolverRetryDelay`, `resolverUnreachable` v `internal/chatbridge/chat_queue.go`). Přidat backoff nebo limit a po něm pozastavit s důvodem.
 - Boot wake (`wakeWaitingMailboxes`) pořád běží dřív, než HTTP server naslouchá. Oprava `584c88a1f` to toleruje, nepřesouvá to. Čistší je navázat na hook připravenosti serveru, pokud vznikne.
-- Demo: při opakovaném spuštění scénáře se `demo-mailbox-paul-1` zařadí za pozastavený `paul-2`, takže se pořadí obrátí.
+- Demo: při opakovaném spuštění scénáře se `demo-mailbox-paul-1` zařadí za pozastavený `paul-2`, takže se pořadí obrátí. Po §5.2 se zprávy, které už proběhly, při opakovaném spuštění znovu nezařadí (přijetí podle `client_message_id` platí 7 dní); obrácené pořadí zůstává jen pro položky ještě ve frontě.
 - Vlastník a admin vidí frontu cizího soukromého chatu. Je to záměr a stejné pravidlo platí pro přepis (`internal/chataudience/audience.go:40-41`), branch ho nemění. Chybí ale dokumentace v `docs/security/rbac.mdx` a auditní záznam u čtení běžného soukromého chatu vlastníkem. To je samostatné téma mimo PR.
 - Opravit `crew-ci package-dev4` pro Python 3.9 na Macu (`extractall(filter="data")` až od 3.12 / backportů). Patří do infrastruktury.
 
