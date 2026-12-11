@@ -500,7 +500,7 @@ function ScopedOAuthForm({
       }
       code = urlCode
       pastedState = url.searchParams.get("state")
-      if (pastedState && pendingState && pastedState !== pendingState) {
+      if (pastedState !== null && pendingState && pastedState !== pendingState) {
         toast.error("This URL belongs to a different sign-in attempt. Paste the URL from the latest attempt.")
         return
       }
