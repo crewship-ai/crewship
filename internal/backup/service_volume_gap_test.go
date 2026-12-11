@@ -2,6 +2,7 @@ package backup
 
 import (
 	"bytes"
+	"encoding/json"
 	"io"
 	"os"
 	"path/filepath"
@@ -281,7 +282,7 @@ func TestServiceVolumesWithoutVaultKey(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	checkPublicServiceSummary(t, instance.Path, 1, "hidden-service", "hidden-disk", "hidden-marker", ws, crew)
+	checkPublicServiceSummary(t, instance.Path, 1, "hidden-service", "hidden-disk", "hidden-marker")
 	portable, err := CreateBackup(t.Context(), db, CreateOptions{Scope: ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: covAdminActor(), Recipients: recipients})
 	if err != nil {
 		t.Fatal(err)
@@ -292,6 +293,21 @@ func TestServiceVolumesWithoutVaultKey(t *testing.T) {
 		t.Fatal("fixture still readable")
 	}
 	for _, path := range []string{instance.Path, portable.Path} {
+		// Existing workspace and crew summaries already identify the owners.
+		// The new plaintext gap records must not associate them with services.
+		manifest, err := Inspect(t.Context(), path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, item := range manifest.Contents.Incomplete {
+			if item.Kind != IncompleteServiceVolume && item.Kind != IncompleteServiceUnverified {
+				continue
+			}
+			raw, err := json.Marshal(item)
+			if err != nil || bytes.Contains(raw, []byte(ws)) || bytes.Contains(raw, []byte(crew)) {
+				t.Fatalf("service summary discloses an owner: %s (%v)", raw, err)
+			}
+		}
 		proof, err := CheckBundleContents(t.Context(), path, ids, "")
 		if err != nil || proof.OK || !strings.Contains(strings.Join(proof.Problems, " "), "cannot be decrypted") {
 			t.Fatalf("check: %+v %v", proof, err)
