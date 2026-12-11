@@ -100,6 +100,10 @@ func TestSplit(t *testing.T) {
 			wantErr: "claude setup-token",
 		},
 		{
+			name: "anthropic api key mode rejects a setup-token", provider: "anthropic", mode: " API_KEY ", value: " sk-ant-oat01-synthetic ",
+			wantErr: "subscription",
+		},
+		{
 			name: "anthropic api key", provider: "ANTHROPIC", mode: "api_key", value: "sk-ant-api03-xyz",
 			wantMode: "api_key", wantAccess: "sk-ant-api03-xyz",
 		},
