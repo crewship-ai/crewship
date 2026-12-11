@@ -117584,7 +117584,8 @@
                       "automation_enqueue_failed",
                       "backup_incident",
                       "provider_login",
-                      "system_notice"
+                      "system_notice",
+                      "chat_mailbox"
                     ],
                     "type": "string"
                   },
@@ -117632,7 +117633,8 @@
                         "automation_enqueue_failed",
                         "backup_incident",
                         "provider_login",
-                        "system_notice"
+                        "system_notice",
+                        "chat_mailbox"
                       ],
                       "type": "string"
                     },
@@ -117678,7 +117680,8 @@
                         "automation_enqueue_failed",
                         "backup_incident",
                         "provider_login",
-                        "system_notice"
+                        "system_notice",
+                        "chat_mailbox"
                       ],
                       "type": "string"
                     },
