@@ -555,7 +555,10 @@ removed with `crewship chat queue remove`.
 The command does not ask for the chat queue. When the agent is busy with
 other work, the message is saved but not run (`state: "not_run"`) or the
 request is refused with `409 agent_busy`; the web New chat page instead gets
-the message queued (`202`, `state: "queued"`).
+the message queued (`202`, `state: "queued"`). When the agent is free but the
+server has no run place left (`max_concurrent_runs` or the crew limit), the
+request is refused with `429 server_capacity` (exit `6`, rate limited) or the
+saved message's note names the full server; `--queue-if-busy` queues it.
 
 ```bash
 crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
@@ -637,7 +640,7 @@ rather than as a stream of its own.
 
 Besides text, thinking and tools, the human renderer prints one stderr line for
 each other session event: the human's own line (`[user] …`), the run summary
-(`[summary] $… · … tokens`), a busy bounce, an environment build, a refused
+(`[summary] $… · … tokens`), a busy bounce (`[busy]`, or `[server full]` when the server had no run place), an environment build, a refused
 form, and delegation, escalation, peer-query and port-exposure progress
 (`[delegated] → lucy · …`, `[escalation] from lucy · …`). Unknown types are
 named under `-v`.

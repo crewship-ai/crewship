@@ -293,6 +293,9 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, context.DeadlineExceeded) || errors.Is(err, context.Canceled):
 		out.State = "sending"
 		writeJSON(w, http.StatusAccepted, out)
+	case errors.Is(err, ws.ErrServerCapacity):
+		// The agent is free but the server or its crew has no run place.
+		writeJSON(w, http.StatusTooManyRequests, map[string]any{"error": "The server has no free place to run agents right now. Try again in a moment.", "chat_id": chatID, "code": ws.ServerCapacityCode})
 	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, ws.ErrRunInProgress):
 		writeJSON(w, http.StatusConflict, map[string]any{"error": "The agent is busy with another run right now. Try again in a moment.", "chat_id": chatID, "code": "agent_busy"})
 	case errors.Is(err, ws.ErrCrewProvisioning):

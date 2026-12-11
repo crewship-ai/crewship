@@ -143,6 +143,9 @@ func describeSessionEvent(typ, content string, meta any) (label, detail string, 
 	case "result":
 		return "summary", formatResultSummary(meta), true
 	case "agent_busy":
+		if isServerCapacity(m) {
+			return "server full", content, true
+		}
 		return "busy", content, true
 	case "crew_provisioning":
 		return "building", join(content, metaStr(m, "status")), true

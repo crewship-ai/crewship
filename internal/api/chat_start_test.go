@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -307,6 +308,23 @@ func TestChatStart_LostAnswerIsNotSentTwice(t *testing.T) {
 	}
 	if got := fake.calls.Load(); got != 1 {
 		t.Fatalf("message sent %d times, want 1", got)
+	}
+}
+
+// F11: the agent is free but the server has no run place. The refusal is a
+// 429 server_capacity, not agent_busy, and a retry may still send.
+func TestChatStart_ServerCapacityRefusesWith429(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.err = fmt.Errorf("agent a1: %w: %w", ws.ErrServerCapacity, ws.ErrAgentBusy)
+	req := chatStartReq{key: "key-server-full", content: "Hi", send: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusTooManyRequests || out["code"] != ws.ServerCapacityCode || out["chat_id"] == "" {
+		t.Fatalf("server full: status=%d out=%v", rr.Code, out)
+	}
+	fake.err = nil
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || again["chat_id"] != out["chat_id"] || again["state"] != "sent" {
+		t.Fatalf("retry: status=%d out=%v", rr.Code, again)
 	}
 }
 

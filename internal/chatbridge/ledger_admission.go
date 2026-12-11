@@ -61,21 +61,32 @@ func (b *Bridge) SetChatLedger(l ChatLedger) {
 // longer waits in the mailbox. An unreadable ledger admits: BeginHostChat
 // still decides, and its refusal is handled after the save.
 func (b *Bridge) ledgerAdmitsChat(ctx context.Context, agentID, chatID string) bool {
+	admitted, _ := b.ledgerAdmission(ctx, agentID, chatID)
+	return admitted
+}
+
+// ledgerAdmission is ledgerAdmitsChat that also says why a turn was refused:
+// serverFull is true when the agent itself is free but the server or its
+// crew has no run place left (max_concurrent_runs, the crew limit). A send
+// that did not opt into the queue is then refused as server_capacity rather
+// than agent_busy, so the person learns that waiting for the agent will not
+// help.
+func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string) (admitted, serverFull bool) {
 	b.ledger.mu.Lock()
 	l := b.ledger.ledger
 	b.ledger.mu.Unlock()
 	if l == nil || agentID == "" {
-		return true
+		return true, false
 	}
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerProbeTimeout)
 	defer cancel()
 	got, err := l.HostChatAdmission(probeCtx, agentID, chatID)
 	if err != nil {
 		b.logger.Warn("chat ledger admission check failed; trying the start", "agent_id", agentID, "chat_id", chatID, "error", err)
-		return true
+		return true, false
 	}
 	if got.Open {
-		return true
+		return true, false
 	}
 	if !got.SessionBusy {
 		b.ledger.mu.Lock()
@@ -88,7 +99,7 @@ func (b *Bridge) ledgerAdmitsChat(ctx context.Context, agentID, chatID string) b
 		}
 		b.ledger.waiting[agentID][chatID] = !got.AgentBusy
 	}
-	return false
+	return false, !got.SessionBusy && !got.AgentBusy
 }
 
 // ledgerTurnStarted forgets chatID's capacity wait once its turn holds a

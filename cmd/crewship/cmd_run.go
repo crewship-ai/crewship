@@ -512,12 +512,9 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 	// `crewship run x "y" || alert` notices, and worded as a wait rather
 	// than a failure because the remedy is to retry once the agent frees up.
 	if res.Busy {
-		notice := res.BusyNotice
-		if notice == "" {
-			notice = "the agent is busy with another run"
-		}
-		fmt.Fprintf(os.Stderr, "%s[busy]%s %s\n", cli.Yellow, cli.Reset, notice)
-		return agentBusyError(notice)
+		label, notice, err := busyRefusal(res.BusyNotice, res.ServerFull)
+		fmt.Fprintf(os.Stderr, "%s%s%s %s\n", cli.Yellow, label, cli.Reset, notice)
+		return err
 	}
 	if streamErr != "" {
 		fmt.Fprintf(os.Stderr, "%s[error]%s %s\n", cli.Red, cli.Reset, streamErr)
@@ -803,12 +800,9 @@ func streamEvents(ws chatEventSource, quiet bool, md *cli.MarkdownRenderer, save
 			// Same as the error case: leave save uncommitted so the caller's
 			// deferred Close discards the tempfile rather than truncating a
 			// previous artefact over a run that never produced output.
-			notice := sanitizeTerminal(event.Content)
-			if notice == "" {
-				notice = "the agent is busy with another run"
-			}
-			fmt.Fprintf(os.Stderr, "%s[busy]%s %s\n", cli.Yellow, cli.Reset, notice)
-			return joinErrs(agentBusyError(notice))
+			label, notice, busyErr := busyRefusal(sanitizeTerminal(event.Content), isServerCapacity(event.Metadata))
+			fmt.Fprintf(os.Stderr, "%s%s%s %s\n", cli.Yellow, label, cli.Reset, notice)
+			return joinErrs(busyErr)
 		case "error":
 			flush()
 			// Don't commit save — defer Close in the caller discards the

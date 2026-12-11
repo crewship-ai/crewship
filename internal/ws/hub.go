@@ -102,6 +102,18 @@ type ChatHandler interface {
 // to a private, sender-only agent_busy frame instead.
 var ErrAgentBusy = errors.New("agent already has a live run")
 
+// ErrServerCapacity refines ErrAgentBusy: the agent is free, but the server
+// or its crew has no run place left (max_concurrent_runs, the crew limit),
+// and the send did not opt into the queue. A refusal that carries it also
+// matches ErrAgentBusy, so callers that only retry a busy agent keep
+// working; readers that name the cause to a person check this first.
+var ErrServerCapacity = errors.New("no free run place on the server")
+
+// ServerCapacityCode names an ErrServerCapacity refusal on the wire: the
+// metadata code of the sender-only agent_busy frame, the not_run_reason of a
+// message kept as not run, and the code of the chats/start 429.
+const ServerCapacityCode = "server_capacity"
+
 // MessageNotRun answers a send of a private chat whose run was refused (agent busy, environment
 // unavailable, hire awaiting approval): the person's message was saved and marked not run with
 // Code, and "Send again" replays MessageID. errors.Is against the refusal (ErrAgentBusy) holds.

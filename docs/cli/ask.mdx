@@ -171,6 +171,7 @@ Saved to `~/.crewship/cli-config.yaml`. Unset by passing an empty string or dele
 - **`prompt is required (positional, --prompt, stdin pipe, or --with-* flag)`** — the assembled prompt was empty.
 - **`no agents available in this workspace`** — the picker fired but `GET /api/v1/agents` came back empty.
 - **`agent busy: <message>`** — that agent already had a live run, so the send was rejected and nothing ran. In a fan-out it fails only that agent's slot; the others still answer.
+- **`server at capacity: <message>`** — the agent was free, but the server had no run place left (`max_concurrent_runs` or the crew limit), so nothing ran. Try again in a moment, or use `--queue-if-busy`.
 
 ## See also
 

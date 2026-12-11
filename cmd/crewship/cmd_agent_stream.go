@@ -45,6 +45,9 @@ type collectResult struct {
 	// answer arrived immediately. BusyNotice carries the server's wording.
 	Busy       bool
 	BusyNotice string
+	// ServerFull marks a Busy refusal whose agent was free but whose server
+	// or crew had no run place left (code server_capacity).
+	ServerFull bool
 }
 
 // collectAgentStream drains chat events from an already-subscribed source
@@ -184,6 +187,7 @@ func collectAgentStream(src chatEventSource, timeout time.Duration, stops ...*ru
 				// silent for 200 s and exited only on the caller's timeout.
 				res.Busy = true
 				res.BusyNotice = sanitizeTerminal(event.Content)
+				res.ServerFull = isServerCapacity(event.Metadata)
 				res.Text = string(fullText)
 				return res
 			default:
