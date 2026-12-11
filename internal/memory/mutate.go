@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -189,6 +190,45 @@ type IntentAuthority struct {
 // whose bytes are already on disk was renamed under an authority checked
 // immediately before the rename, so confirming it records what was published.
 type RunAuthority func(ctx context.Context, intent IntentAuthority) error
+
+type runAuthorityHolder struct{ a RunAuthority }
+
+var defaultRecoverAuthority atomic.Pointer[runAuthorityHolder]
+
+// SetDefaultRecoverAuthority installs the RunAuthority that Mutate's
+// recovery step uses when a request sets no RecoverAuthorize (the
+// consolidator's writers, the memory tool). The server installs the same
+// authority boot recovery uses; nil removes it. Call it at wiring time.
+func SetDefaultRecoverAuthority(a RunAuthority) {
+	if a == nil {
+		defaultRecoverAuthority.Store(nil)
+		return
+	}
+	defaultRecoverAuthority.Store(&runAuthorityHolder{a: a})
+}
+
+// recoverAuthorityFor is the authority Mutate's recovery step checks a
+// run-bound intent against: the request's own, else the installed default.
+// With neither, recovery fails closed: an intent recorded by an agent run is
+// left pending and the write gets a retryable ErrAuthorityUnavailable, so a
+// writer that cannot check the run never publishes a fenced attempt's
+// content (INV-6).
+func recoverAuthorityFor(req MutateRequest) RunAuthority {
+	if req.RecoverAuthorize != nil {
+		return req.RecoverAuthorize
+	}
+	if h := defaultRecoverAuthority.Load(); h != nil {
+		return h.a
+	}
+	return refuseUncheckedRunIntent
+}
+
+func refuseUncheckedRunIntent(_ context.Context, intent IntentAuthority) error {
+	if intent.RunID == "" || intent.ActorType != "agent" {
+		return nil
+	}
+	return fmt.Errorf("%w: no run authority to verify the pending write of run %s", ErrAuthorityUnavailable, intent.RunID)
+}
 
 // Diff budget. memdiff's own doc records the cost on the reference dev box:
 // two files of n lines with nothing in common cost 17 ms / 16 MiB at n=1000,
@@ -423,7 +463,9 @@ type MutateRequest struct {
 
 	// RecoverAuthorize re-verifies the run of an unconfirmed intent that the
 	// recovery step (step 2) finds for this key before it republishes it. nil
-	// keeps the pre-fencing behaviour: the intent is replayed unchecked.
+	// uses the default installed with SetDefaultRecoverAuthority; with none,
+	// an agent run's intent is left pending and the write fails retryably
+	// (recoverAuthorityFor).
 	RecoverAuthorize RunAuthority
 
 	// Screen runs at the "protected records and cap" step, on the exact
@@ -631,7 +673,7 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 
 	// 2. Recovery, before serving any new write for this key.
 	if db != nil {
-		recovered, _, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true, req.RecoverAuthorize)
+		recovered, _, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true, recoverAuthorityFor(req))
 		if err != nil {
 			return res, err
 		}

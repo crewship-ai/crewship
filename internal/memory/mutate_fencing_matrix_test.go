@@ -213,16 +213,38 @@ func TestMutate_RecoveryStepFencesTheCrashedIntent(t *testing.T) {
 		}
 	})
 
-	t.Run("nil keeps the pre-fencing replay", func(t *testing.T) {
+	t.Run("nil fails closed", func(t *testing.T) {
 		f := newMutateFixture(t)
 		crash(t, f)
 		next := f.req("op_new", OpReplace, "new\n")
-		next.ExpectedRevision = 2 // the replayed orphan is revision 2
-		if _, err := f.mutate(t, next); err != nil {
-			t.Fatalf("new write after an unchecked replay: %v", err)
+		next.ExpectedRevision = 1
+		if _, err := f.mutate(t, next); !errors.Is(err, ErrAuthorityUnavailable) {
+			t.Fatalf("err = %v, want ErrAuthorityUnavailable: a writer without an authority must not replay a run's intent", err)
 		}
-		if mutationState(t, f, "op_crash") != mutationStateConfirmed {
-			t.Fatalf("old intent %q, want replayed and confirmed", mutationState(t, f, "op_crash"))
+		if f.onDisk(t) != "seed\n" || mutationState(t, f, "op_crash") != mutationStateIntent {
+			t.Fatalf("file %q, old intent %q, want the seed and the intent pending", f.onDisk(t), mutationState(t, f, "op_crash"))
+		}
+	})
+
+	t.Run("nil uses the installed default", func(t *testing.T) {
+		f := newMutateFixture(t)
+		crash(t, f)
+		var asked []IntentAuthority
+		SetDefaultRecoverAuthority(func(_ context.Context, in IntentAuthority) error {
+			asked = append(asked, in)
+			return errors.New("run ended")
+		})
+		t.Cleanup(func() { SetDefaultRecoverAuthority(nil) })
+		next := f.req("op_new", OpReplace, "new\n")
+		next.ExpectedRevision = 1
+		if _, err := f.mutate(t, next); err != nil {
+			t.Fatalf("new write after the default fenced the intent: %v", err)
+		}
+		if len(asked) != 1 || asked[0].RunID != "run_old" {
+			t.Fatalf("default authority asked %+v, want run_old once", asked)
+		}
+		if f.onDisk(t) != "new\n" || mutationState(t, f, "op_crash") != mutationStateConflicted {
+			t.Fatalf("file %q, old intent %q", f.onDisk(t), mutationState(t, f, "op_crash"))
 		}
 	})
 }

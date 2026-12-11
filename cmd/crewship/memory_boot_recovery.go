@@ -24,7 +24,11 @@ func recoverMemoryBeforeServe(ctx context.Context, db *sql.DB, memoryRoot, stora
 	if memoryRoot != "" {
 		blobRoot = filepath.Join(memoryRoot, "versions")
 	}
-	recovered, conflicted, err := memory.RecoverPendingAuthorized(ctx, db, blobRoot, storageRoot, api.MemoryRecoveryAuthority(db))
+	authority := api.MemoryRecoveryAuthority(db)
+	// Writers that set no RecoverAuthorize of their own (the consolidator,
+	// the memory tool) check a pending intent's run with the same authority.
+	memory.SetDefaultRecoverAuthority(authority)
+	recovered, conflicted, err := memory.RecoverPendingAuthorized(ctx, db, blobRoot, storageRoot, authority)
 	if err != nil {
 		return fmt.Errorf("recover pending memory mutations before serving: %w", err)
 	}
