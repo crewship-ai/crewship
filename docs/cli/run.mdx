@@ -365,7 +365,7 @@ scripting; the default is a human-readable table.
 | `tool_result` | stderr, `[result] …` | `--verbose` only |
 | `status` | stderr, `[status] …` | unless `--quiet` |
 | `error` | stderr, `[error] …`; exit non-zero | always |
-| `agent_busy` | stderr, `[busy] …`; exit `9` | always |
+| `agent_busy` | stderr, `[busy] …` (or `[server full] …` when `metadata.code` is `server_capacity`); exit `9` | always |
 | `crew_provisioning` | stderr, `[building] …`; keeps waiting | unless `--quiet` |
 | `result` | stderr, `[summary] $0.0123 · 1200 in / 340 out tokens · 2 turns` | unless `--quiet` |
 | `user_message` | stderr, `[form delivered]` when it confirms an `--ask-form` submission; otherwise not shown | unless `--quiet` |
@@ -376,7 +376,11 @@ scripting; the default is a human-readable table.
 An agent runs one message at a time. A send that arrives while the agent
 already has a live run is bounced with `agent_busy` and no `done` follows it —
 that frame ends the exchange. `run` reports it and exits non-zero rather than
-waiting, so retry once the live run finishes.
+waiting, so retry once the live run finishes. When the agent was free but the
+server had no run place left (`max_concurrent_runs` or the crew limit), the
+same frame carries `metadata.code: server_capacity`; `run` prints
+`[server full]` and exits `9` as well. With `--queue-if-busy` the message is
+queued in both cases.
 
 When the crew's environment image has to be built first — a new crew, or a
 cache image that was removed — the send gets `crew_provisioning` followed by a
@@ -399,6 +403,7 @@ A dropped WebSocket connection mid-run exits non-zero so wrapping scripts (`crew
 - **`ws read: ...`** — the WebSocket dropped before `done`. Most often a server restart.
 - **`agent error: <message>`** — the model or a tool returned a hard error event. The exit code is non-zero and the message is sanitised before display.
 - **`agent busy: <message>`** — the agent already had a live run, so this message was rejected and never reached it. Nothing ran and nothing was persisted; send it again once the agent is free. Exits `9`, so a script can tell it from a failed run.
+- **`server at capacity: <message>`** — the agent was free, but the server or its crew had no run place left (`max_concurrent_runs` or the crew limit was reached), so the message did not run. In a private chat it is kept as not run. Try again in a moment, or pass `--queue-if-busy` to wait in the queue. Exits `9`, like a busy agent.
 - **`environment build failed to start: <message>`** — the crew needed a new environment image and the build could not be queued. Nothing ran; fix the cause shown and send again.
 - **`save commit: ...`** — `--save` tempfile couldn't be atomically renamed (disk full, permission denied). Reported separately from a stream error so neither one masks the other.
 

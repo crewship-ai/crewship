@@ -1842,7 +1842,11 @@ saved yet but accepted into the new chat's queue, and the request answers
 against the key: a repeat answers the same item and never queues a second
 copy, and once the queue has run the message a repeat answers it as `sent`.
 Without the field a busy agent is answered as before (`not_run` or
-`409 agent_busy`).
+`409 agent_busy`). When the agent is free but the server or its crew has no
+run place left (`max_concurrent_runs` or the crew limit), the request is
+refused with `429 server_capacity` instead, or, when the message was kept,
+answered `not_run` with a transcript note that names the full server. With
+`queue_if_busy: true` such a message is queued like one for a busy agent.
 
 **Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "attachments" }`.
 `state` is `prepared` (chat and files ready, no message), `sent`, `not_run`
@@ -1855,7 +1859,8 @@ files of this request.
 did it; `202` still sending, or queued; `400` invalid key, content or form; `403` denied;
 `404` agent not found; `409` the key belongs to another agent, the first
 message is still being sent (`in_progress`) or the agent is busy
-(`agent_busy`); `413` content or metadata too large; `502` an attachment or
+(`agent_busy`); `429` the agent is free but the server has no run place
+(`server_capacity`); `413` content or metadata too large; `502` an attachment or
 the message could not be saved; `503` chat unavailable or the agent's
 workspace is being prepared (`provisioning`). Every failure after the chat
 exists carries `chat_id`, and a retry with the same key resumes it.

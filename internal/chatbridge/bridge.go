@@ -1443,7 +1443,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// did not pick yields to an older waiting chat like it would to a busy
 	// agent, and waits in the mailbox for its turn.
 	mailboxOwed := !msgOpt.NetworkContinuation && b.olderChatWaits(ctx, info.AgentID, chatID, msgOpt.QueuedItemID)
-	if mailboxOwed || (usesHostChatAdmission(ctx, info) && !b.ledgerAdmitsChat(ctx, info.AgentID, chatID)) || !b.agentRunLock.TryStart(info.AgentID) {
+	admitted, serverFull := !mailboxOwed, false
+	if admitted && usesHostChatAdmission(ctx, info) {
+		admitted, serverFull = b.ledgerAdmission(ctx, info.AgentID, chatID)
+	}
+	if !admitted || !b.agentRunLock.TryStart(info.AgentID) {
 		if rerun != nil {
 			return rerunRefusal(ws.RerunAgentBusy, "The agent is busy with another run. Try again once it is free.", rerun.revision)
 		}
@@ -1477,6 +1481,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				return queued
 			}
 			b.logger.Info("busy agent: send could not be queued", "chat_id", chatID, "error", err)
+		}
+		// The agent is free but the server or its crew has no run place
+		// (F11): say so, since waiting for the agent would not help. The
+		// refusal still matches ErrAgentBusy for callers that only retry.
+		if serverFull {
+			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, ws.ErrServerCapacity, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+			return refusal
 		}
 		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
 		return refusal
@@ -2057,8 +2068,22 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// message is kept as not run ("Send again"), never left
 			// without an answer, and the chat waits in the mailbox so the
 			// rest of its queue starts once the slot frees.
+			// A fresh probe tells a full server or crew (server_capacity)
+			// from an agent busy with other work.
+			serverFull := false
+			if usesHostChatAdmission(ctx, info) {
+				_, serverFull = b.ledgerAdmission(ctx, info.AgentID, chatID)
+			}
 			b.waitInMailbox(info.AgentID, chatID)
 			turn.mailboxAgent = info.AgentID
+			if serverFull {
+				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w: %w", err, ws.ErrServerCapacity, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
+				if errors.Is(refusal, ErrArtifactConsentStale) {
+					return refusal
+				}
+				streamFn(ws.ChatEvent{Type: "error", Content: "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", Metadata: withNotRun(map[string]any{"code": ws.ServerCapacityCode}, kept)})
+				return refusal
+			}
 			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
 			if errors.Is(refusal, ErrArtifactConsentStale) {
 				return refusal

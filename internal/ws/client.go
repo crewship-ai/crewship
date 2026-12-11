@@ -419,6 +419,10 @@ func (c *Client) closeSend() {
 // ChatEventType union and the switch that routes it to the error bubble);
 // nothing ties the two languages together, so a rename here means editing
 // that file too.
+//
+// The same frame answers a send refused because the server, not the agent,
+// is full: metadata.code is then ServerCapacityCode. Keeping the frame type
+// lets every existing client settle the send without a new case.
 const AgentBusyEventType = "agent_busy"
 
 // CrewProvisioningEventType is the chat event a send receives when it was
@@ -433,6 +437,13 @@ const agentBusyNotice = "The agent is busy with another run right now. Please wa
 
 // agentBusySavedNotice answers a send that was saved and marked not run.
 const agentBusySavedNotice = "Your message is saved. The agent is busy with another run, so it did not run yet. Send it again once the agent is free."
+
+// serverCapacityNotice is the sender-only refusal when the agent is free but
+// the server or its crew has no run place left (ErrServerCapacity).
+const serverCapacityNotice = "The server has no free place to run agents right now (its run limit is reached). Please try again in a moment."
+
+// serverCapacitySavedNotice answers such a send that was saved and marked not run.
+const serverCapacitySavedNotice = "Your message is saved. The server has no free place to run agents right now, so it did not run yet. Send it again in a moment."
 
 type sendMessagePayload struct {
 	ChatID  string `json:"session_id"`
@@ -950,7 +961,9 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				if privateError == "" {
 					privateError = "The form could not be sent. Your answers have not been saved."
 				}
-				if errors.Is(err, ErrAgentBusy) {
+				if errors.Is(err, ErrServerCapacity) {
+					privateError = serverCapacityNotice
+				} else if errors.Is(err, ErrAgentBusy) {
 					privateError = agentBusyNotice
 				}
 				c.sendAskSubmissionError(channel, submissionID, privateError, nil)
@@ -987,12 +1000,18 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				c.hub.logger.Info("send rejected: agent busy",
 					"session_id", payload.ChatID, "user_id", c.userID)
 				meta := map[string]any{"chat_id": payload.ChatID}
-				notice := agentBusyNotice
+				notice, savedNotice := agentBusyNotice, agentBusySavedNotice
+				if errors.Is(err, ErrServerCapacity) {
+					// Same frame, so every client settles the send; the code
+					// tells the person the server, not the agent, is full.
+					meta["code"] = ServerCapacityCode
+					notice, savedNotice = serverCapacityNotice, serverCapacitySavedNotice
+				}
 				var saved *MessageNotRun
 				if errors.As(err, &saved) {
 					// The message is saved as not run; the client offers "Send again" for it.
 					meta["message_id"], meta["status"] = saved.MessageID, "not_run"
-					notice = agentBusySavedNotice
+					notice = savedNotice
 				}
 				busy, merr := json.Marshal(ServerMessage{
 					Type:    "chat_event",

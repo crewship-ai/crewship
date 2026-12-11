@@ -101,3 +101,51 @@ func TestHandleSendMessageAgentBusySenderOnly(t *testing.T) {
 		}
 	}
 }
+
+// busyFrame sends one message through a handler that refuses with err and
+// returns the sender's agent_busy payload.
+func busyFrame(t *testing.T, err error) map[string]any {
+	t.Helper()
+	hub := newRunningHub(t)
+	hub.SetChannelAuthorizer(allowAllAuthorizer{})
+	hub.SetChatHandler(&stubChatHandler{err: err})
+	sender := newClient(t, hub, "u-1")
+	sender.subscribe("session:s1")
+	body, _ := json.Marshal(sendMessagePayload{ChatID: "s1", Content: "hi"})
+	sender.handleSendMessage(ClientMessage{Type: "send_message", Channel: "session:s1", Payload: body})
+	deadline := time.After(time.Second)
+	for {
+		select {
+		case raw := <-sender.send:
+			var msg ServerMessage
+			_ = json.Unmarshal(raw, &msg)
+			if msg.Type == "chat_event" && chatEventPayloadType(msg) == AgentBusyEventType {
+				return msg.Payload.(map[string]any)
+			}
+		case <-deadline:
+			t.Fatal("sender never received the busy frame")
+		}
+	}
+}
+
+// F11: a refusal for server capacity keeps the agent_busy frame (every client
+// already settles the send on it) but names code server_capacity and says
+// the server, not the agent, is full. A plain busy refusal carries no code.
+func TestHandleSendMessageServerCapacityNamesItsCode(t *testing.T) {
+	t.Parallel()
+	full := busyFrame(t, fmt.Errorf("agent a1: %w: %w", ErrServerCapacity, ErrAgentBusy))
+	meta, _ := full["metadata"].(map[string]any)
+	if meta["code"] != ServerCapacityCode || full["content"] != serverCapacityNotice {
+		t.Fatalf("server capacity frame = %#v, want code %q and the server notice", full, ServerCapacityCode)
+	}
+	saved := busyFrame(t, &MessageNotRun{MessageID: "m1", Code: ServerCapacityCode, Err: fmt.Errorf("%w: %w", ErrServerCapacity, ErrAgentBusy)})
+	meta, _ = saved["metadata"].(map[string]any)
+	if meta["code"] != ServerCapacityCode || meta["message_id"] != "m1" || meta["status"] != "not_run" || saved["content"] != serverCapacitySavedNotice {
+		t.Fatalf("kept server capacity frame = %#v, want the code, the kept message and the saved notice", saved)
+	}
+	busy := busyFrame(t, fmt.Errorf("agent a1: %w", ErrAgentBusy))
+	meta, _ = busy["metadata"].(map[string]any)
+	if _, has := meta["code"]; has || busy["content"] != agentBusyNotice {
+		t.Fatalf("agent busy frame = %#v, want no code and the agent notice", busy)
+	}
+}

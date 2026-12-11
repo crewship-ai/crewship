@@ -5,11 +5,14 @@ import (
 	"errors"
 	"fmt"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
@@ -277,4 +280,121 @@ func TestHandleChatMessage_CapacityAfterSaveKeepsNotRunAndWaits(t *testing.T) {
 	}
 	// The saved message is answered as not run; the durable mailbox marks
 	// only the chat's queued items, so with none there is nothing to wake.
+}
+
+// notRunNote returns the not-run note written after the person's message.
+func notRunNote(t *testing.T, conv *conversation.Store, chatID string) string {
+	t.Helper()
+	msgs, _ := conv.Read(context.Background(), chatID, 0, 200)
+	for _, m := range msgs {
+		if strings.HasPrefix(m.ID, "notrun-") {
+			return m.Content
+		}
+	}
+	return ""
+}
+
+// F11: the agent is free but the server has no run place, and the send did
+// not opt into the queue. It is refused as server_capacity, not agent_busy:
+// the message is kept as not run with a note that names the server, and
+// nothing is queued or run.
+func TestLedgerAdmission_ServerFullWithoutOptInRefusesAsServerCapacity(t *testing.T) {
+	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
+	b.SetChatLedger(&fakeLedger{})
+	ctx := context.Background()
+
+	err := b.HandleChatMessage(ctx, "user-1", queueChat, "server is full", func(ws.ChatEvent) {})
+	var kept *ws.MessageNotRun
+	if !errors.As(err, &kept) || kept.Code != ws.ServerCapacityCode || !errors.Is(err, ws.ErrServerCapacity) {
+		t.Fatalf("send to a full server: %v, want a kept server_capacity refusal", err)
+	}
+	if !errors.Is(err, ws.ErrAgentBusy) || !errors.Is(err, ErrAgentBusyElsewhere) {
+		t.Fatalf("server_capacity refusal %v must still match the busy sentinels for callers that only retry", err)
+	}
+	if items, _ := store.List(ctx, queueChat); len(items) != 0 {
+		t.Fatalf("a send without the opt-in was queued: %+v", items)
+	}
+	if chatUserTurns(conv, queueChat, "server is full") != 1 {
+		t.Fatal("the refused message must stay saved as not run")
+	}
+	if note := notRunNote(t, conv, queueChat); note != notRunServerCapacityReason {
+		t.Fatalf("not-run note = %q, want the server capacity reason", note)
+	}
+	if ctr.starts.Load() != 0 {
+		t.Fatal("a refused send started a run")
+	}
+}
+
+// When the agent's own limit refuses the turn, the refusal stays agent_busy.
+func TestLedgerAdmission_AgentBusyWithoutOptInKeepsAgentBusy(t *testing.T) {
+	b, _, _, _, conv := queueBridge(t, queueChatInfo())
+	ledger := &fakeLedger{}
+	ledger.agentBusy.Store(true)
+	b.SetChatLedger(ledger)
+
+	err := b.HandleChatMessage(context.Background(), "user-1", queueChat, "agent is busy", func(ws.ChatEvent) {})
+	var kept *ws.MessageNotRun
+	if !errors.As(err, &kept) || kept.Code != "agent_busy" || errors.Is(err, ws.ErrServerCapacity) {
+		t.Fatalf("send to a busy agent: %v, want the agent_busy refusal", err)
+	}
+	if note := notRunNote(t, conv, queueChat); note != notRunAgentBusyReason {
+		t.Fatalf("not-run note = %q, want the agent busy reason", note)
+	}
+}
+
+// An opted-in send to a full server keeps queueing.
+func TestLedgerAdmission_ServerFullWithOptInStillQueues(t *testing.T) {
+	b, store, _, _, conv := queueBridge(t, queueChatInfo())
+	b.SetChatLedger(&fakeLedger{})
+	ctx := context.Background()
+	err := b.HandleChatMessage(ctx, "user-1", queueChat, "please wait", func(ws.ChatEvent) {}, ledgerQueueOptIn)
+	var queued *ws.MessageQueued
+	if !errors.As(err, &queued) || errors.Is(err, ws.ErrServerCapacity) {
+		t.Fatalf("opted-in send to a full server: %v, want it queued", err)
+	}
+	if items, _ := store.List(ctx, queueChat); len(items) != 1 {
+		t.Fatalf("queue = %+v, want the one item", items)
+	}
+	if chatUserTurns(conv, queueChat, "") != 0 {
+		t.Fatal("a queued send was saved")
+	}
+}
+
+// openThenFullLedger answers open to the first probe and "server full" after.
+type openThenFullLedger struct{ calls atomic.Int32 }
+
+func (l *openThenFullLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+	return work.ChatAdmission{Open: l.calls.Add(1) == 1}, nil
+}
+
+// The ledger gave the place away after the probe: CreateRun is refused, and
+// a fresh probe that finds the server full names server_capacity in the
+// kept message, its note and the error event.
+func TestHandleChatMessage_ServerFullAfterSaveKeepsNotRunAsServerCapacity(t *testing.T) {
+	info := baseInfo()
+	// A human turn: admitted through the ledger (usesHostChatAdmission).
+	info.HumanAuthority = &chataudience.Receipt{UserID: "user-1", ChatID: "sess-full", WorkspaceID: info.WorkspaceID, AgentID: info.AgentID, MemberID: "m-user-1", MemberRevision: 1, ChatRevision: 1, ChatGeneration: "g"}
+	resolver := &capResolver{info: info, createRunErr: fmt.Errorf("create run: %w", ErrChatCapacityUnavailable)}
+	ctr := &scriptedContainer{agentExecErr: errors.New("exec must not be reached")}
+	b := testBridgeWithContainer(t, resolver, ctr)
+	ledger := &openThenFullLedger{}
+	b.SetChatLedger(ledger)
+	var events []ws.ChatEvent
+	err := b.HandleChatMessage(context.Background(), "user-1", "sess-full", "hi", func(e ws.ChatEvent) { events = append(events, e) })
+	var notRun *ws.MessageNotRun
+	if !errors.As(err, &notRun) || notRun.Code != ws.ServerCapacityCode || !errors.Is(err, ws.ErrServerCapacity) || !errors.Is(err, ErrChatCapacityUnavailable) {
+		t.Fatalf("server full after save: %v, want a kept server_capacity refusal", err)
+	}
+	if ledger.calls.Load() != 2 {
+		t.Fatalf("%d ledger probes, want the admission probe and one after the refusal", ledger.calls.Load())
+	}
+	var meta map[string]any
+	for _, e := range events {
+		if e.Type == "error" {
+			meta, _ = e.Metadata.(map[string]any)
+		}
+	}
+	if meta["code"] != ws.ServerCapacityCode || meta["not_run_reason"] != ws.ServerCapacityCode || meta["status"] != "not_run" {
+		t.Fatalf("error event metadata = %#v, want the server_capacity code and the kept message", meta)
+	}
 }
