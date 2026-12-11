@@ -59,7 +59,7 @@ func (f *memberRemovalFence) removedUsersTx(ctx context.Context, tx *sql.Tx) (ma
 		if err := rows.Scan(&userID, &removedAt); err != nil {
 			return nil, fmt.Errorf("backup: scan member removal: %w", err)
 		}
-		at, err := time.Parse(time.RFC3339Nano, removedAt)
+		at, err := time.Parse(time.RFC3339Nano, removedAt) // tsformat:allow: parses a stored value; the comparison is in Go, not SQL
 		if err != nil {
 			// An unreadable time fails closed: the removal stands.
 			removed[userID] = true
