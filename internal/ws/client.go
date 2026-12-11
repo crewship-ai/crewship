@@ -462,6 +462,34 @@ type sendMessagePayload struct {
 	DeferOnMissingCredential bool `json:"defer_on_missing_credential,omitempty"`
 	NativeAttachments        bool `json:"native_attachments,omitempty"`
 	StreamReasoning          bool `json:"stream_reasoning,omitempty"`
+	// ClientMessageID is the sender's stable id for this composed message,
+	// reused on retry so a queued send is not queued twice. Untrusted:
+	// validClientMessageID bounds it before it goes anywhere.
+	ClientMessageID string `json:"client_message_id,omitempty"`
+}
+
+// maxClientMessageIDBytes matches chatqueue.MaxClientMessageIDBytes, the
+// column the id is stored in.
+const maxClientMessageIDBytes = 128
+
+// validClientMessageID accepts an omitted id, or 1–128 bytes of ASCII letters,
+// digits and . _ : - (UUIDs, ULIDs and prefixed ids all fit). Anything else
+// is refused rather than trimmed, so a client never has its retry silently
+// matched against a different id.
+func validClientMessageID(id string) bool {
+	if len(id) > maxClientMessageIDBytes {
+		return false
+	}
+	for i := 0; i < len(id); i++ {
+		ch := id[i]
+		switch {
+		case ch >= 'a' && ch <= 'z', ch >= 'A' && ch <= 'Z', ch >= '0' && ch <= '9':
+		case ch == '.' || ch == '_' || ch == ':' || ch == '-':
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // maxAllowedTurns is the hard ceiling on a client-supplied turn cap. The whole
@@ -724,6 +752,13 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 		return
 	}
 
+	if !validClientMessageID(payload.ClientMessageID) {
+		c.hub.logger.Warn("send_message invalid client_message_id",
+			"user_id", c.userID, "remote_addr", c.remoteAddr(), "chat_id", payload.ChatID, "id_len", len(payload.ClientMessageID))
+		sendRefusal(errCh, "invalid client_message_id")
+		return
+	}
+
 	// Validate session access: user must be authorized for this chat's channel
 	if c.hub.channelAuth != nil {
 		sessionCh := "session:" + payload.ChatID
@@ -760,6 +795,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			MaxTurns:           clampMaxTurns(payload.MaxTurns),
 			Metadata:           payload.Metadata,
 			QueueIfBusy:        true,
+			ClientMessageID:    payload.ClientMessageID,
 		}, func(message string) { sendRefusal(channel, message) }) {
 			return
 		}
@@ -892,6 +928,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 				DeferOnMissingCredential: payload.DeferOnMissingCredential,
 				NativeAttachments:        payload.NativeAttachments,
 				StreamReasoning:          payload.StreamReasoning,
+				ClientMessageID:          payload.ClientMessageID,
 			},
 		)
 		runDone.cancelled = errors.Is(err, ErrRunCancelled)

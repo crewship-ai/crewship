@@ -28,7 +28,8 @@ import (
 // WebSocket frame (e.g. a `--max-turns` override). Passed variadically so
 // existing callers stay source-compatible; only the WS dispatch supplies one.
 type ChatMessageOption struct {
-	// Server-owned fields. The WS decoder constructs only MaxTurns and Metadata.
+	// Server-owned fields. The WS decoder constructs only MaxTurns, Metadata,
+	// ClientMessageID and the Chat v5 opt-ins.
 	HumanAuthority           *chataudience.Receipt      `json:"-"`
 	OriginalCredential       auth.OriginalCredential    `json:"-"`
 	HumanResume              bool                       `json:"-"`
@@ -60,6 +61,12 @@ type ChatMessageOption struct {
 	DeferOnMissingCredential bool `json:"-"`
 	NativeAttachments        bool `json:"-"`
 	StreamReasoning          bool `json:"-"`
+	// ClientMessageID is the sender's own id for this composed message
+	// (send_message.client_message_id). A client reuses it when it sends the
+	// same message again after a failed send or a reconnect, so the durable
+	// mailbox can answer the retry with the item it already queued. Validated
+	// by validClientMessageID; "" when the client sent none.
+	ClientMessageID string `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int

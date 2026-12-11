@@ -18,7 +18,7 @@ import { NOT_RUN_FALLBACK, staleSheetOfNotRun, NOT_RUN_PREFIX, notRunMessage } f
 export { resendableNotRun } from "@/lib/chat-not-run"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { isNewerRevision, isStaleRevision, parseChatRunState, stopRestrictedRun, type ChatRunState, type ChatRunStatus } from "@/lib/chat-run-state"
-import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
+import { parseMessageQueued, parseQueueActionResult, parseQueueState, queuedSendFrame, queueListFrame, queueRemoveFrame, queueSendNowFrame, QUEUE_FRAME, parseModelRetry, MODEL_RETRY_EVENT, CHAT_V5_SEND_OPT_INS, type ChatQueueState, type ModelRetry, CONTEXT_REPORT_EVENT, parseContextReport, type ContextReport, answerAgain, editLastMessage, newIdempotencyKey, createClientMessageIds, type ClientMessageIds, type RerunAccepted, type RerunResult } from "@/lib/chat-v5-api"
 
 /** Upper bound on out-of-order events held during reassembly. Past this, a gap
  *  is assumed permanently lost and the stream skips ahead so it never freezes.
@@ -573,6 +573,12 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
   // was queued: a message_queued ack with this receipt replaces its optimistic
   // turn with the queued item.
   const pendingQueueReceiptRef = useRef<{ id: string; turnId: string } | null>(null)
+  // Chat v5: one client_message_id per composed plain send, reused when the
+  // same text is sent again before the server confirmed it (a send that did
+  // not leave, or an answer lost in a reconnect), so the mailbox dedupes it.
+  const clientMessageIdsRef = useRef<ClientMessageIds | null>(null)
+  clientMessageIdsRef.current ??= createClientMessageIds(uuid)
+  const pendingClientMessageIdRef = useRef<string | undefined>(undefined)
   const runStateRef = useRef<ChatRunState | null>(null)
   const [runState, setRunStateValue] = useState<ChatRunState | null>(null)
   // Chat v5 (B3): the runtime is retrying the model call. Live only; any other event of the run clears it.
@@ -878,6 +884,10 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           setTurns(turns => turns.map(turn => turn.id === optimistic ? { ...turn, originalMessageId } : turn))
         }
         optimisticSheetTurnRef.current = null
+        if (awaitingOwnEchoRef.current) {
+          clientMessageIdsRef.current?.settle(pendingClientMessageIdRef.current)
+          pendingClientMessageIdRef.current = undefined
+        }
         awaitingOwnEchoRef.current = false
         ownMessageSavedRef.current?.(content, metadata)
         return
@@ -1693,6 +1703,8 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
         const pending = pendingQueueReceiptRef.current
         if (ack && pending && ack.receiptId === pending.id && ack.sessionId === sessionId && channelSessionId === sessionId) {
           pendingQueueReceiptRef.current = null
+          clientMessageIdsRef.current?.settle(pendingClientMessageIdRef.current)
+          pendingClientMessageIdRef.current = undefined
           if (pendingOwnTurnIdRef.current === pending.turnId) pendingOwnTurnIdRef.current = null
           awaitingOwnEchoRef.current = false
           isStreamingRef.current = false
@@ -2138,6 +2150,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       // An opted-in plain send may be queued instead of run; its receipt ties
       // the private message_queued ack to this optimistic turn.
       const queueReceiptId = !receiptId && !metadata && sendOptIns?.queue_if_busy ? uuid() : undefined
+      const clientMessageId = queueReceiptId ? clientMessageIdsRef.current?.idFor(sessionId, content.trim()) : undefined
       let confirmation: Promise<boolean> | undefined
       if (submissionId) {
         confirmation = new Promise<boolean>((resolve, reject) => {
@@ -2162,6 +2175,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
           session_id: sessionId,
           content: content.trim(),
           ...(receiptId ?? queueReceiptId ? { receipt_id: receiptId ?? queueReceiptId } : {}),
+          ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
           ...(metadata ? { metadata } : {}),
           ...sendOptIns,
         }),
@@ -2186,6 +2200,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       setTurns((prev) => [...prev, userTurn])
       pendingOwnTurnIdRef.current = optimisticId
       pendingQueueReceiptRef.current = queueReceiptId ? { id: queueReceiptId, turnId: optimisticId } : null
+      pendingClientMessageIdRef.current = clientMessageId
       isStreamingRef.current = true
       setIsStreaming(true)
       textBufferRef.current = ""
@@ -2803,7 +2818,15 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     return send(frame) !== false
   }, [sendRef])
 
-  const enqueue = useCallback((content: string) => !!content.trim() && sendFrame(queuedSendFrame(sessionRef.current, content)), [sendFrame])
+  // The receipt is the client_message_id itself: its message_queued ack
+  // confirms the send, and until then the same text keeps the same id.
+  const clientMessageIds = useRef<ClientMessageIds | null>(null)
+  clientMessageIds.current ??= createClientMessageIds(uuid)
+  const enqueue = useCallback((content: string) => {
+    if (!content.trim()) return false
+    const id = clientMessageIds.current?.idFor(sessionRef.current, content)
+    return sendFrame(queuedSendFrame(sessionRef.current, content, id, id))
+  }, [sendFrame])
   const remove = useCallback((itemId: string) => !!itemId && sendFrame(queueRemoveFrame(sessionRef.current, itemId)), [sendFrame])
   const sendNow = useCallback((itemId: string) => !!itemId && sendFrame(queueSendNowFrame(sessionRef.current, itemId)), [sendFrame])
   const refresh = useCallback(() => sendFrame(queueListFrame(sessionRef.current)), [sendFrame])
@@ -2831,6 +2854,7 @@ export function useChatQueue(sessionId: string, sendRef: { current: ((msg: WSMes
     }
     if (msg.type === QUEUE_FRAME.messageQueued) {
       const ack = parseMessageQueued(msg.payload)
+      if (ack?.sessionId === sessionRef.current) clientMessageIds.current?.settle(ack.receiptId)
       // The broadcast queue_updated carries the item itself; ask for the
       // queue only when that broadcast has not arrived.
       if (ack?.sessionId === sessionRef.current && !itemIdsRef.current.has(ack.itemId)) refresh()

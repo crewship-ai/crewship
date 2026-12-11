@@ -405,11 +405,42 @@ export const CHAT_V5_SEND_OPT_INS = {
 } as const
 
 /** send_message that is queued instead of refused when the chat has a live run. */
-export function queuedSendFrame(sessionId: string, content: string, receiptId?: string): ChatV5Frame {
+export function queuedSendFrame(sessionId: string, content: string, receiptId?: string, clientMessageId?: string): ChatV5Frame {
   return {
     type: "send_message",
     channel: `session:${sessionId}`,
-    payload: JSON.stringify({ session_id: sessionId, content, ...CHAT_V5_SEND_OPT_INS, ...(receiptId ? { receipt_id: receiptId } : {}) }),
+    payload: JSON.stringify({
+      session_id: sessionId,
+      content,
+      ...CHAT_V5_SEND_OPT_INS,
+      ...(receiptId ? { receipt_id: receiptId } : {}),
+      ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
+    }),
+  }
+}
+
+/**
+ * Stable send_message.client_message_id per composed message. The same chat
+ * and text get the same id until the server confirms the send (settle), so a
+ * send that did not leave, or whose answer was lost in a reconnect, is sent
+ * again under the same id and the server's mailbox does not queue it twice.
+ * A different text, chat, or a confirmed send starts a new id.
+ */
+export interface ClientMessageIds {
+  idFor(sessionId: string, content: string): string
+  settle(id: string | undefined): void
+}
+
+export function createClientMessageIds(newId: () => string): ClientMessageIds {
+  let current: { sessionId: string; content: string; id: string } | null = null
+  return {
+    idFor(sessionId, content) {
+      if (!current || current.sessionId !== sessionId || current.content !== content) current = { sessionId, content, id: newId() }
+      return current.id
+    },
+    settle(id) {
+      if (id && current?.id === id) current = null
+    },
   }
 }
 
