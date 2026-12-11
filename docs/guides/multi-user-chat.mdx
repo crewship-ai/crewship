@@ -107,8 +107,8 @@ Queued messages survive a restart. What happens next depends on what they
 were waiting for:
 
 - **Waiting for the agent to finish work elsewhere** (another chat, an
-  assignment, a routine step, a webhook or schedule): the message stays
-  queued. Shortly after the server starts, it wakes those agents and the
+  assignment, a routine step, a webhook or schedule), or for its turn after
+  the chat's own reply had ended successfully: the message stays queued. Shortly after the server starts, it wakes those agents and the
   messages start in the usual order, without anyone pressing anything.
 - **Waiting for a run in the same chat**: that run was interrupted by the
   restart, so the chat's queue is **paused**, and every waiting message of that
@@ -190,15 +190,22 @@ crewship chat queue send-now c_abc123 cq_0f3a
 # Did the last run finish, stop or get interrupted (for example by a restart)?
 crewship chat state c_abc123
 
-# What the agent is busy with: its open work items
+# What the agent is busy with: its open work items (chats, webhooks,
+# schedules, assignments admitted through the work queue)
 crewship work list --agent atlas --open
+
+# Routine steps and legacy assignments are not work items; they still keep
+# the agent busy. See its runs instead
+crewship agent runs atlas
+crewship run list
 ```
 
-`crewship run`, `crewship ask` and `crewship chat start` do not ask for the
-queue. Against a busy agent they get the busy answer (`run` and `ask` exit
-non-zero; `chat start` reports the message as saved but not run, or `409
-agent_busy`). Retry once the agent is free, or send from the web chat to have
-the message queued. See [`crewship chat`](/cli/chat).
+Without `--queue-if-busy`, `crewship run`, `crewship ask` and
+`crewship chat start` do not ask for the queue. Against a busy agent they get
+the busy answer (`run` and `ask` exit non-zero; `chat start` reports the
+message as saved but not run, or `409 agent_busy`). Retry once the agent is
+free, pass `--queue-if-busy`, or send from the web chat to have the message
+queued. See [`crewship chat`](/cli/chat).
 
 ## Related
 

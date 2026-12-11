@@ -33,8 +33,12 @@ function stateLabel(item: ChatQueueItem): string {
 export const HELD_MODEL_CREDENTIAL = "model_credential_missing"
 
 /**
- * The queue's one-line status. A `queued` item always starts on its own,
- * also after a server restart, so only a paused queue asks for "Send now".
+ * The queue's one-line status. A `queued` item starts on its own, so only a
+ * paused queue asks for "Send now". A Stop, a failed run, or a server restart
+ * while the chat waited for its own reply pauses the queue (the server then
+ * sends `paused`); only a queue that waited for the agent to finish elsewhere
+ * stays `queued` across a restart, so the default text promises nothing about
+ * restarts.
  * The server's `held_reason` wins over the run preflight; an unknown reason
  * reads as a generic wait for the agent.
  */
@@ -46,7 +50,7 @@ export function queueStatusText(state: Pick<ChatQueueState, "paused" | "heldReas
   }
   if (state.heldReason) return `Waiting for ${who}: these start on their own once ${who} can run, in this order.`
   if (held) return `Runs once ${who} can run, in this order.`
-  return `Runs after ${who} finishes, in this order. They start on their own, also after a restart.`
+  return `Runs after ${who} finishes, in this order. They start on their own.`
 }
 
 /**

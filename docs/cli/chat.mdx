@@ -423,8 +423,8 @@ Under the table the command explains what holds the queue:
 
 `--format json` prints the snapshot (`chat_id`, `items` with
 `client_message_id` when the sender gave one and `not_run_reason` on an item
-that paused because it could not run as its author, `paused`, `held_reason`,
-`credential_waits`). A restricted member's chat has no queue. See
+that paused because it could not run as its author, `paused`, `held_reason`
+only while the queue is held, `credential_waits`). A restricted member's chat has no queue. See
 [Several people, one agent](/guides/multi-user-chat).
 
 ### `chat queue remove <chat-id> <item-id>`
@@ -552,8 +552,8 @@ get `403 restricted_member` and start chats with `crewship run`. With
 answers `state: queued`; the message runs once the agent is free and can be
 removed with `crewship chat queue remove`.
 
-The command does not ask for the chat queue. When the agent is busy with
-other work, the message is saved but not run (`state: "not_run"`) or the
+Without `--queue-if-busy` the command does not ask for the chat queue. When
+the agent is busy with other work, the message is saved but not run (`state: "not_run"`) or the
 request is refused with `409 agent_busy`; the web New chat page instead gets
 the message queued (`202`, `state: "queued"`). When the agent is free but the
 server has no run place left (`max_concurrent_runs` or the crew limit), the

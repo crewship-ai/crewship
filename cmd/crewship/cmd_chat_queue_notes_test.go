@@ -47,8 +47,7 @@ func TestChatQueueState_ReadsTheServerSnapshot(t *testing.T) {
 		t.Errorf("wait = %+v", w)
 	}
 
-	// --format json re-emits what the server sent, held_reason included,
-	// and never anything the server keeps private.
+	// --format json re-emits what the server sent, held_reason included.
 	out, err := json.Marshal(q)
 	if err != nil {
 		t.Fatal(err)
@@ -58,8 +57,51 @@ func TestChatQueueState_ReadsTheServerSnapshot(t *testing.T) {
 			t.Errorf("json output lacks %s: %s", want, out)
 		}
 	}
-	if strings.Contains(string(out), "secret") {
-		t.Errorf("json output leaks the authority receipt: %s", out)
+}
+
+func TestChatQueueState_DropsFieldsItDoesNotKnow(t *testing.T) {
+	// The server keeps the authority receipt to itself (json:"-"), so a
+	// round trip of its own QueueState cannot show a leak. Feed the CLI a
+	// snapshot with extra private-looking fields and check that
+	// --format json re-emits only the fields it declares.
+	raw := `{"chat_id":"c1","paused":false,"held_reason":"model_credential_missing",
+	  "authority":"secret-top",
+	  "items":[{"id":"cq_1","user_id":"u1","content":"hi","position":1,"state":"queued","created_at":"2026-12-11T09:30:00Z","authority":"secret-item","agent_id":"a1"}],
+	  "credential_waits":[{"message_id":"m9","state":"waiting","created_at":"2026-12-11T09:30:00Z","authority":"secret-wait"}]}`
+	var q chatQueueState
+	if err := json.Unmarshal([]byte(raw), &q); err != nil {
+		t.Fatal(err)
+	}
+	out, err := json.Marshal(q)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(out), "secret") || strings.Contains(string(out), `"authority"`) {
+		t.Errorf("json output carries the authority receipt: %s", out)
+	}
+	if !strings.Contains(string(out), `"held_reason":"model_credential_missing"`) {
+		t.Errorf("json output lacks held_reason: %s", out)
+	}
+	// held_reason is omitted while the queue is not held.
+	empty, _ := json.Marshal(chatQueueState{ChatID: "c1"})
+	if strings.Contains(string(empty), "held_reason") {
+		t.Errorf("an unheld queue prints held_reason: %s", empty)
+	}
+}
+
+func TestChatQueueNotes_NamesTheCredentialProvider(t *testing.T) {
+	notes := chatQueueNotes(chatQueueState{ChatID: "c1", CredentialWaits: []chatQueueWait{{MessageID: "m9", Provider: "anthropic", State: "waiting"}}})
+	want := "Message m9 waits for a credential for anthropic (waiting); it runs once one is added."
+	if len(notes) != 1 || notes[0] != want {
+		t.Errorf("notes = %q, want %q", notes, want)
+	}
+}
+
+func TestChatQueueCmd_HelpMentionsTheBusyAgentWait(t *testing.T) {
+	for _, want := range []string{"busy elsewhere", "--queue-if-busy", "waited longest"} {
+		if !strings.Contains(chatQueueCmd.Long, want) {
+			t.Errorf("chat queue help lacks %q:\n%s", want, chatQueueCmd.Long)
+		}
 	}
 }
 

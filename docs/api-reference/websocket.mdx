@@ -643,9 +643,13 @@ credential waits change, and as the answer to `queue_list`:
 - The queue survives a server restart. A chat whose messages waited only for
   their agent (it worked elsewhere, or the chat's last run had ended
   successfully and the next message had not started) stays `queued` and
-  continues on its own once the agent is free. A chat whose message waited for its own,
-  interrupted run is paused as a whole and waits for `queue_send_now`.
-  Messages paused before the restart stay paused.
+  continues on its own once the agent is free. A queued continuation of an
+  active crew network request also stays `queued`. Every other chat with a
+  `queued` or `starting` message waited for its own run (usually the reply
+  the restart interrupted), so it is paused as a whole, including any of its
+  messages that waited for the agent, and waits for `queue_send_now`. A
+  credential wait that was starting goes back to `waiting`. Messages paused
+  before the restart stay paused.
 - Each message keeps its author (`user_id`). In a group chat it runs as that
   person.
 - A run started from the queue is stopped with the author's ordinary

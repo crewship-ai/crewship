@@ -20,7 +20,7 @@ hand edit can start a message twice or publish memory a run no longer owns.
 | Queued chat messages | table `chat_queued_messages` (`state` is `queued`, `paused` or `starting`; `agent_id` set while it waits for its agent to finish elsewhere; `not_run_reason`; `client_message_id`) |
 | Messages waiting for a model credential | table `chat_credential_waits` (`state` is `waiting` or `starting`) |
 | A first message queued by the New chat page | `chat_start_requests.queued_item_id` |
-| What an agent is busy with | `crewship work list --agent <slug> --open`, `crewship work get <work-id>`; tables `work_items`, `work_attempts` (`lease_expires_at`, `generation`, `ended_at`) |
+| What an agent is busy with | `crewship work list --agent <slug> --open`, `crewship work get <work-id>`; tables `work_items`, `work_attempts` (`lease_expires_at`, `generation`, `ended_at`). Routine steps and legacy assignments are not work items: `crewship agent runs <slug>`, `crewship run list`, `crewship routine runs <slug>` |
 | Memory writes | table `memory_mutations` (`state` is `intent`, `renamed`, `confirmed` or `conflicted`); per-file anchor `memory_revisions` |
 | Memory history of a file | `crewship memory log <workspace-id> <path>`, `crewship memory show`, `crewship memory restore` |
 
@@ -68,9 +68,22 @@ crewship chat state <chat-id>
 crewship work list --agent <slug> --open
 ```
 
-A work item of the agent that is `starting` or `running` (chat, webhook,
-schedule, assignment, pipeline step) keeps it busy; an agent runs one turn at
-a time. The queued message starts when that attempt ends. A live reply in
+A work item of the agent that is `starting` or `running` (a chat, webhook,
+schedule or assignment admitted through the work queue) keeps it busy; an
+agent runs one turn at a time. The queued message starts when that attempt
+ends.
+
+Routine steps and legacy assignments run outside the work queue and are not
+in `work list`, but they still hold the agent's run lock and keep it busy. An
+empty `work list` therefore does not mean the agent is free. Look for its
+live runs too:
+
+```sh
+crewship agent runs <slug>      # the agent's runs, newest first
+crewship run list               # recent runs across all agents
+crewship routine runs <slug>    # a routine's recent invocations
+```
+ A live reply in
 another chat of the agent keeps it busy too; its end wakes the waiting chats
 the same way. Read the mailbox from the database:
 
@@ -221,8 +234,18 @@ restore it on the server host:
 crewship memory log  <workspace-id> agent:<slug>/AGENT.md --format text --local
 crewship memory show <workspace-id> agent:<slug>/AGENT.md <sha> --local
 crewship memory restore <workspace-id> agent:<slug>/AGENT.md <sha> <canonical-path> \
-  --tier agent --user <operator-id> --local
+  --tier agent --user <operator-id> --local --force
 ```
+
+`--force` is needed for agent and crew memory. `memory restore` writes only
+under `<data-dir>/memory` unless forced, but an agent's `AGENT.md` lives in
+the crew's storage, by default
+`<data-dir>/output/crews/<crew>/agents/<slug>/.memory/AGENT.md`
+(`storage.base_path` defaults to `<data-dir>/output`). Without it the command
+stops with `refusing to restore to … (outside …/memory; pass --force to
+override)`. Because `--force` lifts that check, copy `<canonical-path>`
+exactly from the file's `canonical_path` value (below) and confirm it is the
+file you mean before running the command.
 
 A restore goes through the same mutation contract as a write: it is recorded
 in `memory_mutations` as a user action, deliberately replaces whatever is on
