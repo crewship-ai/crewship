@@ -29,7 +29,9 @@ import (
 // Aging (work.AgingThreshold, contract §6) bounds that yield: a background
 // item that waited longer no longer yields to a waiting chat, and the probe
 // answers closed (AgedWork) for a chat that would take that item's place, so
-// the mailbox and the claim agree on who gets it. A waiting chat whose probe
+// the mailbox and the claim agree on who gets it. A chat lets aged work
+// ahead once per wait, so a backlog of aged items alternates with waiting
+// chats instead of draining ahead of them. A waiting chat whose probe
 // answered open is marked starting; even an aged item yields to it, so the
 // place cannot go between the probe and BeginHostChat (F3).
 
@@ -53,13 +55,16 @@ type ledgerGate struct {
 
 // ledgerWait is one waiting chat. server: it waits for a server or crew
 // place, not only for its own agent. starting: its last probe answered open
-// and its turn has not yet taken the place. seq changes each time the wait
+// and its turn has not yet taken the place. agedPassed: an aged background
+// item was let ahead of it once in this wait, so the next probe admits it.
+// seq changes each time the wait
 // is noted, so a prune that read the queue before a newer refusal does not
 // drop that newer wait.
 type ledgerWait struct {
-	server   bool
-	starting bool
-	seq      uint64
+	server     bool
+	starting   bool
+	agedPassed bool
+	seq        uint64
 }
 
 // SetChatLedger wires the ledger admission check (call at startup).
@@ -75,58 +80,95 @@ func (b *Bridge) SetChatLedger(l ChatLedger) {
 // the turn still saves the message and prepares the container before
 // BeginHostChat takes the slot, and background must not take it meanwhile.
 // ledgerTurnStarted drops it, and so does pruneLedgerWaits once the chat no
-// longer waits in the mailbox. The note is marked starting, so an aged
-// background item does not take the place either; a refusal clears the
-// mark. An unreadable ledger admits: BeginHostChat still decides, and its
-// refusal is handled after the save.
+// longer waits in the mailbox and has no turn in flight. The note is marked
+// starting, so an aged background item does not take the place either; a
+// refusal clears the mark. An unreadable ledger admits: BeginHostChat still
+// decides, and its refusal is handled after the save.
 func (b *Bridge) ledgerAdmitsChat(ctx context.Context, agentID, chatID string) bool {
-	admitted, _ := b.ledgerAdmission(ctx, agentID, chatID)
-	return admitted
+	return b.ledgerAdmission(ctx, agentID, chatID, true) == ledgerOpen
 }
 
-// ledgerAdmission is ledgerAdmitsChat that also says why a turn was refused:
-// serverFull is true when the agent itself is free but the server or its
-// crew has no run place left (max_concurrent_runs, the crew limit). A send
-// that did not opt into the queue is then refused as server_capacity rather
-// than agent_busy, so the person learns that waiting for the agent will not
-// help.
-func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string) (admitted, serverFull bool) {
+// ledgerVerdict is the bridge's reading of a ledger admission probe.
+type ledgerVerdict int
+
+const (
+	// ledgerOpen: the turn may start now.
+	ledgerOpen ledgerVerdict = iota
+	// ledgerAgentBusy: the agent's own place is taken (other work, or its
+	// aged background item).
+	ledgerAgentBusy
+	// ledgerServerFull: the agent is free but the server or its crew has no
+	// run place left (max_concurrent_runs, the crew limit). A send that did
+	// not opt into the queue is refused as server_capacity rather than
+	// agent_busy, so the person learns that waiting for the agent will not
+	// help.
+	ledgerServerFull
+	// ledgerSessionBusy: the chat's own previous turn still occupies its
+	// session (finishing, or waiting for reconciliation). Capacity is not
+	// the reason, so the chat is not noted as waiting for a place.
+	ledgerSessionBusy
+)
+
+// ledgerAdmission is ledgerAdmitsChat that also says why a turn was refused.
+//
+// canWait says whether the turn can wait in the agent's mailbox when
+// refused. Aging (work.AgingThreshold) lets one aged background item take a
+// place ahead of a waiting chat, not the whole backlog: a chat whose probe
+// already answered AgedWork once in its current wait is admitted on its
+// next probe, and is then marked starting, which even aged items yield to.
+// A turn that cannot wait (a direct send that did not opt into the queue)
+// does not yield to aged work at all; refusing it would only make the
+// person retry against the same backlog.
+func (b *Bridge) ledgerAdmission(ctx context.Context, agentID, chatID string, canWait bool) ledgerVerdict {
 	b.ledger.mu.Lock()
 	l := b.ledger.ledger
 	b.ledger.mu.Unlock()
 	if l == nil || agentID == "" {
-		return true, false
+		return ledgerOpen
 	}
 	probeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerProbeTimeout)
 	defer cancel()
 	got, err := l.HostChatAdmission(probeCtx, agentID, chatID)
 	if err != nil {
 		b.logger.Warn("chat ledger admission check failed; trying the start", "agent_id", agentID, "chat_id", chatID, "error", err)
-		return true, false
+		return ledgerOpen
 	}
 	b.ledger.mu.Lock()
 	defer b.ledger.mu.Unlock()
+	w, noted := b.ledger.waiting[agentID][chatID]
+	if got.AgedWork && (!canWait || (noted && w.agedPassed)) {
+		got = work.ChatAdmission{Open: true}
+	}
 	if got.Open {
-		if w, ok := b.ledger.waiting[agentID][chatID]; ok {
+		if noted {
 			w.starting = true
 			b.ledger.waiting[agentID][chatID] = w
 		}
-		return true, false
+		return ledgerOpen
 	}
-	if !got.SessionBusy {
-		if b.ledger.waiting == nil {
-			b.ledger.waiting = map[string]map[string]ledgerWait{}
+	if got.SessionBusy {
+		if noted {
+			w.starting = false
+			b.ledger.waiting[agentID][chatID] = w
 		}
-		if b.ledger.waiting[agentID] == nil {
-			b.ledger.waiting[agentID] = map[string]ledgerWait{}
-		}
-		b.ledger.seq++
-		b.ledger.waiting[agentID][chatID] = ledgerWait{server: !got.AgentBusy, seq: b.ledger.seq}
-	} else if w, ok := b.ledger.waiting[agentID][chatID]; ok {
-		w.starting = false
-		b.ledger.waiting[agentID][chatID] = w
+		return ledgerSessionBusy
 	}
-	return false, !got.SessionBusy && !got.AgentBusy
+	if b.ledger.waiting == nil {
+		b.ledger.waiting = map[string]map[string]ledgerWait{}
+	}
+	if b.ledger.waiting[agentID] == nil {
+		b.ledger.waiting[agentID] = map[string]ledgerWait{}
+	}
+	b.ledger.seq++
+	b.ledger.waiting[agentID][chatID] = ledgerWait{
+		server:     !got.AgentBusy,
+		agedPassed: got.AgedWork || (noted && w.agedPassed),
+		seq:        b.ledger.seq,
+	}
+	if got.AgentBusy {
+		return ledgerAgentBusy
+	}
+	return ledgerServerFull
 }
 
 // ledgerTurnStarted forgets chatID's capacity wait once its turn holds a

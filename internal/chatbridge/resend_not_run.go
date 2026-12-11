@@ -25,8 +25,13 @@ var ErrResendUnavailable = errors.New("message cannot be sent again")
 // between must keep the wait for a later sweep instead of ending it.
 var errResendNoteMissing = fmt.Errorf("%w: not-run note not written yet", ErrResendUnavailable)
 
+// notRunSessionBusyCode is the not_run_reason of a message refused because
+// the chat's previous turn still holds its session (ErrChatSessionBusy).
+const notRunSessionBusyCode = "chat_session_busy"
+
 const (
 	notRunAgentBusyReason      = "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
+	notRunSessionBusyReason    = "Your message was saved but did not run: the agent is still finishing or recovering a previous turn in this chat. Send it again shortly."
 	notRunServerCapacityReason = "Your message was saved but did not run: the server has no free place to run agents right now (its run limit is reached). Send it again in a moment."
 	notRunBusyChatReason       = "Your message was saved but did not run: the agent was still answering in this chat. Send it again once it has finished."
 	notRunPendingReviewReason  = "Your message was saved but did not run: the agent's hire is awaiting operator approval. Send it again once it is approved."

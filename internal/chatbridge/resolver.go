@@ -370,6 +370,15 @@ const ChatCapacityUnavailableCode = "chat_capacity_unavailable"
 // the agent is still finishing or recovering a previous turn.
 var ErrChatCapacityUnavailable = errors.New("chat execution capacity unavailable")
 
+// ErrChatSessionBusy reports a turn refused because the chat's own previous
+// turn still occupies its session: it is finishing, or it awaits
+// reconciliation after a crash. Unlike ErrChatCapacityUnavailable it does
+// not clear when other work ends, so the chat's queue pauses on it.
+var ErrChatSessionBusy = errors.New("chat session still holds a previous turn")
+
+// chatSessionBusyNotice is the error a person sees for ErrChatSessionBusy.
+const chatSessionBusyNotice = "The agent is still finishing or recovering a previous turn in this chat, so this message did not run. Send it again shortly."
+
 // CreateRun records a new agent run via the internal API.
 func (r *IPCResolver) CreateRun(ctx context.Context, runID, agentID, chatID, workspaceID, triggerType string, metadata map[string]interface{}) error {
 	reqURL := fmt.Sprintf("%s/api/v1/internal/runs", r.baseURL)

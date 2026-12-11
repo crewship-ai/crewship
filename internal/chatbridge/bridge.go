@@ -1445,7 +1445,21 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	mailboxOwed := !msgOpt.NetworkContinuation && b.olderChatWaits(ctx, info.AgentID, chatID, msgOpt.QueuedItemID)
 	admitted, serverFull := !mailboxOwed, false
 	if admitted && usesHostChatAdmission(ctx, info) {
-		admitted, serverFull = b.ledgerAdmission(ctx, info.AgentID, chatID)
+		canWait := msgOpt.QueuedItemID != "" || msgOpt.NetworkContinuation || (msgOpt.QueueIfBusy && b.queue != nil)
+		switch b.ledgerAdmission(ctx, info.AgentID, chatID, canWait) {
+		case ledgerOpen:
+		case ledgerSessionBusy:
+			// The chat's own previous turn still holds its session
+			// (finishing, or waiting for reconciliation): not a capacity
+			// wait the ledger would wake. A queued item waits in the
+			// mailbox; a direct send goes on, and BeginHostChat refuses it
+			// with the explicit session message below (create durable run).
+			admitted = msgOpt.QueuedItemID == "" && !msgOpt.NetworkContinuation
+		case ledgerServerFull:
+			admitted, serverFull = false, true
+		default:
+			admitted = false
+		}
 	}
 	if !admitted || !b.agentRunLock.TryStart(info.AgentID) {
 		if rerun != nil {
@@ -2070,10 +2084,24 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// rest of its queue starts once the slot frees.
 			// A fresh probe tells a full server or crew (server_capacity)
 			// from an agent busy with other work.
-			serverFull := false
+			verdict := ledgerOpen
 			if usesHostChatAdmission(ctx, info) {
-				_, serverFull = b.ledgerAdmission(ctx, info.AgentID, chatID)
+				verdict = b.ledgerAdmission(ctx, info.AgentID, chatID, true)
 			}
+			if verdict == ledgerSessionBusy {
+				// The chat's own previous turn is still finishing or awaits
+				// reconciliation. Nothing frees the place on its own, so the
+				// chat does not wait in the mailbox: the message is kept as
+				// not run, the chat's queue pauses, and the person is told
+				// why instead of being shown a busy agent.
+				refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %v", ErrChatSessionBusy, err), notRunSessionBusyCode, notRunSessionBusyReason)
+				if errors.Is(refusal, ErrArtifactConsentStale) {
+					return refusal
+				}
+				streamFn(ws.ChatEvent{Type: "error", Content: chatSessionBusyNotice, Metadata: withNotRun(map[string]any{"code": ChatCapacityUnavailableCode}, kept)})
+				return refusal
+			}
+			serverFull := verdict == ledgerServerFull
 			b.waitInMailbox(info.AgentID, chatID)
 			turn.mailboxAgent = info.AgentID
 			if serverFull {

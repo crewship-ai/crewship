@@ -452,3 +452,103 @@ func TestLedgerAdmission_PruneKeepsWaitRecreatedAfterItsRead(t *testing.T) {
 		t.Fatal("a stale prune dropped a wait noted after its read")
 	}
 }
+
+// sessionBusyLedger answers that the chat's previous turn still holds its
+// session (finishing, or awaiting reconciliation).
+type sessionBusyLedger struct{}
+
+func (sessionBusyLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+	return work.ChatAdmission{SessionBusy: true}, nil
+}
+
+// A chat whose previous turn still holds its session is not a busy agent:
+// an opted-in send is not queued silently, and the refusal names the
+// session (as BeginHostChat's did before the pre-save probe), not
+// agent_busy. The chat is not noted as waiting for a ledger place.
+func TestLedgerAdmission_SessionBusyIsRefusedAsSessionNotQueued(t *testing.T) {
+	info := baseInfo()
+	info.HumanAuthority = &chataudience.Receipt{UserID: "user-1", ChatID: "sess-rec", WorkspaceID: info.WorkspaceID, AgentID: info.AgentID, MemberID: "m-user-1", MemberRevision: 1, ChatRevision: 1, ChatGeneration: "g"}
+	resolver := &capResolver{info: info, createRunErr: fmt.Errorf("create run: %w", ErrChatCapacityUnavailable)}
+	ctr := &scriptedContainer{agentExecErr: errors.New("exec must not be reached")}
+	b := testBridgeWithContainer(t, resolver, ctr)
+	b.SetChatLedger(sessionBusyLedger{})
+	var events []ws.ChatEvent
+	err := b.HandleChatMessage(context.Background(), "user-1", "sess-rec", "hi", func(e ws.ChatEvent) { events = append(events, e) }, ledgerQueueOptIn)
+	var queued *ws.MessageQueued
+	if errors.As(err, &queued) {
+		t.Fatal("a send to a chat whose session is recovering was queued silently")
+	}
+	var notRun *ws.MessageNotRun
+	if !errors.As(err, &notRun) || notRun.Code != notRunSessionBusyCode || !errors.Is(err, ErrChatSessionBusy) {
+		t.Fatalf("session busy: %v, want a kept %s refusal", err, notRunSessionBusyCode)
+	}
+	if errors.Is(err, ws.ErrAgentBusy) || errors.Is(err, ErrChatCapacityUnavailable) {
+		t.Fatalf("session busy refusal %v must not read as a busy agent or a capacity wait", err)
+	}
+	var errEvent ws.ChatEvent
+	for _, e := range events {
+		if e.Type == "error" {
+			errEvent = e
+		}
+	}
+	meta, _ := errEvent.Metadata.(map[string]any)
+	if errEvent.Content != chatSessionBusyNotice || meta["code"] != ChatCapacityUnavailableCode || meta["status"] != "not_run" {
+		t.Fatalf("error event = %q %#v, want the session notice", errEvent.Content, meta)
+	}
+	if agents, forAgent := b.ChatsWaiting(info.AgentID); agents != 0 || forAgent {
+		t.Fatalf("ChatsWaiting = %d %v: a session wait must not hold ledger places", agents, forAgent)
+	}
+}
+
+// A queued item whose session is still busy waits in the mailbox: the
+// ledger wakes it when the holding attempt ends or is reconciled.
+func TestLedgerAdmission_SessionBusyQueuedItemWaits(t *testing.T) {
+	b, _, _, _, _ := queueBridge(t, queueChatInfo())
+	b.SetChatLedger(sessionBusyLedger{})
+	if v := b.ledgerAdmission(context.Background(), "agent-1", queueChat, true); v != ledgerSessionBusy {
+		t.Fatalf("verdict = %v, want ledgerSessionBusy", v)
+	}
+	if b.ledgerAdmitsChat(context.Background(), "agent-1", queueChat) {
+		t.Fatal("the mailbox probe admitted a chat whose session is busy")
+	}
+}
+
+// Aging lets one aged background item ahead of a waiting chat, not the whole
+// backlog: the chat's next probe admits it and marks it starting.
+func TestLedgerAdmission_AgedWorkPassesAWaitingChatOnce(t *testing.T) {
+	b, _, _, _, _ := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	ledger := &fakeLedger{}
+	ledger.aged.Store(true)
+	b.SetChatLedger(ledger)
+	if b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("the first probe admitted ahead of aged work")
+	}
+	if _, forAgent := b.ChatsStarting("agent-1"); forAgent {
+		t.Fatal("a chat that let aged work ahead counts as starting")
+	}
+	if !b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("the chat yielded to aged work a second time in the same wait")
+	}
+	if _, forAgent := b.ChatsStarting("agent-1"); !forAgent {
+		t.Fatal("the admitted chat is not starting, so the next aged item would take its place")
+	}
+	// A new wait (after the turn) lets one aged item ahead again.
+	b.ledgerTurnStarted("agent-1", queueChat)
+	if b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("a new wait did not let aged work ahead once")
+	}
+}
+
+// A direct send that cannot wait in the mailbox is not refused for aged
+// background work (it would be told server_capacity and retry against the
+// same backlog).
+func TestLedgerAdmission_AgedWorkDoesNotRefuseASendThatCannotWait(t *testing.T) {
+	b, _, _, _, _ := queueBridge(t, queueChatInfo())
+	ledger := &fakeLedger{}
+	ledger.aged.Store(true)
+	b.SetChatLedger(ledger)
+	if v := b.ledgerAdmission(context.Background(), "agent-1", queueChat, false); v != ledgerOpen {
+		t.Fatalf("verdict = %v, want ledgerOpen for a send that cannot wait", v)
+	}
+}
