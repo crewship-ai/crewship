@@ -18,6 +18,13 @@ import (
 // time (chatqueue.ClaimNext refuses while the chat has a starting item), so
 // each chat keeps the order it was written in.
 //
+// The mailbox is the single owner of starts after a release (F6). A chat
+// whose turn ended successfully hands the rest of its queue to the mailbox
+// before it releases the agent (settleQueueBeforeRelease), and every later
+// drain of a chat whose agent is known goes through it too (drainQueueFor),
+// so across the agent's chats messages start in the order they were
+// accepted, and no chat's own queue races an older waiting chat.
+//
 // The mark is durable. After a restart the marked items stay queued, and
 // the sweeper's mailbox wake starts them once their agent is free.
 
@@ -36,6 +43,29 @@ type agentMailbox struct {
 	// knows. A hint for AgentRunLock's hand-off only (SetMailboxWaiting);
 	// the durable marks stay the truth.
 	pending map[string]bool
+	// picked: queued items the waker is starting right now. They are the
+	// mailbox's own choice, so the order check that turns away every
+	// other start of a queued item (olderChatWaits) lets them through.
+	picked map[string]bool
+}
+
+func (m *agentMailbox) pick(itemID string, on bool) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if !on {
+		delete(m.picked, itemID)
+		return
+	}
+	if m.picked == nil {
+		m.picked = map[string]bool{}
+	}
+	m.picked[itemID] = true
+}
+
+func (m *agentMailbox) isPicked(itemID string) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.picked[itemID]
 }
 
 // setPending records whether chats wait for agentID.
@@ -121,13 +151,26 @@ func (b *Bridge) wakeAgentMailbox(agentID string) {
 	if b.queue == nil || agentID == "" || !b.mailbox.begin(agentID) {
 		return
 	}
+	// later: chats whose item went back to queued for a delayed retry of
+	// its own; this turn of the waker passes them over instead of claiming
+	// the same item again at once, and their retry wakes the mailbox.
+	var later map[string]bool
 	for {
 		started := false
 		if !b.agentRunLock.InFlight(agentID) {
-			if item, ok := b.claimMailboxItem(agentID); ok {
+			if item, ok := b.claimMailboxItem(agentID, later); ok {
 				// An item that went back to waiting does not count as
 				// started: the agent's next release wakes the mailbox.
-				started = b.runClaimedItem(item) == ""
+				b.mailbox.pick(item.ID, true)
+				waitsFor, retryLater := b.runClaimedItem(item)
+				b.mailbox.pick(item.ID, false)
+				if retryLater {
+					if later == nil {
+						later = map[string]bool{}
+					}
+					later[item.ChatID] = true
+				}
+				started = waitsFor == ""
 			}
 		}
 		if !b.mailbox.next(agentID, started) {
@@ -140,8 +183,8 @@ func (b *Bridge) wakeAgentMailbox(agentID string) {
 }
 
 // claimMailboxItem claims the next item of the agent's oldest waiting chat
-// that can start now.
-func (b *Bridge) claimMailboxItem(agentID string) (chatqueue.Item, bool) {
+// that can start now, passing over the chats in skip.
+func (b *Bridge) claimMailboxItem(agentID string, skip map[string]bool) (chatqueue.Item, bool) {
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
 	chats, err := b.queue.MailboxChats(ctx, agentID, mailboxCandidates)
@@ -153,10 +196,22 @@ func (b *Bridge) claimMailboxItem(agentID string) (chatqueue.Item, bool) {
 		b.mailbox.setPending(agentID, false)
 	}
 	for _, chatID := range chats {
+		if skip[chatID] {
+			continue
+		}
+		// A chat whose run slot is held while its agent is free is between
+		// two steps of its own turn: one that just released the agent and
+		// settled its queue here, or one about to take the agent. Passing
+		// it over would let a younger chat overtake its older message, so
+		// the wake stops; the turn wakes the mailbox again once it frees
+		// the slot (HandleChatMessage).
+		if b.runInFlight(chatID) {
+			break
+		}
 		// A chat the work ledger cannot admit now (a webhook, schedule or
 		// other ledger run holds the agent or the server's places) is not
 		// claimed: the ledger wakes the mailbox when that attempt ends.
-		if b.runInFlight(chatID) || !b.ledgerAdmitsChat(ctx, agentID, chatID) {
+		if !b.ledgerAdmitsChat(ctx, agentID, chatID) {
 			continue
 		}
 		item, ok, err := b.queue.ClaimNext(ctx, chatID)
@@ -169,6 +224,24 @@ func (b *Bridge) claimMailboxItem(agentID string) (chatqueue.Item, bool) {
 		}
 	}
 	return chatqueue.Item{}, false
+}
+
+// olderChatWaits reports whether a queued item of chatID that the mailbox
+// did not pick must leave the agent to an older waiting chat. Any other
+// start of a queued item (a drain of the chat's own queue, Send now, a
+// retry) would otherwise overtake chats that have waited longer for the
+// agent. A failed check lets the item go on: order is a promise of the
+// mailbox, not a reason to strand a message.
+func (b *Bridge) olderChatWaits(ctx context.Context, agentID, chatID, itemID string) bool {
+	if b.queue == nil || itemID == "" || b.mailbox.isPicked(itemID) {
+		return false
+	}
+	older, err := b.queue.OlderChatWaits(ctx, agentID, chatID)
+	if err != nil {
+		b.logger.Warn("cannot check the agent's mailbox order", "chat_id", chatID, "agent_id", agentID, "error", err)
+		return false
+	}
+	return older
 }
 
 // wakeWaitingMailboxes wakes every agent some queued item waits for: after a

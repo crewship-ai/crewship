@@ -348,3 +348,95 @@ func TestStore_EnqueueClientMessageIDConcurrentFirstSend(t *testing.T) {
 		t.Fatalf("queue: %+v, want one item", items)
 	}
 }
+
+// F6: after a chat's run ends successfully its queued items join the agent's
+// mailbox. Only queued rows are marked (a starting row may already be saved),
+// paused rows stay out of the mailbox, and ChatAgentWait names the agent.
+func TestStore_MarkQueuedForAgentMarksQueuedRowsOnly(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	if marked, err := s.MarkQueuedForAgent(ctx, "chat", "agent"); err != nil || marked {
+		t.Fatalf("empty chat: marked=%v err=%v, want nothing marked", marked, err)
+	}
+	starting, err := s.Enqueue(ctx, "chat", "alice", "starting", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	queued, err := s.Enqueue(ctx, "chat", "alice", "queued", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	paused, err := s.Enqueue(ctx, "other", "alice", "paused", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.PauseChat(ctx, "other"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, _ := s.ClaimNext(ctx, "chat"); !ok {
+		t.Fatal("claim")
+	}
+	if agent, _ := s.ChatAgentWait(ctx, "chat"); agent != "" {
+		t.Fatalf("unmarked chat waits for %q", agent)
+	}
+	if marked, err := s.MarkQueuedForAgent(ctx, "chat", "agent"); err != nil || !marked {
+		t.Fatalf("mark: marked=%v err=%v", marked, err)
+	}
+	if marked, _ := s.MarkQueuedForAgent(ctx, "other", "agent"); marked {
+		t.Fatal("a paused row was handed to the mailbox")
+	}
+	if it, _ := s.Get(ctx, "chat", starting.ID); it.AgentID != "" {
+		t.Fatalf("starting row marked: %+v", it)
+	}
+	if it, _ := s.Get(ctx, "chat", queued.ID); it.AgentID != "agent" {
+		t.Fatalf("queued row not marked: %+v", it)
+	}
+	if it, _ := s.Get(ctx, "other", paused.ID); it.AgentID != "" {
+		t.Fatalf("paused row marked: %+v", it)
+	}
+	if agent, err := s.ChatAgentWait(ctx, "chat"); err != nil || agent != "agent" {
+		t.Fatalf("chat agent wait: %q %v", agent, err)
+	}
+	if _, err := s.MarkQueuedForAgent(ctx, "chat", ""); !errors.Is(err, ErrInvalid) {
+		t.Fatalf("no agent: %v, want ErrInvalid", err)
+	}
+}
+
+// F6: a chat's queued item yields to another chat of the agent that waits in
+// the mailbox with an older message, and only to such a chat.
+func TestStore_OlderChatWaits(t *testing.T) {
+	s := NewStore(queueTestDB(t))
+	ctx := context.Background()
+	base := time.Date(2026, 12, 11, 10, 0, 0, 0, time.UTC)
+	at := func(d time.Duration) { s.now = func() time.Time { return base.Add(d) } }
+	at(0)
+	if _, err := s.Enqueue(ctx, "other", "alice", "waits since 10:00", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	at(time.Second)
+	if _, err := s.Enqueue(ctx, "chat", "alice", "queued at 10:00:01", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if older, _ := s.OlderChatWaits(ctx, "agent", "chat"); older {
+		t.Fatal("an unmarked chat counted as waiting in the mailbox")
+	}
+	if err := s.MarkAgentWait(ctx, "other", "agent"); err != nil {
+		t.Fatal(err)
+	}
+	if older, err := s.OlderChatWaits(ctx, "agent", "chat"); err != nil || !older {
+		t.Fatalf("older waiting chat not seen: %v %v", older, err)
+	}
+	if older, _ := s.OlderChatWaits(ctx, "other-agent", "chat"); older {
+		t.Fatal("another agent's mailbox held this chat")
+	}
+	if older, _ := s.OlderChatWaits(ctx, "agent", "other"); older {
+		t.Fatal("the oldest chat was told to yield")
+	}
+	// A chat whose item is already starting is being served: no yield to it.
+	if _, ok, _ := s.ClaimNext(ctx, "other"); !ok {
+		t.Fatal("claim")
+	}
+	if older, _ := s.OlderChatWaits(ctx, "agent", "chat"); older {
+		t.Fatal("yielded to a chat whose item is already starting")
+	}
+}

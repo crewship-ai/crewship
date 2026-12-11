@@ -512,6 +512,58 @@ func (s *Store) ClearAgentWait(ctx context.Context, chatID string) error {
 	return nil
 }
 
+// MarkQueuedForAgent hands the queued items of an idle chat to agentID's
+// mailbox once the chat's own run ended successfully, so its next item
+// starts in acceptance order with the agent's other waiting chats instead
+// of racing them for the agent. It marks queued rows only: a starting row
+// may already be saved, and a mark on it would let a restart run it again
+// (ClearAgentWait). marked reports whether any row was queued. The chat is
+// idle, so nothing a restart could interrupt is left behind the marks.
+func (s *Store) MarkQueuedForAgent(ctx context.Context, chatID, agentID string) (marked bool, err error) {
+	if chatID == "" || agentID == "" {
+		return false, ErrInvalid
+	}
+	res, err := s.db.ExecContext(ctx, `UPDATE chat_queued_messages SET agent_id = ?, updated_at = ? WHERE chat_id = ? AND state = 'queued'`, agentID, formatTime(s.now()), chatID)
+	if err != nil {
+		return false, fmt.Errorf("mark queued messages for agent: %w", err)
+	}
+	n, _ := res.RowsAffected()
+	return n > 0, nil
+}
+
+// ChatAgentWait returns the agent a chat's queue waits for in the mailbox,
+// "" when no queued or starting item of the chat is marked.
+func (s *Store) ChatAgentWait(ctx context.Context, chatID string) (string, error) {
+	var agentID string
+	err := s.db.QueryRowContext(ctx, `SELECT agent_id FROM chat_queued_messages WHERE chat_id = ? AND agent_id <> '' AND state IN ('queued', 'starting') LIMIT 1`, chatID).Scan(&agentID)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	if err != nil {
+		return "", fmt.Errorf("read chat agent wait: %w", err)
+	}
+	return agentID, nil
+}
+
+// OlderChatWaits reports whether another chat of agentID waits in the
+// mailbox, able to start, with a message queued before every pending
+// (queued or starting) message of chatID: that chat is owed the agent
+// first. A chat with nothing pending has no place in line and gets false.
+func (s *Store) OlderChatWaits(ctx context.Context, agentID, chatID string) (bool, error) {
+	if agentID == "" || chatID == "" {
+		return false, nil
+	}
+	var n int
+	err := s.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chat_queued_messages
+		WHERE agent_id = ? AND chat_id <> ? AND state = 'queued' AND `+networkRequestsActive+` AND `+chatMayStart+`
+		AND created_at < (SELECT MIN(p.created_at) FROM chat_queued_messages p WHERE p.chat_id = ? AND p.state IN ('queued', 'starting'))`,
+		agentID, chatID, chatID).Scan(&n)
+	if err != nil {
+		return false, fmt.Errorf("check older mailbox chats: %w", err)
+	}
+	return n > 0, nil
+}
+
 // MailboxChats lists the chats whose queue waits for agentID and could start
 // now, ordered by the time their oldest queued item was queued, oldest
 // first, at most limit. A chat with a starting item or a credential wait is
