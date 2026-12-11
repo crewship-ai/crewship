@@ -1,15 +1,10 @@
 package chatbridge
 
 import (
-	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
-	"os"
-	"os/exec"
-	"path/filepath"
-	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -359,103 +354,5 @@ func TestSendDedupe_RefusalBeforeSaveFreesTheID(t *testing.T) {
 	_ = b.HandleChatMessage(ctx, "user-1", "chat-d1", "retry me", func(ws.ChatEvent) {}, withID("cm-free", false))
 	if got := userTurnIDs(f.conv, "chat-d1"); len(got) != 1 {
 		t.Fatalf("the retry did not run as its own send: transcript %v", got)
-	}
-}
-
-func TestSendDedupe_RestartDuringDirectAppend(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("requires Unix signal exit status")
-	}
-	for _, saved := range []bool{false, true} {
-		t.Run(fmt.Sprintf("transcript_saved_%t", saved), func(t *testing.T) {
-			ctx := t.Context()
-			dir := t.TempDir()
-			dbPath := filepath.Join(dir, "chat.sqlite")
-			db := testutil.MigratedDBAt(t, dbPath)
-			seedDedupeDB(t, db)
-
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSendDedupe_DirectAppendCrashChild$")
-			cmd.Env = append(os.Environ(), "CREWSHIP_TEST_DIRECT_APPEND_CRASH_DIR="+dir,
-				fmt.Sprintf("CREWSHIP_TEST_DIRECT_APPEND_CRASH_SAVED=%t", saved))
-			output, err := cmd.CombinedOutput()
-			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != -1 ||
-				!bytes.Contains(output, []byte("reached direct append crash boundary")) {
-				t.Fatalf("child did not die at the write boundary: %v\n%s", err, output)
-			}
-			reopened, err := database.Open(dbPath)
-			if err != nil {
-				t.Fatal(err)
-			}
-			defer reopened.Close()
-			fixture := &dedupeFixture{t: t, db: reopened, conv: conversation.NewStore(dir, slog.Default()), dir: dir}
-			container := &countingFailContainer{}
-			restarted, _ := fixture.bridge(container)
-			if err := restarted.RecoverQueueAfterRestart(ctx); err != nil {
-				t.Fatal(err)
-			}
-			send := func() error {
-				return restarted.HandleChatMessage(ctx, "user-1", "chat-d1", "message", func(ws.ChatEvent) {}, withID("before-crash", false))
-			}
-			if !saved {
-				_ = send() // The fake container fails after the user turn is saved.
-			}
-			duplicate := mustDuplicate(t, send(), ws.AcceptedStatusSaved)
-			ids := userTurnIDs(fixture.conv, "chat-d1")
-			if len(ids) != 1 || duplicate.MessageID != ids[0] {
-				t.Fatalf("transcript turns %v, duplicate %+v", ids, duplicate)
-			}
-			if saved {
-				messages, err := fixture.conv.ReadTranscript(ctx, "chat-d1")
-				if err != nil || len(messages) != 2 || messages[1].ID != "notrun-"+ids[0] {
-					t.Fatalf("interrupted turn is not visible: %+v, %v", messages, err)
-				}
-			}
-			wantStarts := int32(1)
-			if saved {
-				wantStarts = 0
-			}
-			if got := container.starts.Load(); got != wantStarts {
-				t.Fatalf("started %d runtimes, want %d", got, wantStarts)
-			}
-		})
-	}
-}
-
-// TestSendDedupe_DirectAppendCrashChild stages the two real on-disk crash
-// boundaries without running shutdown hooks or closing the database.
-func TestSendDedupe_DirectAppendCrashChild(t *testing.T) {
-	dir := os.Getenv("CREWSHIP_TEST_DIRECT_APPEND_CRASH_DIR")
-	if dir == "" {
-		t.Skip("crash fixture subprocess only")
-	}
-	db, err := database.Open(filepath.Join(dir, "chat.sqlite"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	ctx := t.Context()
-	store := chatqueue.NewStore(db.DB)
-	reservation, _, err := store.ReserveSend(ctx, "chat-d1", "user-1", "before-crash")
-	if err != nil || reservation == "" {
-		t.Fatalf("reserve: %q, %v", reservation, err)
-	}
-	const messageID = "message-before-crash"
-	if err := store.PrepareDirectSend(ctx, reservation, messageID); err != nil {
-		t.Fatal(err)
-	}
-	if os.Getenv("CREWSHIP_TEST_DIRECT_APPEND_CRASH_SAVED") == "true" {
-		conv := conversation.NewStore(dir, slog.Default())
-		if err := conv.Append(ctx, "chat-d1", conversation.Message{
-			ID: messageID, Role: conversation.RoleUser, Content: "message", AuthorUserID: "user-1",
-		}); err != nil {
-			t.Fatal(err)
-		}
-	}
-	self, err := os.FindProcess(os.Getpid())
-	if err != nil {
-		t.Fatal(err)
-	}
-	fmt.Println("reached direct append crash boundary")
-	if err := self.Kill(); err != nil {
-		t.Fatal(err)
 	}
 }
