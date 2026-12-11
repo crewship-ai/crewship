@@ -178,9 +178,15 @@ func (v *datasetVerifier) mailbox() {
 		id := api.DemoMailboxChatID(v.ws, agentID, "group")
 		people, e := v.list("/api/v1/chats/"+url.PathEscape(id)+"/participants", "participants")
 		perr = e
+		// The members are the team-chat people of this workspace, under
+		// the addresses the team-chat seed gives them.
+		team := map[string]bool{}
+		for _, p := range teamSeedPeople(v.ws) {
+			team[strings.ToLower(p.Email)] = true
+		}
 		members := 0
 		for _, p := range people {
-			if strings.HasSuffix(strings.ToLower(vfString(p, "email")), ".team-demo@crewship.invalid") {
+			if team[strings.ToLower(vfString(p, "email"))] {
 				members++
 			}
 		}

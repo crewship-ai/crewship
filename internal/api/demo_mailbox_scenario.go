@@ -4,10 +4,15 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 )
 
@@ -23,7 +28,11 @@ import (
 //   - one group chat of the demo owner with queued messages from two members.
 //
 // Every row is written through chatqueue.Store with a fixed client message
-// id, so a second run finds the rows instead of adding more. The mailbox and
+// id, so a second run finds the rows instead of adding more. Each row and the
+// credential wait carry their sender's chat authority receipt, encoded the
+// way a real send records it (chatbridge encodeAuthority), so the mailbox and
+// the credential sweep resume them as that person instead of pausing them
+// (authority_required) or dropping the wait. The mailbox and
 // the credential sweeper drain these rows like any others once the agent is
 // free or a credential pays for its model; running the scenario again puts
 // back what was drained.
@@ -33,9 +42,10 @@ const (
 	demoMailboxCrewSlug  = "engineering"
 )
 
-// demoMailboxPeople are the team-chat demo people (seeddata.TeamPeople) the
-// chats belong to.
-var demoMailboxPeople = []string{"paul.team-demo@crewship.invalid", "peter.team-demo@crewship.invalid", "anna.team-demo@crewship.invalid"}
+// demoMailboxPeople are the keys of the team-chat demo people
+// (seeddata.TeamChatPeople) the chats belong to. The team-chat seed creates
+// them under workspace-suffixed addresses (seeddata.TeamChatEmail).
+var demoMailboxPeople = []string{"paul", "peter", "anna"}
 
 type demoMailboxChat struct {
 	key, title, owner string
@@ -88,17 +98,17 @@ func (r *Router) demoChatMailbox(ctx context.Context, ownerID string) (string, b
 		return "", false, err
 	}
 	people := map[string]string{}
-	for _, email := range demoMailboxPeople {
+	for _, key := range demoMailboxPeople {
 		var id string
 		err := r.db.QueryRowContext(ctx, `SELECT u.id FROM users u JOIN workspace_members m ON m.user_id = u.id
-			WHERE m.workspace_id = ? AND lower(u.email) = ?`, ws, email).Scan(&id)
+			WHERE m.workspace_id = ? AND lower(u.email) = ?`, ws, strings.ToLower(seeddata.TeamChatEmail(ws, key))).Scan(&id)
 		if errors.Is(err, sql.ErrNoRows) {
 			return "", false, nil
 		}
 		if err != nil {
 			return "", false, err
 		}
-		people[email] = id
+		people[key] = id
 	}
 	queue := chatqueue.NewStore(r.db)
 	created := false
@@ -144,28 +154,54 @@ func (r *Router) demoChatMailbox(ctx context.Context, ownerID string) (string, b
 			}
 		}
 		if c.credential {
-			// A wait already present (or being claimed) is left alone.
+			// A wait already present (or being claimed) is left alone, except
+			// that the scenario's own wait, kept waiting without authority by
+			// an earlier version, gets it now.
 			waits, err := queue.ChatWaits(ctx, chatID)
 			if err != nil {
 				return "", false, err
 			}
-			if len(waits) == 0 {
-				wait := chatqueue.Wait{ChatID: chatID, MessageID: chatID + "-credential", UserID: owner, AgentID: agentID}
+			wait := chatqueue.Wait{ChatID: chatID, MessageID: chatID + "-credential", UserID: owner, AgentID: agentID}
+			add := len(waits) == 0
+			for _, w := range waits {
+				if w.MessageID == wait.MessageID && w.Authority == "" && w.State == "waiting" {
+					add = true
+				}
+			}
+			if add {
+				if wait.Authority, err = demoMailboxAuthority(ctx, r.db, chatID, owner); err != nil {
+					return "", false, err
+				}
 				if err := queue.AddWait(ctx, wait); err != nil {
 					return "", false, fmt.Errorf("demo mailbox credential wait: %w", err)
 				}
-				created = true
+				created = created || len(waits) == 0
 			}
 		}
 		for j, m := range c.messages {
-			_, existed, err := queue.EnqueueItem(ctx, chatqueue.NewItem{
-				ChatID: chatID, UserID: people[m.author], Content: m.text,
+			author := people[m.author]
+			authority, err := demoMailboxAuthority(ctx, r.db, chatID, author)
+			if err != nil {
+				return "", false, err
+			}
+			it, existed, err := queue.EnqueueItem(ctx, chatqueue.NewItem{
+				ChatID: chatID, UserID: author, Content: m.text, Authority: authority,
 				ClientMessageID: fmt.Sprintf("demo-mailbox-%s-%d", c.key, j+1),
 			})
 			if err != nil {
 				return "", false, fmt.Errorf("demo mailbox queue %s: %w", c.key, err)
 			}
 			created = created || !existed
+			if existed && it.Authority == "" {
+				// Written by an earlier version without authority, and paused
+				// for it by the mailbox: give it the authority and queue it
+				// again in its place.
+				if _, err := r.db.ExecContext(ctx, `UPDATE chat_queued_messages SET authority = ?, state = 'queued', not_run_reason = ''
+					WHERE id = ? AND chat_id = ? AND user_id = ? AND authority = '' AND state IN ('queued', 'paused')`,
+					authority, it.ID, chatID, author); err != nil {
+					return "", false, fmt.Errorf("demo mailbox queue %s: %w", c.key, err)
+				}
+			}
 		}
 		if !c.credential {
 			if err := queue.MarkAgentWait(ctx, chatID, agentID); err != nil {
@@ -174,4 +210,24 @@ func (r *Router) demoChatMailbox(ctx context.Context, ownerID string) (string, b
 		}
 	}
 	return groupID, created, nil
+}
+
+// demoMailboxAuthority is the chat authority receipt a send by userID in
+// chatID records with its queue row, encoded as chatbridge stores it. The
+// demo person never signed in for it, so it carries no original credential
+// (a legacy receipt): the queue resumes it on the same member, chat and
+// audience fences, and refuses it once any of them changes.
+func demoMailboxAuthority(ctx context.Context, db *sql.DB, chatID, userID string) (string, error) {
+	receipt, err := chataudience.CaptureTrusted(auth.WithOriginalCredential(ctx, auth.OriginalCredential{}), db, chatID, userID, nil)
+	if err != nil {
+		return "", fmt.Errorf("demo mailbox authority: %w", err)
+	}
+	if receipt == nil {
+		return "", fmt.Errorf("demo mailbox authority: %s cannot write in chat %s", userID, chatID)
+	}
+	raw, err := json.Marshal(receipt)
+	if err != nil {
+		return "", fmt.Errorf("demo mailbox authority: %w", err)
+	}
+	return string(raw), nil
 }

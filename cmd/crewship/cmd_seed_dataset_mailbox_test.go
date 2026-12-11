@@ -9,6 +9,7 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/cli"
 )
@@ -21,6 +22,7 @@ type fakeMailboxServer struct {
 	ops       map[string]int64
 	revisions int64
 	group     string
+	ws        string // workspace whose suffixed team-chat addresses the members have; "" = unsuffixed
 }
 
 func (f *fakeMailboxServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -64,7 +66,11 @@ func (f *fakeMailboxServer) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		fmt.Fprintf(w, `{"count":%d,"entries":[%s]}`, f.revisions, strings.Join(entries, ","))
 	case r.URL.Path == "/api/v1/chats/"+f.group+"/participants":
-		fmt.Fprint(w, `{"participants":[{"user_id":"owner","role":"owner"},{"user_id":"paul","email":"paul.team-demo@crewship.invalid","role":"member"},{"user_id":"anna","email":"anna.team-demo@crewship.invalid","role":"member"}]}`)
+		paul, anna := "paul.team-demo@crewship.invalid", "anna.team-demo@crewship.invalid"
+		if f.ws != "" {
+			paul, anna = seeddata.TeamChatEmail(f.ws, "paul"), seeddata.TeamChatEmail(f.ws, "anna")
+		}
+		fmt.Fprintf(w, `{"participants":[{"user_id":"owner","role":"owner"},{"user_id":"paul","email":%q,"role":"member"},{"user_id":"anna","email":%q,"role":"member"}]}`, paul, anna)
 	default:
 		http.NotFound(w, r)
 	}
@@ -100,7 +106,7 @@ func TestSeedDatasetMailboxWithoutScenarioRoute(t *testing.T) {
 }
 
 func TestDatasetVerifierMailbox(t *testing.T) {
-	f := &fakeMailboxServer{scenario: http.StatusOK, ops: map[string]int64{}, group: api.DemoMailboxChatID(covWorkspaceIDCli1, "ag-alex", "group")}
+	f := &fakeMailboxServer{scenario: http.StatusOK, ops: map[string]int64{}, group: api.DemoMailboxChatID(covWorkspaceIDCli1, "ag-alex", "group"), ws: covWorkspaceIDCli1}
 	srv := httptest.NewServer(f)
 	defer srv.Close()
 	c := cli.NewClient(srv.URL, "token", covWorkspaceIDCli1)
@@ -132,5 +138,30 @@ func TestDatasetVerifierMailbox(t *testing.T) {
 	other.mailbox()
 	if status(other, "mailbox.group-chat") != "POLICY" {
 		t.Fatalf("a non-owner verifier: %+v", other.rows)
+	}
+}
+
+// The group members are the team-chat people of this workspace, whose
+// addresses carry the workspace's suffix (seeddata.TeamChatPeopleIn): people
+// under the bare catalogue addresses are not them.
+func TestDatasetVerifierMailboxMatchesTheWorkspacePeople(t *testing.T) {
+	group := api.DemoMailboxChatID(covWorkspaceIDCli1, "ag-alex", "group")
+	for _, tc := range []struct {
+		ws, want string
+	}{{covWorkspaceIDCli1, "OK"}, {"", "MISSING"}, {"another-workspace", "MISSING"}} {
+		f := &fakeMailboxServer{scenario: http.StatusOK, ops: map[string]int64{}, group: group, ws: tc.ws}
+		srv := httptest.NewServer(f)
+		v := &datasetVerifier{reader: cli.NewClient(srv.URL, "token", covWorkspaceIDCli1), ws: covWorkspaceIDCli1, actor: "owner", owner: "owner"}
+		v.mailbox()
+		srv.Close()
+		got := ""
+		for _, r := range v.rows {
+			if r.area == "mailbox.group-chat" {
+				got = r.status
+			}
+		}
+		if got != tc.want {
+			t.Fatalf("members from workspace %q: group-chat %q, want %q (%+v)", tc.ws, got, tc.want, v.rows)
+		}
 	}
 }

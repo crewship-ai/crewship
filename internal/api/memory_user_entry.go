@@ -239,7 +239,11 @@ func (h *MemoryMutationHandler) AddUserEntry(w http.ResponseWriter, r *http.Requ
 		// while that run still holds its authority.
 		RecoverAuthorize: h.recoveryAuthority,
 		BlobRoot:         h.blobRoot,
-		DeniedWrite:      h.deniedWrite(target),
+		// Each entry is its own revision in the file's history. The audit
+		// watcher records one version per burst of writes it sees, so
+		// entries added back to back would otherwise share one.
+		RecordVersion: true,
+		DeniedWrite:   h.deniedWrite(target),
 		Cfg: memory.WriteConfig{
 			MaxBytes:     target.byteCap,
 			Scrubber:     h.scrub,

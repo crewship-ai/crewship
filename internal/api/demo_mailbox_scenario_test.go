@@ -6,6 +6,8 @@ import (
 	"net/http"
 	"testing"
 
+	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
+	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 )
 
@@ -33,8 +35,17 @@ func TestDemoChatMailboxScenario(t *testing.T) {
 	}
 	mustExec(t, f.db, `INSERT INTO crews (id, workspace_id, name, slug) VALUES ('c-eng', 'ws-old', 'Engineering', 'engineering')`)
 	mustExec(t, f.db, `INSERT INTO agents (id, workspace_id, crew_id, name, slug) VALUES ('ag-alex', 'ws-old', 'c-eng', 'Alex', 'alex')`)
-	for _, email := range demoMailboxPeople {
-		seedInstanceUser(t, f.db, email[:4], email, "ws-old", "MEMBER")
+	// The people under their unsuffixed catalogue addresses are not the
+	// team-chat seed's people in this workspace.
+	for _, key := range demoMailboxPeople {
+		seedInstanceUser(t, f.db, "plain-"+key, key+".team-demo@crewship.invalid", "ws-old", "MEMBER")
+	}
+	if got := post(); got["status"] != "MISSING" {
+		t.Fatalf("with unsuffixed people only: %v", got)
+	}
+	// The team-chat seed provisions them with the workspace's suffix.
+	for _, key := range demoMailboxPeople {
+		seedInstanceUser(t, f.db, key, seeddata.TeamChatEmail("ws-old", key), "ws-old", "MEMBER")
 	}
 
 	first := post()
@@ -119,5 +130,54 @@ func TestDemoChatMailboxScenario(t *testing.T) {
 	var total int
 	if err := f.db.QueryRow(`SELECT COUNT(*) FROM chat_queued_messages`).Scan(&total); err != nil || total != 6 {
 		t.Fatalf("queued rows after two runs = %d (%v)", total, err)
+	}
+
+	// Every row carries its sender's authority, as a real send records it,
+	// and that authority still holds when the queue resumes it; otherwise
+	// the mailbox pauses the rows (authority_required) and the credential
+	// sweep drops the wait.
+	resumes := func(authority, user, chatID string) {
+		t.Helper()
+		var r chataudience.Receipt
+		if err := json.Unmarshal([]byte(authority), &r); err != nil || r.UserID != user || r.ChatID != chatID {
+			t.Fatalf("authority %q of %s in %s", authority, user, chatID)
+		}
+		again, err := chataudience.CaptureTrusted(ctx, f.db, chatID, user, &r)
+		if err != nil || again == nil || *again != r {
+			t.Fatalf("authority of %s in %s does not hold: %+v %v", user, chatID, again, err)
+		}
+	}
+	for _, c := range chats {
+		items, err := q.List(ctx, c.id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, it := range items {
+			if it.State != chatqueue.StateQueued || it.NotRunReason != "" {
+				t.Fatalf("item %s: %+v", it.ID, it)
+			}
+			resumes(it.Authority, it.UserID, c.id)
+		}
+	}
+	waits, err := q.ChatWaits(ctx, chats[2].id)
+	if err != nil || len(waits) != 1 {
+		t.Fatalf("credential waits = %+v (%v)", waits, err)
+	}
+	resumes(waits[0].Authority, waits[0].UserID, chats[2].id)
+
+	// Rows an earlier version of the scenario wrote without authority (and
+	// that the mailbox then paused) are repaired by the next run.
+	mustExec(t, f.db, `UPDATE chat_queued_messages SET authority = '', state = 'paused', not_run_reason = 'authority_required'`)
+	mustExec(t, f.db, `UPDATE chat_credential_waits SET authority = ''`)
+	if again := post(); again["status"] != "EXISTING" {
+		t.Fatalf("repair run: %v", again)
+	}
+	var unauthorised int
+	if err := f.db.QueryRow(`SELECT (SELECT COUNT(*) FROM chat_queued_messages WHERE authority = '' OR state <> 'queued' OR not_run_reason <> '')
+		+ (SELECT COUNT(*) FROM chat_credential_waits WHERE authority = '' OR state <> 'waiting')`).Scan(&unauthorised); err != nil || unauthorised != 0 {
+		t.Fatalf("rows left without authority after a repair run = %d (%v)", unauthorised, err)
+	}
+	if err := f.db.QueryRow(`SELECT COUNT(*) FROM chat_queued_messages`).Scan(&total); err != nil || total != 6 {
+		t.Fatalf("queued rows after the repair run = %d (%v)", total, err)
 	}
 }
