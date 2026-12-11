@@ -72,11 +72,37 @@ func memoryMCPSpec(agentSlug string) mcpSpec {
 // persistent, so a warm crew container (any prior Full run) returns true
 // even for a SkipSidecar worker — which is correct, the sink IS up. A
 // cold first-touch returns false, so the memory tool is withheld.
+//
+// A run whose own ensureSidecar already saw the sidecar healthy carries that
+// answer in ctx (AgentRunRequest.sidecarContext) and is not probed again: the
+// probe is an exec as the sidecar user and forces the queued preflight script
+// out early. The window between that check and this one is the same window
+// that already exists between this probe and the CLI start.
 func memorySinkReady(ctx context.Context, ctr provider.ContainerProvider, containerID string) bool {
 	if memoryWithheld(ctx) {
 		return false // a run without memory is not offered the memory tools
 	}
+	if sidecarSettled(ctx) {
+		return true
+	}
 	return checkSidecar(ctx, ctr, containerID) != nil
+}
+
+type sidecarSettledKey struct{}
+
+// sidecarContext carries req.sidecarHealthy to the MCP writers, which take
+// ctx but (for Claude) not the request.
+func (r AgentRunRequest) sidecarContext(ctx context.Context) context.Context {
+	if !r.sidecarHealthy {
+		return ctx
+	}
+	return context.WithValue(ctx, sidecarSettledKey{}, true)
+}
+
+// sidecarSettled reports whether this run already confirmed a healthy sidecar.
+func sidecarSettled(ctx context.Context) bool {
+	v, _ := ctx.Value(sidecarSettledKey{}).(bool)
+	return v
 }
 
 // injectMemoryMCP returns the spec list with crewship-memory appended IF

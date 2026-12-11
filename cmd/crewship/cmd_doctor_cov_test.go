@@ -499,8 +499,10 @@ func TestDoctorRunE_JSONBattery(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := doctorCmd.RunE(doctorCmd, nil); err != nil {
-		t.Fatalf("RunE: %v", err)
+	// Container runtime is rigged to FAIL: exit 1, with the whole JSON
+	// document still on stdout.
+	if err := doctorCmd.RunE(doctorCmd, nil); cli.ExitCodeFor(err) != cli.ExitGeneric {
+		t.Fatalf("RunE with a FAIL check: exit %d (%v), want %d", cli.ExitCodeFor(err), err, cli.ExitGeneric)
 	}
 
 	var payload struct {
@@ -547,6 +549,17 @@ func TestDoctorRunE_JSONBattery(t *testing.T) {
 	}
 }
 
+// Only FAIL exits non-zero: a run with WARN/INFO rows and no FAIL exits 0.
+func TestDoctorFailedErr_ExitContract(t *testing.T) {
+	if err := doctorFailedErr(0); err != nil {
+		t.Fatalf("no FAIL (WARN/INFO only): %v, want nil", err)
+	}
+	err := doctorFailedErr(2)
+	if cli.ExitCodeFor(err) != cli.ExitGeneric || !strings.Contains(err.Error(), "2 check(s) failed") {
+		t.Fatalf("two FAILs: exit %d (%v)", cli.ExitCodeFor(err), err)
+	}
+}
+
 func TestDoctorRunE_HumanOutputFooter(t *testing.T) {
 	tempDataDir(t)
 	t.Setenv("DOCKER_HOST", "unix:///nonexistent/crewship-doctor-test.sock")
@@ -569,8 +582,8 @@ func TestDoctorRunE_HumanOutputFooter(t *testing.T) {
 	_ = doctorCmd.Flags().Set("json", "false")
 
 	out := captureStdoutCovCli2(t, func() {
-		if err := doctorCmd.RunE(doctorCmd, nil); err != nil {
-			t.Errorf("RunE: %v", err)
+		if err := doctorCmd.RunE(doctorCmd, nil); cli.ExitCodeFor(err) != cli.ExitGeneric {
+			t.Errorf("RunE with a FAIL check: exit %d (%v), want %d", cli.ExitCodeFor(err), err, cli.ExitGeneric)
 		}
 	})
 	if !strings.Contains(out, "Crewship doctor") {

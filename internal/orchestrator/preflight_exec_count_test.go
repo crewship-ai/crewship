@@ -15,6 +15,7 @@ package orchestrator
 // round-trips, which is the entire regression this file exists to prevent.
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
 	"io"
@@ -139,7 +140,10 @@ func healthySidecarStdout(cfg provider.ExecConfig, _ string) string {
 }
 
 // preflightFixture builds an orchestrator wired to a countingContainer plus
-// the representative request shape the counts below are pinned against.
+// the representative request shape the counts below are pinned against. The
+// request is the one RunAgent hands preparePreflightDirs after ensureSidecar
+// settled a healthy crew sidecar (sidecarHealthy). Tests that model the
+// SkipSidecar worker, which settles nothing, clear it.
 func preflightFixture(t *testing.T) (*Orchestrator, *countingContainer, AgentRunRequest) {
 	t.Helper()
 	c := &countingContainer{stdout: healthySidecarStdout}
@@ -157,6 +161,8 @@ func preflightFixture(t *testing.T) (*Orchestrator, *countingContainer, AgentRun
 		Credentials: []Credential{
 			{ID: "c1", EnvVarName: "GH_TOKEN", PlainValue: "ghp_supersecret_value", Type: "CLI_TOKEN"},
 		},
+		sidecarActive:  true,
+		sidecarHealthy: true,
 	}
 	return o, c, req
 }
@@ -164,20 +170,17 @@ func preflightFixture(t *testing.T) (*Orchestrator, *countingContainer, AgentRun
 // preflightExecCountRepresentative is the pinned number of container execs a
 // representative warm-container agent run pays before its CLI starts:
 //
-//	1  /crew/manifest.json pre-create (as the agent, a separate exec whose
-//	   failure is only logged)
-//	1  merged preflight script, flushed when the sidecar /health READ probe
-//	   needs ordering preserved
-//	1  the sidecar /health read probe itself
-//	1  merged preflight script, flushed when the skill-folder READ probe
-//	   needs ordering preserved
-//	1  the skill-folder listing read probe
+//	1  the merged preflight script, flushed once at the bottom
 //
-// Before #1646 the same shape cost nineteen. The four merged-and-probe execs are two
-// merged writes and two reads; the reads are what remains to collapse.
-const preflightExecCountRepresentative = 5
+// Before #1646 the same shape cost nineteen, and until wave 2 it cost five:
+// the /crew/manifest.json pre-create was its own exec (now a step in the
+// script), the MCP writers re-probed the sidecar /health that ensureSidecar
+// had just settled (now answered from sidecarHealthy), and the skill prune
+// listed the fresh per-run output directory (now skipped). The two reads each
+// forced an early flush of the queued writes as well.
+const preflightExecCountRepresentative = 1
 
-func TestPreparePreflightDirs_RepresentativeRequestIssuesFiveExecs(t *testing.T) {
+func TestPreparePreflightDirs_RepresentativeRequestIssuesOneExec(t *testing.T) {
 	o, c, req := preflightFixture(t)
 
 	if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, true, false, "run-1"); err != nil {
@@ -196,6 +199,88 @@ func TestPreparePreflightDirs_RepresentativeRequestIssuesFiveExecs(t *testing.T)
 				i, e.cfg.User, e.cfg.AllowPrivileged, e.cfg.Stdin != nil, truncCmd(e.cfg.Cmd))
 		}
 	}
+	for i, e := range got {
+		cmd := strings.Join(e.cfg.Cmd, " ")
+		if e.cfg.User == "1002:1002" || strings.Contains(cmd, "9119/health") {
+			t.Errorf("exec[%d] re-probes the sidecar /health that ensureSidecar already settled "+
+				"for this run (user=%q): %q", i, e.cfg.User, truncCmd(e.cfg.Cmd))
+		}
+		if strings.Contains(cmd, skillListingMarker) {
+			t.Errorf("exec[%d] lists skill folders in the run's fresh output directory, "+
+				"which can hold nothing to prune: %q", i, truncCmd(e.cfg.Cmd))
+		}
+	}
+	var manifestInScript bool
+	for _, e := range got {
+		if strings.Contains(e.stdin, preflightStepMarker+preflightStepCrewManifest) &&
+			strings.Contains(e.stdin, crewManifestPath) {
+			manifestInScript = true
+		}
+	}
+	if !manifestInScript {
+		t.Errorf("no merged script pre-creates %s", crewManifestPath)
+	}
+	// The settled answer still advertises the memory tools.
+	if !mcpConfigMentions(got, MemoryMCPServerName) {
+		t.Errorf("the MCP config written for a settled healthy sidecar does not carry %s", MemoryMCPServerName)
+	}
+}
+
+// mcpConfigMentions reports whether any merged script carries name. The MCP
+// config rides the script base64-encoded, so both forms are searched.
+func mcpConfigMentions(execs []recordedExec, name string) bool {
+	for _, e := range execs {
+		if strings.Contains(e.stdin, name) {
+			return true
+		}
+		for _, line := range strings.Fields(e.stdin) {
+			line = strings.Trim(line, "'\"")
+			if dec, err := base64.StdEncoding.DecodeString(line); err == nil && strings.Contains(string(dec), name) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// TestPreparePreflightDirs_SkipSidecarWorkerStillProbesSidecar pins the other
+// arm of the sidecarHealthy shortcut: a SkipSidecar worker settled nothing in
+// its own run, so the MCP writers must still ask the sidecar, and a sidecar
+// that does not answer keeps the memory tools out of the MCP config.
+func TestPreparePreflightDirs_SkipSidecarWorkerStillProbesSidecar(t *testing.T) {
+	for _, tc := range []struct {
+		name       string
+		healthy    bool
+		wantMemory bool
+	}{
+		{"healthy sidecar", true, true},
+		{"sidecar down", false, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, c, req := preflightFixture(t)
+			req.SkipSidecar = true
+			req.sidecarActive = false
+			req.sidecarHealthy = false
+			if !tc.healthy {
+				c.stdout = func(provider.ExecConfig, string) string { return "" }
+			}
+			if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, true, false, "run-1"); err != nil {
+				t.Fatalf("preparePreflightDirs: %v", err)
+			}
+			probes := 0
+			for _, e := range c.snapshot() {
+				if len(e.cfg.Cmd) == 3 && strings.Contains(e.cfg.Cmd[2], "9119/health") {
+					probes++
+				}
+			}
+			if probes != 1 {
+				t.Errorf("sidecar /health probes = %d, want 1: nothing was settled in this run", probes)
+			}
+			if got := mcpConfigMentions(c.snapshot(), MemoryMCPServerName); got != tc.wantMemory {
+				t.Errorf("memory MCP advertised = %v, want %v", got, tc.wantMemory)
+			}
+		})
+	}
 }
 
 // TestPreparePreflightDirs_ExecCountDoesNotScaleWithSkills is the strongest
@@ -204,14 +289,11 @@ func TestPreparePreflightDirs_RepresentativeRequestIssuesFiveExecs(t *testing.T)
 // discovery paths each — must cost ZERO extra execs. Before #1646 it cost
 // forty.
 //
-// The comparison starts at one skill rather than zero on purpose: a
-// zero-skill run queues nothing after the prune listing, so its final flush is
-// empty and issues no exec at all. That is a real one-exec difference between
-// "has skills" and "has none", not a per-skill fan-out, and folding it into
-// this assertion would make the test read as scaling when it is not.
+// Zero skills is included: with no read probe left in the preflight, every
+// write rides the one final flush whether or not a skill is assigned.
 func TestPreparePreflightDirs_ExecCountDoesNotScaleWithSkills(t *testing.T) {
 	counts := map[int]int{}
-	for _, n := range []int{1, 4, 9} {
+	for _, n := range []int{0, 1, 4, 9} {
 		o, c, req := preflightFixture(t)
 		for i := 0; i < n; i++ {
 			req.Skills = append(req.Skills, SkillBundle{
@@ -224,11 +306,11 @@ func TestPreparePreflightDirs_ExecCountDoesNotScaleWithSkills(t *testing.T) {
 		}
 		counts[n] = len(c.snapshot())
 	}
-	if counts[1] != counts[4] || counts[1] != counts[9] {
-		t.Errorf("preflight exec count scales with assigned skills: 1 skill=%d, 4=%d, 9=%d "+
+	if counts[0] != counts[1] || counts[1] != counts[4] || counts[1] != counts[9] {
+		t.Errorf("preflight exec count scales with assigned skills: 0 skills=%d, 1=%d, 4=%d, 9=%d "+
 			"(want all equal). Per-file execs are back: every skill write must ride "+
 			"the one merged script, not five round-trips per skill.",
-			counts[1], counts[4], counts[9])
+			counts[0], counts[1], counts[4], counts[9])
 	}
 }
 
@@ -321,7 +403,8 @@ func TestPreparePreflightDirs_MergedScriptRidesStdinNotArgv(t *testing.T) {
 // TestPreparePreflightDirs_NoStepIsPrivileged pins the root boundary at zero.
 // The manifest pre-create used to run as root in the agent-owned /crew, where
 // its `>` and chmod followed any symlink the agent planted; it runs as the
-// agent now, and nothing else in the preflight needs root either.
+// agent now, as a step of the merged script, and nothing else in the
+// preflight needs root either.
 func TestPreparePreflightDirs_NoStepIsPrivileged(t *testing.T) {
 	o, c, req := preflightFixture(t)
 	if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, true, false, "run-1"); err != nil {
@@ -333,7 +416,8 @@ func TestPreparePreflightDirs_NoStepIsPrivileged(t *testing.T) {
 		if e.cfg.AllowPrivileged || provider.IsPrivilegedExecUser(e.cfg.User) {
 			t.Errorf("exec[%d] runs privileged (user=%q allow=%v): %q", i, e.cfg.User, e.cfg.AllowPrivileged, truncCmd(e.cfg.Cmd))
 		}
-		if strings.Contains(strings.Join(e.cfg.Cmd, " "), crewManifestPath) {
+		if strings.Contains(strings.Join(e.cfg.Cmd, " "), crewManifestPath) ||
+			strings.Contains(e.stdin, preflightStepMarker+preflightStepCrewManifest) {
 			manifest++
 			if e.cfg.User != "1001:1001" {
 				t.Errorf("manifest pre-create runs as %q, want the agent 1001:1001", e.cfg.User)
@@ -341,7 +425,7 @@ func TestPreparePreflightDirs_NoStepIsPrivileged(t *testing.T) {
 		}
 	}
 	if manifest != 1 {
-		t.Errorf("manifest pre-create execs = %d, want 1", manifest)
+		t.Errorf("execs carrying the manifest pre-create = %d, want 1", manifest)
 	}
 }
 
@@ -447,13 +531,64 @@ func TestPreparePreflightDirs_FailingStepIsNamed(t *testing.T) {
 	}
 }
 
+// TestPreparePreflightDirs_ManifestOnlyFailureStaysAtDebug: the manifest
+// pre-create used to be its own exec and logged a failure at Debug. Riding the
+// merged script must not turn that into a run-level warning on every run of a
+// host where uid 1001 cannot write /crew. A real failure next to it still warns.
+func TestPreparePreflightDirs_ManifestOnlyFailureStaysAtDebug(t *testing.T) {
+	cases := []struct {
+		name     string
+		failed   []string
+		wantWarn bool
+	}{
+		{"manifest alone", []string{preflightStepCrewManifest}, false},
+		{"manifest and agent dirs", []string{preflightStepCrewManifest, preflightStepAgentDirs}, true},
+		{"agent dirs alone", []string{preflightStepAgentDirs}, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			o, c, req := preflightFixture(t)
+			var buf bytes.Buffer
+			o.logger = slog.New(slog.NewTextHandler(&buf, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			c.stdout = func(cfg provider.ExecConfig, stdin string) string {
+				if stdin != "" {
+					return preflightFailMarker + strings.Join(tc.failed, " ") + "\n"
+				}
+				return ""
+			}
+			c.exitFor = func(cfg provider.ExecConfig) int {
+				if cfg.Stdin != nil {
+					return 1
+				}
+				return 0
+			}
+			req.Credentials = nil
+			if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, false, false, "run-1"); err != nil {
+				t.Fatalf("preparePreflightDirs: %v", err)
+			}
+			logs := buf.String()
+			gotWarn := strings.Contains(logs, "level=WARN") && strings.Contains(logs, "preflight steps failed")
+			if gotWarn != tc.wantWarn {
+				t.Fatalf("warned=%v, want %v; logs:\n%s", gotWarn, tc.wantWarn, logs)
+			}
+			if !tc.wantWarn && !strings.Contains(logs, "manifest pre-create skipped") {
+				t.Fatalf("manifest-only failure not logged at Debug; logs:\n%s", logs)
+			}
+		})
+	}
+}
+
 // TestPreparePreflightDirs_ReadProbeSeesEarlierWrites pins the ordering
 // invariant that makes deferring writes safe at all: a read probe dispatched
 // through the batch must be preceded by a flush of everything queued before
 // it, so it can never observe a container state the sequential form would not
 // have produced.
+//
+// The SkipSidecar worker is the shape that still has a read probe: it settled
+// no sidecar in its own run, so the MCP writer asks /health.
 func TestPreparePreflightDirs_ReadProbeSeesEarlierWrites(t *testing.T) {
 	o, c, req := preflightFixture(t)
+	req.SkipSidecar, req.sidecarActive, req.sidecarHealthy = true, false, false
 	if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, true, false, "run-1"); err != nil {
 		t.Fatalf("preparePreflightDirs: %v", err)
 	}
@@ -490,7 +625,8 @@ func TestPreparePreflightDirs_ReadProbeSeesEarlierWrites(t *testing.T) {
 // nothing at all.
 // Both adapter shapes are exercised because WHICH flush carries the credential
 // step depends on whether the adapter's setup path contains a read probe. With
-// the Claude adapter the sidecar-health probe forces an early flush; with an
+// the Claude adapter on a SkipSidecar worker the sidecar-health probe forces
+// an early flush; with an
 // adapter that has neither an MCP writer nor prompt files there is no probe at
 // all and the credential step rides the final flush at the bottom of
 // preparePreflightDirs. Only the second shape catches a release taken one line
@@ -500,6 +636,7 @@ func TestPreparePreflightDirs_SecretsLockSpansTheFlush(t *testing.T) {
 		t.Run(adapter, func(t *testing.T) {
 			o, c, req := preflightFixture(t)
 			req.CLIAdapter = adapter
+			req.SkipSidecar, req.sidecarActive, req.sidecarHealthy = true, false, false
 			lk := o.agentSecretsLock(req.ContainerID, req.AgentSlug, req.RunID)
 
 			var checked, heldDuringCredentialFlush bool
@@ -541,23 +678,29 @@ func TestPreparePreflightDirs_SecretsLockSpansTheFlush(t *testing.T) {
 	}
 }
 
-// TestPreparePreflightDirs_OrphanSkillRemovalRidesTheMergedScript closes the
+// TestWriteAgentSkills_OrphanSkillRemovalRidesTheMergedScript closes the
 // other half of the skill-prune collapse: the listing is a read and keeps its
-// own exec, but the rm that follows is a write and must not.
-func TestPreparePreflightDirs_OrphanSkillRemovalRidesTheMergedScript(t *testing.T) {
-	o, c, req := preflightFixture(t)
+// own exec, but the rm that follows is a write and must not. RunAgent's
+// preflight no longer prunes (its run directory is fresh), so this drives
+// writeAgentSkills on a batch the way a caller with a persistent directory
+// would.
+func TestWriteAgentSkills_OrphanSkillRemovalRidesTheMergedScript(t *testing.T) {
+	c := &countingContainer{}
 	c.stdout = func(cfg provider.ExecConfig, stdin string) string {
-		if out := healthySidecarStdout(cfg, stdin); out != "" {
-			return out
-		}
 		if len(cfg.Cmd) == 3 && strings.Contains(cfg.Cmd[2], "ls -1 ") {
 			return skillListingMarker + ".claude/skills\nstale-one\nstale-two\n" +
 				skillListingMarker + ".cursor/rules\nstale-three.mdc\n"
 		}
 		return ""
 	}
-	if _, _, err := o.preparePreflightDirs(context.Background(), req, nil, true, false, "run-1"); err != nil {
-		t.Fatalf("preparePreflightDirs: %v", err)
+	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
+	batch := newPreflightBatch(c, "container-123", "1001:1001", logger)
+	skills := []SkillBundle{{Slug: "keep-me", Content: "# keep"}}
+	if err := writeAgentSkills(context.Background(), batch, "container-123", "/crew/scout", skills, logger); err != nil {
+		t.Fatalf("writeAgentSkills: %v", err)
+	}
+	if err := batch.Flush(context.Background()); err != nil {
+		t.Fatalf("Flush: %v", err)
 	}
 
 	var inScript bool
@@ -573,6 +716,23 @@ func TestPreparePreflightDirs_OrphanSkillRemovalRidesTheMergedScript(t *testing.
 	}
 	if !inScript {
 		t.Error("the orphan removal never reached the merged script — the prune was lost, not moved")
+	}
+}
+
+// TestWriteAgentSkills_FreshDirSkipsPruneListing pins that a directory the
+// caller just created (RunAgent's per-run output directory) is not listed for
+// orphans: there can be none, and the listing is an exec plus a forced flush.
+func TestWriteAgentSkills_FreshDirSkipsPruneListing(t *testing.T) {
+	c := &countingContainer{}
+	ctx := withFreshSkillDir(context.Background())
+	skills := []SkillBundle{{Slug: "keep-me", Content: "# keep"}}
+	if err := writeAgentSkills(ctx, c, "container-123", "/output/scout/runs/run-1", skills, nil); err != nil {
+		t.Fatalf("writeAgentSkills: %v", err)
+	}
+	for i, e := range c.snapshot() {
+		if strings.Contains(strings.Join(e.cfg.Cmd, " "), skillListingMarker) {
+			t.Errorf("exec[%d] lists skill folders in a fresh directory: %q", i, truncCmd(e.cfg.Cmd))
+		}
 	}
 }
 

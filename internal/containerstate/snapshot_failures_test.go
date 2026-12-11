@@ -6,6 +6,7 @@ import (
 	"io"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -83,5 +84,30 @@ func TestProbeReadFailureClosesStream(t *testing.T) {
 	}
 	if !stream.closed {
 		t.Fatal("broken probe stream leaked")
+	}
+}
+
+type hangingStreamContainer struct{ *stubContainer }
+
+func (hangingStreamContainer) Exec(context.Context, provider.ExecConfig) (*provider.ExecResult, error) {
+	r, _ := io.Pipe() // an attached stream nobody ends, not even ctx
+	return &provider.ExecResult{Reader: r}, nil
+}
+
+func TestCaptureDeadlineEndsAttachedStream(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 50*time.Millisecond)
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := Capture(ctx, hangingStreamContainer{&stubContainer{}}, "container")
+		done <- err
+	}()
+	select {
+	case err := <-done:
+		if err == nil {
+			t.Fatal("a capture that read nothing succeeded")
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("the deadline did not end a hung probe")
 	}
 }

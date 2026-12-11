@@ -23,6 +23,18 @@ func (p *Provider) reserveCrewTeardown(ctx context.Context, crewID string) (func
 	}
 	release, ok := p.runtimeUseGate(crewID).TryExclusive()
 	if !ok {
+		// Only optional work may be in the way, such as the package inventory
+		// after a chat reply. An explicit teardown does not wait for it to
+		// complete.
+		p.runtimeIdleMu.RLock()
+		stop := p.stopOptionalUses
+		p.runtimeIdleMu.RUnlock()
+		if stop != nil {
+			stop(ctx, crewID)
+			release, ok = p.runtimeUseGate(crewID).TryExclusive()
+		}
+	}
+	if !ok {
 		return nil, fmt.Errorf("%w: crew %s has active runtime work", provider.ErrRuntimeOccupied, crewID)
 	}
 	lock := p.lockForCrew(crewID)

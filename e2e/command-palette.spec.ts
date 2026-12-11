@@ -23,6 +23,11 @@ const TIMEOUT = 20_000
 // on whichever the API lists first — which on a dev box is quite possibly the
 // empty one. Pin the first workspace that actually has agents, or say plainly
 // that there is nothing here to test rather than passing vacuously.
+//
+// Fixtures take the id from here, not from localStorage: the app moves this
+// legacy key to one bound to the account and removes it, and a fixture that
+// read it after that asked for workspace "null".
+let workspaceId = ""
 test.beforeEach(async ({ page }) => {
   await page.goto("/")
   const wsId = await page.evaluate(async () => {
@@ -36,6 +41,7 @@ test.beforeEach(async ({ page }) => {
     return null
   })
   expect(wsId, "no workspace on this instance has any agents — seed one first").not.toBeNull()
+  workspaceId = wsId!
   await page.evaluate((id) => window.localStorage.setItem("crewship.workspaceId", id as string), wsId)
 })
 
@@ -158,8 +164,7 @@ test.describe("⌘K — every row opens the thing it names", () => {
   test("a project filters the board to that project", async ({ page }) => {
     // Own this fixture: selecting a workspace with agents does not guarantee
     // that it has projects, and a missing row must not turn coverage into skip.
-    const fixture = await page.evaluate(async () => {
-      const workspace = window.localStorage.getItem("crewship.workspaceId")
+    const fixture = await page.evaluate(async (workspace) => {
       // eslint-disable-next-line no-restricted-syntax -- Browser-evaluated fixtures cannot capture the app apiFetch import.
       const response = await fetch(`/api/v1/projects?workspace_id=${workspace}`, {
         method: "POST",
@@ -169,7 +174,7 @@ test.describe("⌘K — every row opens the thing it names", () => {
       if (!response.ok) throw new Error(`project fixture failed: ${response.status}`)
       const project = await response.json() as { id: string; name: string }
       return { ...project, workspace }
-    })
+    }, workspaceId)
     try {
       await openPalette(page)
       const row = page.locator(`[cmdk-item][data-href="/issues?project=${fixture.id}"]`)
@@ -193,8 +198,7 @@ test.describe("⌘K — every row opens the thing it names", () => {
     // The page is owned by the first crew so the row also carries a crew
     // name on the right; the producer is a script reference, which needs no
     // routine to exist.
-    const fixture = await page.evaluate(async () => {
-      const workspace = window.localStorage.getItem("crewship.workspaceId")
+    const fixture = await page.evaluate(async (workspace) => {
       // eslint-disable-next-line no-restricted-syntax -- Browser-evaluated fixtures cannot capture the app apiFetch import.
       const crews = await (await fetch(`/api/v1/crews?workspace_id=${workspace}`)).json() as Array<{ slug: string }>
       if (!Array.isArray(crews) || crews.length === 0) throw new Error("page fixture needs a crew to own it")
@@ -223,7 +227,7 @@ test.describe("⌘K — every row opens the thing it names", () => {
       const created = await response.json() as { id?: string }
       if (!created.id) throw new Error("page fixture answered without an id")
       return { slug, name, workspace, id: created.id }
-    })
+    }, workspaceId)
     // Saved work opens in Artifacts in every build; Pages is never a
     // destination (owner, 8 Nov 2026; #5132). The row links the slug, and the
     // library moves to the item's immutable ID address once it resolves.

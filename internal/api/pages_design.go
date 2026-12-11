@@ -436,11 +436,6 @@ func (h *PageHandler) CreateDesign(w http.ResponseWriter, r *http.Request) {
 		}
 		r = ensureDesignAdminAuditRequest(r, true)
 	}
-	result, err := design.Run(r.Context(), design.Request{State: initial})
-	if err != nil {
-		designError(w, err)
-		return
-	}
 	k := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context()), PageID: generateCUID()}
 	raw, _ := json.Marshal(spec)
 	staged := false
@@ -472,6 +467,17 @@ func (h *PageHandler) CreateDesign(w http.ResponseWriter, r *http.Request) {
 			}
 		}
 		return user.ID, nil
+	}
+	// Someone who may not create a Design must not occupy an engine process.
+	// Nothing is kept from this check; the store repeats it with the write.
+	if err := h.designCreatePrecheck(r, currentCreateAuthority); err != nil {
+		designError(w, err)
+		return
+	}
+	result, err := designRun(r.Context(), design.Request{State: initial})
+	if err != nil {
+		designError(w, err)
+		return
 	}
 	auth := func(ctx context.Context, tx *sql.Tx) (string, error) {
 		if _, err := currentCreateAuthority(ctx, tx); err != nil {
@@ -521,6 +527,19 @@ func (h *PageHandler) CreateDesign(w http.ResponseWriter, r *http.Request) {
 	notifyDesignAdminAudit(r)
 	writeJSON(w, 201, designCreateResponse{PageID: k.PageID, Slug: p.Slug, Version: receipt.Version})
 }
+
+// designCreatePrecheck runs authorize in a transaction that is always rolled
+// back, together with the administrator receipt it may have recorded.
+func (h *PageHandler) designCreatePrecheck(r *http.Request, authorize artifacts.VersionAuthorize) error {
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	defer designAdminAuditCheckpoint(r)()
+	_, err = authorize(r.Context(), tx)
+	return err
+}
 func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 	k, r, ok := h.designKey(w, r)
 	if !ok {
@@ -538,17 +557,19 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 	displayName := ""
 	authorityRevision := ""
 	var origin *designOriginResponse
-	var selected int64
+	var requested int64
 	if value := r.URL.Query().Get("version"); value != "" {
 		var e error
-		selected, e = strconv.ParseInt(value, 10, 64)
-		if e != nil || selected < 1 {
+		requested, e = strconv.ParseInt(value, 10, 64)
+		if e != nil || requested < 1 {
 			designError(w, artifacts.ErrVersionInvalid)
 			return
 		}
 	}
-	err := h.designTx(r, k, false, func(ctx context.Context, tx *sql.Tx, a string) error {
-		actor = a
+	readAuth := func() artifacts.VersionAuthorize { return h.designAuthority(r, k, false) }
+	err := h.designWorkTx(r, k, readAuth, func(ctx context.Context, tx *sql.Tx, a string, work *designWork) error {
+		actor, origin = a, nil
+		selected := requested
 		var epochErr error
 		authorityRevision, epochErr = designAuthorityRevision(ctx, tx, k.WorkspaceID)
 		if epochErr != nil {
@@ -595,9 +616,10 @@ func (h *PageHandler) GetDesign(w http.ResponseWriter, r *http.Request) {
 				origin = &designOriginResponse{ChatID: chat.String, AgentID: agent.String}
 			}
 		}
-		var err error
-		result, err = design.Run(ctx, design.Request{State: state})
-		return err
+		return work.need(ctx, tx, k, string(state), func(ctx context.Context) (err error) {
+			result, err = designRun(ctx, design.Request{State: state})
+			return err
+		})
 	})
 	if err != nil {
 		designError(w, err)
@@ -613,9 +635,15 @@ func designSharedState(ctx context.Context, tx *sql.Tx, k artifacts.VersionKey) 
 	err := tx.QueryRowContext(ctx, `SELECT b.content FROM artifact_version_heads h JOIN artifact_versions v ON v.workspace_id=h.workspace_id AND v.page_id=h.page_id AND v.version=h.shared_version JOIN artifact_version_blobs b ON b.workspace_id=v.workspace_id AND b.page_id=v.page_id AND b.hash=json_extract(v.manifest_json,'$.files."design.yjs".hash') WHERE h.workspace_id=? AND h.page_id=? AND h.shared_version>0`, k.WorkspaceID, k.PageID).Scan(&state)
 	return state, err
 }
+
+// designApplyLocked merges one live edit. The caller holds the room lock, which
+// orders the edits and broadcasts of this process; a change from elsewhere
+// during the engine run makes the edit run again on the new state.
 func (h *PageHandler) designApplyLocked(r *http.Request, k artifacts.VersionKey, input design.Request) (design.Result, error) {
+	r = ensureDesignAdminAuditRequest(r, true)
 	var result design.Result
-	err := h.designTx(r, k, true, func(ctx context.Context, tx *sql.Tx, actor string) error {
+	editAuth := func() artifacts.VersionAuthorize { return h.designAuthority(r, k, true) }
+	err := h.designWorkTx(r, k, editAuth, func(ctx context.Context, tx *sql.Tx, actor string, work *designWork) error {
 		if err := artifacts.CheckStorageHeadroom(ctx, tx, 4<<20); err != nil {
 			return err
 		}
@@ -623,15 +651,16 @@ func (h *PageHandler) designApplyLocked(r *http.Request, k artifacts.VersionKey,
 		if e := tx.QueryRowContext(ctx, `SELECT state FROM artifact_design_documents WHERE workspace_id=? AND page_id=?`, k.WorkspaceID, k.PageID).Scan(&input.State); e != nil {
 			return e
 		}
-		var e error
-		result, e = design.Run(ctx, input)
-		if e != nil {
+		if e := work.need(ctx, tx, k, string(input.State), func(ctx context.Context) (err error) {
+			result, err = designRun(ctx, input)
+			return err
+		}); e != nil {
 			return e
 		}
 		if bytes.Equal(input.State, result.State) {
 			return nil
 		}
-		_, e = tx.ExecContext(ctx, `UPDATE artifact_design_documents SET state=?,revision=revision+1,updated_by=?,updated_at=? WHERE workspace_id=? AND page_id=?`, result.State, actor, tsformat.Format(time.Now()), k.WorkspaceID, k.PageID)
+		_, e := tx.ExecContext(ctx, `UPDATE artifact_design_documents SET state=?,revision=revision+1,updated_by=?,updated_at=? WHERE workspace_id=? AND page_id=?`, result.State, actor, tsformat.Format(time.Now()), k.WorkspaceID, k.PageID)
 		return e
 	})
 	return result, err
@@ -774,7 +803,7 @@ func (h *PageHandler) designVersionedMutationLocked(r *http.Request, k artifacts
 		return design.Result{}, artifacts.VersionReceipt{}, err
 	}
 	input.State = state
-	result, err := design.Run(r.Context(), input)
+	result, err := designRun(r.Context(), input)
 	if err != nil {
 		return result, artifacts.VersionReceipt{}, err
 	}

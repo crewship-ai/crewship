@@ -1067,6 +1067,14 @@ var startCmd = &cobra.Command{
 				// they approved something that never ran. wpStore is
 				// created just above, so the ordering here is load-bearing.
 				runStore.SetWaitpointCanceller(wpStore)
+				// /runs reads a routine's status from the journal alone, so
+				// a run settled by writing pipeline_runs only (interrupted
+				// at boot or on a failed resume, cancelled while resuming)
+				// needs its pipeline.run.* terminal written too, or it shows
+				// RUNNING there forever.
+				if em := srv.APIRouter().PipelinesHandler.Emitter(); em != nil {
+					runStore.SetJournal(em)
+				}
 				srv.APIRouter().PipelinesHandler.SetRunStore(runStore)
 				logger.Info("pipeline_runs store wired (persistent per-run state; v83)")
 
@@ -1245,6 +1253,17 @@ var startCmd = &cobra.Command{
 			// escape hatch if resumed agent steps re-burning tokens
 			// after a crash loop is worse than losing the runs.
 			if runStore != nil {
+				// Before the resume scan: repair runs a previous lifetime
+				// settled in pipeline_runs without the journal terminal
+				// /runs reads (older versions, or an entry lost at
+				// shutdown). Nothing has started a run yet, so every row it
+				// can see is from that lifetime; runs this boot settles are
+				// journalled by the RunStore hooks instead.
+				if n, err := runStore.ReconcileJournalTerminals(ctx, pipelineBootCutoff); err != nil {
+					logger.Warn("pipeline journal terminal reconcile failed", "error", err)
+				} else if n > 0 {
+					logger.Info("pipeline runs given a missing journal terminal", "count", n)
+				}
 				ph := srv.APIRouter().PipelinesHandler
 				if pipelineResumeEnabled() && ph.Runner() != nil {
 					// Full wiring via the shared factory — a resumed run

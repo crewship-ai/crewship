@@ -5,6 +5,8 @@ import { ARTIFACT_CREW_NOT_ALLOWED, SEND_REFUSED, SEND_REFUSED_BUSY, SHEET_CONSE
 import { useArtifactProjectAvailability } from "@/hooks/use-artifact-project-availability"
 
 import Link from "next/link"
+import dynamic from "next/dynamic"
+import { Spinner } from "@/components/ui/spinner"
 import { useAttachmentScope } from "@/hooks/use-attachment-scope"
 import { ChatSessionSource } from "./chat-session-source"
 import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from "react"
@@ -66,7 +68,7 @@ import { useChatE2Cards } from "@/hooks/use-chat-e2-cards"
 import { useIssuePeople } from "@/hooks/use-issue-people"
 import { useWorkspaceAgentDirectory } from "@/hooks/use-workspace-agent-directory"
 import type { DecisionRef, ProposalRef } from "@/lib/chat-e2-cards"
-import { ChatIssuePanel, type PanelTarget } from "./chat-issue-panel"
+import type { PanelTarget } from "./chat-issue-panel"
 import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
 import { PinToTopSpacer } from "./pin-to-top-spacer"
 import { RightPanel } from "./right-panel"
@@ -159,6 +161,14 @@ import { V5PlanCard, latestMemoryProposalPartId, sessionAttention, useRememberSt
 import { isPlanPart, planFromPart } from "./v5/cards/plan-model"
 import { useDocumentChatResults } from "@/hooks/use-document-chat-results"
 import type { V5PanelDocument } from "./v5/panel/types"
+
+// The issue detail (the issue editor, lowlight with every highlight.js
+// grammar) renders only once an issue card is opened: load it then, not with
+// the chat page. The placeholder fills the panel so the Sheet does not jump.
+const ChatIssuePanel = dynamic(() => import("./chat-issue-panel").then((module) => module.ChatIssuePanel), {
+  ssr: false,
+  loading: () => <div className="flex h-full min-h-0 flex-1 items-center justify-center" role="status"><Spinner className="size-5" /><span className="sr-only">Loading issue</span></div>,
+})
 
 const NOT_CONNECTED_KEPT = "Not connected — your message is still here. Try again when chat reconnects."
 const NOT_CONNECTED_QUEUE = "Not connected — the queue is unchanged. Try again when chat reconnects."

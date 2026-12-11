@@ -14,7 +14,8 @@ with `CREWSHIP_MOORING_ENABLED=true`; the command session also needs
 or `CREWSHIP_MOORING_ENABLED` the routes are not registered and return `404`.
 With Mooring on but `CREWSHIP_MOORING_COMMANDS_ENABLED` off, the command
 session is still registered and returns `503` "native command editing is
-disabled".
+disabled". Published releases do not include the Mooring runtime, and a release
+server does not start with `CREWSHIP_MOORING_ENABLED=true`.
 </Note>
 
 Each Mooring document is a private [artifact](/api-reference/artifacts) owned by

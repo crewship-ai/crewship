@@ -30,7 +30,8 @@ import (
 
 // checkResult is one row in the doctor output. status is one of
 // "PASS" / "WARN" / "FAIL" / "INFO"; detail is the human-readable
-// explanation. INFO is treated like PASS for exit-code purposes but
+// explanation. INFO is treated like PASS for exit-code purposes (only
+// FAIL exits non-zero, see doctorFailedErr) but
 // rendered in a neutral colour — it surfaces purely informational
 // findings (e.g. "update check failed, harmless") that should not be
 // confused with a real warning the operator must act on.
@@ -95,7 +96,11 @@ With --json, emits a structured object instead of the colored table:
 
 The status enum is PASS / WARN / FAIL / INFO, identical to the human
 table. CI gates can branch on the top-level "failed" / "warned"
-counters or filter the per-check array.`,
+counters or filter the per-check array.
+
+Exit codes: 0 when no check FAILs (WARN and INFO do not change it), 1 when
+one or more checks FAIL. Every check still runs, and in JSON mode the full
+document is written to stdout before the command exits 1.`,
 	RunE: func(cmd *cobra.Command, args []string) error {
 		fixMode, _ := cmd.Flags().GetBool("fix")
 		// Doctor's machine output is a bespoke JSON document (checks +
@@ -209,8 +214,12 @@ counters or filter the per-check array.`,
 		if jsonOut {
 			// JSON mode: emit a single object on stdout, no human
 			// header/footer/per-check lines. The structure matches
-			// the contract documented in the command's Long.
-			return emitDoctorJSON(cmd.OutOrStdout(), results, failed, warned)
+			// the contract documented in the command's Long. The exit
+			// code follows only once the whole document is on stdout.
+			if err := emitDoctorJSON(cmd.OutOrStdout(), results, failed, warned); err != nil {
+				return err
+			}
+			return doctorFailedErr(failed)
 		}
 
 		for _, r := range results {
@@ -241,8 +250,17 @@ counters or filter the per-check array.`,
 			fmt.Printf("  %sCLI walkthrough:%s  https://docs.crewship.ai/guides/onboarding\n", cli.Dim, cli.Reset)
 		}
 		fmt.Println()
-		return nil
+		return doctorFailedErr(failed)
 	},
+}
+
+// doctorFailedErr is doctor's exit-code contract: exit 1 (ExitGeneric) when
+// any check FAILs, 0 otherwise. WARN and INFO never fail the command.
+func doctorFailedErr(failed int) error {
+	if failed == 0 {
+		return nil
+	}
+	return cli.WithExitCode(fmt.Errorf("doctor: %d check(s) failed", failed), cli.ExitGeneric)
 }
 
 // preflightInstalled is the indirection that lets tests stub the

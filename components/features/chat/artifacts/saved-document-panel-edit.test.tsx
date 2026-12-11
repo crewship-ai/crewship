@@ -6,10 +6,10 @@ import { SavedDocumentPanel, type SavedDocumentPanelProps } from "./saved-docume
 
 // Chat → result card → this panel → edit in place → the saved view re-reads.
 const events = vi.hoisted(() => new Map<string, () => void>())
-const editor = vi.hoisted(() => ({ dirty: false, mounts: 0 }))
+const editor = vi.hoisted(() => ({ dirty: false, mounts: 0, loads: 0 }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }))
 vi.mock("@/hooks/use-realtime", () => ({ useRealtimeEventSafe: (event: string, callback: () => void) => events.set(event, callback) }))
-vi.mock("@/components/features/pages/page-document", () => ({
+vi.mock("@/components/features/pages/page-document", () => (editor.loads++, {
   PageDocument: (p: { workspaceId: string; slug: string; pageId: string; name?: string; onDirtyChange?: (dirty: boolean) => void }) => {
     useEffect(() => { editor.mounts++ }, [])
     useEffect(() => { p.onDirtyChange?.(editor.dirty) })
@@ -28,11 +28,22 @@ beforeEach(() => {
     : { id: "page1", name: "Launch plan", has_document: true }))
 })
 afterEach(cleanup)
+// The editor is loaded on demand (next/dynamic): Edit here, then wait for it to mount.
+async function edit() {
+  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  return screen.findByTestId("page-document")
+}
 
+// First in the file: the editor module is imported once per file, and only on Edit here.
 it("edits the saved document in place, by its stable Page identity", async () => {
   render(<SavedDocumentPanel {...props()} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
-  const doc = screen.getByTestId("page-document")
+  await screen.findByRole("button", { name: "Edit here" })
+  expect(editor.loads).toBe(0)
+  fireEvent.click(screen.getByRole("button", { name: "Edit here" }))
+  // While the chunk loads, a live region says so in text (an aria-label on a status is often not read).
+  expect(screen.getByText("Loading editor").closest("[role=status]")).not.toBeNull()
+  const doc = await screen.findByTestId("page-document")
+  expect(editor.loads).toBe(1)
   expect(doc).toHaveAttribute("data-workspace", "ws1")
   expect(doc).toHaveAttribute("data-slug", "@page1")
   expect(doc).toHaveAttribute("data-page", "page1")
@@ -41,7 +52,7 @@ it("edits the saved document in place, by its stable Page identity", async () =>
 })
 it("keeps the editor mounted while its own saves announce page updates", async () => {
   render(<SavedDocumentPanel {...props()} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   const reads = vi.mocked(apiFetch).mock.calls.length
   act(() => events.get("page.updated")?.())
   act(() => events.get("page.updated")?.())
@@ -51,7 +62,7 @@ it("keeps the editor mounted while its own saves announce page updates", async (
 })
 it("Done re-reads the saved document and shows the edit", async () => {
   render(<SavedDocumentPanel {...props()} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   body = "Edited in chat"
   fireEvent.click(screen.getByRole("button", { name: "Done editing" }))
   expect(await screen.findByText("Edited in chat")).toBeInTheDocument()
@@ -61,7 +72,7 @@ it("asks before closing while edits are unsent", async () => {
   editor.dirty = true
   const p = props()
   render(<SavedDocumentPanel {...p} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   await screen.findByText("Edits not saved yet")
   fireEvent.click(screen.getByRole("button", { name: "Close document preview" }))
   expect(p.onClose).not.toHaveBeenCalled()
@@ -78,7 +89,7 @@ it("asks on Escape too, and Escape in the question keeps editing", async () => {
   editor.dirty = true
   const p = props()
   render(<SavedDocumentPanel {...p} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   await screen.findByText("Edits not saved yet")
   fireEvent.keyDown(screen.getByTestId("page-document"), { key: "Escape" })
   const ask = screen.getByRole("alertdialog", { name: "Close with unsent edits?" })
@@ -90,7 +101,7 @@ it("asks on Escape too, and Escape in the question keeps editing", async () => {
 it("never locks Done: with edits that cannot drain it asks, then leaves editing", async () => {
   editor.dirty = true
   render(<SavedDocumentPanel {...props()} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   await screen.findByText("Edits not saved yet")
   const done = screen.getByRole("button", { name: "Done editing" })
   expect(done).toBeEnabled()
@@ -102,7 +113,7 @@ it("never locks Done: with edits that cannot drain it asks, then leaves editing"
 it("does not reopen the editor when an earlier identity returns", async () => {
   const p = props()
   const view = render(<SavedDocumentPanel {...p} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   view.rerender(<SavedDocumentPanel {...p} enabled={false} />)
   view.rerender(<SavedDocumentPanel {...p} />)
   await screen.findByRole("button", { name: "Edit here" })
@@ -111,14 +122,14 @@ it("does not reopen the editor when an earlier identity returns", async () => {
 it("closes at once when nothing is unsent", async () => {
   const p = props()
   render(<SavedDocumentPanel {...p} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   fireEvent.click(screen.getByRole("button", { name: "Close document preview" }))
   expect(p.onClose).toHaveBeenCalledTimes(1)
 })
 it.each(["human", "workspace", "chat", "activation", "disabled"])("removes the editor immediately when %s changes", async kind => {
   const p = props()
   const view = render(<SavedDocumentPanel {...p} />)
-  fireEvent.click(await screen.findByRole("button", { name: "Edit here" }))
+  await edit()
   vi.mocked(apiFetch).mockReturnValue(new Promise(() => {}))
   const next = { ...p }
   if (kind === "human") next.currentUserId = "human2"

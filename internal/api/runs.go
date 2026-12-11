@@ -120,9 +120,10 @@ type runResponse struct {
 }
 
 type runListResponse struct {
-	Data       []runResponse `json:"data"`
-	Stats      runStats      `json:"stats"`
-	Pagination pagination    `json:"pagination"`
+	Data []runResponse `json:"data"`
+	// Stats and Pagination are always set, except for ?view=running_agents.
+	Stats      *runStats   `json:"stats,omitempty"`
+	Pagination *pagination `json:"pagination,omitempty"`
 }
 
 type runStats struct {
@@ -181,6 +182,9 @@ func (h *RunHandler) Get(w http.ResponseWriter, r *http.Request) {
 // Reads exclusively from journal_entries (grouped by trace_id) — agent_runs
 // is being phased out (Phase J of unified-journal). Response shape is
 // preserved 1:1 so frontend consumers don't see a contract change.
+//
+// ?view=running_agents answers the live surfaces that poll (toolbar bell,
+// dashboard): running agent runs only, without stats and pagination.
 func (h *RunHandler) List(w http.ResponseWriter, r *http.Request) {
 	workspaceID := WorkspaceIDFromContext(r.Context())
 	if workspaceID == "" {
@@ -189,6 +193,11 @@ func (h *RunHandler) List(w http.ResponseWriter, r *http.Request) {
 		// every other read handler in this package and to avoid leaking
 		// internal failure modes.
 		replyError(w, http.StatusUnauthorized, "workspace required")
+		return
+	}
+
+	if view := r.URL.Query().Get("view"); view != "" {
+		h.listView(w, r, workspaceID, view)
 		return
 	}
 
@@ -252,14 +261,36 @@ func (h *RunHandler) List(w http.ResponseWriter, r *http.Request) {
 
 	writeCostAwareJSON(w, r, http.StatusOK, runListResponse{
 		Data:  runs,
-		Stats: runStats{Running: stats.Running, Today: stats.Today, Failed: stats.FailedToday},
-		Pagination: pagination{
+		Stats: &runStats{Running: stats.Running, Today: stats.Today, Failed: stats.FailedToday},
+		Pagination: &pagination{
 			Page:       page,
 			Limit:      limit,
 			Total:      total,
 			TotalPages: int(math.Ceil(float64(total) / float64(limit))),
 		},
 	})
+}
+
+// listView serves GET /api/v1/runs?view=running_agents. The view has a fixed
+// filter, so a list filter beside it is refused instead of silently ignored.
+func (h *RunHandler) listView(w http.ResponseWriter, r *http.Request, workspaceID, view string) {
+	if view != "running_agents" {
+		replyError(w, http.StatusBadRequest, "view must be: running_agents")
+		return
+	}
+	for _, name := range []string{"status", "agent_id", "mission_id", "trigger", "tag", "page"} {
+		if r.URL.Query().Get(name) != "" {
+			replyError(w, http.StatusBadRequest, "view=running_agents cannot be combined with "+name)
+			return
+		}
+	}
+	limit, _ := parsePagination(r, 50, 100)
+	running, err := journal.ListRunningAgentRuns(r.Context(), h.db, workspaceID, limit)
+	if err != nil {
+		replyInternalError(w, h.logger, "list running agent runs", err)
+		return
+	}
+	writeCostAwareJSON(w, r, http.StatusOK, runListResponse{Data: h.enrichRuns(r.Context(), workspaceID, running)})
 }
 
 // journalCategory aliases the journal breakdown bucket so the API response

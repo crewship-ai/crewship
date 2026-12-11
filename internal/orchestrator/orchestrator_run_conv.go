@@ -83,6 +83,10 @@ type compactionStats struct {
 	Summarized bool
 	// SummaryBytes is the size of the rendered summary body (0 when not summarized).
 	SummaryBytes int
+	// SummarizeCalled is true when the summarizer was asked, whatever it
+	// answered; SummarizeTime is how long the turn waited for it.
+	SummarizeCalled bool
+	SummarizeTime   time.Duration
 	// HistoryMessages is how many messages the verbatim recent window holds.
 	HistoryMessages int
 	// HistoryChars is the size of the whole rendered history block.
@@ -154,7 +158,10 @@ func (o *Orchestrator) buildConversationContextWithStats(ctx context.Context, se
 		summaryBudget := charBudget * conversationSummaryBudgetPct / 100
 		if summaryBudget >= minConversationSummaryChars {
 			recent2, overflow2 := selectRecentMessages(messages, charBudget-summaryBudget)
-			if s := o.summarizeOverflow(ctx, overflow2, summaryBudget); s != "" {
+			started := time.Now()
+			s := o.summarizeOverflow(ctx, overflow2, summaryBudget)
+			stats.SummarizeCalled, stats.SummarizeTime = len(overflow2) > 0, time.Since(started)
+			if s != "" {
 				summaryBlock = s
 				selected = recent2
 				stats.OverflowMessages = len(overflow2)
@@ -436,6 +443,16 @@ func (o *Orchestrator) emitCompactionEvent(ctx context.Context, req AgentRunRequ
 		summary = fmt.Sprintf("dropped %d older message(s) by truncation (no summarizer available)",
 			stats.OverflowMessages)
 	}
+	payload := map[string]any{
+		"session_id":        req.ChatID,
+		"overflow_messages": stats.OverflowMessages,
+		"summarized":        stats.Summarized,
+		"summary_bytes":     stats.SummaryBytes,
+	}
+	if stats.SummarizeCalled {
+		// Absent means no call was made, which is not a fast call.
+		payload["summarize_ms"] = stats.SummarizeTime.Milliseconds()
+	}
 	_, _ = o.getJournal().Emit(ctx, JournalEntry{
 		WorkspaceID: req.WorkspaceID,
 		CrewID:      req.CrewID,
@@ -446,11 +463,6 @@ func (o *Orchestrator) emitCompactionEvent(ctx context.Context, req AgentRunRequ
 		ActorType:   "system",
 		ActorID:     req.AgentID,
 		Summary:     summary,
-		Payload: map[string]any{
-			"session_id":        req.ChatID,
-			"overflow_messages": stats.OverflowMessages,
-			"summarized":        stats.Summarized,
-			"summary_bytes":     stats.SummaryBytes,
-		},
+		Payload:     payload,
 	})
 }

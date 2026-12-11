@@ -25306,9 +25306,7 @@
           }
         },
         "required": [
-          "data",
-          "stats",
-          "pagination"
+          "data"
         ],
         "type": "object"
       },
@@ -163618,6 +163616,16 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ArtifactProjectError"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "413": {
             "content": {
               "application/json": {
@@ -192173,6 +192181,14 @@
           {
             "in": "query",
             "name": "trigger",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "view",
             "required": false,
             "schema": {
               "type": "string"

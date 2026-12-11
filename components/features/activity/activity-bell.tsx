@@ -51,16 +51,14 @@ import { isCostShown } from "@/lib/cost-visibility"
 //   · Cancel — it moved to the run's page in v67 (Stop on the run peek).
 //
 // Routine runs come from the shared useActiveRoutineRuns provider (one
-// fetch/poll/WS stream for every live surface); the legacy useActiveRuns feed
-// still contributes agent runs — its routine rows are dropped here to avoid
-// duplicates.
+// fetch/poll/WS stream for every live surface), agent runs from useActiveRuns.
 //
 // The chrome is the shared top-bar kit (components/layout/bar-menu.tsx).
 export function ActivityBell() {
   const router = useRouter()
   const { workspaceId } = useWorkspace()
   const [open, setOpen] = useState(false)
-  const { runs: activeItems } = useActiveRuns(workspaceId)
+  const { runs: agentRuns } = useActiveRuns(workspaceId)
   const {
     runs: liveRuns,
     activeCount,
@@ -69,7 +67,6 @@ export function ActivityBell() {
     recentDashboardRuns,
   } = useActiveRoutineRuns()
 
-  const agentRuns = activeItems.filter((i) => i.kind === "agent")
   const liveTotal = activeCount + agentRuns.length
 
   // Live-run semantics win the badge tone; the count merges both feeds.
@@ -355,7 +352,7 @@ function WorkRow({ state, run, onNavigate }: { state: keyof typeof STATE_ICON; r
   )
 }
 
-// AgentRunRow — an in-flight agent run from the legacy feed. Same row
+// AgentRunRow — an in-flight agent run from useActiveRuns. Same row
 // skeleton as everything else in the bar.
 function AgentRunRow({ item, onClick }: { item: ActiveRunItem; onClick: () => void }) {
   return (

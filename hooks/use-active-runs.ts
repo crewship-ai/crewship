@@ -4,11 +4,12 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { useRealtimeEvent } from "@/hooks/use-realtime"
 import { apiFetch } from "@/lib/api-fetch"
 
-// useActiveRuns — the data behind the global Activity Bar: a live list of
-// runs currently in flight across the workspace, both agent runs (issue
-// "Start" / assignments) and routine (pipeline) runs.
+// useActiveRuns — the agent runs (chats, issue "Start", assignments) in flight
+// across the workspace, for the toolbar bell and the phone More sheet. Routine
+// runs are not here: both surfaces read them from useActiveRoutineRuns, which
+// also knows the queued, waiting and interrupted ones.
 //
-// Server is the source of truth: we poll the two "active runs" endpoints and
+// Server is the source of truth: we poll the running-agents view of /runs and
 // treat every relevant workspace WS event as an invalidation that triggers an
 // immediate refetch. This mirrors usePipelineRuns / use-dashboard-data and is
 // far more robust than accumulating WS deltas — agent runs broadcast
@@ -16,14 +17,12 @@ import { apiFetch } from "@/lib/api-fetch"
 // a delta is processed, and a dropped frame would otherwise leave the bar
 // wrong until reload. Polling + WS-as-accelerator can't drift.
 
-export type ActiveRunKind = "agent" | "routine"
-
 export interface ActiveRunItem {
   id: string
-  kind: ActiveRunKind
-  /** Display name — agent name or routine slug. */
+  kind: "agent"
+  /** Display name — the agent's name. */
   label: string
-  /** Optional second line (trigger, current step…). */
+  /** Optional second line (the trigger). */
   sublabel?: string
   /** ISO start time for ordering + elapsed display. */
   startedAt?: string
@@ -31,9 +30,7 @@ export interface ActiveRunItem {
   href: string
 }
 
-// Clicking a run jumps to where its live output actually lives. Routine
-// runs render as a pipeline trace keyed by run_id on the Activity canvas.
-const traceHref = (runId: string) => `/activity?run=${encodeURIComponent(runId)}`
+// Clicking a run jumps to where its live output actually lives.
 // Agent (chat) runs have NO pipeline trace — /activity?run=<id> would 404
 // ("Trace unavailable"). They deep-link to the agent's chat instead, keyed
 // by slug.
@@ -80,22 +77,22 @@ export function useActiveRuns(workspaceId: string | null | undefined) {
     inFlight.current = true
     setLoading(true)
     try {
-      const [agentRes, routineRes] = await Promise.allSettled([
-        apiFetch(`/api/v1/runs?workspace_id=${encodeURIComponent(workspaceId)}&status=RUNNING&limit=50`),
-        apiFetch(`/api/v1/workspaces/${encodeURIComponent(workspaceId)}/pipelines/runs/active`),
-      ])
+      const res = await apiFetch(
+        `/api/v1/runs?workspace_id=${encodeURIComponent(workspaceId)}&view=running_agents&limit=50`,
+      ).catch(() => null)
 
       const next: ActiveRunItem[] = []
 
-      if (agentRes.status === "fulfilled" && agentRes.value.ok) {
-        const json = await agentRes.value.json().catch(() => null)
+      if (res?.ok) {
+        const json = await res.json().catch(() => null)
         const rows: unknown[] = Array.isArray(json?.data) ? json.data : []
         for (const raw of rows) {
           const row = raw as Record<string, unknown>
-          // Defensive: only keep genuinely-running rows even if the server
-          // ignored the status filter.
+          // Defensive: only keep genuinely-running agent rows even if the
+          // server ignored the view.
           const status = (str(row, "status") ?? "").toUpperCase()
           if (status && status !== "RUNNING" && status !== "QUEUED") continue
+          if (str(row, "kind") === "pipeline") continue
           const id = str(row, "id")
           if (!id) continue
           next.push({
@@ -105,24 +102,6 @@ export function useActiveRuns(workspaceId: string | null | undefined) {
             sublabel: str(row, "trigger_type"),
             startedAt: str(row, "started_at", "created_at"),
             href: agentChatHref(str(row, "agent_slug")),
-          })
-        }
-      }
-
-      if (routineRes.status === "fulfilled" && routineRes.value.ok) {
-        const json = await routineRes.value.json().catch(() => null)
-        const rows: unknown[] = Array.isArray(json) ? json : Array.isArray(json?.rows) ? json.rows : []
-        for (const raw of rows) {
-          const row = raw as Record<string, unknown>
-          const id = str(row, "id", "run_id")
-          if (!id) continue
-          next.push({
-            id,
-            kind: "routine",
-            label: str(row, "pipeline_name", "pipeline_slug") ?? "Routine run",
-            sublabel: str(row, "current_step_id"),
-            startedAt: str(row, "started_at"),
-            href: traceHref(id),
           })
         }
       }
@@ -166,17 +145,12 @@ export function useActiveRuns(workspaceId: string | null | undefined) {
   }, [workspaceId, fetchActive])
 
   // WS events that imply a run started/changed/ended — each just nudges a
-  // refetch. Agent runs surface via assignment.updated (workspace channel),
-  // routine runs via pipeline.run.* / pipeline.step.started.
+  // refetch. Agent runs surface via assignment.updated (workspace channel).
   useRealtimeEvent("assignment.updated", invalidate)
   useRealtimeEvent("run.started", invalidate)
   useRealtimeEvent("run.completed", invalidate)
   useRealtimeEvent("run.failed", invalidate)
   useRealtimeEvent("mission.updated", invalidate)
-  useRealtimeEvent("pipeline.run.started", invalidate)
-  useRealtimeEvent("pipeline.run.completed", invalidate)
-  useRealtimeEvent("pipeline.run.failed", invalidate)
-  useRealtimeEvent("pipeline.step.started", invalidate)
 
   return { runs, count: runs.length, loading }
 }
