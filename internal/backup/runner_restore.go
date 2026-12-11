@@ -568,6 +568,17 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		return nil, err
 	}
 
+	var relationChecks []credentialRelationBatch
+	if !opts.FilesOnly {
+		relationChecks, err = credentialRelationBatches(extracted.DBDump)
+		if err != nil {
+			return nil, err
+		}
+		if err := checkCredentialRelations(ctx, db, relationChecks); err != nil {
+			return nil, err
+		}
+	}
+
 	// Reject replacement before dry-run success or any service/file effects.
 	// ReplaceWorkspaceContents repeats this under its deleting transaction.
 	if opts.Replace && !opts.FilesOnly && extracted.DBDump != nil {
@@ -1441,6 +1452,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		var existingTranscriptChats map[string]bool
 		hooks := &RestoreDumpHooks{
 			legacySourceVersions: manifest.SchemaMigrationVersions,
+			credentialRelations:  relationChecks,
 			memberRemovals:       memberRemovals,
 			RejectNoOp:           true,
 			// Provenance for the DR resume (#1716), written only for a

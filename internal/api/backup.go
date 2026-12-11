@@ -1149,6 +1149,7 @@ func statusForBackupError(err error) int {
 	case errors.Is(err, backup.ErrAgentRunning),
 		errors.Is(err, backup.ErrLockHeld),
 		errors.Is(err, backup.ErrPrivateArtifactTargetReplacement),
+		errors.Is(err, backup.ErrCredentialRelationshipConflict),
 		errors.Is(err, backup.ErrRevokedTargetReplacement),
 		errors.Is(err, backup.ErrWorkbookTargetReplacement):
 		return http.StatusConflict

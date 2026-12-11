@@ -444,12 +444,20 @@ on:
 - **Instance roles.** A user the restore creates lands with no instance role
   and a clean sign-in lockout state, whatever the bundle says. Users already
   on the target keep their own rows.
-- **Revocations made after the backup.** When the target deleted something
-  after the bundle was taken — a pipeline webhook, a credential, a credential
-  field, an agent's credential grant, an invitation, a page public link, a
-  page webhook, a port exposure or a trust grant — a plain restore keeps it
-  deleted. The bundle's copy of that row is skipped, and it is not reported
-  as a missing row. If the target workspace holds revocation records, `--replace` and its dry run refuse before deleting any rows. The error names the affected table. Use a plain restore to retain those records.
+- **Recorded revocations.** A plain restore keeps existing target rows for
+  revoked webhooks, credentials, invitations, public links, port exposures
+  and trust grants. Replacement refuses before wiping revocation records.
+  The error names the affected table. A capability physically erased without
+  a record may still be present in an older backup.
+- **Credential fields and delivery grants.** Removing an agent assignment,
+  individual credential field, crew link or slot binding physically deletes
+  its row. For an existing live credential, the bundle must match the
+  target for every such relationship it brings back. A missing grant or
+  field, a changed lease or a changed field value causes a conflict before
+  import, including for older bundles, dry runs, replacements and forks.
+  A field restored into an empty installation has no target value to compare.
+  Review the recovered access before use. After an intentional new grant or
+  field change, take a fresh backup to capture the current settings.
 - **Removed members stay removed.** Removing a workspace member records
   the removal on this instance. While that record exists, a workspace or crew
   restore skips that person's workspace membership, their crew memberships in

@@ -1240,6 +1240,7 @@ func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legac
 // well-defined points inside RestoreDumpTxHooks's transaction. nil
 // closures or a nil RestoreDumpHooks are equivalent to no-ops.
 type RestoreDumpHooks struct {
+	credentialRelations []credentialRelationBatch
 	// Bundle source versions only strengthen unsupported-transport refusals.
 	legacySourceVersions []int
 	// memberRemovals keeps members this instance has removed out of the
@@ -1352,6 +1353,16 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		}
 	}()
 	if err := restoreTargetPreflightsIn(ctx, tx, dump, hooks.legacySourceVersions); err != nil {
+		return stats, err
+	}
+	checks := hooks.credentialRelations
+	if checks == nil {
+		checks, err = credentialRelationBatches(dump)
+		if err != nil {
+			return stats, err
+		}
+	}
+	if err := checkCredentialRelations(ctx, tx, checks); err != nil {
 		return stats, err
 	}
 	webEpochBefore, err := webAuthorityEpoch(ctx, tx)
