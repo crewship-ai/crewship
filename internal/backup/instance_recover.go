@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -338,6 +339,11 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 		rep.CrewArchives = append(rep.CrewArchives, filepath.Join(rep.DataDir, RecoveredCrewsDir, filepath.Base(archive)))
 	}
 	rep.ServiceSnapshots = m.Contents.ServiceSnapshots
+	for _, store := range InstanceStores {
+		if cs := ex.cacheSkipped[store]; cs.files > 0 {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("skipped %d regenerable cache file(s) (%d bytes) in the %s store (%s); the server rebuilds them", cs.files, cs.bytes, store, strings.Join(regenerableOutputDirs, ", ")))
+		}
+	}
 	gaps := ex.compareIndex(m)
 	if stage != nil {
 		if len(gaps) > 0 {
@@ -535,6 +541,9 @@ type extractedInstance struct {
 	crewArchives []string
 	services     *ExtractedPayload
 	envArchives  []string
+	// cacheSkipped is, per store, the regenerable cache files the payload
+	// carried and the recover did not land.
+	cacheSkipped map[string]cacheSkip
 }
 
 // openInstancePayload opens the bundle and returns a plaintext payload
@@ -725,6 +734,33 @@ func extractInstancePayload(ctx context.Context, opts RecoverOptions, m *Manifes
 			if err != nil || dst == RecoveredStoreDir(dataDir, store) {
 				return nil, fmt.Errorf("backup: refuse unsafe payload path %q", name)
 			}
+			if ex.hashes[store] == nil {
+				ex.hashes[store] = map[string]IndexEntry{}
+			}
+			if regenerableStorePath(store, rel) {
+				// A cache an older bundle carries: verified against the
+				// index like any entry, but not landed; the server
+				// rebuilds it.
+				sha, n, err := hashAll(tr)
+				if err != nil {
+					return nil, fmt.Errorf("backup: read %s: %w", name, err)
+				}
+				if ex.cacheSkipped == nil {
+					ex.cacheSkipped = map[string]cacheSkip{}
+				}
+				cs := ex.cacheSkipped[store]
+				cs.files++
+				cs.bytes += n
+				ex.cacheSkipped[store] = cs
+				ex.hashes[store][rel] = IndexEntry{Path: rel, Size: n, SHA256: sha}
+				continue
+			}
+			if err := refuseLinkedPath(dataDir, dst); err != nil {
+				return nil, fmt.Errorf("backup: write %s: %w", name, err)
+			}
+			if err := mkdirStoreDirs(RecoveredStoreDir(dataDir, store), store, path.Dir(rel)); err != nil {
+				return nil, fmt.Errorf("backup: write %s: %w", name, err)
+			}
 			sha, n, err := writeExtractedUnder(ctx, dataDir, dst, tr)
 			if err != nil {
 				return nil, fmt.Errorf("backup: write %s: %w", name, err)
@@ -734,9 +770,6 @@ func extractInstancePayload(ctx context.Context, opts RecoverOptions, m *Manifes
 			sr.Files++
 			sr.Bytes += n
 			ex.stores[store] = sr
-			if ex.hashes[store] == nil {
-				ex.hashes[store] = map[string]IndexEntry{}
-			}
 			ex.hashes[store][rel] = IndexEntry{Path: rel, Size: n, SHA256: sha}
 		case strings.HasPrefix(name, instanceCrewsPrefix) && strings.HasSuffix(name, instanceCrewsSuffix):
 			id := strings.TrimSuffix(strings.TrimPrefix(name, instanceCrewsPrefix), instanceCrewsSuffix)
@@ -893,7 +926,7 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 			return fmt.Errorf("backup: unknown indexed store %q", store)
 		}
 		want := inst.Stores[store]
-		if len(entries) != want.Files || len(ex.hashes[store]) != want.Files || ex.stores[store].Bytes != want.Bytes {
+		if len(entries) != want.Files || len(ex.hashes[store]) != want.Files || ex.stores[store].Bytes+ex.cacheSkipped[store].bytes != want.Bytes {
 			return fmt.Errorf("backup: file totals for %s differ from the manifest", store)
 		}
 		indexed := make(map[string]bool, len(entries))
@@ -908,7 +941,8 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 		if !knownStore(store) {
 			return fmt.Errorf("backup: unknown manifest store %q", store)
 		}
-		if got := ex.stores[store]; got.Files != want.Files || got.Bytes != want.Bytes || (!want.Configured && got.Files > 0) || (want.Configured && want.IndexSHA256 != StoreIndexDigest(ex.index.Stores[store])) {
+		got, cached := ex.stores[store], ex.cacheSkipped[store]
+		if got.Files+cached.files != want.Files || got.Bytes+cached.bytes != want.Bytes || (!want.Configured && got.Files > 0) || (want.Configured && want.IndexSHA256 != StoreIndexDigest(ex.index.Stores[store])) {
 			return fmt.Errorf("backup: store %s differs from the manifest", store)
 		}
 	}

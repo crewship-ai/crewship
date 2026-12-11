@@ -882,7 +882,8 @@ func stageInstanceCopy(ctx context.Context, db *sql.DB, stage string, sc *stagin
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		entries, skipped, unreadable, err := copyTreeNoting(ctx, src, st.root, skip, sc, &st.losses)
+		storeSkip := append(append([]string(nil), skip...), regenerableSkipDirs(name, src)...)
+		entries, skipped, unreadable, err := copyTreeNoting(ctx, src, st.root, storeSkip, sc, &st.losses)
 		if err != nil {
 			return nil, nil, fmt.Errorf("backup: copy %s store: %w", name, err)
 		}
