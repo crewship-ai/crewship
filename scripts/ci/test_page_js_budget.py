@@ -60,13 +60,21 @@ class PageJsBudgetTests(unittest.TestCase):
         outside.write_bytes(b'x' * 4096)
         self.addCleanup(outside.unlink)
         (self.export / 'chunks' / 'link.js').symlink_to(outside)
-        for src in ('https://cdn.example/chunks/a.js', '//cdn.example/chunks/a.js',
+        for src in ('https://cdn.example/chunks/a.js', '//cdn.example/chunks/a.js', '/\\cdn.example/chunks/a.js',
+                    'chunks/a.js', 'HTTPS:cdn.example/a.js',
                     f'/../{outside.name}', f'/%2e%2e/{outside.name}', '/chunks/link.js'):
             with self.subTest(src=src):
                 self.page(f'<script src="/chunks/a.js"></script><script src="{src}"></script>')
                 with self.assertRaises(ValueError):
                     budget.page_scripts(self.export, 'page.html')
                 self.assertEqual(self.run_with(1000)[0], 1)
+
+    def test_refuses_a_page_with_a_base_url(self):
+        # With <base href>, a browser fetches even /chunks/a.js from that origin.
+        self.page('<base href="https://cdn.example/"><script src="/chunks/a.js"></script>')
+        with self.assertRaises(ValueError):
+            budget.page_scripts(self.export, 'page.html')
+        self.assertEqual(self.run_with(1000)[0], 1)
 
     def test_covers_login_dashboard_and_chat(self):
         self.assertEqual(set(budget.BUDGETS), {'login.html', 'index.html', 'chat.html'})
