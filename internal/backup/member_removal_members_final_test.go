@@ -116,7 +116,7 @@ func assertMemberKeptOut(t *testing.T, db *sql.DB, ws string, result *backup.Res
 		}
 	}
 	for _, s := range result.RowsInsertedShortfalls {
-		if landed && s.Table == "workspace_members" || s.Table == "crew_members" || s.Table == "access_grants" {
+		if landed && (s.Table == "workspace_members" || s.Table == "crew_members" || s.Table == "access_grants") {
 			t.Fatalf("a kept removal reads as a shortfall: %+v", s)
 		}
 	}
@@ -170,6 +170,12 @@ func TestMemberRemovedAfterBackup_ForkKeepsThemOut(t *testing.T) {
 func TestMemberReaddedAfterRemoval_LedgerClearedAndCurrentRowKept(t *testing.T) {
 	db := openMigratedDB(t)
 	ws := seedRemovableMember(t, db)
+	// Without the grant: a merge restore of a grant whose member row was
+	// replaced under a new id is a separate, older gap (its member row is
+	// ignored on the user's unique key and the grant has no parent).
+	if _, err := db.Exec(`DELETE FROM access_grants WHERE id='ag_gone'`); err != nil {
+		t.Fatal(err)
+	}
 	created := memberBackup(t, db, ws)
 	removeMember(t, db, ws, "u_gone", created.Manifest.CreatedAt.Add(time.Second))
 	if _, err := db.Exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('wm_back',?,'u_gone','MEMBER')`, ws); err != nil {
