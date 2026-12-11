@@ -8,10 +8,10 @@ The release image, module and workflows name the Go version and must agree:
 
 | Where | Line |
 |---|---|
-| `go.mod` | `toolchain go1.27.4` — the anchor everything else is checked against |
-| `Dockerfile` | `FROM golang:1.27.4-alpine` — the compiler for the **shipped** binary |
-| workflows | `GO_VERSION: "1.27.4"` |
-| `.github/workflows/codeql.yml` | a literal `go-version: "1.27.4"` |
+| `go.mod` | `toolchain go1.27.5` — the anchor everything else is checked against |
+| `Dockerfile` | `FROM golang:1.27.5-alpine` — the compiler for the **shipped** binary |
+| workflows | `GO_VERSION: "1.27.5"` |
+| `.github/workflows/codeql.yml` | a literal `go-version: "1.27.5"` |
 
 `scripts/go-toolchain-pin.sh` parses all of them and fails on disagreement;
 it runs in CI's `Shell` job on every PR. Run it before you push:
@@ -59,3 +59,9 @@ it does not accept or suppress that advisory.
 Go 1.27.4 also fixes the reachable `net/http` advisory GO-2026-6859.
 The compiler, release image and CI pins move together; the Go 1.27 language
 floor and the blocking vulnerability gate remain unchanged.
+
+Go 1.27.5 fixes the reachable standard-library advisories GO-2026-7037,
+GO-2026-7038, GO-2026-7039, GO-2026-7049, GO-2026-7051 and GO-2026-7052
+(`net/http`, its bundled HTTP/2, `mime/multipart`, `encoding/json`), and
+`golang.org/x/net` moves to v0.64.0 for GO-2026-7052. The language floor and
+the blocking vulnerability gate are unchanged.
