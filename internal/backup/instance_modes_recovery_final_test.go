@@ -1,6 +1,7 @@
 package backup_test
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -10,6 +11,7 @@ import (
 	"filippo.io/age"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/writerlease"
 )
 
 // seedRegenerableCaches writes the caches the server rebuilds on its own: a
@@ -89,7 +91,7 @@ func TestInstanceCreateLeavesOutRegenerableCaches(t *testing.T) {
 
 // An older bundle that carries the caches recovers without them: the skipped
 // files are a note, not a missing-file gap, and a forced recover over the
-// result validates the same bundle.
+// result validates the same bundle on Linux.
 func TestInstanceRecoverSkipsCarriedRegenerableCaches(t *testing.T) {
 	f := newInstanceFixture(t)
 	seedRegenerableCaches(t, f.paths.Output)
@@ -97,8 +99,25 @@ func TestInstanceRecoverSkipsCarriedRegenerableCaches(t *testing.T) {
 	created := f.create(t, true)
 	undo()
 	target := filepath.Join(t.TempDir(), "data")
+	notesPath := filepath.Join(backup.RecoveredStoreDir(target, backup.StoreOutput), "crews", "c_lab", "notes.md")
 	for _, force := range []bool{false, true} {
+		const edited = "edited after normal recovery"
+		if force && runtime.GOOS != "linux" {
+			if err := os.WriteFile(notesPath, []byte(edited), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}
 		rep, err := backup.RecoverInstance(t.Context(), backup.RecoverOptions{BundlePath: created.Path, Identities: []age.Identity{f.identity}, DataDir: target, Force: force})
+		if force && runtime.GOOS != "linux" {
+			if !errors.Is(err, writerlease.ErrUnsupportedStorage) {
+				t.Fatalf("forced recovery: got %v, want ErrUnsupportedStorage", err)
+			}
+			if got, err := os.ReadFile(notesPath); err != nil || string(got) != edited {
+				t.Fatalf("output after refused recovery = %q, err %v", got, err)
+			}
+			assertNoCacheLanded(t, target)
+			return
+		}
 		if err != nil {
 			t.Fatalf("recover (force %v): %v", force, err)
 		}
@@ -112,8 +131,8 @@ func TestInstanceRecoverSkipsCarriedRegenerableCaches(t *testing.T) {
 				t.Errorf("force %v: skipped caches reported as a gap: %+v", force, it)
 			}
 		}
-		if _, err := os.Stat(filepath.Join(backup.RecoveredStoreDir(target, backup.StoreOutput), "crews", "c_lab", "notes.md")); err != nil {
-			t.Errorf("force %v: real crew output did not land: %v", force, err)
+		if got, err := os.ReadFile(notesPath); err != nil || string(got) != "working notes" {
+			t.Fatalf("force %v: recovered crew output = %q, err %v", force, got, err)
 		}
 	}
 }
