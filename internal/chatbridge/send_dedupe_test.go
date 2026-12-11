@@ -72,6 +72,25 @@ func withID(id string, queueIfBusy bool) ws.ChatMessageOption {
 	return ws.ChatMessageOption{ClientMessageID: id, QueueIfBusy: queueIfBusy}
 }
 
+func TestQueuedHumanSendWithoutQueueStore(t *testing.T) {
+	f := newDedupeFixture(t)
+	ctr := &countingFailContainer{}
+	b, store := f.bridge(ctr)
+	ctx := t.Context()
+	item, err := store.Enqueue(ctx, "chat-d1", "user-1", "queued request", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.SetChatQueue(nil, nil)
+	err = b.HandleChatMessage(ctx, "user-1", "chat-d1", item.Content, func(ws.ChatEvent) {}, ws.ChatMessageOption{QueuedItemID: item.ID})
+	if err == nil || len(userTurnIDs(f.conv, "chat-d1")) != 0 || ctr.starts.Load() != 0 {
+		t.Fatalf("queued send without a store: err=%v, starts=%d", err, ctr.starts.Load())
+	}
+	if _, err := store.Get(ctx, "chat-d1", item.ID); err != nil {
+		t.Fatalf("original request: %v", err)
+	}
+}
+
 func userTurnIDs(conv *conversation.Store, chatID string) []string {
 	msgs, _ := conv.Read(context.Background(), chatID, 0, 200)
 	var ids []string
