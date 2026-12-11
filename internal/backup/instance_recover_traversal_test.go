@@ -1,12 +1,13 @@
 package backup
 
 import (
-	"archive/tar"
 	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"filippo.io/age"
 )
 
 // TestExtractInstancePayload_RefusesTraversalEntries pins the guards that
@@ -34,9 +35,9 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 			bundle := filepath.Join(root, "bundle.tar.zst")
-			m := writeInstanceBundleWithEntry(t, bundle, name)
+			m, id := writeInstanceBundleWithEntries(t, bundle, map[string]string{name: "planted"})
 
-			_, err := extractInstancePayload(t.Context(), RecoverOptions{BundlePath: bundle, DataDir: dataDir}, m, dataDir)
+			_, err := extractInstancePayload(t.Context(), RecoverOptions{BundlePath: bundle, DataDir: dataDir, Identities: []age.Identity{id}}, m, dataDir)
 			if err == nil || !strings.Contains(err.Error(), "refuse unsafe payload path") {
 				t.Fatalf("extract %q: want unsafe payload refusal, got %v", name, err)
 			}
@@ -50,21 +51,23 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 	}
 }
 
-// writeInstanceBundleWithEntry writes an unencrypted instance bundle whose
-// payload holds one regular-file entry called name.
-func writeInstanceBundleWithEntry(t *testing.T, path, name string) *Manifest {
+// writeInstanceBundleWithEntries writes an age-encrypted instance bundle, as
+// every release writes them, whose payload holds the named regular files, and returns the identity that opens it.
+func writeInstanceBundleWithEntries(t *testing.T, path string, files map[string]string) (*Manifest, age.Identity) {
 	t.Helper()
+	id, err := age.GenerateX25519Identity()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var payload bytes.Buffer
 	tw, err := NewTarZstWriter(&payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	body := []byte("planted")
-	if err := tw.tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(body)), Typeflag: tar.TypeReg, ModTime: nonZeroTime()}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.tw.Write(body); err != nil {
-		t.Fatal(err)
+	for name, body := range files {
+		if err := tw.WriteFile(name, 0600, nonZeroTime(), []byte(body)); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tw.Close(); err != nil {
 		t.Fatal(err)
@@ -74,8 +77,6 @@ func writeInstanceBundleWithEntry(t *testing.T, path, name string) *Manifest {
 		CompatibleTargets: []Target{TargetAnyInstance},
 		CreatedAt:         nonZeroTime(),
 		CreatedBy:         Actor{UserID: "u_test"},
-		Encryption:        Encryption{Enabled: false},
-		Checksums:         Checksums{PayloadSHA256: "sha256:deadbeef"},
 		Contents: Contents{Instance: &InstanceContents{Stores: map[string]StoreSummary{
 			StoreOutput: {Configured: true},
 		}}},
@@ -85,8 +86,8 @@ func writeInstanceBundleWithEntry(t *testing.T, path, name string) *Manifest {
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := WriteBundleStream(f, m, bytes.NewReader(payload.Bytes()), int64(payload.Len())); err != nil {
+	if err := WriteBundle(f, m, &payload, WriteBundleOptions{Recipients: []age.Recipient{id.Recipient()}}); err != nil {
 		t.Fatal(err)
 	}
-	return m
+	return m, id
 }

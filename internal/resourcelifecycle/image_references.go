@@ -25,7 +25,12 @@ type ImageReference struct {
 	// marks the selections of a soft-deleted crew during a restore: image
 	// reclaim may already have removed them, and the crew does not run until
 	// it is revived and rebuilt; starting it without a rebuild still refuses a
-	// missing environment. A selection a live crew also names is never IfPresent.
+	// missing environment. It also marks the selections of a live crew whose
+	// environment the restore did not land (a fork, a cross-host restore, a
+	// bundle without a captured environment): the restore keeps the image when
+	// the target has it and otherwise marks the crew for a rebuild. A selection
+	// a crew with a landed environment also names is never IfPresent. A
+	// protector leaves an absent IfPresent reference out of Preserve's result.
 	IfPresent bool
 }
 
@@ -83,7 +88,7 @@ func SelectedImageReferencesAt(ctx context.Context, q ImageSelectionQuery, now t
 // SelectedImageReferencesRetaining is SelectedImageReferencesAt with the
 // deleted-crew retention given explicitly. Zero drops every deleted crew.
 func SelectedImageReferencesRetaining(ctx context.Context, q ImageSelectionQuery, now time.Time, deletedRetention time.Duration, crewIDs ...string) ([]ImageReference, error) {
-	return selectedImageReferences(ctx, q, now, deletedRetention, false, crewIDs...)
+	return selectedImageReferences(ctx, q, now, deletedRetention, false, nil, crewIDs...)
 }
 
 // RestoredImageReferences is what a restore must retain for the crews it
@@ -95,11 +100,22 @@ func SelectedImageReferencesRetaining(ctx context.Context, q ImageSelectionQuery
 // restore. A revived crew whose environment is gone is rebuilt; starting it
 // without that rebuild still refuses the missing environment.
 func RestoredImageReferences(ctx context.Context, q ImageSelectionQuery, now time.Time, crewIDs ...string) ([]ImageReference, error) {
-	return selectedImageReferences(ctx, q, now, DeletedCrewImageRetention, true, crewIDs...)
+	return selectedImageReferences(ctx, q, now, DeletedCrewImageRetention, true, nil, crewIDs...)
 }
 
-func selectedImageReferences(ctx context.Context, q ImageSelectionQuery, now time.Time, deletedRetention time.Duration, deletedIfPresent bool, crewIDs ...string) ([]ImageReference, error) {
-	query := `SELECT COALESCE(cached_image,''),COALESCE(last_selected_image,''),COALESCE(previous_image,''),COALESCE(runtime_image,''),COALESCE(devcontainer_config,''),COALESCE(deleted_at,''),COALESCE(services_json,'') FROM crews`
+// RestoredImageReferencesUnlanded is RestoredImageReferences for a restore
+// that knows which live crews it wrote without landing their environment.
+// Their selections are kept when present and are not required: the restore
+// did not bring their images, the target may never have had them (a fork or a
+// cross-host migration), and refusing the whole workspace over that loses
+// the restore. The caller marks such a crew for a rebuild when its current
+// environment is absent. Crews not in unlanded keep exact selections.
+func RestoredImageReferencesUnlanded(ctx context.Context, q ImageSelectionQuery, now time.Time, unlanded map[string]bool, crewIDs ...string) ([]ImageReference, error) {
+	return selectedImageReferences(ctx, q, now, DeletedCrewImageRetention, true, unlanded, crewIDs...)
+}
+
+func selectedImageReferences(ctx context.Context, q ImageSelectionQuery, now time.Time, deletedRetention time.Duration, deletedIfPresent bool, unlanded map[string]bool, crewIDs ...string) ([]ImageReference, error) {
+	query := `SELECT COALESCE(id,''),COALESCE(cached_image,''),COALESCE(last_selected_image,''),COALESCE(previous_image,''),COALESCE(runtime_image,''),COALESCE(devcontainer_config,''),COALESCE(deleted_at,''),COALESCE(services_json,'') FROM crews`
 	var args []any
 	if len(crewIDs) > 0 {
 		query += ` WHERE id IN (` + strings.TrimSuffix(strings.Repeat("?,", len(crewIDs)), ",") + `)`
@@ -125,8 +141,8 @@ func selectedImageReferences(ctx context.Context, q ImageSelectionQuery, now tim
 		wanted[ref.Ref] = ref
 	}
 	for rows.Next() {
-		var current, last, previous, base, config, deleted, services string
-		if err := rows.Scan(&current, &last, &previous, &base, &config, &deleted, &services); err != nil {
+		var id, current, last, previous, base, config, deleted, services string
+		if err := rows.Scan(&id, &current, &last, &previous, &base, &config, &deleted, &services); err != nil {
 			return nil, err
 		}
 		if deleted != "" {
@@ -136,8 +152,12 @@ func selectedImageReferences(ctx context.Context, q ImageSelectionQuery, now tim
 			}
 		}
 		optional := deleted != "" && deletedIfPresent
+		// A live crew whose environment this restore did not land is kept if
+		// present; its unreadable configuration still refuses, because the
+		// crew is live and would build from it.
+		notLanded := deleted == "" && unlanded[id]
 		crewRef := func(ref ImageReference) {
-			if optional {
+			if optional || notLanded {
 				ref.Required, ref.IfPresent = false, true
 			}
 			add(ref)

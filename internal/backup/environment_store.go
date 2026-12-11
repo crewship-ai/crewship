@@ -350,31 +350,59 @@ func ReleaseEnvironmentRefs(ctx context.Context, db *sql.DB, bundleRef string) e
 // bundle's rename and its ref commit, leaves bundles on disk the ref table
 // does not know, and a blob one of them names must never be collected. A
 // manifest is read without the key, so this needs none.
-func reconcileBundleRefs(ctx context.Context, db *sql.DB, store *EnvironmentStore) error {
+//
+// It returns unreadable (a sentence naming the first bundle whose manifest
+// could not be read) instead of guessing: such a bundle may need any layer.
+func reconcileBundleRefs(ctx context.Context, db *sql.DB, store *EnvironmentStore) (unreadable string, err error) {
 	dir := filepath.Dir(filepath.Clean(store.Dir))
 	entries, err := os.ReadDir(dir)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
-			return nil
+			return "", nil
 		}
-		return err
+		return "", err
+	}
+	// Reading a manifest is metadata work with its own small budget
+	// (inspectWithStorage); it must not compete for the restore admission
+	// slot, or a running restore, drill or check would make every bundle
+	// unreadable here and its layers collectable.
+	limits, err := RestoreLimitsFromEnv()
+	if err != nil {
+		return "", err
 	}
 	for _, e := range entries {
 		if e.IsDir() || filepath.Ext(e.Name()) != ".zst" {
 			continue
 		}
 		path := filepath.Join(dir, e.Name())
-		m, err := Inspect(ctx, path)
-		if err != nil || m == nil || len(m.Contents.Environments) == 0 {
-			continue // unreadable manifests name nothing we could protect
+		metaCtx := context.WithValue(ctx, restoreBudgetKey{}, &restoreBudget{limits: limits})
+		m, err := Inspect(metaCtx, path)
+		if err != nil && m != nil && (errors.Is(err, ErrFormatTooNew) || errors.Is(err, ErrFormatTooOld)) {
+			// A bundle this binary cannot restore still names the layers
+			// it needs; a newer (or a converted) Crewship restores it.
+			err = nil
+		}
+		if err != nil || m == nil {
+			// Fail closed: a bundle whose manifest cannot be read may
+			// need any layer, so nothing is collected this time.
+			if err == nil {
+				err = errors.New("no manifest")
+			}
+			if unreadable == "" {
+				unreadable = fmt.Sprintf("the manifest of %s cannot be read (%v), so the layers it may need are unknown; every layer was kept. Fix or remove that file and collection resumes", path, err)
+			}
+			continue
+		}
+		if len(m.Contents.Environments) == 0 {
+			continue
 		}
 		for _, d := range BundleEnvironmentBlobs(m) {
 			if _, err := db.ExecContext(ctx, `INSERT OR IGNORE INTO bundle_environment_refs (bundle_ref, digest) VALUES (?, ?)`, path, d); err != nil {
-				return fmt.Errorf("backup: reconcile environment refs: %w", err)
+				return "", fmt.Errorf("backup: reconcile environment refs: %w", err)
 			}
 		}
 	}
-	return nil
+	return unreadable, nil
 }
 
 // EnvironmentGC reports one collection.
@@ -382,12 +410,17 @@ type EnvironmentGC struct {
 	Removed    []string `json:"removed"`
 	FreedBytes int64    `json:"freed_bytes"`
 	Kept       int      `json:"kept"`
+	// Deferred says why nothing was collected this time (a bundle beside
+	// the store whose manifest cannot be read); empty when collection ran.
+	Deferred string `json:"deferred,omitempty"`
 }
 
 // CollectEnvironmentGarbage deletes blobs no bundle references. It never
 // deletes a blob with a ref, including a pending ref younger than a day
 // (a capture in progress), and never deletes an unrecorded blob file
-// younger than an hour. Stale pending refs are dropped first.
+// younger than an hour. Stale pending refs are dropped first. When a bundle
+// beside the store cannot be read, it deletes nothing and says so in
+// Deferred.
 func CollectEnvironmentGarbage(ctx context.Context, db *sql.DB, store *EnvironmentStore, now time.Time) (EnvironmentGC, error) {
 	out := EnvironmentGC{Removed: []string{}}
 	if db == nil || store == nil {
@@ -400,8 +433,13 @@ func CollectEnvironmentGarbage(ctx context.Context, db *sql.DB, store *Environme
 	if _, err := db.ExecContext(ctx, `DELETE FROM bundle_environment_refs WHERE bundle_ref LIKE 'pending:%' AND created_at < ?`, cutoff); err != nil {
 		return out, fmt.Errorf("backup: drop stale environment refs: %w", err)
 	}
-	if err := reconcileBundleRefs(ctx, db, store); err != nil {
+	unreadable, err := reconcileBundleRefs(ctx, db, store)
+	if err != nil {
 		return out, err
+	}
+	if unreadable != "" {
+		out.Deferred = unreadable
+		return out, nil
 	}
 	rows, err := db.QueryContext(ctx, `SELECT b.digest, b.size FROM environment_blobs b
 		WHERE NOT EXISTS (SELECT 1 FROM bundle_environment_refs r WHERE r.digest = b.digest)`)

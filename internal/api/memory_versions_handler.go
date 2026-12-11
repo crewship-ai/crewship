@@ -4,6 +4,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
@@ -141,6 +142,13 @@ func (h *MemoryVersionsHandler) projectionFor(path string) memory.Projection {
 	return memory.PathProjection(path)
 }
 
+// versionContentGoneMessage answers a version whose row survives but whose
+// stored file now holds other bytes (memory.ErrVersionContentMismatch). The
+// usual case is an older agent persona version: persona history keeps a
+// reference to PERSONA.md, which only holds the latest text. The file path
+// is logged, never sent to the client.
+const versionContentGoneMessage = "the content of this memory version is no longer available: the file it points to now holds different content (older agent persona versions keep only a reference to the latest PERSONA.md). Pick a newer version."
+
 // Show serves GET /api/v1/memory/versions/{sha}?path=... — returns
 // the raw blob bytes as application/octet-stream. Pipe-friendly:
 // the body IS the historical content; metadata stays in headers
@@ -169,6 +177,16 @@ func (h *MemoryVersionsHandler) Show(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		if errors.Is(err, memory.ErrVersionNotFound) {
 			replyError(w, http.StatusNotFound, "memory version not found")
+			return
+		}
+		if errors.Is(err, memory.ErrVersionContentMismatch) {
+			h.logger.Warn("memory version content no longer matches its digest", "err", err, "workspace_id", wsID, "sha", sha)
+			replyError(w, http.StatusConflict, versionContentGoneMessage)
+			return
+		}
+		if errors.Is(err, fs.ErrNotExist) {
+			h.logger.Warn("memory version content file is missing", "err", err, "workspace_id", wsID, "sha", sha)
+			replyError(w, http.StatusNotFound, "the content of this memory version is no longer stored on this server; pick another version")
 			return
 		}
 		h.logger.Error("memory version show failed", "err", err, "sha", sha)
@@ -247,6 +265,11 @@ func (h *MemoryVersionsHandler) Restore(w http.ResponseWriter, r *http.Request) 
 	if err != nil {
 		if errors.Is(err, memory.ErrVersionNotFound) {
 			replyError(w, http.StatusNotFound, "memory version not found")
+			return
+		}
+		if errors.Is(err, memory.ErrVersionContentMismatch) {
+			h.logger.Warn("memory restore refused: version content no longer matches its digest", "err", err, "workspace_id", wsID, "sha", sha, "path", body.Path)
+			replyError(w, http.StatusConflict, versionContentGoneMessage+" Nothing was changed.")
 			return
 		}
 		h.logger.Error("memory restore failed", "err", err, "sha", sha, "path", body.Path)

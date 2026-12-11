@@ -172,12 +172,39 @@ func (b *restoreBudget) charge(kind string, n int64) error {
 		panic("unknown budget counter")
 	}
 	if n < 0 || n > limit-*used {
-		b.failure = fmt.Errorf("%w: %s allowance %d bytes/entries", ErrRestoreLimit, kind, limit)
+		b.failure = restoreLimitError(kind, limit)
 		return b.failure
 	}
 	*used += n
 	return nil
 }
+
+// restoreLimitEnv maps a budget counter to the setting that raises it.
+var restoreLimitEnv = map[string]string{
+	"compressed": "COMPRESSED_BYTES",
+	"decoded":    "DECODED_BYTES",
+	"entries":    "ENTRIES",
+	"generated":  "GENERATED_BYTES",
+	"buffered":   "BUFFERED_BYTES",
+	"headers":    "HEADER_BYTES",
+	"sinks":      "SECTION_SINKS",
+}
+
+// restoreLimitError says which allowance ran out and which environment
+// variable raises it, so an operator whose bundle is larger than the
+// defaults can act on the message alone.
+func restoreLimitError(kind string, limit int64) error {
+	unit := "bytes"
+	switch kind {
+	case "entries":
+		unit = "entries"
+	case "sinks":
+		unit = "sections"
+	}
+	return fmt.Errorf("%w: %s allowance %d %s is used up; raise CREWSHIP_BACKUP_RESTORE_%s on the server (or for this command) and run it again",
+		ErrRestoreLimit, kind, limit, unit, restoreLimitEnv[kind])
+}
+
 func (b *restoreBudget) err() error { b.mu.Lock(); defer b.mu.Unlock(); return b.failure }
 
 type restoreReadGuard struct {
@@ -202,7 +229,7 @@ func (r *restoreReadGuard) Read(p []byte) (int, error) {
 	if r.max > 0 {
 		remaining := r.max - r.read
 		if remaining < 0 {
-			return 0, ErrRestoreLimit
+			return 0, restoreLimitError("compressed", r.max)
 		}
 		if int64(len(p)) > remaining+1 {
 			p = p[:remaining+1]
@@ -211,7 +238,7 @@ func (r *restoreReadGuard) Read(p []byte) (int, error) {
 	n, e := r.r.Read(p)
 	r.read += int64(n)
 	if r.max > 0 && r.read > r.max {
-		e := fmt.Errorf("%w: compressed source allowance %d", ErrRestoreLimit, r.max)
+		e := restoreLimitError("compressed", r.max)
 		if r.b != nil {
 			r.b.mu.Lock()
 			r.b.failure = e

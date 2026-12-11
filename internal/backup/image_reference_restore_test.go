@@ -2,6 +2,7 @@ package backup
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"strings"
 	"testing"
@@ -15,9 +16,20 @@ type restoreReferenceRecorder struct {
 	err  error
 }
 
+// Preserve records refs and, like a runtime that has every image, resolves
+// each one unless err is set.
 func (p *restoreReferenceRecorder) Preserve(_ context.Context, refs []resourcelifecycle.ImageReference) (map[string]string, error) {
 	p.refs = append(p.refs, refs...)
-	return nil, p.err
+	if p.err != nil {
+		return nil, p.err
+	}
+	resolved := map[string]string{}
+	for _, ref := range refs {
+		if ref.Ref != "" {
+			resolved[ref.Ref] = ref.Ref
+		}
+	}
+	return resolved, nil
 }
 
 func TestRestorePreservesTransactionSelectionsBeforeCommitAndRollsBackOnFailure(t *testing.T) {
@@ -44,12 +56,23 @@ func TestRestorePreservesTransactionSelectionsBeforeCommitAndRollsBackOnFailure(
 		if fail != (err != nil) {
 			t.Fatalf("restore failed=%t: %v", fail, err)
 		}
+		// No PreCommit lands an environment here, so the current image is
+		// kept if present rather than required (see
+		// TestRestoreWithLandedEnvironmentStillRequiresItsImage for the
+		// exact case). It is still enrolled before commit, and a protector
+		// failure still rolls the restore back.
 		found := false
 		for _, ref := range recorder.refs {
-			found = found || (ref.Ref == id && ref.Required)
+			found = found || (ref.Ref == id && ref.IfPresent)
 		}
 		if !found {
-			t.Fatal("restored current image was not made exact-required before commit")
+			t.Fatal("restored current image was not enrolled before commit")
+		}
+		if !fail {
+			var kept string
+			if err := target.QueryRow(`SELECT COALESCE(cached_image,'') FROM crews WHERE id=?`, crew).Scan(&kept); err != nil || kept != id {
+				t.Fatalf("a present environment was dropped: %q %v", kept, err)
+			}
 		}
 		var count int
 		if err := target.QueryRow(`SELECT count(*) FROM crews WHERE id=?`, crew).Scan(&count); err != nil {
@@ -121,19 +144,32 @@ func TestRestoreWithADeletedCrewWhoseEnvironmentIsGone(t *testing.T) {
 		target.SetMaxOpenConns(1)
 		daemon := &emptyDaemon{}
 		resourcelifecycle.Images(target).SetReferenceProtector(daemon)
-		_, err = RestoreDumpTxHooks(t.Context(), target, dump, nil)
+		stats, err := RestoreDumpTxHooks(t.Context(), target, dump, nil)
 		if deleted && err != nil {
 			t.Fatalf("a deleted crew's reclaimed environment refused the workspace restore: %v", err)
 		}
-		if !deleted && err == nil {
-			t.Fatal("a live crew's missing environment was admitted")
+		// A live crew whose environment this restore did not land used to
+		// refuse the whole workspace. It now commits and is marked for a
+		// rebuild; a landed environment still refuses
+		// (TestRestoreWithLandedEnvironmentStillRequiresItsImage).
+		if !deleted {
+			if err != nil {
+				t.Fatalf("a live crew's missing, unlanded environment refused the restore: %v", err)
+			}
+			var cached sql.NullString
+			if err := target.QueryRow(`SELECT cached_image FROM crews WHERE id=?`, crew).Scan(&cached); err != nil || cached.Valid {
+				t.Fatalf("live crew not marked for rebuild: %v %v", cached, err)
+			}
+			if len(stats.EnvironmentRebuilds) != 1 {
+				t.Fatalf("rebuild not reported: %v", stats.EnvironmentRebuilds)
+			}
 		}
 		seen := false
 		for _, ref := range daemon.refs {
 			if ref.Ref == id {
 				seen = true
-				if deleted && (ref.Required || !ref.IfPresent) {
-					t.Fatalf("deleted crew environment must be kept only if present: %+v", ref)
+				if ref.Required || !ref.IfPresent {
+					t.Fatalf("an unlanded environment must be kept only if present: %+v", ref)
 				}
 			}
 		}

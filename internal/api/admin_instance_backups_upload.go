@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"net"
@@ -79,6 +80,10 @@ func (h *InstanceBackupsHandler) UploadBundle(w http.ResponseWriter, r *http.Req
 			replyError(w, http.StatusRequestEntityTooLarge, "backup exceeds the 64 GiB upload limit")
 		case errors.Is(err, backup.ErrUploadSpace), errors.Is(err, syscall.ENOSPC):
 			replyError(w, http.StatusInsufficientStorage, "not enough free disk space for backup upload")
+		case errors.Is(err, backup.ErrFormatTooNew):
+			// Checked before ErrUploadInvalid, which also matches: the
+			// archive is fine, this Crewship is too old to read it.
+			replyError(w, http.StatusUnprocessableEntity, uploadTooNewMessage(err))
 		case errors.Is(err, backup.ErrUploadInvalid):
 			replyError(w, http.StatusUnprocessableEntity, "not a supported encrypted backup archive")
 		case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded), uploadInterrupted(err):
@@ -93,6 +98,20 @@ func (h *InstanceBackupsHandler) UploadBundle(w http.ResponseWriter, r *http.Req
 		FormatVersion: result.Entry.FormatVersion, ProofLevel: result.Entry.ProofLevel,
 		Duplicate: result.Duplicate, ConversionRequired: result.ConversionRequired,
 	})
+}
+
+// uploadTooNewMessage names the bundle's format and the formats this server
+// reads, and says to upgrade. It is built from the version numbers only: the
+// Crewship version string inside the manifest is uploaded text and is not
+// echoed back.
+func uploadTooNewMessage(err error) string {
+	var tooNew *backup.FormatTooNewError
+	if errors.As(err, &tooNew) && tooNew.Written > 0 {
+		return fmt.Sprintf("this backup is format v%d, written by a newer Crewship; this server reads formats v%d to v%d. Upgrade Crewship, then upload the backup again",
+			tooNew.Written, backup.MinSupportedFormatVersion, backup.FormatVersion)
+	}
+	return fmt.Sprintf("this backup was written by a newer Crewship; this server reads formats v%d to v%d. Upgrade Crewship, then upload the backup again",
+		backup.MinSupportedFormatVersion, backup.FormatVersion)
 }
 
 // uploadInterrupted reports a client that stopped sending: a closed

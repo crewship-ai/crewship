@@ -1,0 +1,6 @@
+# Migrations allowed to land with a version below the newest one already on
+# the base ref. lint-migrations rejects every other back-dated migration.
+#
+# One entry per line: "<version> <reason>". The reason is required; it is what
+# the reviewer approves. Re-stamping the migration with a fresh timestamp
+# (date -u +%Y%m%d%H%M%S) is almost always the better fix.

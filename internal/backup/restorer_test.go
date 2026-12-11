@@ -106,15 +106,15 @@ func TestExtractPayload_AcceptsParentTraversalSymlinkInWorkspace(t *testing.T) {
 	t.Cleanup(func() { _ = out.Close() })
 }
 
-// TestExtractPayload_RejectsAbsoluteSymlinkInMemory verifies strict
-// sections still reject escaping links. memory/ is agent-written
-// markdown; nothing legitimately writes parent-relative or absolute
-// symlinks there, so we keep the strict policy as a defence layer.
-func TestExtractPayload_RejectsAbsoluteSymlinkInMemory(t *testing.T) {
-	payload := buildPayloadWithEntry(t, "memory/my-crew/escape", tar.TypeSymlink, "/etc/passwd")
+// TestExtractPayload_RejectsAbsoluteSymlinkInSystem verifies the system/
+// section (a crew's /var/lib, restored as root) still refuses an absolute
+// link. memory/ and crew/ drop such links and report them instead; see
+// TestExtractPayload_AbsoluteLinkInOutputRecordedIncomplete.
+func TestExtractPayload_RejectsAbsoluteSymlinkInSystem(t *testing.T) {
+	payload := buildPayloadWithEntry(t, "system/my-crew/var-lib/escape", tar.TypeSymlink, "/etc/passwd")
 	_, err := ExtractPayload(t.Context(), bytes.NewReader(payload))
 	if err == nil {
-		t.Fatal("expected memory/ absolute symlink to be rejected at preflight")
+		t.Fatal("expected system/ absolute symlink to be rejected at preflight")
 	}
 	if !errors.Is(err, ErrInvalidManifest) {
 		t.Errorf("expected ErrInvalidManifest, got %v", err)

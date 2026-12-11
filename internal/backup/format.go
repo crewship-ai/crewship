@@ -11,7 +11,8 @@
 //
 //   - FormatVersion is monotonically increasing. It is bumped only for
 //     incompatible on-disk layout or meaning changes. Additive JSON
-//     fields do not bump the version.
+//     fields do not bump the version, unless an older reader would
+//     silently drop data the restore needs (see v3 → v4 below).
 //   - Direct read: a reader at FormatVersion V restores, verifies and
 //     inspects bundles whose FormatVersion is within
 //     [MinSupportedFormatVersion, V] (at most V-2 back). IsCompatible is
@@ -24,7 +25,10 @@
 //     never modified. A bundle older than the direct-read window gets a
 //     ConvertRequiredError naming the exact command — never a dead end.
 //   - A bundle with FormatVersion greater than the current reader
-//     surfaces ErrFormatTooNew with a pointer to upgrade Crewship.
+//     surfaces ErrFormatTooNew (a FormatTooNewError naming the written
+//     and the supported versions) with a pointer to upgrade Crewship —
+//     also when the newer manifest no longer passes this reader's
+//     structural validation (ReadManifest checks the version first).
 //
 // Rule for bumping FormatVersion (enforced by tests in
 // internal/backup/convert, so a bump cannot merge without both):
@@ -81,6 +85,22 @@ import (
 // and no existing field changed meaning. A reader tells a bundle that
 // predates the section by attachments_included being absent, not by the
 // format version.
+//
+// v3 → v4 (2026-10-01, #2744): the payload can carry standalone
+// quota-service snapshots — offline fixed-ext4 images of a crew's
+// persistent service disks, with their metadata, counted in the
+// manifest's contents.service_snapshots. A v3 reader would discard those
+// sections as unknown entries and bring the crew back with services that
+// are declared but hold none of their data; the bump makes it refuse the
+// bundle instead. A v4 reader restores v3 bundles as before, and
+// stepV3toV4 in internal/backup/convert reports that a v3 bundle never
+// captured service images, so conversion cannot add them.
+//
+// The rule that follows from v3 → v4: a new section or field that an
+// older reader would silently drop while the restore still looks
+// complete IS a bump. Only a section an older reader can drop without
+// changing what the restored data means (the attachment-blobs case
+// above) is additive.
 const FormatVersion = 4
 
 // FormatVersionCrewMemory is the first format version whose
@@ -91,7 +111,7 @@ const FormatVersionCrewMemory = 3
 // MinSupportedFormatVersion is the oldest bundle layout this binary can
 // still read directly. It implements the N-2 policy:
 // MinSupportedFormatVersion = max(1, FormatVersion-2). v1 bundles
-// (10-table dump) are are recovered through the maintained converter chain.
+// (10-table dump) are recovered through the maintained converter chain.
 const MinSupportedFormatVersion = 2
 
 // OldestRecoverableFormatVersion is the oldest bundle layout the current
@@ -118,7 +138,7 @@ func IsCompatible(written int) bool {
 // or nil if IsCompatible(written) is true.
 func CompatibilityReason(written int) error {
 	if written > FormatVersion {
-		return ErrFormatTooNew
+		return &FormatTooNewError{Written: written}
 	}
 	if written < MinSupportedFormatVersion {
 		return ErrFormatTooOld
@@ -137,7 +157,8 @@ func ConvertCommand(bundlePath string) string {
 }
 
 // ConvertedBundlePath is the default output path ConvertCommand suggests:
-// "x.tar.zst" becomes "x.v3.tar.zst" (for FormatVersion 3).
+// "x.tar.zst" becomes "x.v4.tar.zst" at FormatVersion 4 (the infix
+// follows FormatVersion).
 func ConvertedBundlePath(bundlePath string) string {
 	infix := fmt.Sprintf(".v%d", FormatVersion)
 	for _, ext := range []string{".tar.zst", ".crewship"} {
@@ -165,6 +186,30 @@ func shellQuote(s string) string {
 	}
 	return "'" + strings.ReplaceAll(s, "'", `'"'"'`) + "'"
 }
+
+// FormatTooNewError is what a reader returns for a bundle written at a
+// FormatVersion above its own: it names the written version, the range
+// this binary reads and the fix (upgrade Crewship). It unwraps to
+// ErrFormatTooNew so existing errors.Is checks (HTTP 400, metrics) hold.
+type FormatTooNewError struct {
+	Written int
+	// CrewshipVersion is the manifest's crewship_version_at_backup when
+	// it could be read; empty otherwise.
+	CrewshipVersion string
+}
+
+func (e *FormatTooNewError) Error() string {
+	by := "a newer Crewship"
+	if e.CrewshipVersion != "" {
+		by = "Crewship " + e.CrewshipVersion
+	}
+	return fmt.Sprintf(
+		"backup: bundle is format v%d, written by %s; this Crewship reads v%d–v%d. Upgrade Crewship to read it",
+		e.Written, by, MinSupportedFormatVersion, FormatVersion)
+}
+
+// Unwrap keeps errors.Is(err, ErrFormatTooNew) true.
+func (e *FormatTooNewError) Unwrap() error { return ErrFormatTooNew }
 
 // ConvertRequiredError is what restore, verify and inspect return for a
 // bundle older than the direct-read window: it names the version and the

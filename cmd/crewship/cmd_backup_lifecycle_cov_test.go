@@ -217,6 +217,7 @@ func covResetBackupRestoreFlags(t *testing.T) {
 	covSetFlagCli5(t, backupRestoreCmd, "replace", "false")
 	covSetFlagCli5(t, backupRestoreCmd, "discard-workbooks", "false")
 	covSetFlagCli5(t, backupRestoreCmd, "identity", "")
+	covSetFlagCli5(t, backupRestoreCmd, "allow-plaintext-legacy", "false")
 }
 
 func TestBackupRestoreRunE_HappyPath(t *testing.T) {

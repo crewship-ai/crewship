@@ -25,6 +25,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/admission"
 	api "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/automation"
+	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/buildinfo"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/chatnotify"
@@ -127,6 +128,11 @@ var startCmd = &cobra.Command{
 			return fmt.Errorf("resolve data directory: %w", err)
 		}
 		if err := database.CheckResetPending(root); err != nil {
+			return err
+		}
+		// A `crewship recover` that stopped part way leaves the source's
+		// raw snapshot here; never boot it.
+		if err := backup.CheckRecoveryIncomplete(root); err != nil {
 			return err
 		}
 		dataDir := &database.DataDir{Root: root}
@@ -1293,16 +1299,48 @@ var startCmd = &cobra.Command{
 						// it never double-enters a run started by THIS
 						// process lifetime.
 						WithResumeCutoff(pipelineBootCutoff)
-					if resumed, interrupted, err := resumeExec.ResumeInterruptedRuns(ctx, logger); err != nil {
-						logger.Warn("pipeline run resume scan failed; falling back to interrupted stamp", "error", err)
-						if n, rerr := runStore.RecoverInterruptedAtBoot(ctx); rerr != nil {
-							logger.Warn("pipeline_runs recovery scan failed", "error", rerr)
-						} else {
-							logger.Info("pipeline runs recovered as interrupted", "interrupted_recovered", n)
+					// resumeScan reports false when the hold came back between
+					// the wait and the scan; the rows are then untouched and
+					// the caller waits again rather than dropping them.
+					resumeScan := func() bool {
+						resumed, interrupted, err := resumeExec.ResumeInterruptedRuns(ctx, logger)
+						switch {
+						case errors.Is(err, pipeline.ErrResumeQueueHeld):
+							logger.Warn("pipeline boot resume deferred again: the instance queue hold is set")
+							return false
+						case err != nil:
+							logger.Warn("pipeline run resume scan failed; falling back to interrupted stamp", "error", err)
+							if n, rerr := runStore.RecoverInterruptedAtBoot(ctx); rerr != nil {
+								logger.Warn("pipeline_runs recovery scan failed", "error", rerr)
+							} else {
+								logger.Info("pipeline runs recovered as interrupted", "interrupted_recovered", n)
+							}
+						default:
+							logger.Info("pipeline boot recovery done (resume-from-step)",
+								"resumed", resumed, "interrupted", interrupted)
 						}
-					} else {
-						logger.Info("pipeline boot recovery done (resume-from-step)",
-							"resumed", resumed, "interrupted", interrupted)
+						return true
+					}
+					scanAfterHold := func() {
+						for pipeline.WaitQueueHoldReleased(ctx, 0) == nil {
+							if resumeScan() {
+								return
+							}
+						}
+					}
+					if quiesce.DefaultHolds().Held(quiesce.HoldQueue) {
+						// A recovered instance keeps its queue hold until an
+						// administrator resumes it. Re-entering in-flight runs
+						// would restart agent steps with the source's
+						// credentials, so the scan waits for the resume. The
+						// boot cutoff keeps the later scan away from runs this
+						// process starts in the meantime.
+						logger.Warn("pipeline boot resume deferred: the instance queue hold is set; " +
+							"in-flight runs resume after `crewship holds resume queue`")
+						go scanAfterHold()
+					} else if !resumeScan() {
+						// The hold was set between the check and the scan.
+						go scanAfterHold()
 					}
 				} else {
 					// Resume disabled (env gate) or no runner wired —

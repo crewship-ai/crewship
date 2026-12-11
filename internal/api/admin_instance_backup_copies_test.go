@@ -144,7 +144,7 @@ func TestInstanceBackupCopiesListAndFetch(t *testing.T) {
 	const ws = "workspaces/ws-new/crewship-workspace-new-20260929T010000Z.tar.zst"
 	var bundle bytes.Buffer
 	manifest := &backup.Manifest{FormatVersion: backup.FormatVersion, Scope: backup.ScopeInstance, CreatedBy: backup.Actor{UserID: "fixture-owner"}, CreatedAt: time.Now().UTC(), CompatibleTargets: []backup.Target{backup.TargetAnyInstance}}
-	if err := backup.WriteBundle(&bundle, manifest, strings.NewReader("instance payload"), backup.WriteBundleOptions{NoEncrypt: true}); err != nil {
+	if err := backup.WriteBundle(&bundle, manifest, strings.NewReader("instance payload"), backup.WriteBundleOptions{Passphrase: "fixture-passphrase"}); err != nil {
 		t.Fatal(err)
 	}
 	dest.put(inst, bundle.Bytes())

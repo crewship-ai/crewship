@@ -66,11 +66,14 @@ crewship backup create --scope=workspace --use-keyring
 | `--no-encrypt` | `bool` | `false` | Refused: every new backup is encrypted. Kept so an old script gets a clear error. |
 | `--passphrase-file` | `string` | | Read the passphrase from a file instead of prompting. |
 | `--use-keyring` | `bool` | `false` | Cache and reuse the passphrase via `~/.crewship/backup-keyring.enc`. |
-| `--recipient` | `string` | | AGE X25519 public key (`age1…`) for asymmetric encryption. |
+| `--recipient` | `string` | | age public key for asymmetric encryption: classic (`age1…`) or post-quantum (`age1pq1…`, the `age-keygen` default from age v1.4). |
 | `--output` | `string` | `<data dir>/backups` | Override the output directory on the server. |
 | `--recover-services` | `bool` | `false` | Retry selected interrupted quota service maintenance after prior producer and writer leases expire. |
 
-`--recipient` is mutually exclusive with `--passphrase-file`. `--no-encrypt`
+`--recipient` is mutually exclusive with `--passphrase-file`. Recipient mode
+keeps the bundle confidential, but it does not prove who made it: anyone with
+the public key can seal a bundle to it. See
+[Asymmetric encryption](/guides/backup#asymmetric-encryption). `--no-encrypt`
 is refused before anything reaches the server: vault secrets stay sealed, but
 agent home folders inside a bundle can hold credentials the vault never sealed (`~/.aws`, `~/.ssh`, tool logins), so a plaintext bundle would be a plaintext copy of them.
 
@@ -149,7 +152,9 @@ An instance bundle is read through the instance route (see
 ## `crewship backup verify`
 
 Recompute the SHA-256 of the sealed payload and check it against the
-manifest — confirms the bundle was not truncated or tampered with. For an
+manifest — confirms the bundle was not truncated or damaged. It detects
+corruption, not deliberate tampering: the manifest and its checksum are
+plaintext and unsigned, so whoever can rewrite the file can rewrite both. For an
 **unencrypted** bundle it also checks completeness: the payload's actual
 per-table row counts against the counts the manifest recorded when the
 bundle was written. A table whose counts diverge (a create-side scoping
@@ -175,11 +180,16 @@ Three outcomes, and the difference matters:
 an encrypted bundle (verify never decrypts), or a bundle written before the
 manifest carried `table_row_counts` — and the warning names why. It means
 **not evaluated**, never "complete". [`backup restore --dry-run`](#crewship-backup-restore)
-decrypts and makes the same comparison. `--format json` carries the raw
-fields: `valid`, `size_bytes`, `error`, `completeness_checked`,
+decrypts and makes the same comparison. `--format json` writes the raw
+fields to stdout: `valid`, `size_bytes`, `error`, `completeness_checked`,
 `completeness_skip_reason`, `table_row_count_mismatches`, `scope_shortfalls`
-(see the [API reference](/api-reference/backup#inspect-verify-and-self-test)).
-Exit status is non-zero on `INVALID`.
+(see the [API reference](/api-reference/backup#inspect-verify-and-self-test)),
+for an invalid bundle too.
+
+| Exit code | Meaning |
+|---|---|
+| `0` | `VALID`, including checksum-only |
+| `1` | `INVALID` |
 
 A workspace bundle also records, at create time, whether every row the
 schema ties to the workspace was exported (`manifest.contents.scope_reconciliation`).
@@ -204,8 +214,14 @@ crewship backup convert --bundle old.tar.zst --out new.tar.zst --passphrase-file
 ```
 
 The original is only read. A **new** bundle is written to `--out` and
-sealed to the same age recipients the original records, or to the
-passphrase that opened it, unless `--recipient` names new ones. The report
+sealed to the passphrase or the age identity that opened the original,
+unless `--recipient` names the keys to use. The recipients listed in the
+original's manifest are not trusted on their own, because the manifest is
+not authenticated: if it lists a key your `--identity` file does not hold,
+convert stops and asks for `--recipient`. Pass `--recipient` once for every
+key that should open the converted bundle. An unencrypted (legacy) original
+is refused unless you pass `--allow-plaintext-source`, and then needs
+`--recipient`. The report
 lists each version step, what it changed, and what the older format never
 carried and so cannot be recovered; the converted manifest keeps that list
 under `conversion`. A bundle already at the current version is reported
@@ -214,10 +230,11 @@ and nothing is written. Use the global `-f json` for the report as JSON.
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--bundle` | `string` | | Bundle to convert (required). Only read, never modified. |
-| `--out` | `string` | next to `--bundle` with a `.v3` infix | Where to write the converted bundle. Refuses to overwrite an existing file. |
-| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`) that opens the bundle. |
+| `--out` | `string` | next to `--bundle` with a `.v<N>` infix (the current format version, `.v4` today) | Where to write the converted bundle. Refuses to overwrite an existing file. |
+| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…` or post-quantum `AGE-SECRET-KEY-PQ-1…`) that opens the bundle. |
 | `--passphrase-file` | `string` | | Read the passphrase that opens the bundle from a file. |
-| `--recipient` | `stringArray` | | Seal the converted bundle to this age public key (`age1…`) instead of the original's recipients. Repeatable. |
+| `--recipient` | `stringArray` | | Seal the converted bundle to this age public key (`age1…` or `age1pq1…`) instead of the key that opened the original. Repeatable; all keys must be of one kind. |
+| `--allow-plaintext-source` | `bool` | `false` | Accept an unencrypted legacy bundle as the source. Its contents are not authenticated by any key, so use it only for a bundle you know you made. |
 
 See [Compatibility](/guides/backup#compatibility) for what each version
 step converts and what it reports.
@@ -242,15 +259,32 @@ It then checks what a real recovery is judged on:
 
 | Check | Passes when |
 |-------|-------------|
-| `attachments_open` | every attachment row's file exists with the right content |
-| `memory_loads` | every memory version's content is readable |
+| `database_integrity` | SQLite's integrity and foreign-key checks find nothing in the restored database |
+| `attachments_open` | every attachment row's file exists with the right content, in the attachment store or, for older chat attachments, in the output store |
+| `memory_loads` | every memory version's content is readable (agent persona history references, which have no stored content, do not fail it) |
 | `credentials_unlock` | every sealed value decrypts with the recovery kit's keys (or, with `--env-keys`, this machine's `ENCRYPTION_KEY` / `ENCRYPTION_KEY_V2`…) |
 | `journal_verifies` | every workspace's journal hash chain verifies |
 | `routines_held` | routines, webhooks and queued work are held after the restore |
+| `service_data_staged` | quota-service disk images are verified and staged (only when the bundle has them) |
+| `environments_staged` | every complete container environment has its archive and every layer it needs (only when the bundle has environments) |
+
+When `attachments_open` fails, its detail names the affected attachment ids,
+and `-f json` adds `missing_attachments` (up to 20 `{id, workspace_id,
+chat_id}`) and `missing_attachments_more` (how many more). File names are
+never included.
 
 The result is `ok`, `partial` (every check that did not pass is listed; a
-bundle without a recovery kit is partial unless `--env-keys` unlocks it) or
-`failed` (the restore itself did not complete; exit code non-zero).
+bundle without a recovery kit is partial unless `--env-keys` unlocks it, and
+so is a bundle that itself recorded gaps) or `failed` (the restore itself did
+not complete). The drill refuses the same bundles as
+[`crewship recover`](/cli/recover): an unencrypted one, and one whose schema
+has a migration this build does not know.
+
+| Exit code | Result |
+|---|---|
+| `0` | `ok` |
+| `10` | `partial` |
+| `1` | `failed`, or the bundle was refused |
 `--post` records the result on the server this CLI is logged in to: the bundle
 becomes proof level 3 (test restore) and the drill lands in the restore
 history. The bundle must be catalogued there under the same path. `--post` never
@@ -259,7 +293,7 @@ sends the stored token to a server other than the one it belongs to.
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--bundle` | `string` | | The instance bundle (required). |
-| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`) that opens the bundle. |
+| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…` or `AGE-SECRET-KEY-PQ-1…`) that opens the bundle. |
 | `--passphrase-file` | `string` | | Read the passphrase that opens the bundle from a file. |
 | `--env-keys` | `bool` | `false` | Without a recovery kit in the bundle, unlock credentials with this machine's vault keys. |
 | `--post` | `string` | | Record the result on the server this CLI is logged in to; `--post=<url>` also checks that it is that server. |
@@ -295,10 +329,11 @@ crewship backup restore bundle.tar.zst --identity ops.key   # a --recipient bund
 | `--files-only` | `bool` | `false` | Land ONLY per-crew container state (workspace, memory tree, named volumes, `/var/lib`) into crews that already exist. Changes no database rows. Permitted only for a workspace this instance created by restoring **this** bundle — see below. Mutually exclusive with `--as-workspace` / `--as-crew` / `--replace`. |
 | `--passphrase-file` | `string` | | Read the passphrase from a file instead of prompting. |
 | `--use-keyring` | `bool` | `false` | Read the passphrase from `~/.crewship/backup-keyring.enc` before prompting. |
-| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`) for a bundle sealed with `backup create --recipient`. The file must hold exactly one X25519 identity. The key is sent to the server, which decrypts with it, so the same transport check as a passphrase applies. Mutually exclusive with `--passphrase-file` and `--use-keyring`. |
-| `--replace` | `bool` | `false` | Disaster-recovery path: wipe existing target rows matching the bundle's workspace (by id **or** slug) **before** restore, so the bundle lands with its original IDs after a `nuke` or fresh-instance bootstrap re-took the slug under a new id. Mutually exclusive with `--as-workspace` / `--as-crew`. |
+| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`, or post-quantum `AGE-SECRET-KEY-PQ-1…`) for a bundle sealed with `backup create --recipient`. The file must hold exactly one identity. The key is sent to the server, which decrypts with it, so the same transport check as a passphrase applies. Mutually exclusive with `--passphrase-file` and `--use-keyring`. |
+| `--allow-plaintext-legacy` | `bool` | `false` | Accept a bundle whose manifest says it is not encrypted. No Crewship release writes such a bundle, so it is refused without this flag: set it only for a legacy development bundle written before encryption was required. API: `allow_plaintext_legacy`. |
+| `--replace` | `bool` | `false` | Disaster-recovery path: wipe existing target rows matching the bundle's workspace (by id **or** slug) **before** restore, so the bundle lands with its original IDs after a `nuke` or fresh-instance bootstrap re-took the slug under a new id. Needs the workspace OWNER or an instance administrator (a workspace ADMIN gets `403`). Refused (`409`) when the id and the slug belong to two different live workspaces. Mutually exclusive with `--as-workspace` / `--as-crew`. |
 | `--discard-workbooks` | `bool` | `false` | With `--replace` only. `--replace` refuses (`409`) a target workspace with workbook history and names its page IDs. This flag acknowledges the loss of target workbook history absent from the bundle. API: `discard_workbooks`. |
-| `--dry-run` | `bool` | `false` | Verify format / checksum / decrypt, replay the restore tx, then roll back. Writes a `backup.restore.dry_run` audit row. |
+| `--dry-run` | `bool` | `false` | Verify format / checksum / decrypt, replay the restore tx, then roll back. Writes a `backup.restore.dry_run` audit row. Exits `10` when the real restore would be partial. |
 | `--recover-services` | `bool` | `false` | Recover selected interrupted quota service maintenance after prior producer and writer leases expire. |
 
 Quota service restores also support `--recover-services`. Ordinary retries keep
@@ -306,6 +341,30 @@ unknown maintenance fenced. Inspect `backup status` first: a live producer or
 writer lease rejects recovery. Recovery stops exactly owned writers before
 verified image import; a failure never resumes desired service state. The flag
 does not unlock an unrelated live backup.
+
+### Output and exit codes
+
+The human output ends with `Result: <ok|partial> (report <id>)`. A partial
+restore starts with "Restore finished with gaps" instead of "Restore
+complete" and lists attachment counts, what was **Not restored**, and one line
+per environment, including settings not carried over for safety. With
+`-f json`, `-f yaml` or `-f ndjson` the server's whole response goes to stdout
+(`result`, `report_id`, `incomplete`, `attachments_restored`,
+`attachments_already_present`, `attachments_missing`, `attachments_conflicts`,
+`environments` and the rest).
+
+| Exit code | Meaning |
+|---|---|
+| `0` | The restore is `ok` (or the server is too old to classify it). |
+| `10` | The restore is `partial`: it finished, and something in the bundle did not come back. A `--as-workspace` / `--as-crew` fork of a bundle with crew files exits `10` until `--files-only` lands them. |
+| `1` | The restore `failed`. |
+| `2`–`8` | The request failed before a result: validation (`2`), not found (`3`), permission (`4`), conflict (`5`), rate limit (`6`), server error (`7`), connection (`8`). |
+
+A restore is refused before any write, dry run included, when the bundle
+comes from a newer Crewship (format or schema), when its manifest says it is
+unencrypted although you gave a key, or when its payload belongs to a
+different workspace than its manifest names. See
+[What a restore refuses](/guides/backup#what-a-restore-refuses).
 
 ### Finishing a renamed restore
 

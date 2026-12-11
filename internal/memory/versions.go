@@ -286,6 +286,13 @@ func LogVersions(ctx context.Context, db *sql.DB, workspaceID, path string, limi
 // sha256 yield identical bytes. Returns ErrVersionNotFound when no
 // row matches; surfaces filesystem errors verbatim if the blob is
 // missing (retention sweep leaked a row).
+//
+// The bytes are hashed before they are returned. A file whose content
+// does not hash to sha returns ErrVersionContentMismatch: the version
+// store is content-addressed and shared across workspaces, so a file
+// whose name lies (a tampered or corrupt restore, or a persona row whose
+// payload_ref still names the live PERSONA.md after a later save) must
+// not be served or restored as that version.
 func ReadVersion(ctx context.Context, db *sql.DB, workspaceID, path, sha string) ([]byte, error) {
 	var payloadRef string
 	err := db.QueryRowContext(ctx, `
@@ -303,8 +310,16 @@ func ReadVersion(ctx context.Context, db *sql.DB, workspaceID, path, sha string)
 	if err != nil {
 		return nil, fmt.Errorf("read blob %s: %w", payloadRef, err)
 	}
+	if sum := sha256.Sum256(content); hex.EncodeToString(sum[:]) != sha {
+		return nil, fmt.Errorf("%w: %s", ErrVersionContentMismatch, payloadRef)
+	}
 	return content, nil
 }
+
+// ErrVersionContentMismatch is returned by ReadVersion when the file a
+// memory_versions row points at no longer holds the bytes of that
+// version.
+var ErrVersionContentMismatch = errors.New("memory version content does not match its sha256")
 
 // Restore writes the historical content at sha back to canonicalPath
 // atomically and records a fresh memory_versions row whose sha256

@@ -256,9 +256,9 @@ func (h *BackupHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if trimmedRecipient != "" {
 		// age public keys are bech32, so trimming-then-parsing is
 		// safe and saves a "spurious whitespace" failure mode.
-		rec, err := age.ParseX25519Recipient(trimmedRecipient)
+		rec, err := backup.ParseRecipient(trimmedRecipient)
 		if err != nil {
-			replyError(w, http.StatusBadRequest, "invalid age1 recipient: "+err.Error())
+			replyError(w, http.StatusBadRequest, "invalid age recipient: "+err.Error())
 			return
 		}
 		recipients = []age.Recipient{rec}
@@ -380,8 +380,9 @@ type restoreRequest struct {
 	RecoverServices bool   `json:"recover_services,omitempty" yaml:"recover_services,omitempty"`
 	Path            string `json:"path"`
 	Passphrase      string `json:"passphrase,omitempty"`
-	// Identity is one age X25519 secret key (the "AGE-SECRET-KEY-1…"
-	// string the admin printed at create-with-recipient time). When
+	// Identity is one age secret key, X25519 ("AGE-SECRET-KEY-1…") or
+	// post-quantum ("AGE-SECRET-KEY-PQ-1…"): the private half of the key
+	// the bundle was sealed to at create-with-recipient time. When
 	// the bundle was sealed with --recipient, the holder of the
 	// matching identity is the only one who can decrypt; the API
 	// previously exposed only Passphrase, which made age-recipient
@@ -406,6 +407,35 @@ type restoreRequest struct {
 	// disaster-recovery flow, and it is authorised by the provenance row
 	// the rewriting restore wrote — never by the flag alone (#1716).
 	FilesOnly bool `json:"files_only,omitempty"`
+	// AllowPlaintextLegacy accepts a bundle whose manifest says its payload
+	// is not encrypted. No released Crewship writes such a bundle and upload
+	// refuses one, so without this flag a plaintext bundle is refused: with a
+	// key by backup.RestoreBackup (RestoreOptions.AllowPlaintextLegacy), and
+	// without one here (refusePlaintextWithoutKey). Only a caller restoring a
+	// legacy development bundle written before encryption was required sets it.
+	AllowPlaintextLegacy bool `json:"allow_plaintext_legacy,omitempty"`
+}
+
+// errPlaintextBundleNoFlag is the refusal for a no-key restore of a bundle
+// whose manifest says it is not encrypted.
+const errPlaintextBundleNoFlag = "this bundle's manifest says its payload is not encrypted. No Crewship release writes unencrypted bundles, " +
+	"and the manifest is not protected by any key, so this is either a development bundle from before encryption was required or a bundle whose encryption was stripped after it was written. " +
+	"Nothing was restored. Restore an unmodified copy of the bundle; only if you know this is a legacy unencrypted bundle, set allow_plaintext_legacy (CLI: --allow-plaintext-legacy)"
+
+// refusePlaintextWithoutKey reports whether a restore that supplies no key
+// must be refused because the bundle claims to be plaintext and the caller
+// did not opt in. With a key, backup.RestoreBackup makes the same refusal
+// itself (checkPlaintextBundle). A manifest that cannot be read is left to
+// the restore, which reports why.
+func refusePlaintextWithoutKey(ctx context.Context, req restoreRequest, identities []age.Identity) bool {
+	if req.AllowPlaintextLegacy || req.Passphrase != "" || len(identities) > 0 {
+		return false
+	}
+	m, err := backup.Inspect(ctx, req.Path)
+	if err != nil || m == nil {
+		return false
+	}
+	return !m.Encryption.Enabled
 }
 
 // Restore handles POST /api/v1/admin/backups/restore.
@@ -438,6 +468,23 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	}
 	if req.DiscardWorkbooks && !req.Replace {
 		replyError(w, http.StatusBadRequest, "discard_workbooks applies only to replace")
+		return
+	}
+	instanceAdmin, err := h.restoreCallerIsInstanceAdmin(ctx, user)
+	if err != nil {
+		replyInternalError(w, h.logger, "authorize restore", err)
+		return
+	}
+	// Replace wipes the whole workspace, its membership included, and lands
+	// the bundle's members and roles in its place. That is more than a
+	// workspace ADMIN may do through the API: removing members above their
+	// own role and deleting the workspace are both OWNER-only. Without this
+	// gate an ADMIN could restore an older bundle to bring back an OWNER role
+	// they were demoted from, or drop owners added since. The dry run is
+	// refused too, so a preview never promises a restore the caller cannot run.
+	if req.Replace && RoleFromContext(ctx) != "OWNER" && !instanceAdmin {
+		h.logger.Warn("backup restore replace denied", "workspace_id", workspaceID, "user", user.ID, "role", RoleFromContext(ctx))
+		replyError(w, http.StatusForbidden, "replace requires the workspace OWNER or an instance administrator, because it wipes the workspace and its membership; ask an owner to run it, or restore without replace")
 		return
 	}
 	if err := validateBackupPath(req.Path); err != nil {
@@ -475,7 +522,15 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 	// comment, internal/api/backup.go:348). This re-introduces the
 	// check in a way that allows DR while blocking cross-tenant
 	// abuse.
-	allowed, denyReason, err := allowRestore(ctx, h.db, req.Path, workspaceID, req.FilesOnly)
+	authCtx := ctx
+	if instanceAdmin {
+		// allowRestore reads the instance-admin mark from the context. An
+		// instance admin who is also a member of this workspace reaches the
+		// handler through the member path, which does not set the mark, so
+		// stamp what the lookup above established.
+		authCtx = context.WithValue(ctx, ctxInstanceAdmin, true)
+	}
+	allowed, denyReason, err := allowRestore(authCtx, h.db, req.Path, workspaceID, req.FilesOnly)
 	if err != nil {
 		h.logger.Warn("backup restore authorization probe failed", "error", err, "path", req.Path)
 		replyError(w, http.StatusInternalServerError, "authorize restore: "+err.Error())
@@ -491,12 +546,17 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 
 	var identities []age.Identity
 	if id := strings.TrimSpace(req.Identity); id != "" {
-		parsed, err := age.ParseX25519Identity(id)
+		parsed, err := backup.ParseIdentity(id)
 		if err != nil {
 			replyError(w, http.StatusBadRequest, "invalid age identity: "+err.Error())
 			return
 		}
 		identities = []age.Identity{parsed}
+	}
+	if refusePlaintextWithoutKey(ctx, req, identities) {
+		h.logger.Warn("backup restore of an unencrypted bundle refused", "path", req.Path, "workspace_id", workspaceID, "user", user.ID)
+		replyError(w, http.StatusBadRequest, errPlaintextBundleNoFlag)
+		return
 	}
 
 	result, err := backup.RestoreBackup(ctx, h.db, backup.RestoreOptions{
@@ -521,6 +581,7 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		LockTranscripts:           h.lockTranscripts,
 		ServiceSnapshots:          h.serviceSnapshots,
 		RecoverServiceMaintenance: req.RecoverServices,
+		AllowPlaintextLegacy:      req.AllowPlaintextLegacy,
 		Logger: func(msg string) {
 			h.logger.Info("backup restore", "message", msg, "path", req.Path, "workspace_id", workspaceID)
 		},
@@ -582,6 +643,17 @@ func (h *BackupHandler) Restore(w http.ResponseWriter, r *http.Request) {
 		// the same reason: "which of my webhooks stopped working and
 		// when" is a question asked days later.
 		"capability_tokens_reminted": result.CapabilityTokensReminted,
+		// Who can now sign in here that could not before, which instance
+		// roles the bundle carried and did not get, which rows stayed revoked
+		// because the target had revoked them, which crews rebuild their
+		// environment, and which file migrations were re-applied to the
+		// restored rows. Each is a question an auditor asks after the fact.
+		"users_created":          result.UsersCreated,
+		"instance_roles_dropped": result.InstanceRolesDropped,
+		"revoked_rows_kept":      result.RevokedRowsKept,
+		"environment_rebuilds":   result.EnvironmentRebuilds,
+		"migration_replays":      result.MigrationReplays,
+		"allow_plaintext_legacy": req.AllowPlaintextLegacy,
 	})
 	if result.ColumnsDropped > 0 {
 		h.logger.Warn("backup restore dropped columns the target schema does not have",
@@ -694,7 +766,28 @@ func restoreResponseFrom(result *backup.RestoreResult) backupRestoreResponse {
 		AttachmentsConflicts:       result.AttachmentsConflicts,
 		Incomplete:                 nonNilIncomplete(result.Incomplete),
 		Environments:               nonNilEnvironments(result.Environments),
+		UsersCreated:               result.UsersCreated,
+		InstanceRolesDropped:       result.InstanceRolesDropped,
+		RevokedRowsKept:            result.RevokedRowsKept,
+		EnvironmentRebuilds:        nonNilStrings(result.EnvironmentRebuilds),
+		MigrationReplays:           nonNilInts(result.MigrationReplays),
 	}
+}
+
+// nonNilStrings keeps a string list an array on the wire.
+func nonNilStrings(v []string) []string {
+	if v == nil {
+		return []string{}
+	}
+	return v
+}
+
+// nonNilInts keeps an integer list an array on the wire.
+func nonNilInts(v []int) []int {
+	if v == nil {
+		return []int{}
+	}
+	return v
 }
 
 // nonNilEnvironments keeps `environments` an array on the wire.
@@ -785,6 +878,22 @@ type backupRestoreResponse struct {
 	// rebuilt (architecture or missing layers) or skipped, with the reason
 	// and the settings not carried over for safety. Always an array.
 	Environments []backup.EnvironmentOutcome `json:"environments"`
+	// UsersCreated counts bundle users this restore created here, each an
+	// identity that can now sign in; InstanceRolesDropped those whose bundle
+	// row carried an instance role that a workspace or crew bundle never
+	// grants, so it was written empty. Zero on a dry run.
+	UsersCreated         int `json:"users_created"`
+	InstanceRolesDropped int `json:"instance_roles_dropped"`
+	// RevokedRowsKept counts, per table, bundle rows not landed because the
+	// target holds a revoked row with the same id: what was revoked here
+	// stays revoked. null on a dry run and when nothing was kept back.
+	RevokedRowsKept map[string]int `json:"revoked_rows_kept"`
+	// EnvironmentRebuilds names restored crews whose recorded environment
+	// image neither the bundle nor the target has; they rebuild it on their
+	// next start. MigrationReplays lists the file migrations re-applied to
+	// the restored workspaces because the bundle predates them. Always arrays.
+	EnvironmentRebuilds []string `json:"environment_rebuilds"`
+	MigrationReplays    []int    `json:"migration_replays"`
 	// Result is ok | partial | failed (backup.ClassifyRestore): partial when
 	// the report names anything skipped, missing or lowered. ReportID is the
 	// restore_reports row this restore was recorded as ("" if the record
@@ -870,10 +979,16 @@ func allowRestore(ctx context.Context, db *sql.DB, bundlePath, callerWorkspaceID
 		return false, "could not read bundle manifest for authorization", nil
 	}
 	if m.Contents.Workspace == nil {
-		// No workspace anchor in manifest (instance-scope or
-		// custom-built dump). Defer the decision; restore will
-		// fail loudly if the bundle isn't workspace-scoped.
-		return true, "", nil
+		// No workspace anchor in the manifest: an instance-scope bundle or
+		// a hand-built one. Every workspace and crew bundle this server
+		// writes names its workspace, so there is nothing to bind the
+		// bundle to the caller's workspace with, and the payload may name
+		// any workspace on this instance. Only an instance administrator,
+		// who already answers for every workspace, may restore it.
+		if isAdmin, _ := ctx.Value(ctxInstanceAdmin).(bool); isAdmin {
+			return true, "", nil
+		}
+		return false, "this bundle names no workspace, so it cannot be bound to your current workspace; an instance administrator must restore it", nil
 	}
 	bundleID := m.Contents.Workspace.ID
 	bundleSlug := m.Contents.Workspace.Slug
@@ -1034,6 +1149,8 @@ func statusForBackupError(err error) int {
 	case errors.Is(err, backup.ErrAgentRunning),
 		errors.Is(err, backup.ErrLockHeld),
 		errors.Is(err, backup.ErrPrivateArtifactTargetReplacement),
+		errors.Is(err, backup.ErrCredentialRelationshipConflict),
+		errors.Is(err, backup.ErrRevokedTargetReplacement),
 		errors.Is(err, backup.ErrWorkbookTargetReplacement):
 		return http.StatusConflict
 	case errors.Is(err, backup.ErrFormatTooNew),
@@ -1056,13 +1173,28 @@ func statusForBackupError(err error) int {
 	}
 }
 
-// resolveCrewContainerName returns the slug→container-name function
-// the backup runner should use. Prefers the injected mapping (set by
-// the router from the active ContainerProvider, so multi-instance
-// prefixes like "crewship-3-team-" are honored), falls back to the
-// default "crewship-team-" prefix only when no provider is wired —
-// keeps unit tests + early-init code paths building without forcing
-// every test to construct a provider stub.
+// restoreCallerIsInstanceAdmin reports whether the caller administers the
+// whole instance, not only the workspace in context. The router marks an
+// instance admin who is not a member of the workspace (ctxInstanceAdmin);
+// one who is also a member arrives with only their workspace role, so the
+// users row is consulted as well. That lookup counts only for a session or
+// a token that carries the instance:admin scope, as the instance gate
+// requires, so a workspace-scoped CLI token of an instance admin keeps its
+// workspace role here.
+func (h *BackupHandler) restoreCallerIsInstanceAdmin(ctx context.Context, user *AuthUser) (bool, error) {
+	if ok, _ := ctx.Value(ctxInstanceAdmin).(bool); ok {
+		return true, nil
+	}
+	if user == nil || h.db == nil || !canScope(ctx, scopeInstanceAdmin) {
+		return false, nil
+	}
+	ok, _, err := instanceAdminStatus(ctx, h.db, user.ID, user.Email)
+	if err != nil {
+		return false, fmt.Errorf("look up instance administrator: %w", err)
+	}
+	return ok, nil
+}
+
 // backupActorRole is the role a backup or restore acts with: the caller's
 // workspace role, or ADMIN for an instance administrator who is not a
 // member of the workspace (the backup runner requires OWNER or ADMIN, and a
@@ -1075,6 +1207,13 @@ func backupActorRole(ctx context.Context) string {
 	return role
 }
 
+// resolveCrewContainerName returns the slug→container-name function
+// the backup runner should use. Prefers the injected mapping (set by
+// the router from the active ContainerProvider, so multi-instance
+// prefixes like "crewship-3-team-" are honored), falls back to the
+// default "crewship-team-" prefix only when no provider is wired —
+// keeps unit tests + early-init code paths building without forcing
+// every test to construct a provider stub.
 func (h *BackupHandler) resolveCrewContainerName() func(id, slug string) string {
 	if h.crewContainerName != nil {
 		return h.crewContainerName

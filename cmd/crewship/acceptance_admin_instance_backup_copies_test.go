@@ -139,14 +139,14 @@ func TestAcceptance_AdminInstanceBackupCopies(t *testing.T) {
 	const inst = "instance/crewship-instance-20260929T010000Z.tar.zst"
 	var bundle bytes.Buffer
 	manifest := &backup.Manifest{FormatVersion: backup.FormatVersion, Scope: backup.ScopeInstance, CreatedBy: backup.Actor{UserID: "fixture-owner"}, CreatedAt: time.Now().UTC(), CompatibleTargets: []backup.Target{backup.TargetAnyInstance}}
-	if err := backup.WriteBundle(&bundle, manifest, strings.NewReader("the instance payload"), backup.WriteBundleOptions{NoEncrypt: true}); err != nil {
+	if err := backup.WriteBundle(&bundle, manifest, strings.NewReader("the instance payload"), backup.WriteBundleOptions{Passphrase: "fixture-passphrase"}); err != nil {
 		t.Fatal(err)
 	}
 	put(inst, bundle.Bytes())
 	var workspaceBundle bytes.Buffer
 	workspaceManifest := *manifest
 	workspaceManifest.Scope = backup.ScopeWorkspace
-	if err := backup.WriteBundle(&workspaceBundle, &workspaceManifest, strings.NewReader("workspace payload"), backup.WriteBundleOptions{NoEncrypt: true}); err != nil {
+	if err := backup.WriteBundle(&workspaceBundle, &workspaceManifest, strings.NewReader("workspace payload"), backup.WriteBundleOptions{Passphrase: "fixture-passphrase"}); err != nil {
 		t.Fatal(err)
 	}
 	put("workspaces/bc-people/crewship-workspace-people-20260929T010000Z.tar.zst", workspaceBundle.Bytes())

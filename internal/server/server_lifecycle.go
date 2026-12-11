@@ -248,8 +248,13 @@ func (s *Server) Start(ctx context.Context) error {
 	// the cancellable run ctx so Shutdown stops the re-attached loops the
 	// same way it stops handler-started ones.
 	if s.db != nil && s.missionEngine != nil {
-		if n := s.missionEngine.ReattachInProgressMissions(ctx); n > 0 {
+		// A recovered instance keeps its queue hold until an administrator
+		// resumes it: the scan then waits for the resume instead of
+		// dispatching the source's missions at boot.
+		if n, deferred := s.missionEngine.ReattachInProgressMissionsAfterHold(ctx); n > 0 {
 			s.logger.Info("re-attached in-progress missions after restart", "count", n)
+		} else if deferred {
+			s.logger.Info("in-progress missions wait for the instance queue hold to be resumed")
 		}
 	}
 

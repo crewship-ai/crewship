@@ -106,35 +106,56 @@ func TestRestore_CrewWithARunHomeRestores(t *testing.T) {
 	}
 }
 
-// Only the run home's own link to its own agent's memory passes. Everything
-// else absolute or escaping in the crew section is still refused.
+// Only the run home's own link to its own agent's memory lands as written.
+// Every other absolute link in the crew or output section is left out of
+// the section (and reported), and a hard link or a relative link that
+// climbs out of the section is still refused.
 func TestExtractPayload_RunHomeMemoryLinkIsTheOnlyException(t *testing.T) {
 	const run = "crew/ops/runs/morgan/msg_1/.memory"
+	dropped := []payloadEntry{
+		{name: run, typeflag: tar.TypeSymlink, linkname: "/crew/agents/alex/.memory"},
+		{name: run, typeflag: tar.TypeSymlink, linkname: "/etc/passwd"},
+		{name: run, typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan"},
+		{name: run, typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory/MEMORY.md"},
+		{name: run, typeflag: tar.TypeSymlink, linkname: "/crew/shared/.memory"},
+		{name: run, typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/./.memory"},
+		{name: run, typeflag: tar.TypeSymlink, linkname: "/crew/agents/alex/../morgan/.memory"},
+		{name: run, typeflag: tar.TypeSymlink, linkname: "//crew/agents/morgan/.memory"},
+		{name: "crew/ops/agents/morgan/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "crew/ops/runs/morgan/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "crew/ops/runs/morgan/msg_1/sub/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "crew/ops/runs/morgan/msg_1/.memory/x", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "crew/ops/runs/morgan/msg_1/memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "memory/ops/runs/morgan/msg_1/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "crew/ops/agents/morgan/x/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+		{name: "crew/ops/runs/./r/.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/./.memory"},
+		{name: "crew/ops/runs/morgan/./.memory", typeflag: tar.TypeSymlink, linkname: "/crew/agents/morgan/.memory"},
+	}
+	for _, e := range dropped {
+		p, err := ExtractPayload(context.Background(), bytes.NewReader(buildPayloadTarZst(t, []payloadEntry{e})))
+		if err != nil {
+			t.Fatalf("%s -> %s must be left out, not refuse the bundle: %v", e.name, e.linkname, err)
+		}
+		if len(p.Incomplete) != 1 || p.Incomplete[0].Kind != IncompleteLinkSkipped || p.Incomplete[0].Count != 1 {
+			t.Errorf("%s -> %s: Incomplete = %+v, want one link_skipped", e.name, e.linkname, p.Incomplete)
+		}
+		for _, open := range []func(context.Context, string) (io.ReadCloser, bool, error){p.OpenCrew, p.OpenMemory} {
+			if rc, ok, _ := open(context.Background(), "ops"); ok {
+				_ = rc.Close()
+				t.Errorf("%s -> %s landed in a section", e.name, e.linkname)
+			}
+		}
+		_ = p.Close()
+	}
+
 	cases := []struct {
 		name     string
 		entry    string
 		typeflag byte
 		target   string
 	}{
-		{"another agent's memory", run, tar.TypeSymlink, "/crew/agents/alex/.memory"},
 		{"hard link to the right target", run, tar.TypeLink, "/crew/agents/morgan/.memory"},
-		{"outside the crew", run, tar.TypeSymlink, "/etc/passwd"},
-		{"the agent's directory, not its memory", run, tar.TypeSymlink, "/crew/agents/morgan"},
-		{"below the memory", run, tar.TypeSymlink, "/crew/agents/morgan/.memory/MEMORY.md"},
-		{"crew shared memory", run, tar.TypeSymlink, "/crew/shared/.memory"},
-		{"spelled to clean into place", run, tar.TypeSymlink, "/crew/agents/morgan/./.memory"},
-		{"climbing back into place", run, tar.TypeSymlink, "/crew/agents/alex/../morgan/.memory"},
-		{"double slash", run, tar.TypeSymlink, "//crew/agents/morgan/.memory"},
-		{"relative escape", run, tar.TypeSymlink, "../../../agents/morgan/.memory"},
-		{"not in a run home", "crew/ops/agents/morgan/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
-		{"run root, no run", "crew/ops/runs/morgan/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
-		{"deeper than a run home", "crew/ops/runs/morgan/msg_1/sub/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
-		{"inside the run's .memory", "crew/ops/runs/morgan/msg_1/.memory/x", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
-		{"other name in the run home", "crew/ops/runs/morgan/msg_1/memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
-		{"other section", "memory/ops/runs/morgan/msg_1/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
-		{"same depth outside runs", "crew/ops/agents/morgan/x/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
-		{"dot as the agent", "crew/ops/runs/./r/.memory", tar.TypeSymlink, "/crew/agents/./.memory"},
-		{"dot as the run", "crew/ops/runs/morgan/./.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
+		{"relative escape", run, tar.TypeSymlink, "../../../../../agents/morgan/.memory"},
 		{"system section", "system/ops/runs/morgan/msg_1/.memory", tar.TypeSymlink, "/crew/agents/morgan/.memory"},
 	}
 	for _, tc := range cases {

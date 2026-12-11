@@ -46,6 +46,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -134,6 +135,11 @@ type InstanceContents struct {
 	// VaultEnvelopes counts the database's envelopes per key version —
 	// what a restore needs keys for, kit or not.
 	VaultEnvelopes map[string]int `json:"vault_envelopes,omitempty" yaml:"vault_envelopes,omitempty"`
+	// VaultEnvelopeColumns lists the "table.column" envelope columns
+	// VaultEnvelopes was counted over, so a later binary whose inventory has
+	// more columns compares like with like. Bundles written before this
+	// field use a frozen list (legacyEnvelopeColumnSets).
+	VaultEnvelopeColumns []string `json:"vault_envelope_columns,omitempty" yaml:"vault_envelope_columns,omitempty"`
 	// KitVersions lists the key versions the kit carries.
 	KitVersions []string `json:"kit_versions,omitempty" yaml:"kit_versions,omitempty"`
 	// CrewArchives lists the workspace ids with an instance/crews/ archive.
@@ -563,6 +569,12 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 		})
 	}
 
+	for _, name := range InstanceStores {
+		if st := stores[name]; st != nil {
+			contents.Incomplete = append(contents.Incomplete, st.losses.items(name)...)
+		}
+	}
+
 	attIncluded, attMissing, err := checkStagedAttachments(ctx, snap, stores[StoreOutput])
 	if err != nil {
 		return nil, err
@@ -583,6 +595,7 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 		return nil, err
 	}
 	inst.VaultEnvelopes = scan.Versions
+	inst.VaultEnvelopeColumns = envelopeColumnNames()
 	var kit *RecoveryKit
 	if opts.RecoveryKit {
 		auditKeys, err := journal.SigningKeysForContext(ctx)
@@ -730,9 +743,15 @@ func cleanupStaleStaging(outDir string) {
 	}
 }
 
+// scratchDirPrefixes name the scratch directories a contents check
+// (".check-", ".service-check-") or a payload extraction ("crewship-restore-")
+// creates beside a bundle and removes when it ends; a crash leaves them.
+var scratchDirPrefixes = []string{".check-", ".service-check-", "crewship-restore-"}
+
 // SweepInstanceStaging removes what an interrupted instance backup or backup
 // upload left in outDir: staging directories (the consistent copy, or the
-// sealed upload) and a half-written crewship-instance-all-….partial bundle,
+// sealed upload), a half-written crewship-instance-all-….partial bundle, and
+// the scratch directories of an interrupted contents check or restore,
 // when older than maxAge. The backup
 // service calls it at boot with maxAge 0 — no run is active then, so
 // anything left is an orphan. Returns how many entries it removed.
@@ -746,7 +765,8 @@ func SweepInstanceStaging(outDir string, maxAge time.Duration) int {
 	removed := 0
 	for _, e := range entries {
 		name := e.Name()
-		staging := e.IsDir() && (strings.HasPrefix(name, instanceStagingGlob) || strings.HasPrefix(name, uploadStagingPrefix))
+		staging := e.IsDir() && (strings.HasPrefix(name, instanceStagingGlob) || strings.HasPrefix(name, uploadStagingPrefix) ||
+			slices.ContainsFunc(scratchDirPrefixes, func(p string) bool { return strings.HasPrefix(name, p) }))
 		partial := !e.IsDir() && strings.HasPrefix(name, partialPrefix) && strings.HasSuffix(name, ".partial")
 		if !staging && !partial {
 			continue
@@ -816,6 +836,7 @@ type stagedStore struct {
 	entries []IndexEntry
 	byPath  map[string]IndexEntry
 	summary StoreSummary
+	losses  treeLosses
 }
 
 // stageInstanceCopy is the part that runs inside the quiet window: snapshot
@@ -861,7 +882,8 @@ func stageInstanceCopy(ctx context.Context, db *sql.DB, stage string, sc *stagin
 		if err := ctx.Err(); err != nil {
 			return nil, nil, err
 		}
-		entries, skipped, unreadable, err := copyTree(ctx, src, st.root, skip, sc)
+		storeSkip := append(append([]string(nil), skip...), regenerableSkipDirs(name, src)...)
+		entries, skipped, unreadable, err := copyTreeNoting(ctx, src, st.root, storeSkip, sc, &st.losses, name)
 		if err != nil {
 			return nil, nil, fmt.Errorf("backup: copy %s store: %w", name, err)
 		}
@@ -953,6 +975,55 @@ func stageInstanceCopy(ctx context.Context, db *sql.DB, stage string, sc *stagin
 // returned in unreadable instead of failing the whole instance backup; the
 // caller records it as an incomplete item.
 func copyTree(ctx context.Context, src, dst string, skip []string, sc *stagingCipher) (_ []IndexEntry, _ int, unreadable []string, _ error) {
+	return copyTreeNoting(ctx, src, dst, skip, sc, nil, "")
+}
+
+// treeLosses is what an instance bundle's file copy cannot carry: symbolic
+// links are not copied, and a regular file lands on recovery as 0600, so an
+// executable loses its executable bit. The bundle index records neither.
+type treeLosses struct {
+	links       int
+	linkSample  []string
+	exec        int
+	execSample  []string
+	sampleLimit int
+}
+
+func (l *treeLosses) note(count *int, sample *[]string, rel string) {
+	*count++
+	limit := l.sampleLimit
+	if limit <= 0 {
+		limit = 5
+	}
+	if len(*sample) < limit {
+		*sample = append(*sample, rel)
+	}
+}
+
+// items renders the losses of one store as incomplete items.
+func (l *treeLosses) items(store string) []IncompleteItem {
+	var out []IncompleteItem
+	if l == nil {
+		return nil
+	}
+	if l.links > 0 {
+		out = append(out, IncompleteItem{Kind: IncompleteLinkSkipped, Count: l.links,
+			Detail: fmt.Sprintf("%d symbolic link(s) in the %s store are not in the bundle, e.g. %s; a recovered instance does not have them", l.links, store, strings.Join(l.linkSample, ", "))})
+	}
+	if l.exec > 0 {
+		out = append(out, IncompleteItem{Kind: IncompleteModeLost, Count: l.exec,
+			Detail: fmt.Sprintf("%d executable file(s) in the %s store come back without their executable bit (recovered files are mode 0600), e.g. %s", l.exec, store, strings.Join(l.execSample, ", "))})
+	}
+	return out
+}
+
+// IncompleteModeLost: files whose permission bits an instance bundle does not
+// keep (executables come back as 0600).
+const IncompleteModeLost = "mode_lost"
+
+// copyTreeNoting is copyTree that also records, when losses is not nil, the
+// symbolic links it skipped and the executable files it copied.
+func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *stagingCipher, losses *treeLosses, store string) (_ []IndexEntry, _ int, unreadable []string, _ error) {
 	info, err := os.Stat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -976,6 +1047,9 @@ func copyTree(ctx context.Context, src, dst string, skip []string, sc *stagingCi
 		return p
 	}
 	err = filepath.WalkDir(srcAbs, func(p string, d fs.DirEntry, walkErr error) error {
+		if store == StoreOutput && d != nil && !d.IsDir() && storeLoginFile(store, relOf(p)) {
+			return nil
+		}
 		if walkErr != nil {
 			if os.IsNotExist(walkErr) {
 				return nil // deleted between readdir and stat
@@ -1002,11 +1076,19 @@ func copyTree(ctx context.Context, src, dst string, skip []string, sc *stagingCi
 		}
 		if !d.Type().IsRegular() {
 			skipped++
+			if losses != nil && d.Type()&fs.ModeSymlink != 0 {
+				losses.note(&losses.links, &losses.linkSample, relOf(p))
+			}
 			return nil
 		}
 		rel, err := filepath.Rel(srcAbs, p)
 		if err != nil {
 			return err
+		}
+		if losses != nil {
+			if fi, err := d.Info(); err == nil && fi.Mode().Perm()&0o111 != 0 {
+				losses.note(&losses.exec, &losses.execSample, filepath.ToSlash(rel))
+			}
 		}
 		out := filepath.Join(dst, rel)
 		if err := os.MkdirAll(filepath.Dir(out), 0o700); err != nil {
@@ -1124,70 +1206,92 @@ func (m missingByWorkspace) items(kind, detail string) []IncompleteItem {
 }
 
 // checkStagedAttachments counts distinct attachment blobs present in the
-// staged storage root and those referenced but absent, per workspace.
-func checkStagedAttachments(ctx context.Context, db *sql.DB, out *stagedStore) (int, missingByWorkspace, error) {
-	missing := missingByWorkspace{}
+// staged storage root and those referenced but absent, per workspace. The
+// returned gaps also carry the ids (never file names, which can be private)
+// of up to maxNamedMissingAttachments attachment rows per workspace whose
+// file is missing, so the manifest item says which attachments are affected.
+func checkStagedAttachments(ctx context.Context, db *sql.DB, out *stagedStore) (int, missingAttachments, error) {
+	missing := newMissingAttachments()
 	// A chat attachment lives at storage_key in the output store, not in the
 	// content-addressed tree (#5588). It is checked there and, being part of
 	// the output store rather than a separate blob, not counted in included.
 	// A blob-stored chat attachment is in the content-addressed tree.
 	hasStorage, err := attachmentsHaveStorageColumn(ctx, db)
 	if err != nil {
-		return 0, nil, fmt.Errorf("backup: inspect attachments: %w", err)
+		return 0, missingAttachments{}, fmt.Errorf("backup: inspect attachments: %w", err)
 	}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT workspace_id, sha256,
-		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END FROM attachments`)
+	// Every row is read so each missing one can be named; counts stay per
+	// distinct (workspace, blob, output key) as before.
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(id, ''), workspace_id, sha256,
+		CASE WHEN `+outputChatAttachmentSQL(hasStorage)+` THEN COALESCE(storage_key, '') ELSE '' END
+		FROM attachments ORDER BY workspace_id, id`)
 	if err != nil {
 		if strings.Contains(strings.ToLower(err.Error()), "no such table") {
 			return 0, missing, nil
 		}
-		return 0, nil, fmt.Errorf("backup: list attachments: %w", err)
+		return 0, missingAttachments{}, fmt.Errorf("backup: list attachments: %w", err)
 	}
 	defer func() { _ = rows.Close() }()
 	included := 0
+	seen := map[attachmentKey]bool{} // distinct reference -> file missing
 	for rows.Next() {
+		var id string
 		var ws, sha sql.NullString
 		var chatKey string
-		if err := rows.Scan(&ws, &sha, &chatKey); err != nil {
-			return 0, nil, err
+		if err := rows.Scan(&id, &ws, &sha, &chatKey); err != nil {
+			return 0, missingAttachments{}, err
 		}
-		if chatKey != "" {
-			if !validChatAttachmentKey(chatKey) || out == nil {
-				missing[ws.String]++
-				continue
+		key := attachmentKey{ws.String, sha.String, chatKey}
+		gone, dup := seen[key]
+		if !dup {
+			gone = !stagedAttachmentPresent(ws.String, sha.String, chatKey, out)
+			seen[key] = gone
+			if gone {
+				missing.missingByWorkspace[ws.String]++
+			} else if chatKey == "" {
+				included++
 			}
-			if e, ok := out.byPath[chatKey]; !ok || e.SHA256 != sha.String {
-				missing[ws.String]++
-			}
-			continue
 		}
-		if !validSha256Hex(sha.String) {
-			missing[ws.String]++
-			continue
+		if gone {
+			missing.noteRow(ws.String, id)
 		}
-		if _, err := safepath.ValidateComponent(ws.String); err != nil || ws.String == "" {
-			missing[ws.String]++
-			continue
-		}
-		rel := "attachments/" + ws.String + "/" + sha.String[:2] + "/" + sha.String
-		if out == nil {
-			missing[ws.String]++
-			continue
-		}
-		if e, ok := out.byPath[rel]; ok && e.SHA256 == sha.String {
-			included++
-			continue
-		}
-		missing[ws.String]++
 	}
 	return included, missing, rows.Err()
 }
 
+// stagedAttachmentPresent reports whether one attachment reference's file is
+// in the staged output store with the recorded content.
+func stagedAttachmentPresent(ws, sha, chatKey string, out *stagedStore) bool {
+	if chatKey != "" {
+		if !validChatAttachmentKey(chatKey) || out == nil {
+			return false
+		}
+		e, ok := out.byPath[chatKey]
+		return ok && e.SHA256 == sha
+	}
+	if !validSha256Hex(sha) {
+		return false
+	}
+	if _, err := safepath.ValidateComponent(ws); err != nil || ws == "" {
+		return false
+	}
+	if out == nil {
+		return false
+	}
+	e, ok := out.byPath["attachments/"+ws+"/"+sha[:2]+"/"+sha]
+	return ok && e.SHA256 == sha
+}
+
 // checkStagedMemoryBlobs does the same for memory_versions rows against the
-// staged memory root's versions/ tree.
+// staged memory root's versions/ tree. A digest that only persona rows use
+// and that has no object is a persona history reference, not lost content:
+// the persona editor records its saves against the live PERSONA.md and never
+// writes a version-store object (the rule workspace bundles apply,
+// personaOnlyMemoryVersionShas). It is not counted as missing.
 func checkStagedMemoryBlobs(ctx context.Context, db *sql.DB, mem *stagedStore) (int, missingByWorkspace, error) {
 	missing := missingByWorkspace{}
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT COALESCE(workspace_id,''), sha256 FROM memory_versions WHERE sha256 IS NOT NULL AND sha256 != ''`)
+	rows, err := db.QueryContext(ctx, `SELECT COALESCE(workspace_id,''), sha256, MIN(COALESCE(tier,'') = 'persona')
+		FROM memory_versions WHERE sha256 IS NOT NULL AND sha256 != '' GROUP BY COALESCE(workspace_id,''), sha256`)
 	if err != nil {
 		msg := strings.ToLower(err.Error())
 		if strings.Contains(msg, "no such table") || strings.Contains(msg, "no such column") {
@@ -1197,27 +1301,44 @@ func checkStagedMemoryBlobs(ctx context.Context, db *sql.DB, mem *stagedStore) (
 	}
 	defer func() { _ = rows.Close() }()
 	included := 0
-	seen := map[string]bool{}
+	type digest struct {
+		ws      string
+		persona bool
+	}
+	var order []string
+	digests := map[string]*digest{}
 	for rows.Next() {
 		var ws, sha string
-		if err := rows.Scan(&ws, &sha); err != nil {
+		var persona bool
+		if err := rows.Scan(&ws, &sha, &persona); err != nil {
 			return 0, nil, err
 		}
-		if seen[sha] {
-			continue
+		d, seen := digests[sha]
+		if !seen {
+			d = &digest{ws: ws, persona: true}
+			digests[sha] = d
+			order = append(order, sha)
 		}
-		seen[sha] = true
-		if !validSha256Hex(sha) || mem == nil {
-			missing[ws]++
-			continue
-		}
-		if e, ok := mem.byPath["versions/"+sha[:2]+"/"+sha]; ok && e.Size >= 0 {
-			included++
-			continue
-		}
-		missing[ws]++
+		// Persona-only across every workspace that uses the digest.
+		d.persona = d.persona && persona
 	}
-	return included, missing, rows.Err()
+	if err := rows.Err(); err != nil {
+		return 0, nil, err
+	}
+	for _, sha := range order {
+		d := digests[sha]
+		if validSha256Hex(sha) && mem != nil {
+			if e, ok := mem.byPath["versions/"+sha[:2]+"/"+sha]; ok && e.Size >= 0 {
+				included++
+				continue
+			}
+		}
+		if d.persona && validSha256Hex(sha) {
+			continue // a persona history reference without content, by design
+		}
+		missing[d.ws]++
+	}
+	return included, missing, nil
 }
 
 // sealInstancePayload creates sealedPath and streams the payload that write

@@ -9,7 +9,7 @@ import (
 	"strings"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup"
 )
 
 // Recipient is one backup key (GET/POST …/backups/recipients): the public
@@ -110,8 +110,8 @@ func getRecipient(ctx context.Context, db queryer, id string) (*Recipient, error
 	return &r, nil
 }
 
-// NormalizeRecipient validates a new backup key: a name, and an age X25519
-// public key (age1…). A private key pasted by mistake is refused with a
+// NormalizeRecipient validates a new backup key: a name, and an age public
+// key — classic X25519 (age1…) or post-quantum hybrid (age1pq1…). A private key pasted by mistake is refused with a
 // message that says so.
 func NormalizeRecipient(r *Recipient) error {
 	r.Name, r.Holder, r.PublicKey = strings.TrimSpace(r.Name), strings.TrimSpace(r.Holder), strings.TrimSpace(r.PublicKey)
@@ -122,10 +122,10 @@ func NormalizeRecipient(r *Recipient) error {
 		return invalid("holder is at most 200 characters")
 	}
 	if strings.HasPrefix(strings.ToUpper(r.PublicKey), "AGE-SECRET-KEY-") {
-		return invalid("that is a PRIVATE key: give the public key (age1…), and keep the private half off this server")
+		return invalid("that is a PRIVATE key: give the public key (age1… or age1pq1…), and keep the private half off this server")
 	}
-	if _, err := age.ParseX25519Recipient(r.PublicKey); err != nil {
-		return invalid("public_key is not a valid age public key (age1…): %v", err)
+	if _, err := backup.ParseRecipient(r.PublicKey); err != nil {
+		return invalid("public_key is not a valid age public key (age1… or age1pq1…): %v", err)
 	}
 	return nil
 }

@@ -495,6 +495,9 @@
       },
       "AdminBackupRestoreRequest": {
         "properties": {
+          "allow_plaintext_legacy": {
+            "type": "boolean"
+          },
           "as_crew": {
             "type": "string"
           },
@@ -12034,6 +12037,13 @@
             "nullable": true,
             "type": "array"
           },
+          "environment_rebuilds": {
+            "items": {
+              "type": "string"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "environments": {
             "items": {
               "properties": {
@@ -12106,6 +12116,9 @@
             },
             "nullable": true,
             "type": "array"
+          },
+          "instance_roles_dropped": {
+            "type": "integer"
           },
           "issue_counters_migrated": {
             "type": "integer"
@@ -12279,6 +12292,13 @@
             },
             "type": "object"
           },
+          "migration_replays": {
+            "items": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "array"
+          },
           "payload_row_count_mismatches": {
             "items": {
               "properties": {
@@ -12313,6 +12333,13 @@
           },
           "result": {
             "type": "string"
+          },
+          "revoked_rows_kept": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "nullable": true,
+            "type": "object"
           },
           "rows_inserted": {
             "type": "integer"
@@ -12363,6 +12390,9 @@
             },
             "nullable": true,
             "type": "array"
+          },
+          "users_created": {
+            "type": "integer"
           }
         },
         "required": [
@@ -12390,6 +12420,11 @@
           "attachments_conflicts",
           "incomplete",
           "environments",
+          "users_created",
+          "instance_roles_dropped",
+          "revoked_rows_kept",
+          "environment_rebuilds",
+          "migration_replays",
           "result",
           "report_id"
         ],
@@ -42319,6 +42354,27 @@
                       ],
                       "type": "object"
                     },
+                    "schema": {
+                      "properties": {
+                        "detail": {
+                          "type": "string"
+                        },
+                        "ok": {
+                          "type": "boolean"
+                        },
+                        "unknown": {
+                          "items": {
+                            "type": "integer"
+                          },
+                          "type": "array"
+                        }
+                      },
+                      "required": [
+                        "ok",
+                        "detail"
+                      ],
+                      "type": "object"
+                    },
                     "space": {
                       "properties": {
                         "free_bytes": {
@@ -42348,6 +42404,7 @@
                   "required": [
                     "space",
                     "format",
+                    "schema",
                     "runtime",
                     "unsafe",
                     "conflicts",
@@ -43638,6 +43695,24 @@
               }
             },
             "description": "Forbidden"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {
@@ -135444,6 +135519,24 @@
             },
             "description": "Not Found"
           },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
           "500": {
             "content": {
               "application/json": {
@@ -135609,6 +135702,24 @@
               }
             },
             "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
           },
           "500": {
             "content": {

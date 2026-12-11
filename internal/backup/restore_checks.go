@@ -17,12 +17,20 @@ import (
 	"strings"
 
 	"filippo.io/age"
+
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // RestoreChecks is the answer to POST …/backups/restore/checks.
 type RestoreChecks struct {
-	Space     SpaceCheck     `json:"space"`
-	Format    FormatCheck    `json:"format"`
+	Space  SpaceCheck  `json:"space"`
+	Format FormatCheck `json:"format"`
+	// Schema: whether this binary knows every database migration the bundle
+	// records and, for a workspace or crew target, whether this server's
+	// database has applied them (the restore's own gate). A bundle from a
+	// newer Crewship also fails Format, so a client that predates this check
+	// still stops.
+	Schema    SchemaCheck    `json:"schema"`
 	Runtime   RuntimeCheck   `json:"runtime"`
 	Unsafe    []string       `json:"unsafe"`
 	Conflicts ConflictsCheck `json:"conflicts"`
@@ -46,6 +54,19 @@ type FormatCheck struct {
 	OK        bool `json:"ok"`
 	Version   int  `json:"version"`
 	Converter bool `json:"converter"`
+}
+
+// SchemaCheck: the bundle's recorded schema against this binary's migration
+// registry. Unknown lists the versions this binary does not know.
+type SchemaCheck struct {
+	OK      bool   `json:"ok"`
+	Detail  string `json:"detail"`
+	Unknown []int  `json:"unknown,omitempty"`
+	// Missing are migrations this binary declares that the target database
+	// has not applied (workspace and crew targets only); PendingPostDeploy
+	// are post-deployment migrations still running on the target.
+	Missing           []int `json:"missing,omitempty"`
+	PendingPostDeploy []int `json:"pending_post_deploy,omitempty"`
 }
 
 // RuntimeCheck: Docker and architecture.
@@ -123,6 +144,11 @@ type RestoreCheckInput struct {
 	// holds for it now; false when it cannot (no Docker, image not pulled).
 	// Nil: the archive's image age is not compared.
 	CurrentImageDigest func(image string) (digest string, ok bool)
+	// TargetLedger reads this server's applied migration versions. For a
+	// workspace or crew target the schema check then applies the same gate
+	// the restore does (checkRestoreSchema). Nil: the bundle is judged
+	// against this binary's registry only.
+	TargetLedger func() ([]int, error)
 }
 
 // RestoreNeedBytes estimates the room a restore needs on the data directory.
@@ -156,6 +182,11 @@ func EvaluateRestoreChecks(in RestoreCheckInput) RestoreChecks {
 		out.Format.OK = true
 	case m.FormatVersion >= OldestRecoverableFormatVersion && m.FormatVersion < FormatVersion:
 		out.Format.OK, out.Format.Converter = true, true
+	}
+	out.Schema = evaluateSchemaCheck(m, in.Target, in.TargetLedger)
+	if len(out.Schema.Unknown) > 0 {
+		// The bundle's database cannot be read by this binary either.
+		out.Format.OK = false
 	}
 
 	host := in.HostPlatform
@@ -252,6 +283,103 @@ func EvaluateRestoreChecks(in RestoreCheckInput) RestoreChecks {
 		out.Conflicts = ConflictsCheck{OK: true, Detail: detail}
 	}
 	return out
+}
+
+func evaluateSchemaCheck(m *Manifest, target string, ledger func() ([]int, error)) SchemaCheck {
+	if len(m.SchemaMigrationVersions) > 0 && restoreTargetUsesLedger(target) && ledger != nil {
+		// Workspace and crew restores land rows in this server's live
+		// database, so they are judged by the gate RestoreBackup applies.
+		applied, err := ledger()
+		if err != nil {
+			return SchemaCheck{Detail: "this server's migration ledger could not be read: " + err.Error()}
+		}
+		gap := database.CompareBundleSchema(m.SchemaMigrationVersions, applied)
+		if err := restoreSchemaGateError(gap, m.CrewshipVersionAtBackup); err != nil {
+			return SchemaCheck{Detail: err.Error(), Unknown: gap.Unknown, Missing: gap.Missing, PendingPostDeploy: gap.PendingPostDeploy}
+		}
+		return SchemaCheck{OK: true, Detail: fmt.Sprintf("this server's database has every migration the bundle records (%d)", len(m.SchemaMigrationVersions))}
+	}
+	if err := checkBundleSchemaKnown(m.SchemaMigrationVersions, m.CrewshipVersionAtBackup); err != nil {
+		return SchemaCheck{Detail: err.Error(), Unknown: database.UnknownVersions(m.SchemaMigrationVersions)}
+	}
+	if len(m.SchemaMigrationVersions) == 0 {
+		return SchemaCheck{OK: true, Detail: "the bundle records no schema versions"}
+	}
+	return SchemaCheck{OK: true, Detail: fmt.Sprintf("this Crewship knows all %d migration(s) the bundle records", len(m.SchemaMigrationVersions))}
+}
+
+// restoreTargetUsesLedger reports whether a restore to target writes into
+// this server's live database (and is gated by its migration ledger), as
+// opposed to recovering an instance into a fresh data directory.
+func restoreTargetUsesLedger(target string) bool {
+	switch target {
+	case TargetReplace, TargetNewWorkspace, TargetCrew, TargetInPlace:
+		return true
+	}
+	return false
+}
+
+// ErrSchemaPostDeployPending: the bundle's database finished a
+// post-deployment migration this server declares but is still running in the
+// background. Waiting is the fix, not an upgrade. errors.Is(err,
+// ErrSchemaTooOld) holds for it, so the API keeps answering 400.
+var ErrSchemaPostDeployPending error = schemaPostDeployPendingError{}
+
+type schemaPostDeployPendingError struct{}
+
+func (schemaPostDeployPendingError) Error() string {
+	return "backup: a post-deployment migration is still running on this server"
+}
+
+func (schemaPostDeployPendingError) Is(target error) bool { return target == ErrSchemaTooOld }
+
+// checkRestoreSchema is the schema gate for a restore into a live database:
+// the bundle's recorded migrations against the target's applied ledger,
+// decided by database.CompareBundleSchema. The restore checks use the same
+// comparison, so a target they approve is not refused here.
+func checkRestoreSchema(bundleVersions, applied []int, producedBy string) error {
+	if len(bundleVersions) == 0 {
+		return nil
+	}
+	return restoreSchemaGateError(database.CompareBundleSchema(bundleVersions, applied), producedBy)
+}
+
+func restoreSchemaGateError(gap database.BundleSchemaGap, producedBy string) error {
+	switch {
+	case len(gap.Unknown) > 0:
+		by := ""
+		if producedBy != "" {
+			by = " (" + producedBy + ")"
+		}
+		return fmt.Errorf("%w: the bundle's database has %d migration(s) this Crewship does not know (%s): a newer or differently built release made it. Install the Crewship version that made the bundle%s or a newer one on this host, then retry the restore",
+			ErrSchemaTooNew, len(gap.Unknown), versionList(gap.Unknown), by)
+	case len(gap.Missing) > 0:
+		return fmt.Errorf("%w: this server's database has not applied migration(s) %s that the bundle's database ran. This Crewship applies them when crewshipd starts: restart crewshipd, wait until it is serving, then retry the restore",
+			ErrSchemaTooOld, namedVersionList(gap.Missing))
+	case len(gap.PendingPostDeploy) > 0:
+		return fmt.Errorf("%w: the bundle's database already finished the post-deployment migration(s) %s, which this server is still applying in the background. Wait until they finish (crewship db migration-status shows them), then retry the restore",
+			ErrSchemaPostDeployPending, namedVersionList(gap.PendingPostDeploy))
+	}
+	return nil
+}
+
+// namedVersionList renders versions as "v1 (name), v2 (name)", eliding past
+// eight like versionList.
+func namedVersionList(versions []int) string {
+	const limit = 8
+	parts := make([]string, 0, min(len(versions), limit)+1)
+	for i, v := range versions {
+		if i == limit {
+			parts = append(parts, fmt.Sprintf("and %d more", len(versions)-limit))
+			break
+		}
+		if name := database.MigrationName(v); name != "" {
+			parts = append(parts, fmt.Sprintf("v%d (%s)", v, name))
+		} else {
+			parts = append(parts, fmt.Sprintf("v%d", v))
+		}
+	}
+	return strings.Join(parts, ", ")
 }
 
 func archOf(platform string) string {

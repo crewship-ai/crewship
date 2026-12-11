@@ -215,6 +215,9 @@ const (
 	UnsafeHostBind     = "host_bind"
 	UnsafeHostPort     = "host_port"
 	UnsafeSecurityOpt  = "security_opt"
+	// UnsafeManagedLabel: a label that marks a container as Crewship's own,
+	// found on a record of a container Crewship does not manage.
+	UnsafeManagedLabel = "managed_label"
 )
 
 // UnsafeSetting is a host-level setting the container had. It is recorded
@@ -252,6 +255,8 @@ func (u UnsafeSetting) Sentence(crew string) string {
 		return "host port " + u.Detail + " on " + crew
 	case UnsafeSecurityOpt:
 		return "security option " + u.Detail + " on " + crew
+	case UnsafeManagedLabel:
+		return "Crewship label " + u.Detail + " on " + crew
 	}
 	return u.Kind + " " + u.Detail + " on " + crew
 }
@@ -408,14 +413,14 @@ func SanitizeContainer(s ContainerSnapshot) (EnvironmentConfig, []UnsafeSetting,
 	if s.Privileged {
 		add(UnsafePrivileged, "")
 	}
-	switch mode := s.NetworkMode; {
-	case mode == "host":
-		add(UnsafeHostNetwork, "")
+	if mode := s.NetworkMode; unsafeNetworkMode(mode) {
+		detail := mode
+		if mode == "host" {
+			detail = ""
+		}
+		add(UnsafeHostNetwork, detail)
 		cfg.NetworkMode = "bridge"
-	case strings.HasPrefix(mode, "container:"):
-		add(UnsafeHostNetwork, mode)
-		cfg.NetworkMode = "bridge"
-	default:
+	} else {
 		cfg.NetworkMode = mode
 	}
 	if s.PidMode == "host" || strings.HasPrefix(s.PidMode, "container:") {
@@ -443,8 +448,7 @@ func SanitizeContainer(s ContainerSnapshot) (EnvironmentConfig, []UnsafeSetting,
 		add(UnsafeHostPort, p)
 	}
 	for _, o := range s.SecurityOpt {
-		lo := strings.ToLower(o)
-		if strings.Contains(lo, "unconfined") || lo == "label=disable" || lo == "label:disable" {
+		if unsafeSecurityOpt(o) {
 			add(UnsafeSecurityOpt, o)
 			continue
 		}
@@ -476,6 +480,144 @@ func SanitizeContainer(s ContainerSnapshot) (EnvironmentConfig, []UnsafeSetting,
 	sort.SliceStable(mounts, func(i, j int) bool { return mounts[i].Destination < mounts[j].Destination })
 	return cfg, unsafe, mounts
 }
+
+// unsafeNetworkMode reports a network mode that joins a namespace outside
+// the container: the host's, another container's, or (Podman) an arbitrary
+// namespace path. Such a mode is recorded as unsafe and restored as bridge.
+func unsafeNetworkMode(mode string) bool {
+	lo := strings.ToLower(strings.TrimSpace(mode))
+	return lo == "host" || strings.HasPrefix(lo, "container:") || strings.HasPrefix(lo, "ns:")
+}
+
+// unsafeSecurityOpt reports a security option that switches confinement off:
+// an unconfined seccomp, AppArmor or systempaths profile, SELinux labelling
+// disabled, or an SELinux type that is not confined (spc_t, unconfined_t).
+// Options that only tighten confinement (no-new-privileges, a label level)
+// are not unsafe.
+func unsafeSecurityOpt(o string) bool {
+	lo := strings.ToLower(strings.TrimSpace(o))
+	if strings.Contains(lo, "unconfined") {
+		return true
+	}
+	label, ok := strings.CutPrefix(lo, "label=")
+	if !ok {
+		label, ok = strings.CutPrefix(lo, "label:")
+	}
+	if !ok {
+		return false
+	}
+	if label == "disable" {
+		return true
+	}
+	if typ, ok := strings.CutPrefix(label, "type:"); ok {
+		return typ == "spc_t" || typ == "unconfined_t"
+	}
+	return false
+}
+
+// SanitizeRestoredConfig applies the capture filter again to a configuration
+// read back from a bundle, right before a container is created from it. A
+// bundle is not authenticated beyond its encryption, so its record may name
+// settings a genuine capture never writes. Every setting it drops is
+// returned as unsafe, so the outcome lists it as not carried over. Labels
+// that mark a container as one Crewship manages are dropped too: a recreated
+// container is never a crew container.
+func SanitizeRestoredConfig(c EnvironmentConfig) (EnvironmentConfig, []UnsafeSetting) {
+	var dropped []UnsafeSetting
+	out := c
+	if unsafeNetworkMode(c.NetworkMode) {
+		dropped = append(dropped, UnsafeSetting{Kind: UnsafeHostNetwork, Detail: c.NetworkMode})
+		out.NetworkMode = "bridge"
+	}
+	out.SecurityOpt = nil
+	for _, o := range c.SecurityOpt {
+		if !restoredSecurityOptAllowed(o) {
+			dropped = append(dropped, UnsafeSetting{Kind: UnsafeSecurityOpt, Detail: o})
+			continue
+		}
+		out.SecurityOpt = append(out.SecurityOpt, o)
+	}
+	if c.Labels != nil {
+		out.Labels = map[string]string{}
+		keys := make([]string, 0, len(c.Labels))
+		for k := range c.Labels {
+			keys = append(keys, k)
+		}
+		sort.Strings(keys)
+		for _, k := range keys {
+			v := c.Labels[k]
+			if k == "managed-by" || (strings.HasPrefix(k, "crewship.") && k != FlushHookLabel) {
+				dropped = append(dropped, UnsafeSetting{Kind: UnsafeManagedLabel, Detail: k})
+				continue
+			}
+			out.Labels[k] = v
+		}
+	}
+	return out, dropped
+}
+
+// restoredSecurityOptAllowed is the allowlist for a security option read
+// back from a bundle. A denylist cannot keep up with the spellings that
+// weaken confinement (an SELinux category range or another unconfined type,
+// Podman's unmask or proc-opts, a systempaths profile), so a recreated
+// container keeps only the options that confine it the way the runtime's
+// default does, and every other one is dropped and reported:
+//
+//   - no-new-privileges, as Crewship writes it for every crew container
+//     (also in the :true and =true spellings Docker and Podman accept);
+//   - seccomp with the runtime's default profile (default, builtin);
+//   - apparmor with the runtime's default profile: docker-default, or the
+//     containers-default-<version> profile Podman reports on AppArmor hosts;
+//   - an SELinux label level with one sensitivity and at most two explicit
+//     categories, the shape the runtime itself assigns (s0:c123,c456). A
+//     range (s0-s0:...) or a category span (c0.c1023) dominates other
+//     containers' files and is dropped.
+func restoredSecurityOptAllowed(o string) bool {
+	lo := strings.ToLower(strings.TrimSpace(o))
+	switch lo {
+	case "no-new-privileges", "no-new-privileges:true", "no-new-privileges=true":
+		return true
+	}
+	key, val, ok := cutSecurityOpt(lo)
+	if !ok {
+		return false
+	}
+	switch key {
+	case "seccomp":
+		return val == "default" || val == "builtin"
+	case "apparmor":
+		return val == "docker-default" || podmanDefaultAppArmor.MatchString(val)
+	case "label":
+		level, ok := strings.CutPrefix(val, "level:")
+		return ok && singleSELinuxLevel.MatchString(level)
+	}
+	return false
+}
+
+// cutSecurityOpt splits key=value or the older key:value spelling.
+func cutSecurityOpt(o string) (key, value string, ok bool) {
+	i := strings.IndexAny(o, "=:")
+	if i <= 0 {
+		return "", "", false
+	}
+	return o[:i], o[i+1:], true
+}
+
+var (
+	podmanDefaultAppArmor = regexp.MustCompile(`^containers-default-[0-9]+(\.[0-9]+)*$`)
+	// One sensitivity, then at most two single categories.
+	singleSELinuxLevel = regexp.MustCompile(`^s[0-9]+(:c[0-9]+(,c[0-9]+)?)?$`)
+)
+
+// environmentImageRefPattern is the shape environmentImageRef produces:
+// crewship-env/<name>:<id>, a tag in Crewship's own environment repository.
+// A restore loads and addresses nothing else.
+var environmentImageRefPattern = regexp.MustCompile(`^crewship-env/[a-z0-9]([a-z0-9._-]*[a-z0-9])?:[A-Za-z0-9_][A-Za-z0-9_.-]{0,127}$`)
+
+// sourceImagePattern is a crew image a restored environment may be tagged
+// as: Crewship's local cache or feature image, in the short spelling or the
+// one Docker Hub or Podman qualify it with.
+var sourceImagePattern = regexp.MustCompile(`^(localhost/|docker\.io/library/)?crewship-(cache|feat):[A-Za-z0-9][A-Za-z0-9._-]{0,127}$`)
 
 // newEnvironmentID is a sortable, unique id: UTC time plus randomness.
 func newEnvironmentID(now time.Time) string {
