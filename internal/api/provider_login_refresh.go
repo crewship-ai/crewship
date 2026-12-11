@@ -547,6 +547,11 @@ func (r *ProviderLoginRefresher) reRender(ctx context.Context, credID, wsID stri
 	if r.container == nil {
 		return
 	}
+	// Held before anything below reads the login, so a delete or revoke that
+	// commits meanwhile is either seen by the delivery query (deleted, or not
+	// ACTIVE: nothing is written) or waits for the writes and removes them.
+	release := orchestrator.HoldCredentialDelivery([]string{credID})
+	defer release()
 	// Every agent the login reaches, by the same sources the delivery query
 	// uses, narrowed to the one adapter that reads a file.
 	rows, err := r.db.QueryContext(ctx, `

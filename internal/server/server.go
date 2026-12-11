@@ -616,6 +616,9 @@ func (s *Server) mountAPIRouter(
 	orch.SetAgentLiveness(func(ctx context.Context, agentID string) error {
 		return agentMayRun(ctx, deps.DB, agentID)
 	})
+	// A run reads its credentials when it is accepted and writes them at
+	// preflight; one deleted or revoked in between must not be written.
+	orch.SetCredentialLiveness(credentialsLive(deps.DB))
 	orch.SetManagedLaunchResolver(managedLaunchResolver(deps.DB))
 	orch.SetCodexSandboxPolicyResolver(codexSandboxPolicyResolver(deps.DB))
 	// Episodic embedder resolution. Injection (tests/fakes) wins;
@@ -1705,6 +1708,41 @@ func agentMayRun(ctx context.Context, db *sql.DB, agentID string) error {
 		return errAgentDeleted
 	}
 	return nil
+}
+
+// credentialsLive answers which of ids are neither deleted nor revoked. A
+// transient status (EXPIRED, ERROR, RATE_LIMITED) keeps a credential live: the
+// run start already decided on it, and only a removal is reconciled out of
+// running containers.
+func credentialsLive(db *sql.DB) orchestrator.CredentialLiveness {
+	return func(ctx context.Context, ids []string) (map[string]bool, error) {
+		live := make(map[string]bool, len(ids))
+		if len(ids) == 0 {
+			return live, nil
+		}
+		args := make([]any, len(ids))
+		for i, id := range ids {
+			args[i] = id
+		}
+		rows, err := db.QueryContext(ctx, `SELECT id FROM credentials
+			WHERE deleted_at IS NULL AND status != 'REVOKED'
+			  AND id IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
+		if err != nil {
+			return nil, fmt.Errorf("credential liveness: %w", err)
+		}
+		defer rows.Close()
+		for rows.Next() {
+			var id string
+			if err := rows.Scan(&id); err != nil {
+				return nil, fmt.Errorf("credential liveness: %w", err)
+			}
+			live[id] = true
+		}
+		if err := rows.Err(); err != nil {
+			return nil, fmt.Errorf("credential liveness: %w", err)
+		}
+		return live, nil
+	}
 }
 
 // deletedAgentLookup tells the orchestrator which persisted runs belong to

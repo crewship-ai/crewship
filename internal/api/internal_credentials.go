@@ -552,14 +552,15 @@ func (h *InternalHandler) UpdateCredentialStatus(w http.ResponseWriter, r *http.
 	// daemon must not hold the goroutine forever. Best-effort by design (the
 	// DB status is already REVOKED, so the file is never re-materialized).
 	if body.Status == "REVOKED" {
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
+		bctx := context.WithoutCancel(r.Context())
 		h.reconcileWG.Add(1)
 		finish := beginBackgroundWork()
 		go func() {
 			defer finish()
 			defer h.reconcileWG.Done()
-			defer cancel()
-			reconcileRevokedCredentialFiles(rctx, h.db, h.logger, h.container, credID, workspaceID)
+			afterInFlightDeliveries(bctx, credID, func(rctx context.Context) {
+				reconcileRevokedCredentialFiles(rctx, h.db, h.logger, h.container, credID, workspaceID)
+			})
 		}()
 	}
 

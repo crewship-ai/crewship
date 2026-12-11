@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -164,5 +165,53 @@ func TestRemoveCredentialFiles_HangingContainerDoesNotBlockTheRest(t *testing.T)
 	}
 	if !strings.Contains(logs.String(), "level=WARN") || !strings.Contains(logs.String(), "crew_id=1") {
 		t.Errorf("the unfinished removal was not reported: %s", logs.String())
+	}
+}
+
+// A run that read the credential before the delete may be writing it into its
+// container right now. The delete must not answer, nor remove anything, until
+// that write has landed: a removal that runs first leaves the late write in
+// place for the container's whole life.
+func TestCredentialDelete_WaitsForARunWritingTheCredential(t *testing.T) {
+	db := setupTestDB(t)
+	wsID, credID := seedFileMountCred(t, db, "SECRET")
+	var userID string
+	if err := db.QueryRow(`SELECT created_by FROM credentials WHERE id = ?`, credID).Scan(&userID); err != nil {
+		t.Fatal(err)
+	}
+
+	// The run start: it holds the credential while it writes it.
+	releaseDelivery := orchestrator.HoldCredentialDelivery([]string{credID})
+	defer releaseDelivery()
+
+	var calls []provider.ExecConfig
+	h := NewCredentialHandler(db, newTestLogger())
+	h.SetContainer(newRecordingCtr(&calls, nil))
+	req := httptest.NewRequest("DELETE", "/api/v1/credentials/"+credID, nil)
+	req.SetPathValue("credentialId", credID)
+	rr := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.Delete(rr, withWorkspaceUser(req, userID, wsID, "OWNER"))
+	}()
+
+	select {
+	case <-done:
+		t.Fatalf("the delete answered (%d) while a run was still writing the credential", rr.Code)
+	case <-time.After(200 * time.Millisecond):
+	}
+
+	releaseDelivery() // the write landed
+	select {
+	case <-done:
+	case <-time.After(10 * time.Second):
+		t.Fatal("the delete never finished after the write landed")
+	}
+	if rr.Code != http.StatusOK {
+		t.Fatalf("delete = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	if len(calls) != 1 || !strings.Contains(strings.Join(calls[0].Cmd, " "), "rm -f") {
+		t.Fatalf("calls = %+v, want one removal after the write", calls)
 	}
 }

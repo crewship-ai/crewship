@@ -213,6 +213,25 @@ func quoteWithGlob(p string) string {
 	return b.String()
 }
 
+// credReconcileTimeout bounds one removal pass once it holds the credential.
+const credReconcileTimeout = 15 * time.Second
+
+// afterInFlightDeliveries runs remove once no run is writing credentialID into
+// a container, and keeps any run from starting to until remove returns. A run
+// that read the credential before its delete or revoke committed may still be
+// writing it; without the wait, the removal can run first and the write land
+// after it (orchestrator/credential_delivery_guard.go). The caller has
+// committed the delete or revoke. The removal's own time limit starts once the
+// wait is over, so a slow run start cannot use it up. Detached from ctx's
+// cancellation: a client that goes away must not abort a removal.
+func afterInFlightDeliveries(ctx context.Context, credentialID string, remove func(ctx context.Context)) {
+	release := orchestrator.HoldCredentialRemoval(credentialID)
+	defer release()
+	rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), credReconcileTimeout)
+	defer cancel()
+	remove(rctx)
+}
+
 // reconcileRevokedCredentialFiles removes a revoked credential's files from
 // every running container that has them: a sidecar-observed REVOKED must remove
 // files just like an operator delete. It needs the credential's links to be in

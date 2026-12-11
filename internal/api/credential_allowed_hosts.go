@@ -193,9 +193,9 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 			"previous": nonNilHosts(prev), "allowed_hosts": nonNilHosts(hosts),
 		})
 		// A tightened list must not leave the value in running containers.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		h.reconcileHostBoundCredential(rctx, credID, workspaceID)
+		afterInFlightDeliveries(ctx, credID, func(rctx context.Context) {
+			h.reconcileHostBoundCredential(rctx, credID, workspaceID)
+		})
 	}
 	if hosts == nil {
 		hosts = []string{}

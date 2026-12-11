@@ -687,10 +687,11 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// live agent, not just on the next boot (#814). Detached from the request
 	// context + bounded, so a client disconnect can't abort the removal and a
 	// wedged exec can't hang the response; best-effort (the DB revoke above
-	// already succeeded).
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
-	defer cancel()
-	removeCredentialFiles(rctx, h.logger, h.container, files, nil)
+	// already succeeded). It waits for runs that are writing this credential
+	// right now, so the response is not sent before their copies are removed.
+	afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) {
+		removeCredentialFiles(rctx, h.logger, h.container, files, nil)
+	})
 
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
