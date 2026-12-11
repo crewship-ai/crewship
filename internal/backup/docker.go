@@ -757,6 +757,7 @@ func RepackTarWithExcludes(src io.Reader, dst *TarZstWriter, prefix string, excl
 	if prefix != "" && !strings.HasSuffix(prefix, "/") {
 		prefix += "/"
 	}
+	crewSection := strings.HasPrefix(prefix, "crew/")
 	tr := tar.NewReader(src)
 	var res RepackResult
 	var wrapper string // empty until the first top-level dir is seen
@@ -803,6 +804,9 @@ func RepackTarWithExcludes(src io.Reader, dst *TarZstWriter, prefix string, excl
 		newLinkname := hdr.Linkname
 		if wrapper != "" && newLinkname != "" {
 			newLinkname = strings.TrimPrefix(newLinkname, wrapper)
+		}
+		if crewSection && crewLoginEntry(trimmed, hdr.Typeflag, newLinkname) {
+			continue
 		}
 		if hdr.Typeflag != tar.TypeReg {
 			// Non-regular entries (dirs, symlinks) pass through with an

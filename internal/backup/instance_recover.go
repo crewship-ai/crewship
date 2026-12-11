@@ -344,6 +344,9 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 			rep.Notes = append(rep.Notes, fmt.Sprintf("skipped %d regenerable cache file(s) (%d bytes) in the %s store (%s); the server rebuilds them", cs.files, cs.bytes, store, strings.Join(regenerableOutputDirs, ", ")))
 		}
 	}
+	if ex.loginSkipped.files > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("skipped %d generated provider login file(s) in crew homes", ex.loginSkipped.files))
+	}
 	gaps := ex.compareIndex(m)
 	if stage != nil {
 		if len(gaps) > 0 {
@@ -544,6 +547,7 @@ type extractedInstance struct {
 	// cacheSkipped is, per store, the regenerable cache files the payload
 	// carried and the recover did not land.
 	cacheSkipped map[string]cacheSkip
+	loginSkipped cacheSkip // generated credentials only occur in the output store
 }
 
 // openInstancePayload opens the bundle and returns a plaintext payload
@@ -737,7 +741,8 @@ func extractInstancePayload(ctx context.Context, opts RecoverOptions, m *Manifes
 			if ex.hashes[store] == nil {
 				ex.hashes[store] = map[string]IndexEntry{}
 			}
-			if regenerableStorePath(store, rel) {
+			login := storeLoginFile(store, rel)
+			if login || regenerableStorePath(store, rel) {
 				// A cache an older bundle carries: verified against the
 				// index like any entry, but not landed; the server
 				// rebuilds it.
@@ -745,13 +750,18 @@ func extractInstancePayload(ctx context.Context, opts RecoverOptions, m *Manifes
 				if err != nil {
 					return nil, fmt.Errorf("backup: read %s: %w", name, err)
 				}
-				if ex.cacheSkipped == nil {
-					ex.cacheSkipped = map[string]cacheSkip{}
+				if login {
+					ex.loginSkipped.files++
+					ex.loginSkipped.bytes += n
+				} else {
+					if ex.cacheSkipped == nil {
+						ex.cacheSkipped = map[string]cacheSkip{}
+					}
+					cs := ex.cacheSkipped[store]
+					cs.files++
+					cs.bytes += n
+					ex.cacheSkipped[store] = cs
 				}
-				cs := ex.cacheSkipped[store]
-				cs.files++
-				cs.bytes += n
-				ex.cacheSkipped[store] = cs
 				ex.hashes[store][rel] = IndexEntry{Path: rel, Size: n, SHA256: sha}
 				continue
 			}
@@ -914,6 +924,15 @@ func (ex *extractedInstance) compareIndex(m *Manifest) []IncompleteItem {
 	return out
 }
 
+func (ex *extractedInstance) skippedStoreFiles(store string) cacheSkip {
+	n := ex.cacheSkipped[store]
+	if store == StoreOutput {
+		n.files += ex.loginSkipped.files
+		n.bytes += ex.loginSkipped.bytes
+	}
+	return n
+}
+
 // validateForceContents compares the extracted generation with the source
 // manifest before migrations or runtime resets alter the snapshot.
 func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manifest, dataDir string) error {
@@ -926,7 +945,7 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 			return fmt.Errorf("backup: unknown indexed store %q", store)
 		}
 		want := inst.Stores[store]
-		if len(entries) != want.Files || len(ex.hashes[store]) != want.Files || ex.stores[store].Bytes+ex.cacheSkipped[store].bytes != want.Bytes {
+		if len(entries) != want.Files || len(ex.hashes[store]) != want.Files || ex.stores[store].Bytes+ex.skippedStoreFiles(store).bytes != want.Bytes {
 			return fmt.Errorf("backup: file totals for %s differ from the manifest", store)
 		}
 		indexed := make(map[string]bool, len(entries))
@@ -941,7 +960,7 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 		if !knownStore(store) {
 			return fmt.Errorf("backup: unknown manifest store %q", store)
 		}
-		got, cached := ex.stores[store], ex.cacheSkipped[store]
+		got, cached := ex.stores[store], ex.skippedStoreFiles(store)
 		if got.Files+cached.files != want.Files || got.Bytes+cached.bytes != want.Bytes || (!want.Configured && got.Files > 0) || (want.Configured && want.IndexSHA256 != StoreIndexDigest(ex.index.Stores[store])) {
 			return fmt.Errorf("backup: store %s differs from the manifest", store)
 		}

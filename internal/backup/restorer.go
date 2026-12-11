@@ -657,8 +657,8 @@ func repackIntoSink(tr *TarZstReader, hdr *tar.Header, name, topPrefix string, s
 		key = "volumes/" + slug + "/" + vol
 		strip = slug + "/" + vol + "/"
 	case "crew/":
-		slug, _, ok := splitFirst(rest)
-		if !ok {
+		slug, rel, ok := splitFirst(rest)
+		if !ok || crewLoginEntry(rel, hdr.Typeflag, hdr.Linkname) {
 			return nil
 		}
 		key = "crew/" + slug

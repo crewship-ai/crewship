@@ -883,7 +883,7 @@ func stageInstanceCopy(ctx context.Context, db *sql.DB, stage string, sc *stagin
 			return nil, nil, err
 		}
 		storeSkip := append(append([]string(nil), skip...), regenerableSkipDirs(name, src)...)
-		entries, skipped, unreadable, err := copyTreeNoting(ctx, src, st.root, storeSkip, sc, &st.losses)
+		entries, skipped, unreadable, err := copyTreeNoting(ctx, src, st.root, storeSkip, sc, &st.losses, name)
 		if err != nil {
 			return nil, nil, fmt.Errorf("backup: copy %s store: %w", name, err)
 		}
@@ -975,7 +975,7 @@ func stageInstanceCopy(ctx context.Context, db *sql.DB, stage string, sc *stagin
 // returned in unreadable instead of failing the whole instance backup; the
 // caller records it as an incomplete item.
 func copyTree(ctx context.Context, src, dst string, skip []string, sc *stagingCipher) (_ []IndexEntry, _ int, unreadable []string, _ error) {
-	return copyTreeNoting(ctx, src, dst, skip, sc, nil)
+	return copyTreeNoting(ctx, src, dst, skip, sc, nil, "")
 }
 
 // treeLosses is what an instance bundle's file copy cannot carry: symbolic
@@ -1023,7 +1023,7 @@ const IncompleteModeLost = "mode_lost"
 
 // copyTreeNoting is copyTree that also records, when losses is not nil, the
 // symbolic links it skipped and the executable files it copied.
-func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *stagingCipher, losses *treeLosses) (_ []IndexEntry, _ int, unreadable []string, _ error) {
+func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *stagingCipher, losses *treeLosses, store string) (_ []IndexEntry, _ int, unreadable []string, _ error) {
 	info, err := os.Stat(src)
 	if err != nil {
 		if os.IsNotExist(err) {
@@ -1047,6 +1047,12 @@ func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *sta
 		return p
 	}
 	err = filepath.WalkDir(srcAbs, func(p string, d fs.DirEntry, walkErr error) error {
+		if store == StoreOutput && storeLoginFile(store, relOf(p)) {
+			if d != nil && d.IsDir() {
+				return filepath.SkipDir
+			}
+			return nil
+		}
 		if walkErr != nil {
 			if os.IsNotExist(walkErr) {
 				return nil // deleted between readdir and stat
