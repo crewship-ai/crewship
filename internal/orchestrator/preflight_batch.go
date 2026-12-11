@@ -61,6 +61,7 @@ const (
 	preflightStepClaudeConfig   = "claude-config"
 	preflightStepMCPConfig      = "mcp-config"
 	preflightStepSkillsPrune    = "skills-prune"
+	preflightStepCrewManifest   = "crew-manifest"
 
 	// preflightStepMarker prefixes the line each step prints before it runs,
 	// so the captured output reads as a transcript of what the run actually
@@ -179,6 +180,12 @@ func (b *preflightBatch) stepFailed(name string) bool {
 		return false
 	}
 	return b.failed[sanitisePreflightStepName(name)]
+}
+
+// onlyStepFailed reports whether name is the one and only step any flush of
+// this batch has recorded as failed.
+func (b *preflightBatch) onlyStepFailed(name string) bool {
+	return b != nil && len(b.failed) == 1 && b.failed[sanitisePreflightStepName(name)]
 }
 
 // Exec never batches — see the type comment. It flushes anything queued first

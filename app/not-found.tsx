@@ -1,9 +1,14 @@
 "use client"
 
-import DashboardLayout from "@/app/(dashboard)/layout"
+import dynamic from "next/dynamic"
+
 import { AppFrame } from "@/components/layout/app-frame"
 import { BareNotFound, NotFoundInShell } from "@/components/layout/not-found-state"
 import { useAuthAvailable, useSessionSafe } from "@/hooks/use-auth"
+
+// Next puts this file's imports on every page, the login page included, so the
+// app shell loads only for a signed-in person who needs it.
+const DashboardLayout = dynamic(() => import("@/app/(dashboard)/layout"), { loading: () => <AppFrame /> })
 
 /**
  * Unknown route (Harbor 2 G05) under `next dev`/`next start`, and the

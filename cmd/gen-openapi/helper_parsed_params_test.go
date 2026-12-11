@@ -47,7 +47,7 @@ var helperParsedQueryParameters = []struct {
 	{"GET", "/api/v1/missions/{missionId}/checkpoints", "parsePagination", []string{"limit"}},
 	{"GET", "/api/v1/approvals", "parsePagination", []string{"limit", "offset", "status"}},
 	{"GET", "/api/v1/eval/runs", "parsePagination", []string{"limit"}},
-	{"GET", "/api/v1/runs", "parsePagination", []string{"agent_id", "limit", "mission_id", "page", "status", "tag", "trigger"}},
+	{"GET", "/api/v1/runs", "parsePagination", []string{"agent_id", "limit", "mission_id", "page", "status", "tag", "trigger", "view"}},
 	{"GET", "/api/v1/audit", "parsePagination", []string{"action", "date_from", "date_to", "entity_id", "entity_type", "limit", "page", "search", "source", "user_id"}},
 	{"GET", "/api/v1/agents/{agentId}/persona/history", "parsePagination", []string{"limit"}},
 

@@ -30,6 +30,22 @@ const (
 		cursorSkillIndex + "' ] && [ ! -L '" + cursorSkillPending + "' ]"
 )
 
+type freshSkillDirKey struct{}
+
+// withFreshSkillDir marks ctx for a writeAgentSkills call whose workDir was
+// created in this same preflight (RunAgent's per-run output directory). No
+// earlier assignment can have left skill folders there, so the prune listing
+// would always come back empty while still costing a read exec and a forced
+// flush of the merged preflight script.
+func withFreshSkillDir(ctx context.Context) context.Context {
+	return context.WithValue(ctx, freshSkillDirKey{}, true)
+}
+
+func freshSkillDir(ctx context.Context) bool {
+	v, _ := ctx.Value(freshSkillDirKey{}).(bool)
+	return v
+}
+
 // writeAgentSkills materialises every installed skill into the per-CLI
 // discovery paths inside the agent's container. Six of the eight CLIs
 // Crewship integrates use the SKILL.md folder convention with minor
@@ -74,14 +90,17 @@ func writeAgentSkills(
 	// auto-discovery would still pick up the orphaned SKILL.md and the
 	// agent could keep activating a skill that the operator believes is
 	// gone — same hazard for .opencode and .factory which also walk
-	// these dirs.
+	// these dirs. A directory the caller just created (withFreshSkillDir)
+	// has nothing to prune, so it skips the listing exec.
 	keep := make(map[string]struct{}, len(skills))
 	for _, s := range skills {
 		if s.Slug != "" && safeSlugRe.MatchString(s.Slug) {
 			keep[s.Slug] = struct{}{}
 		}
 	}
-	pruneStaleSkillFolders(ctx, container, containerID, workDir, folderRoots, keep, logger)
+	if !freshSkillDir(ctx) {
+		pruneStaleSkillFolders(ctx, container, containerID, workDir, folderRoots, keep, logger)
+	}
 
 	if len(skills) == 0 {
 		return nil

@@ -288,7 +288,11 @@ func (c *pipelineEmitContext) emitStepFailed(ctx context.Context, step Step, err
 		"error_class":           errorClass,
 		"error_message_preview": truncateForPreview(scrubStepOutput(errorMessage)),
 	}
-	_, _ = c.emitter.Emit(ctx, journal.Entry{
+	// A step that failed because the run was cancelled still gets its
+	// entry: WithoutCancel keeps the ctx values and drops only the
+	// cancellation, which journal.Writer.Emit would otherwise race
+	// against its queue send and lose about half the time.
+	_, _ = c.emitter.Emit(context.WithoutCancel(ctx), journal.Entry{
 		WorkspaceID: c.workspaceID,
 		CrewID:      c.authorCrewID,
 		Type:        journal.EntryPipelineStepFailed,
@@ -449,7 +453,10 @@ func (c *pipelineEmitContext) emitRunCompleted(ctx context.Context, totalDuratio
 	if selfAnnounced {
 		p["self_announced"] = true
 	}
-	_, _ = c.emitter.Emit(ctx, journal.Entry{
+	// A terminal entry must land even when the run ctx is done (an HTTP
+	// run whose client left after the last step), otherwise /runs keeps
+	// the routine RUNNING. WithoutCancel keeps the ctx values.
+	_, _ = c.emitter.Emit(context.WithoutCancel(ctx), journal.Entry{
 		WorkspaceID: c.workspaceID,
 		CrewID:      c.invokingCrewID,
 		AgentID:     c.invokingAgentID,
@@ -475,7 +482,11 @@ func (c *pipelineEmitContext) emitRunFailed(ctx context.Context, failedStepID, e
 	// Run() relabels the row CANCELLED — so ctx cancellation is the
 	// signal available at this point. A real failure racing a later
 	// cancel may label CANCELLED, which errs in the quiet direction
-	// the user asked for by cancelling.
+	// the user asked for by cancelling. The entry itself is emitted
+	// with context.WithoutCancel: journal.Writer.Emit selects on
+	// ctx.Done() next to its queue send, so the cancelled run ctx would
+	// drop this terminal about half the time and leave the routine
+	// RUNNING in /runs.
 	status := "FAILED"
 	// A deadline is a failure, matching runWasCancelled and the persisted row.
 	if ctx.Err() == context.Canceled {
@@ -486,7 +497,7 @@ func (c *pipelineEmitContext) emitRunFailed(ctx context.Context, failedStepID, e
 		"error_message":  truncateForPreview(scrubStepOutput(errorMessage)),
 		"status":         status,
 	}
-	_, _ = c.emitter.Emit(ctx, journal.Entry{
+	_, _ = c.emitter.Emit(context.WithoutCancel(ctx), journal.Entry{
 		WorkspaceID: c.workspaceID,
 		CrewID:      c.invokingCrewID,
 		AgentID:     c.invokingAgentID,

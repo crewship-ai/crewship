@@ -13,6 +13,8 @@ export function V5JumpToLatest({ newCount, onJump }: { newCount: number; onJump:
   return (
     <button
       type="button"
+      // Keep focus in the message box: losing it brings the phone tab bar back over the reply.
+      onMouseDown={(event) => event.preventDefault()}
       onClick={onJump}
       aria-label={label}
       title={label}

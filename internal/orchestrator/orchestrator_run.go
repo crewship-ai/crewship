@@ -34,11 +34,14 @@ import (
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
-// preflightExecTimeout bounds each individual pre-flight setup exec (mkdir,
-// manifest pre-create, memory-dir creation, the one-time memory migration, and
-// the stale-sidecar stop). These are expected to be near-instant; without a
-// per-op deadline a hung container exec on any one of them would pin the run
-// goroutine (and its runSem slot) for the full request timeout (default 30m).
+// preflightExecTimeout bounds short single container execs around a run: the
+// stale-sidecar stop (execSidecarStop), the MCP launch diagnostics probe, and
+// the stop, cleanup and terminal-status steps in RunAgent and detached_hold.
+// The merged preflight script has its own preflightBatchTimeout, and the
+// sidecar health probe (checkSidecar) is bounded only by its caller's ctx.
+// These execs are expected to be near-instant; without a per-op deadline a
+// hung container exec on any one of them would pin the run goroutine (and its
+// runSem slot) for the full request timeout (default 30m).
 // M2 in the 2026-06 audit — cheap, so applied here alongside the P1 cap.
 const preflightExecTimeout = 30 * time.Second
 
@@ -117,22 +120,6 @@ func (o *Orchestrator) privateExecTerminalCode(ctx context.Context, execID strin
 		return 0, ErrPrivateRunUnqualified
 	}
 	return code, nil
-}
-
-// execPreflight runs a single pre-flight setup exec under a bounded per-op
-// deadline derived from ctx, draining and closing the result reader. Errors
-// (including deadline) are returned for the caller's existing warn-and-continue
-// handling; setup execs are best-effort and never abort the run on their own.
-func (o *Orchestrator) execPreflight(ctx context.Context, cfg provider.ExecConfig) error {
-	opCtx, cancel := context.WithTimeout(ctx, preflightExecTimeout)
-	defer cancel()
-	res, err := o.container.Exec(opCtx, cfg)
-	if err != nil {
-		return err
-	}
-	io.Copy(io.Discard, res.Reader)
-	res.Reader.Close()
-	return nil
 }
 
 func (o *Orchestrator) RunAgentForAssignment(ctx context.Context, req AgentRunRequest, handler EventHandler) error {
@@ -509,7 +496,17 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(network.AllowPrivateEndpoints)
 	}
 	spans.Mark("admission")
-	releaseRunSlot := func() { runtimeUse.Release(); releaseServer(); releaseAgent() }
+	inventory, leaveContainer := o.enterContainer(req.ContainerID)
+	launched, inventoried := false, false
+	releaseRunSlot := func() {
+		if launched && !inventoried {
+			o.missedInventories.Store(req.ContainerID, true)
+		}
+		leaveContainer()
+		runtimeUse.Release()
+		releaseServer()
+		releaseAgent()
+	}
 	// slotTransferredToHold is set when a detached exec whose stop could not
 	// be confirmed hands the slot to a detached hold (#2626): the watcher
 	// owns the release from there, because capacity must stay occupied for
@@ -624,7 +621,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 
 	spans.Mark("run_state")
-	if err := o.assembleSystemPrompt(ctx, &req); err != nil {
+	prompt := &promptTimings{}
+	if err := o.assembleSystemPrompt(withPromptTimings(ctx, prompt), &req); err != nil {
 		if req.managedLaunch != nil {
 			o.failRun(ctx, req, runState.ID, "error")
 		}
@@ -807,7 +805,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// and the sanitised argv keeps the flags and the command shape an operator
 	// is actually reading it for.
 	spans.Mark("exec_setup")
-	spans.Log(o.loggerForRun(req), "agent launch timings", "agent_id", req.AgentID, "container_id", cIDShort)
+	spans.Log(o.loggerForRun(req), "agent launch timings", append([]any{"agent_id", req.AgentID, "run_id", req.RunID, "container_id", cIDShort}, prompt.attrs()...)...)
 	o.loggerForRun(req).Info("exec agent", "agent_id", req.AgentID, "container_id", cIDShort, "cmd", journalCmd.argv)
 
 	// Crow's Nest: emit the command start so the live terminal UI can
@@ -912,6 +910,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	}
 	privateExecMayLive = req.strictContentPrivacy
+	launched = true // from here on the agent may change packages
 	var result *provider.ExecResult
 	if req.HostOutputDir != "" {
 		result, err = o.startHostExec(execCtx, req, runState, execCfg, secretValues)
@@ -1602,7 +1601,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// to hash-based dedup. Best-effort: failures are swallowed inside
 	// recordContainerSnapshot so a probe error never breaks the run.
 	if !req.strictContentPrivacy {
-		o.recordContainerSnapshot(ctx, req, req.ContainerID)
+		inventoried = true
+		inventory.endedAt = finishedAt
+		if req.InventoryAfter != nil {
+			o.deferContainerSnapshot(ctx, req, inventory, runtimeUse)
+		} else {
+			o.recordContainerSnapshot(ctx, req, req.ContainerID, inventory)
+		}
 	}
 
 	return execErr
@@ -1636,7 +1641,9 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	var contextReport *ContextReport
 	if o.convStore != nil && req.ChatID != "" && !req.SkipConvHistory {
+		historyStart := time.Now()
 		history, compaction := o.buildConversationContextWithStats(ctx, req.ChatID, convTokenBudget)
+		promptTimingsFrom(ctx).historyDone(historyStart, compaction.SummarizeTime)
 		o.emitCompactionEvent(ctx, *req, compaction)
 		if history != "" {
 			volatile.WriteString(history)
@@ -1687,6 +1694,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	// service never blocks a run. Budget is 2 KB of the 8 KB headroom
 	// reserved in promptBuf.Grow above.
 	if recaller := o.getEpisodicRecall(); recaller != nil && req.UserMessage != "" && !req.strictContentPrivacy && !req.withoutMemory {
+		recallStart := time.Now()
 		recallCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		rendered, err := recaller.Recall(recallCtx, EpisodicRecallInput{
 			WorkspaceID: req.WorkspaceID,
@@ -1697,6 +1705,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 			MaxChars:    2000,
 		})
 		cancel()
+		promptTimingsFrom(ctx).recallDone(recallStart)
 		if err != nil {
 			// "Ollama unreachable" is the common dev-mode case (no embedder
 			// running). It's expected, not a bug, but with N parallel agent
@@ -1870,6 +1879,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			return nil, fmt.Errorf("Bedrock peer network policy differs from running crew sidecar")
 		}
 		req.sidecarActive = true
+		req.sidecarHealthy = true
 		env := BuildEnvVarsSidecar(*req, keeperEnabled)
 		key := internaltoken.DeriveLLMRouteKey(ipcToken, req.WorkspaceID, req.CrewID)
 		env = bindLLMRouteToken(env, internaltoken.DeriveLLMRunRouteToken(key, req.AgentID, req.RunID), health.ConfigFingerprint)
@@ -2101,6 +2111,10 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			o.failRun(ctx, *req, runID, "error")
 			return nil, fmt.Errorf("start sidecar: %w", err)
 		}
+		// settleSidecar only returns nil for a sidecar it saw answer /health
+		// (reused healthy, or started and waited ready), so the MCP writers
+		// need not ask again. See AgentRunRequest.sidecarHealthy.
+		req.sidecarHealthy = true
 		credCount := 0
 		for _, c := range req.Credentials {
 			if credTypeToProvider(c) != "" {
@@ -2241,14 +2255,11 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	}
 
 	// Pre-create /crew/manifest.json as the agent. See crewManifestPrecreateScript.
-	manifestCfg := provider.ExecConfig{
-		ContainerID: req.ContainerID,
-		Cmd:         []string{"/bin/sh", "-c", crewManifestPrecreateScript(crewManifestPath)},
-		User:        "1001:1001",
-	}
-	if mfErr := o.execPreflight(ctx, manifestCfg); mfErr != nil {
-		o.loggerForRun(req).Debug("manifest pre-create skipped", "error", mfErr)
-	}
+	// It rides the merged script as the same user (1001:1001) instead of
+	// costing an exec of its own. Nothing in preflight reads the manifest and
+	// no stepFailed gate names this step. When it is the only failed step the
+	// flush below logs it at Debug, as its own exec did, and not as a warning.
+	batch.add(preflightStepCrewManifest, "", crewManifestPrecreateScript(crewManifestPath))
 
 	// Create .memory/ directories for persistent agent memory (in crew HOME).
 	// The MemoryEnabled / CrewID conditions are resolved HERE, in Go, so the
@@ -2357,7 +2368,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	if mcpAdapter.SupportsMCP() {
 		o.reportMCPLaunchDiagnostics(ctx, req)
 		o.reportStdioMCPCredentialFindings(ctx, req)
-		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
+		if err := mcpAdapter.WriteMCPConfig(req.sidecarContext(ctx), batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
 				return nil, "", fmt.Errorf("inject MCP config (%s): %w", req.CLIAdapter, err)
@@ -2373,8 +2384,12 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 		o.loggerForRun(req).Warn("failed to inject MCP OAuth tokens", "error", err, "agent_id", req.AgentID)
 	}
 
-	// Write CLI-specific system prompt files (e.g. AGENTS.md for OpenCode)
-	if err := setupSystemPromptFiles(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
+	// Write CLI-specific system prompt files (e.g. AGENTS.md for OpenCode).
+	// workDir is this run's own output directory, created by the mkdir step
+	// above, so it holds no skill folders from an earlier assignment: the
+	// skill prune would list an empty tree at the cost of a read probe and a
+	// forced flush. See withFreshSkillDir.
+	if err := setupSystemPromptFiles(withFreshSkillDir(ctx), batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 		o.loggerForRun(req).Warn("failed to write system prompt files", "error", err, "agent_id", req.AgentID, "cli_adapter", req.CLIAdapter)
 	}
 
@@ -2384,7 +2399,14 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// same signal they always did.
 	flushErr := batch.Flush(ctx)
 	unlockSecrets()
-	if flushErr != nil {
+	switch {
+	case flushErr == nil:
+	case batch.onlyStepFailed(preflightStepCrewManifest):
+		// The pre-create is best-effort and nothing gates on it.
+		// Logged at Debug as before it joined the merged script, so a host
+		// where uid 1001 cannot write /crew does not warn on every run.
+		o.loggerForRun(req).Debug("manifest pre-create skipped", "error", flushErr, "agent_id", req.AgentID)
+	default:
 		o.loggerForRun(req).Warn("preflight steps failed", "error", flushErr, "agent_id", req.AgentID)
 	}
 

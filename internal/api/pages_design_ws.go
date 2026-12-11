@@ -17,8 +17,8 @@ import (
 	"github.com/gorilla/websocket"
 )
 
-// designWSRun is the Design engine entry used by the socket; tests observe it.
-var designWSRun = design.Run
+// designRun is the only Design engine entry of this package; tests observe it.
+var designRun = design.Run
 
 // Close codes. 1008 means only that this socket's authority is no longer
 // current; the browser re-admits on it, so a refused update or a protocol
@@ -397,7 +397,7 @@ func (h *PageHandler) DesignWebsocket(w http.ResponseWriter, r *http.Request) {
 	// delivered through the fenced send below, so a revocation in between still
 	// stops delivery.
 	if err == nil && canReadLive {
-		initial, err = designWSRun(r.Context(), design.Request{State: initialState})
+		initial, err = designRun(r.Context(), design.Request{State: initialState})
 	}
 	room.mu.Unlock()
 	if err != nil {
@@ -562,7 +562,7 @@ func (h *PageHandler) DesignWebsocket(w http.ResponseWriter, r *http.Request) {
 					})
 					var result design.Result
 					if e == nil {
-						result, e = designWSRun(r.Context(), design.Request{State: state, Frame: frame})
+						result, e = designRun(r.Context(), design.Request{State: state, Frame: frame})
 					}
 					if e == nil && len(result.Response) > 0 {
 						e = client.enqueue(result.Response)
