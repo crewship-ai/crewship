@@ -18,6 +18,19 @@ func TestIssueOutboxIdleDrainTakesNoWriter(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer holder.Close()
+	// Leave one open connection idle for the drain, as a running server's pool
+	// has. Opening a fresh SQLite connection is slow under -race (about 0.5 s on
+	// a laptop) and would spend the deadline below without any writer wait.
+	spare, err := h.db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = spare.PingContext(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if err = spare.Close(); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = holder.ExecContext(ctx, `BEGIN IMMEDIATE`); err != nil {
 		t.Fatal(err)
 	}
