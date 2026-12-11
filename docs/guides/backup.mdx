@@ -451,10 +451,12 @@ on:
   deleted. The bundle's copy of that row is skipped, and it is not reported
   as a missing row. (`--replace` is not covered yet; see
   [Known caveats](#known-caveats-v02-roadmap).)
-- **Members removed after the backup.** Removing a workspace member records
-  the removal on this instance. A workspace or crew restore of a bundle taken
-  before the removal skips that person's workspace membership, their crew
-  memberships in that workspace and the access grants on their membership, on
+- **Removed members stay removed.** Removing a workspace member records
+  the removal on this instance. While that record exists, a workspace or crew
+  restore skips that person's workspace membership, their crew memberships in
+  that workspace and the access grants on their membership. The record
+  decides, not the bundle's creation time, so a source clock that runs ahead
+  cannot bring the person back. This applies on
   a plain restore, with `--replace` and on a fork (`--as-workspace`,
   `--as-crew`), which checks the removals of the workspace it was copied
   from. The skipped rows are reported under `revoked_rows_kept`

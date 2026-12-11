@@ -10,10 +10,10 @@ import (
 )
 
 // recordMemberRemovalTx remembers, in the removal's own transaction, that
-// memberUserID was removed from workspaceID. A workspace or crew restore of a
-// bundle made before this moment skips the bundle's membership rows for this
+// memberUserID was removed from workspaceID. While the row exists, a
+// workspace or crew restore skips the bundle's membership rows for this
 // person (internal/backup, memberRemovalFence), so a restore cannot hand the
-// access back. A later removal moves removed_at forward; becoming a member
+// access back, whatever time the bundle claims. A later removal moves removed_at forward; becoming a member
 // again by any path clears the row (trigger workspace_member_removal_cleared).
 func recordMemberRemovalTx(ctx context.Context, tx *sql.Tx, workspaceID, memberUserID, actorID string) error {
 	var removedBy any
