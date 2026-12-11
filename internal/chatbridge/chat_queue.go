@@ -164,7 +164,7 @@ func (b *Bridge) reconcileQueuedAppend(ctx context.Context, item chatqueue.Item)
 		return errors.New("conversation store unavailable")
 	}
 	id := queuedMessageID(item.ID)
-	messages, err := b.convStore.ReadTranscript(ctx, item.ChatID)
+	messages, err := b.convStore.ReadTranscriptForRecovery(ctx, item.ChatID)
 	if err != nil {
 		return err
 	}

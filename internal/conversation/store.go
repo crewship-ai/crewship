@@ -400,18 +400,50 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 		if err := root.MkdirAll("conversations", 0750); err != nil {
 			return fmt.Errorf("create conversation dir: %w", err)
 		}
-		f, err = root.OpenFile("conversations/"+sessionID+".jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
+		f, err = root.OpenFile("conversations/"+sessionID+".jsonl", os.O_APPEND|os.O_CREATE|os.O_RDWR, 0640)
 		if err != nil {
 			return fmt.Errorf("open conversation file: %w", err)
 		}
 		s.files[sessionID] = f
 	}
 
+	// A short earlier write may have left even a valid JSON object without
+	// its line terminator. Appending here would silently join two records.
+	if _, err := completeJSONLSize(f); err != nil {
+		delete(s.files, sessionID)
+		_ = f.Close()
+		return err
+	}
 	if _, err := f.Write(data); err != nil {
+		delete(s.files, sessionID)
+		_ = f.Close()
 		return fmt.Errorf("write message: %w", err)
 	}
-
 	return nil
+}
+
+// completeJSONLSize returns the length of a newline-terminated snapshot.
+// An empty regular file has no records and is safe to append to.
+func completeJSONLSize(f *os.File) (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, errors.New("conversation transcript is not a regular file")
+	}
+	n := info.Size()
+	if n == 0 {
+		return 0, nil
+	}
+	var tail [1]byte
+	if _, err := f.ReadAt(tail[:], n-1); err != nil {
+		return 0, err
+	}
+	if tail[0] != '\n' {
+		return 0, errors.New("conversation transcript ends with an incomplete JSONL record")
+	}
+	return n, nil
 }
 
 // appendMirror inserts the searchable row. Triggers (migration v111) keep
@@ -473,17 +505,31 @@ func (s *Store) Search(ctx context.Context, agentID, query string, limit int) ([
 // instructions: those reach the strict task run and the people who may read the
 // transcript, and no prompt, memory or other reader built on this store.
 func (s *Store) Read(ctx context.Context, sessionID string, offset, limit int) ([]Message, error) {
-	return s.read(ctx, sessionID, offset, limit, false)
+	return s.read(ctx, sessionID, offset, limit, historyRead)
 }
 
 // ReadTranscript returns a session's whole transcript, native Craft
 // instructions included. Only a caller that has already applied the chat
 // audience and shows the result to that person may use it.
 func (s *Store) ReadTranscript(ctx context.Context, sessionID string) ([]Message, error) {
-	return s.read(ctx, sessionID, 0, 0, true)
+	return s.read(ctx, sessionID, 0, 0, transcriptRead)
 }
 
-func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, instructions bool) ([]Message, error) {
+// ReadTranscriptForRecovery requires a complete JSONL snapshot before a caller
+// can confirm a saved message or treat its absence as grounds for replay.
+func (s *Store) ReadTranscriptForRecovery(ctx context.Context, sessionID string) ([]Message, error) {
+	return s.read(ctx, sessionID, 0, 0, recoveryRead)
+}
+
+type readMode uint8
+
+const (
+	historyRead readMode = iota
+	transcriptRead
+	recoveryRead
+)
+
+func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, mode readMode) ([]Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -501,7 +547,15 @@ func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, i
 	defer f.Close()
 
 	var messages []Message
-	scanner := newMessageScanner(f)
+	var source io.Reader = f
+	if mode == recoveryRead {
+		n, err := completeJSONLSize(f)
+		if err != nil {
+			return nil, err
+		}
+		source = io.NewSectionReader(f, 0, n)
+	}
+	scanner := newMessageScanner(source)
 
 	eligible := 0
 	for scanner.Scan() {
@@ -511,7 +565,13 @@ func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, i
 		}
 
 		var msg Message
-		if err := json.Unmarshal(line, &msg); err != nil || (msg.NativeCraftInstruction && !instructions) || msg.Record != "" {
+		if err := json.Unmarshal(line, &msg); err != nil {
+			if mode == recoveryRead {
+				return nil, fmt.Errorf("invalid conversation record: %w", err)
+			}
+			continue
+		}
+		if (msg.NativeCraftInstruction && mode == historyRead) || msg.Record != "" {
 			continue
 		}
 		if _, replaced := superseded[msg.ID]; replaced {

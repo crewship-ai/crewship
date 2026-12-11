@@ -127,7 +127,7 @@ func (b *Bridge) reconcilePreparedDirectSend(ctx context.Context, send chatqueue
 	if !found || current.State != chatqueue.AcceptancePending || current.Reservation != send.Reservation {
 		return nil
 	}
-	messages, err := b.convStore.ReadTranscript(ctx, send.ChatID)
+	messages, err := b.convStore.ReadTranscriptForRecovery(ctx, send.ChatID)
 	if err != nil {
 		return err
 	}
