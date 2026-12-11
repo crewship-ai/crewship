@@ -185,9 +185,12 @@ accepts requests:
 - the file already has the target bytes: the intent is confirmed;
 - the file still has the base bytes: the write is redone from the parked blob
   under `<memory-root>/versions`, but only after the run that recorded it is
-  checked again. A run that lost its authority (its lease expired, its work was
+  checked again, before the blob is read and once more after it is written to a
+  durable temporary file, right before the rename. A run that lost its
+  authority (its lease expired or has less than 5 seconds left, its work was
   claimed under a newer generation, or the run ended) is **fenced**: the intent
-  is settled as `conflicted` and nothing is published;
+  is settled as `conflicted`, the temporary file is removed and nothing is
+  published;
 - the file matches neither: the intent is settled as `conflicted`, the file is
   not overwritten, and the key is left in drift;
 - the host may not write the file itself (it is published through the crew

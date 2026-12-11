@@ -441,9 +441,10 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 // state only after authority confirms the run may still publish. When the run
 // lost it, the intent is marked conflicted and counted as fenced; the file and
 // the anchor stay at the base, and recovery moves on. A transient authority
-// failure is returned and leaves the intent pending. The TARGET state needs no
-// check: the rename already happened, under the authority Mutate verified
-// immediately before it.
+// failure is returned and leaves the intent pending. The authority is checked
+// again after the tempfile is durable, so only the rename follows the last
+// check. The TARGET state needs no check: the rename already happened, under
+// the authority Mutate verified immediately before it.
 //
 // The anchor is deliberately left stale on the drift path. That is what makes
 // the NEXT write of this key fail its drift check too, instead of the file
@@ -511,22 +512,35 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 		case p.baseSHA:
 			// The rename never happened. Republishing is a publication on
 			// the recording run's behalf, so that run must still hold its
-			// authority (INV-6).
-			if authority != nil && p.runID != "" {
+			// authority (INV-6). It is asked twice, as Mutate does: first
+			// before any work, so a fenced intent is settled without its
+			// blob, and again as the publication fence once the blob is read
+			// and verified and the tempfile is durable, so the last check is
+			// followed by the rename alone.
+			fence := func() (settled bool, err error) {
+				if authority == nil || p.runID == "" {
+					return false, nil
+				}
 				aerr := authority(ctx, IntentAuthority{
 					WorkspaceID: workspaceID, ActorType: p.actorType, ActorID: p.actorID,
 					RunID: p.runID, Generation: p.generation,
 				})
-				if aerr != nil && authorityUnavailable(aerr) {
-					return recovered, fenced, fmt.Errorf("recovery of mutation %s: %w", p.id, aerr)
+				if aerr == nil {
+					return false, nil
 				}
-				if aerr != nil {
-					if err := markConflicted(ctx, db, p.id); err != nil {
-						return recovered, fenced, err
-					}
-					fenced++
-					continue
+				if authorityUnavailable(aerr) {
+					return false, fmt.Errorf("recovery of mutation %s: %w", p.id, aerr)
 				}
+				if err := markConflicted(ctx, db, p.id); err != nil {
+					return false, err
+				}
+				fenced++
+				return true, nil
+			}
+			if settled, err := fence(); err != nil {
+				return recovered, fenced, err
+			} else if settled {
+				continue
 			}
 			// The parked blob is the durable data §8 requires the intent to
 			// carry; redo the write from it.
@@ -546,7 +560,18 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 				return recovered, fenced, fmt.Errorf("recovery blob for mutation %s hashes to %s, expected %s",
 					p.id, short(got), short(p.targetSHA))
 			}
-			if err := file.write(blob); err != nil {
+			prepared, perr := file.prepare(blob)
+			if perr != nil {
+				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, perr)
+			}
+			if settled, err := fence(); err != nil || settled {
+				prepared.discard()
+				if err != nil {
+					return recovered, fenced, err
+				}
+				continue
+			}
+			if err := prepared.publish(); err != nil {
 				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, err)
 			}
 			if err := markRenamed(ctx, db, p.id); err != nil {
