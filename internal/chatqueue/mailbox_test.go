@@ -3,11 +3,12 @@ package chatqueue
 import (
 	"context"
 	"errors"
-	"github.com/crewship-ai/crewship/internal/database"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/database"
 )
 
 // A chat starts one queued item at a time: while one is starting, a second

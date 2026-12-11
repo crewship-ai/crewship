@@ -7,7 +7,6 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
-	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -15,11 +14,13 @@ import (
 	"testing"
 	"time"
 
+	"modernc.org/sqlite"
+
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/testutil"
 	"github.com/crewship-ai/crewship/internal/ws"
-	"modernc.org/sqlite"
 )
 
 // Interrupt DeleteSaved inside SQLite, after the real bridge wrote and synced the JSONL turn.
