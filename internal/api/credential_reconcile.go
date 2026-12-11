@@ -462,10 +462,11 @@ func listCredentialFiles(ctx context.Context, q interface {
 // in it (CrewCredentialRemovalGate). Only a running container whose removal
 // did not provably finish is "unfinished".
 
-// crewRemoval is one crew's share of removing a credential's files.
+// crewRemoval is one crew's share of removing a credential's files: the paths
+// (globs included) to remove in its container.
 type crewRemoval struct {
 	crewID, container string
-	lines             []string
+	paths             []string
 }
 
 // planCrewRemovals groups the removal scripts of files by crew, skipping crews
@@ -490,17 +491,13 @@ func planCrewRemovals(logger *slog.Logger, ctr provider.ContainerProvider, files
 			continue
 		}
 		paths := credSecretPaths(t.agentSlug, envVar, t.credType, t.provider, files.loginMode, files.fieldKeys)
-		var lines []string
-		if script := credRemoveScript(paths); script != "" {
-			lines = append(lines, script)
-		}
 		if t.adapter == "OPENCODE" {
 			// This file is a complete per-run projection of authorized keys.
 			// Removing it is conservative when one grant is revoked; the next
 			// run reconstructs it from the remaining grants, never stale disk.
-			lines = append(lines, credRemoveScript(agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel)))
+			paths = append(paths, agentHomeCredPaths(t.agentSlug, orchestrator.OpenCodeAuthFileRel)...)
 		}
-		if len(lines) == 0 {
+		if len(paths) == 0 {
 			continue // type has no on-disk form
 		}
 		cr := byCrew[t.crewID]
@@ -509,9 +506,43 @@ func planCrewRemovals(logger *slog.Logger, ctr provider.ContainerProvider, files
 			byCrew[t.crewID] = cr
 			out = append(out, cr)
 		}
-		cr.lines = append(cr.lines, lines...)
+		cr.paths = append(cr.paths, paths...)
 	}
 	return out
+}
+
+// removalCommandBytes caps the length of one removal command. The command is
+// a single `sh -c` argument, and Linux refuses one argument longer than
+// 128 KiB (MAX_ARG_STRLEN); half of that leaves room for the runtime's own
+// framing.
+var removalCommandBytes = 64 << 10
+
+// removalCommands turns paths into `sh -c` scripts of at most limit bytes
+// each, measured on the script itself. Every script removes its share and
+// fails if any removal failed; all of them together remove every path.
+func removalCommands(paths []string, limit int) []string {
+	// joinCredRemovals wraps its one line in a fixed frame, so a command's
+	// length is the frame plus the line: measured exactly, built once.
+	frame := len(joinCredRemovals([]string{"rm -f"}))
+	var cmds []string
+	var cur []string
+	size := frame
+	flush := func() {
+		if len(cur) > 0 {
+			cmds = append(cmds, joinCredRemovals([]string{"rm -f " + strings.Join(cur, " ")}))
+			cur, size = nil, frame
+		}
+	}
+	for _, p := range paths {
+		tok := quoteWithGlob(p)
+		if len(cur) > 0 && size+1+len(tok) > limit {
+			flush()
+		}
+		cur = append(cur, tok) // a single path longer than limit still runs, alone
+		size += 1 + len(tok)
+	}
+	flush()
+	return cmds
 }
 
 // filesForCrew is files narrowed to the targets in crewID.
@@ -682,14 +713,13 @@ const (
 )
 
 // A removal runs its items in batches: at most removalBatchItems items, and
-// at most removalBatchScriptBytes of script, per exec and per confirming
-// DELETE. Each batch confirms only its own ids, so a long queue drains in
-// steps and a retry is never larger than one batch. 50 items keeps the DELETE
-// far below SQLite's bound-parameter limit and, for an ordinary crew (a few
-// agents, a few paths each), the script well below the 64 KiB byte cap; the
-// byte cap keeps the `sh -c` argument under Linux's 128 KiB per-argument
-// limit (MAX_ARG_STRLEN) for crews with many agents. An item larger than the
-// byte cap on its own still runs, alone.
+// about removalBatchScriptBytes of paths, per confirming DELETE. Each batch
+// confirms only its own ids, so a long queue drains in steps and a retry is
+// never larger than one batch; 50 items keeps that DELETE far below SQLite's
+// bound-parameter limit. Within a batch, removeRecorded cuts the paths into
+// commands of at most removalCommandBytes, measured on the command itself, so
+// even one item larger than the cap (a crew with very many agents) runs, in
+// parts, and is confirmed only when every part succeeded.
 const (
 	removalBatchItems       = 50
 	removalBatchScriptBytes = 64 << 10
@@ -703,8 +733,8 @@ func splitRecorded(logger *slog.Logger, ctr provider.ContainerProvider, rec reco
 	for _, it := range rec.items {
 		n := 0
 		for _, cr := range planCrewRemovals(logger, ctr, it.files, nil) {
-			for _, l := range cr.lines {
-				n += len(l) + 16 // the joining "|| rc=1" glue
+			for _, p := range cr.paths {
+				n += len(quoteWithGlob(p)) + 1
 			}
 		}
 		if len(cur.items) > 0 && (len(cur.items) >= removalBatchItems || size+n > removalBatchScriptBytes) {
@@ -737,33 +767,37 @@ func processRecorded(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr p
 	return removalDone, nil
 }
 
-// removeRecorded runs every item of one recorded removal as one exec.
-// container, when set, is the container to run it in (a start knows the id);
-// otherwise the crew's container name is used. A removal with nothing left to
+// removeRecorded removes every path of one recorded removal (one batch). The
+// paths are split into commands no longer than removalCommandBytes, so an
+// item too large for one command still runs, in parts; the batch is done only
+// when every part ran to exit 0, so a part that fails keeps all its items for
+// a retry. container, when set, is the container to run in (a start knows the
+// id); otherwise the crew's container name is used. A removal with nothing to
 // remove is done.
 func removeRecorded(ctx context.Context, logger *slog.Logger, ctr provider.ContainerProvider, rec recordedRemoval, container string) (removalOutcome, error) {
-	var lines []string
+	var paths []string
 	for _, it := range rec.items {
 		for _, cr := range planCrewRemovals(logger, ctr, it.files, nil) {
 			if container == "" {
 				container = cr.container
 			}
-			lines = append(lines, cr.lines...)
+			paths = append(paths, cr.paths...)
 		}
 	}
-	if len(lines) == 0 {
-		return removalDone, nil
+	for _, cmd := range removalCommands(paths, removalCommandBytes) {
+		cctx, cancel := context.WithTimeout(ctx, credRemoveTimeout)
+		err := execCredRemove(cctx, ctr, container, cmd)
+		expired := cctx.Err() != nil
+		cancel()
+		if err == nil {
+			continue
+		}
+		if !expired && errors.Is(err, errCredExecNotStarted) && containerNotRunning(ctx, ctr, container) {
+			return removalDeferred, err
+		}
+		return removalUnfinished, err
 	}
-	cctx, cancel := context.WithTimeout(ctx, credRemoveTimeout)
-	defer cancel()
-	err := execCredRemove(cctx, ctr, container, joinCredRemovals(lines))
-	if err == nil {
-		return removalDone, nil
-	}
-	if cctx.Err() == nil && errors.Is(err, errCredExecNotStarted) && containerNotRunning(ctx, ctr, container) {
-		return removalDeferred, err
-	}
-	return removalUnfinished, err
+	return removalDone, nil
 }
 
 // removeCredentialFiles removes files from every running container (except

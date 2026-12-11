@@ -751,3 +751,132 @@ func TestCrewCredentialRemovalGate_PassLimitRefusesOnlyWhatIsLeft(t *testing.T) 
 		})
 	}
 }
+
+// bigItemFiles is one removal item reaching n agents of one crew, so its
+// paths together far exceed what one command may carry.
+func bigItemFiles(credID string, n int) credentialFiles {
+	files := credentialFiles{credentialID: credID}
+	for i := range n {
+		files.targets = append(files.targets, credentialFileTarget{
+			agentSlug: fmt.Sprintf("agent-%04d-with-a-fairly-long-slug", i), crewID: "crew-rec",
+			crewSlug: "recrew", envVar: "GH_TOKEN", credType: "SECRET",
+		})
+	}
+	return files
+}
+
+// One item too large for a single command runs as several commands, each
+// within the cap and together removing every path, and is then confirmed.
+func TestRunCredentialRemovals_SplitsAnItemTooLargeForOneCommand(t *testing.T) {
+	db := setupTestDB(t)
+	_, credID, _ := seedDeletableCred(t, db)
+	const agents = 4000
+	ctr := &hookCtr{mockContainerExec: &mockContainerExec{}}
+	if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", bigItemFiles(credID, agents), nil); err != nil {
+		t.Fatal(err)
+	}
+	if n := pendingCleanups(t, db, credID); n != 1 {
+		t.Fatalf("recorded %d items, want 1", n)
+	}
+	if _, err := runCredentialRemovals(t.Context(), db, newTestLogger(), ctr, credID); err != nil {
+		t.Fatal(err)
+	}
+	if len(ctr.scripts) < 3 {
+		t.Fatalf("%d commands, want the item split into several", len(ctr.scripts))
+	}
+	seen := map[int]int{}
+	for i, script := range ctr.scripts {
+		if len(script) > removalCommandBytes {
+			t.Errorf("command %d is %d bytes, over the %d cap", i, len(script), removalCommandBytes)
+		}
+		if !strings.HasSuffix(script, "exit $rc") {
+			t.Errorf("command %d does not report its own result", i)
+		}
+		for a := range agents {
+			if strings.Contains(script, fmt.Sprintf("/agent-%04d-with-a-fairly-long-slug/GH_TOKEN'", a)) {
+				seen[a]++
+			}
+		}
+	}
+	for a := range agents {
+		if seen[a] != 1 {
+			t.Fatalf("agent %d removed by %d commands, want exactly 1", a, seen[a])
+		}
+	}
+	if n := pendingCleanups(t, db, credID); n != 0 {
+		t.Fatalf("pending after every part ran = %d, want 0", n)
+	}
+}
+
+// failPartCtr fails the exec numbered failAt (1-based) and records every
+// command it is given.
+type failPartCtr struct {
+	*mockContainerExec
+	mu      sync.Mutex
+	scripts []string
+	failAt  int
+}
+
+func (c *failPartCtr) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	c.mu.Lock()
+	c.scripts = append(c.scripts, cfg.Cmd[2])
+	fail := len(c.scripts) == c.failAt
+	c.mu.Unlock()
+	if fail {
+		return nil, errors.New("exec refused")
+	}
+	return c.mockContainerExec.Exec(ctx, cfg)
+}
+
+// When a middle part of a split item fails, the item stays pending; a retry
+// runs it again in full and only then confirms it.
+func TestRunCredentialRemovals_FailedMiddlePartKeepsTheItem(t *testing.T) {
+	db := setupTestDB(t)
+	_, credID, _ := seedDeletableCred(t, db)
+	prev := removalCommandBytes
+	removalCommandBytes = 2 << 10
+	t.Cleanup(func() { removalCommandBytes = prev })
+
+	ctr := &failPartCtr{mockContainerExec: &mockContainerExec{}, failAt: 2}
+	if err := recordCredentialRemovals(t.Context(), db, ctr, "ws", bigItemFiles(credID, 120), nil); err != nil {
+		t.Fatal(err)
+	}
+	parts := len(removalCommands(func() []string {
+		var p []string
+		for _, cr := range planCrewRemovals(newTestLogger(), ctr, bigItemFiles(credID, 120), nil) {
+			p = append(p, cr.paths...)
+		}
+		return p
+	}(), removalCommandBytes))
+	if parts < 3 {
+		t.Fatalf("item splits into %d parts, want at least 3 so part 2 is a middle one", parts)
+	}
+
+	if _, err := runCredentialRemovals(t.Context(), db, newTestLogger(), ctr, credID); err == nil {
+		t.Fatal("a failed part reported success")
+	}
+	if len(ctr.scripts) != 2 {
+		t.Fatalf("%d parts ran, want the run to stop at the failed part 2", len(ctr.scripts))
+	}
+	if n := pendingCleanups(t, db, credID); n != 1 {
+		t.Fatalf("pending after the failed part = %d, want the item kept", n)
+	}
+
+	ctr.mu.Lock()
+	ctr.scripts, ctr.failAt = nil, 0
+	ctr.mu.Unlock()
+	if _, err := runCredentialRemovals(t.Context(), db, newTestLogger(), ctr, credID); err != nil {
+		t.Fatalf("retry: %v", err)
+	}
+	if len(ctr.scripts) != parts {
+		t.Fatalf("retry ran %d parts, want all %d", len(ctr.scripts), parts)
+	}
+	for i, s := range ctr.scripts {
+		if len(s) > removalCommandBytes {
+			t.Errorf("retry part %d is %d bytes, over the cap", i, len(s))
+		}
+	}
+	if n := pendingCleanups(t, db, credID); n != 0 {
+		t.Fatalf("pending after the retry = %d, want 0", n)
+	}
+}
