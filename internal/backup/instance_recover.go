@@ -743,9 +743,8 @@ func extractInstancePayload(ctx context.Context, opts RecoverOptions, m *Manifes
 			}
 			login := storeLoginFile(store, rel)
 			if login || regenerableStorePath(store, rel) {
-				// A cache an older bundle carries: verified against the
-				// index like any entry, but not landed; the server
-				// rebuilds it.
+				// Older archives include these generated files in their index.
+				// Verify the archived bytes before discarding them.
 				sha, n, err := hashAll(tr)
 				if err != nil {
 					return nil, fmt.Errorf("backup: read %s: %w", name, err)

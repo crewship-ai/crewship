@@ -1,7 +1,6 @@
 package backup
 
 import (
-	"archive/tar"
 	"bytes"
 	"os"
 	"path/filepath"
@@ -36,7 +35,7 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 				t.Fatal(err)
 			}
 			bundle := filepath.Join(root, "bundle.tar.zst")
-			m, id := writeInstanceBundleWithEntry(t, bundle, name)
+			m, id := writeInstanceBundleWithEntries(t, bundle, name)
 
 			_, err := extractInstancePayload(t.Context(), RecoverOptions{BundlePath: bundle, DataDir: dataDir, Identities: []age.Identity{id}}, m, dataDir)
 			if err == nil || !strings.Contains(err.Error(), "refuse unsafe payload path") {
@@ -52,35 +51,25 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 	}
 }
 
-// writeInstanceBundleWithEntry writes an age-encrypted instance bundle, as
-// every release writes them, whose payload holds one regular-file entry
-// called name, and returns the identity that opens it.
-func writeInstanceBundleWithEntry(t *testing.T, path, name string) (*Manifest, age.Identity) {
+// writeInstanceBundleWithEntries writes an age-encrypted instance bundle, as
+// every release writes them, whose payload holds the named regular files, and returns the identity that opens it.
+func writeInstanceBundleWithEntries(t *testing.T, path string, names ...string) (*Manifest, age.Identity) {
 	t.Helper()
 	id, err := age.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
 	var payload bytes.Buffer
-	enc, err := EncryptStream(&payload, id.Recipient())
+	tw, err := NewTarZstWriter(&payload)
 	if err != nil {
 		t.Fatal(err)
 	}
-	tw, err := NewTarZstWriter(enc)
-	if err != nil {
-		t.Fatal(err)
-	}
-	body := []byte("planted")
-	if err := tw.tw.WriteHeader(&tar.Header{Name: name, Mode: 0o600, Size: int64(len(body)), Typeflag: tar.TypeReg, ModTime: nonZeroTime()}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := tw.tw.Write(body); err != nil {
-		t.Fatal(err)
+	for _, name := range names {
+		if err := tw.WriteFile(name, 0600, nonZeroTime(), []byte("planted")); err != nil {
+			t.Fatal(err)
+		}
 	}
 	if err := tw.Close(); err != nil {
-		t.Fatal(err)
-	}
-	if err := enc.Close(); err != nil {
 		t.Fatal(err)
 	}
 	m := &Manifest{
@@ -88,8 +77,6 @@ func writeInstanceBundleWithEntry(t *testing.T, path, name string) (*Manifest, a
 		CompatibleTargets: []Target{TargetAnyInstance},
 		CreatedAt:         nonZeroTime(),
 		CreatedBy:         Actor{UserID: "u_test"},
-		Encryption:        Encryption{Enabled: true, Algorithm: EncryptionAlgorithm, Recipients: []string{id.Recipient().String()}},
-		Checksums:         Checksums{PayloadSHA256: "sha256:deadbeef"},
 		Contents: Contents{Instance: &InstanceContents{Stores: map[string]StoreSummary{
 			StoreOutput: {Configured: true},
 		}}},
@@ -99,7 +86,7 @@ func writeInstanceBundleWithEntry(t *testing.T, path, name string) (*Manifest, a
 		t.Fatal(err)
 	}
 	defer func() { _ = f.Close() }()
-	if err := WriteBundleStream(f, m, bytes.NewReader(payload.Bytes()), int64(payload.Len())); err != nil {
+	if err := WriteBundle(f, m, &payload, WriteBundleOptions{Recipients: []age.Recipient{id.Recipient()}}); err != nil {
 		t.Fatal(err)
 	}
 	return m, id

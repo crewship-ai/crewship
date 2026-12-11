@@ -1047,10 +1047,7 @@ func copyTreeNoting(ctx context.Context, src, dst string, skip []string, sc *sta
 		return p
 	}
 	err = filepath.WalkDir(srcAbs, func(p string, d fs.DirEntry, walkErr error) error {
-		if store == StoreOutput && storeLoginFile(store, relOf(p)) {
-			if d != nil && d.IsDir() {
-				return filepath.SkipDir
-			}
+		if store == StoreOutput && d != nil && !d.IsDir() && storeLoginFile(store, relOf(p)) {
 			return nil
 		}
 		if walkErr != nil {

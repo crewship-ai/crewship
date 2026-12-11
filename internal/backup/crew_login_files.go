@@ -25,7 +25,7 @@ func crewLoginFile(rel string) bool {
 }
 
 func crewLoginEntry(name string, kind byte, link string) bool {
-	return crewLoginFile(name) || (kind == tar.TypeLink && crewLoginFile(link))
+	return (kind != tar.TypeDir && crewLoginFile(name)) || (kind == tar.TypeLink && crewLoginFile(link))
 }
 
 // The instance output store contains the host side of the same /crew binds.
