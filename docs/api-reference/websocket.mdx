@@ -144,7 +144,7 @@ the behaviour described above, unchanged.
 | `defer_on_missing_credential` | In a private chat whose agent has no model credential, the message is saved, marked not run and recorded as waiting; it runs once, automatically, after a credential that pays for the agent's model is added. The `error` event and the not-run note carry `metadata.waiting_for_credential: true` only when that wait was recorded. |
 | `native_attachments` | Files named in the message's attachment block also go to the runtime as native arguments where it supports them (Codex `--image` for images, OpenCode `--file` up to 10 MiB). The paths stay in the text either way. |
 | `stream_reasoning` | Runtimes that stream reasoning only behind a flag (OpenCode `--thinking`) get it. |
-| `client_message_id` | String, 1–128 ASCII letters, digits or `.` `_` `:` `-`. The sender's own stable id for the composed message; send the same id again when retrying it. If the chat's queue already holds an item with this id from the same sender, the answer is `message_queued` with that item's `item_id` and nothing is queued again. The same id from another sender is refused. A malformed id is refused with an `error` (`invalid client_message_id`), never trimmed. |
+| `client_message_id` | String, 1–128 ASCII letters, digits or `.` `_` `:` `-`. The sender's own stable id for the composed message; send the same id again when retrying it. If the chat's queue still holds an item with this id from the same sender, the answer is `message_queued` with that item's `item_id` and nothing is queued again. The id is remembered only while the item waits in the queue: once the message has run, or when it ran at once because the agent was free, a send with the same id is a new message. The same id from another sender is refused. A malformed id is refused with an `error` (`invalid client_message_id`), never trimmed. |
 
 A client may also send `client_message_id`, its own id for the composed
 message: 1 to 128 ASCII letters, digits, `.`, `_`, `:` or `-`. Send the same id
@@ -191,7 +191,8 @@ it appears in the transcript like any other run. Send a `receipt_id` (up to 64
 characters) with the message to recognise its ack: the client then replaces
 its own optimistic message with the queued item instead of waiting for a
 reply. `item_id` names the item in `queue_updated` and in the queue verbs. A retried send with the same `client_message_id`
-gets the same `item_id` again.
+gets the same `item_id` again while the item is still queued; after it has
+run, check the transcript for the message before sending it again.
 
 A queue that is full (20 messages per chat) answers with an ordinary `error`
 frame on the session channel and saves nothing.
