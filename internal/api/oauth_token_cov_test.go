@@ -118,11 +118,11 @@ func TestCovOTRefreshExpiring_BadClientSecretSkips(t *testing.T) {
 	}
 }
 
-// TestCovOTRefreshExpiring_RefreshFailsMarksExpired drives the path where
-// the refresh token decrypts cleanly (with a valid client secret) but the
-// network refresh fails (unroutable token URL) — the credential is marked
-// EXPIRED and a workspace event would be broadcast (nil hub is a no-op).
-func TestCovOTRefreshExpiring_RefreshFailsMarksExpired(t *testing.T) {
+// TestCovOTRefreshExpiring_UnreachableEndpointStaysActive drives the path
+// where the refresh token decrypts cleanly (with a valid client secret) but
+// the token endpoint cannot be reached — the credential stays ACTIVE for the
+// next sweep.
+func TestCovOTRefreshExpiring_UnreachableEndpointStaysActive(t *testing.T) {
 	t.Parallel()
 	setTestEncryptionKeyParallelSafe(t)
 	db := setupTestDB(t)
@@ -143,8 +143,8 @@ func TestCovOTRefreshExpiring_RefreshFailsMarksExpired(t *testing.T) {
 
 	refreshExpiringTokens(context.Background(), db, nil, covOTLogger())
 
-	if got := covOTCredentialStatus(t, db, "cred-refresh-fail"); got != "EXPIRED" {
-		t.Errorf("status = %q, want EXPIRED (failed refresh should expire credential)", got)
+	if got := covOTCredentialStatus(t, db, "cred-refresh-fail"); got != "ACTIVE" {
+		t.Errorf("status = %q, want ACTIVE (a network failure is not a rejection)", got)
 	}
 }
 

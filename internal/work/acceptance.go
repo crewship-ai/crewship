@@ -72,7 +72,9 @@ func OpenAcceptor(path string, budget time.Duration) (*Acceptor, error) {
 	if busy <= 0 {
 		busy = budget
 	}
-	db, err := database.Open("file:"+path, database.WithBusyTimeout(busy))
+	// The shared checkpointer keeps the daemon's WAL fold-back out of the
+	// acceptance commit, which has the least time to spare for it.
+	db, err := database.Open("file:"+path, database.WithBusyTimeout(busy), database.WithSharedCheckpointer())
 	if err != nil {
 		return nil, fmt.Errorf("work: open acceptance handle: %w", err)
 	}

@@ -11,7 +11,7 @@ concurrency:
 env:
   NODE_VERSION: '22'
   PNPM_VERSION: '10'
-  GO_VERSION: 1.27.4
+  GO_VERSION: 1.27.5
 jobs:
   verified:
     name: Verify release commit
@@ -287,6 +287,8 @@ jobs:
       - name: Build immutable release image candidate
         id: build
         uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc
+        env:
+          DOCKER_BUILD_RECORD_UPLOAD: "false"
         with:
           context: .
           pull: true

@@ -191,6 +191,7 @@ var decryptAllowlist = map[string]string{
 	"internal/api/oauth_flow.go#OAuthHandler.Callback":                                                "exempt: server-side OAuth code exchange",
 	"internal/api/oauth_flow.go#OAuthHandler.Exchange":                                                "exempt: server-side OAuth code exchange",
 	"internal/api/oauth_token.go#refreshExpiringTokens":                                               "exempt: OAUTH_REFRESH background refresh worker",
+	"internal/api/oauth_token.go#sameOAuthSecret":                                                     "exempt: compares two stored tokens inside the OAuth refresh, returns only a bool",
 	"internal/api/pages_draft_key.go#PageHandler.LocalDraftKey":                                       "exempt: wraps a browser draft data key, not a credential",
 	"internal/api/provider_login_bedrock.go#CredentialHandler.AssignBedrock":                          "exempt: server-side Bedrock assignment validation",
 	"internal/api/provider_login_refresh.go#ProviderLoginRefresher.Refresh":                           "exempt: OAUTH_REFRESH — provider login refresh on the server",

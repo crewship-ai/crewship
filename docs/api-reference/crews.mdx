@@ -1888,7 +1888,7 @@ PATCH /api/v1/escalations/{escalationId}/resolve?workspace_id={workspaceId}
 | `401` | Missing authentication |
 | `403` | Insufficient role |
 | `404` | Escalation not found |
-| `409` | Escalation is no longer `PENDING` — the message names the state it reached (`RESOLVED`, `EXPIRED` or `CANCELLED`) — or it is a credential ask that still needs a value |
+| `409` | Escalation is no longer `PENDING` — the message names the state it reached (`RESOLVED`, `EXPIRED` or `CANCELLED`) — it is a credential ask that still needs a value, or the proposed credential is no longer waiting for approval (the escalation stays `PENDING`; reject or cancel it to close it) |
 
 ### Supply Escalation Credential
 

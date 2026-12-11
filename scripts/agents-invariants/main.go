@@ -9,7 +9,7 @@
 // it pointed at .claude/context/prd/ as the place for design context while the
 // entire release-1.0 body of work sat in docs/prd/.
 //
-// Five of the nine "NEVER DO" entries are statements about the tree rather
+// Six of the "NEVER DO" entries are statements about the tree rather
 // than about behaviour, so they can be checked rather than promised. The other
 // four — run the verification loop, do not discard WIP, claim before you work,
 // do not commit secrets — are about what a person does, and gitleaks already
@@ -19,7 +19,9 @@
 package main
 
 import (
+	"errors"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -44,6 +46,7 @@ func main() {
 		noNpmOrYarnLockfile,
 		sidecarAndAgentUIDsUnchanged,
 		noPrivateWorkingFiles,
+		noSQLiteDatabases,
 	} {
 		found = append(found, check(root)...)
 	}
@@ -54,7 +57,7 @@ func main() {
 		}
 		os.Exit(1)
 	}
-	fmt.Println("agents-invariants: 5 checkable NEVER DO entries hold")
+	fmt.Println("agents-invariants: 6 checkable NEVER DO entries hold")
 }
 
 // "Never add API routes under app/ — static export silently drops them."
@@ -203,4 +206,45 @@ func privateWorkingPath(path string) bool {
 			path != "docs/prd/reports/codex-review-work-regressions-2026-09-11.go.txt"
 	}
 	return false
+}
+
+// Git searches index blobs in bulk. Read the actual prefix of each candidate
+// because grep can also match embedded documentation on a later line.
+func noSQLiteDatabases(root string) []violation {
+	const rule = "never track SQLite database content"
+	const header = "SQLite format 3\x00"
+	cmd := exec.Command("git", "grep", "--cached", "--no-textconv", "-alz", "-e", "^SQLite format 3", "--")
+	cmd.Dir = root
+	paths, err := cmd.Output()
+	if err != nil {
+		var exit *exec.ExitError
+		if errors.As(err, &exit) && exit.ExitCode() == 1 {
+			return nil
+		}
+		return []violation{{rule, "cannot search index: " + err.Error()}}
+	}
+	var out []violation
+	for _, path := range strings.Split(strings.TrimSuffix(string(paths), "\x00"), "\x00") {
+		cmd := exec.Command("git", "cat-file", "blob", ":"+path)
+		cmd.Dir = root
+		reader, err := cmd.StdoutPipe()
+		if err != nil {
+			return []violation{{rule, err.Error()}}
+		}
+		if err := cmd.Start(); err != nil {
+			return []violation{{rule, err.Error()}}
+		}
+		var prefix [len(header)]byte
+		_, readErr := io.ReadFull(reader, prefix[:])
+		// Drain stdout so the child can exit before checking its status.
+		_, drainErr := io.Copy(io.Discard, reader)
+		waitErr := cmd.Wait()
+		if (readErr != nil && readErr != io.ErrUnexpectedEOF && readErr != io.EOF) || drainErr != nil || waitErr != nil {
+			return []violation{{rule, "cannot read index blob: " + path}}
+		}
+		if string(prefix[:]) == header && readErr == nil {
+			out = append(out, violation{rule, path})
+		}
+	}
+	return out
 }

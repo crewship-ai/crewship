@@ -187,3 +187,12 @@ e58cce70ba92b234f6604a14b01758b1167e12e6:internal/orchestrator/credentials_canar
 61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/testdata/m03_resolve_credentials.json:jwt:24
 61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/orchestrator/credentials_m03_login_e2e_test.go:generic-api-key:30
 61e0cc9b561969cafbe64956ed4ca2f8f157824e:internal/api/credential_delivery_m03_login_test.go:generic-api-key:45
+
+# Historical synthetic CLI input, redaction example, wireframe UI labels and deployment template.
+711869127fda2d8549ec49d08cb2949c3afc58be:docs/internal/launch-audit-2026-04-29.md:aws-access-token:129
+a579b2f1faadfc91b5b4aef37bc5a0d5c129c919:.factory/context/wireframes/07-agent-runs.html:generic-api-key:128
+a579b2f1faadfc91b5b4aef37bc5a0d5c129c919:.factory/context/wireframes/21-admin.html:generic-api-key:382
+afbdad6fb551b19259d62b0654eac9f3a1fce83e:.factory/context/K8S-READINESS.md:generic-api-key:410
+cd8e54dd5a2152478eb913aa27d6a26f9af6a1e2:internal/api/integration_secrets_v2_test.go:generic-api-key:16
+f4ffa9c979c0755d260bbd7f763c1c6ba38b05d1:.factory/context/wireframes/07-agent-runs.html:generic-api-key:134
+fc537c638ed326dbfb48c5d252d751eef3fd7f1b:.factory/context/wireframes/21-admin.html:generic-api-key:382

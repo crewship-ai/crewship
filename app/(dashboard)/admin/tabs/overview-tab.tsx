@@ -124,6 +124,7 @@ export const FINDING_ACTIONS: Record<string, { label: string; href: string }> = 
   rate_limit_disabled: { label: "Limits", href: "/admin?tab=ratelimits" },
   signup_open: { label: "People", href: "/admin/people" },
   seed_account_default_password: { label: "People", href: "/admin/people" },
+  seed_account_default_password_suspended: { label: "People", href: "/admin/people" },
   privileged_credentials_enabled: { label: "Access & Secrets", href: "/settings?tab=access" },
   private_endpoints_in_use: { label: "Security", href: "/admin/security" },
   private_endpoints_ceiling_open: { label: "Security", href: "/admin/security" },

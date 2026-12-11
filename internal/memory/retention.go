@@ -19,7 +19,8 @@ package memory
 //     not imply a blob delete because another row may still reference
 //     the same sha. Orphan-blob GC is the existing
 //     consolidate.runCompactionLoop's job (it walks the blob root and
-//     deletes any sha not referenced by any remaining row). A follow-
+//     deletes any sha not referenced by any remaining row or
+//     unsettled mutation). A follow-
 //     up PR can move that blob-sweep call to fire after every
 //     SweepAllWorkspaces tick if operators want tighter coupling, but
 //     the current split keeps each tick's responsibility narrow.

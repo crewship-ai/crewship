@@ -221,6 +221,11 @@ func TestAcceptance_DemoRBACMatrix(t *testing.T) {
 	subprocessStarted := time.Now()
 	output, runErr := command.CombinedOutput()
 	t.Logf("measurement additive CLI elapsed=%s context_error=%v", time.Since(subprocessStarted), ctx.Err())
+	for _, user := range roster {
+		if strings.Contains(string(output), user.Password) {
+			t.Fatal("additive CLI printed a fixture password")
+		}
+	}
 	if runErr != nil {
 		t.Fatalf("additive CLI: %v: %s", runErr, output)
 	}

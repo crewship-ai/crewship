@@ -96,19 +96,6 @@ paths = [
   # the redaction path strips them from output.
   '''internal/lookout/lookout_test\.go$''',
 
-  # E2E test fixtures with mock credentials.
-  '''e2e/.*''',
-  '''tests/fixtures/.*''',
-
-  # Example / template env file (documented as placeholders only).
-  '''\.env\.example$''',
-
-  # Committed SQLite database (binary blob, triggers entropy rule).
-  '''crewship\.db.*$''',
-
-  # Prisma schema — type definitions, no secrets.
-  '''prisma/schema\.prisma$''',
-
   # Documentation files that show installation / API examples with placeholder
   # keys. Verified: these files only contain placeholder example strings —
   # 'sk-...'-style keys and the literal `crewship_cli_xxxxx` bearer-token
@@ -118,23 +105,6 @@ paths = [
   '''docs/api-reference/overview\.mdx$''',
   '''docs/cli/eval\.mdx$''',
   '''docs/guides/chat-sessions\.mdx$''',
-
-  # Launch audit memo: documents the gitleaks allowlist itself, which
-  # means the placeholder strings being allowlisted (e.g. AKIAABCDEFG…)
-  # appear verbatim in the memo body and re-trigger the very rule the
-  # memo is documenting. Pinned to the exact dated filename — future
-  # audit memos require an explicit per-file entry, preserving this
-  # file's documented "narrow, file-specific" allowlist policy and
-  # forcing a manual verify step before any new memo can hide findings.
-  '''docs/internal/launch-audit-2026-04-29\.md$''',
-
-  # HTML wireframes with mockup data (static design artifacts).
-  '''\.factory/context/wireframes/.*\.html$''',
-  '''\.factory/context/K8S-READINESS\.md$''',
-
-  # Next.js static export (built at CI time, no real content committed).
-  '''web/out/.*''',
-  '''\.next/.*''',
 
   # Two specific page wrappers that trigger generic-api-key on line-5
   # import/component names. Verified: both files are trivial re-exports of
@@ -255,6 +225,5 @@ stopwords = [
   "change-me-in-production",
   "your-api-key-here",
   "example-api-key",
-  "placeholder",
   "generateStaticParams",
 ]

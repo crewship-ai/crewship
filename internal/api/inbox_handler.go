@@ -129,6 +129,18 @@ const inboxEffectiveStateExpr = `CASE
 // any other argument in the query.
 const inboxReadsJoinClause = ` LEFT JOIN inbox_item_reads ir ON ir.inbox_item_id = inbox_items.id AND ir.user_id = ?`
 
+// inboxUnreadCountSQL is the bell badge: the caller's visible items whose
+// effective state is unread. Bind the user id, the workspace id and then
+// visClause's own arguments.
+//
+// The state list only drops resolved items, through the index, before the
+// per-row audience checks. It must keep 'read': that is the shared state, and
+// an item someone else read is still unread for this caller.
+func inboxUnreadCountSQL(visClause string) string {
+	return `SELECT COUNT(*) FROM inbox_items` + inboxReadsJoinClause + ` WHERE workspace_id = ? AND state IN ('unread', 'read')` + visClause +
+		` AND ` + inboxEffectiveStateExpr + ` = 'unread'`
+}
+
 func NewInboxHandler(db *sql.DB, logger *slog.Logger, hub *ws.Hub) *InboxHandler {
 	return &InboxHandler{db: db, logger: logger, hub: hub}
 }
@@ -404,10 +416,8 @@ func (h *InboxHandler) List(w http.ResponseWriter, r *http.Request) {
 	// kept in lockstep with the list query so a user's badge count
 	// matches the rows they can actually see.
 	var unreadCount int
-	countQuery := `SELECT COUNT(*) FROM inbox_items` + inboxReadsJoinClause + ` WHERE workspace_id = ?` + visClause +
-		` AND ` + inboxEffectiveStateExpr + ` = 'unread'`
 	countArgs := append([]interface{}{user.ID, workspaceID}, visArgs...)
-	if err := h.db.QueryRowContext(r.Context(), countQuery, countArgs...).Scan(&unreadCount); err != nil {
+	if err := h.db.QueryRowContext(r.Context(), inboxUnreadCountSQL(visClause), countArgs...).Scan(&unreadCount); err != nil {
 		h.logger.Warn("inbox unread count", "error", err)
 		unreadCount = 0
 	}
@@ -491,9 +501,7 @@ func (h *InboxHandler) UnreadCount(w http.ResponseWriter, r *http.Request) {
 	args := append([]interface{}{user.ID, workspaceID}, visArgs...)
 	var n int
 	if err := h.db.QueryRowContext(r.Context(),
-		`SELECT COUNT(*) FROM inbox_items`+inboxReadsJoinClause+` WHERE workspace_id = ?`+visClause+
-			` AND `+inboxEffectiveStateExpr+` = 'unread'`,
-		args...).Scan(&n); err != nil {
+		inboxUnreadCountSQL(visClause), args...).Scan(&n); err != nil {
 		h.logger.Warn("inbox unread count", "error", err)
 		replyError(w, http.StatusInternalServerError, "count failed")
 		return

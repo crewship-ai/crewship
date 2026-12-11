@@ -13,7 +13,7 @@ concurrency:
   group: extended-go-${{ github.ref }}
   cancel-in-progress: false
 env:
-  GO_VERSION: '1.27.4'
+  GO_VERSION: '1.27.5'
 
 jobs:
   database-race:
@@ -38,7 +38,7 @@ jobs:
         if: always()
         with:
           name: database-race-${{ github.sha }}-${{ matrix.shard }}
-          path: .ci-results/
+          path: .ci-results/timings.json
           include-hidden-files: true
           retention-days: 14
 

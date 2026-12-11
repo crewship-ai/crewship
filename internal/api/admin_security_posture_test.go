@@ -212,11 +212,13 @@ func TestSecurityPosture_WarningKeysAreTheDocumentedSet(t *testing.T) {
 		"signup_open":                         true,
 		"private_endpoints_ceiling_open":      true,
 		// State-derived: what the instance became, not how it started.
-		"encryption_key_generated":       true,
-		"privileged_credentials_enabled": true,
-		"private_endpoints_in_use":       true,
-		"seed_account_default_password":  true,
-		"no_backup_recorded":             true,
+		"encryption_key_generated":                true,
+		"privileged_credentials_enabled":          true,
+		"private_endpoints_in_use":                true,
+		"seed_account_default_password":           true,
+		"seed_account_default_password_suspended": true,
+		"seed_account_check_failed":               true,
+		"no_backup_recorded":                      true,
 	}
 
 	// Drive every branch that can emit a warning and collect the keys.
@@ -243,10 +245,13 @@ func TestSecurityPosture_WarningKeysAreTheDocumentedSet(t *testing.T) {
 		EncryptionKeySource:            "generated",
 		PrivilegedCredentialWorkspaces: 2,
 		PrivateEndpointCrews:           3,
-		SeedAccountDefaultPassword:     true,
+		SeedAccount:                    seedAccountDefaultPassword,
 		BackupsRecorded:                0,
 		BackupsRecordedKnown:           true,
 	}))
+
+	collect(buildSecurityPosture(false, false, false, false, postureState{SeedAccount: seedAccountDefaultSuspended}))
+	collect(buildSecurityPosture(false, false, false, false, postureState{SeedAccount: seedAccountProbeFailed}))
 
 	for k := range seen {
 		if !documented[k] {

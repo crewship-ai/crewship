@@ -98,6 +98,18 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 	}
 	inst.logger.Debug("destBase created", "path", destBase, "output", output)
 
+	// Remove the feature's files whatever happens: the rootless Podman copy
+	// never overwrites (tar -k), so a rerun after a failure needs them gone.
+	// Its own deadline, because the install may have ended by running out of it.
+	defer func() {
+		cleanCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
+		defer cancel()
+		out, code, err := inst.execInContainer(cleanCtx, containerID, []string{"rm", "-rf", destDir}, nil)
+		if err != nil || code != 0 {
+			inst.logger.Warn("failed to clean up feature directory", "id", featureID, "exit_code", code, "output", out, "error", err)
+		}
+	}()
+
 	// 2. Create tar archive of the feature directory (no prefix — tar entries
 	// are relative paths that Docker extracts into destBase).
 	tarBuf, err := createTarFromDir(feature.Dir, featureID)
@@ -130,12 +142,6 @@ func (inst *Installer) InstallFeature(ctx context.Context, containerID string, f
 
 	if exitCode != 0 {
 		return fmt.Errorf("install.sh for feature %s exited with code %d: %s", featureID, exitCode, output)
-	}
-
-	// 5. Clean up feature files inside the container.
-	_, _, cleanupErr := inst.execInContainer(installCtx, containerID, []string{"rm", "-rf", destDir}, nil)
-	if cleanupErr != nil {
-		inst.logger.Warn("failed to clean up feature directory", "id", featureID, "error", cleanupErr)
 	}
 
 	inst.logger.Info("feature installed", "id", featureID)

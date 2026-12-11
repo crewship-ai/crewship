@@ -152,7 +152,7 @@ func TestReconcileRevokedCredential_FileMount_ExecsRemoveAsUID1001(t *testing.T)
 	h := NewCredentialHandler(db, newTestLogger())
 	h.SetContainer(newRecordingCtr(&calls, nil))
 
-	h.reconcileRevokedCredential(context.Background(), credID, wsID)
+	reconcileRevokedCredentialFiles(context.Background(), db, newTestLogger(), h.container, credID, wsID)
 
 	if len(calls) != 1 {
 		t.Fatalf("exec called %d times, want 1", len(calls))
@@ -182,7 +182,7 @@ func TestReconcileRevokedCredential_NonFileType_NoExec(t *testing.T) {
 	h := NewCredentialHandler(db, newTestLogger())
 	h.SetContainer(newRecordingCtr(&calls, nil))
 
-	h.reconcileRevokedCredential(context.Background(), credID, wsID)
+	reconcileRevokedCredentialFiles(context.Background(), db, newTestLogger(), h.container, credID, wsID)
 	if len(calls) != 0 {
 		t.Fatalf("non-file type (API_KEY) must not exec (nothing on disk); got %d calls", len(calls))
 	}
@@ -210,7 +210,7 @@ func TestReconcileRevokedCredential_OpenCodeAllGrantSources(t *testing.T) {
 			var calls []provider.ExecConfig
 			h := NewCredentialHandler(db, newTestLogger())
 			h.SetContainer(newRecordingCtr(&calls, nil))
-			h.reconcileRevokedCredential(context.Background(), credID, wsID)
+			reconcileRevokedCredentialFiles(context.Background(), db, newTestLogger(), h.container, credID, wsID)
 			if len(calls) != 1 || calls[0].User != "1001:1001" || !strings.Contains(strings.Join(calls[0].Cmd, " "), "/crew/agents/writer/.local/share/opencode/auth.json") {
 				t.Fatalf("revocation did not remove the OpenCode derivative: %+v", calls)
 			}
@@ -223,7 +223,7 @@ func TestReconcileRevokedCredential_NilContainer_NoOp(t *testing.T) {
 	wsID, credID := seedFileMountCred(t, db, "SECRET")
 	h := NewCredentialHandler(db, newTestLogger()) // no SetContainer → container nil
 	// Must not panic.
-	h.reconcileRevokedCredential(context.Background(), credID, wsID)
+	reconcileRevokedCredentialFiles(context.Background(), db, newTestLogger(), h.container, credID, wsID)
 }
 
 func TestReconcileRevokedCredential_ExecError_Tolerated(t *testing.T) {
@@ -235,7 +235,7 @@ func TestReconcileRevokedCredential_ExecError_Tolerated(t *testing.T) {
 	// A stopped container makes Exec error — reconcile must swallow it.
 	h.SetContainer(newRecordingCtr(&calls, context.DeadlineExceeded))
 
-	h.reconcileRevokedCredential(context.Background(), credID, wsID)
+	reconcileRevokedCredentialFiles(context.Background(), db, newTestLogger(), h.container, credID, wsID)
 	if len(calls) != 1 {
 		t.Fatalf("exec attempted %d times, want 1 (error tolerated, not retried)", len(calls))
 	}

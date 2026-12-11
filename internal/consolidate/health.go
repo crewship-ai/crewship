@@ -53,12 +53,16 @@ func ComputeHealth(ctx context.Context, db *sql.DB, workspaceID, crewID string) 
 	// 7-day average. 100 when today matches or beats the baseline,
 	// scaled down linearly when recent volume drops. Captures
 	// "memory is going stale because the crew stopped writing".
+	//
+	// The bounds use the layout the journal stores ts in. datetime() puts a
+	// space where the rows have a T, and compared as text that stretches a
+	// window back to the start of its first day.
 	var recent, baseline float64
 	_ = db.QueryRowContext(ctx,
-		`SELECT COUNT(*) FROM journal_entries e WHERE `+scopeSQL+` AND e.ts >= datetime('now','-24 hours')`,
+		`SELECT COUNT(*) FROM journal_entries e WHERE `+scopeSQL+` AND e.ts >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-24 hours')`,
 		scopeArgs...).Scan(&recent)
 	_ = db.QueryRowContext(ctx,
-		`SELECT CAST(COUNT(*) AS REAL) / 7.0 FROM journal_entries e WHERE `+scopeSQL+` AND e.ts >= datetime('now','-7 days')`,
+		`SELECT CAST(COUNT(*) AS REAL) / 7.0 FROM journal_entries e WHERE `+scopeSQL+` AND e.ts >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-7 days')`,
 		scopeArgs...).Scan(&baseline)
 	switch {
 	case baseline == 0:
@@ -80,7 +84,7 @@ func ComputeHealth(ctx context.Context, db *sql.DB, workspaceID, crewID string) 
 	var distinctTypes float64
 	_ = db.QueryRowContext(ctx,
 		`SELECT COUNT(DISTINCT entry_type) FROM journal_entries e
-		  WHERE `+scopeSQL+` AND e.ts >= datetime('now','-30 days')`,
+		  WHERE `+scopeSQL+` AND e.ts >= strftime('%Y-%m-%dT%H:%M:%fZ','now','-30 days')`,
 		scopeArgs...).Scan(&distinctTypes)
 	const totalEmbeddable = 8.0 // EntryPeerEscalation, PeerConversation, SummaryGenerated, MemoryConsolidated, ApprovalDenied, EvalRegression, KeeperDecision, MissionStatus
 	covRatio := distinctTypes / totalEmbeddable

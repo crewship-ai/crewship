@@ -112,6 +112,9 @@ func RecordVersion(ctx context.Context, db *sql.DB, rec VersionRecord) (*RecordR
 	if err != nil {
 		return nil, fmt.Errorf("write blob: %w", err)
 	}
+	if afterBlobParked != nil {
+		afterBlobParked()
+	}
 
 	// versionID embeds the content sha prefix for human-friendly
 	// log output AND a random suffix so two writes of identical
@@ -131,16 +134,20 @@ func RecordVersion(ctx context.Context, db *sql.DB, rec VersionRecord) (*RecordR
 	if rec.WrittenBy != "" {
 		writtenBy = rec.WrittenBy
 	}
-	if _, err := db.ExecContext(ctx, `
+	present, err := insertBlobReference(ctx, db, blobPath, rec.Content, func(tx *sql.Tx) error {
+		_, err := tx.ExecContext(ctx, `
 		INSERT INTO memory_versions (
 			id, workspace_id, path, tier, sha256, bytes,
 			written_at, written_by, parent_sha, payload_ref
 		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		versionID, rec.WorkspaceID, rec.Path, string(rec.Tier),
-		sha, len(rec.Content),
-		tsformat.Format(time.Now()),
-		writtenBy, parentSha, blobPath,
-	); err != nil {
+			versionID, rec.WorkspaceID, rec.Path, string(rec.Tier),
+			sha, len(rec.Content),
+			tsformat.Format(time.Now()),
+			writtenBy, parentSha, blobPath,
+		)
+		return err
+	})
+	if err != nil {
 		// DB insert failed AFTER the blob landed — the blob is harmless
 		// orphan that a retention sweep will reap. Return the error so
 		// the caller can log; do not delete the blob (a concurrent
@@ -153,9 +160,18 @@ func RecordVersion(ctx context.Context, db *sql.DB, rec VersionRecord) (*RecordR
 		Sha256:    sha,
 		Bytes:     len(rec.Content),
 		BlobPath:  blobPath,
-		Reused:    reused,
+		Reused:    reused && present,
 	}, nil
 }
+
+// Test seams for the two windows between a blob and the rows that reference
+// it: after a writer found or wrote its blob and before it records the
+// reference, and after the sweep classified a blob as unreferenced and before
+// it decides to remove it.
+var (
+	afterBlobParked    func()
+	beforeOrphanRemove func(sha string)
+)
 
 // writeBlobIfMissing writes content to blobPath atomically iff the
 // path does not already exist. Returns (reused=true, nil) when the
@@ -184,6 +200,34 @@ func writeBlobIfMissing(blobPath string, content []byte) (bool, error) {
 		return false, err
 	}
 	return false, nil
+}
+
+// insertBlobReference runs insert, which must record a row referencing the blob
+// at blobPath, and commits it only with the blob on disk. The caller has
+// already written the blob with writeBlobIfMissing, but until a row references
+// it the orphan sweep may remove it, however old or new the file is.
+//
+// The sweep removes a blob only inside a write transaction that found no
+// reference to it. Checking the file inside the inserting write transaction
+// therefore orders the two, also across processes. Both sides need the write
+// lock from BEGIN on, which database.Open configures (_txlock=immediate). The
+// blob is written under that lock only when the sweep won the race.
+//
+// present reports that the blob was still there when the transaction began.
+func insertBlobReference(ctx context.Context, db *sql.DB, blobPath string, content []byte, insert func(*sql.Tx) error) (present bool, err error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	present, err = writeBlobIfMissing(blobPath, content)
+	if err != nil {
+		return false, fmt.Errorf("rewrite swept blob: %w", err)
+	}
+	if err := insert(tx); err != nil {
+		return present, err
+	}
+	return present, tx.Commit()
 }
 
 // VersionEntry is a single memory_versions row enriched for log output.
@@ -420,8 +464,8 @@ type PruneResult struct {
 //     (now - olderThan) that did NOT survive rule 1 is removed.
 //
 // After the row delete pass, any blob under blobRoot whose sha256
-// is no longer referenced by ANY remaining row is deleted from
-// disk. The sha256 index makes the existence check O(1) per blob.
+// is referenced neither by a remaining row nor by an unsettled
+// mutation is deleted from disk.
 //
 // Zero / negative values for keepLatestN and olderThan act as
 // disable signals: keepLatestN <= 0 means "keep every row newer
@@ -483,28 +527,26 @@ func PruneOldVersions(
 	return out, nil
 }
 
+// blobReferenceStates are the mutation states recovery still completes from the
+// parked blob. A confirmed mutation's bytes are in the canonical file and a
+// conflicted one is never redone, so neither keeps its blob.
+const blobReferenceStates = `('` + mutationStateIntent + `','` + mutationStateRenamed + `')`
+
 // sweepOrphanBlobs walks blobRoot's two-level sharded directory and
-// removes any file whose name (the content sha) isn't referenced by
-// a memory_versions row. The dir layout is blobRoot/{sha[:2]}/{sha};
-// non-matching entries are ignored so concurrent writes don't trip
-// the sweep.
+// removes any file whose name (the content sha) is referenced neither by
+// a memory_versions row nor by an unsettled mutation. The dir layout is
+// blobRoot/{sha[:2]}/{sha}; non-matching entries are ignored so
+// concurrent writes don't trip the sweep.
+//
+// The list read up front only narrows the candidates, so the walk needs no
+// database lock. removeOrphanBlob decides each removal.
 func sweepOrphanBlobs(ctx context.Context, db *sql.DB, blobRoot string) (int64, []error) {
-	var errs []error
-	rows, err := db.QueryContext(ctx, `SELECT DISTINCT sha256 FROM memory_versions`)
+	referenced, err := referencedBlobs(ctx, db)
 	if err != nil {
-		return 0, []error{fmt.Errorf("list referenced shas: %w", err)}
-	}
-	defer rows.Close()
-	referenced := make(map[string]struct{}, 256)
-	for rows.Next() {
-		var sha string
-		if err := rows.Scan(&sha); err != nil {
-			errs = append(errs, fmt.Errorf("scan sha: %w", err))
-			continue
-		}
-		referenced[sha] = struct{}{}
+		return 0, []error{err}
 	}
 
+	var errs []error
 	var deleted int64
 	walkErr := filepath.Walk(blobRoot, func(path string, info os.FileInfo, walkErr error) error {
 		// Honour context cancellation between file visits. On large
@@ -538,17 +580,83 @@ func sweepOrphanBlobs(ctx context.Context, db *sql.DB, blobRoot string) (int64, 
 		if _, ok := referenced[name]; ok {
 			return nil
 		}
-		if err := os.Remove(path); err != nil {
-			errs = append(errs, fmt.Errorf("delete orphan blob %s: %w", path, err))
+		if beforeOrphanRemove != nil {
+			beforeOrphanRemove(name)
+		}
+		removed, removeErr, err := removeOrphanBlob(ctx, db, path, name)
+		if err != nil {
+			// The database is busy or gone; every further candidate would
+			// wait for it again. The next sweep retries.
+			return fmt.Errorf("recheck orphan blob %s: %w", name, err)
+		}
+		if removeErr != nil {
+			errs = append(errs, fmt.Errorf("delete orphan blob %s: %w", path, removeErr))
 			return nil
 		}
-		deleted++
+		if removed {
+			deleted++
+		}
 		return nil
 	})
 	if walkErr != nil && !os.IsNotExist(walkErr) {
 		errs = append(errs, walkErr)
 	}
 	return deleted, errs
+}
+
+// referencedBlobs lists every sha the sweep must keep. A partial list would
+// turn live blobs into orphans, so any read error fails the whole list.
+func referencedBlobs(ctx context.Context, db *sql.DB) (map[string]struct{}, error) {
+	rows, err := db.QueryContext(ctx, `
+		SELECT DISTINCT sha256 FROM memory_versions
+		UNION ALL
+		SELECT target_sha256 FROM memory_mutations WHERE state IN `+blobReferenceStates)
+	if err != nil {
+		return nil, fmt.Errorf("list referenced shas: %w", err)
+	}
+	defer rows.Close()
+	referenced := make(map[string]struct{}, 256)
+	for rows.Next() {
+		var sha string
+		if err := rows.Scan(&sha); err != nil {
+			return nil, fmt.Errorf("scan referenced sha: %w", err)
+		}
+		referenced[sha] = struct{}{}
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate referenced shas: %w", err)
+	}
+	return referenced, nil
+}
+
+// removeOrphanBlob removes one blob if nothing references it at this moment.
+// The check and the unlink share one write transaction; see
+// insertBlobReference for the writer's half. err is a database failure,
+// removeErr a filesystem one.
+func removeOrphanBlob(ctx context.Context, db *sql.DB, path, sha string) (removed bool, removeErr, err error) {
+	// A cancelled context would roll the transaction back, and release the
+	// write lock, between the check and the unlink.
+	ctx = context.WithoutCancel(ctx)
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return false, nil, err
+	}
+	defer func() { _ = tx.Rollback() }()
+	var referenced bool
+	if err := tx.QueryRowContext(ctx, `
+		SELECT EXISTS (SELECT 1 FROM memory_versions WHERE sha256 = ?)
+		    OR EXISTS (SELECT 1 FROM memory_mutations
+		                WHERE target_sha256 = ? AND state IN `+blobReferenceStates+`)`,
+		sha, sha).Scan(&referenced); err != nil {
+		return false, nil, err
+	}
+	if referenced {
+		return false, nil, nil
+	}
+	if err := os.Remove(path); err != nil {
+		return false, err, nil
+	}
+	return true, nil, nil
 }
 
 // LatestVersionSha returns the most recent sha256 recorded for
