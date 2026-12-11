@@ -32,6 +32,50 @@ var revocationTombstoneTables = map[string]bool{
 	"notification_channels":  true,
 }
 
+// ErrRevokedTargetReplacement means wiping the target would erase the local
+// evidence that an older bundle's capability is no longer authorized.
+var ErrRevokedTargetReplacement = errors.New("backup: --replace would erase target revocation records")
+
+// Check the same scoped rows the wipe can delete, including records absent
+// from this particular bundle. Losing those would make a later restore unsafe.
+func rejectRevokedTargetReplacement(ctx context.Context, tx *sql.Tx, scoped []ScopedTable, ids []string) error {
+	for _, table := range scoped {
+		if !revocationTombstoneTables[table.Name] {
+			continue
+		}
+		columns, err := tableColumns(ctx, tx, table.Name)
+		if err != nil {
+			return err
+		}
+		var revoked []string
+		if columns["deleted_at"] {
+			revoked = append(revoked, "deleted_at IS NOT NULL AND deleted_at != ''")
+		}
+		if columns["revoked_at"] {
+			revoked = append(revoked, "revoked_at IS NOT NULL")
+		}
+		switch table.Name {
+		case "workspace_invitations":
+			revoked = append(revoked, "token GLOB 'revoked:*' OR accepted_at IS NOT NULL")
+		case "port_exposures":
+			revoked = append(revoked, "status IN ('REVOKED','EXPIRED')")
+		}
+		if len(revoked) == 0 {
+			continue
+		}
+		filter, args := table.WorkspaceScopeFilterIDs(ids)
+		query := "SELECT EXISTS(SELECT 1 FROM " + quoteIdent(table.Name) + " WHERE (" + strings.Join(revoked, " OR ") + ") AND " + filter + ")"
+		var found bool
+		if err := tx.QueryRowContext(ctx, query, args...).Scan(&found); err != nil {
+			return fmt.Errorf("backup: inspect replacement target %s: %w", table.Name, err)
+		}
+		if found {
+			return fmt.Errorf("%w in %s; use a plain restore to retain the target's records", ErrRevokedTargetReplacement, table.Name)
+		}
+	}
+	return nil
+}
+
 // countTargetTombstonesTx counts target rows of table that are soft-deleted
 // and share an id with a bundle row. Those bundle rows will not land: INSERT
 // OR IGNORE meets the kept tombstone. Chunked like purgeTombstonesTx.

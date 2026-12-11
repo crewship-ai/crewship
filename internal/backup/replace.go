@@ -104,6 +104,9 @@ func ReplaceWorkspaceContentsWithOptions(ctx context.Context, tx *sql.Tx, bundle
 	if err != nil {
 		return nil, err
 	}
+	if err := rejectRevokedTargetReplacement(ctx, tx, scoped, targetIDs); err != nil {
+		return nil, err
+	}
 	include, _, err := CategoriseScopedTables(scoped, BackupTableIntent)
 	if err != nil {
 		return nil, err

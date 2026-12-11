@@ -449,8 +449,7 @@ on:
   field, an agent's credential grant, an invitation, a page public link, a
   page webhook, a port exposure or a trust grant — a plain restore keeps it
   deleted. The bundle's copy of that row is skipped, and it is not reported
-  as a missing row. (`--replace` is not covered yet; see
-  [Known caveats](#known-caveats-v02-roadmap).)
+  as a missing row. If the target workspace holds revocation records, `--replace` and its dry run refuse before deleting any rows. The error names the affected table. Use a plain restore to retain those records.
 - **Removed members stay removed.** Removing a workspace member records
   the removal on this instance. While that record exists, a workspace or crew
   restore skips that person's workspace membership, their crew memberships in
@@ -2379,12 +2378,6 @@ The following items are intentionally deferred to v0.2. They do
   seal a bundle that opens with the private key. `verify` detects corruption,
   not deliberate tampering. Keep bundles where only you can write them, and
   dry-run any bundle whose history you do not know.
-- **`--replace` can bring back revocations.** A plain restore keeps the
-  target's revocations (see
-  [What a restore never brings back](#what-a-restore-never-brings-back)), but
-  `--replace` wipes the target's rows first, so invitations, page public
-  links, port exposures and trust grants revoked after the backup come back
-  live. Revoke them again after a `--replace`.
 - **Members removed before this release come back.** Removals are recorded
   from this release on. A member removed earlier, after the backup was taken,
   is re-added by a restore of that backup. Review the member list after

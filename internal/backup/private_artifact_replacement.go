@@ -119,6 +119,13 @@ func rejectPrivateArtifactWorkspaceReplacement(ctx context.Context, db *sql.DB, 
 	if err := rejectPrivateArtifactTargetReplacement(ctx, tx, ids); err != nil {
 		return err
 	}
+	scoped, err := discoverScopedTablesTx(ctx, tx)
+	if err != nil {
+		return err
+	}
+	if err := rejectRevokedTargetReplacement(ctx, tx, scoped, ids); err != nil {
+		return err
+	}
 	if discardWorkbooks {
 		return nil
 	}
