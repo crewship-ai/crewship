@@ -65,8 +65,8 @@ func seedDatasetMailboxMemory(client *cli.Client) datasetStepResult {
 		return row
 	}
 	var agents []struct {
-		ID   string `json:"id"`
-		Slug string `json:"slug"`
+		ID   string `json:"id" yaml:"id"`
+		Slug string `json:"slug" yaml:"slug"`
 	}
 	if err := cli.ReadJSON(resp, &agents); err != nil {
 		row.Detail = "parse agents failed"
@@ -101,8 +101,8 @@ func seedDatasetMailboxMemory(client *cli.Client) datasetStepResult {
 			return row
 		}
 		var out struct {
-			Revision   int64 `json:"revision"`
-			Idempotent bool  `json:"idempotent"`
+			Revision   int64 `json:"revision" yaml:"revision"`
+			Idempotent bool  `json:"idempotent" yaml:"idempotent"`
 		}
 		if err := cli.ReadJSON(resp, &out); err != nil || out.Revision <= 0 {
 			row.Detail = "invalid memory entry response"
@@ -137,7 +137,7 @@ func datasetMailboxRevisions(client *cli.Client) (int, error) {
 		return 0, fmt.Errorf("list memory versions: %w", err)
 	}
 	var out struct {
-		Count int `json:"count"`
+		Count int `json:"count" yaml:"count"`
 	}
 	if err := cli.ReadJSON(resp, &out); err != nil {
 		return 0, fmt.Errorf("parse memory versions failed")

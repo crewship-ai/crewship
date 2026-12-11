@@ -246,9 +246,9 @@ func (w *queueWait) messageQueued(msg *cli.WSMessage) (string, int, bool) {
 		return "", 0, false
 	}
 	var p struct {
-		SessionID string `json:"session_id"`
-		ItemID    string `json:"item_id"`
-		Position  int    `json:"position"`
+		SessionID string `json:"session_id" yaml:"session_id"`
+		ItemID    string `json:"item_id" yaml:"item_id"`
+		Position  int    `json:"position" yaml:"position"`
 	}
 	if json.Unmarshal(msg.Payload, &p) != nil || p.ItemID == "" {
 		return "", 0, false
@@ -295,10 +295,7 @@ func (w *queueWait) observeQueue(msg *cli.WSMessage) (present, ok bool) {
 	if msg == nil || msg.Type != wsproto.QueueUpdatedEventType || (msg.Channel != "" && msg.Channel != "session:"+w.chatID) {
 		return false, false
 	}
-	var q struct {
-		chatQueueState
-		HeldReason string `json:"held_reason"`
-	}
+	var q chatQueueState
 	if json.Unmarshal(msg.Payload, &q) != nil {
 		return false, false
 	}

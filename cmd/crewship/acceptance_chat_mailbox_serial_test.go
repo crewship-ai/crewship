@@ -529,7 +529,7 @@ func TestAcceptance_ChatMailbox_SocketSendToBusyAgentIsQueued(t *testing.T) {
 // A socket retry of the same send (same client_message_id, for example after
 // a reconnect) must not queue the message twice.
 func TestAcceptance_ChatMailbox_SocketRetryWithClientMessageIDQueuesOnce(t *testing.T) {
-	t.Skip("BUG: send_message has no client_message_id and Bridge.enqueueMessage (internal/chatbridge/chat_queue.go:241) calls EnqueueWithAuthority without one, so chatqueue's per-chat idempotency (Store.EnqueueItem NewItem.ClientMessageID) is unreachable from the socket; a retried send queues a second item")
+	t.Skip("BUG: send_message now carries client_message_id into ws.ChatMessageOption, but Bridge.enqueueMessage (internal/chatbridge/chat_queue.go) still calls EnqueueWithAuthority without it, so chatqueue's per-chat idempotency (Store.EnqueueItem NewItem.ClientMessageID) is unreachable from the socket; a retried send queues a second item")
 	db, token := seedMailbox(t)
 	stack := bootMailboxStack(t, db, t.TempDir(), &mailboxProvider{}, false)
 	if !stack.bridge.AgentRunLock().TryStart(mailboxAgent) {
