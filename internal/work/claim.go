@@ -60,8 +60,8 @@ type ClaimOptions struct {
 	// LeaseOwner identifies the claiming process. Recovery uses it to tell "my
 	// own abandoned attempt" from "someone else's live one".
 	LeaseOwner string
-	// Limits admits the claim. Per-agent limits may be narrowed by the caller
-	// for an adapter that is not yet verified for the parallel profile.
+	// An omitted profile admits only one run per agent. A caller must
+	// explicitly select the parallel profile after verifying the adapter.
 	Limits Limits
 	// Class, when set, restricts the claim to one class. A dispatcher that runs
 	// one pump per class uses this; the default considers both.
@@ -138,7 +138,7 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 		return nil, errors.New("work: claim requires a lease owner")
 	}
 	if opts.Limits == (Limits{}) {
-		opts.Limits = DefaultLimits()
+		opts.Limits = SerialAgentLimits()
 	}
 
 	// An empty poll need not take SQLite's single writer. This is a fresh,
