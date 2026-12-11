@@ -38,6 +38,8 @@ type fakeChatSubmitter struct {
 	// message id, as the bridge does, and any other is refused with
 	// agent_busy.
 	queueBusy bool
+	// answer, when set, is returned as is (a duplicate client message id).
+	answer *ws.SubmitResult
 }
 
 func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (ws.SubmitResult, error) {
@@ -50,6 +52,9 @@ func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatI
 		}
 	}
 	n := f.calls.Add(1)
+	if f.answer != nil {
+		return *f.answer, f.err
+	}
 	if f.queueBusy {
 		if !opt.QueueIfBusy {
 			return ws.SubmitResult{}, ws.ErrAgentBusy
@@ -688,5 +693,47 @@ func TestChatStart_QueuedRetryDuringDequeueAnswersSent(t *testing.T) {
 	rr, again := doChatStart(t, h, wsID, req)
 	if rr.Code != http.StatusOK || again["state"] != "sent" || again["message_id"] != "msg-raced" {
 		t.Fatalf("retry during dequeue: status=%d out=%v, want sent msg-raced", rr.Code, again)
+	}
+}
+
+// Safe retry: the send repeated a client message id the server had already
+// accepted (its earlier answer and record were lost). The original is
+// answered and recorded against the key, marked duplicate, and nothing is
+// sent again.
+func TestChatStart_DuplicateClientMessageIDAnswersTheOriginal(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer    ws.SubmitResult
+		err       error
+		status    int
+		state     string
+		code      string
+		recordCol string
+	}{
+		"saved":       {answer: ws.SubmitResult{Duplicate: true, MessageID: "msg-orig"}, status: http.StatusOK, state: "sent", recordCol: "message_id"},
+		"queued":      {answer: ws.SubmitResult{Duplicate: true, Queued: true, QueuedItemID: "cq_orig"}, status: http.StatusAccepted, state: "queued", recordCol: "queued_item_id"},
+		"removed":     {answer: ws.SubmitResult{Duplicate: true, Removed: true, QueuedItemID: "cq_gone"}, status: http.StatusConflict, code: "queued_removed"},
+		"in progress": {err: ws.ErrSendInProgress, status: http.StatusConflict, code: "in_progress"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+			answer := c.answer
+			fake.answer, fake.err = &answer, c.err
+			rr, out := doChatStart(t, h, wsID, chatStartReq{key: "key-dup-" + strings.ReplaceAll(name, " ", "-"), content: "Hi", send: true, queueIfBusy: true, clientMessageID: "cm-dup"})
+			if rr.Code != c.status {
+				t.Fatalf("status %d, want %d: %s", rr.Code, c.status, rr.Body.String())
+			}
+			if c.code != "" {
+				if out["code"] != c.code {
+					t.Fatalf("code %v, want %s", out["code"], c.code)
+				}
+				return
+			}
+			if out["state"] != c.state || out["duplicate"] != true || out["replayed"] != true {
+				t.Fatalf("answer %v, want state %s, duplicate", out, c.state)
+			}
+			if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE `+c.recordCol+` IS NOT NULL AND chat_id = ?`, out["chat_id"]); n != 1 {
+				t.Fatalf("the original was not recorded against the key (%s)", c.recordCol)
+			}
+		})
 	}
 }

@@ -130,6 +130,11 @@ type SendOptions struct {
 	// busy (answered by a private message_queued frame) instead of refusing
 	// it with agent_busy. Omitted from the frame when false.
 	QueueIfBusy bool
+	// ClientMessageID is the caller's own id for this message. A send that
+	// repeats an id the server already accepted in the chat is answered
+	// with the original (message_accepted, or message_queued with
+	// duplicate: true) and starts nothing. Omitted when empty.
+	ClientMessageID string
 }
 
 // SendChatMessage sends one send_message frame with the given options.
@@ -146,6 +151,9 @@ func (c *WSClient) SendChatMessage(channel, chatID, content string, opt SendOpti
 	}
 	if opt.QueueIfBusy {
 		payload["queue_if_busy"] = true
+	}
+	if opt.ClientMessageID != "" {
+		payload["client_message_id"] = opt.ClientMessageID
 	}
 	payloadBytes, err := json.Marshal(payload)
 	if err != nil {

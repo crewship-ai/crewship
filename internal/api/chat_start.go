@@ -120,8 +120,12 @@ type chatStartResponse struct {
 	MessageID string `json:"message_id,omitempty"`
 	State     string `json:"state"` // prepared · sent · not_run · sending · queued
 	// ItemID is the chat queue item of a queued first message (state queued).
-	ItemID      string                `json:"item_id,omitempty"`
-	Replayed    bool                  `json:"replayed"`
+	ItemID   string `json:"item_id,omitempty"`
+	Replayed bool   `json:"replayed"`
+	// Duplicate is true when the send repeated a client message id the
+	// server had already accepted in this chat (safe retry): nothing was
+	// sent now, and message_id / item_id name the original.
+	Duplicate   bool                  `json:"duplicate,omitempty"`
 	Attachments []chatStartAttachment `json:"attachments"`
 }
 
@@ -296,6 +300,28 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	}
 	res, err := h.submit.SubmitChatMessage(ctx, user.ID, chatID, in.content, opt)
 	switch {
+	case err == nil && res.Duplicate:
+		// The client message id was already accepted (an earlier attempt
+		// whose answer was lost): answer that send, record it, start nothing.
+		out.Replayed, out.Duplicate = true, true
+		switch {
+		case res.MessageID != "":
+			if rerr := h.recordMessage(r.Context(), workspaceID, user.ID, in.key, res.MessageID); rerr != nil {
+				h.logger.Error("record first chat message", "error", rerr, "chat_id", chatID)
+			}
+			out.MessageID, out.State = res.MessageID, "sent"
+			writeJSON(w, http.StatusOK, out)
+		case res.Queued && res.QueuedItemID != "":
+			if rerr := h.recordQueued(r.Context(), workspaceID, user.ID, in.key, res.QueuedItemID); rerr != nil {
+				h.logger.Error("record queued first chat message", "error", rerr, "chat_id", chatID)
+			}
+			out.State, out.ItemID = "queued", res.QueuedItemID
+			writeJSON(w, http.StatusAccepted, out)
+		default:
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "The queued message was removed before it was sent.", "chat_id": chatID, "code": "queued_removed", "duplicate": true})
+		}
+	case errors.Is(err, ws.ErrSendInProgress):
+		writeJSON(w, http.StatusConflict, map[string]any{"error": "The first message is still being sent.", "chat_id": chatID, "code": "in_progress"})
 	case err == nil && res.Queued && res.QueuedItemID != "":
 		if rerr := h.recordQueued(r.Context(), workspaceID, user.ID, in.key, res.QueuedItemID); rerr != nil {
 			// Safe to answer queued: a repeat with this key sends the same

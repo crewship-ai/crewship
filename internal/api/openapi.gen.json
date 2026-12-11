@@ -6074,6 +6074,11 @@
       },
       "ChatStartRequest": {
         "properties": {
+          "client_message_id": {
+            "description": "The sender's own id for this message (send_message.client_message_id); defaults to client_request_id. The server accepts an id at most once per chat and sender and remembers it for seven days: a repeat answers the original (duplicate true) and sends nothing.",
+            "pattern": "^[A-Za-z0-9._:-]{1,128}$",
+            "type": "string"
+          },
           "client_request_id": {
             "description": "Idempotency key for this first send. Every request with it continues the same chat.",
             "pattern": "^[A-Za-z0-9_-]{8,128}$",
@@ -6122,6 +6127,10 @@
           },
           "chat_id": {
             "type": "string"
+          },
+          "duplicate": {
+            "description": "True when the send repeated a client_message_id the server had already accepted in this chat (safe retry): nothing was sent now; message_id or item_id name the original. A repeat of an original removed from the queue answers 409 queued_removed, and one still being admitted 409 in_progress.",
+            "type": "boolean"
           },
           "item_id": {
             "description": "The chat queue item of a queued first message (state queued, 202). A retry with the same key answers the same item.",

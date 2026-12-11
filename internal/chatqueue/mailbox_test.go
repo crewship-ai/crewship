@@ -213,9 +213,10 @@ func TestStore_EnqueueDedupesClientMessageID(t *testing.T) {
 	if items, _ := s.List(ctx, "chat"); len(items) != 1 || dup.Load() != 6 {
 		t.Fatalf("queue after resends: %+v", items)
 	}
-	// The id belongs to its sender: another person cannot reuse it.
-	if _, _, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "bob", Content: "x", ClientMessageID: "c-1"}); !errors.Is(err, ErrInvalid) {
-		t.Fatalf("another sender's id: %v, want ErrInvalid", err)
+	// The id belongs to its sender: another person's same id is another
+	// message, never deduplicated against this one.
+	if bobs, existed, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "bob", Content: "x", ClientMessageID: "c-1"}); err != nil || existed || bobs.ID == first.ID {
+		t.Fatalf("another sender's same id: %+v %v %v, want a new item", bobs, existed, err)
 	}
 	// The same id in another chat is another message; no id never dedupes.
 	if _, existed, err := s.EnqueueItem(ctx, NewItem{ChatID: "other", UserID: "alice", Content: "hello", ClientMessageID: "c-1"}); err != nil || existed {
@@ -226,8 +227,8 @@ func TestStore_EnqueueDedupesClientMessageID(t *testing.T) {
 			t.Fatalf("no id: %v %v", existed, err)
 		}
 	}
-	if items, _ := s.List(ctx, "chat"); len(items) != 3 {
-		t.Fatalf("chat queue: %d items, want 3", len(items))
+	if items, _ := s.List(ctx, "chat"); len(items) != 4 {
+		t.Fatalf("chat queue: %d items, want 4", len(items))
 	}
 	if _, _, err := s.EnqueueItem(ctx, NewItem{ChatID: "chat", UserID: "alice", Content: "x", ClientMessageID: string(make([]byte, 200))}); !errors.Is(err, ErrInvalid) {
 		t.Fatalf("oversized id: %v", err)

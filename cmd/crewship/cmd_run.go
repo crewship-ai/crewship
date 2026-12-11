@@ -131,6 +131,18 @@ Examples:
 		if queueIfBusy && interactive {
 			return fmt.Errorf("--queue-if-busy cannot be used with --interactive")
 		}
+		clientMessageID, _ := cmd.Flags().GetString("client-message-id")
+		if clientMessageID != "" {
+			if interactive {
+				return fmt.Errorf("--client-message-id cannot be used with --interactive")
+			}
+			if existingChat == "" {
+				return fmt.Errorf("--client-message-id needs --chat: a retry must go to the same chat")
+			}
+			if !validCLIClientMessageID(clientMessageID) {
+				return fmt.Errorf("--client-message-id must be 1-128 letters, digits, . _ : or -")
+			}
+		}
 		documentTarget, err := runTargetMetadata(cmd, existingChat, !interactive && !offline && !plan)
 		if err != nil {
 			return err
@@ -208,6 +220,9 @@ Examples:
 			if queueIfBusy {
 				return fmt.Errorf("--queue-if-busy needs a trusted human chat; a restricted chat has no message queue")
 			}
+			if clientMessageID != "" {
+				return fmt.Errorf("--client-message-id needs a trusted human chat")
+			}
 			if documentTarget != nil {
 				return fmt.Errorf("targeted Document and artifact edits require a trusted human chat")
 			}
@@ -272,6 +287,8 @@ Examples:
 		maxTurns, _ := cmd.Flags().GetInt("max-turns")
 		setRunQueueIfBusy(queueIfBusy, timeoutSecs)
 		defer setRunQueueIfBusy(false, 0)
+		runClientMessageID = clientMessageID
+		defer func() { runClientMessageID = "" }()
 
 		if interactive {
 			return runInteractive(server, wsToken, agentID, agentSlug, chatID, prompt, quiet, md, saveFile, maxTurns)
@@ -340,15 +357,20 @@ func runStream(serverURL, wsToken, agentID, agentSlug, chatID, prompt string, qu
 	}
 
 	defer func() { activeRunStop = nil }()
-	if runQueueIfBusy {
+	if runQueueIfBusy || runClientMessageID != "" {
 		// A queued message is not this command's run until its turn
 		// starts, so the stop handler is installed only then (run_queue.go).
+		// A send with a client message id may be answered as already
+		// accepted instead, which the same wait reads.
 		qw := newQueueWait(ws, chatID, runQueueTimeout, quiet)
 		defer qw.close()
 		if err := sendRunMessageWithExtras(ws, "agent:"+agentID, chatID, prompt, maxTurns, targets...); err != nil {
 			return fmt.Errorf("send message: %w", err)
 		}
 		src, err := qw.awaitTurn()
+		if done, derr := alreadyAcceptedOutcome(err, chatID, quiet); done {
+			return derr
+		}
 		if err != nil {
 			return err
 		}
@@ -387,7 +409,7 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 
 	var src chatEventSource = ws
 	var stop *runStop
-	if runQueueIfBusy {
+	if runQueueIfBusy || runClientMessageID != "" {
 		// The stop handler waits for the queued message's own turn
 		// (run_queue.go).
 		qw := newQueueWait(ws, chatID, runQueueTimeout, quiet)
@@ -396,6 +418,9 @@ func runNoStream(serverURL, wsToken, agentID, chatID, prompt string, quiet bool,
 			return fmt.Errorf("send message: %w", err)
 		}
 		turn, err := qw.awaitTurn()
+		if done, derr := alreadyAcceptedOutcome(err, chatID, quiet); done {
+			return derr
+		}
 		if err != nil {
 			return err
 		}
@@ -1341,6 +1366,7 @@ func init() {
 	runCmd.Flags().BoolP("quiet", "q", false, "Only output text, no meta info")
 	runCmd.Flags().Int("timeout", 0, "Timeout in seconds (0 = no timeout)")
 	runCmd.Flags().Bool("queue-if-busy", false, "If the agent is busy, queue the message and wait for its answer instead of failing with agent_busy")
+	runCmd.Flags().String("client-message-id", "", "Your own id for this message (with --chat). Sending again with the same id never runs it twice: the server answers the original")
 	runCmd.Flags().Int("max-turns", 0, "Cap the agent loop at N turns for this run (0 = adapter default, 50 interactive)")
 	runCmd.Flags().Bool("with-git-diff", false, "Append `git diff` as context")
 	runCmd.Flags().Bool("with-git-staged", false, "Append `git diff --staged` as context")

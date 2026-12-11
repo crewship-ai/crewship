@@ -37,6 +37,19 @@ func mustQueue(t *testing.T, err error) *ws.MessageQueued {
 	return queued
 }
 
+// mustDuplicate is the answer to a send that repeated an accepted id.
+func mustDuplicate(t *testing.T, err error, status string) *ws.MessageAlreadyAccepted {
+	t.Helper()
+	var dup *ws.MessageAlreadyAccepted
+	if !errors.As(err, &dup) {
+		t.Fatalf("send: %v, want the duplicate answer", err)
+	}
+	if dup.Status != status {
+		t.Fatalf("duplicate answer %+v, want status %s", dup, status)
+	}
+	return dup
+}
+
 // T-F01 lost ack: a send to an agent busy elsewhere is queued; its
 // message_queued ack is lost and the client sends the same message with the
 // same client_message_id again. The retry answers the same item without a
@@ -51,8 +64,8 @@ func TestClientMessageID_LostAckRetryQueuesOnceAndRunsOnce(t *testing.T) {
 	}
 	first := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "only once", func(ws.ChatEvent) {}, optInWithID("cm-1")))
 	announced := host.broadcasts.Load()
-	retry := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "only once", func(ws.ChatEvent) {}, optInWithID("cm-1")))
-	if *retry != *first {
+	retry := mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "only once", func(ws.ChatEvent) {}, optInWithID("cm-1")), ws.AcceptedStatusQueued)
+	if retry.QueuedItemID != first.ItemID || retry.Position != first.Position || retry.ClientMessageID != "cm-1" {
 		t.Fatalf("retry answered %+v, want the first item %+v", retry, first)
 	}
 	if got := host.broadcasts.Load(); got != announced {
@@ -90,9 +103,9 @@ func TestClientMessageID_RetryWhileItemWaitsDoesNotRunASecondCopy(t *testing.T) 
 	b.AgentRunLock().End("agent-1")
 	waitFor(t, "the agent to be free", func() bool { return !b.AgentRunLock().InFlight("agent-1") })
 
-	retry := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "hold me", func(ws.ChatEvent) {}, optInWithID("cm-2")))
-	if retry.ItemID != first.ItemID {
-		t.Fatalf("retry answered item %s, want %s", retry.ItemID, first.ItemID)
+	retry := mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "hold me", func(ws.ChatEvent) {}, optInWithID("cm-2")), ws.AcceptedStatusQueued)
+	if retry.QueuedItemID != first.ItemID {
+		t.Fatalf("retry answered item %s, want %s", retry.QueuedItemID, first.ItemID)
 	}
 	if got := ctr.starts.Load(); got != 0 {
 		t.Fatalf("the retry started %d runs", got)
@@ -119,8 +132,11 @@ func TestClientMessageID_ChatBusyRetryAnswersSameItem(t *testing.T) {
 	}
 	announced := host.broadcasts.Load()
 	retry, err := b.EnqueueIfBusy(ctx, "user-1", queueChat, "after this run", optInWithID("cm-3"))
-	if err != nil || retry == nil || *retry != *first {
-		t.Fatalf("retry: %+v %v, want %+v", retry, err, first)
+	if retry != nil {
+		t.Fatalf("retry queued %+v again", retry)
+	}
+	if dup := mustDuplicate(t, err, ws.AcceptedStatusQueued); dup.QueuedItemID != first.ItemID {
+		t.Fatalf("retry answered %+v, want %+v", dup, first)
 	}
 	if got := host.broadcasts.Load(); got != announced {
 		t.Fatalf("the retry announced the queue again (%d → %d)", announced, got)

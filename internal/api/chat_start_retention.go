@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/quiesce"
 )
 
@@ -58,6 +59,11 @@ func runChatStartRetentionPass(ctx context.Context, db *sql.DB, logger *slog.Log
 	defer wr.Leave()
 	if _, _, err := expireChatStartRequests(wr.Context(), db, logger, storageRoot, chatStartKeyRetention, time.Now()); err != nil {
 		logger.Warn("chat start retention pass failed", "error", err)
+	}
+	// The safe-retry records of accepted chat sends (client_message_id)
+	// expire on the same clock as the first-send keys.
+	if _, err := chatqueue.ExpireAcceptedSends(wr.Context(), db, time.Now().Add(-chatqueue.AcceptanceRetention)); err != nil {
+		logger.Warn("chat send acceptance retention pass failed", "error", err)
 	}
 }
 
