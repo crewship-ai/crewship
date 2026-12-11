@@ -20,7 +20,7 @@ The architectural choice that shapes everything else is "one bundle, one file". 
 
 Restores are intentionally cautious. `--dry-run` walks the entire restore plan — schema diff, row counts, blob deltas — and prints what *would* happen without writing a single byte to the destination database. Advisory locking (`backup_locks` table, per-workspace) prevents two concurrent `restore` runs from corrupting each other, and the lock file records the host + PID so `crewship backup status` can tell you who's holding it. If a host crashes mid-restore, `crewship backup unlock` is the manual recovery — admin-only with a confirmation prompt, because clearing a real lock from another live process is how you trash a workspace.
 
-Quota-enforced services with persistent volumes are captured through the configured host quota helper. When that transport is unavailable, bundle creation fails at every backup level with an explicit error rather than omitting those disks. Legacy service storage retains its existing backup behavior.
+Quota-enforced services with persistent volumes are captured through the configured host quota helper. When that transport is unavailable, bundle creation fails at every backup level with an explicit error rather than omitting those disks. Standalone services without quotas need [separate exports](#ordinary-service-volumes).
 
 ## When to use it
 
@@ -1461,6 +1461,29 @@ format and checksum proof. Re-uploading identical bytes preserves existing
 proof. Catalog changes and their instance audit record are one transaction.
 Older archives requiring conversion are marked explicitly. After upload,
 select the corresponding scope, check the contents and perform a test restore.
+
+### Ordinary service volumes
+
+A standalone PostgreSQL or Redis service can keep its data in a named volume
+outside the crew container. Crewship saves the declaration but omits the
+contents of each such volume without quota enforcement. Full coverage of
+`/var/lib` inside the crew container does not cover these separate volumes.
+
+1. Before taking a backup, coordinate writes across the application and its
+   services. Use each service's own tools to make a consistent export of the
+   data you need. Record the workspace, crew, service, volume and backup time.
+2. Keep the exports and their checksums off the source host with the protected
+   backup. Keep the keys separately. A `service_volume_missing` entry names
+   the crew and service/volume even when another service has a quota image.
+   These identifiers appear in the plaintext manifest. Keep secrets out of names.
+3. For older archives run `crewship admin instance backups check` with the
+   decryption key. The check and restore use the captured declarations to find
+   gaps that older manifests omitted. If service configuration cannot be opened,
+   supply the original vault key and check again. A checksum alone cannot
+   establish service coverage.
+4. Restore the exports to the matching services on the new host before resuming
+   dependent work. Verify known rows and persistent keys after a service restart.
+   The quota maintenance retry option cannot recreate an omitted volume.
 
 ### Persistent quota-service disks
 

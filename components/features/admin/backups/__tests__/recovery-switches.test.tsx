@@ -2,7 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 // Restore › Checks: the two switches the server accepts on an online restore
-// (restoreRequest in internal/api/backup.go). "Also bring back service data"
+// (restoreRequest in internal/api/backup.go). "Retry interrupted quota service maintenance"
 // (recover_services) goes with any online restore; "Discard open workbooks"
 // (discard_workbooks) only with Replace, which is not offered for a partial
 // archive. An instance archive is never restored online, so it has neither.
@@ -59,11 +59,11 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("Restore › Checks: the switches", () => {
-  it("under a new name: service data only, off, and sent only when on, never to the checks", async () => {
+  it("under a new name: quota maintenance only, off, and sent only when on, never to the checks", async () => {
     await toChecks()
-    expect(screen.getByRole("switch", { name: "Also bring back service data" })).not.toBeChecked()
+    expect(screen.getByRole("switch", { name: "Retry interrupted quota service maintenance" })).not.toBeChecked()
     expect(screen.queryByRole("switch", { name: "Discard open workbooks" })).toBeNull()
-    fireEvent.click(screen.getByRole("switch", { name: "Also bring back service data" }))
+    fireEvent.click(screen.getByRole("switch", { name: "Retry interrupted quota service maintenance" }))
     fireEvent.click(screen.getByRole("button", { name: "Run the dry run" }))
     await waitFor(() => expect(bodies("/admin/backups/restore").length).toBe(1))
     expect(bodies("/admin/backups/restore")[0]).toMatchObject({ dry_run: true, recover_services: true, as_workspace: "B copy" })

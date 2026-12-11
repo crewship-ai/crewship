@@ -52,6 +52,14 @@ crewship backup <subcommand> [flags]
 
 Produce a new AGE-encrypted `.tar.zst` bundle for a workspace or crew.
 
+Exit code `10` means the file was written with gaps. Read `incomplete` in the
+receipt. The command `crewship admin instance backups check` also exits `10`
+when verification succeeds with gaps listed in `absent`. A failed check
+takes precedence. For `service_volume_missing`, keep a
+[separate consistent export](/guides/backup#ordinary-service-volumes) for
+each named service volume. The `--recover-services` option retries maintenance
+and cannot supply those files.
+
 ```bash
 crewship backup create --scope=workspace
 crewship backup create --scope=crew --crew dev-team
