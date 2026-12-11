@@ -43,6 +43,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 // Defensive validator — an agent slug comes from our own DB (validated at
@@ -565,7 +566,7 @@ func filesForCrew(files credentialFiles, crewID string) credentialFiles {
 func recordCredentialRemovals(ctx context.Context, q interface {
 	ExecContext(context.Context, string, ...any) (sql.Result, error)
 }, ctr provider.ContainerProvider, workspaceID string, files credentialFiles, keepCrew func(crewID string) bool) error {
-	now := time.Now().UTC().Format(time.RFC3339Nano)
+	now := tsformat.Format(time.Now())
 	for _, cr := range planCrewRemovals(slog.New(slog.DiscardHandler), ctr, files, keepCrew) {
 		raw, err := filesForCrew(files, cr.crewID).marshal()
 		if err != nil {
