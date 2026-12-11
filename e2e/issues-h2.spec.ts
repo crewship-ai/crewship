@@ -25,9 +25,15 @@ async function listView(page: Page) {
   await page.addInitScript((k) => localStorage.setItem(`crewship.pref.${k}`, JSON.stringify("list")), VIEW_MODE)
   await page.route(/\/api\/v1\/me\/preferences$/, async (route) => {
     if (route.request().method() !== "GET") return route.continue()
-    const res = await route.fetch()
-    const json = res.ok() ? await res.json() : {}
-    await route.fulfill({ response: res, json: { ...json, [VIEW_MODE]: "list" } })
+    // A navigation can dispose the response while it is read; the page that
+    // asked is gone then, so there is nothing left to answer.
+    try {
+      const res = await route.fetch()
+      const json = res.ok() ? await res.json() : {}
+      await route.fulfill({ response: res, json: { ...json, [VIEW_MODE]: "list" } })
+    } catch (err) {
+      if (!String(err).includes("disposed")) throw err
+    }
   })
 }
 
@@ -185,7 +191,11 @@ test.describe("S05/S06 follow-up desktop", () => {
     await page.goto("/issues")
     const id = await firstRow(page).getAttribute("data-issue")
     await page.goto(`/issues/${id}`)
-    const handOff = page.getByRole("region", { name: "Work & control" }).getByRole("button", { name: "Hand off…" })
+    // count() does not wait: let the issue load first, or the skip below
+    // fires on a page that is still loading.
+    const work = page.getByRole("region", { name: "Work & control" })
+    await expect(work).toBeVisible()
+    const handOff = work.getByRole("button", { name: "Hand off…" })
     test.skip((await handOff.count()) === 0, "the first issue offers no handoff")
     await handOff.click()
     const dialog = page.getByRole("dialog")
@@ -204,6 +214,8 @@ test.describe("S05/S06 follow-up desktop", () => {
       await page.goto("/issues")
       const id = await firstRow(page).getAttribute("data-issue")
       await page.goto(`/issues/${id}`)
+      // count() does not wait: let the issue load before the skip below.
+      await expect(page.getByRole("region", { name: "Work & control" })).toBeVisible()
       const handOff = page.getByRole("button", { name: "Hand off…" }).first()
       test.skip((await handOff.count()) === 0, "the first issue offers no handoff")
       await handOff.click()
@@ -273,6 +285,9 @@ test.describe("S05/S06 follow-up desktop", () => {
     await seed(page, PINNED)
     await listView(page)
     await page.goto("/issues")
+    // count() does not wait: until the issues load the page shows a
+    // skeleton with no status group, and the skip below would always fire.
+    await expect(page.locator("[data-slot=issue-group]").first()).toBeVisible()
     const plus = page.getByRole("button", { name: "New issue in Todo" })
     test.skip((await plus.count()) === 0, "no Todo group on screen")
     await plus.click()
@@ -327,6 +342,9 @@ test.describe("#3484 finish desktop", () => {
     const id = await firstIssueId(page)
     await page.goto(`/issues/${id}?from=/issues&fromLabel=Issues`)
     const next = page.getByRole("button", { name: "Next issue" })
+    // The neighbours are known once the list behind the page has loaded.
+    await expect(page.getByRole("button", { name: "Issue options" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Previous issue" })).toBeVisible()
     test.skip(await next.isDisabled(), "only one issue in the seed")
     await next.click()
     await expect(page).not.toHaveURL(new RegExp(`/issues/${id}\\?`))

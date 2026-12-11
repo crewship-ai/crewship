@@ -225,6 +225,12 @@ type RunStore struct {
 	// from two more; an invariant enforced at seven call sites is one the
 	// eighth will miss. See MarkInterrupted for what goes wrong when it does.
 	waitpointCanceller WaitpointCanceller
+	// journal, if set, receives the pipeline.run.* terminal entry for a run
+	// that a table-only path settles (MarkInterrupted,
+	// RecoverInterruptedAtBoot, a cancelled resume admission). /runs reads
+	// routine status from the journal alone, so without it those runs stay
+	// RUNNING there. Optional; see run_journal_terminal.go.
+	journal Emitter
 }
 
 // TerminalNotifier is invoked once a run reaches a completed/failed
@@ -665,12 +671,20 @@ func deriveRunOutcome(status RunStatus, output, errorMessage string, hasOutcomeC
 // MarkTerminal commits the final state. Validates the status is
 // actually terminal so a programmer can't accidentally pass "running".
 func (s *RunStore) MarkTerminal(ctx context.Context, in MarkTerminalInput) error {
+	_, err := s.markTerminal(ctx, in)
+	return err
+}
+
+// markTerminal is MarkTerminal that also reports whether its guarded write
+// moved the row, so a caller that settles a run outside the step loop can
+// journal the terminal exactly once.
+func (s *RunStore) markTerminal(ctx context.Context, in MarkTerminalInput) (bool, error) {
 	// Persist a redacted diagnostic; leave the caller's in-memory result intact.
 	in.ErrorMessage = scrubStepOutput(in.ErrorMessage)
 	switch in.Status {
 	case RunStatusCompleted, RunStatusFailed, RunStatusCancelled, RunStatusInterrupted, RunStatusDryRunOK:
 	default:
-		return fmt.Errorf("pipeline_runs: %q is not a terminal status", in.Status)
+		return false, fmt.Errorf("pipeline_runs: %q is not a terminal status", in.Status)
 	}
 	if in.EndedAt.IsZero() {
 		in.EndedAt = time.Now().UTC()
@@ -712,12 +726,12 @@ WHERE id = ? AND status NOT IN ('completed','failed','cancelled','interrupted','
 		fp,
 		in.CostUSD, in.DurationMs, formatRFC3339(in.EndedAt), outcome, in.RunID)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if n, raErr := res.RowsAffected(); raErr != nil {
-		return raErr
+		return false, raErr
 	} else if n == 0 {
-		return nil
+		return false, nil
 	}
 	// Fan out to outbound notification channels once the terminal state
 	// is durably committed. Only completed/failed notify — cancelled and
@@ -735,7 +749,7 @@ WHERE id = ? AND status NOT IN ('completed','failed','cancelled','interrupted','
 	if orchestrator.RouteForOutcome(outcome).CreatesInboxItem {
 		s.createOutcomeInboxItem(ctx, in.RunID, in.Output)
 	}
-	return nil
+	return true, nil
 }
 
 // AppendWarning adds one non-fatal warning to the run's warnings_json
@@ -916,6 +930,10 @@ WHERE id = ? AND status IN ('queued','running','waiting')`, reason, orchestrator
 	// cancelling its waitpoints would settle a gate that is still legitimately
 	// someone's to decide.
 	if n, _ := res.RowsAffected(); n > 0 {
+		// Same guard for the journal terminal: only the write that moved the
+		// row journals it, so /runs stops showing the run RUNNING without a
+		// run that finished elsewhere getting a second terminal.
+		s.emitSettledTerminal(ctx, runID, "interrupted")
 		if cerr := s.cancelWaitpointsFor(ctx, runID); cerr != nil {
 			return fmt.Errorf("pipeline_runs: mark interrupted: cancel waitpoints for %s: %w", runID, cerr)
 		}
@@ -940,7 +958,7 @@ func (s *RunStore) RecoverInterruptedAtBoot(ctx context.Context) (int, error) {
 	// waitpoint cascade below is per-run. Anything that finishes between this
 	// read and the write simply fails the guarded re-check afterwards.
 	var candidates []string
-	if s.waitpointCanceller != nil {
+	if s.waitpointCanceller != nil || s.journal != nil {
 		rows, qerr := s.db.QueryContext(ctx,
 			`SELECT id FROM pipeline_runs WHERE status IN ('queued','running')`)
 		if qerr != nil {
@@ -973,13 +991,15 @@ WHERE status IN ('queued','running')`, orchestrator.OutcomeFailed)
 
 	// Same invariant as MarkInterrupted, and the same reason it is
 	// best-effort: the statuses are already committed, so a cascade failure
-	// must not make the caller think the recovery itself failed.
+	// must not make the caller think the recovery itself failed. The journal
+	// terminal follows the same re-check, so only rows this scan moved get one.
 	for _, id := range candidates {
 		var status string
 		if serr := s.db.QueryRowContext(ctx,
 			`SELECT status FROM pipeline_runs WHERE id = ?`, id).Scan(&status); serr != nil || status != "interrupted" {
 			continue
 		}
+		s.emitSettledTerminal(ctx, id, "interrupted")
 		_ = s.cancelWaitpointsFor(ctx, id)
 	}
 	return int(n), nil

@@ -138,7 +138,8 @@ export function VirtualConversation({
   const virtuosoRef = useRef<VirtuosoHandle>(null)
   const [atBottom, setAtBottom] = useState(true)
   // Following the bottom: on while the reader is at the bottom or jumped there,
-  // off once they scroll up, search jumps to a turn or the sent message is pinned to the top. While on,
+  // off once they scroll up (wheel, touch, keys, or a scrollbar press that moves
+  // the view up), search jumps to a turn or the sent message is pinned to the top. While on,
   // growth Virtuoso does not follow by itself (a row measured after the jump,
   // the footer under the last turn) still keeps the thread at its end.
   const following = useRef(true)
@@ -154,9 +155,27 @@ export function VirtualConversation({
     const stop = () => { following.current = false }
     const onWheel = (event: WheelEvent) => { if (event.deltaY < 0) stop() }
     const onKey = (event: KeyboardEvent) => { if (["ArrowUp", "PageUp", "Home"].includes(event.key)) stop() }
+    // A drag on the scrollbar or a click on its track sends only scroll
+    // events. A press there targets the scroller itself, a press on content
+    // targets a child. While such a press is held, let go only once the view
+    // actually moves up: a click on the thumb at the bottom keeps following
+    // (Virtuoso would not report the bottom again to turn it back on).
+    // Reaching the end again turns following back on (onAtBottom).
+    let held: number | null = null
+    const onPointerDown = (event: PointerEvent) => { if (event.target === scroller) held = scroller.scrollTop }
+    const release = () => { held = null }
+    const onScroll = () => {
+      if (held === null) return
+      if (scroller.scrollTop < held) stop()
+      held = scroller.scrollTop
+    }
     scroller.addEventListener("wheel", onWheel, { passive: true })
     scroller.addEventListener("touchmove", stop, { passive: true })
     scroller.addEventListener("keydown", onKey)
+    scroller.addEventListener("pointerdown", onPointerDown)
+    scroller.addEventListener("scroll", onScroll, { passive: true })
+    window.addEventListener("pointerup", release)
+    window.addEventListener("pointercancel", release)
     // Virtuoso's viewport box is height: 100% of the scroller and never
     // grows; the scroll height comes from its children (the item list with
     // its padding for unmounted rows, the header, the footer). Watch those,
@@ -179,6 +198,10 @@ export function VirtualConversation({
       scroller.removeEventListener("wheel", onWheel)
       scroller.removeEventListener("touchmove", stop)
       scroller.removeEventListener("keydown", onKey)
+      scroller.removeEventListener("pointerdown", onPointerDown)
+      scroller.removeEventListener("scroll", onScroll)
+      window.removeEventListener("pointerup", release)
+      window.removeEventListener("pointercancel", release)
       observer?.disconnect()
       children?.disconnect()
     }
