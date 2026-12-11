@@ -408,21 +408,13 @@ func TestAgentMailbox_QueuedChatNotStarvedByRoutineWaiters(t *testing.T) {
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
-		held := true
-		for ctx.Err() == nil {
+		for {
 			time.Sleep(15 * time.Millisecond) // the step's work
 			steps.Add(1)
-			if held {
-				lock.End("agent-1")
-				held = false
-			}
-			if !lock.Acquire(ctx, "agent-1") { // the next step of the routine
+			lock.End("agent-1")
+			if ctx.Err() != nil || !lock.Acquire(ctx, "agent-1") { // the next step of the routine
 				return
 			}
-			held = true
-		}
-		if held {
-			lock.End("agent-1")
 		}
 	}()
 	const maxReleases = 20
