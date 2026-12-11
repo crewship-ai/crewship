@@ -34,6 +34,7 @@ func TestRestoreDeletedCredentialRelationships(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			exec("INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('owner','ws_cov_access','u_cov_access','OWNER')")
 			exec("INSERT INTO credentials(id,workspace_id,name,encrypted_value,created_by) VALUES('cred','ws_cov_access','TOKEN','fixture','u_cov_access')")
 			exec(tc.insert)
 			take := func() (*DBDump, string) {
