@@ -509,7 +509,17 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(network.AllowPrivateEndpoints)
 	}
 	spans.Mark("admission")
-	releaseRunSlot := func() { runtimeUse.Release(); releaseServer(); releaseAgent() }
+	inventory, leaveContainer := o.enterContainer(req.ContainerID)
+	launched, inventoried := false, false
+	releaseRunSlot := func() {
+		if launched && !inventoried {
+			o.missedInventories.Store(req.ContainerID, true)
+		}
+		leaveContainer()
+		runtimeUse.Release()
+		releaseServer()
+		releaseAgent()
+	}
 	// slotTransferredToHold is set when a detached exec whose stop could not
 	// be confirmed hands the slot to a detached hold (#2626): the watcher
 	// owns the release from there, because capacity must stay occupied for
@@ -624,7 +634,8 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	}
 
 	spans.Mark("run_state")
-	if err := o.assembleSystemPrompt(ctx, &req); err != nil {
+	prompt := &promptTimings{}
+	if err := o.assembleSystemPrompt(withPromptTimings(ctx, prompt), &req); err != nil {
 		if req.managedLaunch != nil {
 			o.failRun(ctx, req, runState.ID, "error")
 		}
@@ -807,7 +818,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// and the sanitised argv keeps the flags and the command shape an operator
 	// is actually reading it for.
 	spans.Mark("exec_setup")
-	spans.Log(o.loggerForRun(req), "agent launch timings", "agent_id", req.AgentID, "container_id", cIDShort)
+	spans.Log(o.loggerForRun(req), "agent launch timings", append([]any{"agent_id", req.AgentID, "run_id", req.RunID, "container_id", cIDShort}, prompt.attrs()...)...)
 	o.loggerForRun(req).Info("exec agent", "agent_id", req.AgentID, "container_id", cIDShort, "cmd", journalCmd.argv)
 
 	// Crow's Nest: emit the command start so the live terminal UI can
@@ -912,6 +923,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		}
 	}
 	privateExecMayLive = req.strictContentPrivacy
+	launched = true // from here on the agent may change packages
 	var result *provider.ExecResult
 	if req.HostOutputDir != "" {
 		result, err = o.startHostExec(execCtx, req, runState, execCfg, secretValues)
@@ -1602,7 +1614,13 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 	// to hash-based dedup. Best-effort: failures are swallowed inside
 	// recordContainerSnapshot so a probe error never breaks the run.
 	if !req.strictContentPrivacy {
-		o.recordContainerSnapshot(ctx, req, req.ContainerID)
+		inventoried = true
+		inventory.endedAt = finishedAt
+		if req.InventoryAfter != nil {
+			o.deferContainerSnapshot(ctx, req, inventory, runtimeUse)
+		} else {
+			o.recordContainerSnapshot(ctx, req, req.ContainerID, inventory)
+		}
 	}
 
 	return execErr
@@ -1636,7 +1654,9 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	var contextReport *ContextReport
 	if o.convStore != nil && req.ChatID != "" && !req.SkipConvHistory {
+		historyStart := time.Now()
 		history, compaction := o.buildConversationContextWithStats(ctx, req.ChatID, convTokenBudget)
+		promptTimingsFrom(ctx).historyDone(historyStart, compaction.SummarizeTime)
 		o.emitCompactionEvent(ctx, *req, compaction)
 		if history != "" {
 			volatile.WriteString(history)
@@ -1687,6 +1707,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 	// service never blocks a run. Budget is 2 KB of the 8 KB headroom
 	// reserved in promptBuf.Grow above.
 	if recaller := o.getEpisodicRecall(); recaller != nil && req.UserMessage != "" && !req.strictContentPrivacy && !req.withoutMemory {
+		recallStart := time.Now()
 		recallCtx, cancel := context.WithTimeout(ctx, 2*time.Second)
 		rendered, err := recaller.Recall(recallCtx, EpisodicRecallInput{
 			WorkspaceID: req.WorkspaceID,
@@ -1697,6 +1718,7 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 			MaxChars:    2000,
 		})
 		cancel()
+		promptTimingsFrom(ctx).recallDone(recallStart)
 		if err != nil {
 			// "Ollama unreachable" is the common dev-mode case (no embedder
 			// running). It's expected, not a bug, but with N parallel agent

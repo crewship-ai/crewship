@@ -1,0 +1,1 @@
+- **Agents read their memory in one step when they start.** A launch used to run a separate command in the container for every memory file, about 15 of them. It now reads them together in one or two, and falls back to single reads when that fails. The prompt is the same.

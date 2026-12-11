@@ -174,6 +174,7 @@ type Provider struct {
 	runtimeIdleVerifier func(context.Context, string, string) error
 	runtimeNetwork      func(context.Context, string) (provider.CrewRuntimeNetwork, error)
 	crewPruneVerifier   func(context.Context, []string) error
+	stopOptionalUses    func(context.Context, string)
 
 	// MCP gateway audit drain (D8, gateway_audit_drain.go): the sink that
 	// stores spool records read out of a crew runtime before it stops, and
@@ -2098,8 +2099,22 @@ func (p *Provider) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider
 
 	return &provider.ExecResult{
 		ExecID: exec.ID,
-		Reader: pr,
+		Reader: execReader{PipeReader: pr, conn: resp.Conn},
 	}, nil
+}
+
+// execReader is the output of an attached exec. Closing it also closes the
+// connection: otherwise the copy above keeps both until the process writes
+// again or exits, which a hung process never does. The process itself is not
+// stopped by this.
+type execReader struct {
+	*io.PipeReader
+	conn io.Closer
+}
+
+func (r execReader) Close() error {
+	_ = r.conn.Close()
+	return r.PipeReader.Close()
 }
 
 // confineExplicitExecUser pins PATH and an absolute command for an exec whose

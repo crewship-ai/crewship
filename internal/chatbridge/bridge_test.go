@@ -198,6 +198,7 @@ func testBridgeWithContainer(t *testing.T, resolver ChatResolver, ctr provider.C
 	convStore := conversation.NewStore(dir, logger)
 	logWriter := logcollector.NewWriter(dir, logger)
 	orch := orchestrator.New(ctr, &memState{data: make(map[string]map[string][]byte)}, logger)
+	t.Cleanup(orch.StopAccepting) // ends a package inventory still running
 	return New(orch, ctr, convStore, logWriter, resolver, BridgeConfig{}, logger)
 }
 

@@ -1,6 +1,7 @@
 "use client"
 
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import dynamic from "next/dynamic"
 import { useGuardedRouter as useRouter } from "@/hooks/use-navigation-guard"
 import {
   Network, Zap, Key, Activity, Settings, LayoutDashboard, Plus, ShieldCheck,
@@ -10,8 +11,6 @@ import {
 import { StatusIcon } from "@/components/features/issues/status-icon"
 import { PriorityIcon } from "@/components/features/issues/priority-icon"
 import { visibleSettingsSections } from "@/components/features/settings/settings-nav"
-import { MCPLogo } from "@/components/icons/mcp-logos"
-import { getBrand, brandColor } from "@/lib/credential-providers/registry"
 import { entityHref } from "@/lib/entity-links"
 import { paletteFilter } from "@/lib/palette-filter"
 import { paletteDestinations, type PaletteDestination } from "@/lib/palette-destinations"
@@ -433,20 +432,16 @@ function pushRecent(key: string | null, entry: RecentEntry) {
   }
 }
 
-/**
- * A credential's provider mark, from the same registry /credentials draws
- * from. Falls back to the registry's generic entry, so an unknown provider
- * still gets a glyph rather than a hole.
- */
-function CredentialBrand({ provider }: { provider: string }) {
-  const brand = getBrand(provider)
-  const Icon = brand.Icon
-  return (
-    <span data-credential-brand={provider} className="flex h-4 w-4 shrink-0 items-center justify-center">
-      <Icon className="h-4 w-4" style={{ color: brandColor(brand) }} aria-label={brand.label} />
-    </span>
-  )
-}
+// The brand marks load with the first row that draws one, never with the page
+// (components/command-palette-brands.tsx). Until then the row keeps the mark's
+// space; if they cannot load, it wears the generic glyph of its kind.
+const loadBrands = () => import("@/components/command-palette-brands").catch(() => ({
+  CredentialBrand: () => <Key className="h-4 w-4 shrink-0 text-muted-foreground" />,
+  IntegrationBrand: () => <Plug className="h-4 w-4 shrink-0 text-muted-foreground" />,
+}))
+const brandSpace = () => <span className="h-4 w-4 shrink-0" aria-hidden />
+const CredentialBrand = dynamic<{ provider: string }>(() => loadBrands().then((m) => m.CredentialBrand), { loading: brandSpace })
+const IntegrationBrand = dynamic<{ name: string; transport: string }>(() => loadBrands().then((m) => m.IntegrationBrand), { loading: brandSpace })
 
 /** Group label, in the kit's section-header type role. */
 function GroupLabel({ children }: { children: React.ReactNode }) {
@@ -579,6 +574,17 @@ export function CommandPalette({ open, onOpenChange, initialQuery }: CommandPale
     // An old and a new address of the same place collapse into one row.
     return rows.filter((row, index) => rows.findIndex((other) => other.href === row.href) === index)
   }, [recent, pages, pagesLoaded])
+
+  // Focus goes back to where the person was. The dialog does that only for a
+  // trigger of its own, and the palette opens from a key and several buttons.
+  // Noted before the dialog takes focus (an effect of its own), returned after.
+  const cameFrom = useRef<Element | null>(null)
+  useLayoutEffect(() => { if (open) cameFrom.current = document.activeElement }, [open])
+  useEffect(() => {
+    if (open) return
+    if (cameFrom.current instanceof HTMLElement) cameFrom.current.focus({ preventScroll: true })
+    cameFrom.current = null
+  }, [open])
 
   // A closed palette keeps no query: the next ⌘K opens on a clean field, and
   // the group it drew does not flash back before the first keystroke.
@@ -1176,7 +1182,7 @@ export function CommandPalette({ open, onOpenChange, initialQuery }: CommandPale
                 data-href="/integrations?tab=tools"
                 onSelect={() => go("/integrations?tab=tools", it.display_name || it.name, "Integrations")}
               >
-                <MCPLogo name={it.icon || it.name} transport={it.transport} className="h-4 w-4 shrink-0" />
+                <IntegrationBrand name={it.icon || it.name} transport={it.transport} />
                 <span className="type-row flex-1 truncate">{it.display_name || it.name}</span>
                 <span className="type-meta text-muted-foreground-soft">
                   {it.crew_name || it.transport}
@@ -1201,7 +1207,7 @@ export function CommandPalette({ open, onOpenChange, initialQuery }: CommandPale
                   data-href={href}
                   onSelect={() => go(href, name, "Crew tools")}
                 >
-                  <MCPLogo name={t.icon || t.name} transport={t.transport} className="h-4 w-4 shrink-0" />
+                  <IntegrationBrand name={t.icon || t.name} transport={t.transport} />
                   <span className="type-row flex-1 truncate">{name}</span>
                   <span className="type-meta max-w-[140px] truncate text-muted-foreground-soft">{t.crew_name}</span>
                 </CommandItem>

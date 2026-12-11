@@ -588,6 +588,33 @@ class WorkflowContracts(unittest.TestCase):
                 result = subprocess.run(['bash', '-c', validation], env=dict(os.environ, GITHUB_REF_NAME=tag))
                 self.assertEqual(result.returncode == 0, valid)
 
+    def test_release_smoke_compares_the_whole_printed_version(self):
+        # The probe looked for the tag with its "v" in output that has none, so
+        # it failed on every good release (v0.1.0-rc.3, v0.1.0-rc.4).
+        smoke = self.text('smoke-test.yml')
+        scripts = [self.step(self.job(smoke, 'binary'), 'Probe `crewship version`').split('run: |\n', 1)[1],
+                   self.step(self.job(smoke, 'packages'), 'Check the installed version').split('run: |\n', 1)[1]]
+        for script in map(textwrap.dedent, scripts):
+            for tag, printed, valid in [('v0.1.0-rc.4', '0.1.0-rc.4', True), ('v0.1.0', '0.1.0', True),
+                                        ('v0.1.0-rc.4', '0.1.0-rc.40', False), ('v0.1.0', '0.1.0-rc.4', False),
+                                        ('v0.1.0-rc.4', 'v0.1.0-rc.4', False), ('vv0.1.0', '0.1.0', False),
+                                        ('v0.1.0', 'dev', False)]:
+                with self.subTest(tag=tag, printed=printed), tempfile.TemporaryDirectory() as temp:
+                    fake = Path(temp) / 'crewship'
+                    fake.write_text(f'#!/bin/sh\necho "crewship {printed}"\necho "  commit:  0.1.0 {tag}"\n')
+                    fake.chmod(0o755)
+                    env = dict(os.environ, PATH=f'{temp}:' + os.environ['PATH'], TAG=tag)
+                    result = subprocess.run(['bash', '-eo', 'pipefail', '-c', script], cwd=temp, env=env,
+                                            capture_output=True, text=True)
+                    self.assertEqual(result.returncode == 0, valid, result.stdout + result.stderr)
+
+    def test_release_package_smoke_runs_its_bash_scripts_in_bash(self):
+        # A container job defaults to sh, which is dash on Debian and refuses pipefail.
+        job = self.job(self.text('smoke-test.yml'), 'packages')
+        self.assertIn('    container:\n', job)
+        self.assertIn('    defaults:\n      run:\n        shell: bash\n', job)
+        self.assertNotIn('shell: sh', job)
+
     def test_snapshot_rehearsal_does_not_parse_the_latest_nightly_tag(self):
         job = self.job(self.text('ci.yml'), 'release-rehearsal')
         self.assertIn('GORELEASER_CURRENT_TAG: v0.0.0-ci', job)

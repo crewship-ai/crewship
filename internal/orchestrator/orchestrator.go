@@ -60,6 +60,12 @@ type AgentRunRequest struct {
 	// fresh bounded context; this does not authorize or report cancellation.
 	ObservedTerminalAfterStop func()
 
+	// InventoryAfter moves the post-run package inventory out of RunAgent: it
+	// starts once the channel is closed, so a caller that still has to save the
+	// agent's reply never waits for it. The caller must close the channel on
+	// every path. Nil takes the inventory before RunAgent returns.
+	InventoryAfter <-chan struct{}
+
 	// OnContextReport receives what the composed context contains (history,
 	// summarised older messages, token estimates) once the prompt is
 	// assembled and before the CLI starts. Chat runs forward it to the
@@ -798,6 +804,25 @@ type Orchestrator struct {
 	// duplicate journal entry. Different containers don't contend.
 	snapshotInFlightMu sync.Mutex
 	snapshotInFlight   map[string]*sync.Mutex
+
+	// containerRuns tracks the agent runs per container (container ID to
+	// *containerRuns). An inventory uses it to tell whether the state it read
+	// can only be the work of the run it follows.
+	containerRuns sync.Map
+
+	// missedInventories holds the containers (by ID) where a run ended without
+	// a completed inventory. The next one may find that run's packages, so it
+	// names no run.
+	missedInventories sync.Map
+
+	// Inventories that run after RunAgent returned (deferContainerSnapshot).
+	// StopAccepting cancels snapshotCtx and waits for them.
+	snapshotCtx    context.Context
+	snapshotCancel context.CancelFunc
+	snapshotWg     sync.WaitGroup
+	// deferredInventories maps each of them to its crew, under
+	// snapshotInFlightMu. See YieldCrewInventories.
+	deferredInventories map[*deferredInventory]string
 
 	// journal is the Crew Journal emitter. Nil-safe: SetJournal replaces it
 	// with a no-op. Used by Crow's Nest emit points (exec.command,
@@ -1556,7 +1581,11 @@ func New(
 			"default", defaultRunSemCap,
 			"warn_threshold", runSemCapWarnThreshold)
 	}
-	return &Orchestrator{
+	snapshotCtx, snapshotCancel := context.WithCancel(context.Background())
+	orch := &Orchestrator{
+		snapshotCtx:          snapshotCtx,
+		deferredInventories:  make(map[*deferredInventory]string),
+		snapshotCancel:       snapshotCancel,
 		managedLaunchCrews:   managedLaunchPilots(),
 		container:            container,
 		state:                state,
@@ -1577,6 +1606,12 @@ func New(
 		detachedPollInterval: defaultDetachedPollInterval,
 		detached:             map[string]*detachedHold{},
 	}
+	if managed, ok := container.(interface {
+		SetOptionalRuntimeUseStopper(func(context.Context, string))
+	}); ok {
+		managed.SetOptionalRuntimeUseStopper(orch.YieldCrewInventories)
+	}
+	return orch
 }
 
 // Defaults for the detached-exec monitoring loop in RunAgent. The budget only

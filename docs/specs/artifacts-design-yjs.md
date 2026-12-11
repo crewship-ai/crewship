@@ -55,12 +55,24 @@ writer fence and checks the caller's current credentials, workspace membership
 and Page Edit permission at its start and again before it commits. There are
 two paths.
 
-**Live sync** (websocket updates) uses one transaction:
+No operation runs the engine inside a database transaction, because a
+transaction that can write blocks every other writer of the server. One server
+runs at most eight engine processes at a time.
 
-1. Open the transaction and check permissions.
-2. Read the live state and run the engine inside the transaction.
-3. Write the new state and increase `revision`.
-4. Check permissions again and commit.
+**Live sync** (websocket updates), reading a Design, HTML export and adding a
+comment share one procedure:
+
+1. In a transaction, check permissions and storage and read the state, then roll
+   the transaction back.
+2. Run the engine outside any transaction.
+3. Run the whole transaction again. The result is used only if rights,
+   `revision`, the latest version and the shared version have not changed. Live
+   sync then writes the new state and increases `revision`.
+4. Check permissions again and commit. The response or broadcast follows.
+
+If something changed in step 3, the engine runs again on the current state, at
+most three times. After that, read, export and comment answer `409` and a live
+connection closes so that the browser reconnects.
 
 **Versioned changes** (REST operations, restore, and the agent `design_apply`
 and `design_restore` tools, which reach the same handlers) use two

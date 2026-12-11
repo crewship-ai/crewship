@@ -22,6 +22,7 @@ const observed: Element[] = []
 vi.stubGlobal("ResizeObserver", class { constructor(private cb: () => void) {} observe(el: Element) { observers.push(this.cb); observed.push(el) } disconnect() {} })
 
 import { VirtualConversation } from "../../virtual-conversation"
+import { revealThreadTurn } from "../thread/v5-thread-window"
 
 afterEach(() => { observers.length = 0; observed.length = 0 })
 
@@ -41,8 +42,9 @@ describe("V12 the virtual thread stays at the end after a jump", () => {
   it("follows growth Virtuoso leaves (rows measured after the jump, the footer) until the reader scrolls up", () => {
     const { scroller, grow } = setup()
     // Virtuoso's viewport box stays 100% of the scroller; the growth is in its
-    // children (the item list, the footer). Those are what is watched.
-    expect(observed).toEqual([screen.getByTestId("list"), screen.getByTestId("footer")])
+    // children (the item list, the footer). Those are watched, and the scroller,
+    // which a taller composer or a shorter window shrinks.
+    expect(observed).toEqual([screen.getByTestId("list"), screen.getByTestId("footer"), scroller])
     act(() => virtuoso.atBottom(false))
     fireEvent.wheel(scroller, { deltaY: -300 })
     scroller.scrollTop = 100
@@ -61,5 +63,14 @@ describe("V12 the virtual thread stays at the end after a jump", () => {
     scroller.scrollTop = 500
     grow(100)
     expect(scroller.scrollTop).toBe(500)
+  })
+
+  it("stays at the turn search jumped to", () => {
+    const { scroller, grow } = setup()
+    act(() => revealThreadTurn("u1"))
+    expect(virtuoso.scrollToIndex).toHaveBeenLastCalledWith({ index: 0, align: "center" })
+    scroller.scrollTop = 100
+    grow(232)
+    expect(scroller.scrollTop).toBe(100)
   })
 })

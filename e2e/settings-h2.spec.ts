@@ -57,12 +57,13 @@ test.describe("desktop", () => {
     })
   }
 
-  test("T06 card anatomy: 32 px fields, 10 px card radius, 60 px card header", async ({ page }) => {
+  test("T06 card anatomy: 32 px fields, 12 px card radius, 60 px card header", async ({ page }) => {
     await seed(page, PINNED)
     await page.goto("/settings?tab=general")
     const identity = page.getByRole("region", { name: "Identity" })
     await expect(identity).toBeVisible()
-    await expect(identity).toHaveCSS("border-top-left-radius", "10px")
+    // The 10 px card token × 1.2, the corner scale of Quartz, the default style.
+    await expect(identity).toHaveCSS("border-top-left-radius", "12px")
     // v67 `.scard header`: 14 px padding around the 32 px tile (60 px with no
     // subtitle, 68 px with one — PAR-088, measured in the next test).
     expect(await height(page, "[data-slot=settings-card-header]")).toBeGreaterThanOrEqual(58)
@@ -263,7 +264,7 @@ test.describe("desktop", () => {
     await page.goto("/settings?tab=general&card=identity")
     const card = page.getByRole("region", { name: "Identity" })
     await expect(card).toHaveAttribute("data-test-highlight", JSON.stringify({
-      outlineStyle: "solid", outlineWidth: "2px", borderTopLeftRadius: "10px",
+      outlineStyle: "solid", outlineWidth: "2px", borderTopLeftRadius: "12px",
     }))
     await expect(card).not.toHaveAttribute("data-focused", "true", { timeout: 2500 })
   })

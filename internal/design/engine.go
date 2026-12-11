@@ -96,11 +96,28 @@ type Engine struct {
 	command func(ctx context.Context) (*exec.Cmd, error)
 }
 
+// maxProcesses bounds the engine processes of this server. Callers run the
+// engine outside the database writer fence, so nothing else limits them.
+const maxProcesses = 8
+
+var processes = make(chan struct{}, maxProcesses)
+
 // Run executes one bounded standard Yjs operation with the default budgets.
 // Node is an existing build/application runtime, not a new host service. No
-// caller chooses executable code.
+// caller chooses executable code. Waiting for a free process slot does not
+// spend the budgets; it ends with the caller's context.
 func Run(ctx context.Context, r Request) (Result, error) {
-	return Engine{}.Run(ctx, r)
+	return runLimited(ctx, Engine{}, r)
+}
+
+func runLimited(ctx context.Context, e Engine, r Request) (Result, error) {
+	select {
+	case processes <- struct{}{}:
+		defer func() { <-processes }()
+	case <-ctx.Done():
+		return Result{}, fmt.Errorf("%w: %v", ErrUnavailable, context.Cause(ctx))
+	}
+	return e.Run(ctx, r)
 }
 
 // Run executes one operation. Start-up ends when the engine signals ready;

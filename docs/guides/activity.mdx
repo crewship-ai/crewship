@@ -425,7 +425,7 @@ The dropdown speaks the rail's words. Three chips under the header — **Live (n
 
 The footer follows the chip: `/activity?status=waiting` when something waits on a person, `/activity?status=failed` on Failed, `/activity?status=active` on Live, and `/activity` otherwise.
 
-The server is the source of truth: `GET /api/v1/runs?status=RUNNING` for agent runs and `GET /api/v1/workspaces/{ws}/pipelines/runs/active` for routine runs, re-fetched on a short poll and immediately on `assignment.updated`, `run.*`, `mission.updated`, `pipeline.run.*` and `pipeline.step.started` — so a dropped frame cannot leave the badge stale. Nothing in flight, and the badge disappears.
+The server is the source of truth, and each run comes from one feed: agent runs from `GET /api/v1/runs?view=running_agents`, routine runs from `GET /api/v1/workspaces/{ws}/pipeline-runs?status=active` (running, queued and waiting). Agent runs are re-fetched on a short poll and immediately on `assignment.updated`, `run.*` and `mission.updated`; routine runs on `pipeline.run.*` and `pipeline.step.started`, and on a short poll while any is active — so a dropped frame cannot leave the badge stale. Nothing in flight, and the badge disappears.
 
 ## Run activity rail
 
