@@ -57,6 +57,8 @@ type chatTurn struct {
 	// mailboxAgent: the send was queued because this agent was busy
 	// elsewhere (serial mailbox).
 	mailboxAgent string
+	// agentID: the agent whose run lock the claimed turn held.
+	agentID string
 }
 
 // Not-run code and note texts for B9. The "will be answered" sentence is

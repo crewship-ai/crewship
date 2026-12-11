@@ -1,6 +1,7 @@
 package work
 
 import (
+	"context"
 	"errors"
 	"slices"
 	"sync"
@@ -172,4 +173,78 @@ func TestClaim_WaitingChatHoldsOnlyItsAgentWhenRoomRemains(t *testing.T) {
 	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), AgentID: "a2"}); err != nil {
 		t.Fatalf("a2 background with server room: %v", err)
 	}
+}
+
+// The admission probe runs before every chat send: it must answer while
+// another writer holds SQLite's single writer lock, not queue behind it.
+func TestHostChatAdmission_DoesNotTakeTheWriterLock(t *testing.T) {
+	s, db, _ := newTestStore(t)
+	writer, err := db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = writer.Rollback() }()
+	if _, err := writer.ExecContext(t.Context(), `UPDATE work_items SET updated_at = updated_at WHERE 0`); err != nil {
+		t.Fatal(err)
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	started := time.Now()
+	got, err := s.HostChatAdmission(ctx, "a1", "chat1")
+	if err != nil || !got.Open {
+		t.Fatalf("probe while a writer holds the lock = %+v, %v; want an open answer", got, err)
+	}
+	if d := time.Since(started); d > time.Second {
+		t.Fatalf("probe waited %v for the writer lock", d)
+	}
+}
+
+// A refusal says whether the agent itself is busy or a server place is
+// missing: the chat bridge counts only the second against other agents.
+func TestHostChatAdmission_ReportsAgentBusyApartFromServerFull(t *testing.T) {
+	s, db, _ := newTestStore(t)
+	ConfigureServerTotal(2)
+	t.Cleanup(func() { ConfigureServerTotal(0) })
+	accept(t, s, db, backgroundReq("a1"))
+	claimBackground(t, s, "a1")
+	if got, err := s.HostChatAdmission(t.Context(), "a1", "chat1"); err != nil || got.Open || !got.AgentBusy {
+		t.Fatalf("a1 runs a webhook: %+v, %v; want refused with AgentBusy", got, err)
+	}
+	r := hostChatRequest("msg_a2")
+	r.AgentID, r.ChatID, r.CrewID = "a2", "chat2", ""
+	if _, _, err := s.BeginHostChat(t.Context(), r); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := s.HostChatAdmission(t.Context(), "a3", "chat3"); err != nil || got.Open || got.AgentBusy {
+		t.Fatalf("idle a3 on a full server: %+v, %v; want refused for a server place", got, err)
+	}
+}
+
+// Chats waiting only for their own busy agents do not hold back an idle
+// agent's background work while the server has free places
+// (docs/guides/orchestration.mdx: background yields only on a full server).
+func TestClaim_AgentBusyChatWaitersDoNotHoldBackOtherAgents(t *testing.T) {
+	s, db, _ := newTestStore(t)
+	t.Cleanup(func() { SetChatDemand(nil) })
+	for _, a := range []string{"a1", "a2", "a3", "a4"} {
+		r := hostChatRequest("msg_" + a)
+		r.AgentID, r.ChatID, r.CrewID = a, "chat_"+a, ""
+		if _, _, err := s.BeginHostChat(t.Context(), r); err != nil {
+			t.Fatalf("chat of %s: %v", a, err)
+		}
+	}
+	// Each busy agent has a second chat waiting, refused by its own limit:
+	// none of them counts as waiting for a server place.
+	SetChatDemand(agentBusyDemand{agents: []string{"a1", "a2", "a3", "a4"}})
+	accept(t, s, db, backgroundReq("a5"))
+	if _, err := s.Claim(t.Context(), ClaimOptions{LeaseOwner: "test", Limits: SerialAgentLimits(), AgentID: "a5"}); err != nil {
+		t.Fatalf("idle a5 background with 4 of 8 places free: %v", err)
+	}
+}
+
+// agentBusyDemand: chats wait for their own busy agents, none for a place.
+type agentBusyDemand struct{ agents []string }
+
+func (d agentBusyDemand) ChatsWaiting(agentID string) (int, bool) {
+	return 0, slices.Contains(d.agents, agentID)
 }

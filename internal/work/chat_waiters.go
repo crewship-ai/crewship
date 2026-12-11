@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"math"
 	"sync/atomic"
 )
 
@@ -24,17 +25,22 @@ import (
 // Both are process-wide, like ConfigureServerTotal: every Store a handler
 // builds with NewStore sees them. Nil hooks (tests, CLI tools) change nothing.
 
-// AgentWaker is told that agentID may have a free execution slot. It must not
-// block; the chat bridge's WakeAgentMailbox is the production waker.
+// AgentWaker is told that agentID may have a free execution slot. It is
+// called right after a ledger transaction committed, on the committing
+// goroutine, so it must not block or touch the database; the chat bridge's
+// LedgerWaker hands the wake to a goroutine.
 type AgentWaker interface {
 	WakeAgentMailbox(agentID string)
 }
 
 // ChatDemand reports chats of this process waiting for an execution slot.
+// Claim calls it inside its writer transaction, once per background
+// candidate, so it must answer from memory: no database access, no waiting.
 type ChatDemand interface {
-	// ChatsWaiting returns how many agents have a chat waiting for a slot,
-	// and whether agentID is one of them.
-	ChatsWaiting(agentID string) (agents int, forAgent bool)
+	// ChatsWaiting returns how many agents have a chat waiting for a server
+	// or crew place (not for their own agent to finish other work), and
+	// whether a chat of agentID waits for any reason.
+	ChatsWaiting(agentID string) (serverAgents int, forAgent bool)
 }
 
 type agentWakerHolder struct{ w AgentWaker }
@@ -92,7 +98,9 @@ func commitAndWake(tx *sql.Tx, agents ...string) error {
 
 // backgroundYieldsToChat reports whether a background candidate must leave
 // its slot to a waiting chat: the chat waits for this agent, or taking the
-// slot would leave the server no room for every agent with a waiting chat.
+// slot would leave the server no room for every agent whose chat waits for
+// a server or crew place. A chat that waits only because its own agent is
+// busy does not hold back other agents' work on a server with free places.
 // A chat wait is short (it starts as soon as the slot frees), so background
 // is delayed, never refused.
 func backgroundYieldsToChat(it *Item, lim Limits, live liveCounts) bool {
@@ -100,11 +108,11 @@ func backgroundYieldsToChat(it *Item, lim Limits, live liveCounts) bool {
 	if h == nil || it.Class != ClassBackground {
 		return false
 	}
-	agents, forAgent := h.d.ChatsWaiting(it.AgentID)
+	serverAgents, forAgent := h.d.ChatsWaiting(it.AgentID)
 	if forAgent {
 		return true
 	}
-	return agents > 0 && live.total+1+agents > lim.ServerTotal
+	return serverAgents > 0 && live.total+1+serverAgents > lim.ServerTotal
 }
 
 // ChatAdmission is the ledger's answer for a chat turn that has not started.
@@ -114,6 +122,9 @@ type ChatAdmission struct {
 	// SessionBusy: the chat's previous turn still occupies the session
 	// (running, or awaiting reconciliation). Capacity is not the reason.
 	SessionBusy bool
+	// AgentBusy: the agent's own run limit refuses the turn (it runs other
+	// work). False with Open false means a server or crew place is missing.
+	AgentBusy bool
 }
 
 // HostChatAdmission reports, without writing, whether a chat turn for agentID
@@ -122,20 +133,19 @@ type ChatAdmission struct {
 // turn the ledger cannot take waits in the chat's queue instead of being
 // saved and refused. The answer can go stale before BeginHostChat runs;
 // BeginHostChat stays the authority.
+//
+// The probe runs on plain reads, not in a transaction: the pool's
+// transactions are BEGIN IMMEDIATE, and a probe before every chat send must
+// not queue for SQLite's single writer lock.
 func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (ChatAdmission, error) {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return ChatAdmission{}, err
-	}
-	defer func() { _ = tx.Rollback() }()
 	var crewID string
-	err = tx.QueryRowContext(ctx, `SELECT COALESCE(crew_id,'') FROM agents WHERE id=?`, agentID).Scan(&crewID)
+	err := s.db.QueryRowContext(ctx, `SELECT COALESCE(crew_id,'') FROM agents WHERE id=?`, agentID).Scan(&crewID)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return ChatAdmission{}, fmt.Errorf("work: read agent crew: %w", err)
 	}
 	if chatID != "" {
 		var n int
-		if err := tx.QueryRowContext(ctx,
+		if err := s.db.QueryRowContext(ctx,
 			liveSlotsCTE+`SELECT (SELECT COUNT(*) FROM work_items WHERE session_id = ? AND state IN (`+sqlOccupiesSession+`)) + (SELECT COUNT(*) FROM live_slots WHERE session_id=?)`,
 			chatID, chatID).Scan(&n); err != nil {
 			return ChatAdmission{}, fmt.Errorf("work: count session turns: %w", err)
@@ -144,13 +154,22 @@ func (s *Store) HostChatAdmission(ctx context.Context, agentID, chatID string) (
 			return ChatAdmission{SessionBusy: true}, nil
 		}
 	}
-	live, err := s.countLiveTx(ctx, tx)
+	live, err := s.countLiveTx(ctx, s.db)
 	if err != nil {
 		return ChatAdmission{}, err
 	}
-	open, err := s.admitsTx(ctx, tx, &Item{Class: ClassChat, AgentID: agentID, CrewID: crewID}, SerialAgentLimits(), live)
+	lim := SerialAgentLimits()
+	turn := &Item{Class: ClassChat, AgentID: agentID, CrewID: crewID}
+	open, err := s.admitsTx(ctx, s.db, turn, lim, live)
+	if err != nil || open {
+		return ChatAdmission{Open: open}, err
+	}
+	// Refused: is it the agent itself, or a server or crew place?
+	agentOnly := lim
+	agentOnly.ServerTotal = math.MaxInt32
+	ownLimit, err := s.admitsTx(ctx, s.db, &Item{Class: ClassChat, AgentID: agentID}, agentOnly, live)
 	if err != nil {
 		return ChatAdmission{}, err
 	}
-	return ChatAdmission{Open: open}, nil
+	return ChatAdmission{AgentBusy: !ownLimit}, nil
 }

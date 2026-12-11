@@ -282,7 +282,14 @@ type liveCounts struct {
 	background int
 }
 
-func (s *Store) countLiveTx(ctx context.Context, tx *sql.Tx) (liveCounts, error) {
+// rowQuerier is a transaction or the pool: the admission rules read through
+// it, inside the claiming transaction or, for the read-only chat probe, on
+// plain reads that never take SQLite's writer lock.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func (s *Store) countLiveTx(ctx context.Context, tx rowQuerier) (liveCounts, error) {
 	var c liveCounts
 	err := tx.QueryRowContext(ctx, liveSlotsCTE+`
 		SELECT
@@ -436,7 +443,7 @@ func (s *Store) scanCandidatesTx(ctx context.Context, tx *sql.Tx, opts ClaimOpti
 // deliberate: the SQL is where a rule has to live to be usable as a filter, and
 // this is where it can be read. TestClaimSQLAndGoAgree pins that they do not
 // drift apart.
-func (s *Store) admitsTx(ctx context.Context, tx *sql.Tx, it *Item, lim Limits, live liveCounts) (bool, error) {
+func (s *Store) admitsTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts) (bool, error) {
 	if live.total >= lim.ServerTotal {
 		return false, nil
 	}

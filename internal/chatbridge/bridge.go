@@ -552,6 +552,12 @@ func (b *Bridge) HandleChatMessage(ctx context.Context, userID, chatID, content 
 	// The run slot is free again here: the deferred releases inside ran.
 	// A turn that owned the slot decides what the chat's queue does next.
 	if turn.claimed {
+		if turn.mailboxAgent == "" {
+			// The turn ran, or ended before it took the ledger slot for a
+			// reason other than capacity: its chat no longer waits for a
+			// place, so background work stops yielding to it now.
+			b.ledgerTurnStarted(turn.agentID, chatID)
+		}
 		b.afterQueuedTurn(chatID, err)
 	}
 	if turn.mailboxAgent != "" {
@@ -1475,6 +1481,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// This turn owns the chat's run slot: its outcome decides whether the
 	// chat's queue continues (B4, afterQueuedTurn).
 	turn.claimed = true
+	turn.agentID = info.AgentID
 
 	// A rerun owns the run slot now: check it again against the transcript.
 	// The older version is marked only once the new turn is saved (below),

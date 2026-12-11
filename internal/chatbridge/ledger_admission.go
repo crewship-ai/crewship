@@ -36,11 +36,13 @@ type ChatLedger interface {
 // ledgerProbeTimeout bounds the read-only admission check.
 const ledgerProbeTimeout = 5 * time.Second
 
-// ledgerGate tracks chats that wait for ledger capacity, by agent.
+// ledgerGate tracks chats that wait for ledger capacity, by agent. The value
+// is true when the chat waits for a server or crew place, false when only
+// its own agent is busy.
 type ledgerGate struct {
 	mu      sync.Mutex
 	ledger  ChatLedger
-	waiting map[string]map[string]struct{}
+	waiting map[string]map[string]bool
 }
 
 // SetChatLedger wires the ledger admission check (call at startup).
@@ -52,7 +54,11 @@ func (b *Bridge) SetChatLedger(l ChatLedger) {
 
 // ledgerAdmitsChat reports whether the ledger would admit a turn of chatID
 // for agentID now. A chat refused for capacity is noted as waiting, so
-// background work yields to it. An unreadable ledger admits: BeginHostChat
+// background work yields to it. The note stays when the probe answers open:
+// the turn still saves the message and prepares the container before
+// BeginHostChat takes the slot, and background must not take it meanwhile.
+// ledgerTurnStarted drops it, and so does pruneLedgerWaits once the chat no
+// longer waits in the mailbox. An unreadable ledger admits: BeginHostChat
 // still decides, and its refusal is handled after the save.
 func (b *Bridge) ledgerAdmitsChat(ctx context.Context, agentID, chatID string) bool {
 	b.ledger.mu.Lock()
@@ -68,20 +74,19 @@ func (b *Bridge) ledgerAdmitsChat(ctx context.Context, agentID, chatID string) b
 		b.logger.Warn("chat ledger admission check failed; trying the start", "agent_id", agentID, "chat_id", chatID, "error", err)
 		return true
 	}
-	b.ledger.mu.Lock()
-	defer b.ledger.mu.Unlock()
 	if got.Open {
-		b.forgetLedgerWaitLocked(agentID, chatID)
 		return true
 	}
 	if !got.SessionBusy {
+		b.ledger.mu.Lock()
+		defer b.ledger.mu.Unlock()
 		if b.ledger.waiting == nil {
-			b.ledger.waiting = map[string]map[string]struct{}{}
+			b.ledger.waiting = map[string]map[string]bool{}
 		}
 		if b.ledger.waiting[agentID] == nil {
-			b.ledger.waiting[agentID] = map[string]struct{}{}
+			b.ledger.waiting[agentID] = map[string]bool{}
 		}
-		b.ledger.waiting[agentID][chatID] = struct{}{}
+		b.ledger.waiting[agentID][chatID] = !got.AgentBusy
 	}
 	return false
 }
@@ -105,12 +110,12 @@ func (b *Bridge) forgetLedgerWaitLocked(agentID, chatID string) {
 	}
 }
 
-// ledgerWaitingAgents returns the agents with a chat waiting for ledger
-// capacity. A chat no longer waiting in its agent's mailbox (its queue
-// drained, the message was deleted, or it was refused) stops counting. The
-// mailbox is durable (chatqueue agent_id), so the check reads the queue
-// outside the gate's lock; an unreadable queue keeps the chat counted.
-func (b *Bridge) ledgerWaitingAgents() []string {
+// pruneLedgerWaits drops the chats that no longer wait in their agent's
+// mailbox (the queue drained, the message was deleted, or it was refused).
+// The mailbox is durable (chatqueue agent_id), so this reads the queue, and
+// it runs off the ledger's hot paths: on the waker's goroutine and on each
+// sweep, never inside a claim. An unreadable queue keeps the chat counted.
+func (b *Bridge) pruneLedgerWaits(ctx context.Context) {
 	type pair struct{ agentID, chatID string }
 	b.ledger.mu.Lock()
 	var pairs []pair
@@ -121,13 +126,13 @@ func (b *Bridge) ledgerWaitingAgents() []string {
 	}
 	b.ledger.mu.Unlock()
 	if len(pairs) == 0 {
-		return nil
+		return
 	}
 	var gone []pair
 	if b.queue == nil {
 		gone = pairs
 	} else {
-		ctx, cancel := context.WithTimeout(context.Background(), ledgerProbeTimeout)
+		ctx, cancel := context.WithTimeout(ctx, ledgerProbeTimeout)
 		defer cancel()
 		for _, p := range pairs {
 			if waits, err := b.queue.WaitsForAgent(ctx, p.chatID, p.agentID); err == nil && !waits {
@@ -140,6 +145,13 @@ func (b *Bridge) ledgerWaitingAgents() []string {
 	for _, p := range gone {
 		b.forgetLedgerWaitLocked(p.agentID, p.chatID)
 	}
+}
+
+// ledgerWaitingAgents returns the agents with a chat waiting for ledger
+// capacity, from memory.
+func (b *Bridge) ledgerWaitingAgents() []string {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
 	agents := make([]string, 0, len(b.ledger.waiting))
 	for agentID := range b.ledger.waiting {
 		agents = append(agents, agentID)
@@ -147,15 +159,23 @@ func (b *Bridge) ledgerWaitingAgents() []string {
 	return agents
 }
 
-// ChatsWaiting implements work.ChatDemand.
-func (b *Bridge) ChatsWaiting(agentID string) (agents int, forAgent bool) {
-	for _, a := range b.ledgerWaitingAgents() {
-		agents++
+// ChatsWaiting implements work.ChatDemand. It reads only the in-memory gate:
+// Claim calls it while it holds SQLite's writer lock.
+func (b *Bridge) ChatsWaiting(agentID string) (serverAgents int, forAgent bool) {
+	b.ledger.mu.Lock()
+	defer b.ledger.mu.Unlock()
+	for a, chats := range b.ledger.waiting {
 		if a == agentID {
 			forAgent = true
 		}
+		for _, server := range chats {
+			if server {
+				serverAgents++
+				break
+			}
+		}
 	}
-	return agents, forAgent
+	return serverAgents, forAgent
 }
 
 // LedgerWaker is the work.AgentWaker the server installs: a ledger attempt
@@ -166,9 +186,15 @@ type ledgerWaker struct{ b *Bridge }
 
 // WakeAgentMailbox wakes agentID's mailbox and, since the freed place may be
 // the server's or the crew's, every other agent whose chat waits for ledger
-// capacity. An agent still holding its run lock is skipped: its release
-// wakes the mailbox itself.
+// capacity. The ledger calls it right after a commit, so the work, which
+// reads the queue, runs on its own goroutine. An agent still holding its run
+// lock is skipped: its release wakes the mailbox itself.
 func (w ledgerWaker) WakeAgentMailbox(agentID string) {
+	go w.wake(agentID)
+}
+
+func (w ledgerWaker) wake(agentID string) {
+	w.b.pruneLedgerWaits(context.Background())
 	agents := append([]string{agentID}, w.b.ledgerWaitingAgents()...)
 	seen := make(map[string]bool, len(agents))
 	for _, a := range agents {

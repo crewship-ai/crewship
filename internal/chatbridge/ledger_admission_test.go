@@ -4,6 +4,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -15,13 +17,26 @@ import (
 // fakeLedger stands in for the work store's admission check: closed while a
 // webhook or scheduled run holds the agent's ledger slot.
 type fakeLedger struct {
-	open  atomic.Bool
-	calls atomic.Int32
+	open      atomic.Bool
+	agentBusy atomic.Bool
+	calls     atomic.Int32
+	mu        sync.Mutex
+	probed    []string
 }
 
-func (l *fakeLedger) HostChatAdmission(context.Context, string, string) (work.ChatAdmission, error) {
+func (l *fakeLedger) HostChatAdmission(_ context.Context, _, chatID string) (work.ChatAdmission, error) {
 	l.calls.Add(1)
-	return work.ChatAdmission{Open: l.open.Load()}, nil
+	l.mu.Lock()
+	l.probed = append(l.probed, chatID)
+	l.mu.Unlock()
+	open := l.open.Load()
+	return work.ChatAdmission{Open: open, AgentBusy: !open && l.agentBusy.Load()}, nil
+}
+
+func (l *fakeLedger) wasProbed(chatID string) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return slices.Contains(l.probed, chatID)
 }
 
 var ledgerQueueOptIn = ws.ChatMessageOption{QueueIfBusy: true}
@@ -123,10 +138,55 @@ func TestLedgerAdmission_QueuedItemHittingCapacityStaysQueuedWithoutPause(t *tes
 // wait for capacity (the freed place may be the server's or the crew's), but
 // never an agent still holding its run lock.
 func TestLedgerAdmission_WakerSkipsAgentsHoldingTheirLock(t *testing.T) {
-	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	b, store, _, ctr, _ := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	ledger := &fakeLedger{}
 	b.SetChatLedger(ledger)
+
+	// agent-1 holds its run lock; a chat of it waits in its mailbox.
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("agent-1 lock taken")
+	}
+	defer b.AgentRunLock().End("agent-1")
+	held, err := store.Enqueue(ctx, queueChat, "user-1", "waits for agent-1", nil, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	b.waitInMailbox("agent-1", queueChat)
+
+	// agent-2 is free; its chat waits for a server place.
+	const otherChat = "chat-m1"
+	if b.ledgerAdmitsChat(ctx, "agent-2", otherChat) {
+		t.Fatal("closed ledger admitted")
+	}
+	if _, err := store.Enqueue(ctx, otherChat, "user-1", "waits for a place", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	b.waitInMailbox("agent-2", otherChat)
+	if agents, forAgent := b.ChatsWaiting("agent-9"); agents != 1 || forAgent {
+		t.Fatalf("ChatsWaiting(agent-9) = %d %v, want 1 other agent waiting", agents, forAgent)
+	}
+
+	b.LedgerWaker().WakeAgentMailbox("agent-1")
+	waitFor(t, "the free agent-2's mailbox to be woken", func() bool { return ledger.wasProbed(otherChat) })
+	if ledger.wasProbed(queueChat) {
+		t.Fatal("the waker woke agent-1's mailbox while agent-1 held its run lock")
+	}
+	if it, err := store.Get(ctx, queueChat, held.ID); err != nil || it.State != chatqueue.StateQueued {
+		t.Fatalf("agent-1's waiting item = %+v, %v; want it still queued", it, err)
+	}
+	if ctr.starts.Load() != 0 {
+		t.Fatal("a run started while agent-1 held its lock and the ledger was closed")
+	}
+}
+
+// ChatsWaiting answers from memory (Claim calls it under the writer lock):
+// a chat that left the mailbox stops counting at the next prune, which the
+// waker and the sweeper run.
+func TestLedgerAdmission_ChatsWaitingIsPrunedOffTheClaimPath(t *testing.T) {
+	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	b.SetChatLedger(&fakeLedger{})
 	if b.ledgerAdmitsChat(ctx, "agent-2", queueChat) {
 		t.Fatal("closed ledger admitted")
 	}
@@ -135,18 +195,58 @@ func TestLedgerAdmission_WakerSkipsAgentsHoldingTheirLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	b.waitInMailbox("agent-2", queueChat)
-	if agents, forAgent := b.ChatsWaiting("agent-9"); agents != 1 || forAgent {
-		t.Fatalf("ChatsWaiting(agent-9) = %d %v, want 1 other agent waiting", agents, forAgent)
-	}
 	if err := store.Delete(ctx, queueChat, item.ID); err != nil {
 		t.Fatal(err)
 	}
-	if agents, _ := b.ChatsWaiting("agent-9"); agents != 0 {
-		t.Fatalf("a chat that left the mailbox still counts (%d)", agents)
+	if agents, _ := b.ChatsWaiting("agent-9"); agents != 1 {
+		t.Fatalf("ChatsWaiting read the queue (%d): it must answer from memory", agents)
 	}
-	b.AgentRunLock().TryStart("agent-1")
-	defer b.AgentRunLock().End("agent-1")
-	b.LedgerWaker().WakeAgentMailbox("agent-1") // must not drain while held
+	b.wakeWaitingMailboxes(ctx)
+	if agents, _ := b.ChatsWaiting("agent-9"); agents != 0 {
+		t.Fatalf("a chat that left the mailbox still counts after the sweep (%d)", agents)
+	}
+}
+
+// A chat whose probe answered open keeps its wait until its turn holds the
+// ledger slot: background work must not take the slot while the turn saves
+// the message and prepares the container.
+func TestLedgerAdmission_OpenProbeKeepsWaitUntilTurnStarts(t *testing.T) {
+	b, _, _, _, _ := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	ledger := &fakeLedger{}
+	b.SetChatLedger(ledger)
+	if b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("closed ledger admitted")
+	}
+	ledger.open.Store(true)
+	if !b.ledgerAdmitsChat(ctx, "agent-1", queueChat) {
+		t.Fatal("open ledger refused")
+	}
+	if _, forAgent := b.ChatsWaiting("agent-1"); !forAgent {
+		t.Fatal("the wait was dropped on the open probe, before the turn took the slot")
+	}
+	b.ledgerTurnStarted("agent-1", queueChat)
+	if agents, forAgent := b.ChatsWaiting("agent-1"); agents != 0 || forAgent {
+		t.Fatalf("ChatsWaiting after the turn started = %d %v, want none", agents, forAgent)
+	}
+}
+
+// A chat refused because its own agent is busy waits for that agent only:
+// it does not count as a server-place waiter against other agents.
+func TestLedgerAdmission_AgentBusyWaitDoesNotHoldTheServer(t *testing.T) {
+	b, _, _, _, _ := queueBridge(t, queueChatInfo())
+	ledger := &fakeLedger{}
+	ledger.agentBusy.Store(true)
+	b.SetChatLedger(ledger)
+	if b.ledgerAdmitsChat(context.Background(), "agent-1", queueChat) {
+		t.Fatal("closed ledger admitted")
+	}
+	if agents, forAgent := b.ChatsWaiting("agent-1"); agents != 0 || !forAgent {
+		t.Fatalf("ChatsWaiting(agent-1) = %d %v, want 0 server waiters and agent-1's own wait", agents, forAgent)
+	}
+	if agents, forAgent := b.ChatsWaiting("agent-5"); agents != 0 || forAgent {
+		t.Fatalf("ChatsWaiting(agent-5) = %d %v, want nothing held for an idle agent", agents, forAgent)
+	}
 }
 
 // The admission check can go stale: the ledger may give the slot away while

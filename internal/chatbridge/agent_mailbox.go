@@ -139,11 +139,14 @@ func (b *Bridge) claimMailboxItem(agentID string) (chatqueue.Item, bool) {
 }
 
 // wakeWaitingMailboxes wakes every agent some queued item waits for: after a
-// restart, and on each sweep as a backstop for a wake that never came.
+// restart, and on each sweep as a backstop for a wake that never came. It
+// also drops ledger waits of chats that left the mailbox, so a stale wait
+// does not keep background work yielding.
 func (b *Bridge) wakeWaitingMailboxes(ctx context.Context) {
 	if b.queue == nil {
 		return
 	}
+	b.pruneLedgerWaits(ctx)
 	agents, err := b.queue.MailboxAgents(ctx)
 	if err != nil {
 		b.logger.Warn("cannot list agents with waiting chats", "error", err)
