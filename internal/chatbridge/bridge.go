@@ -611,6 +611,11 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		return fmt.Errorf("resolve chat: queued human authority changed: %w", ErrHumanAuthorityRefused)
 	}
 	msgOpt.HumanAuthority = info.HumanAuthority
+	// A retry of a send already in this chat's queue (same client_message_id)
+	// answers that item; it never runs or saves the message again.
+	if queued, ok := b.alreadyQueued(ctx, userID, chatID, msgOpt); ok {
+		return queued
+	}
 	// "Answer again" / edit of the last message (chat v5, B1): validated now,
 	// committed below once this send holds the chat's run slot.
 	var rerun *rerunPlan

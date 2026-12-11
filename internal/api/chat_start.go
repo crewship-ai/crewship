@@ -47,8 +47,14 @@ import (
 //     another run, the message is accepted into the new chat's queue and the
 //     request answers 202 `state:"queued"` with the queue `item_id`. The item
 //     id is recorded against the key, so a repeat answers "queued" again
-//     instead of queuing a second copy. Without it a busy agent keeps the
-//     message as not run (`state:"not_run"`), as before.
+//     instead of queuing a second copy. The item is also queued under a
+//     client message id (`client_message_id`, or the key when the request
+//     names none), so a repeat whose earlier answer never recorded the item
+//     still finds it in the queue instead of queuing it again. Once the
+//     queued item is gone without having run (the person removed it), a
+//     repeat answers 409 `queued_removed`, never the stale item id. Without
+//     it a busy agent keeps the message as not run (`state:"not_run"`), as
+//     before.
 //
 // A request that fails after the chat exists answers with the chat id, so the
 // client keeps the text and files in the composer and retries with the same
@@ -84,6 +90,10 @@ func NewChatStartHandler(db *sql.DB, logger *slog.Logger, proxy *ProxyHandler, s
 
 var chatStartKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 
+// chatStartClientMessageIDPattern is send_message.client_message_id's rule
+// (ws.validClientMessageID), sized to chatqueue.MaxClientMessageIDBytes.
+var chatStartClientMessageIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
+
 const (
 	chatStartMaxBody     = 26 << 20 // one 25 MB attachment plus the form
 	chatStartMaxContent  = 256 << 10
@@ -118,8 +128,11 @@ type chatStartInput struct {
 	send    bool
 	// queueIfBusy: the client understands a queued answer (Chat v5).
 	queueIfBusy bool
-	metadata    map[string]any
-	files       []*multipart.FileHeader
+	// clientMessageID is the queue item's client message id: the request's
+	// client_message_id, or the key itself.
+	clientMessageID string
+	metadata        map[string]any
+	files           []*multipart.FileHeader
 }
 
 // Start handles POST /api/v1/agents/{agentId}/chats/start.
@@ -223,6 +236,15 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, out)
 			return
 		}
+		if queued, err := h.queuedItemExists(r.Context(), chatID, queuedItemID); err != nil {
+			replyInternalError(w, h.logger, "read queued first chat message", err)
+			return
+		} else if !queued {
+			// Removed from the queue before it ran: answering the old item
+			// would point the client at a message that no longer exists.
+			writeJSON(w, http.StatusConflict, map[string]any{"error": "The queued message was removed before it was sent.", "chat_id": chatID, "code": "queued_removed"})
+			return
+		}
 		out.State, out.ItemID, out.Replayed = "queued", queuedItemID, true
 		writeJSON(w, http.StatusAccepted, out)
 		return
@@ -262,6 +284,9 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		StreamReasoning:          true,
 		// Queue instead of refuse only for a client that reads "queued".
 		QueueIfBusy: in.queueIfBusy,
+		// A repeat of this request finds the item it queued, also when
+		// recording it against the key below failed.
+		ClientMessageID: in.clientMessageID,
 	}
 	// The run, and a message kept waiting for a model credential, are bound
 	// to the session that sent it, as on the socket: revoking the session
@@ -273,6 +298,8 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	switch {
 	case err == nil && res.Queued && res.QueuedItemID != "":
 		if rerr := h.recordQueued(r.Context(), workspaceID, user.ID, in.key, res.QueuedItemID); rerr != nil {
+			// Safe to answer queued: a repeat with this key sends the same
+			// client message id, and the queue answers the same item.
 			h.logger.Error("record queued first chat message", "error", rerr, "chat_id", chatID)
 		}
 		out.State, out.ItemID = "queued", res.QueuedItemID
@@ -351,6 +378,7 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 		in.content = r.FormValue("content")
 		in.send = r.FormValue("send") == "true" || r.FormValue("send") == "1"
 		in.queueIfBusy = r.FormValue("queue_if_busy") == "true" || r.FormValue("queue_if_busy") == "1"
+		in.clientMessageID = r.FormValue("client_message_id")
 		rawMeta = r.FormValue("metadata")
 		if r.MultipartForm != nil {
 			in.files = r.MultipartForm.File["file"]
@@ -361,6 +389,7 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 			Content         string          `json:"content"`
 			Send            bool            `json:"send"`
 			QueueIfBusy     bool            `json:"queue_if_busy"`
+			ClientMessageID string          `json:"client_message_id"`
 			Metadata        json.RawMessage `json:"metadata"`
 		}
 		if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -368,12 +397,19 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 			return in, false
 		}
 		in.key, in.content, in.send, in.queueIfBusy = body.ClientRequestID, body.Content, body.Send, body.QueueIfBusy
+		in.clientMessageID = body.ClientMessageID
 		if len(body.Metadata) > 0 && string(body.Metadata) != "null" {
 			rawMeta = string(body.Metadata)
 		}
 	}
 	if !chatStartKeyPattern.MatchString(in.key) {
 		replyError(w, http.StatusBadRequest, "client_request_id must be 8–128 letters, digits, - or _")
+		return in, false
+	}
+	if in.clientMessageID == "" {
+		in.clientMessageID = in.key
+	} else if !chatStartClientMessageIDPattern.MatchString(in.clientMessageID) {
+		replyError(w, http.StatusBadRequest, "client_message_id must be 1–128 letters, digits, . _ : or -")
 		return in, false
 	}
 	if len(in.content) > chatStartMaxContent {
@@ -484,6 +520,16 @@ func (h *ChatStartHandler) recordQueued(ctx context.Context, workspaceID, userID
 		`UPDATE chat_start_requests SET queued_item_id = ? WHERE workspace_id = ? AND user_id = ? AND client_request_id = ? AND message_id IS NULL AND queued_item_id IS NULL`,
 		itemID, workspaceID, userID, key)
 	return err
+}
+
+// queuedItemExists reports whether the chat's queue still holds itemID.
+func (h *ChatStartHandler) queuedItemExists(ctx context.Context, chatID, itemID string) (bool, error) {
+	var one int
+	err := h.db.QueryRowContext(ctx, `SELECT 1 FROM chat_queued_messages WHERE chat_id = ? AND id = ?`, chatID, itemID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
 }
 
 func (h *ChatStartHandler) savedFirstMessage(ctx context.Context, chatID string) (string, error) {

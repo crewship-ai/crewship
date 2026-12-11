@@ -203,6 +203,17 @@ func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bo
 	return it, false, err
 }
 
+// ByClientMessageID finds the chat's item that a sender queued under its own
+// message id. found is false when no such item is in the queue (never
+// queued, already saved as a transcript message, or removed). An id queued
+// by another sender is refused with ErrInvalid.
+func (s *Store) ByClientMessageID(ctx context.Context, chatID, userID, clientMessageID string) (it Item, found bool, err error) {
+	if chatID == "" || userID == "" || clientMessageID == "" || len(clientMessageID) > MaxClientMessageIDBytes {
+		return Item{}, false, ErrInvalid
+	}
+	return s.byClientMessageID(ctx, chatID, userID, clientMessageID)
+}
+
 // byClientMessageID finds the chat's item carrying a sender's message id.
 func (s *Store) byClientMessageID(ctx context.Context, chatID, userID, clientMessageID string) (Item, bool, error) {
 	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND client_message_id = ?`, chatID, clientMessageID))
