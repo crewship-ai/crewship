@@ -23,6 +23,10 @@ const jetbrainsMono = localFont({
     { path: "../public/fonts/jetbrains-mono/JetBrainsMono-SemiBold.woff2", weight: "600", style: "normal" },
   ],
   display: "swap",
+  // Not preloaded: no page draws with these files. --font-mono is computed on
+  // <html>, above the body class that sets --font-jetbrains, so it resolves to
+  // its own "JetBrains Mono" name and then the platform's mono face.
+  preload: false,
   variable: "--font-jetbrains",
 })
 

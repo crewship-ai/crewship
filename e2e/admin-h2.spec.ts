@@ -57,8 +57,8 @@ test.describe("Admin console", () => {
       for (const card of ["Platform", "Integrity", "License"]) await expect(region.getByRole("region", { name: card })).toBeVisible()
       // Overview is the wide dashboard: no section head of its own.
       await expect(region.locator("[data-slot=settings-page-head]")).toHaveCount(0)
-      // Cards in a 10 px radius, no shadow.
-      await expect(region.getByRole("region", { name: "Platform" })).toHaveCSS("border-top-left-radius", "10px")
+      // Cards in a 12 px radius: the 10 px card token × 1.2, the corner scale of Quartz, the default style.
+      await expect(region.getByRole("region", { name: "Platform" })).toHaveCSS("border-top-left-radius", "12px")
       // PAR-093: the figures load (no error card); PAR-094/095: one-line headers, compact rows.
       await expect(region.getByText("Couldn’t load the instance figures")).toHaveCount(0)
       for (const card of ["Platform", "Integrity", "License"]) {

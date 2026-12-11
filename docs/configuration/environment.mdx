@@ -55,7 +55,7 @@ administrators cannot change it from Admin or the API.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CREWSHIP_MOORING_ENABLED` | `false` | Opt in to the experimental Rust-backed human session HTTP/WS profile. Disabled registers neither session route. Startup requires Linux suspend-aware timing and verified embedded runtime assets; invalid enabled configuration fails closed. This flag does not grant Page access or qualify multiuser/agent acceptance. |
+| `CREWSHIP_MOORING_ENABLED` | `false` | Opt in to the experimental Rust-backed human session HTTP/WS profile. Disabled registers neither session route. Published releases do not include the runtime (checked in v0.1.0-rc.4 for Linux amd64), so a server from a release does not start with this on; leave it off unless you built the runtime yourself. Startup also requires Linux suspend-aware timing; invalid enabled configuration fails closed. This flag does not grant Page access or qualify multiuser/agent acceptance. |
 | `CREWSHIP_MOORING_DELIVERY_LEASE_MS` | `5000` | Delivery authorization lease in milliseconds. Zero selects the default; explicit nonzero values must be 1–5000. A grant is timed from sending its request, so a late reply cannot extend the horizon. This operator policy cannot grant participant authority. |
 
 See the [session transport contract](/specs/mooring-session-transport) for the

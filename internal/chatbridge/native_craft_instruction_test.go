@@ -184,6 +184,7 @@ func TestNativeCraftInstructionStaysOutOfLaterOrdinaryTurn(t *testing.T) {
 	if err := b.HandleChatMessage(context.Background(), "user-1", "chat-1", "What did I ask you?", func(ws.ChatEvent) {}); err != nil {
 		t.Fatal(err)
 	}
+	orch.StopAccepting() // the inventory may still be using the fixtures
 	if strings.Contains(agent.seen.String(), nativeInstruction) {
 		t.Error("a later ordinary turn received the instruction in its prompt")
 	}

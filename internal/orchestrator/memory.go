@@ -1,7 +1,6 @@
 package orchestrator
 
 import (
-	"bytes"
 	"context"
 	"fmt"
 	"io"
@@ -47,6 +46,9 @@ const (
 	// Second, a per-exec deadline would remove the bound that matters —
 	// twelve execs × 5 s is a 60 s prompt assembly. One deadline per tier
 	// is the budget that keeps the wake bounded.
+	//
+	// The batch (memory_batch.go) normally replaces these execs and has this
+	// deadline per exec. The tier deadlines apply to what it could not read.
 	//
 	// The failure mode is now honest rather than silent: when the deadline
 	// expires mid-scan the later reads come back empty, and the [MEMORY
@@ -117,6 +119,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 		charBudget = defaultMemoryContextChars
 	}
 	today := time.Now().UTC().Format("2006-01-02")
+	ctx = o.withMemoryBatch(ctx, req, today)
 
 	// --- Pins (cap at 10%) ---
 	// Operator-pinned journal entries — small, high-priority,
@@ -1222,6 +1225,10 @@ func (o *Orchestrator) execExitStatus(ctx context.Context, execID, what string) 
 	return nil
 }
 
+// memoryReadMax bounds one single read. The files belong to the agent, and the
+// server holds the result in memory.
+const memoryReadMax = 8 << 20
+
 // listContainerDir lists a directory inside the container with a SINGLE
 // Exec("ls", "-1", dir). This is the whole point of the #1628 scan: one
 // round trip tells us every day that has notes, where probing candidate
@@ -1232,6 +1239,13 @@ func (o *Orchestrator) execExitStatus(ctx context.Context, execID, what string) 
 // Entry names are returned raw; callers must validate them before using
 // them to build a path (see parseDailyLogName).
 func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir string) ([]string, error) {
+	if l, ok := memoryBatchFrom(ctx).dir(dir); ok {
+		if l.err != nil {
+			return nil, l.err
+		}
+		return parseListing(dir, l.out)
+	}
+	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
 		Cmd:         []string{"ls", "-1", dir},
@@ -1243,10 +1257,14 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 		return nil, fmt.Errorf("exec ls %s: %w", dir, err)
 	}
 	defer result.Reader.Close()
+	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
-	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, result.Reader); err != nil {
+	out, err := io.ReadAll(io.LimitReader(result.Reader, memoryReadMax+1))
+	if err != nil {
 		return nil, fmt.Errorf("read listing %s: %w", dir, err)
+	}
+	if len(out) > memoryReadMax {
+		return nil, fmt.Errorf("list %s: longer than %d bytes", dir, memoryReadMax)
 	}
 
 	// Status first, text second: whatever is on the stream is only a
@@ -1255,7 +1273,12 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 		return nil, err
 	}
 
-	out := strings.TrimSpace(buf.String())
+	return parseListing(dir, string(out))
+}
+
+// parseListing returns the entries of a successful ls -1.
+func parseListing(dir, out string) ([]string, error) {
+	out = strings.TrimSpace(out)
 	// An empty stream on a clean exit is ambiguous — an empty directory
 	// and a provider that dropped the output look identical — so it stays
 	// a failure and the caller falls back to the fixed pair. Claiming "this
@@ -1278,6 +1301,10 @@ func (o *Orchestrator) listContainerDir(ctx context.Context, containerID, dir st
 // Returns the file content as a string, or empty string + error if the file
 // doesn't exist or can't be read.
 func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, filePath string) (string, error) {
+	if raw, ok := memoryBatchFrom(ctx).file(filePath); ok {
+		return memoryFileContent(filePath, raw), nil
+	}
+	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
 		ContainerID: containerID,
 		Cmd:         []string{"cat", filePath},
@@ -1289,10 +1316,17 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 		return "", fmt.Errorf("exec cat %s: %w", filePath, err)
 	}
 	defer result.Reader.Close()
+	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
-	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, result.Reader); err != nil {
+	out, err := io.ReadAll(io.LimitReader(result.Reader, memoryReadMax+1))
+	if err != nil {
 		return "", fmt.Errorf("read %s: %w", filePath, err)
+	}
+	if len(out) > memoryReadMax {
+		// The prompt keeps the start of a file and far less than this. cat is
+		// still running, so it has no exit status to ask for.
+		o.logger.Warn("memory file is too large, reading only its start", "path", filePath, "limit_bytes", memoryReadMax)
+		return memoryFileContent(filePath, truncateUTF8(string(out), memoryReadMax)), nil
 	}
 
 	// Same merged-stream problem as the listing (#1637): a missing or
@@ -1312,15 +1346,20 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 		return "", nil
 	}
 
-	content := strings.TrimSpace(buf.String())
+	return memoryFileContent(filePath, string(out)), nil
+}
+
+// memoryFileContent is the part of a file that counts as memory.
+func memoryFileContent(filePath, raw string) string {
+	content := strings.TrimSpace(raw)
 
 	// Belt and braces for a provider that reports exit 0 on a failed cat:
 	// the literal GNU shape — "cat: <filePath>:" — still reads as missing.
 	// Anchoring on the full path keeps a legitimate memory file whose first
 	// line merely mentions "cat:" out of it.
 	if content == "" || strings.HasPrefix(content, "cat: "+filePath+":") {
-		return "", nil
+		return ""
 	}
 
-	return content, nil
+	return content
 }

@@ -573,7 +573,7 @@ func (r *Registry) Observer(entries []journal.Entry) {
 	for i := range entries {
 		e := entries[i]
 		rules := r.byEvent[eventKey{e.WorkspaceID, string(e.Type)}]
-		if len(rules) == 0 {
+		if len(rules) == 0 || settledAtBoot(e) {
 			continue
 		}
 		e = journal.PublicFolderMembership(e)
@@ -614,6 +614,16 @@ func (r *Registry) Observer(entries []journal.Entry) {
 		default:
 		}
 	}
+}
+
+// settledAtBoot reports a routine terminal that the boot reconcile wrote for a
+// run that ended in an earlier server lifetime (internal/pipeline
+// ReconcileJournalTerminals). It repairs /runs and is no new event: firing
+// automations on it would start runs for failures that may be months old on
+// the first boot after an upgrade.
+func settledAtBoot(e journal.Entry) bool {
+	settledBy, _ := e.Payload["settled_by"].(string)
+	return settledBy == "boot_reconcile"
 }
 
 // debounceKey is the coalescing identity: one automation, one SUBJECT.

@@ -69,9 +69,9 @@ func agentRunBlock(r *http.Request, db *sql.DB, workspaceID, agentID string) (st
 	}
 	// ReadOnly matters: the database runs with _txlock=immediate, so a
 	// default BeginTx takes the database-wide write lock. The chat list asks
-	// this once per agent, and the page asks for every agent at once: with
-	// the write lock those reads queued behind each other and behind any
-	// writer (busy-wait included).
+	// this once per agent with a running chat, and the page asks for every
+	// agent at once: with the write lock those reads queued behind each other
+	// and behind any writer (busy-wait included).
 	tx, err := db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
 	if err != nil {
 		return "", err
@@ -92,12 +92,27 @@ func agentRunBlock(r *http.Request, db *sql.DB, workspaceID, agentID string) (st
 // holdChatStates marks the sessions whose run cannot go on: a session the
 // list would call running while the agent cannot run, and a session whose
 // message waits for a model credential (B9). Neither is running.
+//
+// The agent's run block only changes a running session, so it is read only
+// when the page has one: it resolves the credentials and the budgets, and the
+// chat page reloads the list of every agent several times per chat turn.
 func (h *AgentHandler) holdChatStates(r *http.Request, workspaceID, agentID string, chatIDs []string, states map[string]*chatLiveState) error {
-	block, err := agentRunBlock(r, h.db, workspaceID, agentID)
-	if err != nil {
-		// Advisory: the list still answers, with the run states as read.
-		h.logger.Warn("chat list: cannot tell whether the agent can run", "agent_id", agentID, "error", err)
-		block = ""
+	anyRunning := false
+	for _, id := range chatIDs {
+		if s := states[id]; s != nil && s.Running {
+			anyRunning = true
+			break
+		}
+	}
+	block := ""
+	if anyRunning {
+		var err error
+		block, err = agentRunBlock(r, h.db, workspaceID, agentID)
+		if err != nil {
+			// Advisory: the list still answers, with the run states as read.
+			h.logger.Warn("chat list: cannot tell whether the agent can run", "agent_id", agentID, "error", err)
+			block = ""
+		}
 	}
 	in := strings.TrimSuffix(strings.Repeat("?,", len(chatIDs)), ",")
 	args := make([]any, 0, len(chatIDs))

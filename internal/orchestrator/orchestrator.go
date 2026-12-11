@@ -60,6 +60,12 @@ type AgentRunRequest struct {
 	// fresh bounded context; this does not authorize or report cancellation.
 	ObservedTerminalAfterStop func()
 
+	// InventoryAfter moves the post-run package inventory out of RunAgent: it
+	// starts once the channel is closed, so a caller that still has to save the
+	// agent's reply never waits for it. The caller must close the channel on
+	// every path. Nil takes the inventory before RunAgent returns.
+	InventoryAfter <-chan struct{}
+
 	// OnContextReport receives what the composed context contains (history,
 	// summarised older messages, token estimates) once the prompt is
 	// assembled and before the CLI starts. Chat runs forward it to the
@@ -173,7 +179,16 @@ type AgentRunRequest struct {
 	// sidecarActive is set by ensureSidecar after the instance-level switch and
 	// peer-reuse decision have been applied. Adapter command builders use it to
 	// emit provider-specific routing only when the loopback proxy really exists.
-	sidecarActive   bool
+	sidecarActive bool
+	// sidecarHealthy is set by ensureSidecar once THIS run has confirmed a
+	// healthy crew sidecar: settleSidecar returned nil, or the Bedrock peer
+	// branch's checkSidecar passed. The MCP writers then advertise the memory
+	// tools on that answer instead of probing /health again (one exec plus a
+	// forced preflight flush). A Bedrock peer query is a SkipSidecar worker
+	// too, and sets it through that check. Every other (non-Bedrock)
+	// SkipSidecar worker, and a run with the sidecar switched off, never sets
+	// it and keeps the live probe, because its run confirmed nothing.
+	sidecarHealthy  bool
 	ApprovalMode    string // "none" | "async" | "sync" — drives Harbor Master gate in RunAgent
 	SkipConvHistory bool   // When true, skip injecting conversation history (used by assignment sub-agents)
 	// SuppressSessionStream opts this run OUT of the automatic publication of
@@ -798,6 +813,25 @@ type Orchestrator struct {
 	// duplicate journal entry. Different containers don't contend.
 	snapshotInFlightMu sync.Mutex
 	snapshotInFlight   map[string]*sync.Mutex
+
+	// containerRuns tracks the agent runs per container (container ID to
+	// *containerRuns). An inventory uses it to tell whether the state it read
+	// can only be the work of the run it follows.
+	containerRuns sync.Map
+
+	// missedInventories holds the containers (by ID) where a run ended without
+	// a completed inventory. The next one may find that run's packages, so it
+	// names no run.
+	missedInventories sync.Map
+
+	// Inventories that run after RunAgent returned (deferContainerSnapshot).
+	// StopAccepting cancels snapshotCtx and waits for them.
+	snapshotCtx    context.Context
+	snapshotCancel context.CancelFunc
+	snapshotWg     sync.WaitGroup
+	// deferredInventories maps each of them to its crew, under
+	// snapshotInFlightMu. See YieldCrewInventories.
+	deferredInventories map[*deferredInventory]string
 
 	// journal is the Crew Journal emitter. Nil-safe: SetJournal replaces it
 	// with a no-op. Used by Crow's Nest emit points (exec.command,
@@ -1560,7 +1594,11 @@ func New(
 			"default", defaultRunSemCap,
 			"warn_threshold", runSemCapWarnThreshold)
 	}
-	return &Orchestrator{
+	snapshotCtx, snapshotCancel := context.WithCancel(context.Background())
+	orch := &Orchestrator{
+		snapshotCtx:          snapshotCtx,
+		deferredInventories:  make(map[*deferredInventory]string),
+		snapshotCancel:       snapshotCancel,
 		managedLaunchCrews:   managedLaunchPilots(),
 		container:            container,
 		state:                state,
@@ -1581,6 +1619,12 @@ func New(
 		detachedPollInterval: defaultDetachedPollInterval,
 		detached:             map[string]*detachedHold{},
 	}
+	if managed, ok := container.(interface {
+		SetOptionalRuntimeUseStopper(func(context.Context, string))
+	}); ok {
+		managed.SetOptionalRuntimeUseStopper(orch.YieldCrewInventories)
+	}
+	return orch
 }
 
 // Defaults for the detached-exec monitoring loop in RunAgent. The budget only

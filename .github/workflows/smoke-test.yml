@@ -35,7 +35,7 @@ env:
   # workflow_run triggered by a tag push, head_branch is the tag name. Empty on
   # pull_request events (those jobs don't use it — they build a snapshot).
   TAG: ${{ github.event.workflow_run.head_branch }}
-  GO_VERSION: "1.27.4"
+  GO_VERSION: "1.27.5"
 
 jobs:
   binary:
@@ -157,45 +157,65 @@ jobs:
           echo "packaging ok: crewship + crewship-sidecar (linux ELF) + entrypoint.sh + LICENSE/README/CHANGELOG"
 
       - name: Probe `crewship version`
-        # Assert non-zero exit AND that the printed version contains the tag —
         # `version` defaults to "dev" on un-ldflagged binaries, so a successful
-        # ldflag injection is the actual signal we care about here.
+        # ldflag injection is the actual signal we care about here. goreleaser
+        # injects the tag without its leading "v". The whole first line is
+        # compared, so rc.4 does not accept rc.40.
         run: |
           set -euo pipefail
           OUT=$(./crewship version)
           echo "$OUT"
-          if ! echo "$OUT" | grep -qF "${TAG}"; then
-            echo "::error::'crewship version' output did not contain tag ${TAG}"
-            echo "got: $OUT"
+          if [ "${OUT%%$'\n'*}" != "crewship ${TAG#v}" ]; then
+            echo "::error::'crewship version' did not print 'crewship ${TAG#v}' on its first line"
             exit 1
           fi
 
-      - name: Probe `crewship doctor --no-color`
-        # doctor exits 0 unless a FAIL check fires. WARN is acceptable for a
-        # fresh runner (no Docker, no data dir yet), so we deliberately don't
-        # parse the output — exit code is the contract.
+      - name: Probe `crewship doctor --format json`
+        # Proves doctor runs to the end on a fresh host and finds the bundled
+        # sidecar. Other checks are not asserted: no server is running yet, and
+        # the macOS runner has no container runtime, so the container runtime
+        # check FAILs and doctor exits 1 by design. Exit 1 is accepted with a
+        # complete report that names the FAIL; anything else fails the step.
         run: |
           set -euo pipefail
-          ./crewship doctor --no-color || {
-            echo "::error::crewship doctor exited non-zero"
+          rc=0
+          ./crewship doctor --format json > "$RUNNER_TEMP/doctor.json" || rc=$?
+          cat "$RUNNER_TEMP/doctor.json"
+          if [ "$rc" -ne 0 ] && [ "$rc" -ne 1 ]; then
+            echo "::error::crewship doctor did not run to the end (exit $rc)"
             exit 1
-          }
+          fi
+          # Exit 1 is also any other error, so it counts only with exactly one
+          # complete report whose FAILs it matches: 1 exactly when a check FAILs.
+          if ! jq -e -s --argjson rc "$rc" '
+              length == 1 and (.[0]
+              | (.checks | type == "array" and length > 0)
+              and all(.checks[]; (.name | type == "string" and length > 0)
+                                 and (.status | IN("PASS", "WARN", "FAIL", "INFO")))
+              and .failed == ([.checks[] | select(.status == "FAIL")] | length)
+              and (if $rc == 1 then .failed > 0 else .failed == 0 end))
+            ' "$RUNNER_TEMP/doctor.json" >/dev/null; then
+            echo "::error::crewship doctor exited $rc without a complete report that matches it"
+            exit 1
+          fi
+          if ! jq -e 'any(.checks[]; .name == "sidecar binary" and .status == "PASS")' "$RUNNER_TEMP/doctor.json" >/dev/null; then
+            echo "::error::crewship doctor did not find the bundled sidecar"
+            exit 1
+          fi
 
       - name: Probe `crewship --help`
         run: |
           set -euo pipefail
           OUT=$(./crewship --help)
-          if ! echo "$OUT" | grep -qF "Available Commands"; then
+          if ! grep -qF "Available Commands" <<< "$OUT"; then
             echo "::error::--help output missing 'Available Commands' section"
             exit 1
           fi
 
       - name: Probe `crewship start --no-docker` health endpoint
-        # We can't run `start` foreground and wait for a clean exit (it's a
-        # long-lived server) so we bound it with `timeout 10` and probe the
-        # health endpoint from a parallel shell. The `|| true` after timeout
-        # absorbs the SIGTERM exit code; the success signal is the curl
-        # returning HTTP 200 inside the polling loop.
+        # `start` is a long-lived server, so it runs in the background and the
+        # trap stops it. The success signal is the curl returning HTTP 200
+        # inside the polling loop.
         #
         # Port 9090 avoids the default 8080 which CI runners often have
         # something else listening on. Set via CREWSHIP_PORT — `crewship
@@ -220,7 +240,7 @@ jobs:
           set -euo pipefail
           # Boot the server in the background. --no-docker keeps it SQLite-only,
           # which is what we want for a "did the binary even launch" smoke.
-          (./crewship start --no-docker >/tmp/crewship-start.log 2>&1 || true) &
+          ./crewship start --no-docker >/tmp/crewship-start.log 2>&1 &
           SERVER_PID=$!
           trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 
@@ -309,6 +329,10 @@ jobs:
             image: fedora:41
     container:
       image: ${{ matrix.image }}
+    # A container job defaults to sh, which is dash on Debian: no pipefail.
+    defaults:
+      run:
+        shell: bash
     steps:
       - name: Download package for tag
         run: |
@@ -359,7 +383,16 @@ jobs:
             echo "::error::/usr/bin/crewship-sidecar is not a Linux ELF (magic: ${MAGIC}) (#953)"
             exit 1
           fi
-          crewship version
+
+      - name: Check the installed version
+        run: |
+          set -euo pipefail
+          OUT=$(crewship version)
+          echo "$OUT"
+          if [ "${OUT%%$'\n'*}" != "crewship ${TAG#v}" ]; then
+            echo "::error::'crewship version' did not print 'crewship ${TAG#v}' on its first line"
+            exit 1
+          fi
 
       - name: Verify package signature
         # GPG_SIGNING_KEY is provisioned on this repo (deb/rpm signing has
@@ -391,9 +424,8 @@ jobs:
             echo "::error::could not fetch packaging/crewship-packages.pub at tag ${TAG}"; exit 1
           fi
           if [ "${{ matrix.pkg }}" = "deb" ]; then
-            # Guarded installs/extraction: this step runs without `set -e`,
-            # and a missing ar/gpg would otherwise make a SIGNED deb look
-            # unsigned (no _gpgorigin extracted) and silently soft-skip.
+            # Guarded installs/extraction: without them a missing ar/gpg would
+            # be reported as an unsigned or badly signed package.
             if ! apt-get install -y --no-install-recommends binutils gnupg >/dev/null; then
               echo "::error::failed to install binutils/gnupg for deb verification"; exit 1
             fi
@@ -419,9 +451,9 @@ jobs:
             rpm --dbpath "$RPMDB" --import /pkg/crewship-packages.pub
             OUT=$(rpm --dbpath "$RPMDB" -K "$PKG" 2>&1 || true)
             echo "$OUT"
-            if echo "$OUT" | grep -qi "NOT OK"; then
+            if grep -qi "NOT OK" <<< "$OUT"; then
               echo "::error::rpm signature check failed"; exit 1
-            elif echo "$OUT" | grep -qi "signatures OK"; then
+            elif grep -qi "signatures OK" <<< "$OUT"; then
               echo "rpm signature OK"
             else
               echo "::error::rpm is UNSIGNED (digests only) — release packages must be GPG-signed (#932)"; exit 1
@@ -438,11 +470,10 @@ jobs:
           ENCRYPTION_KEY: "11111111111111111111111111111111111111111111111111111111cafebabe"
           CREWSHIP_PORT: "9090"
           CREWSHIP_DATA_DIR: "/tmp/crewship-data"
-        shell: bash
         run: |
           set -euo pipefail
           mkdir -p /tmp/crewship-data
-          (crewship start --no-docker >/tmp/crewship-start.log 2>&1 || true) &
+          crewship start --no-docker >/tmp/crewship-start.log 2>&1 &
           SERVER_PID=$!
           trap 'kill $SERVER_PID 2>/dev/null || true' EXIT
 

@@ -25,7 +25,9 @@ import (
 	"fmt"
 	"io"
 	"sort"
+	"strconv"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -120,7 +122,7 @@ func writeList(w io.Writer, label string, pkgs []Package) {
 func captureAPT(ctx context.Context, c provider.ContainerProvider, containerID string) ([]Package, error) {
 	out, err := exec(ctx, c, containerID,
 		"sh", "-c",
-		"command -v dpkg-query >/dev/null 2>&1 && dpkg-query -W -f='${Package}\t${Version}\n' 2>/dev/null || true")
+		boundedProbe+"command -v dpkg-query >/dev/null 2>&1 && $bounded dpkg-query -W -f='${Package}\t${Version}\n' 2>/dev/null || true")
 	if err != nil {
 		return nil, err
 	}
@@ -150,7 +152,7 @@ func captureAPT(ctx context.Context, c provider.ContainerProvider, containerID s
 func capturePip(ctx context.Context, c provider.ContainerProvider, containerID string) ([]Package, error) {
 	out, err := exec(ctx, c, containerID,
 		"sh", "-c",
-		`if command -v pip >/dev/null 2>&1; then pip freeze 2>/dev/null; elif command -v pip3 >/dev/null 2>&1; then pip3 freeze 2>/dev/null; else true; fi`)
+		boundedProbe+`if command -v pip >/dev/null 2>&1; then $bounded pip freeze 2>/dev/null; elif command -v pip3 >/dev/null 2>&1; then $bounded pip3 freeze 2>/dev/null; else true; fi`)
 	if err != nil {
 		return nil, err
 	}
@@ -199,7 +201,7 @@ func capturePip(ctx context.Context, c provider.ContainerProvider, containerID s
 func captureNpm(ctx context.Context, c provider.ContainerProvider, containerID string) ([]Package, error) {
 	out, err := exec(ctx, c, containerID,
 		"sh", "-c",
-		`command -v npm >/dev/null 2>&1 && npm ls -g --depth=0 --json 2>/dev/null || true`)
+		boundedProbe+`command -v npm >/dev/null 2>&1 && $bounded npm ls -g --depth=0 --json 2>/dev/null || true`)
 	if err != nil {
 		return nil, err
 	}
@@ -238,21 +240,47 @@ func captureOS(ctx context.Context, c provider.ContainerProvider, containerID st
 	return strings.TrimSpace(out), nil
 }
 
+// boundedProbe sets $bounded to a prefix that kills a hung package manager
+// after $1 seconds, or to nothing in an image without a usable timeout(1).
+// Closing the stream ends only our side of a probe, not its process.
+const boundedProbe = `bounded=; timeout -s KILL 5 true >/dev/null 2>&1 && bounded="timeout -s KILL $1"; `
+
+// defaultProbeSeconds is the limit of a probe whose caller set no deadline.
+const defaultProbeSeconds = 30
+
+// probeSeconds is the limit passed to boundedProbe. It ends after the caller's
+// deadline, never before: the output of a killed package manager is incomplete
+// and must not be read as a result.
+func probeSeconds(ctx context.Context) string {
+	deadline, ok := ctx.Deadline()
+	if !ok {
+		return strconv.Itoa(defaultProbeSeconds)
+	}
+	return strconv.Itoa(max(0, int(time.Until(deadline)/time.Second)) + 2)
+}
+
 // exec runs cmd inside containerID and returns the combined stdout/
 // stderr as a string. Output is bounded to 1 MiB so a runaway probe
 // can't OOM the orchestrator.
 func exec(ctx context.Context, c provider.ContainerProvider, containerID string, cmd ...string) (string, error) {
 	res, err := c.Exec(ctx, provider.ExecConfig{
 		ContainerID: containerID,
-		Cmd:         cmd,
+		Cmd:         append(cmd, "crewship-inventory", probeSeconds(ctx)),
 	})
 	if err != nil {
 		return "", err
 	}
 	defer res.Reader.Close()
+	// An attached stream does not end with ctx; closing it is what makes the
+	// caller's deadline hold for a probe that never finishes.
+	defer context.AfterFunc(ctx, func() { _ = res.Reader.Close() })()
 	const cap = 1 << 20
 	var buf bytes.Buffer
-	if _, err := io.Copy(&buf, io.LimitReader(res.Reader, cap)); err != nil {
+	_, err = io.Copy(&buf, io.LimitReader(res.Reader, cap))
+	if ctx.Err() != nil {
+		return "", ctx.Err()
+	}
+	if err != nil {
 		return "", err
 	}
 	return buf.String(), nil

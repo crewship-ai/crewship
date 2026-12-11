@@ -306,8 +306,15 @@ func (e *Executor) resumeAdmissionFailed(runID, pipelineID string, err error) (*
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	const msg = "run cancelled while resuming"
-	if markErr := e.runStore.MarkTerminal(ctx, MarkTerminalInput{RunID: runID, Status: RunStatusCancelled, ErrorMessage: msg}); markErr != nil {
+	applied, markErr := e.runStore.markTerminal(ctx, MarkTerminalInput{RunID: runID, Status: RunStatusCancelled, ErrorMessage: msg})
+	if markErr != nil {
 		return nil, fmt.Errorf("executor: record cancelled resume: %w", markErr)
+	}
+	// runDSL never started, so no step-loop terminal was emitted for this
+	// lifetime; without one /runs keeps the run RUNNING. Only the write that
+	// moved the row journals it.
+	if applied {
+		e.runStore.emitSettledTerminal(ctx, runID, "resume_cancelled")
 	}
 	return &RunResult{RunID: runID, PipelineID: pipelineID, Status: "CANCELLED", ErrorMessage: msg}, nil
 }

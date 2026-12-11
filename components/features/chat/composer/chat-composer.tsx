@@ -698,8 +698,9 @@ export function ChatComposer({
   return (
     <EnsureChatSessionProvider ensureSession={ensureSessionForUpload ?? ensureSession}>
     {askSheet}
-    <div className="mx-auto w-full max-w-3xl p-3 md:px-6 shrink-0">
-      <AttachmentZone agentId={agentId} sessionId={sessionId} showChips={!sheetOwnsChips}>
+    {/* A short window draws the chips and the reason above the box, capped, so Send keeps its place at the end. */}
+    <div className="mx-auto flex w-full max-w-3xl shrink-0 flex-col p-3 md:px-6">
+      <AttachmentZone agentId={agentId} sessionId={sessionId} showChips={!sheetOwnsChips} chipListClassName="[@media(max-height:640px)]:order-first [@media(max-height:640px)]:max-h-[16dvh] [@media(max-height:640px)]:overflow-y-auto">
         <MentionAutocomplete
           text={input}
           textareaRef={mentionTextareaRef}
@@ -713,7 +714,7 @@ export function ChatComposer({
             onChange={(e) => updateInput(e.target.value)}
             placeholder={placeholder}
             data-chat-composer-input=""
-            className="min-h-[44px]"
+            className="min-h-[44px] [@media(max-height:640px)]:max-h-[18dvh]"
           />
           <PromptInputFooter className="justify-between p-2 gap-2">
             <div className="flex min-w-0 items-center gap-1">
@@ -725,8 +726,10 @@ export function ChatComposer({
         </PromptInput>
         {v5Tools}
       </AttachmentZone>
-      {blockReason}
-{refusalAlert}
+      <div className="[@media(max-height:640px)]:order-first [@media(max-height:640px)]:max-h-[20dvh] [@media(max-height:640px)]:overflow-y-auto">
+        {blockReason}
+        {refusalAlert}
+      </div>
     </div>
     </EnsureChatSessionProvider>
   )
