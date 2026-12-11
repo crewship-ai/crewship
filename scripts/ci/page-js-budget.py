@@ -25,9 +25,12 @@ class Scripts(HTMLParser):
     def __init__(self):
         super().__init__()
         self.paths = set()
+        self.base = False
 
     def handle_starttag(self, tag, attrs):
         attrs = dict(attrs)
+        if tag == 'base':
+            self.base = True
         if tag == 'script' and attrs.get('src') and 'nomodule' not in attrs:
             self.paths.add(attrs['src'])
 
@@ -39,9 +42,11 @@ def export_file(export, page, src):
     .. or a symlink), is not measured here, so the page is refused rather
     than counted with a size that is not its own.
     """
+    # Only a plain root-relative path is unambiguous: urlsplit is not a
+    # browser's URL parser, so //host, a backslash or a scheme is refused.
     url = urlsplit(src)
-    if url.scheme or url.netloc:
-        raise ValueError(f'{page} loads a script from another origin: {src}')
+    if not src.startswith('/') or src.startswith('//') or '\\' in src or url.scheme or url.netloc:
+        raise ValueError(f'{page} loads a script that is not a same-origin path: {src}')
     root = export.resolve()
     file = (root / unquote(url.path).lstrip('/')).resolve()
     if not file.is_relative_to(root):
@@ -56,6 +61,8 @@ def page_scripts(export, page):
     if '</html>' not in html[-200:]:
         raise ValueError(f'{page} is cut off: no closing </html>')
     parser.feed(html)
+    if parser.base:
+        raise ValueError(f'{page} sets <base>, so its script paths may load from another origin')
     if not parser.paths:
         raise ValueError(f'{page} names no scripts: not a page of the export')
     files = {export_file(export, page, src) for src in parser.paths}
