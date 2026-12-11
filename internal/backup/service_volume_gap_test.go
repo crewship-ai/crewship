@@ -74,32 +74,7 @@ func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 			for _, legacy := range []bool{false, true} {
 				path := res.Path
 				if legacy {
-					src, err := os.Open(path)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer src.Close()
-					m, payload, closeFn, err := ReadBundleStream(src)
-					if err != nil {
-						t.Fatal(err)
-					}
-					defer closeFn()
-					m.Contents.Incomplete = nil
-					path = filepath.Join(t.TempDir(), filepath.Base(path))
-					out, err := os.Create(path)
-					if err != nil {
-						t.Fatal(err)
-					}
-					data, err := io.ReadAll(payload)
-					if err != nil {
-						t.Fatal(err)
-					}
-					if err = WriteBundleStream(out, m, bytes.NewReader(data), int64(len(data))); err != nil {
-						t.Fatal(err)
-					}
-					if err = out.Close(); err != nil {
-						t.Fatal(err)
-					}
+					path = withoutRecordedGaps(t, path)
 				}
 				proof, err := CheckBundleContents(t.Context(), path, []age.Identity{key}, "")
 				if err != nil || !proof.OK {
@@ -111,6 +86,90 @@ func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 					t.Fatal(err)
 				}
 				check("recover", r.Incomplete)
+				if (r.Result == RestoreResultPartial) != (mode != "none") {
+					t.Errorf("mode %s legacy %v result %s gaps %+v", mode, legacy, r.Result, r.Incomplete)
+				}
+			}
+		})
+	}
+}
+
+// Simulate an older producer without changing the encrypted payload.
+func withoutRecordedGaps(t *testing.T, path string) string {
+	t.Helper()
+	src, err := os.Open(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer src.Close()
+	m, payload, closeFn, err := ReadBundleStream(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeFn()
+	m.Contents.Incomplete = nil
+	path = filepath.Join(t.TempDir(), filepath.Base(path))
+	out, err := os.Create(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	data, err := io.ReadAll(payload)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = WriteBundleStream(out, m, bytes.NewReader(data), int64(len(data))); err != nil {
+		t.Fatal(err)
+	}
+	if err = out.Close(); err != nil {
+		t.Fatal(err)
+	}
+	return path
+}
+
+func TestWorkspaceServiceVolumeGaps(t *testing.T) {
+	t.Setenv("ENCRYPTION_KEY", strings.Repeat("11", 32))
+	db := openMigratedDBCov(t)
+	ws, crew := seedCovWorkspace(t, db, "workspace-gap")
+	if _, err := db.Exec("UPDATE crews SET services_json=? WHERE id=?", `[{"name":"redis","image":"redis:7","volumes":[{"name":"cache","mount":"/data"}]}]`, crew); err != nil {
+		t.Fatal(err)
+	}
+	const pass = "synthetic test passphrase"
+	for _, scope := range []Scope{ScopeWorkspace, ScopeCrew} {
+		t.Run(string(scope), func(t *testing.T) {
+			b, err := CreateBackup(t.Context(), db, CreateOptions{Scope: scope, WorkspaceID: ws, CrewID: crew, Level: ScopeLevelQuick, Actor: covAdminActor(), OutputDir: t.TempDir(), Passphrase: pass})
+			if err != nil {
+				t.Fatal(err)
+			}
+			check := func(items []IncompleteItem) {
+				t.Helper()
+				count := 0
+				for _, g := range items {
+					if g.Kind == IncompleteServiceVolume && strings.Contains(g.Detail, "redis/cache") {
+						count++
+					}
+				}
+				if count != 1 {
+					t.Errorf("expected exactly one missing Redis volume, got %+v", items)
+				}
+			}
+			check(b.Manifest.Contents.Incomplete)
+			for _, path := range []string{b.Path, withoutRecordedGaps(t, b.Path)} {
+				proof, err := CheckBundleContents(t.Context(), path, nil, pass)
+				if err != nil || !proof.OK {
+					t.Fatalf("proof: %v %v", proof, err)
+				}
+				check(proof.Absent)
+				target := openMigratedDBCov(t)
+				for _, dry := range []bool{true, false} {
+					result, err := RestoreBackup(t.Context(), target, RestoreOptions{Path: path, Passphrase: pass, Actor: covAdminActor(), DryRun: dry})
+					if err != nil {
+						t.Fatal(err)
+					}
+					check(result.Incomplete)
+					if ClassifyRestore(result, nil) != RestoreResultPartial {
+						t.Error("restore reported complete")
+					}
+				}
 			}
 		})
 	}
