@@ -151,6 +151,20 @@ func authorityRefusal(err error) bool {
 	return errors.As(err, &status) && (status.Status == http.StatusNotFound || status.Status == http.StatusForbidden)
 }
 
+// resolverUnreachable reports whether a resolve failed because the host's
+// HTTP server could not be reached (connection refused while it is not
+// listening yet after a restart, a timeout), as opposed to the host
+// answering. http.Client reports every transport failure as *url.Error; a
+// non-200 answer is a ResolveStatusError instead.
+func resolverUnreachable(err error) bool {
+	var status *ResolveStatusError
+	if errors.As(err, &status) {
+		return false
+	}
+	var transport *url.Error
+	return errors.As(err, &transport)
+}
+
 // encodeAuthority stores a receipt with a row; "" when there is none.
 func encodeAuthority(r *chataudience.Receipt) string {
 	if r == nil {
@@ -566,9 +580,9 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 // uses it directly: it looks again itself when a wake arrives, and must not
 // wake itself into a loop while the agent stays busy for a reason the run
 // lock does not show. retryLater: the item went back to queued for a
-// delayed retry of its own (its author's run still holds the key, or a
-// network continuation's passing failure), so the waker must not claim it
-// again at once.
+// delayed retry of its own (its author's run still holds the key, the host's
+// resolver was unreachable, or a network continuation's passing failure), so
+// the waker must not claim it again at once.
 func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLater bool) {
 	b.broadcastQueue(item.ChatID)
 	authority := decodeAuthority(item.Authority)
@@ -621,6 +635,20 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 			}
 		}
 		return
+	}
+	if resolverUnreachable(err) {
+		// The host did not answer (its HTTP server is not listening yet
+		// after a restart): nothing was decided about the message, so it
+		// keeps its place instead of pausing the chat, and its chat is
+		// drained again shortly. The credential wait sweep's mailbox wake
+		// is the backstop.
+		if relErr := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); relErr != nil {
+			b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
+		}
+		b.logger.Info("queued message did not start: host unreachable; retrying", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+		b.broadcastQueue(item.ChatID)
+		time.AfterFunc(resolverRetryDelay, func() { b.drainQueue(item.ChatID) })
+		return "", true
 	}
 	if item.NetworkContinuation && b.retryNetworkContinuation(item, err) {
 		// Nobody is at the keyboard for a continuation: pausing the chat on a
@@ -698,6 +726,11 @@ func (b *Bridge) refuseQueuedItem(item chatqueue.Item, reason string, cause erro
 		go b.drainQueue(item.ChatID)
 	}
 }
+
+// resolverRetryDelay: how long a queued item that could not reach the host's
+// resolver (its HTTP server not listening yet after a restart) waits before
+// its chat's queue is drained again.
+var resolverRetryDelay = 5 * time.Second
 
 // errServerRunKeyHeld: the author's own socket run of the chat still holds
 // its cancel registration, so the server cannot run on their behalf yet.
