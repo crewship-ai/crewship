@@ -1,10 +1,15 @@
 package chatbridge
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
 	"log/slog"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"runtime"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -38,6 +43,13 @@ type dedupeFixture struct {
 func newDedupeFixture(t *testing.T) *dedupeFixture {
 	t.Helper()
 	d := testutil.MigratedDB(t)
+	seedDedupeDB(t, d)
+	dir := t.TempDir()
+	return &dedupeFixture{t: t, db: d, conv: conversation.NewStore(dir, slog.Default()), dir: dir}
+}
+
+func seedDedupeDB(t *testing.T, d *database.DB) {
+	t.Helper()
 	for _, statement := range []string{
 		`INSERT INTO users(id,email) VALUES ('user-1','u1@t.test'),('user-2','u2@t.test')`,
 		`INSERT INTO workspaces(id,name,slug) VALUES ('ws','Test','test')`,
@@ -49,8 +61,6 @@ func newDedupeFixture(t *testing.T) *dedupeFixture {
 			t.Fatalf("seed %s: %v", statement, err)
 		}
 	}
-	dir := t.TempDir()
-	return &dedupeFixture{t: t, db: d, conv: conversation.NewStore(dir, slog.Default()), dir: dir}
 }
 
 // bridge starts a bridge (a server process) on the fixture's data.
@@ -353,27 +363,31 @@ func TestSendDedupe_RefusalBeforeSaveFreesTheID(t *testing.T) {
 }
 
 func TestSendDedupe_RestartDuringDirectAppend(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("requires Unix signal exit status")
+	}
 	for _, saved := range []bool{false, true} {
 		t.Run(fmt.Sprintf("transcript_saved_%t", saved), func(t *testing.T) {
 			ctx := t.Context()
-			fixture := newDedupeFixture(t)
-			bridge, store := fixture.bridge(&failContainer{})
-			reservation, _, err := bridge.ReserveSend(ctx, "user-1", "chat-d1", "before-crash")
-			if err != nil || reservation == "" {
-				t.Fatalf("reserve: %q, %v", reservation, err)
+			dir := t.TempDir()
+			dbPath := filepath.Join(dir, "chat.sqlite")
+			db := testutil.MigratedDBAt(t, dbPath)
+			seedDedupeDB(t, db)
+
+			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSendDedupe_DirectAppendCrashChild$")
+			cmd.Env = append(os.Environ(), "CREWSHIP_TEST_DIRECT_APPEND_CRASH_DIR="+dir,
+				fmt.Sprintf("CREWSHIP_TEST_DIRECT_APPEND_CRASH_SAVED=%t", saved))
+			output, err := cmd.CombinedOutput()
+			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != -1 ||
+				!bytes.Contains(output, []byte("reached direct append crash boundary")) {
+				t.Fatalf("child did not die at the write boundary: %v\n%s", err, output)
 			}
-			if err := store.PrepareDirectSend(ctx, reservation, "message-before-crash"); err != nil {
+			reopened, err := database.Open(dbPath)
+			if err != nil {
 				t.Fatal(err)
 			}
-			if saved {
-				err := fixture.conv.Append(ctx, "chat-d1", conversation.Message{
-					ID: "message-before-crash", Role: conversation.RoleUser, Content: "message", AuthorUserID: "user-1",
-				})
-				if err != nil {
-					t.Fatal(err)
-				}
-			}
-
+			defer reopened.Close()
+			fixture := &dedupeFixture{t: t, db: reopened, conv: conversation.NewStore(dir, slog.Default()), dir: dir}
 			container := &countingFailContainer{}
 			restarted, _ := fixture.bridge(container)
 			if err := restarted.RecoverQueueAfterRestart(ctx); err != nil {
@@ -404,5 +418,44 @@ func TestSendDedupe_RestartDuringDirectAppend(t *testing.T) {
 				t.Fatalf("started %d runtimes, want %d", got, wantStarts)
 			}
 		})
+	}
+}
+
+// TestSendDedupe_DirectAppendCrashChild stages the two real on-disk crash
+// boundaries without running shutdown hooks or closing the database.
+func TestSendDedupe_DirectAppendCrashChild(t *testing.T) {
+	dir := os.Getenv("CREWSHIP_TEST_DIRECT_APPEND_CRASH_DIR")
+	if dir == "" {
+		t.Skip("crash fixture subprocess only")
+	}
+	db, err := database.Open(filepath.Join(dir, "chat.sqlite"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	ctx := t.Context()
+	store := chatqueue.NewStore(db.DB)
+	reservation, _, err := store.ReserveSend(ctx, "chat-d1", "user-1", "before-crash")
+	if err != nil || reservation == "" {
+		t.Fatalf("reserve: %q, %v", reservation, err)
+	}
+	const messageID = "message-before-crash"
+	if err := store.PrepareDirectSend(ctx, reservation, messageID); err != nil {
+		t.Fatal(err)
+	}
+	if os.Getenv("CREWSHIP_TEST_DIRECT_APPEND_CRASH_SAVED") == "true" {
+		conv := conversation.NewStore(dir, slog.Default())
+		if err := conv.Append(ctx, "chat-d1", conversation.Message{
+			ID: messageID, Role: conversation.RoleUser, Content: "message", AuthorUserID: "user-1",
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	self, err := os.FindProcess(os.Getpid())
+	if err != nil {
+		t.Fatal(err)
+	}
+	fmt.Println("reached direct append crash boundary")
+	if err := self.Kill(); err != nil {
+		t.Fatal(err)
 	}
 }
