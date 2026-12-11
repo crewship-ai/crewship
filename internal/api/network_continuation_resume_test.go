@@ -130,6 +130,13 @@ func TestNetworkContinuationRevalidatesAfterDeferredBuild(t *testing.T) {
 			if _, err := queue.Get(ctx, chat, item.ID); !errors.Is(err, chatqueue.ErrNotFound) {
 				t.Fatalf("original queue row persisted: %v", err)
 			}
+			saved, err := transcript.ReadTranscriptForRecovery(ctx, chat)
+			if err != nil || len(saved) != 1 {
+				t.Fatalf("transcript before resume: %d messages, err=%v", len(saved), err)
+			}
+			if m := saved[0]; m.ID != conversation.NetworkContinuationMessageID(item.ID) || m.Role != conversation.RoleUser || m.AuthorUserID != user || m.Content != content {
+				t.Fatalf("unexpected continuation saved before resume: %+v", m)
+			}
 			if tt.revoke {
 				tx, err := h.db.BeginTx(ctx, nil)
 				if err != nil {

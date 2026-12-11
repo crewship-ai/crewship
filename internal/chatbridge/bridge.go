@@ -987,6 +987,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// message, whatever happens to its run afterwards.
 	sendAccepted := false
 	persistUserMsg := func() error {
+		if msgOpt.QueuedItemID != "" && !msgOpt.NetworkContinuation && b.queue == nil {
+			return errors.New("cannot persist a queued chat message without its queue store")
+		}
 		accepting := msgOpt.SendReservation != "" && !sendAccepted
 		if accepting {
 			if err := b.queue.PrepareDirectSend(ctx, msgOpt.SendReservation, triggerMessageID); err != nil {
@@ -1001,7 +1004,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			sendAccepted = true
 			b.settleSendWait(msgOpt.SendReservation)
 		}
-		if err == nil && msgOpt.QueuedItemID != "" {
+		if err == nil && msgOpt.NetworkContinuation {
+			// AppendNetworkContinuation consumed its claim in the transcript transaction.
+			b.broadcastQueue(chatID)
+		} else if err == nil && msgOpt.QueuedItemID != "" {
 			if err := b.dequeueSaved(chatID, msgOpt.QueuedItemID, triggerMessageID); err != nil {
 				return err
 			}
