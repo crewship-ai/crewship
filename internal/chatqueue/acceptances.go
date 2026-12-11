@@ -151,7 +151,7 @@ func (s *Store) ReserveSend(ctx context.Context, chatID, userID, clientMessageID
 }
 
 // AcceptReservedSend turns a pending reservation into the acceptance of a
-// send that runs at once, naming the human turn it is about to save.
+// send that runs at once, naming its saved human turn.
 // ErrReservationLost when the reservation is no longer pending.
 func (s *Store) AcceptReservedSend(ctx context.Context, reservation, messageID string) error {
 	if reservation == "" || messageID == "" {
@@ -201,6 +201,13 @@ func (s *Store) PreparedDirectSends(ctx context.Context) ([]Acceptance, error) {
 	return sends, rows.Err()
 }
 
+// DiscardPreparedDirectSend releases an unconfirmed send with no transcript.
+func (s *Store) DiscardPreparedDirectSend(ctx context.Context, send Acceptance) error {
+	_, err := s.db.ExecContext(ctx, `DELETE FROM chat_send_acceptances
+		WHERE reservation = ? AND state = 'pending' AND message_id = ?`, send.Reservation, send.MessageID)
+	return err
+}
+
 // UnacceptReservedSend returns an acceptance made by AcceptReservedSend to
 // pending, for a send whose human turn could not be saved after all. The
 // send's ReleaseSend then deletes it.
@@ -230,11 +237,9 @@ func (s *Store) ReleaseSend(ctx context.Context, reservation string) error {
 	return nil
 }
 
-// ReleasePendingSends deletes every pending reservation. Call once at boot:
-// no send that was being admitted survives a restart, and nothing of it was
-// saved or queued (that would have made it accepted).
+// ReleasePendingSends releases reservations that never started a transcript write.
 func (s *Store) ReleasePendingSends(ctx context.Context) error {
-	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_send_acceptances WHERE state = 'pending'`); err != nil {
+	if _, err := s.db.ExecContext(ctx, `DELETE FROM chat_send_acceptances WHERE state = 'pending' AND message_id IS NULL`); err != nil {
 		return fmt.Errorf("release pending sends: %w", err)
 	}
 	return nil

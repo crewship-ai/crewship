@@ -390,6 +390,12 @@ func TestSendDedupe_RestartDuringDirectAppend(t *testing.T) {
 			if len(ids) != 1 || duplicate.MessageID != ids[0] {
 				t.Fatalf("transcript turns %v, duplicate %+v", ids, duplicate)
 			}
+			if saved {
+				messages, err := fixture.conv.ReadTranscript(ctx, "chat-d1")
+				if err != nil || len(messages) != 2 || messages[1].ID != "notrun-"+ids[0] {
+					t.Fatalf("interrupted turn is not visible: %+v, %v", messages, err)
+				}
+			}
 			wantStarts := int32(1)
 			if saved {
 				wantStarts = 0

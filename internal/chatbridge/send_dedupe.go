@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatqueue"
+	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -64,6 +65,21 @@ func (b *Bridge) ReserveSend(ctx context.Context, userID, chatID, clientMessageI
 		// Pending for another send of this process (or released between
 		// the insert and the read): wait for it to settle, then look again.
 		wait := b.sendWait(existing.Reservation)
+		if wait == nil && existing.MessageID != "" {
+			// The sender may have confirmed and closed its wait after our
+			// first read. Reconcile only an unchanged pending reservation.
+			current, found, err := b.queue.AcceptedSend(ctx, chatID, userID, clientMessageID)
+			if err != nil {
+				return "", nil, err
+			}
+			if !found || current.State != chatqueue.AcceptancePending || current.Reservation != existing.Reservation {
+				continue
+			}
+			if err := b.reconcilePreparedDirectSend(ctx, current); err != nil {
+				return "", nil, err
+			}
+			continue
+		}
 		var poll *time.Timer
 		var polled <-chan time.Time
 		if wait == nil {
@@ -99,21 +115,41 @@ func (b *Bridge) ReleaseSend(reservation string) {
 }
 
 // acceptDirectSend records the acceptance of a send that runs at once,
-// before its human turn messageID is saved.
+// after its human turn messageID is saved.
 func (b *Bridge) acceptDirectSend(ctx context.Context, reservation, messageID string) error {
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
 	defer cancel()
 	return b.queue.AcceptReservedSend(ctx, reservation, messageID)
 }
 
-// unacceptDirectSend undoes acceptDirectSend when the turn was not saved,
-// so ReleaseSend frees the id for a retry.
-func (b *Bridge) unacceptDirectSend(reservation string) {
-	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
-	defer cancel()
-	if err := b.queue.UnacceptReservedSend(ctx, reservation); err != nil {
-		b.logger.Warn("send acceptance not undone", "error", err)
+// reconcilePreparedDirectSend runs only after the originating send stopped
+// writing, or before the server admits new requests during startup.
+func (b *Bridge) reconcilePreparedDirectSend(ctx context.Context, send chatqueue.Acceptance) error {
+	messages, err := b.convStore.ReadTranscript(ctx, send.ChatID)
+	if err != nil {
+		return err
 	}
+	var saved, reported bool
+	for _, message := range messages {
+		saved = saved || (message.ID == send.MessageID && message.Role == conversation.RoleUser)
+		reported = reported || message.ID == "notrun-"+send.MessageID
+	}
+	if saved {
+		if !reported {
+			if err := b.recordNotRun(ctx, send.ChatID, send.MessageID, "The message was saved, but execution was interrupted before it could start.", nil); err != nil {
+				return err
+			}
+		}
+		if err := b.convStore.SyncSession(ctx, send.ChatID); err != nil {
+			return err
+		}
+		err := b.acceptDirectSend(ctx, send.Reservation, send.MessageID)
+		if errors.Is(err, chatqueue.ErrReservationLost) {
+			return nil // A concurrent retry already settled the reservation.
+		}
+		return err
+	}
+	return b.queue.DiscardPreparedDirectSend(ctx, send)
 }
 
 // alreadyAccepted is the duplicate answer for an accepted record.
