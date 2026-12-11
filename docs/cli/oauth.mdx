@@ -256,10 +256,10 @@ crewship oauth exchange my-linear-cred --code <code> --state <state>
 | `--code` | `string` | The `?code=` from the redirect. **Required** — a missing code is exit `2`, with no round trip. |
 | `--state` | `string` | The state token from `authorize` or `connect`. Lets the server recover the stored PKCE verifier. Single use, valid for 15 minutes. |
 | `--code-verifier` | `string` | PKCE verifier, for a flow this CLI did not start and that has no server-side state row. With `--state`, it must equal the stored verifier. |
+| `--redirect-uri` | `string` | The redirect URI the code was issued for, when it differs from the stored one. |
 
 One of `--state` or `--code-verifier` is required; without either the command
 exits `2` before sending anything.
-| `--redirect-uri` | `string` | The redirect URI the code was issued for, when it differs from the stored one. |
 
 ---
 

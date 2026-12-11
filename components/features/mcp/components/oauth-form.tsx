@@ -479,20 +479,36 @@ function ScopedOAuthForm({
     if (!active.current || exchanging.current || !manualCode.trim() || !pendingCredId) return
     const request = flow.current
     const isCurrent = () => active.current && flow.current === request
-    exchanging.current = true
-    setAuthorizing(true)
 
-    // Extract code (and state, when present) from URL or raw code
+    // Extract code (and state, when present) from URL or raw code. The server
+    // uses a state up as soon as it sees it, so a pasted URL that belongs to
+    // another attempt must be refused here: sending its code with this
+    // attempt's state would burn the state and the attempt could not finish.
     let code = manualCode.trim()
     let pastedState: string | null = null
+    let url: URL | null = null
     try {
-      const url = new URL(code)
-      pastedState = url.searchParams.get("state")
-      code = url.searchParams.get("code") ?? code
+      url = new URL(code)
     } catch {
       // Not a URL, use as-is (raw code)
     }
+    if (url) {
+      const urlCode = url.searchParams.get("code")
+      if (!urlCode) {
+        toast.error("The pasted URL has no authorization code")
+        return
+      }
+      code = urlCode
+      pastedState = url.searchParams.get("state")
+      if (pastedState && pendingState && pastedState !== pendingState) {
+        toast.error("This URL belongs to a different sign-in attempt. Paste the URL from the latest attempt.")
+        return
+      }
+    }
     const state = pendingState || pastedState || ""
+
+    exchanging.current = true
+    setAuthorizing(true)
 
     try {
       const res = await apiFetch(`/api/v1/oauth/exchange?workspace_id=${encodeURIComponent(workspaceId)}`, {

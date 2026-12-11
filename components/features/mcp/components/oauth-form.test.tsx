@@ -62,7 +62,7 @@ it.each(["detail","fallback","malformed","network"])("reports credential creatio
  if(outcome==="network")state.fetch.mockRejectedValueOnce(new Error("offline")); else state.fetch.mockResolvedValueOnce(outcome==="malformed"?new Response("broken",{status:500}):reply({error:outcome==="detail"?"Denied":{}},400))
  fireEvent.click(screen.getByRole("button",{name:"Authorize"})); await flush(); expect(state.error).toHaveBeenCalledWith(outcome==="detail"?"Denied":outcome==="network"?"Network error during OAuth setup":"Failed to create OAuth credential", { duration: Infinity }); expect(window.open).not.toHaveBeenCalled(); expect(screen.getByRole("button",{name:"Authorize"})).toBeEnabled()
 })
-it.each(["raw-code","https://provider.invalid/callback?code=returned-code","https://provider.invalid/no-code"])("exchanges manual response %s and stops polling",async input=>{
+it.each(["raw-code","https://provider.invalid/callback?code=returned-code","https://provider.invalid/callback?code=returned-code&state=flow-state"])("exchanges manual response %s and stops polling",async input=>{
  const p=props(); render(<OAuthForm {...p} />); await authorize(); fireEvent.change(screen.getByLabelText("Manual authorization code or redirect URL"),{target:{value:` ${input} `}}); state.fetch.mockResolvedValueOnce(reply({})); fireEvent.click(screen.getByRole("button",{name:"Submit"})); await flush()
  const call=state.fetch.mock.calls.find(([url])=>String(url).includes("/exchange"))!; expect(JSON.parse(call[1].body)).toEqual({credential_id:"credential",code:input.includes("?code=")?"returned-code":input,redirect_uri:"http://localhost:9999/callback",state:"flow-state"}); expect(p.onSelectCredential).toHaveBeenCalledOnce(); expect(vi.getTimerCount()).toBe(0)
 })
@@ -74,6 +74,12 @@ it.each(["detail","fallback","malformed","network"])("keeps manual response retr
 it("sends the flow's state with a manual code so the server can use the stored PKCE verifier",async()=>{
  vi.stubGlobal("location",new URL("http://192.168.1.10:3000")); render(<OAuthForm {...props()} />); await authorize(); fireEvent.change(screen.getByLabelText("Manual authorization code or redirect URL"),{target:{value:"pasted"}}); state.fetch.mockResolvedValueOnce(reply({})); fireEvent.click(screen.getByRole("button",{name:"Submit"})); await flush()
  const call=state.fetch.mock.calls.find(([url])=>String(url).includes("/exchange"))!; expect(JSON.parse(call[1].body)).toMatchObject({credential_id:"credential",code:"pasted",state:"flow-state"})
+})
+it.each([["https://provider.invalid/no-code","The pasted URL has no authorization code"],["https://provider.invalid/callback?code=old-code&state=older-attempt","This URL belongs to a different sign-in attempt. Paste the URL from the latest attempt."]])("refuses manual URL %s locally and keeps the attempt usable",async(input,message)=>{
+ const p=props(); render(<OAuthForm {...p} />); await authorize(); const field=screen.getByLabelText("Manual authorization code or redirect URL"); fireEvent.change(field,{target:{value:input}}); fireEvent.click(screen.getByRole("button",{name:"Submit"})); await flush()
+ expect(state.error).toHaveBeenCalledWith(message, { duration: Infinity }); expect(state.fetch.mock.calls.some(([url])=>String(url).includes("/exchange"))).toBe(false)
+ fireEvent.change(field,{target:{value:"https://provider.invalid/callback?code=good-code&state=flow-state"}}); state.fetch.mockResolvedValueOnce(reply({})); fireEvent.click(screen.getByRole("button",{name:"Submit"})); await flush()
+ const call=state.fetch.mock.calls.find(([url])=>String(url).includes("/exchange"))!; expect(JSON.parse(call[1].body)).toMatchObject({code:"good-code",state:"flow-state"}); expect(p.onSelectCredential).toHaveBeenCalledOnce()
 })
 it("ignores a delayed manual response after workspace change",async()=>{
  const p=props(); const view=render(<OAuthForm {...p} />); await authorize(); fireEvent.change(screen.getByLabelText("Manual authorization code or redirect URL"),{target:{value:"code"}}); const pending=deferred(); state.fetch.mockReturnValueOnce(pending.promise); fireEvent.click(screen.getByRole("button",{name:"Submit"})); view.rerender(<OAuthForm {...p} workspaceId="next" />); await act(async()=>pending.resolve(reply({}))); expect(p.onSelectCredential).not.toHaveBeenCalled(); expect(state.success).not.toHaveBeenCalled()
