@@ -7,6 +7,7 @@ import (
 	"context"
 	"database/sql/driver"
 	"errors"
+	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
@@ -252,5 +253,95 @@ func TestQueuedAppendSyncFailureCannotReplay(t *testing.T) {
 	turns := userTurnIDs(f.conv, it.ChatID)
 	if len(turns) != 1 || turns[0] != queuedMessageID(it.ID) || ctr.starts.Load() != 0 {
 		t.Fatalf("turns %v starts %d", turns, ctr.starts.Load())
+	}
+}
+
+func TestQueuedRestartPreservesTornTranscript(t *testing.T) {
+	for _, lost := range []int{1, 8} {
+		t.Run(fmt.Sprintf("missing_%d_bytes", lost), func(t *testing.T) {
+			ctx := t.Context()
+			f := newDedupeFixture(t)
+			ctr := &countingFailContainer{}
+			_, s := f.bridge(ctr)
+			ids := map[string]string{}
+			for _, chat := range []string{"chat-d1", "chat-d2"} {
+				it, _, err := s.EnqueueItem(ctx, chatqueue.NewItem{ChatID: chat, UserID: "user-1", Content: "message", ClientMessageID: "retry"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if _, ok, err := s.ClaimNext(ctx, chat); err != nil || !ok {
+					t.Fatalf("claim %v %v", ok, err)
+				}
+				ids[chat] = it.ID
+				if err := f.conv.Append(ctx, chat, conversation.Message{ID: queuedMessageID(it.ID), Role: conversation.RoleUser, AuthorUserID: "user-1", Content: "message"}); err != nil {
+					t.Fatal(err)
+				}
+				if err := f.conv.SyncSession(ctx, chat); err != nil {
+					t.Fatal(err)
+				}
+			}
+			const bad, good = "chat-d1", "chat-d2"
+			path := filepath.Join(f.dir, "conversations", bad+".jsonl")
+			original, err := os.ReadFile(path)
+			if err != nil {
+				t.Fatal(err)
+			}
+			damaged := original[:len(original)-lost]
+			if err := os.WriteFile(path, damaged, 0600); err != nil {
+				t.Fatal(err)
+			}
+			for i := range 2 {
+				f.conv = conversation.NewStore(f.dir, slog.Default())
+				restarted, _ := f.bridge(ctr)
+				if err := restarted.RecoverQueueAfterRestart(ctx); err == nil {
+					t.Errorf("restart %d accepted incomplete history", i)
+				}
+				if err := f.conv.Append(ctx, bad, conversation.Message{ID: "later", Role: conversation.RoleUser, Content: "later"}); err == nil {
+					t.Errorf("restart %d appended after an unterminated record", i)
+				}
+				raw, err := os.ReadFile(path)
+				if err != nil || !bytes.Equal(raw, damaged) {
+					t.Fatalf("restart %d damaged bytes changed: %q, %v", i, raw, err)
+				}
+				q, err := s.Get(ctx, bad, ids[bad])
+				if err != nil || q.State != chatqueue.StateStarting {
+					t.Fatalf("uncertain item %+v %v", q, err)
+				}
+				if _, ok, err := s.ClaimNext(ctx, bad); err != nil || ok {
+					t.Fatalf("automatic replay: %v %v", ok, err)
+				}
+				if _, err := s.Promote(ctx, bad, ids[bad], "user-1"); !errors.Is(err, chatqueue.ErrNotFound) {
+					t.Fatalf("manual replay: %v", err)
+				}
+				a, found, err := s.AcceptedSend(ctx, bad, "user-1", "retry")
+				if err != nil || !found || a.MessageID != "" {
+					t.Fatalf("uncertain saved receipt: %+v %v", a, err)
+				}
+				if _, err := s.Get(ctx, good, ids[good]); !errors.Is(err, chatqueue.ErrNotFound) {
+					t.Fatalf("healthy chat blocked: %v", err)
+				}
+			}
+			if err := os.WriteFile(path, original, 0600); err != nil {
+				t.Fatal(err)
+			}
+			f.conv = conversation.NewStore(f.dir, slog.Default())
+			repaired, _ := f.bridge(ctr)
+			if err := repaired.RecoverQueueAfterRestart(ctx); err != nil {
+				t.Fatal(err)
+			}
+			for chat, id := range ids {
+				msgs, err := f.conv.ReadTranscript(ctx, chat)
+				if err != nil || len(msgs) != 2 || msgs[0].ID != queuedMessageID(id) || msgs[1].ID != "notrun-"+queuedMessageID(id) {
+					t.Fatalf("repaired %s: %+v %v", chat, msgs, err)
+				}
+				a, found, err := s.AcceptedSend(ctx, chat, "user-1", "retry")
+				if err != nil || !found || a.MessageID != msgs[0].ID {
+					t.Fatalf("repaired receipt: %+v %v", a, err)
+				}
+			}
+			if ctr.starts.Load() != 0 {
+				t.Fatal("unexpected runtime start")
+			}
+		})
 	}
 }
