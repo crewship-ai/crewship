@@ -629,8 +629,10 @@ func runCredentialRemovals(ctx context.Context, db *sql.DB, logger *slog.Logger,
 	if err != nil {
 		return report, fmt.Errorf("%w: read recorded removals: %v", errCredCleanupUnfinished, err)
 	}
-	if ctr == nil && len(recorded) != 0 {
-		return report, fmt.Errorf("%w: container provider unavailable", errCredCleanupUnfinished)
+	if ctr == nil {
+		// Container-free installations leave recorded work for the next start.
+		report.Deferred = len(recorded)
+		return report, nil
 	}
 	var wg sync.WaitGroup
 	var mu sync.Mutex
