@@ -74,3 +74,45 @@ func TestReplaceRefusesTargetRevocations(t *testing.T) {
 		})
 	}
 }
+
+func TestReplacePreservesTargetCredentialPolicy(t *testing.T) {
+	for _, tc := range []struct{ name, change string }{
+		{"revoked", "status='REVOKED'"},
+		{"restricted_hosts", `allowed_hosts='["one.example.test"]'`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			db := openMigratedDBCov(t)
+			ws, _ := seedCovWorkspace(t, db, "guard")
+			exec := func(q string) {
+				t.Helper()
+				if _, err := db.Exec(q); err != nil {
+					t.Fatal(err)
+				}
+			}
+			exec(`INSERT INTO credentials(id,workspace_id,name,encrypted_value,created_by,status,allowed_hosts) VALUES('cap','ws_cov_guard','fixture','fixture','u_cov_guard','ACTIVE','["one.example.test","two.example.test"]')`)
+			exec(`INSERT INTO agent_credentials(id,agent_id,credential_id,env_var_name) VALUES('grant','a_cov_guard','cap','FIXTURE')`)
+			dump, err := DumpWorkspace(ctx, db, ws)
+			if err != nil {
+				t.Fatal(err)
+			}
+			bundle := plaintextBundleFromDump(t, dump, AppliedMigrationVersions(ctx, db))
+			opts := RestoreOptions{Path: bundle, Actor: covAdminActor(), AllowPlaintextLegacy: true, Replace: true}
+			opts.DryRun = true
+			if _, err := RestoreBackup(ctx, db, opts); err != nil {
+				t.Fatalf("unchanged policy: %v", err)
+			}
+			exec("UPDATE credentials SET " + tc.change + " WHERE id='cap'")
+			exec("UPDATE workspaces SET name='keep target' WHERE id='ws_cov_guard'")
+			for _, dry := range []bool{true, false} {
+				opts.DryRun = dry
+				if _, err := RestoreBackup(ctx, db, opts); !errors.Is(err, ErrRevokedTargetReplacement) {
+					t.Errorf("dry=%v: got %v, want policy refusal", dry, err)
+				}
+				if countRows(t, db, "SELECT count(*) FROM credentials WHERE id='cap' AND "+tc.change) != 1 || countRows(t, db, "SELECT count(*) FROM workspaces WHERE name='keep target'") != 1 || countRows(t, db, "SELECT count(*) FROM agent_credentials WHERE id='grant'") != 1 {
+					t.Fatal("restore changed protected target")
+				}
+			}
+		})
+	}
+}

@@ -449,7 +449,7 @@ on:
 - **Recorded revocations.** A plain restore keeps existing target rows for
   revoked webhooks, credentials, invitations, public links, port exposures
   and trust grants. Replacement refuses before wiping revocation records.
-  The error names the affected table. A capability physically erased without
+  A credential marked `REVOKED` blocks replacement. For a credential with approved hosts, replacement requires the same credential and host set in the bundle. This check also runs during a dry run. The error names the affected table. A capability physically erased without
   a record may still be present in an older backup.
 - **Credential fields and delivery grants.** Removing an agent assignment,
   individual credential field, crew link or slot binding physically deletes

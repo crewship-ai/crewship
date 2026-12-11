@@ -103,7 +103,7 @@ func rejectMooringDeliveryTargetReplacement(ctx context.Context, target privateA
 
 // Preflight before service maintenance or file preparation. The writer transaction
 // repeats this check immediately before deleting rows to close admission races.
-func rejectPrivateArtifactWorkspaceReplacement(ctx context.Context, db *sql.DB, bundleID, bundleSlug string, discardWorkbooks bool) error {
+func rejectPrivateArtifactWorkspaceReplacement(ctx context.Context, db *sql.DB, bundleID, bundleSlug string, opts ReplaceOptions) error {
 	if bundleID == "" {
 		return fmt.Errorf("backup: --replace requires the bundle to carry a workspace row; this one does not")
 	}
@@ -123,10 +123,10 @@ func rejectPrivateArtifactWorkspaceReplacement(ctx context.Context, db *sql.DB, 
 	if err != nil {
 		return err
 	}
-	if err := rejectRevokedTargetReplacement(ctx, tx, scoped, ids); err != nil {
+	if err := rejectRevokedTargetReplacement(ctx, tx, scoped, ids, opts.credentialHosts); err != nil {
 		return err
 	}
-	if discardWorkbooks {
+	if opts.DiscardWorkbooks {
 		return nil
 	}
 	workbooks, err := targetWorkbookPages(ctx, tx, ids)

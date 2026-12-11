@@ -581,8 +581,14 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 
 	// Reject replacement before dry-run success or any service/file effects.
 	// ReplaceWorkspaceContents repeats this under its deleting transaction.
+	replaceOpts := ReplaceOptions{DiscardWorkbooks: opts.DiscardWorkbooks}
 	if opts.Replace && !opts.FilesOnly && extracted.DBDump != nil {
-		if err := rejectPrivateArtifactWorkspaceReplacement(ctx, db, firstWorkspaceID(extracted.DBDump), firstWorkspaceSlug(extracted.DBDump), opts.DiscardWorkbooks); err != nil {
+		replaceOpts.credentialHosts = make(map[string]string)
+		for _, row := range extracted.DBDump.Tables["credentials"] {
+			raw, _ := normalizeRestoredAllowedHosts(row["allowed_hosts"]).(string)
+			replaceOpts.credentialHosts[rowString(row, "id")] = raw
+		}
+		if err := rejectPrivateArtifactWorkspaceReplacement(ctx, db, firstWorkspaceID(extracted.DBDump), firstWorkspaceSlug(extracted.DBDump), replaceOpts); err != nil {
 			return nil, err
 		}
 	}
@@ -1404,7 +1410,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 				return nil, fmt.Errorf("backup: --replace requires the bundle to carry a workspace row; this one does not")
 			}
 			preInsertSteps = append(preInsertSteps, func(ctx context.Context, tx *sql.Tx) error {
-				deleted, err := ReplaceWorkspaceContentsWithOptions(ctx, tx, bundleID, bundleSlug, ReplaceOptions{DiscardWorkbooks: opts.DiscardWorkbooks})
+				deleted, err := ReplaceWorkspaceContentsWithOptions(ctx, tx, bundleID, bundleSlug, replaceOpts)
 				if err != nil {
 					return err
 				}

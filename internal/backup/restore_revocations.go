@@ -5,7 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/credhostgate"
 )
 
 // revocationTombstoneTables are the tables whose deleted row is a revocation:
@@ -38,7 +41,7 @@ var ErrRevokedTargetReplacement = errors.New("backup: --replace would erase targ
 
 // Check the same scoped rows the wipe can delete, including records absent
 // from this particular bundle. Losing those would make a later restore unsafe.
-func rejectRevokedTargetReplacement(ctx context.Context, tx *sql.Tx, scoped []ScopedTable, ids []string) error {
+func rejectRevokedTargetReplacement(ctx context.Context, tx *sql.Tx, scoped []ScopedTable, ids []string, incomingHosts map[string]string) error {
 	for _, table := range scoped {
 		if !revocationTombstoneTables[table.Name] {
 			continue
@@ -55,6 +58,16 @@ func rejectRevokedTargetReplacement(ctx context.Context, tx *sql.Tx, scoped []Sc
 			revoked = append(revoked, "revoked_at IS NOT NULL")
 		}
 		switch table.Name {
+		case "credentials":
+			if columns["status"] {
+				revoked = append(revoked, "status = 'REVOKED'")
+			}
+			if columns["allowed_hosts"] {
+				filter, args := table.WorkspaceScopeFilterIDs(ids)
+				if err := checkReplacementCredentialHosts(ctx, tx, filter, args, incomingHosts); err != nil {
+					return err
+				}
+			}
 		case "workspace_invitations":
 			revoked = append(revoked, "token GLOB 'revoked:*' OR accepted_at IS NOT NULL")
 		case "port_exposures":
@@ -74,6 +87,32 @@ func rejectRevokedTargetReplacement(ctx context.Context, tx *sql.Tx, scoped []Sc
 		}
 	}
 	return nil
+}
+
+// A replacement must retain the approved destinations of a host-bound
+// credential, including one absent from the incoming dump. An unreadable
+// target policy withholds delivery and must also survive replacement.
+func checkReplacementCredentialHosts(ctx context.Context, tx *sql.Tx, scope string, args []any, incoming map[string]string) error {
+	rows, err := tx.QueryContext(ctx, "SELECT id, allowed_hosts FROM credentials WHERE allowed_hosts IS NOT NULL AND ("+scope+")", args...)
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+	for rows.Next() {
+		var id, raw string
+		if err := rows.Scan(&id, &raw); err != nil {
+			return err
+		}
+		target, bound, readable := credhostgate.Bound(raw)
+		if !bound {
+			continue
+		}
+		source, sourceBound, sourceReadable := credhostgate.Bound(incoming[id])
+		if !readable || !sourceBound || !sourceReadable || !slices.Equal(source, target) {
+			return fmt.Errorf("%w in credentials: approved hosts differ or cannot be verified; use a plain restore to retain the target policy", ErrRevokedTargetReplacement)
+		}
+	}
+	return rows.Err()
 }
 
 // countTargetTombstonesTx counts target rows of table that are soft-deleted

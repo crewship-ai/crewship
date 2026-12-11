@@ -61,6 +61,7 @@ type ReplaceOptions struct {
 	// DiscardWorkbooks permits destroying target workbook history that may be
 	// absent from the bundle. The zero value refuses (ErrWorkbookTargetReplacement).
 	DiscardWorkbooks bool
+	credentialHosts  map[string]string // approved hosts by incoming credential ID
 }
 
 // ReplaceWorkspaceContentsWithOptions is ReplaceWorkspaceContents with
@@ -104,7 +105,7 @@ func ReplaceWorkspaceContentsWithOptions(ctx context.Context, tx *sql.Tx, bundle
 	if err != nil {
 		return nil, err
 	}
-	if err := rejectRevokedTargetReplacement(ctx, tx, scoped, targetIDs); err != nil {
+	if err := rejectRevokedTargetReplacement(ctx, tx, scoped, targetIDs, opts.credentialHosts); err != nil {
 		return nil, err
 	}
 	include, _, err := CategoriseScopedTables(scoped, BackupTableIntent)
