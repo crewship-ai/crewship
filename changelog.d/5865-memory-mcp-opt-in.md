@@ -1,0 +1,1 @@
+- **Agents could see a memory server that failed to start, even with memory off.** Crewship now skips automatic memory tools and write reminders for agents with memory disabled. It also checks whether a shared sidecar reports a configured memory root before offering built-in tools to an enabled agent. Explicitly configured servers still take precedence.
