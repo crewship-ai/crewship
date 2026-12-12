@@ -198,3 +198,56 @@ func TestCursorAdapter_StillNoMCP_MemoryDeferred(t *testing.T) {
 		t.Fatal("Cursor adapter now advertises MCP — re-evaluate memory MCP wiring deferral and add a TestCursorAdapter_WriteMCPConfig_InjectsMemoryMCPServer test")
 	}
 }
+
+// A healthy sidecar can outlive the agent that started it. Run the preflight
+// for two different agents of the same crew, including a SkipSidecar worker.
+func TestMemoryMCP_AgentOptIn(t *testing.T) {
+	for _, adapter := range []string{"CODEX_CLI", "CLAUDE_CODE", "GEMINI_CLI", "OPENCODE", "FACTORY_DROID"} {
+		t.Run(adapter, func(t *testing.T) {
+			o, container, req := preflightFixture(t)
+			req.CLIAdapter = adapter
+			req.Credentials = nil
+			const custom = "https://memory.example.invalid/mcp"
+			for _, tc := range []struct {
+				name                      string
+				enabled, shared, override bool
+			}{
+				{"disabled", false, false, false},
+				{"enabled", true, false, false},
+				{"disabled on shared sidecar", false, true, false},
+				{"enabled on shared sidecar", true, true, false},
+				{"explicit while disabled", false, false, true},
+				{"explicit while enabled", true, false, true},
+			} {
+				t.Run(tc.name, func(t *testing.T) {
+					run := req
+					run.MemoryEnabled = tc.enabled
+					if tc.shared {
+						run.AgentID, run.AgentSlug = "agent-2", "peer"
+						run.SkipSidecar, run.sidecarHealthy, run.sidecarActive = true, false, false
+					}
+					if tc.override {
+						run.AgentMCPConfigJSON = `{"mcpServers":{"crewship-memory":{"type":"http","url":"` + custom + `"}}}`
+					}
+					before := len(container.snapshot())
+					if _, _, err := o.preparePreflightDirs(t.Context(), run, nil, true, false, "run-1"); err != nil {
+						t.Fatal(err)
+					}
+					config := container.snapshot()[before:]
+					if !mcpConfigMentions(config, "crewship-routines") {
+						t.Fatal("unrelated MCP server missing")
+					}
+					if got := mcpConfigMentions(config, MemoryMCPServerName); got != (tc.enabled || tc.override) {
+						t.Errorf("memory server present = %t", got)
+					}
+					if got := mcpConfigMentions(config, "/mcp/memory/"+run.AgentSlug); got != (tc.enabled && !tc.override) {
+						t.Errorf("automatic memory URL present = %t", got)
+					}
+					if got := mcpConfigMentions(config, custom); got != tc.override {
+						t.Errorf("explicit URL present = %t", got)
+					}
+				})
+			}
+		})
+	}
+}

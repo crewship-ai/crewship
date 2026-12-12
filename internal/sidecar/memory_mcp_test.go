@@ -2,7 +2,9 @@ package sidecar
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
@@ -10,7 +12,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/memory"
 )
 
@@ -582,6 +586,76 @@ func TestMemoryMCP_RequiredGuaranteedNeverWritesLocally(t *testing.T) {
 				return nil
 			}); err != nil {
 				t.Fatal(err)
+			}
+		})
+	}
+}
+
+// Health reflects the whole sidecar. A run with memory disabled supplies no
+// MemoryConfig, even though its sidecar can still serve other tools.
+func TestMemoryMCP_HealthySidecarInitialization(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		t.Run(fmt.Sprintf("enabled=%t", enabled), func(t *testing.T) {
+			key := internaltoken.DeriveAgentRunKey(runTestMaster, "ws-1", "crew-1")
+			cfg := ServerConfig{Addr: "127.0.0.1:0", Logger: runTestLogger(),
+				IPC:         &IPCConfig{AgentID: "agent-boot", AgentSlug: "boot", CrewID: "crew-1", WorkspaceID: "ws-1", AgentRunKey: key, RunID: "run-boot"},
+				CrewMembers: []CrewMember{{ID: "agent-peer", Slug: "peer"}},
+			}
+			if enabled {
+				root := t.TempDir()
+				cfg.Memory = &MemoryConfig{Enabled: true, AgentSlug: "boot", TrustedStorageRoot: root, BasePath: filepath.Join(root, "agents", "boot", ".memory")}
+			}
+			srv := NewServer(cfg)
+			ctx, cancel := context.WithCancel(t.Context())
+			done := make(chan error, 1)
+			go func() { done <- srv.Start(ctx) }()
+			select {
+			case err := <-done:
+				cancel()
+				t.Fatalf("sidecar start: %v", err)
+			case <-srv.Ready():
+			}
+			defer func() {
+				cancel()
+				if err := <-done; err != nil {
+					t.Error(err)
+				}
+			}()
+			base := "http://" + srv.httpServer.Addr
+			client := &http.Client{Timeout: 5 * time.Second}
+			health, err := client.Get(base + "/health")
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer health.Body.Close()
+			var status struct{ Status string }
+			if err := json.NewDecoder(health.Body).Decode(&status); err != nil || status.Status != "ok" {
+				t.Fatalf("health = %q, err=%v", status.Status, err)
+			}
+			for _, slug := range []string{"boot", "peer"} {
+				req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/mcp/memory/"+slug, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`))
+				if err != nil {
+					t.Fatal(err)
+				}
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer "+internaltoken.DeriveAgentRunToken(key, "ws-1", "agent-"+slug, "run-"+slug))
+				res, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				var rpc memoryMCPResponse
+				err = json.NewDecoder(res.Body).Decode(&rpc)
+				res.Body.Close()
+				if err != nil || res.StatusCode != http.StatusOK {
+					t.Fatalf("initialize %s: HTTP %d, err=%v", slug, res.StatusCode, err)
+				}
+				if enabled {
+					if rpc.Error != nil || !strings.Contains(string(rpc.Result), MemoryMCPServerName) {
+						t.Fatalf("initialize %s: %+v", slug, rpc.Error)
+					}
+				} else if rpc.Error == nil || rpc.Error.Code != -32602 {
+					t.Fatalf("initialize %s without a memory root: error=%+v", slug, rpc.Error)
+				}
 			}
 		})
 	}
