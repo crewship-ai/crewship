@@ -326,19 +326,40 @@ async function draw(page: Page, app: FileApp, second: boolean) {
   await page.keyboard.press("ControlOrMeta+s")
 }
 
+const cadLines = ["123,456,0,912,1690,0", "234,567,0,1023,1801,0"]
+
 function markers(app: FileApp, bytes: Buffer) {
   if (app === "cadcraft") {
-    const dxf = bytes.toString("ascii").replace(/\s+/g, " ")
-    return ["123.0 20 456.0 30 0.0 11 912.0 21 1690.0", "234.0 20 567.0 30 0.0 11 1023.0 21 1801.0"]
-      .filter(coords => dxf.includes("AcDbLine 10 " + coords + " 31 "))
+    // Keep every matching LINE, including duplicates. DXF stores pairs of group codes and values.
+    const lines = bytes.toString("ascii").trim().split(/\r?\n/).map(line => line.trim())
+    const matches: string[] = []
+    let line: Map<string, number> | undefined
+    for (let i = 0; i < lines.length; i += 2) {
+      const code = lines[i], value = lines[i + 1]
+      if (code === "0") {
+        if (line) {
+          const coords = ["10", "20", "30", "11", "21", "31"].map(key => line?.get(key)).join(",")
+          if (cadLines.includes(coords)) matches.push(coords)
+        }
+        line = value === "LINE" ? new Map() : undefined
+      } else if (line) line.set(code, Number(value))
+    }
+    expect(new Set(matches).size, "each drawn CAD line must be unique").toBe(matches.length)
+    return matches.map(id => ({ id }))
   }
   const doc = JSON.parse(Buffer.from(unzipSync(bytes)["document.json"]).toString("utf8"))
-  const nodes = Object.values<{ id: number; type: string; width: number; height: number }>(doc.nodes)
+  const nodes = Object.values<{
+    id: number; type: string; width: number; height: number; parent: number; transform: number[]; corners?: unknown
+  }>(doc.nodes)
   expect(nodes.every(node => Number.isSafeInteger(node.id)), "FigCraft node IDs must be integers").toBe(true)
   expect(new Set(nodes.map(node => node.id)).size, "FigCraft node IDs must be unique").toBe(nodes.length)
   const rectangles = nodes.filter(node => node.type === "rectangle")
   expect(rectangles.every(node => node.width > 0 && node.height > 0), "FigCraft rectangles must have area").toBe(true)
-  return rectangles.map(node => String(node.id))
+  return rectangles.map(({ id, parent, width, height, transform, corners }) => {
+    expect(transform).toHaveLength(6)
+    expect(transform.every(Number.isFinite)).toBe(true)
+    return { id: String(id), parent, width, height, transform, corners }
+  })
 }
 
 for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-and-vectors.figcraft"]] as const) {
@@ -360,14 +381,14 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
           await expect(status).toHaveText(/^Editing/, { timeout: CONNECT_MS })
           await draw(page, app, second)
           await expect(status).toHaveText("Saved", { timeout: SAVE_MS })
-          const head = await N.readDocument(api, ref)
-          expect(head.format).toBe(sample.split(".").pop())
+          const head = await N.readDocument(api, ref, app === "cadcraft" ? "dxf" : "figcraft")
           expect(BigInt(head.version)).toBeGreaterThan(BigInt(version))
           const current = markers(app, head.raw)
           expect(current).toEqual(expect.arrayContaining(previous))
-          expect(current.filter(id => !previous.includes(id)), "one new shape per save").toHaveLength(1)
+          const added = current.filter(shape => !previous.some(old => old.id === shape.id))
+          expect(added, "one new shape per save").toHaveLength(1)
           expect(current).toHaveLength(previous.length + 1)
-          if (app === "cadcraft") expect(current.at(-1)).toMatch(second ? /^234\.0 / : /^123\.0 /)
+          if (app === "cadcraft") expect(added[0].id).toBe(cadLines[second ? 1 : 0])
           previous = current
           version = head.version
           await host.getByRole("button", { name: "Stop editing" }).click()

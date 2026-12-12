@@ -78,13 +78,16 @@ export interface Head {
 }
 
 /** Reads the native head with a fresh read admission (no lease). */
-export async function readDocument(api: APIRequestContext, ref: NativeRef) {
+export async function readDocument(api: APIRequestContext, ref: NativeRef, fileFormat?: "dxf" | "figcraft") {
   const s = await api.post(craft(ref.pageId, ref.workspaceId, "sessions"), { data: {} })
   expect(s.status(), "read admission").toBe(201)
   const tok = ((await s.json()) as { session_token: string }).session_token
   const r = await api.get(craft(ref.pageId, ref.workspaceId, "document"), { headers: { "X-Craft-Session": tok, "Cache-Control": "no-cache" }, timeout: 120_000 })
   expect(r.status(), "read document").toBe(200)
   const d = (await r.json()) as { version: string; bytes: string; format?: string }
+  // Native Word and legacy Sheet omit format. File editors must return their own extension.
+  if (fileFormat) expect(d.format, "saved file format").toBe(fileFormat)
+  else expect([undefined, "xlsx", "xlsm"], "unsupported native document format").toContain(d.format)
   return { version: String(d.version), raw: Buffer.from(d.bytes, "base64"), format: d.format }
 }
 
