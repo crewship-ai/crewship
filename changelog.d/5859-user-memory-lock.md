@@ -1,0 +1,1 @@
+- **Saving or deleting user memory could fail on macOS when both happened at once.** Deleting a user model also removes its lock file. A waiting writer could then lock an outdated file, or macOS could report that the file was missing. Crewship now checks that it holds the current lock and retries if the file disappears or is replaced.
