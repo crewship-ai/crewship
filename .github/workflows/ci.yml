@@ -321,6 +321,8 @@ jobs:
         run: bash scripts/claim-issue-test.sh
       - name: throwaway-server.sh (teardown removes only what the server owns)
         run: bash scripts/throwaway-server-test.sh
+      - name: Chat restart probe offline regressions
+        run: python3 -B -m unittest discover -s scripts -p test_chat_recovery_probe.py -v
       - name: check-release-artifacts.sh (argument parsing + channel + content selection)
         run: bash scripts/check-release-artifacts-test.sh
       - name: gen-frontend-licenses.mjs (scoped walk, dedup, hard failures)
@@ -892,15 +894,27 @@ jobs:
           test -x ./crewship-sidecar
           # Protected capture requires a private root under a trusted ancestor.
           fixture=$(mktemp -d /tmp/chat-retry.XXXXXXXX)
-          # Never remove a surviving installation manifest on failed teardown.
-          trap 'if [[ ! -d "$fixture/state" ]]; then rm -rf -- "$fixture"; fi' EXIT
-          mkdir -m 700 "$fixture/home"
+          cleanup_retry() {
+            local rc=$?
+            set +e
+            # Keep any surviving manifest for the owning helper. Do not mask
+            # an earlier failure with the cleanup status.
+            if rmdir "$fixture/state"; then
+              echo "Chat retry state empty (scenario exit $rc)"
+              rm -rf -- "$fixture" || { if ((rc == 0)); then rc=1; fi; }
+            else
+              echo "::error::Chat retry state was not empty or unavailable (scenario exit $rc)"
+              if ((rc == 0)); then rc=1; fi
+            fi
+            exit "$rc"
+          }
+          mkdir -m 700 "$fixture/home" "$fixture/state"
+          trap cleanup_retry EXIT
           HOME="$fixture/home" CREWSHIP_THROWAWAY_STATE="$fixture/state" \
             timeout --kill-after=90s 18m env CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE=1 \
             scripts/acceptance-chat-recovery-throwaway.sh --retry-only \
               --binary "$PWD/crewship" --evidence "$fixture/evidence"
           log="$fixture/evidence/scenario.log"
-          rmdir "$fixture/state"
           live=$(sed -n 's/^.* PASS live retry: //p' "$log")
           settled=$(sed -n 's/^.* PASS settled retry: //p' "$log")
           [[ "$live" =~ ^chat=[^[:space:]]+\ message=[^[:space:]]+\ work=[^[:space:]]+\ run=[^[:space:]]+$ ]]

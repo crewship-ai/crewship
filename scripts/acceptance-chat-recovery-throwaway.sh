@@ -265,22 +265,26 @@ runtime_alive() {
 # start_turn AGENT TAG: send a chat turn in the background and print the work id
 # once its runtime is confirmed.
 start_turn() {
-  local agent="$1" tag="$2" since id state reason
-  shift 2
+  local agent="$1" tag="$2" session="${3:-}" since rc
+  local -a options=()
+  if [[ -n "$session" ]]; then
+    options=(--client-message-id "$4")
+  else
+    session="$(cs chat create "$agent" -f json 2>>"$LOG" | field 'd["id"]')" || return 1
+  fi
+  [[ -n "$session" ]] || return 1
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  # The redirection belongs on the subshell: inherited by the background job,
-  # the caller's $(...) pipe would stay open until the turn ends.
-  (cs run "$agent" "Recovery probe $tag: reply with one word." --no-stream --timeout "$LONG_SECS" "$@" || true) >"$evidence/run-$tag.txt" 2>&1 </dev/null &
-  for _ in $(seq 1 120); do
-    id="$(cs work list --agent "$agent" --since "$since" -f json | python3 -c 'import json,sys; it=json.load(sys.stdin).get("items") or []; print(it[-1]["id"] if it else "")')"
-    if [[ -n "$id" ]]; then
-      state="$(work_json "$id" | field 'd["state"]')"
-      reason="$(work_json "$id" | field 'd.get("state_reason","")')"
-      if [[ "$state" == running && "$reason" == "runtime confirmed" ]]; then echo "$id"; return 0; fi
-    fi
-    sleep 2
-  done
-  return 1
+  # Publish the status atomically. The background client may still be
+  # connected when the server restarts, so do not wait for it here.
+  (
+    rc=0
+    cs run "$agent" "Recovery probe $tag: reply with one word." --no-stream --timeout "$LONG_SECS" \
+      --chat "$session" "${options[@]}" || rc=$?
+    echo "$rc" >"$evidence/$tag.exit.tmp"
+    mv "$evidence/$tag.exit.tmp" "$evidence/$tag.exit"
+  ) >/dev/null 2>&1 </dev/null &
+  python3 "$here/chat_recovery_probe.py" start "$binary" "$agent" "$session" "$since" \
+    "$evidence/$tag.exit" "$evidence/work-$tag-original.json"
 }
 
 run_id_of() { work_json "$1" | field 'd["domain_id"]'; }
@@ -420,22 +424,42 @@ if len(users) != 1 or users[0]["content"] != "Recovery probe retry: reply with o
 print(users[0]["id"])'
 }
 
+# Only emit fixed phase names, durations and exit codes to the job log.
+retry_step() {
+  local phase_name="$1" started=$SECONDS rc=0
+  shift
+  say "phase=$phase_name begin"
+  "$@" 2>/dev/null || rc=$?
+  say "phase=$phase_name exit=$rc elapsed=$((SECONDS-started))s"
+  return "$rc"
+}
+
+# The CLI prints the duplicate receipt on stderr.
+retry_send() { timeout 30s "$binary" run "$@" 2>&1; }
+
 if ((retry_only)); then
   agent=jamie
-  crew="$(crew_of "$agent")"
+  crew="$(retry_step crew-lookup crew_of "$agent")"
   [[ -n "$crew" ]] || die "missing crew"
-  cs agent update "$agent" --timeout "$DEADLINE_SECS" >>"$LOG" 2>&1
-  chat="$(cs chat create "$agent" -f json | field 'd["id"]')"
+  retry_step agent-update cs agent update "$agent" --timeout "$DEADLINE_SECS" >/dev/null
+  # Like fence-restart, require a running container before sending. A cold
+  # send can be parked for provisioning without creating any work item.
+  retry_step crew-start cs crew start "$crew" --timeout 8m -f json >"$evidence/crew-start.json"
+  ready="$(field 'd["container_id"] if d["status"] == "running" else ""' <"$evidence/crew-start.json")"
+  [[ -n "$ready" && "$(container_of "$crew")" == "$ready" ]] || die "crew runtime not ready"
+  chat="$(retry_step chat-create cs chat create "$agent" -f json | field 'd["id"]')"
   [[ -n "$chat" ]] || die "missing chat"
   send=(--chat "$chat" --client-message-id "retry-$nonce")
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  work="$(start_turn "$agent" retry "${send[@]}")" || die "runtime never confirmed"
+  work="$(start_turn "$agent" retry "$chat" "retry-$nonce")" || die "runtime never confirmed"
   original="$evidence/work-retry-original.json"
-  work_json "$work" >"$original"
   run="$(python3 "$here/chat_recovery_probe.py" work "$work" "$chat" "" <"$original")"
   message="$(retry_message_id "$chat")"
   runtime_alive retry "$run" "$crew" || die "original Docker exec not live before restart"
-  "$TW" restart "$name" >>"$LOG" 2>&1 || die "restart failed"
+  retry_step restart "$TW" restart "$name" >/dev/null
+  if [[ -s "$evidence/retry.exit" ]]; then
+    say "phase=sender-after-restart cli_exit=$(<"$evidence/retry.exit")"
+  fi
   for phase in live settled; do
     if [[ "$phase" == live ]]; then
       runtime_alive retry "$run" "$crew" || die "original Docker exec did not survive restart"
@@ -443,8 +467,8 @@ if ((retry_only)); then
       watch_turns "retry:$work:$run:$crew" || die "original work did not settle"
       [[ "$(slot_holders)" == 0 ]] || die "execution slot still held"
     fi
-    timeout 30s "$binary" run "$agent" "Recovery probe retry: reply with one word." --no-stream "${send[@]}" \
-      >"$evidence/retry-$phase.txt" 2>&1 || die "$phase retry failed"
+    retry_step "$phase-retry" retry_send "$agent" "Recovery probe retry: reply with one word." --no-stream "${send[@]}" \
+      >"$evidence/retry-$phase.txt"
     grep -Fq "this message was sent earlier (message $message); nothing ran again." "$evidence/retry-$phase.txt" || die "missing original receipt"
     if [[ "$phase" == live ]]; then
       runtime_alive retry "$run" "$crew" || die "exec ended before live retry completed"
@@ -458,8 +482,9 @@ if q["chat_id"] != sys.argv[1] or q["items"] or q["credential_waits"]:
     cs work list --agent "$agent" --since "$since" -f json | python3 -c '
 import json, sys
 page = json.load(sys.stdin)
-if page.get("next_cursor") or [(w["id"], w["attempt_count"]) for w in page["items"]] != [(sys.argv[1], 1)]:
-    sys.exit("expected only the original work item and attempt")' "$work"
+rows = [(w["id"], w["attempt_count"]) for w in page["items"] if w["session_id"] == sys.argv[2]]
+if page.get("next_cursor") or rows != [(sys.argv[1], 1)]:
+    sys.exit("expected only the original work item and attempt")' "$work" "$chat"
     verified="$(work_json "$work" | python3 "$here/chat_recovery_probe.py" work "$work" "$chat" "$original")" ||
       die "$phase retry changed the original work identity"
     pass "$phase retry: chat=$chat message=$message work=$work run=$verified"

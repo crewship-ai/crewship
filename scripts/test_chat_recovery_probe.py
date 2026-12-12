@@ -101,3 +101,63 @@ class RetryConsent(unittest.TestCase):
                 else:
                     self.assertFalse(marker.exists())
                     self.assertRegex(result.stderr, "requires a disposable|unexpected general Docker")
+
+
+class TurnAdmission(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.exit_file = Path(temp.name) / "exit"
+        self.snapshot = Path(temp.name) / "original"
+        self.page = dict(items=[dict(id="work", session_id="chat"), dict(id="other", session_id="foreign")])
+        self.detail = deepcopy(RetryEvidence.original)
+        self.detail.update(state="running", state_reason="runtime confirmed",
+                           events=[dict(run_id="run", generation=1, to_state="running", reason="runtime confirmed")])
+        self.detail["attempts"][0].update(ended_at=None, runtime_end_confirmed_at=None)
+
+    def poll(self):
+        with patch.object(probe, "output", side_effect=[json.dumps(self.page), json.dumps(self.detail)]) as cli:
+            result = self.poll_without_stub()
+            self.assertEqual(cli.call_count, 2)
+            return result
+
+    def test_selects_exact_chat_and_saves_single_detail(self):
+        self.assertEqual(self.poll(), "work")
+        self.assertEqual(json.loads(self.snapshot.read_text()), self.detail)
+
+    def test_duplicate_or_incomplete_list_fails(self):
+        self.page["items"].append(self.page["items"][0])
+        with self.assertRaisesRegex(SystemExit, "work-list read-failed"):
+            self.poll()
+        self.page.update(items=[], next_cursor="more")
+        with self.assertRaisesRegex(SystemExit, "work-list read-failed"):
+            self.poll()
+
+    def test_send_failed_before_work(self):
+        self.exit_file.write_text("23")
+        self.page["items"].pop(0)
+        with self.assertRaisesRegex(SystemExit, "send-failed"):
+            self.poll()
+
+    def test_detail_error_suppresses_raw_output(self):
+        error = subprocess.CalledProcessError(7, "private command", stderr="private content")
+        with patch.object(probe, "output", side_effect=[json.dumps(self.page), error]):
+            with self.assertRaisesRegex(SystemExit, "^phase=work-get read-failed exit=7 elapsed=[0-9.]+s$"):
+                self.poll_without_stub()
+
+    def poll_without_stub(self):
+        return probe.await_turn("cli", "agent", "chat", "since", self.exit_file, self.snapshot)
+
+    def test_terminal_attempt_never_passes(self):
+        self.detail["attempts"][0]["ended_at"] = "ended"
+        self.assertEqual(probe.start_phase(self.detail, "work", "chat"), "short-run")
+        self.detail["events"].clear()
+        self.assertEqual(probe.start_phase(self.detail, "work", "chat"), "start-failed")
+        with self.assertRaises(SystemExit):
+            self.poll()
+
+    def test_history_alone_cannot_confirm_runtime(self):
+        self.detail["state"] = "failed"
+        self.assertEqual(probe.start_phase(self.detail, "work", "chat"), "short-run")
+        self.detail["events"][0]["run_id"] = "another"
+        self.assertEqual(probe.start_phase(self.detail, "work", "chat"), "start-failed")
