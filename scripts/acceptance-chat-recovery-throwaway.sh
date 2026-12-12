@@ -6,6 +6,11 @@
 #   scripts/acceptance-chat-recovery-throwaway.sh --binary /path/to/crewship --evidence DIR [--name NAME]
 #   scripts/acceptance-chat-recovery-throwaway.sh --check-standard-parks WORK_JSON
 #
+# Add --retry-only to the first form on a disposable Linux Docker host
+# with CREWSHIP_TEST_DISPOSABLE_DOCKER=1. It runs only the saved-send
+# replay probe, both while the original exec is live and after settlement.
+# Use a fresh evidence directory for each run.
+#
 # The second form only evaluates phase S check (1) on a saved `work get -f json`
 # of the standard turn (offline; used by throwaway-server-test.sh).
 #
@@ -93,8 +98,10 @@ if [[ "${1:-}" == --check-standard-parks ]]; then
   exit
 fi
 
+retry_only=0
 while (($#)); do
   case "$1" in
+    --retry-only) retry_only=1; shift ;;
     --binary) binary="$2"; shift 2 ;;
     --evidence) evidence="$2"; shift 2 ;;
     --name) name="$2"; shift 2 ;;
@@ -107,6 +114,10 @@ STATE_ROOT="${CREWSHIP_THROWAWAY_STATE:-$HOME/.local/state/crewship-throwaway}"
 export CREWSHIP_THROWAWAY_STATE="$STATE_ROOT"
 
 umask 077
+if ((retry_only)) && [[ -e "$evidence" ]]; then
+  echo "retry probe requires a new evidence directory" >&2
+  exit 2
+fi
 mkdir -p "$evidence"
 chmod 700 "$evidence"
 LOG="$evidence/scenario.log"
@@ -116,6 +127,10 @@ say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$LOG" >&2; }
 pass() { say "PASS $*"; }
 fail() { say "FAIL $*"; fails=$((fails + 1)); }
 die() { say "ABORT $*"; exit 1; }
+
+if ((retry_only)); then
+  [[ "$(uname -s)" == Linux && "${CREWSHIP_TEST_DISPOSABLE_DOCKER:-}" == 1 ]] || die "retry probe requires a disposable Linux Docker host"
+fi
 
 # --- preflight -------------------------------------------------------------
 if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then die "docker unavailable"; fi
@@ -167,7 +182,7 @@ teardown() {
   if ((owned)); then
     say "teardown: stop $name"
     collect_server_log
-    "$TW" stop "$name" >>"$LOG" 2>&1 || say "teardown of $name FAILED; manifest kept for 'stop $name'"
+    "$TW" stop "$name" >>"$LOG" 2>&1 || fail "teardown of $name FAILED; manifest kept for 'stop $name'"
     "$TW" list >"$evidence/throwaway-list-after.txt" 2>&1
     if grep -q "^$name " "$evidence/throwaway-list-after.txt"; then say "teardown: $name still listed"; else say "teardown: $name no longer listed"; fi
   else
@@ -277,10 +292,11 @@ PY
 # once its runtime is confirmed.
 start_turn() {
   local agent="$1" tag="$2" since id state reason
+  shift 2
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   # The redirection belongs on the subshell: inherited by the background job,
   # the caller's $(...) pipe would stay open until the turn ends.
-  (cs run "$agent" "Recovery probe $tag: reply with one word." --no-stream --timeout "$LONG_SECS" || true) >"$evidence/run-$tag.txt" 2>&1 </dev/null &
+  (cs run "$agent" "Recovery probe $tag: reply with one word." --no-stream --timeout "$LONG_SECS" "$@" || true) >"$evidence/run-$tag.txt" 2>&1 </dev/null &
   for _ in $(seq 1 120); do
     id="$(cs work list --agent "$agent" --since "$since" -f json | python3 -c 'import json,sys; it=json.load(sys.stdin).get("items") or []; print(it[-1]["id"] if it else "")')"
     if [[ -n "$id" ]]; then
@@ -419,6 +435,59 @@ slot_holders() { # prints the number of slot-holding work items server-wide
   done
   echo "$n"
 }
+
+# Compare the CLI receipt to the actual user turn, not to another retry.
+retry_message_id() {
+  cs chat "$1" -f json | python3 -c '
+import json, sys
+users = [m for m in json.load(sys.stdin) if m["role"] == "user"]
+if len(users) != 1 or users[0]["content"] != "Recovery probe retry: reply with one word." or not users[0]["id"]:
+    sys.exit("expected precisely the original user turn")
+print(users[0]["id"])'
+}
+
+if ((retry_only)); then
+  agent=jamie
+  crew="$(crew_of "$agent")"
+  [[ -n "$crew" ]] || die "missing crew"
+  cs agent update "$agent" --timeout "$DEADLINE_SECS" >>"$LOG" 2>&1
+  chat="$(cs chat create "$agent" -f json | field 'd["id"]')"
+  [[ -n "$chat" ]] || die "missing chat"
+  send=(--chat "$chat" --client-message-id "retry-$nonce")
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  work="$(start_turn "$agent" retry "${send[@]}")" || die "runtime never confirmed"
+  run="$(run_id_of "$work")"
+  message="$(retry_message_id "$chat")"
+  runtime_alive retry "$run" "$crew" || die "original Docker exec not live before restart"
+  "$TW" restart "$name" >>"$LOG" 2>&1 || die "restart failed"
+  for phase in live settled; do
+    if [[ "$phase" == live ]]; then
+      runtime_alive retry "$run" "$crew" || die "original Docker exec did not survive restart"
+    else
+      watch_turns "retry:$work:$run:$crew" || die "original work did not settle"
+      [[ "$(slot_holders)" == 0 ]] || die "execution slot still held"
+    fi
+    timeout 30s "$binary" run "$agent" "Recovery probe retry: reply with one word." --no-stream "${send[@]}" \
+      >"$evidence/retry-$phase.txt" 2>&1 || die "$phase retry failed"
+    grep -Fq "this message was sent earlier (message $message); nothing ran again." "$evidence/retry-$phase.txt" || die "missing original receipt"
+    if [[ "$phase" == live ]]; then
+      runtime_alive retry "$run" "$crew" || die "exec ended before live retry completed"
+    fi
+    [[ "$(retry_message_id "$chat")" == "$message" ]] || die "user turn changed"
+    cs chat queue list "$chat" -f json | python3 -c '
+import json, sys
+q = json.load(sys.stdin)
+if q["chat_id"] != sys.argv[1] or q["items"] or q["credential_waits"]:
+    sys.exit("unexpected queue after retry")' "$chat"
+    cs work list --agent "$agent" --since "$since" -f json | python3 -c '
+import json, sys
+page = json.load(sys.stdin)
+if page.get("next_cursor") or [(w["id"], w["attempt_count"]) for w in page["items"]] != [(sys.argv[1], 1)]:
+    sys.exit("expected only the original work item and attempt")' "$work"
+    pass "$phase retry: chat=$chat message=$message work=$work run=$run"
+  done
+  exit 0
+fi
 
 # --- phase A: lease expiry while the server is down ------------------------
 A_DEADLINE=riley A_NATURAL=casey B_STANDARD=jamie
