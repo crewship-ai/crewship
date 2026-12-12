@@ -623,7 +623,10 @@ func CreateInstanceBackup(ctx context.Context, db *sql.DB, opts InstanceOptions)
 	contents.Instance = inst
 	contents.InstanceConfigIncluded = true
 	contents.CredstoreIncluded = scan.Total() > 0
-	schemaVersions := AppliedMigrationVersions(ctx, snap)
+	schemaVersions, err := instanceMigrationVersions(ctx, snap)
+	if err != nil {
+		return nil, err
+	}
 	hostname := CurrentInstanceHostname(ctx, snap)
 
 	// The database image goes into the payload from memory; the in-memory
@@ -1147,6 +1150,19 @@ func openSnapshot(path string) (*sql.DB, error) {
 		return nil, fmt.Errorf("backup: open snapshot: %w", err)
 	}
 	return db, nil
+}
+
+// A physical snapshot must carry its own migration history even if an
+// older manifest omits the list. Never treat a lost ledger as a fresh DB.
+func instanceMigrationVersions(ctx context.Context, db *sql.DB) ([]int, error) {
+	versions, err := database.ReadAppliedMigrationVersions(ctx, db)
+	if err != nil {
+		return nil, fmt.Errorf("backup: read instance migration ledger: %w", err)
+	}
+	if len(versions) == 0 {
+		return nil, errors.New("backup: instance migration ledger empty or missing")
+	}
+	return versions, nil
 }
 
 // snapshotRowCounts counts every table's rows (sqlite_* and FTS shadow

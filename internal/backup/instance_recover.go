@@ -1004,8 +1004,11 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 	if err := checkRecoveryIntegrity(ctx, db); err != nil {
 		return err
 	}
-	versions := AppliedMigrationVersions(ctx, db)
-	if len(versions) == 0 || !slices.Equal(versions, m.SchemaMigrationVersions) {
+	versions, err := instanceMigrationVersions(ctx, db)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(versions, m.SchemaMigrationVersions) {
 		return errors.New("backup: database migration ledger missing or differs from the manifest")
 	}
 	if err := checkBundleSchemaKnown(versions, m.CrewshipVersionAtBackup); err != nil {
@@ -1211,7 +1214,10 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 			return fmt.Errorf("backup: open restored database: %w", err)
 		}
 		defer func() { retErr = errors.Join(retErr, db.Close()) }()
-		applied := AppliedMigrationVersions(ctx, db.DB)
+		applied, err := instanceMigrationVersions(ctx, db.DB)
+		if err != nil {
+			return err
+		}
 		// The ledger is authoritative; the manifest was checked before any write.
 		if err := checkBundleSchemaKnown(applied, ""); err != nil {
 			return err
@@ -1277,7 +1283,11 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-		rep.MigrationsApplied = len(AppliedMigrationVersions(ctx, db.DB)) - before
+		after, err := instanceMigrationVersions(ctx, db.DB)
+		if err != nil {
+			return err
+		}
+		rep.MigrationsApplied = len(after) - before
 
 		// A physical snapshot carries source-instance execution approvals too.
 		// Recovery must require local review even when no migration is pending.
