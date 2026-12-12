@@ -125,7 +125,6 @@ func setupMCPConfigWithPolicy(
 		servers = kept
 	}
 	var mcpJSON string
-	hadMCPInput := crewMCPJSON != "" || agentMCPJSON != "" || len(servers) > 0
 
 	// Primary path: raw JSON configs from crew/agent DB fields
 	usedPrimaryPath := false
@@ -169,16 +168,9 @@ func setupMCPConfigWithPolicy(
 	}
 
 	if mcpJSON == "" {
-		// No user/crew MCP input AND no resolved bindings: start from an
-		// empty document so the memory injection step below has something
-		// to add to. Pre-PR-A this early-returned when !hadMCPInput, but
-		// PR-A F1 needs every Claude run to land at least the
-		// crewship-memory server so the model gets native memory.* tool
-		// calls regardless of whether the operator wired any other MCP
-		// servers — short-circuiting here would silently skip the
-		// guaranteed-on memory surface.
+		// First-party servers such as routines still need a config when
+		// the operator supplied none and memory is disabled.
 		mcpJSON = `{"mcpServers":{}}`
-		_ = hadMCPInput
 	}
 
 	// PR-A F1: auto-inject the sidecar-hosted memory MCP server into the

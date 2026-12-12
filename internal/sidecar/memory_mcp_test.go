@@ -628,9 +628,15 @@ func TestMemoryMCP_HealthySidecarInitialization(t *testing.T) {
 				t.Fatal(err)
 			}
 			defer health.Body.Close()
-			var status struct{ Status string }
+			var status struct {
+				Status           string
+				MemoryConfigured *bool `json:"memory_configured"`
+			}
 			if err := json.NewDecoder(health.Body).Decode(&status); err != nil || status.Status != "ok" {
 				t.Fatalf("health = %q, err=%v", status.Status, err)
+			}
+			if status.MemoryConfigured == nil || *status.MemoryConfigured != enabled {
+				t.Fatalf("health must report memory_configured=%t", enabled)
 			}
 			for _, slug := range []string{"boot", "peer"} {
 				req, err := http.NewRequestWithContext(ctx, http.MethodPost, base+"/mcp/memory/"+slug, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"test","version":"0"}}}`))

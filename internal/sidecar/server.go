@@ -499,6 +499,7 @@ func NewServer(cfg ServerConfig) *Server {
 		s.agentMemoryBase = cfg.Memory.BasePath
 		s.memoryStorageRoot = cfg.Memory.TrustedStorageRoot
 		s.memoryAgentSlug = cfg.Memory.AgentSlug
+		proxy.memoryConfigured = true
 		// Ensure the base directory exists before SQLite tries to open
 		// {basePath}/index.sqlite — on a freshly provisioned crew the
 		// `.memory` directory hasn't been created by anything else yet,

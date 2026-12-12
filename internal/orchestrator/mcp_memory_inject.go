@@ -65,13 +65,9 @@ func memoryMCPSpec(agentSlug string) mcpSpec {
 	}
 }
 
-// memorySinkReady reports whether the in-container memory sidecar is
-// reachable on :9119 right now — the readiness probe (Kubernetes
-// readiness-probe model) the injection gates on. It reuses checkSidecar
-// so there is one liveness definition. Sidecars are container-scoped and
-// persistent, so a warm crew container (any prior Full run) returns true
-// even for a SkipSidecar worker — which is correct, the sink IS up. A
-// cold first-touch returns false, so the memory tool is withheld.
+// memorySinkReady gates automatic injection. A healthy shared sidecar
+// started without a memory root cannot initialize memory MCP for a peer.
+// Older sidecars only report liveness, so keep that check for enabled runs.
 //
 // A run whose own ensureSidecar already saw the sidecar healthy carries that
 // answer in ctx (AgentRunRequest.sidecarContext) and is not probed again: the
@@ -85,14 +81,18 @@ func memorySinkReady(ctx context.Context, ctr provider.ContainerProvider, contai
 	if sidecarSettled(ctx) {
 		return true
 	}
-	return checkSidecar(ctx, ctr, containerID) != nil
+	health := checkSidecar(ctx, ctr, containerID)
+	return health != nil && !health.memoryUnavailable()
 }
 
 type sidecarSettledKey struct{}
 
-// sidecarContext carries req.sidecarHealthy to the MCP writers, which take
-// ctx but (for Claude) not the request.
+// sidecarContext carries the calling agent's opt-in and any earlier health
+// check to the MCP writers, including Claude's request-less JSON path.
 func (r AgentRunRequest) sidecarContext(ctx context.Context) context.Context {
+	if !r.MemoryEnabled || r.withoutMemory || r.sidecarMemoryUnavailable {
+		return context.WithValue(ctx, memoryWithheldKey{}, true)
+	}
 	if !r.sidecarHealthy {
 		return ctx
 	}

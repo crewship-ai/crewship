@@ -1880,6 +1880,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		}
 		req.sidecarActive = true
 		req.sidecarHealthy = true
+		req.sidecarMemoryUnavailable = health.memoryUnavailable()
 		env := BuildEnvVarsSidecar(*req, keeperEnabled)
 		key := internaltoken.DeriveLLMRouteKey(ipcToken, req.WorkspaceID, req.CrewID)
 		env = bindLLMRouteToken(env, internaltoken.DeriveLLMRunRouteToken(key, req.AgentID, req.RunID), health.ConfigFingerprint)
@@ -2093,7 +2094,8 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			onStale: func(runningHash string) {
 				o.emitStaleSidecarSignal(ctx, *req, runningHash)
 			},
-			onReuse: func() {
+			onReuse: func(health *sidecarHealth) {
+				req.sidecarMemoryUnavailable = health.memoryUnavailable()
 				// The reused sidecar serves THIS agent's memory tier via the
 				// per-agent MCP path (CRE-137) — make sure the tier's dirs
 				// exist with the shared 1001:1002 perms even though
@@ -2368,7 +2370,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	if mcpAdapter.SupportsMCP() {
 		o.reportMCPLaunchDiagnostics(ctx, req)
 		o.reportStdioMCPCredentialFindings(ctx, req)
-		if err := mcpAdapter.WriteMCPConfig(req.sidecarContext(ctx), batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
+		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
 				return nil, "", fmt.Errorf("inject MCP config (%s): %w", req.CLIAdapter, err)

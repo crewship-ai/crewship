@@ -212,7 +212,7 @@ func writeMCPClaude(
 	if req.mooringDocumentTools || req.nativeCraftTools {
 		return writeMooringDocumentMCP(ctx, container, containerID, req)
 	}
-	return setupMCPConfigWithPolicy(ctx, container, containerID, req.AgentSlug, req.RunID,
+	return setupMCPConfigWithPolicy(req.sidecarContext(ctx), container, containerID, req.AgentSlug, req.RunID,
 		req.CrewMCPConfigJSON, req.AgentMCPConfigJSON, req.MCPServers, req.GridCraftMCPRead, logger,
 		mcpConfigPolicyFor(req))
 }
@@ -301,7 +301,7 @@ func writeMCPDroid(
 	}
 	// PR-A F1: auto-inject sidecar-hosted memory MCP server. See codex writer
 	// for rationale + invariants.
-	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(ctx, container, containerID))
+	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(req.sidecarContext(ctx), container, containerID))
 	specs = injectRoutinesMCP(specs)
 	specs = injectNotifyMCP(specs)
 	specs = injectIssuesMCP(specs)
@@ -345,7 +345,7 @@ func writeMCPGemini(
 	}
 	// PR-A F1: auto-inject sidecar-hosted memory MCP server. See codex writer
 	// for rationale.
-	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(ctx, container, containerID))
+	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(req.sidecarContext(ctx), container, containerID))
 	specs = injectRoutinesMCP(specs)
 	specs = injectNotifyMCP(specs)
 	specs = injectIssuesMCP(specs)
@@ -413,7 +413,7 @@ func writeMCPOpenCode(
 	}
 	// PR-A F1: auto-inject sidecar-hosted memory MCP server. See codex writer
 	// for rationale.
-	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(ctx, container, containerID))
+	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(req.sidecarContext(ctx), container, containerID))
 	specs = injectRoutinesMCP(specs)
 	specs = injectNotifyMCP(specs)
 	specs = injectIssuesMCP(specs)
@@ -489,7 +489,7 @@ func writeMCPCodex(
 	// append_daily — same wire contract every other MCP-capable adapter
 	// exposes. injectMemoryMCP is a no-op if the user already declared a
 	// server named "crewship-memory" (override path).
-	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(ctx, container, containerID))
+	specs = injectMemoryMCP(specs, req.AgentSlug, memorySinkReady(req.sidecarContext(ctx), container, containerID))
 	specs = injectRoutinesMCP(specs)
 	specs = injectNotifyMCP(specs)
 	specs = injectIssuesMCP(specs)

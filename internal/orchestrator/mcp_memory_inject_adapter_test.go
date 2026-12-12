@@ -6,17 +6,15 @@ import (
 	"regexp"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // ---------------------------------------------------------------------------
 // PR-A F1: per-adapter wiring tests for the memory MCP server injection.
 //
-// Each MCP-capable adapter (Claude / Codex / Gemini / OpenCode / Droid)
-// MUST auto-inject the crewship-memory MCP server pointing at the sidecar
-// /mcp/memory loopback regardless of whether the crew/agent declared any
-// other MCP servers. This is the wire-level guarantee that satisfies F1:
-// "every supported CLI gets native memory.* tool calls without per-deploy
-// configuration".
+// Every MCP-capable adapter offers the tools to an opted-in agent with a
+// configured sidecar, even without any user-declared servers.
 //
 // Cursor is intentionally NOT tested here — adapter_cursor.go
 // SupportsMCP() returns false because cursor-agent's --print mode ignores
@@ -72,7 +70,7 @@ func TestClaudeAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 	fake := &adapterTestContainer{}
 	a := claudeCodeAdapter{}
 	// No user-declared MCP — memory must still appear.
-	req := AgentRunRequest{AgentSlug: "alpha"}
+	req := AgentRunRequest{AgentSlug: "alpha", MemoryEnabled: true}
 	if err := a.WriteMCPConfig(
 		context.Background(), fake, "ct-claude", req, "/work", quietAdapterLogger(),
 	); err != nil {
@@ -95,7 +93,7 @@ func TestClaudeAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 func TestCodexAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 	fake := &adapterTestContainer{}
 	a := codexAdapter{}
-	req := AgentRunRequest{AgentSlug: "beta"}
+	req := AgentRunRequest{AgentSlug: "beta", MemoryEnabled: true}
 	if err := a.WriteMCPConfig(
 		context.Background(), fake, "ct-codex", req, "/work", quietAdapterLogger(),
 	); err != nil {
@@ -118,7 +116,7 @@ func TestCodexAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 func TestGeminiAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 	fake := &adapterTestContainer{}
 	a := geminiAdapter{}
-	req := AgentRunRequest{AgentSlug: "gamma"}
+	req := AgentRunRequest{AgentSlug: "gamma", MemoryEnabled: true}
 	if err := a.WriteMCPConfig(
 		context.Background(), fake, "ct-gemini", req, "/work", quietAdapterLogger(),
 	); err != nil {
@@ -141,7 +139,7 @@ func TestGeminiAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 func TestOpenCodeAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 	fake := &adapterTestContainer{}
 	a := opencodeAdapter{}
-	req := AgentRunRequest{AgentSlug: "delta"}
+	req := AgentRunRequest{AgentSlug: "delta", MemoryEnabled: true}
 	if err := a.WriteMCPConfig(
 		context.Background(), fake, "ct-opencode", req, "/work", quietAdapterLogger(),
 	); err != nil {
@@ -167,7 +165,7 @@ func TestOpenCodeAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 func TestDroidAdapter_WriteMCPConfig_InjectsMemoryMCPServer(t *testing.T) {
 	fake := &adapterTestContainer{}
 	a := droidAdapter{}
-	req := AgentRunRequest{AgentSlug: "epsilon"}
+	req := AgentRunRequest{AgentSlug: "epsilon", MemoryEnabled: true}
 	if err := a.WriteMCPConfig(
 		context.Background(), fake, "ct-droid", req, "/work", quietAdapterLogger(),
 	); err != nil {
@@ -249,5 +247,55 @@ func TestMemoryMCP_AgentOptIn(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+// An opted-in Codex agent may inherit a sidecar started by an opted-out
+// crewmate. Check both the normal reuse and SkipSidecar paths without
+// restarting the shared process or probing twice.
+func TestMemoryMCP_CodexReusesSidecar(t *testing.T) {
+	for _, tc := range []struct {
+		name, field string
+		want        bool
+	}{
+		{"boot without memory", `,"memory_configured":false`, false},
+		{"boot with memory", `,"memory_configured":true`, true},
+		{"older sidecar", "", true},
+	} {
+		for _, path := range []string{"reuse", "skip"} {
+			t.Run(tc.name+"/"+path, func(t *testing.T) {
+				o, c, req := preflightFixture(t)
+				o.SetSidecarEnabled(true)
+				o.SetIPCConfig("http://crewshipd:8080", "master")
+				req.CLIAdapter, req.RunID = "CODEX_CLI", "run-2"
+				req.Credentials = nil
+				req.SkipSidecar = path == "skip"
+				req.sidecarActive, req.sidecarHealthy = false, false
+				fp := sidecarConfigFingerprint("master", nil)
+				probes := 0
+				c.stdout = func(cfg provider.ExecConfig, stdin string) string {
+					if healthySidecarStdout(cfg, stdin) != "" {
+						probes++
+						return `{"status":"ok","network_mode":"free","config_fingerprint":"` + fp + `"` + tc.field + `}`
+					}
+					if strings.Contains(strings.Join(cfg.Cmd, " "), "--stop-sidecar") || strings.Contains(stdin, "crewship-sidecar --addr") {
+						t.Error("a memory setting must not restart the sidecar")
+					}
+					return ""
+				}
+				if _, err := o.ensureSidecar(t.Context(), &req, nil, req.RunID); err != nil {
+					t.Fatal(err)
+				}
+				if _, _, err := o.preparePreflightDirs(t.Context(), req, nil, true, false, req.RunID); err != nil {
+					t.Fatal(err)
+				}
+				if probes != 1 || !req.MemoryEnabled {
+					t.Fatalf("probes=%d, memory enabled=%v", probes, req.MemoryEnabled)
+				}
+				if got := mcpConfigMentions(c.snapshot(), MemoryMCPServerName); got != tc.want {
+					t.Errorf("memory server present = %t, want %t", got, tc.want)
+				}
+			})
+		}
 	}
 }

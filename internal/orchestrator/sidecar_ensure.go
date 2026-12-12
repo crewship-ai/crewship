@@ -123,7 +123,7 @@ type sidecarSettleSpec struct {
 	// the agent path uses them for the journal signal and the per-agent memory
 	// dir prep, neither of which the crew path has anything to say about.
 	onStale func(runningHash string)
-	onReuse func()
+	onReuse func(*sidecarHealth)
 }
 
 // settleSidecar leaves the container with a sidecar that matches spec's policy,
@@ -168,7 +168,7 @@ func (o *Orchestrator) settleSidecar(ctx context.Context, spec sidecarSettleSpec
 				"id", spec.logID, "container_id", shortID(spec.containerID))
 			needStart = false
 			if spec.onReuse != nil {
-				spec.onReuse()
+				spec.onReuse(health)
 			}
 		} else {
 			logger.Warn("sidecar runtime configuration changed, restarting",
