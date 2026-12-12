@@ -220,25 +220,6 @@ func TestAgentMailbox_QueuedRunRendersCredentialsAtDequeue(t *testing.T) {
 	}
 }
 
-// Hold the first server turn after the chat and agent locks are free but
-// before the mailbox has returned its unused handoff reservation.
-type credentialHandoffHost struct {
-	broadcastCountHost
-	first   atomic.Bool
-	entered chan struct{}
-	release chan struct{}
-}
-
-func (h *credentialHandoffHost) RegisterServerRun(user, chat string, cancel context.CancelFunc) (func(bool), bool) {
-	if h.first.CompareAndSwap(false, true) {
-		return func(bool) {
-			close(h.entered)
-			<-h.release
-		}, true
-	}
-	return h.broadcastCountHost.RegisterServerRun(user, chat, cancel)
-}
-
 // A sweep counts claims, not completed runs. Like the server's periodic
 // sweeper, revisit a wait that lost admission to a mailbox reservation.
 func drainCredentialReplay(t *testing.T, b *Bridge, ctr *recordingContainer, conv *conversation.Store, fresh string, want int) []conversation.Message {
@@ -280,10 +261,6 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedDoesNotRunOnStaleCredential(t 
 	ctr := successContainer()
 	b, store, resolver, conv := surfaceBridge(t, info, ctr)
 	ctx := t.Context()
-	host := &credentialHandoffHost{entered: make(chan struct{}), release: make(chan struct{})}
-	b.SetChatQueue(store, host)
-	release := sync.OnceFunc(func() { close(host.release) })
-	defer release()
 	if !b.AgentRunLock().TryStart("agent-1") {
 		t.Fatal("agent already held")
 	}
@@ -291,21 +268,23 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedDoesNotRunOnStaleCredential(t 
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = nil })
 	b.AgentRunLock().End("agent-1")
 
-	select {
-	case <-host.entered:
-	case <-time.After(5 * time.Second):
-		t.Fatal("mailbox never reached the handoff")
-	}
 	waitFor(t, "the message to wait for a credential", func() bool {
 		waits, err := store.ChatWaits(ctx, queueChat)
 		if err != nil {
 			t.Fatal(err)
 		}
-		return len(waits) == 1 && hasWaitNote(conv, queueChat, waits[0].MessageID) && settled(b, queueChat)
+		return len(waits) == 1 && hasWaitNote(conv, queueChat, waits[0].MessageID) && mailboxSettled(b, queueChat)
 	})
 	if ctr.runs.Load() != 0 || ctr.saw(claudeLoginCredential.PlainValue) {
 		t.Fatal("the turn ran on the credential captured at enqueue")
 	}
+	// Force the same busy result as a sweep racing the mailbox handoff.
+	// A competing run holds the agent, but not this chat, so the sweep
+	// can claim the wait and must give it back without executing.
+	lock := b.AgentRunLock()
+	waitFor(t, "competing run to claim the agent", func() bool { return lock.TryStart("agent-1") })
+	release := sync.OnceFunc(func() { lock.End("agent-1") })
+	defer release()
 	const fresh = "sk-ant-oat01-REPLACEMENT"
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{modelCredential(fresh)} })
 	if n := b.SweepCredentialWaits(ctx); n != 1 {
@@ -319,7 +298,7 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedDoesNotRunOnStaleCredential(t 
 		return len(waits) == 1 && waits[0].State == "waiting"
 	})
 	if ctr.runs.Load() != 0 {
-		t.Fatal("the credential replay bypassed the mailbox reservation")
+		t.Fatal("the credential replay ran while another turn held the agent")
 	}
 	release()
 	drainCredentialReplay(t, b, ctr, conv, fresh, 1)
