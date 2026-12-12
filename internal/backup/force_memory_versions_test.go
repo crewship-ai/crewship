@@ -3,6 +3,8 @@
 package backup_test
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
 	"path/filepath"
 	"strings"
@@ -113,5 +115,87 @@ func TestForceRecoveryRebasesLegacyPersonaMemory(t *testing.T) {
 	got, err := memory.ReadVersion(t.Context(), db.DB, "ws_lab", persona, f.memSHA)
 	if err != nil || string(got) != string(content) {
 		t.Fatalf("read recovered version: %q, %v", got, err)
+	}
+}
+
+// A persona saved twice leaves two persona rows, and only the newer one
+// matches the bundled PERSONA.md. The older save never had a blob, so
+// recover --force used to refuse the whole bundle with "no verified memory
+// object". It now keeps that row as a reference without content.
+func TestForceRecoveryKeepsSupersededPersonaVersion(t *testing.T) {
+	f := newInstanceFixture(t)
+	blob := filepath.Join(f.paths.Memory, "versions", f.memSHA[:2], f.memSHA)
+	content, err := os.ReadFile(blob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	persona := filepath.Join(f.paths.Output, "crews", "c_lab", "shared", ".memory", "PERSONA.md")
+	if err = os.MkdirAll(filepath.Dir(persona), 0700); err != nil {
+		t.Fatal(err)
+	}
+	if err = os.Rename(blob, persona); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = f.db.Exec("UPDATE memory_versions SET tier='persona',path=?,payload_ref=? WHERE id='mv1'", persona, persona); err != nil {
+		t.Fatal(err)
+	}
+	old := []byte("old persona")
+	sum := sha256.Sum256(old)
+	oldSHA := hex.EncodeToString(sum[:])
+	if _, err = f.db.Exec(`INSERT INTO memory_versions (id, workspace_id, path, tier, sha256, bytes, payload_ref)
+		VALUES ('mv0', 'ws_lab', ?, 'persona', ?, ?, ?)`, persona, oldSHA, len(old), persona); err != nil {
+		t.Fatal(err)
+	}
+	bundle := f.create(t, true)
+	if err = os.Remove(persona); err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	rep, err := backup.RecoverInstance(t.Context(), backup.RecoverOptions{DataDir: dir, Force: true, BundlePath: bundle.Path, Identities: []age.Identity{f.identity}})
+	if err != nil {
+		t.Fatalf("recover --force refused a bundle with a superseded persona version: %v", err)
+	}
+	db, err := database.Open("file:" + rep.DatabasePath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	var ref string
+	if err = db.QueryRow("SELECT payload_ref FROM memory_versions WHERE id='mv0'").Scan(&ref); err != nil {
+		t.Fatal(err)
+	}
+	if ref != persona {
+		t.Fatalf("superseded persona payload reference = %q, want it kept as %q", ref, persona)
+	}
+	if err = db.QueryRow("SELECT payload_ref FROM memory_versions WHERE id='mv1'").Scan(&ref); err != nil {
+		t.Fatal(err)
+	}
+	if want := filepath.Join(dir, "memory", "versions", f.memSHA[:2], f.memSHA); ref != want {
+		t.Fatalf("current persona payload reference = %q, want %q", ref, want)
+	}
+	if got, err := memory.ReadVersion(t.Context(), db.DB, "ws_lab", persona, f.memSHA); err != nil || string(got) != string(content) {
+		t.Fatalf("read recovered current version: %q, %v", got, err)
+	}
+	if got, err := memory.ReadVersion(t.Context(), db.DB, "ws_lab", persona, oldSHA); err == nil {
+		t.Fatalf("superseded persona version served content %q", got)
+	}
+}
+
+// Only a row shaped like the persona editor's may stay a reference
+// without content. A persona row naming some other file still fails, so
+// a bundle cannot leave an arbitrary payload_ref behind.
+func TestForceRecoveryRefusesPersonaRowOutsidePersonaPath(t *testing.T) {
+	f := newInstanceFixture(t)
+	other := filepath.Join(f.paths.Output, "notes.txt")
+	body := []byte("not a persona")
+	sum := sha256.Sum256(body)
+	if _, err := f.db.Exec(`INSERT INTO memory_versions (id, workspace_id, path, tier, sha256, bytes, payload_ref)
+		VALUES ('mv9', 'ws_lab', ?, 'persona', ?, ?, ?)`, other, hex.EncodeToString(sum[:]), len(body), other); err != nil {
+		t.Fatal(err)
+	}
+	bundle := f.create(t, true)
+	_, err := backup.RecoverInstance(t.Context(), backup.RecoverOptions{DataDir: t.TempDir(), Force: true, BundlePath: bundle.Path, Identities: []age.Identity{f.identity}})
+	if err == nil || !strings.Contains(err.Error(), "no verified memory object") {
+		t.Fatalf("recover --force with a non-persona payload reference: %v", err)
 	}
 }

@@ -182,6 +182,15 @@ func TestJournalChain_SurvivesForkedRestore(t *testing.T) {
 			resigned, journal.EntryBackupChainResigned)
 	}
 
+	if created.Manifest.Contents.TableRowCounts["journal_entries"] != 5 {
+		t.Fatal("expected five journal entries in the manifest")
+	}
+	for _, m := range res.RowsInsertedShortfalls {
+		if m.Table == "journal_entries" {
+			t.Errorf("unexpected journal mismatch after re-signing: %+v", m)
+		}
+	}
+
 	// The original must still verify — the fork must not disturb it.
 	mustVerify(t, source, workspaceID, "source (post-fork)")
 
@@ -308,4 +317,47 @@ func TestJournalChainCheckpoints_OrphanedByForkedRestore(t *testing.T) {
 
 	// And the fork's chain must verify.
 	mustVerify(t, source, res.RestoredWorkspaceID, "forked workspace (compacted, --as-workspace)")
+}
+
+// A skipped original and an inserted notice leave the total equal to the
+// manifest count. The notice must not hide that loss.
+func TestJournalChain_ForkNoticeCannotReplaceOriginal(t *testing.T) {
+	ctx := context.Background()
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	seedJournalChain(t, db, ws, 3)
+	actor := backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"}
+	const passphrase = "fork-count-test-123"
+	created, err := backup.CreateBackup(ctx, db, backup.CreateOptions{
+		Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(),
+		Actor: actor, Passphrase: passphrase,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `CREATE TRIGGER skip_original BEFORE INSERT ON journal_entries
+		WHEN NEW.summary = 'chained entry 2' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+		Path: created.Path, Passphrase: passphrase, Actor: actor, AsWorkspace: "fork-missing-entry",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	var originals, notices int
+	if err := db.QueryRowContext(ctx, `SELECT count(*) FILTER (WHERE entry_type != ?),
+		count(*) FILTER (WHERE entry_type = ?) FROM journal_entries WHERE workspace_id = ?`,
+		journal.EntryBackupChainResigned, journal.EntryBackupChainResigned, res.RestoredWorkspaceID).Scan(&originals, &notices); err != nil {
+		t.Fatal(err)
+	}
+	if originals != 2 || notices != 1 || len(res.PayloadRowCountMismatches) != 0 {
+		t.Fatalf("originals=%d notices=%d payload=%+v", originals, notices, res.PayloadRowCountMismatches)
+	}
+	for _, m := range res.RowsInsertedShortfalls {
+		if m.Table == "journal_entries" && m.Recorded == 4 && m.Actual == 3 {
+			return
+		}
+	}
+	t.Fatalf("missing journal shortfall: %+v", res.RowsInsertedShortfalls)
 }

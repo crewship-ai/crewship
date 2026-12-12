@@ -32,6 +32,7 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+	"log/slog"
 	"path/filepath"
 	"sort"
 	"time"
@@ -307,20 +308,40 @@ func rotateWithPolicy(ctx context.Context, db *sql.DB, dir, workspaceID string, 
 		}
 	}
 	if len(out) > 0 {
-		if _, err := CollectEnvironmentGarbage(ctx, db, EnvironmentStoreFor(dir), time.Now()); err != nil {
+		gc, err := CollectEnvironmentGarbage(ctx, db, EnvironmentStoreFor(dir), time.Now())
+		if err != nil {
 			return out, fmt.Errorf("backup: collect environment layers: %w", err)
 		}
+		// A deferred collection is not an error: the bundles retention
+		// dropped are gone either way, and the plan service must still
+		// drop their remote copies. It is logged so that a bundle that
+		// stays unreadable does not stop layer collection unnoticed.
+		LogEnvironmentGCDeferred(gc, "retention")
 	}
 	return out, nil
 }
 
 // ReleaseBundleEnvironments is what deleting a bundle file owes the
 // environment store: drop the bundle's refs, then collect the layers no
-// other bundle needs.
-func ReleaseBundleEnvironments(ctx context.Context, db *sql.DB, path string) error {
+// other bundle needs. The returned EnvironmentGC carries Deferred when
+// collection was postponed because a bundle beside the store could not be
+// read; that is reported, not returned as an error, because the bundle
+// itself was deleted. The caller logs or shows it.
+func ReleaseBundleEnvironments(ctx context.Context, db *sql.DB, path string) (EnvironmentGC, error) {
 	if err := ReleaseEnvironmentRefs(ctx, db, path); err != nil {
-		return err
+		return EnvironmentGC{}, err
 	}
-	_, err := CollectEnvironmentGarbage(ctx, db, EnvironmentStoreFor(filepath.Dir(path)), time.Now())
-	return err
+	return CollectEnvironmentGarbage(ctx, db, EnvironmentStoreFor(filepath.Dir(path)), time.Now())
+}
+
+// LogEnvironmentGCDeferred warns when an environment layer collection was
+// deferred, naming what triggered it and why (the unreadable bundle and
+// the fix). Layers are kept, so nothing is lost, but disk use keeps growing
+// until the named file is fixed or removed. It reports whether it logged.
+func LogEnvironmentGCDeferred(gc EnvironmentGC, after string) bool {
+	if gc.Deferred == "" {
+		return false
+	}
+	slog.Warn("backup: environment layers were not collected after "+after+"; every layer was kept", "reason", gc.Deferred)
+	return true
 }

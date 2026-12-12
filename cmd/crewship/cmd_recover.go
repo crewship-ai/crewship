@@ -107,7 +107,15 @@ Examples:
 			}
 			return fmt.Errorf("recover failed: %w", err)
 		}
-		return newFormatter().AutoHuman(rep, func() { printRecoverReport(cmd.OutOrStdout(), rep) })
+		if err := newFormatter().AutoHuman(rep, func() { printRecoverReport(cmd.OutOrStdout(), rep) }); err != nil {
+			return err
+		}
+		if rep.Result == backup.RestoreResultPartial {
+			// Distinct from failed (1): the data directory is usable, with
+			// the gaps listed above.
+			return newPartialResultError("the recovery was partial: what is missing is listed above")
+		}
+		return nil
 	},
 }
 
@@ -164,6 +172,8 @@ Then it checks what a real recovery would be judged on:
                       (or this machine's ENCRYPTION_KEY… with --env-keys)
   journal_verifies    every workspace's journal hash chain verifies
   routines_held       routines, webhooks and queued work are held
+  environments_staged every captured crew environment has its records and
+                      layers, and the layers open (bundles with environments)
 
 The result is ok, partial (what did not pass is listed) or failed. --post
 records it on the server as the bundle's test restore (proof level 3) and in
@@ -227,6 +237,9 @@ Examples:
 				for _, it := range rep.Restore.Incomplete {
 					fmt.Fprintf(w, "  gap      %s ×%d — %s\n", it.Kind, it.Count, it.Detail)
 				}
+				for _, x := range rep.Restore.Warnings {
+					fmt.Fprintf(w, "  warning  %s\n", x)
+				}
 			}
 			if posted != nil {
 				fmt.Fprintf(w, "Recorded on the server: proof level %d, drill %s (report %s).\n", posted.ProofLevel, posted.DrillResult, posted.ReportID)
@@ -234,8 +247,13 @@ Examples:
 		}); err != nil {
 			return err
 		}
-		if rep.Result == backup.RestoreResultFailed {
+		switch rep.Result {
+		case backup.RestoreResultFailed:
 			return errors.New("the test restore failed")
+		case backup.RestoreResultPartial:
+			// Distinct from failed (1): the restore ran, but checks or
+			// gaps listed above did not pass.
+			return newPartialResultError("the test restore was partial: what did not pass is listed above")
 		}
 		return nil
 	},
@@ -266,7 +284,7 @@ func drillPostClient(post string) (*cli.Client, error) {
 func init() {
 	for _, c := range []*cobra.Command{recoverCmd, backupDrillCmd} {
 		c.Flags().String("bundle", "", "Path to the instance bundle (required)")
-		c.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1…) that opens the bundle")
+		c.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1… or post-quantum AGE-SECRET-KEY-PQ-1…) that opens the bundle")
 		c.Flags().String("passphrase-file", "", "Read the passphrase that opens the bundle from a file")
 	}
 	recoverCmd.Flags().String("data-dir", "", "Where to write the restored instance (required; must be empty unless --force)")

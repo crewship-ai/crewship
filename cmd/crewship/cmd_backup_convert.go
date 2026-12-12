@@ -22,9 +22,12 @@ format version, so the current restore can read it. Runs locally on the
 bundle file — no server or login needed.
 
 The original bundle is only read. A NEW bundle is written to --out
-(default: next to the original, with a .v<N> infix) and sealed to the same
-age recipients recorded in the original, or to the passphrase that opened
-it, unless --recipient names new ones. The report lists every conversion
+(default: next to the original, with a .v<N> infix) and sealed to the
+passphrase or the age identity that opened the original, unless --recipient
+names the keys to use. The recipients listed in the original's manifest are
+not trusted on their own: if it names a key the --identity file does not
+hold, convert stops and asks for --recipient. An unencrypted (legacy)
+original is refused unless --allow-plaintext-source is given. The report lists every conversion
 step, what it changed, and what the older format never carried and so
 cannot be recovered. Use the global -f json for a machine-readable report.
 
@@ -39,6 +42,7 @@ Examples:
 		identityFile, _ := cmd.Flags().GetString("identity")
 		passphraseFile, _ := cmd.Flags().GetString("passphrase-file")
 		recipientKeys, _ := cmd.Flags().GetStringArray("recipient")
+		allowPlaintext, _ := cmd.Flags().GetBool("allow-plaintext-source")
 		if bundle == "" {
 			return errors.New("--bundle is required")
 		}
@@ -49,7 +53,7 @@ Examples:
 			out = backup.ConvertedBundlePath(bundle)
 		}
 
-		opts := convert.Options{BundlePath: bundle, OutPath: out, ConverterVersion: version}
+		opts := convert.Options{BundlePath: bundle, OutPath: out, ConverterVersion: version, AllowPlaintextSource: allowPlaintext}
 		if identityFile != "" {
 			ids, err := convert.ParseIdentityFile(identityFile)
 			if err != nil {
@@ -85,8 +89,9 @@ Examples:
 func init() {
 	backupConvertCmd.Flags().String("bundle", "", "Path to the bundle to convert (required; only read, never modified)")
 	backupConvertCmd.Flags().String("out", "", "Where to write the converted bundle (default: next to --bundle with a .v<N> infix); refuses to overwrite")
-	backupConvertCmd.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1…) that opens the bundle")
+	backupConvertCmd.Flags().String("identity", "", "age identity file (AGE-SECRET-KEY-1… or post-quantum AGE-SECRET-KEY-PQ-1…) that opens the bundle")
 	backupConvertCmd.Flags().String("passphrase-file", "", "Read the passphrase that opens the bundle from a file")
-	backupConvertCmd.Flags().StringArray("recipient", nil, "Seal the converted bundle to this age public key (age1…) instead of the original's recipients; repeatable")
+	backupConvertCmd.Flags().StringArray("recipient", nil, "Seal the converted bundle to this age public key (age1… or age1pq1…) instead of the key that opened the original; repeatable")
+	backupConvertCmd.Flags().Bool("allow-plaintext-source", false, "Accept an unencrypted legacy bundle as the source (its contents are not authenticated by any key)")
 	backupCmd.AddCommand(backupConvertCmd)
 }

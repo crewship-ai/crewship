@@ -16,16 +16,19 @@ import (
 	"github.com/crewship-ai/crewship/internal/backup/offsite"
 )
 
-// instanceFileExec writes real (unencrypted, test-only) instance bundles an
-// hour apart, so rotation can read their manifests from disk. Each bundle
-// may name environment blobs it needs from the shared store.
+// instanceFileExec writes real instance bundles an hour apart, so rotation
+// can read their manifests from disk. Each bundle may name environment blobs
+// it needs from the shared store. With a recipient the bundle is sealed like
+// a real one (an off-site fetch refuses plaintext); without one it is a
+// test-only plaintext bundle.
 type instanceFileExec struct {
-	db    *sql.DB
-	dir   string
-	mu    sync.Mutex
-	n     int
-	blobs func(n int) []string // digests the n-th bundle needs (1-based)
-	paths []string
+	db        *sql.DB
+	dir       string
+	recipient age.Recipient
+	mu        sync.Mutex
+	n         int
+	blobs     func(n int) []string // digests the n-th bundle needs (1-based)
+	paths     []string
 }
 
 func (e *instanceFileExec) Run(ctx context.Context, spec RunSpec, progress func(string)) (*RunResult, error) {
@@ -52,7 +55,11 @@ func (e *instanceFileExec) Run(ctx context.Context, spec RunSpec, progress func(
 	if err != nil {
 		return nil, err
 	}
-	if err := backup.WriteBundle(f, m, strings.NewReader("payload "+spec.RunID), backup.WriteBundleOptions{NoEncrypt: true}); err != nil {
+	opts := backup.WriteBundleOptions{NoEncrypt: true}
+	if e.recipient != nil {
+		opts = backup.WriteBundleOptions{Recipients: []age.Recipient{e.recipient}}
+	}
+	if err := backup.WriteBundle(f, m, strings.NewReader("payload "+spec.RunID), opts); err != nil {
 		_ = f.Close()
 		return nil, err
 	}
@@ -101,7 +108,7 @@ func TestService_InstancePlanRotatesItsBundles(t *testing.T) {
 	}
 	shared, own1, own2, own3 := put("base layer every bundle shares"), put("layer of bundle 1"), put("layer of bundle 2"), put("layer of bundle 3")
 	own := map[int]string{1: own1, 2: own2, 3: own3}
-	exec := &instanceFileExec{db: h.db, dir: dir, blobs: func(n int) []string {
+	exec := &instanceFileExec{db: h.db, dir: dir, recipient: id.Recipient(), blobs: func(n int) []string {
 		if d, ok := own[n]; ok {
 			return []string{shared, d}
 		}

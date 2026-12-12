@@ -14,6 +14,8 @@ var (
 
 	// ErrFormatTooNew is returned when a bundle's FormatVersion is above
 	// FormatVersion. The caller should advise the user to upgrade Crewship.
+	// Readers return it as a *FormatTooNewError, which names the written
+	// and the supported versions; errors.Is(err, ErrFormatTooNew) holds.
 	ErrFormatTooNew = errors.New("backup: bundle format version too new for this reader")
 
 	// ErrInvalidManifest is returned when MANIFEST.json is missing a

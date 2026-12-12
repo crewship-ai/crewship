@@ -42,10 +42,11 @@ type RunSpec struct {
 
 // RunResult is a bundle an executor wrote.
 type RunResult struct {
-	Path     string
-	Size     int64
-	SHA256   string
-	Manifest *backup.Manifest
+	ReportedGaps []backup.IncompleteItem `json:"-" yaml:"-"`
+	Path         string
+	Size         int64
+	SHA256       string
+	Manifest     *backup.Manifest
 	// HoldMS is how long writes were held for the consistent copy, when
 	// the executor measured it itself; nil lets the service measure it.
 	HoldMS *int64
@@ -172,5 +173,5 @@ func (e *WorkspaceExecutor) Run(ctx context.Context, spec RunSpec, progress func
 	if err != nil {
 		return nil, err
 	}
-	return &RunResult{Path: res.Path, Size: res.Size, SHA256: res.SHA256, Manifest: res.Manifest}, nil
+	return &RunResult{ReportedGaps: res.ReportedGaps(), Path: res.Path, Size: res.Size, SHA256: res.SHA256, Manifest: res.Manifest}, nil
 }

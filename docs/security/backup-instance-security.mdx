@@ -42,11 +42,16 @@ scope adds.
   or an instance administrator who is not a member of it. Nobody else reaches
   another workspace's bundles.
 - **One run at a time.** A second run while one is going answers `409`.
-- **Always encrypted.** An unencrypted instance bundle is refused. Prefer age
-  recipients (`age1…` public keys whose private halves live offline). A
-  passphrase is accepted, but with the recovery kit on it is then the only
-  thing between a copied bundle and every secret in the instance: use a long,
-  generated one.
+- **Always encrypted.** An unencrypted instance bundle is refused by recover,
+  the drill, the contents check, upload and an off-site fetch. No release
+  writes one, so such a file was planted or changed. Prefer age recipients
+  (public keys whose private halves live offline): classic `age1…` keys and
+  post-quantum `age1pq1…` keys (the `age-keygen` default from age v1.4) are
+  both accepted, but one bundle or plan must use one kind. A passphrase is
+  accepted, but with the recovery kit on it is then the only thing between a
+  copied bundle and every secret in the instance: use a long, generated one.
+  Passphrase bundles are written with scrypt work factor 18, and a bundle
+  demanding more than 20 is refused before any key derivation.
 
 ## The recovery kit
 
@@ -57,7 +62,7 @@ in the database, so a database backup alone restores credentials nobody can
 read.
 
 With the recovery kit on (`crewship admin instance backups recovery-kit on`,
-off by default, audited), every key version an envelope in the database
+**off by default**, audited), every key version an envelope in the database
 references rides inside the **age-encrypted payload** of each instance bundle,
 as `recovery-kit/keys.json`, byte for byte as the source had it. The encrypted
 kit also includes the independent audit signing keyring and its retained
@@ -81,6 +86,14 @@ Store the age private key on a different device from the one that keeps the
 live `ENCRYPTION_KEY`, and delete `recovered-keys.env` once its lines are in
 your secret store.
 
+With the kit **off** (the default), a recovered instance cannot read its
+sealed values until it is given the source's vault keys, so those keys must
+be kept off the server as well: `ENCRYPTION_KEY`, `ENCRYPTION_KEY_V2` … (a
+package install generates them into `<data-dir>/secrets.env` on first
+start). Either way, keep the bundles, the private backup keys (two, held by
+different people) and the recovery sheet somewhere a lost host does not take
+with it. See [what to carry off the server](/guides/backup#the-recovery-kit).
+
 `GET /api/v1/admin/instance/backups/vault-keys` shows, per version, how many
 sealed values use it and whether this server has its key — counts only, never
 key material. A referenced version the server cannot resolve is recorded in the
@@ -101,6 +114,14 @@ recovery-kit/keys.json        (only with the kit on)
   the attacker still needs the source's `ENCRYPTION_KEY`.
 - Bundle + age key, **kit on**: full compromise of every secret in the
   instance. That is the price of a restore that works without the source host.
+
+The chain gives **confidentiality, not authenticity**. `MANIFEST.json` and the
+payload checksum are plaintext and unsigned, so the checksum (proof level 1,
+`backup verify`) detects corruption, not deliberate tampering. A recipient
+bundle can be sealed by anyone who has the public key. Recovery therefore
+re-checks what it can (encryption, schema, file index, the payload's own
+contents) and refuses on mismatch, but a bundle you did not make is untrusted
+input: keep bundles where only you can write them.
 
 ## The quiet window
 
@@ -128,22 +149,43 @@ Packing and encryption run after the hold is released; the run records
 
 `crewship recover` runs offline and:
 
+- refuses an unencrypted bundle and one whose schema has a migration this
+  build does not know, before writing anything;
+- without `--force`, writes a `recovery-incomplete` marker first and removes
+  it last; `crewship start` refuses a data directory that still has it, so an
+  interrupted recovery is never booted;
 - drops every sign-in session and pairing, clears backup locks, the scheduler
   lease and provider-login leases;
+- deletes pending account setup, password reset and e-mail verification
+  links, so links mailed by the source do not open the recovered instance;
 - writes a new `NEXTAUTH_SECRET` and `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` into
-  `<data-dir>/secrets.env`, so no token issued by the source works on the
-  restored server (the rotation is enforced, not advisory);
+  `<data-dir>/secrets.env`, so session tokens and ADMIN-tier CLI tokens issued
+  by the source do not work on the restored server (the rotation is
+  enforced, not advisory);
 - clears `instance_config.hostname`, which the new host fills in at first
   boot;
 - **holds** routines and schedules, inbound webhooks and queued work (including
-  notification retries) in `instance_holds`, so nothing fires, answers or
-  retries until an instance admin resumes it (`crewship admin instance holds
-  resume <key>`, audited).
+  notification retries, queued assignments, missions in progress and
+  in-flight pipeline runs) in `instance_holds` as soon as the database lands,
+  so nothing fires, answers or retries until an instance admin resumes it
+  (`crewship admin instance holds resume <key>`, audited).
+
+What recovery does **not** invalidate: ordinary CLI tokens (`crewship_cli_…`)
+and capability links (pending workspace invitations, pipeline webhook URLs,
+page public links, port exposure links). They are stored as unkeyed digests,
+so they work on the recovered instance exactly as on the source. Anything
+revoked on the source after the bundle was taken is live again. If the bundle
+or the source host may have leaked, revoke and reissue them before resuming
+the holds.
 
 Host-level container settings in the restored crews' configuration — Docker
-socket mounts, privileged mode, host path binds — are reported by the restore
-checks as not carried over for safety, to be switched back on by hand after
-review.
+socket mounts, privileged mode, host path binds, host or shared network
+namespaces, unconfined seccomp/AppArmor, `label=disable` and the SELinux types
+`spc_t`/`unconfined_t` — are reported by the restore checks as not carried
+over for safety, to be switched back on by hand after review. A saved
+environment image may only name its own `crewship-env/…` tag; an image archive
+that names anything else is refused, so a bundle cannot retag images already
+on the host.
 
 ## Rotation policy
 
@@ -178,5 +220,16 @@ If an instance bundle is known or suspected to have leaked:
 - Recovery goes into an empty data directory only (`--force` replaces an
   existing one). Merging an instance bundle into a running server is not
   supported.
-- Crew container files are staged under `<data-dir>/restore-staging/crews/`;
-  they are not landed in containers automatically.
+- Crew container files are staged under `<data-dir>/restore-staging/crews/`.
+  `environments land` puts back the home and tools volumes of crews whose
+  environment was captured; the rest is not landed automatically.
+- Bundles are not signed (see [Crypto chain](#crypto-chain)). Authenticating
+  the manifest inside the encrypted payload, and optionally signing bundles,
+  is planned.
+- Instance bundles keep file contents, not symbolic links or permission bits.
+  Both are reported when the backup is taken (`link_skipped`, `mode_lost`),
+  and recovered files are `0600`.
+- On a server running crews under rootless Podman, files an agent wrote with
+  mode `0600` inside its container cannot be read by the server process. The
+  backup reports them as `file_unreadable` and is incomplete; those files are
+  not in the bundle.

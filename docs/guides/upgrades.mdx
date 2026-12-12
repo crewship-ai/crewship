@@ -125,6 +125,19 @@ crewship self-update
 crewship start          # migrations apply here, after an automatic snapshot
 ```
 
+The snapshot is taken whenever **any** migration this binary declares is
+missing from the database, not only migrations newer than the newest one
+applied: a migration numbered below it (one that reached this build later
+than its neighbours) and post-deploy migrations count too. For such an
+upgrade the snapshot's `v<from>` and `v<to>` can be the same number.
+
+Until that start has run, commands that open the database file directly to
+write to it (such as `crewship telemetry`) refuse a database with pending
+migrations and tell you to run `crewship start` first; they never apply the
+migrations themselves. `crewship doctor` only reads, and reports the gap as `vX (CLI expects vY); N migration(s) pending`, and
+lists any applied migration this CLI does not know as "newer than CLI knows
+about".
+
 An upgrade does not switch the other Artifacts kinds on. The migrations that
 add the Artifacts flags (`artifact_projects`, `artifact_dashboard_data`,
 `artifact_slides`, `artifacts_design`, and `gridcraft_editor` for live workbook
@@ -376,7 +389,10 @@ dataset created after the upgrade, so those are lost.
 
 Migrations are **forward-only**. An older binary will **refuse to start**
 against a database a newer binary already migrated — with an error naming
-both versions — rather than silently corrupt data it doesn't understand:
+both versions — rather than silently corrupt data it doesn't understand. It
+refuses a database that holds **any** migration it does not know, even when
+that migration is numbered below the binary's newest one (for example one
+applied by a sibling nightly build), and the error lists those versions:
 
 ```
 database schema is at v134 but this Crewship binary only understands up to v130:
@@ -411,11 +427,11 @@ before you replace it:
 crewship db restore-snapshot --list --local     # show snapshots (newest first, with v<from>→v<to>)
 crewship db restore-snapshot --local            # restore the most recent, or
 crewship db restore-snapshot <file>.bak --local # restore a specific one
+```
+
 <Note>
 If your CLI is configured for a server (`--server`, `CREWSHIP_SERVER`, a profile, or a previous `crewship login`), `crewship db` refuses to run until you add **`--local`** — it acts on the database file on this host and cannot tell whether that server uses it. See [CLI: db](/cli/db).
 </Note>
-
-```
 
 The restore **prompts for confirmation** before touching the database; pass
 `--yes` to skip the prompt in scripts (without it, a run with closed stdin
@@ -441,6 +457,51 @@ later rejects that on start, by design — but that rejection is a safety net
 under the procedure, not a substitute for it, and an older binary doesn't have
 it. Restore the snapshot every time. See [Migrations](/guides/migrations) for
 the version-skew guard and snapshot naming.
+
+### Rolling back a `.deb` or `.rpm` install
+
+On a package install the server runs as the `crewship` user from
+`/usr/bin/crewship`, with its data in `/var/lib/crewship`. Run every database
+step as that user, with the current (newer) package still installed, then let
+the package manager install the older version:
+
+```bash
+# 1. Stop the service, and keep it stopped until step 4.
+sudo systemctl stop crewship
+
+# 2. Restore the matching pre-migration snapshot with the CURRENT binary.
+sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship \
+  crewship db restore-snapshot --list --local
+sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship \
+  crewship db restore-snapshot <file>.bak --local --yes
+
+# 3. Install the older package.
+sudo dnf downgrade crewship-<version>                   # Fedora / RHEL, from a repository
+sudo dnf downgrade ./crewship_<version>_linux_amd64.rpm # or from a local file
+sudo apt-get install --allow-downgrades crewship=<version>                   # Debian / Ubuntu
+sudo apt-get install --allow-downgrades ./crewship_<version>_linux_amd64.deb # or from a local file
+
+# 4. Start the older version.
+sudo systemctl start crewship
+```
+
+The package's post-install step restarts the service only if it was running,
+so a service you stopped in step 1 stays stopped until step 4. Do not run
+`crewship` commands against `/var/lib/crewship` as root: files they create are
+owned by root and the service cannot open them. If that already happened,
+hand the directory back before starting the service:
+`sudo chown -R crewship:crewship /var/lib/crewship`.
+
+<Warning>
+Nightly packages carry version `0.0.1` with a nightly suffix, which sorts
+**below** every release candidate and release. Moving from a nightly to a release with
+`dnf`/`apt` therefore looks like an upgrade to the package manager even when
+the nightly carried newer migrations than the release. The release then
+refuses to start against that database (see the guard above). Treat a move
+from a nightly to a release as a downgrade: restore the snapshot taken before
+the nightly first, or stay on nightlies until a release includes everything
+the nightly applied.
+</Warning>
 
 ## Related
 

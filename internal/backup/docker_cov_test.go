@@ -361,6 +361,26 @@ func TestMobyDockerOps_ContainerExists(t *testing.T) {
 			t.Fatalf("ContainerExists = (%v, %v), want (false, nil)", ok, err)
 		}
 	})
+	t.Run("rootless podman wording resolves false nil", func(t *testing.T) {
+		d := newFakeDaemon()
+		d.inspectStatus = http.StatusNotFound
+		d.inspectMsg = `no container with name or ID "c1" found: no such container`
+		ops := newMobyOps(t, d)
+		ok, err := ops.ContainerExists(ctx, "c1")
+		if err != nil || ok {
+			t.Fatalf("ContainerExists = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
+	t.Run("podman wording without a typed 404 resolves false nil", func(t *testing.T) {
+		d := newFakeDaemon()
+		d.inspectStatus = http.StatusInternalServerError
+		d.inspectMsg = `no container with name or ID "c1" found: no such container`
+		ops := newMobyOps(t, d)
+		ok, err := ops.ContainerExists(ctx, "c1")
+		if err != nil || ok {
+			t.Fatalf("ContainerExists = (%v, %v), want (false, nil)", ok, err)
+		}
+	})
 	t.Run("other error bubbles", func(t *testing.T) {
 		d := newFakeDaemon()
 		d.inspectStatus = http.StatusInternalServerError

@@ -67,10 +67,18 @@ const defaultStaleAfter = 1 * time.Minute
 // but do not abort the whole sweep — one bad crew must not block
 // the others from draining.
 //
-// staleAfter <= 0 falls back to defaultStaleAfter.
+// staleAfter <= 0 falls back to defaultStaleAfter. While the instance
+// queue hold is set it pumps nothing and returns 0.
 func (h *AssignmentHandler) SweepStuckQueued(ctx context.Context, staleAfter time.Duration) (int, error) {
 	if staleAfter <= 0 {
 		staleAfter = defaultStaleAfter
+	}
+	// A recovered instance keeps its queue hold until an administrator
+	// resumes it. Nothing is claimed while it lasts; the rows stay QUEUED
+	// and the first tick after `holds resume queue` drains them.
+	if assignmentQueueHeld() {
+		h.logger.Info("sweepStuckQueued: skipped while the instance queue hold is set")
+		return 0, nil
 	}
 	// Compute cutoff in Go and pass as a parameter. queued_at is
 	// written by the dispatcher via SQLite's datetime('now','subsec')

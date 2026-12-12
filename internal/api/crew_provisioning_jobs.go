@@ -18,6 +18,8 @@ import (
 	"sync"
 	"time"
 
+	cerrdefs "github.com/containerd/errdefs"
+
 	"github.com/crewship-ai/crewship/internal/askforms"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/database"
@@ -452,6 +454,24 @@ var (
 	ErrInvalidCrewID          = fmt.Errorf("invalid crew ID")
 )
 
+// SelectedEnvironmentUnavailableError: the crew's selected environment image
+// is not on this host (a recovered instance on a clean host, or an image
+// removed by hand). Provisioning would silently replace it, so it is refused
+// until the image is restored or the crew is rebuilt explicitly. Error keeps
+// the runtime's own text for logs and chat notes.
+type SelectedEnvironmentUnavailableError struct {
+	Ref string
+	err error
+}
+
+func (e *SelectedEnvironmentUnavailableError) Error() string { return e.err.Error() }
+func (e *SelectedEnvironmentUnavailableError) Unwrap() error { return e.err }
+
+// Detail is the actionable sentence an API caller shows.
+func (e *SelectedEnvironmentUnavailableError) Detail() string {
+	return fmt.Sprintf("the crew's selected environment image %s is not present on this host; restore its image or explicitly rebuild the crew (crewship crew rebuild <crew>)", e.Ref)
+}
+
 // EnqueueForCrew kicks off an asynchronous provisioning job for the given
 // crew. Idempotent: when a job is already pending or running for the same
 // crew, returns AlreadyRunning=true with that job's status instead of
@@ -506,6 +526,9 @@ func (h *ProvisioningHandler) enqueueForCrew(ctx context.Context, crewID, worksp
 
 	if !forceRebuild {
 		if _, err := resourcelifecycle.Images(h.db).Preserve(ctx, []resourcelifecycle.ImageReference{{Ref: selectedImage.String, Required: selectedImage.String != ""}}); err != nil {
+			if cerrdefs.IsNotFound(err) {
+				return EnqueueResult{}, &SelectedEnvironmentUnavailableError{Ref: selectedImage.String, err: err}
+			}
 			return EnqueueResult{}, err
 		}
 	}
@@ -1110,6 +1133,7 @@ func (h *ProvisioningHandler) ProvisionTrigger(w http.ResponseWriter, r *http.Re
 	crewID := r.PathValue("crewId")
 	res, err := h.enqueueForCrew(r.Context(), crewID, workspaceID, forceRebuild)
 	if err != nil {
+		var unavailable *SelectedEnvironmentUnavailableError
 		// Match by typed sentinel — message strings drift; an HTTP contract
 		// keyed off strings.Contains(err.Error(), "rate limited") would
 		// silently degrade if the wrapping format ever changed.
@@ -1124,6 +1148,8 @@ func (h *ProvisioningHandler) ProvisionTrigger(w http.ResponseWriter, r *http.Re
 			writeProblem(w, r, http.StatusBadRequest, err.Error())
 		case errors.Is(err, ErrRateLimited):
 			writeProblem(w, r, http.StatusTooManyRequests, err.Error())
+		case errors.As(err, &unavailable):
+			writeProblem(w, r, http.StatusConflict, unavailable.Detail())
 		default:
 			h.logger.Error("provision trigger", "error", err)
 			if forceRebuild {

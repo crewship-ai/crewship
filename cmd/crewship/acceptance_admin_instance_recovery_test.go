@@ -150,9 +150,12 @@ func TestAcceptance_AdminInstanceRecovery(t *testing.T) {
 		t.Fatalf("restore-checks:\n%s", out)
 	}
 	// A new name is sent and judged by the restore's own rule: an instance
-	// backup never lands as a new workspace, whatever it is called.
-	if out := must("admin", "instance", "backups", "restore-checks", bundle, "--target", "new_workspace", "--as-workspace", "lab-restored"); !strings.Contains(out, "FAIL conflicts") || !strings.Contains(out, "instance backup restores only") {
-		t.Fatalf("restore-checks --as-workspace:\n%s", out)
+	// backup never lands as a new workspace, whatever it is called. A failed
+	// check is printed in full and the command exits non-zero, so
+	// `restore-checks … && restore …` stops here.
+	if out, err := run("admin", "instance", "backups", "restore-checks", bundle, "--target", "new_workspace", "--as-workspace", "lab-restored"); err == nil ||
+		!strings.Contains(out, "FAIL conflicts") || !strings.Contains(out, "instance backup restores only") || !strings.Contains(out, "restore checks failed: conflicts") {
+		t.Fatalf("restore-checks --as-workspace (err %v):\n%s", err, out)
 	}
 
 	// A drill offline, recorded on the server.

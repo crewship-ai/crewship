@@ -75,7 +75,7 @@ func TestMooringBackupPreservesConfirmedStateWithoutRunMandates(t *testing.T) {
 	if e := source.QueryRow(`SELECT slug FROM workspaces WHERE id=?`, workspace).Scan(&slug); e != nil {
 		t.Fatal(e)
 	}
-	if e := rejectPrivateArtifactWorkspaceReplacement(t.Context(), source, "different-incoming-id", slug, true); !errors.Is(e, ErrMooringDeliveryTargetReplacement) {
+	if e := rejectPrivateArtifactWorkspaceReplacement(t.Context(), source, "different-incoming-id", slug, ReplaceOptions{DiscardWorkbooks: true}); !errors.Is(e, ErrMooringDeliveryTargetReplacement) {
 		t.Fatal("slug-matched delivery target accepted", e)
 	}
 	guardTx, e := source.BeginTx(t.Context(), nil)

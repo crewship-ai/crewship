@@ -195,7 +195,7 @@ func collectCrewSections(ctx context.Context, ops DockerOps, dst *TarZstWriter, 
 		// node_modules, build outputs all belong to the user — no
 		// exclusions, otherwise an offline / committed-deps project
 		// silently loses content); /crew = the agent and crew memory
-		// trees (tiny, no exclusions to apply); /output = the agent's
+		// trees (except generated provider logins); /output = the agent's
 		// declared outputs.
 		pairs := []pair{
 			{SectionCrewWorkspace, ContainerWorkspacePath, fmt.Sprintf("workspace/%s", crew.Slug), nil, &capture.WorkspaceFiles, nil},

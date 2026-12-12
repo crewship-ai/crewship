@@ -40,24 +40,32 @@ import (
 // bundle_id → target_id map for caller observability (logging,
 // stats). A nil dump or absent users table is a no-op.
 func ReconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[string]string, error) {
+	remap, _, err := reconcileUsersByEmail(ctx, tx, dump)
+	return remap, err
+}
+
+// Count distinct existing accounts matched by email, including unchanged IDs.
+// Only actual ID changes belong in the FK and transcript rewrite map.
+func reconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[string]string, int, error) {
 	if dump == nil {
-		return nil, nil
+		return nil, 0, nil
 	}
 	users := dump.Tables["users"]
 	if len(users) == 0 {
-		return nil, nil
+		return nil, 0, nil
 	}
 	exists, err := tableExistsTx(ctx, tx, "users")
 	if err != nil {
-		return nil, fmt.Errorf("backup: probe users: %w", err)
+		return nil, 0, fmt.Errorf("backup: probe users: %w", err)
 	}
 	if !exists {
 		// Target lacks the users table (different schema variant).
 		// Nothing to align against.
-		return nil, nil
+		return nil, 0, nil
 	}
 
 	remap := map[string]string{}
+	matched := map[string]struct{}{}
 	for _, u := range users {
 		email, _ := u["email"].(string)
 		bundleID, _ := u["id"].(string)
@@ -72,8 +80,9 @@ func ReconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("backup: lookup target user by email: %w", err)
+			return nil, 0, fmt.Errorf("backup: lookup target user by email: %w", err)
 		}
+		matched[targetID] = struct{}{}
 		if targetID == bundleID {
 			// Same id, same email — bundle and target already aligned
 			// (e.g. restoring into the source instance). No-op.
@@ -87,7 +96,7 @@ func ReconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 		u["id"] = targetID
 	}
 	if len(remap) == 0 {
-		return nil, nil
+		return nil, len(matched), nil
 	}
 
 	// Find every FK column on every dumped table that REFERENCES
@@ -133,11 +142,11 @@ func ReconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 		}
 	}
 	if err := canonicalizeDirectPairs(dump); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	if err := remapContinuationRequests(dump, map[string]map[string]string{"users": remap}); err != nil {
-		return nil, err
+		return nil, 0, err
 	}
 	reconcileConversationInboxSources(dump)
-	return remap, nil
+	return remap, len(matched), nil
 }

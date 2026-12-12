@@ -3,6 +3,7 @@ package backup
 import (
 	"fmt"
 	"io"
+	"strings"
 
 	"filippo.io/age"
 )
@@ -15,6 +16,17 @@ const EncryptionAlgorithm = "age-v1"
 // Keep the AGE default in production. TestMain selects a cheaper factor once,
 // before any tests or goroutines run; this is never configurable by operators.
 var passphraseWorkFactor = 18
+
+// maxPassphraseWorkFactor caps the scrypt work factor a passphrase bundle may
+// demand on decrypt. Every Crewship release writes 18; age's own default cap
+// (22) lets a hostile bundle make the server allocate about 4 GiB and spend
+// seconds of CPU before the passphrase is even checked. 20 leaves headroom
+// for one future increase. It is a constant, not passphraseWorkFactor+2,
+// because tests lower the write factor but still read production bundles.
+const maxPassphraseWorkFactor = 20
+
+// passphraseWorkFactorProduction is the factor releases write, for messages.
+const passphraseWorkFactorProduction = 18
 
 func newPassphraseRecipient(passphrase string) (*age.ScryptRecipient, error) {
 	r, err := age.NewScryptRecipient(passphrase)
@@ -43,6 +55,9 @@ func EncryptStream(out io.Writer, recipients ...age.Recipient) (io.WriteCloser, 
 		if _, isScrypt := r.(*age.ScryptRecipient); isScrypt && len(recipients) != 1 {
 			return nil, fmt.Errorf("backup: passphrase (scrypt) recipient must be the only recipient")
 		}
+	}
+	if err := CheckRecipientMix(recipients); err != nil {
+		return nil, err
 	}
 	w, err := age.Encrypt(out, recipients...)
 	if err != nil {
@@ -94,5 +109,11 @@ func DecryptStreamPassphrase(in io.Reader, passphrase string) (io.Reader, error)
 	if err != nil {
 		return nil, fmt.Errorf("backup: init scrypt identity: %w", err)
 	}
-	return DecryptStream(in, id)
+	id.SetMaxWorkFactor(maxPassphraseWorkFactor)
+	r, err := DecryptStream(in, id)
+	if err != nil && strings.Contains(err.Error(), "work factor too large") {
+		return nil, fmt.Errorf("%w (Crewship writes passphrase bundles with scrypt work factor %d and opens them up to %d; this bundle demands more and was not written by Crewship)",
+			err, passphraseWorkFactorProduction, maxPassphraseWorkFactor)
+	}
+	return r, err
 }

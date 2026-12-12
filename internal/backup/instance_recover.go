@@ -17,6 +17,7 @@ import (
 	"log/slog"
 	"maps"
 	"os"
+	"path"
 	"path/filepath"
 	"slices"
 	"sort"
@@ -99,42 +100,45 @@ type RecoverOptions struct {
 
 // StoreRestore is what landed for one file store.
 type StoreRestore struct {
-	Path  string `json:"path"`
-	Files int    `json:"files"`
-	Bytes int64  `json:"bytes"`
+	Path  string `json:"path" yaml:"path"`
+	Files int    `json:"files" yaml:"files"`
+	Bytes int64  `json:"bytes" yaml:"bytes"`
 }
 
 // RecoverReport is what recover did — printed by the CLI and persisted in the
 // restored database's restore_reports.
 type RecoverReport struct {
-	Result            string                  `json:"result"`
-	Summary           string                  `json:"summary"`
-	BundlePath        string                  `json:"bundle_path"`
-	DataDir           string                  `json:"data_dir"`
-	PreviousDataDir   string                  `json:"previous_data_dir,omitempty"`
-	DatabasePath      string                  `json:"database_path"`
-	SourceHost        string                  `json:"source_host"`
-	BundleCreatedAt   time.Time               `json:"bundle_created_at"`
-	FormatVersion     int                     `json:"format_version"`
-	Workspaces        []InstanceWorkspace     `json:"workspaces"`
-	Stores            map[string]StoreRestore `json:"stores"`
-	MigrationsApplied int                     `json:"migrations_applied"`
-	RecoveryKit       bool                    `json:"recovery_kit"`
-	KitVersions       []string                `json:"kit_versions,omitempty"`
-	KeysFile          string                  `json:"keys_file,omitempty"`
-	SecretsFile       string                  `json:"secrets_file,omitempty"`
-	VaultEnvelopes    map[string]int          `json:"vault_envelopes,omitempty"`
-	SessionsDropped   int                     `json:"sessions_dropped"`
-	AuthKeysRotated   bool                    `json:"auth_keys_rotated"`
-	RuntimeReset      []string                `json:"runtime_reset"`
-	Holds             []quiesce.Hold          `json:"holds"`
-	ServiceSnapshots  int                     `json:"service_snapshots,omitempty"`
-	CrewArchives      []string                `json:"crew_archives,omitempty"`
-	PageProjectsPath  string                  `json:"page_projects_path,omitempty"`
-	Incomplete        []IncompleteItem        `json:"incomplete"`
-	Warnings          []string                `json:"warnings"`
-	Notes             []string                `json:"notes"`
-	ReportID          string                  `json:"report_id,omitempty"`
+	Result            string                  `json:"result" yaml:"result"`
+	Summary           string                  `json:"summary" yaml:"summary"`
+	BundlePath        string                  `json:"bundle_path" yaml:"bundle_path"`
+	DataDir           string                  `json:"data_dir" yaml:"data_dir"`
+	PreviousDataDir   string                  `json:"previous_data_dir,omitempty" yaml:"previous_data_dir,omitempty"`
+	DatabasePath      string                  `json:"database_path" yaml:"database_path"`
+	SourceHost        string                  `json:"source_host" yaml:"source_host"`
+	BundleCreatedAt   time.Time               `json:"bundle_created_at" yaml:"bundle_created_at"`
+	FormatVersion     int                     `json:"format_version" yaml:"format_version"`
+	Workspaces        []InstanceWorkspace     `json:"workspaces" yaml:"workspaces"`
+	Stores            map[string]StoreRestore `json:"stores" yaml:"stores"`
+	MigrationsApplied int                     `json:"migrations_applied" yaml:"migrations_applied"`
+	RecoveryKit       bool                    `json:"recovery_kit" yaml:"recovery_kit"`
+	KitVersions       []string                `json:"kit_versions,omitempty" yaml:"kit_versions,omitempty"`
+	KeysFile          string                  `json:"keys_file,omitempty" yaml:"keys_file,omitempty"`
+	SecretsFile       string                  `json:"secrets_file,omitempty" yaml:"secrets_file,omitempty"`
+	VaultEnvelopes    map[string]int          `json:"vault_envelopes,omitempty" yaml:"vault_envelopes,omitempty"`
+	SessionsDropped   int                     `json:"sessions_dropped" yaml:"sessions_dropped"`
+	AuthKeysRotated   bool                    `json:"auth_keys_rotated" yaml:"auth_keys_rotated"`
+	RuntimeReset      []string                `json:"runtime_reset" yaml:"runtime_reset"`
+	Holds             []quiesce.Hold          `json:"holds" yaml:"holds"`
+	ServiceSnapshots  int                     `json:"service_snapshots,omitempty" yaml:"service_snapshots,omitempty"`
+	CrewArchives      []string                `json:"crew_archives,omitempty" yaml:"crew_archives,omitempty"`
+	PageProjectsPath  string                  `json:"page_projects_path,omitempty" yaml:"page_projects_path,omitempty"`
+	// PersonaReferences counts earlier persona versions kept as history
+	// references without content (the persona editor never stored them).
+	PersonaReferences int              `json:"persona_references,omitempty" yaml:"persona_references,omitempty"`
+	Incomplete        []IncompleteItem `json:"incomplete" yaml:"incomplete"`
+	Warnings          []string         `json:"warnings" yaml:"warnings"`
+	Notes             []string         `json:"notes" yaml:"notes"`
+	ReportID          string           `json:"report_id,omitempty" yaml:"report_id,omitempty"`
 
 	kit *RecoveryKit
 }
@@ -211,10 +215,24 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 		rep.FormatVersion = m.FormatVersion
 	}
 	if !vr.Valid {
+		// A format this binary does not read is not a damaged bundle: say
+		// "too new, upgrade" (or "too old, convert") without the checksum
+		// prefix, which would send the operator looking for corruption.
+		if errors.Is(vr.Err, ErrFormatTooNew) || errors.Is(vr.Err, ErrFormatTooOld) {
+			return rep, vr.Err
+		}
 		return rep, fmt.Errorf("backup: bundle failed its checksum: %w", vr.Err)
 	}
 	if m.Scope != ScopeInstance || m.Contents.Instance == nil {
 		return rep, fmt.Errorf("%w (scope %s): restore a workspace or crew bundle with `crewship backup restore`", ErrNotInstanceBundle, m.Scope)
+	}
+	// A newer Crewship's database cannot be recovered by this binary: nothing
+	// would migrate it, and the server would refuse to start on it later.
+	if err := checkBundleSchemaKnown(m.SchemaMigrationVersions, m.CrewshipVersionAtBackup); err != nil {
+		return rep, err
+	}
+	if !m.Encryption.Enabled || m.Encryption.Algorithm != EncryptionAlgorithm {
+		return rep, fmt.Errorf("%w: this instance bundle is not age-encrypted (encryption %q), and Crewship never writes one that way; it was altered or made elsewhere, so it is refused. Recover from a bundle the server wrote", ErrInvalidManifest, m.Encryption.Algorithm)
 	}
 	rep.SourceHost = m.SourceInstance.Hostname
 	rep.BundleCreatedAt = m.CreatedAt
@@ -270,6 +288,14 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 				return rep, err
 			}
 		}
+		// An earlier recover into this directory that stopped part way left
+		// its recovery-incomplete marker, and the clone carried it into the
+		// stage. This recovery replaces that one: publishing the stage with
+		// the marker would make `crewship start` refuse a finished recovery.
+		// A failure from here on discards the stage, so the target keeps it.
+		if err := removeRecoveryMarker(recoveryRoot); err != nil {
+			return rep, fmt.Errorf("backup: remove the earlier recovery-incomplete marker: %w", err)
+		}
 	}
 	var ex *extractedInstance
 	defer func() {
@@ -279,6 +305,25 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 			}
 		}
 	}()
+	// Without --force the recovery writes into the directory a server will
+	// boot from. Until the last step a marker there makes `crewship start`
+	// refuse it: a recover that stops part way leaves the source's raw
+	// snapshot, whose sessions, schedules and webhooks are still live.
+	if stage == nil {
+		if err := writeRecoveryMarker(recoveryRoot, opts.BundlePath); err != nil {
+			return rep, err
+		}
+		defer func() {
+			if retErr == nil {
+				return
+			}
+			// Nothing landed that a server could boot from: drop the marker
+			// so a rerun into the same (otherwise empty) directory works.
+			if _, err := recoveryRoot.Lstat("crewship.db"); errors.Is(err, os.ErrNotExist) {
+				_ = removeRecoveryMarker(recoveryRoot)
+			}
+		}()
+	}
 	// 3. Decrypt and extract.
 	ex, err = extractInstancePayload(ctx, opts, m, dataDir)
 	if err != nil {
@@ -294,6 +339,14 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 		rep.CrewArchives = append(rep.CrewArchives, filepath.Join(rep.DataDir, RecoveredCrewsDir, filepath.Base(archive)))
 	}
 	rep.ServiceSnapshots = m.Contents.ServiceSnapshots
+	for _, store := range InstanceStores {
+		if cs := ex.cacheSkipped[store]; cs.files > 0 {
+			rep.Notes = append(rep.Notes, fmt.Sprintf("skipped %d regenerable cache file(s) (%d bytes) in the %s store (%s); the server rebuilds them", cs.files, cs.bytes, store, strings.Join(regenerableOutputDirs, ", ")))
+		}
+	}
+	if ex.loginSkipped.files > 0 {
+		rep.Notes = append(rep.Notes, fmt.Sprintf("skipped %d generated provider login file(s) in crew homes", ex.loginSkipped.files))
+	}
 	gaps := ex.compareIndex(m)
 	if stage != nil {
 		if len(gaps) > 0 {
@@ -307,6 +360,18 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 	rep.Incomplete = append(rep.Incomplete, gaps...)
 	if m.Contents.Instance.DatabaseSHA256 != "" && ex.dbSHA != m.Contents.Instance.DatabaseSHA256 {
 		return rep, fmt.Errorf("backup: the database in the bundle does not match its manifest digest")
+	}
+	// Hold every automation as soon as the database has landed, before
+	// migrations and resets that can still fail: a directory a failed
+	// recover leaves behind never boots with the source's schedules,
+	// webhooks or queue running.
+	if err := holdLandedDatabase(ctx, rep, dataDir); err != nil {
+		return rep, err
+	}
+	if afterRecoveryHeld != nil {
+		if err := afterRecoveryHeld(); err != nil {
+			return rep, err
+		}
 	}
 	if st, ok := m.Contents.Instance.Stores[StorePageProjects]; ok && st.Configured {
 		rep.PageProjectsPath = RecoveredStoreDir(rep.DataDir, StorePageProjects)
@@ -356,7 +421,13 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 		})
 	}
 	if len(ex.crewArchives) > 0 {
-		rep.Notes = append(rep.Notes, fmt.Sprintf("%d workspace(s) carry crew container files; they are kept under %s and are not in any container yet — start the crews, then land them from a workspace bundle or copy them in", len(ex.crewArchives), filepath.Join(rep.DataDir, RecoveredCrewsDir)))
+		note := fmt.Sprintf("%d workspace(s) carry crew container files; they are kept under %s and are not in any container yet", len(ex.crewArchives), filepath.Join(rep.DataDir, RecoveredCrewsDir))
+		if len(m.Contents.Environments) > 0 {
+			note += " — `crewship admin instance backups environments land` puts /home/agent and /opt/crew-tools back for each crew whose environment the bundle captured; for the other crews, start them, then land the files from a workspace bundle or copy them in"
+		} else {
+			note += " — start the crews, then land them from a workspace bundle or copy them in"
+		}
+		rep.Notes = append(rep.Notes, note)
 	}
 	if len(m.Contents.Environments) > 0 || (opts.Force && len(ex.envArchives) > 0) {
 		if err := stageRecoveredEnvironmentLayers(ctx, rep, m, opts, dataDir, ex.envArchives); err != nil {
@@ -387,6 +458,12 @@ func RecoverInstance(ctx context.Context, opts RecoverOptions) (_ *RecoverReport
 			return rep, fmt.Errorf("backup: store staged recovery report: %w", err)
 		}
 		rep.Warnings = append(rep.Warnings, "the restore report could not be stored: "+err.Error())
+	}
+	if stage == nil {
+		// The last step: the directory is now safe to boot from.
+		if err := removeRecoveryMarker(recoveryRoot); err != nil {
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("the recovery finished, but its in-progress marker %s could not be removed (%v): delete that file before `crewship start`", filepath.Join(rep.DataDir, RecoveryIncompleteMarker), err))
+		}
 	}
 	if stage != nil {
 		if err := final.verify(ctx, rep, ex.kit, dataDir); err != nil {
@@ -467,6 +544,10 @@ type extractedInstance struct {
 	crewArchives []string
 	services     *ExtractedPayload
 	envArchives  []string
+	// cacheSkipped is, per store, the regenerable cache files the payload
+	// carried and the recover did not land.
+	cacheSkipped map[string]cacheSkip
+	loginSkipped cacheSkip // generated credentials only occur in the output store
 }
 
 // openInstancePayload opens the bundle and returns a plaintext payload
@@ -499,6 +580,15 @@ func readInstancePayload(ctx context.Context, path string, identities []age.Iden
 	if err != nil {
 		_ = f.Close()
 		return m, nil, nil, nil, err
+	}
+	// Every Crewship release writes instance bundles age-encrypted. One that
+	// claims otherwise was not written by Crewship: recovering it would land
+	// a database and a recovery kit chosen by whoever could write to the
+	// backup location, and silently ignore the key the operator supplied.
+	if m.Scope == ScopeInstance && (!m.Encryption.Enabled || m.Encryption.Algorithm != EncryptionAlgorithm) {
+		_ = closeBundle()
+		_ = f.Close()
+		return m, nil, nil, nil, fmt.Errorf("%w: this instance bundle is not age-encrypted (encryption %q), and Crewship never writes one that way; it was altered or made elsewhere, so it is refused. Recover from a bundle the server wrote", ErrInvalidManifest, m.Encryption.Algorithm)
 	}
 	var hash *HashingReader
 	if expected != nil {
@@ -648,6 +738,38 @@ func extractInstancePayload(ctx context.Context, opts RecoverOptions, m *Manifes
 			if err != nil || dst == RecoveredStoreDir(dataDir, store) {
 				return nil, fmt.Errorf("backup: refuse unsafe payload path %q", name)
 			}
+			if ex.hashes[store] == nil {
+				ex.hashes[store] = map[string]IndexEntry{}
+			}
+			login := storeLoginFile(store, rel)
+			if login || regenerableStorePath(store, rel) {
+				// Older archives include these generated files in their index.
+				// Verify the archived bytes before discarding them.
+				sha, n, err := hashAll(tr)
+				if err != nil {
+					return nil, fmt.Errorf("backup: read %s: %w", name, err)
+				}
+				if login {
+					ex.loginSkipped.files++
+					ex.loginSkipped.bytes += n
+				} else {
+					if ex.cacheSkipped == nil {
+						ex.cacheSkipped = map[string]cacheSkip{}
+					}
+					cs := ex.cacheSkipped[store]
+					cs.files++
+					cs.bytes += n
+					ex.cacheSkipped[store] = cs
+				}
+				ex.hashes[store][rel] = IndexEntry{Path: rel, Size: n, SHA256: sha}
+				continue
+			}
+			if err := refuseLinkedPath(dataDir, dst); err != nil {
+				return nil, fmt.Errorf("backup: write %s: %w", name, err)
+			}
+			if err := mkdirStoreDirs(RecoveredStoreDir(dataDir, store), store, path.Dir(rel)); err != nil {
+				return nil, fmt.Errorf("backup: write %s: %w", name, err)
+			}
 			sha, n, err := writeExtractedUnder(ctx, dataDir, dst, tr)
 			if err != nil {
 				return nil, fmt.Errorf("backup: write %s: %w", name, err)
@@ -657,9 +779,6 @@ func extractInstancePayload(ctx context.Context, opts RecoverOptions, m *Manifes
 			sr.Files++
 			sr.Bytes += n
 			ex.stores[store] = sr
-			if ex.hashes[store] == nil {
-				ex.hashes[store] = map[string]IndexEntry{}
-			}
 			ex.hashes[store][rel] = IndexEntry{Path: rel, Size: n, SHA256: sha}
 		case strings.HasPrefix(name, instanceCrewsPrefix) && strings.HasSuffix(name, instanceCrewsSuffix):
 			id := strings.TrimSuffix(strings.TrimPrefix(name, instanceCrewsPrefix), instanceCrewsSuffix)
@@ -804,6 +923,15 @@ func (ex *extractedInstance) compareIndex(m *Manifest) []IncompleteItem {
 	return out
 }
 
+func (ex *extractedInstance) skippedStoreFiles(store string) cacheSkip {
+	n := ex.cacheSkipped[store]
+	if store == StoreOutput {
+		n.files += ex.loginSkipped.files
+		n.bytes += ex.loginSkipped.bytes
+	}
+	return n
+}
+
 // validateForceContents compares the extracted generation with the source
 // manifest before migrations or runtime resets alter the snapshot.
 func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manifest, dataDir string) error {
@@ -816,7 +944,7 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 			return fmt.Errorf("backup: unknown indexed store %q", store)
 		}
 		want := inst.Stores[store]
-		if len(entries) != want.Files || len(ex.hashes[store]) != want.Files || ex.stores[store].Bytes != want.Bytes {
+		if len(entries) != want.Files || len(ex.hashes[store]) != want.Files || ex.stores[store].Bytes+ex.skippedStoreFiles(store).bytes != want.Bytes {
 			return fmt.Errorf("backup: file totals for %s differ from the manifest", store)
 		}
 		indexed := make(map[string]bool, len(entries))
@@ -831,7 +959,8 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 		if !knownStore(store) {
 			return fmt.Errorf("backup: unknown manifest store %q", store)
 		}
-		if got := ex.stores[store]; got.Files != want.Files || got.Bytes != want.Bytes || (!want.Configured && got.Files > 0) || (want.Configured && want.IndexSHA256 != StoreIndexDigest(ex.index.Stores[store])) {
+		got, cached := ex.stores[store], ex.skippedStoreFiles(store)
+		if got.Files+cached.files != want.Files || got.Bytes+cached.bytes != want.Bytes || (!want.Configured && got.Files > 0) || (want.Configured && want.IndexSHA256 != StoreIndexDigest(ex.index.Stores[store])) {
 			return fmt.Errorf("backup: store %s differs from the manifest", store)
 		}
 	}
@@ -875,12 +1004,15 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 	if err := checkRecoveryIntegrity(ctx, db); err != nil {
 		return err
 	}
-	versions := AppliedMigrationVersions(ctx, db)
-	if len(versions) == 0 || !slices.Equal(versions, m.SchemaMigrationVersions) {
+	versions, err := instanceMigrationVersions(ctx, db)
+	if err != nil {
+		return err
+	}
+	if !slices.Equal(versions, m.SchemaMigrationVersions) {
 		return errors.New("backup: database migration ledger missing or differs from the manifest")
 	}
-	if newest := versions[len(versions)-1]; newest > database.MaxKnownMigrationVersion() {
-		return fmt.Errorf("backup: database schema v%d requires a newer Crewship binary", newest)
+	if err := checkBundleSchemaKnown(versions, m.CrewshipVersionAtBackup); err != nil {
+		return err
 	}
 	counts, err := snapshotRowCounts(ctx, db)
 	if err != nil {
@@ -892,11 +1024,11 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 	if ex.kit == nil {
 		keys = nil
 	}
-	envelopes, err := recoveryEnvelopeInventory(ctx, db, keys)
+	byColumn, err := recoveryEnvelopeInventoryByColumn(ctx, db, keys)
 	if err != nil {
 		return err
 	}
-	if !maps.Equal(inst.VaultEnvelopes, envelopes) {
+	if !envelopeInventoryMatches(inst, byColumn) {
 		return errors.New("backup: vault envelope inventory differs from the manifest")
 	}
 	return nil
@@ -906,11 +1038,29 @@ func (ex *extractedInstance) validateForceContents(ctx context.Context, m *Manif
 // prove every envelope opens, using the runtime's v1 fallback for reading
 // historical versions which lack a dedicated key.
 func recoveryEnvelopeInventory(ctx context.Context, db *sql.DB, keys map[string][]byte) (map[string]int, error) {
+	byColumn, err := recoveryEnvelopeInventoryByColumn(ctx, db, keys)
 	counts := map[string]int{}
+	for _, versions := range byColumn {
+		for v, n := range versions {
+			counts[v] += n
+		}
+	}
+	return counts, err
+}
+
+// recoveryEnvelopeInventoryByColumn is recoveryEnvelopeInventory per
+// "table.column". Every envelope is decrypted when keys are given, including
+// those in columns the bundle's writer did not count.
+func recoveryEnvelopeInventoryByColumn(ctx context.Context, db *sql.DB, keys map[string][]byte) (map[string]map[string]int, error) {
+	counts := map[string]map[string]int{}
 	reads := maps.Clone(keys)
 	_, err := EachSealedValue(ctx, db, func(v SealedValue) error {
 		version, _ := encryption.ParseEnvelopeVersion(v.Envelope)
-		counts[version]++
+		col := v.Table + "." + v.Column
+		if counts[col] == nil {
+			counts[col] = map[string]int{}
+		}
+		counts[col][version]++
 		if reads != nil {
 			if _, ok := reads[version]; !ok {
 				reads[version] = reads["v1"]
@@ -1014,7 +1164,9 @@ func kitEnv(kit *RecoveryKit) (map[string]string, error) {
 
 // runtimeResets are the rows that belong to the process that wrote them and
 // must not survive a move: sign-in sessions, pairings, locks, the scheduler
-// lease, OAuth polling. Tables absent from this schema are skipped.
+// lease, OAuth polling. Tables absent from this schema are skipped. The
+// source's instance_holds are replaced as soon as the database lands
+// (holdLandedDatabase), not here.
 var runtimeResets = []struct{ table, what string }{
 	{"gridcraft_intents", "workbook run intents"},
 	{"gridcraft_sessions", "workbook editor sessions"},
@@ -1036,7 +1188,6 @@ var runtimeResets = []struct{ table, what string }{
 	{"scheduler_leader", "scheduler lease"},
 	{"provider_login_refresh", "provider login refresh leases"},
 	{"provider_device_logins", "provider device logins in progress"},
-	{"instance_holds", "old holds"},
 	{"service_backup_fences", "source service backup epochs"},
 	{"service_operation_leases", "source service operation epochs"},
 }
@@ -1063,7 +1214,15 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 			return fmt.Errorf("backup: open restored database: %w", err)
 		}
 		defer func() { retErr = errors.Join(retErr, db.Close()) }()
-		before := len(AppliedMigrationVersions(ctx, db.DB))
+		applied, err := instanceMigrationVersions(ctx, db.DB)
+		if err != nil {
+			return err
+		}
+		// The ledger is authoritative; the manifest was checked before any write.
+		if err := checkBundleSchemaKnown(applied, ""); err != nil {
+			return err
+		}
+		before := len(applied)
 		pending, err := database.PendingForegroundMigrations(ctx, db.DB)
 		if err != nil {
 			return err
@@ -1097,11 +1256,15 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 				}
 			}
 		}
-		if pending > 0 && kit == nil && os.Getenv("ENCRYPTION_KEY") == "" {
+		// Only a few early migrations read the vault key, and every one of
+		// them predates instance bundles. Every other migration runs now, with
+		// or without a key, so recover and the drill exercise the schema
+		// upgrade instead of leaving it to the first boot.
+		if keyed := pendingKeyDependentMigrations(applied); len(keyed) > 0 && kit == nil && os.Getenv("ENCRYPTION_KEY") == "" {
 			if force {
-				return fmt.Errorf("backup: %d pending migrations require the original vault key before forced recovery", pending)
+				return fmt.Errorf("backup: %d pending migrations, among them %s, need the original vault key before forced recovery: set ENCRYPTION_KEY to the source's key", pending, versionList(keyed))
 			}
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d migration(s) are pending and no vault key is available; they run when the server first starts, with the ENCRYPTION_KEY it is given — give it the original one", pending))
+			rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d migration(s) are pending, among them %s which need(s) the vault key, and no vault key is available; they run when the server first starts, with the ENCRYPTION_KEY it is given — give it the original one", pending, versionList(keyed)))
 		} else if pending > 0 || force {
 			if err := database.Migrate(ctx, db.DB, logger); err != nil {
 				return fmt.Errorf("backup: migrate restored database: %w", err)
@@ -1120,7 +1283,11 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 		if err := tx.Commit(); err != nil {
 			return err
 		}
-		rep.MigrationsApplied = len(AppliedMigrationVersions(ctx, db.DB)) - before
+		after, err := instanceMigrationVersions(ctx, db.DB)
+		if err != nil {
+			return err
+		}
+		rep.MigrationsApplied = len(after) - before
 
 		// A physical snapshot carries source-instance execution approvals too.
 		// Recovery must require local review even when no migration is pending.
@@ -1132,12 +1299,13 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 			rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d restored host shell hook(s) require instance administrator review; configurations are preserved and disabled. Review in Settings > Lifecycle hooks, then use crewship hooks enable <id>.", count))
 		}
 
+		dump, err := instanceServiceDump(ctx, db.DB)
+		if err != nil {
+			return err
+		}
+		rep.Incomplete = withServiceVolumeGaps(rep.Incomplete, (&ExtractedPayload{DBDump: dump}).serviceVolumeGaps())
 		if force && serviceArgs[0].count == 0 {
 			// A manifest cannot suppress a quota-service image declared by the database.
-			dump, err := instanceServiceDump(ctx, db.DB)
-			if err != nil {
-				return err
-			}
 			if err := requireSupportedDumpServiceBackups(dump, nil); err != nil {
 				return err
 			}
@@ -1243,12 +1411,37 @@ func finishRecoveredDatabase(ctx context.Context, rep *RecoverReport, kit *Recov
 		}
 		// memory_versions.payload_ref is an absolute path on the source.
 		memRoot := RecoveredStoreDir(rep.DataDir, StoreMemory)
+		personaRefs := 0
 		if force {
-			if err := rebaseForceMemoryVersions(ctx, db.DB, dataDir, memRoot, serviceArgs[0].restoredStores, serviceArgs[0].validation.memoryObjects); err != nil {
+			personaRefs, err = rebaseForceMemoryVersionsCounted(ctx, db.DB, dataDir, memRoot, serviceArgs[0].restoredStores, serviceArgs[0].validation.memoryObjects)
+			if err != nil {
 				return fmt.Errorf("backup: verify memory versions: %w", err)
 			}
-		} else if _, err := db.ExecContext(ctx, `UPDATE memory_versions SET payload_ref = ? || '/versions/' || substr(sha256, 1, 2) || '/' || sha256 WHERE length(sha256) = 64`, memRoot); err != nil && !strings.Contains(err.Error(), "no such table") {
+		} else if personaRefs, err = rebaseMemoryVersions(ctx, db.DB, dataDir, memRoot); err != nil {
 			return fmt.Errorf("backup: rewrite memory blob paths: %w", err)
+		}
+		if personaRefs > 0 {
+			rep.PersonaReferences = personaRefs
+			rep.Notes = append(rep.Notes, fmt.Sprintf("%d earlier persona version(s) are history references without content: the persona editor never stored their text, only the current PERSONA.md was backed up", personaRefs))
+		}
+		// Bundles from rc.4 and earlier counted those references as
+		// memory_blob_missing gaps. Recount from the recovered database and
+		// store by today's create rule before the result is decided.
+		if err := reconcileRecoveredMemoryGaps(ctx, rep, db.DB, dataDir, serviceArgs); err != nil {
+			return err
+		}
+		if err := settleRecoveredMemoryIntents(ctx, rep, db.DB, RecoveredStoreDir(dataDir, StoreOutput), RecoveredStoreDir(rep.DataDir, StoreOutput)); err != nil {
+			return err
+		}
+		// Account-setup, password-reset and e-mail links the source mailed
+		// out must not open the recovered instance.
+		if res, err := db.ExecContext(ctx, `DELETE FROM verification_tokens WHERE purpose IN ('password_reset','account_setup','email_verify')`); err != nil {
+			if msg := strings.ToLower(err.Error()); !strings.Contains(msg, "no such table") && !strings.Contains(msg, "no such column") {
+				return fmt.Errorf("backup: drop source verification links: %w", err)
+			}
+		} else if n, _ := res.RowsAffected(); n > 0 {
+			rep.RuntimeReset = append(rep.RuntimeReset, fmt.Sprintf("pending account setup, password reset and e-mail verification links (%d)", n))
+			rep.Notes = append(rep.Notes, fmt.Sprintf("%d pending invitation, password reset or e-mail verification link(s) from the source no longer work: send new invitations and let users request a new reset", n))
 		}
 
 		holds := recoveredHolds(ctx, db.DB)
@@ -1283,10 +1476,16 @@ func recoveredHolds(ctx context.Context, db *sql.DB) []quiesce.Hold {
 		countOr0(ctx, db, `SELECT COUNT(*) FROM agents WHERE webhook_secret IS NOT NULL AND webhook_secret != '' AND deleted_at IS NULL`)
 	queued := countOr0(ctx, db, `SELECT COUNT(*) FROM work_items WHERE state IN ('queued','waiting','retry_wait')`)
 	pending := countOr0(ctx, db, `SELECT COUNT(*) FROM pending_runs WHERE status = 'pending'`)
+	assignments := countOr0(ctx, db, `SELECT COUNT(*) FROM assignments WHERE status IN ('QUEUED','PENDING')`)
+	missions := countOr0(ctx, db, `SELECT COUNT(*) FROM missions WHERE status = 'IN_PROGRESS'`)
+	// Chat messages queued behind a run or kept until a model credential
+	// appears: the queue hold keeps them from starting on their own.
+	chatQueued := countOr0(ctx, db, `SELECT COUNT(*) FROM chat_queued_messages WHERE state IN ('queued','paused','starting')`) +
+		countOr0(ctx, db, `SELECT COUNT(*) FROM chat_credential_waits WHERE state IN ('waiting','starting')`)
 	const reason = "instance restore"
 	return []quiesce.Hold{
-		{Key: quiesce.HoldQueue, Reason: reason, Count: queued + pending, CreatedAt: now,
-			Detail: fmt.Sprintf("%d queued work item(s) and %d delayed routine run(s); notification retries paused", queued, pending)},
+		{Key: quiesce.HoldQueue, Reason: reason, Count: queued + pending + assignments + missions + chatQueued, CreatedAt: now,
+			Detail: fmt.Sprintf("%d queued work item(s), %d delayed routine run(s), %d queued chat message(s), %d queued assignment(s) and %d mission(s) in progress; notification retries paused", queued, pending, chatQueued, assignments, missions)},
 		{Key: quiesce.HoldRoutines, Reason: reason, Count: schedules + recurring, CreatedAt: now,
 			Detail: fmt.Sprintf("%d schedule(s) and %d recurring issue(s) will not fire", schedules, recurring)},
 		{Key: quiesce.HoldWebhooks, Reason: reason, Count: webhooks, CreatedAt: now,
@@ -1508,10 +1707,24 @@ func readEnvFile(p string) (map[string]string, error) {
 // ReadEnvFile parses KEY=value lines (comments and blanks skipped).
 func ReadEnvFile(p string) (map[string]string, error) { return readEnvFile(p) }
 
+// envUnsafe reports whether s would break out of one KEY=value line.
+func envUnsafe(s string) bool { return strings.ContainsAny(s, "\n\r\x00") }
+
+// writeEnvFile writes KEY=value lines. A key or value carrying a newline,
+// carriage return or NUL is refused, never written: it would add a line of
+// its own to a file the operator hands to systemd as an EnvironmentFile.
 func writeEnvFile(p string, header []string, values map[string]string) error {
 	keys := make([]string, 0, len(values))
-	for k := range values {
+	for k, v := range values {
+		if k == "" || strings.Contains(k, "=") || envUnsafe(k) || envUnsafe(v) {
+			return fmt.Errorf("backup: refuse to write %s: the assignment %q contains a line break, NUL or a malformed name", filepath.Base(p), strings.ToValidUTF8(k, "?"))
+		}
 		keys = append(keys, k)
+	}
+	for _, h := range header {
+		if envUnsafe(h) {
+			return fmt.Errorf("backup: refuse to write %s: a header line contains a line break or NUL", filepath.Base(p))
+		}
 	}
 	sort.Strings(keys)
 	var b strings.Builder
@@ -1551,5 +1764,92 @@ func recordRecoverReport(ctx context.Context, rep *RecoverReport, opts RecoverOp
 		return err
 	}
 	rep.ReportID = saved.ID
+	return nil
+}
+
+// ErrSchemaTooNew: the bundle's database carries migrations this binary does
+// not know — a higher version, or a version between known ones that a newer
+// or differently built release added. Nothing here could migrate it, and the
+// server would refuse to start on it. errors.Is(err, ErrSchemaTooOld) still
+// holds for it, so callers that classify ErrSchemaTooOld (the API's 400, the
+// restore metrics) keep working.
+var ErrSchemaTooNew error = schemaTooNewError{}
+
+type schemaTooNewError struct{}
+
+func (schemaTooNewError) Error() string {
+	return "backup: the bundle's database schema is newer than this Crewship"
+}
+
+func (schemaTooNewError) Is(target error) bool { return target == ErrSchemaTooOld }
+
+// checkBundleSchemaKnown refuses a database migrated by a newer Crewship: any
+// version this binary's registry does not declare, not only a higher one.
+// The recovered directory would boot into the version-skew guard, and an
+// offline drill would report a restore this binary cannot run.
+func checkBundleSchemaKnown(versions []int, producedBy string) error {
+	unknown := database.UnknownVersions(versions)
+	if len(unknown) == 0 {
+		return nil
+	}
+	by := ""
+	if producedBy != "" {
+		by = " (" + producedBy + ")"
+	}
+	newest := slices.Max(versions)
+	known := database.MaxKnownMigrationVersion()
+	if newest > known {
+		return fmt.Errorf("%w: the bundle's database is at schema v%d, this Crewship understands up to v%d. Install the Crewship version that made the bundle%s or a newer one, then try again",
+			ErrSchemaTooNew, newest, known, by)
+	}
+	return fmt.Errorf("%w: the bundle's database has %d migration(s) this Crewship does not know (%s), although none is newer than v%d: a newer or differently built release made it. Install the Crewship version that made the bundle%s or a newer one, then try again",
+		ErrSchemaTooNew, len(unknown), versionList(unknown), known, by)
+}
+
+// versionList renders up to eight versions as "v1, v2", eliding the rest.
+func versionList(versions []int) string {
+	const limit = 8
+	parts := make([]string, 0, min(len(versions), limit)+1)
+	for i, v := range versions {
+		if i == limit {
+			parts = append(parts, fmt.Sprintf("and %d more", len(versions)-limit))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("v%d", v))
+	}
+	return strings.Join(parts, ", ")
+}
+
+// reconcileRecoveredMemoryGaps lowers the memory_blob_missing gaps the
+// bundle's manifest recorded to a recount of the recovered database against
+// the recovered version store, by the rule create applies today
+// (recountDatabaseMemoryBlobGaps). Releases up to rc.4 counted persona
+// history references as missing; those are dropped and named in a note.
+func reconcileRecoveredMemoryGaps(ctx context.Context, rep *RecoverReport, db *sql.DB, dataDir string, serviceArgs []instanceServiceRecovery) error {
+	if !hasMemoryBlobGap(rep.Incomplete) {
+		return nil
+	}
+	var indexed map[string]IndexEntry
+	if len(serviceArgs) > 0 && serviceArgs[0].restoredStores != nil {
+		indexed = serviceArgs[0].restoredStores[StoreMemory]
+	}
+	versions := filepath.Join(RecoveredStoreDir(dataDir, StoreMemory), "versions")
+	hasObject := func(sha string) bool {
+		rel := "versions/" + sha[:2] + "/" + sha
+		if e, ok := indexed[rel]; ok && e.SHA256 == sha {
+			return true
+		}
+		info, err := os.Lstat(filepath.Join(versions, sha[:2], sha))
+		return err == nil && info.Mode().IsRegular()
+	}
+	missing, ok, err := recountDatabaseMemoryBlobGaps(ctx, db, hasObject)
+	if err != nil || !ok {
+		return err
+	}
+	items, removed := capMemoryBlobGaps(rep.Incomplete, func(ws string) (int, bool) { return missing[ws], true })
+	rep.Incomplete = items
+	if removed > 0 {
+		rep.Notes = append(rep.Notes, personaReferenceNote(removed))
+	}
 	return nil
 }

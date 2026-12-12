@@ -492,6 +492,17 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("if: needs.changes.outputs.go == 'true'", lane)
         self.assertIn('python3 scripts/ci/managed-environments.py', lane)
         self.assertIn('docker pull alpine@sha256:', lane)
+        fixture = (ROOT / 'internal/backup/ordinary_service_exports_integration_test.go').read_text()
+        self.assertIn('CREWSHIP_TEST_SERVICE_EXPORTS: isolated', lane)
+        for image, tag in [('postgres', '16'), ('redis', '7')]:
+            with self.subTest(image=image):
+                pulls = re.findall(rf'(?m)^ +docker pull (?:--platform=linux/amd64 )?({image}[@:]\S+)$', lane)
+                self.assertEqual(len(pulls), 1)
+                self.assertRegex(pulls[0], rf'^{image}@sha256:[0-9a-f]{{64}}$')
+                self.assertIn(pulls[0], fixture)
+                retag = f'docker tag {pulls[0]} {image}:{tag}'
+                self.assertLess(lane.index('docker pull --platform=linux/amd64 ' + pulls[0]), lane.index(retag))
+                self.assertLess(lane.index(retag), lane.index('python3 scripts/ci/managed-environments.py'))
         self.assertNotIn('secrets.', lane)
         self.assertIn('managed-environments', self.job(ci, 'result'))
 

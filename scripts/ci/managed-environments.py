@@ -1,11 +1,12 @@
 #!/usr/bin/env python3
 """Run required synthetic runtime fixtures; missing/skipped tests are failures.
 
-Run from the repository root with Go, tmux, Docker and local alpine:3. Creates only
+Run from the repository root with Go, tmux, Docker and local alpine:3, postgres:16 and redis:7.
+The service export fixture requires an isolated GitHub-hosted runner. Creates only
 unique disposable test resources and cleans them up. No provider credentials,
 paid requests, production mounts, registry resolution or global prune. The
 activation fixture mounts only its temporary directories and test executable. CI prepares
-its pinned Alpine fixture and explicit real Codex artifact separately; run this script as non-root with sudo
+its pinned images and explicit real Codex artifact separately; run this script as non-root with sudo
 available for the managed launcher fixture and isolated UID65534 qualification; local use never pulls or retags images.
 """
 import json
@@ -33,6 +34,7 @@ CLI_TESTS = {'cmd/crewship': {'TestKeeperAgentCLIVaultSidecarStandardTool'},
     'TestNativeTmuxRefusesExistingSetupDirectory',
 }}
 CLI_ADAPTERS = ('CLAUDE_CODE', 'CODEX_CLI', 'OPENCODE')
+EXPORT_TESTS = {'internal/backup': {'TestOrdinaryServiceExportsRealDocker'}}
 PACKAGING_TESTS = {'internal/devcontainer': {'TestCodexNativePackaging'}}
 SDK_TESTS = {
     'internal/provider/docker': {'TestAgentCLIRealDockerCleanAndRetainedUpgrade'},
@@ -165,7 +167,7 @@ def host_source_inventory_errors(root='.'):
     return errors
 
 REQUIRED = {(PREFIX + package, name)
-            for suites in (TESTS, HOST_TESTS, CLI_TESTS, PACKAGING_TESTS, SDK_TESTS)
+            for suites in (TESTS, EXPORT_TESTS, HOST_TESTS, CLI_TESTS, PACKAGING_TESTS, SDK_TESTS)
             for package, names in suites.items() for name in names}
 REQUIRED.update((PREFIX + 'internal/orchestrator', 'TestNativeCLIShellEnvironment/' + adapter)
                 for adapter in CLI_ADAPTERS)
@@ -222,6 +224,13 @@ def active_go_binary():
     if not os.path.isabs(root) or not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         raise RuntimeError('active Go toolchain is not an executable absolute path')
     return binary
+
+
+def export_command(go_binary='go'):
+    # Separate package timeout includes the test's independent cleanup budget.
+    name, = EXPORT_TESTS['internal/backup']
+    return [go_binary, 'test', '-tags', 'integration', '-p', '1', '-count=1',
+            '-timeout=6m', '-json', '-run', '^' + re.escape(name) + '$', './internal/backup']
 
 
 def commands(go_binary='go'):
@@ -347,6 +356,7 @@ def main():
         if inventory_errors:
             raise RuntimeError('; '.join(inventory_errors))
         go_binary = active_go_binary()
+        run_suite([export_command(go_binary)])
         run_suite(commands(go_binary))
         with prepared_host_commands(go_binary) as suite:
             run_suite(suite)

@@ -1,4 +1,5 @@
 import os
+import json
 import importlib.util
 from pathlib import Path
 import unittest
@@ -126,6 +127,60 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
             for mode in ('tmux', 'fallback'):
                 for missing in ('env', 'run.sh', 'early-exit'):
                     self.assertIn((package, 'TestNativeTmuxMissingSnapshotCannotSucceed/' + shell + '/' + mode + '/' + missing), managed.REQUIRED)
+
+    def test_ordinary_service_exports_require_real_unprivileged_run_and_pass(self):
+        name = 'TestOrdinaryServiceExportsRealDocker'
+        package = managed.PREFIX + 'internal/backup'
+        self.assertIn((package, name), managed.REQUIRED)
+        command = managed.export_command('/toolchain/go')
+        self.assertEqual(command[0], '/toolchain/go')
+        self.assertIn('-timeout=6m', command)
+        self.assertEqual(command[command.index('-run') + 1], '^' + name + '$')
+        for other in managed.commands():
+            self.assertNotIn('./internal/backup', other)
+        self.assertNotIn('sudo', command)
+        self.assertIn('./internal/backup', command)
+        self.assertEqual(command[command.index('-tags') + 1], 'integration')
+        self.assertIn('-count=1', command)
+        self.assertIn('-json', command)
+        self.assertRegex(name, command[command.index('-run') + 1])
+
+        others = [e for e in self.passing() if (e['Package'], e['Test']) != (package, name)]
+        for actions in ((), ('run',), ('pass',), ('run', 'skip'), ('run', 'fail'),
+                        ('run', 'skip', 'pass'), ('run', 'fail', 'pass')):
+            with self.subTest(actions=actions):
+                events = others + [dict(Package=package, Test=name, Action=a) for a in actions]
+                self.assertTrue(any(name in error for error in managed.failures(events, 0)))
+        wrong = [dict(Package=package + '/other', Test=name, Action=a) for a in ('run', 'pass')]
+        self.assertTrue(managed.failures(others + wrong, 0))
+
+    def test_runner_executes_export_command_and_rejects_missing_pass(self):
+        command = managed.export_command('/toolchain/go')
+        package = managed.PREFIX + 'internal/backup'
+        legacy = managed.commands('/toolchain/go')[0]
+        for omit_pass in (False, True):
+            with self.subTest(omit_pass=omit_pass), mock.patch.object(
+                    managed.os, 'geteuid', return_value=1001), mock.patch.object(
+                    managed, 'host_source_inventory_errors', return_value=[]), mock.patch.object(
+                    managed, 'active_go_binary', return_value='/toolchain/go'), mock.patch.object(
+                    managed, 'prepared_host_commands'), mock.patch.object(
+                    managed.subprocess, 'Popen') as popen, mock.patch('builtins.print'):
+                calls = []
+
+                def process(args, **kwargs):
+                    calls.append(args)
+                    events = [e for e in self.passing()
+                              if (e['Package'] == package and args == command
+                                  and not (omit_pass and e['Action'] == 'pass'))
+                              or (e['Package'] != package and args == legacy)]
+                    child = mock.MagicMock()
+                    child.__enter__.return_value.stdout = [json.dumps(e) for e in events]
+                    child.__enter__.return_value.wait.return_value = 0
+                    return child
+
+                popen.side_effect = process
+                self.assertEqual(managed.main(), omit_pass)
+                self.assertEqual(calls.count(command), 1)
 
     def passing(self):
         return [{'Package': package, 'Test': name, 'Action': action}
