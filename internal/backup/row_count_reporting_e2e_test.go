@@ -27,6 +27,7 @@ package backup_test
 import (
 	"context"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 )
@@ -82,10 +83,90 @@ func TestRestoreBackup_ForkedRestoreDoesNotFalselyReportRowCountMismatch(t *test
 		t.Fatalf("--as-workspace did not fork a new workspace id (got %q)", res.RestoredWorkspaceID)
 	}
 
+	if got := memberRows(t, source, `SELECT count(*) FROM workspace_members WHERE workspace_id=? AND user_id='u_admin' AND role='ADMIN'`, res.RestoredWorkspaceID); got != 1 {
+		t.Fatalf("restoring admin memberships = %d, want 1", got)
+	}
+	if got := backup.ClassifyRestore(res, nil); got != backup.RestoreResultOK || len(res.RowsInsertedShortfalls) != 0 {
+		t.Errorf("healthy fork classified %s, gaps %+v", got, res.RowsInsertedShortfalls)
+	}
 	if len(res.PayloadRowCountMismatches) != 0 {
 		t.Errorf("PayloadRowCountMismatches = %+v, want none — a forked restore's own bookkeeping "+
 			"(the restoring-admin membership row, the journal re-sign notice) must not be read back as "+
 			"the bundle disagreeing with its own manifest", res.PayloadRowCountMismatches)
+	}
+}
+
+func TestRestoreBackup_ForkAddedAdminCannotHideLostMembership(t *testing.T) {
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	if _, err := db.Exec(`INSERT INTO users(id,email) VALUES('other','other@example.test')`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('original',?,'other','MEMBER')`, ws); err != nil {
+		t.Fatal(err)
+	}
+	created := memberBackup(t, db, ws)
+	if n := created.Manifest.Contents.TableRowCounts["workspace_members"]; n != 1 {
+		t.Fatalf("source memberships = %d, want 1", n)
+	}
+
+	// Lose only the original row. The generated admin still lands.
+	if _, err := db.Exec(`CREATE TRIGGER skip_original BEFORE INSERT ON workspace_members
+		WHEN NEW.user_id='other' BEGIN SELECT RAISE(IGNORE); END`); err != nil {
+		t.Fatal(err)
+	}
+	res := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, AsWorkspace: "lost-member-fork"})
+	if got := memberRows(t, db, `SELECT count(*) FROM workspace_members WHERE workspace_id=? AND user_id='u_admin'`, res.RestoredWorkspaceID); got != 1 {
+		t.Fatalf("admin memberships = %d", got)
+	}
+	if got := memberRows(t, db, `SELECT count(*) FROM workspace_members WHERE workspace_id=? AND user_id='other'`, res.RestoredWorkspaceID); got != 0 {
+		t.Fatalf("lost membership unexpectedly present")
+	}
+	want := backup.TableRowCountMismatch{Table: "workspace_members", Recorded: 2, Actual: 1}
+	gaps := res.RowsInsertedShortfalls
+	if got := backup.ClassifyRestore(res, nil); got != backup.RestoreResultPartial || len(gaps) != 1 || gaps[0] != want || len(res.PayloadRowCountMismatches) != 0 {
+		t.Fatalf("classification %s, gaps %+v, payload %+v, want partial with %+v only", got, gaps, res.PayloadRowCountMismatches, want)
+	}
+}
+
+func TestRestoreBackup_ForkRemovedAdminStaysOut(t *testing.T) {
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	created := memberBackup(t, db, ws)
+	removeMember(t, db, ws, "u_admin", created.Manifest.CreatedAt.Add(time.Second))
+	res := restoreMembers(t, db, backup.RestoreOptions{Path: created.Path, AsWorkspace: "removed-admin-fork"})
+	if passesWorkspaceGate(t, db, res.RestoredWorkspaceID, "u_admin") || res.RevokedRowsKept["workspace_members"] != 1 {
+		t.Fatalf("expected the removal fence to suppress the admin membership, kept %+v", res.RevokedRowsKept)
+	}
+	if len(res.RowsInsertedShortfalls) != 0 {
+		t.Fatalf("unexpected gaps %+v", res.RowsInsertedShortfalls)
+	}
+}
+
+func TestRestoreBackup_ForkReconciledMemberCountsOnce(t *testing.T) {
+	source := openMigratedDB(t)
+	ws := seedWorkspace(t, source)
+	if _, err := source.Exec(`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('original',?,'u_admin','MEMBER')`, ws); err != nil {
+		t.Fatal(err)
+	}
+	created := memberBackup(t, source, ws)
+	target := openMigratedDB(t)
+	if _, err := target.Exec(`INSERT INTO users(id,email) VALUES('target','admin@e2e.test')`); err != nil {
+		t.Fatal(err)
+	}
+	actor := memberRemovalActor
+	actor.UserID = "target"
+	res, err := backup.RestoreBackup(t.Context(), target, backup.RestoreOptions{
+		Path: created.Path, Passphrase: memberRemovalPassphrase, Actor: actor, AsWorkspace: "aligned-member-fork",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := memberRows(t, target, `SELECT count(*) FROM workspace_members WHERE workspace_id=? AND user_id='target' AND role='MEMBER'`, res.RestoredWorkspaceID); got != 1 {
+		t.Fatalf("original memberships preserved = %d, want 1", got)
+	}
+	if got := backup.ClassifyRestore(res, nil); got != backup.RestoreResultOK || len(res.RowsInsertedShortfalls) != 0 {
+		t.Fatalf("aligned fork classified %s, gaps %+v", got, res.RowsInsertedShortfalls)
 	}
 }
 

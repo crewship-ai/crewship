@@ -696,6 +696,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// touched, so RestoreResult can report it rather than leaving the
 	// operator to discover a new genesis by reading the journal.
 	var journalChainResigned journalRechainStats
+	var addedMembership map[string]any
 	// capabilityTokensReminted records, per table, how many capability
 	// token rows the fork re-keyed instead of silently losing them to a
 	// UNIQUE collision (#2274). Non-empty only on a forked restore.
@@ -824,7 +825,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 						"which is what it also does on the source. Run `crewship journal verify` on the source workspace.",
 					chainStats.CheckpointsUnverified))
 			}
-			ensureRestoringUserMembership(ctx, db, extracted.DBDump, opts.Actor.UserID, opts.Actor.Role)
+			addedMembership = ensureRestoringUserMembership(ctx, db, extracted.DBDump, opts.Actor.UserID, opts.Actor.Role)
 		}
 		// memory_versions.payload_ref is an absolute filesystem path
 		// baked in on the SOURCE instance at RecordVersion time. Unlike
@@ -1642,6 +1643,20 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// of an INSERT OR IGNORE or a legitimate pre-#1797 counter merge, not
 	// a sign anything went wrong — see its doc comment.
 	expectedInserts := expectedInsertCountsKeeping(manifest.Contents.TableRowCounts, reconciledUsers, stats.IssueCountersRowsCollapsed, stats.RevokedRowsKept)
+	// The fork appends an admin membership before email reconciliation.
+	// If a source member now has the same unique key, only one row can
+	// land. Otherwise include the extra row before discounting removals,
+	// since the removal fence can suppress the generated row too.
+	if n, recorded := manifest.Contents.TableRowCounts[memberRemovalMembers]; recorded && addedMembership != nil {
+		extra := 1
+		for _, row := range extracted.DBDump.Tables[memberRemovalMembers] {
+			if row["id"] != addedMembership["id"] && row["workspace_id"] == addedMembership["workspace_id"] && row["user_id"] == addedMembership["user_id"] {
+				extra = 0
+				break
+			}
+		}
+		expectedInserts[memberRemovalMembers] = max(0, n+extra-stats.RevokedRowsKept[memberRemovalMembers])
+	}
 	// A successful re-chain appends one notice per touched workspace.
 	// Require those inserts in addition to every recorded journal entry.
 	if _, recorded := expectedInserts[journalEntriesTable]; recorded {
@@ -1757,8 +1772,8 @@ func rewriteWorkspaceSlug(dump *DBDump, newSlug string) {
 	rows[0]["name"] = newSlug
 }
 
-// ensureRestoringUserMembership grants the admin who ran the restore
-// membership on the newly-forked workspace. --as-workspace / --as-crew
+// ensureRestoringUserMembership returns the membership it adds for the
+// restoring admin, or nil if it adds none. --as-workspace / --as-crew
 // fork a BRAND NEW workspace (rewriteWorkspaceSlug + RemapIDs above)
 // that the restoring admin otherwise has no way to reach afterward:
 // crew-scope bundles (DumpCrew) never carry workspace_members rows at
@@ -1776,34 +1791,36 @@ func rewriteWorkspaceSlug(dump *DBDump, newSlug string) {
 // instance — the normal case, since the restoring admin authenticated
 // against this instance to run the restore in the first place). Skips
 // silently otherwise rather than adding a row FK-checks would reject.
-func ensureRestoringUserMembership(ctx context.Context, db *sql.DB, dump *DBDump, userID, role string) {
+func ensureRestoringUserMembership(ctx context.Context, db *sql.DB, dump *DBDump, userID, role string) map[string]any {
 	if dump == nil || userID == "" {
-		return
+		return nil
 	}
 	wsID := firstWorkspaceID(dump)
 	if wsID == "" {
-		return
+		return nil
 	}
 	for _, r := range dump.Tables["workspace_members"] {
 		if r["workspace_id"] == wsID && r["user_id"] == userID {
-			return // already a member (e.g. carried over + reconciled by email)
+			return nil // already a member (e.g. carried over + reconciled by email)
 		}
 	}
 	if !userRowReachable(ctx, db, dump, userID) {
-		return
+		return nil
 	}
 	if role == "" {
 		role = "OWNER"
 	}
 	now := time.Now().UTC().Format(time.RFC3339)
-	dump.Tables["workspace_members"] = append(dump.Tables["workspace_members"], map[string]any{
+	row := map[string]any{
 		"id":           newRemapCUID(),
 		"workspace_id": wsID,
 		"user_id":      userID,
 		"role":         role,
 		"created_at":   now,
 		"updated_at":   now,
-	})
+	}
+	dump.Tables[memberRemovalMembers] = append(dump.Tables[memberRemovalMembers], row)
+	return row
 }
 
 // userRowReachable reports whether userID will resolve against
