@@ -35,7 +35,9 @@ export interface NativeRef {
 }
 
 /** Creates an empty page and initializes it as a native document; releases the init lease. */
-export async function createNative(api: APIRequestContext, ws: string, app: NativeApp, name: string, initialBytes?: Uint8Array): Promise<NativeRef> {
+export async function createNative(api: APIRequestContext, ws: string, app: NativeApp, name: string, initialBytes?: Uint8Array): Promise<NativeRef>
+export async function createNative(api: APIRequestContext, ws: string, app: "cadcraft" | "figcraft", name: string, initialBytes: Uint8Array): Promise<NativeRef>
+export async function createNative(api: APIRequestContext, ws: string, app: NativeApp | "cadcraft" | "figcraft", name: string, initialBytes?: Uint8Array): Promise<NativeRef> {
   const slug = `prd-outage-${app}-${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`
   const c = await api.post(`/api/v1/pages${q(ws)}`, { data: { name, slug, panels: [], allow_empty: true, created_by_test: true } })
   expect(c.status(), `create page: ${(await c.text()).slice(0, 300)}`).toBe(201)
@@ -76,19 +78,23 @@ export interface Head {
 }
 
 /** Reads the native head with a fresh read admission (no lease). */
-export async function readHead(api: APIRequestContext, ref: NativeRef): Promise<Head> {
+export async function readDocument(api: APIRequestContext, ref: NativeRef) {
   const s = await api.post(craft(ref.pageId, ref.workspaceId, "sessions"), { data: {} })
   expect(s.status(), "read admission").toBe(201)
   const tok = ((await s.json()) as { session_token: string }).session_token
   const r = await api.get(craft(ref.pageId, ref.workspaceId, "document"), { headers: { "X-Craft-Session": tok, "Cache-Control": "no-cache" }, timeout: 120_000 })
   expect(r.status(), "read document").toBe(200)
-  const d = (await r.json()) as { version: string; bytes: string; format?: "xlsx" | "xlsm" }
-  const raw = Buffer.from(d.bytes, "base64")
-  const workbookParts = d.format
+  const d = (await r.json()) as { version: string; bytes: string; format?: string }
+  return { version: String(d.version), raw: Buffer.from(d.bytes, "base64"), format: d.format }
+}
+
+export async function readHead(api: APIRequestContext, ref: NativeRef): Promise<Head> {
+  const { version, raw, format } = await readDocument(api, ref)
+  const workbookParts = format === "xlsx" || format === "xlsm"
     ? Object.fromEntries(Object.entries(unzipSync(raw, { filter: entry => entry.name.startsWith("xl/") && entry.name.endsWith(".xml") })).map(([name, bytes]) => [name, strFromU8(bytes)]))
     : undefined
   const text = workbookParts ? Object.values(workbookParts).join("\n") : raw.toString("utf8")
-  return { version: String(d.version), hash: sha256(raw), text, workbookParts }
+  return { version, hash: sha256(raw), text, workbookParts }
 }
 
 export interface Op {

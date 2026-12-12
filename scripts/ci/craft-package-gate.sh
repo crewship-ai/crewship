@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Craft package gate: a Word or Sheet package may be pinned only when its editor
+# Craft package gate: a Word, Sheet, CAD or FigCraft package may be pinned only when its editor
 # works with the real host (tools/craft-components/README.md, "Browser gate").
 #
 #   scripts/ci/craft-package-gate.sh <crewship binary with embedded UI> <package dir> <output dir>
@@ -8,7 +8,7 @@
 # scripts/build-craft-components.py. A throwaway server (its own data directory,
 # HOME and port, nothing shared) trusts exactly those pins, the packages are
 # installed and turned on through the CLI, and playwright.craft-packages.config.ts
-# runs under xvfb: open, edit, save, reopen for Word, Sheet and a converted legacy
+# runs under xvfb: open, edit, save, reopen for Word, CAD, FigCraft, Sheet and a converted legacy
 # Sheet. Exit status is the test result. CRAFT_GATE_PORT picks the port (default 18480).
 set -euo pipefail
 
@@ -23,7 +23,7 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 [ -x "$binary" ] || { echo "no server binary at $binary" >&2; exit 2; }
 pins="$(tr -d '\n' < "$packages/catalog.txt")"
 [[ "$pins" =~ ^[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64}(,[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64})*$ ]] || { echo "bad catalog: $pins" >&2; exit 2; }
-for app in wordcraft gridcraft; do [ -f "$packages/crewship-craft-$app.craftpkg" ] || { echo "missing $app package" >&2; exit 2; }; done
+for app in wordcraft gridcraft cadcraft figcraft; do [ -f "$packages/crewship-craft-$app.craftpkg" ] || { echo "missing $app package" >&2; exit 2; }; done
 
 retained_source="$root/tools/craft-components/retained-word-source.json"
 retained_pin="$(jq -er .pin "$retained_source")"
@@ -96,7 +96,7 @@ run_crewship admin ratelimits set http.api_per_min 1000 --server "$origin" >/dev
 cli_extra=()
 
 # The real install path: upload, verify against the pin, start without a restart.
-for app in word:wordcraft sheet:gridcraft; do
+for app in word:wordcraft sheet:gridcraft cad:cadcraft fig:figcraft; do
   if [ -n "$retained_archive" ] && [ "$app" = word:wordcraft ]; then continue; fi
   run_crewship admin instance applications install "${app%%:*}" --file "$packages/crewship-craft-${app#*:}.craftpkg" --server "$origin"
   if [ -z "$retained_archive" ]; then

@@ -1,5 +1,5 @@
 // Craft package gate (tools/craft-components/README.md, "Browser gate"):
-// a Word or Sheet package may be pinned only when its editor works with the real
+// a Word, Sheet, CAD or FigCraft package may be pinned only when its editor works with the real
 // host. scripts/ci/craft-package-gate.sh starts a throwaway server that trusts
 // the freshly built packages, installs them through the CLI and runs this spec in
 // full Chromium. Each application goes through: open, edit, save, reopen, edit,
@@ -9,7 +9,7 @@ import { execFileSync } from "node:child_process"
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Browser, type Page } from "@playwright/test"
-import { strToU8, zipSync } from "fflate"
+import { strToU8, unzipSync, zipSync } from "fflate"
 import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
 import workbookParts from "../../lib/mooring/gridcraft-empty-workbook-parts.json" with { type: "json" }
@@ -285,3 +285,89 @@ test("Legacy Sheet: convert nonempty JSON, edit, reload and download the origina
     await api.dispose()
   }
 })
+
+type FileApp = "cadcraft" | "figcraft"
+
+// Observe the editor's own dirty event. The file host shows "Editing" even before a change.
+async function draw(page: Page, app: FileApp, second: boolean) {
+  const canvas = page.frameLocator('[data-testid="file-craft-editor"] iframe').locator("canvas")
+  await canvas.evaluate((el, id) => {
+    el.addEventListener(id + ":dirty", event => {
+      if ((event as CustomEvent).detail.dirty) el.dataset.changed = "yes"
+    })
+    return new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
+  }, app)
+  await canvas.click({ position: { x: 530, y: 420 } })
+  if (app === "cadcraft") {
+    // The second coordinate is relative to the first.
+    for (const command of ["line", second ? "234,567" : "123,456", "789,1234"]) {
+      await page.keyboard.type(command, { delay: 45 })
+      await page.keyboard.press("Enter")
+    }
+    await page.keyboard.press("Escape")
+  } else {
+    await page.keyboard.press("r")
+    const box = await canvas.boundingBox()
+    if (!box) throw Error("FigCraft canvas disappeared")
+    const x = box.x + box.width / 2 + (second ? 30 : -140)
+    const y = box.y + box.height / 2 - 60
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 110, y + 120, { steps: 10 })
+    await page.mouse.up()
+  }
+  await expect(canvas).toHaveAttribute("data-changed", "yes", { timeout: 15_000 })
+  await page.keyboard.press("ControlOrMeta+s")
+}
+
+function markers(app: FileApp, bytes: Buffer) {
+  if (app === "cadcraft") {
+    const dxf = bytes.toString("ascii").replace(/\s+/g, " ")
+    return ["123.0 20 456.0 30 0.0 11 912.0 21 1690.0", "234.0 20 567.0 30 0.0 11 1023.0 21 1801.0"]
+      .filter(coords => dxf.includes("AcDbLine 10 " + coords + " 31 "))
+  }
+  const doc = JSON.parse(Buffer.from(unzipSync(bytes)["document.json"]).toString("utf8"))
+  return Object.values<{ id: number; type: string; width: number; height: number }>(doc.nodes)
+    .filter(node => node.type === "rectangle" && node.width > 0 && node.height > 0)
+    .map(node => String(node.id))
+}
+
+for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-and-vectors.figcraft"]] as const) {
+  test(app + " saves a drawing and keeps it through a second edit after reopen", async ({ browser }) => {
+    const api = await apiAs(ORIGIN, owner)
+    try {
+      const bytes = await readFile(new URL("../../public/craft-samples/" + sample, import.meta.url))
+      const ref = await N.createNative(api, WORKSPACE, app, "Package gate " + app, bytes)
+      let previous = markers(app, bytes)
+      if (app === "cadcraft") expect(previous).toEqual([])
+      let version = ref.initVersion
+      for (const second of [false, true]) {
+        const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
+        try {
+          const page = await context.newPage()
+          await page.goto(N.editorURL(ref))
+          const host = page.getByTestId("file-craft-editor")
+          const status = host.getByRole("status")
+          await expect(status).toHaveText(/^Editing/, { timeout: CONNECT_MS })
+          await draw(page, app, second)
+          await expect(status).toHaveText("Saved", { timeout: SAVE_MS })
+          const head = await N.readDocument(api, ref)
+          expect(head.format).toBe(sample.split(".").pop())
+          expect(BigInt(head.version)).toBeGreaterThan(BigInt(version))
+          const current = markers(app, head.raw)
+          expect(current).toEqual(expect.arrayContaining(previous))
+          expect(current).toHaveLength(previous.length + 1)
+          if (app === "cadcraft") expect(current.at(-1)).toMatch(second ? /^234\.0 / : /^123\.0 /)
+          previous = current
+          version = head.version
+          await host.getByRole("button", { name: "Stop editing" }).click()
+          await expect(status).toHaveText("View only")
+        } finally {
+          await context.close()
+        }
+      }
+    } finally {
+      await api.dispose()
+    }
+  })
+}
