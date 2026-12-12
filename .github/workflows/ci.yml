@@ -1055,7 +1055,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Playwright PR subset
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Keep the original 40 minutes for browser checks plus 20 for restore.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1068,12 +1069,25 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ci-server-${{ github.sha }}
+      - name: Require restored chat after restart and successful teardown
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x crewship
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          timeout 30s ./crewship version --format json |
+            jq -se --arg sha "$GITHUB_SHA" 'length == 1 and .[0].client.commit == $sha'
+          python3 scripts/test_restore_chat_restart.py -v
+          receipt=$(mktemp "$RUNNER_TEMP/restore-chat.XXXXXXXX")
+          # Allow the helper to handle TERM and finish teardown before the step deadline.
+          timeout --kill-after=2m 15m python3 scripts/acceptance-restore-chat-restart.py ./crewship | tee "$receipt"
+          [[ "$(tail -n 1 "$receipt")" == 'PASS restore-chat-restart with teardown' ]]
       - name: Download the shared export for isolated credential UI fixtures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: nextjs-static-export
           path: out
-      - run: chmod +x crewship
 
       - name: Generate ephemeral instance secrets
         run: |
