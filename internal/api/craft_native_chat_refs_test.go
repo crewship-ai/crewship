@@ -138,3 +138,56 @@ func TestChatArtifactRefsListASheetOpenedFromAFileInTheChat(t *testing.T) {
 		t.Fatalf("second %d %+v", code, second)
 	}
 }
+
+// A page attached by several messages is loaded and authorized once per
+// request, yet every message's reference is still listed with the page's
+// details, and a page the person may not see stays hidden on every row.
+func TestChatArtifactRefsRepeatedPageListsEveryMessage(t *testing.T) {
+	s := newChatRunScenario(t, true)
+	s.attachOnly("sheet-own")
+	// A second message of the chat attaching the same Sheet: a copy of the
+	// first message under a new id, referenced a moment later.
+	tx, err := s.f.rig.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, q := range []string{
+		`CREATE TEMP TABLE repeat_msg AS SELECT m.* FROM conversation_messages m JOIN artifact_message_refs r ON r.message_id = m.id WHERE r.page_id = 'sheet-own'`,
+		`UPDATE repeat_msg SET id = 'msg-repeat'`,
+		`INSERT INTO conversation_messages SELECT * FROM repeat_msg`,
+		`INSERT INTO artifact_message_refs (message_id, workspace_id, human_user_id, chat_id, page_id, created_at)
+			SELECT 'msg-repeat', workspace_id, human_user_id, chat_id, page_id, strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '+1 second') FROM artifact_message_refs WHERE page_id = 'sheet-own'`,
+		`DROP TABLE repeat_msg`,
+	} {
+		if _, err := tx.Exec(q); err != nil {
+			_ = tx.Rollback()
+			t.Fatalf("%s: %v", q, err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+
+	code, page := s.chatRefs(s.f.a.ChatID, "", "100")
+	if code != 200 || len(page.Refs) != 2 {
+		t.Fatalf("%d %+v", code, page)
+	}
+	for _, r := range page.Refs {
+		if r.PageID != "sheet-own" || r.Slug != "sheet-own" || r.Application != "gridcraft" || r.MessageID == "" {
+			t.Fatalf("repeated ref %+v", r)
+		}
+	}
+	if page.Refs[0].MessageID == page.Refs[1].MessageID {
+		t.Fatalf("one message listed twice: %+v", page.Refs)
+	}
+
+	other := s.f.rig.adminID
+	if other == s.f.a.HumanUserID {
+		other = s.f.rig.userID
+	}
+	mustExec(t, s.f.rig.db, `UPDATE workspace_members SET role='MEMBER' WHERE workspace_id=? AND user_id=?`, s.f.a.WorkspaceID, s.f.a.HumanUserID)
+	mustExec(t, s.f.rig.db, `UPDATE pages SET owner_user_id=? WHERE id='sheet-own'`, other)
+	if code, page = s.chatRefs(s.f.a.ChatID, "", "100"); code != 200 || len(page.Refs) != 0 {
+		t.Fatalf("hidden repeated page: %d %v", code, refPages(page))
+	}
+}

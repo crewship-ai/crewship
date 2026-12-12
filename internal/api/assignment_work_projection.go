@@ -20,6 +20,15 @@ func (rt *agentWorkRuntime) FlushRunOutcomes(ctx context.Context) error {
 	return errors.Join(rt.WebhookRuntime.FlushRunOutcomes(ctx), rt.assignment.Flush(ctx))
 }
 
+// Both flush queries run on every dispatcher pass. They must stay on the
+// assignment indexes (idx_assignment_cancel_requested,
+// idx_assignments_work_unprojected, idx_work_items_assignment_domain); a plan
+// that drives from work_items reads the whole work history every pass.
+const (
+	assignmentCancelPendingQuery = `SELECT w.id FROM work_items w JOIN assignments a ON a.id=w.domain_id AND a.workspace_id=w.workspace_id WHERE w.source='assignment' AND w.domain_kind='assignment' AND a.cancel_requested_at IS NOT NULL AND w.state NOT IN ('succeeded','failed','cancelled','expired') AND NOT EXISTS(SELECT 1 FROM work_attempts t WHERE t.work_id=w.id AND t.generation=w.generation AND t.cancel_requested_at IS NOT NULL) LIMIT 100`
+	assignmentUnprojectedQuery   = `SELECT a.id FROM assignments a JOIN work_items w ON w.domain_id=a.id AND w.workspace_id=a.workspace_id WHERE w.source='assignment' AND w.domain_kind='assignment' AND w.state IN ('succeeded','failed','cancelled','expired') AND a.work_projected_at IS NULL ORDER BY COALESCE(a.work_projection_attempted_at,a.created_at),a.id LIMIT 100`
+)
+
 func (rt *AssignmentRuntime) Flush(ctx context.Context) error {
 	if rt == nil || rt.h == nil {
 		return nil
@@ -29,7 +38,7 @@ func (rt *AssignmentRuntime) Flush(ctx context.Context) error {
 	}
 	defer rt.projectionMu.Unlock()
 	// Cancellation stamps are intent, not permission for a terminal domain write.
-	rows, err := rt.h.db.QueryContext(ctx, `SELECT w.id FROM work_items w JOIN assignments a ON a.id=w.domain_id AND a.workspace_id=w.workspace_id WHERE w.source='assignment' AND w.domain_kind='assignment' AND a.cancel_requested_at IS NOT NULL AND w.state NOT IN ('succeeded','failed','cancelled','expired') AND NOT EXISTS(SELECT 1 FROM work_attempts t WHERE t.work_id=w.id AND t.generation=w.generation AND t.cancel_requested_at IS NOT NULL) LIMIT 100`)
+	rows, err := rt.h.db.QueryContext(ctx, assignmentCancelPendingQuery)
 	if err != nil {
 		return err
 	}
@@ -52,7 +61,7 @@ func (rt *AssignmentRuntime) Flush(ctx context.Context) error {
 			return err
 		}
 	}
-	rows, err = rt.h.db.QueryContext(ctx, `SELECT a.id FROM assignments a JOIN work_items w ON w.domain_id=a.id AND w.workspace_id=a.workspace_id WHERE w.source='assignment' AND w.domain_kind='assignment' AND w.state IN ('succeeded','failed','cancelled','expired') AND a.work_projected_at IS NULL ORDER BY COALESCE(a.work_projection_attempted_at,a.created_at),a.id LIMIT 100`)
+	rows, err = rt.h.db.QueryContext(ctx, assignmentUnprojectedQuery)
 	if err != nil {
 		return err
 	}

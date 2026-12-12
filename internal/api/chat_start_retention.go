@@ -110,6 +110,10 @@ func expireChatStartRequests(ctx context.Context, db *sql.DB, logger *slog.Logge
 		}
 		found = append(found, c)
 	}
+	if err := rows.Err(); err != nil {
+		_ = rows.Close()
+		return expired, 0, err
+	}
 	if err := rows.Close(); err != nil {
 		return expired, 0, err
 	}

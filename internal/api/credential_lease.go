@@ -34,7 +34,6 @@ package api
 import (
 	"context"
 	"database/sql"
-	"fmt"
 	"log/slog"
 	"strings"
 	"time"
@@ -154,20 +153,9 @@ func issueCredentialLease(
 		return "", false
 	}
 
-	now := time.Now().UTC()
-	newExpiry := now.Add(time.Duration(in.TTLSeconds) * time.Second).Format(time.RFC3339)
-
-	// The `expires_at IS NULL OR expires_at < ?` guard is what implements
-	// "narrow a standing grant, extend a shorter lease, never shorten a longer
-	// one". It also makes repeated ALLOWs idempotent-ish: a second ALLOW inside
-	// the same second is a no-op rather than a churn of audit rows.
-	res, err := db.ExecContext(ctx, `
-		UPDATE agent_credentials
-		   SET expires_at = ?, lease_source = ?, lease_issued_at = ?, lease_request_id = ?
-		 WHERE agent_id = ? AND credential_id = ?
-		   AND (expires_at IS NULL OR expires_at < ?)`,
-		newExpiry, in.Source, now.Format(time.RFC3339), nullIfEmpty(in.RequestID),
-		in.AgentID, in.CredentialID, newExpiry)
+	// One transaction for the UPDATE and its audit row, the same writer the
+	// Keeper ALLOW path uses inside its admission transaction.
+	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
 		if logger != nil {
 			logger.Error("credential lease: issue failed",
@@ -175,61 +163,30 @@ func issueCredentialLease(
 		}
 		return "", false
 	}
-	n, err := res.RowsAffected()
-	if err != nil || n == 0 {
-		// n == 0 is the normal "operator's longer lease wins" / "grant was
-		// concurrently unassigned" outcome, not an error.
+	defer func() { _ = tx.Rollback() }()
+	effect, err := issueKeeperLeaseTx(ctx, tx, in)
+	if err == nil && effect.issued {
+		err = tx.Commit()
+	}
+	if err != nil {
+		if logger != nil {
+			logger.Error("credential lease: issue failed",
+				"error", err, "agent_id", in.AgentID, "credential_id", in.CredentialID)
+		}
 		return "", false
 	}
-
-	// Durable trail. A grant that silently starts expiring is the kind of change
-	// that shows up as an unexplained agent failure hours later, so record both
-	// in the credential's own audit timeline and in the hash-chained journal.
-	recordCredentialEventBestEffort(ctx, db, logger, in.CredentialID,
-		AuditEventLeased, in.AgentID, "", map[string]any{
-			"lease_source":     in.Source,
-			"lease_expires_at": newExpiry,
-			"ttl_seconds":      in.TTLSeconds,
-			"security_level":   in.SecurityLevel,
-			"request_id":       in.RequestID,
-		})
-
-	if j != nil {
-		if _, jerr := j.Emit(ctx, journal.Entry{
-			WorkspaceID: in.WorkspaceID,
-			CrewID:      in.CrewID,
-			AgentID:     in.AgentID,
-			Type:        journal.EntryCredentialLeaseIssued,
-			Severity:    journal.SeverityNotice,
-			ActorType:   journal.ActorKeeper,
-			ActorID:     "keeper",
-			Summary: fmt.Sprintf("credential %s leased to %s until %s",
-				in.CredentialName, in.AgentName, newExpiry),
-			Payload: map[string]any{
-				"credential_id":    in.CredentialID,
-				"credential_name":  in.CredentialName,
-				"lease_source":     in.Source,
-				"lease_expires_at": newExpiry,
-				"ttl_seconds":      in.TTLSeconds,
-				"security_level":   in.SecurityLevel,
-				"request_id":       in.RequestID,
-			},
-			Refs: map[string]any{
-				"credential_id":     in.CredentialID,
-				"keeper_request_id": in.RequestID,
-			},
-		}); jerr != nil && logger != nil {
-			logger.Warn("credential lease: journal emit failed",
-				"error", jerr, "credential_id", in.CredentialID)
-		}
+	if !effect.issued {
+		// The normal "operator's longer lease wins" / "grant was concurrently
+		// unassigned" outcome, not an error.
+		return "", false
 	}
-
+	effect.emit(ctx, j, logger)
 	if logger != nil {
 		logger.Info("credential lease issued",
 			"credential", in.CredentialName, "agent", in.AgentName,
-			"source", in.Source, "expires_at", newExpiry)
+			"source", in.Source, "expires_at", effect.expiry)
 	}
-	return newExpiry, true
+	return effect.expiry, true
 }
 
 // grantLeasedCredentialOnApprove issues the proposing agent a LEASED grant when
@@ -287,7 +244,7 @@ func (h *QueryHandler) grantLeasedCredentialOnApprove(
 		envVar = "KEEPER_SECRET"
 	}
 
-	// INSERT the grant as a plain STANDING row, then let issueCredentialLease be
+	// INSERT the grant as a plain STANDING row, then let issueKeeperLeaseTx be
 	// the SOLE place that mints the lease. The UNIQUE constraint on
 	// (agent_id, credential_id) makes the INSERT a no-op when the operator had
 	// already assigned the credential.
@@ -295,26 +252,20 @@ func (h *QueryHandler) grantLeasedCredentialOnApprove(
 	// The grant deliberately carries NO lease columns here. Setting expires_at in
 	// this INSERT looks harmless but silently defeats the audit trail: both
 	// timestamps are RFC3339 (second precision) computed microseconds apart, so
-	// they land on the same second, and issueCredentialLease's strict
+	// they land on the same second, and the lease writer's strict
 	// `expires_at < newExpiry` gate then matches 0 rows and returns not-issued —
 	// skipping the LEASED audit row and the credential.lease_issued journal entry
 	// for the common fresh-grant case, which is exactly the case the provenance
 	// trail exists to explain. Keeping ONE writer for the lease keeps the
 	// semantics (narrow standing, extend shorter, never shorten longer) and the
 	// trail in one place, which is what the code below already assumes.
-	if _, err := h.db.ExecContext(ctx, `
-		INSERT OR IGNORE INTO agent_credentials
-			(id, agent_id, credential_id, env_var_name, priority, created_at)
-		VALUES (?, ?, ?, ?, 0, ?)`,
-		generateCUID(), agentID, credentialID, envVar,
-		time.Now().UTC().Format(time.RFC3339),
-	); err != nil {
-		h.logger.Warn("credential lease on approve: grant insert failed",
-			"error", err, "agent_id", agentID, "credential_id", credentialID)
-		return
-	}
-
-	issueCredentialLease(ctx, h.db, h.logger, h.journal, leaseIssueInput{
+	//
+	// The grant and its lease share one transaction. Written separately, a
+	// failed or interrupted lease write left the agent a STANDING grant, which
+	// is the very thing this opt-in exists to prevent. Everything the
+	// transaction needs was resolved above, so it holds the writer lock only
+	// for its own statements.
+	in := leaseIssueInput{
 		WorkspaceID:    workspaceID,
 		CrewID:         crewID,
 		AgentID:        agentID,
@@ -325,7 +276,62 @@ func (h *QueryHandler) grantLeasedCredentialOnApprove(
 		Source:         leaseSourceEscalationApprove,
 		RequestID:      escalationID,
 		TTLSeconds:     ttl,
-	})
+	}
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		h.logger.Warn("credential lease on approve: begin tx failed",
+			"error", err, "agent_id", agentID, "credential_id", credentialID)
+		return
+	}
+	defer func() { _ = tx.Rollback() }()
+	// Re-read the lease rule and the credential's tier under the writer: the
+	// reads above only decide whether to try. If either changed, or cannot be
+	// read, write nothing rather than a grant without an expiry.
+	gov, _, err := governance.Get(ctx, tx, workspaceID)
+	if err != nil {
+		h.logger.Warn("credential lease on approve: lease rule read failed, grant not written",
+			"error", err, "agent_id", agentID, "credential_id", credentialID)
+		return
+	}
+	if gov.AutoLeaseSeconds <= 0 {
+		return
+	}
+	if err := tx.QueryRowContext(ctx, `
+		SELECT `+credentialEffectiveLevelSQL("c")+` FROM credentials c
+		WHERE c.id = ? AND c.workspace_id = ? AND c.deleted_at IS NULL`,
+		credentialID, workspaceID).Scan(&secLevel); err != nil {
+		h.logger.Warn("credential lease on approve: credential re-read failed, grant not written",
+			"error", err, "credential_id", credentialID)
+		return
+	}
+	if !autoLeasedTier(secLevel) {
+		return
+	}
+	in.TTLSeconds = gov.AutoLeaseSeconds
+	in.SecurityLevel = secLevel
+	if _, err := tx.ExecContext(ctx, `
+		INSERT OR IGNORE INTO agent_credentials
+			(id, agent_id, credential_id, env_var_name, priority, created_at)
+		VALUES (?, ?, ?, ?, 0, ?)`,
+		generateCUID(), agentID, credentialID, envVar,
+		time.Now().UTC().Format(time.RFC3339),
+	); err != nil {
+		h.logger.Warn("credential lease on approve: grant insert failed",
+			"error", err, "agent_id", agentID, "credential_id", credentialID)
+		return
+	}
+	effect, err := issueKeeperLeaseTx(ctx, tx, in)
+	if err != nil {
+		h.logger.Warn("credential lease on approve: lease failed, grant not written",
+			"error", err, "agent_id", agentID, "credential_id", credentialID)
+		return
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.Warn("credential lease on approve: commit failed",
+			"error", err, "agent_id", agentID, "credential_id", credentialID)
+		return
+	}
+	effect.emit(ctx, h.journal, h.logger)
 }
 
 // credentialLeaseGateSQL is the single canonical spelling of the lease gate,

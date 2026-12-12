@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func activityFixture(t *testing.T) (*Store, *sql.DB, Conversation) {
@@ -247,6 +248,47 @@ func TestActivityLabelsUseRealStatesAndEscapeBoundedTitles(t *testing.T) {
 		if strings.Contains(m.Content, "[click]") || strings.Contains(m.Content, "<script>") || len([]rune(m.Content)) > 320 || len(m.MentionedAgentIDs) != 0 {
 			t.Fatalf("unsafe title %q", m.Content)
 		}
+	}
+}
+
+// An idle tick must not take the writer. The dispatcher projects every second
+// for every opted-in channel; when nothing new is in the journal each pass took
+// the groupchat admission and BEGIN IMMEDIATE only to rewrite the same cursors,
+// so a person's channel post queued behind it.
+func TestActivityIdleTickTakesNoWriter(t *testing.T) {
+	s, db, c := activityFixture(t)
+	ctx := t.Context()
+	emitActivity(t, db, 1, "chat.agent_response", "", `{}`)
+	if err := s.SetActivity(ctx, "w", "u0", c.ID, ActivitySettings{Issues: true, Routines: true}); err != nil {
+		t.Fatal(err)
+	}
+	emitActivity(t, db, 2, "mission.created", "issue", `{}`)
+	if err := s.ProjectActivity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if activityCount(t, db, "workspace_conversation_messages") != 1 {
+		t.Fatal("pending event was not projected")
+	}
+
+	release, err := AcquireWriteAdmission(ctx, db)
+	if err != nil {
+		t.Fatal(err)
+	}
+	idle, cancel := context.WithTimeout(ctx, 200*time.Millisecond)
+	err = s.ProjectActivity(idle)
+	cancel()
+	release()
+	if err != nil {
+		t.Fatalf("an idle tick waited for the writer: %v", err)
+	}
+
+	// New journal traffic still reaches the channel on the next tick.
+	emitActivity(t, db, 3, "mission.assigned", "issue", `{}`)
+	if err = s.ProjectActivity(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if activityCount(t, db, "workspace_conversation_messages") != 2 {
+		t.Fatal("event after an idle tick was not projected")
 	}
 }
 

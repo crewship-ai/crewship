@@ -91,6 +91,9 @@ func (r *Router) resolveRunApprovalDecision(req *http.Request, op *decisionOpera
 	if _, err = conn.ExecContext(ctx, "COMMIT"); err != nil {
 		return err
 	}
+	// Postcommit effects use the shared pool; release the reserved connection
+	// first, including when all configured connections were answering at once.
+	_ = conn.Close()
 	harbormaster.AfterDecide(context.WithoutCancel(ctx), r.db, r.Journal(), row, status, a.UserID, "")
 	return nil
 }

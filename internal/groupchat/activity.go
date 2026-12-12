@@ -61,26 +61,47 @@ func (s *Store) SetActivity(ctx context.Context, w, u, id string, in ActivitySet
 // crash cannot duplicate cards or silently lose an accepted projection. This
 // path does not invoke Send, create agent jobs, parse mentions or call models.
 func (s *Store) ProjectActivity(ctx context.Context) error {
-	rows, err := s.db.QueryContext(ctx, `SELECT a.conversation_id FROM workspace_conversation_activity a JOIN workspace_conversations c ON c.id=a.conversation_id JOIN workspaces w ON w.id=c.workspace_id WHERE (a.issues=1 OR a.routines=1) AND c.kind='channel' AND c.deleted_at IS NULL AND w.deleted_at IS NULL`)
+	rows, err := s.db.QueryContext(ctx, `SELECT a.conversation_id,c.workspace_id,a.issues,a.routines,a.issues_cursor,a.routines_cursor FROM workspace_conversation_activity a JOIN workspace_conversations c ON c.id=a.conversation_id JOIN workspaces w ON w.id=c.workspace_id WHERE (a.issues=1 OR a.routines=1) AND c.kind='channel' AND c.deleted_at IS NULL AND w.deleted_at IS NULL`)
 	if err != nil {
 		return err
 	}
-	var ids []string
+	type channel struct {
+		id, workspaceID              string
+		issues, routines             bool
+		issuesCursor, routinesCursor int64
+	}
+	var channels []channel
 	for rows.Next() {
-		var id string
-		if err = rows.Scan(&id); err != nil {
+		var c channel
+		if err = rows.Scan(&c.id, &c.workspaceID, &c.issues, &c.routines, &c.issuesCursor, &c.routinesCursor); err != nil {
 			rows.Close()
 			return err
 		}
-		ids = append(ids, id)
+		channels = append(channels, c)
 	}
 	err = rows.Err()
 	rows.Close()
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		if err = s.projectChannelActivity(ctx, id); err != nil {
+	// A channel whose enabled cursors already reach the workspace's journal
+	// head has nothing to project. Checking that on the pool keeps an idle
+	// server from taking the writer once per channel every tick. A stale read
+	// is harmless: the transaction rereads everything, and a missed event is
+	// picked up on the next tick.
+	heads := map[string]int64{}
+	for _, c := range channels {
+		head, ok := heads[c.workspaceID]
+		if !ok {
+			if err = s.db.QueryRowContext(ctx, `SELECT COALESCE(MAX(seq),0) FROM journal_entries WHERE workspace_id=? AND seq>0`, c.workspaceID).Scan(&head); err != nil {
+				return err
+			}
+			heads[c.workspaceID] = head
+		}
+		if (!c.issues || head <= c.issuesCursor) && (!c.routines || head <= c.routinesCursor) {
+			continue
+		}
+		if err = s.projectChannelActivity(ctx, c.id); err != nil {
 			return err
 		}
 	}
@@ -98,6 +119,7 @@ func (s *Store) projectChannelActivity(ctx context.Context, id string) error {
 		if err != nil {
 			return err
 		}
+		startIssues, startRoutines := issuesCursor, routinesCursor
 		type event struct {
 			seq                    int64
 			kind, mission, payload string
@@ -159,6 +181,9 @@ func (s *Store) projectChannelActivity(ctx context.Context, id string) error {
 			if routines && head > routinesCursor {
 				routinesCursor = head
 			}
+		}
+		if issuesCursor == startIssues && routinesCursor == startRoutines {
+			return nil
 		}
 		_, err = q.ExecContext(ctx, `UPDATE workspace_conversation_activity SET issues_cursor=?,routines_cursor=? WHERE conversation_id=?`, issuesCursor, routinesCursor, id)
 		return err

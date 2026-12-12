@@ -290,3 +290,86 @@ func TestCountEveryExistingWindow(t *testing.T) {
 		t.Fatalf("approvals sweep deleted %d, %v; the preview said 1", n, err)
 	}
 }
+
+// A chat's reply items are found through the (workspace_id, kind, source_id)
+// index, both by the delete and by the open-reply check in chatEligible. A
+// substr() prefix test read every inbox item of the workspace once per chat,
+// inside the sweep's write transaction.
+func TestChatReplyItemLookupsUseTheSourceIndex(t *testing.T) {
+	db := newDB(t)
+	plan := func(q string, args ...any) string {
+		t.Helper()
+		rows, err := db.Query(`EXPLAIN QUERY PLAN `+q, args...)
+		if err != nil {
+			t.Fatalf("%v\n%s", err, q)
+		}
+		defer rows.Close()
+		var out []string
+		for rows.Next() {
+			var id, parent, unused int
+			var detail string
+			if err := rows.Scan(&id, &parent, &unused, &detail); err != nil {
+				t.Fatal(err)
+			}
+			out = append(out, detail)
+		}
+		return strings.Join(out, "\n")
+	}
+	const ranged = "(workspace_id=? AND kind=? AND source_id>? AND source_id<?)"
+	del := plan(`DELETE FROM inbox_items WHERE workspace_id = ? AND `+ChatReplyItemsSQL, chatReplyArgs("ws1", "c1")...)
+	if !strings.Contains(del, ranged) {
+		t.Fatalf("reply item delete does not seek the source_id range:\n%s", del)
+	}
+	sel := plan(`SELECT c.id FROM chats c WHERE `+chatEligible+` LIMIT ?`, "ws1", ago(30), ago(30), 10)
+	if !strings.Contains(sel, ranged) {
+		t.Fatalf("chatEligible's open-reply check does not seek the source_id range:\n%s", sel)
+	}
+}
+
+// The source_id range matches one chat's reply items only, not those of a chat
+// whose id merely starts with the same characters.
+func TestSweepChatsKeepsReplyItemsOfAChatWithALongerID(t *testing.T) {
+	db := newDB(t)
+	exec(t, db, `INSERT INTO agents (id, workspace_id, name, slug) VALUES ('ag1','ws1','Agent','agent')`)
+	exec(t, db, `INSERT INTO chats (id, agent_id, workspace_id, created_at, updated_at, last_activity_at) VALUES ('c1','ag1','ws1',?,?,?), ('c10','ag1','ws1',?,?,?)`,
+		ago(40), ago(40), ago(40), ago(1), ago(1), ago(1))
+	exec(t, db, `INSERT INTO inbox_items (id, workspace_id, kind, source_id, title, state, blocking, resolved_at) VALUES
+		('ib-c1','ws1','message','chat_reply_c1_u1','t','resolved',0,?),
+		('ib-c10','ws1','message','chat_reply_c10_u1','t','resolved',0,?)`, ago(40), ago(1))
+	if _, _, err := SweepChats(context.Background(), db, "ws1", 30, time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := strings.Join(ids(t, db, `SELECT id FROM inbox_items`), ","); got != "ib-c10" {
+		t.Fatalf("inbox items left = %q, want ib-c10", got)
+	}
+	if got := strings.Join(ids(t, db, `SELECT id FROM chats`), ","); got != "c10" {
+		t.Fatalf("chats left = %q, want c10", got)
+	}
+}
+
+// One chat sweep transaction holds the single writer while it deletes whole
+// chats with all their messages, so it takes a small batch of chats, not the
+// 1000 rows an inbox batch takes. The backlog still goes, over more batches.
+func TestSweepChatsDeletesABoundedBatchPerTransaction(t *testing.T) {
+	db := newDB(t)
+	exec(t, db, `INSERT INTO agents (id, workspace_id, name, slug) VALUES ('ag1','ws1','Agent','agent')`)
+	const total = 120
+	for i := 0; i < total; i++ {
+		exec(t, db, `INSERT INTO chats (id, agent_id, workspace_id, created_at, updated_at, last_activity_at) VALUES (?, 'ag1','ws1',?,?,?)`,
+			fmt.Sprintf("c%03d", i), ago(40), ago(40), ago(40))
+	}
+	n, err := sweepChatBatch(context.Background(), db, "ws1", cutoff(time.Now(), 30))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n > 50 {
+		t.Fatalf("one chat sweep transaction deleted %d chats, want at most 50", n)
+	}
+	deleted, capped, err := SweepChats(context.Background(), db, "ws1", 30, time.Now())
+	if err != nil || capped {
+		t.Fatalf("sweep: capped=%v err=%v", capped, err)
+	}
+	if n+deleted != total || count(t, db, `SELECT COUNT(*) FROM chats`) != 0 {
+		t.Fatalf("deleted %d+%d chats of %d", n, deleted, total)
+	}
+}

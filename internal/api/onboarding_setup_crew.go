@@ -183,26 +183,39 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 	// this race-safe: if two callers reach the INSERT concurrently, exactly
 	// one wins the UNIQUE(workspace_id, slug) constraint and both callers
 	// converge on that winner's row.
-	newCrewID := generateCUID()
-	if _, err := db.ExecContext(ctx, `
+	//
+	// Status calls this on every dashboard load, and every write statement
+	// takes the single SQLite writer lock even when it changes nothing. So
+	// each write below runs only after a read shows it is needed; a settled
+	// Guide costs reads only.
+	crewExists, crewDeleted, err := setupRowState(ctx, db, "crews", workspaceID, setupCrewSlug)
+	if err != nil {
+		return nil, fmt.Errorf("read setup crew: %w", err)
+	}
+	if !crewExists {
+		newCrewID := generateCUID()
+		if _, err := db.ExecContext(ctx, `
 		INSERT OR IGNORE INTO crews
 			(id, workspace_id, name, slug, description, kind, network_mode, autonomy_level, created_at, updated_at)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-		newCrewID, workspaceID, setupCrewName, setupCrewSlug, setupCrewDescription,
-		setupCrewKindSetup, database.DefaultCrewNetworkMode, setupCrewAutonomyLevel, now, now,
-	); err != nil {
-		return nil, fmt.Errorf("insert setup crew: %w", err)
+			newCrewID, workspaceID, setupCrewName, setupCrewSlug, setupCrewDescription,
+			setupCrewKindSetup, database.DefaultCrewNetworkMode, setupCrewAutonomyLevel, now, now,
+		); err != nil {
+			return nil, fmt.Errorf("insert setup crew: %w", err)
+		}
 	}
 	// A broken/legacy onboarding may have reclaimed these rows after setting
 	// onboarding_completed without ever producing a real crew. Status can
 	// reopen that flow; revive the reserved setup rows here so the recovery
 	// reaches the same chat and history instead of failing on the unique slug.
 	//
-	if _, err := db.ExecContext(ctx, `
+	if crewDeleted {
+		if _, err := db.ExecContext(ctx, `
 		UPDATE crews SET deleted_at = NULL, updated_at = ?
-		WHERE workspace_id = ? AND slug = ? AND kind = ?`,
-		now, workspaceID, setupCrewSlug, setupCrewKindSetup); err != nil {
-		return nil, fmt.Errorf("revive setup crew: %w", err)
+		WHERE workspace_id = ? AND slug = ? AND kind = ? AND deleted_at IS NOT NULL`,
+			now, workspaceID, setupCrewSlug, setupCrewKindSetup); err != nil {
+			return nil, fmt.Errorf("revive setup crew: %w", err)
+		}
 	}
 	// The heal that used to live here — raising a setup crew created under the
 	// old 'strict' default to setupCrewAutonomyLevel — is now the migration
@@ -240,34 +253,44 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 		logger.Warn("onboarding setup crew: build system prompt, using fallback", "error", err)
 		prompt = renderSetupAgentPrompt(setupAgentSystemPromptFallback, runtime.Provider, runtime.Model)
 	}
+	agentExists, agentDeleted, err := setupRowState(ctx, db, "agents", workspaceID, setupAgentSlug)
+	if err != nil {
+		return nil, fmt.Errorf("read setup agent: %w", err)
+	}
 	newAgentID := generateCUID()
-	if err := database.WithTx(ctx, db, func(tx *sql.Tx) error {
-		result, err := tx.ExecContext(ctx, `
+	agentCreated := false
+	if !agentExists {
+		if err := database.WithTx(ctx, db, func(tx *sql.Tx) error {
+			result, err := tx.ExecContext(ctx, `
 			INSERT OR IGNORE INTO agents
 				(id, workspace_id, crew_id, name, slug, role_title, agent_role, cli_adapter,
 				 llm_provider, llm_model, tool_profile, system_prompt_legacy,
 				 timeout_seconds, memory_enabled, suggested_prompts, avatar_seed, created_at, updated_at)
 			VALUES (?, ?, ?, ?, ?, ?, 'LEAD', ?, ?, ?, ?, ?, 1800, 1, ?, ?, ?, ?)`,
-			newAgentID, workspaceID, crewID, setupAgentName, setupAgentSlug, setupAgentRoleTitle,
-			runtime.CLIAdapter, runtime.Provider, runtime.Model, setupAgentToolProfile, prompt,
-			setupAgentSuggestedPrompts, avatarstyle.Seed(nil, setupAgentSlug), now, now,
-		)
-		if err != nil {
-			return fmt.Errorf("insert setup agent: %w", err)
+				newAgentID, workspaceID, crewID, setupAgentName, setupAgentSlug, setupAgentRoleTitle,
+				runtime.CLIAdapter, runtime.Provider, runtime.Model, setupAgentToolProfile, prompt,
+				setupAgentSuggestedPrompts, avatarstyle.Seed(nil, setupAgentSlug), now, now,
+			)
+			if err != nil {
+				return fmt.Errorf("insert setup agent: %w", err)
+			}
+			created, err := result.RowsAffected()
+			if err != nil || created == 0 {
+				return err
+			}
+			agentCreated = true
+			return bundled.AssignDefaultCraftSkill(ctx, tx, newAgentID)
+		}); err != nil {
+			return nil, fmt.Errorf("create setup agent: %w", err)
 		}
-		created, err := result.RowsAffected()
-		if err != nil || created == 0 {
-			return err
-		}
-		return bundled.AssignDefaultCraftSkill(ctx, tx, newAgentID)
-	}); err != nil {
-		return nil, fmt.Errorf("create setup agent: %w", err)
 	}
-	if _, err := db.ExecContext(ctx, `
+	if agentDeleted {
+		if _, err := db.ExecContext(ctx, `
 		UPDATE agents SET deleted_at = NULL, updated_at = ?
-		WHERE workspace_id = ? AND slug = ?`,
-		now, workspaceID, setupAgentSlug); err != nil {
-		return nil, fmt.Errorf("revive setup agent: %w", err)
+		WHERE workspace_id = ? AND slug = ? AND deleted_at IS NOT NULL`,
+			now, workspaceID, setupAgentSlug); err != nil {
+			return nil, fmt.Errorf("revive setup agent: %w", err)
+		}
 	}
 	var agentID string
 	if err := db.QueryRowContext(ctx,
@@ -283,19 +306,30 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 	// the onboarding credential cannot leave provider, adapter and model out
 	// of sync. This was load-bearing for the proposal marker: without the
 	// UPDATE, upgraded installations could chat but could never produce a
-	// proposal card.
-	if _, err := db.ExecContext(ctx, `
+	// proposal card. Written only when a value differs.
+	staleArgs := []any{crewID, setupAgentName, setupAgentRoleTitle, runtime.CLIAdapter,
+		runtime.Provider, runtime.Model, setupAgentToolProfile, prompt, setupAgentSuggestedPrompts}
+	var stale bool
+	if err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM agents WHERE id = ? AND `+setupAgentStaleSQL+`)`,
+		append([]any{agentID}, staleArgs...)...).Scan(&stale); err != nil {
+		return nil, fmt.Errorf("read setup agent configuration: %w", err)
+	}
+	refreshed := false
+	if stale {
+		res, err := db.ExecContext(ctx, `
 		UPDATE agents
 		SET crew_id = ?, name = ?, role_title = ?, agent_role = 'LEAD',
 			cli_adapter = ?, llm_provider = ?, llm_model = ?,
 			tool_profile = ?, system_prompt_legacy = ?,
 			timeout_seconds = 1800, memory_enabled = 1, suggested_prompts = ?, updated_at = ?
-		WHERE id = ?`,
-		crewID, setupAgentName, setupAgentRoleTitle, runtime.CLIAdapter,
-		runtime.Provider, runtime.Model, setupAgentToolProfile, prompt,
-		setupAgentSuggestedPrompts, now, agentID,
-	); err != nil {
-		return nil, fmt.Errorf("refresh setup agent configuration: %w", err)
+		WHERE id = ? AND `+setupAgentStaleSQL,
+			append(append(append([]any{}, staleArgs...), now, agentID), staleArgs...)...,
+		)
+		if err != nil {
+			return nil, fmt.Errorf("refresh setup agent configuration: %w", err)
+		}
+		n, _ := res.RowsAffected()
+		refreshed = n > 0
 	}
 
 	// --- Chat: no unique constraint to race on, so find-or-insert by
@@ -328,10 +362,82 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 
 	// Wire whatever workspace credential the user has provided so far onto
 	// the agent, exactly the way deployCrewTemplate does for a real crew's
-	// agents. Safe to repeat on every call: INSERT OR IGNORE inside.
-	autoAssignCredentials(ctx, db, logger, noopEmitter{}, workspaceID, agentID, now)
+	// agents: when the agent is new, when its runtime or prompt just changed
+	// (a replaced credential of another provider), or when it holds no active
+	// credential of its provider (the bound one was deleted). Not on every
+	// poll: that re-attached a credential an admin had removed from the Guide
+	// while another one still served it.
+	if agentCreated || refreshed {
+		autoAssignCredentials(ctx, db, logger, noopEmitter{}, workspaceID, agentID, now)
+	} else {
+		bound, err := setupAgentHasUsableCredential(ctx, db, workspaceID, agentID, runtime.Provider)
+		if err != nil {
+			return nil, err
+		}
+		if !bound {
+			autoAssignCredentials(ctx, db, logger, noopEmitter{}, workspaceID, agentID, now)
+		}
+	}
 
 	return &setupCrewInfo{CrewID: crewID, AgentID: agentID, ChatID: chatID}, nil
+}
+
+// setupAgentHasUsableCredential reports whether the setup agent already holds
+// an active credential of its provider that autoAssignCredentials itself would
+// attach. Any other bound credential does not count: otherwise a leftover of a
+// type auto-assign never uses would keep a usable replacement from being
+// attached after the only usable one was removed.
+func setupAgentHasUsableCredential(ctx context.Context, db *sql.DB, workspaceID, agentID, provider string) (bool, error) {
+	rows, err := db.QueryContext(ctx, `SELECT c.type, c.name, COALESCE(f.value, '')
+		FROM agent_credentials ac
+		JOIN credentials c ON c.id = ac.credential_id
+		LEFT JOIN credential_fields f ON f.credential_id = c.id AND f.key = 'mode'
+		WHERE ac.agent_id = ? AND c.workspace_id = ? AND c.provider = ?
+		  AND c.deleted_at IS NULL AND c.status = 'ACTIVE'`,
+		agentID, workspaceID, provider)
+	if err != nil {
+		return false, fmt.Errorf("read setup agent credentials: %w", err)
+	}
+	defer rows.Close()
+	agentProvider := strings.ToUpper(strings.TrimSpace(provider))
+	usable := false
+	for rows.Next() {
+		var credType, name, mode string
+		if err := rows.Scan(&credType, &name, &mode); err != nil {
+			return false, fmt.Errorf("read setup agent credentials: %w", err)
+		}
+		if _, ok := autoAssignSlot(agentProvider, credType, name, mode); ok {
+			usable = true
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return false, fmt.Errorf("read setup agent credentials: %w", err)
+	}
+	return usable, nil
+}
+
+// setupAgentStaleSQL is true for a setup agent row whose configuration differs
+// from the values ensureOnboardingSetupCrew writes. Its arguments, in order:
+// crew_id, name, role_title, cli_adapter, llm_provider, llm_model,
+// tool_profile, system_prompt_legacy, suggested_prompts.
+const setupAgentStaleSQL = `(crew_id IS NOT ? OR name IS NOT ? OR role_title IS NOT ? OR agent_role IS NOT 'LEAD'
+	OR cli_adapter IS NOT ? OR llm_provider IS NOT ? OR llm_model IS NOT ?
+	OR tool_profile IS NOT ? OR system_prompt_legacy IS NOT ?
+	OR timeout_seconds IS NOT 1800 OR memory_enabled IS NOT 1 OR suggested_prompts IS NOT ?)`
+
+// setupRowState reports whether the reserved setup row of table (crews or
+// agents) exists under its unique (workspace_id, slug), and whether it is
+// soft-deleted.
+func setupRowState(ctx context.Context, db *sql.DB, table, workspaceID, slug string) (exists, deleted bool, err error) {
+	err = db.QueryRowContext(ctx, `SELECT deleted_at IS NOT NULL FROM `+table+` WHERE workspace_id = ? AND slug = ?`,
+		workspaceID, slug).Scan(&deleted)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, false, nil
+	}
+	if err != nil {
+		return false, false, err
+	}
+	return true, deleted, nil
 }
 
 // resolveSetupAgentRuntime picks a coherent adapter/provider/model triple.

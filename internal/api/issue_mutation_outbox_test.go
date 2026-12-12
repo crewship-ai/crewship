@@ -426,7 +426,9 @@ func TestIssueOutboxPoisonIsolationBackoffAndWorkspaceFence(t *testing.T) {
 		t.Fatalf("no terminal limit: %s %s %d %v", state, code, attempts, err)
 	}
 	execOrFatal(t, h.db, `INSERT INTO issue_mutation_outbox(id,workspace_id,mission_id,kind,payload,state,next_attempt_at,created_at,completed_at) VALUES('expired',?,?,'journal','{}','done','2000-01-01T00:00:00.000Z','2000-01-01T00:00:00.000Z','2000-01-01T00:00:00.000Z')`, ws, mission)
-	_ = h.drainIssueMutationOutbox(t.Context(), 50, ws)
+	if err := h.pruneIssueMutationReceipts(t.Context()); err != nil {
+		t.Fatal(err)
+	}
 	if err := h.db.QueryRow(`SELECT COUNT(*) FROM issue_mutation_outbox WHERE id='expired'`).Scan(&attempts); err != nil || attempts != 0 {
 		t.Fatal("completed metadata retention failed", err)
 	}

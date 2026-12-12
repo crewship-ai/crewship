@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/inbox"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -140,10 +141,10 @@ func (h *QueryHandler) autoEscalateForConfidence(r *http.Request, agentID, crewI
 
 	_, err = h.db.ExecContext(r.Context(),
 		`INSERT INTO escalations (id, workspace_id, crew_id, chat_id, from_agent_id, reason, context, type, metadata, status, created_at)
-		 VALUES (?, ?, ?, ?, ?, ?, ?, 'TEXT', ?, 'PENDING', datetime('now'))`,
+		 VALUES (?, ?, ?, ?, ?, ?, ?, 'TEXT', ?, 'PENDING', ?)`,
 		escalationID, workspaceID, crewID, chatID, agentID,
 		reason, fmt.Sprintf("Auto-escalated: confidence %.0f%% below threshold", confidence*100),
-		string(metadata))
+		string(metadata), time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		h.logger.Error("create auto-escalation", "error", err, "task_id", taskID)
 		return

@@ -16,6 +16,18 @@ func (s Store) CheckWorkflowContextAttempt(ctx context.Context, handle, job stri
 		return err
 	}
 	defer tx.Rollback()
+	if err = s.CheckWorkflowContextAttemptIn(ctx, tx, handle, job); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+// CheckWorkflowContextAttemptIn runs the same check inside the caller's
+// transaction.
+func (s Store) CheckWorkflowContextAttemptIn(ctx context.Context, tx *sql.Tx, handle, job string) error {
+	if tx == nil || job == "" {
+		return ErrDenied
+	}
 	a, err := resolveState(ctx, tx, digest(handle), true, map[string]bool{}, true)
 	if err != nil || a.Parent == "" || a.AdmissionOperation != "run" || a.ContextAudience != "" {
 		return ErrDenied
@@ -31,5 +43,5 @@ func (s Store) CheckWorkflowContextAttempt(ctx context.Context, handle, job stri
 	if err != nil {
 		return ErrDenied
 	}
-	return tx.Commit()
+	return nil
 }

@@ -57,18 +57,29 @@ func NewStore(db *sql.DB) *Store {
 	return &Store{db: db, now: time.Now}
 }
 
-// purgeJournalForPipeline deletes every journal entry carrying the given
+// purgeJournalWhere selects one routine's journal entries. Args: workspace_id,
+// pipeline id. The json_valid and IS NOT NULL terms repeat the partial
+// predicate of idx_journal_ws_pipeline_ts so the planner can seek it.
+const purgeJournalWhere = `workspace_id = ? AND json_valid(payload)
+	AND json_extract(payload, '$.pipeline_id') IS NOT NULL
+	AND json_extract(payload, '$.pipeline_id') = ?`
+
+// purgeJournalForPipeline deletes every journal entry of the workspace carrying the given
 // pipeline_id and, in the SAME transaction, writes a signed chain checkpoint
 // per workspace committing to the removed (seq, entry_hash). Without the
 // checkpoint the mid-chain deletion would surface as tampering in
 // journal.VerifyChain. The signing key is derived from ENCRYPTION_KEY, the same
 // key the emit + verify paths use, so an attacker with DB write cannot forge a
 // checkpoint to hide their own deletions.
-func purgeJournalForPipeline(ctx context.Context, tx *sql.Tx, pipelineID string) error {
+//
+// The routine's entries live in its own workspace. purgeJournalWhere matches
+// them through idx_journal_ws_pipeline_ts, so the purge does not read and
+// parse every journal entry of every workspace while it holds the writer.
+func purgeJournalForPipeline(ctx context.Context, tx *sql.Tx, workspaceID, pipelineID string) error {
 	rows, err := tx.QueryContext(ctx,
 		`SELECT workspace_id, seq, COALESCE(entry_hash,'')
-		   FROM journal_entries WHERE json_extract(payload, '$.pipeline_id') = ?`,
-		pipelineID)
+		   FROM journal_entries WHERE `+purgeJournalWhere,
+		workspaceID, pipelineID)
 	if err != nil {
 		return fmt.Errorf("pipeline: read stale journal on resurrect: %w", err)
 	}
@@ -89,8 +100,8 @@ func purgeJournalForPipeline(ctx context.Context, tx *sql.Tx, pipelineID string)
 	rows.Close()
 
 	if _, err := tx.ExecContext(ctx,
-		`DELETE FROM journal_entries WHERE json_extract(payload, '$.pipeline_id') = ?`,
-		pipelineID,
+		`DELETE FROM journal_entries WHERE `+purgeJournalWhere,
+		workspaceID, pipelineID,
 	); err != nil {
 		return fmt.Errorf("pipeline: purge stale journal on resurrect: %w", err)
 	}
@@ -291,7 +302,7 @@ WHERE id = ?`,
 			// This purge deletes mid-chain journal rows, so it must sign a
 			// checkpoint covering them (per workspace) or the resulting seq gap
 			// would later read as tampering in VerifyChain.
-			if err := purgeJournalForPipeline(ctx, tx, existingID); err != nil {
+			if err := purgeJournalForPipeline(ctx, tx, in.WorkspaceID, existingID); err != nil {
 				return nil, nil, err
 			}
 		}

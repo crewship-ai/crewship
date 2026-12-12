@@ -119,6 +119,11 @@ func (r *Router) chatArtifactRefs(m *craftNativeHTTP) http.HandlerFunc {
 		}
 		page := chatArtifactRefsPage{Refs: []chatArtifactRef{}}
 		var last *chatArtifactRef
+		// Every message that attaches the same page adds a row; within this
+		// transaction and viewer the page and its verdict do not change, so
+		// each distinct page is loaded and authorized once. A nil rec is a
+		// missing or hidden page.
+		seen := map[string]*pageRecord{}
 		for i := range scanned {
 			ref := scanned[i]
 			if len(page.Refs) == limit {
@@ -126,25 +131,34 @@ func (r *Router) chatArtifactRefs(m *craftNativeHTTP) http.HandlerFunc {
 				break
 			}
 			last = &scanned[i]
-			rec, loadErr := m.pages.loadPageForRead(ctx, audience.WorkspaceID, "@"+ref.PageID)
-			if errors.Is(loadErr, sql.ErrNoRows) {
-				continue
+			rec, known := seen[ref.PageID]
+			if !known {
+				var loadErr error
+				rec, loadErr = m.pages.loadPageForRead(ctx, audience.WorkspaceID, "@"+ref.PageID)
+				if errors.Is(loadErr, sql.ErrNoRows) {
+					seen[ref.PageID] = nil
+					continue
+				}
+				if loadErr != nil {
+					replyError(w, 503, "artifact_refs_unavailable")
+					return
+				}
+				panels, panelErr := m.pages.loadPanels(ctx, audience.WorkspaceID, rec.ID)
+				if panelErr != nil {
+					replyError(w, 503, "artifact_refs_unavailable")
+					return
+				}
+				visible, seeErr := m.pages.canSeePage(ctx, audience.WorkspaceID, rec, panels, viewer)
+				if seeErr != nil {
+					replyError(w, 503, "artifact_refs_unavailable")
+					return
+				}
+				if !visible {
+					rec = nil
+				}
+				seen[ref.PageID] = rec
 			}
-			if loadErr != nil {
-				replyError(w, 503, "artifact_refs_unavailable")
-				return
-			}
-			panels, panelErr := m.pages.loadPanels(ctx, audience.WorkspaceID, rec.ID)
-			if panelErr != nil {
-				replyError(w, 503, "artifact_refs_unavailable")
-				return
-			}
-			visible, seeErr := m.pages.canSeePage(ctx, audience.WorkspaceID, rec, panels, viewer)
-			if seeErr != nil {
-				replyError(w, 503, "artifact_refs_unavailable")
-				return
-			}
-			if !visible {
+			if rec == nil {
 				continue
 			}
 			ref.Slug, ref.Name, ref.Application = rec.Slug, rec.Name, rec.NativeCraftApplication

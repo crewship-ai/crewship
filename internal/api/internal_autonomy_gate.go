@@ -273,6 +273,63 @@ func writeAutonomyHold(
 	d autonomyDecision,
 	h autonomyHold,
 ) (string, error) {
+	approvalID, err := harbormaster.Enqueue(ctx, db, j, autonomyHoldRequest(d, h))
+	if err != nil {
+		return "", fmt.Errorf("autonomy hold: enqueue approval: %w", err)
+	}
+
+	if err := inbox.Insert(ctx, db, logger, autonomyHoldInboxItem(d, h, approvalID)); err != nil {
+		// Compensate the approvals row so the operator is not left with a
+		// pending decision that has no inbox surface, then let the caller
+		// undo its own creation.
+		if cerr := harbormaster.Cancel(ctx, db, nil, h.WorkspaceID, approvalID,
+			"inbox waitpoint write failed"); cerr != nil && logger != nil {
+			logger.Error("autonomy hold: cancel approval after inbox failure",
+				"approval_id", approvalID, "error", cerr)
+		}
+		return "", fmt.Errorf("autonomy hold: write inbox waitpoint: %w", err)
+	}
+	return approvalID, nil
+}
+
+// pendingAutonomyHold is a hold written by writeAutonomyHoldTx. Its journal
+// entry and external notification are owed once the caller has committed.
+type pendingAutonomyHold struct {
+	approval harbormaster.Request
+	item     inbox.Item
+}
+
+// writeAutonomyHoldTx writes the same hold as writeAutonomyHold, but on the
+// caller's transaction, so the held row and its hold commit together. A
+// crash or a cancelled request can then never leave the row committed with
+// no approvals_queue entry, which the gate would read as "not held".
+func writeAutonomyHoldTx(
+	ctx context.Context,
+	tx *sql.Tx,
+	logger *slog.Logger,
+	d autonomyDecision,
+	h autonomyHold,
+) (pendingAutonomyHold, error) {
+	approval, err := harbormaster.EnqueueTx(ctx, tx, autonomyHoldRequest(d, h))
+	if err != nil {
+		return pendingAutonomyHold{}, fmt.Errorf("autonomy hold: enqueue approval: %w", err)
+	}
+	item := autonomyHoldInboxItem(d, h, approval.ID)
+	if err := inbox.InsertTx(ctx, tx, logger, item); err != nil {
+		return pendingAutonomyHold{}, fmt.Errorf("autonomy hold: write inbox waitpoint: %w", err)
+	}
+	return pendingAutonomyHold{approval: approval, item: item}, nil
+}
+
+// afterCommit journals the approval request and notifies external channels
+// for a hold whose transaction has committed.
+func (p pendingAutonomyHold) afterCommit(ctx context.Context, j journal.Emitter) {
+	harbormaster.JournalEnqueued(ctx, j, p.approval)
+	inbox.NotifyExternalChannels(ctx, p.item)
+}
+
+// autonomyHoldRequest builds the approvals_queue request for a hold.
+func autonomyHoldRequest(d autonomyDecision, h autonomyHold) harbormaster.Request {
 	requestedBy := h.RequestedBy
 	if requestedBy == "" {
 		requestedBy = "agent"
@@ -295,7 +352,7 @@ func writeAutonomyHold(
 		"policy_crew_id":  d.CrewID,
 		"policy_decision": string(d.Decision),
 	}
-	approvalID, err := harbormaster.Enqueue(ctx, db, j, harbormaster.Request{
+	return harbormaster.Request{
 		WorkspaceID:    h.WorkspaceID,
 		CrewID:         h.CrewID,
 		AgentID:        h.AgentID,
@@ -306,17 +363,18 @@ func writeAutonomyHold(
 		Payload:        payload,
 		TimeoutSecs:    autonomyHoldTimeoutSecs,
 		RoutineVersion: h.RoutineVersion,
-	})
-	if err != nil {
-		return "", fmt.Errorf("autonomy hold: enqueue approval: %w", err)
 	}
+}
 
-	// ADMIN, not MANAGER: POST /approvals/{id}/decide requires OWNER or
-	// ADMIN, so a MANAGER-addressed row could only ever hand its reader a
-	// 403. Address what can act — the visibility clause is hierarchical, so
-	// OWNER sees it too. Same call skills_author_handler.go makes, and
-	// TestInboxTargetRoleMatchesDecider pins the rule.
-	if err := inbox.Insert(ctx, db, logger, inbox.Item{
+// autonomyHoldInboxItem builds the blocking inbox item that surfaces a hold.
+//
+// ADMIN, not MANAGER: POST /approvals/{id}/decide requires OWNER or
+// ADMIN, so a MANAGER-addressed row could only ever hand its reader a
+// 403. Address what can act — the visibility clause is hierarchical, so
+// OWNER sees it too. Same call skills_author_handler.go makes, and
+// TestInboxTargetRoleMatchesDecider pins the rule.
+func autonomyHoldInboxItem(d autonomyDecision, h autonomyHold, approvalID string) inbox.Item {
+	return inbox.Item{
 		WorkspaceID: h.WorkspaceID,
 		Kind:        h.InboxKind,
 		SourceID:    h.TargetID,
@@ -336,18 +394,7 @@ func writeAutonomyHold(
 			"autonomy_level": string(d.Level),
 			"policy_action":  string(d.Action),
 		},
-	}); err != nil {
-		// Compensate the approvals row so the operator is not left with a
-		// pending decision that has no inbox surface, then let the caller
-		// undo its own creation.
-		if cerr := harbormaster.Cancel(ctx, db, nil, h.WorkspaceID, approvalID,
-			"inbox waitpoint write failed"); cerr != nil && logger != nil {
-			logger.Error("autonomy hold: cancel approval after inbox failure",
-				"approval_id", approvalID, "error", cerr)
-		}
-		return "", fmt.Errorf("autonomy hold: write inbox waitpoint: %w", err)
 	}
-	return approvalID, nil
 }
 
 // writeAutonomyNotice records a creation that PROCEEDED under a decision that
