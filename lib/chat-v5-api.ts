@@ -237,6 +237,8 @@ export interface ChatQueueItem {
   attachments: ChatQueueAttachment[]
   position: number
   state: ChatQueueItemState
+  /** Known reasons for a paused item. Never forward arbitrary server text. */
+  notRunReason?: "author_busy" | "authority_required" | "authority_revoked"
   createdAt: Date
 }
 
@@ -315,6 +317,7 @@ const ITEM_STATES: ReadonlySet<string> = new Set(["queued", "paused", "starting"
 function parseQueueItem(v: unknown): ChatQueueItem | undefined {
   const m = record(v)
   if (!m || !str(m.id) || !ITEM_STATES.has(str(m.state))) return undefined
+  const reason = m.state === "paused" ? m.not_run_reason : undefined
   const attachments = Array.isArray(m.attachments)
     ? m.attachments.flatMap((a) => {
         const r = record(a)
@@ -329,6 +332,8 @@ function parseQueueItem(v: unknown): ChatQueueItem | undefined {
     attachments,
     position: finiteInt(typeof m.position === "number" && m.position < 0 ? 0 : m.position),
     state: str(m.state) as ChatQueueItemState,
+    ...(reason === "author_busy" || reason === "authority_required" || reason === "authority_revoked"
+      ? { notRunReason: reason } : {}),
     createdAt: date(m.created_at),
   }
 }

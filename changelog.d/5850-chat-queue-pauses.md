@@ -1,0 +1,1 @@
+- **Paused chat messages gave no reason for the delay.** Authors now see when an earlier message was still running or access needs attention, with instructions for resuming the message.
