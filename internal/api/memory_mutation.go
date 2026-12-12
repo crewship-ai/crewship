@@ -506,7 +506,8 @@ func (t memoryMutationTarget) rejectionMessage(op memory.MutateOp, rejection *me
 	if op == memory.OpAppend {
 		msg += "Use memory.read tier=AGENT. Only if merging duplicate entries makes room without losing any facts, " +
 			"make one memory.write tier=AGENT mode=replace with the full result including the new fact, " +
-			"expected_revision from that read, declared removals and a new operation_id. " +
+			"expected_revision from that read (if it returned revision 0, first_write: true and expected_sha256 set to its content_sha256), " +
+			"declared removals and a new operation_id. " +
 			"If it cannot fit safely or that write fails, stop and tell the user the note was not saved."
 		return msg
 	}

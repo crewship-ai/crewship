@@ -813,6 +813,47 @@ func TestInternalMemoryMutation_AgentCapOneReplacement(t *testing.T) {
 	}
 }
 
+// A full AGENT.md written before the revision ledger reads as revision 0.
+// The cap advice must name a precondition the host accepts for it.
+func TestInternalMemoryMutation_AgentCapReplacementWithoutRevision(t *testing.T) {
+	f := newMemMutFixture(t)
+	const duplicate = "Known.\n"
+	const fact = "New fact.\n"
+	kept := strings.Repeat("x", 4000-len(duplicate)-len(fact)-1) + "\n" + duplicate
+	base, final := kept+duplicate, kept+fact
+	if err := os.MkdirAll(filepath.Dir(f.agentFile("AGENT.md")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.agentFile("AGENT.md"), []byte(base), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, rejected, _ := f.post(f.crewToken(), memMutSlug, memMutBody(map[string]any{
+		"operation_id": "op-legacy-full", "content": fact,
+	}))
+	message, _ := rejected["message"].(string)
+	if status != http.StatusUnprocessableEntity || rejected["kind"] != "cap" ||
+		!strings.Contains(message, "revision 0") || !strings.Contains(message, "first_write: true") ||
+		!strings.Contains(message, "expected_sha256") || !strings.Contains(message, "content_sha256") {
+		t.Fatalf("want cap advice for a file without a revision, got %d: %q", status, message)
+	}
+	status, read, raw := f.get(f.crewToken(), memMutSlug, "agent", "AGENT.md")
+	if status != http.StatusOK || read["content"] != base || num(t, read, "revision") != 0 {
+		t.Fatalf("want the unrevisioned file at revision 0: %s", raw)
+	}
+	sha, _ := read["content_sha256"].(string)
+	if sha == "" {
+		t.Fatal("read must return content_sha256 for the advised precondition")
+	}
+	saved := f.mustPost(memMutBody(map[string]any{
+		"op": "replace", "operation_id": "op-legacy-merge", "first_write": true, "expected_sha256": sha,
+		"content":  final,
+		"removals": memdiff.Removals(memdiff.SplitLines([]byte(base)), memdiff.SplitLines([]byte(final))),
+	}))
+	if num(t, saved, "revision") != 1 || f.onDisk("AGENT.md") != final {
+		t.Fatalf("the advised replacement must save the merged file as revision 1")
+	}
+}
+
 func TestInternalMemoryMutation_AdviceOnlyForAgentFileCap(t *testing.T) {
 	for _, tc := range []struct{ scope, file, kind string }{
 		{"agent", "pins.md", "cap"}, {"agent", "daily/2026-01-01.md", "cap"},
