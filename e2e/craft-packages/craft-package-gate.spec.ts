@@ -295,8 +295,10 @@ async function draw(page: Page, app: FileApp, second: boolean) {
     el.addEventListener(id + ":dirty", event => {
       if ((event as CustomEvent).detail.dirty) el.dataset.changed = "yes"
     })
-    return new Promise<void>(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve())))
   }, app)
+  const paint = () => canvas.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await paint()
   await canvas.click({ position: { x: 530, y: 420 } })
   if (app === "cadcraft") {
     // The second coordinate is relative to the first.
@@ -306,7 +308,11 @@ async function draw(page: Page, app: FileApp, second: boolean) {
     }
     await page.keyboard.press("Escape")
   } else {
+    // FigCraft processes input on animation frames. Let focus settle, then
+    // let the rectangle tool activate before sending the drag.
+    await paint()
     await page.keyboard.press("r")
+    await paint()
     const box = await canvas.boundingBox()
     if (!box) throw Error("FigCraft canvas disappeared")
     const x = box.x + box.width / 2 + (second ? 30 : -140)
@@ -327,9 +333,12 @@ function markers(app: FileApp, bytes: Buffer) {
       .filter(coords => dxf.includes("AcDbLine 10 " + coords + " 31 "))
   }
   const doc = JSON.parse(Buffer.from(unzipSync(bytes)["document.json"]).toString("utf8"))
-  return Object.values<{ id: number; type: string; width: number; height: number }>(doc.nodes)
-    .filter(node => node.type === "rectangle" && node.width > 0 && node.height > 0)
-    .map(node => String(node.id))
+  const nodes = Object.values<{ id: number; type: string; width: number; height: number }>(doc.nodes)
+  expect(nodes.every(node => Number.isSafeInteger(node.id)), "FigCraft node IDs must be integers").toBe(true)
+  expect(new Set(nodes.map(node => node.id)).size, "FigCraft node IDs must be unique").toBe(nodes.length)
+  const rectangles = nodes.filter(node => node.type === "rectangle")
+  expect(rectangles.every(node => node.width > 0 && node.height > 0), "FigCraft rectangles must have area").toBe(true)
+  return rectangles.map(node => String(node.id))
 }
 
 for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-and-vectors.figcraft"]] as const) {
@@ -356,6 +365,7 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
           expect(BigInt(head.version)).toBeGreaterThan(BigInt(version))
           const current = markers(app, head.raw)
           expect(current).toEqual(expect.arrayContaining(previous))
+          expect(current.filter(id => !previous.includes(id)), "one new shape per save").toHaveLength(1)
           expect(current).toHaveLength(previous.length + 1)
           if (app === "cadcraft") expect(current.at(-1)).toMatch(second ? /^234\.0 / : /^123\.0 /)
           previous = current
