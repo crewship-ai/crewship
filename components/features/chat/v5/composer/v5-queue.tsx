@@ -18,6 +18,10 @@ export interface V5QueueProps {
   onEdit?: (item: ChatQueueItem) => void
 }
 
+const receivedTime = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+})
+
 function pauseHint(item: ChatQueueItem, mine: boolean): string {
   if (!mine) return "Only the author can resume or remove this message."
   switch (item.notRunReason) {
@@ -88,6 +92,11 @@ export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onS
                   <X className="size-3" aria-hidden="true" />Remove
                 </button>
               )}
+              {item.createdAt && item.createdAt.getTime() > 0 && (
+                <time dateTime={item.createdAt.toISOString()} className="basis-full text-label tabular-nums text-muted-foreground">
+                  Received {receivedTime.format(item.createdAt)}
+                </time>
+              )}
               {item.state === "paused" && (
                 <span className="basis-full text-label text-muted-foreground">
                   {pauseHint(item, mine)}
@@ -97,6 +106,7 @@ export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onS
           )
         })}
       </ul>
+      <p className="text-label text-muted-foreground">Queue order applies to this chat only.</p>
     </section>
   )
 }

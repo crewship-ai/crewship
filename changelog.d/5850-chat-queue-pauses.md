@@ -1,1 +1,2 @@
 - **Paused chat messages gave no reason for the delay.** Authors now see when an earlier message was still running or access needs attention, with instructions for resuming the message.
+- **Queued messages were hard to place in time.** Chat and `crewship chat queue list` now show when the server received each message and make clear that queue order applies to the current chat.

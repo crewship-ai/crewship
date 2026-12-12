@@ -53,3 +53,27 @@ describe("paused chat queue messages", () => {
     expect(screen.getByTestId("v5-queue")).not.toHaveTextContent("Restore access")
   })
 })
+
+describe("queue receipt time", () => {
+  function renderItem(created_at?: string) {
+    const state = parseQueueState({ chat_id: "c", items: [{ id: "q", state: "queued", content: "Next", created_at }] })!
+    return render(<V5Queue state={state} userId="author" onSendNow={vi.fn()} onRemove={vi.fn()} />)
+  }
+
+  it("shows a zoned server time with the message and scopes order to this chat", () => {
+    renderItem("2026-12-12T00:02:03.456789123+01:00")
+    const time = screen.getByTestId("v5-queue-item").querySelector("time")
+    expect(time).toHaveAttribute("datetime", "2026-12-11T23:02:03.456Z")
+    expect(time).toHaveTextContent(/^Received .*\d\d:\d\d:\d\d \S+/)
+    expect(screen.getByTestId("v5-queue")).toHaveTextContent("Queue order applies to this chat only.")
+  })
+
+  it.each([undefined, "invalid", "2026-02-30T12:00:00Z", "2026-12-12T12:00:00", "0001-01-01T00:00:00Z", "1970-01-01T00:00:00Z"])(
+    "keeps the message without a clock for %s", (at) => {
+      renderItem(at)
+      const row = screen.getByTestId("v5-queue-item")
+      expect(row).toHaveTextContent("Next")
+      expect(row.querySelector("time")).toBeNull()
+    },
+  )
+})
