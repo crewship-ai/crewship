@@ -145,8 +145,7 @@ func TestNetworkContinuationSchedulerRecoversTornRequest(t *testing.T) {
 			}
 			claims := func() int { return count("SELECT COUNT(*) FROM observed_claims WHERE item_id=?", damaged.ID) }
 			wakeUntil("first retry", func() bool {
-				row, err := queue.Get(ctx, damaged.ChatID, damaged.ID)
-				return claims() > 0 && err == nil && row.State == chatqueue.StateQueued
+				return count("SELECT COUNT(*) FROM chat_queued_messages WHERE id=? AND state='queued' AND EXISTS (SELECT 1 FROM observed_claims WHERE item_id=?)", damaged.ID, damaged.ID) == 1
 			})
 			healthy := addChat("healthy")
 			assertStart := func(chat string) {
