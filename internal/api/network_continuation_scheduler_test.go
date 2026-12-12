@@ -20,8 +20,15 @@ import (
 	"github.com/crewship-ai/crewship/internal/egresspolicy"
 	"github.com/crewship-ai/crewship/internal/logcollector"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
+	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/work"
 )
+
+type schedulerRuntime struct{ networkResumeRuntime }
+
+func (*schedulerRuntime) ContainerStatus(context.Context, string) (*provider.ContainerStatus, error) {
+	return &provider.ContainerStatus{State: "running"}, nil
+}
 
 type schedulerAdmission struct {
 	chat, run string
@@ -120,7 +127,7 @@ func TestNetworkContinuationSchedulerRecoversTornRequest(t *testing.T) {
 			}}, admissions: make(chan schedulerAdmission, 16)}
 			store := conversation.NewStore(dir, logger, conversation.WithDB(h.db))
 			defer store.Close()
-			runtime := &networkResumeRuntime{}
+			runtime := &schedulerRuntime{}
 			bridge := chatbridge.New(orchestrator.New(runtime, nil, logger), runtime, store, logcollector.NewWriter(dir, logger), resolver, chatbridge.BridgeConfig{}, logger)
 			bridge.SetChatQueue(queue, nil)
 			bridge.StartCredentialWaitSweeper(ctx)
