@@ -42,14 +42,15 @@ describe("v5 turn model", () => {
     }
   })
 
-  it("fails a Codex retry the host refuses with a conflict, without a limit label or detail", () => {
+  it("fails a Codex retry the host refuses with a conflict or an error, without a limit label or detail", () => {
     const envelope = (body: Record<string, unknown>) => JSON.stringify({ isError: true, structured_content: null, content: [{ type: "text", text: JSON.stringify(body) }] })
     const call = (id: string) => part({ id, type: "tool_call", metadata: { tool_name: "mcp__crewship-memory__memory_write", tool_id: id } })
     const result = (id: string, body: Record<string, unknown>) => part({ id: `${id}-r`, type: "tool_result", content: envelope(body), metadata: { tool_id: id } })
-    for (const conflict of ["memory_conflict", "operation_conflict"]) {
+    for (const conflict of ["memory_conflict", "operation_conflict", undefined]) {
       const rows = activityRows(turn([
         call("first"), result("first", { error_code: "memory_mutation_unknown", reason: "private" }),
-        call("retry"), result("retry", { error_code: conflict, reason: "private conflict" }),
+        // undefined: the host's 500, {"error":"memory mutation failed"} with no code.
+        call("retry"), result("retry", conflict ? { error_code: conflict, reason: "private conflict" } : { error: "memory mutation failed" }),
       ]))
       expect(rows.map((r) => r.id)).toEqual(["first", "retry"])
       expect(rows[0]).toMatchObject({ label: "This write is unconfirmed", state: "unknown" })

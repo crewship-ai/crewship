@@ -53,8 +53,13 @@ function memoryWriteRow({ call, result }: ToolNode, state: ActivityState): Activ
   // Legacy grouping also pairs adjacent parts without IDs. Only attribute a
   // decision to an identified call, or to the activity carrying its own output.
   if (result && (!toolIdOf(call) || toolIdOf(call) !== toolIdOf(result))) return row
-  const body = singleToolErrorJSON(toolOutcomeOf(call, result))
-  if (!body || (body.tool !== undefined && body.tool !== tool)) return row
+  const outcome = toolOutcomeOf(call, result)
+  // The MCP envelope's own isError is explicit even when Codex drops
+  // metadata.is_error and the body carries no code (a host 500).
+  const failed: ActivityRow = { ...row, state: "failed" }
+  const envelopeError = implicitSuccess && mcpEnvelopeIsError(outcome?.content)
+  const body = singleToolErrorJSON(outcome)
+  if (!body || (body.tool !== undefined && body.tool !== tool)) return envelopeError ? failed : row
   if (body.code !== undefined && body.error_code !== undefined && body.code !== body.error_code) return row
   const code = body.error_code ?? body.code
   if (body.rejected === true && body.kind === "cap" && code === undefined) {
@@ -66,8 +71,20 @@ function memoryWriteRow({ call, result }: ToolNode, state: ActivityState): Activ
   // Any other error code from the memory server (memory_conflict,
   // operation_conflict on a retry, …) is a failed write, never a limit.
   // Codex leaves metadata.is_error out, so without this it reads as success.
-  if (implicitSuccess && typeof code === "string" && code !== "") return { ...row, state: "failed" }
+  if (implicitSuccess && ((typeof code === "string" && code !== "") || envelopeError)) return failed
   return row
+}
+
+function mcpEnvelopeIsError(content: unknown): boolean {
+  if (typeof content !== "string") return false
+  try {
+    const parsed: unknown = JSON.parse(content)
+    if (typeof parsed !== "object" || parsed === null) return false
+    const envelope = parsed as Record<string, unknown>
+    return envelope.isError === true || envelope.is_error === true
+  } catch {
+    return false
+  }
 }
 
 function resultText(step: ToolNode): string | undefined {
