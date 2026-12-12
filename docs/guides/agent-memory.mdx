@@ -59,7 +59,7 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
     crewship agent update researcher --memory
     ```
 
-    The next time the agent runs in a session, its sidecar provisions `~/.memory/AGENT.md` (and the crew tier if the agent belongs to one) and starts the FTS5 index.
+    On the next run, Crewship prepares the agent's memory directory. A sidecar started with memory enabled can also serve the memory tools for other opted-in agents in the crew.
   </Step>
 
   <Step title="Let the agent write to its own memory">
@@ -82,7 +82,7 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
   </Step>
 
   <Step title="Search explicitly when you need to">
-    For mid-session lookups outside the initial prompt budget, the agent uses the `memory.search` MCP tool, which every adapter injects and which resolves the acting agent from its token. Normally the model just calls it; to drive the same transport by hand, POST a JSON-RPC `tools/call` to the sidecar's memory MCP endpoint:
+    When available, the `memory.search` MCP tool lets the agent look beyond the initial prompt budget. The tool resolves the acting agent from its token. To try it manually, send a JSON-RPC `tools/call` request to the sidecar's memory MCP endpoint.
 
     ```bash
     curl -sX POST localhost:9119/mcp/memory \
@@ -187,7 +187,7 @@ crewship agent create --name "My Agent" --memory
 ```
 
 <Note>
-Memory is disabled by default. Each agent has its own isolated memory store -- agents cannot read each other's personal memory.
+With `memory_enabled=false`, Crewship omits the built-in memory server from the agent's MCP configuration, even when a crewmate uses it. Agent manifests default to `true` when the field is omitted. A server you configure explicitly under the name `crewship-memory` takes precedence regardless of this flag.
 </Note>
 
 ## File Structure
@@ -259,7 +259,7 @@ It is **durable and fail-closed**:
 - A successful `memory.write` is `fsync`'d and atomically renamed into place before it returns — a write the tool reports as done is on stable storage, never merely in the page cache.
 - Pending guaranteed-memory writes are **reconciled at boot**, after database migration and before the server accepts requests — and if an intent cannot be settled, startup fails rather than admitting a second writer over an unresolved file. Recovery pins the configured storage root and rejects stale paths outside it.
 - If the persist cannot complete, the tool returns an **`isError` result** (the model sees the failure and reports it) instead of a false "done". Success therefore *means* durability.
-- The tool is **health-gated**: `memory.write` / `memory.read` are only advertised to the model when the memory sidecar is actually reachable. If the sink is down, the model doesn't see a memory tool at all and degrades explicitly ("I couldn't persist that") rather than calling a dead endpoint and getting a phantom success. Because sidecars are container-scoped and persistent, any warm crew container keeps the tools available across runs.
+- Crewship automatically offers `crewship-memory` only to a run with memory enabled on an MCP-capable adapter. The sidecar must be healthy. If a crewmate started it without a memory root, its `/health` response reports `memory_configured: false` and Crewship omits the built-in server. Enabling memory for a later agent does not restart the shared process. The tools become available on a later run once the sidecar starts with memory configured. Older sidecars omit this field, so Crewship can check only their health and an opted-in agent may still see an initialization error.
 
 <Note>
 Recall (the `[AGENT MEMORY]` injection below) reads the file **directly** and does not depend on the sidecar, so an agent always reads back its durable memory even on a path that skips the sidecar. Writing mid-session is what needs the sink — see [Memory observability](/guides/memory-observability) for the authoritative way to verify a write landed (and why `memory hybrid` can lag it).
@@ -540,8 +540,7 @@ the audit log. Deleting the user cascades the index row away as well.
 
 ### 3. Searching Memory
 
-Most agents should search through the **memory MCP tools**, which every adapter
-injects automatically — `memory.search` resolves the acting agent from its token
+When the **memory MCP tools** are available, use `memory.search`. It resolves the acting agent from its token
 and searches that agent's own tier (plus the crew tier, for a lead).
 
 `memory.search` is BM25-ranked against the same FTS5 index the HTTP routes use,
@@ -632,10 +631,9 @@ $CREWSHIP_AGENT_TOKEN"` is all that is needed. See
 `/mcp/memory/<slug>` resolves — so any crew member reaches its own `AGENT.md`,
 `pins.md`, and daily logs through these routes, not just the sidecar's boot
 agent. `scope=crew` is unaffected by identity: it is one directory shared by the
-whole crew by construction. `/mcp/memory/<slug>` (or the memory MCP tools, which
-every adapter injects automatically) remains the recommended surface for new
-integrations — it has a narrower, closed tool vocabulary — but the legacy HTTP
-routes are no longer a boot-agent-only surface.
+whole crew by construction. The memory MCP endpoint `/mcp/memory/<slug>`
+remains the recommended surface for new integrations because it offers a
+narrower, closed tool vocabulary.
 </Note>
 
 ## Dynamic Budget Allocation

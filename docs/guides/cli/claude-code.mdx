@@ -119,12 +119,12 @@ Configured at `/crew/agents/<slug>/.mcp.json`. Standard schema:
 Env-var refs `${VAR}` resolve from the agent container's process env at MCP server spawn time. Crewship's `injectMCPCredentialEnvVars` populates them from workspace credentials.
 
 <Note>
-`setupMCPConfig` auto-injects two sidecar-hosted servers into `.mcp.json`:
-`crewship-memory` (`http://127.0.0.1:9119/mcp/memory/<slug>`) and
-`crewship-routines` (`.../mcp/routines`) — so the model gets native
-`memory.*` and routine-authoring tools even when no other MCP source is
-declared. This is why `--mcp-config` is always passed. A user-declared server
-of the same name wins.
+Crewship adds `crewship-routines` (`http://127.0.0.1:9119/mcp/routines`) to `.mcp.json`.
+It adds `crewship-memory` (`http://127.0.0.1:9119/mcp/memory/<slug>`) only
+when [memory](/guides/agent-memory) is enabled for the run and the sidecar is
+healthy. If the sidecar reports `memory_configured: false`, Crewship skips
+the built-in memory server. Both servers use HTTP. A user-declared server of
+the same name wins.
 </Note>
 
 ## Memory
