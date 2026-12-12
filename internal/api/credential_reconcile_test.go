@@ -3,11 +3,27 @@ package api
 import (
 	"context"
 	"database/sql"
+	"log/slog"
 	"strings"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/provider"
 )
+
+func reconcileRevokedCredentialFiles(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr provider.ContainerProvider, credentialID, workspaceID string) (credentialRemovalReport, error) {
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return credentialRemovalReport{}, err
+	}
+	defer tx.Rollback()
+	if err := recordPolicyRemovals(ctx, tx, credentialID, workspaceID, nil); err != nil {
+		return credentialRemovalReport{}, err
+	}
+	if err := tx.Commit(); err != nil {
+		return credentialRemovalReport{}, err
+	}
+	return runCredentialRemovals(ctx, db, logger, ctr, credentialID)
+}
 
 // #814 — revoking a file-based credential must remove its /secrets file(s)
 // from running crew containers, exec'd as UID 1001.

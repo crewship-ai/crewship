@@ -226,3 +226,80 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
             # The restricted workload environment does not gain a toolchain
             # cache path; test2json runs outside the UID transition.
             self.assertIn('PATH=' + managed.os.environ['PATH'], command)
+
+    def test_cleanup_replay_uses_only_the_pinned_managed_image(self):
+        import re
+        root = Path(__file__).resolve().parents[2]
+        source = (root / 'internal/api/credential_cleanup_docker_linux_test.go').read_text()
+        workflow = (root / '.github/workflows/ci.yml').read_text()
+        lane = workflow.split('\n  managed-environments:\n', 1)[1]
+        lane = re.split(r'^  [a-z0-9-]+:$', lane, maxsplit=1, flags=re.M)[0]
+        self.assertIn('runs-on: ubuntu-latest', lane)
+        self.assertNotIn('CREWSHIP_TEST_DISPOSABLE_DOCKER', workflow)
+        ref, = re.findall(r'cleanupImage\s*= "(alpine@sha256:[a-f0-9]{64})"', source)
+        self.assertLess(lane.index('docker pull ' + ref + '\n'),
+                        lane.index('python3 scripts/ci/managed-environments.py'))
+
+    def test_cleanup_replay_is_scoped_and_cannot_skip_or_lose_evidence(self):
+        import json
+        import threading
+        package = managed.PREFIX + 'internal/api'
+        name = 'TestCrewCredentialRemovalGateDockerReplay'
+        key = (package, name)
+        self.assertIn(key, managed.REQUIRED)
+        command = managed.cleanup_command('/toolchain/go')
+        self.assertEqual(command, [
+            '/toolchain/go', 'test', '-tags', 'integration', '-p', '1', '-count=1',
+            '-timeout=3m', '-json', '-run', '^' + name + '$',
+            '-exec', '/usr/bin/env CREWSHIP_TEST_DISPOSABLE_DOCKER=1', './internal/api'])
+        legacy = managed.commands('/toolchain/go')[0]
+        others = [e for e in self.passing() if (e['Package'], e['Test']) != key]
+        cases = [
+            (('run', 'pass'), 0), ((), 0), (('run',), 0), (('pass',), 0),
+            (('pass', 'run'), 0), (('run', 'run', 'pass'), 0),
+            (('run', 'skip'), 0), (('run', 'fail'), 0), (('run', 'fail', 'pass'), 0),
+            (('run', 'skip', 'pass'), 0), (('run', 'pass'), 1),
+        ]
+        for actions, status, other in ([(a, s, ()) for a, s in cases] + [
+                (('run',), 0, ('pass',)), (('pass',), 0, ('run',)), ((), 0, ('run', 'pass'))]):
+            with self.subTest(actions=actions, status=status, other=other):
+                started, preparing = threading.Event(), threading.Event()
+
+                def process(args, **kwargs):
+                    events, code = [], 0
+                    if args == command:
+                        started.set()
+                        self.assertTrue(preparing.wait(5))
+                        events = [dict(Package=package, Test=name, Action=a) for a in actions]
+                        code = status
+                    else:
+                        self.assertNotIn('CREWSHIP_TEST_DISPOSABLE_DOCKER', ' '.join(args))
+                        if args == legacy:
+                            events = others + [dict(Package='wrong', Test=name, Action='pass')]
+                            # Even a matching event in another process cannot complete the pair.
+                            events.extend(dict(Package=package, Test=name, Action=a) for a in other)
+                    child = mock.MagicMock()
+                    child.__enter__.return_value.stdout = [json.dumps(e) for e in events]
+                    child.__enter__.return_value.wait.return_value = code
+                    return child
+
+                def prepare(*args):
+                    preparing.set()
+                    self.assertTrue(started.wait(5))
+                    return mock.MagicMock()
+
+                with mock.patch.object(managed.os, 'geteuid', return_value=1001), \
+                        mock.patch.object(managed, 'active_go_binary', return_value='/toolchain/go'), \
+                        mock.patch.object(managed, 'host_source_inventory_errors', return_value=[]), \
+                        mock.patch.object(managed, 'prepared_host_commands', side_effect=prepare), \
+                        mock.patch.object(managed.subprocess, 'Popen', side_effect=process) as popen, \
+                        mock.patch('builtins.print'):
+                    self.assertEqual(managed.main(), bool(status) or actions != ('run', 'pass'))
+                    self.assertEqual(sum(call.args[0] == command for call in popen.call_args_list), 1)
+
+    def test_inherited_cleanup_opt_in_stops_before_any_command(self):
+        with mock.patch.dict(os.environ, {'CREWSHIP_TEST_DISPOSABLE_DOCKER': '1'}), \
+                mock.patch.object(managed.os, 'geteuid', return_value=1001), \
+                mock.patch.object(managed.subprocess, 'Popen') as popen, mock.patch('builtins.print'):
+            self.assertTrue(managed.main())
+            popen.assert_not_called()

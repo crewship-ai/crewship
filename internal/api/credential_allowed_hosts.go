@@ -42,6 +42,10 @@ type allowedHostsResponse struct {
 	AllowedHosts []string `json:"allowed_hosts"`
 	Previous     []string `json:"previous,omitempty"`
 	Note         string   `json:"note"`
+	// FilesRemoved says whether the credential's files were shown to be
+	// removed from every running container the list no longer allows. false:
+	// saving the list again retries.
+	FilesRemoved *bool `json:"files_removed,omitempty"`
 }
 
 // humanOperatorRequest reports whether the request was authenticated as a
@@ -131,8 +135,16 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	// The write and its audit row commit together: a change a person made is
+	// never missing from the timeline, and an unrecordable change is refused.
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		replyInternalError(w, h.logger, "allowed hosts: begin", err)
+		return
+	}
+	defer tx.Rollback()
 	var prevRaw string
-	err = h.db.QueryRowContext(ctx,
+	err = tx.QueryRowContext(ctx,
 		`SELECT COALESCE(allowed_hosts, '[]') FROM credentials WHERE id = ? AND workspace_id = ? AND deleted_at IS NULL`,
 		credID, workspaceID).Scan(&prevRaw)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -148,17 +160,9 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 	enc, _ := json.Marshal(hosts)
 	// An unreadable list was fail-closed, so replacing it is always a change.
 	changed := prevErr != nil || !equalHostLists(prev, hosts)
-	// The write and its audit row commit together: a change a person made is
-	// never missing from the timeline, and an unrecordable change is refused.
-	tx, err := h.db.BeginTx(ctx, nil)
-	if err != nil {
-		replyInternalError(w, h.logger, "allowed hosts: begin", err)
-		return
-	}
 	if _, err := tx.ExecContext(ctx,
 		`UPDATE credentials SET allowed_hosts = ?, updated_at = ? WHERE id = ? AND workspace_id = ?`,
 		string(enc), time.Now().UTC().Format(time.RFC3339), credID, workspaceID); err != nil {
-		_ = tx.Rollback()
 		replyInternalError(w, h.logger, "allowed hosts: write", err)
 		return
 	}
@@ -177,10 +181,17 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 			"changed_by":    callerID,
 			"auth_kind":     AuthKindFromContext(ctx),
 		}); recErr != nil {
-			_ = tx.Rollback()
 			replyInternalError(w, h.logger, "allowed hosts: audit", recErr)
 			return
 		}
+	}
+	keepCrew := func(crewID string) bool {
+		withheld, err := credhostgate.WithholdsForCrew(ctx, tx, crewID, []string{credID})
+		return err == nil && len(withheld) == 0
+	}
+	if err := recordPolicyRemovals(ctx, tx, credID, workspaceID, keepCrew); err != nil {
+		replyInternalError(w, h.logger, "allowed hosts: record removals", err)
+		return
 	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "allowed hosts: commit", err)
@@ -192,15 +203,25 @@ func (h *CredentialHandler) SetAllowedHosts(w http.ResponseWriter, r *http.Reque
 		auditFromRequest(r, h.db, "credential.allowed_hosts", "CREDENTIAL", credID, map[string]interface{}{
 			"previous": nonNilHosts(prev), "allowed_hosts": nonNilHosts(hosts),
 		})
-		// A tightened list must not leave the value in running containers.
-		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 15*time.Second)
-		defer cancel()
-		h.reconcileHostBoundCredential(rctx, credID, workspaceID)
 	}
+	// A tightened list must not leave the value in running containers. Run on
+	// every save, changed or not, so saving the same list again retries a
+	// removal that did not finish (its row is kept until it does). The list is
+	// saved either way; the response says whether the removal is shown to be
+	// complete for running containers.
+	err = afterInFlightDeliveries(ctx, credID, func(rctx context.Context) error {
+		_, err := runCredentialRemovals(rctx, h.db, h.logger, h.container, credID)
+		return err
+	})
+	if err != nil {
+		h.logger.Warn("allowed hosts: removal from running containers unfinished", "credential_id", credID, "error", err)
+	}
+	removed := err == nil
+	filesRemoved := &removed
 	if hosts == nil {
 		hosts = []string{}
 	}
-	writeJSON(w, http.StatusOK, allowedHostsResponse{CredentialID: credID, AllowedHosts: hosts, Previous: prev, Note: allowedHostsLimitNote})
+	writeJSON(w, http.StatusOK, allowedHostsResponse{CredentialID: credID, AllowedHosts: hosts, Previous: prev, Note: allowedHostsLimitNote, FilesRemoved: filesRemoved})
 }
 
 // hostBoundWithholds adapts the shared credhostgate evaluation to the

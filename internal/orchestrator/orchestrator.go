@@ -654,7 +654,10 @@ type Orchestrator struct {
 	personalizationAllowed   func(context.Context, string, string) (bool, error)
 	// agentLive refuses process creation for an agent that may no longer run
 	// (soft-deleted). Asked at the creation boundary of every run.
-	agentLive      func(context.Context, string) error
+	agentLive func(context.Context, string) error
+	// credentialLive drops a credential deleted or revoked after the run
+	// read it. Asked under the delivery hold (credential_delivery_guard.go).
+	credentialLive CredentialLiveness
 	container      provider.ContainerProvider
 	state          provider.StateProvider
 	convStore      *conversation.Store

@@ -632,7 +632,23 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if affected == 0 {
-		replyError(w, http.StatusNotFound, "Credential not found")
+		// Already deleted. If removing its files did not finish then, the
+		// removals were recorded: a repeated DELETE runs them again and only
+		// then reports success.
+		var pending int
+		if err := tx.QueryRowContext(r.Context(), `
+			SELECT COUNT(*) FROM credential_file_cleanups f
+			JOIN credentials c ON c.id = f.credential_id AND c.deleted_at IS NOT NULL
+			WHERE f.credential_id = ? AND f.workspace_id = ?`, credID, workspaceID).Scan(&pending); err != nil {
+			replyInternalError(w, h.logger, "delete credential: read unfinished removal", err)
+			return
+		}
+		if pending == 0 {
+			replyError(w, http.StatusNotFound, "Credential not found")
+			return
+		}
+		_ = tx.Rollback()
+		h.finishCredentialFileRemoval(w, r, credID)
 		return
 	}
 
@@ -667,6 +683,15 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "delete credential: remove bindings", err)
 		return
 	}
+	// Recorded in the delete's own transaction: the links the file list is
+	// read from are gone once it commits, and a failed or deferred removal
+	// must still be possible to run again.
+	if h.container != nil {
+		if err := recordCredentialRemovals(r.Context(), tx, h.container, workspaceID, files, nil); err != nil {
+			replyInternalError(w, h.logger, "delete credential: record removal", err)
+			return
+		}
+	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "delete credential: commit", err)
 		return
@@ -682,17 +707,48 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	auditFromRequest(r, h.db, "credential.delete", "CREDENTIAL", credID, nil)
 
-	// Reach into any running crew container and remove this credential's
-	// materialized /secrets file(s) so a revoke actually takes effect for a
-	// live agent, not just on the next boot (#814). Detached from the request
-	// context + bounded, so a client disconnect can't abort the removal and a
-	// wedged exec can't hang the response; best-effort (the DB revoke above
-	// already succeeded).
-	rctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
-	defer cancel()
-	removeCredentialFiles(rctx, h.logger, h.container, files, nil)
+	h.finishCredentialFileRemoval(w, r, credID)
+}
 
-	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
+// codeCredentialCleanupUnfinished marks a DELETE whose credential is deleted but
+// whose removal from running containers is not shown to be complete.
+const codeCredentialCleanupUnfinished = "credential_cleanup_unfinished"
+
+// finishCredentialFileRemoval runs the removals recorded for a deleted
+// credential (#814) and answers the DELETE. It waits for runs that are
+// writing the credential right now, under one hard deadline, so their copies
+// are removed too.
+//
+// 200: no running container can read the credential any more. A crew whose
+// container is not running keeps its recorded removal, which its next start
+// runs before anything else executes in it (removal_deferred_crews).
+// 503 with deleted=true: in a running container the removal did not provably
+// finish; the credential is deleted and no run will be given it, but a copy
+// may still be readable until the same DELETE is sent again and succeeds.
+func (h *CredentialHandler) finishCredentialFileRemoval(w http.ResponseWriter, r *http.Request, credID string) {
+	var report credentialRemovalReport
+	if h.container != nil {
+		err := afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) error {
+			var err error
+			report, err = runCredentialRemovals(rctx, h.db, h.logger, h.container, credID)
+			return err
+		})
+		if err != nil {
+			h.logger.Warn("delete credential: removal from running containers unfinished", "credential_id", credID, "error", err)
+			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+				"error": "The credential is deleted, but removing it from running agents did not finish. " +
+					"Delete it again to retry.",
+				"code":          codeCredentialCleanupUnfinished,
+				"deleted":       true,
+				"files_removed": false,
+			})
+			return
+		}
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"success": true, "deleted": true, "files_removed": true,
+		"removal_deferred_crews": report.Deferred,
+	})
 }
 
 // Test validates a credential value against the provider's API without storing it.

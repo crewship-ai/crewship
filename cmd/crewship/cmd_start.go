@@ -562,6 +562,13 @@ var startCmd = &cobra.Command{
 		// A credential wait caught "starting"
 		// goes back to waiting, and the sweeper sends it once the credential
 		// is there (its run ends the wait, so a finished one never returns).
+		if deps.DB != nil && deps.Container != nil {
+			// Every start path: a credential withdrawn while the crew's
+			// container was not running is removed from it before anything
+			// executes there, and a removal that does not finish refuses the
+			// start.
+			crewstart.SetRuntimeGate(api.CrewCredentialRemovalGate(deps.DB, deps.Container, logger))
+		}
 		if deps.DB != nil {
 			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
 			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB).WithBlobRoot(cfg.Storage.BasePath))
