@@ -15,6 +15,7 @@ import subprocess
 import sys
 import stat
 import tempfile
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 
 PREFIX = 'github.com/crewship-ai/crewship/'
@@ -189,8 +190,16 @@ REQUIRED.update((PREFIX + 'internal/provider/docker', 'TestAgentCLIRealDockerCle
                 for mode in ('clean', 'retained-upgrade'))
 REQUIRED.update((PREFIX + 'internal/orchestrator', 'TestNativeContainerOutputCancellationAndOverflow/' + mode)
                 for mode in ('cancel', 'overflow'))
+CLEANUP_TEST = 'TestCrewCredentialRemovalGateDockerReplay'
+REQUIRED.add((PREFIX + 'internal/api', CLEANUP_TEST))
 HOST_UID = 65534
 
+
+def cleanup_command(go_binary='go'):
+    # -exec scopes the opt-in to this test binary, excluding even the Go build.
+    return [go_binary, 'test', '-tags', 'integration', '-p', '1', '-count=1',
+            '-timeout=3m', '-json', '-run', '^' + CLEANUP_TEST + '$',
+            '-exec', '/usr/bin/env CREWSHIP_TEST_DISPOSABLE_DOCKER=1', './internal/api']
 
 
 def failures(events, returncode):
@@ -318,38 +327,65 @@ def prepared_host_commands(go_binary='go'):
                 'import shutil,sys; shutil.rmtree(sys.argv[1])', home], check=True)
 
 
+def read_suite(suite):
+    events = []
+    malformed = False
+    code = 0
+    for command in suite:
+        with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
+                              text=True) as process:
+            for line in process.stdout:
+                print(line, end='', flush=True)
+                try:
+                    event = json.loads(line)
+                    if not isinstance(event, dict):
+                        malformed = True
+                    elif event.get('Action') in ('run', 'pass', 'skip', 'fail'):
+                        events.append(event)
+                except json.JSONDecodeError:
+                    malformed = True
+            code = process.wait() or code
+    return events, malformed, code
+
+
 def main():
     if os.geteuid() == 0:
         print('ERROR: run this suite as non-root; only the managed launcher test is elevated.',
               file=sys.stderr)
         return True
+    if 'CREWSHIP_TEST_DISPOSABLE_DOCKER' in os.environ:
+        print('ERROR: disposable Docker opt-in must be scoped to the cleanup test.', file=sys.stderr)
+        return True
     events = []
     malformed = False
     code = 0
-    def run_suite(suite):
+
+    def collect(result):
         nonlocal malformed, code
-        for command in suite:
-            with subprocess.Popen(command, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                  text=True) as process:
-                for line in process.stdout:
-                    print(line, end='', flush=True)
-                    try:
-                        event = json.loads(line)
-                        if not isinstance(event, dict):
-                            malformed = True
-                        elif event.get('Action') in ('run', 'pass', 'skip', 'fail'):
-                            events.append(event)
-                    except json.JSONDecodeError:
-                        malformed = True
-                code = process.wait() or code
-    try:
-        inventory_errors = host_source_inventory_errors()
-        if inventory_errors:
-            raise RuntimeError('; '.join(inventory_errors))
+        received, invalid, status = result
+        events.extend(received)
+        malformed |= invalid
+        code = status or code
+
+    def run_suite(suite):
+        collect(read_suite(suite))
+
+    def run_existing():
         go_binary = active_go_binary()
         run_suite(commands(go_binary))
         with prepared_host_commands(go_binary) as suite:
             run_suite(suite)
+
+    try:
+        inventory_errors = host_source_inventory_errors()
+        if inventory_errors:
+            raise RuntimeError('; '.join(inventory_errors))
+        # One independent, unprivileged Go build (-p 1) shares the existing
+        # step budget. Keep streams separate and join before the verdict.
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            cleanup = pool.submit(read_suite, [cleanup_command(active_go_binary())])
+            run_existing()
+            collect(cleanup.result())
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print('ERROR: protected host qualification setup failed: ' + str(error), file=sys.stderr)
         code = 1
