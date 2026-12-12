@@ -122,8 +122,9 @@ func (s *cliMCP) validateWriteTags() error {
 	return nil
 }
 
-// operationRoutes resolves paths against the whole document, not only the
-// served catalog: a hidden operation can still capture a concrete path. The
+// operationRoutes resolves paths against the whole document plus every route
+// of a server catalog, not only the served operations: a hidden or newer
+// static route can still capture a concrete path. The
 // router is built once per document; cliMCP values are copied, so the cache
 // lives outside the struct.
 func (s *cliMCP) operationRoutes() (*http.ServeMux, error) {
@@ -132,7 +133,7 @@ func (s *cliMCP) operationRoutes() (*http.ServeMux, error) {
 		if err != nil {
 			return nil, err
 		}
-		return apiOperationRoutes(ops), nil
+		return apiOperationRoutes(ops, s.doc.serverRoutes...), nil
 	}))
 	return build.(func() (*http.ServeMux, error))()
 }

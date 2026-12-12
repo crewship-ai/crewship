@@ -32,6 +32,10 @@ type apiDocument struct {
 	Info       map[string]any                        `json:"info" yaml:"info"`
 	Paths      map[string]map[string]json.RawMessage `json:"paths" yaml:"paths"`
 	Components map[string]map[string]json.RawMessage `json:"components" yaml:"components"`
+	// serverRoutes keeps every "METHOD /path" of a server catalog, also the
+	// operations filtered out as unknown to this binary. Only the route check
+	// reads it: a newer static route can still capture a concrete path.
+	serverRoutes []string
 }
 
 func loadAPIDocument() (*apiDocument, error) {

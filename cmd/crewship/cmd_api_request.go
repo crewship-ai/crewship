@@ -111,12 +111,23 @@ var requestCatalog = sync.OnceValues(func() (*apiRequestCatalog, error) {
 
 // apiOperationRoutes registers every operation's pattern so that a concrete
 // path resolves with the server's own precedence.
-func apiOperationRoutes(ops []apiOperation) *http.ServeMux {
+func apiOperationRoutes(ops []apiOperation, extra ...string) *http.ServeMux {
 	routes := http.NewServeMux()
 	for _, op := range ops {
 		routes.Handle(op.Method+" "+op.Path, http.NotFoundHandler())
 	}
+	for _, pattern := range extra {
+		handleRoutePattern(routes, pattern)
+	}
 	return routes
+}
+
+// handleRoutePattern registers a pattern from a server catalog. The catalog
+// is remote input: a malformed or duplicate pattern is skipped instead of
+// letting ServeMux panic.
+func handleRoutePattern(routes *http.ServeMux, pattern string) {
+	defer func() { _ = recover() }()
+	routes.Handle(pattern, http.NotFoundHandler())
 }
 
 // requireSameOperation rejects a filled-in path that the router would send
