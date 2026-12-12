@@ -63,6 +63,10 @@ function memoryWriteRow({ call, result }: ToolNode, state: ActivityState): Activ
   if (code === "memory_mutation_unknown" && body.rejected === undefined && body.kind === undefined) {
     return { ...row, label: "This write is unconfirmed", state: "unknown" }
   }
+  // Any other error code from the memory server (memory_conflict,
+  // operation_conflict on a retry, …) is a failed write, never a limit.
+  // Codex leaves metadata.is_error out, so without this it reads as success.
+  if (implicitSuccess && typeof code === "string" && code !== "") return { ...row, state: "failed" }
   return row
 }
 
