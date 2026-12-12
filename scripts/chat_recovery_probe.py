@@ -1,10 +1,104 @@
-"""Read-only evidence checks for acceptance-chat-recovery-throwaway.sh."""
+"""Disposable retry fixture and evidence checks for acceptance-chat-recovery-throwaway.sh."""
 
+from contextlib import closing
+from hashlib import sha256
 import json
+import os
 from pathlib import Path
+import re
+import secrets
+import sqlite3
 import subprocess
 import sys
 import time
+import urllib.error
+import urllib.request
+
+
+def bootstrap(directory):
+    manifest = json.loads((directory / "manifest.json").read_text())
+    server = f"http://127.0.0.1:{int(manifest['port'])}"
+    if server != os.environ["CREWSHIP_SERVER"] or directory / "data" != Path(manifest["data_dir"]):
+        raise ValueError("unexpected throwaway target")
+    headers = {"Content-Type": "application/json"}
+    setup = directory / "data/initial_setup_token"
+    if setup.exists():
+        headers["X-Setup-Token"] = next(line for line in setup.read_text().splitlines()
+                                        if line and not line.startswith("#"))
+    data = json.dumps(dict(email="retry@example.test", full_name="Chat Retry",
+                           password=secrets.token_hex(24))).encode()
+    http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    request = urllib.request.Request(server + "/api/v1/bootstrap", data=data, headers=headers)
+    with http.open(request, timeout=30) as response:
+        owner = json.load(response)
+    # The helper removes this private config with the instance, including on failure.
+    with open(directory / "cli-config.yaml", "x", opener=lambda path, flags: os.open(path, flags, 0o600)) as f:
+        json.dump(dict(server=server, workspace=owner["workspace_id"], token=owner["cli_token"]), f)
+
+
+def diagnostic(stderr):
+    # crew start writes progress ahead of the indented CLI error envelope.
+    try:
+        error = json.loads(stderr[stderr.index(b"{"):])["error"]
+        status = error["status"]
+        if type(status) is not int or not 400 <= status <= 599:
+            raise ValueError
+        detail = error.get("detail", "")
+    except (ValueError, KeyError, TypeError):
+        return "stage=cli http=unknown"
+    stages = {
+        "preparing the crew container image failed: trigger provisioning:": "enqueue",
+        "preparing the crew container image failed:": "provision",
+        "starting the crew container failed:": "container-start",
+        "the crew container did not come up": "running-check",
+        "no container runtime is configured": "runtime",
+    }
+    stage = next((name for prefix, name in stages.items()
+                  if isinstance(detail, str) and detail.startswith(prefix)), "api")
+    return f"stage={stage} http={status}"
+
+
+def verify_image(directory, slug, started):
+    # Check what the product actually provisioned. Never inject a cached ID
+    # or invent adapter verification metadata for a bare fence image.
+    uri = (directory / "data/crewship.db").as_uri() + "?mode=ro"
+    with closing(sqlite3.connect(uri, uri=True)) as db:
+        image, raw = db.execute(
+            "SELECT cached_image, cached_requirements FROM crews WHERE id=? AND slug=? "
+            "AND deleted_at IS NULL AND NULLIF(devcontainer_config,'') IS NULL",
+            (started["crew_id"], slug)).fetchone()
+    req = json.loads(raw or "{}")
+    release = req.get("adapterReleasePolicy", {}).get("claude")
+    if req.get("adapterBinaries") != ["claude"] or not release:
+        raise ValueError("missing adapter evidence")
+    cid = started["container_id"]
+    actual = output("docker", "container", "inspect", "--format", "{{.Image}}", cid).strip()
+    if not re.fullmatch(r"sha256:[0-9a-f]{64}", actual) or actual != image:
+        raise ValueError("unexpected runtime image")
+    version = output("docker", "exec", "--user", "1001:1001", cid, "claude", "--version")
+    if version.split()[:1] != [release]:
+        raise ValueError("adapter version mismatch")
+
+
+def cleanup_references(instance):
+    # Retention creates stopped references outside throwaway's runtime prefix.
+    if not instance.strip():
+        raise ValueError("missing installation identity")
+    owner = "crewship.image.reference.instance-id"
+    query = ("docker", "ps", "-aq", "--no-trunc", "--filter", f"label={owner}={instance}")
+    for cid in output(*query).split():
+        ref = json.loads(output("docker", "container", "inspect", cid))[0]
+        labels = ref["Config"]["Labels"]
+        image = ref["Image"]
+        digest = sha256(f"{instance}\0{image}".encode()).hexdigest()
+        if (not re.fullmatch(r"[0-9a-f]{64}", cid) or not re.fullmatch(r"sha256:[0-9a-f]{64}", image)
+                or ref["Id"] != cid or ref["Name"] != "/crewship-image-ref-" + digest
+                or ref["State"]["Status"] != "created" or labels.get(owner) != instance
+                or labels.get("crewship.image.reference.image-id") != image):
+            raise ValueError("refusing unexpected image reference")
+        output("docker", "rm", cid)
+    if output(*query).strip():
+        raise ValueError("image references remain")
 
 
 def verified_run(detail, work, chat, original=None):
@@ -122,6 +216,28 @@ def runtime_alive(container, exec_id, sid_file):
 
 
 if __name__ == "__main__":
+    if sys.argv[1] == "cli":
+        result = subprocess.run(sys.argv[2:], stderr=subprocess.PIPE)
+        if result.returncode:
+            print(diagnostic(result.stderr), file=sys.stderr)
+        sys.exit(result.returncode)
+    if sys.argv[1] in ("bootstrap", "image"):
+        try:
+            if sys.argv[1] == "bootstrap":
+                bootstrap(Path(sys.argv[2]))
+            else:
+                verify_image(Path(sys.argv[2]), sys.argv[3], json.load(sys.stdin))
+        except urllib.error.HTTPError as error:
+            sys.exit(f"stage=bootstrap http={error.code}")
+        except subprocess.CalledProcessError as error:
+            sys.exit(f"stage=docker exit={error.returncode}")
+        except (OSError, ValueError, TypeError, KeyError, StopIteration, sqlite3.Error,
+                AttributeError, subprocess.TimeoutExpired):
+            sys.exit("fixture check failed")
+        sys.exit(0)
+    if sys.argv[1] == "cleanup":
+        cleanup_references(sys.argv[2])
+        sys.exit(0)
     if sys.argv[1] == "start":
         binary, agent, chat, since, exit_path, snapshot = sys.argv[2:]
         print(await_turn(binary, agent, chat, since, Path(exit_path), Path(snapshot)))

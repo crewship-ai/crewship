@@ -46,7 +46,7 @@
 #      that launched it does), so the turn must be parked by lease expiry
 #      about 60 s later, then pass the same confirmed-end and release checks.
 #
-# No model provider is configured (offline demo seed): the property under test
+# No model provider is configured: the property under test
 # is the runtime lifecycle, not model output. Without a credential the Claude
 # Code CLI keeps retrying for minutes and then exits 1 on its own; an agent
 # timeout shorter than that makes the capture helper stop it at its deadline.
@@ -182,15 +182,31 @@ script_self="$here/$(basename "$0")"
 # owned=1 only once `start` succeeded for a name that did not exist before this
 # run. Teardown never stops an instance this run did not create.
 owned=0
+iid=""
 teardown() {
   local rc=$?
   set +e
   if ((owned)); then
     say "teardown: stop $name"
     collect_server_log
-    "$TW" stop "$name" >>"$LOG" 2>&1 || fail "teardown of $name FAILED; manifest kept for 'stop $name'"
-    "$TW" list >"$evidence/throwaway-list-after.txt" 2>&1
-    if grep -q "^$name " "$evidence/throwaway-list-after.txt"; then say "teardown: $name still listed"; else say "teardown: $name no longer listed"; fi
+    if "$TW" stop "$name" >>"$LOG" 2>&1; then
+      if [[ -n "$iid" ]]; then
+        if python3 "$here/chat_recovery_probe.py" cleanup "$iid" 2>/dev/null; then
+          say "image references empty"
+        else
+          fail "image reference cleanup failed"
+        fi
+      fi
+    else
+      fail "teardown of $name FAILED; manifest kept for 'stop $name'"
+    fi
+    if ! "$TW" list >"$evidence/throwaway-list-after.txt" 2>&1; then
+      fail "teardown: cannot verify throwaway list"
+    elif [[ -e "$dir" ]] || grep -q "^$name " "$evidence/throwaway-list-after.txt"; then
+      fail "teardown: $name still present"
+    else
+      say "teardown: $name no longer listed"
+    fi
   else
     say "teardown: no instance owned by this run; nothing stopped"
   fi
@@ -228,11 +244,6 @@ port="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["port"])
 prefix="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["prefix"])' "$dir/manifest.json")"
 export CREWSHIP_SERVER="http://127.0.0.1:$port" CREWSHIP_CONFIG="$dir/cli-config.yaml"
 cs() { "$binary" "$@"; }
-
-say "seeding offline demo (no provider credential)"
-cs seed --server "$CREWSHIP_SERVER" --offline-demo --skip-issues >"$evidence/seed.txt" 2>&1 || die "seed failed (see seed.txt)"
-grep -viE 'password|token' "$evidence/seed.txt" >"$evidence/seed.redacted.txt" || true
-rm -f "$evidence/seed.txt"
 
 crew_of() { cs agent get "$1" -f json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=d.get("crew") or {}; print(c.get("slug") or d.get("crew_slug") or "")'; }
 container_of() { docker ps --filter "name=^/$prefix-team-$1-" --no-trunc --format '{{.ID}}'; }
@@ -429,7 +440,14 @@ retry_step() {
   local phase_name="$1" started=$SECONDS rc=0
   shift
   say "phase=$phase_name begin"
-  "$@" 2>/dev/null || rc=$?
+  if [[ "$1" == cs ]]; then
+    shift
+    python3 "$here/chat_recovery_probe.py" cli "$binary" "$@" || rc=$?
+  elif [[ "$1" == python3 ]]; then
+    "$@" || rc=$?
+  else
+    "$@" 2>/dev/null || rc=$?
+  fi
   say "phase=$phase_name exit=$rc elapsed=$((SECONDS-started))s"
   return "$rc"
 }
@@ -438,15 +456,26 @@ retry_step() {
 retry_send() { timeout 30s "$binary" run "$@" 2>&1; }
 
 if ((retry_only)); then
-  agent=jamie
-  crew="$(retry_step crew-lookup crew_of "$agent")"
-  [[ -n "$crew" ]] || die "missing crew"
-  retry_step agent-update cs agent update "$agent" --timeout "$DEADLINE_SECS" >/dev/null
+  # Offline demo skips the CLI provision loop but creating its crews still
+  # triggers server builds (including the demo's apt/npm postCreate). Use
+  # the stock onboarding config and just one required adapter instead.
+  unset CREWSHIP_TOKEN CREWSHIP_PROFILE CREWSHIP_WORKSPACE
+  crew="chat-retry"
+  agent="retry-agent"
+  iid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["instance_id"] or "")' "$dir/manifest.json")"
+  [[ -n "$iid" ]] || die "missing installation identity"
+  retry_step bootstrap python3 "$here/chat_recovery_probe.py" bootstrap "$dir"
+  retry_step crew-create cs crew create --name "Chat retry" --slug "$crew" -f json >/dev/null
+  retry_step agent-create cs agent create --name "Retry agent" --slug "$agent" --crew "$crew" \
+    --cli-adapter CLAUDE_CODE --llm-provider ANTHROPIC --llm-model claude-haiku-5-5 \
+    --timeout "$DEADLINE_SECS" -f json >/dev/null
+  [[ "$(retry_step crew-lookup crew_of "$agent")" == "$crew" ]] || die "unexpected crew"
   # Like fence-restart, require a running container before sending. A cold
   # send can be parked for provisioning without creating any work item.
   retry_step crew-start cs crew start "$crew" --timeout 8m -f json >"$evidence/crew-start.json"
   ready="$(field 'd["container_id"] if d["status"] == "running" else ""' <"$evidence/crew-start.json")"
   [[ -n "$ready" && "$(container_of "$crew")" == "$ready" ]] || die "crew runtime not ready"
+  retry_step adapter-image python3 "$here/chat_recovery_probe.py" image "$dir" "$crew" <"$evidence/crew-start.json"
   chat="$(retry_step chat-create cs chat create "$agent" -f json | field 'd["id"]')"
   [[ -n "$chat" ]] || die "missing chat"
   send=(--chat "$chat" --client-message-id "retry-$nonce")
@@ -491,6 +520,11 @@ if page.get("next_cursor") or rows != [(sys.argv[1], 1)]:
   done
   exit 0
 fi
+
+say "seeding offline demo (no provider credential)"
+cs seed --server "$CREWSHIP_SERVER" --offline-demo --skip-issues >"$evidence/seed.txt" 2>&1 || die "seed failed (see seed.txt)"
+grep -viE 'password|token' "$evidence/seed.txt" >"$evidence/seed.redacted.txt" || true
+rm -f "$evidence/seed.txt"
 
 # --- phase A: lease expiry while the server is down ------------------------
 A_DEADLINE=riley A_NATURAL=casey B_STANDARD=jamie

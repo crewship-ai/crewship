@@ -1,8 +1,11 @@
 """Offline regression checks. No Docker daemon or server needed."""
 
+from contextlib import closing
 from copy import deepcopy
+import io
 import json
 from pathlib import Path
+import sqlite3
 import subprocess
 import tempfile
 import unittest
@@ -161,3 +164,79 @@ class TurnAdmission(unittest.TestCase):
         self.assertEqual(probe.start_phase(self.detail, "work", "chat"), "short-run")
         self.detail["events"][0]["run_id"] = "another"
         self.assertEqual(probe.start_phase(self.detail, "work", "chat"), "start-failed")
+
+
+class RetryFixture(unittest.TestCase):
+    def test_bootstrap_uses_private_throwaway_config(self):
+        with tempfile.TemporaryDirectory() as temp, patch.object(probe.urllib.request, "build_opener") as http:
+            path = Path(temp)
+            url = "http://127.0.0.1:9999"
+            (path / "manifest.json").write_text(json.dumps(dict(port=9999, data_dir=str(path / "data"))))
+            http.return_value.open.return_value = io.BytesIO(b'{"workspace_id":"ws","cli_token":"fixture"}')
+            with patch.dict(probe.os.environ, CREWSHIP_SERVER=url):
+                probe.bootstrap(path)
+            config = path / "cli-config.yaml"
+            self.assertEqual(config.stat().st_mode & 0o777, 0o600)
+            self.assertEqual(json.loads(config.read_text()), dict(server=url, workspace="ws", token="fixture"))
+            with patch.dict(probe.os.environ, CREWSHIP_SERVER=url + "0"), self.assertRaises(ValueError):
+                probe.bootstrap(path)
+            http.return_value.open.assert_called_once()
+
+    def test_only_status_and_fixed_stage_leave_cli(self):
+        for status, detail, stage in (
+            (502, "preparing the crew container image failed: trigger provisioning:", "enqueue"),
+            (502, "preparing the crew container image failed:", "provision"),
+            (502, "starting the crew container failed:", "container-start"),
+            (502, "the crew container did not come up", "running-check"),
+            (503, "no container runtime is configured", "runtime"),
+            (500, "unknown", "api"),
+        ):
+            with self.subTest(stage=stage):
+                body = dict(error=dict(status=status, detail=detail + " private", exit_code=7))
+                raw = "Starting crew…\n" + json.dumps(body, indent=2)
+                self.assertEqual(probe.diagnostic(raw.encode()), f"stage={stage} http={status}")
+        for raw in (b"private", b'{"error":{"status":"private"}}', b'{"error":{"status":600}}'):
+            self.assertEqual(probe.diagnostic(raw), "stage=cli http=unknown")
+
+    def test_adapter_evidence(self):
+        image = "sha256:" + "a" * 64
+        verified = json.dumps(dict(adapterBinaries=["claude"], adapterReleasePolicy={"claude": "2.1.337"}))
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp)
+            (path / "data").mkdir()
+            with closing(sqlite3.connect(path / "data/crewship.db")) as db:
+                db.execute("CREATE TABLE crews(id,slug,deleted_at,devcontainer_config,cached_image,cached_requirements)")
+                db.execute("INSERT INTO crews VALUES ('id','retry',NULL,NULL,?,NULL)", (image,))
+                for req, actual, version, ok in (
+                    (verified, image, "2.1.337 (Claude Code)", True),
+                    (None, image, "2.1.337", False),
+                    ('{"adapterBinaries":["claude"]}', image, "2.1.337", False),
+                    (verified, image[:-1] + "b", "2.1.337", False),
+                    (verified, image, "2.1.338", False),
+                ):
+                    db.execute("UPDATE crews SET cached_requirements=?", (req,))
+                    db.commit()
+                    started = dict(crew_id="id", container_id="cid")
+                    with self.subTest(req=req, actual=actual, version=version), patch.object(
+                            probe, "output", side_effect=[actual, version]) as docker:
+                        if ok:
+                            probe.verify_image(path, "retry", started)
+                            docker.assert_called_with("docker", "exec", "--user", "1001:1001", "cid", "claude", "--version")
+                        else:
+                            with self.assertRaises(ValueError):
+                                probe.verify_image(path, "retry", started)
+
+    def test_cleanup_only_own_reference(self):
+        image = "sha256:" + "a" * 64
+        cid = "b" * 64
+        name = "/crewship-image-ref-" + probe.sha256(f"owner\0{image}".encode()).hexdigest()
+        labels = {"crewship.image.reference.instance-id": "owner", "crewship.image.reference.image-id": image}
+        ref = dict(Id=cid, Image=image, Name=name, Config=dict(Labels=labels), State=dict(Status="created"))
+        with patch.object(probe, "output", side_effect=[cid, json.dumps([ref]), "", ""]) as docker:
+            probe.cleanup_references("owner")
+            docker.assert_any_call("docker", "rm", cid)
+        for changed in (dict(Name="wrong"), dict(State=dict(Status="running")), dict(Config=dict(Labels={}))):
+            with patch.object(probe, "output", side_effect=[cid, json.dumps([dict(ref, **changed)])]) as docker:
+                with self.assertRaises(ValueError):
+                    probe.cleanup_references("owner")
+                self.assertEqual(docker.call_count, 2)
