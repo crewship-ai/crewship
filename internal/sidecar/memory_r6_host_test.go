@@ -457,3 +457,71 @@ func TestR6_LostHostResponseIsUnknownAndTheRetryIsAnsweredOnce(t *testing.T) {
 		t.Fatalf("%d ledger rows for op-l1, want 1", n)
 	}
 }
+
+func TestR6_DailyUnknownRetry(t *testing.T) {
+	for _, failure := range []string{"lost response", "confirmation failed"} {
+		t.Run(failure, func(t *testing.T) {
+			host := newR6Host(t)
+			host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+			forward := &dropOnceProxy{target: host.srv.URL}
+			if failure == "confirmation failed" {
+				forward.dropped.Store(true)
+				if _, err := host.db.Exec(`CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+					WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requests := make(chan []byte, 2)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == memoryHostMutationPath {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					select {
+					case requests <- body:
+					default:
+						t.Error("unexpected extra mutation")
+					}
+					r.Body = io.NopCloser(bytes.NewReader(body))
+				}
+				forward.ServeHTTP(w, r)
+			}))
+			t.Cleanup(proxy.Close)
+			s, _ := newR6Sidecar(t, proxy.URL)
+			token := r6RunToken(r6RunA)
+			args := map[string]any{"entry": "record once", "operation_id": "daily-retry"}
+			first := mcpCall(t, s, token, "memory.append_daily", args)
+			if first.errorCode(t) != "memory_mutation_unknown" || len(requests) != 1 {
+				t.Fatalf("first write: %+v", first)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(first.Content[0].Text), &fields); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"operation_id", "date", "at"} {
+				value, _ := fields[key].(string)
+				if value == "" || !strings.Contains(fields["message"].(string), key) {
+					t.Fatalf("missing retry instructions for %s: %v", key, fields)
+				}
+				args[key] = value
+			}
+			if failure == "confirmation failed" {
+				if _, err := host.db.Exec("DROP TRIGGER interrupt_confirmation"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			retry := mcpCall(t, s, token, "memory.append_daily", args)
+			if retry.IsError || retry.meta(t)["idempotent"] != true || len(requests) != 2 || !bytes.Equal(<-requests, <-requests) {
+				t.Fatalf("expected identical retry: %+v", retry)
+			}
+			if got := host.hostFile(t, "daily/"+args["date"].(string)+".md"); got != "- "+args["at"].(string)+" — record once\n" {
+				t.Fatalf("daily file: %q", got)
+			}
+			if n, _ := host.mutations(t, "daily-retry"); n != 1 {
+				t.Fatalf("mutations: %d", n)
+			}
+		})
+	}
+}
