@@ -496,6 +496,10 @@ func TestR6_MCPMemoryRefusalJournal(t *testing.T) {
 			got := host.refusals(t)
 			var p map[string]any
 			if tc.route == "host" {
+				if res.errorCode(t) != "memory_write_rejected" || !strings.Contains(res.Content[0].Text, "4001 bytes") ||
+					!strings.Contains(res.Content[0].Text, "4000-byte limit") || strings.Contains(res.Content[0].Text, "private-id") || strings.Contains(res.Content[0].Text, tc.content) {
+					t.Fatal("the MCP error must relay the host's byte counts without the operation ID or content")
+				}
 				if len(got) != 1 || warnings.Len() != 0 {
 					t.Fatalf("got %d journal events, sidecar warnings: %d bytes", len(got), warnings.Len())
 				}

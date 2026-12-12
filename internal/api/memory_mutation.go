@@ -466,7 +466,7 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 			Kind:     res.Rejection.Kind,
 			Detail:   res.Rejection.Detail,
 			Hits:     res.Rejection.Hits,
-			Message:  res.Rejection.Kind + " policy rejected this write",
+			Message:  target.rejectionMessage(op, res.Rejection),
 		})
 		return
 	}
@@ -488,6 +488,29 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 		AdoptedBase:      res.AdoptedBase,
 		Recovered:        res.Recovered,
 	})
+}
+
+// The sidecar forwards this message to the tool caller. Use only the host's
+// byte counts. A rejected replacement must not prompt another attempt.
+func (t memoryMutationTarget) rejectionMessage(op memory.MutateOp, rejection *memory.MutateRejection) string {
+	fallback := rejection.Kind + " policy rejected this write"
+	if rejection.Kind != "cap" || t.scope != "agent" || t.rel != "AGENT.md" {
+		return fallback
+	}
+	attempted, okAttempted := rejection.Detail["bytes_attempted"].(int)
+	limit, okLimit := rejection.Detail["bytes_limit"].(int)
+	if !okAttempted || !okLimit || limit <= 0 || attempted <= limit {
+		return fallback
+	}
+	msg := fmt.Sprintf("AGENT.md was not saved. The result would be %d bytes, over the %d-byte limit. ", attempted, limit)
+	if op == memory.OpAppend {
+		msg += "Use memory.read tier=AGENT. Only if merging duplicate entries makes room without losing any facts, " +
+			"make one memory.write tier=AGENT mode=replace with the full result including the new fact, " +
+			"expected_revision from that read, declared removals and a new operation_id. " +
+			"If it cannot fit safely or that write fails, stop and tell the user the note was not saved."
+		return msg
+	}
+	return msg + "Stop and tell the user the note was not saved."
 }
 
 // Read serves GET /api/v1/internal/memory/canonical behind requireInternal.

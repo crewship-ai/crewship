@@ -754,3 +754,70 @@ func TestInternalMemoryMutation_CapabilityCannotNameAnotherLiveRun(t *testing.T)
 		t.Fatalf("unauthorized mutation created %d ledger rows", n)
 	}
 }
+
+// A refused append changes neither the base nor the revision. The caller
+// can merge a duplicate and include the new fact in a single guarded write.
+func TestInternalMemoryMutation_AgentCapOneReplacement(t *testing.T) {
+	f := newMemMutFixture(t)
+	const duplicate = "Known.\n"
+	const fact = "Nový údaj.\n" // exercise the byte boundary with UTF-8
+	kept := strings.Repeat("x", 4000-len(duplicate)-len(fact)-1) + "\n" + duplicate
+	base, final := kept+duplicate, kept+fact
+	first := f.mustPost(memMutBody(map[string]any{"content": base}))
+	status, rejected, raw := f.post(f.crewToken(), memMutSlug, memMutBody(map[string]any{
+		"operation_id": "op-full", "content": fact,
+	}))
+	if status != http.StatusUnprocessableEntity || rejected["kind"] != "cap" || rejected["rejected"] != true {
+		t.Fatalf("want 422 cap, got %d", status)
+	}
+	detail, ok := rejected["detail"].(map[string]any)
+	if !ok || num(t, detail, "bytes_attempted") != 4007 || num(t, detail, "bytes_limit") != 4000 || num(t, detail, "current_size") != float64(len(base)) {
+		t.Fatal("wrong capacity detail")
+	}
+	message, _ := rejected["message"].(string)
+	for _, want := range []string{"not saved", "4007 bytes", "4000-byte limit", "memory.read", "duplicate entries", "without losing any facts", "one memory.write", "mode=replace", "full result including the new fact", "expected_revision", "removals", "new operation_id", "stop and tell the user"} {
+		if !strings.Contains(message, want) {
+			t.Errorf("missing guidance %q", want)
+		}
+	}
+	if strings.Contains(raw, "Known.") || strings.Contains(raw, "Nový") || strings.Contains(raw, "op-full") {
+		t.Fatal("cap refusal exposed note contents or operation ID")
+	}
+	status, read, _ := f.get(f.crewToken(), memMutSlug, "agent", "AGENT.md")
+	if status != http.StatusOK || read["content"] != base || read["revision"] != first["revision"] {
+		t.Fatal("cap refusal changed the file or its revision")
+	}
+	replace := func(id, from, to string, revision any) map[string]any {
+		return memMutBody(map[string]any{
+			"op": "replace", "operation_id": id, "expected_revision": revision, "content": to,
+			"removals": memdiff.Removals(memdiff.SplitLines([]byte(from)), memdiff.SplitLines([]byte(to))),
+		})
+	}
+	saved := f.mustPost(replace("op-merge", base, final, read["revision"]))
+	if saved["removals_verified"] != true || saved["base_revision"] != read["revision"] || num(t, saved, "revision") != 2 || len(final) != 4000 || f.onDisk("AGENT.md") != final {
+		t.Fatal("the declared replacement must save exactly 4000 bytes with the new fact")
+	}
+	status, conflict, _ := f.post(f.crewToken(), memMutSlug, replace("op-stale", base, kept, read["revision"]))
+	if status != http.StatusConflict || conflict["code"] != "memory_conflict" || f.onDisk("AGENT.md") != final {
+		t.Fatal("the previous revision must no longer authorize a replacement")
+	}
+	tooLong := strings.TrimSuffix(final, "\n") + "!\n"
+	status, rejected, _ = f.post(f.crewToken(), memMutSlug, replace("op-oversize", final, tooLong, saved["revision"]))
+	message, _ = rejected["message"].(string)
+	if status != http.StatusUnprocessableEntity || rejected["kind"] != "cap" || !strings.Contains(message, "4001 bytes") || strings.Contains(message, "mode=replace") || !strings.Contains(message, "Stop") || f.onDisk("AGENT.md") != final {
+		t.Fatal("a 4001-byte replacement must stop without a further retry or file change")
+	}
+}
+
+func TestInternalMemoryMutation_AdviceOnlyForAgentFileCap(t *testing.T) {
+	for _, tc := range []struct{ scope, file, kind string }{
+		{"agent", "pins.md", "cap"}, {"agent", "daily/2026-01-01.md", "cap"},
+		{"crew", "AGENT.md", "cap"}, {"agent", "AGENT.md", "scrubber"}, {"agent", "AGENT.md", "verifier"},
+	} {
+		target := memoryMutationTarget{scope: tc.scope, rel: tc.file}
+		rejection := &memory.MutateRejection{Kind: tc.kind, Detail: map[string]any{"bytes_attempted": 4001, "bytes_limit": 4000}}
+		if got := target.rejectionMessage(memory.OpAppend, rejection); got != tc.kind+" policy rejected this write" {
+			t.Errorf("unexpected guidance for %s/%s %s", tc.scope, tc.file, tc.kind)
+		}
+	}
+}
