@@ -430,42 +430,6 @@ func (p *dropOnceProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(answer)
 }
 
-func TestR6_LostHostResponseIsUnknownAndTheRetryIsAnsweredOnce(t *testing.T) {
-	host := newR6Host(t)
-	host.seedAttempt(t, "work-r6-a", r6RunA, 1)
-	proxy := httptest.NewServer(&dropOnceProxy{target: host.srv.URL})
-	t.Cleanup(proxy.Close)
-	s, localBase := newR6Sidecar(t, proxy.URL)
-	tokenA := r6RunToken(r6RunA)
-
-	res := mcpCall(t, s, tokenA, "memory.write", map[string]any{
-		"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-l1"})
-	if code := res.errorCode(t); code != "memory_mutation_unknown" {
-		t.Fatalf("dropped response = %q, want memory_mutation_unknown", code)
-	}
-	if _, err := os.Stat(filepath.Join(localBase, "AGENT.md")); !os.IsNotExist(err) {
-		t.Fatal("an unknown outcome was resolved with a local write")
-	}
-	if got := host.refusals(t); len(got) != 0 {
-		t.Fatal("unknown outcome recorded as refusal")
-	}
-	if got := host.hostFile(t, "AGENT.md"); got != "once\n" {
-		t.Fatalf("host file after the dropped response = %q (the host had committed)", got)
-	}
-
-	retry := mcpCall(t, s, tokenA, "memory.write", map[string]any{
-		"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-l1"})
-	if retry.IsError || retry.meta(t)["idempotent"] != true || retry.meta(t)["revision"] != float64(1) {
-		t.Fatalf("retry under the same operation id = %+v, want the original result", retry)
-	}
-	if got := host.hostFile(t, "AGENT.md"); got != "once\n" {
-		t.Fatalf("the retry appended again: %q", got)
-	}
-	if n, _ := host.mutations(t, "op-l1"); n != 1 {
-		t.Fatalf("%d ledger rows for op-l1, want 1", n)
-	}
-}
-
 func (h *r6Host) refusals(t *testing.T) []map[string]any {
 	t.Helper()
 	if err := h.writer.Flush(t.Context()); err != nil {
@@ -560,5 +524,41 @@ func TestR6_MCPMemoryRefusalJournal(t *testing.T) {
 				t.Fatalf("bad cap counters %v", p)
 			}
 		})
+	}
+}
+
+func TestR6_LostHostResponseIsUnknownAndTheRetryIsAnsweredOnce(t *testing.T) {
+	host := newR6Host(t)
+	host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+	proxy := httptest.NewServer(&dropOnceProxy{target: host.srv.URL})
+	t.Cleanup(proxy.Close)
+	s, localBase := newR6Sidecar(t, proxy.URL)
+	tokenA := r6RunToken(r6RunA)
+
+	res := mcpCall(t, s, tokenA, "memory.write", map[string]any{
+		"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-l1"})
+	if code := res.errorCode(t); code != "memory_mutation_unknown" {
+		t.Fatalf("dropped response = %q, want memory_mutation_unknown", code)
+	}
+	if _, err := os.Stat(filepath.Join(localBase, "AGENT.md")); !os.IsNotExist(err) {
+		t.Fatal("an unknown outcome was resolved with a local write")
+	}
+	if got := host.refusals(t); len(got) != 0 {
+		t.Fatal("unknown outcome recorded as refusal")
+	}
+	if got := host.hostFile(t, "AGENT.md"); got != "once\n" {
+		t.Fatalf("host file after the dropped response = %q (the host had committed)", got)
+	}
+
+	retry := mcpCall(t, s, tokenA, "memory.write", map[string]any{
+		"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-l1"})
+	if retry.IsError || retry.meta(t)["idempotent"] != true || retry.meta(t)["revision"] != float64(1) {
+		t.Fatalf("retry under the same operation id = %+v, want the original result", retry)
+	}
+	if got := host.hostFile(t, "AGENT.md"); got != "once\n" {
+		t.Fatalf("the retry appended again: %q", got)
+	}
+	if n, _ := host.mutations(t, "op-l1"); n != 1 {
+		t.Fatalf("%d ledger rows for op-l1, want 1", n)
 	}
 }
