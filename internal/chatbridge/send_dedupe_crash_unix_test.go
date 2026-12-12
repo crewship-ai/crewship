@@ -4,12 +4,16 @@ package chatbridge
 
 import (
 	"bytes"
+	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"syscall"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
@@ -31,13 +35,24 @@ func TestSendDedupe_RestartDuringDirectAppend(t *testing.T) {
 			db := testutil.MigratedDBAt(t, dbPath)
 			seedDedupeDB(t, db)
 
-			cmd := exec.CommandContext(ctx, os.Args[0], "-test.run=^TestSendDedupe_RestartDuringDirectAppend$")
+			childCtx, cancel := context.WithTimeout(ctx, 15*time.Second)
+			defer cancel()
+			cmd := exec.CommandContext(childCtx, os.Args[0], "-test.run=^TestSendDedupe_RestartDuringDirectAppend$")
 			cmd.Env = append(os.Environ(), "CREWSHIP_TEST_DIRECT_APPEND_CRASH_DIR="+dir,
 				fmt.Sprintf("CREWSHIP_TEST_DIRECT_APPEND_CRASH_SAVED=%t", saved))
 			output, err := cmd.CombinedOutput()
-			if cmd.ProcessState == nil || cmd.ProcessState.ExitCode() != -1 ||
-				!bytes.Contains(output, []byte("reached direct append crash boundary")) {
+			// CommandContext also sends SIGKILL on timeout. That is not
+			// evidence that the child killed itself at the write boundary.
+			if childCtx.Err() != nil {
+				t.Fatalf("crash child interrupted by parent: %v\n%s", childCtx.Err(), output)
+			}
+			var exit *exec.ExitError
+			if !errors.As(err, &exit) || !bytes.Contains(output, []byte("reached direct append crash boundary")) {
 				t.Fatalf("child did not die at the write boundary: %v\n%s", err, output)
+			}
+			status, ok := exit.Sys().(syscall.WaitStatus)
+			if !ok || !status.Signaled() || status.Signal() != syscall.SIGKILL {
+				t.Fatalf("expected SIGKILL at the write boundary: %v\n%s", err, output)
 			}
 			reopened, err := database.Open(dbPath)
 			if err != nil {
@@ -112,4 +127,8 @@ func runDirectAppendCrashChild(t *testing.T, dir string) {
 	if err := self.Kill(); err != nil {
 		t.Fatal(err)
 	}
+	// Darwin can return from Kill before delivering the signal. Never
+	// return to the test runner or close the database in that window.
+	<-ctx.Done()
+	t.Fatal(ctx.Err())
 }

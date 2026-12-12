@@ -220,6 +220,58 @@ func TestAgentMailbox_QueuedRunRendersCredentialsAtDequeue(t *testing.T) {
 	}
 }
 
+// Hold the first server turn after the chat and agent locks are free but
+// before the mailbox has returned its unused handoff reservation.
+type credentialHandoffHost struct {
+	broadcastCountHost
+	first   atomic.Bool
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (h *credentialHandoffHost) RegisterServerRun(user, chat string, cancel context.CancelFunc) (func(bool), bool) {
+	if h.first.CompareAndSwap(false, true) {
+		return func(bool) {
+			close(h.entered)
+			<-h.release
+		}, true
+	}
+	return h.broadcastCountHost.RegisterServerRun(user, chat, cancel)
+}
+
+// A sweep counts claims, not completed runs. Like the server's periodic
+// sweeper, revisit a wait that lost admission to a mailbox reservation.
+func drainCredentialReplay(t *testing.T, b *Bridge, ctr *recordingContainer, conv *conversation.Store, fresh string, want int) []conversation.Message {
+	t.Helper()
+	ctx := t.Context()
+	waitFor(t, "credential replay and queue drain", func() bool {
+		b.SweepCredentialWaits(ctx)
+		state, err := b.ChatQueue(ctx, queueChat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(state.Items) == 0 && len(state.CredentialWaits) == 0 &&
+			int(ctr.runs.Load()) == want && mailboxSettled(b, queueChat)
+	})
+	if !ctr.saw(fresh) || ctr.saw(claudeLoginCredential.PlainValue) {
+		t.Fatal("expected only the replacement credential at runtime")
+	}
+	msgs, err := conv.ReadTranscript(ctx, queueChat)
+	if err != nil {
+		t.Fatal(err)
+	}
+	replies := 0
+	for _, m := range msgs {
+		if m.Role == conversation.RoleAssistant {
+			replies++
+		}
+	}
+	if replies != want {
+		t.Fatalf("got %d replies, want %d", replies, want)
+	}
+	return msgs
+}
+
 // A credential removed from the vault while the message waited is not
 // replayed from the time of enqueue: the turn does not start, the message
 // waits for a credential, and runs once one is back.
@@ -227,24 +279,50 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedDoesNotRunOnStaleCredential(t 
 	info := queueChatInfo()
 	ctr := successContainer()
 	b, store, resolver, conv := surfaceBridge(t, info, ctr)
-	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
+	ctx := t.Context()
+	host := &credentialHandoffHost{entered: make(chan struct{}), release: make(chan struct{})}
+	b.SetChatQueue(store, host)
+	release := sync.OnceFunc(func() { close(host.release) })
+	defer release()
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("agent already held")
+	}
 	queueSend(t, b, "user-1", queueChat, "needs the model")
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = nil })
 	b.AgentRunLock().End("agent-1")
 
+	select {
+	case <-host.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("mailbox never reached the handoff")
+	}
 	waitFor(t, "the message to wait for a credential", func() bool {
-		waits, _ := store.ChatWaits(ctx, queueChat)
+		waits, err := store.ChatWaits(ctx, queueChat)
+		if err != nil {
+			t.Fatal(err)
+		}
 		return len(waits) == 1 && hasWaitNote(conv, queueChat, waits[0].MessageID) && settled(b, queueChat)
 	})
 	if ctr.runs.Load() != 0 || ctr.saw(claudeLoginCredential.PlainValue) {
 		t.Fatal("the turn ran on the credential captured at enqueue")
 	}
-	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{claudeLoginCredential} })
+	const fresh = "sk-ant-oat01-REPLACEMENT"
+	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{modelCredential(fresh)} })
 	if n := b.SweepCredentialWaits(ctx); n != 1 {
-		t.Fatalf("sweep started %d, want the waiting message", n)
+		t.Fatalf("sweep claimed %d, want the waiting message", n)
 	}
-	waitFor(t, "the waiting message to run", func() bool { return ctr.runs.Load() == 1 && settled(b, queueChat) })
+	waitFor(t, "the sweep to settle", func() bool {
+		waits, err := store.ChatWaits(ctx, queueChat)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(waits) == 1 && waits[0].State == "waiting"
+	})
+	if ctr.runs.Load() != 0 {
+		t.Fatal("the credential replay bypassed the mailbox reservation")
+	}
+	release()
+	drainCredentialReplay(t, b, ctr, conv, fresh, 1)
 	if n := chatUserTurns(conv, queueChat, "needs the model"); n != 1 {
 		t.Fatalf("%d user turns, want the one message", n)
 	}
@@ -257,32 +335,30 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedKeepsLaterItems(t *testing.T) 
 	info := queueChatInfo()
 	ctr := successContainer()
 	b, store, resolver, conv := surfaceBridge(t, info, ctr)
-	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
+	ctx := t.Context()
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("agent already held")
+	}
 	for _, text := range []string{"one", "two", "three"} {
 		queueSend(t, b, "user-1", queueChat, text)
 	}
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = nil })
 	b.AgentRunLock().End("agent-1")
 	waitFor(t, "the first message to wait for a credential", func() bool {
-		waits, _ := store.ChatWaits(ctx, queueChat)
-		return len(waits) >= 1 && hasWaitNote(conv, queueChat, waits[0].MessageID) && settled(b, queueChat)
-	})
-	time.Sleep(100 * time.Millisecond)
-	items, _ := store.List(ctx, queueChat)
-	for _, it := range items {
-		if it.State == chatqueue.StatePaused {
-			t.Fatalf("a credential wait of item 1 paused the items behind it (%q is %s); the person would have to resume them by hand", it.Content, it.State)
+		waits, err := store.ChatWaits(ctx, queueChat)
+		if err != nil {
+			t.Fatal(err)
 		}
-	}
-	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{claudeLoginCredential} })
-	b.SweepCredentialWaits(ctx)
-	waitFor(t, "all three to run", func() bool {
-		items, _ := store.List(ctx, queueChat)
-		waits, _ := store.ChatWaits(ctx, queueChat)
-		return len(items) == 0 && len(waits) == 0 && ctr.runs.Load() == 3 && settled(b, queueChat)
+		return len(waits) == 1 && hasWaitNote(conv, queueChat, waits[0].MessageID) && mailboxSettled(b, queueChat)
 	})
-	msgs, _ := conv.Read(ctx, queueChat, 0, 200)
+	items, err := store.List(ctx, queueChat)
+	if err != nil || len(items) != 2 || items[0].Content != "two" || items[1].Content != "three" ||
+		items[0].State != chatqueue.StateQueued || items[1].State != chatqueue.StateQueued || ctr.runs.Load() != 0 {
+		t.Fatalf("expected two untouched queued successors, got %+v, runs=%d, err=%v", items, ctr.runs.Load(), err)
+	}
+	const fresh = "sk-ant-oat01-REPLACEMENT"
+	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{modelCredential(fresh)} })
+	msgs := drainCredentialReplay(t, b, ctr, conv, fresh, 3)
 	var order []string
 	for _, m := range msgs {
 		if m.Role == conversation.RoleUser {
