@@ -242,7 +242,9 @@ type Store struct {
 	logger   *slog.Logger
 	mu       sync.Mutex
 	files    map[string]*os.File
-	db       *sql.DB
+	// A failed sync keeps the original descriptor for retry, never for a new append.
+	pendingClose map[string]bool
+	db           *sql.DB
 
 	// indexes caches each transcript's revision and supersede rows
 	// (transcript_index.go), extended by the bytes appended since.
@@ -267,6 +269,9 @@ func WithDB(db *sql.DB) Option {
 // NewStore creates a conversation Store that writes session files under
 // basePath. Pass WithDB to also enable the searchable DB mirror.
 func NewStore(basePath string, logger *slog.Logger, opts ...Option) *Store {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	s := &Store{
 		basePath: basePath,
 		logger:   logger,
@@ -348,6 +353,12 @@ func (s *Store) SyncSession(ctx context.Context, sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.files[sessionID]
+	if s.pendingClose[sessionID] {
+		if err := s.syncAndCloseSession(sessionID); err != nil {
+			return err
+		}
+		f = nil
+	}
 	if f == nil {
 		// Restore closes cached descriptors. A different chat's existing transcript
 		// still needs its durability barrier; never create missing history here.
@@ -385,6 +396,11 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.pendingClose[sessionID] {
+		if err := s.syncAndCloseSession(sessionID); err != nil {
+			return err
+		}
+	}
 	f, ok := s.files[sessionID]
 	if !ok {
 		// The configured store base is trusted. Keep every transcript path below
@@ -410,14 +426,10 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 	// A short earlier write may have left even a valid JSON object without
 	// its line terminator. Appending here would silently join two records.
 	if _, err := completeJSONLSize(f); err != nil {
-		delete(s.files, sessionID)
-		_ = f.Close()
-		return err
+		return errors.Join(err, s.syncAndCloseSession(sessionID))
 	}
 	if _, err := f.Write(data); err != nil {
-		delete(s.files, sessionID)
-		_ = f.Close()
-		return fmt.Errorf("write message: %w", err)
+		return errors.Join(fmt.Errorf("write message: %w", err), s.syncAndCloseSession(sessionID))
 	}
 	return nil
 }
@@ -674,8 +686,16 @@ func (s *Store) ReadTail(ctx context.Context, sessionID string, maxMessages int)
 func (s *Store) Flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, f := range s.files {
-		_ = f.Sync()
+	for id, f := range s.files {
+		var err error
+		if s.pendingClose[id] {
+			err = s.syncAndCloseSession(id)
+		} else {
+			err = f.Sync()
+		}
+		if err != nil {
+			s.logger.Error("cannot sync conversation transcript", "session_id", id, "error", err)
+		}
 	}
 }
 
@@ -688,10 +708,28 @@ func (s *Store) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, f := range s.files {
-		_ = f.Sync()
-		_ = f.Close()
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
+			s.logger.Error("cannot sync and close conversation transcript", "session_id", key, "error", err)
+		}
 		delete(s.files, key)
+		delete(s.pendingClose, key)
 	}
+}
+
+// syncAndCloseSession runs under mu. If sync fails, a later barrier can
+// retry on the same inode, even if the pathname subsequently changes.
+func (s *Store) syncAndCloseSession(id string) error {
+	f := s.files[id]
+	if err := f.Sync(); err != nil {
+		if s.pendingClose == nil {
+			s.pendingClose = make(map[string]bool)
+		}
+		s.pendingClose[id] = true
+		return fmt.Errorf("sync conversation transcript: %w", err)
+	}
+	delete(s.pendingClose, id)
+	delete(s.files, id)
+	return f.Close()
 }
 
 func validateID(s string) error {
@@ -722,19 +760,13 @@ func (s *Store) LockTranscripts(ctx context.Context) (func(), error) {
 		s.mu.Unlock()
 		return nil, err
 	}
-	var first error
-	for id, f := range s.files {
-		if err := f.Sync(); err != nil && first == nil {
-			first = err
-		}
-		if err := f.Close(); err != nil && first == nil {
-			first = err
-		}
-		delete(s.files, id)
+	var closeErr error
+	for id := range s.files {
+		closeErr = errors.Join(closeErr, s.syncAndCloseSession(id))
 	}
-	if first != nil {
+	if closeErr != nil {
 		s.mu.Unlock()
-		return nil, first
+		return nil, closeErr
 	}
 	return s.mu.Unlock, nil
 }
