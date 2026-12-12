@@ -163,7 +163,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 
 	// --- Agent memory gets remainder (dynamic reclaim from empty tiers) ---
 	agentBudget := remaining - workspaceUsed
-	agentBlock, gap, agentTruncated := o.buildAgentMemoryBlockDetailed(ctx, req, agentBudget, today)
+	agentBlock, gap, agentTruncated, agentBytes := o.buildAgentMemoryBlockDetailed(ctx, req, agentBudget, today)
 
 	// #1669-B: the model is never otherwise told how much of its wake-time
 	// character budget these tiers used, or whether a tier's content was
@@ -186,6 +186,11 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 	}
 	budgetStats = append(budgetStats, memoryBudgetStat{label: "Agent", used: len(agentBlock), budget: agentBudget, truncated: agentTruncated})
 	budgetBlock := renderMemoryBudget(charBudget, budgetStats)
+	// The prompt budget covers several rendered sections. The write cap
+	// applies only to the complete, untrimmed AGENT.md snapshot.
+	if limit, ok := memory.CapForPath("AGENT.md"); ok && limit > 0 && agentBytes >= 0 {
+		budgetBlock += fmt.Sprintf("AGENT.md used %d of %d bytes at read time.\n\n", agentBytes, limit)
+	}
 
 	// If no memory files at all, the PERSONA + peer card blocks are
 	// still relevant — a fresh agent with no AGENT.md still has an
@@ -643,24 +648,24 @@ func priorDailyLabel(prefix, day, today string) string {
 // with notes and today. Returns an empty string if no files exist.
 //
 // Thin wrapper over buildAgentMemoryBlockDetailed that drops the
-// truncated bool — kept so existing two-value callers (tests included)
+// truncation flag and file size — kept so existing two-value callers (tests included)
 // don't need to change for the [MEMORY BUDGET] meter's sake.
 func (o *Orchestrator) buildAgentMemoryBlock(ctx context.Context, req AgentRunRequest, budget int, today string) (string, memoryGap) {
-	block, gap, _ := o.buildAgentMemoryBlockDetailed(ctx, req, budget, today)
+	block, gap, _, _ := o.buildAgentMemoryBlockDetailed(ctx, req, budget, today)
 	return block, gap
 }
 
 // buildAgentMemoryBlockDetailed is buildAgentMemoryBlock plus whether the
 // budget forced this tier's content to be dropped or cut. buildMemoryContext
 // reads the third value to render the [MEMORY BUDGET] meter's per-tier
-// truncation notice.
-func (o *Orchestrator) buildAgentMemoryBlockDetailed(ctx context.Context, req AgentRunRequest, budget int, today string) (string, memoryGap, bool) {
+// truncation notice. The last value is the raw file size, or -1 if unknown.
+func (o *Orchestrator) buildAgentMemoryBlockDetailed(ctx context.Context, req AgentRunRequest, budget int, today string) (string, memoryGap, bool, int) {
 	memoryDir := path.Join("/crew", "agents", req.AgentSlug, ".memory")
 
 	readCtx, cancel := context.WithTimeout(ctx, memoryReadTimeout)
 	defer cancel()
 
-	agentMD, err := o.readContainerFile(readCtx, req.ContainerID, path.Join(memoryDir, "AGENT.md"))
+	agentMD, agentBytes, err := o.readContainerFileSized(readCtx, req.ContainerID, path.Join(memoryDir, "AGENT.md"))
 	if err != nil {
 		o.logger.Warn("failed to read agent memory", "error", err, "agent", req.AgentSlug)
 	}
@@ -740,7 +745,7 @@ func (o *Orchestrator) buildAgentMemoryBlockDetailed(ctx context.Context, req Ag
 		}
 	}
 
-	return block, gap, truncated
+	return block, gap, truncated, agentBytes
 }
 
 // buildCrewMemoryBlockDetailed reads crew shared memory files and returns a
@@ -1248,8 +1253,19 @@ func parseListing(dir, out string) ([]string, error) {
 // Returns the file content as a string, or empty string + error if the file
 // doesn't exist or can't be read.
 func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, filePath string) (string, error) {
-	if raw, ok := memoryBatchFrom(ctx).file(filePath); ok {
-		return memoryFileContent(filePath, raw), nil
+	content, _, err := o.readContainerFileSized(ctx, containerID, filePath)
+	return content, err
+}
+
+// readContainerFileSized returns -1 for an unknown size, including a partial
+// read. A successful empty file is the only way to report zero bytes.
+func (o *Orchestrator) readContainerFileSized(ctx context.Context, containerID, filePath string) (string, int, error) {
+	if frame, ok := memoryBatchFrom(ctx).file(filePath); ok {
+		if frame.state != "ok" || frame.status != 0 {
+			return "", -1, nil
+		}
+		content, size := memoryFileContent(filePath, frame.data)
+		return content, size, nil
 	}
 	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
@@ -1260,20 +1276,21 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 
 	result, err := o.container.Exec(ctx, cfg)
 	if err != nil {
-		return "", fmt.Errorf("exec cat %s: %w", filePath, err)
+		return "", -1, fmt.Errorf("exec cat %s: %w", filePath, err)
 	}
 	defer result.Reader.Close()
 	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
 	out, err := io.ReadAll(io.LimitReader(result.Reader, memoryReadMax+1))
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", filePath, err)
+		return "", -1, fmt.Errorf("read %s: %w", filePath, err)
 	}
 	if len(out) > memoryReadMax {
 		// The prompt keeps the start of a file and far less than this. cat is
 		// still running, so it has no exit status to ask for.
 		o.logger.Warn("memory file is too large, reading only its start", "path", filePath, "limit_bytes", memoryReadMax)
-		return memoryFileContent(filePath, truncateUTF8(string(out), memoryReadMax)), nil
+		content, _ := memoryFileContent(filePath, truncateUTF8(string(out), memoryReadMax))
+		return content, -1, nil
 	}
 
 	// Same merged-stream problem as the listing (#1637): a missing or
@@ -1290,23 +1307,24 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 		// is there but uid 1001 cannot read it" is otherwise invisible —
 		// the prompt just quietly holds less memory.
 		o.logger.Debug("memory file not readable", "path", filePath, "reason", err)
-		return "", nil
+		return "", -1, nil
 	}
 
-	return memoryFileContent(filePath, string(out)), nil
+	content, size := memoryFileContent(filePath, string(out))
+	return content, size, nil
 }
 
 // memoryFileContent is the part of a file that counts as memory.
-func memoryFileContent(filePath, raw string) string {
+func memoryFileContent(filePath, raw string) (string, int) {
+	size := len(raw)
 	content := strings.TrimSpace(raw)
 
 	// Belt and braces for a provider that reports exit 0 on a failed cat:
 	// the literal GNU shape — "cat: <filePath>:" — still reads as missing.
 	// Anchoring on the full path keeps a legitimate memory file whose first
 	// line merely mentions "cat:" out of it.
-	if content == "" || strings.HasPrefix(content, "cat: "+filePath+":") {
-		return ""
+	if strings.HasPrefix(content, "cat: "+filePath+":") {
+		return "", -1
 	}
-
-	return content
+	return content, size
 }
