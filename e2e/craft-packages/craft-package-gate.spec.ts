@@ -363,6 +363,61 @@ function markers(app: FileApp, bytes: Buffer) {
   })
 }
 
+// What the sample already contains, so a save that drops it fails the gate.
+// CAD: entity counts by type over the whole DXF; the editor may normalize the
+// file on its first save, so the sample's geometry types may only grow.
+// FigCraft: every node by ID with its type and geometry.
+type CadInventory = Map<string, number>
+type FigNode = { type: string; width?: number; height?: number; transform?: number[] }
+const cadKept = ["LINE", "CIRCLE", "ARC", "LWPOLYLINE"]
+
+function cadInventory(bytes: Buffer): CadInventory {
+  const lines = bytes.toString("latin1").trim().split(/\r?\n/).map(line => line.trim())
+  const counts: CadInventory = new Map()
+  for (let i = 0; i + 1 < lines.length; i += 2) {
+    if (lines[i] === "0") counts.set(lines[i + 1], (counts.get(lines[i + 1]) ?? 0) + 1)
+  }
+  return counts
+}
+
+function figInventory(bytes: Buffer): Map<string, FigNode> {
+  const doc = JSON.parse(Buffer.from(unzipSync(bytes)["document.json"]).toString("utf8"))
+  return new Map(Object.values<FigNode & { id: number }>(doc.nodes)
+    .map(({ id, type, width, height, transform }) => [String(id), { type, width, height, transform }]))
+}
+
+function expectSampleKept(app: FileApp, sample: Buffer, first: Buffer | undefined, current: Buffer, drawn: number) {
+  if (app === "cadcraft") {
+    const before = cadInventory(sample), now = cadInventory(current)
+    for (const type of cadKept) {
+      expect(before.get(type) ?? 0, `sample has ${type}`).toBeGreaterThan(0)
+      expect(now.get(type) ?? 0, `saved DXF keeps the sample's ${type} entities`).toBeGreaterThanOrEqual((before.get(type) ?? 0) + (type === "LINE" ? drawn : 0))
+    }
+    if (first) {
+      // After the first save the file is the editor's own: the second save adds one LINE and changes nothing else.
+      const was = cadInventory(first)
+      const expected = new Map(was)
+      expected.set("LINE", (was.get("LINE") ?? 0) + 1)
+      expect(Object.fromEntries(now), "second save keeps every entity of the first").toEqual(Object.fromEntries(expected))
+    }
+    return
+  }
+  const before = figInventory(sample), now = figInventory(current)
+  const count = (nodes: Map<string, FigNode>) => {
+    const counts: Record<string, number> = {}
+    for (const node of nodes.values()) counts[node.type] = (counts[node.type] ?? 0) + 1
+    return counts
+  }
+  const expected = count(before)
+  expected.rectangle = (expected.rectangle ?? 0) + drawn
+  expect(count(now), "FigCraft keeps every sample node type").toEqual(expected)
+  for (const [id, node] of before) expect(now.get(id)?.type, `sample node ${id} keeps its type`).toBe(node.type)
+  if (first) {
+    const was = figInventory(first)
+    for (const id of before.keys()) expect(now.get(id), `sample node ${id} keeps its geometry across saves`).toEqual(was.get(id))
+  }
+}
+
 for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-and-vectors.figcraft"]] as const) {
   test(app + " saves a drawing and keeps it through a second edit after reopen", async ({ browser }) => {
     const api = await apiAs(ORIGIN, owner)
@@ -372,6 +427,7 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
       let previous = markers(app, bytes)
       if (app === "cadcraft") expect(previous).toEqual([])
       let version = ref.initVersion
+      let firstSave: Buffer | undefined
       for (const second of [false, true]) {
         const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
         try {
@@ -390,6 +446,8 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
           expect(added, "one new shape per save").toHaveLength(1)
           expect(current).toHaveLength(previous.length + 1)
           if (app === "cadcraft") expect(added[0].id).toBe(cadLines[second ? 1 : 0])
+          expectSampleKept(app, bytes, firstSave, head.raw, second ? 2 : 1)
+          firstSave ??= head.raw
           previous = current
           version = head.version
           await host.getByRole("button", { name: "Stop editing" }).click()
