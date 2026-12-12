@@ -108,3 +108,61 @@ func TestAppendTailFailurePreservesEarlierWrites(t *testing.T) {
 		t.Fatalf("recovered transcript: %+v, %v", rows, err)
 	}
 }
+
+func TestPendingCloseRetriesOriginalInodeBeforeUsingCurrentPath(t *testing.T) {
+	for _, action := range []string{"append", "sync", "flush", "restore"} {
+		t.Run(action, func(t *testing.T) {
+			store := NewStore(t.TempDir(), slog.Default())
+			defer store.Close()
+			ctx := t.Context()
+			const id = "session"
+			if err := store.Append(ctx, id, Message{ID: "original", Role: RoleUser}); err != nil {
+				t.Fatal(err)
+			}
+			old := store.files[id]
+			// Start at the state left by a failed retirement sync. Preserve the
+			// inode separately so an append to the wrong descriptor is observable.
+			store.pendingClose = map[string]bool{id: true}
+			path := filepath.Join(store.basePath, "conversations", id+".jsonl")
+			if err := os.Rename(path, path+".old"); err != nil {
+				t.Fatal(err)
+			}
+			prior, err := os.ReadFile(path+".old")
+			if err != nil {
+				t.Fatal(err)
+			}
+			switch action {
+			case "append":
+				err = store.Append(ctx, id, Message{ID: "current", Role: RoleUser})
+			case "sync":
+				if err = store.SyncSession(ctx, id); !errors.Is(err, os.ErrNotExist) {
+					t.Fatalf("sync of absent current path: %v", err)
+				}
+				err = nil
+			case "flush":
+				store.Flush()
+			case "restore":
+				var release func()
+				release, err = store.LockTranscripts(ctx)
+				if err == nil {
+					release()
+				}
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := old.Stat(); !errors.Is(err, os.ErrClosed) || store.pendingClose[id] {
+				t.Fatalf("original descriptor still pending: %v", err)
+			}
+			if got, err := os.ReadFile(path+".old"); err != nil || !bytes.Equal(got, prior) {
+				t.Fatalf("retired transcript changed: %v", err)
+			}
+			if action == "append" {
+				rows, err := store.ReadTranscriptForRecovery(ctx, id)
+				if err != nil || len(rows) != 1 || rows[0].ID != "current" {
+					t.Fatalf("new transcript: %+v, %v", rows, err)
+				}
+			}
+		})
+	}
+}
