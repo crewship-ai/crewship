@@ -159,10 +159,11 @@ script_self="$here/$(basename "$0")"
   echo "binary_sha256: $(sha256sum "$binary" | cut -d' ' -f1)"
   echo "sidecar_sha256: $(sha256sum "$sidecar" | cut -d' ' -f1)"
   echo "binary_version: $("$binary" version 2>/dev/null | tr -s ' \n' ' ')"
+  echo "probe_sha256: $(sha256sum "$here/chat_recovery_probe.py" | cut -d' ' -f1)"
   echo "scenario_sha256: $(sha256sum "$script_self" | cut -d' ' -f1)"
   echo "throwaway_script_sha256: $(sha256sum "$TW" | cut -d' ' -f1)"
   echo "scenario_head: $(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)"
-  if git -C "$here" diff --quiet HEAD -- "$script_self" "$TW" 2>/dev/null; then
+  if git -C "$here" diff --quiet HEAD -- "$script_self" "$TW" "$here/chat_recovery_probe.py" 2>/dev/null; then
     echo "scenario_scripts_match_head: yes"
   else
     echo "scenario_scripts_match_head: NO (uncommitted changes)"
@@ -229,7 +230,7 @@ grep -viE 'password|token' "$evidence/seed.txt" >"$evidence/seed.redacted.txt" |
 rm -f "$evidence/seed.txt"
 
 crew_of() { cs agent get "$1" -f json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=d.get("crew") or {}; print(c.get("slug") or d.get("crew_slug") or "")'; }
-container_of() { docker ps --filter "name=^/$prefix-team-$1-" --format '{{.Names}}' | head -1; }
+container_of() { docker ps --filter "name=^/$prefix-team-$1-" --no-trunc --format '{{.ID}}'; }
 work_json() { cs work get "$1" -f json; }
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {"d": d}))' "$1"; }
 spool_of() { echo "$dir/data/run-output/$1"; }
@@ -239,53 +240,21 @@ now_ns() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
 # alive in the crew container — the exec leader (from the capture's
 # identity.json exec id), its descendants, and anything left in a session one
 # of them opened (orphans reparented to the container init keep their
-# session). Records the observation time in .alive-TAG.
+# session). Return 1 only for a confirmed end. Inspection failures abort
+# even when called as an if condition inside watch_turns.
 runtime_alive() {
-  local tag="$1" run="$2" crew="$3" c exec_id
-  c="$(container_of "$crew")"
-  exec_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["exec_id"])' "$(spool_of "$run")/identity.json" 2>/dev/null || true)"
-  [[ -n "$c" && -n "$exec_id" ]] || return 1
-  if python3 - "$c" "$exec_id" "$evidence/.sids-$tag" <<'PY'; then
-import json, os, socket, subprocess, sys
-container, exec_id, sid_file = sys.argv[1:4]
-def api(path):
-    s = socket.socket(socket.AF_UNIX); s.connect("/var/run/docker.sock")
-    s.sendall(("GET %s HTTP/1.0\r\nHost: docker\r\n\r\n" % path).encode())
-    data = b""
-    while True:
-        chunk = s.recv(65536)
-        if not chunk: break
-        data += chunk
-    return json.loads(data.split(b"\r\n\r\n", 1)[1])
-leader = api("/exec/%s/json" % exec_id).get("Pid") or 0
-top = subprocess.run(["docker", "top", container, "-o", "pid"], capture_output=True, text=True).stdout.split()[1:]
-procs = {}
-for p in top:
-    try:
-        st = open("/proc/%s/stat" % p).read()
-        f = st[st.rindex(")") + 2:].split()
-        procs[int(p)] = (int(f[1]), int(f[3]))  # ppid, sid
-    except (OSError, ValueError):
-        pass
-tree = set([leader]) & set(procs)
-changed = True
-while changed:
-    changed = False
-    for p, (pp, _) in procs.items():
-        if pp in tree and p not in tree:
-            tree.add(p); changed = True
-sids = set()
-if os.path.exists(sid_file):
-    sids = {int(x) for x in open(sid_file).read().split()}
-sids |= {procs[p][1] for p in tree if procs[p][1] not in (0, 1)}
-open(sid_file, "w").write(" ".join(str(x) for x in sorted(sids)))
-alive = tree | {p for p, (_, sid) in procs.items() if sid in sids}
-sys.exit(0 if alive else 1)
-PY
-    now_ns >"$evidence/.alive-$tag"
-    return 0
-  fi
-  return 1
+  local tag="$1" run="$2" crew="$3" c exec_id status
+  c="$(container_of "$crew")" || die "[$tag] Docker container lookup failed"
+  [[ "$c" =~ ^[0-9a-f]{64}$ ]] || die "[$tag] expected one crew container"
+  exec_id="$(field 'd["exec_id"]' <"$(spool_of "$run")/identity.json")" || die "[$tag] missing exec identity"
+  [[ "$exec_id" =~ ^[0-9a-f]{64}$ ]] || die "[$tag] invalid Docker exec ID"
+  status="$(python3 "$here/chat_recovery_probe.py" runtime "$c" "$exec_id" "$evidence/.sids-$tag")" ||
+    die "[$tag] Docker inspection failed"
+  case "$status" in
+    alive) now_ns >"$evidence/.alive-$tag" || die "cannot record live runtime" ;;
+    ended) return 1 ;;
+    *) die "[$tag] unknown inspection result" ;;
+  esac
 }
 
 # start_turn AGENT TAG: send a chat turn in the background and print the work id
@@ -321,7 +290,7 @@ watch_turns() {
     for spec in "$@"; do
       IFS=: read -r tag id run crew <<<"$spec"
       [[ -f "$evidence/.done-$tag" ]] && continue
-      state="$(work_json "$id" | field 'd["state"]')"
+      state="$(work_json "$id" | field 'd["state"]')" || die "[$tag] cannot inspect work"
       if runtime_alive "$tag" "$run" "$crew"; then alive=1; else alive=0; fi
       printf '%s\t%s\t%s\n' "$(date -u +%H:%M:%S)" "$state" "$alive" >>"$evidence/watch-$tag.tsv"
       [[ "$state" != needs_reconciliation ]] || : >"$evidence/.park-$tag"
@@ -456,7 +425,9 @@ if ((retry_only)); then
   send=(--chat "$chat" --client-message-id "retry-$nonce")
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
   work="$(start_turn "$agent" retry "${send[@]}")" || die "runtime never confirmed"
-  run="$(run_id_of "$work")"
+  original="$evidence/work-retry-original.json"
+  work_json "$work" >"$original"
+  run="$(python3 "$here/chat_recovery_probe.py" work "$work" "$chat" "" <"$original")"
   message="$(retry_message_id "$chat")"
   runtime_alive retry "$run" "$crew" || die "original Docker exec not live before restart"
   "$TW" restart "$name" >>"$LOG" 2>&1 || die "restart failed"
@@ -484,7 +455,9 @@ import json, sys
 page = json.load(sys.stdin)
 if page.get("next_cursor") or [(w["id"], w["attempt_count"]) for w in page["items"]] != [(sys.argv[1], 1)]:
     sys.exit("expected only the original work item and attempt")' "$work"
-    pass "$phase retry: chat=$chat message=$message work=$work run=$run"
+    verified="$(work_json "$work" | python3 "$here/chat_recovery_probe.py" work "$work" "$chat" "$original")" ||
+      die "$phase retry changed the original work identity"
+    pass "$phase retry: chat=$chat message=$message work=$work run=$verified"
   done
   exit 0
 fi
