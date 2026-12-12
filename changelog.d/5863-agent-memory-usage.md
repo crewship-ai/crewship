@@ -1,1 +1,2 @@
 - **Agents can see how much room remains in AGENT.md.** The wake prompt shows the file’s byte usage and write limit separately from the space used by rendered memory. The line appears only when the complete file was read successfully.
+- **Agents are asked to save each fact once.** The instructions now tell agents to choose one destination unless the user requests both, and to report uncertain saves without starting a new write.

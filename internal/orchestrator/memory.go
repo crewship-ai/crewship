@@ -1116,6 +1116,9 @@ GUIDELINES:
 - If a fact will be stale in a week, it belongs in the daily log, not in AGENT.md.
 - A request to remember something is a fact about what the person wants; record it as
   that, in AGENT.md, rather than copying the request itself.
+- Before writing a fact, choose one destination (AGENT.md or the daily log).
+  After a successful write, do not copy it to the other unless the user explicitly requested both.
+- If the outcome is unclear, say the save is unconfirmed. Do not claim success or retry as a new write.
 - Before starting complex tasks, check your memory for relevant past context.
 - When updating AGENT.md, ADD new information. Do not delete existing entries unless outdated.
 

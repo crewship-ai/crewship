@@ -5,6 +5,20 @@ import (
 	"testing"
 )
 
+func TestBuildMemoryInstructions_OneDestinationPerFact(t *testing.T) {
+	instructions := renderMemoryInstructions("2026-02-19")
+	for _, rule := range []string{
+		"Before writing a fact, choose one destination (AGENT.md or the daily log)",
+		"After a successful write, do not copy it to the other unless the user explicitly requested both",
+		"say the save is unconfirmed",
+		"Do not claim success or retry as a new write",
+	} {
+		if !strings.Contains(instructions, rule) {
+			t.Errorf("memory guidance missing %q", rule)
+		}
+	}
+}
+
 // #1669 — [MEMORY INSTRUCTIONS] has to teach the declarative rule, and
 // demonstrate it with both a positive and a negative example.
 //
