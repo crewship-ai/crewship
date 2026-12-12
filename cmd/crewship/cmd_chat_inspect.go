@@ -55,7 +55,7 @@ func newChatRunAuditCommand() *cobra.Command {
 			}
 			if resolvedFormat(cmd) == "quiet" {
 				var audit struct {
-					Status string `json:"status"`
+					Status string `json:"status" yaml:"status"`
 				}
 				if err := getJSON(client, path, &audit); err != nil {
 					return err

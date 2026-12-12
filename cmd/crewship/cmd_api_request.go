@@ -99,17 +99,38 @@ var requestCatalog = sync.OnceValues(func() (*apiRequestCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &apiRequestCatalog{byID: make(map[string]apiOperation, len(ops)), routes: http.NewServeMux(), reads: make(map[string]bool)}
+	c := &apiRequestCatalog{byID: make(map[string]apiOperation, len(ops)), routes: apiOperationRoutes(ops), reads: make(map[string]bool)}
 	for _, op := range ops {
 		c.byID[op.ID] = op
-		pattern := op.Method + " " + op.Path
-		c.routes.Handle(pattern, http.NotFoundHandler())
 		if !op.RequiresYes && !strings.Contains(op.Path, "{") {
-			c.reads[pattern] = true
+			c.reads[op.Method+" "+op.Path] = true
 		}
 	}
 	return c, nil
 })
+
+// apiOperationRoutes registers every operation's pattern so that a concrete
+// path resolves with the server's own precedence.
+func apiOperationRoutes(ops []apiOperation) *http.ServeMux {
+	routes := http.NewServeMux()
+	for _, op := range ops {
+		routes.Handle(op.Method+" "+op.Path, http.NotFoundHandler())
+	}
+	return routes
+}
+
+// requireSameOperation rejects a filled-in path that the router would send
+// to another operation, e.g. agentId=crews-status on GET /agents/{agentId}.
+func requireSameOperation(routes *http.ServeMux, op apiOperation, path string) error {
+	req, err := http.NewRequest(op.Method, path, nil)
+	if err != nil {
+		return err
+	}
+	if _, pattern := routes.Handler(req); pattern != op.Method+" "+op.Path {
+		return apiValidation("path parameters select a different API operation")
+	}
+	return nil
+}
 
 func apiRequestByID(id string, pairs []string) (apiOperation, string, error) {
 	catalog, err := requestCatalog()
@@ -135,12 +156,8 @@ func apiRequestByID(id string, pairs []string) (apiOperation, string, error) {
 	if err != nil {
 		return op, "", err
 	}
-	req, err := http.NewRequest(op.Method, path, nil)
-	if err != nil {
+	if err := requireSameOperation(catalog.routes, op, path); err != nil {
 		return op, "", err
-	}
-	if _, pattern := catalog.routes.Handler(req); pattern != op.Method+" "+op.Path {
-		return op, "", apiValidation("path parameters select a different API operation")
 	}
 	return op, path, nil
 }

@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -121,6 +122,23 @@ func (s *cliMCP) validateWriteTags() error {
 	return nil
 }
 
+// operationRoutes resolves paths against the whole document, not only the
+// served catalog: a hidden operation can still capture a concrete path. The
+// router is built once per document; cliMCP values are copied, so the cache
+// lives outside the struct.
+func (s *cliMCP) operationRoutes() (*http.ServeMux, error) {
+	build, _ := mcpOperationRoutes.LoadOrStore(s.doc, sync.OnceValues(func() (*http.ServeMux, error) {
+		ops, err := s.doc.operations("", "")
+		if err != nil {
+			return nil, err
+		}
+		return apiOperationRoutes(ops), nil
+	}))
+	return build.(func() (*http.ServeMux, error))()
+}
+
+var mcpOperationRoutes sync.Map // *apiDocument -> func() (*http.ServeMux, error)
+
 func (s *cliMCP) operation(id string) (apiOperation, error) {
 	for _, op := range s.operations {
 		if op.ID == id {
@@ -218,6 +236,13 @@ func (s *cliMCP) request(ctx context.Context, in mcpRequestInput) (any, error) {
 	}
 	path, err := apiOperationPath(op.Path, params)
 	if err != nil {
+		return nil, err
+	}
+	routes, err := s.operationRoutes()
+	if err != nil {
+		return nil, err
+	}
+	if err := requireSameOperation(routes, op, path); err != nil {
 		return nil, err
 	}
 	if len(in.Body) > apiInputLimit {

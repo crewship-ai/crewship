@@ -191,6 +191,11 @@ func TestCLIMCPGuardsAndErrors(t *testing.T) {
 			t.Errorf("accepted %+v", in)
 		}
 	}
+	// A path parameter that the router sends to another operation is refused,
+	// as `crewship api request` does (agentId=crews-status hits /agents/crews-status).
+	if _, err := s.request(context.Background(), mcpRequestInput{OperationID: mcpOpID(t, s, "GET", "/api/v1/agents/{agentId}"), PathParams: map[string]string{"agentId": "crews-status"}}); cli.ExitCodeFor(err) != cli.ExitValidation {
+		t.Errorf("colliding path parameter: %v", err)
+	}
 	if calls.Load() != 0 {
 		t.Fatal("invalid inputs reached server")
 	}
