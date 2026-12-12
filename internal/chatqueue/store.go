@@ -218,21 +218,19 @@ func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bo
 		}
 		if affected, _ := res.RowsAffected(); affected != 1 {
 			a, found, err := readAcceptance(ctx, tx, n.ChatID, n.UserID, n.ClientMessageID)
-			_ = tx.Rollback()
 			if err != nil {
 				return Item{}, false, err
 			}
 			if !found {
 				return Item{}, false, fmt.Errorf("accept queued send: record vanished")
 			}
-			return s.answerAccepted(ctx, a)
+			return answerAccepted(ctx, tx, a)
 		}
 	}
 	id, err := insertQueuedItem(ctx, tx, s.now(), n.ChatID, n.UserID, n.Content, string(rawAttachments), n.MaxTurns, n.Authority, n.ClientMessageID, n.MailboxAgentID)
 	if err != nil && n.ClientMessageID != "" && isUniqueViolation(err) {
 		// The id is still queued, but its acceptance expired: answer the item.
-		_ = tx.Rollback()
-		if it, found, ferr := s.byClientMessageID(ctx, n.ChatID, n.UserID, n.ClientMessageID); ferr != nil || found {
+		if it, found, ferr := byClientMessageID(ctx, tx, n.ChatID, n.UserID, n.ClientMessageID); ferr != nil || found {
 			return it, found, ferr
 		}
 	}
@@ -258,24 +256,23 @@ func (s *Store) EnqueueItem(ctx context.Context, n NewItem) (it Item, existed bo
 			return Item{}, false, ErrReservationLost
 		}
 	}
+	// A consumer can claim and save the item as soon as we commit.
+	it, err = getItem(ctx, tx, n.ChatID, id)
+	if err != nil {
+		return Item{}, false, err
+	}
 	if err := tx.Commit(); err != nil {
 		return Item{}, false, fmt.Errorf("enqueue chat message: %w", err)
 	}
-	it, err = s.Get(ctx, n.ChatID, id)
-	return it, false, err
+	return it, false, nil
 }
 
 // answerAccepted answers a send whose id is already recorded: the item, when
 // it still waits in the queue, or the record itself.
-func (s *Store) answerAccepted(ctx context.Context, a Acceptance) (Item, bool, error) {
-	if a.State == AcceptanceAccepted && a.QueuedItemID != "" && a.MessageID == "" {
-		it, err := s.Get(ctx, a.ChatID, a.QueuedItemID)
-		if err == nil {
-			return it, true, nil
-		}
-		if !errors.Is(err, ErrNotFound) {
-			return Item{}, false, err
-		}
+func answerAccepted(ctx context.Context, tx *sql.Tx, a Acceptance) (Item, bool, error) {
+	if a.State == AcceptanceAccepted && a.QueuePosition != nil && a.MessageID == "" {
+		it, err := getItem(ctx, tx, a.ChatID, a.QueuedItemID)
+		return it, err == nil, err
 	}
 	return Item{}, false, &AlreadyAcceptedError{Acceptance: a}
 }
@@ -288,12 +285,12 @@ func (s *Store) ByClientMessageID(ctx context.Context, chatID, userID, clientMes
 	if chatID == "" || userID == "" || clientMessageID == "" || len(clientMessageID) > MaxClientMessageIDBytes {
 		return Item{}, false, ErrInvalid
 	}
-	return s.byClientMessageID(ctx, chatID, userID, clientMessageID)
+	return byClientMessageID(ctx, s.db, chatID, userID, clientMessageID)
 }
 
 // byClientMessageID finds the chat's item carrying a sender's message id.
-func (s *Store) byClientMessageID(ctx context.Context, chatID, userID, clientMessageID string) (Item, bool, error) {
-	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND user_id = ? AND client_message_id = ?`, chatID, userID, clientMessageID))
+func byClientMessageID(ctx context.Context, q queryer, chatID, userID, clientMessageID string) (Item, bool, error) {
+	it, err := scanItem(q.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND user_id = ? AND client_message_id = ?`, chatID, userID, clientMessageID))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Item{}, false, nil
 	}
@@ -358,7 +355,11 @@ func scanItem(row interface{ Scan(...any) error }) (Item, error) {
 
 // Get returns one item of a chat.
 func (s *Store) Get(ctx context.Context, chatID, id string) (Item, error) {
-	it, err := scanItem(s.db.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND id = ?`, chatID, id))
+	return getItem(ctx, s.db, chatID, id)
+}
+
+func getItem(ctx context.Context, q queryer, chatID, id string) (Item, error) {
+	it, err := scanItem(q.QueryRowContext(ctx, `SELECT `+itemColumns+` FROM chat_queued_messages WHERE chat_id = ? AND id = ?`, chatID, id))
 	if errors.Is(err, sql.ErrNoRows) {
 		return Item{}, ErrNotFound
 	}

@@ -44,6 +44,9 @@ type Acceptance struct {
 	// QueuedItemID is the queue item the send was accepted as, if it was
 	// queued. The item may be gone since (saved, or removed by its author).
 	QueuedItemID string
+	// QueuePosition is nil when the item is absent. Zero and negative
+	// positions are valid when a message moves to the front.
+	QueuePosition *int
 	// MessageID is the saved human turn, once there is one.
 	MessageID string
 	CreatedAt time.Time
@@ -61,12 +64,18 @@ func (e *AlreadyAcceptedError) Error() string {
 // was released, or the server restarted). The send must not go on.
 var ErrReservationLost = errors.New("send reservation is no longer held")
 
-const acceptanceColumns = `chat_id, user_id, client_message_id, state, reservation, COALESCE(queued_item_id, ''), COALESCE(message_id, ''), created_at`
+// Read position in the same statement as message_id. DeleteSaved changes
+// both atomically, so a retry sees either the queue item or the saved turn.
+const acceptanceColumns = `chat_id, user_id, client_message_id, state, reservation, COALESCE(queued_item_id, ''), COALESCE(message_id, ''), created_at,
+	(SELECT q.position FROM chat_queued_messages q
+	 WHERE q.id = chat_send_acceptances.queued_item_id
+	   AND q.chat_id = chat_send_acceptances.chat_id
+	   AND q.user_id = chat_send_acceptances.user_id)`
 
 func scanAcceptance(row interface{ Scan(...any) error }) (Acceptance, error) {
 	var a Acceptance
 	var created string
-	if err := row.Scan(&a.ChatID, &a.UserID, &a.ClientMessageID, &a.State, &a.Reservation, &a.QueuedItemID, &a.MessageID, &created); err != nil {
+	if err := row.Scan(&a.ChatID, &a.UserID, &a.ClientMessageID, &a.State, &a.Reservation, &a.QueuedItemID, &a.MessageID, &created, &a.QueuePosition); err != nil {
 		return Acceptance{}, err
 	}
 	a.CreatedAt = parseTime(created)

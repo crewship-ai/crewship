@@ -342,7 +342,7 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 		if accepted.Acceptance.State != chatqueue.AcceptanceAccepted {
 			return nil, ws.ErrSendInProgress
 		}
-		return nil, b.alreadyAccepted(ctx, accepted.Acceptance)
+		return nil, alreadyAccepted(accepted.Acceptance)
 	}
 	if err != nil {
 		return nil, err

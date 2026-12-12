@@ -112,6 +112,64 @@ func (c *blockingContainer) calls() int {
 	return c.callCount
 }
 
+func TestSendDedupe_SaveBetweenReservationAndReply(t *testing.T) {
+	ctx := t.Context()
+	ctr := &countingFailContainer{}
+	b, store := newDedupeFixture(t).bridge(ctr)
+	n := chatqueue.NewItem{ChatID: "chat-d1", UserID: "user-1", ClientMessageID: "retry", Content: "once"}
+	item, _, err := store.EnqueueItem(ctx, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// Pause a duplicate after the store lookup, then let the original finish
+	// before the bridge constructs its reply.
+	token, existing, err := store.ReserveSend(ctx, n.ChatID, n.UserID, n.ClientMessageID)
+	if err != nil || token != "" || existing.State != chatqueue.AcceptanceAccepted {
+		t.Fatalf("duplicate reservation = %q, %+v, %v", token, existing, err)
+	}
+	if err := store.DeleteSaved(ctx, n.ChatID, item.ID, "saved-turn"); err != nil {
+		t.Fatal(err)
+	}
+	reply := alreadyAccepted(existing)
+	if reply.Status != ws.AcceptedStatusQueued || reply.Position != item.Position || reply.QueuedItemID != item.ID {
+		t.Errorf("reply for the queued snapshot = %+v", reply)
+	}
+	token, reply, err = b.ReserveSend(ctx, n.UserID, n.ChatID, n.ClientMessageID)
+	if err != nil || token != "" || reply == nil || reply.Status != ws.AcceptedStatusSaved || reply.MessageID != "saved-turn" || ctr.starts.Load() != 0 {
+		t.Fatalf("retry after save = %q, %+v, %v, starts=%d", token, reply, err, ctr.starts.Load())
+	}
+}
+
+func TestSendDedupe_OnlyAuthorRemovalAnswersRemoved(t *testing.T) {
+	ctx := t.Context()
+	b, store := newDedupeFixture(t).bridge(&countingFailContainer{})
+	n := chatqueue.NewItem{ChatID: "chat-d1", UserID: "user-1", ClientMessageID: "remove", Content: "once"}
+	item, _, err := store.EnqueueItem(ctx, n)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := store.Remove(ctx, n.ChatID, item.ID, "user-2"); !errors.Is(err, chatqueue.ErrNotAuthor) {
+		t.Fatalf("remove by another user = %v", err)
+	}
+	// Moving the first item to the front gives it position zero.
+	item, err = store.Promote(ctx, n.ChatID, item.ID, n.UserID)
+	if err != nil || item.Position != 0 {
+		t.Fatalf("promote = %+v, %v", item, err)
+	}
+	check := func(status string) {
+		t.Helper()
+		token, reply, err := b.ReserveSend(ctx, n.UserID, n.ChatID, n.ClientMessageID)
+		if err != nil || token != "" || reply == nil || reply.Status != status || reply.QueuedItemID != item.ID || reply.MessageID != "" || reply.Position != 0 {
+			t.Fatalf("want %s, got %q, %+v, %v", status, token, reply, err)
+		}
+	}
+	check(ws.AcceptedStatusQueued)
+	if err := store.Remove(ctx, n.ChatID, item.ID, n.UserID); err != nil {
+		t.Fatal(err)
+	}
+	check(ws.AcceptedStatusRemoved)
+}
+
 // A send that ran at once and completed: the resend answers its saved
 // message, whether it asks to be queued or not, and nothing runs again.
 func TestSendDedupe_DirectSendAfterCompletion(t *testing.T) {

@@ -60,7 +60,7 @@ func (b *Bridge) ReserveSend(ctx context.Context, userID, chatID, clientMessageI
 			return reservation, nil, nil
 		}
 		if existing.State == chatqueue.AcceptanceAccepted {
-			return "", b.alreadyAccepted(ctx, existing), nil
+			return "", alreadyAccepted(existing), nil
 		}
 		// Pending for another send of this process (or released between
 		// the insert and the read): wait for it to settle, then look again.
@@ -155,7 +155,7 @@ func (b *Bridge) reconcilePreparedDirectSend(ctx context.Context, send chatqueue
 }
 
 // alreadyAccepted is the duplicate answer for an accepted record.
-func (b *Bridge) alreadyAccepted(ctx context.Context, a chatqueue.Acceptance) *ws.MessageAlreadyAccepted {
+func alreadyAccepted(a chatqueue.Acceptance) *ws.MessageAlreadyAccepted {
 	d := &ws.MessageAlreadyAccepted{
 		ClientMessageID: a.ClientMessageID,
 		QueuedItemID:    a.QueuedItemID,
@@ -163,16 +163,10 @@ func (b *Bridge) alreadyAccepted(ctx context.Context, a chatqueue.Acceptance) *w
 		Status:          ws.AcceptedStatusSaved,
 	}
 	if a.MessageID == "" && a.QueuedItemID != "" {
-		it, err := b.queue.Get(ctx, a.ChatID, a.QueuedItemID)
-		switch {
-		case err == nil:
-			d.Status, d.Position = ws.AcceptedStatusQueued, it.Position
-		case errors.Is(err, chatqueue.ErrNotFound):
-			// Gone without a saved message: its author removed it.
+		if a.QueuePosition != nil {
+			d.Status, d.Position = ws.AcceptedStatusQueued, *a.QueuePosition
+		} else {
 			d.Status = ws.AcceptedStatusRemoved
-		default:
-			b.logger.Warn("cannot read the queued item of an accepted send", "chat_id", a.ChatID, "item_id", a.QueuedItemID, "error", err)
-			d.Status = ws.AcceptedStatusQueued
 		}
 	}
 	return d
