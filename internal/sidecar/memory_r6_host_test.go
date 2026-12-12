@@ -726,8 +726,20 @@ func TestMemoryOpProtectionIsPerTarget(t *testing.T) {
 	if !s.memoryOpUnconfirmed("shared-id") {
 		t.Fatal("a host 500 cleared the protection")
 	}
-	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusConflict}})
+	// Refusals of the retry say nothing about the first attempt.
+	for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusBadRequest} {
+		s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{relay: &hostMutationRelay{status: status}})
+		if !s.memoryOpUnconfirmed("shared-id") {
+			t.Fatalf("a %d refusal of the retry cleared the protection", status)
+		}
+	}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{ok: true})
 	if s.memoryOpUnconfirmed("shared-id") {
-		t.Fatal("a definitive 409 left the protection in place")
+		t.Fatal("the host's result for the operation left the protection in place")
+	}
+	// A refusal never starts a protection by itself.
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "fresh-id", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusForbidden}})
+	if s.memoryOpUnconfirmed("fresh-id") {
+		t.Fatal("a plain refusal marked a never-unknown operation")
 	}
 }

@@ -1424,23 +1424,37 @@ func (s *Server) newMemoryEngine(base string) (*memory.Engine, error) {
 
 // noteMemoryOpOutcome remembers an operation whose host outcome is unknown,
 // per target (scope, file) and operation ID, and forgets it only once the host
-// answers that same operation definitively: a result, or a 4xx refusal. A 5xx
-// from the host is not an answer — the first attempt may still be in its
-// ledger — so the protection stays.
+// returns a result for that same operation: that result comes from its ledger,
+// so it settles the first attempt too. A refusal of the retry (403 before the
+// ledger is read, a 409 precondition, a 5xx) says nothing about the first
+// attempt, so the protection stays.
 func (s *Server) noteMemoryOpOutcome(scope, file, operationID string, out hostMutationOutcome) {
 	if s == nil || operationID == "" {
 		return
 	}
 	key := memoryOpKey{scope: scope, file: file, id: operationID}
 	switch {
-	case out.unknown != "" || (out.relay != nil && out.relay.status >= http.StatusInternalServerError):
-		s.unconfirmedMemoryOps.Store(key, struct{}{})
-	case out.ok || out.relay != nil:
+	case out.ok:
 		s.unconfirmedMemoryOps.Delete(key)
+	case out.unknown != "" || (out.relay != nil && relayIsUnknown(out.relay)):
+		s.unconfirmedMemoryOps.Store(key, struct{}{})
 	}
 }
 
 type memoryOpKey struct{ scope, file, id string }
+
+// relayIsUnknown reports a host answer that itself says the outcome is unknown.
+func relayIsUnknown(relay *hostMutationRelay) bool {
+	if relay.status != http.StatusServiceUnavailable {
+		return false
+	}
+	var body struct {
+		Code      string `json:"code"`
+		ErrorCode string `json:"error_code"`
+	}
+	return json.Unmarshal(relay.body, &body) == nil &&
+		(body.Code == "memory_mutation_unknown" || body.ErrorCode == "memory_mutation_unknown")
+}
 
 // memoryOpUnconfirmed reports whether operationID was sent to the host earlier,
 // for any target, and its outcome is still unknown. Such a retry must not take
