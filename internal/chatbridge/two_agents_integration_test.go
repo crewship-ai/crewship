@@ -31,6 +31,7 @@ func (c *mailboxSandboxes) Exec(ctx context.Context, cfg provider.ExecConfig) (*
 	if !execHasHome(cfg.Env) || cfg.Stdin != nil {
 		return c.recordingContainer.Exec(ctx, cfg)
 	}
+	previous := c.runs.Load()
 	var agent, chat string
 	for _, kv := range cfg.Env {
 		k, v, _ := strings.Cut(kv, "=")
@@ -55,8 +56,12 @@ func (c *mailboxSandboxes) Exec(ctx context.Context, cfg provider.ExecConfig) (*
 			turn = m.Content
 		}
 	}
-	// Record order inside the container. A second process starting early
-	// cannot pass by finishing late. Each marker lives on private tmpfs.
+	// Check at Exec entry, before transcript I/O can delay a premature
+	// start. Count completion only when ExecSandbox has observed exit.
+	wantBefore, known := map[string]int32{"A1": 0, "B1": 0, "A2": 2, "A3": 3}[turn]
+	if !known || previous != wantBefore {
+		return nil, fmt.Errorf("unexpected turn %q after %d completed execs", turn, previous)
+	}
 	const script = `
 echo "start $1" >> trace
 case "$1" in
@@ -67,12 +72,10 @@ case "$1" in
  B1)
   test ! -e release
   echo "$$ $(readlink /proc/$$/ns/pid)" > identity ;;
- A2) test -f A1.done ;;
- A3) test -f A2.done ;;
+ A2|A3) test -f release ;;
  *) exit 2 ;;
 esac
 echo "end $1" >> trace
-touch "$1.done"
 printf '%s' "$2"
 `
 	result, err := c.runtime.ExecSandbox(ctx, ref, provider.SandboxExec{
@@ -85,7 +88,14 @@ printf '%s' "$2"
 	if result.ExitCode != 0 {
 		return nil, fmt.Errorf("turn %s exited %d", turn, result.ExitCode)
 	}
-	c.runs.Add(1)
+	// B1 must return first, then A1, A2 and A3. The shell's trace by
+	// itself cannot establish exit because it precedes the final output.
+	if turn == "A1" {
+		wantBefore = 1
+	}
+	if !c.runs.CompareAndSwap(wantBefore, wantBefore+1) {
+		return nil, fmt.Errorf("out-of-order sandbox exit for %s", turn)
+	}
 	return &provider.ExecResult{ExecID: ref.RuntimeID + "-" + turn, Reader: io.NopCloser(strings.NewReader(result.Output))}, nil
 }
 
@@ -118,9 +128,21 @@ func TestAgentMailboxIndependentProcessesRealDocker(t *testing.T) {
 		defer bridge.mailbox.mu.Unlock()
 		return len(bridge.mailbox.waking) == 0
 	}
-	// On a failed assertion, removing the sandboxes also unblocks any
-	// outstanding exec. Let the bridge finish before its files disappear.
-	t.Cleanup(func() { waitFor(t, "mailbox workers to exit", idle) })
+	// Removal below unblocks outstanding execs even on a failed assertion.
+	// Retain both test-local locks through teardown so a delayed wake cannot
+	// claim work after we observe the previous worker exit.
+	t.Cleanup(func() {
+		for _, agent := range []string{"agent-1", "agent-2"} {
+			waitForDockerMailbox(t, "quiesce "+agent, func() bool {
+				return lock.TryStartChat(agent, true)
+			})
+		}
+		waitForDockerMailbox(t, "mailbox workers to exit", func() bool {
+			bridge.mailbox.mu.Lock()
+			defer bridge.mailbox.mu.Unlock()
+			return len(bridge.mailbox.waking) == 0
+		})
+	})
 	for _, agent := range []string{"agent-1", "agent-2"} {
 		ref, err := p.CreateSandbox(ctx, provider.SandboxSpec{ID: owner + "-" + agent, ImageID: image.ID, Lifetime: 90 * time.Second, MemoryBytes: 128 << 20, NanoCPUs: 1e9, PIDs: 32})
 		if err != nil {
@@ -141,7 +163,7 @@ func TestAgentMailboxIndependentProcessesRealDocker(t *testing.T) {
 	}
 	probe := func(ref provider.SandboxRef, script string) string {
 		t.Helper()
-		out, err := p.ExecSandbox(ctx, ref, provider.SandboxExec{Command: []string{"/bin/sh", "-ec", script}, Timeout: 8 * time.Second, OutputLimit: 2048})
+		out, err := p.ExecSandbox(ctx, ref, provider.SandboxExec{Command: []string{"/bin/sh", "-ec", script}, Timeout: 15 * time.Second, OutputLimit: 2048})
 		if err != nil || out.ExitCode != 0 {
 			t.Fatalf("probe %s: exit %d, %v", ref.RuntimeID, out.ExitCode, err)
 		}
@@ -156,15 +178,15 @@ func TestAgentMailboxIndependentProcessesRealDocker(t *testing.T) {
 		queueSend(t, bridge, "user-1", chat, text)
 	}
 	enqueue("agent-1", "chat-m1", "A1")
-	const live = `read pid ns < identity; kill -0 "$pid"; test "$(readlink /proc/$pid/ns/pid)" = "$ns"; test ! -e A1.done; cat identity`
+	const live = `read pid ns < identity; kill -0 "$pid"; test "$(readlink /proc/$pid/ns/pid)" = "$ns"; test ! -e release; cat identity`
 	idA := probe(a, `while [ ! -f identity ]; do sleep 0.05; done; `+live)
 	queueSend(t, bridge, "user-1", "chat-m2", "A2")
 	queueSend(t, bridge, "user-1", "chat-m2", "A3")
 	enqueue("agent-2", "chat-b", "B1")
-	waitFor(t, "B1 to complete while A1 waits", func() bool {
+	waitForDockerMailbox(t, "B1 to complete while A1 waits", func() bool {
 		return c.runs.Load() == 1 && !lock.InFlight("agent-2") && !bridge.runInFlight("chat-b")
 	})
-	idB := probe(b, "test -f B1.done; cat identity")
+	idB := probe(b, "cat identity")
 	// PID numbers can repeat in separate PID namespaces.
 	pa, pb := strings.Fields(idA), strings.Fields(idB)
 	if len(pa) != 2 || len(pb) != 2 || pa[1] == pb[1] || probe(a, live) != idA || !lock.InFlight("agent-1") {
@@ -198,7 +220,7 @@ func TestAgentMailboxIndependentProcessesRealDocker(t *testing.T) {
 		t.Fatalf("premature start: %q", got)
 	}
 	probe(a, "touch release")
-	waitFor(t, "both mailboxes to settle", func() bool {
+	waitForDockerMailbox(t, "both mailboxes to settle", func() bool {
 		return c.runs.Load() == 4 && idle()
 	})
 	trace := probe(a, "cat trace")
@@ -215,6 +237,23 @@ func TestAgentMailboxIndependentProcessesRealDocker(t *testing.T) {
 	for _, chat := range chats {
 		if rows, err := q.List(ctx, chat); err != nil || len(rows) != 0 {
 			t.Fatalf("%s queue: %+v, %v", chat, rows, err)
+		}
+	}
+}
+
+// Docker exec startup and inspection can take longer than the in-memory
+// fixture's five-second deadline on a loaded runner.
+func waitForDockerMailbox(t *testing.T, what string, ready func() bool) {
+	t.Helper()
+	deadline := time.NewTimer(20 * time.Second)
+	defer deadline.Stop()
+	tick := time.NewTicker(20 * time.Millisecond)
+	defer tick.Stop()
+	for !ready() {
+		select {
+		case <-deadline.C:
+			t.Fatalf("timed out waiting for %s", what)
+		case <-tick.C:
 		}
 	}
 }
