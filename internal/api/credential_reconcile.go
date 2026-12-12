@@ -612,8 +612,24 @@ func dropRecordedItems(ctx context.Context, db *sql.DB, ids []string) error {
 	for i, id := range ids {
 		args[i] = id
 	}
-	_, err := db.ExecContext(dctx, `DELETE FROM credential_file_cleanups WHERE id IN (?`+strings.Repeat(", ?", len(ids)-1)+`)`, args...)
-	return err
+	in := `(?` + strings.Repeat(", ?", len(ids)-1) + `)`
+	res, err := db.ExecContext(dctx, `DELETE FROM credential_file_cleanups WHERE id IN `+in, args...)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err == nil && n == int64(len(ids)) {
+		return nil
+	}
+	// Fewer rows: another pass may have dropped some first. Only an item
+	// that is still queued means the drop did not take.
+	var left int
+	if err := db.QueryRowContext(dctx, `SELECT COUNT(*) FROM credential_file_cleanups WHERE id IN `+in, args...).Scan(&left); err != nil {
+		return err
+	}
+	if left > 0 {
+		return fmt.Errorf("%d finished removal items are still queued", left)
+	}
+	return nil
 }
 
 // runCredentialRemovals runs every removal recorded for credentialID, several

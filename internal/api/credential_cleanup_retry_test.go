@@ -1002,6 +1002,12 @@ func TestCredentialDelete_WithoutProviderRecordsTheRemoval(t *testing.T) {
 // Removing the files is not enough: until the queue drops the finished
 // items, the DELETE must not report the removal as done.
 func TestCredentialDelete_UnconfirmedQueueDropIsUnfinished(t *testing.T) {
+	for name, action := range map[string]string{"abort": "RAISE(ABORT, 'blocked')", "ignore": "RAISE(IGNORE)"} {
+		t.Run(name, func(t *testing.T) { testUnconfirmedQueueDrop(t, action) })
+	}
+}
+
+func testUnconfirmedQueueDrop(t *testing.T, action string) {
 	db := setupTestDB(t)
 	wsID, credID, userID := seedDeletableCred(t, db)
 	ctr := &fsCtr{mockContainerExec: &mockContainerExec{}, root: t.TempDir()}
@@ -1009,7 +1015,7 @@ func TestCredentialDelete_UnconfirmedQueueDropIsUnfinished(t *testing.T) {
 	h := NewCredentialHandler(db, newTestLogger())
 	h.SetContainer(ctr)
 	if _, err := db.Exec(`CREATE TRIGGER block_cleanup_drop BEFORE DELETE ON credential_file_cleanups
-		BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		BEGIN SELECT ` + action + `; END`); err != nil {
 		t.Fatal(err)
 	}
 
