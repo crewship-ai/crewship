@@ -525,3 +525,82 @@ func TestR6_DailyUnknownRetry(t *testing.T) {
 		})
 	}
 }
+
+func TestR6_HashOnlyReplaceUnknownRetry(t *testing.T) {
+	for _, transport := range []string{"MCP", "HTTP"} {
+		for _, failure := range []string{"lost response", "confirmation failed"} {
+			t.Run(transport+"/"+failure, func(t *testing.T) {
+				host := newR6Host(t)
+				host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+				token := r6RunToken(r6RunA)
+				seed, _ := newR6Sidecar(t, host.srv.URL)
+				if code, _ := httpWrite(t, seed, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "append",
+					Content: "before\n", OperationID: "seed"}); code != http.StatusCreated {
+					t.Fatalf("seed: %d", code)
+				}
+				url := host.srv.URL
+				if failure == "lost response" {
+					proxy := httptest.NewServer(&dropOnceProxy{target: url})
+					t.Cleanup(proxy.Close)
+					url = proxy.URL
+				} else if _, err := host.db.Exec(`CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+					WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`); err != nil {
+					t.Fatal(err)
+				}
+				s, _ := newR6Sidecar(t, url)
+				replace := func(opID string, revision int64) map[string]any {
+					removals := []memdiff.Removal{{StartLine: 1, LineCount: 1, OldSHA256: sha("before\n")}}
+					if transport == "HTTP" {
+						_, out := httpWrite(t, s, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "replace",
+							Content: "after\n", OperationID: opID, ExpectedSHA256: sha("before\n"), ExpectedRevision: revision, Removals: removals})
+						return out
+					}
+					args := map[string]any{"tier": "AGENT", "mode": "replace", "content": "after\n",
+						"operation_id": opID, "expected_sha256": sha("before\n"), "removals": removals}
+					if revision != 0 {
+						args["expected_revision"] = revision
+					}
+					res := mcpCall(t, s, token, "memory.write", args)
+					if !res.IsError {
+						return res.meta(t)
+					}
+					var out map[string]any
+					if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil {
+						t.Fatal(err)
+					}
+					out["code"] = res.errorCode(t)
+					return out
+				}
+
+				first := replace("replace-once", 0)
+				if first["code"] != "memory_mutation_unknown" || first["operation_id"] != "replace-once" {
+					t.Fatalf("first response: %v", first)
+				}
+				if failure == "confirmation failed" {
+					if _, err := host.db.Exec("DROP TRIGGER interrupt_confirmation"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The original hash no longer matches. Deriving a fresh revision
+				// would reject even the same operation before the ledger sees it.
+				if got := replace("replace-once", 0); got["code"] != "memory_conflict" {
+					t.Fatalf("hash-only retry: %v", got)
+				}
+				rev, _ := first["expected_revision"].(float64)
+				message, _ := first["message"].(string)
+				if rev != 1 || !strings.Contains(message, "expected_revision") || !strings.Contains(message, "expected_sha256") {
+					t.Fatalf("missing original precondition: %v", first)
+				}
+				if got := replace("replace-once", int64(rev)); got["idempotent"] != true || got["revision"] != float64(2) {
+					t.Fatalf("explicit retry: %v", got)
+				}
+				if got := replace("different", int64(rev)); got["code"] != "memory_conflict" {
+					t.Fatalf("stale CAS on a new operation: %v", got)
+				}
+				if n, _ := host.mutations(t, "replace-once"); n != 1 || host.hostFile(t, "AGENT.md") != "after\n" {
+					t.Fatalf("expected one replacement, got %d mutations", n)
+				}
+			})
+		}
+	}
+}
