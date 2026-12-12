@@ -965,3 +965,64 @@ func TestCredentialPolicyCleanupTransaction(t *testing.T) {
 		})
 	}
 }
+
+// A DELETE on an installation without a container provider still records
+// the removal, so the crew's next start with a provider removes the file.
+func TestCredentialDelete_WithoutProviderRecordsTheRemoval(t *testing.T) {
+	db := setupTestDB(t)
+	wsID, credID, userID := seedDeletableCred(t, db)
+	root := t.TempDir()
+	secret := filepath.Join(root, "secrets", "writer", "run-1", "GH_TOKEN")
+	if err := os.MkdirAll(filepath.Dir(secret), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(secret, []byte("old value"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	h := NewCredentialHandler(db, newTestLogger())
+
+	wantDeferred(t, deleteCredential(t, h, wsID, userID, credID), 1)
+	if pendingCleanups(t, db, credID) != 1 {
+		t.Fatal("a DELETE without a container provider recorded no removal")
+	}
+
+	ctr := &fsCtr{mockContainerExec: &mockContainerExec{}, root: root}
+	ctr.setRunning(true)
+	if err := CrewCredentialRemovalGate(db, ctr, newTestLogger())(t.Context(), "crew-rec", "started-container"); err != nil {
+		t.Fatalf("gate: %v", err)
+	}
+	if _, err := os.Stat(secret); !os.IsNotExist(err) {
+		t.Fatalf("the deleted credential is readable after the next start: %v", err)
+	}
+	if pendingCleanups(t, db, credID) != 0 {
+		t.Fatal("a finished removal was kept")
+	}
+}
+
+// Removing the files is not enough: until the queue drops the finished
+// items, the DELETE must not report the removal as done.
+func TestCredentialDelete_UnconfirmedQueueDropIsUnfinished(t *testing.T) {
+	db := setupTestDB(t)
+	wsID, credID, userID := seedDeletableCred(t, db)
+	ctr := &fsCtr{mockContainerExec: &mockContainerExec{}, root: t.TempDir()}
+	ctr.setRunning(true)
+	h := NewCredentialHandler(db, newTestLogger())
+	h.SetContainer(ctr)
+	if _, err := db.Exec(`CREATE TRIGGER block_cleanup_drop BEFORE DELETE ON credential_file_cleanups
+		BEGIN SELECT RAISE(ABORT, 'blocked'); END`); err != nil {
+		t.Fatal(err)
+	}
+
+	wantUnfinished(t, deleteCredential(t, h, wsID, userID, credID))
+	if pendingCleanups(t, db, credID) != 1 {
+		t.Fatal("the recorded removal must stay pending")
+	}
+
+	if _, err := db.Exec(`DROP TRIGGER block_cleanup_drop`); err != nil {
+		t.Fatal(err)
+	}
+	wantDeferred(t, deleteCredential(t, h, wsID, userID, credID), 0)
+	if pendingCleanups(t, db, credID) != 0 {
+		t.Fatal("the repeated DELETE did not confirm the removal")
+	}
+}

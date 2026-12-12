@@ -725,8 +725,11 @@ func processRecorded(ctx context.Context, db *sql.DB, logger *slog.Logger, ctr p
 		if outcome != removalDone {
 			return outcome, err
 		}
+		// The files are gone, but the queue still lists them. Until that
+		// is recorded the removal is not confirmed, so report it unfinished
+		// rather than done; running it again is harmless.
 		if derr := dropRecordedItems(ctx, db, batch.itemIDs()); derr != nil {
-			logger.Warn("credential removal: drop finished items", "credential_id", rec.credentialID, "crew_id", rec.crewID, "error", derr)
+			return removalUnfinished, fmt.Errorf("confirm finished removal: %w", derr)
 		}
 	}
 	return removalDone, nil

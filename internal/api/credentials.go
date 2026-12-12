@@ -610,12 +610,12 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 
 	// Which running containers hold its files, read before the links and fields
 	// that say so are erased below.
-	var files credentialFiles
-	if h.container != nil {
-		if files, err = listCredentialFiles(r.Context(), tx, credID, workspaceID); err != nil {
-			replyInternalError(w, h.logger, "delete credential: list files", err)
-			return
-		}
+	// Read even without a container provider: the removal is recorded either
+	// way, so a provider that comes back later still has it to run.
+	files, err := listCredentialFiles(r.Context(), tx, credID, workspaceID)
+	if err != nil {
+		replyInternalError(w, h.logger, "delete credential: list files", err)
+		return
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -686,11 +686,9 @@ func (h *CredentialHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	// Recorded in the delete's own transaction: the links the file list is
 	// read from are gone once it commits, and a failed or deferred removal
 	// must still be possible to run again.
-	if h.container != nil {
-		if err := recordCredentialRemovals(r.Context(), tx, h.container, workspaceID, files, nil); err != nil {
-			replyInternalError(w, h.logger, "delete credential: record removal", err)
-			return
-		}
+	if err := recordCredentialRemovals(r.Context(), tx, h.container, workspaceID, files, nil); err != nil {
+		replyInternalError(w, h.logger, "delete credential: record removal", err)
+		return
 	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "delete credential: commit", err)
@@ -726,24 +724,24 @@ const codeCredentialCleanupUnfinished = "credential_cleanup_unfinished"
 // finish; the credential is deleted and no run will be given it, but a copy
 // may still be readable until the same DELETE is sent again and succeeds.
 func (h *CredentialHandler) finishCredentialFileRemoval(w http.ResponseWriter, r *http.Request, credID string) {
+	// Without a container provider runCredentialRemovals reports every
+	// recorded removal as deferred to the crew's next start.
 	var report credentialRemovalReport
-	if h.container != nil {
-		err := afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) error {
-			var err error
-			report, err = runCredentialRemovals(rctx, h.db, h.logger, h.container, credID)
-			return err
+	err := afterInFlightDeliveries(r.Context(), credID, func(rctx context.Context) error {
+		var err error
+		report, err = runCredentialRemovals(rctx, h.db, h.logger, h.container, credID)
+		return err
+	})
+	if err != nil {
+		h.logger.Warn("delete credential: removal from running containers unfinished", "credential_id", credID, "error", err)
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error": "The credential is deleted, but removing it from running agents did not finish. " +
+				"Delete it again to retry.",
+			"code":          codeCredentialCleanupUnfinished,
+			"deleted":       true,
+			"files_removed": false,
 		})
-		if err != nil {
-			h.logger.Warn("delete credential: removal from running containers unfinished", "credential_id", credID, "error", err)
-			writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-				"error": "The credential is deleted, but removing it from running agents did not finish. " +
-					"Delete it again to retry.",
-				"code":          codeCredentialCleanupUnfinished,
-				"deleted":       true,
-				"files_removed": false,
-			})
-			return
-		}
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success": true, "deleted": true, "files_removed": true,
