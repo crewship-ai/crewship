@@ -162,9 +162,9 @@ func settleRecoveredMemoryIntents(ctx context.Context, rep *RecoverReport, db *s
 
 // recoveredOutputTail returns the path of the source file p relative to the
 // recovered output store, or empty when it cannot be told for sure. Memory
-// lives under crews/<crew>/agents/<slug>/.memory or crews/<crew>/shared/.memory,
-// so the relative path starts at that crews element and keeps the crew and
-// agent identity whole. It must name a regular file, or for a file not yet
+// lives under crews/<crew>/ (agents/<slug>/.memory, shared/.memory), so the
+// relative path starts at that crews element and keeps the crew identity and
+// everything below it whole. It must name a regular file, or for a file not yet
 // written its directory, in the recovered store; when more than one reading
 // of p does, it is ambiguous and none is used.
 func recoveredOutputTail(stagedOutput, p string) string {
@@ -173,8 +173,8 @@ func recoveredOutputTail(stagedOutput, p string) string {
 	}
 	parts := strings.Split(filepath.ToSlash(p), "/")
 	found := ""
-	for i := 1; i+3 < len(parts); i++ {
-		if parts[i] != "crews" || parts[i+1] == "" || (parts[i+2] != "agents" && parts[i+2] != "shared") {
+	for i := 1; i+2 < len(parts); i++ {
+		if parts[i] != "crews" || parts[i+1] == "" {
 			continue
 		}
 		rel := filepath.FromSlash(strings.Join(parts[i:], "/"))

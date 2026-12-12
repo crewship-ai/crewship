@@ -32,7 +32,7 @@ func TestRecoveredOutputTailKeepsTheCrewAndRefusesAmbiguity(t *testing.T) {
 	if got := recoveredOutputTail(staged, "/srv/crews/a/agents/crews/b/agents/s/.memory/AGENT.md"); got != "" {
 		t.Fatalf("ambiguous tail = %q, want none", got)
 	}
-	if got := recoveredOutputTail(staged, "/old/output/notes/AGENT.md"); got != "" {
+	if got := recoveredOutputTail(staged, "/old/output/notes/AGENT.md"); got != "" { // no crews element
 		t.Fatalf("non-memory path = %q, want none", got)
 	}
 }
