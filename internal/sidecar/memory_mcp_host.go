@@ -271,6 +271,12 @@ func (s *Server) mcpHostWrite(r *http.Request, runID, tool string, a mcpHostWrit
 			Content: []memoryMCPToolCallContent{{Type: "text", Text: string(out.relay.body)}},
 		}, true
 	case out.unknown != "":
+		if out.derivedRevision > 0 {
+			return mcpToolError(tool, "memory_mutation_unknown", retryHashReplace, map[string]any{
+				"operation_id": operationID, "expected_revision": out.derivedRevision,
+				"retryable": true, "sent": true, "reason": out.unknown,
+			}), true
+		}
 		return mcpToolError(tool, "memory_mutation_unknown",
 			"the write was sent to the host and its outcome is unknown; nothing was written locally. "+
 				"Retry with the SAME operation_id ("+operationID+") and the same content: the ledger answers a retry with the original result",

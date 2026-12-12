@@ -187,6 +187,8 @@ type MemoryWriteUnknown struct {
 	// OperationID below is the one to carry.
 	Retryable   bool   `json:"retryable"`
 	OperationID string `json:"operation_id"`
+	// A hash-only replace must repeat the revision the sidecar sent.
+	ExpectedRevision int64 `json:"expected_revision,omitempty"`
 	// Sent records that the mutation reached the wire. It is the whole
 	// distinction: a request that provably never left is a degrade, not this.
 	Sent    bool   `json:"sent"`
@@ -472,7 +474,7 @@ func (s *Server) handleMemoryWrite(w http.ResponseWriter, r *http.Request) {
 			// is a retry carrying the same operation id, which the host's
 			// ledger answers with the original result rather than a second
 			// append.
-			s.answerUnknownHostMutation(w, req, operationID, out.unknown)
+			s.answerUnknownHostMutation(w, req, operationID, out)
 			return
 		default:
 			degradeReason = out.degradeReason
@@ -693,26 +695,31 @@ func (s *Server) finishMemoryWrite(w http.ResponseWriter, r *http.Request, engin
 // No memory.updated journal entry is emitted and no reindex is triggered,
 // because neither is known to have anything behind it. The sidecar log carries
 // the reason for the operator; the agent gets a retryable answer.
-func (s *Server) answerUnknownHostMutation(w http.ResponseWriter, req MemoryWriteRequest, operationID, reason string) {
+func (s *Server) answerUnknownHostMutation(w http.ResponseWriter, req MemoryWriteRequest, operationID string, out hostMutationOutcome) {
 	if s != nil && s.logger != nil {
 		s.logger.Warn("memory write: host mutation outcome unknown",
 			"scope", req.Scope,
 			"file", req.File,
 			"operation_id", operationID,
-			"reason", reason)
+			"reason", out.unknown)
 	}
-	writeJSONResponse(w, http.StatusServiceUnavailable, MemoryWriteUnknown{
+	reply := MemoryWriteUnknown{
 		Error:       "memory mutation outcome unknown",
 		Code:        "memory_mutation_unknown",
 		Retryable:   true,
 		OperationID: operationID,
 		Sent:        true,
-		Reason:      reason,
+		Reason:      out.unknown,
 		Message: "the mutation was sent to the host and its outcome could not be determined; " +
 			"retry with this exact operation_id — the host's ledger answers a repeat with the " +
 			"original result. Nothing was written in-container: a transport failure after the " +
 			"request was sent is not evidence that the host did not accept it.",
-	})
+	}
+	if out.derivedRevision > 0 {
+		reply.ExpectedRevision = out.derivedRevision
+		reply.Message = retryHashReplace
+	}
+	writeJSONResponse(w, http.StatusServiceUnavailable, reply)
 }
 
 // memoryGuaranteedRequiredByRuntime reports whether this deployment demands the
@@ -1028,11 +1035,12 @@ type hostMutationSuccess struct {
 // how a transport error after a successful host commit turned into a second,
 // ledger-bypassing append.
 type hostMutationOutcome struct {
-	ok            bool
-	res           hostMutationSuccess
-	relay         *hostMutationRelay
-	unknown       string
-	degradeReason string
+	ok              bool
+	res             hostMutationSuccess
+	relay           *hostMutationRelay
+	unknown         string
+	derivedRevision int64
+	degradeReason   string
 }
 
 // hostCanonicalRead is the §8 read, host-side: the revision anchor plus the
@@ -1045,10 +1053,15 @@ type hostCanonicalRead struct {
 	Drift          bool   `json:"drift"`
 }
 
+// The ledger hashes both preconditions. Resolving the hash again after
+// publication can fail before the host gets to look up the operation ID.
+const retryHashReplace = "Retry with this expected_revision and the same operation_id. Keep the original expected_sha256, content and removals unchanged."
+
 // mutateOnHost performs the forward. It never falls back on its own: it
 // reports which of the three outcomes happened and the caller applies the
 // declared contract.
 func (s *Server) mutateOnHost(r *http.Request, req MemoryWriteRequest, op memory.MutateOp, operationID string) hostMutationOutcome {
+	var derivedRevision int64
 	expectedRevision := req.ExpectedRevision
 	if op == memory.OpReplace && expectedRevision <= 0 && !req.FirstWrite {
 		// The loop-closing read. The caller told us the hash it diffed
@@ -1083,6 +1096,7 @@ func (s *Server) mutateOnHost(r *http.Request, req MemoryWriteRequest, op memory
 				"the guaranteed profile cannot CAS a first replace — append once to establish revision 1"}
 		}
 		expectedRevision = canon.Revision
+		derivedRevision = canon.Revision
 	}
 
 	runID, generation := hostMutationFencing(req)
@@ -1115,7 +1129,7 @@ func (s *Server) mutateOnHost(r *http.Request, req MemoryWriteRequest, op memory
 		// timeout, a dropped response, a read failure) happened at or after
 		// the moment the bytes went out, and the host may well have written.
 		if memoryHostRequestReachedHost(err) {
-			return hostMutationOutcome{unknown: "the host mutation was sent and no answer came back: " + err.Error()}
+			return hostMutationOutcome{derivedRevision: derivedRevision, unknown: "the host mutation was sent and no answer came back: " + err.Error()}
 		}
 		return hostMutationOutcome{degradeReason: "the host mutation endpoint is unreachable, " +
 			"and the request was never sent: " + err.Error()}
@@ -1128,7 +1142,7 @@ func (s *Server) mutateOnHost(r *http.Request, req MemoryWriteRequest, op memory
 			// here would write the same content a second time — so this is
 			// the same unknown outcome as a dropped response, and it carries
 			// the same remedy: retry the identical operation id.
-			return hostMutationOutcome{unknown: "the host performed the mutation but its response " +
+			return hostMutationOutcome{derivedRevision: derivedRevision, unknown: "the host performed the mutation but its response " +
 				"could not be decoded: " + err.Error()}
 		}
 		return hostMutationOutcome{ok: true, res: ok}
@@ -1141,6 +1155,15 @@ func (s *Server) mutateOnHost(r *http.Request, req MemoryWriteRequest, op memory
 		return hostMutationOutcome{degradeReason: "this host does not serve " + memoryHostMutationPath +
 			" (older crewshipd), so the mutation ledger is out of reach"}
 	default:
+		// Add only the precondition this sidecar supplied on the POST.
+		if derivedRevision > 0 && resp.status == http.StatusServiceUnavailable {
+			var fields map[string]any
+			if json.Unmarshal(resp.body, &fields) == nil && fields["code"] == "memory_mutation_unknown" {
+				fields["expected_revision"] = derivedRevision
+				fields["message"] = retryHashReplace
+				resp.body, _ = json.Marshal(fields)
+			}
+		}
 		// Everything else — 400, 403, 409, 422, 5xx — is relayed. A conflict
 		// the host detected is the contract WORKING, and re-running it here
 		// under the legacy profile would perform exactly the lost update the
