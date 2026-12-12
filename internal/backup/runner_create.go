@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/servicelifecycle"
 )
 
@@ -619,7 +620,12 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 	// resulting manifest is never empty in those slots.
 	migrations := opts.SchemaMigrationVersions
 	if len(migrations) == 0 {
-		migrations = AppliedMigrationVersions(ctx, db)
+		// A failed read must never look like a legacy manifest or a
+		// complete prefix that would trigger spurious restore replays.
+		migrations, err = database.ReadAppliedMigrationVersions(ctx, db)
+		if err != nil {
+			return nil, fmt.Errorf("backup: read source migration ledger: %w", err)
+		}
 	}
 	contents := buildContents(target, level, captures)
 	contents.ChatRunAuditsOmitted = true

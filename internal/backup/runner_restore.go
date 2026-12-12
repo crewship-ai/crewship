@@ -1,7 +1,7 @@
 package backup
 
 // RestoreOptions / RestoreResult / RestoreBackup and the slug/ID
-// rewriting helpers plus replayRestoreBackfills. Split from runner.go
+// rewriting helpers plus replayVerifiedBackfills. Split from runner.go
 // so the restore-side flow (open bundle → verify checksum → decrypt
 // → extract payload → rewrite IDs → apply DB dump → replay schema
 // backfills → docker phase) is self-contained.
@@ -1614,12 +1614,14 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// existing rows register a RestoreBackfillFunc via migrate.go so
 	// the restored rows get the same treatment.
 	//
+	// Use the same verified ledger as the scoped SQL replays. A second
+	// read could fail after commit and silently omit hooks.
 	// Runs AFTER RestoreDumpTx commits — the rows we want to backfill
 	// must already be visible. A hook failure surfaces as
 	// ErrRestoreBackfillFailed; the admin must investigate because the
 	// main restore is already committed.
 	if extracted.DBDump != nil && !opts.DryRun && len(manifest.SchemaMigrationVersions) > 0 && !(stats.RowsSeen > 0 && stats.RowsInserted == 0) {
-		if err := replayRestoreBackfills(ctx, db, manifest.SchemaMigrationVersions, opts.Logger); err != nil {
+		if err := replayVerifiedBackfills(ctx, db, targetApplied, manifest.SchemaMigrationVersions, opts.Logger); err != nil {
 			return nil, err
 		}
 	}
@@ -1883,7 +1885,7 @@ func rewriteCrewSlug(dump *DBDump, crewID, newSlug string) {
 	}
 }
 
-// replayRestoreBackfills walks the migrations the TARGET has applied
+// replayVerifiedBackfills walks the migrations the TARGET has applied
 // but the BUNDLE did not, and invokes any registered backfill hook so
 // columns added post-backup get sensible values on the restored rows.
 // Each hook runs in its own transaction so one failure does not strand
@@ -1895,8 +1897,7 @@ func rewriteCrewSlug(dump *DBDump, crewID, newSlug string) {
 // same rows; a non-idempotent hook compounds on each retry. See the
 // type comment in internal/database/migrate.go for the full contract
 // and idiomatic recipes.
-func replayRestoreBackfills(ctx context.Context, db *sql.DB, bundleVersions []int, logger func(string)) error {
-	applied := AppliedMigrationVersions(ctx, db)
+func replayVerifiedBackfills(ctx context.Context, db *sql.DB, applied, bundleVersions []int, logger func(string)) error {
 	if len(applied) == 0 {
 		return nil
 	}
