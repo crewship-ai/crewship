@@ -1,0 +1,1 @@
+- **Nightly builds now include CADCraft and FigCraft.** They also update WordCraft and keep the same GridCraft package. All four packages come from the signed v0.1.0-rc.5 release.

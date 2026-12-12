@@ -392,6 +392,9 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	}
 	cmd := []string{"/usr/local/bin/crewship-sidecar", "--crew-file-read", fence, relative}
 	if fence == containerOutputRoot {
+		// Retained runtimes can have an older sidecar. Require the protocol
+		// that protects run directories before serving bytes from /output.
+		cmd[1] = "--crew-file-read-v2"
 		cmd = append(cmd, api.ProtectedAgentConfigRelPaths()...)
 	}
 

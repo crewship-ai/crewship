@@ -241,6 +241,47 @@ func TestProviderLogin_Create_AnthropicSetupToken(t *testing.T) {
 	}
 }
 
+func TestProviderLogin_AnthropicModeMismatch(t *testing.T) {
+	t.Parallel()
+	h, db := newCredHandler(t)
+	userID := seedTestUser(t, db)
+	wsID := seedTestWorkspace(t, db, userID)
+	body := map[string]any{
+		"name": "synthetic", "type": "PROVIDER_LOGIN", "provider": "ANTHROPIC",
+		"mode": "api_key", "value": "sk-ant-oat01-original",
+	}
+	code, out := plCreate(t, h, userID, wsID, body)
+	msg, _ := out["error"].(string)
+	if code != http.StatusBadRequest || !strings.Contains(msg, "subscription") || strings.Contains(msg, "sk-ant-oat01-original") {
+		t.Fatalf("unexpected create response: %d %q", code, msg)
+	}
+	var count int
+	if err := db.QueryRow(`SELECT COUNT(*) FROM credentials WHERE workspace_id = ? AND name = ?`, wsID, body["name"]).Scan(&count); err != nil || count != 0 {
+		t.Fatalf("after rejected create: count=%d err=%v", count, err)
+	}
+
+	body["mode"] = "subscription"
+	code, out = plCreate(t, h, userID, wsID, body)
+	if code != http.StatusCreated {
+		t.Fatalf("create subscription: %d", code)
+	}
+	id := out["id"].(string)
+	req := plRequest(t, "PATCH", "/api/v1/credentials/"+id, `{"mode":"api_key","value":"sk-ant-oat01-replacement"}`, userID, wsID, "OWNER")
+	req.SetPathValue("credentialId", id)
+	rr := httptest.NewRecorder()
+	h.Update(rr, req)
+	if rr.Code != http.StatusBadRequest || !strings.Contains(rr.Body.String(), "subscription") || strings.Contains(rr.Body.String(), "sk-ant-oat01-replacement") {
+		t.Fatalf("unexpected update response: %d %s", rr.Code, rr.Body.String())
+	}
+	if got := plDecryptColumn(t, db, `SELECT encrypted_value FROM credentials WHERE id = ?`, id); got != body["value"] {
+		t.Fatal("rejected update changed the stored token")
+	}
+	var mode string
+	if err := db.QueryRow(`SELECT value FROM credential_fields WHERE credential_id = ? AND key = 'mode'`, id).Scan(&mode); err != nil || mode != "subscription" {
+		t.Fatalf("after rejected update: mode=%q err=%v", mode, err)
+	}
+}
+
 func TestProviderLogin_Create_Validation(t *testing.T) {
 	t.Parallel()
 	h, db := newCredHandler(t)
