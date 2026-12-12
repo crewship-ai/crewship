@@ -454,7 +454,7 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		h.replyMutateError(w, r, target, res, err)
+		h.replyMutationFailure(w, r, target, res, req.OperationID, err)
 		return
 	}
 	if res.Rejection != nil {
@@ -695,6 +695,11 @@ func (h *MemoryMutationHandler) resolveTargetPaths(w http.ResponseWriter, t memo
 // failure is a 403. Everything else is a 500 with the detail in the log, not in
 // the body.
 func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.Request, t memoryMutationTarget, res memory.MutateResult, err error) {
+	h.replyMutationFailure(w, r, t, res, "", err)
+}
+
+// Only the sidecar route supplies an operation ID for an identical retry.
+func (h *MemoryMutationHandler) replyMutationFailure(w http.ResponseWriter, r *http.Request, t memoryMutationTarget, res memory.MutateResult, operationID string, err error) {
 	if code, ok := memoryMutationConflictCode(err); ok {
 		writeJSON(w, http.StatusConflict, MemoryMutationConflict{
 			Error:           code,
@@ -719,7 +724,7 @@ func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.
 	// This route records an intent before publication and returns immediately
 	// after confirmation. A failed write may already have renamed the file.
 	// Only the original operation ID can safely resolve an ambiguous append.
-	if res.MutationID != "" {
+	if operationID != "" && res.MutationID != "" {
 		if h.logger != nil {
 			phase := "publication"
 			if res.ContentSHA256 != "" {
@@ -736,7 +741,15 @@ func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.
 				"mutation_id", res.MutationID, "phase", phase, "reason", reason,
 				"audit_path", t.auditPath, "agent_id", t.agentID)
 		}
-		replyError(w, http.StatusInternalServerError, "memory mutation unconfirmed. Retry only with the same operation_id")
+		// Both the MCP bridge and the HTTP sidecar relay this body verbatim.
+		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+			"error":        "memory mutation outcome unknown",
+			"code":         "memory_mutation_unknown",
+			"operation_id": operationID,
+			"retryable":    true,
+			"sent":         true,
+			"message":      "Retry only with the same operation_id and identical request.",
+		})
 		return
 	}
 	if h.logger != nil {

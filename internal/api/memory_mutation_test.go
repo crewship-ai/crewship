@@ -765,7 +765,9 @@ func TestInternalMemoryMutation_UnconfirmedAppend(t *testing.T) {
 		WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'private failure detail'); END`)
 	body := memMutBody(nil)
 	status, out, raw := f.post(f.crewToken(), memMutSlug, body)
-	if status != http.StatusInternalServerError || out["error"] != "memory mutation unconfirmed. Retry only with the same operation_id" || strings.Contains(raw, "private failure detail") {
+	if status != http.StatusServiceUnavailable || out["code"] != "memory_mutation_unknown" ||
+		out["operation_id"] != body["operation_id"] || out["retryable"] != true || out["sent"] != true ||
+		strings.Contains(raw, "private failure detail") {
 		t.Fatalf("confirmation failure: %d %s", status, raw)
 	}
 	if got := f.onDisk("AGENT.md"); got != "one\n" {
@@ -787,7 +789,7 @@ func TestInternalMemoryMutation_CanceledPublicationDiagnostic(t *testing.T) {
 	h := &MemoryMutationHandler{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
 	w := httptest.NewRecorder()
 	r := httptest.NewRequest(http.MethodPost, "/", nil)
-	h.replyMutateError(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: "mm_test"},
+	h.replyMutationFailure(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: "mm_test"}, "op-1",
 		fmt.Errorf("private provider detail: %w", context.Canceled))
 	var event map[string]any
 	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
@@ -796,7 +798,7 @@ func TestInternalMemoryMutation_CanceledPublicationDiagnostic(t *testing.T) {
 	if event["phase"] != "publication" || event["reason"] != "canceled" || event["mutation_id"] != "mm_test" {
 		t.Fatalf("diagnostic: %v", event)
 	}
-	if w.Code != http.StatusInternalServerError || strings.Contains(logs.String()+w.Body.String(), "private provider detail") {
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(logs.String()+w.Body.String(), "private provider detail") {
 		t.Fatalf("unexpected failure: %d %s %s", w.Code, logs.String(), w.Body.String())
 	}
 }
