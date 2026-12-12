@@ -161,8 +161,14 @@ func TestNetworkContinuationSchedulerRecoversTornRequest(t *testing.T) {
 				if got.chat != chat || got.err != nil {
 					t.Fatalf("unexpected start: %+v", got)
 				}
-				if _, ok, err := work.NewStore(h.db).HostChatAttempt(ctx, got.run); err != nil || !ok {
+				ledger := work.NewStore(h.db)
+				if _, ok, err := ledger.HostChatAttempt(ctx, got.run); err != nil || !ok {
 					t.Fatalf("durable admission for %s: %t %v", chat, ok, err)
+				}
+				// The fixture stops before agent execution, so finish the admitted
+				// attempt before the next chat competes for the same agent.
+				if err := ledger.FinishHostChat(ctx, got.run, work.HostChatResult{Status: "CANCELLED"}); err != nil {
+					t.Fatal(err)
 				}
 			}
 			assertStart(healthy.ChatID)
