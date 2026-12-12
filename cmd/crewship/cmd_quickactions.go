@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -157,6 +159,8 @@ var todayCmd = &cobra.Command{
 	},
 }
 
+const nowRunLimit = 20
+
 // nowCmd: live state — running missions, idle agents, pending
 // approvals. The "live status board" screen.
 var nowCmd = &cobra.Command{
@@ -212,7 +216,7 @@ var nowCmd = &cobra.Command{
 		)
 		const fanout = 3
 		wg.Add(fanout + 1)
-		go fetchData("/api/v1/runs?status=RUNNING&limit=20", &runningRuns, "runs", false)
+		go fetchData(fmt.Sprintf("/api/v1/runs?status=RUNNING&limit=%d", nowRunLimit), &runningRuns, "runs", false)
 		go fetchData("/api/v1/agents", &agents, "agents", false)
 		go fetchData("/api/v1/approvals?status=pending", &approvals, "approvals", true)
 		go func() {
@@ -311,22 +315,11 @@ func renderNow(runs, agents, approvals []map[string]any, capacity runtimeCapacit
 	now := time.Now().UTC().Format("15:04:05 UTC")
 	fmt.Printf("%sNow%s  %s\n\n", cli.Bold, cli.Reset, now)
 
-	fmt.Printf("%sRunning missions/runs:%s %d\n", cli.Bold, cli.Reset, len(runs))
-	for _, r := range runs {
-		fmt.Printf("  %s • agent=%s  started=%s\n", str(r["id"]), str(r["agent_slug"]), str(r["started_at"]))
-	}
-	idle, busy := 0, 0
-	for _, a := range agents {
-		if s := str(a["status"]); s == "running" || s == "RUNNING" || s == "busy" {
-			busy++
-		} else {
-			idle++
-		}
-	}
-	fmt.Printf("\n%sAgents:%s %d idle, %d busy\n", cli.Bold, cli.Reset, idle, busy)
+	printNowRuns(runs)
+	printNowAgents(agents)
 	fmt.Printf("\n%sPending approvals:%s %d\n", cli.Bold, cli.Reset, len(approvals))
 	for _, a := range approvals {
-		fmt.Printf("  %s • %s: %s\n", str(a["id"]), str(a["kind"]), str(a["reason"]))
+		fmt.Printf("  %s • %s: %s\n", nowField(a["id"]), nowField(a["kind"]), nowField(a["reason"]))
 	}
 
 	// Held-for-capacity goes LAST and loud when non-empty: it is the one
@@ -335,15 +328,89 @@ func renderNow(runs, agents, approvals []map[string]any, capacity runtimeCapacit
 	if held := capacityHeldLines(capacity); len(held) > 0 {
 		fmt.Printf("\n%sHeld for capacity:%s %d\n", cli.Bold, cli.Reset, len(held))
 		for _, l := range held {
-			fmt.Printf("  %s%s%s\n", cli.Yellow, l, cli.Reset)
+			fmt.Printf("  %s%s%s\n", cli.Yellow, nowField(l), cli.Reset)
 		}
 		fmt.Printf("  %s(these runs are queued, not hung — `crewship capacity` for the thresholds)%s\n", cli.Dim, cli.Reset)
 	}
 
 	for _, e := range errs {
-		fmt.Fprintf(os.Stderr, "%s[partial]%s %s\n", cli.Dim, cli.Reset, e)
+		fmt.Fprintf(os.Stderr, "%s[partial]%s %s\n", cli.Dim, cli.Reset, nowField(e))
 	}
 	return nil
+}
+
+// Keep each server-provided field on one terminal line.
+func nowField(value any) string {
+	return strings.Join(strings.Fields(sanitizeTerminal(str(value))), " ")
+}
+
+func printNowRuns(runs []map[string]any) {
+	if len(runs) >= nowRunLimit {
+		fmt.Printf("Run counts cover the first %d results only.\n", nowRunLimit)
+	}
+	// The journal keeps a routine RUNNING while it waits. Use the store's
+	// status when present, preserving the original page for structured output.
+	var running, waiting, otherRoutines []string
+	for _, r := range runs {
+		id, started := nowField(r["id"]), nowField(r["started_at"])
+		if str(r["kind"]) != "pipeline" {
+			running = append(running, fmt.Sprintf("%s • agent=%s  started=%s", id, nowField(r["agent_slug"]), started))
+			continue
+		}
+		slug := nowField(r["pipeline_slug"])
+		if slug == "" {
+			slug = "unknown"
+		}
+		line := fmt.Sprintf("%s • routine=%s  started=%s", id, slug, started)
+		switch status := strings.ToLower(str(r["pipeline_status"])); status {
+		case "running":
+			running = append(running, line)
+		case "waiting":
+			waiting = append(waiting, line)
+		default:
+			if status == "" {
+				status = "unknown"
+			}
+			otherRoutines = append(otherRoutines, line+"  status="+nowField(status))
+		}
+	}
+	printRuns := func(label string, lines []string) {
+		fmt.Printf("%s%s:%s %d\n", cli.Bold, label, cli.Reset, len(lines))
+		for _, line := range lines {
+			fmt.Printf("  %s\n", line)
+		}
+	}
+	printRuns("Running missions/runs", running)
+	if len(waiting) > 0 {
+		printRuns("Waiting routines", waiting)
+	}
+	if len(otherRoutines) > 0 {
+		printRuns("Other routines", otherRoutines)
+	}
+}
+
+func printNowAgents(agents []map[string]any) {
+	var idle, busy int
+	other := make(map[string]int)
+	for _, a := range agents {
+		switch status := strings.ToLower(str(a["status"])); status {
+		case "idle":
+			idle++
+		case "running", "busy":
+			busy++
+		default:
+			label := nowField(strings.ReplaceAll(status, "_", " "))
+			if label == "" {
+				label = "unknown"
+			}
+			other[label]++
+		}
+	}
+	fmt.Printf("\n%sAgents:%s %d idle, %d busy", cli.Bold, cli.Reset, idle, busy)
+	for _, label := range slices.Sorted(maps.Keys(other)) {
+		fmt.Printf(", %d %s", other[label], label)
+	}
+	fmt.Println()
 }
 
 // fetchRows GETs a list endpoint and returns its rows whatever envelope
