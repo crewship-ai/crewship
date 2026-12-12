@@ -496,9 +496,13 @@ func TestR6_MCPMemoryRefusalJournal(t *testing.T) {
 			got := host.refusals(t)
 			var p map[string]any
 			if tc.route == "host" {
-				if res.errorCode(t) != "memory_write_rejected" || !strings.Contains(res.Content[0].Text, "4001 bytes") ||
-					!strings.Contains(res.Content[0].Text, "4000-byte limit") || strings.Contains(res.Content[0].Text, "private-id") || strings.Contains(res.Content[0].Text, tc.content) {
-					t.Fatal("the MCP error must relay the host's byte counts without the operation ID or content")
+				// Host policy decisions are relayed as the original 422 envelope.
+				var refusal MemoryWriteRejection
+				if len(res.Content) != 1 || json.Unmarshal([]byte(res.Content[0].Text), &refusal) != nil ||
+					!refusal.Rejected || refusal.Kind != "cap" || !strings.Contains(refusal.Message, "4001 bytes") ||
+					!strings.Contains(refusal.Message, "4000-byte limit") || !strings.Contains(refusal.Message, "memory.read") ||
+					strings.Contains(res.Content[0].Text, "private-id") || strings.Contains(res.Content[0].Text, tc.content) {
+					t.Fatal("the MCP error must relay the host's cap guidance without the operation ID or content")
 				}
 				if len(got) != 1 || warnings.Len() != 0 {
 					t.Fatalf("got %d journal events, sidecar warnings: %d bytes", len(got), warnings.Len())

@@ -775,7 +775,11 @@ func TestInternalMemoryMutation_AgentCapOneReplacement(t *testing.T) {
 		t.Fatal("wrong capacity detail")
 	}
 	message, _ := rejected["message"].(string)
-	for _, want := range []string{"not saved", "4007 bytes", "4000-byte limit", "memory.read", "duplicate entries", "without losing any facts", "one memory.write", "mode=replace", "full result including the new fact", "expected_revision", "removals", "new operation_id", "stop and tell the user"} {
+	for _, want := range []string{
+		"not saved", "4007 bytes", "4000-byte limit", "memory.read", "duplicate entries",
+		"without losing any facts", "one memory.write", "mode=replace", "full result including the new fact",
+		"expected_revision", "removals", "new operation_id", "stop and tell the user",
+	} {
 		if !strings.Contains(message, want) {
 			t.Errorf("missing guidance %q", want)
 		}
