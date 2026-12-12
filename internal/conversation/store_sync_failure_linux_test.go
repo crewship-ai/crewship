@@ -10,6 +10,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"golang.org/x/sys/unix"
 )
 
 func TestFailedAppendReportsSyncAndKeepsDescriptor(t *testing.T) {
@@ -109,6 +111,37 @@ func TestAppendTailFailurePreservesEarlierWrites(t *testing.T) {
 	}
 }
 
+func TestFailedNormalSyncBlocksAppendUntilBarrierSucceeds(t *testing.T) {
+	for _, action := range []string{"sync", "flush"} {
+		t.Run(action, func(t *testing.T) {
+			store := NewStore(t.TempDir(), slog.Default())
+			defer store.Close()
+			path := filepath.Join(store.basePath, "fixture")
+			if err := os.WriteFile(path, []byte("{}\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			// O_PATH allows stat on this regular, nonempty inode but rejects fsync.
+			fd, err := unix.Open(path, unix.O_PATH|unix.O_CLOEXEC, 0)
+			if err != nil {
+				t.Fatal(err)
+			}
+			f := os.NewFile(uintptr(fd), path)
+			store.files["session"] = f
+			if action == "flush" {
+				store.Flush()
+			} else if err := store.SyncSession(t.Context(), "session"); !errors.Is(err, unix.EBADF) {
+				t.Fatalf("sync failure: %v", err)
+			}
+			if !store.pendingClose["session"] || store.files["session"] != f {
+				t.Fatal("original descriptor is not pending retry")
+			}
+			if err := store.appendJSONL("session", []byte("{}\n")); !errors.Is(err, unix.EBADF) || !strings.Contains(err.Error(), "sync") {
+				t.Fatalf("append bypassed failed sync: %v", err)
+			}
+		})
+	}
+}
+
 func TestPendingCloseRetriesOriginalInodeBeforeUsingCurrentPath(t *testing.T) {
 	for _, action := range []string{"append", "sync", "flush", "restore"} {
 		t.Run(action, func(t *testing.T) {
@@ -127,7 +160,7 @@ func TestPendingCloseRetriesOriginalInodeBeforeUsingCurrentPath(t *testing.T) {
 			if err := os.Rename(path, path+".old"); err != nil {
 				t.Fatal(err)
 			}
-			prior, err := os.ReadFile(path+".old")
+			prior, err := os.ReadFile(path + ".old")
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -154,7 +187,7 @@ func TestPendingCloseRetriesOriginalInodeBeforeUsingCurrentPath(t *testing.T) {
 			if _, err := old.Stat(); !errors.Is(err, os.ErrClosed) || store.pendingClose[id] {
 				t.Fatalf("original descriptor still pending: %v", err)
 			}
-			if got, err := os.ReadFile(path+".old"); err != nil || !bytes.Equal(got, prior) {
+			if got, err := os.ReadFile(path + ".old"); err != nil || !bytes.Equal(got, prior) {
 				t.Fatalf("retired transcript changed: %v", err)
 			}
 			if action == "append" {

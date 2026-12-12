@@ -371,7 +371,12 @@ func (s *Store) SyncSession(ctx context.Context, sessionID string) error {
 		if err != nil {
 			return fmt.Errorf("open existing conversation session: %w", err)
 		}
-		defer f.Close()
+		defer func() {
+			// A failed sync transfers ownership to the retry barrier.
+			if s.files[sessionID] != f {
+				_ = f.Close()
+			}
+		}()
 	}
 	info, err := f.Stat()
 	if err != nil {
@@ -380,10 +385,7 @@ func (s *Store) SyncSession(ctx context.Context, sessionID string) error {
 	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return fmt.Errorf("conversation session has no appended message")
 	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync conversation session: %w", err)
-	}
-	return nil
+	return s.syncSessionFile(sessionID, f)
 }
 
 // appendJSONL serializes file handles only. Never hold this mutex while
@@ -691,7 +693,7 @@ func (s *Store) Flush() {
 		if s.pendingClose[id] {
 			err = s.syncAndCloseSession(id)
 		} else {
-			err = f.Sync()
+			err = s.syncSessionFile(id, f)
 		}
 		if err != nil {
 			s.logger.Error("cannot sync conversation transcript", "session_id", id, "error", err)
@@ -716,16 +718,24 @@ func (s *Store) Close() {
 	}
 }
 
-// syncAndCloseSession runs under mu. If sync fails, a later barrier can
+// syncSessionFile runs under mu. If sync fails, a later barrier can
 // retry on the same inode, even if the pathname subsequently changes.
-func (s *Store) syncAndCloseSession(id string) error {
-	f := s.files[id]
+func (s *Store) syncSessionFile(id string, f *os.File) error {
 	if err := f.Sync(); err != nil {
 		if s.pendingClose == nil {
 			s.pendingClose = make(map[string]bool)
 		}
 		s.pendingClose[id] = true
+		s.files[id] = f
 		return fmt.Errorf("sync conversation transcript: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) syncAndCloseSession(id string) error {
+	f := s.files[id]
+	if err := s.syncSessionFile(id, f); err != nil {
+		return err
 	}
 	delete(s.pendingClose, id)
 	delete(s.files, id)
