@@ -182,6 +182,9 @@ func Split(provider, mode, value string) (Login, error) {
 		return l, nil
 	}
 	if mode == ModeAPIKey {
+		if p == "ANTHROPIC" && inferMode(p, v) == ModeSubscription {
+			return Login{}, errors.New("Anthropic login: use mode subscription for a Claude setup-token, or omit mode")
+		}
 		l.AccessToken = v
 		return l, nil
 	}

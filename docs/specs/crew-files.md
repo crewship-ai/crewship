@@ -39,7 +39,7 @@ with `lib/crew-files/paths.ts`, one function per shape;
 | Agent home, Crew shared | write, subject to the caller's role | the agent writes as UID 1001 |
 | Chat attachments | the chat's audience (`internal/api/chat_attachment_paths.go`) | — |
 | Run records | read only, never written or deleted | the run writes them |
-| Generated agent configuration (eight files, `protectedAgentConfigRelPaths`) | never read, never written | the orchestrator writes them |
+| Generated agent configuration (eight names at the agent root or directly under `runs/<run-id>/`, see `authz.IsProtectedConfig`) | never read, never written | the orchestrator writes them |
 
 The file routes refuse, with 403:
 

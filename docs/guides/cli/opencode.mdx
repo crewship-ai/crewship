@@ -75,7 +75,7 @@ opencode run --standalone --format json --model <provider/model> -- <user messag
 
 ## MCP
 
-Configured at `/output/<slug>/opencode.json`:
+Configured at `/output/<slug>/runs/<run-id>/opencode.json`:
 
 ```json
 {
@@ -136,7 +136,7 @@ Note `type` IS the part type at top level — NOT a nested `message.part.updated
 
 **Bare model rejected** — use `provider/model` form (`anthropic/claude-sonnet-4-6` not `claude-sonnet-4-6`).
 
-**MCP server uses literal `${VAR}` token** — Cursor/Claude `${VAR}` syntax incompatible; ensure Crewship's writer translated to `{env:VAR}`. Check by `cat /output/<slug>/opencode.json`.
+**MCP server uses literal `${VAR}` token** — Cursor/Claude `${VAR}` syntax incompatible; ensure Crewship's writer translated to `{env:VAR}`. Check by `cat /output/<slug>/runs/<run-id>/opencode.json`.
 
 ## OpenCode Go and Zen
 

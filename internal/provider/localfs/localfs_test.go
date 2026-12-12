@@ -194,6 +194,52 @@ func TestReadGuardedRefusesAGuardedFileUnderAnyName(t *testing.T) {
 	}
 }
 
+func TestReadGuardedRefusesHistoricRunConfigAndAliases(t *testing.T) {
+	p := tempProvider(t)
+	ctx := t.Context()
+	const config = "crew1/agent/runs/run-fixture/.mcp.json"
+	const ordinary = "crew1/agent/runs/run-fixture/docs/.mcp.json"
+	for _, name := range []string{config, ordinary} {
+		if err := p.Write(ctx, name, bytes.NewReader([]byte("synthetic fixture"))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Link(filepath.Join(p.basePath, config), filepath.Join(p.basePath, "crew1/alias.json")); err != nil {
+		t.Fatal(err)
+	}
+	for _, name := range []string{config, "crew1/alias.json"} {
+		r, err := p.ReadGuarded(ctx, name, guardedTestNames)
+		if r != nil {
+			r.Close()
+		}
+		if !errors.Is(err, ErrGuardedFile) {
+			t.Fatalf("%s: got %v, want guarded error", name, err)
+		}
+	}
+	r, err := p.ReadGuarded(ctx, ordinary, guardedTestNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r.Close()
+}
+
+func TestReadGuardedCancellationDoesNotServeBytes(t *testing.T) {
+	p := tempProvider(t)
+	ctx, cancel := context.WithCancel(t.Context())
+	const file = "crew1/agent/report.txt"
+	if err := p.Write(ctx, file, bytes.NewReader([]byte("ordinary fixture"))); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	r, err := p.ReadGuarded(ctx, file, guardedTestNames)
+	if r != nil {
+		r.Close()
+	}
+	if !errors.Is(err, context.Canceled) {
+		t.Fatalf("got %v, want cancelled scan", err)
+	}
+}
+
 func TestReadGuardedServesAnOrdinaryFileThroughALink(t *testing.T) {
 	p := tempProvider(t)
 	ctx := context.Background()
@@ -228,5 +274,45 @@ func TestReadGuardedRefusesALinkOutOfTheCrew(t *testing.T) {
 	if r, err := p.ReadGuarded(ctx, "crew1/agent/out.txt", guardedTestNames); err == nil {
 		r.Close()
 		t.Fatal("a link into another crew must be refused")
+	}
+}
+
+func TestReadGuardedHistoricalConfigParentIsFile(t *testing.T) {
+	p := tempProvider(t)
+	ctx := t.Context()
+	const report = "crew1/agent/report.md"
+	for _, name := range []string{report, "crew1/agent/runs/prior/.codex"} {
+		if err := p.Write(ctx, name, bytes.NewBufferString("ordinary")); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := p.ReadGuarded(ctx, report, guardedTestNames)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	data, err := io.ReadAll(r)
+	if err != nil || string(data) != "ordinary" {
+		t.Fatalf("report: %q, %v", data, err)
+	}
+}
+
+func TestReadGuardedUnresolvedConfigFailsClosed(t *testing.T) {
+	p := tempProvider(t)
+	ctx := t.Context()
+	const report = "crew1/agent/runs/prior/report.md"
+	if err := p.Write(ctx, report, bytes.NewBufferString("ordinary")); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(".codex", filepath.Join(p.basePath, "crew1/agent/runs/prior/.codex")); err != nil {
+		t.Fatal(err)
+	}
+	r, err := p.ReadGuarded(ctx, report, guardedTestNames)
+	if r != nil {
+		r.Close()
+		t.Fatal("reader returned after failed config lookup")
+	}
+	if err == nil {
+		t.Fatal("missing config lookup error")
 	}
 }

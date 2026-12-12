@@ -62,7 +62,11 @@ func TestHandleFileDownload_RefusesProtectedAgentConfig_AnySlug(t *testing.T) {
 	const crewID = "crew-2142"
 
 	for _, slug := range []string{"riley", "some-other-agent-nobody-named-in-this-test"} {
-		for _, rel := range protectedConfigRelPaths {
+		paths := append([]string(nil), protectedConfigRelPaths...)
+		for _, name := range protectedConfigRelPaths {
+			paths = append(paths, "runs/run-a/"+name)
+		}
+		for _, rel := range paths {
 			t.Run(slug+"/"+rel, func(t *testing.T) {
 				seedCrewOutputFile(t, dir, crewID, slug, rel, "SECRET-MCP-CREDENTIAL")
 
@@ -89,6 +93,7 @@ func TestHandleFileDownload_StillServesOrdinaryAgentFiles(t *testing.T) {
 	cases := []struct {
 		name, rel, content string
 	}{
+		{"nested run document", "runs/run-a/docs/opencode.json", "ordinary document"},
 		{"ordinary output file", "report.md", "the actual deliverable"},
 		{"nested file that merely CONTAINS a protected name", "docs/.mcp.json/notes.md", "not the real thing"},
 		{"skills directory, not the config file", ".codex/skills/reviewer/SKILL.md", "a skill, not a secret"},

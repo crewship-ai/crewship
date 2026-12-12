@@ -206,6 +206,9 @@ func TestClassify(t *testing.T) {
 		{"c1/alex/Attachments/chat1/a/x.png", Place{Kind: ChatAttachments, Agent: "alex", Chat: "chat1"}},
 		{"c1/alex/runs", Place{Kind: Runs, Agent: "alex", Root: true}},
 		{"c1/alex/RUNS/msg_1/out.txt", Place{Kind: Runs, Agent: "alex", Run: "msg_1"}},
+		{"c1/alex/runs/r1/.factory/mcp.json", Place{Kind: Protected, Agent: "alex"}},
+		{"c1/alex/RUNS/r1/opencode.json", Place{Kind: Protected, Agent: "alex"}},
+		{"c1/alex/runs/r1/docs/opencode.json", Place{Kind: Runs, Agent: "alex", Run: "r1"}},
 		{"c1/alex/.mcp.json", Place{Kind: Protected, Agent: "alex"}},
 		{"c1/alex/.codex/auth.json", Place{Kind: Protected, Agent: "alex"}},
 		{"c1/alex/.codex/skills/x.md", Place{Kind: AgentHome, Agent: "alex"}},
@@ -245,7 +248,9 @@ func TestEnclosesGuardedAndLandsInGuarded(t *testing.T) {
 		c + "/../x":                            true,  // outside
 		c + "/alex/attachments/chat1":          false, // one chat's audience
 		c + "/alex/attachments/chat1/a1/f.pdf": false,
-		c + "/alex/runs/r1":                    false, // one run's audience
+		c + "/alex/runs/r1":                    true, // the run can contain generated files
+		c + "/alex/runs/r1/.factory":           true,
+		c + "/alex/runs/r1/docs":               false,
 		c + "/alex/reports":                    false,
 		c + "/alex/.codex-notes":               false,
 		"crews/" + c + "/shared/brief":         false,
@@ -257,6 +262,8 @@ func TestEnclosesGuardedAndLandsInGuarded(t *testing.T) {
 	}
 	for key, want := range map[string]bool{
 		c + "/alex/.codex":                true,
+		c + "/alex/runs/r1/.factory":      true,
+		c + "/alex/runs/r1/docs":          false,
 		c + "/alex/.codex/x.txt":          true,
 		c + "/alex/.Gemini/sub/x":         true,
 		c + "/alex/.cursor/y":             true,
