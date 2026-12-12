@@ -134,9 +134,12 @@ func settleRecoveredMemoryIntents(ctx context.Context, rep *RecoverReport, db *s
 	now := tsformat.Format(time.Now())
 	for _, it := range pending {
 		if rel, err := filepath.Rel(finalOutput, it.path); err == nil && filepath.IsLocal(rel) {
-			continue // already under the recovered storage root
-		}
-		if rel := recoveredOutputTail(stagedOutput, it.path); rel != "" {
+			if recoveredMemoryTarget(stagedOutput, rel) {
+				continue // already under the recovered storage root
+			}
+			// Same root, but the bundle has neither the file nor its
+			// directory: boot recovery would refuse to start on it.
+		} else if rel := recoveredOutputTail(stagedOutput, it.path); rel != "" {
 			if _, err := db.ExecContext(ctx, `UPDATE memory_mutations SET canonical_path = ? WHERE id = ?`, filepath.Join(finalOutput, rel), it.id); err != nil {
 				return fmt.Errorf("backup: rebase pending memory mutation: %w", err)
 			}
@@ -152,30 +155,48 @@ func settleRecoveredMemoryIntents(ctx context.Context, rep *RecoverReport, db *s
 		rep.RuntimeReset = append(rep.RuntimeReset, fmt.Sprintf("pending memory writes moved to the recovered storage root (%d)", rebased))
 	}
 	if conflicted > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d unfinished memory write(s) from the source name a file outside the recovered storage root; they are recorded as conflicted, the file is left as the bundle had it, and the next write of each such memory file reports a conflict until it is imported", conflicted))
+		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d unfinished memory write(s) from the source name a file that cannot be placed in the recovered storage root for certain; they are recorded as conflicted, the file is left as the bundle had it, and the next write of each such memory file reports a conflict until it is imported", conflicted))
 	}
 	return nil
 }
 
-// recoveredOutputTail returns the longest tail (two or more path elements) of
-// the absolute source path p that names a regular file, or for a missing file
-// a directory holding it, under the recovered output store. Empty when none.
+// recoveredOutputTail returns the path of the source file p relative to the
+// recovered output store, or empty when it cannot be told for sure. Memory
+// lives under crews/<crew>/agents/<slug>/.memory or crews/<crew>/shared/.memory,
+// so the relative path starts at that crews element and keeps the crew and
+// agent identity whole. It must name a regular file, or for a file not yet
+// written its directory, in the recovered store; when more than one reading
+// of p does, it is ambiguous and none is used.
 func recoveredOutputTail(stagedOutput, p string) string {
 	if !filepath.IsAbs(p) || filepath.Clean(p) != p {
 		return ""
 	}
 	parts := strings.Split(filepath.ToSlash(p), "/")
-	for i := 1; i+2 <= len(parts); i++ {
-		rel := filepath.FromSlash(strings.Join(parts[i:], "/"))
-		if !filepath.IsLocal(rel) {
+	found := ""
+	for i := 1; i+3 < len(parts); i++ {
+		if parts[i] != "crews" || parts[i+1] == "" || (parts[i+2] != "agents" && parts[i+2] != "shared") {
 			continue
 		}
-		if info, err := os.Lstat(filepath.Join(stagedOutput, rel)); err == nil && info.Mode().IsRegular() {
-			return rel
+		rel := filepath.FromSlash(strings.Join(parts[i:], "/"))
+		if !filepath.IsLocal(rel) || !recoveredMemoryTarget(stagedOutput, rel) {
+			continue
 		}
-		if info, err := os.Lstat(filepath.Join(stagedOutput, filepath.Dir(rel))); err == nil && info.IsDir() && i+3 <= len(parts) {
-			return rel
+		if found != "" {
+			return ""
 		}
+		found = rel
 	}
-	return ""
+	return found
+}
+
+// recoveredMemoryTarget reports whether rel names a regular file, or a missing
+// file in an existing directory, in the recovered output store.
+func recoveredMemoryTarget(stagedOutput, rel string) bool {
+	if info, err := os.Lstat(filepath.Join(stagedOutput, rel)); err == nil {
+		return info.Mode().IsRegular()
+	} else if !os.IsNotExist(err) {
+		return false
+	}
+	info, err := os.Lstat(filepath.Join(stagedOutput, filepath.Dir(rel)))
+	return err == nil && info.IsDir()
 }
