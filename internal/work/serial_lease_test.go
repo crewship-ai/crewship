@@ -4,6 +4,7 @@ import (
 	"errors"
 	"log/slog"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -133,6 +134,7 @@ func exerciseSerialLease(t *testing.T, first, phase string) {
 	}
 	launch(a, old, phase)
 	clock.Advance(LeaseDuration + time.Second)
+	blocked() // Expiry alone is not proof of process exit.
 	// The recovery clock is sampled inside its immediate transaction. Keep
 	// that writer until the competing client has reached its admission gate.
 	locked, goAhead := make(chan struct{}), make(chan struct{})
@@ -153,19 +155,49 @@ func exerciseSerialLease(t *testing.T, first, phase string) {
 		err error
 	}
 	competing := make(chan admission, 1)
-	ready := make(chan struct{})
-	go func() { close(ready); c, err := other(b); competing <- admission{c, err} }()
-	<-ready
+	go func() {
+		c, err := other(b)
+		competing <- admission{c, err}
+	}()
+	// Client b has no other users. Observe its connection checkout, not just
+	// goroutine startup. The deadline only guards against a stalled test.
+	deadline := time.Now().Add(5 * time.Second)
+	for b.db.Stats().InUse == 0 {
+		select {
+		case early := <-competing:
+			close(goAhead)
+			<-done
+			t.Fatalf("admission returned before recovery released the writer: %+v", early)
+		default:
+		}
+		if time.Now().After(deadline) {
+			close(goAhead)
+			<-done
+			t.Fatal("second client never acquired a connection")
+		}
+		runtime.Gosched()
+	}
 	close(goAhead)
 	result, second := <-done, <-competing
 	if result.err != nil {
 		t.Fatal(result.err)
+	}
+	startControl := func() *Claimed {
+		t.Helper()
+		control := accept(t, a, a.db, backgroundReq("other"))
+		independent, err := b.Claim(ctx, ClaimOptions{LeaseOwner: "control", WorkID: control.WorkID})
+		if err != nil {
+			t.Fatal(err)
+		}
+		launch(b, independent, "confirmed")
+		return independent
 	}
 	if phase == "planned" {
 		if !slices.Equal(result.out.Requeued, []string{old.Item.ID}) || len(result.out.Reconciliation) != 0 || second.err != nil {
 			t.Fatalf("planned recovery %+v admission %v", result, second.err)
 		}
 		launch(b, second.c, "confirmed")
+		independent := startControl()
 		if _, err := claim(a); !errors.Is(err, ErrNoWork) {
 			t.Fatalf("reclaim during chat: %v", err)
 		}
@@ -189,7 +221,7 @@ func exerciseSerialLease(t *testing.T, first, phase string) {
 			t.Fatalf("stale start: %v", err)
 		}
 		launch(a, winner.c, "confirmed")
-		if !slices.Equal(rt.effects, []string{"start " + chat.RunID, "stop " + chat.RunID, "start " + winner.c.RunID}) {
+		if !slices.Equal(rt.effects, []string{"start " + chat.RunID, "start " + independent.RunID, "stop " + chat.RunID, "start " + winner.c.RunID}) {
 			t.Fatal(rt.effects)
 		}
 	} else {
@@ -209,12 +241,7 @@ func exerciseSerialLease(t *testing.T, first, phase string) {
 			t.Fatalf("wrong generation %v", err)
 		}
 		blocked()
-		control := accept(t, a, a.db, backgroundReq("other"))
-		independent, err := b.Claim(ctx, ClaimOptions{LeaseOwner: "control", WorkID: control.WorkID})
-		if err != nil {
-			t.Fatal(err)
-		}
-		launch(b, independent, "confirmed")
+		independent := startControl()
 		blocked()
 		want := []string{"start " + independent.RunID}
 		if phase == "starting" {
@@ -235,11 +262,11 @@ func exerciseSerialLease(t *testing.T, first, phase string) {
 			t.Fatal(err)
 		}
 		launch(b, next, "confirmed")
-		if !slices.Equal(rt.effects, append(want, "start "+next.RunID)) || rt.peak["other"] != 1 {
+		if !slices.Equal(rt.effects, append(want, "start "+next.RunID)) {
 			t.Fatal(rt.effects)
 		}
 	}
-	if rt.peak[chat.AgentID] != 1 {
+	if rt.peak[chat.AgentID] != 1 || rt.peak["other"] != 1 {
 		t.Fatalf("peak %v effects %v", rt.peak, rt.effects)
 	}
 }
