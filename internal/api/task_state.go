@@ -308,12 +308,16 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	if h.missionEngine != nil {
 		if err := h.missionEngine.StartMission(context.Background(), missionID); err != nil {
 			h.logger.Error("resume: mission engine start failed, rolling back", "error", err, "mission_id", missionID)
-			// Restore FAILED, but only over the IN_PROGRESS this handler
-			// committed, never over a newer state.
-			if _, rbErr := h.db.ExecContext(context.Background(),
-				`UPDATE missions SET status = 'FAILED', updated_at = ? WHERE id = ? AND status = 'IN_PROGRESS'`,
-				now, missionID); rbErr != nil {
-				h.logger.Error("resume: rollback mission status after engine failure", "error", rbErr)
+			// Restore FAILED and the reset tasks' prior states, but only over
+			// what this handler committed, never over a newer state. Without
+			// the task half a FAILED mission is left with no FAILED task and
+			// every later Resume is refused.
+			priorStatus := make(map[string]string, len(tasks))
+			for _, t := range tasks {
+				priorStatus[t.ID] = t.Status
+			}
+			if rbErr := h.rollbackResume(missionID, now, resetStatusMap, priorStatus); rbErr != nil {
+				h.logger.Error("resume: rollback after engine failure", "error", rbErr, "mission_id", missionID)
 			}
 			writeProblem(w, r, http.StatusInternalServerError, "Failed to start mission engine")
 			return
@@ -470,4 +474,34 @@ func (h *MissionHandler) Clone(w http.ResponseWriter, r *http.Request) {
 		map[string]interface{}{"id": newMissionID, "crew_id": crewID, "status": "PLANNING"})
 
 	writeJSON(w, http.StatusCreated, map[string]string{"id": newMissionID, "status": "PLANNING"})
+}
+
+// rollbackResume undoes a committed Resume whose engine start failed. The
+// mission returns to FAILED only from the IN_PROGRESS Resume set, and each
+// task returns to its prior status only while it still holds the status
+// Resume gave it.
+func (h *MissionHandler) rollbackResume(missionID, now string, resetStatus, priorStatus map[string]string) error {
+	ctx := context.Background()
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE missions SET status = 'FAILED', updated_at = ? WHERE id = ? AND status = 'IN_PROGRESS'`,
+		now, missionID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	for id, reset := range resetStatus {
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE mission_tasks SET status = ?, updated_at = ? WHERE id = ? AND mission_id = ? AND status = ?`,
+			priorStatus[id], now, id, missionID, reset); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

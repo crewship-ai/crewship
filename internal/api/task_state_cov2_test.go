@@ -63,8 +63,6 @@ func TestTS2_Resume_EngineStartFails_RollsBackToFailed(t *testing.T) {
 	if _, err := db.Exec(`ALTER TABLE crews RENAME TO crews_hidden_ts2`); err != nil {
 		t.Fatalf("rename crews: %v", err)
 	}
-	t.Cleanup(func() { _, _ = db.Exec(`ALTER TABLE crews_hidden_ts2 RENAME TO crews`) })
-
 	req, rr := covTSReq(t, "POST", userID, wsID, crewID, missionID, "OWNER")
 	h.Resume(rr, req)
 
@@ -76,6 +74,23 @@ func TestTS2_Resume_EngineStartFails_RollsBackToFailed(t *testing.T) {
 	}
 	if got := covTSMissionStatus(t, db, missionID); got != "FAILED" {
 		t.Errorf("mission status = %q, want FAILED after engine rollback", got)
+	}
+	var taskStatus string
+	if err := db.QueryRow(`SELECT status FROM mission_tasks WHERE id = 'ts2-start'`).Scan(&taskStatus); err != nil || taskStatus != "FAILED" {
+		t.Fatalf("task status = %q (%v), want FAILED after engine rollback", taskStatus, err)
+	}
+
+	// Once the engine can start again, a second Resume must succeed.
+	if _, err := db.Exec(`ALTER TABLE crews_hidden_ts2 RENAME TO crews`); err != nil {
+		t.Fatalf("restore crews: %v", err)
+	}
+	req, rr = covTSReq(t, "POST", userID, wsID, crewID, missionID, "OWNER")
+	h.Resume(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("second resume status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	if got := covTSMissionStatus(t, db, missionID); got != "IN_PROGRESS" {
+		t.Errorf("mission status = %q, want IN_PROGRESS after second resume", got)
 	}
 }
 
