@@ -58,10 +58,13 @@ describe("V5Turn", () => {
   it("keeps memory outcomes on their own steps after reload, without exposing tool output or failing the reply", () => {
     const [turn] = messagesToTurns([{ id: "saved", role: "assistant", content: "Updated.", timestamp: at, parts: [
       { type: "tool_call", tool_name: "mcp__crewship-memory__memory_write", tool_id: "a", content: "" },
-      { type: "tool_call", tool_name: "memory.append_daily", tool_id: "b", content: "" },
-      { type: "tool_result", tool_id: "b", metadata: { is_error: true }, content: '{"code":"memory_mutation_unknown","reason":"private error"}' },
+      { type: "tool_call", tool_name: "crewship-memory.memory.append_daily", tool_id: "b", content: "",
+        metadata: { transport: "mcp", mcp_server: "crewship-memory", mcp_tool: "memory.append_daily" } },
+      { type: "tool_result", tool_id: "b", metadata: { transport: "mcp", tool_use_id: "b" }, content: JSON.stringify({
+        isError: true, structured_content: null, content: [{ type: "text", text: '{"code":"memory_mutation_unknown","reason":"private error"}' }],
+      }) },
       { type: "tool_result", tool_id: "a", metadata: { is_error: true }, content: '{"rejected":true,"kind":"cap","detail":{"current_entries":"private entries"}}' },
-      { type: "tool_call", tool_name: "memory.write", tool_id: "retry", content: "" },
+      { type: "tool_call", tool_name: "crewship-memory.memory.append_daily", tool_id: "retry", content: "" },
       { type: "tool_result", tool_id: "retry", content: "private output" },
       { type: "text", content: "Updated." },
     ] }])

@@ -54,18 +54,26 @@ describe("V6 end-of-reply line, history path", () => {
 })
 
 describe("V6 end-of-reply line, live path", () => {
-  it("matches the live memory result by tool_use_id before the turn ends", () => {
+  it.each(["Claude", "Codex"])("matches the live %s memory result by tool_use_id before the turn ends", (adapter) => {
     const hook = renderHook(() => useChat({ sessionId: "s", wsUrl: "ws://test", getToken: async () => null }))
     act(() => hook.result.current.loadHistory([]))
-    const name = "mcp__crewship-memory__memory_write"
+    const name = adapter === "Codex" ? "crewship-memory.memory.write" : "mcp__crewship-memory__memory_write"
+    const cap = '{"rejected":true,"kind":"cap","message":"private"}'
     const frame = (seq: number, type: string, content: string, metadata: Record<string, unknown>) =>
       act(() => socket.message({ type: "chat_event", channel: "session:s", seq, payload: { type, content, metadata: { run_id: "run-1", ...metadata } } }))
-    frame(1, "tool_call", name, { tool_name: name, tool_id: "call" })
-    frame(2, "tool_result", '{"rejected":true,"kind":"cap","message":"private"}', { tool_use_id: "call", is_error: true })
+    const call = { tool_name: name, tool_id: "call" }
+    if (adapter === "Codex") {
+      frame(1, "tool_call", name, { ...call, transport: "mcp", mcp_server: "crewship-memory", mcp_tool: "memory.write" })
+      const content = [{ type: "text", text: cap }]
+      frame(2, "tool_result", JSON.stringify({ content, structured_content: null, isError: true }), { tool_use_id: "call", transport: "mcp" })
+    } else {
+      frame(1, "tool_call", name, call)
+      frame(2, "tool_result", cap, { tool_use_id: "call", is_error: true })
+    }
     const live = hook.result.current.turns.at(-1)!
     expect(live.isStreaming).toBe(true)
     const [row] = activityRows(live)
-    expect(row.label).toBe("This write exceeded the memory limit")
+    expect(row).toMatchObject({ label: "This write exceeded the memory limit", state: "failed" })
     expect(row.detail).toBeUndefined()
   })
 

@@ -6,7 +6,7 @@ import { getModelLabel } from "@/lib/cli-adapters"
 import { formatCost } from "@/lib/utils/format"
 import { visibleAgentText } from "@/lib/chat-text"
 import { groupTurnParts, type ToolNode } from "../../turn-grouping"
-import { toolNameOf, toolOutcomeOf, toolResultJSON } from "../cards/tool-part"
+import { singleToolErrorJSON, toolNameOf, toolOutcomeOf } from "../cards/tool-part"
 
 /**
  * Pure reads of one assistant turn for the v5 thread. Nothing here renders;
@@ -35,24 +35,32 @@ function thinkingRow(part: TurnPart): ActivityRow {
 }
 
 // Keep the server identity. A different MCP server can export the same tool.
-const memoryWriteName = /^(?:memory\.(?:write|append_daily)|(?:mcp__crewship-memory__|crewship-memory[._])memory[._](?:write|append_daily))$/
+const memoryWriteName = /^(?:memory\.|(?:mcp__crewship-memory__|crewship-memory[._])memory[._])(write|append_daily)$/
 
 function memoryWriteRow({ call, result }: ToolNode, state: ActivityState): ActivityRow | undefined {
-  if (!memoryWriteName.test(toolNameOf(call))) return undefined
+  const match = memoryWriteName.exec(toolNameOf(call))
+  if (!match) return undefined
 
   // A refusal can contain current_entries. Never use the raw result as detail.
   const row: ActivityRow = { id: call.id, kind: "tool", label: stepPhrase({ call }, state === "running" ? "doing" : "done"), state }
-  if (state !== "failed" || call.activity?.truncated) return row
+  // Codex sends the MCP envelope without metadata.is_error, which makes
+  // toolState default to succeeded even for an error (parser_codex.go).
+  const implicitSuccess = state === "succeeded" && !call.activity && result && result.metadata?.is_error === undefined
+  if (call.activity?.truncated || (state !== "failed" && !implicitSuccess)) return row
+  const tool = `memory.${match[1]}`
+  if (call.metadata?.mcp_server !== undefined && call.metadata.mcp_server !== "crewship-memory") return row
+  if (call.metadata?.mcp_tool !== undefined && call.metadata.mcp_tool !== tool) return row
   // Legacy grouping also pairs adjacent parts without IDs. Only attribute a
   // decision to an identified call, or to the activity carrying its own output.
   if (result && (!toolIdOf(call) || toolIdOf(call) !== toolIdOf(result))) return row
-  const body = toolResultJSON(toolOutcomeOf(call, result))
-  if (!body || (body.code !== undefined && body.error_code !== undefined && body.code !== body.error_code)) return row
+  const body = singleToolErrorJSON(toolOutcomeOf(call, result))
+  if (!body || (body.tool !== undefined && body.tool !== tool)) return row
+  if (body.code !== undefined && body.error_code !== undefined && body.code !== body.error_code) return row
   const code = body.error_code ?? body.code
   if (body.rejected === true && body.kind === "cap" && code === undefined) {
-    return { ...row, label: "This write exceeded the memory limit" }
+    return { ...row, label: "This write exceeded the memory limit", state: "failed" }
   }
-  if (code === "memory_mutation_unknown" && body.rejected !== true) {
+  if (code === "memory_mutation_unknown" && body.rejected === undefined && body.kind === undefined) {
     return { ...row, label: "This write is unconfirmed", state: "unknown" }
   }
   return row

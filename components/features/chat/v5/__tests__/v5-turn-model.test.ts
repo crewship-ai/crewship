@@ -27,10 +27,14 @@ describe("v5 turn model", () => {
     expect(row("memory.write", cap).label).toBe("This write exceeded the memory limit")
     expect(row("crewship-memory_memory_append_daily", JSON.stringify({ content: [{ type: "text", text: unknown }] })))
       .toMatchObject({ label: "This write is unconfirmed", state: "unknown" })
+    const block = { type: "text", text: cap }
     for (const other of [
       row("mcp__other__memory_write", cap), row("memory.read", unknown),
       row("memory.write", "Not saved: memory full"), row("memory.write", '{"kind":"cap"}'),
       row("memory.write", '{"rejected":true,"kind":"scrubber"}'),
+      row("memory.write", JSON.stringify({ content: [block, { type: "text", text: unknown }] })),
+      row("memory.write", JSON.stringify({ isError: false, content: [block] })),
+      row("memory.write", '{"tool":"memory.append_daily","error_code":"memory_mutation_unknown"}'),
       row("memory.write", '{"rejected":true,"kind":"cap","code":"memory_mutation_unknown"}'),
     ]) {
       expect(other.label).not.toContain("This write")
