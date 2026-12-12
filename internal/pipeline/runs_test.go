@@ -358,3 +358,55 @@ func TestRunStore_ResolveByIdempotencyKey(t *testing.T) {
 		t.Errorf("miss: got=%q err=%v", miss, err)
 	}
 }
+
+// The deferred boot scan can fall back to the interrupted stamp long after
+// the scheduler started new runs. Only runs from the previous lifetime
+// (started before the boot cutoff) may be stamped.
+func TestRunStore_RecoverInterruptedBefore_SparesRunsOfThisLifetime(t *testing.T) {
+	store, db := openRunsTestDB(t)
+	defer db.Close()
+	ctx := context.Background()
+	cutoff := time.Now().UTC()
+	insert := func(id string, status RunStatus, started time.Time) {
+		t.Helper()
+		if err := store.Insert(ctx, &RunRecord{
+			ID: id, WorkspaceID: "ws_runs", PipelineID: "pln_a",
+			PipelineSlug: "demo", Status: status, StartedAt: started,
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	insert("old_running", RunStatusRunning, cutoff.Add(-time.Minute))
+	insert("old_queued", RunStatusQueued, cutoff.Add(-time.Second))
+	insert("new_running", RunStatusRunning, cutoff.Add(2*time.Second))
+	insert("new_queued", RunStatusQueued, cutoff)
+	insert("old_done", RunStatusCompleted, cutoff.Add(-time.Hour))
+
+	n, err := store.RecoverInterruptedBefore(ctx, cutoff)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n != 2 {
+		t.Fatalf("stamped %d runs, want 2", n)
+	}
+	want := map[string]RunStatus{
+		"old_running": RunStatusInterrupted,
+		"old_queued":  RunStatusInterrupted,
+		"new_running": RunStatusRunning,
+		"new_queued":  RunStatusQueued,
+		"old_done":    RunStatusCompleted,
+	}
+	for id, status := range want {
+		r, err := store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.Status != status {
+			t.Errorf("%s: status=%q want %q", id, r.Status, status)
+		}
+	}
+	// A second pass finds nothing left from the previous lifetime.
+	if n, err := store.RecoverInterruptedBefore(ctx, cutoff); err != nil || n != 0 {
+		t.Fatalf("second pass: n=%d err=%v, want 0", n, err)
+	}
+}

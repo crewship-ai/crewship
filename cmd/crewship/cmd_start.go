@@ -1310,7 +1310,9 @@ var startCmd = &cobra.Command{
 							return false
 						case err != nil:
 							logger.Warn("pipeline run resume scan failed; falling back to interrupted stamp", "error", err)
-							if n, rerr := runStore.RecoverInterruptedAtBoot(ctx); rerr != nil {
+							// Fenced like the resume scan: after a deferred
+							// wait the scheduler has started runs of its own.
+							if n, rerr := runStore.RecoverInterruptedBefore(ctx, pipelineBootCutoff); rerr != nil {
 								logger.Warn("pipeline_runs recovery scan failed", "error", rerr)
 							} else {
 								logger.Info("pipeline runs recovered as interrupted", "interrupted_recovered", n)
