@@ -11,6 +11,7 @@ vi.mock("@/hooks/use-chat-decision-answer", () => ({ useChatDecisionAnswer: () =
 vi.mock("../thread/v5-turn-actions", () => ({ V5TurnActions: ({ onAnswerAgain, meta }: { onAnswerAgain?: () => void; meta?: string | null }) => <div data-testid="actions">{onAnswerAgain && <button type="button" onClick={onAnswerAgain}>Answer again</button>}{meta}</div> }))
 
 import { V5Turn } from "../thread/v5-turn"
+import { messagesToTurns } from "@/hooks/use-chat"
 import { composeMessageWithAttachments } from "@/lib/attachment-message"
 import { askRef, cardCtx } from "./card-fixtures"
 
@@ -52,6 +53,29 @@ describe("V5Turn", () => {
     fireEvent.click(screen.getByRole("button", { name: "Answer again" }))
     expect(onAnswerAgain).toHaveBeenCalledOnce()
     expect(screen.getByTestId("actions")).toHaveTextContent("4 s")
+  })
+
+  it("keeps memory outcomes on their own steps after reload, without exposing tool output or failing the reply", () => {
+    const [turn] = messagesToTurns([{ id: "saved", role: "assistant", content: "Updated.", timestamp: at, parts: [
+      { type: "tool_call", tool_name: "mcp__crewship-memory__memory_write", tool_id: "a", content: "" },
+      { type: "tool_call", tool_name: "memory.append_daily", tool_id: "b", content: "" },
+      { type: "tool_result", tool_id: "b", metadata: { is_error: true }, content: '{"code":"memory_mutation_unknown","reason":"private error"}' },
+      { type: "tool_result", tool_id: "a", metadata: { is_error: true }, content: '{"rejected":true,"kind":"cap","detail":{"current_entries":"private entries"}}' },
+      { type: "tool_call", tool_name: "memory.write", tool_id: "retry", content: "" },
+      { type: "tool_result", tool_id: "retry", content: "private output" },
+      { type: "text", content: "Updated." },
+    ] }])
+    render(<V5Turn {...base} turn={turn} />)
+    expect(screen.getByTestId("md")).toHaveTextContent("Updated.")
+    expect(screen.getByTestId("v5-activity")).not.toHaveTextContent("This write")
+    fireEvent.click(screen.getByRole("button", { name: /Show steps/ }))
+    const steps = screen.getAllByRole("listitem")
+    expect(steps[0]).toHaveTextContent("This write exceeded the memory limit")
+    expect(steps[1]).toHaveTextContent("This write is unconfirmed")
+    expect(steps[1]).not.toHaveTextContent(/failed|rejected/)
+    expect(steps[2]).not.toHaveTextContent("This write")
+    expect(screen.getByTestId("v5-activity")).not.toHaveTextContent("private")
+    expect(screen.getByTestId("v5-activity").querySelectorAll("[aria-controls]")).toHaveLength(1)
   })
 
   it("shows the working mark on the live turn instead of actions", () => {

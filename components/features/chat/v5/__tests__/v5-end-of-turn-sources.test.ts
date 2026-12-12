@@ -11,7 +11,7 @@ vi.mock("@/lib/api-fetch", async (importOriginal) => ({ ...(await importOriginal
 import { apiFetch } from "@/lib/api-fetch"
 import { messagesToTurns, useChat, type ChatMessage } from "@/hooks/use-chat"
 import { loadChatHistory, withRunResult, type HistoryMessage } from "@/hooks/use-chat-history"
-import { endOfTurnMeta } from "../thread/v5-turn-model"
+import { activityRows, endOfTurnMeta } from "../thread/v5-turn-model"
 
 /** The result metadata as internal/chatbridge streams and saves it (Claude Code, Haiku). */
 const RESULT_META = {
@@ -54,6 +54,21 @@ describe("V6 end-of-reply line, history path", () => {
 })
 
 describe("V6 end-of-reply line, live path", () => {
+  it("matches the live memory result by tool_use_id before the turn ends", () => {
+    const hook = renderHook(() => useChat({ sessionId: "s", wsUrl: "ws://test", getToken: async () => null }))
+    act(() => hook.result.current.loadHistory([]))
+    const name = "mcp__crewship-memory__memory_write"
+    const frame = (seq: number, type: string, content: string, metadata: Record<string, unknown>) =>
+      act(() => socket.message({ type: "chat_event", channel: "session:s", seq, payload: { type, content, metadata: { run_id: "run-1", ...metadata } } }))
+    frame(1, "tool_call", name, { tool_name: name, tool_id: "call" })
+    frame(2, "tool_result", '{"rejected":true,"kind":"cap","message":"private"}', { tool_use_id: "call", is_error: true })
+    const live = hook.result.current.turns.at(-1)!
+    expect(live.isStreaming).toBe(true)
+    const [row] = activityRows(live)
+    expect(row.label).toBe("This write exceeded the memory limit")
+    expect(row.detail).toBeUndefined()
+  })
+
   it("reads the result frame the server streams, and keeps it after the history reload", () => {
     const hook = renderHook(() => useChat({ sessionId: "s", wsUrl: "ws://test", getToken: async () => null }))
     act(() => hook.result.current.loadHistory([]))

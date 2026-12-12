@@ -1,11 +1,12 @@
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
-import { currentStepLabel, flattenSteps, formatElapsed, settleRetries, stepPhrase, toolState, type ActivityState } from "@/lib/chat-activity"
+import { currentStepLabel, flattenSteps, formatElapsed, settleRetries, stepPhrase, toolIdOf, toolState, type ActivityState } from "@/lib/chat-activity"
 import { reasoningSeconds, safeThinking } from "@/lib/chat-event-contract"
 import { thoughtForLabel } from "@/components/ai-elements/reasoning"
 import { getModelLabel } from "@/lib/cli-adapters"
 import { formatCost } from "@/lib/utils/format"
 import { visibleAgentText } from "@/lib/chat-text"
 import { groupTurnParts, type ToolNode } from "../../turn-grouping"
+import { toolNameOf, toolOutcomeOf, toolResultJSON } from "../cards/tool-part"
 
 /**
  * Pure reads of one assistant turn for the v5 thread. Nothing here renders;
@@ -31,6 +32,30 @@ function thinkingRow(part: TurnPart): ActivityRow {
   const label = running ? "Thinking…" : seconds !== undefined ? thoughtForLabel(seconds) : "Thought"
   const detail = thinking.visibility === "summary" ? thinking.summary : part.thinking ? undefined : part.content || undefined
   return { id: part.id, kind: "thinking", label, state: running ? "running" : "succeeded", detail: detail?.trim() || undefined }
+}
+
+// Keep the server identity. A different MCP server can export the same tool.
+const memoryWriteName = /^(?:memory\.(?:write|append_daily)|(?:mcp__crewship-memory__|crewship-memory[._])memory[._](?:write|append_daily))$/
+
+function memoryWriteRow({ call, result }: ToolNode, state: ActivityState): ActivityRow | undefined {
+  if (!memoryWriteName.test(toolNameOf(call))) return undefined
+
+  // A refusal can contain current_entries. Never use the raw result as detail.
+  const row: ActivityRow = { id: call.id, kind: "tool", label: stepPhrase({ call }, state === "running" ? "doing" : "done"), state }
+  if (state !== "failed" || call.activity?.truncated) return row
+  // Legacy grouping also pairs adjacent parts without IDs. Only attribute a
+  // decision to an identified call, or to the activity carrying its own output.
+  if (result && (!toolIdOf(call) || toolIdOf(call) !== toolIdOf(result))) return row
+  const body = toolResultJSON(toolOutcomeOf(call, result))
+  if (!body || (body.code !== undefined && body.error_code !== undefined && body.code !== body.error_code)) return row
+  const code = body.error_code ?? body.code
+  if (body.rejected === true && body.kind === "cap" && code === undefined) {
+    return { ...row, label: "This write exceeded the memory limit" }
+  }
+  if (code === "memory_mutation_unknown" && body.rejected !== true) {
+    return { ...row, label: "This write is unconfirmed", state: "unknown" }
+  }
+  return row
 }
 
 function resultText(step: ToolNode): string | undefined {
@@ -61,7 +86,7 @@ export function activityRows(turn: Pick<ChatTurn, "parts" | "isStreaming">): Act
     const { states } = settleRetries(steps, raw)
     steps.forEach((step, i) => {
       const state = states[i]
-      rows.push({
+      rows.push(memoryWriteRow(step, state) ?? {
         id: step.call.id,
         kind: "tool",
         label: stepPhrase(step, state === "running" ? "doing" : "done"),
