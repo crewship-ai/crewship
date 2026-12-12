@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"path/filepath"
 	"regexp"
+	"strings"
 	"sync"
 
 	"github.com/crewship-ai/crewship/internal/memory"
@@ -329,6 +330,24 @@ func (s *Server) respondMemoryMCPToolsCall(w http.ResponseWriter, r *http.Reques
 			JSONRPC: "2.0", ID: req.ID, Result: result,
 		})
 		return
+	}
+
+	// A retry of a write the host may already hold must not be repeated on the
+	// ledgerless local path, whatever made the bridge decline it this time.
+	if params.Name == "memory.write" || params.Name == "memory.append_daily" {
+		var a struct {
+			OperationID string `json:"operation_id"`
+		}
+		if json.Unmarshal(params.Arguments, &a) == nil {
+			if id := strings.TrimSpace(a.OperationID); s.memoryOpUnconfirmed(id) {
+				reply := memoryRetryNeedsHost(id, "the host bridge could not serve this call")
+				result, _ := json.Marshal(mcpToolError(params.Name, reply.Code, reply.Message, map[string]any{
+					"operation_id": id, "retryable": true, "sent": true, "reason": reply.Reason,
+				}))
+				writeJSONResponse(w, http.StatusOK, memoryMCPResponse{JSONRPC: "2.0", ID: req.ID, Result: result})
+				return
+			}
+		}
 	}
 
 	// Compatible serial deployments keep the local legacy dispatcher. R6's

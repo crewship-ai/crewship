@@ -604,3 +604,58 @@ func TestR6_HashOnlyReplaceUnknownRetry(t *testing.T) {
 		}
 	}
 }
+
+// A retry of an unconfirmed write must not land on the ledgerless local path
+// when the host cannot be reached for the retry: the host may already hold
+// the first attempt, and the local append would be a second copy.
+func TestR6_UnconfirmedRetryNeverFallsBackToALocalWrite(t *testing.T) {
+	for _, transport := range []string{"MCP", "HTTP"} {
+		t.Run(transport, func(t *testing.T) {
+			host := newR6Host(t)
+			host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+			proxy := httptest.NewServer(&dropOnceProxy{target: host.srv.URL})
+			s, localBase := newR6Sidecar(t, proxy.URL)
+			token := r6RunToken(r6RunA)
+			write := func() (string, string) {
+				if transport == "HTTP" {
+					code, out := httpWrite(t, s, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "append",
+						Content: "once\n", OperationID: "op-offline"})
+					c, _ := out["code"].(string)
+					id, _ := out["operation_id"].(string)
+					if c == "" {
+						c = http.StatusText(code)
+					}
+					return c, id
+				}
+				res := mcpCall(t, s, token, "memory.write", map[string]any{
+					"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-offline"})
+				if !res.IsError {
+					return "ok", ""
+				}
+				var out map[string]any
+				if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil {
+					t.Fatal(err)
+				}
+				id, _ := out["operation_id"].(string)
+				return res.errorCode(t), id
+			}
+
+			if code, _ := write(); code != "memory_mutation_unknown" {
+				t.Fatalf("dropped response = %q, want memory_mutation_unknown", code)
+			}
+			// The host committed the first attempt; now it cannot be reached
+			// at all, so the retry provably never leaves the container.
+			proxy.Close()
+			code, id := write()
+			if code != "memory_mutation_unknown" || id != "op-offline" {
+				t.Fatalf("offline retry = %q (%q), want memory_mutation_unknown for op-offline", code, id)
+			}
+			if _, err := os.Stat(filepath.Join(localBase, "AGENT.md")); !os.IsNotExist(err) {
+				t.Fatalf("the offline retry wrote a local copy (stat err %v)", err)
+			}
+			if got := host.hostFile(t, "AGENT.md"); got != "once\n" {
+				t.Fatalf("host file = %q, want the single committed append", got)
+			}
+		})
+	}
+}
