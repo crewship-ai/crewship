@@ -39,6 +39,7 @@ SDK_TESTS = {
     'internal/orchestrator': {'TestNativeVaultRealCrewContainerGlab', 'TestNativeKeeperRealCrewContainer', 'TestNativeKeeperCrewReplyMergedStreams', 'TestNativeKeeperCrewReplyRejectsAmbiguousStreams', 'TestNativeContainerOutputCancellationAndOverflow', 'TestNativeCredentialFixtureUsesProductionBatchStdin'},
 }
 TESTS = {
+    'internal/chatbridge': {'TestAgentMailboxIndependentProcessesRealDocker'},
     'cmd/crewship-sidecar': {'TestDetachedLaunchSurvivesReaderAndRejectsDuplicate'},
     'internal/managedlaunch': {'TestNativeLauncherConformanceRealDocker'},
     'internal/orchestrator': {'TestManagedLaunchRealDocker', 'TestCodexOuterActualNativeDocker'},
