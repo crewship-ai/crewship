@@ -2,11 +2,16 @@ package docker
 
 import (
 	"context"
+	"crypto/tls"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"net/http"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	goruntime "runtime"
 	"slices"
@@ -18,6 +23,8 @@ import (
 	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
+	"github.com/docker/go-connections/sockets"
+	"github.com/docker/go-connections/tlsconfig"
 	"github.com/moby/moby/api/pkg/stdcopy"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/mount"
@@ -142,6 +149,7 @@ type Provider struct {
 
 	serviceOperation serviceOperationGate
 	client           *client.Client
+	inspectTransport *http.Transport
 	cfg              Config
 	logger           *slog.Logger
 	detected         DetectResult
@@ -647,6 +655,40 @@ func Detect(ctx context.Context) (*DetectResult, error) {
 	return nil, noRuntimeError(existingContainerdSockets(containerdSocketPaths))
 }
 
+// Use the same endpoint, proxy policy and TLS material for Moby and the
+// raw exec status reader. WithHTTPClient clones the transport. Configure
+// both copies with the socket settings used by Moby's WithHost.
+func providerClient(host string) (*client.Client, *http.Transport, error) {
+	endpoint, err := client.ParseHostURL(host)
+	if err != nil {
+		return nil, nil, err
+	}
+	tr := &http.Transport{}
+	var opts []client.Opt
+	if os.Getenv(client.EnvOverrideHost) != "" {
+		// Mirror client.FromEnv, loading the certificate pair only once.
+		if dir := os.Getenv(client.EnvOverrideCertPath); dir != "" {
+			tr.TLSClientConfig, err = tlsconfig.Client(tlsconfig.Options{
+				CAFile:             filepath.Join(dir, "ca.pem"),
+				CertFile:           filepath.Join(dir, "cert.pem"),
+				KeyFile:            filepath.Join(dir, "key.pem"),
+				InsecureSkipVerify: os.Getenv(client.EnvTLSVerify) == "",
+				MinVersion:         tls.VersionTLS12,
+			})
+			if err != nil {
+				return nil, nil, err
+			}
+		}
+		opts = append(opts, client.WithAPIVersionFromEnv())
+	}
+	if err := sockets.ConfigureTransport(tr, endpoint.Scheme, endpoint.Host); err != nil {
+		return nil, nil, err
+	}
+	opts = append(opts, client.WithHTTPClient(&http.Client{Transport: tr, CheckRedirect: client.CheckRedirect}), client.WithHost(host))
+	cli, err := client.New(opts...)
+	return cli, tr, err
+}
+
 // New creates a Provider by auto-detecting the container runtime and
 // establishing a Docker API client connection. Returns an error if no
 // compatible runtime is found.
@@ -660,15 +702,7 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 		return nil, fmt.Errorf("container runtime: %w", detectErr)
 	}
 
-	// Build client options based on detected socket.
-	var opts []client.Opt
-	if os.Getenv("DOCKER_HOST") != "" {
-		opts = append(opts, client.FromEnv)
-	} else {
-		opts = append(opts, client.WithHost(detected.Host))
-	}
-
-	cli, err := client.New(opts...)
+	cli, inspectTransport, err := providerClient(detected.Host)
 	if err != nil {
 		return nil, fmt.Errorf("docker client: %w", err)
 	}
@@ -684,11 +718,12 @@ func New(ctx context.Context, cfg Config, logger *slog.Logger) (*Provider, error
 	cfg = stageRuntimeArtifacts(cfg, logger)
 
 	p := &Provider{
-		client:         cli,
-		cfg:            cfg,
-		logger:         logger,
-		detected:       *detected,
-		digestResolver: dockerutil.NewDigestResolver(0, 0), // package defaults
+		client:           cli,
+		inspectTransport: inspectTransport,
+		cfg:              cfg,
+		logger:           logger,
+		detected:         *detected,
+		digestResolver:   dockerutil.NewDigestResolver(0, 0), // package defaults
 		// The host-side volume self-heal only makes sense when the daemon
 		// shares this process's filesystem. Detect that by probing the
 		// daemon's reported storage root rather than guessing from GOOS —
@@ -2175,21 +2210,63 @@ func (p *Provider) privilegedHelperImage(ctx context.Context, image string) (str
 
 // ExecInspect checks if an exec process is still running and returns its exit code.
 func (p *Provider) ExecInspect(ctx context.Context, execID string) (bool, int, error) {
-	resp, err := p.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
-	if err != nil {
-		return false, 0, fmt.Errorf("exec inspect: %w", err)
+	// Moby v0.6.3 flattens an absent or null ExitCode to zero. Read the
+	// wire response once, before that distinction is lost. Keep the client's
+	// negotiated version, endpoint and socket/TLS dialer.
+	host, err := client.ParseHostURL(p.client.DaemonHost())
+	if err != nil || execID == "" || execID == "." || execID == ".." || strings.Contains(execID, "/") {
+		return false, -1, errors.New("exec inspect: invalid endpoint or id")
 	}
-	// A running exec must not answer with a success value. dockerd reports
-	// ExitCode 0 while the process is still in flight (the field is a plain
-	// int, so a null exit code decodes to 0), and several callers discard the
-	// running flag and branch on the code alone — routes_files.go:368 and :450,
-	// keeper_execute.go:697 — for which that 0 reads as "the command
-	// succeeded". Return a value that fails closed instead; the Apple provider
-	// already does (#1779).
-	if resp.Running {
+	tr := p.inspectTransport
+	if tr == nil {
+		// Providers built around an explicit WithHost client (host capture
+		// and fixtures) do not inherit TLS settings from the environment.
+		tr = &http.Transport{DisableKeepAlives: true}
+		if err := sockets.ConfigureTransport(tr, host.Scheme, host.Host); err != nil {
+			return false, -1, fmt.Errorf("exec inspect: %w", err)
+		}
+	}
+	endpoint := url.URL{Scheme: "http", Host: host.Host, Path: path.Join("/", host.Path, "v"+strings.TrimPrefix(p.client.ClientVersion(), "v"), "exec", execID, "json")}
+	if host.Scheme == "unix" || host.Scheme == "npipe" {
+		endpoint.Host = client.DummyHost
+	}
+	if tr.TLSClientConfig != nil || host.Scheme == "https" {
+		endpoint.Scheme = "https"
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint.String(), nil)
+	if err != nil {
+		return false, -1, fmt.Errorf("exec inspect: %w", err)
+	}
+	resp, err := tr.RoundTrip(req)
+	if err != nil {
+		return false, -1, fmt.Errorf("exec inspect: %w", err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode == http.StatusNotFound {
+		return false, -1, fmt.Errorf("exec inspect: %w", cerrdefs.ErrNotFound)
+	}
+	if resp.StatusCode != http.StatusOK {
+		return false, -1, fmt.Errorf("exec inspect: HTTP %d", resp.StatusCode)
+	}
+	var state struct {
+		Running  *bool
+		ExitCode *int
+	}
+	const limit = 1 << 20
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit+1))
+	if err != nil {
+		return false, -1, fmt.Errorf("exec inspect: %w", err)
+	}
+	if len(raw) > limit || json.Unmarshal(raw, &state) != nil || state.Running == nil {
+		return false, -1, errors.New("exec inspect: invalid process state")
+	}
+	if *state.Running {
 		return true, execRunningExitCode, nil
 	}
-	return false, resp.ExitCode, nil
+	if state.ExitCode == nil {
+		return false, -1, errors.New("exec inspect: missing terminal exit code")
+	}
+	return false, *state.ExitCode, nil
 }
 
 // ExecPID implements provider.ExecPIDProvider. The moby client already
@@ -2363,6 +2440,9 @@ func (p *Provider) CopyToContainer(ctx context.Context, containerID string, dstP
 
 // Close releases the Docker API client connection.
 func (p *Provider) Close() error {
+	if p.inspectTransport != nil {
+		p.inspectTransport.CloseIdleConnections()
+	}
 	return p.client.Close()
 }
 
