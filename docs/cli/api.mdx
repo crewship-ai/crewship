@@ -16,8 +16,7 @@ approval gates apply to every request.
 
 ## `crewship api operations [search]`
 
-Search paths, operation IDs, summaries, and tags without contacting a server.
-Results are sorted by path and method. Human output shows the method and path. JSON/YAML/NDJSON include `operation_id`,
+Search paths, operation IDs, summaries, descriptions and tags offline. Every search term must match. Results rank by relevance, then by path and method. Without a search, results sort by path and method. The table shows the ID, method and path. JSON/YAML/NDJSON include `operation_id`,
 `method`, `path`, and `requires_yes`; quiet output prints operation IDs.
 
 ```bash
@@ -46,7 +45,37 @@ It does not assert that every response schema is complete. References are kept,
 including recursive schemas. Output defaults to JSON; YAML and NDJSON are also
 supported. Table and quiet modes use JSON for schema and request results.
 
-## `crewship api request METHOD PATH`
+## `crewship api request`
+
+### Call by operation ID
+
+Use the exact, case-sensitive ID from `crewship api operations` or the server's
+[OpenAPI reference](/api-reference/openapi). Every operation has an ID, including
+those without a dedicated command. The CLI looks up the method and path in its
+embedded catalog. With a different server version, check `GET /openapi.json`
+and use the method and path form below for operations missing from your CLI.
+
+```bash
+crewship api operations agents --method GET
+crewship api schema get_api_v1_agents_agentId
+crewship api request get_api_v1_agents_agentId --path agentId=agent123 --dry-run
+crewship api request get_api_v1_agents_agentId --path agentId=agent123
+crewship api request get_api_health --anonymous
+crewship api request post_api_v1_agents --input agent.json --dry-run
+```
+
+Pass each path parameter exactly once with `--path name=value`. Names match the
+braces in the schema, including case. Use the raw value for a single segment.
+The CLI URL-encodes it and rejects empty values, path separators, percent escapes,
+braces, traversal and values that select a different operation. A `{workspaceId}`
+placeholder also needs an explicit value. Match it to your selected workspace.
+Shell completion suggests IDs and unused parameter names. A preview includes
+`operation_id` and the resolved path. For `{token}` paths it prints the template
+to avoid displaying the token. Treat other path values as visible. Your shell history and system process list may still record command arguments.
+
+### Call by method and path
+
+`crewship api request METHOD PATH` also works for paths outside the catalog.
 
 Send one request through the active profile, server, token, and workspace.
 Paths are relative to that server. Absolute URLs, authority overrides, fragments,
@@ -54,15 +83,18 @@ traversal segments, and unfilled `{parameters}` are rejected. Use concrete IDs
 in request paths. Query values are encoded; repeated keys are preserved.
 
 ```bash
-crewship api request GET /api/v1/agents --query limit=20 --format json
+crewship api request GET /api/v1/agents --query crew_id=my-crew --format json
 crewship api request POST /api/v1/agents --input agent.json --dry-run
 crewship api request POST /api/v1/agents --input agent.json --yes
 crewship api request GET /openapi.json --output server-openapi.json
 crewship api request GET /api/health --anonymous
 ```
 
+### Request options
+
 | Flag | Meaning |
 | --- | --- |
+| `--path name=value` | Bind a path parameter when calling by ID. Cannot be combined with a concrete path. |
 | `--header name=value` | Repeatable operation header, e.g. `If-Match`. Authentication, workspace, content type, idempotency, and HTTP transport headers must use their dedicated options. |
 | `--max-input-bytes` | Positive request body limit; defaults to 10 MiB. |
 | `--query name=value` | Repeatable query parameter. |
@@ -71,7 +103,7 @@ crewship api request GET /api/health --anonymous
 | `--output file` | Save the raw response, including binary downloads, atomically with owner-only permissions. An existing file is replaced only after success. |
 | `--include` | Wrap successful output in `{status, headers, body}` to inspect response metadata such as `ETag`. Empty responses have `body: null`. Cannot be combined with `--output`. |
 | `--anonymous` | Omit the configured token and workspace for public endpoints, such as health checks, public shares, or signed webhook receivers. Explicit query parameters are still sent. |
-| `--yes` | Required for POST, PUT, PATCH, and DELETE. No interactive prompt. |
+| `--yes` | Required for POST, PUT, PATCH and DELETE unless the catalog marks the operation read-only. Check `requires_yes` in the preview. No interactive prompt. |
 | `--dry-run` | Print method, server, path, query names, configured workspace, and body presence. No network, file reads, or stdin reads. Query values, header values, and body contents are omitted. |
 | `--idempotency-key` | Send `Idempotency-Key` to an endpoint that supports it. Requests are never automatically retried. |
 | `--timeout` | Positive request duration; defaults to `30s`. |
@@ -89,8 +121,7 @@ workspace slugs, predict authorization, or promise the request will succeed.
 Keep secrets in input files or stdin rather than command arguments. Response
 contents can contain sensitive data; protect saved output accordingly.
 
-The generic request command does not replace interactive OAuth, WebSocket, or
-live event-stream commands. Multipart requests require an explicitly prepared
+Use a browser for interactive OAuth and a WebSocket client for connection upgrades. The generic request command can preview the HTTP request for these flows. For live events use a streaming command such as `crewship journal --follow`. Multipart requests require an explicitly prepared
 body and matching content type. Input validation checks JSON syntax, not the
 operation's JSON Schema. Consult the schema and prefer a dedicated command where
 one exists.

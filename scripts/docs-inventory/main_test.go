@@ -151,6 +151,11 @@ func TestStrictGatesFailAndNameTheOffender(t *testing.T) {
 			want: "/api/v1/uncalled",
 		},
 		{
+			name: "CLI command with only a root page",
+			r:    report{CLI: []cliRecord{{Path: "items inspect", Status: "documented_root", RootDocs: []string{"docs/cli/items.mdx"}}}},
+			want: "items inspect",
+		},
+		{
 			name: "undocumented CLI flag",
 			r: report{CLI: []cliRecord{{Path: "crewship token create", Status: "documented_exact",
 				Flags: []string{"quiet", "output-file"}, DocumentedFlags: []string{"quiet"},

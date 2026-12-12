@@ -46,9 +46,14 @@ crewship automation preview --event mission.status_change \
 crewship automation preview aut_1234
 ```
 
-A matcher is otherwise written blind: you save it, wait, and notice nothing
-happened. When a preview finds nothing, it names the clause that excluded the
-most entries and what was actually there:
+For a candidate, repeat `--agent`, `--crew`, `--mission` or `--severity` to
+narrow the events. Use IDs for agents, crews and missions. Severities are
+`info`, `notice`, `warn` and `error`. The preview sends the event and matcher
+only. The shared flags `--name`, `--routine`, `--input`, `--debounce-seconds`
+and `--max-per-hour` have no effect on the preview. With an ID, the server
+uses the saved rule and ignores all candidate flags.
+
+If nothing matches, the preview shows which clause excluded the most entries.
 
 ```
 mission.status_change · last 168h

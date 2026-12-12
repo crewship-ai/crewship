@@ -1,5 +1,5 @@
 // Command gen-openapi extracts the registered HTTP routes from internal/api
-// and writes a minimal OpenAPI 3.0 document to internal/api/openapi.gen.json,
+// and writes an OpenAPI 3.0 document to internal/api/openapi.gen.json,
 // embedded and served at GET /openapi.json (internal/api/openapi.go,
 // internal/server/routes.go).
 //
@@ -22,10 +22,9 @@
 //	r.authedInstance("METHOD", "/path", ...)
 //	r.authedInstanceMut("METHOD", "/path", ...)
 //
-// It deliberately does NOT infer schemas from handler readJSON/writeJSON
-// calls. The response schemas below cover the highest-value read-only
-// resource surfaces whose shapes are stable and exercised by the API's live
-// contract tests; other operations retain a generic fallback until audited.
+// The generator combines route registrations and handler analysis with
+// the request and response schemas maintained in this package. The strict
+// documentation inventory checks for missing or generic body contracts.
 //
 // It also deliberately EXCLUDES every /api/v1/internal/* route (see
 // addRoute) — that surface is sidecar-only, X-Internal-Token authenticated,
@@ -500,8 +499,7 @@ func buildDocument(routes []route) map[string]any {
 		// this generator used to claim (#1919). Both error helpers route
 		// through writeJSON, so the media type is application/json for every
 		// one of them; only the body differs, and only by which helper the
-		// handler reached for. Success responses retain the generic schema
-		// until endpoint-specific schemas are added.
+		// handler reached for. Success responses use the route schema below.
 		for status, response := range responses {
 			if fields := schemasByRoute[rt.method+" "+rt.path].StatusResponses[status]; fields != nil {
 				for key, value := range fields {
@@ -595,9 +593,9 @@ func buildDocument(routes []route) map[string]any {
 		"openapi": "3.0.3",
 		"info": map[string]any{
 			"title": "Crewship API",
-			"description": "Generated from internal/api/router_*.go route registrations (cmd/gen-openapi). " +
-				"Paths, methods, parameters, status branches, and audited read response schemas are source-derived; " +
-				"remaining request/response bodies use a generic fallback — see cmd/gen-openapi/main.go.",
+			"description": "Generated from public route registrations in internal/api by cmd/gen-openapi. " +
+				"Each operation includes its method, path and operation ID. Use the ID with " +
+				"crewship api schema or crewship api request --dry-run to inspect the operation offline.",
 			"version": "generated",
 		},
 		"paths":      paths,

@@ -102,7 +102,11 @@ commit them.
 
 `go run ./scripts/docs-surface-check` checks the published MDX surface, its
 navigation and links. `go run ./scripts/docs-inventory -strict` checks supported
-API/CLI references against code. Neither proves every prose claim or checks
+API/CLI references against code. Document the full invocation of each CLI
+command in `docs/cli/` and put its flags in its own section or on an example
+line that invokes it. `TestAPIRequestEveryPublishedPreview` runs each server
+operation page's CLI preview offline against the public route catalog.
+These checks do not prove every prose claim or check
 all repository Markdown links. When changing these indexes, verify their local
 links and anchors too. Generated API/CLI documentation is maintained through
 its generators; `docs/docs.json` owns website navigation, while this README

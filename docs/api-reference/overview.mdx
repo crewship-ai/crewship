@@ -7,7 +7,23 @@ tag: Stable
 ---
 
 {/* docs-inventory: ignore-api /api/v1/activity reason=historical-removed-route */}
-The Crewship REST API is a single versioned surface under `/api/v1/` that drives every workspace, crew, agent, and credential operation. This page covers the cross-cutting conventions — base URL, the five authentication methods, RBAC roles, request/response format, pagination, and the RFC 7807 error shape — then links out to each resource group. Real-time updates and inbound triggers ride alongside REST over [WebSocket](/api-reference/websocket) and [Webhooks](/api-reference/webhooks).
+The Crewship REST API is a single versioned surface under `/api/v1/` that drives every workspace, crew, agent, and credential operation. This page covers the cross-cutting conventions — base URL, the five authentication methods, RBAC roles, request/response format, pagination, and both JSON error formats — then links out to each resource group. Real-time updates and inbound triggers ride alongside REST over [WebSocket](/api-reference/websocket) and [Webhooks](/api-reference/webhooks).
+
+## Find and call an operation
+
+Open `/openapi` on your instance to search every public operation in that
+build. Each operation page shows parameters, body and response schemas, and a
+[CLI preview](/api-reference/openapi#use-an-operation-from-the-terminal).
+You can also search the installed CLI's catalog offline and call by ID.
+
+```bash
+crewship api operations agents --method GET
+crewship api schema get_api_v1_agents
+crewship api request get_api_v1_agents --query limit=20
+```
+
+See [CLI request options](/cli/api) for path parameters, file uploads,
+downloads, confirmation and version differences.
 
 ## Base URL
 
@@ -128,7 +144,7 @@ These are the five action gates checked by `canRole` (`internal/api/helpers.go:4
 
 ## Pagination
 
-List endpoints use **offset-based** pagination:
+Many list endpoints support offset-based pagination. Check the operation for its limits and whether it uses a cursor instead.
 
 | Parameter | Type | Default | Description |
 |---|---|---|---|
@@ -139,7 +155,7 @@ List endpoints use **offset-based** pagination:
 GET /api/v1/missions?workspace_id=ws123&limit=20&offset=40
 ```
 
-Response is a JSON array of items. There is no envelope -- the array is returned directly.
+Some operations return an array directly. Others wrap the items with metadata such as a continuation cursor. Check the success schema before parsing the response.
 
 ---
 
@@ -157,7 +173,7 @@ Errors use [RFC 7807 Problem Details](https://tools.ietf.org/html/rfc7807) where
 }
 ```
 
-Some older endpoints return a simpler format:
+Many endpoints return a single `error` message. Both formats normally use `Content-Type: application/json`.
 
 ```json
 {

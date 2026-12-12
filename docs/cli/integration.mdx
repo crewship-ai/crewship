@@ -221,7 +221,7 @@ the server-level `COMPOSIO_API_KEY` fallback.
 
 ## Flags
 
-### Workspace `add`
+### `crewship integration add` — flags
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -231,8 +231,9 @@ the server-level `COMPOSIO_API_KEY` fallback.
 | `--endpoint <url>` | empty | MCP endpoint URL. |
 | `--command <string>` | empty | Stdio launch line. |
 | `--icon <name>` | empty | Lucide icon name. |
+| `--access` | `all` | Set `bound-only` to restrict use to bound agents. |
 
-### Workspace `bind`
+### `crewship integration bind` — flags
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -242,7 +243,7 @@ the server-level `COMPOSIO_API_KEY` fallback.
 | `--cred-type <string>` | `bearer` | `bearer`, `api_key`, or `basic`. |
 | `--cred-header <name>` | empty | Custom header for `api_key`. |
 
-### Workspace `unbind`
+### `crewship integration unbind` — flags
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -251,10 +252,11 @@ the server-level `COMPOSIO_API_KEY` fallback.
 
 ### Deletes
 
-`integration remove` and `integration crew delete` each support `-y` or
-`--yes`, default `false`, to skip confirmation.
+Both commands ask for confirmation by default. To skip the prompt, use
+`crewship integration remove <id-or-name> --yes` for a workspace or
+`crewship integration crew delete <crew-slug> <integration-id> --yes` for a crew.
 
-### Crew `create`
+### `crewship integration crew create` — flags
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
@@ -264,9 +266,10 @@ the server-level `COMPOSIO_API_KEY` fallback.
 | `--endpoint <url>` | empty | MCP endpoint URL. |
 | `--command <string>` | empty | Stdio launch line. |
 | `--icon <name>` | empty | Lucide icon name. |
+| `--access` | `all` | Set `bound-only` to restrict use to bound agents. |
 | `--link-workspace-server <id>` | empty | Workspace integration ID to link. |
 
-### Crew `update`
+### `crewship integration crew update` — flags
 
 All flags default to empty/unset except `--enabled`, whose default is `true`.
 Only flags explicitly supplied are patched.
@@ -278,9 +281,10 @@ Only flags explicitly supplied are patched.
 | `--endpoint <url>` | New endpoint URL. |
 | `--command <string>` | New stdio launch line. |
 | `--icon <name>` | New Lucide icon name. |
+| `--access` | Set who can use the integration, `all` or `bound-only`. |
 | `--enabled <bool>` | Set enabled state. |
 
-### Agent `update-binding`
+### `crewship integration agent update-binding` — flags
 
 All string flags default to empty/unset. `--enabled` defaults to `true`; only
 changed flags are sent.
@@ -297,20 +301,20 @@ changed flags are sent.
 
 | Command | Flag | Default |
 | --- | --- | --- |
-| `toolkits` | `--search`, `--category` | empty/unset |
-| `toolkits` | `--limit` | `0` (server-side default) |
-| `tools <toolkit>` | `--search` | empty/unset |
-| `tools <toolkit>` | `--limit` | `0` (server-side default) |
-| `triggers types` | `--toolkit`, `--search` | empty/unset |
-| `triggers types` | `--limit` | `0` (server-side default) |
-| `triggers enable <slug>` | `--user <id>` | empty; required |
-| `connect <toolkit>` | `--user <id>` | empty; required |
-| `key set` | `--key <ak_…>` | empty; required |
-| `key set` | `--label <string>` | empty; optional |
-| `bind <agent>` | `--user <id>` | empty; required |
-| `bind <agent>` | repeatable `--app toolkit[:mode[:tool1,tool2]]` | `[]`; mode defaults to `full` |
-| `bind <agent>` | `--toolkits a,b` | empty; each listed toolkit gets `full` scope |
-| `unbind <agent>` | `--app <toolkit>` | empty; empty removes all apps |
+| `crewship integration composio toolkits` | `--search`, `--category` | empty/unset |
+| `crewship integration composio toolkits` | `--limit` | `0` (server-side default) |
+| `crewship integration composio tools <toolkit>` | `--search` | empty/unset |
+| `crewship integration composio tools <toolkit>` | `--limit` | `0` (server-side default) |
+| `crewship integration composio triggers types` | `--toolkit`, `--search` | empty/unset |
+| `crewship integration composio triggers types` | `--limit` | `0` (server-side default) |
+| `crewship integration composio triggers enable <slug>` | `--user <id>` | empty; required |
+| `crewship integration composio connect <toolkit>` | `--user <id>` | empty; required |
+| `crewship integration composio key set` | `--key <ak_…>` | empty; required |
+| `crewship integration composio key set` | `--label <string>` | empty; optional |
+| `crewship integration composio bind <agent>` | `--user <id>` | empty; required |
+| `crewship integration composio bind <agent>` | repeatable `--app toolkit[:mode[:tool1,tool2]]` | `[]`; mode defaults to `full` |
+| `crewship integration composio bind <agent>` | `--toolkits a,b` | empty; each listed toolkit gets `full` scope |
+| `crewship integration composio unbind <agent>` | `--app <toolkit>` | empty; empty removes all apps |
 
 For `--app`, mode is `full`, `read`, or `custom`; `custom` requires a
 comma-separated tool list. Rebinding replaces the agent's Composio app set.

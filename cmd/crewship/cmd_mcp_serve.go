@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
@@ -155,33 +154,6 @@ func (s *cliMCP) search(in mcpSearchInput) (any, error) {
 	return map[string]any{"operations": ops[start:end], "total": len(ops), "next_offset": next}, nil
 }
 
-func mcpOperationPath(template string, params map[string]string) (string, error) {
-	parts := strings.Split(template, "/")
-	used := make(map[string]bool)
-	for i, part := range parts {
-		if !strings.HasPrefix(part, "{") || !strings.HasSuffix(part, "}") {
-			continue
-		}
-		key := part[1 : len(part)-1]
-		value, ok := params[key]
-		if !ok || value == "" {
-			return "", apiValidation("missing path parameter: " + key)
-		}
-		// Reject encoded separators as well: proxies and backends may decode twice.
-		if value == "." || value == ".." || strings.ContainsAny(value, "/\\%{}\x00\r\n") {
-			return "", apiValidation("path parameters must be single non-traversing segments")
-		}
-		used[key] = true
-		parts[i] = url.PathEscape(value)
-	}
-	for key := range params {
-		if !used[key] {
-			return "", apiValidation("unexpected path parameter: " + key)
-		}
-	}
-	return apiRequestPath(strings.Join(parts, "/"), nil)
-}
-
 func (s *cliMCP) request(ctx context.Context, in mcpRequestInput) (any, error) {
 	ctx, cancelCall := context.WithTimeout(ctx, s.timeout)
 	defer cancelCall()
@@ -244,7 +216,7 @@ func (s *cliMCP) request(ctx context.Context, in mcpRequestInput) (any, error) {
 		}
 		params["workspaceId"] = workspace
 	}
-	path, err := mcpOperationPath(op.Path, params)
+	path, err := apiOperationPath(op.Path, params)
 	if err != nil {
 		return nil, err
 	}

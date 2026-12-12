@@ -9,9 +9,17 @@
 {{with .Op.Summary}}<p class="lede">{{.}}</p>{{end}}
 {{with .Op.Description}}<p>{{.}}</p>{{end}}
 
+<h2>Crewship CLI</h2>
+<p>Inspect the schema and preview the request with a CLI matching this server. Both commands work offline.</p>
+<pre class="cli"><code>crewship api schema {{.Op.ID}}
+{{.Preview}}</code></pre>
+{{if .Upgrade}}<p>This endpoint upgrades to WebSocket. Use a collaboration client for the live connection. The CLI can only preview the HTTP request.</p>
+{{else if .Stream}}<p>This endpoint can stream events. Use a streaming client for a live subscription. The CLI saves a bounded response only after it finishes.</p>
+{{else}}<p>Replace each <code>VALUE</code> and any example filenames. Check the parameters and permissions below before removing <code>--dry-run</code>.{{if not .Op.Op.ReadOnly}} To confirm a write, add <code>--yes</code>.{{end}}</p>{{end}}
+
 <h2>Authentication</h2>
 {{if .Op.Public}}
-<p class="warn"><span class="badge pub">public</span> No authentication. The spec declares <code>security: []</code> for this operation, so it answers without credentials.</p>
+<p class="warn"><span class="badge pub">public</span> No authentication with a Crewship account is required. The endpoint may still require a signed request or a link token.</p>
 {{else}}
 <p>Send any <em>one</em> of:</p>
 <ul class="sec">

@@ -14,6 +14,10 @@ const maxImageDownload = 2 << 20
 // downloadImage writes a GET response body to output atomically: a refused or
 // oversized download leaves an existing destination untouched.
 func downloadImage(client *cli.Client, path, output, what string) error {
+	return downloadBoundedFile(client, path, output, what, maxImageDownload)
+}
+
+func downloadBoundedFile(client *cli.Client, path, output, what string, limit int64) error {
 	if output == "" || output == "-" {
 		return fmt.Errorf("--output must name a local file")
 	}
@@ -30,12 +34,12 @@ func downloadImage(client *cli.Client, path, output, what string) error {
 	if err := cli.CheckError(resp); err != nil {
 		return err
 	}
-	n, err := io.Copy(dest, io.LimitReader(resp.Body, maxImageDownload+1))
+	n, err := io.Copy(dest, io.LimitReader(resp.Body, limit+1))
 	if err != nil {
 		return err
 	}
-	if n > maxImageDownload {
-		return fmt.Errorf("%s exceeds 2 MiB", what)
+	if n > limit {
+		return fmt.Errorf("%s exceeds %d MiB", what, limit>>20)
 	}
 	return dest.Commit()
 }

@@ -720,7 +720,9 @@ crewship agent mcp update <agent> <binding-id>        # patch a binding
 crewship agent mcp remove <agent> <binding-id>        # delete a binding (aliases: rm, delete)
 ```
 
-**`add`** — binds a workspace or crew integration to the agent.
+#### `crewship agent mcp add`
+
+Bind a workspace or crew integration to the agent.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
@@ -730,7 +732,9 @@ crewship agent mcp remove <agent> <binding-id>        # delete a binding (aliase
 | `--env-var` | `string` | | Env var name to inject the credential under (stdio MCP servers). |
 | `--enabled` | `bool` | `true` | Whether the binding is active at creation time. |
 
-**`update`** — patch an existing binding (at least one flag required).
+#### `crewship agent mcp update`
+
+Patch an existing binding with at least one flag. Only the supplied fields change.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|

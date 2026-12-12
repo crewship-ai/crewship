@@ -39,7 +39,7 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat rename <chat-id> <title>` | Give the session a name — what `chat list`, the sidebar and reply notifications call it. Alias: `title`. |
 | `chat attach <chat-id> <path>` | Upload a file into the chat (lands under `/output/<agent-slug>/attachments/<chat-id>/<attachment-id>/` in the container). |
 | `chat attachments list <chat-id>` | List the files attached to a chat: id, name, size, checksum and the path the agent reads. Alias: `attachment`. |
-| `chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
+| `crewship chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
 | `chat attachments delete <chat-id> <attachment-id>` | Remove one attachment — the row and the stored bytes. Idempotent. Aliases: `rm` / `remove`. |
 | `chat artifacts-audience <chat-id>` | Whether what the agent makes in this chat stays with the people in it, and why not. |
 | `chat react add <chat-id> <msg-id> <emoji>` | Add an emoji reaction to a single message. |
@@ -54,12 +54,12 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
 | `chat state <chat-id>` | Whether the latest run is in progress, finished, stopped or interrupted, why it ended, when, and who stopped it. |
 | `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused, and messages waiting for a model credential. |
-| `chat queue remove <chat-id> <item-id>` | Remove one of your queued messages before it runs. Aliases: `rm` / `delete`. |
+| `crewship chat queue remove <chat-id> <item-id>` | Remove one of your queued messages before it runs. Aliases: `rm` / `delete`. |
 | `chat queue send-now <chat-id> <item-id>` | Move one of your queued messages to the front; it starts at once when the chat is idle (resumes a paused queue). |
 | `chat memory remember <chat-id>` | Ask the chat's agent what to remember from the chat (Chat v5 Remember from this chat); `--since-last-save` reads only what was said since the last save. Nothing is saved. |
 | `chat memory proposal <chat-id>` | The agent's newest suggestion (or `--proposal mp_…`), one numbered line each with where it would be saved; secret-looking lines are marked and never saved. |
 | `chat memory save <chat-id>` | Save the suggestion like the card's Save: `--only 1,3` keeps some lines, `--to 2=crew` moves one (agent, you or crew), `--edit 1=TEXT` rewrites one. |
-| `chat memory saves <chat-id>` | What was saved to memory from the chat, newest first, saved or undone. |
+| `crewship chat memory saves <chat-id>` | What was saved to memory from the chat, newest first, saved or undone. |
 | `chat memory undo <chat-id> <save-id>` | Take one save back out of memory: exactly the lines it added. Idempotent. |
 | `chat start <agent-slug-or-id> --text <text>` | Create a chat, attach files and send the first message as one idempotent step (the New chat page's Send). |
 | `chat steer <chat-id>` | Queue a mid-turn steering message for a chat (applied on the next turn if a run is in flight). |
@@ -80,6 +80,38 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat room agents list / add / remove` | The agents joined to a channel (creator-only mutations; channels only). |
 | `chat room activity <room-id>` | Show, or as the creator set, whether a channel receives issue and routine lifecycle events. |
 | `chat room continue <room-id>` | Start a fresh group or channel from a DM or private group; private history is never copied. |
+
+## `crewship chat artifact-refs <chat-id>`
+
+List artifacts attached to chat messages and Sheets opened from uploads,
+oldest first. You must still have access to the chat and the referenced
+artifact. Each entry identifies its `source` as `message` or `upload`.
+
+```bash
+crewship chat artifact-refs c_abc123 --limit 25
+crewship chat artifact-refs c_abc123 --cursor 'NEXT_CURSOR' --limit 25
+```
+
+The default `--limit` is 100 (range 1–100). Pass the opaque `next_cursor`
+from the response to `--cursor` to continue.
+
+## `crewship chat network-requests <chat-id>`
+
+Read the network requests visible in this chat, including any reasons
+given here and whether you can approve a request. To respond, use
+`crewship crew network reply` with the chat and request IDs.
+
+## `crewship chat run-audit <chat-id> <run-id>`
+
+Use the IDs from a run's journal reference to read its [private audit](/api-reference/agents#chat-run-audit).
+The server checks your current access to the chat. The response can include
+private output. Use `--sheet-only` to request the status and available Sheet
+changes without the archived events. Use `--format quiet` to print only the audit status.
+
+```bash
+crewship chat network-requests c_abc123
+crewship chat run-audit c_abc123 run_123 --sheet-only
+```
 
 ## `crewship chat refs`
 
@@ -357,6 +389,22 @@ Refusals and output are those of `chat answer-again`, with `kind` `edit_last`.
 ```bash
 crewship chat answer-again c_abc123
 crewship chat edit-last c_abc123 --text "use the staging database"
+```
+
+### `crewship chat document-access <chat-id>`
+
+Inspect the current document grants and verified task permissions visible to
+you in this chat. The command reads the current state without changing grants.
+
+### `crewship chat run-preflight <chat-id>`
+
+Check who would pay for the configured agent's next run, which budgets apply,
+and which approval gate the server predicts. This read starts no run and
+reserves no budget.
+
+```bash
+crewship chat document-access c_abc123 --format json
+crewship chat run-preflight c_abc123 --format json
 ```
 
 ### `chat context <chat-id>`

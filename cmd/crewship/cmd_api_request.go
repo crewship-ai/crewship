@@ -82,12 +82,130 @@ func readAPIInput(cmd *cobra.Command, input, contentType string, limit int64) ([
 	return data, nil
 }
 
+// Use the same route precedence as the server. A parameter such as
+// agentId=crews-status must not silently select a different operation.
+type apiRequestCatalog struct {
+	byID   map[string]apiOperation
+	routes *http.ServeMux
+	reads  map[string]bool
+}
+
+var requestCatalog = sync.OnceValues(func() (*apiRequestCatalog, error) {
+	doc, err := loadAPIDocument()
+	if err != nil {
+		return nil, err
+	}
+	ops, err := doc.operations("", "")
+	if err != nil {
+		return nil, err
+	}
+	c := &apiRequestCatalog{byID: make(map[string]apiOperation, len(ops)), routes: http.NewServeMux(), reads: make(map[string]bool)}
+	for _, op := range ops {
+		c.byID[op.ID] = op
+		pattern := op.Method + " " + op.Path
+		c.routes.Handle(pattern, http.NotFoundHandler())
+		if !op.RequiresYes && !strings.Contains(op.Path, "{") {
+			c.reads[pattern] = true
+		}
+	}
+	return c, nil
+})
+
+func apiRequestByID(id string, pairs []string) (apiOperation, string, error) {
+	catalog, err := requestCatalog()
+	if err != nil {
+		return apiOperation{}, "", err
+	}
+	op, ok := catalog.byID[id]
+	if !ok {
+		return apiOperation{}, "", cli.NotFoundf("API operation not found; run 'crewship api operations'")
+	}
+	params := make(map[string]string, len(pairs))
+	for _, pair := range pairs {
+		name, value, ok := strings.Cut(pair, "=")
+		if !ok || name == "" || value == "" {
+			return op, "", apiValidation("--path requires name=value")
+		}
+		if _, dup := params[name]; dup {
+			return op, "", apiValidation("duplicate path parameter: " + name)
+		}
+		params[name] = value
+	}
+	path, err := apiOperationPath(op.Path, params)
+	if err != nil {
+		return op, "", err
+	}
+	req, err := http.NewRequest(op.Method, path, nil)
+	if err != nil {
+		return op, "", err
+	}
+	if _, pattern := catalog.routes.Handler(req); pattern != op.Method+" "+op.Path {
+		return op, "", apiValidation("path parameters select a different API operation")
+	}
+	return op, path, nil
+}
+
+func completeAPIPath(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
+	if len(args) != 1 {
+		return nil, cobra.ShellCompDirectiveNoFileComp
+	}
+	catalog, err := requestCatalog()
+	if err != nil {
+		return nil, cobra.ShellCompDirectiveError
+	}
+	pairs, _ := cmd.Flags().GetStringArray("path")
+	supplied := map[string]bool{}
+	for _, pair := range pairs {
+		name, _, _ := strings.Cut(pair, "=")
+		supplied[name] = true
+	}
+	var matches []string
+	for _, part := range strings.Split(catalog.byID[args[0]].Path, "/") {
+		name := strings.Trim(part, "{}")
+		if name != part && !supplied[name] && strings.HasPrefix(name+"=", prefix) {
+			matches = append(matches, name+"=")
+		}
+	}
+	return matches, cobra.ShellCompDirectiveNoSpace | cobra.ShellCompDirectiveNoFileComp
+}
+
+func apiOperationPath(template string, params map[string]string) (string, error) {
+	parts := strings.Split(template, "/")
+	used := make(map[string]bool)
+	for i, part := range parts {
+		if !strings.HasPrefix(part, "{") || !strings.HasSuffix(part, "}") {
+			continue
+		}
+		key := part[1 : len(part)-1]
+		value, ok := params[key]
+		if !ok || value == "" {
+			return "", apiValidation("missing path parameter: " + key)
+		}
+		// Reject encoded separators as well: proxies and backends may decode twice.
+		if value == "." || value == ".." || strings.ContainsAny(value, "/\\%{}\x00\r\n") {
+			return "", apiValidation("path parameters must be single non-traversing segments")
+		}
+		used[key] = true
+		parts[i] = url.PathEscape(value)
+	}
+	for key := range params {
+		if !used[key] {
+			return "", apiValidation("unexpected path parameter: " + key)
+		}
+	}
+	return apiRequestPath(strings.Join(parts, "/"), nil)
+}
+
 func newAPIRequestCommand() *cobra.Command {
-	cmd := &cobra.Command{Use: "request METHOD PATH", Short: "Call an HTTP API endpoint using the active server, token, and workspace", Args: apiArgs(cobra.ExactArgs(2)), Example: `  crewship api request GET /api/v1/agents --query limit=20 --format json
+	cmd := &cobra.Command{Use: "request OPERATION_ID | METHOD PATH", Short: "Call an API operation by ID or by HTTP method and path", Args: apiArgs(cobra.RangeArgs(1, 2)), Example: `  crewship api request get_api_health --anonymous
+  crewship api request get_api_v1_agents_agentId --path agentId=my-id --dry-run
+  crewship api request GET /api/v1/agents --query crew_id=my-crew --format json
   crewship api request POST /api/v1/agents --input agent.json --dry-run
   crewship api request POST /api/v1/agents --input agent.json --yes
-  crewship api request GET /openapi.json --output server-openapi.json`, Long: `Send one HTTP request. PATH is relative to the configured server, never a URL.
-POST, PUT, PATCH, and DELETE require --yes; no interactive prompt is opened.
+  crewship api request GET /openapi.json --output server-openapi.json`, Long: `Use an exact ID from 'crewship api operations' with one --path name=value per
+placeholder, or supply METHOD and a concrete server-relative PATH. Inspect
+inputs with 'crewship api schema OPERATION_ID'. The catalog matches this CLI build.
+POST, PUT, PATCH, and DELETE require --yes unless marked read-only in the catalog.
 --dry-run validates inputs and prints a plan without network access or reading
 stdin/files. It omits query values and body contents. It does not validate the
 body against OpenAPI or predict server authorization.
@@ -98,6 +216,7 @@ Responses default to JSON; non-JSON downloads require --output. Files are writte
 atomically with owner-only permissions. Requests are never automatically retried
 or redirected. For large downloads increase --max-response-bytes explicitly.
 Server authorization, approval gates, and scope restrictions remain in force.`}
+	cmd.Flags().StringArray("path", nil, "Operation ID only: path parameter name=value (repeat once per placeholder)")
 	cmd.Flags().StringArray("query", nil, "Query parameter name=value (repeatable; values are URL-encoded)")
 	cmd.Flags().String("input", "", "Request body file, or - for stdin")
 	cmd.Flags().Int64("max-input-bytes", apiInputLimit, "Maximum request body bytes (must be positive)")
@@ -112,9 +231,10 @@ Server authorization, approval gates, and scope restrictions remain in force.`}
 	cmd.Flags().Duration("timeout", 30*time.Second, "Overall request timeout (must be positive)")
 	cmd.Flags().Int64("max-response-bytes", 10<<20, "Maximum response bytes (must be positive)")
 	cmd.RunE = runAPIRequest
+	_ = cmd.RegisterFlagCompletionFunc("path", completeAPIPath)
 	cmd.ValidArgsFunction = func(cmd *cobra.Command, args []string, prefix string) ([]string, cobra.ShellCompDirective) {
 		if len(args) == 0 {
-			return completeAPIMethod(cmd, args, prefix)
+			return completeAPISchema(cmd, args, prefix)
 		}
 		return nil, cobra.ShellCompDirectiveNoFileComp
 	}
@@ -136,6 +256,21 @@ func runAPIRequest(cmd *cobra.Command, args []string) error {
 // executeAPIRequest shares validation, auth, redirect and size guards with MCP.
 // Each call owns its Cobra command and client clone; no shared flags are mutated.
 func executeAPIRequest(cmd *cobra.Command, args []string, baseClient *cli.Client, authenticate func() error, emit func(any) error) error {
+	var selected apiOperation
+	params, _ := cmd.Flags().GetStringArray("path")
+	if len(args) == 1 {
+		if apiHTTPMethod(strings.ToUpper(args[0])) {
+			return apiValidation("expected PATH after HTTP method")
+		}
+		op, path, err := apiRequestByID(args[0], params)
+		if err != nil {
+			return err
+		}
+		selected = op
+		args = []string{op.Method, path}
+	} else if len(params) != 0 {
+		return apiValidation("--path requires an operation ID")
+	}
 	method := strings.ToUpper(args[0])
 	if !apiHTTPMethod(method) {
 		return apiValidation("unsupported HTTP method; use GET, HEAD, OPTIONS, POST, PUT, PATCH, or DELETE")
@@ -210,7 +345,14 @@ func executeAPIRequest(cmd *cobra.Command, args []string, baseClient *cli.Client
 			headerNames = append(headerNames, name)
 		}
 		sort.Strings(headerNames)
-		return emit(map[string]any{"method": method, "server": server.String(), "path": u.EscapedPath(), "query_keys": keys, "header_names": headerNames, "workspace": client.WorkspaceID, "authentication": authentication, "has_body": input != "", "content_type": contentType, "requires_yes": apiRequestRequiresYes(method, u.Path), "dry_run": true})
+		plan := map[string]any{"method": method, "server": server.String(), "path": u.EscapedPath(), "query_keys": keys, "header_names": headerNames, "workspace": client.WorkspaceID, "authentication": authentication, "has_body": input != "", "content_type": contentType, "requires_yes": apiRequestRequiresYes(method, u.Path), "dry_run": true}
+		if selected.ID != "" {
+			plan["operation_id"] = selected.ID
+			if strings.Contains(selected.Path, "{token}") {
+				plan["path"] = selected.Path
+			}
+		}
+		return emit(plan)
 	}
 	if apiRequestRequiresYes(method, strings.SplitN(path, "?", 2)[0]) && !yes {
 		return apiValidation("mutating requests require --yes; inspect with --dry-run first")
@@ -345,25 +487,10 @@ func validatedAPIServer(raw string) (*url.URL, error) {
 
 // Only audited static POST reads are exempt from the conservative HTTP-method
 // fallback. Unknown endpoints remain mutations, even if their name says search.
-var apiReadOperations = sync.OnceValue(func() map[string]bool {
-	reads := map[string]bool{}
-	doc, err := loadAPIDocument()
-	if err != nil {
-		return reads
-	}
-	for path, methods := range doc.Paths {
-		for method, raw := range methods {
-			var metadata struct {
-				ReadOnly bool `json:"x-crewship-read-only" yaml:"x-crewship-read-only"`
-			}
-			if json.Unmarshal(raw, &metadata) == nil && metadata.ReadOnly {
-				reads[strings.ToUpper(method)+" "+path] = true
-			}
-		}
-	}
-	return reads
-})
-
 func apiRequestRequiresYes(method, path string) bool {
-	return apiRequiresYes(method) && !apiReadOperations()[method+" "+path]
+	if !apiRequiresYes(method) {
+		return false
+	}
+	c, err := requestCatalog()
+	return err != nil || !c.reads[method+" "+path]
 }

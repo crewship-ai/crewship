@@ -119,8 +119,7 @@ crewship notifychannel test-draft --type chat --provider slack \
   --field webhook_url=https://hooks.slack.com/services/T0/B0/XXX
 ```
 
-`test-draft` accepts `--type`, `--url`, `--to`, `--provider`, repeated
-`--field`, and optional `--secret`. It sends one test and stores nothing.
+`crewship notifychannel test-draft` sends one test without saving the draft. Use `--to` for email, `--url` with an optional `--secret` for a webhook, or `--provider` with repeated `--field key=value` for a chat provider.
 
 Inspect delivery outcomes with optional filters:
 
