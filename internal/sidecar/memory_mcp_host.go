@@ -215,7 +215,7 @@ func (s *Server) mcpHostWrite(r *http.Request, runID, tool string, a mcpHostWrit
 	}
 
 	out := s.mutateOnHost(r, req, op, operationID)
-	s.noteMemoryOpOutcome(operationID, out)
+	s.noteMemoryOpOutcome(scope, file, operationID, out)
 	// The host sees a file and a formatted line. Only this bridge knows
 	// which defaults the caller must supply to reproduce that exact request.
 	if tool == "memory.append_daily" {

@@ -659,3 +659,75 @@ func TestR6_UnconfirmedRetryNeverFallsBackToALocalWrite(t *testing.T) {
 		})
 	}
 }
+
+// A 5xx from the host on the retry is not an answer: the first attempt may
+// still be in its ledger. A later retry that cannot reach the host must
+// still stay off the local path.
+func TestR6_UnconfirmedRetryStaysProtectedAfterAHostError(t *testing.T) {
+	for _, transport := range []string{"MCP", "HTTP"} {
+		t.Run(transport, func(t *testing.T) {
+			host := newR6Host(t)
+			host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+			if _, err := host.db.Exec(`CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+				WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`); err != nil {
+				t.Fatal(err)
+			}
+			forward := &dropOnceProxy{target: host.srv.URL}
+			forward.dropped.Store(true) // relay every answer; only the confirmation fails
+			proxy := httptest.NewServer(forward)
+			s, localBase := newR6Sidecar(t, proxy.URL)
+			token := r6RunToken(r6RunA)
+			write := func() string {
+				if transport == "HTTP" {
+					code, out := httpWrite(t, s, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "append",
+						Content: "once\n", OperationID: "op-5xx"})
+					if c, _ := out["code"].(string); c != "" {
+						return c
+					}
+					return http.StatusText(code)
+				}
+				res := mcpCall(t, s, token, "memory.write", map[string]any{
+					"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-5xx"})
+				if !res.IsError {
+					return "ok"
+				}
+				if code := res.errorCode(t); code != "" {
+					return code
+				}
+				return "error without code"
+			}
+			if code := write(); code != "memory_mutation_unknown" {
+				t.Fatalf("first attempt = %q, want memory_mutation_unknown", code)
+			}
+			// The confirmation still fails, so the host answers the retry with
+			// an error, not with the original result.
+			if code := write(); code == "ok" || code == "Created" {
+				t.Fatalf("retry with a failing confirmation = %q, want an error", code)
+			}
+			proxy.Close()
+			if code := write(); code != "memory_mutation_unknown" {
+				t.Fatalf("offline retry after a host error = %q, want memory_mutation_unknown", code)
+			}
+			if _, err := os.Stat(filepath.Join(localBase, "AGENT.md")); !os.IsNotExist(err) {
+				t.Fatalf("an offline retry wrote a local copy (stat err %v)", err)
+			}
+		})
+	}
+}
+
+func TestMemoryOpProtectionIsPerTarget(t *testing.T) {
+	s := &Server{}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{unknown: "lost"})
+	s.noteMemoryOpOutcome("agent", "daily/2026-12-13.md", "shared-id", hostMutationOutcome{ok: true})
+	if !s.memoryOpUnconfirmed("shared-id") {
+		t.Fatal("success on another file cleared the protection of AGENT.md")
+	}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusInternalServerError}})
+	if !s.memoryOpUnconfirmed("shared-id") {
+		t.Fatal("a host 500 cleared the protection")
+	}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusConflict}})
+	if s.memoryOpUnconfirmed("shared-id") {
+		t.Fatal("a definitive 409 left the protection in place")
+	}
+}

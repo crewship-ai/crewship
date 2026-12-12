@@ -443,7 +443,7 @@ func (s *Server) handleMemoryWrite(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		out := s.mutateOnHost(r, req, op, operationID)
-		s.noteMemoryOpOutcome(operationID, out)
+		s.noteMemoryOpOutcome(req.Scope, req.File, operationID, out)
 		switch {
 		case out.relay != nil:
 			// The host's own §8 envelope, byte for byte. Re-encoding it here
@@ -701,7 +701,6 @@ func (s *Server) finishMemoryWrite(w http.ResponseWriter, r *http.Request, engin
 // because neither is known to have anything behind it. The sidecar log carries
 // the reason for the operator; the agent gets a retryable answer.
 func (s *Server) answerUnknownHostMutation(w http.ResponseWriter, req MemoryWriteRequest, operationID string, out hostMutationOutcome) {
-	s.noteMemoryOpOutcome(operationID, out)
 	if s != nil && s.logger != nil {
 		s.logger.Warn("memory write: host mutation outcome unknown",
 			"scope", req.Scope,
@@ -1423,41 +1422,39 @@ func (s *Server) newMemoryEngine(base string) (*memory.Engine, error) {
 	return memory.New(base, s.memoryEngineConfig())
 }
 
-// noteMemoryOpOutcome remembers an operation ID whose host outcome is unknown
-// and forgets it once the host answers it, with a result or a refusal.
-func (s *Server) noteMemoryOpOutcome(operationID string, out hostMutationOutcome) {
+// noteMemoryOpOutcome remembers an operation whose host outcome is unknown,
+// per target (scope, file) and operation ID, and forgets it only once the host
+// answers that same operation definitively: a result, or a 4xx refusal. A 5xx
+// from the host is not an answer — the first attempt may still be in its
+// ledger — so the protection stays.
+func (s *Server) noteMemoryOpOutcome(scope, file, operationID string, out hostMutationOutcome) {
 	if s == nil || operationID == "" {
 		return
 	}
+	key := memoryOpKey{scope: scope, file: file, id: operationID}
 	switch {
-	case out.unknown != "" || (out.relay != nil && relayIsUnknown(out.relay)):
-		s.unconfirmedMemoryOps.Store(operationID, struct{}{})
+	case out.unknown != "" || (out.relay != nil && out.relay.status >= http.StatusInternalServerError):
+		s.unconfirmedMemoryOps.Store(key, struct{}{})
 	case out.ok || out.relay != nil:
-		s.unconfirmedMemoryOps.Delete(operationID)
+		s.unconfirmedMemoryOps.Delete(key)
 	}
 }
 
-func relayIsUnknown(relay *hostMutationRelay) bool {
-	if relay.status != http.StatusServiceUnavailable {
-		return false
-	}
-	var body struct {
-		Code      string `json:"code"`
-		ErrorCode string `json:"error_code"`
-	}
-	return json.Unmarshal(relay.body, &body) == nil &&
-		(body.Code == "memory_mutation_unknown" || body.ErrorCode == "memory_mutation_unknown")
-}
+type memoryOpKey struct{ scope, file, id string }
 
-// memoryOpUnconfirmed reports whether operationID was sent to the host earlier
-// and its outcome is still unknown. Such a retry must not take the local
-// legacy path: that path has no ledger and would append a duplicate.
+// memoryOpUnconfirmed reports whether operationID was sent to the host earlier,
+// for any target, and its outcome is still unknown. Such a retry must not take
+// the local legacy path: that path has no ledger and would append a duplicate.
 func (s *Server) memoryOpUnconfirmed(operationID string) bool {
 	if s == nil || operationID == "" {
 		return false
 	}
-	_, ok := s.unconfirmedMemoryOps.Load(operationID)
-	return ok
+	found := false
+	s.unconfirmedMemoryOps.Range(func(k, _ any) bool {
+		found = k.(memoryOpKey).id == operationID
+		return !found
+	})
+	return found
 }
 
 // memoryRetryNeedsHost is the answer to such a retry while the host cannot be
