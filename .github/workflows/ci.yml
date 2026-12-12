@@ -900,6 +900,13 @@ jobs:
           docker version
           docker pull alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           docker tag alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 alpine:3
+      - name: Prepare pinned ordinary service images
+        timeout-minutes: 3
+        run: |
+          docker pull --platform=linux/amd64 postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
+          docker tag postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84 postgres:16
+          docker pull --platform=linux/amd64 redis@sha256:db5f4f7bb77caf012de2902f3b4667ff020a9e6b67e4216a027b58f72ba90eb4
+          docker tag redis@sha256:db5f4f7bb77caf012de2902f3b4667ff020a9e6b67e4216a027b58f72ba90eb4 redis:7
       - name: Prepare pinned native mise builder
         timeout-minutes: 4
         shell: bash
@@ -968,6 +975,8 @@ jobs:
         # Existing fixtures retain their privilege profiles. Protected capture
         # binaries are built once, then required tests run as UID65534 with the
         # Docker socket GID, an empty environment and private disposable HOME.
+        env:
+          CREWSHIP_TEST_SERVICE_EXPORTS: isolated
         run: python3 scripts/ci/managed-environments.py
       - name: Preserve native mise CLI qualification
         if: always() && env.CREWSHIP_TEST_MISE_RECEIPTS_DIR != ''
