@@ -6,6 +6,7 @@
 // save. The server's head must hold both markers, so the reopened editor started
 // from the saved document rather than a blank one.
 import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Browser, type Page } from "@playwright/test"
@@ -403,15 +404,16 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
   })
 }
 
-test("Artifacts offers installed CAD and FigCraft samples in the workspace", async ({ browser }) => {
-  const context = await browser.newContext({ baseURL: ORIGIN, storageState: owner, viewport: N.VIEWPORT })
+test("Artifacts creates and opens installed CAD and FigCraft samples in the workspace", async ({ browser }) => {
+  // The gate discards its isolated instance and both new pages on exit.
+  const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
   try {
     const page = await context.newPage()
+    const workspaceURL = (url: URL) => url.origin === new URL(ORIGIN).origin && url.searchParams.get("workspace_id") === WORKSPACE
     const [status] = await Promise.all([
       page.waitForResponse(response => {
         const url = new URL(response.url())
-        return url.origin === new URL(ORIGIN).origin && url.pathname === "/api/v1/documents/status"
-          && url.searchParams.get("workspace_id") === WORKSPACE && response.request().method() === "GET"
+        return workspaceURL(url) && url.pathname === "/api/v1/documents/status" && response.request().method() === "GET"
       }, { timeout: CONNECT_MS }),
       page.goto(`/artifacts?workspace_id=${encodeURIComponent(WORKSPACE)}`),
     ])
@@ -420,7 +422,15 @@ test("Artifacts offers installed CAD and FigCraft samples in the workspace", asy
 
     const menu = page.getByRole("dialog", { name: "New artifact menu", exact: true })
     const dialog = page.getByRole("dialog", { name: /New artifact$/ })
-    for (const [label, kind, sample] of [["CAD", "cad", "apartment.dxf"], ["FigCraft", "fig", "glass-and-vectors.figcraft"]] as const) {
+    const waitForPost = (path: RegExp) => page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return response.request().method() === "POST" && workspaceURL(url) && path.test(url.pathname)
+    }, { timeout: CONNECT_MS })
+    const createdIds = new Set<string>()
+    for (const [label, kind, app, format, sample] of [
+      ["CAD", "cad", "cadcraft", "dxf", "apartment.dxf"],
+      ["FigCraft", "fig", "figcraft", "figcraft", "glass-and-vectors.figcraft"],
+    ] as const) {
       await page.getByRole("button", { name: "All ways to make an artifact" }).click()
       await menu.getByRole("button", { name: /^All kinds/ }).click()
       const craft = menu.getByRole("button", { name: "Craft", exact: true })
@@ -439,8 +449,43 @@ test("Artifacts offers installed CAD and FigCraft samples in the workspace", asy
       await option.click()
       await expect(option).toBeChecked()
       await expect(dialog.getByText(sample, { exact: true })).toBeVisible()
-      await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
-      await expect(dialog).toBeHidden()
+      const name = `Gate ${label} ${randomUUID()}`
+      await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name)
+      const bytes = await readFile(new URL("../../public/craft-samples/" + sample, import.meta.url))
+      // Arm all three listeners before clicking: initialize can start as soon as the page POST returns.
+      const [source, created, initialized] = await Promise.all([
+        page.waitForResponse(r => r.url() === new URL("/craft-samples/" + sample, ORIGIN).href && r.request().method() === "GET", { timeout: CONNECT_MS }),
+        waitForPost(/^\/api\/v1\/pages$/),
+        waitForPost(/^\/api\/v1\/pages\/[^/]+\/craft\/initialize$/),
+        dialog.getByRole("button", { name: "Create and edit", exact: true }).click(),
+      ])
+      expect(source.status()).toBe(200)
+      expect(N.sha256(await source.body())).toBe(N.sha256(bytes))
+      expect(created.status()).toBe(201)
+      const artifact = await created.json()
+      expect(artifact).toMatchObject({ name, id: expect.stringMatching(/^\S+$/) })
+      const pageId: string = artifact.id
+      expect(createdIds.has(pageId), "each sample creates a separate page").toBe(false)
+      createdIds.add(pageId)
+      expect(decodeURIComponent(new URL(initialized.url()).pathname)).toBe(`/api/v1/pages/@${pageId}/craft/initialize`)
+      expect(initialized.status()).toBe(201)
+      const { page_id, application_id, version } = await initialized.json()
+      expect({ page_id, application_id, version }).toEqual({ page_id: pageId, application_id: app, version: "1" })
+
+      await expect(dialog).toBeHidden({ timeout: CONNECT_MS })
+      await expect(page).toHaveURL(url => workspaceURL(url) && url.pathname === `/artifacts/${encodeURIComponent(pageId)}`, { timeout: CONNECT_MS })
+      const host = page.getByTestId("file-craft-editor")
+      const editorStatus = host.getByRole("status")
+      await expect(editorStatus).toHaveText(/^Editing/, { timeout: CONNECT_MS })
+      await expect(host.frameLocator("iframe").locator("canvas")).toBeVisible({ timeout: CONNECT_MS })
+      const head = await N.readDocument(context.request, { pageId, workspaceId: WORKSPACE, initVersion: version }, format)
+      expect(head.version).toBe(version)
+      expect(N.sha256(head.raw)).toBe(N.sha256(bytes))
+
+      await host.getByRole("button", { name: "Stop editing", exact: true }).click()
+      await expect(editorStatus).toHaveText("View only", { timeout: CONNECT_MS })
+      await page.getByRole("button", { name: "All artifacts", exact: true }).click()
+      await expect(page).toHaveURL(url => workspaceURL(url) && url.pathname === "/artifacts", { timeout: CONNECT_MS })
     }
   } finally {
     await context.close()
