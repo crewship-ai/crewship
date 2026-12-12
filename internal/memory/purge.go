@@ -47,23 +47,11 @@ func anyExists(paths ...string) bool {
 //
 // # The unlink/unlock ordering
 //
-// We remove the sentinel INSIDE the critical section and unlock after —
-// deliberately, not incidentally:
-//
-//   - A writer already blocked in flock() holds an open fd on that inode.
-//     unlink(2) removes the NAME, not the inode, so that writer is still
-//     correctly serialised against this delete and still wakes up holding
-//     a valid lock. Nothing in flight is broken by the unlink.
-//   - The only window is between the unlink and the unlock: a writer
-//     ARRIVING in it creates a fresh sentinel and so does not exclude the
-//     already-blocked one. Both writers write whole content through an
-//     atomic rename, so the outcome is last-write-wins — exactly what two
-//     serialised writers produce. A partial file is not reachable.
-//   - Unlocking first and unlinking after would be strictly worse: the
-//     blocked writer would proceed INTO its critical section and we would
-//     then pull the sentinel out from under a live one, widening that same
-//     window from one syscall to the width of a whole write.
-//   - Leaving the sentinel is the bug.
+// Remove the sentinel under lock as the last filesystem change. Unlocking
+// first would let a waiter begin a write before we remove its lock. On Unix,
+// waiters that opened the old inode recheck the name after flock and retry
+// on the current sentinel, so they also exclude newly arriving writers.
+// Leaving the sentinel behind would disclose the erased subject.
 //
 // A write that races an erasure is unordered by definition — it either
 // lands before and is erased, or lands after and resurrects a model for
