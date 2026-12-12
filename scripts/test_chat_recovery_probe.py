@@ -67,3 +67,37 @@ class DockerEvidence(unittest.TestCase):
                           (dict(self.info, ContainerID="other"), "PID\n42")]:
             with self.subTest(info=info, top=top), self.assertRaises(ValueError):
                 self.inspect(info, top)
+
+
+class RetryConsent(unittest.TestCase):
+    def test_only_chat_opt_in_on_linux_reaches_docker(self):
+        script = Path(__file__).with_name("acceptance-chat-recovery-throwaway.sh")
+        general = {"CREWSHIP_TEST_DISPOSABLE_DOCKER": "1"}
+        chat = {"CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE": "1"}
+        for platform, flags, allowed in [
+            ("Linux", {}, False), ("Linux", general, False),
+            ("Linux", {**general, **chat}, False), ("Darwin", chat, False),
+            ("Linux", chat, True),
+        ]:
+            with self.subTest(platform=platform, flags=flags), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                marker = root / "called"
+                for tool, body in [
+                    ("uname", 'echo "$PLATFORM"'),
+                    ("docker", 'echo "$1 ${CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE-unset}" > "$HOME/called"; exit 1'),
+                ]:
+                    (root / tool).write_text("#!/bin/sh\n" + body + "\n")
+                    (root / tool).chmod(0o700)
+                result = subprocess.run(
+                    ["bash", str(script), "--retry-only", "--binary", "/bin/sh",
+                     "--evidence", str(root / "evidence")],
+                    env=dict(PATH=tmp + ":/usr/bin:/bin", HOME=tmp, PLATFORM=platform, **flags),
+                    capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(result.returncode, 1, result.stderr)
+                if allowed:
+                    self.assertEqual(marker.read_text(), "info unset\n")
+                    self.assertIn("docker unavailable", result.stderr)
+                else:
+                    self.assertFalse(marker.exists())
+                    self.assertRegex(result.stderr, "requires a disposable|unexpected general Docker")

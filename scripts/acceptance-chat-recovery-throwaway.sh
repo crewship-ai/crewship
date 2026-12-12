@@ -7,7 +7,7 @@
 #   scripts/acceptance-chat-recovery-throwaway.sh --check-standard-parks WORK_JSON
 #
 # Add --retry-only to the first form on a disposable Linux Docker host
-# with CREWSHIP_TEST_DISPOSABLE_DOCKER=1. It runs only the saved-send
+# with CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE=1. It runs only the saved-send
 # replay probe, both while the original exec is live and after settlement.
 # Use a fresh evidence directory for each run.
 #
@@ -61,6 +61,10 @@
 # crewship-dev, which silently selects the legacy transport; this script
 # refuses such a root before starting anything.
 set -euo pipefail
+
+# Consume the one-process opt-in before launching any helpers.
+retry_consent="${CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE:-}"
+unset CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE
 
 here="$(cd "$(dirname "$0")" && pwd)"
 TW="${CHAT_RECOVERY_THROWAWAY_SCRIPT:-$here/throwaway-server.sh}"
@@ -129,7 +133,8 @@ fail() { say "FAIL $*"; fails=$((fails + 1)); }
 die() { say "ABORT $*"; exit 1; }
 
 if ((retry_only)); then
-  [[ "$(uname -s)" == Linux && "${CREWSHIP_TEST_DISPOSABLE_DOCKER:-}" == 1 ]] || die "retry probe requires a disposable Linux Docker host"
+  [[ -z "${CREWSHIP_TEST_DISPOSABLE_DOCKER+x}" ]] || die "unexpected general Docker opt-in for chat retry"
+  [[ "$(uname -s)" == Linux && "$retry_consent" == 1 ]] || die "retry probe requires a disposable Linux Docker host"
 fi
 
 # --- preflight -------------------------------------------------------------

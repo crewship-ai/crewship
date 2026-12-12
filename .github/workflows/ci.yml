@@ -896,7 +896,7 @@ jobs:
           trap 'if [[ ! -d "$fixture/state" ]]; then rm -rf -- "$fixture"; fi' EXIT
           mkdir -m 700 "$fixture/home"
           HOME="$fixture/home" CREWSHIP_THROWAWAY_STATE="$fixture/state" \
-            CREWSHIP_TEST_DISPOSABLE_DOCKER=1 timeout --kill-after=90s 18m \
+            timeout --kill-after=90s 18m env CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE=1 \
             scripts/acceptance-chat-recovery-throwaway.sh --retry-only \
               --binary "$PWD/crewship" --evidence "$fixture/evidence"
           log="$fixture/evidence/scenario.log"
