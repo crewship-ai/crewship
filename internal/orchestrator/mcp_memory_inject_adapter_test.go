@@ -299,3 +299,21 @@ func TestMemoryMCP_CodexReusesSidecar(t *testing.T) {
 		}
 	}
 }
+
+func TestMemoryMCP_CodexNudgeRespectsOptIn(t *testing.T) {
+	for _, enabled := range []bool{false, true} {
+		o, _, req := preflightFixture(t)
+		req.MemoryEnabled, req.CLIAdapter = enabled, "CODEX_CLI"
+		o.SetMemoryMetrics(highMetrics{})
+		if err := o.assembleSystemPrompt(t.Context(), &req); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(req.UserMessage, "[MEMORY NUDGE]") != enabled ||
+			strings.Contains(req.SystemPrompt, "[MEMORY INSTRUCTIONS]") != enabled {
+			t.Errorf("memory nudge and instructions must match memory_enabled=%t", enabled)
+		}
+		if !strings.Contains(req.UserMessage, "[COST AWARENESS]") {
+			t.Error("memory opt-in must not suppress cost awareness")
+		}
+	}
+}

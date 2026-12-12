@@ -1746,6 +1746,14 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(memoryCtx)
 		}
+		// A disabled run must not be nudged to write memory. Like the
+		// cost block, the nudge belongs in the volatile user turn.
+		if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" {
+			if volatile.Len() > 0 {
+				volatile.WriteString("\n")
+			}
+			volatile.WriteString(nudge)
+		}
 	}
 
 	// The workspace preference controls conversation, independently of product copy.
@@ -1755,16 +1763,6 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	req.SystemPrompt = promptBuf.String()
 
-	// Agent-curated nudge + cost awareness — two small blocks that only fire
-	// when there's something to say (journal-entry backlog / recorded spend).
-	// Both change on essentially every run, so they join the volatile session
-	// context (user turn) rather than the cached system prefix.
-	if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" {
-		if volatile.Len() > 0 {
-			volatile.WriteString("\n")
-		}
-		volatile.WriteString(nudge)
-	}
 	if cost := o.buildCostAwarenessBlock(ctx, *req); cost != "" {
 		if volatile.Len() > 0 {
 			volatile.WriteString("\n")
