@@ -339,6 +339,7 @@ func TestRunsFailed_IncompleteIsPartial(t *testing.T) {
 }
 
 func TestServiceVolumePartialExit(t *testing.T) {
+	guardCLIState(t)
 	for _, step := range []string{"create", "check", "failed-check"} {
 		t.Run(step, func(t *testing.T) {
 			stub := covSetupCli5(t)
@@ -363,6 +364,7 @@ func TestServiceVolumePartialExit(t *testing.T) {
 }
 
 func TestBackupGapCountsAndLegacyReceipt(t *testing.T) {
+	guardCLIState(t)
 	for _, step := range []string{"create", "check"} {
 		for _, legacy := range []bool{false, true} {
 			name := step
