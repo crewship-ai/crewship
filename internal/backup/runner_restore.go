@@ -1641,7 +1641,13 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// excluded/discounted because their shortfall is the designed outcome
 	// of an INSERT OR IGNORE or a legitimate pre-#1797 counter merge, not
 	// a sign anything went wrong — see its doc comment.
-	rowsInsertedShortfalls := compareRowCounts(expectedInsertCountsKeeping(manifest.Contents.TableRowCounts, reconciledUsers, stats.IssueCountersRowsCollapsed, stats.RevokedRowsKept), stats.RowsInsertedByTable)
+	expectedInserts := expectedInsertCountsKeeping(manifest.Contents.TableRowCounts, reconciledUsers, stats.IssueCountersRowsCollapsed, stats.RevokedRowsKept)
+	// A successful re-chain appends one notice per touched workspace.
+	// Require those inserts in addition to every recorded journal entry.
+	if _, recorded := expectedInserts[journalEntriesTable]; recorded {
+		expectedInserts[journalEntriesTable] += journalChainResigned.Workspaces
+	}
+	rowsInsertedShortfalls := compareRowCounts(expectedInserts, stats.RowsInsertedByTable)
 	warnRowCountMismatches(opts.Logger, "rows inserted", rowsInsertedShortfalls)
 
 	// No-op restore detection: the bundle carried rows but every one
