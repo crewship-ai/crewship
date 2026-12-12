@@ -204,6 +204,18 @@ func TestSendDedupe_ResendDuringRun(t *testing.T) {
 	b, store := f.bridge(ctr)
 	ctx := context.Background()
 	done := make(chan error, 1)
+	finish := sync.OnceFunc(func() {
+		close(ctr.proceed)
+		select {
+		case err := <-done:
+			if err == nil {
+				t.Error("expected the simulated runtime failure")
+			}
+		case <-time.After(5 * time.Second):
+			t.Fatal("direct send did not finish")
+		}
+	})
+	t.Cleanup(finish)
 	go func() {
 		done <- b.HandleChatMessage(ctx, "user-1", "chat-d1", "long job", func(ws.ChatEvent) {}, withID("cm-live", true))
 	}()
@@ -224,10 +236,9 @@ func TestSendDedupe_ResendDuringRun(t *testing.T) {
 	if d := mustDuplicate(t, err, ws.AcceptedStatusSaved); d.MessageID != ids[0] {
 		t.Fatalf("busy-chat resend answered %+v", d)
 	}
-	close(ctr.proceed)
-	<-done
-	if items, _ := store.List(ctx, "chat-d1"); len(items) != 0 {
-		t.Fatalf("a resend was queued: %+v", items)
+	finish()
+	if items, err := store.List(ctx, "chat-d1"); err != nil || len(items) != 0 {
+		t.Fatalf("a resend was queued: %+v, %v", items, err)
 	}
 	if got := ctr.calls(); got != 1 {
 		t.Fatalf("%d runs started, want 1", got)
@@ -245,12 +256,21 @@ func TestSendDedupe_QueuedResendAfterClaimAndCompletion(t *testing.T) {
 	if !b.AgentRunLock().TryStart("agent-1") {
 		t.Fatal("could not hold the agent elsewhere")
 	}
+	release := sync.OnceFunc(func() { b.AgentRunLock().End("agent-1") })
+	finish := sync.OnceFunc(func() {
+		close(ctr.proceed)
+		release()
+		waitFor(t, "the queued send to finish", func() bool {
+			return ctr.calls() > 0 && mailboxSettled(b, "chat-d1")
+		})
+	})
+	t.Cleanup(finish)
 	first := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-d1", "queued job", func(ws.ChatEvent) {}, withID("cm-q", true)))
 	// Before the claim.
 	if dup := mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-d1", "queued job", func(ws.ChatEvent) {}, withID("cm-q", true)), ws.AcceptedStatusQueued); dup.QueuedItemID != first.ItemID {
 		t.Fatalf("resend before claim: %+v", dup)
 	}
-	b.AgentRunLock().End("agent-1")
+	release()
 	b.WakeAgentMailbox("agent-1")
 	select {
 	case <-ctr.entered:
@@ -263,15 +283,14 @@ func TestSendDedupe_QueuedResendAfterClaimAndCompletion(t *testing.T) {
 	if len(ids) != 1 || dup.QueuedItemID != first.ItemID || dup.MessageID != ids[0] {
 		t.Fatalf("resend during the queued run: %+v, transcript %v", dup, ids)
 	}
-	close(ctr.proceed)
-	waitFor(t, "the agent to be free", func() bool { return !b.AgentRunLock().InFlight("agent-1") })
+	finish()
 	// Completed.
 	dup = mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-d1", "queued job", func(ws.ChatEvent) {}, withID("cm-q", true)), ws.AcceptedStatusSaved)
 	if dup.MessageID != ids[0] {
 		t.Fatalf("resend after completion: %+v", dup)
 	}
-	if items, _ := store.List(ctx, "chat-d1"); len(items) != 0 {
-		t.Fatalf("queue after the resends: %+v", items)
+	if items, err := store.List(ctx, "chat-d1"); err != nil || len(items) != 0 {
+		t.Fatalf("queue after the resends: %+v, %v", items, err)
 	}
 	if got := ctr.calls(); got != 1 {
 		t.Fatalf("%d runs started, want 1", got)
@@ -291,15 +310,18 @@ func TestSendDedupe_ResendAfterRestart(t *testing.T) {
 	ctx := context.Background()
 	_ = b.HandleChatMessage(ctx, "user-1", "chat-d1", "before restart", func(ws.ChatEvent) {}, withID("cm-r1", false))
 	ids := userTurnIDs(f.conv, "chat-d1")
-	b.AgentRunLock().TryStart("agent-1")
+	// The old process never releases its lock. Only the restarted bridge
+	// may run the durable item.
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the original agent")
+	}
 	queued := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-d2", "waits", func(ws.ChatEvent) {}, withID("cm-r2", true)))
 
 	after, store := f.bridge(ctr)
 	if err := after.RecoverQueueAfterRestart(ctx); err != nil {
 		t.Fatal(err)
 	}
-	after.AgentRunLock().TryStart("agent-1") // keep the queued item waiting
-	defer after.AgentRunLock().End("agent-1")
+	release := holdFailingMailbox(t, after, ctr, "chat-d2")
 	if dup := mustDuplicate(t, after.HandleChatMessage(ctx, "user-1", "chat-d1", "before restart", func(ws.ChatEvent) {}, withID("cm-r1", true)), ws.AcceptedStatusSaved); len(ids) != 1 || dup.MessageID != ids[0] {
 		t.Fatalf("direct resend after restart: %+v, transcript %v", dup, ids)
 	}
@@ -309,9 +331,11 @@ func TestSendDedupe_ResendAfterRestart(t *testing.T) {
 	if got := ctr.starts.Load(); got != 1 {
 		t.Fatalf("%d runs started, want 1", got)
 	}
-	if items, _ := store.List(ctx, "chat-d2"); len(items) != 1 {
-		t.Fatalf("queue after restart: %+v, want the one item", items)
+	if items, err := store.List(ctx, "chat-d2"); err != nil || len(items) != 1 || items[0].ID != queued.ItemID {
+		t.Fatalf("queue after restart: %+v, %v, want the one item", items, err)
 	}
+	release()
+	assertMailboxSaved(t, store, "chat-d2", "cm-r2", queued.ItemID)
 }
 
 // Concurrent copies of one send to a free agent: exactly one runs, every
@@ -361,10 +385,10 @@ func TestSendDedupe_ConcurrentDirectCopiesRunOnce(t *testing.T) {
 // copies answered as duplicates of it.
 func TestSendDedupe_ConcurrentQueuedCopiesQueueOnce(t *testing.T) {
 	f := newDedupeFixture(t)
-	b, store := f.bridge(&countingFailContainer{})
+	ctr := &countingFailContainer{}
+	b, store := f.bridge(ctr)
 	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
-	defer b.AgentRunLock().End("agent-1")
+	release := holdFailingMailbox(t, b, ctr, "chat-d1")
 	const n = 8
 	var wg sync.WaitGroup
 	var queuedN, duplicates atomic.Int32
@@ -392,25 +416,55 @@ func TestSendDedupe_ConcurrentQueuedCopiesQueueOnce(t *testing.T) {
 	if queuedN.Load() != 1 || duplicates.Load() != n-1 {
 		t.Fatalf("%d queued, %d duplicates; want 1 and %d", queuedN.Load(), duplicates.Load(), n-1)
 	}
-	if items, _ := store.List(ctx, "chat-d1"); len(items) != 1 {
-		t.Fatalf("queue: %+v, want one item", items)
+	items, err := store.List(ctx, "chat-d1")
+	if err != nil || len(items) != 1 {
+		t.Fatalf("queue: %+v, %v, want one item", items, err)
+	}
+	release()
+	assertMailboxSaved(t, store, "chat-d1", "cm-qrace", items[0].ID)
+}
+
+func assertMailboxSaved(t *testing.T, store *chatqueue.Store, chat, clientID, itemID string) {
+	t.Helper()
+	items, err := store.List(t.Context(), chat)
+	if err != nil || len(items) != 0 {
+		t.Fatalf("queue after release: %+v, %v", items, err)
+	}
+	a, found, err := store.AcceptedSend(t.Context(), chat, "user-1", clientID)
+	if err != nil || !found || a.QueuedItemID != itemID || a.MessageID != queuedMessageID(itemID) {
+		t.Fatalf("saved receipt: %+v, found=%v, err=%v", a, found, err)
 	}
 }
 
 // The same id from another person in the same chat is another message.
 func TestSendDedupe_DifferentUserSameIDIsNotDeduped(t *testing.T) {
 	f := newDedupeFixture(t)
-	b, store := f.bridge(&countingFailContainer{})
+	ctr := &countingFailContainer{}
+	b, store := f.bridge(ctr)
 	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
-	defer b.AgentRunLock().End("agent-1")
+	release := holdFailingMailbox(t, b, ctr, "chat-d1")
 	one := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-d1", "mine", func(ws.ChatEvent) {}, withID("shared-id", true)))
 	two := mustQueue(t, b.HandleChatMessage(ctx, "user-2", "chat-d1", "theirs", func(ws.ChatEvent) {}, withID("shared-id", true)))
 	if one.ItemID == two.ItemID {
 		t.Fatal("two people's sends with one id became one item")
 	}
-	if items, _ := store.List(ctx, "chat-d1"); len(items) != 2 {
-		t.Fatalf("queue: %+v, want both", items)
+	if items, err := store.List(ctx, "chat-d1"); err != nil || len(items) != 2 {
+		t.Fatalf("queue: %+v, %v, want both", items, err)
+	}
+	release()
+	// The first run fails after saving its turn. The same client ID still
+	// names a separate, paused item for the other sender.
+	items, err := store.List(ctx, "chat-d1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(items) != 1 || items[0].ID != two.ItemID || items[0].UserID != "user-2" || items[0].State != chatqueue.StatePaused {
+		t.Fatalf("after release: %+v, want only the second sender's item paused", items)
+	}
+	saved := mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-d1", "mine", func(ws.ChatEvent) {}, withID("shared-id", true)), ws.AcceptedStatusSaved)
+	waiting := mustDuplicate(t, b.HandleChatMessage(ctx, "user-2", "chat-d1", "theirs", func(ws.ChatEvent) {}, withID("shared-id", true)), ws.AcceptedStatusQueued)
+	if saved.QueuedItemID != one.ItemID || saved.MessageID != queuedMessageID(one.ItemID) || waiting.QueuedItemID != two.ItemID || waiting.MessageID != "" || ctr.starts.Load() != 1 {
+		t.Fatalf("first=%+v second=%+v starts=%d", *saved, *waiting, ctr.starts.Load())
 	}
 }
 

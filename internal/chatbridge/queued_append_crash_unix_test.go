@@ -102,19 +102,19 @@ func TestQueuedAppendCrashRecovery(t *testing.T) {
 
 func TestMailboxEnqueueIncludesAgentAtInsert(t *testing.T) {
 	f := newDedupeFixture(t)
-	b, s := f.bridge(&countingFailContainer{})
+	ctr := &countingFailContainer{}
+	b, s := f.bridge(ctr)
 	if _, err := f.db.Exec("CREATE TRIGGER require_mailbox_owner BEFORE INSERT ON chat_queued_messages WHEN NEW.agent_id = '' BEGIN SELECT RAISE(ABORT,'missing mailbox owner on insert'); END"); err != nil {
 		t.Fatal(err)
 	}
-	if !b.AgentRunLock().TryStart("agent-1") {
-		t.Fatal("cannot hold agent")
-	}
-	defer b.AgentRunLock().End("agent-1")
+	release := holdFailingMailbox(t, b, ctr, "chat-d1")
 	queued := mustQueue(t, b.HandleChatMessage(t.Context(), "user-1", "chat-d1", "first", func(ws.ChatEvent) {}, withID("first", true)))
 	item, err := s.Get(t.Context(), "chat-d1", queued.ItemID)
 	if err != nil || item.AgentID != "agent-1" {
 		t.Fatalf("accepted row: %+v %v", item, err)
 	}
+	release()
+	assertMailboxSaved(t, s, "chat-d1", "first", queued.ItemID)
 }
 
 func TestQueuedRestartIsolatesUnreadableTranscript(t *testing.T) {

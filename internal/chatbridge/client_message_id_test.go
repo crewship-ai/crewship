@@ -148,16 +148,19 @@ func TestClientMessageID_ChatBusyRetryAnswersSameItem(t *testing.T) {
 
 // Without an id every send is its own message, as before.
 func TestClientMessageID_SendsWithoutIDStayDistinct(t *testing.T) {
-	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	b, store, _, ctr, _ := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
-	defer b.AgentRunLock().End("agent-1")
+	release := holdFailingMailbox(t, b, ctr, "chat-m1")
 	a := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "same text", func(ws.ChatEvent) {}, optIn))
 	c := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-m1", "same text", func(ws.ChatEvent) {}, optIn))
 	if a.ItemID == c.ItemID {
 		t.Fatal("two sends without an id became one item")
 	}
-	if items, _ := store.List(ctx, "chat-m1"); len(items) != 2 {
-		t.Fatalf("queue: %+v, want two items", items)
+	if items, err := store.List(ctx, "chat-m1"); err != nil || len(items) != 2 {
+		t.Fatalf("queue: %+v, %v, want two items", items, err)
+	}
+	release()
+	if items, err := store.List(ctx, "chat-m1"); err != nil || len(items) != 1 || items[0].ID != c.ItemID || items[0].State != chatqueue.StatePaused {
+		t.Fatalf("after release: %+v, %v, want second item paused", items, err)
 	}
 }
