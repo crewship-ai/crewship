@@ -19,6 +19,9 @@ func TestRecoveredOutputTailKeepsTheCrewAndRefusesAmbiguity(t *testing.T) {
 	// Only another crew's shared memory exists in the bundle. A suffix match
 	// on shared/.memory/AGENT.md would put c1's pending write into c2.
 	mkdir("crews/c2/shared/.memory")
+	// A bare shared/.memory at the store root is what the old shortening
+	// matched: it drops crews/c1 and would land the write outside any crew.
+	mkdir("shared/.memory")
 	if got := recoveredOutputTail(staged, "/old/output/crews/c1/shared/.memory/AGENT.md"); got != "" {
 		t.Fatalf("tail without c1 in the bundle = %q, want none", got)
 	}
