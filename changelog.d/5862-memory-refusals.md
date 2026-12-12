@@ -1,0 +1,1 @@
+- **Operators can see when a memory write was refused.** Host policy refusals now appear in the journal with the acting agent and run. Local MCP refusals produce a sidecar warning. Neither includes memory content, and an unanswered request is never counted as a confirmed refusal.
