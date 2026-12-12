@@ -402,3 +402,47 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
     }
   })
 }
+
+test("Artifacts offers installed CAD and FigCraft samples in the workspace", async ({ browser }) => {
+  const context = await browser.newContext({ baseURL: ORIGIN, storageState: owner, viewport: N.VIEWPORT })
+  try {
+    const page = await context.newPage()
+    const [status] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return url.origin === new URL(ORIGIN).origin && url.pathname === "/api/v1/documents/status"
+          && url.searchParams.get("workspace_id") === WORKSPACE && response.request().method() === "GET"
+      }, { timeout: CONNECT_MS }),
+      page.goto(`/artifacts?workspace_id=${encodeURIComponent(WORKSPACE)}`),
+    ])
+    expect(status.status()).toBe(200)
+    expect(await status.json()).toMatchObject({ craft_files: { cadcraft: true, figcraft: true } })
+
+    const menu = page.getByRole("dialog", { name: "New artifact menu", exact: true })
+    const dialog = page.getByRole("dialog", { name: /New artifact$/ })
+    for (const [label, kind, sample] of [["CAD", "cad", "apartment.dxf"], ["FigCraft", "fig", "glass-and-vectors.figcraft"]] as const) {
+      await page.getByRole("button", { name: "All ways to make an artifact" }).click()
+      await menu.getByRole("button", { name: /^All kinds/ }).click()
+      const craft = menu.getByRole("button", { name: "Craft", exact: true })
+      await craft.click()
+      await expect(craft).toHaveAttribute("aria-pressed", "true")
+      const entry = menu.getByRole("button", { name: `New ${label}`, exact: true })
+      await expect(entry).toBeVisible()
+      await expect(entry).toBeEnabled()
+      await entry.click()
+
+      const selected = dialog.getByRole("group", { name: "Kind", exact: true }).getByRole("button", { pressed: true })
+      await expect(selected).toHaveAttribute("data-kind", kind)
+      const option = dialog.getByRole("radio", { name: "Sample file", exact: true })
+      await expect(option).toBeVisible()
+      await expect(option).toBeEnabled()
+      await option.click()
+      await expect(option).toBeChecked()
+      await expect(dialog.getByText(sample, { exact: true })).toBeVisible()
+      await dialog.getByRole("button", { name: "Cancel", exact: true }).click()
+      await expect(dialog).toBeHidden()
+    }
+  } finally {
+    await context.close()
+  }
+})
