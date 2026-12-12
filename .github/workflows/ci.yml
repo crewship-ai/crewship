@@ -836,7 +836,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Default crew boots an agent
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Keep the original budget outside PRs. Allow the retry step its own cleanup time.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 36 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -877,6 +878,34 @@ jobs:
               --fence-pilot-crew fence-restart --env CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=1 -- \
               python3 scripts/acceptance-fence-restart.py "$PWD/scripts/throwaway-server.sh" \
                 "$image" fence-restart
+
+      # Reuse the binaries built by fence-restart, never its state or image.
+      - name: Replay a saved chat send across a Docker server restart
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 21
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_KIND" = github-hosted
+          test -x ./crewship
+          test -x ./crewship-sidecar
+          # Protected capture requires a private root under a trusted ancestor.
+          fixture=$(mktemp -d /tmp/chat-retry.XXXXXXXX)
+          # Never remove a surviving installation manifest on failed teardown.
+          trap 'if [[ ! -d "$fixture/state" ]]; then rm -rf -- "$fixture"; fi' EXIT
+          mkdir -m 700 "$fixture/home"
+          HOME="$fixture/home" CREWSHIP_THROWAWAY_STATE="$fixture/state" \
+            CREWSHIP_TEST_DISPOSABLE_DOCKER=1 timeout --kill-after=90s 18m \
+            scripts/acceptance-chat-recovery-throwaway.sh --retry-only \
+              --binary "$PWD/crewship" --evidence "$fixture/evidence"
+          log="$fixture/evidence/scenario.log"
+          rmdir "$fixture/state"
+          live=$(sed -n 's/^.* PASS live retry: //p' "$log")
+          settled=$(sed -n 's/^.* PASS settled retry: //p' "$log")
+          [[ "$live" =~ ^chat=[^[:space:]]+\ message=[^[:space:]]+\ work=[^[:space:]]+\ run=[^[:space:]]+$ ]]
+          test "$live" = "$settled"
+          grep -Fq 'result: 0 failed check(s), exit status 0' "$log"
 
   # Synthetic real-Docker checks are required on Go/runtime changes. No keys
   # or live providers; the runner verifies named test execution, not only exit 0.
