@@ -13,8 +13,11 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -752,5 +755,48 @@ func TestInternalMemoryMutation_CapabilityCannotNameAnotherLiveRun(t *testing.T)
 	}
 	if n != 0 {
 		t.Fatalf("unauthorized mutation created %d ledger rows", n)
+	}
+}
+
+func TestInternalMemoryMutation_UnconfirmedAppend(t *testing.T) {
+	f := newMemMutFixture(t)
+	// Interrupt the confirmation transaction after the real rename.
+	execOrFatal(t, f.db, `CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+		WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'private failure detail'); END`)
+	body := memMutBody(nil)
+	status, out, raw := f.post(f.crewToken(), memMutSlug, body)
+	if status != http.StatusInternalServerError || out["error"] != "memory mutation unconfirmed. Retry only with the same operation_id" || strings.Contains(raw, "private failure detail") {
+		t.Fatalf("confirmation failure: %d %s", status, raw)
+	}
+	if got := f.onDisk("AGENT.md"); got != "one\n" {
+		t.Fatalf("before recovery: %q", got)
+	}
+	var state string
+	if err := f.db.QueryRow(`SELECT state FROM memory_mutations WHERE operation_id='op-1'`).Scan(&state); err != nil || state != "intent" {
+		t.Fatalf("intent state = %q, err = %v", state, err)
+	}
+	execOrFatal(t, f.db, `DROP TRIGGER interrupt_confirmation`)
+	retry := f.mustPost(body)
+	if got := f.onDisk("AGENT.md"); got != "one\n" || num(t, retry, "revision") != 1 || retry["idempotent"] != true {
+		t.Fatalf("retry: file = %q, response = %v", got, retry)
+	}
+}
+
+func TestInternalMemoryMutation_CanceledPublicationDiagnostic(t *testing.T) {
+	var logs bytes.Buffer
+	h := &MemoryMutationHandler{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	h.replyMutateError(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: "mm_test"},
+		fmt.Errorf("private provider detail: %w", context.Canceled))
+	var event map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["phase"] != "publication" || event["reason"] != "canceled" || event["mutation_id"] != "mm_test" {
+		t.Fatalf("diagnostic: %v", event)
+	}
+	if w.Code != http.StatusInternalServerError || strings.Contains(logs.String()+w.Body.String(), "private provider detail") {
+		t.Fatalf("unexpected failure: %d %s %s", w.Code, logs.String(), w.Body.String())
 	}
 }

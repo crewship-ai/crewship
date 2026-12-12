@@ -716,6 +716,29 @@ func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.
 		replyError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	// This route records an intent before publication and returns immediately
+	// after confirmation. A failed write may already have renamed the file.
+	// Only the original operation ID can safely resolve an ambiguous append.
+	if res.MutationID != "" {
+		if h.logger != nil {
+			phase := "publication"
+			if res.ContentSHA256 != "" {
+				phase = "confirmation"
+			}
+			reason := "other"
+			switch {
+			case errors.Is(err, context.DeadlineExceeded), errors.Is(r.Context().Err(), context.DeadlineExceeded):
+				reason = "deadline_exceeded"
+			case errors.Is(err, context.Canceled), errors.Is(r.Context().Err(), context.Canceled):
+				reason = "canceled"
+			}
+			h.logger.Error("internal memory mutation unconfirmed",
+				"mutation_id", res.MutationID, "phase", phase, "reason", reason,
+				"audit_path", t.auditPath, "agent_id", t.agentID)
+		}
+		replyError(w, http.StatusInternalServerError, "memory mutation unconfirmed. Retry only with the same operation_id")
+		return
+	}
 	if h.logger != nil {
 		h.logger.Error("internal memory mutation failed",
 			"error", err, "audit_path", t.auditPath, "agent_id", t.agentID)
