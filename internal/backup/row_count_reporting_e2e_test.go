@@ -184,3 +184,60 @@ func TestRestoreBackup_DesignedNoOpsNotReportedAsShortfalls(t *testing.T) {
 		t.Errorf("crew_members row did not land with the reconciled user id, got count=%d", crewMemberCount)
 	}
 }
+
+// A chat carries its author into the workspace bundle. Forking on the same
+// server reuses the author without changing its ID or inserting another user.
+func TestRestoreBackup_ForkExistingChatAuthor(t *testing.T) {
+	ctx := t.Context()
+	db := openMigratedDB(t)
+	if _, err := db.ExecContext(ctx, `
+		INSERT INTO users(id,email,full_name) VALUES('u','author@example.test','Author');
+		INSERT INTO workspaces(id,name,slug) VALUES('w','Original','original');
+		INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m','w','u','OWNER');
+		INSERT INTO crews(id,workspace_id,name,slug) VALUES('c','w','Fixture','fixture');
+		INSERT INTO agents(id,crew_id,workspace_id,name,slug,status) VALUES('a','c','w','Reader','reader','IDLE');
+		INSERT INTO chats(id,agent_id,workspace_id,created_by,title,status) VALUES('ch','a','w','u','Chat','ACTIVE');
+	`); err != nil {
+		t.Fatal(err)
+	}
+	actor := backup.Actor{UserID: "u", Email: "author@example.test", Role: "ADMIN"}
+	const pass = "synthetic-restore-chat"
+	bundle, err := backup.CreateBackup(ctx, db, backup.CreateOptions{
+		Actor: actor, Scope: backup.ScopeWorkspace, WorkspaceID: "w", OutputDir: t.TempDir(), Passphrase: pass,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if bundle.Manifest.Contents.TableRowCounts["users"] != 1 {
+		t.Fatal("expected one author in the bundle")
+	}
+	res, err := backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+		Actor: actor, Path: bundle.Path, Passphrase: pass, AsWorkspace: "chat-fork",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if backup.ClassifyRestore(res, nil) != backup.RestoreResultOK {
+		t.Fatalf("unexpected partial restore: shortfalls=%v gaps=%d", res.RowsInsertedShortfalls, len(res.Incomplete))
+	}
+	var n int
+	if err := db.QueryRowContext(ctx, `SELECT COUNT(*) FROM chats JOIN users ON users.id=chats.created_by
+		WHERE chats.workspace_id=? AND chats.id!='ch' AND users.id='u' AND users.email='author@example.test'`, res.RestoredWorkspaceID).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("restored author count=%d err=%v", n, err)
+	}
+
+	// An ID collision without an email match is still an unexplained loss.
+	if _, err := db.ExecContext(ctx, `UPDATE users SET email='other@example.test' WHERE id='u'`); err != nil {
+		t.Fatal(err)
+	}
+	res, err = backup.RestoreBackup(ctx, db, backup.RestoreOptions{
+		Actor: actor, Path: bundle.Path, Passphrase: pass, AsWorkspace: "chat-conflict",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := backup.TableRowCountMismatch{Table: "users", Recorded: 1, Actual: 0}
+	if backup.ClassifyRestore(res, nil) != backup.RestoreResultPartial || len(res.RowsInsertedShortfalls) != 1 || res.RowsInsertedShortfalls[0] != want {
+		t.Fatalf("expected a users shortfall, got %v", res.RowsInsertedShortfalls)
+	}
+}

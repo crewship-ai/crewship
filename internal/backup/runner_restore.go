@@ -1377,7 +1377,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 	// The scoped migration replays that ran inside the restore transaction.
 	var migrationReplays []int
 	// Set inside the ReconcileUsersByEmail preInsertStep below, to however
-	// many bundle users it aligned onto a matching target id by email —
+	// many target users matched by email, even with unchanged IDs —
 	// each of those is expected to no-op on insert, not a shortfall. Read
 	// by expectedInsertCounts() at the rowsInsertedShortfalls comparison
 	// further down.
@@ -1439,12 +1439,12 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		// aborts. Aligning bundle user IDs to matching target IDs
 		// (and rewriting every FK) makes the restore land cleanly.
 		preInsertSteps = append(preInsertSteps, func(ctx context.Context, tx *sql.Tx) error {
-			remap, err := ReconcileUsersByEmail(ctx, tx, extracted.DBDump)
+			remap, matched, err := reconcileUsersByEmail(ctx, tx, extracted.DBDump)
 			if err != nil {
 				return err
 			}
 			reconcileTranscriptUsers(extracted.DBDump, remap)
-			reconciledUsers = len(remap)
+			reconciledUsers = matched
 			if opts.Logger != nil && len(remap) > 0 {
 				opts.Logger(fmt.Sprintf("user reconciliation: aligned %d bundle user(s) to target by email", len(remap)))
 			}

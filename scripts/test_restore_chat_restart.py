@@ -23,6 +23,16 @@ class Offline(unittest.TestCase):
             with self.subTest(fault=fault), self.assertRaises(RuntimeError):
                 self.simulate(fault)
 
+    def test_restore_failure_counts_only(self):
+        for fault, expected in (
+            ("exit-partial", "restore exit=10 rows_inserted=2 incomplete=1 rows_inserted_shortfalls=2 "
+                             "user_shortfalls=1 environments=1 environments_not_restored=1"),
+            ("exit-malformed", "restore exit=1 invalid_json"),
+        ):
+            with self.subTest(fault=fault), self.assertRaises(RuntimeError) as caught:
+                self.simulate(fault)
+            self.assertEqual(str(caught.exception), expected)
+
     def test_bindings(self):
         for fault in ("before-agent", "source-agent", "target-agent", "source-chat", "target-chat",
                       "changed-agent"):
@@ -170,6 +180,13 @@ class Offline(unittest.TestCase):
                         fork.write_text("\n".join(map(json.dumps, rows)))
                         result = dict(result="partial" if fault=="partial" else "ok", report_id="r",
                                       rows_inserted=2, restored_workspace_id="w" if fault=="wrong-workspace" else "new")
+                        if fault == "exit-partial":
+                            result.update(result="partial", report_id="private", columns_dropped="private",
+                                          incomplete=[{"detail": "private"}], environments=[{"crew": "private"}],
+                                          rows_inserted_shortfalls=[{"table": "users"}, {"table": "private"}])
+                            return SimpleNamespace(returncode=10, stdout=json.dumps(result), stderr="private")
+                        if fault == "exit-malformed":
+                            return SimpleNamespace(returncode=1, stdout="private", stderr="private")
                 elif "create" in args:
                     with closing(sqlite3.connect(file)) as db, db:
                         db.execute("INSERT INTO chats SELECT 'chat','w',id,'u',0 FROM agents")

@@ -169,3 +169,30 @@ func TestReconcileUsersByEmail_HandlesEmptyDump(t *testing.T) {
 		t.Errorf("nil dump should be no-op, got %v", err)
 	}
 }
+
+func TestReconcileUsersByEmail_CountDistinctExistingAccounts(t *testing.T) {
+	db := newReconcileTestDB(t)
+	if _, err := db.Exec("INSERT INTO users VALUES ('same','same@example.test'), ('target','other@example.test')"); err != nil {
+		t.Fatal(err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	dump := &DBDump{Tables: map[string][]map[string]any{
+		"users": {
+			{"id": "same", "email": "same@example.test"},
+			{"id": "same", "email": "same@example.test"},
+			{"id": "old", "email": "other@example.test"},
+			{"id": "new", "email": "new@example.test"},
+		},
+	}}
+	remap, matched, err := reconcileUsersByEmail(t.Context(), tx, dump)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if matched != 2 || len(remap) != 1 || remap["old"] != "target" {
+		t.Fatalf("matched=%d remapped=%d", matched, len(remap))
+	}
+}

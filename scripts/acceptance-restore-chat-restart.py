@@ -82,6 +82,35 @@ def seed_messages(db, data, chat, agent, owner):
     return messages
 
 
+def restore_counts(stdout):
+    # The CLI emits JSON even on partial restore. Never log the response,
+    # stderr, paths, report IDs, table names or free-form reason strings.
+    try:
+        doc = json.loads(stdout)
+    except (ValueError, RecursionError):
+        return "invalid_json"
+    if not isinstance(doc, dict):
+        return "invalid_report"
+    counts = []
+    for key in ("rows_inserted", "security_level_clamped", "columns_dropped",
+                "attachments_missing", "attachments_conflicts"):
+        value = doc.get(key)
+        if type(value) is int and 0 <= value <= 2**63 - 1:
+            counts.append(f"{key}={value}")
+    for key in ("incomplete", "dropped_crew_filesystems", "payload_row_count_mismatches",
+                "rows_inserted_shortfalls", "environments"):
+        items = doc.get(key)
+        if isinstance(items, list):
+            counts.append(f"{key}={len(items)}")
+            if key == "rows_inserted_shortfalls":
+                users = sum(isinstance(item, dict) and item.get("table") == "users" for item in items)
+                counts.append(f"user_shortfalls={users}")
+            if key == "environments":
+                failed = sum(not isinstance(item, dict) or item.get("result") != "restored" for item in items)
+                counts.append(f"environments_not_restored={failed}")
+    return " ".join(counts) or "no_counts"
+
+
 def target_id(result, ws):
     target = result["restored_workspace_id"]
     require(result["result"] == "ok" and result["rows_inserted"] > 0 and result["report_id"]
@@ -155,6 +184,8 @@ def exercise(binary, name, nonce):
                 command.extend(["--workspace", workspace, "--format", "json"])
             proc = subprocess.run([*command, *args], input=stdin, env=env, cwd=home, timeout=180,
                                   text=True, capture_output=True)
+            if proc.returncode != 0 and args[:2] == ("backup", "restore"):
+                raise RuntimeError(f"restore exit={proc.returncode} " + restore_counts(proc.stdout))
             require(proc.returncode == 0, f"{stage} {args[0]} failed ({proc.returncode})")
             if workspace:
                 return json.loads(proc.stdout)

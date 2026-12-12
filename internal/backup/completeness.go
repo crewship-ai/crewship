@@ -88,7 +88,7 @@ func compareRowCounts(recorded, actual map[string]int) []TableRowCountMismatch {
 //     a different diagnosis than "PK collision", and this aggregate
 //     count can't tell the two apart on its own.
 //   - users: reconciledUsers is exactly how many bundle user rows
-//     ReconcileUsersByEmail rewrote onto a matching target id (by email)
+//     matched distinct existing accounts by email (even with equal IDs)
 //     before the insert pass — each of those now deliberately no-ops
 //     against the row it was aligned to, a merge rather than a
 //     collision. Subtracted from the recorded count (floored at 0) so
