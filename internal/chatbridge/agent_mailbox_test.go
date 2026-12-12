@@ -82,6 +82,16 @@ func TestAgentMailbox_BusyAgentQueuesSendsFromManyChats(t *testing.T) {
 	}
 }
 
+// A test can finish a run before checking its effects or exit early via
+// Fatal. Use Once.Do because the callback itself can call Fatal (Goexit).
+func finishBeforeCleanup(t *testing.T, fn func()) func() {
+	t.Helper()
+	var once sync.Once
+	finish := func() { once.Do(fn) }
+	t.Cleanup(finish)
+	return finish
+}
+
 func mailboxSettled(b *Bridge, chats ...string) bool {
 	if !settled(b, chats...) {
 		return false
@@ -100,7 +110,7 @@ func holdFailingMailbox(t *testing.T, b *Bridge, ctr *countingFailContainer, cha
 		t.Fatal("could not hold the agent elsewhere")
 	}
 	before := ctr.starts.Load()
-	release := sync.OnceFunc(func() {
+	return finishBeforeCleanup(t, func() {
 		t.Helper()
 		if got := ctr.starts.Load(); got != before {
 			t.Errorf("starts while held: %d, want %d", got, before)
@@ -113,8 +123,6 @@ func holdFailingMailbox(t *testing.T, b *Bridge, ctr *countingFailContainer, cha
 			t.Fatalf("started %d runs, want one per waiting chat (%d)", got, len(chats))
 		}
 	})
-	t.Cleanup(release)
-	return release
 }
 
 // Within one chat the mailbox keeps the order the person sent in.

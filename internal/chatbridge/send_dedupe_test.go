@@ -204,7 +204,7 @@ func TestSendDedupe_ResendDuringRun(t *testing.T) {
 	b, store := f.bridge(ctr)
 	ctx := context.Background()
 	done := make(chan error, 1)
-	finish := sync.OnceFunc(func() {
+	finish := finishBeforeCleanup(t, func() {
 		close(ctr.proceed)
 		select {
 		case err := <-done:
@@ -215,7 +215,6 @@ func TestSendDedupe_ResendDuringRun(t *testing.T) {
 			t.Fatal("direct send did not finish")
 		}
 	})
-	t.Cleanup(finish)
 	go func() {
 		done <- b.HandleChatMessage(ctx, "user-1", "chat-d1", "long job", func(ws.ChatEvent) {}, withID("cm-live", true))
 	}()
@@ -257,14 +256,13 @@ func TestSendDedupe_QueuedResendAfterClaimAndCompletion(t *testing.T) {
 		t.Fatal("could not hold the agent elsewhere")
 	}
 	release := sync.OnceFunc(func() { b.AgentRunLock().End("agent-1") })
-	finish := sync.OnceFunc(func() {
+	finish := finishBeforeCleanup(t, func() {
 		close(ctr.proceed)
 		release()
 		waitFor(t, "the queued send to finish", func() bool {
 			return ctr.calls() > 0 && mailboxSettled(b, "chat-d1")
 		})
 	})
-	t.Cleanup(finish)
 	first := mustQueue(t, b.HandleChatMessage(ctx, "user-1", "chat-d1", "queued job", func(ws.ChatEvent) {}, withID("cm-q", true)))
 	// Before the claim.
 	if dup := mustDuplicate(t, b.HandleChatMessage(ctx, "user-1", "chat-d1", "queued job", func(ws.ChatEvent) {}, withID("cm-q", true)), ws.AcceptedStatusQueued); dup.QueuedItemID != first.ItemID {
