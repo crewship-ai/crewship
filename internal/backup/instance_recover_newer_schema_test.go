@@ -29,11 +29,11 @@ func TestInstanceRecoverRefusesNewerSchema(t *testing.T) {
 	_, err := backup.RecoverInstance(ctx, backup.RecoverOptions{
 		BundlePath: created.Path, Identities: []age.Identity{f.identity}, DataDir: target,
 	})
-	if !errors.Is(err, backup.ErrSchemaTooOld) {
-		t.Fatalf("recover of a newer schema: err = %v, want ErrSchemaTooOld", err)
+	if !errors.Is(err, backup.ErrSchemaTooNew) || !errors.Is(err, backup.ErrSchemaTooOld) {
+		t.Fatalf("recover of a newer schema: err = %v, want ErrSchemaTooNew with ErrSchemaTooOld compatibility", err)
 	}
-	if entries, _ := os.ReadDir(target); len(entries) > 0 {
-		t.Fatalf("a refused recover wrote %d entries into the target", len(entries))
+	if entries, err := os.ReadDir(target); !errors.Is(err, os.ErrNotExist) || len(entries) != 0 {
+		t.Fatalf("target should still be absent: entries=%d err=%v", len(entries), err)
 	}
 
 	drill, err := backup.DrillInstance(ctx, backup.DrillOptions{BundlePath: created.Path, Identities: []age.Identity{f.identity}, TempRoot: t.TempDir()})

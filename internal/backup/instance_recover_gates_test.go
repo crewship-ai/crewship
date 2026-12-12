@@ -248,8 +248,8 @@ func TestRecoverInstance_RefusesUnknownVersionBelowMax(t *testing.T) {
 	if !errors.Is(err, backup.ErrSchemaTooNew) || !errors.Is(err, backup.ErrSchemaTooOld) || !strings.Contains(err.Error(), "does not know") {
 		t.Fatalf("recover of a gap version: err = %v, want ErrSchemaTooNew naming it", err)
 	}
-	if entries, _ := os.ReadDir(target); len(entries) > 0 {
-		t.Fatalf("a refused recover wrote %d entries", len(entries))
+	if entries, err := os.ReadDir(target); !errors.Is(err, os.ErrNotExist) || len(entries) != 0 {
+		t.Fatalf("target should still be absent: entries=%d err=%v", len(entries), err)
 	}
 	drill, err := backup.DrillInstance(ctx, backup.DrillOptions{BundlePath: created.Path, Identities: []age.Identity{f.identity}, TempRoot: t.TempDir()})
 	if err != nil {
