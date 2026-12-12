@@ -19,9 +19,10 @@ import (
 //
 // Keyed on the absence of any conversation message rather than on the
 // recorded message id: a send whose answer was lost has a saved message but
-// no id yet, and is a real chat.
+// no id yet, and is a real chat. So is one whose first message was queued
+// (queued_item_id): the person was told it waits in that chat.
 const chatStartVisibleSQL = `NOT EXISTS (SELECT 1 FROM chat_start_requests csr
-	WHERE csr.chat_id = c.id AND csr.message_id IS NULL
+	WHERE csr.chat_id = c.id AND csr.message_id IS NULL AND csr.queued_item_id IS NULL
 	  AND NOT EXISTS (SELECT 1 FROM conversation_messages csm WHERE csm.session_id = c.id))`
 
 // chatLiveState is what the chat list says about a session beyond its row

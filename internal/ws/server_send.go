@@ -36,6 +36,30 @@ type SubmitResult struct {
 	// (the agent was busy, its environment was unavailable). The person can
 	// send it again from the chat.
 	NotRun bool
+	// Queued is true when the message was not saved or run but accepted into
+	// the chat's durable queue (a QueueIfBusy send whose agent was busy). It
+	// runs, and is saved, once the agent is free. QueuedItemID names the
+	// queue item; MessageID is empty.
+	Queued       bool
+	QueuedItemID string
+	// Duplicate is true when opt.ClientMessageID was already accepted in
+	// this chat for this person (safe retry): nothing was saved, queued or
+	// started now. MessageID and/or QueuedItemID name the original; Queued is
+	// true while it still waits in the queue, and Removed when its author
+	// removed it from the queue before it ran.
+	Duplicate bool
+	Removed   bool
+}
+
+// duplicateResult is the SubmitResult of a repeated client message id.
+func duplicateResult(d *MessageAlreadyAccepted) SubmitResult {
+	return SubmitResult{
+		Duplicate:    true,
+		MessageID:    d.MessageID,
+		QueuedItemID: d.QueuedItemID,
+		Queued:       d.Status == AcceptedStatusQueued,
+		Removed:      d.Status == AcceptedStatusRemoved,
+	}
 }
 
 // SubmitChatMessage persists content as the user's message on chatID and
@@ -57,6 +81,19 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 		}
 	}
 
+	// Safe retry: a repeated client message id answers the original and
+	// starts nothing; of two concurrent copies exactly one goes on.
+	reservation, releaseReservation, duplicate, err := h.reserveSend(ctx, userID, chatID, opt.ClientMessageID)
+	if duplicate != nil {
+		return duplicateResult(duplicate), nil
+	}
+	if err != nil {
+		return SubmitResult{}, err
+	}
+	if reservation != "" {
+		opt.SendReservation = reservation
+	}
+
 	cancelKey := userID + ":" + chatID
 	runCtx, runCancelCause := context.WithCancelCause(h.baseRunContext())
 	runCancel := func() { runCancelCause(ErrExplicitStopRequested) }
@@ -64,6 +101,7 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 	if _, exists := h.cancelFns[cancelKey]; exists {
 		h.cancelMu.Unlock()
 		runCancelCause(nil)
+		releaseReservation()
 		return SubmitResult{}, ErrRunInProgress
 	}
 	runDone := &cancelCompletion{done: make(chan struct{})}
@@ -83,6 +121,7 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 
 	go func() {
 		defer runCancelCause(nil)
+		defer releaseReservation()
 		defer func() {
 			h.cancelMu.Lock()
 			delete(h.cancelFns, cancelKey)
@@ -145,6 +184,20 @@ func (h *Hub) SubmitChatMessage(ctx context.Context, userID, chatID, content str
 			// Saved, not run. Nothing goes on the shared channel: a busy
 			// refusal must never finish another user's live turn.
 			reply(SubmitResult{MessageID: notRun.MessageID, NotRun: true}, nil)
+			return
+		}
+		var accepted *MessageAlreadyAccepted
+		if errors.As(err, &accepted) {
+			// The id was accepted by another send meanwhile: answer it.
+			reply(duplicateResult(accepted), nil)
+			return
+		}
+		var queued *MessageQueued
+		if errors.As(err, &queued) && queued.ItemID != "" {
+			// Accepted into the chat's queue: a success, not a failure. Nothing
+			// was saved and nothing goes on the shared channel; the handler
+			// already announced the queue (queue_updated).
+			reply(SubmitResult{Queued: true, QueuedItemID: queued.ItemID}, nil)
 			return
 		}
 		if errors.Is(err, ErrAgentBusy) {

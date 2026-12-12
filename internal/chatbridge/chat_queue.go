@@ -29,10 +29,19 @@ import (
 // Queue rules (owner decisions, 2. 12. 2026):
 //   - a send with queue_if_busy during a live run is queued, not refused;
 //   - when the run ends successfully the next queued message starts
-//     automatically, as its own author, through HandleChatMessage;
+//     automatically, as its own author, through HandleChatMessage. It
+//     starts from the agent's mailbox (agent_mailbox.go), in the order
+//     messages were accepted across all chats of the agent: a chat whose
+//     message waited longer for the agent goes first;
 //   - a Stop or a failed run pauses the queue: queued messages stay, nothing
 //     starts, the client offers "Send now" and Remove;
-//   - after a restart every queued message is paused;
+//   - after a restart every queued message is paused, except a chat whose
+//     queue waited only for its agent (serial mailbox, agent_mailbox.go):
+//     the agent worked elsewhere, or the chat's own run had ended
+//     successfully and its next message had not started yet. It stays
+//     queued and starts once the agent is free;
+//   - a message waiting for a model credential holds the items queued
+//     behind it in its chat (they stay queued, not paused);
 //   - a message that waits for a model credential (B9) runs once when a
 //     credential that pays for the agent's model appears.
 
@@ -50,6 +59,13 @@ type chatTurn struct {
 	// claimed: this turn owned the chat's run slot (and the agent's), so
 	// its outcome decides what the queue does next.
 	claimed bool
+	// mailboxAgent: the send was queued because this agent was busy
+	// elsewhere (serial mailbox).
+	mailboxAgent string
+	// agentID: the agent whose run lock the claimed turn held.
+	agentID string
+	// slotAgent: the chat's agent, once this turn held the chat's run slot.
+	slotAgent string
 }
 
 // Not-run code and note texts for B9. The "will be answered" sentence is
@@ -114,12 +130,61 @@ func (b *Bridge) deliverStagedUploads(ctx context.Context, crewID, containerID s
 }
 
 // RecoverQueueAfterRestart pauses ordinary messages and recovers claimed
-// waits. Call once at boot, before the server accepts sends.
+// waits; mailbox items stay queued for the sweeper's first mailbox wake.
+// Call once at boot, before the server accepts sends.
 func (b *Bridge) RecoverQueueAfterRestart(ctx context.Context) error {
 	if b.queue == nil {
 		return nil
 	}
-	return b.queue.PauseAllAfterRestart(ctx)
+	// Reconcile the durable transcript before releasing an unacknowledged
+	// direct send. A crash may have happened on either side of the append.
+	prepared, recoveryErr := b.queue.PreparedDirectSends(ctx)
+	for _, send := range prepared {
+		recoveryErr = errors.Join(recoveryErr, b.reconcilePreparedDirectSend(ctx, send))
+	}
+	items, err := b.queue.StartingHumanItems(ctx)
+	recoveryErr = errors.Join(recoveryErr, err)
+	var checked []string
+	for _, item := range items {
+		if err := b.reconcileQueuedAppend(ctx, item); err != nil {
+			recoveryErr = errors.Join(recoveryErr, fmt.Errorf("reconcile queued transcript %s in chat %s: %w", item.ID, item.ChatID, err))
+			continue
+		}
+		checked = append(checked, item.ID)
+	}
+	return errors.Join(recoveryErr, b.queue.ReleasePendingSends(ctx), b.queue.ResetAfterTranscriptCheck(ctx, checked))
+}
+
+func queuedMessageID(itemID string) string { return "msg_queued_" + itemID }
+
+// Called before resetting interrupted claims. The append and dequeue live in
+// different stores, so verify the stable transcript ID before allowing replay.
+func (b *Bridge) reconcileQueuedAppend(ctx context.Context, item chatqueue.Item) error {
+	if b.convStore == nil {
+		return errors.New("conversation store unavailable")
+	}
+	id := queuedMessageID(item.ID)
+	messages, err := b.convStore.ReadTranscriptForRecovery(ctx, item.ChatID)
+	if err != nil {
+		return err
+	}
+	var saved, reported bool
+	for _, m := range messages {
+		saved = saved || (m.Role == conversation.RoleUser && m.ID == id && m.AuthorUserID == item.UserID)
+		reported = reported || m.ID == "notrun-"+id
+	}
+	if !saved {
+		return nil
+	}
+	if !reported {
+		if err := b.recordNotRun(ctx, item.ChatID, id, "The message was saved, but execution was interrupted before it could start.", nil); err != nil {
+			return err
+		}
+	}
+	if err := b.convStore.SyncSession(ctx, item.ChatID); err != nil {
+		return err
+	}
+	return b.queue.DeleteSaved(ctx, item.ChatID, item.ID, id)
 }
 
 // ErrHumanAuthorityRefused: the authority a queued, waiting or follow-up turn
@@ -132,6 +197,20 @@ var ErrHumanAuthorityRefused = errors.New("the sender's authority no longer hold
 func authorityRefusal(err error) bool {
 	var status *ResolveStatusError
 	return errors.As(err, &status) && (status.Status == http.StatusNotFound || status.Status == http.StatusForbidden)
+}
+
+// resolverUnreachable reports whether a resolve failed because the host's
+// HTTP server could not be reached (connection refused while it is not
+// listening yet after a restart, a timeout), as opposed to the host
+// answering. http.Client reports every transport failure as *url.Error; a
+// non-200 answer is a ResolveStatusError instead.
+func resolverUnreachable(err error) bool {
+	var status *ResolveStatusError
+	if errors.As(err, &status) {
+		return false
+	}
+	var transport *url.Error
+	return errors.As(err, &transport)
 }
 
 // encodeAuthority stores a receipt with a row; "" when there is none.
@@ -212,16 +291,23 @@ func (b *Bridge) EnqueueIfBusy(ctx context.Context, userID, chatID, content stri
 	}
 	// The run resumes fenced on the sender's authority as of now.
 	opt.HumanAuthority = info.HumanAuthority
-	queued, err := b.enqueueMessage(ctx, userID, chatID, content, opt)
+	queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, content, opt, false)
 	if err != nil {
 		return nil, err
 	}
 	return queued, nil
 }
 
-// enqueueMessage stores the message and announces the new queue. If the run
-// it waited for ended in the meantime, the queue is drained at once.
-func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (*ws.MessageQueued, error) {
+// enqueueMessage stores the message of a chat of agentID and announces the
+// new queue. If the run it waited for ended in the meantime, the queue
+// continues at once, through the agent's mailbox.
+//
+// A send with a client_message_id is accepted at most once per chat and
+// sender (send_dedupe.go): the queue insert turns its reservation into the
+// durable acceptance in one transaction. A send that repeats an accepted id
+// gets *ws.MessageAlreadyAccepted as its error: nothing is added, announced
+// or started.
+func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, content string, opt ws.ChatMessageOption, mailboxWait bool) (*ws.MessageQueued, error) {
 	if b.queue == nil {
 		return nil, errors.New("chat queue unavailable")
 	}
@@ -230,37 +316,68 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, content str
 	for _, f := range files {
 		attachments = append(attachments, chatqueue.Attachment{Name: path.Base(f), Path: f})
 	}
-	item, err := b.queue.EnqueueWithAuthority(ctx, chatID, userID, content, attachments, opt.MaxTurns, encodeAuthority(opt.HumanAuthority))
+	var mailboxAgentID string
+	if mailboxWait {
+		mailboxAgentID = agentID
+	}
+	item, existed, err := b.queue.EnqueueItem(ctx, chatqueue.NewItem{
+		MailboxAgentID:  mailboxAgentID,
+		ChatID:          chatID,
+		UserID:          userID,
+		Content:         content,
+		Attachments:     attachments,
+		MaxTurns:        opt.MaxTurns,
+		Authority:       encodeAuthority(opt.HumanAuthority),
+		ClientMessageID: opt.ClientMessageID,
+		Reservation:     opt.SendReservation,
+	})
 	if errors.Is(err, chatqueue.ErrQueueFull) {
 		return nil, &queueRefusal{"The queue for this chat is full. Wait for the agent to answer, or remove a queued message."}
 	}
 	if errors.Is(err, chatqueue.ErrInvalid) {
 		return nil, &queueRefusal{"This message cannot be queued."}
 	}
+	var accepted *chatqueue.AlreadyAcceptedError
+	if errors.As(err, &accepted) {
+		if accepted.Acceptance.State != chatqueue.AcceptanceAccepted {
+			return nil, ws.ErrSendInProgress
+		}
+		return nil, alreadyAccepted(accepted.Acceptance)
+	}
 	if err != nil {
 		return nil, err
+	}
+	if existed {
+		return nil, &ws.MessageAlreadyAccepted{ClientMessageID: opt.ClientMessageID, QueuedItemID: item.ID, Position: item.Position, Status: ws.AcceptedStatusQueued}
+	}
+	if mailboxWait {
+		b.mailbox.setPending(agentID, true)
+	}
+	if opt.SendReservation != "" {
+		b.settleSendWait(opt.SendReservation)
 	}
 	b.broadcastQueue(chatID)
 	if !b.runInFlight(chatID) {
 		// The run finished between the busy check and the insert, so no
 		// completion will drain this item.
-		go b.drainQueue(chatID)
+		go b.drainQueueFor(chatID, agentID)
 	}
 	return &ws.MessageQueued{ItemID: item.ID, Position: item.Position}, nil
 }
 
 // dequeueSaved removes a queued item once the send that ran it saved it as
 // a transcript message.
-func (b *Bridge) dequeueSaved(chatID, itemID string) {
-	if b.queue == nil {
-		return
-	}
+var errQueuedAppendUnsettled = errors.New("saved queued message awaits reconciliation")
+
+func (b *Bridge) dequeueSaved(chatID, itemID, messageID string) error {
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
-	if err := b.queue.Delete(ctx, chatID, itemID); err != nil {
-		b.logger.Warn("queued message saved but not removed from the queue", "chat_id", chatID, "item_id", itemID, "error", err)
+	// The item's acceptance (safe retry) names the saved message from now on.
+	if err := b.queue.DeleteSaved(ctx, chatID, itemID, messageID); err != nil {
+		return errors.Join(errQueuedAppendUnsettled, err)
 	}
 	b.broadcastQueue(chatID)
+	return nil
 }
 
 // QueueState is the queue of one chat as clients see it.
@@ -272,6 +389,11 @@ type QueueState struct {
 	// CredentialWaits are this chat's saved messages that run automatically
 	// once a model credential is added (B9).
 	CredentialWaits []chatqueue.Wait `json:"credential_waits"`
+	// HeldReason says why queued items do not start although nothing runs
+	// in the chat: "model_credential_missing" while a message of the chat
+	// waits for a model credential (the items run after it). Empty
+	// otherwise.
+	HeldReason string `json:"held_reason,omitempty"`
 }
 
 // ChatQueue returns the queue of a chat. Callers check chat access first.
@@ -289,10 +411,17 @@ func (b *Bridge) ChatQueue(ctx context.Context, chatID string) (QueueState, erro
 		return state, err
 	}
 	state.Items, state.CredentialWaits = items, waits
+	queued := false
 	for _, it := range items {
-		if it.State == chatqueue.StatePaused {
+		switch it.State {
+		case chatqueue.StatePaused:
 			state.Paused = true
+		case chatqueue.StateQueued:
+			queued = true
 		}
+	}
+	if queued && len(waits) > 0 {
+		state.HeldReason = notRunCredentialCode
 	}
 	return state, nil
 }
@@ -377,32 +506,103 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 	return true, nil
 }
 
-// afterQueuedTurn is called once a turn that owned the run slot returned.
-// Success continues the queue; a Stop or any failure pauses it.
-func (b *Bridge) afterQueuedTurn(chatID string, runErr error) {
-	if b.queue == nil || errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) {
+// settleQueueBeforeRelease settles the queue of a chat whose turn owned its
+// agent, while the turn still holds the agent (and the chat's slot). A Stop
+// or any failure pauses the queue. After a success the queued items join
+// the agent's mailbox (F6, single owner of starts): the agent's release
+// then starts the oldest waiting message of all its chats, this chat's
+// next one included, instead of this chat racing the mailbox for the agent.
+func (b *Bridge) settleQueueBeforeRelease(chatID, agentID string, runErr error) {
+	// A ledger capacity refusal is the agent being busy, not a failure of
+	// this chat: the rest of the queue waits in the mailbox for the slot.
+	if b.queue == nil || errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(runErr, ErrChatCapacityUnavailable) {
 		return
 	}
 	if runErr != nil {
-		ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
-		defer cancel()
-		if n, err := b.queue.PauseChat(ctx, chatID); err != nil {
-			b.logger.Warn("cannot pause chat queue", "chat_id", chatID, "error", err)
-		} else if n > 0 {
-			b.broadcastQueue(chatID)
-		}
+		b.pauseQueue(chatID)
 		return
 	}
-	go b.drainQueue(chatID)
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	b.markQueuedForAgent(ctx, chatID, agentID)
 }
 
-// drainQueue starts the next queued message of an idle chat.
+// afterQueuedTurn is called once a turn that owned the run slot returned
+// and released the chat. Success continues the queue through the agent's
+// mailbox (drainQueueFor), which also covers a message queued after the
+// turn settled its queue; a Stop or any failure pauses it.
+func (b *Bridge) afterQueuedTurn(chatID, agentID string, runErr error) {
+	if b.queue == nil || errors.Is(runErr, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(runErr, ErrChatCapacityUnavailable) {
+		return
+	}
+	if runErr != nil {
+		b.pauseQueue(chatID)
+		return
+	}
+	go b.drainQueueFor(chatID, agentID)
+}
+
+func (b *Bridge) pauseQueue(chatID string) {
+	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
+	defer cancel()
+	if n, err := b.queue.PauseChat(ctx, chatID); err != nil {
+		b.logger.Warn("cannot pause chat queue", "chat_id", chatID, "error", err)
+	} else if n > 0 {
+		b.broadcastQueue(chatID)
+	}
+}
+
+// markQueuedForAgent hands the chat's queued items to agentID's mailbox and
+// reports whether there were any.
+func (b *Bridge) markQueuedForAgent(ctx context.Context, chatID, agentID string) bool {
+	if agentID == "" {
+		return false
+	}
+	marked, err := b.queue.MarkQueuedForAgent(ctx, chatID, agentID)
+	if err != nil {
+		b.logger.Warn("cannot hand a chat's queue to its agent's mailbox", "chat_id", chatID, "agent_id", agentID, "error", err)
+		return false
+	}
+	if marked {
+		b.mailbox.setPending(agentID, true)
+	}
+	return marked
+}
+
+// drainQueue starts the next queued message of an idle chat (see
+// drainQueueFor); the agent is the one the chat's queue already waits for.
 func (b *Bridge) drainQueue(chatID string) {
+	b.drainQueueFor(chatID, "")
+}
+
+// drainQueueFor continues the queue of an idle chat of agentID. The agent's
+// mailbox is the single owner of starts: the chat's queued items join it
+// and the mailbox starts the oldest waiting message of all the agent's
+// chats, so a chat never overtakes an older waiting chat of its agent. With
+// no agent given, the one the chat's queue already waits for is used; a
+// chat whose agent is unknown (nothing of it waits in the mailbox) starts
+// its next item directly, and an item that then meets its agent busy joins
+// the mailbox.
+func (b *Bridge) drainQueueFor(chatID, agentID string) {
 	if b.queue == nil || b.runInFlight(chatID) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
 	defer cancel()
+	if agentID == "" {
+		waitsFor, err := b.queue.ChatAgentWait(ctx, chatID)
+		if err != nil {
+			b.logger.Warn("cannot read the agent a chat's queue waits for", "chat_id", chatID, "error", err)
+			return
+		}
+		agentID = waitsFor
+	}
+	if agentID != "" {
+		if b.markQueuedForAgent(ctx, chatID, agentID) {
+			b.WakeAgentMailbox(agentID)
+		}
+		return
+	}
 	item, ok, err := b.queue.ClaimNext(ctx, chatID)
 	if err != nil {
 		b.logger.Warn("cannot claim the next queued message", "chat_id", chatID, "error", err)
@@ -415,8 +615,24 @@ func (b *Bridge) drainQueue(chatID string) {
 }
 
 // runQueuedItem runs one claimed item as its author and settles the row
-// when the send did not save it.
+// when the send did not save it. An item that lost its agent to work
+// elsewhere wakes the agent's mailbox, which covers an agent that ended
+// while the item was still starting (its own wake found nothing to start).
 func (b *Bridge) runQueuedItem(item chatqueue.Item) {
+	if agentID, _ := b.runClaimedItem(item); agentID != "" {
+		b.WakeAgentMailbox(agentID)
+	}
+}
+
+// runClaimedItem is runQueuedItem without the wake. waitsFor is the agent
+// the item went back to waiting for, "" when it did not. The mailbox waker
+// uses it directly: it looks again itself when a wake arrives, and must not
+// wake itself into a loop while the agent stays busy for a reason the run
+// lock does not show. retryLater: the item went back to queued for a
+// delayed retry of its own (its author's run still holds the key, the host's
+// resolver was unreachable, or a network continuation's passing failure), so
+// the waker must not claim it again at once.
+func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLater bool) {
 	b.broadcastQueue(item.ChatID)
 	authority := decodeAuthority(item.Authority)
 	if authority == nil || authority.UserID != item.UserID || authority.ChatID != item.ChatID {
@@ -433,6 +649,11 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	opt.NetworkContinuation = item.NetworkContinuation
 	opt.HumanAuthority = authority
 	err := b.runServerTurn(item.UserID, item.ChatID, item.Content, opt)
+	if !item.NetworkContinuation && errors.Is(err, errQueuedAppendUnsettled) {
+		// Leave the claim in starting until its durable transcript is reconciled.
+		b.logger.Warn("queued transcript write requires recovery", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+		return
+	}
 	if item.NetworkContinuation && (errors.Is(err, chatqueue.ErrNetworkContinuationUnavailable) || errors.Is(err, ErrHumanAuthorityRefused)) {
 		b.retireQueuedNetworkContinuation(item)
 		return
@@ -443,7 +664,7 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	}
 	if errors.Is(err, errServerRunKeyHeld) {
 		b.retryAfterKeyHolder(item)
-		return
+		return "", true
 	}
 	b.clearKeyRetry(item.ChatID)
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
@@ -451,15 +672,37 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 	if _, getErr := b.queue.Get(ctx, item.ChatID, item.ID); errors.Is(getErr, chatqueue.ErrNotFound) {
 		// Saved as a transcript message: the turn's own outcome already
 		// continued or paused the queue (afterQueuedTurn), except when the
-		// send was refused after saving (kept as not run, e.g. a missing
-		// credential), which must stop the queue too.
+		// send was refused after saving (kept as not run), which must stop
+		// the queue too. A message kept waiting for a model credential
+		// does not: the items behind it stay queued and run after it
+		// (chatqueue.ClaimNext holds them), and other chats go on.
 		var notRun *ws.MessageNotRun
-		if errors.As(err, &notRun) {
+		if errors.As(err, &notRun) && !errors.Is(err, ErrChatCapacityUnavailable) {
+			if notRun.Code == notRunCredentialCode {
+				if held, _ := b.queue.HeldByCredentialWait(ctx, item.ChatID); held {
+					b.broadcastQueue(item.ChatID)
+					return
+				}
+			}
 			if n, _ := b.queue.PauseChat(ctx, item.ChatID); n > 0 {
 				b.broadcastQueue(item.ChatID)
 			}
 		}
 		return
+	}
+	if resolverUnreachable(err) {
+		// The host did not answer (its HTTP server is not listening yet
+		// after a restart): nothing was decided about the message, so it
+		// keeps its place instead of pausing the chat, and its chat is
+		// drained again shortly. The credential wait sweep's mailbox wake
+		// is the backstop.
+		if relErr := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); relErr != nil {
+			b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", relErr)
+		}
+		b.logger.Info("queued message did not start: host unreachable; retrying", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+		b.broadcastQueue(item.ChatID)
+		time.AfterFunc(resolverRetryDelay, func() { b.drainQueue(item.ChatID) })
+		return "", true
 	}
 	if item.NetworkContinuation && b.retryNetworkContinuation(item, err) {
 		// Nobody is at the keyboard for a continuation: pausing the chat on a
@@ -471,7 +714,12 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		}
 		b.logger.Info("network continuation did not start; retrying on the next sweep", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
 		b.broadcastQueue(item.ChatID)
-		return
+		return "", true
+	}
+	if errors.Is(err, ErrAgentBusyElsewhere) {
+		// The agent works on another chat or run: the item keeps its place
+		// and waits in the mailbox for the agent's release.
+		return b.returnToMailbox(ctx, item), false
 	}
 	next := chatqueue.StatePaused
 	if errors.Is(err, ws.ErrAgentBusy) && !errors.Is(err, ErrAgentBusyElsewhere) {
@@ -489,6 +737,21 @@ func (b *Bridge) runQueuedItem(item chatqueue.Item) {
 		go b.drainQueue(item.ChatID)
 	}
 	b.broadcastQueue(item.ChatID)
+	return "", false
+}
+
+// returnToMailbox puts a claimed item that lost its agent back to queued and
+// returns the agent it waits for. The send marked the chat as waiting for
+// the agent before it returned, so the row names the agent.
+func (b *Bridge) returnToMailbox(ctx context.Context, item chatqueue.Item) string {
+	if err := b.queue.Release(ctx, item.ChatID, item.ID, chatqueue.StateQueued); err != nil {
+		b.logger.Warn("cannot return a queued message to the queue", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
+	}
+	b.broadcastQueue(item.ChatID)
+	if it, err := b.queue.Get(ctx, item.ChatID, item.ID); err == nil && it.AgentID != "" {
+		return it.AgentID
+	}
+	return item.AgentID
 }
 
 func (b *Bridge) retireQueuedNetworkContinuation(item chatqueue.Item) {
@@ -517,6 +780,11 @@ func (b *Bridge) refuseQueuedItem(item chatqueue.Item, reason string, cause erro
 		go b.drainQueue(item.ChatID)
 	}
 }
+
+// resolverRetryDelay: how long a queued item that could not reach the host's
+// resolver (its HTTP server not listening yet after a restart) waits before
+// its chat's queue is drained again.
+var resolverRetryDelay = 5 * time.Second
 
 // errServerRunKeyHeld: the author's own socket run of the chat still holds
 // its cancel registration, so the server cannot run on their behalf yet.
@@ -743,6 +1011,8 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 	go func() {
 		ticker := time.NewTicker(credentialWaitSweepInterval)
 		defer ticker.Stop()
+		// Chats that waited for their agent before a restart start now.
+		b.wakeWaitingMailboxes(ctx)
 		for {
 			select {
 			case <-ctx.Done():
@@ -764,6 +1034,8 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 					go b.drainQueue(chat)
 				}
 			}
+			// Backstop for a mailbox wake that never came.
+			b.wakeWaitingMailboxes(ctx)
 		}
 	}()
 }
@@ -973,6 +1245,11 @@ func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 	defer cancelAfter()
 	b.settleCredentialWait(after, w, err)
 	b.broadcastQueue(w.ChatID)
+	// The items queued behind the wait were held while it existed; the
+	// run's own end found them held, so start them now.
+	if !b.runInFlight(w.ChatID) {
+		go b.drainQueue(w.ChatID)
+	}
 }
 
 // settleCredentialWait records how a replayed credential wait ended.
@@ -984,9 +1261,10 @@ func (b *Bridge) settleCredentialWait(ctx context.Context, w chatqueue.Wait, err
 	case errors.As(err, &notRun) && notRun.Code == notRunCredentialCode:
 		// Still missing: keepWaitingForCredential set the row back to
 		// waiting.
-	case errors.Is(err, ws.ErrAgentBusy):
-		// The agent was busy (here or elsewhere): try again on a later
-		// sweep.
+	case errors.Is(err, ws.ErrAgentBusy), errors.Is(err, errResendNoteMissing):
+		// The agent was busy (here or elsewhere), or the sweep came between
+		// recording the wait and writing its "will be answered" note: try
+		// again on a later sweep.
 		if rerr := b.queue.ReleaseWait(ctx, w.ChatID, w.MessageID); rerr != nil {
 			b.logger.Warn("cannot release a credential wait", "chat_id", w.ChatID, "message_id", w.MessageID, "error", rerr)
 		}

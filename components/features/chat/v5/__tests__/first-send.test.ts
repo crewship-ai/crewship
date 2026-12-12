@@ -28,7 +28,7 @@ describe("startAgentChat", () => {
     expect(res).toEqual({ chat_id: "c1", message_id: "m1", state: "sent", replayed: false, attachments: [] })
     const [url, init] = vi.mocked(apiFetch).mock.calls.at(-1)!
     expect(url).toBe("/api/v1/agents/a1/chats/start?workspace_id=w%201")
-    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ client_request_id: "cs_abcdefgh", content: "hi", send: true })
+    expect(JSON.parse(String((init as RequestInit).body))).toEqual({ client_request_id: "cs_abcdefgh", content: "hi", send: true, queue_if_busy: true })
   })
 
   it("carries the created chat and the code on a refusal", async () => {
@@ -40,6 +40,18 @@ describe("startAgentChat", () => {
 })
 
 describe("FirstSend (N5, N5a, N5b)", () => {
+  it("a first message queued behind a busy agent opens the chat with its queue item, not a failure", async () => {
+    const start = vi.fn(async () => ok({ state: "queued", item_id: "cq_1" }))
+    const fs = new FirstSend(start, noSleep)
+    await expect(fs.send({ workspaceId: "w", agentId: "a", text: "hello", files: [] })).resolves.toMatchObject({ chatId: "chat-1", messageId: "", notRun: false, queuedItemId: "cq_1" })
+    expect(start).toHaveBeenCalledTimes(1)
+  })
+
+  it("reads state queued and item_id from a 202", async () => {
+    vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify({ chat_id: "c1", state: "queued", item_id: "cq_1", replayed: true, attachments: [] }), { status: 202 }))
+    await expect(startAgentChat({ workspaceId: "w", agentId: "a", clientRequestId: "cs_abcdefgh", content: "hi", send: true })).resolves.toEqual({ chat_id: "c1", item_id: "cq_1", state: "queued", replayed: true, attachments: [] })
+  })
+
   it("makes nothing before send, and a double send is one request chain with one key", async () => {
     let release!: (r: ChatStartResult) => void
     const start = vi.fn((req: ChatStartRequest) => req.send ? new Promise<ChatStartResult>((r) => { release = r }) : Promise.resolve(ok()))

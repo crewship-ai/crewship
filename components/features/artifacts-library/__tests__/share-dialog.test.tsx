@@ -61,15 +61,18 @@ it("adds a person with Comment, then changes the level and removes them", async 
   expect(select().value).toBe("comment")
   expect((screen.getByRole("combobox", { name: "Share with" }) as HTMLSelectElement).value).toBe("")
 
+  const remove = () => within(row("Ada Lovelace")).getByRole("button", { name: "Remove Ada Lovelace" }) as HTMLButtonElement
   fireEvent.change(select(), { target: { value: "write" } })
-  // Each mock call pauses 120 ms and is followed by a refetch; a loaded CI runner
-  // can take longer than the default one second for the round trip.
-  await waitFor(() => expect(row("Ada Lovelace").getAttribute("aria-busy")).toBeNull(), { timeout: 5000 })
-  await waitFor(() => expect(select().value).toBe("write"), { timeout: 5000 })
+  // The selected level can update optimistically. Wait for the same render
+  // to show the new level and allow another action after the refetch.
+  await waitFor(() => {
+    expect(select().value).toBe("write")
+    expect(remove().disabled).toBe(false)
+  }, { timeout: 5000 })
   const stored = await act(() => mockSharingApi("ws1").access(item()))
   expect(stored).toContainEqual(expect.objectContaining({ subjectId: "u2", level: "write", via: "grant" }))
 
-  fireEvent.click(screen.getByRole("button", { name: "Remove Ada Lovelace" }))
+  fireEvent.click(remove())
   await waitFor(() => expect(within(list()).queryByText("Ada Lovelace")).toBeNull(), { timeout: 5000 })
   expect(within(list()).getByText("Everyone in this workspace")).toBeTruthy()
 })

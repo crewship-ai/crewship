@@ -34,3 +34,22 @@ func TestTeamChatCatalogHasDistinctLocalPortraitsAndRealRoles(t *testing.T) {
 		t.Fatalf("expected six colleagues and four non-owner RBAC roles, got %d and %d", len(keys), len(roles))
 	}
 }
+
+// The team-chat seed provisions each person under a workspace-suffixed
+// address; every other demo step that looks a person up must use the same one.
+func TestTeamChatEmailIsWorkspaceSuffixed(t *testing.T) {
+	if got := TeamChatEmail("ws-old", "paul"); got != "paul.team-demo+49e91002@crewship.invalid" {
+		t.Fatalf("TeamChatEmail = %q", got)
+	}
+	if TeamChatEmail("ws-other", "paul") == TeamChatEmail("ws-old", "paul") {
+		t.Fatal("two workspaces share a demo address")
+	}
+	if TeamChatEmail("ws-old", "nobody") != "" {
+		t.Fatal("unknown key has an address")
+	}
+	for i, p := range TeamChatPeopleIn("ws-old") {
+		if p.Key != TeamChatPeople[i].Key || p.Email != TeamChatEmail("ws-old", p.Key) {
+			t.Fatalf("person %d: %+v", i, p)
+		}
+	}
+}

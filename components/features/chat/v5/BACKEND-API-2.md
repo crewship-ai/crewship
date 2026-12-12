@@ -13,12 +13,12 @@ The Chat v5 panel supplies these capabilities to the send hook. Queued and rerun
 
 | field | gates |
 |---|---|
-| `queue_if_busy` | B4 queueing instead of the busy refusal |
+| `queue_if_busy` | B4 queueing instead of the busy refusal, also when the agent is busy in another chat or task (serial mailbox) |
 | `defer_on_missing_credential` | B9 wait instead of starting a run that fails |
 | `native_attachments` | B8 `--image` / `--file` / Claude Code content blocks |
 | `stream_reasoning` | OpenCode `--thinking` |
 
-Without them a send behaves exactly as before. The v5 new-chat route (`POST /agents/{id}/chats/start`) sets all of them, and so do runs the server starts for a queued message, a credential wait or an ask_person answer, since those exist only because a v5 client opted in.
+Without them a send behaves exactly as before: a send to an agent busy elsewhere gets `agent_busy` (or is kept as not run), never `message_queued`. `CHAT_V5_SEND_OPT_INS` carries all four, so every plain v5 send opts in; `sendMessage` then adds a `receipt_id`, and its own `message_queued` removes the optimistic turn and stops the spinner (the queue shows the item). The v5 new-chat route (`POST /agents/{id}/chats/start`) sets the three run opt-ins itself, and so do runs the server starts for a queued message, a credential wait or an ask_person answer, since those exist only because a v5 client opted in. The route queues only when the request carries `queue_if_busy: true` (the page does): it answers `202 {state:"queued", item_id}`, and a retry with the same `client_request_id` answers the same item without queuing again. The item is queued under the request's `client_message_id` (same rule as on the socket), or the `client_request_id` when it names none, so a retry finds it even when the first answer never recorded it. If the queued first message was removed before it ran, a retry answers `409 {code:"queued_removed", chat_id}` instead of the old `item_id`.
 
 **Restricted chat:** no socket, so no queue and no WS verbs. `sendOrQueue` during a reply shows "The agent is still answering your previous message. Try again when it finishes." (`RESTRICTED_STILL_ANSWERING`), the same text the restricted-run 409 (`run_in_progress`) produces.
 
@@ -69,17 +69,18 @@ Send the ordinary `send_message` with `queue_if_busy: true`. Helper: `queuedSend
 
 ```json
 {"type":"send_message","channel":"session:<chatId>",
- "payload":"{\"session_id\":\"<chatId>\",\"content\":\"...\",\"queue_if_busy\":true,\"receipt_id\":\"optional\"}"}
+ "payload":"{\"session_id\":\"<chatId>\",\"content\":\"...\",\"queue_if_busy\":true,\"receipt_id\":\"optional\",\"client_message_id\":\"optional\"}"}
 ```
 
 What happens:
-- **Idle chat:** the flag is ignored and the message runs as usual.
-- **Live run:** the message is stored, not run and not added to the transcript. The sender alone receives:
+- **Idle chat and agent:** the flag is ignored and the message runs as usual.
+- **Live run, or the agent busy in another chat or task:** the message is stored, not run and not added to the transcript. The sender alone receives:
 
   ```json
   {"type":"message_queued","channel":"session:<chatId>","payload":{"session_id":"<chatId>","item_id":"cq_…","position":2,"receipt_id":"optional"}}
   ```
 
+- **`client_message_id` (optional):** the sender's own stable id for the composed message, 1–128 ASCII letters, digits or `. _ : -`; anything else is refused (`invalid client_message_id`), never trimmed. Reuse it when retrying the same message (a reconnect, a lost ack). If the chat already has a queue item with that id from the same sender, the server answers `message_queued` with the existing `item_id` and queues nothing new. The same id from another sender in the chat is refused. Ids are unique per chat only; the dedupe holds while the item is in the queue.
 - **Group chat:** a message that does not mention the agent is never queued. It takes the normal path.
 - **Not queueable:** a send that carries `metadata` keeps today's busy refusal. This covers ask-form answers, Page context, document and artifact intents, Sheet refs and `resend_of`.
 - **Queue refused** (20 items per chat, or invalid content): the sender alone gets a plain `error` frame on the session channel, with text such as "The queue for this chat is full…". Nothing is saved.
@@ -90,6 +91,7 @@ What happens:
 {"type":"queue_updated","channel":"session:<chatId>","payload":{
   "chat_id":"<chatId>",
   "paused":false,
+  "held_reason":"model_credential_missing",
   "items":[{"id":"cq_…","chat_id":"…","user_id":"<author>","content":"…",
             "attachments":[{"name":"a.png","path":"attachments/<chat>/<id>/a.png"}],
             "position":1,"state":"queued","created_at":"…"}],
@@ -110,6 +112,9 @@ What happens:
   "Send now" by the author retries it with their current authority and clears the reason.
 - A queued item, a credential wait and an `ask_person` follow-up run on the authority the author had when they sent the message (or answered the question). If the author's sign-in or access is revoked before then, the item is not run: a queue item pauses with `not_run_reason`, and a credential wait ends with a system note (`credential_wait_refused`).
 - `paused` is true when any item is paused.
+- `held_reason` (omitted when empty) says why `queued` items do not start although nothing runs in the chat. They still start on their own once the reason clears; no "Send now" is needed. Values:
+  - `model_credential_missing`: a message of this chat waits for a model credential (see `credential_waits`); the items run after it.
+  Treat an unknown value as a generic wait for the agent. The v5 queue (`composer/v5-queue.tsx`, `queueStatusText`) shows "Waiting for a model credential: these start on their own once one is added, in this order." for the known value and "Waiting for <agent>: …" for any other; a paused queue shows its Send now text instead.
 - `user_id` is the author. Show Remove and Send now only to the author; the server enforces this.
 
 ### Verbs (client → server; answer goes to the requesting socket only)
@@ -132,11 +137,11 @@ The verbs need the same access as subscribing to `session:<chatId>`. Without it 
 
 ### Lifecycle rules
 
-1. **Run ends successfully:** the first `queued` item starts automatically, as its author, through the normal send path. It is saved to the transcript, streamed on the session channel and removed from the queue.
+1. **Run ends successfully:** the first `queued` item starts automatically, as its author, through the normal send path. It is saved to the transcript, streamed on the session channel and removed from the queue. The agent takes its waiting messages in the order they were accepted across all its chats: when another chat's message has waited for the agent longer, that one starts first and this chat's item follows.
 2. **Stop, failed run, or a refused queued run** (such as a missing credential): every `queued` item becomes `paused` and nothing starts. Items added afterwards are `queued` and will run after the next successful run. They also start when Send now starts a paused item.
-3. **Server restart:** every `queued` or `starting` item becomes `paused`. Nothing runs by itself after boot.
+3. **Server restart:** the queue is kept in the database. A chat whose queue waited only for its agent (serial mailbox: the agent worked elsewhere, or the chat's own run had ended successfully and its next item had not started yet) stays `queued` and starts on its own once the agent is free; the UI needs no "Send now" for it. A queued continuation of an active crew network request also stays `queued`. Any other chat with a `queued` or `starting` item waited for its own run (interrupted by the restart), so it becomes `paused` as a whole (also its mailbox items), and nothing overtakes it; its author uses Send now. Claimed credential waits go back to waiting, and user-paused items stay paused. A client that reconnects reads the state from `queue_list`: `queued` items start on their own, `paused` ones need Send now.
 4. **Stopping a queued run:** a run the server started for a queued item is registered under its author. The author's ordinary `cancel_message` stops it. A cancel sent with `origin_only: true` does not match it, because no socket originated the run.
-5. **Busy elsewhere:** if the agent is busy on another chat or assignment when an item is due, the item is paused.
+5. **Busy elsewhere:** if the agent is busy on another chat, an assignment, a routine step, a webhook or a schedule when an item is due, the item stays `queued` in its place and the chat waits in the agent's mailbox; it starts once the agent is free, in acceptance order with the agent's other waiting chats. A queued continuation of a crew network request also stays `queued` and is retried by the network sweep.
 
 ## B8 · native attachments
 

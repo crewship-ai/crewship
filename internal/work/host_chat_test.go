@@ -357,3 +357,35 @@ func TestPreparationRecoveryDuringCreateRun(t *testing.T) {
 		})
 	}
 }
+
+func TestOmittedLimitsSerializeHostChatAndBackground(t *testing.T) {
+	for _, first := range []string{"chat", "background"} {
+		t.Run(first, func(t *testing.T) {
+			s, db, _ := newTestStore(t)
+			ctx := t.Context()
+			req := hostChatRequest("serial-chat")
+			bg := accept(t, s, db, backgroundReq(req.AgentID))
+			claim := func() error {
+				_, err := s.Claim(ctx, ClaimOptions{LeaseOwner: "worker", WorkID: bg.WorkID})
+				return err
+			}
+			begin := func() error {
+				_, _, err := s.BeginHostChat(ctx, req)
+				return err
+			}
+			start, other := begin, claim
+			if first == "background" {
+				start, other = claim, begin
+			}
+			if err := start(); err != nil {
+				t.Fatal(err)
+			}
+			if err := other(); !errors.Is(err, ErrNoWork) {
+				t.Fatalf("second admission = %v, want ErrNoWork", err)
+			}
+			if got := countRows(t, db, "work_attempts"); got != 1 {
+				t.Fatalf("got %d attempts, want one", got)
+			}
+		})
+	}
+}

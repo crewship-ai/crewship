@@ -144,9 +144,10 @@ test.describe("Chat v5 browser contract · panel, tablet and accessibility", () 
 
   test("tablet 820: entering a chat leaves the panel closed; it lies over the thread with a scrim; an outside click and Escape close it", async ({ page }) => {
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
-    // Left open on a desktop first: the tablet must still not open it by itself.
+    // Desktop opens the panel by default. Wait for hydration so a click
+    // cannot race the default open and toggle it closed.
     await openChat(page, chat)
-    if (!(await panel(page).isVisible())) await page.getByTestId("v5-rail-artifacts").click()
+    await expect(panel(page)).toHaveAttribute("data-layout", "desktop")
     await expect(panel(page)).toBeVisible()
 
     await page.setViewportSize({ width: 820, height: 1180 })

@@ -321,6 +321,8 @@ jobs:
         run: bash scripts/claim-issue-test.sh
       - name: throwaway-server.sh (teardown removes only what the server owns)
         run: bash scripts/throwaway-server-test.sh
+      - name: Chat restart probe offline regressions
+        run: python3 -B -m unittest discover -s scripts -p test_chat_recovery_probe.py -v
       - name: check-release-artifacts.sh (argument parsing + channel + content selection)
         run: bash scripts/check-release-artifacts-test.sh
       - name: gen-frontend-licenses.mjs (scoped walk, dedup, hard failures)
@@ -836,7 +838,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Default crew boots an agent
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    # Keep the original budget outside PRs. Allow the retry step its own cleanup time.
+    timeout-minutes: ${{ github.event_name == 'pull_request' && 36 || 15 }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -877,6 +880,46 @@ jobs:
               --fence-pilot-crew fence-restart --env CREWSHIP_ALLOW_PRIVATE_ENDPOINTS=1 -- \
               python3 scripts/acceptance-fence-restart.py "$PWD/scripts/throwaway-server.sh" \
                 "$image" fence-restart
+
+      # Reuse the binaries built by fence-restart, never its state or image.
+      - name: Replay a saved chat send across a Docker server restart
+        if: github.event_name == 'pull_request'
+        timeout-minutes: 21
+        env:
+          RUNNER_KIND: ${{ runner.environment }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_KIND" = github-hosted
+          test -x ./crewship
+          test -x ./crewship-sidecar
+          # Protected capture requires a private root under a trusted ancestor.
+          fixture=$(mktemp -d /tmp/chat-retry.XXXXXXXX)
+          cleanup_retry() {
+            local rc=$?
+            set +e
+            # Keep any surviving manifest for the owning helper. Do not mask
+            # an earlier failure with the cleanup status.
+            if rmdir "$fixture/state"; then
+              echo "Chat retry state empty (scenario exit $rc)"
+              rm -rf -- "$fixture" || { if ((rc == 0)); then rc=1; fi; }
+            else
+              echo "::error::Chat retry state was not empty or unavailable (scenario exit $rc)"
+              if ((rc == 0)); then rc=1; fi
+            fi
+            exit "$rc"
+          }
+          mkdir -m 700 "$fixture/home" "$fixture/state"
+          trap cleanup_retry EXIT
+          HOME="$fixture/home" CREWSHIP_THROWAWAY_STATE="$fixture/state" \
+            timeout --kill-after=90s 18m env CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE=1 \
+            scripts/acceptance-chat-recovery-throwaway.sh --retry-only \
+              --binary "$PWD/crewship" --evidence "$fixture/evidence"
+          log="$fixture/evidence/scenario.log"
+          live=$(sed -n 's/^.* PASS live retry: //p' "$log")
+          settled=$(sed -n 's/^.* PASS settled retry: //p' "$log")
+          [[ "$live" =~ ^chat=[^[:space:]]+\ message=[^[:space:]]+\ work=[^[:space:]]+\ run=[^[:space:]]+$ ]]
+          test "$live" = "$settled"
+          grep -Fq 'result: 0 failed check(s), exit status 0' "$log"
 
   # Synthetic real-Docker checks are required on Go/runtime changes. No keys
   # or live providers; the runner verifies named test execution, not only exit 0.

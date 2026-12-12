@@ -92,6 +92,11 @@ type UserModelSyncOptions struct {
 	// point: the daily sweep fires at 05:00 UTC and there was no other
 	// way to see what it does.
 	DryRun bool
+	// BlobRoot is the memory-version blob store ({memoryRoot}/versions).
+	// With it each model write is recorded in the mutation ledger and its
+	// revision advances; without it the write still goes through
+	// memory.Mutate but has no ledger to record in.
+	BlobRoot string
 }
 
 // UserModelSyncSummary is the per-outcome counter a routine run hands
@@ -169,7 +174,8 @@ func RunUserModelSync(
 				"cap_bytes", memory.UserModelCapBytes)
 			content = trimmed
 		}
-		out := syncUserModel(ctx, db, logger, opts.Threshold, cand, content, evidence, paths, opts.OutputBasePath, now, opts.DryRun)
+		ledger := cardLedger{DB: db, BlobRoot: opts.BlobRoot, StorageRoot: opts.OutputBasePath}
+		out := syncUserModel(ctx, db, logger, opts.Threshold, cand, content, evidence, paths, opts.OutputBasePath, ledger, now, opts.DryRun)
 		if out.Err != nil {
 			sum.Errors++
 			logger.Warn("user model sync candidate failed",
@@ -290,6 +296,9 @@ type UserModelWorkerConfig struct {
 	LookbackWindow time.Duration
 	TickInterval   time.Duration
 	FirstRunDelay  time.Duration
+	// BlobRoot is the memory-version blob store; see
+	// UserModelSyncOptions.BlobRoot.
+	BlobRoot string
 }
 
 // StartUserModelSyncWorker launches the daily sweep goroutine and
@@ -392,6 +401,7 @@ func runUserModelSweepAll(
 		}
 		sum, err := RunUserModelSync(ctx, db, logger, wsID, UserModelSyncOptions{
 			OutputBasePath: cfg.BasePath,
+			BlobRoot:       cfg.BlobRoot,
 			Threshold:      cfg.Threshold,
 			Extractor:      cfg.Extractor,
 			LookbackWindow: cfg.LookbackWindow,

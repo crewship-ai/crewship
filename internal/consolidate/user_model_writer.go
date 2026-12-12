@@ -3,6 +3,7 @@ package consolidate
 import (
 	"context"
 	"database/sql"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -27,7 +28,8 @@ import (
 //   - DB index upkeep (user_models INSERT / DELETE)
 //   - Audit log emission (peer_card_audit per write / delete — reused
 //     so a SAR "everything stored about user X" stays one index hit)
-//   - On-disk persistence via memory.WriteUserModel / DeleteUserModel
+//   - On-disk persistence through memory.Mutate (writeUserModel), so the
+//     model's ledger revision advances with its bytes; DeleteUserModel purges
 //   - The MERGE step (MergeUserModel) that preserves prior high-
 //     confidence fields when the new transcript is silent about them
 //
@@ -115,7 +117,7 @@ func SyncUserModel(
 	basePath string,
 	now time.Time,
 ) UserModelOutcome {
-	return syncUserModel(ctx, db, logger, threshold, cand, content, evidence, paths, basePath, now, false)
+	return syncUserModel(ctx, db, logger, threshold, cand, content, evidence, paths, basePath, cardLedger{DB: db}, now, false)
 }
 
 // syncUserModel is SyncUserModel with the dry-run seam (#1702). With dryRun
@@ -133,6 +135,7 @@ func syncUserModel(
 	evidence []UserModelEvidence,
 	paths memory.UserModelPaths,
 	basePath string,
+	ledger cardLedger,
 	now time.Time,
 	dryRun bool,
 ) UserModelOutcome {
@@ -222,7 +225,7 @@ func syncUserModel(
 		out.Reason = "dry run: nothing written"
 		return out
 	}
-	if err := memory.WriteUserModel(paths, cand.UserID, cand.WorkspaceID, content); err != nil {
+	if err := writeUserModel(ctx, ledger, cand, paths, content, now); err != nil {
 		out.Action = "write"
 		out.Err = fmt.Errorf("WriteUserModel: %w", err)
 		return out
@@ -280,6 +283,33 @@ func syncUserModel(
 		out.Err = fmt.Errorf("user model provenance: %s", provenanceErr)
 	}
 	return out
+}
+
+// writeUserModel publishes a model body through memory.Mutate, with the same
+// refusals memory.WriteUserModel makes: an empty body, a body over the cap and
+// a missing user or workspace. The ledger key is the crew's scoped users/ path.
+func writeUserModel(ctx context.Context, ledger cardLedger, cand UserModelCandidate, paths memory.UserModelPaths, content string, now time.Time) error {
+	if strings.TrimSpace(content) == "" {
+		return errors.New("users: empty content rejected (use DeleteUserModel to clear)")
+	}
+	if len(content) > memory.UserModelCapBytes {
+		return fmt.Errorf("users: content %d bytes exceeds cap %d", len(content), memory.UserModelCapBytes)
+	}
+	slug := memory.UserSlug(cand.UserID, cand.WorkspaceID)
+	if slug == "" {
+		return errors.New("users: user_id and workspace_id required")
+	}
+	scope := "crew:" + cand.CrewID
+	_, err := replaceCard(ctx, ledger, cardWrite{
+		WorkspaceID: cand.WorkspaceID,
+		OperationID: fmt.Sprintf("user-model-sync:%s:%s:%d", cand.CrewID, slug, now.UnixNano()),
+		Source:      "consolidator.user_model_sync",
+		Scope:       scope,
+		Path:        paths.ModelPath(slug),
+		AuditPath:   scope + "/users/" + slug + ".md",
+		Content:     content,
+	})
+	return err
 }
 
 // evidenceInContent keeps the evidence entries whose key is a bullet in

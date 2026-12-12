@@ -3,6 +3,7 @@ package chatbridge
 import (
 	"context"
 	"errors"
+	"fmt"
 	"slices"
 
 	"github.com/crewship-ai/crewship/internal/ws"
@@ -18,12 +19,24 @@ const ResendOfMetadataKey = "resend_of"
 // as not run, or already has an answer.
 var ErrResendUnavailable = errors.New("message cannot be sent again")
 
+// errResendNoteMissing is ErrResendUnavailable for a saved, unanswered
+// message whose not-run note is not written yet. A credential wait is
+// recorded just before that note (keepWaitingForCredential), so a sweep in
+// between must keep the wait for a later sweep instead of ending it.
+var errResendNoteMissing = fmt.Errorf("%w: not-run note not written yet", ErrResendUnavailable)
+
+// notRunSessionBusyCode is the not_run_reason of a message refused because
+// the chat's previous turn still holds its session (ErrChatSessionBusy).
+const notRunSessionBusyCode = "chat_session_busy"
+
 const (
-	notRunAgentBusyReason     = "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
-	notRunBusyChatReason      = "Your message was saved but did not run: the agent was still answering in this chat. Send it again once it has finished."
-	notRunPendingReviewReason = "Your message was saved but did not run: the agent's hire is awaiting operator approval. Send it again once it is approved."
-	notRunRuntimeReason       = "Your message was saved but did not run: the agent's environment could not start. Send it again."
-	notRunProvisionReason     = "Your message was saved but did not run: the agent's environment could not be built. Send it again."
+	notRunAgentBusyReason      = "Your message was saved but did not run: the agent is busy with another run. Send it again once the agent is free."
+	notRunSessionBusyReason    = "Your message was saved but did not run: the agent is still finishing or recovering a previous turn in this chat. Send it again shortly."
+	notRunServerCapacityReason = "Your message was saved but did not run: the server has no free place to run agents right now (its run limit is reached). Send it again in a moment."
+	notRunBusyChatReason       = "Your message was saved but did not run: the agent was still answering in this chat. Send it again once it has finished."
+	notRunPendingReviewReason  = "Your message was saved but did not run: the agent's hire is awaiting operator approval. Send it again once it is approved."
+	notRunRuntimeReason        = "Your message was saved but did not run: the agent's environment could not start. Send it again."
+	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again."
 )
 
 // resendNotRun finds the message a "Send again" names. Only the author's own message in a
@@ -61,7 +74,7 @@ func (b *Bridge) resendNotRun(ctx context.Context, info *ChatInfo, userID, chatI
 		}
 	}
 	if note == nil {
-		return conversation.Message{}, false, nil, ErrResendUnavailable
+		return conversation.Message{}, false, nil, errResendNoteMissing
 	}
 	noteMeta, _ := note.Metadata.(map[string]any)
 	if noteMeta["reason"] == ws.SheetConsentStaleReason {

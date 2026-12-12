@@ -6,6 +6,11 @@
 #   scripts/acceptance-chat-recovery-throwaway.sh --binary /path/to/crewship --evidence DIR [--name NAME]
 #   scripts/acceptance-chat-recovery-throwaway.sh --check-standard-parks WORK_JSON
 #
+# Add --retry-only to the first form on a disposable Linux Docker host
+# with CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE=1. It runs only the saved-send
+# replay probe, both while the original exec is live and after settlement.
+# Use a fresh evidence directory for each run.
+#
 # The second form only evaluates phase S check (1) on a saved `work get -f json`
 # of the standard turn (offline; used by throwaway-server-test.sh).
 #
@@ -41,7 +46,7 @@
 #      that launched it does), so the turn must be parked by lease expiry
 #      about 60 s later, then pass the same confirmed-end and release checks.
 #
-# No model provider is configured (offline demo seed): the property under test
+# No model provider is configured: the property under test
 # is the runtime lifecycle, not model output. Without a credential the Claude
 # Code CLI keeps retrying for minutes and then exits 1 on its own; an agent
 # timeout shorter than that makes the capture helper stop it at its deadline.
@@ -56,6 +61,10 @@
 # crewship-dev, which silently selects the legacy transport; this script
 # refuses such a root before starting anything.
 set -euo pipefail
+
+# Consume the one-process opt-in before launching any helpers.
+retry_consent="${CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE:-}"
+unset CREWSHIP_TEST_CHAT_RETRY_DISPOSABLE
 
 here="$(cd "$(dirname "$0")" && pwd)"
 TW="${CHAT_RECOVERY_THROWAWAY_SCRIPT:-$here/throwaway-server.sh}"
@@ -93,8 +102,10 @@ if [[ "${1:-}" == --check-standard-parks ]]; then
   exit
 fi
 
+retry_only=0
 while (($#)); do
   case "$1" in
+    --retry-only) retry_only=1; shift ;;
     --binary) binary="$2"; shift 2 ;;
     --evidence) evidence="$2"; shift 2 ;;
     --name) name="$2"; shift 2 ;;
@@ -107,6 +118,10 @@ STATE_ROOT="${CREWSHIP_THROWAWAY_STATE:-$HOME/.local/state/crewship-throwaway}"
 export CREWSHIP_THROWAWAY_STATE="$STATE_ROOT"
 
 umask 077
+if ((retry_only)) && [[ -e "$evidence" ]]; then
+  echo "retry probe requires a new evidence directory" >&2
+  exit 2
+fi
 mkdir -p "$evidence"
 chmod 700 "$evidence"
 LOG="$evidence/scenario.log"
@@ -116,6 +131,11 @@ say() { printf '%s %s\n' "$(date -u +%H:%M:%S)" "$*" | tee -a "$LOG" >&2; }
 pass() { say "PASS $*"; }
 fail() { say "FAIL $*"; fails=$((fails + 1)); }
 die() { say "ABORT $*"; exit 1; }
+
+if ((retry_only)); then
+  [[ -z "${CREWSHIP_TEST_DISPOSABLE_DOCKER+x}" ]] || die "unexpected general Docker opt-in for chat retry"
+  [[ "$(uname -s)" == Linux && "$retry_consent" == 1 ]] || die "retry probe requires a disposable Linux Docker host"
+fi
 
 # --- preflight -------------------------------------------------------------
 if ! command -v docker >/dev/null || ! docker info >/dev/null 2>&1; then die "docker unavailable"; fi
@@ -144,10 +164,11 @@ script_self="$here/$(basename "$0")"
   echo "binary_sha256: $(sha256sum "$binary" | cut -d' ' -f1)"
   echo "sidecar_sha256: $(sha256sum "$sidecar" | cut -d' ' -f1)"
   echo "binary_version: $("$binary" version 2>/dev/null | tr -s ' \n' ' ')"
+  echo "probe_sha256: $(sha256sum "$here/chat_recovery_probe.py" | cut -d' ' -f1)"
   echo "scenario_sha256: $(sha256sum "$script_self" | cut -d' ' -f1)"
   echo "throwaway_script_sha256: $(sha256sum "$TW" | cut -d' ' -f1)"
   echo "scenario_head: $(git -C "$here" rev-parse HEAD 2>/dev/null || echo unknown)"
-  if git -C "$here" diff --quiet HEAD -- "$script_self" "$TW" 2>/dev/null; then
+  if git -C "$here" diff --quiet HEAD -- "$script_self" "$TW" "$here/chat_recovery_probe.py" 2>/dev/null; then
     echo "scenario_scripts_match_head: yes"
   else
     echo "scenario_scripts_match_head: NO (uncommitted changes)"
@@ -161,15 +182,31 @@ script_self="$here/$(basename "$0")"
 # owned=1 only once `start` succeeded for a name that did not exist before this
 # run. Teardown never stops an instance this run did not create.
 owned=0
+iid=""
 teardown() {
   local rc=$?
   set +e
   if ((owned)); then
     say "teardown: stop $name"
     collect_server_log
-    "$TW" stop "$name" >>"$LOG" 2>&1 || say "teardown of $name FAILED; manifest kept for 'stop $name'"
-    "$TW" list >"$evidence/throwaway-list-after.txt" 2>&1
-    if grep -q "^$name " "$evidence/throwaway-list-after.txt"; then say "teardown: $name still listed"; else say "teardown: $name no longer listed"; fi
+    if "$TW" stop "$name" >>"$LOG" 2>&1; then
+      if [[ -n "$iid" ]]; then
+        if python3 "$here/chat_recovery_probe.py" cleanup "$iid" 2>/dev/null; then
+          say "image references empty"
+        else
+          fail "image reference cleanup failed"
+        fi
+      fi
+    else
+      fail "teardown of $name FAILED; manifest kept for 'stop $name'"
+    fi
+    if ! "$TW" list >"$evidence/throwaway-list-after.txt" 2>&1; then
+      fail "teardown: cannot verify throwaway list"
+    elif [[ -e "$dir" ]] || grep -q "^$name " "$evidence/throwaway-list-after.txt"; then
+      fail "teardown: $name still present"
+    else
+      say "teardown: $name no longer listed"
+    fi
   else
     say "teardown: no instance owned by this run; nothing stopped"
   fi
@@ -208,13 +245,8 @@ prefix="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["prefi
 export CREWSHIP_SERVER="http://127.0.0.1:$port" CREWSHIP_CONFIG="$dir/cli-config.yaml"
 cs() { "$binary" "$@"; }
 
-say "seeding offline demo (no provider credential)"
-cs seed --server "$CREWSHIP_SERVER" --offline-demo --skip-issues >"$evidence/seed.txt" 2>&1 || die "seed failed (see seed.txt)"
-grep -viE 'password|token' "$evidence/seed.txt" >"$evidence/seed.redacted.txt" || true
-rm -f "$evidence/seed.txt"
-
 crew_of() { cs agent get "$1" -f json | python3 -c 'import json,sys; d=json.load(sys.stdin); c=d.get("crew") or {}; print(c.get("slug") or d.get("crew_slug") or "")'; }
-container_of() { docker ps --filter "name=^/$prefix-team-$1-" --format '{{.Names}}' | head -1; }
+container_of() { docker ps --filter "name=^/$prefix-team-$1-" --no-trunc --format '{{.ID}}'; }
 work_json() { cs work get "$1" -f json; }
 field() { python3 -c 'import json,sys; d=json.load(sys.stdin); print(eval(sys.argv[1], {}, {"d": d}))' "$1"; }
 spool_of() { echo "$dir/data/run-output/$1"; }
@@ -224,73 +256,46 @@ now_ns() { date -u +%Y-%m-%dT%H:%M:%S.%NZ; }
 # alive in the crew container — the exec leader (from the capture's
 # identity.json exec id), its descendants, and anything left in a session one
 # of them opened (orphans reparented to the container init keep their
-# session). Records the observation time in .alive-TAG.
+# session). Return 1 only for a confirmed end. Inspection failures abort
+# even when called as an if condition inside watch_turns.
 runtime_alive() {
-  local tag="$1" run="$2" crew="$3" c exec_id
-  c="$(container_of "$crew")"
-  exec_id="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["exec_id"])' "$(spool_of "$run")/identity.json" 2>/dev/null || true)"
-  [[ -n "$c" && -n "$exec_id" ]] || return 1
-  if python3 - "$c" "$exec_id" "$evidence/.sids-$tag" <<'PY'; then
-import json, os, socket, subprocess, sys
-container, exec_id, sid_file = sys.argv[1:4]
-def api(path):
-    s = socket.socket(socket.AF_UNIX); s.connect("/var/run/docker.sock")
-    s.sendall(("GET %s HTTP/1.0\r\nHost: docker\r\n\r\n" % path).encode())
-    data = b""
-    while True:
-        chunk = s.recv(65536)
-        if not chunk: break
-        data += chunk
-    return json.loads(data.split(b"\r\n\r\n", 1)[1])
-leader = api("/exec/%s/json" % exec_id).get("Pid") or 0
-top = subprocess.run(["docker", "top", container, "-o", "pid"], capture_output=True, text=True).stdout.split()[1:]
-procs = {}
-for p in top:
-    try:
-        st = open("/proc/%s/stat" % p).read()
-        f = st[st.rindex(")") + 2:].split()
-        procs[int(p)] = (int(f[1]), int(f[3]))  # ppid, sid
-    except (OSError, ValueError):
-        pass
-tree = set([leader]) & set(procs)
-changed = True
-while changed:
-    changed = False
-    for p, (pp, _) in procs.items():
-        if pp in tree and p not in tree:
-            tree.add(p); changed = True
-sids = set()
-if os.path.exists(sid_file):
-    sids = {int(x) for x in open(sid_file).read().split()}
-sids |= {procs[p][1] for p in tree if procs[p][1] not in (0, 1)}
-open(sid_file, "w").write(" ".join(str(x) for x in sorted(sids)))
-alive = tree | {p for p, (_, sid) in procs.items() if sid in sids}
-sys.exit(0 if alive else 1)
-PY
-    now_ns >"$evidence/.alive-$tag"
-    return 0
-  fi
-  return 1
+  local tag="$1" run="$2" crew="$3" c exec_id status
+  c="$(container_of "$crew")" || die "[$tag] Docker container lookup failed"
+  [[ "$c" =~ ^[0-9a-f]{64}$ ]] || die "[$tag] expected one crew container"
+  exec_id="$(field 'd["exec_id"]' <"$(spool_of "$run")/identity.json")" || die "[$tag] missing exec identity"
+  [[ "$exec_id" =~ ^[0-9a-f]{64}$ ]] || die "[$tag] invalid Docker exec ID"
+  status="$(python3 "$here/chat_recovery_probe.py" runtime "$c" "$exec_id" "$evidence/.sids-$tag")" ||
+    die "[$tag] Docker inspection failed"
+  case "$status" in
+    alive) now_ns >"$evidence/.alive-$tag" || die "cannot record live runtime" ;;
+    ended) return 1 ;;
+    *) die "[$tag] unknown inspection result" ;;
+  esac
 }
 
 # start_turn AGENT TAG: send a chat turn in the background and print the work id
 # once its runtime is confirmed.
 start_turn() {
-  local agent="$1" tag="$2" since id state reason
+  local agent="$1" tag="$2" session="${3:-}" since rc
+  local -a options=()
+  if [[ -n "$session" ]]; then
+    options=(--client-message-id "$4")
+  else
+    session="$(cs chat create "$agent" -f json 2>>"$LOG" | field 'd["id"]')" || return 1
+  fi
+  [[ -n "$session" ]] || return 1
   since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
-  # The redirection belongs on the subshell: inherited by the background job,
-  # the caller's $(...) pipe would stay open until the turn ends.
-  (cs run "$agent" "Recovery probe $tag: reply with one word." --no-stream --timeout "$LONG_SECS" || true) >"$evidence/run-$tag.txt" 2>&1 </dev/null &
-  for _ in $(seq 1 120); do
-    id="$(cs work list --agent "$agent" --since "$since" -f json | python3 -c 'import json,sys; it=json.load(sys.stdin).get("items") or []; print(it[-1]["id"] if it else "")')"
-    if [[ -n "$id" ]]; then
-      state="$(work_json "$id" | field 'd["state"]')"
-      reason="$(work_json "$id" | field 'd.get("state_reason","")')"
-      if [[ "$state" == running && "$reason" == "runtime confirmed" ]]; then echo "$id"; return 0; fi
-    fi
-    sleep 2
-  done
-  return 1
+  # Publish the status atomically. The background client may still be
+  # connected when the server restarts, so do not wait for it here.
+  (
+    rc=0
+    cs run "$agent" "Recovery probe $tag: reply with one word." --no-stream --timeout "$LONG_SECS" \
+      --chat "$session" "${options[@]}" || rc=$?
+    echo "$rc" >"$evidence/$tag.exit.tmp"
+    mv "$evidence/$tag.exit.tmp" "$evidence/$tag.exit"
+  ) >/dev/null 2>&1 </dev/null &
+  python3 "$here/chat_recovery_probe.py" start "$binary" "$agent" "$session" "$since" \
+    "$evidence/$tag.exit" "$evidence/work-$tag-original.json"
 }
 
 run_id_of() { work_json "$1" | field 'd["domain_id"]'; }
@@ -305,7 +310,7 @@ watch_turns() {
     for spec in "$@"; do
       IFS=: read -r tag id run crew <<<"$spec"
       [[ -f "$evidence/.done-$tag" ]] && continue
-      state="$(work_json "$id" | field 'd["state"]')"
+      state="$(work_json "$id" | field 'd["state"]')" || die "[$tag] cannot inspect work"
       if runtime_alive "$tag" "$run" "$crew"; then alive=1; else alive=0; fi
       printf '%s\t%s\t%s\n' "$(date -u +%H:%M:%S)" "$state" "$alive" >>"$evidence/watch-$tag.tsv"
       [[ "$state" != needs_reconciliation ]] || : >"$evidence/.park-$tag"
@@ -419,6 +424,107 @@ slot_holders() { # prints the number of slot-holding work items server-wide
   done
   echo "$n"
 }
+
+# Compare the CLI receipt to the actual user turn, not to another retry.
+retry_message_id() {
+  cs chat "$1" -f json | python3 -c '
+import json, sys
+users = [m for m in json.load(sys.stdin) if m["role"] == "user"]
+if len(users) != 1 or users[0]["content"] != "Recovery probe retry: reply with one word." or not users[0]["id"]:
+    sys.exit("expected precisely the original user turn")
+print(users[0]["id"])'
+}
+
+# Only emit fixed phase names, durations and exit codes to the job log.
+retry_step() {
+  local phase_name="$1" started=$SECONDS rc=0
+  shift
+  say "phase=$phase_name begin"
+  if [[ "$1" == cs ]]; then
+    shift
+    python3 "$here/chat_recovery_probe.py" cli "$binary" "$@" || rc=$?
+  elif [[ "$1" == python3 ]]; then
+    "$@" || rc=$?
+  else
+    "$@" 2>/dev/null || rc=$?
+  fi
+  say "phase=$phase_name exit=$rc elapsed=$((SECONDS-started))s"
+  return "$rc"
+}
+
+# The CLI prints the duplicate receipt on stderr.
+retry_send() { timeout 30s "$binary" run "$@" 2>&1; }
+
+if ((retry_only)); then
+  # Offline demo skips the CLI provision loop but creating its crews still
+  # triggers server builds (including the demo's apt/npm postCreate). Use
+  # the stock onboarding config and just one required adapter instead.
+  unset CREWSHIP_TOKEN CREWSHIP_PROFILE CREWSHIP_WORKSPACE
+  crew="chat-retry"
+  agent="retry-agent"
+  iid="$(python3 -c 'import json,sys; print(json.load(open(sys.argv[1]))["instance_id"] or "")' "$dir/manifest.json")"
+  [[ -n "$iid" ]] || die "missing installation identity"
+  retry_step bootstrap python3 "$here/chat_recovery_probe.py" bootstrap "$dir"
+  retry_step crew-create cs crew create --name "Chat retry" --slug "$crew" -f json >/dev/null
+  retry_step agent-create cs agent create --name "Retry agent" --slug "$agent" --crew "$crew" \
+    --cli-adapter CLAUDE_CODE --llm-provider ANTHROPIC --llm-model claude-haiku-5-5 \
+    --timeout "$DEADLINE_SECS" -f json >/dev/null
+  [[ "$(retry_step crew-lookup crew_of "$agent")" == "$crew" ]] || die "unexpected crew"
+  # Like fence-restart, require a running container before sending. A cold
+  # send can be parked for provisioning without creating any work item.
+  retry_step crew-start cs crew start "$crew" --timeout 8m -f json >"$evidence/crew-start.json"
+  ready="$(field 'd["container_id"] if d["status"] == "running" else ""' <"$evidence/crew-start.json")"
+  [[ -n "$ready" && "$(container_of "$crew")" == "$ready" ]] || die "crew runtime not ready"
+  retry_step adapter-image python3 "$here/chat_recovery_probe.py" image "$dir" "$crew" <"$evidence/crew-start.json"
+  chat="$(retry_step chat-create cs chat create "$agent" -f json | field 'd["id"]')"
+  [[ -n "$chat" ]] || die "missing chat"
+  send=(--chat "$chat" --client-message-id "retry-$nonce")
+  since="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+  work="$(start_turn "$agent" retry "$chat" "retry-$nonce")" || die "runtime never confirmed"
+  original="$evidence/work-retry-original.json"
+  run="$(python3 "$here/chat_recovery_probe.py" work "$work" "$chat" "" <"$original")"
+  message="$(retry_message_id "$chat")"
+  runtime_alive retry "$run" "$crew" || die "original Docker exec not live before restart"
+  retry_step restart "$TW" restart "$name" >/dev/null
+  if [[ -s "$evidence/retry.exit" ]]; then
+    say "phase=sender-after-restart cli_exit=$(<"$evidence/retry.exit")"
+  fi
+  for phase in live settled; do
+    if [[ "$phase" == live ]]; then
+      runtime_alive retry "$run" "$crew" || die "original Docker exec did not survive restart"
+    else
+      watch_turns "retry:$work:$run:$crew" || die "original work did not settle"
+      [[ "$(slot_holders)" == 0 ]] || die "execution slot still held"
+    fi
+    retry_step "$phase-retry" retry_send "$agent" "Recovery probe retry: reply with one word." --no-stream "${send[@]}" \
+      >"$evidence/retry-$phase.txt"
+    grep -Fq "this message was sent earlier (message $message); nothing ran again." "$evidence/retry-$phase.txt" || die "missing original receipt"
+    if [[ "$phase" == live ]]; then
+      runtime_alive retry "$run" "$crew" || die "exec ended before live retry completed"
+    fi
+    [[ "$(retry_message_id "$chat")" == "$message" ]] || die "user turn changed"
+    cs chat queue list "$chat" -f json | python3 -c '
+import json, sys
+q = json.load(sys.stdin)
+if q["chat_id"] != sys.argv[1] or q["items"] or q["credential_waits"]:
+    sys.exit("unexpected queue after retry")' "$chat"
+    cs work list --agent "$agent" --since "$since" -f json | python3 -c '
+import json, sys
+page = json.load(sys.stdin)
+rows = [(w["id"], w["attempt_count"]) for w in page["items"] if w["session_id"] == sys.argv[2]]
+if page.get("next_cursor") or rows != [(sys.argv[1], 1)]:
+    sys.exit("expected only the original work item and attempt")' "$work" "$chat"
+    verified="$(work_json "$work" | python3 "$here/chat_recovery_probe.py" work "$work" "$chat" "$original")" ||
+      die "$phase retry changed the original work identity"
+    pass "$phase retry: chat=$chat message=$message work=$work run=$verified"
+  done
+  exit 0
+fi
+
+say "seeding offline demo (no provider credential)"
+cs seed --server "$CREWSHIP_SERVER" --offline-demo --skip-issues >"$evidence/seed.txt" 2>&1 || die "seed failed (see seed.txt)"
+grep -viE 'password|token' "$evidence/seed.txt" >"$evidence/seed.redacted.txt" || true
+rm -f "$evidence/seed.txt"
 
 # --- phase A: lease expiry while the server is down ------------------------
 A_DEADLINE=riley A_NATURAL=casey B_STANDARD=jamie

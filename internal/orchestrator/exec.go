@@ -50,8 +50,9 @@ Your working directory IS the output directory -- files you create or edit here 
 FILESYSTEM (prefer environment variables for run-specific paths):
 - HOME (~/) = this run's own directory. Config and auth for THIS run only, and it is
   DELETED when the run ends. Do not put anything there you want to see again.
-- ~/.memory/ = your memory. Shared by your runs. Use it for notes you want to recall later. Another run of you may be writing to it right
-  now; the memory API serialises that, direct shell writes to it are not serialised.
+- ~/.memory/ = your memory. Shared by your runs. Write to it with the memory.write and memory.append_daily
+  tools, not with shell or file edits: another run of you may be writing to it right now, and only the tools
+  serialise that. Only in a session without those tools, append to the files directly.
 - Working dir = this run's own directory under /output/{your-slug}/ — visible in Files panel.
   Files you create here are attributed to this run.
 - Chat attachments: a message names each file either by its full path under

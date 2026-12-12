@@ -10,6 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/cli"
+	wsproto "github.com/crewship-ai/crewship/internal/ws"
 )
 
 // --artifact-target carries the same explicit human purpose the artifact
@@ -83,4 +84,27 @@ func runTargetMetadata(cmd *cobra.Command, existingChat string, direct bool) (ma
 // delivered or stored, and the remedy is to retry after the live run ends.
 func agentBusyError(notice string) error {
 	return cli.WithExitCode(fmt.Errorf("agent busy: %s", notice), cli.ExitBusy)
+}
+
+// isServerCapacity reports whether an agent_busy frame's metadata names a
+// full server rather than a busy agent: the agent was free, but the server or
+// its crew had no run place left (code server_capacity).
+func isServerCapacity(meta any) bool {
+	return metaStr(eventMeta(meta), "code") == wsproto.ServerCapacityCode
+}
+
+// busyRefusal is the stderr label, the notice and the error for an
+// agent_busy frame. Both refusals exit with ExitBusy (retry later); the
+// wording says whether the agent or the server was full.
+func busyRefusal(notice string, serverFull bool) (label, text string, err error) {
+	if serverFull {
+		if notice == "" {
+			notice = "the server has no free place to run agents right now"
+		}
+		return "[server full]", notice, cli.WithExitCode(fmt.Errorf("server at capacity: %s", notice), cli.ExitBusy)
+	}
+	if notice == "" {
+		notice = "the agent is busy with another run"
+	}
+	return "[busy]", notice, agentBusyError(notice)
 }

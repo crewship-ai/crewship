@@ -10,6 +10,25 @@ spec.loader.exec_module(managed)
 
 
 class ManagedEnvironmentEvidenceTests(unittest.TestCase):
+    def test_mailbox_processes_require_run_and_pass_in_chatbridge(self):
+        name = 'TestAgentMailboxIndependentProcessesRealDocker'
+        package = 'internal/chatbridge'
+        key = (managed.PREFIX + package, name)
+        self.assertIn(name, managed.TESTS.get(package, set()))
+        self.assertIn(key, managed.REQUIRED)
+        command, = [c for c in managed.commands() if name in c[c.index('-run') + 1]]
+        self.assertRegex(name, command[command.index('-run') + 1])
+        self.assertIn('./' + package, command)
+        self.assertEqual(command[command.index('-tags') + 1], 'integration')
+        self.assertNotIn('sudo', command)
+        others = [e for e in self.passing() if (e['Package'], e['Test']) != key]
+        for actions in ((), ('pass',), ('run',), ('run', 'skip'),
+                        ('run', 'pass', 'skip'), ('run', 'fail'), ('run', 'pass')):
+            with self.subTest(actions=actions):
+                events = others + [{'Package': key[0], 'Test': name, 'Action': action}
+                                   for action in actions]
+                self.assertEqual(managed.failures(events, 0) == [], actions == ('run', 'pass'))
+
     def test_explicit_cancelled_capture_requires_its_own_receipt(self):
         name = 'TestHostRunAgentExplicitStopConfirmsProviderCancelledReceipt'
         key = (managed.PREFIX + 'internal/orchestrator', name)
