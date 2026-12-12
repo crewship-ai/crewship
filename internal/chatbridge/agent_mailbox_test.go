@@ -82,21 +82,62 @@ func TestAgentMailbox_BusyAgentQueuesSendsFromManyChats(t *testing.T) {
 	}
 }
 
+// End starts the mailbox asynchronously. An idle lock alone can mean the
+// worker has not started yet. Wait for the expected runs and the end of
+// the handoff before TempDir cleanup can race a transcript write.
+func releaseAndWaitForMailbox(t *testing.T, b *Bridge, ctr *countingFailContainer, chats ...string) {
+	t.Helper()
+	b.AgentRunLock().End("agent-1")
+	waitFor(t, "one failed run per waiting chat and mailbox settlement", func() bool {
+		if int(ctr.starts.Load()) < len(chats) || !settled(b, chats...) {
+			return false
+		}
+		b.mailbox.mu.Lock()
+		defer b.mailbox.mu.Unlock()
+		return !b.mailbox.waking["agent-1"]
+	})
+	if got := int(ctr.starts.Load()); got != len(chats) {
+		t.Fatalf("started %d runs, want one per waiting chat (%d)", got, len(chats))
+	}
+}
+
 // Within one chat the mailbox keeps the order the person sent in.
 func TestAgentMailbox_KeepsChatOrder(t *testing.T) {
-	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
-	defer b.AgentRunLock().End("agent-1")
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
 	for _, text := range []string{"first", "second", "third"} {
 		var queued *ws.MessageQueued
 		if err := b.HandleChatMessage(ctx, "user-1", "chat-m1", text, func(ws.ChatEvent) {}, optIn); !errors.As(err, &queued) {
 			t.Fatalf("%s: %v", text, err)
 		}
 	}
-	items, _ := store.List(ctx, "chat-m1")
+	items, err := store.List(ctx, "chat-m1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if len(items) != 3 || items[0].Content != "first" || items[1].Content != "second" || items[2].Content != "third" {
 		t.Fatalf("queue order: %+v", items)
+	}
+	if ctr.starts.Load() != 0 || chatUserTurns(conv, "chat-m1", "") != 0 {
+		t.Fatal("a queued turn started before release")
+	}
+
+	// The fixture fails the first run. Only the head should reach the
+	// transcript, leaving both successors paused in their original order.
+	releaseAndWaitForMailbox(t, b, ctr, "chat-m1")
+	if chatUserTurns(conv, "chat-m1", "first") != 1 || chatUserTurns(conv, "chat-m1", "") != 1 {
+		t.Fatal("expected only the first turn in the transcript after release")
+	}
+	rest, err := store.List(ctx, "chat-m1")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(rest) != 2 || rest[0].ID != items[1].ID || rest[1].ID != items[2].ID ||
+		rest[0].State != chatqueue.StatePaused || rest[1].State != chatqueue.StatePaused {
+		t.Fatalf("remaining queue: %+v, want second and third paused in order", rest)
 	}
 }
 
@@ -221,8 +262,9 @@ func TestAgentMailbox_ReleaseStartsOldestChatFirst(t *testing.T) {
 // get.
 func TestAgentMailbox_WakesWhileBusyResolveNothing(t *testing.T) {
 	b, store, resolver, ctr, _ := queueBridge(t, queueChatInfo())
-	b.AgentRunLock().TryStart("agent-1")
-	defer b.AgentRunLock().End("agent-1")
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
 	for _, chat := range []string{"chat-m1", "chat-m2", "chat-m3"} {
 		queueWhileBusy(t, b, chat, "q")
 	}
@@ -240,6 +282,7 @@ func TestAgentMailbox_WakesWhileBusyResolveNothing(t *testing.T) {
 			t.Fatalf("%s: %+v, want one queued item waiting for agent-1", chat, items)
 		}
 	}
+	releaseAndWaitForMailbox(t, b, ctr, "chat-m1", "chat-m2", "chat-m3")
 }
 
 // releaseHookHost is a queue host whose server-run registration release
@@ -439,10 +482,11 @@ func TestAgentMailbox_NoOptInKeepsAgentBusy(t *testing.T) {
 // to a busy agent is answered as queued (a success with the item id), never
 // as a failure the caller would retry into a second queue item.
 func TestAgentMailbox_SubmitThroughHubAnswersQueued(t *testing.T) {
-	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	b, store, _, ctr, _ := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
-	defer b.AgentRunLock().End("agent-1")
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
 	hub := ws.NewHub(slog.Default(), b, ws.NopValidatorForTests, ws.NopSessionsForTests)
 	res, err := hub.SubmitChatMessage(ctx, "user-1", queueChat, "first question", ws.ChatMessageOption{QueueIfBusy: true})
 	if err != nil || !res.Queued || res.QueuedItemID == "" || res.MessageID != "" {
@@ -452,6 +496,7 @@ func TestAgentMailbox_SubmitThroughHubAnswersQueued(t *testing.T) {
 	if len(items) != 1 || items[0].ID != res.QueuedItemID {
 		t.Fatalf("queue: %+v, want the answered item", items)
 	}
+	releaseAndWaitForMailbox(t, b, ctr, queueChat)
 }
 
 // markProbeContainer records, when a run reaches its container, whether any
