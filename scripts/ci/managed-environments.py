@@ -385,7 +385,14 @@ def main():
         with ThreadPoolExecutor(max_workers=1) as pool:
             cleanup = pool.submit(read_suite, [cleanup_command(active_go_binary())])
             run_existing()
-            collect(cleanup.result())
+            result = cleanup.result()
+            collect(result)
+            # Other processes cannot supply either half of the replay proof.
+            actions = [e['Action'] for e in result[0]
+                       if (e.get('Package'), e.get('Test')) == (PREFIX + 'internal/api', CLEANUP_TEST)]
+            if actions != ['run', 'pass']:
+                print(f'ERROR: expected run then pass from the {CLEANUP_TEST} process', file=sys.stderr)
+                code = 1
     except (OSError, RuntimeError, subprocess.SubprocessError) as error:
         print('ERROR: protected host qualification setup failed: ' + str(error), file=sys.stderr)
         code = 1

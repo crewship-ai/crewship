@@ -254,10 +254,15 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
             '-exec', '/usr/bin/env CREWSHIP_TEST_DISPOSABLE_DOCKER=1', './internal/api'])
         legacy = managed.commands('/toolchain/go')[0]
         others = [e for e in self.passing() if (e['Package'], e['Test']) != key]
-        for actions, status in [(('run', 'pass'), 0), ((), 0), (('run',), 0), (('pass',), 0),
-                                (('run', 'skip'), 0), (('run', 'fail'), 0),
-                                (('run', 'skip', 'pass'), 0), (('run', 'pass'), 1)]:
-            with self.subTest(actions=actions, status=status):
+        cases = [
+            (('run', 'pass'), 0), ((), 0), (('run',), 0), (('pass',), 0),
+            (('pass', 'run'), 0), (('run', 'run', 'pass'), 0),
+            (('run', 'skip'), 0), (('run', 'fail'), 0), (('run', 'fail', 'pass'), 0),
+            (('run', 'skip', 'pass'), 0), (('run', 'pass'), 1),
+        ]
+        for actions, status, other in ([(a, s, ()) for a, s in cases] + [
+                (('run',), 0, ('pass',)), (('pass',), 0, ('run',)), ((), 0, ('run', 'pass'))]):
+            with self.subTest(actions=actions, status=status, other=other):
                 started, preparing = threading.Event(), threading.Event()
 
                 def process(args, **kwargs):
@@ -271,6 +276,8 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
                         self.assertNotIn('CREWSHIP_TEST_DISPOSABLE_DOCKER', ' '.join(args))
                         if args == legacy:
                             events = others + [dict(Package='wrong', Test=name, Action='pass')]
+                            # Even a matching event in another process cannot complete the pair.
+                            events.extend(dict(Package=package, Test=name, Action=a) for a in other)
                     child = mock.MagicMock()
                     child.__enter__.return_value.stdout = [json.dumps(e) for e in events]
                     child.__enter__.return_value.wait.return_value = code
