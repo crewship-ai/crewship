@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -268,7 +269,21 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resetStatusMap := make(map[string]string, len(resetIDs))
+	priorRows := make(map[string][]any, len(resetIDs))
 	for _, id := range resetIDs {
+		// Kept so a failed engine start can put back exactly what this
+		// reset clears.
+		prior := make([]any, len(resumeResetColumns))
+		ptrs := make([]any, len(prior))
+		for i := range prior {
+			ptrs[i] = &prior[i]
+		}
+		if err = tx.QueryRowContext(r.Context(),
+			`SELECT `+strings.Join(resumeResetColumns, ", ")+` FROM mission_tasks WHERE id = ?`, id).Scan(ptrs...); err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "Failed to reset task")
+			return
+		}
+		priorRows[id] = prior
 		// Determine correct initial status: PENDING if all deps are COMPLETED, BLOCKED otherwise
 		newStatus := "PENDING"
 		for _, dep := range depsMap[id] {
@@ -312,11 +327,7 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 			// what this handler committed, never over a newer state. Without
 			// the task half a FAILED mission is left with no FAILED task and
 			// every later Resume is refused.
-			priorStatus := make(map[string]string, len(tasks))
-			for _, t := range tasks {
-				priorStatus[t.ID] = t.Status
-			}
-			if rbErr := h.rollbackResume(missionID, now, resetStatusMap, priorStatus); rbErr != nil {
+			if rbErr := h.rollbackResume(missionID, now, resetStatusMap, priorRows); rbErr != nil {
 				h.logger.Error("resume: rollback after engine failure", "error", rbErr, "mission_id", missionID)
 			}
 			writeProblem(w, r, http.StatusInternalServerError, "Failed to start mission engine")
@@ -476,11 +487,18 @@ func (h *MissionHandler) Clone(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, map[string]string{"id": newMissionID, "status": "PLANNING"})
 }
 
+// resumeResetColumns are the mission_tasks columns Resume clears or bumps.
+// status must stay first: the rollback matches on it.
+var resumeResetColumns = []string{
+	"status", "iteration", "error_message", "result_summary", "started_at", "completed_at",
+	"duration_ms", "assignment_id", "approval_status", "approved_by", "approved_at", "updated_at",
+}
+
 // rollbackResume undoes a committed Resume whose engine start failed. The
-// mission returns to FAILED only from the IN_PROGRESS Resume set, and each
-// task returns to its prior status only while it still holds the status
-// Resume gave it.
-func (h *MissionHandler) rollbackResume(missionID, now string, resetStatus, priorStatus map[string]string) error {
+// mission returns to FAILED only from the IN_PROGRESS Resume set. Each task
+// gets back every column the reset changed, only while it still holds the
+// status Resume gave it and the iteration Resume bumped it to.
+func (h *MissionHandler) rollbackResume(missionID, now string, resetStatus map[string]string, priorRows map[string][]any) error {
 	ctx := context.Background()
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
@@ -496,10 +514,16 @@ func (h *MissionHandler) rollbackResume(missionID, now string, resetStatus, prio
 	if n, err := res.RowsAffected(); err != nil || n == 0 {
 		return err
 	}
+	sets := make([]string, len(resumeResetColumns))
+	for i, c := range resumeResetColumns {
+		sets[i] = c + " = ?"
+	}
+	update := `UPDATE mission_tasks SET ` + strings.Join(sets, ", ") +
+		` WHERE id = ? AND mission_id = ? AND status = ? AND iteration = COALESCE(?, 0) + 1`
 	for id, reset := range resetStatus {
-		if _, err := tx.ExecContext(ctx,
-			`UPDATE mission_tasks SET status = ?, updated_at = ? WHERE id = ? AND mission_id = ? AND status = ?`,
-			priorStatus[id], now, id, missionID, reset); err != nil {
+		prior := priorRows[id]
+		args := append(append([]any{}, prior...), id, missionID, reset, prior[1])
+		if _, err := tx.ExecContext(ctx, update, args...); err != nil {
 			return err
 		}
 	}
