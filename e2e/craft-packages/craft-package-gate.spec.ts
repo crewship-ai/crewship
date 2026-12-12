@@ -407,9 +407,9 @@ function figInventory(bytes: Buffer): Map<string, FigNode> {
 function expectSampleKept(app: FileApp, sample: Buffer, first: Buffer | undefined, current: Buffer, drawn: number) {
   if (app === "cadcraft") {
     const before = cadEntities(sample), now = cadEntities(current)
-    expect(now.counts.LINE ?? 0, "ENTITIES holds the sample's lines plus the drawn ones").toBe((before.counts.LINE ?? 0) + drawn)
     expect(before.lines.length, "sample has model-space lines").toBeGreaterThan(0)
-    for (const line of before.lines) expect(now.lines, "sample line keeps its geometry").toContain(line)
+    const drawnLines = cadLines.slice(0, drawn).map(line => line.split(",").map(value => Number(value).toFixed(6)).join(","))
+    expect(now.lines, "ENTITIES holds exactly the sample's lines plus the drawn ones").toEqual([...before.lines, ...drawnLines].sort())
     for (const type of cadKept) {
       expect(before.counts[type] ?? 0, `sample has ${type}`).toBeGreaterThan(0)
       expect(now.counts[type] ?? 0, `saved DXF keeps the sample's ${type} entities`).toBeGreaterThanOrEqual(before.counts[type] ?? 0)
