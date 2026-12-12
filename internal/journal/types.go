@@ -182,14 +182,9 @@ const (
 	// check that reads the Go declarations. Promoted, not dropped: the
 	// entry is real, durable and already on disk in every workspace.
 	EntryMemoryPriorityChanged EntryType = "memory.priority_changed"
-	// EntryMemoryWriteRejected fires when a sidecar /memory/write call
-	// is rejected by the scrubber (credential pattern matched in block
-	// mode) or by a cap check (file would exceed AGENT.md/CREW.md/pins.md
-	// byte ceiling). Payload carries `tier`, `file`, `reason` ∈ {scrubber,
-	// cap}, `bytes_attempted`, `bytes_limit`, and `hits` (list of pattern
-	// names for scrubber rejections). Severity is `warn` — the write was
-	// refused at the boundary, no data was corrupted, but operators
-	// should see it to tune allowlists.
+	// EntryMemoryWriteRejected records host policy refusals at warn severity
+	// with tier, reason, run ID, operation digest and optional byte counts.
+	// The audit watcher also uses this type for post-write warnings.
 	EntryMemoryWriteRejected EntryType = "memory.write_rejected"
 	// EntryMemoryConsolidationProposed is the HITL-mode sibling of
 	// EntryMemoryConsolidated. When the consolidator runs with

@@ -64,6 +64,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/memory/memdiff"
 	"github.com/crewship-ai/crewship/internal/safepath"
@@ -77,6 +78,7 @@ import (
 // content in — the SAME store memory_versions uses, so a recovered write and a
 // recorded version share their blobs.
 type MemoryMutationHandler struct {
+	journal               journal.Emitter
 	masterToken           string
 	db                    *sql.DB
 	logger                *slog.Logger
@@ -458,6 +460,7 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.Rejection != nil {
+		h.recordRefusal(r.Context(), wsID, target, req.RunID, req.OperationID, res.Rejection)
 		writeJSON(w, http.StatusUnprocessableEntity, MemoryMutationRejection{
 			Rejected: true,
 			Kind:     res.Rejection.Kind,
@@ -856,3 +859,29 @@ func memoryRunStateIsLive(state string) bool {
 // to artifacts (artifact_run_scope): what the agent read there must not become
 // agent or crew memory that another person's chat later reads.
 var errMemoryArtifactRun = errors.New("memory mutation refused: this run works on attached artifacts and learns nothing from them")
+
+// recordRefusal runs only after the run capability and the live attempt have
+// been checked. The bridge relays this decision without emitting it again.
+func (h *MemoryMutationHandler) recordRefusal(ctx context.Context, workspaceID string, target memoryMutationTarget, runID, operationID string, rejection *memory.MutateRejection) {
+	refusal := memory.WriteRejection{Tier: string(target.tier), Reason: rejection.Kind, OperationID: operationID}
+	refusal.Attempted, _ = rejection.Detail["bytes_attempted"].(int)
+	refusal.Limit, _ = rejection.Detail["bytes_limit"].(int)
+	refusal.Current, _ = rejection.Detail["current_size"].(int)
+	fields := refusal.Fields()
+	fields["run_id"] = runID
+	if h.logger != nil {
+		h.logger.WarnContext(ctx, string(journal.EntryMemoryWriteRejected), "agent_id", target.agentID, "decision", fields)
+	}
+	if h.journal == nil {
+		return
+	}
+	_, err := h.journal.Emit(ctx, journal.Entry{
+		WorkspaceID: workspaceID, CrewID: target.crewID, AgentID: target.agentID,
+		ActorType: journal.ActorAgent, ActorID: target.agentID,
+		Type: journal.EntryMemoryWriteRejected, Severity: journal.SeverityWarn,
+		Summary: "Memory write rejected", Payload: fields,
+	})
+	if err != nil && h.logger != nil {
+		h.logger.WarnContext(ctx, "memory refusal journal unavailable", "agent_id", target.agentID)
+	}
+}
