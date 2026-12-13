@@ -163,13 +163,12 @@ args = ["-y", "@modelcontextprotocol/server-filesystem", "/work"]
 `Authorization: Bearer ${TOKEN}` headers are translated to `bearer_token_env_var = "TOKEN"`. Generic `X-API-Key: ${KEY}` headers go to `env_http_headers = { "X-API-Key" = "KEY" }`. Literal headers go to `http_headers = { ... }`.
 
 <Note>
-Two sidecar-hosted MCP servers are auto-injected into every generated config
-(`injectMemoryMCP` + `injectRoutinesMCP`): `crewship-memory`
-(`http://127.0.0.1:9119/mcp/memory/<slug>`) and `crewship-routines`
-(`.../mcp/routines`) — both `http` transport. They give the model native
-`memory.read/write/search/append_daily` and `save_routine`/`list_routines`
-tools regardless of CLI. A user-declared server of the same name wins (no
-overwrite).
+Crewship adds `crewship-routines` (`http://127.0.0.1:9119/mcp/routines`) to `.codex/config.toml`.
+It adds `crewship-memory` (`http://127.0.0.1:9119/mcp/memory/<slug>`) only
+when [memory](/guides/agent-memory) is enabled for the run and the sidecar is
+healthy. If the sidecar reports `memory_configured: false`, Crewship skips
+the built-in memory server. Both servers use HTTP. A user-declared server of
+the same name wins.
 </Note>
 
 ## Memory

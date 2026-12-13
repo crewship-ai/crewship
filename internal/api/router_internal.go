@@ -217,6 +217,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	// Acting identity comes from the internal token's binding narrowed by
 	// X-Acting-Agent-Slug, exactly as the hybrid search above.
 	memMut := NewMemoryMutationHandler(r.db, r.storagePath, r.memoryVersionsBlobRoot, r.logger, r.internalToken)
+	memMut.journal = r.Journal()
 	if find := r.memoryContainerFinder(); find != nil {
 		// Rootless Podman leaves the memory tree to the container's mapped
 		// uid; a write the host is refused is published from the crew

@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"os"
 	"strings"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 
@@ -150,7 +151,102 @@ var (
 	// a silent normalisation. Set MutateRequest.Import to perform that
 	// import as part of this mutation.
 	ErrNotCanonical = errors.New("memory_not_canonical")
+
+	// ErrAuthorityUnavailable is an Authorize (or RunAuthority) answer that
+	// is NOT a verdict: the authority could not be read (database busy, a
+	// deadline, a cancelled request). An implementation wraps it so Mutate
+	// can tell "this run may not publish" from "nobody could tell". The first
+	// settles the durable intent as conflicted; this one leaves it pending
+	// and returns a retryable error, so a retry under the same operation id
+	// completes the write once the authority can be read again. Context
+	// cancellation and deadline errors are treated the same way.
+	ErrAuthorityUnavailable = errors.New("memory_authority_unavailable")
 )
+
+// DefaultPublicationLeaseMargin is how long a lease must still have to run
+// when the publication fence checks it. A lease that expires sooner is treated
+// as already expired: the fence is followed by the rename, and the margin is
+// what keeps a lease that passed the check valid until the rename is done.
+// Work leases last 60 s and are renewed every 10 s (internal/work), so a
+// healthy attempt never comes within this margin of its expiry.
+const DefaultPublicationLeaseMargin = 5 * time.Second
+
+// LeaseValidForPublication reports whether a lease expiring at expires may
+// still back a publication checked at now: it must outlast now by more than
+// margin. A negative margin is treated as zero.
+func LeaseValidForPublication(now, expires time.Time, margin time.Duration) bool {
+	if margin < 0 {
+		margin = 0
+	}
+	return now.Add(margin).Before(expires)
+}
+
+// authorityUnavailable reports whether err is a transient Authorize failure
+// rather than a refusal.
+func authorityUnavailable(err error) bool {
+	return errors.Is(err, ErrAuthorityUnavailable) ||
+		errors.Is(err, context.Canceled) ||
+		errors.Is(err, context.DeadlineExceeded)
+}
+
+// IntentAuthority is the run identity a durable intent was recorded under: the
+// run and the fencing generation its Authorize verified. Recovery hands it to
+// a RunAuthority before it publishes the intent on that run's behalf.
+type IntentAuthority struct {
+	WorkspaceID string
+	ActorType   string
+	ActorID     string
+	RunID       string
+	Generation  int64
+}
+
+// RunAuthority re-verifies, at recovery time, that the run which recorded an
+// intent may still publish it. It returns nil when it may, an error wrapping
+// ErrAuthorityUnavailable when that cannot be known now, and any other error
+// when the authority is definitively gone. Recovery consults it only for an
+// intent that carries a run id and whose rename never happened: an intent
+// whose bytes are already on disk was renamed under an authority checked
+// immediately before the rename, so confirming it records what was published.
+type RunAuthority func(ctx context.Context, intent IntentAuthority) error
+
+type runAuthorityHolder struct{ a RunAuthority }
+
+var defaultRecoverAuthority atomic.Pointer[runAuthorityHolder]
+
+// SetDefaultRecoverAuthority installs the RunAuthority that Mutate's
+// recovery step uses when a request sets no RecoverAuthorize (the
+// consolidator's writers, the memory tool). The server installs the same
+// authority boot recovery uses; nil removes it. Call it at wiring time.
+func SetDefaultRecoverAuthority(a RunAuthority) {
+	if a == nil {
+		defaultRecoverAuthority.Store(nil)
+		return
+	}
+	defaultRecoverAuthority.Store(&runAuthorityHolder{a: a})
+}
+
+// recoverAuthorityFor is the authority Mutate's recovery step checks a
+// run-bound intent against: the request's own, else the installed default.
+// With neither, recovery fails closed: an intent recorded by an agent run is
+// left pending and the write gets a retryable ErrAuthorityUnavailable, so a
+// writer that cannot check the run never publishes a fenced attempt's
+// content (INV-6).
+func recoverAuthorityFor(req MutateRequest) RunAuthority {
+	if req.RecoverAuthorize != nil {
+		return req.RecoverAuthorize
+	}
+	if h := defaultRecoverAuthority.Load(); h != nil {
+		return h.a
+	}
+	return refuseUncheckedRunIntent
+}
+
+func refuseUncheckedRunIntent(_ context.Context, intent IntentAuthority) error {
+	if intent.RunID == "" || intent.ActorType != "agent" {
+		return nil
+	}
+	return fmt.Errorf("%w: no run authority to verify the pending write of run %s", ErrAuthorityUnavailable, intent.RunID)
+}
 
 // Diff budget. memdiff's own doc records the cost on the reference dev box:
 // two files of n lines with nothing in common cost 17 ms / 16 MiB at n=1000,
@@ -379,9 +475,22 @@ type MutateRequest struct {
 	// Authorize runs first, under the lock. It is where a caller enforces
 	// what internal/memory cannot see: the permission scope, and I4's check
 	// that RunID/Generation are still the live attempt. nil = no check, which
-	// is what every caller does today and is the honest description of the
-	// pre-existing behaviour, not an improvement on it.
+	// is the honest description of the pre-existing behaviour, not an
+	// improvement on it.
+	//
+	// Mutate calls it twice: as the permission check, and as the publication
+	// fence once the tempfile is durable, immediately before the rename. A
+	// lease-backed implementation must refuse a lease that expires within
+	// DefaultPublicationLeaseMargin of the check, so the authority it vouches
+	// for outlives the rename that follows.
 	Authorize func(ctx context.Context) error
+
+	// RecoverAuthorize re-verifies the run of an unconfirmed intent that the
+	// recovery step (step 2) finds for this key before it republishes it. nil
+	// uses the default installed with SetDefaultRecoverAuthority; with none,
+	// an agent run's intent is left pending and the write fails retryably
+	// (recoverAuthorityFor).
+	RecoverAuthorize RunAuthority
 
 	// Screen runs at the "protected records and cap" step, on the exact
 	// bytes that would land on disk, before the cap. It is how the MCP
@@ -402,8 +511,11 @@ type MutateRequest struct {
 	// testHook stops a mutation at a named step so the crash tests can
 	// simulate a process death at exactly that point. Unexported: only
 	// package memory can set it, so it cannot be reached from production
-	// code by accident. Steps: "before_intent", "after_intent",
-	// "after_rename", "before_confirm".
+	// code by accident. Steps, in order: "before_intent", "after_intent",
+	// "after_prepare" (tempfile durable, fence not yet checked),
+	// "after_authorize" (fence passed; the rename is the next and only
+	// operation, so this is also the before-rename point), "after_rename",
+	// "before_confirm".
 	testHook func(step string) error
 }
 
@@ -588,7 +700,7 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 
 	// 2. Recovery, before serving any new write for this key.
 	if db != nil {
-		recovered, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true)
+		recovered, _, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true, recoverAuthorityFor(req))
 		if err != nil {
 			return res, err
 		}
@@ -734,8 +846,67 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 		}
 	}
 
-	// 8. fsync tempfile, atomic rename, fsync parent dir.
-	if err := file.write(effective); err != nil {
+	// 8. Prepare the publication: the tempfile beside the canonical file is
+	// created, written, fsynced and closed. Nothing is visible yet, and every
+	// path below that does not reach the rename removes the tempfile.
+	prepared, err := file.prepare(effective)
+	if err != nil {
+		return res, fmt.Errorf("durable write: %w", err)
+	}
+	defer prepared.discard()
+	if req.testHook != nil {
+		if herr := req.testHook("after_prepare"); herr != nil {
+			return res, herr
+		}
+	}
+
+	// 8a. Publication fence (INV-6). Authority checked in step 1 may have
+	// been lost since: the lease expired or the work was re-claimed under a
+	// newer generation. Check again, after all of the write's I/O except the
+	// rename, and when it is gone settle the durable intent so recovery never
+	// publishes it on the lost attempt's behalf.
+	//
+	// A check that could not be made (ErrAuthorityUnavailable, a deadline, a
+	// cancelled request) is not a loss of authority. The intent stays
+	// pending and the caller gets a retryable error: a retry under the same
+	// operation id passes step 1, and step 2 republishes the intent only after
+	// RecoverAuthorize confirms the run still holds its authority. Marking it
+	// conflicted here would turn a database blip into a permanent
+	// memory_conflict for that operation id.
+	//
+	// The only operation between this check and publication is the rename
+	// itself. A lease-backed Authorize refuses a lease that expires within
+	// DefaultPublicationLeaseMargin, so a lease that passes here outlives the
+	// rename by at least that margin. What the check cannot cover is a
+	// revocation that does not wait for the lease (an explicit cancel or
+	// re-assignment committed while the rename runs); the rename is the
+	// publication point and nothing re-checks after it. The confirmation in
+	// step 9 records bytes published under the authority verified here, so it
+	// does not re-check either.
+	if req.Authorize != nil {
+		if err := req.Authorize(ctx); err != nil {
+			if authorityUnavailable(err) {
+				if errors.Is(err, ErrAuthorityUnavailable) {
+					return res, err
+				}
+				return res, fmt.Errorf("%w: %w", ErrAuthorityUnavailable, err)
+			}
+			if mutationID != "" {
+				if merr := markConflicted(context.WithoutCancel(ctx), db, mutationID); merr != nil {
+					return res, errors.Join(err, merr)
+				}
+			}
+			return res, err
+		}
+	}
+	if req.testHook != nil {
+		if herr := req.testHook("after_authorize"); herr != nil {
+			return res, herr
+		}
+	}
+
+	// 8b. Publish: atomic rename, fsync parent dir.
+	if err := prepared.publish(); err != nil {
 		return res, fmt.Errorf("durable write: %w", err)
 	}
 	if req.testHook != nil {

@@ -126,6 +126,8 @@ type Proxy struct {
 	// lets the orchestrator detect rotation/addition/removal
 	// without exposing a plain hash of credential material.
 	configFingerprint string
+	// Set once by NewServer when a memory root is configured.
+	memoryConfigured bool
 
 	// dnsCache, dnsResolve, and dialer back the shared resolve-then-pin SSRF
 	// dialer (#961, cache added #1081). ONE instance lives on the Proxy and is
@@ -688,7 +690,7 @@ func (p *Proxy) handleLocal(w http.ResponseWriter, r *http.Request) {
 // format verb, and the field ORDER is load-bearing: the first eight keys must
 // serialise byte-identically to the pre-descriptor payload (the orchestrator's
 // restart-skip and the stale-sidecar / orphan-token checks all read it, and two
-// tests assert on raw substrings). provider_creds is appended last.
+// tests assert on raw substrings). Append new fields at the end.
 type healthPayload struct {
 	Status                string         `json:"status"`
 	AnthropicCreds        int            `json:"anthropic_creds"`
@@ -701,6 +703,7 @@ type healthPayload struct {
 	ProviderCreds         map[string]int `json:"provider_creds"`
 	ConfigFingerprint     string         `json:"config_fingerprint,omitempty"`
 	AllowPrivateEndpoints bool           `json:"allow_private_endpoints"`
+	MemoryConfigured      bool           `json:"memory_configured"`
 }
 
 // writeHealth emits the /health payload. Credential counts come from ONE
@@ -744,6 +747,7 @@ func (p *Proxy) writeHealth(w http.ResponseWriter) {
 		ProviderCreds:         perProvider,
 		ConfigFingerprint:     p.configFingerprint,
 		AllowPrivateEndpoints: p.allowPrivate,
+		MemoryConfigured:      p.memoryConfigured,
 	})
 	if err != nil {
 		// Unreachable: every field is a string/int/map[string]int. Fail loudly

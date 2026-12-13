@@ -167,6 +167,7 @@ func TestCrewImageReady(t *testing.T) {
 		{"image from before verification", `{"image":"debian"}`, []string{"CLAUDE_CODE"}, "crewship-cache:a", `{"loginPath":"/usr/bin"}`, present, true, false},
 		{"image gone from the daemon", `{"image":"debian"}`, []string{"CLAUDE_CODE"}, "crewship-cache:a", `{"adapterBinaries":["claude"],"adapterReleasePolicy":{"claude":"2.1.337"}}`, absent, true, false},
 		{"NULL config defaults to the claude-code image and still needs verification", "", []string{"CLAUDE_CODE"}, "crewship-cache:a", "", present, true, false},
+		{"stock retry crew with verified adapter", "", []string{"CLAUDE_CODE"}, "crewship-cache:a", `{"adapterBinaries":["claude"],"adapterReleasePolicy":{"claude":"2.1.337"}}`, present, true, true},
 		// A crew that needs no build may still have been provisioned (`crew
 		// provision`); the runtime then starts from cached_image and fails
 		// when it is gone — a script-only crew whose image was evicted.

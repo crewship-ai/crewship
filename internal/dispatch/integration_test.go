@@ -1380,3 +1380,13 @@ func TestAwaitDetachedThenSettle_SupersededStopsTheRuntime(t *testing.T) {
 		t.Fatal("a superseded detached runtime was never stopped — the new attempt could share the agent with a live process")
 	}
 }
+
+func TestDispatcherAdmissionProfile(t *testing.T) {
+	if got := (Config{}).withDefaults().Limits; got != work.SerialAgentLimits() {
+		t.Fatalf("omitted limits = %+v, want serial", got)
+	}
+	explicit := work.DefaultLimits()
+	if got := (Config{Limits: explicit}).withDefaults().Limits; got != explicit {
+		t.Fatalf("explicit limits changed from %+v to %+v", explicit, got)
+	}
+}

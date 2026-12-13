@@ -75,7 +75,7 @@ echo "end $i"
 
 // memoryBatch holds what the batch read. Entries are keyed by container path.
 type memoryBatch struct {
-	files map[string]string        // raw content; "" when absent or unreadable
+	files map[string]memoryFrame   // preserve successful empty reads separately from missing files
 	dirs  map[string]memoryListing // listing, or why there is none
 }
 
@@ -91,9 +91,9 @@ func memoryBatchFrom(ctx context.Context) *memoryBatch {
 	return b
 }
 
-func (b *memoryBatch) file(p string) (string, bool) {
+func (b *memoryBatch) file(p string) (memoryFrame, bool) {
 	if b == nil {
-		return "", false
+		return memoryFrame{}, false
 	}
 	raw, ok := b.files[p]
 	return raw, ok
@@ -152,7 +152,7 @@ func (o *Orchestrator) withMemoryBatch(ctx context.Context, req AgentRunRequest,
 		}
 	}
 
-	batch := &memoryBatch{files: map[string]string{}, dirs: map[string]memoryListing{}}
+	batch := &memoryBatch{files: map[string]memoryFrame{}, dirs: map[string]memoryListing{}}
 	if err := o.readMemoryBatch(ctx, req.ContainerID, batch, dirs, files); err != nil {
 		o.loggerForRun(req).Warn("memory batch read failed, reading files one by one", "agent", req.AgentSlug, "error", err)
 		return ctx
@@ -230,10 +230,8 @@ func (o *Orchestrator) readMemoryBatch(ctx context.Context, containerID string, 
 				l = memoryListing{err: fmt.Errorf("list %s: exited %d", paths[i], f.status)}
 			}
 			batch.dirs[paths[i]] = l
-		case f.status != 0:
-			batch.files[paths[i]] = ""
 		default:
-			batch.files[paths[i]] = f.data
+			batch.files[paths[i]] = f
 		}
 	}
 	return nil

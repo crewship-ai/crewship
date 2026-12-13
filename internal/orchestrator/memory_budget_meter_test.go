@@ -167,7 +167,7 @@ func TestBuildMemoryContext_BudgetMeter_EndToEnd(t *testing.T) {
 	// implementation instead of a magic number that would silently stop
 	// meaning anything the day the wrapper overhead changes.
 	probe := newOrch()
-	fullBlock, _, fullTruncated := probe.buildAgentMemoryBlockDetailed(context.Background(), req, len(content)+2000, "2026-08-27")
+	fullBlock, _, fullTruncated, _ := probe.buildAgentMemoryBlockDetailed(context.Background(), req, len(content)+2000, "2026-08-27")
 	if fullTruncated {
 		t.Fatalf("probe budget should be large enough to avoid truncation; block=%q", fullBlock)
 	}
@@ -196,7 +196,7 @@ func TestBuildMemoryContext_BudgetMeter_EndToEnd(t *testing.T) {
 			// for this exact budget, so the meter's numbers are asserted
 			// against ground truth rather than re-derived arithmetic that
 			// could drift from the assembly code the same way twice.
-			agentBlock, _, agentTruncated := o.buildAgentMemoryBlockDetailed(context.Background(), req, tc.budget, "2026-08-27")
+			agentBlock, _, agentTruncated, _ := o.buildAgentMemoryBlockDetailed(context.Background(), req, tc.budget, "2026-08-27")
 			wantLine := memoryBudgetUsage(len(agentBlock), tc.budget)
 			if !strings.Contains(out, "Agent: "+wantLine) {
 				t.Errorf("meter's Agent line does not match the real block size (want %q):\n%s", wantLine, out)

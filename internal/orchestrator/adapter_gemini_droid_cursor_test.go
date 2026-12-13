@@ -73,7 +73,7 @@ func TestGeminiAdapter_WriteMCPConfig_EmptyMCP_StillEmitsMemoryMCP(t *testing.T)
 	fake := &adapterTestContainer{}
 	a := geminiAdapter{}
 	err := a.WriteMCPConfig(
-		context.Background(), fake, "ct-gm", AgentRunRequest{}, "/work", quietAdapterLogger(),
+		context.Background(), fake, "ct-gm", AgentRunRequest{MemoryEnabled: true}, "/work", quietAdapterLogger(),
 	)
 	if err != nil {
 		t.Errorf("WriteMCPConfig on empty MCP = %v, want nil", err)
@@ -180,7 +180,7 @@ func TestDroidAdapter_WriteMCPConfig_EmptyMCP_StillEmitsMemoryMCP(t *testing.T) 
 	fake := &adapterTestContainer{}
 	a := droidAdapter{}
 	err := a.WriteMCPConfig(
-		context.Background(), fake, "ct-dm", AgentRunRequest{}, "/work", quietAdapterLogger(),
+		context.Background(), fake, "ct-dm", AgentRunRequest{MemoryEnabled: true}, "/work", quietAdapterLogger(),
 	)
 	if err != nil {
 		t.Errorf("err = %v, want nil", err)

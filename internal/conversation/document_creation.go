@@ -1,7 +1,6 @@
 package conversation
 
 import (
-	"bufio"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -163,8 +162,7 @@ func (s *Store) documentCreationTransaction(ctx context.Context, session string,
 	}
 	if f != nil {
 		defer f.Close()
-		scanner := bufio.NewScanner(f)
-		scanner.Buffer(make([]byte, 0, 64*1024), 1024*1024)
+		scanner := newMessageScanner(f)
 		for scanner.Scan() {
 			if err = ctx.Err(); err != nil {
 				return nil, err

@@ -19,6 +19,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/journal"
 )
 
 // insertPipelineRunRow writes the pipeline_runs row that emitPipelineRunRow's
@@ -98,6 +100,9 @@ func TestRunHandler_List_RoutineRunWithoutTableRowStaysEmpty(t *testing.T) {
 	f.emitPipelineRunRow(t, "routine_y", "COMPLETED", now.Add(-2*time.Minute))
 
 	got := listRuns(t, f)["routine_y"]
+	if got.PipelineStatus != nil {
+		t.Errorf("unexpected pipeline_status %q", *got.PipelineStatus)
+	}
 	if got.Kind != "pipeline" {
 		t.Fatalf("kind = %q, want pipeline", got.Kind)
 	}
@@ -112,6 +117,9 @@ func TestRunHandler_List_AgentRunUnaffectedByRoutineEnrichment(t *testing.T) {
 	f.emitRunRow(t, "run_plain", "COMPLETED", "USER", now.Add(-time.Minute))
 
 	got := listRuns(t, f)["run_plain"]
+	if got.PipelineStatus != nil {
+		t.Errorf("unexpected pipeline_status %q", *got.PipelineStatus)
+	}
 	if got.Kind != "agent" {
 		t.Fatalf("kind = %q, want agent", got.Kind)
 	}
@@ -122,5 +130,34 @@ func TestRunHandler_List_AgentRunUnaffectedByRoutineEnrichment(t *testing.T) {
 	// fallback for a missing value, never an override.
 	if got.TriggerType != "USER" {
 		t.Errorf("trigger_type = %q, want the journal's USER", got.TriggerType)
+	}
+}
+
+func TestRunHandler_List_WaitingRoutineKeepsJournalStatus(t *testing.T) {
+	f := newRunsTestFixture(t)
+	when := time.Now().UTC().Add(-time.Hour)
+	f.emitPipelineRunRow(t, "parked", "", when)
+	f.emitRunRow(t, "finished", "COMPLETED", "USER", when)
+	insertPipelineRunRow(t, f, "parked", "nightly", "schedule", when)
+	execOrFatal(t, f.h.db, "UPDATE pipeline_runs SET status='waiting' WHERE id='parked'")
+
+	req := httptest.NewRequest("GET", "/api/v1/runs?status=RUNNING&limit=20", nil)
+	rr := httptest.NewRecorder()
+	f.h.List(rr, withWorkspaceUser(req, f.user, f.wsID, "OWNER"))
+	var page runListResponse
+	if err := json.Unmarshal(rr.Body.Bytes(), &page); err != nil || rr.Code != http.StatusOK || len(page.Data) != 1 {
+		t.Fatalf("running page: %d %s, err=%v", rr.Code, rr.Body.String(), err)
+	}
+	got := page.Data[0]
+	if got.ID != "parked" || got.Status != "RUNNING" || got.PipelineStatus == nil || *got.PipelineStatus != "waiting" {
+		t.Fatalf("expected a waiting routine in the RUNNING page, got %s", rr.Body.String())
+	}
+
+	// A matching journal trace in another workspace must not pick up this row.
+	other := f.h.enrichRuns(t.Context(), "another-workspace", []journal.RunAggregated{
+		{ID: "parked", Kind: journal.RunKindPipeline, WorkspaceID: "another-workspace"},
+	})
+	if other[0].PipelineStatus != nil || other[0].PipelineSlug != nil {
+		t.Fatalf("cross-workspace enrichment: %+v", other[0])
 	}
 }

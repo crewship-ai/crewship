@@ -226,8 +226,7 @@ type Config struct {
 	// Owner identifies this dispatcher in the lease. Recovery uses it to tell
 	// its own abandoned attempts from another process's live ones.
 	Owner string
-	// Limits is the admission contract. Every producer shares it; a dispatcher
-	// that narrowed it privately would be a second admission policy.
+	// Limits is the admission contract. An omitted profile keeps the agent serial.
 	Limits work.Limits
 	// PollInterval is the floor on how often the loop looks for work when no
 	// hint arrives.
@@ -284,7 +283,7 @@ func (c Config) withDefaults() Config {
 		c.Owner = "dispatcher"
 	}
 	if c.Limits == (work.Limits{}) {
-		c.Limits = work.DefaultLimits()
+		c.Limits = work.SerialAgentLimits()
 	}
 	if c.PollInterval <= 0 {
 		c.PollInterval = 2 * time.Second

@@ -1,14 +1,14 @@
 import { z } from "zod"
 
 const id = z.string().min(1).max(256)
-const time = z.iso.datetime({ offset: true }).refine(value => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value)))
+export const chatTimestampSchema = z.iso.datetime({ offset: true }).refine(value => /^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-]\d\d:\d\d)$/.test(value) && Number.isFinite(Date.parse(value)))
 const seq = z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER)
 const ref = z.object({ kind: id, id, revision: id.optional() }).strict()
 export const thinkingSchema = z.object({
   visibility: z.enum(["summary", "redacted", "unavailable"]),
   state: z.enum(["running", "completed", "cut_off", "unavailable"]),
   summary: z.string().max(65536).optional(),
-  intervals: z.array(z.object({ started_at: time, ended_at: time.optional() }).strict()).max(1024).optional(),
+  intervals: z.array(z.object({ started_at: chatTimestampSchema, ended_at: chatTimestampSchema.optional() }).strict()).max(1024).optional(),
 }).strict().refine(value => value.visibility === "summary" || value.summary === undefined)
 const detail = z.string().max(16384).refine(value => new TextEncoder().encode(value).byteLength <= 16384)
 export const activitySchema = z.object({
@@ -19,7 +19,7 @@ export const activitySchema = z.object({
 }).strict()
 export const turnStateSchema = z.enum(["accepted", "queued", "starting", "running", "completed", "failed", "cancelled", "interrupted"])
 export const outputSchema = z.object({ state: z.enum(["preparing", "partial", "available", "failed", "unavailable"]), ref: ref.optional(), label: z.string().max(4096).optional() }).strict()
-const base = { version: z.literal(1), event_id: id, run_id: id, turn_id: id, part_id: id.optional(), seq: seq.positive(), occurred_at: time, delivery: z.enum(["ephemeral", "durable"]), tool_call_id: id.optional(), parent_tool_call_id: id.optional() }
+const base = { version: z.literal(1), event_id: id, run_id: id, turn_id: id, part_id: id.optional(), seq: seq.positive(), occurred_at: chatTimestampSchema, delivery: z.enum(["ephemeral", "durable"]), tool_call_id: id.optional(), parent_tool_call_id: id.optional() }
 export const chatEventSchema = z.discriminatedUnion("type", [
   z.object({ ...base, type: z.literal("text"), part_id: id, payload: z.object({ text: z.object({ content: z.string().max(65536), operation: z.enum(["delta", "replace"]) }).strict() }).strict() }).strict(),
   z.object({ ...base, type: z.literal("thinking"), part_id: id, payload: z.object({ thinking: thinkingSchema }).strict() }).strict(),

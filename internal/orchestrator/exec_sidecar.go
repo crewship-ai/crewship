@@ -1002,6 +1002,8 @@ type sidecarHealth struct {
 	// sidecar when the allowlist actually changed, instead of on every exec.
 	DomainsHash           string `json:"domains_hash"`
 	AllowPrivateEndpoints *bool  `json:"allow_private_endpoints"`
+	// Older sidecars omit this field. Keep their health-only behavior for opted-in runs.
+	MemoryConfigured *bool `json:"memory_configured"`
 	// Stale is set by checkSidecar when SidecarHash differs from the hash of
 	// the sidecar binary currently on disk — i.e. the container is serving an
 	// OLD bind-mounted sidecar after a redeploy. Not part of the wire format.
@@ -1017,6 +1019,10 @@ type sidecarHealth struct {
 	// sidecar received. It is keyed, not a plain secret hash, so the
 	// loopback health endpoint cannot become an offline credential oracle.
 	ConfigFingerprint string `json:"config_fingerprint"`
+}
+
+func (h *sidecarHealth) memoryUnavailable() bool {
+	return h.MemoryConfigured != nil && !*h.MemoryConfigured
 }
 
 // sidecarHashReporter is the optional capability a ContainerProvider implements

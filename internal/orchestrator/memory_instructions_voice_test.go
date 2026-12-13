@@ -5,6 +5,20 @@ import (
 	"testing"
 )
 
+func TestBuildMemoryInstructions_OneDestinationPerFact(t *testing.T) {
+	instructions := renderMemoryInstructions("2026-02-19")
+	for _, rule := range []string{
+		"Before writing a fact, choose one destination (AGENT.md or the daily log)",
+		"After a successful write, do not copy it to the other unless the user explicitly requested both",
+		"say the save is unconfirmed",
+		"Do not claim success or retry as a new write",
+	} {
+		if !strings.Contains(instructions, rule) {
+			t.Errorf("memory guidance missing %q", rule)
+		}
+	}
+}
+
 // #1669 — [MEMORY INSTRUCTIONS] has to teach the declarative rule, and
 // demonstrate it with both a positive and a negative example.
 //
@@ -26,7 +40,7 @@ import (
 // where the writer is code rather than a model and the guarantee is
 // structural rather than asked for.
 func TestBuildMemoryInstructions_TeachesDeclarativeNotImperative(t *testing.T) {
-	instructions := buildMemoryInstructions("2026-02-19")
+	instructions := buildMemoryInstructions("2026-02-19", true)
 
 	for _, want := range []string{
 		"declarative",
@@ -56,7 +70,7 @@ func TestBuildMemoryInstructions_TeachesDeclarativeNotImperative(t *testing.T) {
 // memory — is the other half of what keeps AGENT.md a profile rather
 // than a transcript.
 func TestBuildMemoryInstructions_TeachesTheStalenessRule(t *testing.T) {
-	instructions := buildMemoryInstructions("2026-02-19")
+	instructions := buildMemoryInstructions("2026-02-19", true)
 	if !strings.Contains(instructions, "stale in a week") {
 		t.Errorf("[MEMORY INSTRUCTIONS] does not state the staleness rule:\n%s", instructions)
 	}

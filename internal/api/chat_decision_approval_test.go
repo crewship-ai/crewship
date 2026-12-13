@@ -454,3 +454,36 @@ func TestChatDecisionApprovalOfAnEndedRunIsCancelled(t *testing.T) {
 		t.Fatalf("ended run: status %q actions %v", got.Status, got.AllowedActions)
 	}
 }
+
+// AfterDecide records the reward history through the shared pool, so the
+// resolver must hand its reserved connection back before running it. With a
+// single-connection pool a retained connection strands the postcommit write.
+func TestChatDecisionApprovalReleasesConnectionBeforeEffects(t *testing.T) {
+	d := newApprovalDecisionRig(t)
+	version := d.read(t).Ref.Decision.Source.Version
+	d.f.h.db.SetMaxOpenConns(1)
+	defer d.f.h.db.SetMaxOpenConns(5)
+	done := make(chan error, 1)
+	go func() { done <- d.resolve(t, version, "single-connection", "approve") }()
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatal(err)
+		}
+	case <-time.After(3 * time.Second):
+		// Raising the cap does not wake requests already queued; opening and
+		// returning fresh connections hands them to the stranded waiters, so
+		// a regressed implementation finishes and the failure still reports.
+		d.f.h.db.SetMaxOpenConns(5)
+		for i := 0; i < 3; i++ {
+			if c, err := d.f.h.db.Conn(context.Background()); err == nil {
+				_ = c.Close()
+			}
+		}
+		<-done
+		t.Fatal("reserved writer connection retained during postcommit effects")
+	}
+	if n := d.count(t, "gate_reward_history"); n != 1 {
+		t.Fatalf("AfterDecide count=%d", n)
+	}
+}

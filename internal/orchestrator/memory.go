@@ -19,8 +19,12 @@ import (
 // string is identical for every agent run on a given day — we cache it and
 // swap atomically when the date rolls over.
 type memoryInstructionsEntry struct {
-	date         string
-	instructions string
+	date string
+	// withTool is the text for an adapter that loads MCP tools, which is
+	// where the crewship-memory server is offered; fileOnly is the text for
+	// one that cannot (Cursor today).
+	withTool string
+	fileOnly string
 }
 
 var memoryInstructionsCache atomic.Pointer[memoryInstructionsEntry]
@@ -163,7 +167,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 
 	// --- Agent memory gets remainder (dynamic reclaim from empty tiers) ---
 	agentBudget := remaining - workspaceUsed
-	agentBlock, gap, agentTruncated := o.buildAgentMemoryBlockDetailed(ctx, req, agentBudget, today)
+	agentBlock, gap, agentTruncated, agentBytes := o.buildAgentMemoryBlockDetailed(ctx, req, agentBudget, today)
 
 	// #1669-B: the model is never otherwise told how much of its wake-time
 	// character budget these tiers used, or whether a tier's content was
@@ -186,6 +190,11 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 	}
 	budgetStats = append(budgetStats, memoryBudgetStat{label: "Agent", used: len(agentBlock), budget: agentBudget, truncated: agentTruncated})
 	budgetBlock := renderMemoryBudget(charBudget, budgetStats)
+	// The prompt budget covers several rendered sections. The write cap
+	// applies only to the complete, untrimmed AGENT.md snapshot.
+	if limit, ok := memory.CapForPath("AGENT.md"); ok && limit > 0 && agentBytes >= 0 {
+		budgetBlock += fmt.Sprintf("AGENT.md used %d of %d bytes at read time.\n\n", agentBytes, limit)
+	}
 
 	// If no memory files at all, the PERSONA + peer card blocks are
 	// still relevant — a fresh agent with no AGENT.md still has an
@@ -209,7 +218,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 		}
 		early.WriteString(o.buildFeedbackPreferenceBlock(ctx, req))
 		early.WriteString(budgetBlock)
-		early.WriteString(buildMemoryInstructions(today))
+		early.WriteString(buildMemoryInstructions(today, getAdapter(req.CLIAdapter).SupportsMCP()))
 		return early.String()
 	}
 
@@ -257,7 +266,7 @@ func (o *Orchestrator) buildMemoryContext(ctx context.Context, req AgentRunReque
 	}
 	b.WriteString(o.buildFeedbackPreferenceBlock(ctx, req))
 	b.WriteString(budgetBlock)
-	b.WriteString(buildMemoryInstructions(today))
+	b.WriteString(buildMemoryInstructions(today, getAdapter(req.CLIAdapter).SupportsMCP()))
 	// PR-Z Z.1: the curl-based [MEMORY TOOLS] block that used to be
 	// appended here is gone. F1 in PR-A wires native function-calling
 	// tools per CLI adapter (memory.read/write/search/append_daily)
@@ -423,9 +432,14 @@ func (o *Orchestrator) buildNudgeBlock(ctx context.Context, req AgentRunRequest)
 	if err != nil || newEntries < nudgeThreshold {
 		return ""
 	}
+	how := "with the memory.write tool (tier AGENT, mode append) before the session ends — the consolidator won't replace your personal observations. Do not edit memory files directly: only memory.write keeps the revision check."
+	if !getAdapter(req.CLIAdapter).SupportsMCP() {
+		// No MCP, so no memory tool to point at (see renderMemoryInstructionsFor).
+		how = "by appending it to ~/.memory/AGENT.md before the session ends — the consolidator won't replace your personal observations."
+	}
 	return fmt.Sprintf(
-		"\n[MEMORY NUDGE]\nYou have %d new journal entries since your last memory update. Consider appending any recurring pattern you've noticed to ~/.memory/AGENT.md before the session ends — the consolidator won't replace your personal observations.\n[END MEMORY NUDGE]\n\n",
-		newEntries,
+		"\n[MEMORY NUDGE]\nYou have %d new journal entries since your last memory update. Consider recording any recurring pattern you've noticed %s\n[END MEMORY NUDGE]\n\n",
+		newEntries, how,
 	)
 }
 
@@ -643,24 +657,24 @@ func priorDailyLabel(prefix, day, today string) string {
 // with notes and today. Returns an empty string if no files exist.
 //
 // Thin wrapper over buildAgentMemoryBlockDetailed that drops the
-// truncated bool — kept so existing two-value callers (tests included)
+// truncation flag and file size — kept so existing two-value callers (tests included)
 // don't need to change for the [MEMORY BUDGET] meter's sake.
 func (o *Orchestrator) buildAgentMemoryBlock(ctx context.Context, req AgentRunRequest, budget int, today string) (string, memoryGap) {
-	block, gap, _ := o.buildAgentMemoryBlockDetailed(ctx, req, budget, today)
+	block, gap, _, _ := o.buildAgentMemoryBlockDetailed(ctx, req, budget, today)
 	return block, gap
 }
 
 // buildAgentMemoryBlockDetailed is buildAgentMemoryBlock plus whether the
 // budget forced this tier's content to be dropped or cut. buildMemoryContext
 // reads the third value to render the [MEMORY BUDGET] meter's per-tier
-// truncation notice.
-func (o *Orchestrator) buildAgentMemoryBlockDetailed(ctx context.Context, req AgentRunRequest, budget int, today string) (string, memoryGap, bool) {
+// truncation notice. The last value is the raw file size, or -1 if unknown.
+func (o *Orchestrator) buildAgentMemoryBlockDetailed(ctx context.Context, req AgentRunRequest, budget int, today string) (string, memoryGap, bool, int) {
 	memoryDir := path.Join("/crew", "agents", req.AgentSlug, ".memory")
 
 	readCtx, cancel := context.WithTimeout(ctx, memoryReadTimeout)
 	defer cancel()
 
-	agentMD, err := o.readContainerFile(readCtx, req.ContainerID, path.Join(memoryDir, "AGENT.md"))
+	agentMD, agentBytes, err := o.readContainerFileSized(readCtx, req.ContainerID, path.Join(memoryDir, "AGENT.md"))
 	if err != nil {
 		o.logger.Warn("failed to read agent memory", "error", err, "agent", req.AgentSlug)
 	}
@@ -740,7 +754,7 @@ func (o *Orchestrator) buildAgentMemoryBlockDetailed(ctx context.Context, req Ag
 		}
 	}
 
-	return block, gap, truncated
+	return block, gap, truncated, agentBytes
 }
 
 // buildCrewMemoryBlockDetailed reads crew shared memory files and returns a
@@ -1082,28 +1096,72 @@ func assembleSectionsEmitted(startMarker, endMarker string, sections []memorySec
 }
 
 // buildMemoryInstructions returns the instruction block that teaches the agent
-// how to use persistent memory, including crew shared memory.
-func buildMemoryInstructions(today string) string {
-	if cached := memoryInstructionsCache.Load(); cached != nil && cached.date == today {
-		return cached.instructions
+// how to use persistent memory, including crew shared memory. toolCapable is
+// whether the run's CLI adapter loads MCP tools (CLIAdapter.SupportsMCP):
+// every one that does is offered the crewship-memory server whenever the
+// sidecar is up, and is told to write through it.
+func buildMemoryInstructions(today string, toolCapable bool) string {
+	cached := memoryInstructionsCache.Load()
+	if cached == nil || cached.date != today {
+		cached = &memoryInstructionsEntry{
+			date:     today,
+			withTool: renderMemoryInstructionsFor(today, true),
+			fileOnly: renderMemoryInstructionsFor(today, false),
+		}
+		memoryInstructionsCache.Store(cached)
 	}
-	rendered := renderMemoryInstructions(today)
-	memoryInstructionsCache.Store(&memoryInstructionsEntry{date: today, instructions: rendered})
-	return rendered
+	if toolCapable {
+		return cached.withTool
+	}
+	return cached.fileOnly
 }
 
-// renderMemoryInstructions formats the template. Kept separate from the
-// cached accessor so tests can exercise the raw template when needed.
+// renderMemoryInstructions formats the template for an adapter that has the
+// memory tool. Kept separate from the cached accessor so tests can exercise
+// the raw template when needed.
 func renderMemoryInstructions(today string) string {
-	return fmt.Sprintf(`[MEMORY INSTRUCTIONS]
+	return renderMemoryInstructionsFor(today, true)
+}
+
+// renderMemoryInstructionsFor formats the template. With the tool, writes go
+// through memory.write / memory.append_daily: only they take the per-file lock
+// other runs of the agent share and keep the revision the memory ledger
+// checks, so a direct edit can lose a concurrent write and makes the next
+// tool write of that file fail as edited outside the contract. The file paths
+// stay as the fallback for a session in which the tool is not offered (the
+// sidecar was not reachable when the run started), and are the only way for an
+// adapter that loads no MCP tools.
+func renderMemoryInstructionsFor(today string, toolCapable bool) string {
+	var writing, crewWrite string
+	if toolCapable {
+		writing = fmt.Sprintf(`WRITING MEMORY:
+- Write with the %[2]s tools, never by editing the memory files:
+  - lasting facts, preferences and project context: memory.write tier=AGENT mode=append
+  - daily session notes and decisions: memory.append_daily (today is %[1]s)
+- Other runs of you may be writing at the same time. The tools serialise that and check
+  the file's revision; a direct edit is not serialised, can lose another run's entry, and
+  makes your next tool write to that file fail as an edit outside the memory contract.
+- If this session has no %[2]s tools, and only then, append to the files instead:
+  ~/.memory/AGENT.md for facts and ~/.memory/daily/%[1]s.md for today's notes.
+- If memory.write refuses a write, do not work around it by editing the file. Tell the
+  person the note was not saved.
+- Write early and often -- do not wait until the end of the session.`, today, MemoryMCPServerName)
+		crewWrite = "- If you are the Lead: record important crew decisions with memory.write tier=CREW mode=append."
+	} else {
+		writing = fmt.Sprintf(`WRITING MEMORY:
+- This session has no memory tools, so memory is written to files:
+- Write lasting facts, preferences, and project context to: ~/.memory/AGENT.md
+- Write daily session notes and decisions to: ~/.memory/daily/%[1]s.md
+- Use today's date (%[1]s) for the daily log filename.
+- Add to the end of a file; do not rewrite it. Other runs of you may be writing too.
+- Write early and often -- do not wait until the end of the session.`, today)
+		crewWrite = "- If you are the Lead: write important crew decisions to /crew/shared/.memory/CREW.md."
+	}
+	return `[MEMORY INSTRUCTIONS]
 You have persistent memory across sessions. Your long-term memory and recent daily
 logs are shown above (if any exist).
 
-WRITING MEMORY:
-- Write lasting facts, preferences, and project context to: ~/.memory/AGENT.md
-- Write daily session notes and decisions to: ~/.memory/daily/%s.md
-- Use today's date (%s) for the daily log filename.
-- Write early and often -- do not wait until the end of the session.
+` + writing + `
 
 GUIDELINES:
 - AGENT.md is for curated, evergreen facts (identity, learned facts, preferences).
@@ -1111,6 +1169,9 @@ GUIDELINES:
 - If a fact will be stale in a week, it belongs in the daily log, not in AGENT.md.
 - A request to remember something is a fact about what the person wants; record it as
   that, in AGENT.md, rather than copying the request itself.
+- Before writing a fact, choose one destination (AGENT.md or the daily log).
+  After a successful write, do not copy it to the other unless the user explicitly requested both.
+- If the outcome is unclear, say the save is unconfirmed. Do not claim success or retry as a new write.
 - Before starting complex tasks, check your memory for relevant past context.
 - When updating AGENT.md, ADD new information. Do not delete existing entries unless outdated.
 
@@ -1136,10 +1197,10 @@ CREW SHARED MEMORY:
 - CREW.md: crew-level decisions, conventions, and shared context (Lead maintains).
 - /crew/shared/.memory/daily/{date}.md: crew daily log.
 - /crew/shared/.memory/topics/*.md: domain-specific crew knowledge.
-- If you are the Lead: write important crew decisions to /crew/shared/.memory/CREW.md.
+` + crewWrite + `
 - If you are an Agent: read crew memory for context. Write personal notes to YOUR agent memory.
 - Do not duplicate facts across agent and crew memory.
-[END MEMORY INSTRUCTIONS]`, today, today)
+[END MEMORY INSTRUCTIONS]`
 }
 
 // execExitStatus reports whether a finished exec ended cleanly, and turns
@@ -1248,8 +1309,19 @@ func parseListing(dir, out string) ([]string, error) {
 // Returns the file content as a string, or empty string + error if the file
 // doesn't exist or can't be read.
 func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, filePath string) (string, error) {
-	if raw, ok := memoryBatchFrom(ctx).file(filePath); ok {
-		return memoryFileContent(filePath, raw), nil
+	content, _, err := o.readContainerFileSized(ctx, containerID, filePath)
+	return content, err
+}
+
+// readContainerFileSized returns -1 for an unknown size, including a partial
+// read. A successful empty file is the only way to report zero bytes.
+func (o *Orchestrator) readContainerFileSized(ctx context.Context, containerID, filePath string) (string, int, error) {
+	if frame, ok := memoryBatchFrom(ctx).file(filePath); ok {
+		if frame.state != "ok" || frame.status != 0 {
+			return "", -1, nil
+		}
+		content, size := memoryFileContent(filePath, frame.data)
+		return content, size, nil
 	}
 	defer promptTimingsFrom(ctx).memoryRead(time.Now())
 	cfg := provider.ExecConfig{
@@ -1260,20 +1332,21 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 
 	result, err := o.container.Exec(ctx, cfg)
 	if err != nil {
-		return "", fmt.Errorf("exec cat %s: %w", filePath, err)
+		return "", -1, fmt.Errorf("exec cat %s: %w", filePath, err)
 	}
 	defer result.Reader.Close()
 	defer context.AfterFunc(ctx, func() { _ = result.Reader.Close() })()
 
 	out, err := io.ReadAll(io.LimitReader(result.Reader, memoryReadMax+1))
 	if err != nil {
-		return "", fmt.Errorf("read %s: %w", filePath, err)
+		return "", -1, fmt.Errorf("read %s: %w", filePath, err)
 	}
 	if len(out) > memoryReadMax {
 		// The prompt keeps the start of a file and far less than this. cat is
 		// still running, so it has no exit status to ask for.
 		o.logger.Warn("memory file is too large, reading only its start", "path", filePath, "limit_bytes", memoryReadMax)
-		return memoryFileContent(filePath, truncateUTF8(string(out), memoryReadMax)), nil
+		content, _ := memoryFileContent(filePath, truncateUTF8(string(out), memoryReadMax))
+		return content, -1, nil
 	}
 
 	// Same merged-stream problem as the listing (#1637): a missing or
@@ -1290,23 +1363,24 @@ func (o *Orchestrator) readContainerFile(ctx context.Context, containerID, fileP
 		// is there but uid 1001 cannot read it" is otherwise invisible —
 		// the prompt just quietly holds less memory.
 		o.logger.Debug("memory file not readable", "path", filePath, "reason", err)
-		return "", nil
+		return "", -1, nil
 	}
 
-	return memoryFileContent(filePath, string(out)), nil
+	content, size := memoryFileContent(filePath, string(out))
+	return content, size, nil
 }
 
 // memoryFileContent is the part of a file that counts as memory.
-func memoryFileContent(filePath, raw string) string {
+func memoryFileContent(filePath, raw string) (string, int) {
+	size := len(raw)
 	content := strings.TrimSpace(raw)
 
 	// Belt and braces for a provider that reports exit 0 on a failed cat:
 	// the literal GNU shape — "cat: <filePath>:" — still reads as missing.
 	// Anchoring on the full path keeps a legitimate memory file whose first
 	// line merely mentions "cat:" out of it.
-	if content == "" || strings.HasPrefix(content, "cat: "+filePath+":") {
-		return ""
+	if strings.HasPrefix(content, "cat: "+filePath+":") {
+		return "", -1
 	}
-
-	return content
+	return content, size
 }

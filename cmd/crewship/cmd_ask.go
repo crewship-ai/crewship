@@ -190,6 +190,7 @@ Examples:
 		waitFlag, _ := cmd.Flags().GetBool("wait")
 		noStream = noStream || waitFlag
 		timeoutSecs, _ := cmd.Flags().GetInt("timeout")
+		queueIfBusy, _ := cmd.Flags().GetBool("queue-if-busy")
 		maxTurns, _ := cmd.Flags().GetInt("max-turns")
 
 		extras := readRunExtrasFlags(cmd)
@@ -199,6 +200,9 @@ Examples:
 
 		// Fan-out path: --agents takes precedence over --agent / default-agent.
 		if len(fanoutAgents) > 0 {
+			if queueIfBusy {
+				return fmt.Errorf("--queue-if-busy applies to one agent and cannot be used with --agents")
+			}
 			if extras.any() {
 				return fmt.Errorf("--attach and --page apply to one chat and cannot be used with --agents")
 			}
@@ -251,6 +255,8 @@ Examples:
 			return fmt.Errorf("get WS token: %w", err)
 		}
 		server := streamServerURL()
+		setRunQueueIfBusy(queueIfBusy, timeoutSecs)
+		defer setRunQueueIfBusy(false, 0)
 
 		if noStream {
 			return runNoStream(server, wsToken, agentID, chatResult.ID, prompt, quiet, md, saveFile, maxTurns)
@@ -329,6 +335,7 @@ func init() {
 	askCmd.Flags().Bool("no-stream", false, "Wait for completion, show only result")
 	askCmd.Flags().Bool("wait", false, "Wait for completion, show only result (alias for --no-stream, matches 'crewship pipeline run --wait')")
 	askCmd.Flags().Int("timeout", 0, "Timeout in seconds (0 = no timeout)")
+	askCmd.Flags().Bool("queue-if-busy", false, "If the agent is busy, queue the message and wait for its answer instead of failing with agent_busy")
 	askCmd.Flags().Int("max-turns", 0, "Cap the agent loop at N turns for this run (0 = adapter default, 50 interactive)")
 	askCmd.Flags().Bool("with-git-diff", false, "Append `git diff` as context")
 	askCmd.Flags().Bool("with-git-staged", false, "Append `git diff --staged` as context")

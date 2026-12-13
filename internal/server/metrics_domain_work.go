@@ -353,7 +353,8 @@ func (s *Server) collectWorkDeliveryMetrics(ctx context.Context, b *strings.Buil
 // is busy; it means the atomic admission in Claim (I3) did not hold, which is
 // a correctness bug rather than a load signal.
 //
-// Caps come from work.DefaultLimits, the §6 reference profile. An adapter that
+// Caps come from work.DefaultLimits: the §6 profile at the configured server
+// total (orchestrator.max_concurrent_runs). An adapter that
 // has not passed T06/T07 runs under narrower per-agent limits
 // (work.SerialAgentLimits), which this collector cannot see from the ledger —
 // so it measures against the PERMISSIVE ceiling. A violation here is therefore

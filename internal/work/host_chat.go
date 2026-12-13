@@ -292,7 +292,7 @@ func (s *Store) FinishHostChat(ctx context.Context, runID string, r HostChatResu
 	if n, _ := result.RowsAffected(); n != 1 {
 		return ErrNotBound
 	}
-	return tx.Commit()
+	return commitAndWake(tx, item.AgentID)
 }
 
 // RecoverPreparingChat runs before admission on the installation writer. A
@@ -351,5 +351,5 @@ func (s *Store) RecoverPreparingChat(ctx context.Context, run, chat, agent strin
 	if err != nil {
 		return false, err
 	}
-	return false, tx.Commit()
+	return false, commitAndWake(tx, it.AgentID)
 }

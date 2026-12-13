@@ -50,6 +50,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/telemetry"
 	"github.com/crewship-ai/crewship/internal/terminal"
 	"github.com/crewship-ai/crewship/internal/usermodel"
+	"github.com/crewship-ai/crewship/internal/work"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -1328,6 +1329,9 @@ func (s *Server) mountAPIRouter(
 // orchestrator and the IPC base URL containers use to reach this server.
 func buildOrchestrator(cfg *config.Config, logger *slog.Logger, ctr provider.ContainerProvider, sta provider.StateProvider) (*orchestrator.Orchestrator, string) {
 	orch := orchestrator.New(ctr, sta, logger, orchestrator.WithMaxConcurrentRuns(cfg.Orchestrator.MaxConcurrentRuns))
+	// One source of truth for the server run cap: the work ledger admits
+	// against the same resolved value the orchestrator's runSem enforces.
+	work.ConfigureServerTotal(orch.MaxConcurrentRuns())
 	orch.SetHostOutputRoot(cfg.Storage.RunOutputPath)
 	orch.SetCredentialDeliveryFlags(cfg.Credentials.DeliveryV2, cfg.Credentials.MCPGatewayV1)
 	orch.SetHostOutputCapacity(cfg.Storage.RunOutputMaxBytes, cfg.Storage.RunOutputMaxRuns)

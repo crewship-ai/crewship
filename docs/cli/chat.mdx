@@ -53,8 +53,8 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat edit-last <chat-id> --text <text>` | Replace your last message and run it; the old message and answer stay as a version. |
 | `chat context <chat-id>` | How much context the last run used, and the summary of older messages when there is one. |
 | `chat state <chat-id>` | Whether the latest run is in progress, finished, stopped or interrupted, why it ended, when, and who stopped it. |
-| `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused, and messages waiting for a model credential. |
-| `chat queue remove <chat-id> <item-id>` | Remove one of your queued messages before it runs. Aliases: `rm` / `delete`. |
+| `chat queue list <chat-id>` | The messages queued while the agent works, whether the queue is paused or held and why, and messages waiting for a model credential. |
+| `chat queue remove <chat-id> <item-id>` | Remove (cancel) one of your queued messages before it runs. Aliases: `cancel` / `rm` / `delete`. |
 | `chat queue send-now <chat-id> <item-id>` | Move one of your queued messages to the front; it starts at once when the chat is idle (resumes a paused queue). |
 | `chat memory remember <chat-id>` | Ask the chat's agent what to remember from the chat (Chat v5 Remember from this chat); `--since-last-save` reads only what was said since the last save. Nothing is saved. |
 | `chat memory proposal <chat-id>` | The agent's newest suggestion (or `--proposal mp_…`), one numbered line each with where it would be saved; secret-looking lines are marked and never saved. |
@@ -399,16 +399,37 @@ crewship chat state c_abc123
 | --- | --- | --- |
 | `--timeout <duration>` | `15s` | How long to wait for the server's answer. |
 
-A message sent while the agent is still answering waits in the chat's queue
-(at most 20) and runs when the current run ends; after a stop the queue pauses
+A message sent from the web chat while the agent is still answering, or
+while the agent is busy in another chat, an assignment, a routine step, a
+webhook or a schedule, waits in the chat's queue (at most 20) and runs when
+the agent is free, oldest waiting chat first; after a stop the queue pauses
 until someone sends a queued message now. The command sends `queue_list` over
 the WebSocket and prints the `queue_updated` snapshot: `ID`, `POS`, `STATE`
-(`queued` or `paused`), `FROM` (user id) and the message. Messages saved while
-the agent had no usable model credential are listed under it; they run once
-one is added. `--format json` prints the snapshot (`chat_id`, `items`,
-`paused`, `credential_waits`). A restricted member's chat has no queue.
+(`queued`, `paused`, or `starting` for the item being handed to the agent),
+`FROM` (user id) and the message. When the agent is busy in another chat
+and the sender opted in to queueing, the message waits here too and starts
+when the agent is free.
+
+Under the table the command explains what holds the queue:
+
+- `held_reason` `model_credential_missing`: queued messages run after the
+  chat's message that waits for a model credential.
+- A paused item's `not_run_reason`: `authority_revoked` (its author lost
+  access), `authority_required` (its author must confirm access again) or
+  `author_busy` (its author's previous message was still running).
+- A paused queue: run `chat queue send-now` to continue.
+- Messages saved while the agent had no usable model credential; they run
+  once one is added.
+
+`--format json` prints the snapshot (`chat_id`, `items` with
+`client_message_id` when the sender gave one and `not_run_reason` on an item
+that paused because it could not run as its author, `paused`, `held_reason`
+only while the queue is held, `credential_waits`). A restricted member's chat has no queue. See
+[Several people, one agent](/guides/multi-user-chat).
 
 ### `chat queue remove <chat-id> <item-id>`
+
+Alias: `chat queue cancel`.
 
 | Flag | Default | Effect |
 | --- | --- | --- |
@@ -432,6 +453,7 @@ run ends. Same author rule and errors as `chat queue remove`.
 
 ```bash
 crewship chat queue list c_abc123
+crewship chat queue cancel c_abc123 cq_0f3a
 crewship chat queue send-now c_abc123 cq_0f3a --format json
 ```
 
@@ -518,14 +540,28 @@ crewship chat memory undo c_abc123 cms_0f3a91c2
 | `-t`, `--text <text>` | — | The first message. Without it the chat is only prepared. |
 | `--file <path>` | — | Attach a file (repeatable; 25 MB per start). |
 | `--request-id <id>` | new per call | Retry an earlier start: the same id returns the same chat. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the first message (`state: queued`, with its `item_id`) instead of saving it unrun. |
 
 Sends `POST /api/v1/agents/{agentId}/chats/start` (JSON, or multipart with
 files): the chat is created, the files attached and the first message sent as
 one step. The request id is printed on stderr; a retry with it returns the
-same chat (`replayed: true`) instead of creating another. Restricted members
+same chat (`replayed: true`) instead of creating another. The request id is
+also the message's `client_message_id`: a retry whose first message the
+server already accepted answers that message (`duplicate: true`) and sends
+nothing again, also after it ran. Restricted members
 get `403 restricted_member` and start chats with `crewship run`. With
 `--format json` it prints the start result (`chat_id`, `state`,
-`message_id`, `attachments`).
+`message_id`, `item_id`, `duplicate`, `attachments`). With `--queue-if-busy` a busy agent
+answers `state: queued`; the message runs once the agent is free and can be
+removed with `crewship chat queue remove`.
+
+Without `--queue-if-busy` the command does not ask for the chat queue. When
+the agent is busy with other work, the message is saved but not run (`state: "not_run"`) or the
+request is refused with `409 agent_busy`; the web New chat page instead gets
+the message queued (`202`, `state: "queued"`). When the agent is free but the
+server has no run place left (`max_concurrent_runs` or the crew limit), the
+request is refused with `429 server_capacity` (exit `6`, rate limited) or the
+saved message's note names the full server; `--queue-if-busy` queues it.
 
 ```bash
 crewship chat start atlas --text "Summarise the Q3 loan book" --file ./loans.xlsx
@@ -607,7 +643,7 @@ rather than as a stream of its own.
 
 Besides text, thinking and tools, the human renderer prints one stderr line for
 each other session event: the human's own line (`[user] …`), the run summary
-(`[summary] $… · … tokens`), a busy bounce, an environment build, a refused
+(`[summary] $… · … tokens`), a busy bounce (`[busy]`, or `[server full]` when the server had no run place), an environment build, a refused
 form, and delegation, escalation, peer-query and port-exposure progress
 (`[delegated] → lucy · …`, `[escalation] from lucy · …`). Unknown types are
 named under `-v`.

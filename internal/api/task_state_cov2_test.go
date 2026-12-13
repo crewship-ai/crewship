@@ -55,16 +55,19 @@ func TestTS2_Resume_InvalidDAG_RollsBackToFailed(t *testing.T) {
 func TestTS2_Resume_EngineStartFails_RollsBackToFailed(t *testing.T) {
 	h, db, userID, wsID, crewID, missionID := covTSFixture(t)
 	covTS2Engine(h)
+	// The second Resume starts a real mission loop; stop it with the test.
+	t.Cleanup(h.missionEngine.Shutdown)
 	covTSSetMissionStatus(t, db, missionID, "FAILED")
 	covTSInsertTask(t, db, "ts2-start", missionID, "T", "FAILED", 1, "[]")
+	if _, err := db.Exec(`UPDATE mission_tasks SET error_message = 'original failure', started_at = '2026-01-01T00:00:00Z' WHERE id = 'ts2-start'`); err != nil {
+		t.Fatal(err)
+	}
 
 	// Resume itself never touches `crews`, but MissionEngine.StartMission
 	// joins it — renaming the table makes only the engine's load fail.
 	if _, err := db.Exec(`ALTER TABLE crews RENAME TO crews_hidden_ts2`); err != nil {
 		t.Fatalf("rename crews: %v", err)
 	}
-	t.Cleanup(func() { _, _ = db.Exec(`ALTER TABLE crews_hidden_ts2 RENAME TO crews`) })
-
 	req, rr := covTSReq(t, "POST", userID, wsID, crewID, missionID, "OWNER")
 	h.Resume(rr, req)
 
@@ -76,6 +79,31 @@ func TestTS2_Resume_EngineStartFails_RollsBackToFailed(t *testing.T) {
 	}
 	if got := covTSMissionStatus(t, db, missionID); got != "FAILED" {
 		t.Errorf("mission status = %q, want FAILED after engine rollback", got)
+	}
+	var taskStatus, errMsg, startedAt string
+	var iteration int
+	if err := db.QueryRow(`SELECT status, COALESCE(error_message, ''), COALESCE(started_at, ''), iteration FROM mission_tasks WHERE id = 'ts2-start'`).
+		Scan(&taskStatus, &errMsg, &startedAt, &iteration); err != nil {
+		t.Fatal(err)
+	}
+	if taskStatus != "FAILED" || errMsg != "original failure" || startedAt != "2026-01-01T00:00:00Z" || iteration != 0 {
+		t.Fatalf("task after rollback = %q %q %q iteration %d, want the original FAILED row", taskStatus, errMsg, startedAt, iteration)
+	}
+
+	// Once the engine can start again, a second Resume must succeed.
+	if _, err := db.Exec(`ALTER TABLE crews_hidden_ts2 RENAME TO crews`); err != nil {
+		t.Fatalf("restore crews: %v", err)
+	}
+	req, rr = covTSReq(t, "POST", userID, wsID, crewID, missionID, "OWNER")
+	h.Resume(rr, req)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("second resume status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+	}
+	if got := covTSMissionStatus(t, db, missionID); got != "IN_PROGRESS" {
+		t.Errorf("mission status = %q, want IN_PROGRESS after second resume", got)
+	}
+	if err := db.QueryRow(`SELECT iteration FROM mission_tasks WHERE id = 'ts2-start'`).Scan(&iteration); err != nil || iteration != 1 {
+		t.Errorf("iteration = %d (%v), want 1: the failed attempt must not count", iteration, err)
 	}
 }
 
