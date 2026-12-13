@@ -58,13 +58,55 @@ CRAFT_PREFIXES = ('tools/craft-components/',)
 CRAFT_FILES = {
     'scripts/build-craft-components.py', 'scripts/test_build_craft_components.py', 'scripts/build-mooring-runtime.py',
     'mooring/build-tools.json', 'scripts/check-craft-packages.sh', 'scripts/ci/craft-catalog-pins.sh',
-    '.github/workflows/ci.yml',
     '.github/workflows/release.yml', 'scripts/ci/plan.py', 'scripts/ci/verdict.py',
 }
+CI_WORKFLOW = '.github/workflows/ci.yml'
+# Only these independent job bodies may change without invalidating Craft.
+# Keep new jobs, shared inputs, job names and the whole Craft dependency chain.
+CRAFT_INDEPENDENT_JOBS = {'go-lint', 'managed-environments', 'playwright-pr'}
 
 
-def craft_changed(paths):
-    return any(path in CRAFT_FILES or path.startswith(CRAFT_PREFIXES) for path in paths)
+def craft_workflow_changed(base, head):
+    if not base or not head:
+        return True
+    try:
+        import yaml
+    except ImportError:
+        return True
+
+    def controls(ref):
+        source = subprocess.check_output(['git', 'show', f'{ref}:{CI_WORKFLOW}']).decode()
+        # An anchor in an otherwise unrelated job can supply Craft settings.
+        if any(isinstance(t, (yaml.AnchorToken, yaml.AliasToken)) for t in yaml.scan(source)):
+            raise ValueError('shared YAML nodes')
+        workflow = yaml.compose(source, Loader=yaml.BaseLoader)
+        if not isinstance(workflow, yaml.MappingNode):
+            raise ValueError('missing workflow')
+        jobs, = [v for k, v in workflow.value if k.value == 'jobs']
+        if not isinstance(jobs, yaml.MappingNode):
+            raise ValueError('missing jobs')
+        # Slice the original text so scalar coercion or YAML reformatting
+        # can never hide a change to the protected parts.
+        seen = set()
+        for key, body in reversed(jobs.value):
+            if not isinstance(key, yaml.ScalarNode) or key.value in seen or not isinstance(body, yaml.MappingNode):
+                raise ValueError('ambiguous job')
+            seen.add(key.value)
+            if key.value in CRAFT_INDEPENDENT_JOBS:
+                source = source[:body.start_mark.index] + source[body.end_mark.index:]
+        return source
+
+    try:
+        # Match the three-dot diff in changed_paths, including stale PRs.
+        start, = subprocess.check_output(['git', 'merge-base', '--all', base, head], text=True).splitlines()
+        return controls(start) != controls(head)
+    except (OSError, ValueError, RecursionError, subprocess.CalledProcessError, yaml.YAMLError):
+        return True
+
+
+def craft_changed(paths, base=None, head=None):
+    return (any(path in CRAFT_FILES or path.startswith(CRAFT_PREFIXES) for path in paths)
+            or CI_WORKFLOW in paths and craft_workflow_changed(base, head))
 
 
 def push_craft(name, event):
@@ -78,7 +120,7 @@ def push_craft(name, event):
             or set(before) == {'0'}):
         return True
     try:
-        return craft_changed(changed_paths(before, after))
+        return craft_changed(changed_paths(before, after), before, after)
     except (subprocess.CalledProcessError, OSError):
         return True
 
@@ -131,7 +173,7 @@ def main():
         paths = changed_paths(base, head)
         result = classify(paths)
         result['release'] = release_changed(paths)
-        result['craft'] = craft_changed(paths)
+        result['craft'] = craft_changed(paths, base, head)
     else:
         paths = ['unknown/full-suite']
         result = classify(paths)

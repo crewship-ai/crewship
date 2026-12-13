@@ -4,7 +4,7 @@
     ".github/workflows/ci.yml": "188f0ad7ff9f890cdce09997396e8058a7ab8032de98086ea8cdfd59042c851d",
     ".github/workflows/security.yml": "a901d911eb69bae336cf1ca7974b2eaa240221bb919ec49e9b43130df0991aff",
     ".github/workflows/codeql.yml": "204c474dc951a9aa3ab8b486e3d760e92589fcc8551259807773d12afbec6031",
-    "scripts/ci/plan.py": "c9d2b681118769ab977beac6d460ddbac67324d93d4bd253e49cd82bd8cc0b48",
+    "scripts/ci/plan.py": "38d091e7e8c4cc923d9a7360857a94daa7b1b58330ed0d28ff71c91c4a16c1ac",
     "scripts/ci/verdict.py": "e989334e36b0ebb2bd33bc9d0924e1a5f6a071f84f82384b7615c900709881ea"
   },
   "workflows": {
