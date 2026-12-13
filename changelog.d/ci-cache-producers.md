@@ -1,1 +1,1 @@
-- **Pull requests and merge groups spend less time uploading build caches.** They reuse Next.js and Docker build caches from the main branch. Only pushes to main refresh those caches. Image scans and boot checks still run on every image build.
+- **Pull requests and merge groups skip redundant cache uploads.** Pushes to main refresh the Next.js and AMD64 image caches. Manual ARM64 builds on main refresh the ARM64 cache. Image scans and boot checks still run on every image build.

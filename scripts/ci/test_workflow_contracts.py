@@ -552,14 +552,30 @@ class WorkflowContracts(unittest.TestCase):
         self.assertLess(frontend.index('Restore .next'), frontend.index('run: pnpm build'))
         self.assertLess(frontend.index('run: pnpm build'), frontend.index('Save .next'))
 
-    def test_buildkit_exports_only_on_main_pushes_and_keeps_image_checks(self):
+    def test_buildkit_cache_writers_are_main_push_amd64_and_main_dispatch_arm64(self):
         image = self.job(self.text('pr-image-build.yml'), 'build')
-        self.assertIn("CACHE_SCOPE: ${{ inputs.platform == 'linux/arm64' && 'pr-image-build-arm64' || 'pr-image-build' }}", image)
+        step = self.step(image, 'Validate target platform and select build cache')
+        self.assertIn('id: platform', step)
+        script = textwrap.dedent(step.split('run: |\n', 1)[1])
+        producers = {('refs/heads/main', 'push', 'linux/amd64'),
+                     ('refs/heads/main', 'workflow_dispatch', 'linux/arm64')}
+        for ref in ('refs/heads/main', 'refs/heads/topic', 'refs/tags/main'):
+            for event in ('push', 'pull_request', 'merge_group', 'workflow_dispatch'):
+                for platform, scope in [('linux/amd64', 'pr-image-build'), ('linux/arm64', 'pr-image-build-arm64')]:
+                    with self.subTest(ref=ref, event=event, platform=platform), tempfile.TemporaryDirectory() as tmp:
+                        output = Path(tmp) / 'outputs'
+                        env = dict(os.environ, GITHUB_REF=ref, GITHUB_EVENT_NAME=event, PLATFORM=platform,
+                                   GITHUB_OUTPUT=str(output))
+                        subprocess.run(['bash', '-e', '-c', script], env=env, check=True)
+                        cache_to = f'type=gha,mode=max,scope={scope}' if (ref, event, platform) in producers else ''
+                        self.assertEqual(output.read_text().splitlines(), [f'scope={scope}', f'cache_to={cache_to}'])
+
+    def test_buildkit_reads_both_architecture_caches_and_keeps_image_checks(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
         build = self.step(image, 'Build image (no push)')
-        self.assertIn('cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}', build)
+        self.assertIn('cache-from: type=gha,scope=${{ steps.platform.outputs.scope }}', build)
         self.assertEqual(image.count('cache-to:'), 1)
-        self.assertIn("cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
-                      "format('type=gha,mode=max,scope={0}', env.CACHE_SCOPE) || '' }}", build)
+        self.assertIn('cache-to: ${{ steps.platform.outputs.cache_to }}\n', build)
         for required in ('pull: true', 'no-cache-filters: runtime', 'load: true'):
             self.assertIn(required, build)
         scan = self.step(image, 'Scan the built image')
