@@ -48,3 +48,23 @@ func TestWorkspaceMemberRemovalsLedgerTriggers(t *testing.T) {
 		t.Fatal("a deleted remover is still named")
 	}
 }
+
+// Development databases ran this migration under its earlier number
+// 20261211000117. Taking it again under the new number must neither fail nor
+// lose the rows already recorded.
+func TestWorkspaceMemberRemovalsMigrationRunsTwice(t *testing.T) {
+	db := openMigratedTestSQL(t)
+	mustExec(t, db, `INSERT INTO workspace_member_removals(workspace_id,user_id,removed_at,removed_by) VALUES('ws','u','2026-12-01T00:00:00.000000000Z',NULL)`)
+	body, err := migrationFS.ReadFile(migrationDir + "/20261213064500_workspace_member_removals.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustExec(t, db, string(body))
+	var n int
+	if err := db.QueryRow(`SELECT count(*) FROM workspace_member_removals`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("rows after the second run = %d (err %v), want 1", n, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name LIKE 'workspace_member_removal%' OR name = 'idx_workspace_member_removals_user'`).Scan(&n); err != nil || n != 4 {
+		t.Fatalf("schema objects after the second run = %d (err %v), want table, index and two triggers", n, err)
+	}
+}
