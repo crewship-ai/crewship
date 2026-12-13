@@ -627,3 +627,37 @@ func TestProvider_ContextDeadlineRespected(t *testing.T) {
 		t.Fatal("expected context deadline error")
 	}
 }
+
+func TestExecInspectRequiresTerminalExit(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		running    bool
+		code       int
+		fail       bool
+	}{
+		{"missing", `{"Running":false}`, false, -1, true},
+		{"null", `{"Running":false,"ExitCode":null}`, false, -1, true},
+		{"missing running", `{"ExitCode":0}`, false, -1, true},
+		{"null running", `{"Running":null,"ExitCode":0}`, false, -1, true},
+		{"running", `{"Running":true}`, true, -1, false},
+		{"running null", `{"Running":true,"ExitCode":null}`, true, -1, false},
+		{"running zero", `{"Running":true,"ExitCode":0}`, true, -1, false},
+		{"zero", `{"Running":false,"ExitCode":0}`, false, 0, false},
+		{"nonzero", `{"Running":false,"ExitCode":1}`, false, 1, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p, cleanup := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method != "GET" || r.URL.Path != "/v1.43/exec/id/json" {
+					t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+				}
+				w.Header().Set("Content-Type", "application/json")
+				io.WriteString(w, tc.body)
+			})
+			defer cleanup()
+			running, code, err := p.ExecInspect(t.Context(), "id")
+			if (err != nil) != tc.fail || running != tc.running || code != tc.code {
+				t.Fatalf("running=%v exit=%d err=%v", running, code, err)
+			}
+		})
+	}
+}

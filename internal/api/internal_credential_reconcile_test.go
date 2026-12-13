@@ -93,5 +93,8 @@ func TestUpdateCredentialStatus_Revoked_NilContainer_NoPanic(t *testing.T) {
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200, body: %s", rr.Code, rr.Body.String())
 	}
+	if pendingCleanups(t, db, credID) != 1 {
+		t.Fatal("expected deferred cleanup without a container provider")
+	}
 	h.reconcileWG.Wait()
 }

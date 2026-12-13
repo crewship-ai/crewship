@@ -2302,6 +2302,39 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// this call. The lock therefore has to span both, or the window it exists
 	// to close reopens. It is released immediately after the flush below, and
 	// the deferred release covers the fail-loud returns in between.
+	//
+	// The run read its credentials when it was accepted. One deleted, revoked
+	// or withheld by narrowed approved hosts since then has already been
+	// removed from running containers, so writing it now would put it back for
+	// the container's whole life. The
+	// delivery hold is taken FIRST and the check asked under it: a removal
+	// that commits after the check waits on the hold, and so runs after the
+	// writes below have landed (credential_delivery_guard.go). The hold spans
+	// the flush, like the secrets lock, because that is when the files land.
+	releaseDelivery, err := HoldCredentialDelivery(ctx, deliveredCredentialIDs(req))
+	if err != nil {
+		o.failRun(ctx, req, runID, "error")
+		return nil, "", fmt.Errorf("wait to deliver credentials for %s: %w", req.AgentSlug, err)
+	}
+	defer releaseDelivery()
+	if check := o.credentialLiveness(); check != nil {
+		if ids := deliveredCredentialIDs(req); len(ids) > 0 {
+			live, err := check(ctx, req.AgentID, ids)
+			if err != nil {
+				// Unknown is not live: write nothing rather than a value that
+				// may have been removed.
+				o.loggerForRun(req).Error("could not confirm the run's credentials are still live", "error", err, "agent_id", req.AgentID)
+				o.failRun(ctx, req, runID, "error")
+				return nil, "", fmt.Errorf("confirm credentials for %s are still live: %w", req.AgentSlug, err)
+			}
+			var dropped []string
+			req, dropped = withoutRemovedCredentials(req, live)
+			if len(dropped) > 0 {
+				o.loggerForRun(req).Info("credentials removed while the run was starting are not delivered",
+					"agent_id", req.AgentID, "credential_ids", dropped)
+			}
+		}
+	}
 	unlockSecrets := func() {}
 	if fileCreds {
 		lk := o.agentSecretsLock(req.ContainerID, req.AgentSlug, req.RunID)
@@ -2399,6 +2432,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	// same signal they always did.
 	flushErr := batch.Flush(ctx)
 	unlockSecrets()
+	releaseDelivery()
 	switch {
 	case flushErr == nil:
 	case batch.onlyStepFailed(preflightStepCrewManifest):

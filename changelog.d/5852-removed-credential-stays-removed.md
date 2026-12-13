@@ -1,0 +1,2 @@
+- **Removing a credential now also clears it reliably from crews that start or stop around the same time.** A crew that was stopped during the removal is cleared before its next start, and does not start while that is unfinished.
+- ⚠️ **Behaviour change:** `DELETE` on a credential can now answer `503` with `"code": "credential_cleanup_unfinished"` and `"deleted": true` when its removal from a running crew could not be confirmed. The credential is deleted either way; repeating the `DELETE` retries the removal.
