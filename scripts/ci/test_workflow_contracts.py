@@ -729,6 +729,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_superseded_nightly_skips_both_public_smoke_jobs(self):
         smoke = self.text('nightly-smoke.yml')
+        self.assertIn('group: nightly-smoke-${{ github.event.workflow_run.id || inputs.run_id }}', smoke)
         for name in ('binary', 'docker'):
             self.assertIn("if: needs.resolve.outputs.published == 'true'", self.job(smoke, name))
         nightly = self.text('nightly.yml')
@@ -740,6 +741,80 @@ class WorkflowContracts(unittest.TestCase):
 
     def step(self, text, name):
         return re.search(r'^      - name: ' + re.escape(name) + r'\n(.*?)(?=^      - |\Z)', text, re.M | re.S).group(1)
+
+    def test_nightly_source_fails_closed_before_verification(self):
+        step = self.step(self.text('nightly.yml'), 'Resolve trusted source commit')
+        self.assertIn('SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}\n', step)
+        script = 'git() { [[ "$*" == "merge-base --is-ancestor $SOURCE_SHA origin/main" ]]; }\n'
+        script += textwrap.dedent(step.split('run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'outputs'
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), EVENT='workflow_run', SOURCE_SHA='a' * 40,
+                       SOURCE_EVENT='push', SOURCE_BRANCH='main', SOURCE_RESULT='success', SOURCE_REPO='example/repo',
+                       REPO='example/repo', GITHUB_REF='refs/heads/main', GITHUB_SHA='b' * 40)
+            for override, sha in [
+                ({}, env['SOURCE_SHA']),
+                ({'EVENT': 'workflow_dispatch'}, env['GITHUB_SHA']),
+                ({'EVENT': 'schedule'}, env['GITHUB_SHA']),
+                ({'SOURCE_SHA': ''}, None),
+                ({'SOURCE_BRANCH': 'other'}, None),
+                ({'SOURCE_EVENT': 'pull_request'}, None),
+                ({'SOURCE_RESULT': 'failure'}, None),
+                ({'SOURCE_REPO': 'fork/repo'}, None),
+                ({'EVENT': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/other'}, None),
+            ]:
+                with self.subTest(override=override):
+                    output.write_text('')
+                    result = subprocess.run(['bash', '-c', script], env={**env, **override}, cwd=temp, capture_output=True)
+                    self.assertEqual(result.returncode == 0, sha is not None, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f'sha={sha}' if sha else '')
+
+    def test_nightly_skips_only_proven_superseded_automatic_candidates(self):
+        nightly = self.text('nightly.yml')
+        verified = self.job(nightly, 'verified')
+        step = self.step(verified, 'Check automatic candidate against main')
+        self.assertLess(verified.index('verified_commit.py'), verified.index('id: candidate'))
+        self.assertIn("if: github.event_name == 'workflow_run'", step)
+        self.assertIn('build: ${{ steps.candidate.outputs.build }}', verified)
+        self.assertIn("if: steps.candidate.outputs.build == 'false'", verified)
+        self.assertIn('name: nightly-image-manifest\n          path: ${{ runner.temp }}/image-manifest.json', verified)
+        self.assertIn("if: github.event_name != 'workflow_run' || needs.verified.outputs.build == 'true'",
+                      self.job(nightly, 'craft-packages'))
+        for job in ('binaries', 'docker'):
+            self.assertIn('      - craft-packages', self.job(nightly, job))
+        script = ('gh() { [[ "$*" == "api repos/$REPO/compare/$SHA...main?per_page=1 --jq .status" ]] || return 2\n'
+                  '  echo "$STATUS"\n  return "$RC"\n}\n') + textwrap.dedent(step.split('run: |\n', 1)[1])
+        for status, rc in [('identical', 0), ('ahead', 0), ('behind', 0), ('diverged', 0), ('', 0), ('ahead', 1)]:
+            with self.subTest(status=status, rc=rc), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                output = root / 'outputs'
+                env = dict(os.environ, REPO='example/repo', SHA='a' * 40, STATUS=status, RC=str(rc),
+                           RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output))
+                run = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True)
+                valid = status in ('identical', 'ahead') and rc == 0
+                self.assertEqual(run.returncode == 0, valid, run.stderr)
+                manifest = root / 'image-manifest.json'
+                self.assertEqual(manifest.exists(), valid and status == 'ahead')
+                if valid:
+                    self.assertEqual(output.read_text().strip(), 'build=true' if status == 'identical' else 'build=false')
+                else:
+                    self.assertFalse(output.exists())
+                if manifest.exists():
+                    self.assertEqual(json.loads(manifest.read_text()),
+                                     {'sha': env['SHA'], 'published': False, 'reason': 'superseded'})
+                    smoke = self.job(self.text('nightly-smoke.yml'), 'resolve')
+                    reader = self.step(smoke, "Read the triggering run's publication manifest")
+                    consume = """gh() {
+                      if [[ "$1" == api ]]; then
+                        echo '{"name":"Nightly","conclusion":"success","head_repository":{"full_name":"example/repo"},"head_branch":"main"}'
+                      else
+                        mkdir publication
+                        cp image-manifest.json publication/
+                      fi
+                    }
+                    """ + textwrap.dedent(reader.split('run: |\n', 1)[1])
+                    subprocess.run(['bash', '-c', consume], cwd=root, env=dict(env, RUN_ID='123'), check=True, capture_output=True)
+                    self.assertEqual(output.read_text().splitlines(), ['build=false', 'published=false'])
 
     def test_nightly_upload_rechecks_main_before_publication(self):
         step = self.step(self.text('nightly.yml'), 'Publish immutable nightly release')
