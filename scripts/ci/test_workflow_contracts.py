@@ -191,6 +191,9 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotIn('continue-on-error', build)
         signed = ("if: needs.changes.outputs.craft == 'false' && needs.changes.outputs.craft_signed == 'true' "
                   "&& steps.packages.outputs.cache-hit != 'true'")
+        installer = self.step(build, 'Install cosign for the pinned Craft release')
+        self.assertIn(signed, installer)
+        self.assertIn('timeout-minutes: 4\n', installer)
         download = self.step(build, 'Download the immutable Craft release')
         self.assertIn(signed, download)
         self.assertIn('--jq .immutable)" == true', download)

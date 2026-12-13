@@ -2999,6 +2999,7 @@ jobs:
           key: craft-packages-v1-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh', 'scripts/ci/craft-catalog-pins.sh', '.github/workflows/release.yml') }}
       - name: Install cosign for the pinned Craft release
         if: needs.changes.outputs.craft == 'false' && needs.changes.outputs.craft_signed == 'true' && steps.packages.outputs.cache-hit != 'true'
+        timeout-minutes: 4
         uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
         with:
           cosign-release: v2.6.3
