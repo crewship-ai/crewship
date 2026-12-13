@@ -787,6 +787,13 @@ func (h *MemoryMutationHandler) replyMutationFailure(w http.ResponseWriter, r *h
 				"error", err, "audit_path", t.auditPath, "agent_id", t.agentID)
 		}
 		w.Header().Set("Retry-After", "1")
+		if operationID != "" && res.MutationID != "" {
+			// The intent is recorded and stays pending: the host may still
+			// publish it, so the caller must treat this write as unknown and
+			// never fall back to a write the ledger cannot see.
+			writeMemoryMutationUnknown(w, operationID)
+			return
+		}
 		replyError(w, http.StatusServiceUnavailable, "memory mutation authority could not be verified; retry the same operation_id")
 		return
 	case errors.Is(err, memory.ErrProfileUnmet),
@@ -816,15 +823,7 @@ func (h *MemoryMutationHandler) replyMutationFailure(w http.ResponseWriter, r *h
 				"mutation_id", res.MutationID, "phase", phase, "reason", reason,
 				"audit_path", t.auditPath, "agent_id", t.agentID)
 		}
-		// Both the MCP bridge and the HTTP sidecar relay this body verbatim.
-		writeJSON(w, http.StatusServiceUnavailable, map[string]any{
-			"error":        "memory mutation outcome unknown",
-			"code":         "memory_mutation_unknown",
-			"operation_id": operationID,
-			"retryable":    true,
-			"sent":         true,
-			"message":      "Retry only with the same operation_id and identical request.",
-		})
+		writeMemoryMutationUnknown(w, operationID)
 		return
 	}
 	if h.logger != nil {
@@ -1102,4 +1101,18 @@ func (h *MemoryMutationHandler) recordRefusal(ctx context.Context, workspaceID s
 	if err != nil && h.logger != nil {
 		h.logger.WarnContext(ctx, "memory refusal journal unavailable", "agent_id", target.agentID)
 	}
+}
+
+// writeMemoryMutationUnknown answers a write whose intent is recorded but whose
+// outcome is not settled. Both the MCP bridge and the HTTP sidecar relay this
+// body verbatim, and the sidecar keeps such an operation off its local path.
+func writeMemoryMutationUnknown(w http.ResponseWriter, operationID string) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error":        "memory mutation outcome unknown",
+		"code":         "memory_mutation_unknown",
+		"operation_id": operationID,
+		"retryable":    true,
+		"sent":         true,
+		"message":      "Retry only with the same operation_id and identical request.",
+	})
 }

@@ -840,7 +840,7 @@ func TestMemoryOpProtectionIsPerTarget(t *testing.T) {
 		t.Fatal("a host 500 cleared the protection")
 	}
 	// Refusals of the retry say nothing about the first attempt.
-	for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusBadRequest} {
+	for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusBadRequest, http.StatusUnprocessableEntity} {
 		s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{relay: &hostMutationRelay{status: status}})
 		if !s.memoryOpUnconfirmed("shared-id") {
 			t.Fatalf("a %d refusal of the retry cleared the protection", status)
@@ -854,5 +854,22 @@ func TestMemoryOpProtectionIsPerTarget(t *testing.T) {
 	s.noteMemoryOpOutcome("agent", "AGENT.md", "fresh-id", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusForbidden}})
 	if s.memoryOpUnconfirmed("fresh-id") {
 		t.Fatal("a plain refusal marked a never-unknown operation")
+	}
+}
+
+// The host's 503 for a pending intent (authority unreadable after the intent)
+// carries memory_mutation_unknown and starts the guard; its plain 503 before
+// any intent does not.
+func TestMemoryOpProtectionFromHostUnknownRelay(t *testing.T) {
+	s := &Server{}
+	unknown := []byte(`{"error":"memory mutation outcome unknown","code":"memory_mutation_unknown","operation_id":"op-auth","retryable":true,"sent":true}`)
+	plain := []byte(`{"error":"memory mutation authority could not be verified; retry the same operation_id"}`)
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "op-plain", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusServiceUnavailable, body: plain}})
+	if s.memoryOpUnconfirmed("op-plain") {
+		t.Fatal("a 503 before any intent started the guard")
+	}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "op-auth", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusServiceUnavailable, body: unknown}})
+	if !s.memoryOpUnconfirmed("op-auth") {
+		t.Fatal("the host's unknown answer for a pending intent did not start the guard")
 	}
 }

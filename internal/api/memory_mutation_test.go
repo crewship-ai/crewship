@@ -914,3 +914,34 @@ func TestInternalMemoryMutation_AdviceOnlyForAgentFileCap(t *testing.T) {
 		}
 	}
 }
+
+// Authority that cannot be read after the intent is recorded leaves the intent
+// pending. The answer must say "unknown" with the original operation ID, so the
+// sidecar never repeats the write on its ledgerless local path. Before the
+// intent, nothing can publish later and the plain retryable 503 stays.
+func TestInternalMemoryMutation_AuthorityUnavailableAfterIntentIsUnknown(t *testing.T) {
+	h := &MemoryMutationHandler{}
+	err := fmt.Errorf("%w: private provider detail", memory.ErrAuthorityUnavailable)
+	for _, tc := range []struct {
+		name       string
+		mutationID string
+		unknown    bool
+	}{{"after the intent", "mm_pending", true}, {"before the intent", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/", nil)
+			h.replyMutationFailure(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: tc.mutationID}, "op-auth", err)
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" {
+				t.Fatalf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+			}
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			isUnknown := body["code"] == "memory_mutation_unknown" && body["operation_id"] == "op-auth" && body["retryable"] == true
+			if isUnknown != tc.unknown || strings.Contains(w.Body.String(), "private provider detail") {
+				t.Fatalf("body = %s, want unknown=%v", w.Body.String(), tc.unknown)
+			}
+		})
+	}
+}
