@@ -850,10 +850,10 @@ class WorkflowContracts(unittest.TestCase):
         warm = self.step(ci, 'Warm Go export data for lint')
         script = textwrap.dedent(re.search(r'        run: \|\n((?:          .*\n|\n)*)', warm).group(1))
         self.assertLess(job.index('Warm Go export data for lint'), job.index('Run golangci-lint'))
-        self.assertIn('timeout-minutes: 5', warm)
+        self.assertIn('timeout-minutes: 9', warm)
         self.assertNotIn('continue-on-error', warm)
         self.assertIn('timeout-minutes: 8', self.step(ci, 'Run golangci-lint'))
-        self.assertEqual(int(re.search(r'^    timeout-minutes: (\d+)', job, re.M).group(1)), 15)
+        self.assertEqual(int(re.search(r'^    timeout-minutes: (\d+)', job, re.M).group(1)), 20)
         # Execute the real preparation shell with a compiler substitute. A
         # failed export must remain a failed step; narrowing to production
         # packages, a selected package, or executing test bodies is forbidden.
