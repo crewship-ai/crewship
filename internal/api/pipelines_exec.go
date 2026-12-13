@@ -1116,6 +1116,22 @@ func (h *PipelineHandler) ListRunRecords(w http.ResponseWriter, r *http.Request)
 	writeCostAwareJSON(w, r, http.StatusOK, out)
 }
 
+// pipelineRunEntriesSQL lists a routine's journal entries for ListRuns. Args:
+// workspace_id, entry_type LIKE pattern, pipeline id, limit. The json_valid
+// and IS NOT NULL terms repeat the partial predicate of
+// idx_journal_ws_pipeline_ts, so the planner seeks that index instead of
+// reading every journal entry of the workspace, and a malformed payload
+// elsewhere in the journal cannot fail the query.
+const pipelineRunEntriesSQL = `
+SELECT id, ts, entry_type, severity, summary, payload
+FROM journal_entries
+WHERE workspace_id = ?
+  AND (entry_type LIKE ? OR entry_type = 'summary.generated')
+  AND json_valid(payload) AND json_extract(payload, '$.pipeline_id') IS NOT NULL
+  AND json_extract(payload, '$.pipeline_id') = ?
+ORDER BY ts DESC
+LIMIT ?`
+
 // ListRuns returns the journal entries for the named pipeline,
 // filtered server-side to pipeline.* entry types so the response
 // is purpose-built for a runs table UI without leaking unrelated
@@ -1169,14 +1185,7 @@ func (h *PipelineHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	// as run-level as pipeline.run.completed) rather than renaming the
 	// type, which would break the existing summary.generated consumers
 	// (lib/journal-icons.ts, the Timeline tab's entry-type grouping).
-	rows, err := h.db.QueryContext(r.Context(), `
-SELECT id, ts, entry_type, severity, summary, payload
-FROM journal_entries
-WHERE workspace_id = ?
-  AND (entry_type LIKE ? OR entry_type = 'summary.generated')
-  AND json_extract(payload, '$.pipeline_id') = ?
-ORDER BY ts DESC
-LIMIT ?`, workspaceID, entryFilter, p.ID, limit)
+	rows, err := h.db.QueryContext(r.Context(), pipelineRunEntriesSQL, workspaceID, entryFilter, p.ID, limit)
 	if err != nil {
 		h.logger.Error("pipeline list runs: query", "error", err)
 		replyError(w, http.StatusInternalServerError, "list runs")

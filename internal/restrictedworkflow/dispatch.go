@@ -209,7 +209,7 @@ func (s *Service) executeAssignment(ctx context.Context, a dispatch.Assignment, 
 	if err = s.checkJob(ctx, tx, j, handle); err != nil {
 		return err
 	}
-	if _, err = s.readGraphOutputs(ctx, j); err != nil {
+	if _, err = s.readGraphOutputsIn(ctx, tx, j); err != nil {
 		return ErrDenied
 	}
 	updated, err := tx.ExecContext(ctx, `UPDATE restricted_workflow_jobs SET state='completed',outputs_json=?,proofs_json=?,finished_at=? WHERE id=? AND state='running'`, string(raw), proofs, tsformat.Format(time.Now()), j.ID)

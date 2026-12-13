@@ -16,6 +16,25 @@ func (s Store) CompletedContext(ctx context.Context, handle, user, workspace, ag
 		return nil, err
 	}
 	defer tx.Rollback()
+	entries, err := s.CompletedContextIn(ctx, tx, handle, user, workspace, agent, chat, ids)
+	if err != nil {
+		return nil, err
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	if err = s.CheckContextAttempt(ctx, handle); err != nil {
+		return nil, err
+	}
+	return entries, nil
+}
+
+// CompletedContextIn reads the same projection inside the caller's
+// transaction, so a caller that holds the writer needs no second connection.
+func (s Store) CompletedContextIn(ctx context.Context, tx *sql.Tx, handle, user, workspace, agent, chat string, ids []string) ([]ContextEntry, error) {
+	if tx == nil || handle == "" || len(ids) == 0 || len(ids) > 64 {
+		return nil, ErrDenied
+	}
 	a, err := resolveState(ctx, tx, digest(handle), true, map[string]bool{}, true)
 	if err != nil || a.Principal != user || a.Workspace != workspace || a.Agent != agent || a.Chat != chat {
 		return nil, ErrDenied
@@ -40,12 +59,6 @@ func (s Store) CompletedContext(ctx context.Context, handle, user, workspace, ag
 			return nil, err
 		}
 		entries = append(entries, e)
-	}
-	if err = tx.Commit(); err != nil {
-		return nil, err
-	}
-	if err = s.CheckContextAttempt(ctx, handle); err != nil {
-		return nil, err
 	}
 	return entries, nil
 }

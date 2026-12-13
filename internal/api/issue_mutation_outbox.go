@@ -118,12 +118,22 @@ type claimedIssueMutation struct {
 
 func (h *IssueHandler) claimIssueMutation(ctx context.Context, workspace string) (claimedIssueMutation, error) {
 	var job claimedIssueMutation
+	now := tsformat.Format(time.Now())
+	// BeginTx takes the single writer, and every drain ends with a claim that
+	// finds nothing. Ask on the pool first so an empty outbox costs no writer.
+	// The guarded UPDATE below rechecks the row, so a stale answer is safe.
+	var due bool
+	if err := h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM issue_mutation_outbox WHERE (?='' OR workspace_id=?) AND (kind<>'mention' OR ?) AND ((state='pending' AND next_attempt_at<=?) OR (state='processing' AND lease_expires_at<=?)))`, workspace, workspace, h.mentionDispatch != nil, now, now).Scan(&due); err != nil {
+		return job, err
+	}
+	if !due {
+		return job, sql.ErrNoRows
+	}
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		return job, err
 	}
 	defer tx.Rollback()
-	now := tsformat.Format(time.Now())
 	var raw string
 	err = tx.QueryRowContext(ctx, `SELECT id,workspace_id,payload,attempts,max_attempts FROM issue_mutation_outbox WHERE (?='' OR workspace_id=?) AND (kind<>'mention' OR ?) AND ((state='pending' AND next_attempt_at<=?) OR (state='processing' AND lease_expires_at<=?)) ORDER BY next_attempt_at,created_at,id LIMIT 1`, workspace, workspace, h.mentionDispatch != nil, now, now).Scan(&job.id, &job.workspace, &raw, &job.attempts, &job.maxAttempts)
 	if err != nil {
@@ -357,13 +367,29 @@ func (h *IssueHandler) drainIssueMutationOutbox(ctx context.Context, limit int, 
 			firstError = deliveryErr
 		}
 	}
-	// Completed receipts retain only minimal metadata, and expire after seven
-	// days. Failed receipts remain available for operator diagnosis.
-	_, err := h.db.ExecContext(ctx, `DELETE FROM issue_mutation_outbox WHERE state='done' AND completed_at<? AND (?='' OR workspace_id=?)`, tsformat.Format(time.Now().Add(-7*24*time.Hour)), workspace, workspace)
-	if firstError != nil {
-		return firstError
+	return firstError
+}
+
+// issueMutationReceiptBatch bounds how many expired receipts one DELETE
+// removes, so pruning a large backlog never holds the writer for long.
+const issueMutationReceiptBatch = 500
+
+// pruneIssueMutationReceipts expires completed receipts. They retain only
+// minimal metadata and expire after seven days; failed receipts remain
+// available for operator diagnosis. Only the background worker runs this,
+// at most hourly: a DELETE takes the writer even when nothing matches.
+func (h *IssueHandler) pruneIssueMutationReceipts(ctx context.Context) error {
+	cutoff := tsformat.Format(time.Now().Add(-7 * 24 * time.Hour))
+	for {
+		res, err := h.db.ExecContext(ctx, `DELETE FROM issue_mutation_outbox WHERE id IN (SELECT id FROM issue_mutation_outbox WHERE state='done' AND completed_at<? LIMIT ?)`, cutoff, issueMutationReceiptBatch)
+		if err != nil {
+			return err
+		}
+		n, err := res.RowsAffected()
+		if err != nil || n < issueMutationReceiptBatch {
+			return err
+		}
 	}
-	return err
 }
 
 // An admitted effect may finish exactly as the delivery deadline expires.
@@ -461,6 +487,7 @@ func (r *Router) StartIssueMutationOutbox(ctx context.Context) {
 		defer worker.wg.Done()
 		ticker := time.NewTicker(5 * time.Second)
 		defer ticker.Stop()
+		var pruned time.Time
 		for {
 			if workerCtx.Err() != nil {
 				return
@@ -470,6 +497,15 @@ func (r *Router) StartIssueMutationOutbox(ctx context.Context) {
 			cancel()
 			if err != nil && workerCtx.Err() == nil {
 				r.logger.Warn("issue mutation outbox retry", "error", err)
+			}
+			if time.Since(pruned) >= time.Hour {
+				prune, cancel := context.WithTimeout(workerCtx, 30*time.Second)
+				err = r.issueMutationHandler.pruneIssueMutationReceipts(prune)
+				cancel()
+				pruned = time.Now()
+				if err != nil && workerCtx.Err() == nil {
+					r.logger.Warn("issue mutation receipt cleanup", "error", err)
+				}
 			}
 			select {
 			case <-workerCtx.Done():

@@ -495,3 +495,61 @@ func TestIssue_Stop_StampsQueuedAssignments(t *testing.T) {
 		}
 	}
 }
+
+// TestIssue_Stop_DoesNotOverwriteConcurrentApprove pins the Stop/approve
+// race: Stop reads REVIEW, then waits for the writer lock while another
+// writer commits DONE. Stop must re-check inside its own transaction and
+// answer 409 instead of overwriting the approved issue with CANCELLED.
+func TestIssue_Stop_DoesNotOverwriteConcurrentApprove(t *testing.T) {
+	h, userID, wsID, crewID, leadID, _ := newTestIssueHandler(t)
+	id := seedIssue(t, h.db, wsID, crewID, leadID, "ENG-9", "REVIEW")
+
+	// Hold the writer lock with the approve already applied but not yet
+	// committed, so Stop's first read still sees REVIEW.
+	approve, err := h.db.BeginTx(context.Background(), nil)
+	if err != nil {
+		t.Fatalf("begin approve: %v", err)
+	}
+	if _, err := approve.Exec(`UPDATE missions SET status = 'DONE', completed_at = ? WHERE id = ?`,
+		time.Now().UTC().Format(time.RFC3339), id); err != nil {
+		_ = approve.Rollback()
+		t.Fatalf("approve: %v", err)
+	}
+
+	req := httptest.NewRequest("POST", "/", nil)
+	req.SetPathValue("crewId", crewID)
+	req.SetPathValue("identifier", "ENG-9")
+	req = req.WithContext(withWorkspace(withUser(req.Context(), &AuthUser{ID: userID}), wsID, "OWNER"))
+	rr := httptest.NewRecorder()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.Stop(rr, req)
+	}()
+
+	// Let Stop do its pre-read and block on BEGIN IMMEDIATE.
+	time.Sleep(300 * time.Millisecond)
+	if err := approve.Commit(); err != nil {
+		t.Fatalf("commit approve: %v", err)
+	}
+	select {
+	case <-done:
+	case <-time.After(20 * time.Second):
+		t.Fatal("Stop did not return")
+	}
+
+	// 409 when Stop read REVIEW before the approve committed (the race
+	// this test is about). On a slow runner Stop may only read after the
+	// commit and answer 400 for a finished issue; either way the approve
+	// must survive, which is what the status check below pins.
+	if rr.Code != http.StatusConflict && rr.Code != http.StatusBadRequest {
+		t.Errorf("Stop status = %d, want 409 (or 400 if it read after the approve); body=%s", rr.Code, rr.Body.String())
+	}
+	var missionStatus string
+	if err := h.db.QueryRow(`SELECT status FROM missions WHERE id=?`, id).Scan(&missionStatus); err != nil {
+		t.Fatalf("query mission: %v", err)
+	}
+	if missionStatus != "DONE" {
+		t.Errorf("mission status = %q, want DONE (approve must not be overwritten)", missionStatus)
+	}
+}

@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"embed"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io/fs"
 	"log/slog"
@@ -151,6 +152,23 @@ func SeedBuiltinCrewTemplates(ctx context.Context, db *sql.DB, logger *slog.Logg
 		}
 
 		now := time.Now().UTC().Format(time.RFC3339)
+
+		// Onboarding status seeds on every dashboard load, and an UPDATE takes
+		// the database writer lock even when it changes nothing, so a builtin
+		// row that already matches the bundled file is left alone after a read.
+		var name, description, icon, color, category, storedAgents sql.NullString
+		err = db.QueryRowContext(ctx, `
+			SELECT name, description, icon, color, category, agents_json FROM crew_templates
+			WHERE slug = ? AND is_builtin = 1 AND workspace_id IS NULL`, bt.Slug).
+			Scan(&name, &description, &icon, &color, &category, &storedAgents)
+		if err == nil && name.String == bt.Name && description.String == bt.Description && icon.String == bt.Icon &&
+			color.String == bt.Color && category.String == bt.Category && storedAgents.String == string(agentsJSON) &&
+			name.Valid && description.Valid && icon.Valid && color.Valid && category.Valid && storedAgents.Valid {
+			continue
+		}
+		if err != nil && !errors.Is(err, sql.ErrNoRows) {
+			logger.Warn("failed to read builtin crew template", "slug", bt.Slug, "error", err)
+		}
 
 		// Try update first — touches only builtin rows; rowsAffected=0 means we
 		// need to insert. Avoids ON CONFLICT(slug) which would also update a

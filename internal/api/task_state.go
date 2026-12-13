@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -109,14 +110,44 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	missionID := r.PathValue("missionId")
 	wsID := WorkspaceIDFromContext(r.Context())
 
-	// Atomic compare-and-swap: claim the FAILED mission before reading tasks.
-	// Prevents two concurrent Resume requests from both resetting the same tasks.
+	// Answer 404/409 before taking the writer lock. The claim below
+	// re-checks the status.
+	var preStatus string
+	if err := h.db.QueryRowContext(r.Context(),
+		`SELECT status FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ?`,
+		missionID, crewID, wsID).Scan(&preStatus); err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			writeProblem(w, r, http.StatusNotFound, "Mission not found")
+			return
+		}
+		internalError(w, r, h.logger, "resume: load mission", err)
+		return
+	}
+	if preStatus != "FAILED" {
+		writeProblem(w, r, http.StatusConflict,
+			fmt.Sprintf("can only resume FAILED missions, current status: %s", preStatus))
+		return
+	}
+
+	// One write transaction claims the FAILED mission, reads its tasks and
+	// resets them. The claim is a compare-and-swap on status = 'FAILED', so
+	// two concurrent Resume requests cannot both reset the same tasks, and
+	// nothing is committed until the whole reset is: a crash part-way
+	// leaves the mission FAILED and resumable, never in a half-claimed state.
 	now := time.Now().UTC().Format(time.RFC3339)
-	res, err := h.db.ExecContext(r.Context(),
-		`UPDATE missions SET status = 'RESUMING', updated_at = ? WHERE id = ? AND crew_id = ? AND workspace_id = ? AND status = 'FAILED'`,
+	tx, err := h.db.BeginTx(r.Context(), nil)
+	if err != nil {
+		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
+		return
+	}
+	defer tx.Rollback() //nolint:errcheck
+
+	res, err := tx.ExecContext(r.Context(),
+		`UPDATE missions SET status = 'IN_PROGRESS', updated_at = ?, completed_at = NULL
+		WHERE id = ? AND crew_id = ? AND workspace_id = ? AND status = 'FAILED'`,
 		now, missionID, crewID, wsID)
 	if err != nil {
-		internalError(w, r, h.logger, "claim mission for resume", err)
+		writeProblem(w, r, http.StatusInternalServerError, "Failed to update mission")
 		return
 	}
 	claimed, err := res.RowsAffected()
@@ -127,7 +158,7 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	if claimed == 0 {
 		// Either not found or not in FAILED state — check which
 		var currentStatus string
-		qErr := h.db.QueryRowContext(r.Context(),
+		qErr := tx.QueryRowContext(r.Context(),
 			`SELECT status FROM missions WHERE id = ? AND crew_id = ? AND workspace_id = ?`,
 			missionID, crewID, wsID).Scan(&currentStatus)
 		if qErr != nil {
@@ -139,26 +170,13 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// After claiming RESUMING, any error must restore FAILED status so the
-	// mission doesn't get stuck in the unrecoverable RESUMING state.
-	resumeOK := false
-	defer func() {
-		if !resumeOK {
-			if _, rbErr := h.db.ExecContext(context.Background(),
-				`UPDATE missions SET status = 'FAILED', updated_at = ? WHERE id = ? AND status = 'RESUMING'`,
-				now, missionID); rbErr != nil {
-				h.logger.Error("resume: rollback mission to FAILED", "error", rbErr, "mission_id", missionID)
-			}
-		}
-	}()
-
 	// Collect all tasks to build dependency graph
 	type taskRow struct {
 		ID        string
 		Status    string
 		DependsOn string
 	}
-	rows, err := h.db.QueryContext(r.Context(),
+	rows, err := tx.QueryContext(r.Context(),
 		`SELECT id, status, COALESCE(depends_on, '[]') FROM mission_tasks WHERE mission_id = ?`, missionID)
 	if err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
@@ -178,6 +196,20 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	if err := rows.Err(); err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
 		return
+	}
+
+	// Validate the graph read in this transaction (deps may have been
+	// modified while FAILED), so the check and the reset see the same tasks.
+	if h.missionEngine != nil {
+		graph := make([]resumeDAGTask, len(tasks))
+		for i, t := range tasks {
+			graph[i] = resumeDAGTask{ID: t.ID, DependsOn: t.DependsOn}
+		}
+		if dagErr := validateResumeDAG(graph); dagErr != nil {
+			h.logger.Error("resume: invalid DAG", "error", dagErr, "mission_id", missionID)
+			writeProblem(w, r, http.StatusBadRequest, "Invalid task DAG: "+dagErr.Error())
+			return
+		}
 	}
 
 	// Build reverse dependency map: taskID -> list of tasks that depend on it
@@ -214,22 +246,6 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Validate DAG before modifying tasks (deps may have been modified while FAILED)
-	if h.missionEngine != nil {
-		if dagErr := h.missionEngine.ValidateDAG(r.Context(), missionID); dagErr != nil {
-			h.logger.Error("resume: invalid DAG", "error", dagErr, "mission_id", missionID)
-			writeProblem(w, r, http.StatusBadRequest, "Invalid task DAG: "+dagErr.Error())
-			return
-		}
-	}
-
-	tx, err := h.db.BeginTx(r.Context(), nil)
-	if err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
-		return
-	}
-	defer tx.Rollback() //nolint:errcheck
-
 	// Reset the identified tasks
 	resetIDs := make([]string, 0, len(toReset))
 	for id := range toReset {
@@ -253,7 +269,21 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	}
 
 	resetStatusMap := make(map[string]string, len(resetIDs))
+	priorRows := make(map[string][]any, len(resetIDs))
 	for _, id := range resetIDs {
+		// Kept so a failed engine start can put back exactly what this
+		// reset clears.
+		prior := make([]any, len(resumeResetColumns))
+		ptrs := make([]any, len(prior))
+		for i := range prior {
+			ptrs[i] = &prior[i]
+		}
+		if err = tx.QueryRowContext(r.Context(),
+			`SELECT `+strings.Join(resumeResetColumns, ", ")+` FROM mission_tasks WHERE id = ?`, id).Scan(ptrs...); err != nil {
+			writeProblem(w, r, http.StatusInternalServerError, "Failed to reset task")
+			return
+		}
+		priorRows[id] = prior
 		// Determine correct initial status: PENDING if all deps are COMPLETED, BLOCKED otherwise
 		newStatus := "PENDING"
 		for _, dep := range depsMap[id] {
@@ -284,14 +314,6 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	// Transition from RESUMING to IN_PROGRESS
-	if _, err = tx.ExecContext(r.Context(),
-		`UPDATE missions SET status = 'IN_PROGRESS', updated_at = ?, completed_at = NULL WHERE id = ?`,
-		now, missionID); err != nil {
-		writeProblem(w, r, http.StatusInternalServerError, "Failed to update mission")
-		return
-	}
-
 	if err = tx.Commit(); err != nil {
 		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
 		return
@@ -301,22 +323,17 @@ func (h *MissionHandler) Resume(w http.ResponseWriter, r *http.Request) {
 	if h.missionEngine != nil {
 		if err := h.missionEngine.StartMission(context.Background(), missionID); err != nil {
 			h.logger.Error("resume: mission engine start failed, rolling back", "error", err, "mission_id", missionID)
-			// Restore FAILED (the deferred rollback checks for RESUMING, but we
-			// already committed IN_PROGRESS — restore explicitly here).
-			if _, rbErr := h.db.ExecContext(context.Background(),
-				`UPDATE missions SET status = 'FAILED', updated_at = ? WHERE id = ?`,
-				now, missionID); rbErr != nil {
-				h.logger.Error("resume: rollback mission status after engine failure", "error", rbErr)
+			// Restore FAILED and the reset tasks' prior states, but only over
+			// what this handler committed, never over a newer state. Without
+			// the task half a FAILED mission is left with no FAILED task and
+			// every later Resume is refused.
+			if rbErr := h.rollbackResume(missionID, now, resetStatusMap, priorRows); rbErr != nil {
+				h.logger.Error("resume: rollback after engine failure", "error", rbErr, "mission_id", missionID)
 			}
-			// Mark as OK so the deferred rollback doesn't also fire (status is no longer RESUMING).
-			resumeOK = true
 			writeProblem(w, r, http.StatusInternalServerError, "Failed to start mission engine")
 			return
 		}
 	}
-
-	// All steps succeeded — prevent deferred rollback.
-	resumeOK = true
 
 	broadcastWorkspaceEvent(h.hub, wsID, "mission.updated",
 		map[string]interface{}{"id": missionID, "crew_id": crewID, "status": "IN_PROGRESS"})
@@ -468,4 +485,47 @@ func (h *MissionHandler) Clone(w http.ResponseWriter, r *http.Request) {
 		map[string]interface{}{"id": newMissionID, "crew_id": crewID, "status": "PLANNING"})
 
 	writeJSON(w, http.StatusCreated, map[string]string{"id": newMissionID, "status": "PLANNING"})
+}
+
+// resumeResetColumns are the mission_tasks columns Resume clears or bumps.
+// status must stay first: the rollback matches on it.
+var resumeResetColumns = []string{
+	"status", "iteration", "error_message", "result_summary", "started_at", "completed_at",
+	"duration_ms", "assignment_id", "approval_status", "approved_by", "approved_at", "updated_at",
+}
+
+// rollbackResume undoes a committed Resume whose engine start failed. The
+// mission returns to FAILED only from the IN_PROGRESS Resume set. Each task
+// gets back every column the reset changed, only while it still holds the
+// status Resume gave it and the iteration Resume bumped it to.
+func (h *MissionHandler) rollbackResume(missionID, now string, resetStatus map[string]string, priorRows map[string][]any) error {
+	ctx := context.Background()
+	tx, err := h.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	res, err := tx.ExecContext(ctx,
+		`UPDATE missions SET status = 'FAILED', updated_at = ? WHERE id = ? AND status = 'IN_PROGRESS'`,
+		now, missionID)
+	if err != nil {
+		return err
+	}
+	if n, err := res.RowsAffected(); err != nil || n == 0 {
+		return err
+	}
+	sets := make([]string, len(resumeResetColumns))
+	for i, c := range resumeResetColumns {
+		sets[i] = c + " = ?"
+	}
+	update := `UPDATE mission_tasks SET ` + strings.Join(sets, ", ") +
+		` WHERE id = ? AND mission_id = ? AND status = ? AND iteration = COALESCE(?, 0) + 1`
+	for id, reset := range resetStatus {
+		prior := priorRows[id]
+		args := append(append([]any{}, prior...), id, missionID, reset, prior[1])
+		if _, err := tx.ExecContext(ctx, update, args...); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }
