@@ -42,9 +42,22 @@ fi
 state="$(mktemp -d "${TMPDIR:-/tmp}/craft-gate.XXXXXX")"
 server_pid=""
 cleanup() {
+  local result=$?
   if [ -n "$server_pid" ]; then
     kill "$server_pid" 2>/dev/null || true
     wait "$server_pid" 2>/dev/null || true
+  fi
+  # A 422 can be an engine validation failure or a rejected store write.
+  # Only emit fixed fields and booleans. Keep raw logs and traces local.
+  if [ "$result" -ne 0 ] && [ -f "$state/server.log" ]; then
+    jq -Rc '
+      fromjson? | select(type == "object" and .msg == "native Craft initialize failed")
+      | (.known | strings | split(",")) as $known
+      | {craft_initialize_failed: true, store: (.step == "store"),
+         validation: ($known | index("validation") != null),
+         invalid: ($known | index("invalid") != null),
+         deadline: ($known | index("deadline") != null)}
+    ' "$state/server.log" 2>/dev/null | tail -5 >&2 || true
   fi
   cp "$state/server.log" "$output/server.log" 2>/dev/null || true
   rm -rf "$state"
