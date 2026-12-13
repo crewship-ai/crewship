@@ -3,7 +3,7 @@
 import json
 import os
 import re
-from pathlib import Path, PurePosixPath
+from pathlib import PurePosixPath
 import subprocess
 
 
@@ -49,82 +49,64 @@ def full_matrix(event_name, paths, labels):
     return release_changed(paths) or FULL_CI_LABEL in labels
 
 
-# Inputs that change what the Craft packages are built from, or how CI
+# Inputs that change what the Word and Sheet packages are built from, or how CI
 # builds and judges them (#5315, #5362). `craft` means "rebuild the packages,
 # do not trust the cache". The packages' browser gate itself (craft-packages)
 # runs on every code change: the host, server and install code it drives is
 # spread over the tree, so no path list can safely skip it.
-CI_WORKFLOW = '.github/workflows/ci.yml'
-CRAFT_DIR = 'tools/craft-components/'
-CRAFT_SOURCE = CRAFT_DIR + 'nightly-source.json'
-CRAFT_RECIPE = {
-    'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py',
+CRAFT_PREFIXES = ('tools/craft-components/',)
+CRAFT_FILES = {
+    'scripts/build-craft-components.py', 'scripts/test_build_craft_components.py', 'scripts/build-mooring-runtime.py',
     'mooring/build-tools.json', 'scripts/check-craft-packages.sh', 'scripts/ci/craft-catalog-pins.sh',
-    '.github/workflows/release.yml',
+    '.github/workflows/release.yml', 'scripts/ci/plan.py', 'scripts/ci/verdict.py',
 }
-CRAFT_FILES = CRAFT_RECIPE | {
-    'scripts/test_build_craft_components.py', 'scripts/ci/verify-craft-source.py',
-    'scripts/ci/plan.py', 'scripts/ci/verdict.py',
-}
+CI_WORKFLOW = '.github/workflows/ci.yml'
+# Only these independent job bodies may change without invalidating Craft.
+# Keep new jobs, shared inputs, job names and the whole Craft dependency chain.
+CRAFT_INDEPENDENT_JOBS = {'go-lint', 'managed-environments', 'playwright-pr'}
 
 
 def craft_workflow_changed(base, head):
-    """Ignore only bodies of known independent jobs. Keep all workflow defaults,
-    job identities, the plan, binary, Craft gates and verdict in the comparison."""
     if not base or not head:
         return True
     try:
         import yaml
-        from verdict import CODE, GO, PARITY
     except ImportError:
         return True
 
-    independent = (GO | CODE | PARITY.keys()) - {'binary'}
-
     def controls(ref):
-        source = subprocess.check_output(['git', 'show', f'{ref}:{CI_WORKFLOW}'])
-        # Compare YAML nodes without converting scalars (including "on") to
-        # Python booleans. Reject unexpected structure instead of guessing.
+        source = subprocess.check_output(['git', 'show', f'{ref}:{CI_WORKFLOW}']).decode()
+        # An anchor in an otherwise unrelated job can supply Craft settings.
+        if any(isinstance(t, (yaml.AnchorToken, yaml.AliasToken)) for t in yaml.scan(source)):
+            raise ValueError('shared YAML nodes')
         workflow = yaml.compose(source, Loader=yaml.BaseLoader)
         if not isinstance(workflow, yaml.MappingNode):
             raise ValueError('missing workflow')
         jobs, = [v for k, v in workflow.value if k.value == 'jobs']
         if not isinstance(jobs, yaml.MappingNode):
             raise ValueError('missing jobs')
-        names = tuple(k.value for k, _ in jobs.value)
-        if len(set(names)) != len(names):
-            raise ValueError('duplicate job')
-        jobs.value = [(k, v) for k, v in jobs.value if k.value not in independent]
-        return names, yaml.serialize(workflow)
+        # Slice the original text so scalar coercion or YAML reformatting
+        # can never hide a change to the protected parts.
+        seen = set()
+        for key, body in reversed(jobs.value):
+            if not isinstance(key, yaml.ScalarNode) or key.value in seen or not isinstance(body, yaml.MappingNode):
+                raise ValueError('ambiguous job')
+            seen.add(key.value)
+            if key.value in CRAFT_INDEPENDENT_JOBS:
+                source = source[:body.start_mark.index] + source[body.end_mark.index:]
+        return source
 
     try:
-        # Compare the same two trees as changed_paths, even on a stale PR.
-        start = subprocess.check_output(['git', 'merge-base', base, head], text=True).strip()
+        # Match the three-dot diff in changed_paths, including stale PRs.
+        start, = subprocess.check_output(['git', 'merge-base', '--all', base, head], text=True).splitlines()
         return controls(start) != controls(head)
-    except (OSError, ValueError, TypeError, RecursionError, subprocess.CalledProcessError, yaml.YAMLError):
+    except (OSError, ValueError, RecursionError, subprocess.CalledProcessError, yaml.YAMLError):
         return True
 
 
 def craft_changed(paths, base=None, head=None):
-    return (any(path in CRAFT_FILES or path.startswith(CRAFT_DIR) for path in paths)
+    return (any(path in CRAFT_FILES or path.startswith(CRAFT_PREFIXES) for path in paths)
             or CI_WORKFLOW in paths and craft_workflow_changed(base, head))
-
-
-def craft_signed_source():
-    """The release must match the actual tested checkout, including the base
-    merged into a PR. Only the pointer to the release itself may differ."""
-    try:
-        source = json.loads(Path(CRAFT_SOURCE).read_text())
-        if (not isinstance(source, dict) or not source.get('repository')
-                or source['repository'] != os.environ.get('GITHUB_REPOSITORY')
-                or not re.fullmatch('[0-9a-f]{40}', str(source.get('commit')))):
-            return False
-        return subprocess.run([
-            'git', 'diff', '--quiet', source['commit'], 'HEAD', '--',
-            CRAFT_DIR, f':(exclude){CRAFT_SOURCE}', *sorted(CRAFT_RECIPE),
-        ]).returncode == 0
-    except (OSError, ValueError, TypeError):
-        return False
 
 
 def push_craft(name, event):
@@ -196,9 +178,9 @@ def main():
         paths = ['unknown/full-suite']
         result = classify(paths)
         result['release'] = name == 'workflow_dispatch'
-        # Only the expensive package rebuild is planned from a push's diff.
+        # The package build costs 16-20 minutes, so a push is planned from its
+        # own diff; every other suite of a push stays complete.
         result['craft'] = push_craft(name, event)
-    result['craft_signed'] = result['code'] and not result['craft'] and craft_signed_source()
     labels = [label.get('name') for label in event.get('pull_request', {}).get('labels', [])]
     result['full'] = full_matrix(name, paths, labels)
     with open(os.environ['GITHUB_OUTPUT'], 'a') as out:

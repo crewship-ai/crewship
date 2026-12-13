@@ -30,7 +30,6 @@ jobs:
     outputs:
       sha: ${{ steps.target.outputs.sha }}
       version: ${{ steps.version.outputs.version }}
-      build: ${{ steps.candidate.outputs.build }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
@@ -40,7 +39,7 @@ jobs:
         id: target
         env:
           EVENT: ${{ github.event_name }}
-          SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}
+          SOURCE_SHA: ${{ github.event.workflow_run.head_sha || github.sha }}
           SOURCE_EVENT: ${{ github.event.workflow_run.event }}
           SOURCE_BRANCH: ${{ github.event.workflow_run.head_branch }}
           SOURCE_REPO: ${{ github.event.workflow_run.head_repository.full_name }}
@@ -49,13 +48,9 @@ jobs:
         run: |
           set -euo pipefail
           if [ "$EVENT" = workflow_run ]; then
-            [ "$SOURCE_EVENT" = push ]
-            [ "$SOURCE_BRANCH" = main ]
-            [ "$SOURCE_REPO" = "$REPO" ]
-            [ "$SOURCE_RESULT" = success ]
+            [ "$SOURCE_EVENT" = push ] && [ "$SOURCE_BRANCH" = main ] && [ "$SOURCE_REPO" = "$REPO" ] && [ "$SOURCE_RESULT" = success ]
           else
             [ "$GITHUB_REF" = refs/heads/main ]
-            SOURCE_SHA="$GITHUB_SHA"
           fi
           [[ "$SOURCE_SHA" =~ ^[0-9a-f]{40}$ ]]
           git merge-base --is-ancestor "$SOURCE_SHA" origin/main
@@ -69,45 +64,10 @@ jobs:
       - name: Resolve compatible immutable nightly version
         id: version
         run: python3 scripts/ci/nightly-version.py
-      # Verification can wait several minutes. Compare with live main after
-      # that wait and retain the publication checks for advances during builds.
-      - name: Check automatic candidate against main
-        id: candidate
-        if: github.event_name == 'workflow_run'
-        timeout-minutes: 1
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          SHA: ${{ steps.target.outputs.sha }}
-        run: |
-          set -euo pipefail
-          status=$(gh api "repos/$REPO/compare/$SHA...main?per_page=1" --jq .status)
-          case "$status" in
-            identical)
-              echo "build=true" >> "$GITHUB_OUTPUT"
-              ;;
-            ahead)
-              jq -n --arg sha "$SHA" '{sha:$sha,published:false,reason:"superseded"}' > "$RUNNER_TEMP/image-manifest.json"
-              echo "build=false" >> "$GITHUB_OUTPUT"
-              echo '::notice::Main advanced before the nightly build. Skipping this candidate.'
-              ;;
-            *)
-              echo '::error::Could not confirm candidate ancestry on main.'
-              exit 1
-              ;;
-          esac
-      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
-        if: steps.candidate.outputs.build == 'false'
-        with:
-          name: nightly-image-manifest
-          path: ${{ runner.temp }}/image-manifest.json
-          if-no-files-found: error
-          retention-days: 14
     if: github.event_name != 'workflow_run' || (github.event.workflow_run.event == 'push' && github.event.workflow_run.conclusion
       == 'success' && github.event.workflow_run.head_repository.full_name == github.repository)
   craft-packages:
     name: Verify the Word and Sheet packages
-    if: github.event_name != 'workflow_run' || needs.verified.outputs.build == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     needs:

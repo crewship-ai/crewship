@@ -20,8 +20,7 @@ permissions:
   contents: read
 
 concurrency:
-  # A newer unpublished candidate must not cancel a real release's smoke.
-  group: nightly-smoke-${{ github.event.workflow_run.id || inputs.run_id }}
+  group: nightly-smoke
   cancel-in-progress: true
 
 jobs:
@@ -55,7 +54,7 @@ jobs:
           published=$(jq -er '.published | if type == "boolean" then tostring else error("missing publication verdict") end' "$manifest")
           echo "published=$published" >> "$GITHUB_OUTPUT"
           if [ "$published" = false ]; then
-            echo '::notice::This candidate was superseded before publication. No public release to smoke.'
+            echo '::notice::This run retained superseded candidates; no public release to smoke.'
             exit 0
           fi
           sha=$(jq -er .sha "$manifest")

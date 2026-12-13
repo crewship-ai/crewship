@@ -174,16 +174,12 @@ jobs:
   changes:
     name: CI change plan
     runs-on: ubuntu-latest
-    timeout-minutes: 6
-    env:
-      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
+    timeout-minutes: 3
     outputs:
-      migration_lint: ${{ steps.migration_lint.outcome }}
       code: ${{ steps.plan.outputs.code }}
       go: ${{ steps.plan.outputs.go }}
       release: ${{ steps.plan.outputs.release }}
       craft: ${{ steps.plan.outputs.craft }}
-      craft_signed: ${{ steps.plan.outputs.craft_signed }}
       go_parity: ${{ steps.plan.outputs.go_parity }}
       frontend_parity: ${{ steps.plan.outputs.frontend_parity }}
       docs_inventory: ${{ steps.plan.outputs.docs_inventory }}
@@ -195,31 +191,6 @@ jobs:
           persist-credentials: false
       - id: plan
         run: python3 scripts/ci/plan.py
-
-      # Fail before fan-out on a changed registry, sibling Go helper or lint
-      # tool. Compare the checked-out merge result with the exact event base.
-      - name: Detect migration inputs
-        id: migration_inputs
-        if: steps.plan.outputs.go == 'true'
-        run: |
-          set -euo pipefail
-          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
-          paths=$(git diff --no-renames --name-only "$BASE_SHA" HEAD -- \
-            ':(glob)internal/database/*.go' ':(glob)internal/database/migrations/**/*.sql' scripts/lint-migrations/)
-          if [[ -n "$paths" ]]; then
-            echo "changed=true" >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
-        if: steps.migration_inputs.outputs.changed == 'true'
-        timeout-minutes: 2
-        with:
-          go-version: ${{ env.GO_VERSION }}
-          cache: false
-      - name: Preserve already shipped migrations
-        id: migration_lint
-        if: steps.migration_inputs.outputs.changed == 'true'
-        timeout-minutes: 2
-        run: go run ./scripts/lint-migrations "$BASE_SHA"
 
   # ── Sentinel: reject leaked git merge-conflict markers ──
   #
@@ -824,7 +795,7 @@ jobs:
 
   # ── CLI breadth contract ──
   cli-command-smoke:
-    needs: [merge-conflict-markers, changes, binary]
+    needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.code == 'true'
     name: CLI command breadth smoke
     runs-on: ubuntu-latest
@@ -833,11 +804,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Download the shared embedded server
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      - uses: ./.github/actions/setup-go-embed
         with:
-          name: ci-server-${{ github.sha }}
-      - run: chmod +x crewship
+          go-version: ${{ env.GO_VERSION }}
+          prime-modules: 'true'
+      - name: Build CLI from this commit
+        run: go build -o crewship ./cmd/crewship
       - name: Run C1 command breadth smoke
         run: bash scripts/cli-command-smoke.sh
       - name: Run C2 exit-code contract
@@ -1560,9 +1532,8 @@ jobs:
       # entire app — typically 60-90s wasted per push. Restore-keys fall
       # back to the most recent build with the same lockfile, which Next
       # then upgrades incrementally based on changed source files.
-      - name: Restore .next build artifacts
-        id: next-cache
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Cache .next build artifacts
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.next/cache
           key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
@@ -1700,14 +1671,6 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30
-
-      # Only main produces a baseline shared with future PRs and merge groups.
-      - name: Save .next build artifacts
-        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.next-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ${{ github.workspace }}/.next/cache
-          key: ${{ steps.next-cache.outputs.cache-primary-key }}
 
   frontend-test-types:
     needs: [merge-conflict-markers, changes]
@@ -2691,8 +2654,7 @@ jobs:
     name: Go (${{ matrix.platform }}, shard ${{ matrix.shard }})
     runs-on: ${{ matrix.runner }}
     # Keep the existing 30-minute package bound and 45-minute job cap.
-    # Only macOS splits internal/api across all three workers. The verdict
-    # checks its top-level test inventory. Linux keeps every package whole.
+    # Complete packages retain their native process and test ordering.
     timeout-minutes: 45
     strategy:
       fail-fast: false
@@ -2763,9 +2725,7 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
 
-      # Retain the guard on every other Go change, including manual runs.
       - name: Preserve already shipped migrations
-        if: needs.changes.outputs.migration_lint != 'success'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
         run: go run ./scripts/lint-migrations "$BASE_SHA"
@@ -2911,7 +2871,7 @@ jobs:
       - name: API and CLI documentation is complete
         run: go run ./scripts/docs-inventory -strict
 
-  # Build one embedded binary for the CLI and browser journeys.
+  # Build the real embedded server once for all browser journeys.
   binary:
     name: Binary Build
     runs-on: ubuntu-latest
@@ -2975,9 +2935,11 @@ jobs:
   # editor works with the real host. Both jobs run on every code change, since
   # the host, server, install and route code the gate drives is spread over
   # the tree (#5362 was a one-line host change). The packages themselves are
-  # cached by recipe. On a miss, an identical recipe can use the same signed
-  # release as Nightly. Changed controls, recipes and unknown diffs always
-  # compile locally. All paths check the catalog and run the server install.
+  # cached by the hash of the recipe inputs and rebuilt exactly as the release
+  # builds them (failing on pins other than catalog.txt) only on a cache miss
+  # or when plan.py's `craft` output says a recipe or CI control input changed
+  # or there is no diff to compare. The catalog check and the server install
+  # test run on every build, cached or not.
   craft-packages-build:
     needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.code == 'true'
@@ -2998,48 +2960,13 @@ jobs:
         uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: build/craft-components/dist
-          key: craft-packages-v1-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh', 'scripts/ci/craft-catalog-pins.sh', '.github/workflows/release.yml') }}
-      - name: Install cosign for the pinned Craft release
-        if: needs.changes.outputs.craft == 'false' && needs.changes.outputs.craft_signed == 'true' && steps.packages.outputs.cache-hit != 'true'
-        timeout-minutes: 4
-        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
-        with:
-          cosign-release: v2.6.3
-      - name: Download the immutable Craft release
-        if: needs.changes.outputs.craft == 'false' && needs.changes.outputs.craft_signed == 'true' && steps.packages.outputs.cache-hit != 'true'
-        timeout-minutes: 5
-        env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          source=tools/craft-components/nightly-source.json
-          tag="$(jq -er .tag "$source")"
-          commit="$(jq -er .commit "$source")"
-          [[ "$(jq -er .repository "$source")" == "$REPO" ]]
-          [[ "$tag" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$ ]]
-          [[ "$(gh api "repos/$REPO/commits/$tag" --jq .sha)" == "$commit" ]]
-          [[ "$(gh api "repos/$REPO/releases/tags/$tag" --jq .immutable)" == true ]]
-          gh release download "$tag" --repo "$REPO" --dir build/craft-download \
-            --pattern checksums.txt --pattern checksums.txt.sig --pattern checksums.txt.pem \
-            --pattern 'crewship-craft-*.craftpkg'
-      - name: Verify the signed Craft release against the pins
-        id: signed
-        if: needs.changes.outputs.craft == 'false' && needs.changes.outputs.craft_signed == 'true' && steps.packages.outputs.cache-hit != 'true'
-        timeout-minutes: 3
-        run: |
-          set -euo pipefail
-          python3 scripts/ci/verify-craft-source.py \
-            --source tools/craft-components/nightly-source.json \
-            --catalog tools/craft-components/catalog.txt \
-            --dir build/craft-download --out build/craft-components/dist
-          cp tools/craft-components/catalog.txt build/craft-components/dist/catalog.txt
+          key: craft-packages-v1-${{ runner.os }}-rust-1.99.1-${{ hashFiles('tools/craft-components/**', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json', 'scripts/check-craft-packages.sh') }}
       - name: Install pinned Rust and both WASM targets
-        if: needs.changes.outputs.craft != 'false' || (steps.packages.outputs.cache-hit != 'true' && steps.signed.outcome == 'skipped')
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 5
         run: timeout --kill-after=15s 4m rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
       - name: Build packages
-        if: needs.changes.outputs.craft != 'false' || (steps.packages.outputs.cache-hit != 'true' && steps.signed.outcome == 'skipped')
+        if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 150
         run: python3 scripts/build-craft-components.py --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
       - name: Check the packages against the catalog as the release does
@@ -3057,7 +2984,7 @@ jobs:
       - name: Prime the Go module cache
         timeout-minutes: 4
         run: python3 scripts/ci/prime-go-modules.py
-      - name: Install and run Craft packages through the server
+      - name: Install and run both packages through the server
         timeout-minutes: 15
         env:
           CREWSHIP_CRAFT_TEST_PACKAGES: ${{ github.workspace }}/build/craft-components/dist

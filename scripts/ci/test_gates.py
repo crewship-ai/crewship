@@ -14,21 +14,14 @@ from parity import TESTS, missing_tests
 def native_receipts(directory):
     prefix = 'github.com/crewship-ai/crewship/'
     cli = prefix + 'cmd/crewship'
-    api = prefix + 'internal/api'
-    inventory = [cli, *[f'{prefix}internal/package{i}' for i in range(90)], api]
-    names = ['TestA', 'TestB', 'TestC']
-    digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
+    inventory = [cli, *[f'{prefix}internal/package{i}' for i in range(89)]]
     receipts = []
     for platform in ('linux-arm64', 'macos-arm64'):
         for index in range(3):
-            selected = (inventory[:-1] if platform == 'macos-arm64' else inventory)[index::3]
+            selected = inventory[index::3]
             receipts.append(dict(source_sha="reviewed", run_id="123", platform=platform, index=index, count=3,
                                  inventory=inventory, selected=selected, completed=selected,
                                  cli_build=cli in selected))
-            if platform == 'macos-arm64':
-                receipts[-1]['api'] = dict(source_sha="reviewed", run_id="123", index=index, count=3,
-                                           package=api, inventory_count=3, inventory_sha256=digest,
-                                           selected=[names[index]], skipped=[], seconds=10)
     for index, receipt in enumerate(receipts):
         folder = directory / str(index)
         folder.mkdir(parents=True)
@@ -67,26 +60,6 @@ class BackupCoverageTests(unittest.TestCase):
 
 
 class NativeCoverageTests(unittest.TestCase):
-    def test_macos_api_requires_one_complete_native_inventory_for_same_run(self):
-        with tempfile.TemporaryDirectory() as tmp:
-            directory = Path(tmp)
-            receipt = native_receipts(directory)[-1]
-            api = receipt['api']
-            last = directory / '5' / 'platform-shard.json'
-            duplicate = [*receipt['selected'], api['package']]
-            for change in (
-                dict(api=None), dict(selected=duplicate, completed=duplicate),
-                *(dict(api={**api, **bad}) for bad in (
-                    dict(index=1), dict(count=2), dict(source_sha='other'), dict(run_id='other'),
-                    dict(package='other'), dict(inventory_sha256='wrong'), dict(inventory_count=4),
-                    dict(selected=['TestA']), dict(selected=['TestD']), dict(selected=[]),
-                    dict(skipped=['TestA']), dict(skipped=['TestC']), dict(seconds=0),
-                )),
-            ):
-                last.write_text(json.dumps({**receipt, **change}))
-                with self.subTest(change=change), self.assertRaises(ValueError):
-                    require_native_coverage(directory, 'reviewed', '123')
-
     def test_reject_missing_duplicate_and_unexecuted_native_packages(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
@@ -350,7 +323,6 @@ class GateTests(unittest.TestCase):
         for path in ['tools/craft-components/catalog.txt', 'tools/craft-components/patches/gridcraft-wasi.patch',
                      'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json',
                      'scripts/check-craft-packages.sh', 'scripts/ci/craft-catalog-pins.sh', '.github/workflows/ci.yml',
-                     'scripts/ci/verify-craft-source.py',
                      'scripts/ci/plan.py', 'scripts/ci/verdict.py']:
             self.assertTrue(craft_changed([path]), path)
         self.assertFalse(craft_changed(['components/button.tsx', 'docs/guide.mdx', 'internal/api/foo.go']))
@@ -395,49 +367,59 @@ class GateTests(unittest.TestCase):
                 docs = self.run_plan(root, name, wrap(c['base'], c['docs']))
                 self.assertFalse(docs['craft'] or docs['code'], name)
 
-    def test_only_independent_ci_jobs_can_change_without_rebuilding_craft(self):
+    def test_craft_uses_merge_base_for_independent_jobs_and_keeps_all_gates(self):
         with tempfile.TemporaryDirectory() as root:
             self.craft_repo(root)
             path = Path(root, '.github/workflows/ci.yml')
             path.parent.mkdir(parents=True)
-            original = ('env: {RUST: pinned}\njobs:\n' + ''.join(
-                f'  {job}: {{timeout-minutes: 10}}\n'
-                for job in ['go-lint', 'frontend', 'changes', 'binary', 'craft-packages-build',
-                            'craft-packages', 'result', 'unknown']))
 
-            def commit(text):
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+            def commit(text, parent):
                 path.write_text(text)
-                subprocess.check_call(['git', 'add', '.'], cwd=root)
-                subprocess.check_call(['git', 'commit', '-qm', 'workflow'], cwd=root)
-                return subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=root, text=True).strip()
+                git('add', '.')
+                return git('commit-tree', git('write-tree'), '-m', 'workflow', '-p', parent)
 
-            base = commit(original)
-            for job in ['go-lint', 'frontend', 'changes', 'binary', 'craft-packages-build',
-                        'craft-packages', 'result', 'unknown', 'env', 'invalid']:
-                modified = original.replace(f'{job}: {{', f'{job}: {{changed: yes, ')
-                head = commit('jobs: [' if job == 'invalid' else modified)
-                result = self.run_plan(root, 'push', {'before': base, 'after': head})
-                self.assertEqual(result['craft'], job not in {'go-lint', 'frontend'}, job)
-                self.assertTrue(result['full'] and result['code'])
+            workflow = ('jobs:\n  go-lint:\n    timeout-minutes: 10\n'
+                        '  managed-environments:\n    name: managed\n'
+                        '  playwright-pr:\n    name: browser\n'
+                        '  craft-packages:\n    name: craft\n')
+            base = commit(workflow, 'HEAD')
+            advanced = commit(workflow.replace('name: craft', 'name: updated'), base)
+            head = commit(workflow.replace('10', '20').replace('name: managed', 'name: service')
+                          .replace('name: browser', 'name: restart'), base)
+            for name, event in [
+                ('pull_request', {'pull_request': {'base': {'sha': advanced}, 'head': {'sha': head}}}),
+                ('merge_group', {'merge_group': {'base_sha': base, 'head_sha': head}}),
+                ('push', {'before': base, 'after': head}),
+            ]:
+                result = self.run_plan(root, name, event)
+                self.assertFalse(result['craft'], name)
+                self.assertTrue(result['full'] and result['code'] and result['go'], name)
+            self.assertTrue(self.run_plan(root, 'push', {'before': base, 'after': advanced})['craft'])
 
-    def test_signed_craft_source_must_match_tested_checkout(self):
-        with tempfile.TemporaryDirectory() as root:
-            c = self.craft_repo(root)
-            path = Path(root, 'tools/craft-components/nightly-source.json')
-
-            def plan(commit, repository):
-                path.write_text(json.dumps({'commit': commit, 'repository': repository}))
-                # Host-only PR, potentially merged into a base with a newer catalog.
-                return self.run_plan(root, 'pull_request', {'pull_request': {
-                    'base': {'sha': c['pins']}, 'head': {'sha': c['host']}}})['craft_signed']
-
-            from unittest.mock import patch
-            with patch.dict(os.environ, GITHUB_REPOSITORY='owner/repo'):
-                self.assertTrue(plan(c['pins'], 'owner/repo'))
-                self.assertFalse(plan(c['base'], 'owner/repo'))
-                self.assertFalse(plan(c['pins'], 'other/repo'))
-                self.assertFalse(plan('not-a-commit', 'owner/repo'))
-                self.assertFalse(self.run_plan(root, 'workflow_dispatch', {})['craft_signed'])
+    def test_uncertain_or_related_workflow_edits_force_a_craft_rebuild(self):
+        from unittest.mock import patch
+        ci = '.github/workflows/ci.yml'
+        original = b'jobs:\n  go-lint: {name: lint}\n  craft-packages-build: {name: build}\n'
+        for variant in [
+            original.replace(b'name: build', b'name: changed'),
+            b'env: {RUST: changed}\n' + original,
+            original + b'  unknown: {name: new}\n',
+            original + b'  go-lint: {name: duplicate}\n',
+            original.replace(b'{name: lint}', b'&shared {name: lint}'),
+            b'jobs: [',
+        ]:
+            with self.subTest(variant=variant), patch('plan.subprocess.check_output',
+                                                       side_effect=['base\n', original, variant]):
+                self.assertTrue(craft_changed([ci], 'base', 'head'))
+        with patch.dict('sys.modules', yaml=None):
+            self.assertTrue(craft_changed([ci], 'base', 'head'))
+        with patch('plan.subprocess.check_output', side_effect=OSError):
+            self.assertTrue(craft_changed([ci], 'base', 'head'))
+        with patch('plan.subprocess.check_output', side_effect=AssertionError):
+            self.assertTrue(craft_changed([ci, 'tools/craft-components/catalog.txt'], 'base', 'head'))
 
     def test_push_plans_craft_from_its_diff(self):
         with tempfile.TemporaryDirectory() as root:

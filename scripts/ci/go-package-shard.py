@@ -74,11 +74,11 @@ def partition(packages, count, costs, default, preload=None):
     return groups, totals
 
 
-def split_plan(packages, api_listing, count, costs, default, *, adjacent=False):
+def split_plan(packages, api_listing, count, costs, default):
     """Package partitions without internal/api, plus its top-level test slices."""
-    if packages.count(API) != 1:
-        raise ValueError("expected internal/api exactly once in go list")
-    names, slices = _api_race_shard().partition(api_listing, count, adjacent=adjacent)
+    if API not in packages:
+        raise ValueError("internal/api missing from go list; refusing to drop its tests")
+    names, slices = _api_race_shard().partition(api_listing, count)
     selected = [name for chunk in slices for name in chunk]
     if len(selected) != len(set(selected)) or sorted(selected) != sorted(names):
         raise ValueError("internal/api slices do not cover its tests exactly once")
@@ -114,23 +114,17 @@ def run(index, count, extra, split_api=False, profile=None):
     listing = subprocess.run(["go", "test", "./internal/api", "-list", "."], cwd=ROOT, text=True,
                              stdout=subprocess.PIPE, check=True).stdout
     groups, totals, names, slices = split_plan(packages, listing, count, costs, baseline["default_seconds"])
-    results = Path(os.environ.get("CI_RESULTS_DIR", ROOT / ".ci-results")).resolve()
-    code, _ = run_split(index, count, groups, totals, names, slices, extra, results)
-    return code
-
-
-def run_split(index, count, groups, totals, names, slices, extra, results, *, compact=False):
     race = _api_race_shard()
     selected = slices[index]
-    pattern = race.selection_pattern(selected, names if compact else None)
-    print(f"Go package shard {index + 1}/{count}: {len(groups[index])} of {sum(map(len, groups))} packages "
+    pattern = race.selection_pattern(selected)
+    print(f"Go package shard {index + 1}/{count}: {len(groups[index])} of {len(packages) - 1} packages "
           f"+ internal/api slice of {len(selected)} of {len(names)} top-level tests "
           f"(inventory sha256 {race.fingerprint(names)}; estimated weight {totals[index]:.0f}).", flush=True)
+    results = Path(os.environ.get("CI_RESULTS_DIR", ROOT / ".ci-results")).resolve()
     api_dir, packages_dir = results / "api", results / "packages"
     for directory in (api_dir, packages_dir):
         directory.mkdir(parents=True, exist_ok=True)
         (directory / "go-test.jsonl").unlink(missing_ok=True)
-        (directory / "timings.json").unlink(missing_ok=True)
     # internal/api is ~90% serial, so its slice runs beside the package
     # partition; its output is buffered and printed after, never interleaved.
     api_log = api_dir / "go-test.log"
@@ -146,40 +140,13 @@ def run_split(index, count, groups, totals, names, slices, extra, results, *, co
     print(f"\n===== internal/api slice {index + 1}/{count} output =====", flush=True)
     sys.stdout.write(api_log.read_text())
     sys.stdout.flush()
-    seconds = None
     if api_code == 0:
         seconds = verify_api_execution(api_dir, selected)
         print(f"internal/api slice {index + 1}/{count}: exactly the {len(selected)} selected top-level tests "
-              f"accounted for, package passed ({seconds:.1f}s).", flush=True)
+              f"executed and passed ({seconds:.1f}s).", flush=True)
     else:
         print(f"::error::internal/api slice {index + 1}/{count} failed (exit {api_code}); output above.")
-    return code or api_code, seconds
-
-
-def merge_native_timings(results):
-    """Keep the existing single native artifact, including both skip counts."""
-    reports = [json.loads((results / part / "timings.json").read_text()) for part in ("api", "packages")]
-    timings = [event for report in reports for event in report["timings"]]
-    timings.sort(key=lambda event: event["Elapsed"], reverse=True)
-    merged = {"skips": sum(report["skips"] for report in reports), "timings": timings}
-    (results / "timings.json").write_text(json.dumps(merged, indent=2) + "\n")
-
-
-def native_api_skips(directory, selected):
-    """Verify all parents started and expose optional t.Skip results separately."""
-    ran, skipped = [], []
-    with (directory / "go-test.jsonl").open() as stream:
-        for event in map(json.loads, stream):
-            name = event.get("Test")
-            if event.get("Package") != API or not name or "/" in name:
-                continue
-            if event["Action"] == "run":
-                ran.append(name)
-            elif event["Action"] == "skip":
-                skipped.append(name)
-    if sorted(ran) != sorted(selected) or len(skipped) >= len(selected):
-        raise ValueError("macOS API start events differ from the selected parents or all parents skipped")
-    return skipped
+    return code or api_code
 
 
 def run_platform(platform, index, count):
@@ -196,47 +163,20 @@ def run_platform(platform, index, count):
     results.mkdir(exist_ok=True)
     receipt = results / "platform-shard.json"
     receipt.unlink(missing_ok=True)
-    (results / "timings.json").unlink(missing_ok=True)
     baseline = json.loads((ROOT / "scripts/ci/go-platform-costs.json").read_text())
     inventory = subprocess.check_output(["go", "list", "./..."], cwd=ROOT, text=True).split()
-    costs = baseline["platforms"][platform]
-    if goos == "darwin":
-        # A third of the API inventory exceeds the literal argument limit.
-        # Adjacent slices allow small prefixes checked against the native list.
-        listing_started = time.monotonic()
-        listing = subprocess.check_output(["go", "test", "./internal/api", "-list", "."], cwd=ROOT, text=True)
-        listing_seconds = time.monotonic() - listing_started
-        groups, totals, names, slices = split_plan(inventory, listing, count, costs, baseline["default_seconds"],
-                                                  adjacent=True)
-    else:
-        groups, _ = partition(inventory, count, costs, baseline["default_seconds"])
+    groups, _ = partition(inventory, count, baseline["platforms"][platform], baseline["default_seconds"])
     selected = groups[index]
     cli_build = PREFIX + "cmd/crewship" in selected
     started = time.monotonic()
     if cli_build:
         subprocess.run(["go", "build", "./cmd/crewship"], cwd=ROOT, check=True)
     built = time.monotonic()
-    identity = {"source_sha": source_sha, "run_id": os.environ["GITHUB_RUN_ID"], "index": index, "count": count}
-    extra = ["-count=1", "-timeout", "30m"]
-    packages_dir = results
-    evidence = {}
-    if goos == "darwin":
-        packages_dir = results / "packages"
-        code, seconds = run_split(index, count, groups, totals, names, slices, extra, results, compact=True)
-        merge_native_timings(results)
-        if code:
-            return code
-        skipped = native_api_skips(results / "api", slices[index])
-        evidence["api"] = {**identity, "package": API, "inventory_count": len(names),
-                           "inventory_sha256": _api_race_shard().fingerprint(names),
-                           "selected": slices[index], "skipped": skipped, "seconds": seconds,
-                           "list_seconds": round(listing_seconds, 3)}
-    else:
-        subprocess.run(["bash", "scripts/ci/go-test.sh", *selected, *extra],
-                       cwd=ROOT, env=dict(os.environ, CI_RESULTS_DIR=str(results)), check=True)
+    subprocess.run(["bash", "scripts/ci/go-test.sh", *selected, "-count=1", "-timeout", "30m"],
+                   cwd=ROOT, env=dict(os.environ, CI_RESULTS_DIR=str(results)), check=True)
     finished = time.monotonic()
     completed = []
-    with (packages_dir / "go-test.jsonl").open() as stream:
+    with (results / "go-test.jsonl").open() as stream:
         for line in stream:
             event = json.loads(line)
             if event.get("Action") in {"pass", "skip"} and "Test" not in event:
@@ -244,7 +184,8 @@ def run_platform(platform, index, count):
     if sorted(completed) != sorted(selected):
         raise ValueError(f"{platform} shard {index}: Go events do not cover its assignment exactly once")
     receipt.write_text(json.dumps({
-        **identity, **evidence, "platform": platform, "inventory": sorted(inventory),
+        "source_sha": source_sha, "run_id": os.environ["GITHUB_RUN_ID"],
+        "platform": platform, "index": index, "count": count, "inventory": sorted(inventory),
         "selected": selected, "completed": completed, "cli_build": cli_build,
         "build_seconds": round(built - started, 3), "test_step_seconds": round(finished - built, 3),
     }, indent=2) + "\n")
