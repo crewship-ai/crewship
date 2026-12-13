@@ -433,7 +433,9 @@ func TestGatewayV1_ClaudePolicySkipsBlockedUpstream(t *testing.T) {
 // always keeps.
 func TestGatewayV1_GeminiFirstPartyServersUseAlias(t *testing.T) {
 	for _, on := range []bool{false, true} {
-		body := gwFile(t, gwWrite(t, writeMCPGemini, gwRequest("GEMINI_CLI", on)), ".gemini/settings.json")
+		req := gwRequest("GEMINI_CLI", on)
+		req.MemoryEnabled = true
+		body := gwFile(t, gwWrite(t, writeMCPGemini, req), ".gemini/settings.json")
 		mem := gwEntry(t, gwJSON(t, body), "mcpServers", MemoryMCPServerName)
 		want := gwWantAuth
 		if on {

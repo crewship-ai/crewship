@@ -188,9 +188,11 @@ type AgentRunRequest struct {
 	// too, and sets it through that check. Every other (non-Bedrock)
 	// SkipSidecar worker, and a run with the sidecar switched off, never sets
 	// it and keeps the live probe, because its run confirmed nothing.
-	sidecarHealthy  bool
-	ApprovalMode    string // "none" | "async" | "sync" — drives Harbor Master gate in RunAgent
-	SkipConvHistory bool   // When true, skip injecting conversation history (used by assignment sub-agents)
+	sidecarHealthy bool
+	// A healthy shared sidecar can have been started by an agent with memory off.
+	sidecarMemoryUnavailable bool
+	ApprovalMode             string // "none" | "async" | "sync" — drives Harbor Master gate in RunAgent
+	SkipConvHistory          bool   // When true, skip injecting conversation history (used by assignment sub-agents)
 	// SuppressSessionStream opts this run OUT of the automatic publication of
 	// its events on `session:{ChatID}` (see session_stream.go). Two callers set
 	// it, both because the frames are already accounted for: the WebSocket send

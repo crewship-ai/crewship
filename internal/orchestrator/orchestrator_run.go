@@ -1746,6 +1746,14 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 			promptBuf.WriteString("\n\n")
 			promptBuf.WriteString(memoryCtx)
 		}
+		// A disabled run must not be nudged to write memory. Like the
+		// cost block, the nudge belongs in the volatile user turn.
+		if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" {
+			if volatile.Len() > 0 {
+				volatile.WriteString("\n")
+			}
+			volatile.WriteString(nudge)
+		}
 	}
 
 	// The workspace preference controls conversation, independently of product copy.
@@ -1755,16 +1763,6 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 
 	req.SystemPrompt = promptBuf.String()
 
-	// Agent-curated nudge + cost awareness — two small blocks that only fire
-	// when there's something to say (journal-entry backlog / recorded spend).
-	// Both change on essentially every run, so they join the volatile session
-	// context (user turn) rather than the cached system prefix.
-	if nudge := o.buildNudgeBlock(ctx, *req); nudge != "" {
-		if volatile.Len() > 0 {
-			volatile.WriteString("\n")
-		}
-		volatile.WriteString(nudge)
-	}
 	if cost := o.buildCostAwarenessBlock(ctx, *req); cost != "" {
 		if volatile.Len() > 0 {
 			volatile.WriteString("\n")
@@ -1880,6 +1878,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		}
 		req.sidecarActive = true
 		req.sidecarHealthy = true
+		req.sidecarMemoryUnavailable = health.memoryUnavailable()
 		env := BuildEnvVarsSidecar(*req, keeperEnabled)
 		key := internaltoken.DeriveLLMRouteKey(ipcToken, req.WorkspaceID, req.CrewID)
 		env = bindLLMRouteToken(env, internaltoken.DeriveLLMRunRouteToken(key, req.AgentID, req.RunID), health.ConfigFingerprint)
@@ -2093,7 +2092,8 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 			onStale: func(runningHash string) {
 				o.emitStaleSidecarSignal(ctx, *req, runningHash)
 			},
-			onReuse: func() {
+			onReuse: func(health *sidecarHealth) {
+				req.sidecarMemoryUnavailable = health.memoryUnavailable()
 				// The reused sidecar serves THIS agent's memory tier via the
 				// per-agent MCP path (CRE-137) — make sure the tier's dirs
 				// exist with the shared 1001:1002 perms even though
@@ -2368,7 +2368,7 @@ func (o *Orchestrator) preparePreflightDirs(ctx context.Context, req AgentRunReq
 	if mcpAdapter.SupportsMCP() {
 		o.reportMCPLaunchDiagnostics(ctx, req)
 		o.reportStdioMCPCredentialFindings(ctx, req)
-		if err := mcpAdapter.WriteMCPConfig(req.sidecarContext(ctx), batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
+		if err := mcpAdapter.WriteMCPConfig(ctx, batch, req.ContainerID, req, workDir, o.loggerForRun(req)); err != nil {
 			if hasMCP {
 				o.failRun(ctx, req, runID, "error")
 				return nil, "", fmt.Errorf("inject MCP config (%s): %w", req.CLIAdapter, err)
