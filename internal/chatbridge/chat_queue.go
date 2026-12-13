@@ -495,10 +495,7 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 		return false, asQueueActionError(err)
 	}
 	b.broadcastQueue(chatID)
-	if b.runInFlight(chatID) {
-		return false, nil
-	}
-	item, ok, err := b.queue.ClaimNext(ctx, chatID)
+	item, ok, _, err := b.claimWhileIdle(ctx, chatID)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -603,7 +600,7 @@ func (b *Bridge) drainQueueFor(chatID, agentID string) {
 		}
 		return
 	}
-	item, ok, err := b.queue.ClaimNext(ctx, chatID)
+	item, ok, _, err := b.claimWhileIdle(ctx, chatID)
 	if err != nil {
 		b.logger.Warn("cannot claim the next queued message", "chat_id", chatID, "error", err)
 		return
@@ -612,6 +609,24 @@ func (b *Bridge) drainQueueFor(chatID, agentID string) {
 		return
 	}
 	b.runQueuedItem(item)
+}
+
+// claimWhileIdle claims the chat's next queued item while it holds the
+// chat's run slot, and busy reports that a run of the chat holds it. A
+// check of the slot before the claim is not enough: a turn can take the
+// slot in between, save its own item (which lets ClaimNext pass the next
+// one) and fail. Its pause then misses the item claimed here, which is
+// starting and no longer queued, and that item would run behind the
+// failure. Holding the slot during the claim means a claim sees either no
+// turn of the chat or one that has settled its queue (a failed turn pauses
+// it before it frees the slot).
+func (b *Bridge) claimWhileIdle(ctx context.Context, chatID string) (item chatqueue.Item, ok, busy bool, err error) {
+	if !b.tryMarkRunStart(chatID) {
+		return chatqueue.Item{}, false, true, nil
+	}
+	defer b.markRunEnd(chatID)
+	item, ok, err = b.queue.ClaimNext(ctx, chatID)
+	return item, ok, false, err
 }
 
 // runQueuedItem runs one claimed item as its author and settles the row

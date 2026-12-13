@@ -165,7 +165,9 @@ func TestAgentMailbox_ManyChatsInterleavedReleasesKeepAcceptanceOrder(t *testing
 		}()
 	}
 	lock.End("agent-1")
-	waitFor(t, "every message to run", func() bool {
+	// 16 turns one after the other: in the merge queue's race shard they
+	// took about 250 ms each, so 5 seconds was not enough.
+	waitForWithin(t, 30*time.Second, "every message to run", func() bool {
 		return len(savedOrder(conv, chats...)) >= len(want) && queuesEmpty(store, chats...) && settled(b, chats...)
 	})
 	cancel()
@@ -301,5 +303,38 @@ func TestAgentMailbox_DirectSendDuringHandOffDoesNotOvertake(t *testing.T) {
 	})
 	if got := savedOrder(conv, chats...); fmt.Sprint(got) != fmt.Sprint([]string{"waited", "direct"}) {
 		t.Fatalf("messages ran in order %v, want the waiting chat first", got)
+	}
+}
+
+// A drain does not claim a chat's next message while a turn of the chat
+// holds its run slot. The turn may already have saved its own item, which
+// lets the next one be claimed, and then fail: its pause sets only queued
+// items to paused, so a message claimed meanwhile would run behind the
+// failure (merge queue, TestAgentMailbox_ConcurrentWakesKeepChatFIFO).
+func TestAgentMailbox_NoClaimWhileTheChatsTurnRuns(t *testing.T) {
+	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	if _, err := store.Enqueue(ctx, "chat-m1", "user-1", "next", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !b.tryMarkRunStart("chat-m1") {
+		t.Fatal("could not start the chat's turn")
+	}
+	if _, ok, busy, err := b.claimWhileIdle(ctx, "chat-m1"); ok || !busy || err != nil {
+		t.Fatalf("claim during the turn: ok=%v busy=%v err=%v, want busy and nothing claimed", ok, busy, err)
+	}
+	b.drainQueue("chat-m1")
+	// The turn fails: its pause reaches the message, which never started.
+	b.pauseQueue("chat-m1")
+	b.markRunEnd("chat-m1")
+	items, _ := store.List(ctx, "chat-m1")
+	if len(items) != 1 || items[0].State != chatqueue.StatePaused {
+		t.Fatalf("after the failed turn: %+v, want the message paused", items)
+	}
+	if _, ok, busy, _ := b.claimWhileIdle(ctx, "chat-m1"); ok || busy {
+		t.Fatalf("claim after the failed turn: ok=%v busy=%v, want nothing claimed from a paused chat", ok, busy)
+	}
+	if b.runInFlight("chat-m1") {
+		t.Fatal("the claim left the chat's run slot held")
 	}
 }

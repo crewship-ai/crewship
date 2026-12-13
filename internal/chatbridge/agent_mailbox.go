@@ -216,7 +216,12 @@ func (b *Bridge) claimMailboxItem(agentID string, skip map[string]bool) (chatque
 		if !b.ledgerAdmitsChat(ctx, agentID, chatID) {
 			continue
 		}
-		item, ok, err := b.queue.ClaimNext(ctx, chatID)
+		// The slot is checked again with the claim (claimWhileIdle): a
+		// turn that took it since does not let an item start behind it.
+		item, ok, busy, err := b.claimWhileIdle(ctx, chatID)
+		if busy {
+			break
+		}
 		if err != nil {
 			b.logger.Warn("cannot claim a waiting chat message", "chat_id", chatID, "error", err)
 			continue
