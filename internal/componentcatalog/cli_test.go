@@ -39,19 +39,57 @@ func TestValidVersion(t *testing.T) {
 
 func TestCLIAccepts_Range(t *testing.T) {
 	codex, _ := Effective().CLIFor("CODEX_CLI")
-	for v, ok := range map[string]bool{"0.174.0": true, "0.174.9": true, "0.173.9": false, "0.175.0": false, "1.0.0": false} {
+	for v, ok := range map[string]bool{"0.159.0": true, "0.174.0": true, "0.177.4": true, "0.999.9": true, "0.158.9": false, "1.0.0": false} {
 		if err := codex.Accepts(v); (err == nil) != ok {
 			t.Errorf("codex %s: %v, want ok=%v", v, err, ok)
 		}
 	}
 	cursor, _ := Effective().CLIFor("CURSOR_CLI")
-	for v, ok := range map[string]bool{"2026.11.13-0123abc": true, "2026.11.14-eacade1": false, "2026.11.12-eacade1": false} {
+	for v, ok := range map[string]bool{"2026.11.13-0123abc": true, "2030.01.01-eacade1": true, "2026.11.12-eacade1": false} {
 		if err := cursor.Accepts(v); (err == nil) != ok {
 			t.Errorf("cursor %s: %v, want ok=%v", v, err, ok)
 		}
 	}
-	if err := codex.Accepts("0.180.0"); err == nil || !strings.Contains(err.Error(), ">=0.174.0 <0.175.0") {
+	if err := codex.Accepts("1.0.0"); err == nil || !strings.Contains(err.Error(), ">=0.159.0 <1.0.0") {
 		t.Errorf("the refusal must name the supported range: %v", err)
+	}
+}
+
+// The bounds are hard technical limits, not a tested matrix: every CLI update
+// selected by #5871 must fall inside them, or the catalog would block the
+// updates it exists to deliver.
+func TestBaselineBounds_AcceptTheNextSelectedUpdates(t *testing.T) {
+	for adapter, version := range map[string]string{
+		"CLAUDE_CODE":   "2.1.346",
+		"CODEX_CLI":     "0.177.4",
+		"GEMINI_CLI":    "0.73.0",
+		"OPENCODE":      "2.5.1",
+		"CURSOR_CLI":    "2026.12.10-bbb5732",
+		"FACTORY_DROID": "1.33.0",
+	} {
+		cli, ok := Effective().CLIFor(adapter)
+		if !ok {
+			t.Fatalf("%s missing", adapter)
+		}
+		if err := cli.Accepts(version); err != nil {
+			t.Errorf("%s %s refused: %v", adapter, version, err)
+		}
+	}
+}
+
+// Inside the bounds, only the baseline's own selection counts as tested until
+// conformance evidence names a version for this release line.
+func TestCLITested(t *testing.T) {
+	codex, _ := Effective().CLIFor("CODEX_CLI")
+	if !codex.Tested("1.0", codex.Version) {
+		t.Error("the baseline selection is tested by definition")
+	}
+	if codex.Tested("1.0", "0.177.4") {
+		t.Error("a version without evidence counted as tested")
+	}
+	codex.Conformance = []Conformance{{ReleaseLine: "1.0", Version: "0.177.4"}}
+	if !codex.Tested("1.0", "0.177.4") || codex.Tested("1.1", "0.177.4") {
+		t.Error("evidence applies to its own release line only")
 	}
 }
 
@@ -59,14 +97,15 @@ func TestValidateCLIs(t *testing.T) {
 	base := CLI{Adapter: "CODEX_CLI", Version: "0.174.0", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.174.0", Below: "0.175.0"}}
 	mutate := func(f func(*CLI)) []CLI { c := base; f(&c); return []CLI{c} }
 	for name, clis := range map[string][]CLI{
-		"duplicate":        {base, base},
-		"lowercase key":    mutate(func(c *CLI) { c.Adapter = "codex_cli" }),
-		"empty range":      mutate(func(c *CLI) { c.Compatible.Below = "0.174.0" }),
-		"inverted range":   mutate(func(c *CLI) { c.Compatible = Range{Min: "0.175.0", Below: "0.174.0"} }),
-		"outside range":    mutate(func(c *CLI) { c.Version = "0.175.0" }),
-		"invalid bound":    mutate(func(c *CLI) { c.Compatible.Below = "next" }),
-		"unknown scheme":   mutate(func(c *CLI) { c.Scheme = "npm" }),
-		"selector version": mutate(func(c *CLI) { c.Version = "latest" }),
+		"duplicate":         {base, base},
+		"lowercase key":     mutate(func(c *CLI) { c.Adapter = "codex_cli" }),
+		"empty range":       mutate(func(c *CLI) { c.Compatible.Below = "0.174.0" }),
+		"inverted range":    mutate(func(c *CLI) { c.Compatible = Range{Min: "0.175.0", Below: "0.174.0"} }),
+		"outside range":     mutate(func(c *CLI) { c.Version = "0.175.0" }),
+		"invalid bound":     mutate(func(c *CLI) { c.Compatible.Below = "next" }),
+		"semver no ceiling": mutate(func(c *CLI) { c.Compatible.Below = "" }),
+		"unknown scheme":    mutate(func(c *CLI) { c.Scheme = "npm" }),
+		"selector version":  mutate(func(c *CLI) { c.Version = "latest" }),
 	} {
 		if err := validateCLIs(clis); err == nil {
 			t.Errorf("%s: accepted", name)

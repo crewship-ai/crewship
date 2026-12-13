@@ -21,12 +21,26 @@ const (
 	SchemeCursorBuild VersionScheme = "cursor-build"
 )
 
-// Range is the compatibility range compiled into this binary for one adapter:
-// the CLI versions its parser and flags were tested with. Min is inclusive,
-// Below exclusive. A catalog version outside it is ignored by this binary.
+// Range holds the hard technical bounds compiled into this binary for one
+// adapter. Min is the oldest release whose flags and output the adapter
+// needs, documented next to each baseline entry. Below is the exclusive
+// ceiling: the next major, or for a 0.x CLI an explicit ceiling set only when
+// a breaking change is known. An empty Below means no known ceiling and is
+// allowed only for dated build ids, which have no major. The bounds do not
+// say a version works: inside them, compatibility is proven by conformance
+// evidence (see CLI.Conformance), not by a narrow range.
 type Range struct {
 	Min   string `json:"min"`
-	Below string `json:"below"`
+	Below string `json:"below,omitempty"`
+}
+
+// Conformance is signed evidence that a CLI version passed the conformance
+// suite of one Crewship release line. Phase 3 reads it from the catalog
+// document; the compiled baseline carries none, and its own selected
+// version needs none.
+type Conformance struct {
+	ReleaseLine string `json:"release_line"`
+	Version     string `json:"version"`
 }
 
 // CLI is the catalog entry of one agent CLI. The install recipe (binary, mise
@@ -43,23 +57,48 @@ type CLI struct {
 	Managed bool `json:"managed"`
 	// Scheme is the version syntax the adapter's installer accepts.
 	Scheme VersionScheme `json:"scheme"`
-	// Compatible is the tested range of this binary.
+	// Compatible holds the hard technical bounds of this binary.
 	Compatible Range `json:"compatible"`
+	// Conformance lists the versions inside the bounds with conformance
+	// evidence. A version without it is not offered for automatic update and
+	// is shown as untested with this Crewship.
+	Conformance []Conformance `json:"conformance,omitempty"`
 }
 
-// baselineCLIs is the compiled baseline, in adapter order. Each range starts
-// at the release this binary was tested with and stops before the next minor
-// release (for Cursor, the next build day). Widening a range needs
-// conformance evidence for the wider set, which a catalog cannot supply.
+// Tested reports whether version is the baseline's own selection or has
+// conformance evidence for this binary's release line.
+func (c CLI) Tested(releaseLine, version string) bool {
+	if version == c.Version {
+		return true
+	}
+	for _, e := range c.Conformance {
+		if e.ReleaseLine == releaseLine && e.Version == version {
+			return true
+		}
+	}
+	return false
+}
+
+// baselineCLIs is the compiled baseline, in adapter order. Each minimum is
+// the oldest release the adapter is documented to work with; the evidence is
+// named on each line. A wider range never makes a version usable on its own:
+// that takes conformance evidence.
 var baselineCLIs = []CLI{
-	{Adapter: "CLAUDE_CODE", Version: "2.1.337", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "2.1.337", Below: "2.2.0"}},
-	{Adapter: "CODEX_CLI", Version: "0.174.0", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.174.0", Below: "0.175.0"}},
-	{Adapter: "GEMINI_CLI", Version: "0.72.1", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.72.1", Below: "0.73.0"}},
-	{Adapter: "OPENCODE", Version: "2.4.5", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "2.4.5", Below: "2.5.0"}},
-	{Adapter: "CURSOR_CLI", Version: "2026.11.13-eacade1", Managed: true, Scheme: SchemeCursorBuild, Compatible: Range{Min: "2026.11.13", Below: "2026.11.14"}},
+	// --setting-sources and the measured tool surface: adapter_claude.go, 2.1.226.
+	{Adapter: "CLAUDE_CODE", Version: "2.1.337", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "2.1.226", Below: "3.0.0"}},
+	// The default model gpt-6.1-terra needs 0.159.0 (config/models.json);
+	// exec --json --skip-git-repo-check since 0.153.2 (adapter_codex.go).
+	{Adapter: "CODEX_CLI", Version: "0.174.0", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.159.0", Below: "1.0.0"}},
+	// -p --output-format stream-json: adapter_gemini.go, 0.68.0.
+	{Adapter: "GEMINI_CLI", Version: "0.72.1", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.68.0", Below: "1.0.0"}},
+	// run --standalone --format json: adapter_opencode.go, 2.3.0.
+	{Adapter: "OPENCODE", Version: "2.4.5", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "2.3.0", Below: "3.0.0"}},
+	// -p --force --stream-partial-output: the first build Crewship pinned.
+	// Dated builds have no major, so there is no ceiling until a break is known.
+	{Adapter: "CURSOR_CLI", Version: "2026.11.13-eacade1", Managed: true, Scheme: SchemeCursorBuild, Compatible: Range{Min: "2026.11.13"}},
 	// Factory's installer always fetches its current release; the version
 	// only records what this build was tested with.
-	{Adapter: "FACTORY_DROID", Version: "1.12.1", Managed: false, Scheme: SchemeSemver, Compatible: Range{Min: "1.12.1", Below: "1.13.0"}},
+	{Adapter: "FACTORY_DROID", Version: "1.12.1", Managed: false, Scheme: SchemeSemver, Compatible: Range{Min: "1.12.1", Below: "2.0.0"}},
 }
 
 var (
@@ -151,14 +190,41 @@ func (c CLI) Accepts(version string) error {
 	if err != nil {
 		return fmt.Errorf("%s: range minimum: %w", c.Adapter, err)
 	}
+	if compareKeys(v, lo) < 0 {
+		return fmt.Errorf("%s %s is outside the range this Crewship supports (%s)", c.Adapter, version, c.Compatible)
+	}
+	if c.Compatible.Below == "" {
+		return nil
+	}
 	hi, err := versionKey(c.Scheme, c.Compatible.Below)
 	if err != nil {
 		return fmt.Errorf("%s: range bound: %w", c.Adapter, err)
 	}
-	if compareKeys(v, lo) < 0 || compareKeys(v, hi) >= 0 {
-		return fmt.Errorf("%s %s is outside the range this Crewship supports (>=%s <%s)", c.Adapter, version, c.Compatible.Min, c.Compatible.Below)
+	if compareKeys(v, hi) >= 0 {
+		return fmt.Errorf("%s %s is outside the range this Crewship supports (%s)", c.Adapter, version, c.Compatible)
 	}
 	return nil
+}
+
+// String renders the bounds as ">=MIN <BELOW", or ">=MIN" without a ceiling.
+func (r Range) String() string {
+	if r.Below == "" {
+		return ">=" + r.Min
+	}
+	return ">=" + r.Min + " <" + r.Below
+}
+
+// exceedsCeiling reports whether version is at or above the range's ceiling.
+func (c CLI) exceedsCeiling(version string) bool {
+	if c.Compatible.Below == "" {
+		return false
+	}
+	v, err := versionKey(c.Scheme, version)
+	if err != nil {
+		return false
+	}
+	hi, err := versionKey(c.Scheme, c.Compatible.Below)
+	return err == nil && compareKeys(v, hi) >= 0
 }
 
 // validateCLIs checks the baseline: known schemes, one entry per adapter,
@@ -177,12 +243,18 @@ func validateCLIs(clis []CLI) error {
 		if err != nil {
 			return fmt.Errorf("%s: range minimum: %w", c.Adapter, err)
 		}
-		hi, err := versionKey(c.Scheme, c.Compatible.Below)
-		if err != nil {
-			return fmt.Errorf("%s: range bound: %w", c.Adapter, err)
-		}
-		if compareKeys(lo, hi) >= 0 {
-			return fmt.Errorf("%s: empty compatibility range", c.Adapter)
+		if c.Compatible.Below == "" {
+			if c.Scheme != SchemeCursorBuild {
+				return fmt.Errorf("%s: a %s range needs a ceiling", c.Adapter, c.Scheme)
+			}
+		} else {
+			hi, err := versionKey(c.Scheme, c.Compatible.Below)
+			if err != nil {
+				return fmt.Errorf("%s: range bound: %w", c.Adapter, err)
+			}
+			if compareKeys(lo, hi) >= 0 {
+				return fmt.Errorf("%s: empty compatibility range", c.Adapter)
+			}
 		}
 		if err := c.Accepts(c.Version); err != nil {
 			return err

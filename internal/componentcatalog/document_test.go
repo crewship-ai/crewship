@@ -16,7 +16,7 @@ func validDocument() map[string]any {
 		"baseline":       Effective().Version,
 		"issued_at":      "2026-12-13T12:00:00Z",
 		"expires_at":     "2027-01-12T12:00:00Z",
-		"agent_clis":     []any{map[string]any{"adapter": "CODEX_CLI", "version": "0.174.3"}},
+		"agent_clis":     []any{map[string]any{"adapter": "CODEX_CLI", "version": "0.177.4"}},
 		"models": map[string]any{
 			"providers": map[string]any{"openai": map[string]any{
 				"add": []any{map[string]any{"id": "gpt-6.3-astra", "label": "GPT-6.3 Astra", "category": "frontier",
@@ -26,7 +26,7 @@ func validDocument() map[string]any {
 			}},
 			"adapters": map[string]any{"CODEX_CLI": map[string]any{
 				"add":             []any{"gpt-6.3-astra"},
-				"min_cli_version": map[string]any{"gpt-6.3-astra": "0.174.2"},
+				"min_cli_version": map[string]any{"gpt-6.3-astra": "0.177.0"},
 			}},
 			"prices": map[string]any{"openai/gpt-6.3-astra": map[string]any{
 				"unit": "usd_per_million_tokens", "input": 8, "output": 40, "cache_read": 0.4, "cache_write": 10,
@@ -51,7 +51,7 @@ func TestParseDocument_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if d.Serial != 42 || d.Baseline != Effective().Version || d.AgentCLIs[0].Version != "0.174.3" ||
+	if d.Serial != 42 || d.Baseline != Effective().Version || d.AgentCLIs[0].Version != "0.177.4" ||
 		d.Models.Prices["openai/gpt-6.3-astra"].Tiers[0].AboveContextTokens != 272000 ||
 		d.Craft[0].EngineABI != 3 || !d.IssuedAt.Equal(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)) {
 		t.Fatalf("decoded %+v", d)
@@ -69,15 +69,15 @@ func TestParseDocument_RefusesMalformedInput(t *testing.T) {
 		"trailing object":   good + `{}`,
 		"trailing garbage":  good + ` x`,
 		"duplicate top":     strings.Replace(good, `"serial":42`, `"serial":42,"serial":43`, 1),
-		"duplicate nested":  strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","version":"0.174.4"`, 1),
+		"duplicate nested":  strings.Replace(good, `"version":"0.177.4"`, `"version":"0.177.4","version":"0.174.4"`, 1),
 		"unknown top":       strings.Replace(good, `"serial":42`, `"serial":42,"install":"curl x|sh"`, 1),
-		"unknown nested":    strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","url":"https://evil"`, 1),
+		"unknown nested":    strings.Replace(good, `"version":"0.177.4"`, `"version":"0.177.4","url":"https://evil"`, 1),
 		"oversize":          good[:len(good)-1] + `,"pad":"` + strings.Repeat("x", MaxDocumentBytes) + `"}`,
 		"other case top":    strings.Replace(good, `"serial":42`, `"Serial":42`, 1),
 		"both cases top":    strings.Replace(good, `"serial":42`, `"serial":42,"Serial":43`, 1),
-		"other case nested": strings.Replace(good, `"version":"0.174.3"`, `"Version":"0.174.3"`, 1),
-		"both cases nested": strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","VERSION":"0.174.4"`, 1),
-		"object for string": strings.Replace(good, `"version":"0.174.3"`, `"version":{"a":1}`, 1),
+		"other case nested": strings.Replace(good, `"version":"0.177.4"`, `"Version":"0.177.4"`, 1),
+		"both cases nested": strings.Replace(good, `"version":"0.177.4"`, `"version":"0.177.4","VERSION":"0.174.4"`, 1),
+		"object for string": strings.Replace(good, `"version":"0.177.4"`, `"version":{"a":1}`, 1),
 		"array for object":  strings.Replace(good, `"agent_clis":[{`, `"agent_clis":[[{`, 1),
 		"long map key":      strings.Replace(good, `"openai":{`, `"`+strings.Repeat("o", maxKeyLen+1)+`":{`, 1),
 	} {
@@ -212,13 +212,13 @@ func TestDocumentCheckTime(t *testing.T) {
 
 func TestDocumentCompatibility_ReportsWhatThisBinaryIgnores(t *testing.T) {
 	doc := validDocument()
-	doc["agent_clis"] = []any{map[string]any{"adapter": "CODEX_CLI", "version": "0.180.0"}}
+	doc["agent_clis"] = []any{map[string]any{"adapter": "CODEX_CLI", "version": "1.0.0"}}
 	models := doc["models"].(map[string]any)
 	openai := models["providers"].(map[string]any)["openai"].(map[string]any)
 	openai["roles"] = map[string]any{"cheap": "gpt-9-ghost"}
 	openai["default"] = "gpt-9-ghost"
 	codex := models["adapters"].(map[string]any)["CODEX_CLI"].(map[string]any)
-	codex["min_cli_version"] = map[string]any{"gpt-6.3-astra": "0.177.0"}
+	codex["min_cli_version"] = map[string]any{"gpt-6.3-astra": "1.2.0"}
 	codex["default"] = "gpt-9-ghost"
 	codex["min_cli_version"].(map[string]any)["gpt-6.3-astar"] = "0.174.0" // typo: not offered
 	doc["agent_clis"] = append(doc["agent_clis"].([]any), map[string]any{"adapter": "FACTORY_DROID", "version": "1.12.2"})

@@ -656,9 +656,7 @@ func (d *Document) Compatibility(c *Catalog) []Ignored {
 				out = append(out, Ignored{Entry: "models.adapters." + adapter + ".min_cli_version." + id, Reason: "model " + id + " is not offered by " + adapter})
 				continue
 			}
-			lo, _ := versionKey(cli.Scheme, min)
-			hi, _ := versionKey(cli.Scheme, cli.Compatible.Below)
-			if compareKeys(lo, hi) >= 0 {
+			if cli.exceedsCeiling(min) {
 				out = append(out, Ignored{Entry: "models.adapters." + adapter + ".min_cli_version." + id, Reason: "needs " + adapter + " " + min + ", above the range this Crewship supports"})
 			}
 		}

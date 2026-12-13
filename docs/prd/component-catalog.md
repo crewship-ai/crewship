@@ -53,7 +53,18 @@ All consumers (provisioning, the model picker and `/api/v1/models`, Keeper house
 
 ### 5.2 Compatibility ranges (compiled into the binary)
 
-Each adapter declares the CLI range its parser and flags were tested with, for example `CODEX_CLI: >=0.170.0 <0.180.0`. A catalog entry outside the range is ignored for that binary and reported in the admin view ("needs Crewship ≥ x"). Craft entries carry the mooring protocol and engine ABI they need; the binary accepts only what it implements. The ranges are the contract that keeps "no upgrade needed" honest.
+Each adapter declares **hard technical bounds**, not a tested range (decided after the second review, below): the oldest CLI version whose flags and output the adapter needs, and the next major as the ceiling. A 0.x CLI gets an explicit ceiling only when a breaking change is known; dated Cursor builds have no ceiling. A catalog entry outside the bounds is ignored for that binary and reported in the admin view ("needs Crewship ≥ x"). Inside the bounds, a version is offered for automatic update only with conformance evidence for this binary's release line. Phase 1 compiles these bounds, each minimum documented from the adapter:
+
+| Adapter | Bounds | Evidence for the minimum |
+|---|---|---|
+| `CLAUDE_CODE` | `>=2.1.226 <3.0.0` | `--setting-sources` and the tool surface measured on 2.1.226 (`adapter_claude.go`) |
+| `CODEX_CLI` | `>=0.159.0 <1.0.0` | the default model `gpt-6.1-terra` needs 0.159.0 (`config/models.json`) |
+| `GEMINI_CLI` | `>=0.68.0 <1.0.0` | headless `-p --output-format stream-json` verified on 0.68.0 (`adapter_gemini.go`) |
+| `OPENCODE` | `>=2.3.0 <3.0.0` | `run --standalone --format json` verified on 2.3.0 (`adapter_opencode.go`); nothing documents 2.0–2.2 |
+| `CURSOR_CLI` | `>=2026.11.13` | the first build Crewship pinned; dated builds have no major |
+| `FACTORY_DROID` | `>=1.12.1 <2.0.0`, unmanaged | the release tested with; its installer is not pinned |
+
+Craft entries carry the mooring protocol and engine ABI they need; the binary accepts only what it implements. The ranges are the contract that keeps "no upgrade needed" honest.
 
 ### 5.3 Catalog document
 
@@ -196,3 +207,29 @@ All nine findings are accepted. They change the design as follows; where this se
 | 2 | UI and CLI read the runtime model catalog instead of the static import; generation-bound pricing | none visible |
 | 3 | TUF client and repository layout, Sigstore bundles, offline import, history/selection store, admin view and CLI, policy `off`/`notify`, publishing workflow with conformance for two release lines | administrators can apply catalogs |
 | 4 | Managed CLI digests and observed-version gate; Craft by digest with retained engines; live Codex models; policy `auto` | CLI and Craft updates without upgrade |
+
+## Decisions after the second review (coordinator, 13 December 2026, external review)
+
+The external review gave the project a green light and found one blocking defect in the phase 1 implementation. Accepted:
+
+1. **Compatibility is proven by tests, not by narrow ranges.** #5872 compiled ranges ending at the next minor (`CODEX_CLI >=0.174.0 <0.175.0`). Of the five managed updates in #5871, only Claude Code would have passed: the catalog would have blocked the very problem it exists to solve. New model:
+   - The binary keeps only **hard technical bounds**: the oldest version whose flags and output the adapter needs, and the next major (or, for 0.x CLIs, an explicit ceiling set only when a breaking change is known). Example: `CODEX_CLI >=0.159.0 <1.0.0`, `OPENCODE >=2.0.0 <3.0.0` (OpenCode 1.x needs an upgrade), `CLAUDE_CODE >=2.1.226 <3.0.0`.
+   - Inside the bounds, a version is usable only with **signed compatibility evidence**: conformance results published with the catalog for each pair (Crewship release line × CLI version). No evidence for this binary's line: not offered for automatic update, shown as "untested with this Crewship".
+   - Acceptance test: every update in #5871 must be accepted by the phase 1 bounds.
+2. **One catalog, independently approved components.** Models with prices, each CLI and each Craft application are applied and rolled back separately; the admin view approves per component.
+3. **Artifact digests from the first CLI update**, not only in phase 4. No own mirror yet.
+4. **TUF for network distribution, Sigstore for provenance**, with genuinely separate authorities (different signing identities and storage for TUF roles and for the Sigstore workflow).
+5. **Default `notify`.** Later, automatic addition of models allowed when it changes no existing price, role or default.
+6. **Live model listing combined with the catalog:** the customer sees what their account actually offers; Crewship knows prices and limits from the catalog.
+
+### Phases after the second review
+
+| Phase | Content |
+|---|---|
+| 1 | Finish the refactor (#5872) with technical bounds as above |
+| 2A | Models from the server, account availability, consistent billing |
+| 2B | Signed offline import of models and prices |
+| 3 | Network distribution (TUF), administration, updates |
+| 4 | Verified CLIs one by one, Craft |
+
+**Proof inside phase 2:** demonstrate a real Codex update without a Crewship upgrade (offline signed import with artifact digest and conformance evidence) before investing in phase 3. That is the evidence that the whole investment solves the original problem.

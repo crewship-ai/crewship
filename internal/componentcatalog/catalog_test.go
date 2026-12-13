@@ -92,7 +92,7 @@ func TestBuildBaseline_RefusesAnInvalidBaseline(t *testing.T) {
 		t.Errorf("missing default: %v", err)
 	}
 	clis := append([]CLI(nil), baselineCLIs...)
-	clis[0].Version = "2.2.0"
+	clis[0].Version = "3.0.0"
 	if _, err := buildBaseline(config.ModelsJSON, clis, ""); err == nil {
 		t.Error("a baseline version outside its own range was accepted")
 	}
