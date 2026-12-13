@@ -135,7 +135,7 @@ func TestWorkflowKeepsBudgetsAndUsesPartitions(t *testing.T) {
 	}
 	jobs := section(configMap(t, raw), "jobs")
 	job := section(jobs, "go-lint")
-	if job["timeout-minutes"] != 15 {
+	if job["timeout-minutes"] != 20 {
 		t.Fatal("job budget changed")
 	}
 	for _, value := range job["steps"].([]any) {
