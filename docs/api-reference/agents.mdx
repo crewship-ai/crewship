@@ -210,7 +210,7 @@ GET /api/v1/models?provider={PROVIDER}&workspace_id={workspaceId}
 GET /api/v1/models/catalog
 ```
 
-**Auth:** Any authenticated user (`authed`, no workspace context; the catalog is instance-wide) (`internal/api/router_crews.go`).
+**Auth:** Any authenticated workspace member (`authed` + workspace context, like List Models; the catalog itself is the same for every workspace) (`internal/api/router_crews.go`).
 
 The runtime model catalog the server validated, with its version: every curated provider with its models, roles and default, and the model contract of every CLI adapter. It holds no credential-specific availability; [List Models](#list-models) answers what a workspace's credential can reach. The CLI equivalent is `crewship model catalog`.
 
@@ -237,7 +237,9 @@ The runtime model catalog the server validated, with its version: every curated 
 | Status | Condition |
 |---|---|
 | `200` | Catalog returned. |
+| `400` | No workspace could be resolved for the request. |
 | `401` | Not authenticated. |
+| `403` | Not a member of the resolved workspace. |
 
 ---
 

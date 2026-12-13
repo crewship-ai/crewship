@@ -48,10 +48,10 @@ Examples:
 		}
 		var doc struct {
 			Providers map[string]struct {
-				Default  string            `json:"default"`
-				LiveOnly bool              `json:"live_only"`
-				Models   []json.RawMessage `json:"models"`
-			} `json:"providers"`
+				Default  string            `json:"default" yaml:"default"`
+				LiveOnly bool              `json:"live_only" yaml:"live_only"`
+				Models   []json.RawMessage `json:"models" yaml:"models"`
+			} `json:"providers" yaml:"providers"`
 		}
 		raw, _ := json.Marshal(result.Catalog)
 		_ = json.Unmarshal(raw, &doc)
