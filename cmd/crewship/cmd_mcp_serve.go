@@ -126,23 +126,28 @@ func (s *cliMCP) validateWriteTags() error {
 // of a server catalog, not only the served operations: a hidden or newer
 // static route can still capture a concrete path. The
 // router is built once per document; cliMCP values are copied, so the cache
-// lives outside the struct. Building it registers every route, which is slow
-// enough under load to matter, so it must never run inside a call's timeout.
+// lives outside the struct. Building it must never run inside a call's
+// timeout (see buildAPIOperationRoutes).
 func (s *cliMCP) operationRoutes() (*http.ServeMux, error) {
 	build, _ := mcpOperationRoutes.LoadOrStore(s.doc, sync.OnceValues(func() (*http.ServeMux, error) {
 		ops, err := s.doc.operations("", "")
 		if err != nil {
 			return nil, err
 		}
-		return buildMCPOperationRoutes(ops, s.doc.serverRoutes...), nil
+		return buildAPIOperationRoutes(ops, s.doc.serverRoutes...), nil
 	}))
 	return build.(func() (*http.ServeMux, error))()
 }
 
-var (
-	mcpOperationRoutes      sync.Map // *apiDocument -> func() (*http.ServeMux, error)
-	buildMCPOperationRoutes = apiOperationRoutes
-)
+var mcpOperationRoutes sync.Map // *apiDocument -> func() (*http.ServeMux, error)
+
+// warmRoutes builds both route tables a call may need: this document's and
+// the embedded catalog behind apiRequestRequiresYes. A catalog error is left
+// to the call itself, which treats it as a mutation.
+func (s *cliMCP) warmRoutes() (*http.ServeMux, error) {
+	_, _ = requestCatalog()
+	return s.operationRoutes()
+}
 
 func (s *cliMCP) operation(id string) (apiOperation, error) {
 	for _, op := range s.operations {
@@ -178,8 +183,8 @@ func (s *cliMCP) search(in mcpSearchInput) (any, error) {
 }
 
 func (s *cliMCP) request(ctx context.Context, in mcpRequestInput) (any, error) {
-	// Build the route table before the call's clock starts.
-	routes, err := s.operationRoutes()
+	// Build the route tables before the call's clock starts.
+	routes, err := s.warmRoutes()
 	if err != nil {
 		return nil, err
 	}
@@ -444,8 +449,8 @@ restart to change the target or fetch a newer catalog.`, RunE: func(cmd *cobra.C
 		if err := s.validateWriteTags(); err != nil {
 			return err
 		}
-		// Warm the route table so the first tool call does not pay for it.
-		if _, err := s.operationRoutes(); err != nil {
+		// Warm the route tables so the first tool call does not pay for them.
+		if _, err := s.warmRoutes(); err != nil {
 			return err
 		}
 		server, err := s.server()

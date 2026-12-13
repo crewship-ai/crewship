@@ -90,6 +90,11 @@ type apiRequestCatalog struct {
 	reads  map[string]bool
 }
 
+// buildAPIOperationRoutes builds a route table. Registering every route is
+// slow enough under load to matter, so callers with a deadline must build
+// before their clock starts; tests swap it to prove that.
+var buildAPIOperationRoutes = apiOperationRoutes
+
 var requestCatalog = sync.OnceValues(func() (*apiRequestCatalog, error) {
 	doc, err := loadAPIDocument()
 	if err != nil {
@@ -99,7 +104,7 @@ var requestCatalog = sync.OnceValues(func() (*apiRequestCatalog, error) {
 	if err != nil {
 		return nil, err
 	}
-	c := &apiRequestCatalog{byID: make(map[string]apiOperation, len(ops)), routes: apiOperationRoutes(ops), reads: make(map[string]bool)}
+	c := &apiRequestCatalog{byID: make(map[string]apiOperation, len(ops)), routes: buildAPIOperationRoutes(ops), reads: make(map[string]bool)}
 	for _, op := range ops {
 		c.byID[op.ID] = op
 		if !op.RequiresYes && !strings.Contains(op.Path, "{") {
@@ -382,7 +387,7 @@ func executeAPIRequest(cmd *cobra.Command, args []string, baseClient *cli.Client
 		}
 		return emit(plan)
 	}
-	if apiRequestRequiresYes(method, strings.SplitN(path, "?", 2)[0]) && !yes {
+	if !yes && apiRequestRequiresYes(method, strings.SplitN(path, "?", 2)[0]) {
 		return apiValidation("mutating requests require --yes; inspect with --dry-run first")
 	}
 	if !anonymous {

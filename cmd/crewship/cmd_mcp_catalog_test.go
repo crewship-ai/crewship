@@ -234,16 +234,17 @@ func TestMCPServerCatalogNewerStaticRouteBlocksPathParameter(t *testing.T) {
 }
 
 // A slow route-table build (many routes, a loaded runner, -race) must not eat
-// into the timeout of the first tool call.
+// into the timeout of the first tool call. Run alone, the process is fresh, so
+// the embedded catalog's table is built here too.
 func TestMCPRouteBuildDoesNotCountAgainstCallTimeout(t *testing.T) {
 	s, calls := testCLIMCP(t, func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{}`))
 	})
 	s.timeout = 200 * time.Millisecond
-	build := buildMCPOperationRoutes
-	t.Cleanup(func() { buildMCPOperationRoutes = build })
-	buildMCPOperationRoutes = func(ops []apiOperation, extra ...string) *http.ServeMux {
+	build := buildAPIOperationRoutes
+	t.Cleanup(func() { buildAPIOperationRoutes = build })
+	buildAPIOperationRoutes = func(ops []apiOperation, extra ...string) *http.ServeMux {
 		time.Sleep(2 * s.timeout)
 		return build(ops, extra...)
 	}
