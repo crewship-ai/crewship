@@ -1,6 +1,11 @@
 package database
 
-import "testing"
+import (
+	"context"
+	"io"
+	"log/slog"
+	"testing"
+)
 
 // The removal ledger ends when the person joins again by any path, forgets an
 // erased user, and outlives a removing user without naming them.
@@ -66,5 +71,29 @@ func TestWorkspaceMemberRemovalsMigrationRunsTwice(t *testing.T) {
 	}
 	if err := db.QueryRow(`SELECT count(*) FROM sqlite_master WHERE name LIKE 'workspace_member_removal%' OR name = 'idx_workspace_member_removals_user'`).Scan(&n); err != nil || n != 4 {
 		t.Fatalf("schema objects after the second run = %d (err %v), want table, index and two triggers", n, err)
+	}
+}
+
+// A development database that recorded this migration as 20261211000117 must
+// still start: the real Migrate accepts the superseded version, takes the
+// migration again under its new number, and keeps the recorded removals.
+func TestWorkspaceMemberRemovalsOldNumberMigratesForward(t *testing.T) {
+	ctx := context.Background()
+	db := openMigratedTestSQL(t)
+	mustExec(t, db, `DELETE FROM _migrations WHERE version = 20261213064500`)
+	mustExec(t, db, `INSERT INTO _migrations(version, name) VALUES(20261211000117, 'workspace_member_removals')`)
+	mustExec(t, db, `INSERT INTO workspace_member_removals(workspace_id,user_id,removed_at,removed_by) VALUES('ws','u','2026-12-01T00:00:00.000000000Z',NULL)`)
+	if err := Migrate(ctx, db, slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
+		t.Fatalf("Migrate with the old number in the ledger: %v", err)
+	}
+	var rows, applied int
+	if err := db.QueryRow(`SELECT count(*) FROM workspace_member_removals`).Scan(&rows); err != nil || rows != 1 {
+		t.Fatalf("removals after migrate = %d (err %v), want 1", rows, err)
+	}
+	if err := db.QueryRow(`SELECT count(*) FROM _migrations WHERE version IN (20261211000117, 20261213064500)`).Scan(&applied); err != nil || applied != 2 {
+		t.Fatalf("ledger rows for old and new number = %d (err %v), want 2", applied, err)
+	}
+	if gap := CompareBundleSchema([]int{20261211000117}, KnownMigrationVersions()); len(gap.Unknown) != 0 {
+		t.Fatalf("a bundle carrying the old number reads as from a newer build: %+v", gap)
 	}
 }

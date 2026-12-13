@@ -65,11 +65,15 @@ func appliedMigrationVersions(ctx context.Context, db *sql.DB) (versions []int, 
 //   - 20261027100940 / 20261027101000: the preview pilot of artifact project
 //     comments and run consents, adopted by 20261027175100 and 20261027175101
 //     (see their headers and TestArtifactProjectMigrationsAdoptOriginalPilot…).
+//   - 20261211000117: workspace_member_removals under the number it had before
+//     #5846 renumbered it past main's newest migration. Only development
+//     databases ran it; 20261213064500 is IF NOT EXISTS and adopts that schema.
 //
 // Add an entry only together with the migration that adopts the version.
 var supersededMigrationVersions = map[int]string{
 	20261027100940: "artifact_project_comments",
 	20261027101000: "artifact_project_run_consents",
+	20261211000117: "workspace_member_removals",
 }
 
 // knownMigrationVersionSet is every version in this binary's registry,

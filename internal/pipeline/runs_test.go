@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
@@ -403,6 +404,26 @@ func TestRunStore_RecoverInterruptedBefore_SparesRunsOfThisLifetime(t *testing.T
 		}
 		if r.Status != status {
 			t.Errorf("%s: status=%q want %q", id, r.Status, status)
+		}
+	}
+	// The stamped times are tsformat, never datetime('now','subsec')'s space
+	// form, which readers drop (EndedAt) or sort before same-day runs.
+	for _, id := range []string{"old_running", "old_queued"} {
+		var ended, updated string
+		if err := db.QueryRowContext(ctx, `SELECT ended_at, updated_at FROM pipeline_runs WHERE id = ?`, id).Scan(&ended, &updated); err != nil {
+			t.Fatal(err)
+		}
+		for name, v := range map[string]string{"ended_at": ended, "updated_at": updated} {
+			if strings.Contains(v, " ") || !strings.HasSuffix(v, "Z") || !strings.Contains(v, "T") {
+				t.Errorf("%s: %s = %q, want tsformat", id, name, v)
+			}
+		}
+		r, err := store.Get(ctx, id)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if r.EndedAt == nil || r.EndedAt.IsZero() {
+			t.Errorf("%s: EndedAt lost on read (stored %q)", id, ended)
 		}
 	}
 	// A second pass finds nothing left from the previous lifetime.

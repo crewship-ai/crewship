@@ -1034,15 +1034,16 @@ func (s *RunStore) RecoverInterruptedBefore(ctx context.Context, cutoff time.Tim
 		return 0, fmt.Errorf("pipeline_runs: recover scan: %w", err)
 	}
 	n := 0
+	now := formatRFC3339(time.Now())
 	for _, id := range candidates {
 		res, err := s.db.ExecContext(ctx, `
 UPDATE pipeline_runs
 SET status = 'interrupted',
-    ended_at = COALESCE(ended_at, datetime('now','subsec')),
+    ended_at = COALESCE(ended_at, ?),
     error_message = COALESCE(NULLIF(error_message, ''), 'process restarted with run in flight'),
     outcome = COALESCE(outcome, ?),
-    updated_at = datetime('now','subsec')
-WHERE id = ? AND status IN ('queued','running')`, orchestrator.OutcomeFailed, id)
+    updated_at = ?
+WHERE id = ? AND status IN ('queued','running')`, now, orchestrator.OutcomeFailed, now, id)
 		if err != nil {
 			return n, fmt.Errorf("pipeline_runs: recover: %w", err)
 		}
