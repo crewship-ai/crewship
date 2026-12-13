@@ -1,0 +1,1 @@
+- **The full demo could miss CAD and FigCraft samples and fail verification when PDF was unavailable.** The full seed now enables supported file editors, adds their examples and reports unavailable editors as prerequisites.

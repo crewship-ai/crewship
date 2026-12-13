@@ -10,6 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
 func (v *datasetVerifier) board() {
@@ -118,6 +119,15 @@ func (v *datasetVerifier) showcase() {
 			continue
 		}
 		enabled, ok := status[c.Application+"_native"].(bool)
+		if craftapps.IsFileApp(c.Application) {
+			// Older servers omit craft_files. Only offered editors have a sample.
+			raw, offered := vfObject(status, "craft_files")[c.Application]
+			if !offered || raw == false {
+				v.row(key, "PREREQ")
+				continue
+			}
+			enabled, ok = raw.(bool)
+		}
 		if !ok {
 			v.row(key, "FAILED")
 			continue

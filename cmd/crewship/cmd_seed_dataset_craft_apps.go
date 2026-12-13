@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
 const datasetCraftAppsPath = "/api/v1/admin/instance/artifacts/applications"
@@ -41,12 +42,12 @@ func datasetCraftApps(c *cli.Client) (map[string]datasetCraftApp, error) {
 	return apps, nil
 }
 
-// seedDatasetCraftApps turns on Sheet and Word for the instance as the
+// seedDatasetCraftApps turns on the showcase editors for the instance as the
 // instance owner, so the showcase workbooks and documents can be created on a
 // freshly installed development server. Turning an application on downloads
 // its verified component; the step waits until it is ready. Repeated seeds
-// find both ready and change nothing. Sheet is required for the full dataset;
-// Word stays a prerequisite when this release cannot run it.
+// find ready editors and change nothing. Sheet is required for the full dataset;
+// Word and file editors depend on the packages offered by the release.
 //
 // A build without a download address (a development candidate) installs the
 // component from packagesDir instead, when it holds
@@ -56,7 +57,7 @@ func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.D
 	c := instance.WithContext(ctx)
 	var results []datasetStepResult
 	var failure error
-	for _, app := range []string{"gridcraft", "wordcraft"} {
+	for _, app := range []string{craftapps.Sheet, craftapps.Word, craftapps.CAD, craftapps.Fig, craftapps.PDF} {
 		r := datasetStepResult{Step: "craft-app." + app, Status: "EXISTING"}
 		apps, err := datasetCraftApps(c)
 		if err != nil {
@@ -67,7 +68,7 @@ func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.D
 		}
 		current, ok := apps[app]
 		switch {
-		case !ok:
+		case !ok || (craftapps.IsFileApp(app) && current.Component.Reason == string(craftapps.ReasonComponentMissing)):
 			r.Status, r.Detail = "PREREQ", "application not offered by this release"
 		case current.State == "ready":
 		case current.Locked && current.Desired != "enabled":

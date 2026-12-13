@@ -535,6 +535,9 @@ func TestSeedShowcase_Phase(t *testing.T) {
 				if !knobs.fileApps {
 					// Without craft_files the PDF, CAD and FigCraft files are skipped as unavailable.
 					want.stats.Unavailable += showcaseFileCrafts()
+					if knobs.statusCode == 0 || knobs.statusCode == http.StatusOK {
+						want.stats.UnavailableFiles = showcaseFileCrafts()
+					}
 				}
 				runShowcaseOnce(t, s, srv.URL, want)
 			}

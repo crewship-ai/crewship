@@ -783,3 +783,31 @@ func TestVerifyInboxProducerPrerequisites(t *testing.T) {
 		})
 	}
 }
+
+func TestSeedVerifyDatasetFileAvailability(t *testing.T) {
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v1/documents/status":
+			fmt.Fprint(w, `{"enabled":false,"craft_files":{"cadcraft":true,"figcraft":true,"pdfcraft":false}}`)
+		case "/api/v1/pages/pudorys-bytu":
+			fmt.Fprint(w, `{"id":"drawing","native_craft_application":"cadcraft"}`)
+		case "/api/v1/pages/formular-smlouvy":
+			t.Error("looked up an unavailable PDF")
+			http.NotFound(w, r)
+		default:
+			http.NotFound(w, r)
+		}
+	}))
+	defer api.Close()
+	v := datasetVerifier{reader: cli.NewClient(api.URL, "", covWorkspaceIDCli1)}
+	v.showcase()
+	got := map[string]string{}
+	for _, r := range v.rows {
+		got[r.area] = r.status
+	}
+	for slug, want := range map[string]string{"pudorys-bytu": "OK", "navrh-aplikace": "MISSING", "formular-smlouvy": "PREREQ"} {
+		if status := got["showcase."+slug]; status != want {
+			t.Errorf("%s = %s, want %s", slug, status, want)
+		}
+	}
+}
