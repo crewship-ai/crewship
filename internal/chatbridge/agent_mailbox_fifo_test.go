@@ -165,7 +165,9 @@ func TestAgentMailbox_ManyChatsInterleavedReleasesKeepAcceptanceOrder(t *testing
 		}()
 	}
 	lock.End("agent-1")
-	waitFor(t, "every message to run", func() bool {
+	// 16 turns one after the other: in the merge queue's race shard they
+	// took about 250 ms each, so 5 seconds was not enough.
+	waitForWithin(t, 30*time.Second, "every message to run", func() bool {
 		return len(savedOrder(conv, chats...)) >= len(want) && queuesEmpty(store, chats...) && settled(b, chats...)
 	})
 	cancel()
@@ -302,4 +304,113 @@ func TestAgentMailbox_DirectSendDuringHandOffDoesNotOvertake(t *testing.T) {
 	if got := savedOrder(conv, chats...); fmt.Sprint(got) != fmt.Sprint([]string{"waited", "direct"}) {
 		t.Fatalf("messages ran in order %v, want the waiting chat first", got)
 	}
+}
+
+// blockClaim makes the bridge's next claim stop after it claimed, while it
+// still holds the chat's run slot, until the returned release is called. reached is closed once
+// the claim waits there.
+func blockClaim(t *testing.T, b *Bridge) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	hit, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	b.claimHook = func(string) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(hit)
+			<-gate
+		}
+	}
+	var releaseOnce sync.Once
+	release = func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return hit, release
+}
+
+// A turn of the chat cannot start while a drain claims the chat's next
+// message. With a check of the slot before the claim, a turn could start in
+// between, save its own message (which lets the next one be claimed) and
+// fail: its pause sets only queued messages to paused, so the message
+// claimed meanwhile ran behind the failure (merge queue,
+// TestAgentMailbox_ConcurrentWakesKeepChatFIFO).
+func TestAgentMailbox_NoTurnStartsWhileAClaimRuns(t *testing.T) {
+	b, store, _, _, _ := queueBridge(t, queueChatInfo())
+	ctx := context.Background()
+	if _, err := store.Enqueue(ctx, "chat-m1", "user-1", "next", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	reached, release := blockClaim(t, b)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, _, busy, err := b.claimWhileIdle(ctx, "chat-m1"); busy || err != nil {
+			t.Errorf("claim of an idle chat: busy=%v err=%v", busy, err)
+		}
+	}()
+	<-reached
+	if b.tryMarkRunStart("chat-m1") {
+		t.Fatal("a turn of the chat started while a claim was in progress")
+	}
+	release()
+	<-done
+	if b.runInFlight("chat-m1") {
+		t.Fatal("the claim left the chat's run slot held")
+	}
+	// A claim while a turn holds the slot takes nothing.
+	if _, err := store.Enqueue(ctx, "chat-m2", "user-1", "other", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !b.tryMarkRunStart("chat-m2") {
+		t.Fatal("could not start the chat's turn")
+	}
+	defer b.markRunEnd("chat-m2")
+	if _, ok, busy, err := b.claimWhileIdle(ctx, "chat-m2"); ok || !busy || err != nil {
+		t.Fatalf("claim during the turn: ok=%v busy=%v err=%v, want busy and nothing claimed", ok, busy, err)
+	}
+}
+
+// A message queued while a drain holds the chat's slot for a claim that
+// finds nothing still runs: the send saw the chat busy and left the drain
+// to the slot's holder, and the claim drains again once it frees the slot.
+func TestAgentMailbox_MessageQueuedDuringAnEmptyClaimRuns(t *testing.T) {
+	ctr := &overlapContainer{recordingContainer: successContainer()}
+	b, store, _, conv := surfaceBridge(t, queueChatInfo(), ctr)
+	reached, release := blockClaim(t, b)
+	go b.drainQueue(queueChat)
+	<-reached
+	queueSend(t, b, "user-1", queueChat, "during the claim")
+	release()
+	waitFor(t, "the message queued during the claim to run", func() bool {
+		return chatUserTurns(conv, queueChat, "during the claim") == 1 && queuesEmpty(store, queueChat) && settled(b, queueChat)
+	})
+}
+
+// A claimed message that meets its chat's slot held by another drain's
+// empty claim goes back to queued and still runs: its send saw the chat
+// busy, and the claim drains the chat once it frees the slot.
+func TestAgentMailbox_MessageReleasedDuringAnEmptyClaimRuns(t *testing.T) {
+	ctr := &overlapContainer{recordingContainer: successContainer()}
+	b, store, _, conv := surfaceBridge(t, queueChatInfo(), ctr)
+	ctx := context.Background()
+	if !b.tryMarkRunStart(queueChat) {
+		t.Fatal("could not hold the chat")
+	}
+	queueSend(t, b, "user-1", queueChat, "released")
+	b.markRunEnd(queueChat)
+	item, ok, err := store.ClaimNext(ctx, queueChat)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	reached, release := blockClaim(t, b)
+	go b.drainQueue(queueChat)
+	<-reached
+	go b.runQueuedItem(item)
+	waitFor(t, "the claimed message to go back to queued", func() bool {
+		it, err := store.Get(ctx, queueChat, item.ID)
+		return err == nil && it.State == chatqueue.StateQueued
+	})
+	release()
+	waitFor(t, "the released message to run", func() bool {
+		return chatUserTurns(conv, queueChat, "released") == 1 && queuesEmpty(store, queueChat) && settled(b, queueChat)
+	})
 }

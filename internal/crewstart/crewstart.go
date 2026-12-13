@@ -79,6 +79,9 @@ var ErrNoContainerProvider = errors.New("container provider not configured")
 // declared database is usable for what it was about to do. Chat says no.
 var ErrSidecarStart = errors.New("start crew sidecar services")
 
+// ErrRuntimeGate wraps a start the runtime gate (SetRuntimeGate) refused.
+var ErrRuntimeGate = errors.New("crew runtime not cleared to run")
+
 // Completer fills in the parts of a crew's runtime contract the caller did not
 // resolve itself. Implemented by internal/api.CrewConfigCompleter (reads the
 // crews row: provisioned image, declared services, resource limits, mounts) and
@@ -139,6 +142,26 @@ func SetRuntimeReadyHook(f RuntimeReadyFunc) {
 		return
 	}
 	runtimeReady.Store(&f)
+}
+
+// RuntimeGateFunc runs when the crew's runtime is up, before the ready hook and
+// before the caller prepares or executes anything in it. Unlike the ready
+// hook it can refuse the start: a non-nil error releases the runtime and the
+// start fails, so nothing executes in a container the gate did not clear.
+type RuntimeGateFunc func(ctx context.Context, crewID, containerID string) error
+
+var runtimeGate atomic.Pointer[RuntimeGateFunc]
+
+// SetRuntimeGate registers the one process-wide gate every start path runs.
+// It removes what was withdrawn from the crew while its container was not
+// running (credential files on persistent storage, internal/api
+// CrewCredentialRemovalGate). nil unregisters it.
+func SetRuntimeGate(f RuntimeGateFunc) {
+	if f == nil {
+		runtimeGate.Store(nil)
+		return
+	}
+	runtimeGate.Store(&f)
 }
 
 // Starter is one component's handle on the crew-start contract. Construct it
@@ -251,6 +274,12 @@ func (s *Starter) StartUse(ctx context.Context, cfg provider.CrewConfig, notify 
 	use, err := s.acquireRuntimeUse(ctx, cfg)
 	if err != nil {
 		return use, cfg, err
+	}
+	if gate := runtimeGate.Load(); gate != nil && cfg.ID != "" && use.ContainerID() != "" {
+		if err := (*gate)(ctx, cfg.ID, use.ContainerID()); err != nil {
+			use.Release()
+			return nil, cfg, fmt.Errorf("%w for crew %s: %w", ErrRuntimeGate, cfg.Slug, err)
+		}
 	}
 	if hook := runtimeReady.Load(); hook != nil && cfg.ID != "" && use.ContainerID() != "" {
 		(*hook)(ctx, cfg.ID, use.ContainerID())

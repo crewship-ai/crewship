@@ -126,7 +126,15 @@ func queueBridge(t *testing.T, info *ChatInfo) (*Bridge, *chatqueue.Store, *queu
 
 func waitFor(t *testing.T, what string, cond func() bool) {
 	t.Helper()
-	deadline := time.Now().Add(5 * time.Second)
+	waitForWithin(t, 5*time.Second, what, cond)
+}
+
+// waitForWithin is waitFor with its own deadline, for tests that run many
+// agent turns one after the other: under -race on a slow runner each turn
+// takes a few hundred milliseconds.
+func waitForWithin(t *testing.T, limit time.Duration, what string, cond func() bool) {
+	t.Helper()
+	deadline := time.Now().Add(limit)
 	for time.Now().Before(deadline) {
 		if cond() {
 			return

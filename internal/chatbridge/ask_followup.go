@@ -120,9 +120,7 @@ func (b *Bridge) SweepAskFollowups(ctx context.Context) int {
 		}
 		queued++
 		b.broadcastQueue(f.ChatID)
-		if !b.runInFlight(f.ChatID) {
-			go b.drainQueue(f.ChatID)
-		}
+		b.drainUnlessBusy(f.ChatID)
 	}
 	return queued
 }

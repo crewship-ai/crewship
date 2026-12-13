@@ -97,6 +97,10 @@ var unregisteredSpawnSites = map[string]string{
 	"credential_reconcile.go:removeCredentialFiles": "bounded fan-out, one exec per container, joined by the " +
 		"function's own wg.Wait(); no goroutine outlives the call. Each is limited by credRemoveTimeout, and " +
 		"TestRemoveCredentialFiles_HangingContainerDoesNotBlockTheRest covers one that hangs.",
+	"credential_reconcile.go:runCredentialRemovals": "bounded fan-out (at most 8 at once), one recorded removal " +
+		"per crew, joined by the function's own wg.Wait() before it returns its report; no goroutine outlives " +
+		"the call. Every exec inside runs under the caller's deadline, and " +
+		"TestCredentialDelete_RemovalHeldPastItsDeadlineIsRetried covers a removal that runs past it.",
 }
 
 // TestBackgroundWork_EverySpawnSiteIsAccountedFor walks this package's
