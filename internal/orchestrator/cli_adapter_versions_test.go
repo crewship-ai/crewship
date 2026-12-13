@@ -42,7 +42,7 @@ func TestAdapterArgvMatchesUpstreamRef(t *testing.T) {
 			// flags together mean the allowlist above silently means nothing —
 			// see adapter_claude.go and #1932 for the measurements.
 			mustNotHave:      []string{"--bare"},
-			pinnedNpmVersion: "@anthropic-ai/claude-code@2.1.325",
+			pinnedNpmVersion: "@anthropic-ai/claude-code@2.1.346",
 		},
 		{
 			adapter: "CODEX_CLI",
@@ -53,7 +53,7 @@ func TestAdapterArgvMatchesUpstreamRef(t *testing.T) {
 			// without it, and an agent workdir is not a repo (#2428).
 			mustHave:         []string{"exec", "--json", "--sandbox", "--skip-git-repo-check"},
 			mustNotHave:      []string{"--quiet"},
-			pinnedNpmVersion: "@openai/codex@0.169.0",
+			pinnedNpmVersion: "@openai/codex@0.177.4",
 		},
 		{
 			adapter:  "GEMINI_CLI",
@@ -62,7 +62,7 @@ func TestAdapterArgvMatchesUpstreamRef(t *testing.T) {
 			// --system-instruction is not in the public headless reference;
 			// adapter folds the system prompt into the prompt body instead.
 			mustNotHave:      []string{"--system-instruction"},
-			pinnedNpmVersion: "@google/gemini-cli@0.68.0",
+			pinnedNpmVersion: "@google/gemini-cli@0.73.0",
 		},
 		{
 			adapter: "OPENCODE",
@@ -70,7 +70,7 @@ func TestAdapterArgvMatchesUpstreamRef(t *testing.T) {
 			// Flag is --format, NOT --output-format — historical confusion.
 			mustHave:         []string{"run", "--standalone", "--format", "json"},
 			mustNotHave:      []string{"--output-format"},
-			pinnedNpmVersion: "@opencode/cli@2.3.0",
+			pinnedNpmVersion: "@opencode/cli@2.5.1",
 		},
 		{
 			adapter: "CURSOR_CLI",

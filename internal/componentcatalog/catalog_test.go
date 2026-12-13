@@ -14,8 +14,8 @@ import (
 func TestEffective_BaselineMatchesTheCompiledSelections(t *testing.T) {
 	c := Effective()
 	want := map[string]string{
-		"CLAUDE_CODE": "2.1.337", "CODEX_CLI": "0.174.0", "GEMINI_CLI": "0.72.1",
-		"OPENCODE": "2.4.5", "CURSOR_CLI": "2026.11.13-eacade1", "FACTORY_DROID": "1.12.1",
+		"CLAUDE_CODE": "2.1.346", "CODEX_CLI": "0.177.4", "GEMINI_CLI": "0.73.0",
+		"OPENCODE": "2.5.1", "CURSOR_CLI": "2026.12.10-bbb5732", "FACTORY_DROID": "1.33.0",
 	}
 	if len(c.CLIs) != len(want) {
 		t.Fatalf("CLIs = %d, want %d", len(c.CLIs), len(want))
@@ -55,7 +55,7 @@ func TestEffective_VersionFollowsEveryPart(t *testing.T) {
 		t.Fatal("the version is not deterministic")
 	}
 	clis := append([]CLI(nil), baselineCLIs...)
-	clis[1].Version = "0.174.1"
+	clis[1].Version = "0.177.5"
 	otherCLI, err := buildBaseline(config.ModelsJSON, clis, "")
 	if err != nil {
 		t.Fatal(err)

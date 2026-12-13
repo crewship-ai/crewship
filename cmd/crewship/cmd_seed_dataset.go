@@ -405,7 +405,7 @@ func datasetShowcaseOutcome(stats showcaseStats, err error) (bool, error) {
 	if err != nil {
 		return false, err
 	}
-	unavailable := stats.Unavailable - stats.ClosedWord - stats.ClosedGrid - stats.DocsDisabled
+	unavailable := stats.Unavailable - stats.ClosedWord - stats.ClosedGrid - stats.UnavailableFiles - stats.DocsDisabled
 	if stats.Incomplete != 0 || unavailable != 0 {
 		return false, fmt.Errorf("required showcase objects: %d incomplete, %d unavailable", stats.Incomplete, unavailable)
 	}

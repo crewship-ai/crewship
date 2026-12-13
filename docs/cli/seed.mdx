@@ -47,6 +47,15 @@ the next invocation. Each phase reports CREATED, EXISTING, FAILED or SKIP.
 Full requires an existing authenticated workspace and refuses
 `--nuke` and `--offline-demo`.
 
+Before creating the showcase, `--dataset full` enables Word, Sheet, CAD,
+FigCraft and PDF at the instance level where the release offers them.
+The server verifies the editor packages. A locked-off application or a file
+editor without a package is reported as `PREREQ`. The seed skips those files
+without creating empty Pages. An editor that is turned on but failed to
+download or verify is installed again; if it still does not start, the step
+and the verification report it as failed rather than as a prerequisite. Run the full seed again after an upgrade to
+add newly supported samples. The ordinary seed uses the editors already available.
+
 The full dataset also makes `demo@crewship.ai` an instance administrator, so the demo owner can open the instance administration settings and receive the instance-level scenarios. An existing grant is left unchanged.
 
 When an operator has verified that the running development server enables demo scenarios for the selected workspace, add `--operator-attests-demo-scenarios`. If every fixed scenario returns HTTP 404, the report identifies a server release prerequisite. Without this attestation, those missing scenarios count as failures.
@@ -393,7 +402,7 @@ satisfies a pack's `env` gate.
 | Schedules | The normal seed creates no cron schedules. Create one explicitly after checking a routine, or use `crewship digest enable` for the workspace digest. | — |
 | 10. Issues | One TODO Issue per story plus the Crewship Lab issue, with their projects and labels (unless `--skip-issues`) | Fatal |
 | 10c. Pages | Six Pages (one per story, Crewship Lab, live monitor), their story folders and visual identity, demo payloads, then one run of every routine a panel names as producer | Fatal on spec, non-fatal per run |
-| 10d. Showcase (unless `--skip-showcase`) | Turns on the artifact and Craft feature flags for the seeded workspace, then creates four native Word documents, three native Sheets, a dashboard with data, a poll, an ROI calculator, a Slides deck and a Design canvas — see [below](#showcase-documents-and-artifacts) | Non-fatal per item: an unavailable capability skips that item with one line; a step refused part-way is finished by the next seed |
+| 10d. Showcase (unless `--skip-showcase`) | Turns on the artifact and Craft feature flags for the seeded workspace, then creates four native Word documents, three native Sheets, the available CAD, FigCraft and PDF samples, a dashboard with data, a poll, an ROI calculator, a Slides deck and a Design canvas — see [below](#showcase-documents-and-artifacts) | Non-fatal per item: an unavailable capability skips that item with one line; a step refused part-way is finished by the next seed |
 | 10b. Wait for provisioning | If `--wait-provision`, blocks until images are ready, then refreshes the Crewship Lab telemetry once the Ops sidecar exists | Fatal in sync mode, deferred otherwise |
 | 10c. Backup self-test | If `--test-backup`, full round-trip on one crew | Fatal |
 | 11. Summary | Prints `Seed complete: N crews, M agents` | — |
@@ -417,6 +426,9 @@ seeds it too; `--skip-showcase` leaves it out.
 | `cenova-nabidka` | Price quote (estimate) | Sheet | `crewship craft initialize --application sheet` |
 | `rozpocet-2027` | 2027 budget | Sheet | same |
 | `pipeline-q4` | Q4 sales pipeline | Sheet | same |
+| `pudorys-bytu` | Apartment floor plan | CAD | Native DXF file |
+| `navrh-aplikace` | Design: weather and vectors | FigCraft | Native FigCraft file |
+| `formular-smlouvy` | Form: agreement application | PDF | Native PDF file |
 | `obchod-dashboard` | Sales dashboard: Q4 2026 | Dashboard + `pipeline` data | `crewship page artifact create` + `page artifact data batch` |
 | `hlasovani-akce` | Poll: holiday event | Interactive poll + `votes` data | same |
 | `kalkulacka-roi` | Return on investment calculator | Interactive | `crewship page artifact create` |
