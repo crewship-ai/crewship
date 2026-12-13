@@ -5,6 +5,7 @@
  * additions inside your own section so merges stay mechanical.
  */
 
+import { chatTimestampSchema } from "@/lib/chat-event-contract"
 import { apiFetch } from "@/lib/api-fetch"
 import { randomUUIDv4 } from "@/lib/random-id"
 import { requireApiPathSegment } from "@/lib/api-path-segment"
@@ -242,7 +243,10 @@ export interface ChatQueueItem {
   attachments: ChatQueueAttachment[]
   position: number
   state: ChatQueueItemState
-  createdAt: Date
+  /** Known reasons for a paused item. Never forward arbitrary server text. */
+  notRunReason?: "author_busy" | "authority_required" | "authority_revoked"
+  /** Only a valid server time. Older servers can omit it. */
+  createdAt?: Date
 }
 
 /** A saved message that runs automatically once its agent has a model credential (B9). */
@@ -347,6 +351,8 @@ const ITEM_STATES: ReadonlySet<string> = new Set(["queued", "paused", "starting"
 function parseQueueItem(v: unknown): ChatQueueItem | undefined {
   const m = record(v)
   if (!m || !str(m.id) || !ITEM_STATES.has(str(m.state))) return undefined
+  const received = chatTimestampSchema.safeParse(m.created_at)
+  const reason = m.state === "paused" ? m.not_run_reason : undefined
   const attachments = Array.isArray(m.attachments)
     ? m.attachments.flatMap((a) => {
         const r = record(a)
@@ -361,7 +367,9 @@ function parseQueueItem(v: unknown): ChatQueueItem | undefined {
     attachments,
     position: finiteInt(typeof m.position === "number" && m.position < 0 ? 0 : m.position),
     state: str(m.state) as ChatQueueItemState,
-    createdAt: date(m.created_at),
+    ...(reason === "author_busy" || reason === "authority_required" || reason === "authority_revoked"
+      ? { notRunReason: reason } : {}),
+    createdAt: received.success ? new Date(received.data) : undefined,
   }
 }
 

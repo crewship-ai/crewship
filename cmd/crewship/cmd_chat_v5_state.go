@@ -11,6 +11,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -387,7 +388,7 @@ var chatQueueListCmd = &cobra.Command{
 			return nil
 		}
 		if len(q.Items) > 0 {
-			if err := f.Auto(q.Items, []string{"ID", "POS", "STATE", "FROM", "MESSAGE"}, chatQueueRows(q)); err != nil {
+			if err := f.Auto(q.Items, []string{"ID", "POS IN CHAT", "STATE", "RECEIVED (UTC)", "FROM", "MESSAGE"}, chatQueueRows(q)); err != nil {
 				return err
 			}
 		}
@@ -396,6 +397,17 @@ var chatQueueListCmd = &cobra.Command{
 		}
 		return nil
 	},
+}
+
+// Go's RFC3339 parser also accepts some non-wire forms such as +24:00.
+var chatQueueTimestamp = regexp.MustCompile(`^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d{1,9})?(?:Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$`)
+
+func queueReceivedUTC(raw string) string {
+	at, err := time.Parse(time.RFC3339Nano, raw)
+	if err != nil || !chatQueueTimestamp.MatchString(raw) || !at.After(time.Unix(0, 0)) {
+		return "-"
+	}
+	return at.UTC().Format("2006-01-02 15:04:05")
 }
 
 // chatQueueRows is the queue table. Queued messages are other people's text
@@ -407,7 +419,7 @@ func chatQueueRows(q chatQueueState) [][]string {
 		if n := len(it.Attachments); n > 0 {
 			text = fmt.Sprintf("%s [+%d file(s)]", text, n)
 		}
-		rows = append(rows, []string{sanitizeTerminal(it.ID), fmt.Sprint(it.Position), sanitizeTerminal(it.State), sanitizeTerminal(it.UserID), truncateString(text, 48)})
+		rows = append(rows, []string{sanitizeTerminal(it.ID), fmt.Sprint(it.Position), sanitizeTerminal(it.State), queueReceivedUTC(it.CreatedAt), sanitizeTerminal(it.UserID), truncateString(text, 48)})
 	}
 	return rows
 }

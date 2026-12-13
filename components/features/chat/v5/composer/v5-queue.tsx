@@ -18,6 +18,24 @@ export interface V5QueueProps {
   onEdit?: (item: ChatQueueItem) => void
 }
 
+const receivedTime = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+})
+
+function pauseHint(item: ChatQueueItem, mine: boolean): string {
+  if (!mine) return "Only the author can resume or remove this message."
+  switch (item.notRunReason) {
+    case "author_busy":
+      return "Your previous message was still running. Once it finishes, choose Send now."
+    case "authority_required":
+      return "Choose Send now to confirm your access again."
+    case "authority_revoked":
+      return "Access to the chat or agent was denied. Restore access before choosing Send now."
+    default:
+      return "Choose Send now to resume this message or Remove to discard it."
+  }
+}
+
 function firstLine(text: string): string {
   const line = text.trim().split("\n")[0] ?? ""
   return line.length > 140 ? `${line.slice(0, 139)}…` : line
@@ -74,7 +92,7 @@ export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onS
           const mine = !!userId && item.userId === userId
           const canAct = mine && item.state !== "starting"
           return (
-            <li key={item.id} data-testid="v5-queue-item" data-state={item.state} className="flex min-w-0 items-center gap-2 text-body">
+            <li key={item.id} data-testid="v5-queue-item" data-state={item.state} className="flex min-w-0 flex-wrap items-center gap-2 text-body">
               {item.state === "paused"
                 ? <Pause className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 : <Clock className={cn("size-3.5 shrink-0 text-muted-foreground", item.state === "starting" && "motion-safe:animate-pulse")} aria-hidden="true" />}
@@ -98,10 +116,21 @@ export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onS
                   <X className="size-3" aria-hidden="true" />Remove
                 </button>
               )}
+              {item.createdAt && item.createdAt.getTime() > 0 && (
+                <time dateTime={item.createdAt.toISOString()} className="basis-full text-label tabular-nums text-muted-foreground">
+                  Received {receivedTime.format(item.createdAt)}
+                </time>
+              )}
+              {item.state === "paused" && (
+                <span className="basis-full text-label text-muted-foreground">
+                  {pauseHint(item, mine)}
+                </span>
+              )}
             </li>
           )
         })}
       </ul>
+      <p className="text-label text-muted-foreground">Queue order applies to this chat only.</p>
     </section>
   )
 }

@@ -240,7 +240,7 @@ func TestQueue_AutoStartOnCompletionKeepsAuthor(t *testing.T) {
 
 // A Stop (cancelled run) pauses the queue: nothing starts until Send now.
 func TestQueue_StopPausesQueue(t *testing.T) {
-	b, store, _, ctr, _ := queueBridge(t, queueChatInfo())
+	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	b.tryMarkRunStart(queueChat)
 	q, _ := b.EnqueueIfBusy(ctx, "user-1", queueChat, "after stop", ws.ChatMessageOption{})
@@ -259,6 +259,18 @@ func TestQueue_StopPausesQueue(t *testing.T) {
 	time.Sleep(100 * time.Millisecond)
 	if ctr.starts.Load() != 0 {
 		t.Fatal("a paused message started on its own")
+	}
+	if started, err := b.SendQueuedNow(ctx, queueChat, q.ItemID, "user-2"); err == nil || started {
+		t.Fatalf("another user resumed the message: started=%v err=%v", started, err)
+	}
+	if started, err := b.SendQueuedNow(ctx, queueChat, q.ItemID, "user-1"); err != nil || !started {
+		t.Fatalf("author resume: started=%v err=%v", started, err)
+	}
+	waitFor(t, "the resumed message to finish", func() bool {
+		return userTurns(t, conv, "after stop") == 1 && !b.runInFlight(queueChat)
+	})
+	if st, err := b.ChatQueue(ctx, queueChat); err != nil || st.Paused || len(st.Items) != 0 || ctr.starts.Load() != 1 {
+		t.Fatalf("after resume: %+v err=%v starts=%d", st, err, ctr.starts.Load())
 	}
 }
 
