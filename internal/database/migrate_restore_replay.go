@@ -56,6 +56,9 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261119175019: replayRevokeDeletedAgentCredentialGrants,
 	20261205151434: replayMCPBindingCredentialApproval,
 	20261205185757: replayRoutineHTTPCredentialApprovals,
+	20261211090100: replayMissionsResumingToFailed,
+	20261211090200: replayEscalationCreatedAtRFC3339,
+	20261211090301: replayStampUnprojectableAssignments,
 	20261211090401: replayPipelineRunsInterruptedTSFormat,
 	20261211100200: replayDeletedCredentialBindings,
 }
@@ -344,5 +347,59 @@ func replayDeletedCredentialBindings(ctx context.Context, tx *sql.Tx, workspaceI
 		  WHERE credential_id > ''
 		    AND `+fmt.Sprintf(gone, "agent_mcp_bindings")+`
 		    AND agent_mcp_bindings.agent_id IN (SELECT a.id FROM agents a WHERE a.workspace_id IN (SELECT value FROM json_each(?1)))`,
+	)
+}
+
+// replayMissionsResumingToFailed restates
+// 20261211090100_missions_resuming_to_failed: a mission left in the transient
+// RESUMING status, which no route accepts, goes back to FAILED so it can be
+// resumed again. A bundle taken while a resume was half done carries it.
+//
+// Scope: missions of a restored workspace. Idempotent: a FAILED mission no
+// longer matches.
+func replayMissionsResumingToFailed(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261211090100, workspaceIDs,
+		`UPDATE missions
+		SET status = 'FAILED', updated_at = strftime('%Y-%m-%dT%H:%M:%SZ', 'now')
+		WHERE status = 'RESUMING'
+		  AND workspace_id IN (SELECT value FROM json_each(?1))`,
+	)
+}
+
+// replayEscalationCreatedAtRFC3339 restates
+// 20261211090200_escalation_created_at_rfc3339: an auto-escalation stored with
+// datetime('now') gets the same instant in RFC 3339, so text comparisons put
+// it in the standup window and in order.
+//
+// Scope: escalations of a restored workspace. Idempotent: the GLOB matches only
+// the exact space form, which the rewrite removes.
+func replayEscalationCreatedAtRFC3339(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261211090200, workspaceIDs,
+		`UPDATE escalations
+		   SET created_at = replace(created_at, ' ', 'T') || 'Z'
+		 WHERE created_at GLOB '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9] [0-9][0-9]:[0-9][0-9]:[0-9][0-9]'
+		   AND workspace_id IN (SELECT value FROM json_each(?1))`,
+	)
+}
+
+// replayStampUnprojectableAssignments restates the data step of
+// 20261211090301_assignment_work_unprojected_index: a terminal assignment with
+// no work item can never be projected, so it is stamped out of the partial
+// index every dispatcher flush walks. Restored without the stamp it would sit
+// in that index for good.
+//
+// Scope: assignments of a restored workspace. Idempotent: a stamped row no
+// longer matches.
+func replayStampUnprojectableAssignments(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261211090301, workspaceIDs,
+		`UPDATE assignments
+		   SET work_projected_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now')
+		 WHERE work_projected_at IS NULL
+		   AND status IN ('COMPLETED', 'FAILED', 'CANCELLED')
+		   AND workspace_id IN (SELECT value FROM json_each(?1))
+		   AND NOT EXISTS (
+		     SELECT 1 FROM work_items w
+		      WHERE w.source = 'assignment' AND w.domain_kind = 'assignment'
+		        AND w.domain_id = assignments.id AND w.workspace_id = assignments.workspace_id)`,
 	)
 }

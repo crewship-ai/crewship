@@ -71,7 +71,8 @@ func (f *replayFixture) replay(version int, workspaceIDs ...string) {
 
 func TestRestoreReplayFor_RegistersTheFileMigrationsThatRewriteRows(t *testing.T) {
 	known := knownMigrationVersionSet()
-	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757, 20261211090401, 20261211100200} {
+	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757,
+		20261211090100, 20261211090200, 20261211090301, 20261211090401, 20261211100200} {
 		if RestoreReplayFor(v) == nil {
 			t.Errorf("v%d has no restore replay", v)
 		}
@@ -538,6 +539,45 @@ func TestRestoreReplay_DeletedCredentialLinksInRestoredWorkspaceOnly(t *testing.
 		for _, id := range []string{"cred_live_ws_a", "cred_live_ws_b", "cred_del_ws_b"} {
 			if n := links(id); n != 4 {
 				t.Errorf("pass %d: %s has %d of 4 links (live credential or unrestored workspace)", pass, id, n)
+			}
+		}
+	}
+}
+
+// Three row repairs of #5845: a mission stuck in RESUMING, a space-form
+// escalation time, and a terminal assignment that has no work item. Each is
+// repaired in the restored workspace only, and a second run changes nothing.
+func TestRestoreReplay_MissionEscalationAssignmentRepairsInRestoredWorkspaceOnly(t *testing.T) {
+	f := newReplayFixture(t)
+	for _, ws := range []string{"ws_a", "ws_b"} {
+		f.exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, ?, ?)`, ws, ws, strings.ReplaceAll(ws, "_", "-"))
+		f.exec(`INSERT INTO missions (id, workspace_id, crew_id, lead_agent_id, trace_id, title, status) VALUES (?, ?, 'c', 'a', ?, 'M', 'RESUMING')`, "m_"+ws, ws, "t_"+ws)
+		f.exec(`INSERT INTO missions (id, workspace_id, crew_id, lead_agent_id, trace_id, title, status) VALUES (?, ?, 'c', 'a', ?, 'M', 'IN_PROGRESS')`, "run_"+ws, ws, "tr_"+ws)
+		f.exec(`INSERT INTO escalations (id, workspace_id, crew_id, chat_id, from_agent_id, reason, created_at) VALUES (?, ?, 'c', 'ch', 'a', 'r', '2026-12-10 08:00:00')`, "e_"+ws, ws)
+		f.exec(`INSERT INTO assignments (id, workspace_id, chat_id, assigned_by_id, assigned_to_id, task, status) VALUES (?, ?, 'ch', 'a', 'a', 't', 'COMPLETED')`, "done_"+ws, ws)
+		f.exec(`INSERT INTO assignments (id, workspace_id, chat_id, assigned_by_id, assigned_to_id, task, status) VALUES (?, ?, 'ch', 'a', 'a', 't', 'QUEUED')`, "open_"+ws, ws)
+	}
+	for pass := 0; pass < 2; pass++ {
+		for _, v := range []int{20261211090100, 20261211090200, 20261211090301} {
+			f.replay(v, "ws_a")
+		}
+		checks := []struct {
+			q    string
+			want int
+			what string
+		}{
+			{`SELECT COUNT(*) FROM missions WHERE id = 'm_ws_a' AND status = 'FAILED'`, 1, "stuck mission back to FAILED"},
+			{`SELECT COUNT(*) FROM missions WHERE id = 'run_ws_a' AND status = 'IN_PROGRESS'`, 1, "a running mission untouched"},
+			{`SELECT COUNT(*) FROM escalations WHERE id = 'e_ws_a' AND created_at = '2026-12-10T08:00:00Z'`, 1, "escalation time in RFC 3339"},
+			{`SELECT COUNT(*) FROM assignments WHERE id = 'done_ws_a' AND work_projected_at IS NOT NULL`, 1, "terminal assignment stamped"},
+			{`SELECT COUNT(*) FROM assignments WHERE id = 'open_ws_a' AND work_projected_at IS NULL`, 1, "an open assignment untouched"},
+			{`SELECT COUNT(*) FROM missions WHERE id = 'm_ws_b' AND status = 'RESUMING'`, 1, "other workspace's mission untouched"},
+			{`SELECT COUNT(*) FROM escalations WHERE id = 'e_ws_b' AND created_at = '2026-12-10 08:00:00'`, 1, "other workspace's escalation untouched"},
+			{`SELECT COUNT(*) FROM assignments WHERE id = 'done_ws_b' AND work_projected_at IS NULL`, 1, "other workspace's assignment untouched"},
+		}
+		for _, c := range checks {
+			if n := f.count(c.q); n != c.want {
+				t.Errorf("pass %d: %s (got %d)", pass, c.what, n)
 			}
 		}
 	}
