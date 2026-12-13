@@ -570,3 +570,306 @@ func TestR6_LostHostResponseIsUnknownAndTheRetryIsAnsweredOnce(t *testing.T) {
 		t.Fatalf("%d ledger rows for op-l1, want 1", n)
 	}
 }
+
+func TestR6_DailyUnknownRetry(t *testing.T) {
+	for _, failure := range []string{"lost response", "confirmation failed"} {
+		t.Run(failure, func(t *testing.T) {
+			host := newR6Host(t)
+			host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+			forward := &dropOnceProxy{target: host.srv.URL}
+			if failure == "confirmation failed" {
+				forward.dropped.Store(true)
+				if _, err := host.db.Exec(`CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+					WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`); err != nil {
+					t.Fatal(err)
+				}
+			}
+			requests := make(chan []byte, 2)
+			proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == memoryHostMutationPath {
+					body, err := io.ReadAll(r.Body)
+					if err != nil {
+						t.Error(err)
+						return
+					}
+					select {
+					case requests <- body:
+					default:
+						t.Error("unexpected extra mutation")
+					}
+					r.Body = io.NopCloser(bytes.NewReader(body))
+				}
+				forward.ServeHTTP(w, r)
+			}))
+			t.Cleanup(proxy.Close)
+			s, _ := newR6Sidecar(t, proxy.URL)
+			token := r6RunToken(r6RunA)
+			args := map[string]any{"entry": "record once", "operation_id": "daily-retry"}
+			first := mcpCall(t, s, token, "memory.append_daily", args)
+			if first.errorCode(t) != "memory_mutation_unknown" || len(requests) != 1 {
+				t.Fatalf("first write: %+v", first)
+			}
+			var fields map[string]any
+			if err := json.Unmarshal([]byte(first.Content[0].Text), &fields); err != nil {
+				t.Fatal(err)
+			}
+			for _, key := range []string{"operation_id", "date", "at"} {
+				value, _ := fields[key].(string)
+				if value == "" || !strings.Contains(fields["message"].(string), key) {
+					t.Fatalf("missing retry instructions for %s: %v", key, fields)
+				}
+				args[key] = value
+			}
+			if failure == "confirmation failed" {
+				if _, err := host.db.Exec("DROP TRIGGER interrupt_confirmation"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			retry := mcpCall(t, s, token, "memory.append_daily", args)
+			if retry.IsError || retry.meta(t)["idempotent"] != true || len(requests) != 2 || !bytes.Equal(<-requests, <-requests) {
+				t.Fatalf("expected identical retry: %+v", retry)
+			}
+			if got := host.hostFile(t, "daily/"+args["date"].(string)+".md"); got != "- "+args["at"].(string)+" — record once\n" {
+				t.Fatalf("daily file: %q", got)
+			}
+			if n, _ := host.mutations(t, "daily-retry"); n != 1 {
+				t.Fatalf("mutations: %d", n)
+			}
+		})
+	}
+}
+
+func TestR6_HashOnlyReplaceUnknownRetry(t *testing.T) {
+	for _, transport := range []string{"MCP", "HTTP"} {
+		for _, failure := range []string{"lost response", "confirmation failed"} {
+			t.Run(transport+"/"+failure, func(t *testing.T) {
+				host := newR6Host(t)
+				host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+				token := r6RunToken(r6RunA)
+				seed, _ := newR6Sidecar(t, host.srv.URL)
+				if code, _ := httpWrite(t, seed, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "append",
+					Content: "before\n", OperationID: "seed"}); code != http.StatusCreated {
+					t.Fatalf("seed: %d", code)
+				}
+				url := host.srv.URL
+				if failure == "lost response" {
+					proxy := httptest.NewServer(&dropOnceProxy{target: url})
+					t.Cleanup(proxy.Close)
+					url = proxy.URL
+				} else if _, err := host.db.Exec(`CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+					WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`); err != nil {
+					t.Fatal(err)
+				}
+				s, _ := newR6Sidecar(t, url)
+				replace := func(opID string, revision int64) map[string]any {
+					removals := []memdiff.Removal{{StartLine: 1, LineCount: 1, OldSHA256: sha("before\n")}}
+					if transport == "HTTP" {
+						_, out := httpWrite(t, s, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "replace",
+							Content: "after\n", OperationID: opID, ExpectedSHA256: sha("before\n"), ExpectedRevision: revision, Removals: removals})
+						return out
+					}
+					args := map[string]any{"tier": "AGENT", "mode": "replace", "content": "after\n",
+						"operation_id": opID, "expected_sha256": sha("before\n"), "removals": removals}
+					if revision != 0 {
+						args["expected_revision"] = revision
+					}
+					res := mcpCall(t, s, token, "memory.write", args)
+					if !res.IsError {
+						return res.meta(t)
+					}
+					var out map[string]any
+					if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil {
+						t.Fatal(err)
+					}
+					out["code"] = res.errorCode(t)
+					return out
+				}
+
+				first := replace("replace-once", 0)
+				if first["code"] != "memory_mutation_unknown" || first["operation_id"] != "replace-once" {
+					t.Fatalf("first response: %v", first)
+				}
+				if failure == "confirmation failed" {
+					if _, err := host.db.Exec("DROP TRIGGER interrupt_confirmation"); err != nil {
+						t.Fatal(err)
+					}
+				}
+				// The original hash no longer matches. Deriving a fresh revision
+				// would reject even the same operation before the ledger sees it.
+				if got := replace("replace-once", 0); got["code"] != "memory_conflict" {
+					t.Fatalf("hash-only retry: %v", got)
+				}
+				rev, _ := first["expected_revision"].(float64)
+				message, _ := first["message"].(string)
+				if rev != 1 || !strings.Contains(message, "expected_revision") || !strings.Contains(message, "expected_sha256") {
+					t.Fatalf("missing original precondition: %v", first)
+				}
+				if got := replace("replace-once", int64(rev)); got["idempotent"] != true || got["revision"] != float64(2) {
+					t.Fatalf("explicit retry: %v", got)
+				}
+				if got := replace("different", int64(rev)); got["code"] != "memory_conflict" {
+					t.Fatalf("stale CAS on a new operation: %v", got)
+				}
+				if n, _ := host.mutations(t, "replace-once"); n != 1 || host.hostFile(t, "AGENT.md") != "after\n" {
+					t.Fatalf("expected one replacement, got %d mutations", n)
+				}
+			})
+		}
+	}
+}
+
+// A retry of an unconfirmed write must not land on the ledgerless local path
+// when the host cannot be reached for the retry: the host may already hold
+// the first attempt, and the local append would be a second copy.
+func TestR6_UnconfirmedRetryNeverFallsBackToALocalWrite(t *testing.T) {
+	for _, transport := range []string{"MCP", "HTTP"} {
+		t.Run(transport, func(t *testing.T) {
+			host := newR6Host(t)
+			host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+			proxy := httptest.NewServer(&dropOnceProxy{target: host.srv.URL})
+			s, localBase := newR6Sidecar(t, proxy.URL)
+			token := r6RunToken(r6RunA)
+			write := func() (string, string) {
+				if transport == "HTTP" {
+					code, out := httpWrite(t, s, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "append",
+						Content: "once\n", OperationID: "op-offline"})
+					c, _ := out["code"].(string)
+					id, _ := out["operation_id"].(string)
+					if c == "" {
+						c = http.StatusText(code)
+					}
+					return c, id
+				}
+				res := mcpCall(t, s, token, "memory.write", map[string]any{
+					"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-offline"})
+				if !res.IsError {
+					return "ok", ""
+				}
+				var out map[string]any
+				if err := json.Unmarshal([]byte(res.Content[0].Text), &out); err != nil {
+					t.Fatal(err)
+				}
+				id, _ := out["operation_id"].(string)
+				return res.errorCode(t), id
+			}
+
+			if code, _ := write(); code != "memory_mutation_unknown" {
+				t.Fatalf("dropped response = %q, want memory_mutation_unknown", code)
+			}
+			// The host committed the first attempt; now it cannot be reached
+			// at all, so the retry provably never leaves the container.
+			proxy.Close()
+			code, id := write()
+			if code != "memory_mutation_unknown" || id != "op-offline" {
+				t.Fatalf("offline retry = %q (%q), want memory_mutation_unknown for op-offline", code, id)
+			}
+			if _, err := os.Stat(filepath.Join(localBase, "AGENT.md")); !os.IsNotExist(err) {
+				t.Fatalf("the offline retry wrote a local copy (stat err %v)", err)
+			}
+			if got := host.hostFile(t, "AGENT.md"); got != "once\n" {
+				t.Fatalf("host file = %q, want the single committed append", got)
+			}
+		})
+	}
+}
+
+// A 5xx from the host on the retry is not an answer: the first attempt may
+// still be in its ledger. A later retry that cannot reach the host must
+// still stay off the local path.
+func TestR6_UnconfirmedRetryStaysProtectedAfterAHostError(t *testing.T) {
+	for _, transport := range []string{"MCP", "HTTP"} {
+		t.Run(transport, func(t *testing.T) {
+			host := newR6Host(t)
+			host.seedAttempt(t, "work-r6-a", r6RunA, 1)
+			if _, err := host.db.Exec(`CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+				WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'interrupted'); END`); err != nil {
+				t.Fatal(err)
+			}
+			forward := &dropOnceProxy{target: host.srv.URL}
+			forward.dropped.Store(true) // relay every answer; only the confirmation fails
+			proxy := httptest.NewServer(forward)
+			s, localBase := newR6Sidecar(t, proxy.URL)
+			token := r6RunToken(r6RunA)
+			write := func() string {
+				if transport == "HTTP" {
+					code, out := httpWrite(t, s, token, MemoryWriteRequest{File: "AGENT.md", Scope: "agent", Mode: "append",
+						Content: "once\n", OperationID: "op-5xx"})
+					if c, _ := out["code"].(string); c != "" {
+						return c
+					}
+					return http.StatusText(code)
+				}
+				res := mcpCall(t, s, token, "memory.write", map[string]any{
+					"tier": "AGENT", "mode": "append", "content": "once\n", "operation_id": "op-5xx"})
+				if !res.IsError {
+					return "ok"
+				}
+				if code := res.errorCode(t); code != "" {
+					return code
+				}
+				return "error without code"
+			}
+			if code := write(); code != "memory_mutation_unknown" {
+				t.Fatalf("first attempt = %q, want memory_mutation_unknown", code)
+			}
+			// The confirmation still fails, so the host answers the retry with
+			// an error, not with the original result.
+			if code := write(); code == "ok" || code == "Created" {
+				t.Fatalf("retry with a failing confirmation = %q, want an error", code)
+			}
+			proxy.Close()
+			if code := write(); code != "memory_mutation_unknown" {
+				t.Fatalf("offline retry after a host error = %q, want memory_mutation_unknown", code)
+			}
+			if _, err := os.Stat(filepath.Join(localBase, "AGENT.md")); !os.IsNotExist(err) {
+				t.Fatalf("an offline retry wrote a local copy (stat err %v)", err)
+			}
+		})
+	}
+}
+
+func TestMemoryOpProtectionIsPerTarget(t *testing.T) {
+	s := &Server{}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{unknown: "lost"})
+	s.noteMemoryOpOutcome("agent", "daily/2026-12-13.md", "shared-id", hostMutationOutcome{ok: true})
+	if !s.memoryOpUnconfirmed("shared-id") {
+		t.Fatal("success on another file cleared the protection of AGENT.md")
+	}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusInternalServerError}})
+	if !s.memoryOpUnconfirmed("shared-id") {
+		t.Fatal("a host 500 cleared the protection")
+	}
+	// Refusals of the retry say nothing about the first attempt.
+	for _, status := range []int{http.StatusForbidden, http.StatusConflict, http.StatusBadRequest, http.StatusUnprocessableEntity} {
+		s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{relay: &hostMutationRelay{status: status}})
+		if !s.memoryOpUnconfirmed("shared-id") {
+			t.Fatalf("a %d refusal of the retry cleared the protection", status)
+		}
+	}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "shared-id", hostMutationOutcome{ok: true})
+	if s.memoryOpUnconfirmed("shared-id") {
+		t.Fatal("the host's result for the operation left the protection in place")
+	}
+	// A refusal never starts a protection by itself.
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "fresh-id", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusForbidden}})
+	if s.memoryOpUnconfirmed("fresh-id") {
+		t.Fatal("a plain refusal marked a never-unknown operation")
+	}
+}
+
+// The host's 503 for a pending intent (authority unreadable after the intent)
+// carries memory_mutation_unknown and starts the guard; its plain 503 before
+// any intent does not.
+func TestMemoryOpProtectionFromHostUnknownRelay(t *testing.T) {
+	s := &Server{}
+	unknown := []byte(`{"error":"memory mutation outcome unknown","code":"memory_mutation_unknown","operation_id":"op-auth","retryable":true,"sent":true}`)
+	plain := []byte(`{"error":"memory mutation authority could not be verified; retry the same operation_id"}`)
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "op-plain", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusServiceUnavailable, body: plain}})
+	if s.memoryOpUnconfirmed("op-plain") {
+		t.Fatal("a 503 before any intent started the guard")
+	}
+	s.noteMemoryOpOutcome("agent", "AGENT.md", "op-auth", hostMutationOutcome{relay: &hostMutationRelay{status: http.StatusServiceUnavailable, body: unknown}})
+	if !s.memoryOpUnconfirmed("op-auth") {
+		t.Fatal("the host's unknown answer for a pending intent did not start the guard")
+	}
+}

@@ -218,6 +218,26 @@ func (s *Server) mcpHostWrite(r *http.Request, runID, tool string, a mcpHostWrit
 	}
 
 	out := s.mutateOnHost(r, req, op, operationID)
+	s.noteMemoryOpOutcome(scope, file, operationID, out)
+	// The host sees a file and a formatted line. Only this bridge knows
+	// which defaults the caller must supply to reproduce that exact request.
+	if tool == "memory.append_daily" {
+		const instruction = "Retry with the same entry and these exact operation_id, date and at values."
+		if out.unknown != "" {
+			return mcpToolError(tool, "memory_mutation_unknown", instruction, map[string]any{
+				"operation_id": operationID, "date": extra["date"], "at": extra["at"],
+				"retryable": true, "sent": true, "reason": out.unknown,
+			}), true
+		}
+		if out.relay != nil && out.relay.status == http.StatusServiceUnavailable {
+			var body map[string]any
+			if json.Unmarshal(out.relay.body, &body) == nil && body["code"] == "memory_mutation_unknown" {
+				body["operation_id"], body["date"], body["at"] = operationID, extra["date"], extra["at"]
+				body["message"] = instruction
+				out.relay.body, _ = json.Marshal(body)
+			}
+		}
+	}
 	switch {
 	case out.ok:
 		meta := map[string]any{
@@ -255,6 +275,12 @@ func (s *Server) mcpHostWrite(r *http.Request, runID, tool string, a mcpHostWrit
 			Content: []memoryMCPToolCallContent{{Type: "text", Text: string(out.relay.body)}},
 		}, true
 	case out.unknown != "":
+		if out.derivedRevision > 0 {
+			return mcpToolError(tool, "memory_mutation_unknown", retryHashReplace, map[string]any{
+				"operation_id": operationID, "expected_revision": out.derivedRevision,
+				"retryable": true, "sent": true, "reason": out.unknown,
+			}), true
+		}
 		return mcpToolError(tool, "memory_mutation_unknown",
 			"the write was sent to the host and its outcome is unknown; nothing was written locally. "+
 				"Retry with the SAME operation_id ("+operationID+") and the same content: the ledger answers a retry with the original result",

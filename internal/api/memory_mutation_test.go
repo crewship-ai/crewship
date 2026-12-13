@@ -13,8 +13,11 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -755,6 +758,51 @@ func TestInternalMemoryMutation_CapabilityCannotNameAnotherLiveRun(t *testing.T)
 	}
 }
 
+func TestInternalMemoryMutation_UnconfirmedAppend(t *testing.T) {
+	f := newMemMutFixture(t)
+	// Interrupt the confirmation transaction after the real rename.
+	execOrFatal(t, f.db, `CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+		WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'private failure detail'); END`)
+	body := memMutBody(nil)
+	status, out, raw := f.post(f.crewToken(), memMutSlug, body)
+	if status != http.StatusServiceUnavailable || out["code"] != "memory_mutation_unknown" ||
+		out["operation_id"] != body["operation_id"] || out["retryable"] != true || out["sent"] != true ||
+		strings.Contains(raw, "private failure detail") {
+		t.Fatalf("confirmation failure: %d %s", status, raw)
+	}
+	if got := f.onDisk("AGENT.md"); got != "one\n" {
+		t.Fatalf("before recovery: %q", got)
+	}
+	var state string
+	if err := f.db.QueryRow(`SELECT state FROM memory_mutations WHERE operation_id='op-1'`).Scan(&state); err != nil || state != "intent" {
+		t.Fatalf("intent state = %q, err = %v", state, err)
+	}
+	execOrFatal(t, f.db, `DROP TRIGGER interrupt_confirmation`)
+	retry := f.mustPost(body)
+	if got := f.onDisk("AGENT.md"); got != "one\n" || num(t, retry, "revision") != 1 || retry["idempotent"] != true {
+		t.Fatalf("retry: file = %q, response = %v", got, retry)
+	}
+}
+
+func TestInternalMemoryMutation_CanceledPublicationDiagnostic(t *testing.T) {
+	var logs bytes.Buffer
+	h := &MemoryMutationHandler{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	h.replyMutationFailure(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: "mm_test"}, "op-1",
+		fmt.Errorf("private provider detail: %w", context.Canceled))
+	var event map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["phase"] != "publication" || event["reason"] != "canceled" || event["mutation_id"] != "mm_test" {
+		t.Fatalf("diagnostic: %v", event)
+	}
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(logs.String()+w.Body.String(), "private provider detail") {
+		t.Fatalf("unexpected failure: %d %s %s", w.Code, logs.String(), w.Body.String())
+	}
+}
+
 // A refused append changes neither the base nor the revision. The caller
 // can merge a duplicate and include the new fact in a single guarded write.
 func TestInternalMemoryMutation_AgentCapOneReplacement(t *testing.T) {
@@ -864,5 +912,36 @@ func TestInternalMemoryMutation_AdviceOnlyForAgentFileCap(t *testing.T) {
 		if got := target.rejectionMessage(memory.OpAppend, rejection); got != tc.kind+" policy rejected this write" {
 			t.Errorf("unexpected guidance for %s/%s %s", tc.scope, tc.file, tc.kind)
 		}
+	}
+}
+
+// Authority that cannot be read after the intent is recorded leaves the intent
+// pending. The answer must say "unknown" with the original operation ID, so the
+// sidecar never repeats the write on its ledgerless local path. Before the
+// intent, nothing can publish later and the plain retryable 503 stays.
+func TestInternalMemoryMutation_AuthorityUnavailableAfterIntentIsUnknown(t *testing.T) {
+	h := &MemoryMutationHandler{}
+	err := fmt.Errorf("%w: private provider detail", memory.ErrAuthorityUnavailable)
+	for _, tc := range []struct {
+		name       string
+		mutationID string
+		unknown    bool
+	}{{"after the intent", "mm_pending", true}, {"before the intent", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/", nil)
+			h.replyMutationFailure(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: tc.mutationID}, "op-auth", err)
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" {
+				t.Fatalf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+			}
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			isUnknown := body["code"] == "memory_mutation_unknown" && body["operation_id"] == "op-auth" && body["retryable"] == true
+			if isUnknown != tc.unknown || strings.Contains(w.Body.String(), "private provider detail") {
+				t.Fatalf("body = %s, want unknown=%v", w.Body.String(), tc.unknown)
+			}
+		})
 	}
 }

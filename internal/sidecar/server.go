@@ -173,8 +173,13 @@ type RouteAuth struct {
 type Server struct {
 	// craftSheetPrewarm remembers the run tokens whose Sheet prewarm was sent.
 	craftSheetPrewarm sync.Map
-	peerPatterns      peerCredentialPatterns
-	httpServer        *http.Server
+	// unconfirmedMemoryOps holds operation IDs this sidecar sent to the host
+	// and answered as memory_mutation_unknown. A retry of one of them must
+	// reach the host ledger: the local legacy path cannot see the first
+	// attempt and would append a second copy.
+	unconfirmedMemoryOps sync.Map
+	peerPatterns         peerCredentialPatterns
+	httpServer           *http.Server
 	// runCapabilities holds the host-minted capability of each run without a
 	// human (#5339), attached to that run's artifact tool calls only.
 	runCapabilities  runCapabilities

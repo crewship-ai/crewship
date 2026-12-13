@@ -493,7 +493,7 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 		},
 	})
 	if err != nil {
-		h.replyMutateError(w, r, target, res, err)
+		h.replyMutationFailure(w, r, target, res, req.OperationID, err)
 		return
 	}
 	if res.Rejection != nil {
@@ -759,6 +759,11 @@ func (h *MemoryMutationHandler) resolveTargetPaths(w http.ResponseWriter, t memo
 // failure is a 403. Everything else is a 500 with the detail in the log, not in
 // the body.
 func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.Request, t memoryMutationTarget, res memory.MutateResult, err error) {
+	h.replyMutationFailure(w, r, t, res, "", err)
+}
+
+// Only the sidecar route supplies an operation ID for an identical retry.
+func (h *MemoryMutationHandler) replyMutationFailure(w http.ResponseWriter, r *http.Request, t memoryMutationTarget, res memory.MutateResult, operationID string, err error) {
 	if code, ok := memoryMutationConflictCode(err); ok {
 		writeJSON(w, http.StatusConflict, MemoryMutationConflict{
 			Error:           code,
@@ -782,6 +787,13 @@ func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.
 				"error", err, "audit_path", t.auditPath, "agent_id", t.agentID)
 		}
 		w.Header().Set("Retry-After", "1")
+		if operationID != "" && res.MutationID != "" {
+			// The intent is recorded and stays pending: the host may still
+			// publish it, so the caller must treat this write as unknown and
+			// never fall back to a write the ledger cannot see.
+			writeMemoryMutationUnknown(w, operationID)
+			return
+		}
 		replyError(w, http.StatusServiceUnavailable, "memory mutation authority could not be verified; retry the same operation_id")
 		return
 	case errors.Is(err, memory.ErrProfileUnmet),
@@ -789,6 +801,29 @@ func (h *MemoryMutationHandler) replyMutateError(w http.ResponseWriter, r *http.
 		errors.Is(err, memory.ErrNotCanonical),
 		errors.Is(err, memory.ErrContentTooLarge):
 		replyError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	// This route records an intent before publication and returns immediately
+	// after confirmation. A failed write may already have renamed the file.
+	// Only the original operation ID can safely resolve an ambiguous append.
+	if operationID != "" && res.MutationID != "" {
+		if h.logger != nil {
+			phase := "publication"
+			if res.ContentSHA256 != "" {
+				phase = "confirmation"
+			}
+			reason := "other"
+			switch {
+			case errors.Is(err, context.DeadlineExceeded), errors.Is(r.Context().Err(), context.DeadlineExceeded):
+				reason = "deadline_exceeded"
+			case errors.Is(err, context.Canceled), errors.Is(r.Context().Err(), context.Canceled):
+				reason = "canceled"
+			}
+			h.logger.Error("internal memory mutation unconfirmed",
+				"mutation_id", res.MutationID, "phase", phase, "reason", reason,
+				"audit_path", t.auditPath, "agent_id", t.agentID)
+		}
+		writeMemoryMutationUnknown(w, operationID)
 		return
 	}
 	if h.logger != nil {
@@ -1066,4 +1101,18 @@ func (h *MemoryMutationHandler) recordRefusal(ctx context.Context, workspaceID s
 	if err != nil && h.logger != nil {
 		h.logger.WarnContext(ctx, "memory refusal journal unavailable", "agent_id", target.agentID)
 	}
+}
+
+// writeMemoryMutationUnknown answers a write whose intent is recorded but whose
+// outcome is not settled. Both the MCP bridge and the HTTP sidecar relay this
+// body verbatim, and the sidecar keeps such an operation off its local path.
+func writeMemoryMutationUnknown(w http.ResponseWriter, operationID string) {
+	writeJSON(w, http.StatusServiceUnavailable, map[string]any{
+		"error":        "memory mutation outcome unknown",
+		"code":         "memory_mutation_unknown",
+		"operation_id": operationID,
+		"retryable":    true,
+		"sent":         true,
+		"message":      "Retry only with the same operation_id and identical request.",
+	})
 }
