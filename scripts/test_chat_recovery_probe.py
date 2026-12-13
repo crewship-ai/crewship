@@ -200,7 +200,7 @@ class RetryFixture(unittest.TestCase):
 
     def test_adapter_evidence(self):
         image = "sha256:" + "a" * 64
-        verified = json.dumps(dict(adapterBinaries=["claude"], adapterReleasePolicy={"claude": "2.1.337"}))
+        verified = json.dumps(dict(adapterBinaries=["claude"], adapterReleasePolicy={"claude": "2.1.346"}))
         with tempfile.TemporaryDirectory() as temp:
             path = Path(temp)
             (path / "data").mkdir()
@@ -208,10 +208,10 @@ class RetryFixture(unittest.TestCase):
                 db.execute("CREATE TABLE crews(id,slug,deleted_at,devcontainer_config,cached_image,cached_requirements)")
                 db.execute("INSERT INTO crews VALUES ('id','retry',NULL,NULL,?,NULL)", (image,))
                 for req, actual, version, ok in (
-                    (verified, image, "2.1.337 (Claude Code)", True),
-                    (None, image, "2.1.337", False),
-                    ('{"adapterBinaries":["claude"]}', image, "2.1.337", False),
-                    (verified, image[:-1] + "b", "2.1.337", False),
+                    (verified, image, "2.1.346 (Claude Code)", True),
+                    (None, image, "2.1.346", False),
+                    ('{"adapterBinaries":["claude"]}', image, "2.1.346", False),
+                    (verified, image[:-1] + "b", "2.1.346", False),
                     (verified, image, "2.1.338", False),
                 ):
                     db.execute("UPDATE crews SET cached_requirements=?", (req,))

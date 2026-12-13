@@ -45,16 +45,16 @@ type AdapterCLI struct {
 // ones `crewship runtimes list` shows under the "tools" category; the droid
 // installer is the one cmd/crewship/seeddata/builtin/crews.yaml runs.
 var adapterCLIs = []AdapterCLI{
-	{Adapter: "CLAUDE_CODE", Binary: "claude", MiseTool: "claude", Version: "2.1.337", FeatureIDs: []string{"claude-code"}},
-	{Adapter: "CODEX_CLI", Binary: "codex", MiseTool: "codex", Version: "0.174.0"},
-	{Adapter: "GEMINI_CLI", Binary: "gemini", MiseTool: "gemini-cli", Version: "0.72.1"},
-	{Adapter: "OPENCODE", Binary: "opencode", MiseTool: "opencode", Version: "2.4.5"},
-	{Adapter: "CURSOR_CLI", Binary: "cursor-agent", MiseTool: "cursor-agent", Version: "2026.11.13-eacade1"},
+	{Adapter: "CLAUDE_CODE", Binary: "claude", MiseTool: "claude", Version: "2.1.346", FeatureIDs: []string{"claude-code"}},
+	{Adapter: "CODEX_CLI", Binary: "codex", MiseTool: "codex", Version: "0.177.4"},
+	{Adapter: "GEMINI_CLI", Binary: "gemini", MiseTool: "gemini-cli", Version: "0.73.0"},
+	{Adapter: "OPENCODE", Binary: "opencode", MiseTool: "opencode", Version: "2.5.1"},
+	{Adapter: "CURSOR_CLI", Binary: "cursor-agent", MiseTool: "cursor-agent", Version: "2026.12.10-bbb5732"},
 	// The Factory installer copies the binary to $HOME/.local/bin, which is
 	// under the home volume and therefore invisible at runtime; it is run
 	// with a throwaway HOME and the binary moved to the image-resident,
 	// agent-owned AgentBinDir (agent_home.go), which is on the agent's PATH.
-	{Adapter: "FACTORY_DROID", Binary: "droid", Version: "1.12.1", InstallCommand: "curl -fsSL https://app.factory.ai/cli -o /tmp/droid-install.sh" +
+	{Adapter: "FACTORY_DROID", Binary: "droid", Version: "1.33.0", InstallCommand: "curl -fsSL https://app.factory.ai/cli -o /tmp/droid-install.sh" +
 		" && HOME=/tmp/droid-home sh /tmp/droid-install.sh" +
 		" && install -m 0755 /tmp/droid-home/.local/bin/droid " + AgentBinDir + "/droid" +
 		" && rm -rf /tmp/droid-install.sh /tmp/droid-home"},
