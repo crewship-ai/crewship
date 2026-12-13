@@ -262,21 +262,56 @@ func TestRenderNow_TableFormat(t *testing.T) {
 	}
 }
 
+func TestRenderNow_RoutinesAndAgentStates(t *testing.T) {
+	covSetupCli5(t)
+	runs := []map[string]any{
+		{"id": "old", "agent_slug": "eva" + terminalEscapes, "started_at": "2021-01-01T00:00:00Z"},
+		{"id": "live", "kind": "pipeline", "pipeline_status": "running", "pipeline_slug": "sync"},
+		{"id": "parked", "kind": "pipeline", "pipeline_status": "waiting", "pipeline_slug": "review" + terminalEscapes},
+		{"id": "legacy", "kind": "pipeline", "pipeline_slug": "older"},
+		{"id": "future", "kind": "pipeline", "pipeline_status": "paused\n" + terminalEscapes},
+	}
+	agents := []map[string]any{
+		{"status": "IDLE"}, {"status": "BUSY"}, {"status": "running"},
+		{"status": "ERROR"}, {"status": "PENDING_REVIEW"}, {}, {"status": "future" + terminalEscapes},
+	}
+	out := humanOut(t, func() error { return renderNow(runs, agents, nil, runtimeCapacity{}, nil) })
+	out = strings.ReplaceAll(strings.ReplaceAll(out, cli.Bold, ""), cli.Reset, "")
+	assertNoTerminalControls(t, out, "Running missions/runs: 2", "old • agent=eva", "live • routine=sync",
+		"Waiting routines: 1\n  parked • routine=review", "Other routines: 2", "legacy • routine=older", "status=unknown", "status=paused",
+		"1 idle, 2 busy, 1 error, 1 future", "1 pending review", "1 unknown")
+	if strings.Contains(out, "status=paused\n") || strings.Contains(out, "first 20") {
+		t.Fatalf("unexpected line break or page limit: %q", out)
+	}
+}
+
+func TestRenderNow_PageLimit(t *testing.T) {
+	covSetupCli5(t)
+	out := humanOut(t, func() error {
+		return renderNow(make([]map[string]any, 20), nil, nil, runtimeCapacity{}, nil)
+	})
+	if !strings.Contains(out, "first 20 results") {
+		t.Fatalf("missing page limit: %q", out)
+	}
+}
+
 func TestRenderNow_JSONFormat(t *testing.T) {
 	covSetupCli5(t)
 	flagFormat = "json"
 
 	out := covCaptureStdoutCli5(t, func() {
-		if err := renderNow(nil, nil, nil, runtimeCapacity{}, nil); err != nil {
+		if err := renderNow([]map[string]any{{"kind": "pipeline", "status": "RUNNING", "pipeline_status": "waiting"}}, nil, nil, runtimeCapacity{}, nil); err != nil {
 			t.Errorf("renderNow: %v", err)
 		}
 	})
-	var v map[string]any
+	var v struct {
+		Runs []map[string]any `json:"running_runs"`
+	}
 	if err := json.Unmarshal([]byte(out), &v); err != nil {
 		t.Fatalf("output is not JSON: %v\n%s", err, out)
 	}
-	if _, ok := v["running_runs"]; !ok {
-		t.Errorf("JSON output missing running_runs key: %v", v)
+	if len(v.Runs) != 1 || v.Runs[0]["status"] != "RUNNING" || v.Runs[0]["pipeline_status"] != "waiting" {
+		t.Errorf("JSON output changed the runs page: %v", v)
 	}
 }
 

@@ -25179,6 +25179,10 @@
             "nullable": true,
             "type": "string"
           },
+          "pipeline_status": {
+            "nullable": true,
+            "type": "string"
+          },
           "session_id": {
             "nullable": true,
             "type": "string"
