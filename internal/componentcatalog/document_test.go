@@ -143,13 +143,19 @@ func TestParseDocument_RefusesInvalidValues(t *testing.T) {
 		"tier not increasing": func(d map[string]any) {
 			price(d)["tiers"] = append(price(d)["tiers"].([]any), price(d)["tiers"].([]any)[0])
 		},
-		"tier zero":      func(d map[string]any) { price(d)["tiers"].([]any)[0].(map[string]any)["above_context_tokens"] = 0 },
-		"craft app":      func(d map[string]any) { craft(d)["application"] = "evilcraft" },
-		"craft sha":      func(d map[string]any) { craft(d)["manifest_sha256"] = strings.ToUpper(sha) },
-		"craft version":  func(d map[string]any) { craft(d)["version"] = "0.21.0/../../x" },
-		"craft protocol": func(d map[string]any) { craft(d)["protocol"] = 0 },
-		"craft no abi":   func(d map[string]any) { delete(craft(d), "engine_abi") },
-		"craft twice":    func(d map[string]any) { d["craft"] = append(d["craft"].([]any), craft(d)) },
+		"tier zero":       func(d map[string]any) { price(d)["tiers"].([]any)[0].(map[string]any)["above_context_tokens"] = 0 },
+		"craft app":       func(d map[string]any) { craft(d)["application"] = "evilcraft" },
+		"craft sha":       func(d map[string]any) { craft(d)["manifest_sha256"] = strings.ToUpper(sha) },
+		"craft version":   func(d map[string]any) { craft(d)["version"] = "0.21.0/../../x" },
+		"craft protocol":  func(d map[string]any) { craft(d)["protocol"] = 0 },
+		"craft no abi":    func(d map[string]any) { delete(craft(d), "engine_abi") },
+		"null models":     func(d map[string]any) { d["models"] = nil },
+		"null list":       func(d map[string]any) { d["agent_clis"] = nil },
+		"null list item":  func(d map[string]any) { d["agent_clis"] = []any{nil} },
+		"null map entry":  func(d map[string]any) { models(d)["providers"].(map[string]any)["openai"] = nil },
+		"null scalar":     func(d map[string]any) { d["serial"] = nil },
+		"null cache rate": func(d map[string]any) { price(d)["cache_read"] = nil },
+		"craft twice":     func(d map[string]any) { d["craft"] = append(d["craft"].([]any), craft(d)) },
 	}
 	for name, mutate := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -214,6 +220,7 @@ func TestDocumentCompatibility_ReportsWhatThisBinaryIgnores(t *testing.T) {
 	codex := models["adapters"].(map[string]any)["CODEX_CLI"].(map[string]any)
 	codex["min_cli_version"] = map[string]any{"gpt-6.3-astra": "0.177.0"}
 	codex["default"] = "gpt-9-ghost"
+	codex["min_cli_version"].(map[string]any)["gpt-6.3-astar"] = "0.174.0" // typo: not offered
 	doc["agent_clis"] = append(doc["agent_clis"].([]any), map[string]any{"adapter": "FACTORY_DROID", "version": "1.12.2"})
 	d, err := ParseDocument(encode(t, doc))
 	if err != nil {
@@ -229,14 +236,15 @@ func TestDocumentCompatibility_ReportsWhatThisBinaryIgnores(t *testing.T) {
 		"models.providers.openai.default",
 		"models.adapters.CODEX_CLI.min_cli_version.gpt-6.3-astra",
 		"models.adapters.CODEX_CLI.default",
+		"models.adapters.CODEX_CLI.min_cli_version.gpt-6.3-astar",
 		"agent_clis.FACTORY_DROID",
 	} {
 		if !got[want] {
 			t.Errorf("not reported: %s (got %v)", want, got)
 		}
 	}
-	if len(got) != 6 {
-		t.Errorf("reported %v, want exactly six entries", got)
+	if len(got) != 7 {
+		t.Errorf("reported %v, want exactly seven entries", got)
 	}
 
 	// A document for another baseline is ignored as a whole.

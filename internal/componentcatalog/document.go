@@ -267,7 +267,9 @@ func walkValue(dec *json.Decoder, t reflect.Type, depth int) error {
 		return err
 	}
 	if tok == nil {
-		return nil // null: the field stays at its zero value
+		// encoding/json would read null as the zero value: an empty provider,
+		// a missing list. Leaving a field out is the one way to omit it.
+		return fmt.Errorf("null is not allowed; leave the field out instead")
 	}
 	delim, isDelim := tok.(json.Delim)
 	switch t.Kind() {
@@ -650,6 +652,10 @@ func (d *Document) Compatibility(c *Catalog) []Ignored {
 		}
 		for _, id := range sortedKeys(a.MinCLIVersion) {
 			min := a.MinCLIVersion[id]
+			if !offered[id] {
+				out = append(out, Ignored{Entry: "models.adapters." + adapter + ".min_cli_version." + id, Reason: "model " + id + " is not offered by " + adapter})
+				continue
+			}
 			lo, _ := versionKey(cli.Scheme, min)
 			hi, _ := versionKey(cli.Scheme, cli.Compatible.Below)
 			if compareKeys(lo, hi) >= 0 {
