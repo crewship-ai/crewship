@@ -158,6 +158,10 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
         command = managed.export_command('/toolchain/go')
         package = managed.PREFIX + 'internal/backup'
         legacy = managed.commands('/toolchain/go')[0]
+        cleanup = managed.cleanup_command('/toolchain/go')
+        cleanup_key = (managed.PREFIX + 'internal/api', managed.CLEANUP_TEST)
+        # The disposable Docker opt-in stays scoped to the cleanup replay.
+        self.assertNotIn('CREWSHIP_TEST_DISPOSABLE_DOCKER', ' '.join(command))
         for omit_pass in (False, True):
             with self.subTest(omit_pass=omit_pass), mock.patch.object(
                     managed.os, 'geteuid', return_value=1001), mock.patch.object(
@@ -172,7 +176,9 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
                     events = [e for e in self.passing()
                               if (e['Package'] == package and args == command
                                   and not (omit_pass and e['Action'] == 'pass'))
-                              or (e['Package'] != package and args == legacy)]
+                              or ((e['Package'], e['Test']) == cleanup_key and args == cleanup)
+                              or (e['Package'] != package and (e['Package'], e['Test']) != cleanup_key
+                                  and args == legacy)]
                     child = mock.MagicMock()
                     child.__enter__.return_value.stdout = [json.dumps(e) for e in events]
                     child.__enter__.return_value.wait.return_value = 0
@@ -181,6 +187,7 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
                 popen.side_effect = process
                 self.assertEqual(managed.main(), omit_pass)
                 self.assertEqual(calls.count(command), 1)
+                self.assertEqual(calls.count(cleanup), 1)
 
     def passing(self):
         return [{'Package': package, 'Test': name, 'Action': action}
