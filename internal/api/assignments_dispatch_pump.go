@@ -13,7 +13,16 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+
+	"github.com/crewship-ai/crewship/internal/quiesce"
 )
+
+// assignmentQueueHeld reports whether the instance "queue" hold is set.
+// `crewship recover` leaves it on a recovered instance so that no queued
+// work runs with the source's credentials before an administrator resumes
+// it. A variable so tests can set it without touching the process-wide
+// holds.
+var assignmentQueueHeld = func() bool { return quiesce.DefaultHolds().Held(quiesce.HoldQueue) }
 
 // dispatchByID loads every input runAssignment needs straight from the
 // assignment row (and joined tables) and starts the run. Used by the
@@ -201,8 +210,16 @@ func (h *AssignmentHandler) requeueLockLossAndMaybeDrain(
 // mission-engine ctx); cancelling it would kill the pumped run
 // mid-flight. The dispatched run owns its own lifetime via its own
 // runID + timeoutSeconds.
+//
+// While the instance queue hold is set it claims nothing: the rows stay
+// QUEUED, and the stuck-QUEUED sweeper drains them on its first tick after
+// `holds resume queue`.
 func (h *AssignmentHandler) pumpAndDispatch(ctx context.Context, crewID string) (int, error) {
 	if crewID == "" {
+		return 0, nil
+	}
+	if assignmentQueueHeld() {
+		h.logger.Info("queue pump skipped: the instance queue hold is set", "crew_id", crewID)
 		return 0, nil
 	}
 	budget, err := computeCrewBudget(ctx, h.db, crewID)

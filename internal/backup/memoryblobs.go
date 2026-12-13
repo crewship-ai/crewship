@@ -36,9 +36,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log/slog"
 	"os"
 	"path"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -60,6 +62,106 @@ type MemoryBlobsResult struct {
 	// blob did not exist on disk at backup time. Not a hard failure —
 	// see the WriteMemoryBlobsSection doc comment.
 	Missing []string
+	// ReferenceOnly counts persona versions with no content file. The
+	// persona editor records its history rows against the live
+	// PERSONA.md and never writes a version-store object, so these rows
+	// are references by design, not lost content, and are not reported
+	// as missing.
+	ReferenceOnly int
+}
+
+// memoryVersionTierPersona is the memory_versions.tier value the persona
+// editor (internal/api/agent_persona.go) writes. Its rows point
+// payload_ref at the live PERSONA.md instead of a content-addressed blob.
+const memoryVersionTierPersona = "persona"
+
+// personaOnlyMemoryVersionShas returns the digests whose every
+// memory_versions row in dump is a persona row. A digest that some other
+// tier also references is expected to have a real blob and is excluded.
+func personaOnlyMemoryVersionShas(dump *DBDump) map[string]bool {
+	if dump == nil {
+		return nil
+	}
+	out := map[string]bool{}
+	other := map[string]bool{}
+	for _, row := range dump.Tables["memory_versions"] {
+		sha, _ := row["sha256"].(string)
+		if sha == "" {
+			continue
+		}
+		if tier, _ := row["tier"].(string); tier == memoryVersionTierPersona {
+			out[sha] = true
+		} else {
+			other[sha] = true
+		}
+	}
+	for sha := range other {
+		delete(out, sha)
+	}
+	return out
+}
+
+// isPersonaReferencePath reports whether p has the shape the persona
+// editor records: an absolute, clean path to a .memory/PERSONA.md file.
+// A persona row with any other payload_ref is not left pointing at a
+// bundle-chosen path on restore.
+func isPersonaReferencePath(p string) bool {
+	return filepath.IsAbs(p) && filepath.Clean(p) == p &&
+		strings.HasSuffix(filepath.ToSlash(p), "/.memory/PERSONA.md")
+}
+
+// ownedPersonaEntries returns the persona layouts (as legacyPersonaEntry
+// spells them, relative to the output root) that belong to the crews and
+// agents dump carries: crews/<crew>/shared/.memory/PERSONA.md and
+// crews/<crew>/agents/<slug>/.memory/PERSONA.md for a crew of the dump's
+// workspace, and solo/<workspace>/agents/<slug>/.memory/PERSONA.md for an
+// agent of that workspace with no crew. Rows the payload anchor has already
+// tied to the restoring workspace are the only source, so a persona
+// reference can never name another workspace's file. The ids are read after
+// any fork remap; a forked crew's old path is not among them and is
+// rewritten to the version store.
+func ownedPersonaEntries(dump *DBDump) map[string]bool {
+	out := map[string]bool{}
+	if dump == nil {
+		return out
+	}
+	crews := map[string]bool{}
+	for _, r := range dump.Tables["crews"] {
+		id := rowString(r, "id")
+		if !personaSegment(id) {
+			continue
+		}
+		if ws := rowString(r, "workspace_id"); dump.WorkspaceID != "" && ws != "" && ws != dump.WorkspaceID {
+			continue
+		}
+		crews[id] = true
+		out["crews/"+id+"/shared/.memory/PERSONA.md"] = true
+	}
+	for _, r := range dump.Tables["agents"] {
+		slug := rowString(r, "slug")
+		if !personaSegment(slug) {
+			continue
+		}
+		if crew := rowString(r, "crew_id"); crew != "" {
+			if crews[crew] {
+				out["crews/"+crew+"/agents/"+slug+"/.memory/PERSONA.md"] = true
+			}
+			continue
+		}
+		ws := rowString(r, "workspace_id")
+		if ws == "" {
+			ws = dump.WorkspaceID
+		}
+		if personaSegment(ws) && (dump.WorkspaceID == "" || ws == dump.WorkspaceID) {
+			out["solo/"+ws+"/agents/"+slug+"/.memory/PERSONA.md"] = true
+		}
+	}
+	return out
+}
+
+// personaSegment reports whether s can stand as one path segment.
+func personaSegment(s string) bool {
+	return s != "" && s != "." && s != ".." && !strings.ContainsAny(s, "/\\\x00")
 }
 
 // distinctMemoryVersionShas extracts the set of sha256 values referenced
@@ -154,10 +256,23 @@ func validSha256Hex(s string) bool {
 // rows. Missing shas are collected into the result so the caller can
 // warn the operator; backup creation proceeds with what it CAN find
 // rather than aborting the whole bundle over one stale row.
+//
+// Persona versions are the exception: the persona editor never writes a
+// blob for them, so a persona-only digest without a blob is counted in
+// ReferenceOnly instead of Missing. Counting them as missing made every
+// backup of a workspace with an edited persona report a false gap.
 func WriteMemoryBlobsSection(dst *TarZstWriter, blobRoot string, dump *DBDump, now time.Time) (*MemoryBlobsResult, error) {
 	res := &MemoryBlobsResult{}
 	if blobRoot == "" {
 		return res, nil
+	}
+	personaOnly := personaOnlyMemoryVersionShas(dump)
+	noContent := func(sha string) {
+		if personaOnly[sha] {
+			res.ReferenceOnly++
+			return
+		}
+		res.Missing = append(res.Missing, sha)
 	}
 	for _, sha := range distinctMemoryVersionShas(dump) {
 		if !validSha256Hex(sha) {
@@ -168,13 +283,13 @@ func WriteMemoryBlobsSection(dst *TarZstWriter, blobRoot string, dump *DBDump, n
 		info, err := os.Stat(blobPath)
 		if err != nil {
 			if os.IsNotExist(err) {
-				res.Missing = append(res.Missing, sha)
+				noContent(sha)
 				continue
 			}
 			return res, fmt.Errorf("backup: stat memory blob %s: %w", sha, err)
 		}
 		if info.IsDir() {
-			res.Missing = append(res.Missing, sha)
+			noContent(sha)
 			continue
 		}
 		if err := writeMemoryBlobEntry(dst, blobPath, sha, info.Size(), now); err != nil {
@@ -214,6 +329,16 @@ func writeMemoryBlobEntry(dst *TarZstWriter, blobPath, sha string, size int64, n
 // not gated on --as-workspace/--as-crew like the slug/ID rewrites,
 // because the path problem exists on every restore, including a
 // same-slug disaster-recovery restore onto a fresh instance.
+//
+// Persona rows that still reference their PERSONA.md (payload_ref equal
+// to path) and whose digest no other tier shares are left alone: no blob
+// was ever recorded for them, so pointing them into the version store
+// would name a file that never exists and turn a readable reference into
+// a read error. Only a path in the persona layout of a crew or agent this
+// same dump carries for the row's own workspace qualifies (see
+// ownedPersonaEntries): any other path, such as another workspace's
+// PERSONA.md, is a bundle-chosen host path and is rewritten like every
+// other row.
 func rewriteMemoryVersionsPayloadRef(dump *DBDump, blobRoot string) {
 	if dump == nil || blobRoot == "" {
 		return
@@ -222,10 +347,20 @@ func rewriteMemoryVersionsPayloadRef(dump *DBDump, blobRoot string) {
 	if !ok {
 		return
 	}
+	personaOnly := personaOnlyMemoryVersionShas(dump)
+	owned := ownedPersonaEntries(dump)
 	for _, row := range rows {
 		sha, _ := row["sha256"].(string)
 		if !validSha256Hex(sha) {
 			continue
+		}
+		if personaOnly[sha] {
+			ref, _ := row["payload_ref"].(string)
+			src, _ := row["path"].(string)
+			workspace, _ := row["workspace_id"].(string)
+			if ref != "" && ref == src && isPersonaReferencePath(src) && owned[legacyPersonaEntry(src, workspace)] {
+				continue
+			}
 		}
 		row["payload_ref"] = filepath.Join(blobRoot, sha[:2], sha)
 	}
@@ -261,6 +396,13 @@ func rewriteMemoryVersionsPayloadRef(dump *DBDump, blobRoot string) {
 // carries the same bytes, so an existing file at the destination is
 // left untouched rather than rewritten — safe to re-run restore
 // against a target that already has some blobs.
+//
+// Every landed blob is hashed on the way in. An entry whose bytes do not
+// hash to its digest is not written and is not counted: its row then
+// reads as a version without content, the same as a blob the source
+// never had. Planting it would be worse, because the store is shared by
+// every workspace on the instance and every later reader (and the
+// dedup in memory.RecordVersion) trusts the file name.
 func RestoreMemoryBlobs(ctx context.Context, blobRoot string, payload *ExtractedPayload, expectedShas map[string]string) (int, error) {
 	if payload == nil || blobRoot == "" {
 		return 0, nil
@@ -318,7 +460,11 @@ func RestoreMemoryBlobs(ctx context.Context, blobRoot string, payload *Extracted
 			}
 			continue
 		}
-		if err := restoreMemoryBlobFile(ctx, dst, tr); err != nil {
+		if err := restoreMemoryBlobFile(ctx, dst, tr, canonicalSha); err != nil {
+			if errors.Is(err, errBlobDigestMismatch) {
+				slog.Warn("backup restore: memory-version blob in bundle does not match its sha256; not restored", "sha256", canonicalSha)
+				continue
+			}
 			return written, fmt.Errorf("backup: restore memory blob %s: %w", canonicalSha, err)
 		}
 		written++
@@ -351,8 +497,11 @@ func RestoreMemoryBlobs(ctx context.Context, blobRoot string, payload *Extracted
 // (io.Reader-based) variant, this function should be replaced by a
 // call to it so the two packages share one durability primitive
 // instead of two copies of the same sequence.
-func restoreMemoryBlobFile(ctx context.Context, dst string, r io.Reader) error {
-	return writeBlobDurable(ctx, dst, decodedRecoveryReader(ctx, r), "")
+//
+// wantSha is the digest the destination is named after; a mismatch
+// returns errBlobDigestMismatch and leaves nothing at dst.
+func restoreMemoryBlobFile(ctx context.Context, dst string, r io.Reader, wantSha string) error {
+	return writeBlobDurable(ctx, dst, decodedRecoveryReader(ctx, r), wantSha)
 }
 
 // errBlobDigestMismatch is returned by writeBlobDurable when the bytes it

@@ -118,6 +118,11 @@ func (h *BackupHandler) Rotate(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
+// environmentGCDeferredHeader is set on a successful bundle delete when the
+// environment layers it released were not collected because another bundle
+// beside the store could not be read. The server log names that bundle.
+const environmentGCDeferredHeader = "X-Backup-Environment-Gc"
+
 // Delete handles DELETE /api/v1/admin/backups?path=…
 
 func (h *BackupHandler) Delete(w http.ResponseWriter, r *http.Request) {
@@ -159,8 +164,15 @@ func (h *BackupHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	}
 	// Its complete-environment layers go too, unless another bundle
 	// still needs them.
-	if err := backup.ReleaseBundleEnvironments(ctx, h.db, path); err != nil {
+	// A deferred collection (a bundle beside the store whose manifest
+	// cannot be read) is logged with its reason and flagged in a response
+	// header; the delete itself succeeded. The reason names a server path,
+	// so it stays in the log.
+	if gc, err := backup.ReleaseBundleEnvironments(ctx, h.db, path); err != nil {
 		h.logger.Warn("backup environment layers not collected", "error", err, "path", path)
+	} else if gc.Deferred != "" {
+		h.logger.Warn("backup environment layer collection deferred", "reason", gc.Deferred, "path", path)
+		w.Header().Set(environmentGCDeferredHeader, "deferred")
 	}
 	WriteAuditLog(ctx, h.db, h.journal, "backup.delete", "backup", path, user.ID, workspaceID, nil)
 	w.WriteHeader(http.StatusNoContent)

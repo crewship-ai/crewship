@@ -900,6 +900,13 @@ jobs:
           docker version
           docker pull alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6
           docker tag alpine@sha256:294b683cb724975bec92580e1e685676bd4b50bda910ddb8c51d4cabeaec77e6 alpine:3
+      - name: Prepare pinned ordinary service images
+        timeout-minutes: 3
+        run: |
+          docker pull --platform=linux/amd64 postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84
+          docker tag postgres@sha256:e8a7960781a4aeb21928aa4565124f0e469bd27e0bcc4321d8b9102145312f84 postgres:16
+          docker pull --platform=linux/amd64 redis@sha256:db5f4f7bb77caf012de2902f3b4667ff020a9e6b67e4216a027b58f72ba90eb4
+          docker tag redis@sha256:db5f4f7bb77caf012de2902f3b4667ff020a9e6b67e4216a027b58f72ba90eb4 redis:7
       - name: Prepare pinned native mise builder
         timeout-minutes: 4
         shell: bash
@@ -968,6 +975,8 @@ jobs:
         # Existing fixtures retain their privilege profiles. Protected capture
         # binaries are built once, then required tests run as UID65534 with the
         # Docker socket GID, an empty environment and private disposable HOME.
+        env:
+          CREWSHIP_TEST_SERVICE_EXPORTS: isolated
         run: python3 scripts/ci/managed-environments.py
       - name: Preserve native mise CLI qualification
         if: always() && env.CREWSHIP_TEST_MISE_RECEIPTS_DIR != ''
@@ -1046,7 +1055,8 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Playwright PR subset
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    # Keep the original 40 minutes for browser checks plus 20 for restore.
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -1059,12 +1069,25 @@ jobs:
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: ci-server-${{ github.sha }}
+      - name: Require restored chat after restart and successful teardown
+        timeout-minutes: 20
+        shell: bash
+        run: |
+          set -euo pipefail
+          chmod +x crewship
+          [[ "$GITHUB_SHA" =~ ^[0-9a-f]{40}$ && "$(git rev-parse HEAD)" == "$GITHUB_SHA" ]]
+          timeout 30s ./crewship version --format json |
+            jq -se --arg sha "$GITHUB_SHA" 'length == 1 and .[0].client.commit == $sha'
+          python3 scripts/test_restore_chat_restart.py -v
+          receipt=$(mktemp "$RUNNER_TEMP/restore-chat.XXXXXXXX")
+          # Allow the helper to handle TERM and finish teardown before the step deadline.
+          timeout --kill-after=2m 15m python3 scripts/acceptance-restore-chat-restart.py ./crewship | tee "$receipt"
+          [[ "$(tail -n 1 "$receipt")" == 'PASS restore-chat-restart with teardown' ]]
       - name: Download the shared export for isolated credential UI fixtures
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: nextjs-static-export
           path: out
-      - run: chmod +x crewship
 
       - name: Generate ephemeral instance secrets
         run: |

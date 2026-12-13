@@ -500,13 +500,30 @@ func checkDBMigrationVersion(ctx context.Context) checkResult {
 			hint:   "crewshipd may not have run against this DB yet",
 		}
 	}
-	switch {
-	case v == expectedLatest:
+	// The ledger is a set: timestamped migrations merge out of order, so the
+	// highest version alone neither proves the database is current (a
+	// back-dated migration can still be pending) nor that this CLI knows every
+	// migration in it (a newer build's back-dated one). Both are read as sets,
+	// the same way the server's boot guard and Migrate read them.
+	unknown, err := database.UnknownAppliedVersions(ctx, db)
+	if err != nil {
 		return checkResult{
 			name:   "db migration version",
-			status: "PASS",
-			detail: fmt.Sprintf("v%d (latest)", v) + where,
+			status: "WARN",
+			detail: fmt.Sprintf("could not read _migrations: %v", err) + where,
+			hint:   "crewshipd may not have run against this DB yet",
 		}
+	}
+	_, _, pending, err := database.PendingMigrations(ctx, db)
+	if err != nil {
+		return checkResult{
+			name:   "db migration version",
+			status: "WARN",
+			detail: fmt.Sprintf("could not read _migrations: %v", err) + where,
+			hint:   "crewshipd may not have run against this DB yet",
+		}
+	}
+	switch {
 	case v > expectedLatest:
 		return checkResult{
 			name:   "db migration version",
@@ -514,14 +531,43 @@ func checkDBMigrationVersion(ctx context.Context) checkResult {
 			detail: fmt.Sprintf("v%d (newer than CLI knows about — expected ≤ v%d)", v, expectedLatest) + where,
 			hint:   "upgrade the CLI binary to match the server",
 		}
+	case len(unknown) > 0:
+		return checkResult{
+			name:   "db migration version",
+			status: "WARN",
+			detail: fmt.Sprintf("v%d (newer than CLI knows about — %d applied migration(s) this CLI does not declare: %s)",
+				v, len(unknown), versionList(unknown)) + where,
+			hint: "upgrade the CLI binary to match the server",
+		}
+	case pending == 0:
+		return checkResult{
+			name:   "db migration version",
+			status: "PASS",
+			detail: fmt.Sprintf("v%d (latest)", v) + where,
+		}
 	default:
 		return checkResult{
 			name:   "db migration version",
 			status: "WARN",
-			detail: fmt.Sprintf("v%d (CLI expects v%d)", v, expectedLatest) + where,
+			detail: fmt.Sprintf("v%d (CLI expects v%d); %d migration(s) pending", v, expectedLatest, pending) + where,
 			hint:   "start crewshipd to apply pending migrations",
 		}
 	}
+}
+
+// versionList renders migration versions for a doctor line, eliding the
+// middle of a long list.
+func versionList(versions []int) string {
+	const limit = 5
+	parts := make([]string, 0, limit+1)
+	for i, v := range versions {
+		if i == limit {
+			parts = append(parts, fmt.Sprintf("and %d more", len(versions)-limit))
+			break
+		}
+		parts = append(parts, fmt.Sprintf("v%d", v))
+	}
+	return strings.Join(parts, ", ")
 }
 
 // checkSidecarBinary looks for the sidecar in the conventional paths.

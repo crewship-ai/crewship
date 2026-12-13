@@ -704,3 +704,37 @@ func TestE2E_DegradedMemoryPermsDoNotFailARestoreThatLanded(t *testing.T) {
 		t.Errorf("degraded permissions were swallowed; the operator is never told which directory the sidecar cannot write. logs: %v", logs)
 	}
 }
+
+func TestFilesOnlyStillReportsStandaloneVolumeGap(t *testing.T) {
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	if _, err := db.Exec("UPDATE crews SET services_json=? WHERE workspace_id=?", `[{"name":"redis","image":"redis:7","volumes":[{"name":"cache","mount":"/data"}]}]`, ws); err != nil {
+		t.Fatal(err)
+	}
+	actor := backup.Actor{UserID: "u_admin", Email: "admin@e2e.test", Role: "ADMIN"}
+	container := func(id, slug string) string { return "crewship-team-" + slug + "-" + id }
+	const pass = "files-only-synthetic"
+	b, err := backup.CreateBackup(t.Context(), db, backup.CreateOptions{Scope: backup.ScopeWorkspace, WorkspaceID: ws, OutputDir: t.TempDir(), Actor: actor, Passphrase: pass, CrewContainerName: container, DockerOps: &recordingOps{}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	rewriteBundleManifest(t, b.Path, func(m *backup.Manifest) { m.Contents.Incomplete = nil })
+	opts := backup.RestoreOptions{Path: b.Path, Passphrase: pass, AsWorkspace: "service-fork", Actor: actor, ContainerFor: container, DockerOps: &recordingOps{}}
+	fork, err := backup.RestoreBackup(t.Context(), db, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	opts.AsWorkspace = ""
+	opts.FilesOnly = true
+	opts.ResumeWorkspaceID = fork.RestoredWorkspaceID
+	res, err := backup.RestoreBackup(t.Context(), db, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range res.Incomplete {
+		if item.Kind == backup.IncompleteServiceVolume && strings.Contains(item.Detail, "redis/cache") {
+			return
+		}
+	}
+	t.Fatalf("service gap missing after resume: %+v", res.Incomplete)
+}

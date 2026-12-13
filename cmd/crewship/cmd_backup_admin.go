@@ -58,8 +58,20 @@ var backupVerifyCmd = &cobra.Command{
 				Missing   int    `json:"missing" yaml:"missing"`
 			} `json:"scope_shortfalls" yaml:"scope_shortfalls"`
 		}
-		if err := cli.ReadJSON(resp, &out); err != nil {
+		doc, err := readJSONDocument(resp, &out)
+		if err != nil {
 			return err
+		}
+		// --format json/yaml/ndjson: the verdict and every field the server
+		// sent go to stdout; an invalid bundle still exits non-zero.
+		if f := resolvedFormatter(cmd); !f.RoutesToHuman() {
+			if err := f.Machine(doc); err != nil {
+				return err
+			}
+			if !out.Valid {
+				return fmt.Errorf("bundle verification failed")
+			}
+			return nil
 		}
 		if !out.Valid {
 			cli.PrintError(fmt.Sprintf("INVALID — %s: %s", args[0], out.Error))

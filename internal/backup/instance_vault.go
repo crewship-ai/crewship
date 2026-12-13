@@ -280,10 +280,20 @@ func ParseRecoveryKit(data []byte) (*RecoveryKit, error) {
 			return nil, fmt.Errorf("backup: invalid audit keyring: %w", err)
 		}
 	}
+	// current_version becomes a line of recovered-keys.env: anything but a
+	// key version name ("v1", "v2", …) is refused, never written.
+	if kit.CurrentVersion != "" && !encryption.ValidKeyVersion(kit.CurrentVersion) {
+		return nil, fmt.Errorf("backup: recovery kit current_version %q is not a key version", kit.CurrentVersion)
+	}
+	seen := make(map[string]bool, len(kit.Versions))
 	for _, v := range kit.Versions {
 		if !encryption.ValidKeyVersion(v.Version) {
 			return nil, fmt.Errorf("backup: recovery kit names %q, not a key version", v.Version)
 		}
+		if seen[v.Version] {
+			return nil, fmt.Errorf("backup: recovery kit lists key version %s twice", v.Version)
+		}
+		seen[v.Version] = true
 		if v.Env != encryption.KeyEnvVar(v.Version) {
 			return nil, fmt.Errorf("backup: recovery kit maps %s to %q", v.Version, v.Env)
 		}
@@ -366,4 +376,71 @@ func (k *RecoveryKit) AuditSigningKeys() (*journal.SigningKeys, error) {
 		return journal.BootstrapSigningKeys(journal.DeriveChainKey(seed)), nil
 	}
 	return nil, journal.ErrSigningKeyUnavailable
+}
+
+// envelopeColumnNames lists encryption.EnvelopeColumns as "table.column".
+func envelopeColumnNames() []string {
+	out := make([]string, 0, len(encryption.EnvelopeColumns))
+	for _, c := range encryption.EnvelopeColumns {
+		out = append(out, c.Table+"."+c.Column)
+	}
+	return out
+}
+
+// legacyEnvelopeColumnSets are the envelope inventories released binaries
+// counted contents.instance.vault_envelopes over before bundles recorded
+// their column list: rc.1 to rc.3, then rc.4, which added
+// credential_fields.encrypted_value. Frozen: never edit them when the live
+// inventory changes.
+var legacyEnvelopeColumnSets = [][]string{
+	{
+		"credentials.encrypted_value", "credentials.encrypted_refresh_token",
+		"credentials.oauth_client_secret_enc", "credentials.oauth_refresh_token_enc",
+		"credential_rotations.old_value", "notification_channels.secret_enc",
+		"composio_settings.encrypted_api_key", "oauth_states.code_verifier",
+		"agents.webhook_secret", "pipeline_webhooks.signing_secret",
+		"agents.previous_webhook_secret", "pipeline_webhooks.previous_signing_secret",
+		"crews.services_json", "backup_offsite_destinations.secret_enc",
+	},
+	{
+		"credentials.encrypted_value", "credentials.encrypted_refresh_token",
+		"credentials.oauth_client_secret_enc", "credentials.oauth_refresh_token_enc",
+		"credential_fields.encrypted_value",
+		"credential_rotations.old_value", "notification_channels.secret_enc",
+		"composio_settings.encrypted_api_key", "oauth_states.code_verifier",
+		"agents.webhook_secret", "pipeline_webhooks.signing_secret",
+		"agents.previous_webhook_secret", "pipeline_webhooks.previous_signing_secret",
+		"crews.services_json", "backup_offsite_destinations.secret_enc",
+	},
+}
+
+// envelopeInventoryMatches compares the envelopes counted in a restored
+// database with the manifest's VaultEnvelopes over the columns the bundle's
+// writer counted: its recorded list, or for an older bundle one of the frozen
+// released inventories. Envelopes in columns a newer binary added are not
+// compared; they still have to decrypt (recoveryEnvelopeInventoryByColumn).
+func envelopeInventoryMatches(inst *InstanceContents, byColumn map[string]map[string]int) bool {
+	sets := legacyEnvelopeColumnSets
+	if len(inst.VaultEnvelopeColumns) > 0 {
+		sets = [][]string{inst.VaultEnvelopeColumns}
+	}
+	for _, set := range sets {
+		got := map[string]int{}
+		for _, col := range set {
+			for v, n := range byColumn[col] {
+				got[v] += n
+			}
+		}
+		if len(got) == len(inst.VaultEnvelopes) && func() bool {
+			for v, n := range got {
+				if inst.VaultEnvelopes[v] != n {
+					return false
+				}
+			}
+			return true
+		}() {
+			return true
+		}
+	}
+	return false
 }

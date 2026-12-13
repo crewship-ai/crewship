@@ -10,7 +10,24 @@ Filename: `<YYYYMMDDHHMMSS>_<snake_case_name>.sql`
 
 Generate the stamp with `date -u +%Y%m%d%H%M%S`. Versions must be strictly
 ascending, which for timestamps means chronological, so append — never insert
-a stamp older than one already committed.
+a stamp older than one already committed. If your branch sat open while main
+gained a newer migration, re-stamp yours before merging.
+`scripts/lint-migrations` rejects a new version below the newest one on the
+base branch; the only way past it is an entry with a reason in
+`scripts/lint-migrations/allow-backdated.txt`.
+
+Why it matters: a back-dated migration is applied out of order on every
+database already past it. Crewship reads the ledger as a set (pending = every
+registered version missing from `_migrations`; an applied version the binary
+does not declare makes it refuse to start), so this is handled, but older
+releases compared only the highest version and miss it.
+
+A migration that rewrites existing rows (`UPDATE`, `DELETE`, `INSERT … SELECT`)
+only reaches the rows present when it runs. A workspace restore of an older
+bundle inserts rows after it already ran, so such a migration needs a scoped
+restore replay in `../migrate_restore_replay.go`, or an entry in
+`restoreReplayExemptions` (`../migrate_restore_replay_test.go`) saying why it
+needs none. `TestFileMigrationsWithDMLDeclareRestoreReplay` enforces this.
 
 `post_deploy/` holds migrations that run AFTER the server starts serving, in
 batches, instead of blocking the boot. Read `post_deploy/README.md` before
