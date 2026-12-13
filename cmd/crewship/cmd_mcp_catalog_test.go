@@ -232,3 +232,26 @@ func TestMCPServerCatalogNewerStaticRouteBlocksPathParameter(t *testing.T) {
 		t.Fatalf("ordinary id: calls=%d err=%v", detailCalls.Load(), err)
 	}
 }
+
+// A slow route-table build (many routes, a loaded runner, -race) must not eat
+// into the timeout of the first tool call.
+func TestMCPRouteBuildDoesNotCountAgainstCallTimeout(t *testing.T) {
+	s, calls := testCLIMCP(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	s.timeout = 200 * time.Millisecond
+	build := buildMCPOperationRoutes
+	t.Cleanup(func() { buildMCPOperationRoutes = build })
+	buildMCPOperationRoutes = func(ops []apiOperation, extra ...string) *http.ServeMux {
+		time.Sleep(2 * s.timeout)
+		return build(ops, extra...)
+	}
+	id := mcpOpID(t, s, "POST", "/api/v1/conversations/search")
+	if _, err := s.request(context.Background(), mcpRequestInput{OperationID: id}); err != nil {
+		t.Fatalf("first call after a slow route build: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("HTTP calls: %d", calls.Load())
+	}
+}
