@@ -1,0 +1,1 @@
+- **An invalid migration could start an entire test matrix before CI reported the error.** CI now checks changes to migration files, Go helpers and the migration linter before starting dependent jobs. Other Go changes keep the existing migration check in Go Lint.
