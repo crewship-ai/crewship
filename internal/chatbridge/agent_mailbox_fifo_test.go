@@ -306,35 +306,81 @@ func TestAgentMailbox_DirectSendDuringHandOffDoesNotOvertake(t *testing.T) {
 	}
 }
 
-// A drain does not claim a chat's next message while a turn of the chat
-// holds its run slot. The turn may already have saved its own item, which
-// lets the next one be claimed, and then fail: its pause sets only queued
-// items to paused, so a message claimed meanwhile would run behind the
-// failure (merge queue, TestAgentMailbox_ConcurrentWakesKeepChatFIFO).
-func TestAgentMailbox_NoClaimWhileTheChatsTurnRuns(t *testing.T) {
+// blockClaim makes the bridge's next claim stop after it claimed, while it
+// still holds the chat's run slot, until the returned release is called. reached is closed once
+// the claim waits there.
+func blockClaim(t *testing.T, b *Bridge) (reached <-chan struct{}, release func()) {
+	t.Helper()
+	hit, gate := make(chan struct{}), make(chan struct{})
+	var once sync.Once
+	b.claimHook = func(string) {
+		first := false
+		once.Do(func() { first = true })
+		if first {
+			close(hit)
+			<-gate
+		}
+	}
+	var releaseOnce sync.Once
+	release = func() { releaseOnce.Do(func() { close(gate) }) }
+	t.Cleanup(release)
+	return hit, release
+}
+
+// A turn of the chat cannot start while a drain claims the chat's next
+// message. With a check of the slot before the claim, a turn could start in
+// between, save its own message (which lets the next one be claimed) and
+// fail: its pause sets only queued messages to paused, so the message
+// claimed meanwhile ran behind the failure (merge queue,
+// TestAgentMailbox_ConcurrentWakesKeepChatFIFO).
+func TestAgentMailbox_NoTurnStartsWhileAClaimRuns(t *testing.T) {
 	b, store, _, _, _ := queueBridge(t, queueChatInfo())
 	ctx := context.Background()
 	if _, err := store.Enqueue(ctx, "chat-m1", "user-1", "next", nil, 0); err != nil {
 		t.Fatal(err)
 	}
-	if !b.tryMarkRunStart("chat-m1") {
-		t.Fatal("could not start the chat's turn")
+	reached, release := blockClaim(t, b)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		if _, _, busy, err := b.claimWhileIdle(ctx, "chat-m1"); busy || err != nil {
+			t.Errorf("claim of an idle chat: busy=%v err=%v", busy, err)
+		}
+	}()
+	<-reached
+	if b.tryMarkRunStart("chat-m1") {
+		t.Fatal("a turn of the chat started while a claim was in progress")
 	}
-	if _, ok, busy, err := b.claimWhileIdle(ctx, "chat-m1"); ok || !busy || err != nil {
-		t.Fatalf("claim during the turn: ok=%v busy=%v err=%v, want busy and nothing claimed", ok, busy, err)
-	}
-	b.drainQueue("chat-m1")
-	// The turn fails: its pause reaches the message, which never started.
-	b.pauseQueue("chat-m1")
-	b.markRunEnd("chat-m1")
-	items, _ := store.List(ctx, "chat-m1")
-	if len(items) != 1 || items[0].State != chatqueue.StatePaused {
-		t.Fatalf("after the failed turn: %+v, want the message paused", items)
-	}
-	if _, ok, busy, _ := b.claimWhileIdle(ctx, "chat-m1"); ok || busy {
-		t.Fatalf("claim after the failed turn: ok=%v busy=%v, want nothing claimed from a paused chat", ok, busy)
-	}
+	release()
+	<-done
 	if b.runInFlight("chat-m1") {
 		t.Fatal("the claim left the chat's run slot held")
 	}
+	// A claim while a turn holds the slot takes nothing.
+	if _, err := store.Enqueue(ctx, "chat-m2", "user-1", "other", nil, 0); err != nil {
+		t.Fatal(err)
+	}
+	if !b.tryMarkRunStart("chat-m2") {
+		t.Fatal("could not start the chat's turn")
+	}
+	defer b.markRunEnd("chat-m2")
+	if _, ok, busy, err := b.claimWhileIdle(ctx, "chat-m2"); ok || !busy || err != nil {
+		t.Fatalf("claim during the turn: ok=%v busy=%v err=%v, want busy and nothing claimed", ok, busy, err)
+	}
+}
+
+// A message queued while a drain holds the chat's slot for a claim that
+// finds nothing still runs: the send saw the chat busy and left the drain
+// to the slot's holder, and the claim drains again once it frees the slot.
+func TestAgentMailbox_MessageQueuedDuringAnEmptyClaimRuns(t *testing.T) {
+	ctr := &overlapContainer{recordingContainer: successContainer()}
+	b, store, _, conv := surfaceBridge(t, queueChatInfo(), ctr)
+	reached, release := blockClaim(t, b)
+	go b.drainQueue(queueChat)
+	<-reached
+	queueSend(t, b, "user-1", queueChat, "during the claim")
+	release()
+	waitFor(t, "the message queued during the claim to run", func() bool {
+		return chatUserTurns(conv, queueChat, "during the claim") == 1 && queuesEmpty(store, queueChat) && settled(b, queueChat)
+	})
 }

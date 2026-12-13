@@ -357,7 +357,7 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 		b.settleSendWait(opt.SendReservation)
 	}
 	b.broadcastQueue(chatID)
-	if !b.runInFlight(chatID) {
+	if !b.runInFlightOrDrainOwed(chatID) {
 		// The run finished between the busy check and the insert, so no
 		// completion will drain this item.
 		go b.drainQueueFor(chatID, agentID)
@@ -620,13 +620,67 @@ func (b *Bridge) drainQueueFor(chatID, agentID string) {
 // failure. Holding the slot during the claim means a claim sees either no
 // turn of the chat or one that has settled its queue (a failed turn pauses
 // it before it frees the slot).
+//
+// A message queued while the claim holds the slot sees the chat busy and
+// leaves the drain to the run that holds it, but no run ends here: the
+// claim records it (runInFlightOrDrainOwed) and, when it claimed nothing,
+// drains the chat once it has freed the slot. The drain takes the route
+// the new message needs (the agent's mailbox when it waits there).
 func (b *Bridge) claimWhileIdle(ctx context.Context, chatID string) (item chatqueue.Item, ok, busy bool, err error) {
-	if !b.tryMarkRunStart(chatID) {
+	if !b.tryMarkQueueClaim(chatID) {
 		return chatqueue.Item{}, false, true, nil
 	}
-	defer b.markRunEnd(chatID)
 	item, ok, err = b.queue.ClaimNext(ctx, chatID)
+	if b.claimHook != nil {
+		b.claimHook(chatID)
+	}
+	if owed := b.endQueueClaim(chatID); owed && !ok {
+		go b.drainQueue(chatID)
+	}
 	return item, ok, false, err
+}
+
+// tryMarkQueueClaim takes the chat's run slot for a claim (tryMarkRunStart).
+func (b *Bridge) tryMarkQueueClaim(chatID string) bool {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	if b.activeRuns[chatID] > 0 {
+		return false
+	}
+	b.activeRuns[chatID]++
+	b.queueClaims[chatID] = true
+	return true
+}
+
+// endQueueClaim frees the slot a claim took and reports whether a message
+// was queued meanwhile.
+func (b *Bridge) endQueueClaim(chatID string) (owed bool) {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	owed = b.owedDrains[chatID]
+	delete(b.owedDrains, chatID)
+	delete(b.queueClaims, chatID)
+	if b.activeRuns[chatID] <= 1 {
+		delete(b.activeRuns, chatID)
+	} else {
+		b.activeRuns[chatID]--
+	}
+	return owed
+}
+
+// runInFlightOrDrainOwed is runInFlight for a message just queued: when
+// the slot is held by a claim rather than a run, the claim owes the chat a
+// drain and the caller leaves it to the claim.
+func (b *Bridge) runInFlightOrDrainOwed(chatID string) bool {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	if b.activeRuns[chatID] == 0 {
+		return false
+	}
+	if b.queueClaims[chatID] {
+		b.owedDrains[chatID] = true
+	}
+	return true
 }
 
 // runQueuedItem runs one claimed item as its author and settles the row
