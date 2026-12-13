@@ -1,7 +1,9 @@
 package modelcatalog
 
 import (
+	"crypto/sha256"
 	_ "embed"
+	"encoding/hex"
 	"sync"
 )
 
@@ -70,6 +72,15 @@ func Default() Catalog {
 	c, _ := defaultCatalog()
 	return c
 }
+
+// SnapshotSHA256 is the hex SHA-256 of the embedded snapshot bytes. It
+// identifies the price data without decoding it.
+func SnapshotSHA256() string { return snapshotDigest() }
+
+var snapshotDigest = sync.OnceValue(func() string {
+	sum := sha256.Sum256(snapshotJSON)
+	return hex.EncodeToString(sum[:])
+})
 
 // DefaultErr reports why Default came back empty, or nil when the snapshot
 // decoded cleanly. It exists so the test suite can assert the committed file

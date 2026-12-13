@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"regexp"
 	"sort"
 	"strings"
@@ -126,9 +127,10 @@ type DocumentCraft struct {
 var (
 	baselinePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9.+-]{0,63}$`)
 	providerPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,63}$`)
-	modelIDPattern  = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,127}$`)
-	// Adapter pickers may use provider-qualified ids (OpenCode).
-	adapterModelPattern = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,63}(/[a-z0-9][a-z0-9._:-]{0,127}){0,2}$`)
+	// Model ids may be provider-qualified: the gateway providers (opencode,
+	// opencode_go, zai_coding_plan) and OpenCode's picker use
+	// "opencode/gpt-6-astra", OpenRouter rows nest one level more.
+	modelIDPattern      = regexp.MustCompile(`^[a-z0-9][a-z0-9._:-]{0,63}(/[a-z0-9][a-z0-9._:-]{0,127}){0,2}$`)
 	adapterKeyPattern   = regexp.MustCompile(`^[A-Z][A-Z0-9_]{0,31}$`)
 	craftVersionPattern = regexp.MustCompile(`^[0-9A-Za-z.+_-]{1,64}$`)
 	sha256Pattern       = regexp.MustCompile(`^[0-9a-f]{64}$`)
@@ -155,19 +157,10 @@ func ParseDocument(raw []byte) (*Document, error) {
 	if len(raw) > MaxDocumentBytes {
 		return nil, fmt.Errorf("catalog document is %d bytes, more than %d", len(raw), MaxDocumentBytes)
 	}
-	if err := checkJSONShape(raw); err != nil {
+	if err := checkJSONShape(raw, reflect.TypeOf(documentWire{})); err != nil {
 		return nil, err
 	}
-	var wire struct {
-		SchemaVersion *int            `json:"schema_version"`
-		Serial        *int64          `json:"serial"`
-		Baseline      string          `json:"baseline"`
-		IssuedAt      string          `json:"issued_at"`
-		ExpiresAt     string          `json:"expires_at"`
-		AgentCLIs     []DocumentCLI   `json:"agent_clis"`
-		Models        *DocumentModels `json:"models"`
-		Craft         []DocumentCraft `json:"craft"`
-	}
+	var wire documentWire
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(&wire); err != nil {
@@ -213,20 +206,36 @@ func ParseDocument(raw []byte) (*Document, error) {
 	return d, nil
 }
 
-// checkJSONShape walks the raw tokens once: exactly one top-level object, no
-// duplicate key in any object, nothing after it.
-func checkJSONShape(raw []byte) error {
+// documentWire is the document as it travels. Times stay strings until
+// parseUTC has checked their form.
+type documentWire struct {
+	SchemaVersion *int            `json:"schema_version"`
+	Serial        *int64          `json:"serial"`
+	Baseline      string          `json:"baseline"`
+	IssuedAt      string          `json:"issued_at"`
+	ExpiresAt     string          `json:"expires_at"`
+	AgentCLIs     []DocumentCLI   `json:"agent_clis"`
+	Models        *DocumentModels `json:"models"`
+	Craft         []DocumentCraft `json:"craft"`
+}
+
+const (
+	// maxDepth bounds nesting; the schema itself is five levels deep.
+	maxDepth = 8
+	// maxKeyLen bounds an object key before it is compared or reported.
+	maxKeyLen = 256
+)
+
+// checkJSONShape walks the raw tokens once against the schema type t:
+// exactly one top-level object, struct fields named exactly as their JSON
+// tags (encoding/json alone would also accept "Serial" for "serial"), no
+// duplicate key in any object, values of the expected kind, bounded depth and
+// key length, and nothing after the document.
+func checkJSONShape(raw []byte, t reflect.Type) error {
 	dec := json.NewDecoder(bytes.NewReader(raw))
 	dec.UseNumber()
-	tok, err := dec.Token()
-	if err != nil {
+	if err := walkValue(dec, t, 0); err != nil {
 		return fmt.Errorf("catalog document: %w", err)
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return fmt.Errorf("catalog document: top level is not an object")
-	}
-	if err := walkObject(dec, "$"); err != nil {
-		return err
 	}
 	if _, err := dec.Token(); err != io.EOF {
 		return fmt.Errorf("catalog document: data after the document")
@@ -234,53 +243,108 @@ func checkJSONShape(raw []byte) error {
 	return nil
 }
 
-func walkObject(dec *json.Decoder, path string) error {
-	seen := map[string]bool{}
-	for dec.More() {
-		tok, err := dec.Token()
-		if err != nil {
-			return fmt.Errorf("catalog document: %w", err)
-		}
-		key, _ := tok.(string)
-		if seen[key] {
-			return fmt.Errorf("catalog document: duplicate key %q in %s", key, path)
-		}
-		seen[key] = true
-		if err := walkValue(dec, path+"."+key); err != nil {
-			return err
+func jsonFields(t reflect.Type) map[string]reflect.Type {
+	fields := map[string]reflect.Type{}
+	for i := 0; i < t.NumField(); i++ {
+		f := t.Field(i)
+		name, _, _ := strings.Cut(f.Tag.Get("json"), ",")
+		if name != "" && name != "-" {
+			fields[name] = f.Type
 		}
 	}
-	_, err := dec.Token() // '}'
-	if err != nil {
-		return fmt.Errorf("catalog document: %w", err)
-	}
-	return nil
+	return fields
 }
 
-func walkValue(dec *json.Decoder, path string) error {
+func walkValue(dec *json.Decoder, t reflect.Type, depth int) error {
+	if depth > maxDepth {
+		return fmt.Errorf("nested more than %d levels", maxDepth)
+	}
+	for t.Kind() == reflect.Pointer {
+		t = t.Elem()
+	}
 	tok, err := dec.Token()
 	if err != nil {
-		return fmt.Errorf("catalog document: %w", err)
+		return err
 	}
-	d, ok := tok.(json.Delim)
-	if !ok {
-		return nil
+	if tok == nil {
+		return nil // null: the field stays at its zero value
 	}
-	switch d {
-	case '{':
-		return walkObject(dec, path)
-	case '[':
-		for i := 0; dec.More(); i++ {
-			if err := walkValue(dec, fmt.Sprintf("%s[%d]", path, i)); err != nil {
+	delim, isDelim := tok.(json.Delim)
+	switch t.Kind() {
+	case reflect.Struct:
+		if !isDelim || delim != '{' {
+			return fmt.Errorf("expected an object")
+		}
+		fields := jsonFields(t)
+		seen := map[string]bool{}
+		for dec.More() {
+			key, err := objectKey(dec)
+			if err != nil {
 				return err
 			}
+			ft, ok := fields[key]
+			if !ok {
+				return fmt.Errorf("unknown field %q", key)
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = true
+			if err := walkValue(dec, ft, depth+1); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
 		}
-		_, err := dec.Token() // ']'
-		if err != nil {
-			return fmt.Errorf("catalog document: %w", err)
+		_, err = dec.Token()
+		return err
+	case reflect.Map:
+		if !isDelim || delim != '{' {
+			return fmt.Errorf("expected an object")
 		}
+		seen := map[string]bool{}
+		for dec.More() {
+			key, err := objectKey(dec)
+			if err != nil {
+				return err
+			}
+			if seen[key] {
+				return fmt.Errorf("duplicate key %q", key)
+			}
+			seen[key] = true
+			if err := walkValue(dec, t.Elem(), depth+1); err != nil {
+				return fmt.Errorf("%s: %w", key, err)
+			}
+		}
+		_, err = dec.Token()
+		return err
+	case reflect.Slice:
+		if !isDelim || delim != '[' {
+			return fmt.Errorf("expected an array")
+		}
+		for i := 0; dec.More(); i++ {
+			if err := walkValue(dec, t.Elem(), depth+1); err != nil {
+				return fmt.Errorf("[%d]: %w", i, err)
+			}
+		}
+		_, err = dec.Token()
+		return err
+	default:
+		if isDelim {
+			return fmt.Errorf("expected a %s, got %s", t.Kind(), delim)
+		}
+		return nil // scalar kinds are checked by the typed decode
 	}
-	return nil
+}
+
+func objectKey(dec *json.Decoder) (string, error) {
+	tok, err := dec.Token()
+	if err != nil {
+		return "", err
+	}
+	key, _ := tok.(string)
+	if len(key) > maxKeyLen {
+		return "", fmt.Errorf("object key longer than %d bytes", maxKeyLen)
+	}
+	return key, nil
 }
 
 func parseUTC(field, v string) (time.Time, error) {
@@ -398,16 +462,16 @@ func validateDocumentModels(m *DocumentModels) []error {
 		}
 		added := map[string]bool{}
 		for i, id := range a.Add {
-			if !adapterModelPattern.MatchString(id) || added[id] {
+			if !modelIDPattern.MatchString(id) || added[id] {
 				errs = append(errs, fmt.Errorf("%s.add[%d]: invalid or repeated model id %q", where, i, id))
 			}
 			added[id] = true
 		}
-		if a.Default != "" && !adapterModelPattern.MatchString(a.Default) {
+		if a.Default != "" && !modelIDPattern.MatchString(a.Default) {
 			errs = append(errs, fmt.Errorf("%s: invalid default model id %q", where, a.Default))
 		}
 		for _, id := range sortedKeys(a.MinCLIVersion) {
-			if !adapterModelPattern.MatchString(id) {
+			if !modelIDPattern.MatchString(id) {
 				errs = append(errs, fmt.Errorf("%s.min_cli_version: invalid model id %q", where, id))
 			}
 			if err := ValidVersion(base.Scheme, a.MinCLIVersion[id]); err != nil {
@@ -522,20 +586,27 @@ type Ignored struct {
 	Reason string `json:"reason"`
 }
 
-// Compatibility lists the entries of d that the catalog c would ignore: CLI
-// versions outside c's compatibility ranges, roles and defaults that name a
-// model neither c nor d provides, and minimum CLI versions an adapter's range
-// can never meet. A later phase shows these in the admin view.
+// Compatibility lists the entries of d that the catalog c would ignore. A
+// document that overlays another baseline is ignored as a whole. Otherwise:
+// CLI versions outside c's compatibility ranges, a version for an unmanaged
+// CLI (its installer does not pin one), roles and defaults that name a model
+// neither c nor d provides, and minimum CLI versions an adapter's range can
+// never meet. A later phase shows these in the admin view.
 func (d *Document) Compatibility(c *Catalog) []Ignored {
+	if d.Baseline != c.Version {
+		return []Ignored{{Entry: "baseline", Reason: "the document overlays baseline " + d.Baseline + ", this Crewship runs " + c.Version}}
+	}
 	var out []Ignored
 	for _, dc := range d.AgentCLIs {
+		entry := "agent_clis." + dc.Adapter
 		cli, ok := c.CLIFor(dc.Adapter)
-		if !ok {
-			out = append(out, Ignored{Entry: "agent_clis." + dc.Adapter, Reason: "this Crewship has no such adapter"})
-			continue
-		}
-		if err := cli.Accepts(dc.Version); err != nil {
-			out = append(out, Ignored{Entry: "agent_clis." + dc.Adapter, Reason: err.Error()})
+		switch {
+		case !ok:
+			out = append(out, Ignored{Entry: entry, Reason: "this Crewship has no such adapter"})
+		case cli.Accepts(dc.Version) != nil:
+			out = append(out, Ignored{Entry: entry, Reason: cli.Accepts(dc.Version).Error()})
+		case !cli.Managed && dc.Version != cli.Version:
+			out = append(out, Ignored{Entry: entry, Reason: dc.Adapter + " is installed by its vendor's installer, which does not pin a version"})
 		}
 	}
 	if d.Models == nil {
@@ -562,12 +633,23 @@ func (d *Document) Compatibility(c *Catalog) []Ignored {
 		}
 	}
 	for _, adapter := range sortedKeys(d.Models.Adapters) {
+		a := d.Models.Adapters[adapter]
 		cli, ok := c.CLIFor(adapter)
 		if !ok {
 			continue
 		}
-		for _, id := range sortedKeys(d.Models.Adapters[adapter].MinCLIVersion) {
-			min := d.Models.Adapters[adapter].MinCLIVersion[id]
+		offered := map[string]bool{}
+		for _, id := range c.Models.Adapters[adapter].Models {
+			offered[id] = true
+		}
+		for _, id := range a.Add {
+			offered[id] = true
+		}
+		if a.Default != "" && !offered[a.Default] {
+			out = append(out, Ignored{Entry: "models.adapters." + adapter + ".default", Reason: "model " + a.Default + " is not offered by " + adapter})
+		}
+		for _, id := range sortedKeys(a.MinCLIVersion) {
+			min := a.MinCLIVersion[id]
 			lo, _ := versionKey(cli.Scheme, min)
 			hi, _ := versionKey(cli.Scheme, cli.Compatible.Below)
 			if compareKeys(lo, hi) >= 0 {

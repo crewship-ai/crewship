@@ -5,6 +5,7 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
+	"time"
 )
 
 // VersionScheme is the version syntax an adapter's installer accepts. A
@@ -85,11 +86,16 @@ func ValidVersion(scheme VersionScheme, v string) error {
 	return nil
 }
 
+// validDate reports whether y.m.d is a real calendar day from 2000 on.
 func validDate(y, m, d string) bool {
+	yy, _ := strconv.Atoi(y)
 	mm, _ := strconv.Atoi(m)
 	dd, _ := strconv.Atoi(d)
-	yy, _ := strconv.Atoi(y)
-	return yy >= 2000 && mm >= 1 && mm <= 12 && dd >= 1 && dd <= 31
+	if yy < 2000 || mm < 1 || mm > 12 || dd < 1 {
+		return false
+	}
+	t := time.Date(yy, time.Month(mm), dd, 0, 0, 0, 0, time.UTC)
+	return t.Year() == yy && t.Month() == time.Month(mm) && t.Day() == dd
 }
 
 // versionKey turns a version (or a range bound) into comparable integers.

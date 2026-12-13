@@ -27,8 +27,9 @@ const SourceBaseline = "baseline"
 // Catalog is one validated effective catalog. Treat it as read-only: it is
 // shared by every caller.
 type Catalog struct {
-	// Version identifies the whole catalog: "baseline-<digest>" for the
-	// compiled baseline.
+	// Version identifies the whole catalog (CLIs, models, prices and Craft
+	// pins): "baseline-<digest>" for the compiled baseline. A catalog
+	// document names it as the baseline it overlays.
 	Version string
 	// Source is SourceBaseline until a later phase applies a catalog.
 	Source string
@@ -85,9 +86,13 @@ func buildBaseline(modelsJSON []byte, clis []CLI, craftPins string) (*Catalog, e
 		c.craftErr = err
 	}
 	clisJSON, _ := json.Marshal(c.CLIs)
-	c.Version = SourceBaseline + "-" + digest(modelsJSON, clisJSON, []byte(craftPins))
+	c.Version = SourceBaseline + "-" + digest(modelsJSON, clisJSON, []byte(craftPins), []byte(pricesDigest()))
 	return c, nil
 }
+
+// pricesDigest identifies the price snapshot. A variable so a test can show
+// that a price change alone changes the catalog version.
+var pricesDigest = modelcatalog.SnapshotSHA256
 
 func digest(parts ...[]byte) string {
 	h := sha256.New()

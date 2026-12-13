@@ -36,6 +36,37 @@ type Provider struct {
 type Adapter struct {
 	Provider string `json:"provider"`
 	Default  string `json:"default"`
+	// Models are the ids the adapter's picker offers.
+	Models AdapterModels `json:"models"`
+}
+
+// AdapterModels are an adapter's model ids. config/models.json lists them as
+// bare ids, or as rows with their own label where the adapter has its own
+// vocabulary (Cursor, Factory, OpenCode).
+type AdapterModels []string
+
+// UnmarshalJSON accepts both forms.
+func (a *AdapterModels) UnmarshalJSON(b []byte) error {
+	var raw []json.RawMessage
+	if err := json.Unmarshal(b, &raw); err != nil {
+		return err
+	}
+	out := make(AdapterModels, 0, len(raw))
+	for _, item := range raw {
+		var id string
+		if err := json.Unmarshal(item, &id); err != nil {
+			var row struct {
+				ID string `json:"id"`
+			}
+			if err := json.Unmarshal(item, &row); err != nil {
+				return fmt.Errorf("adapter model: %w", err)
+			}
+			id = row.ID
+		}
+		out = append(out, id)
+	}
+	*a = out
+	return nil
 }
 
 // ModelCatalog is config/models.json as the server reads it. Provider keys
@@ -67,6 +98,12 @@ func ParseModels(raw []byte) (ModelCatalog, error) {
 	normalised := make(map[string]Provider, len(c.Providers))
 	for key, p := range c.Providers {
 		k := strings.ToLower(strings.TrimSpace(key))
+		if k == "" {
+			return c, fmt.Errorf("provider with empty key")
+		}
+		if _, dup := normalised[k]; dup {
+			return c, fmt.Errorf("provider %q: duplicate key", k)
+		}
 		seen := map[string]bool{}
 		roles := map[ModelRole]string{}
 		for _, m := range p.Models {

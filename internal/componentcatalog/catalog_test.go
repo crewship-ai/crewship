@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/config"
+	"github.com/crewship-ai/crewship/internal/modelcatalog"
 )
 
 // The versions and roles the binary used before this package existed. Phase 1
@@ -67,6 +68,15 @@ func TestEffective_VersionFollowsEveryPart(t *testing.T) {
 	if otherCLI.Version == base.Version || otherCraft.Version == base.Version {
 		t.Error("a changed CLI or Craft pin must change the catalog version")
 	}
+	pricesDigest = func() string { return "other-snapshot" }
+	otherPrices, err := buildBaseline(config.ModelsJSON, baselineCLIs, "")
+	pricesDigest = modelcatalog.SnapshotSHA256
+	if err != nil {
+		t.Fatal(err)
+	}
+	if otherPrices.Version == base.Version {
+		t.Error("a changed price snapshot must change the catalog version")
+	}
 	if otherCLI.ModelsVersion != base.ModelsVersion {
 		t.Error("the model version must follow the model document only")
 	}
@@ -118,6 +128,28 @@ func TestCraftCatalog(t *testing.T) {
 	}
 	if cat, err := broken.CraftCatalog(other, ""); err != nil || !cat.Operator {
 		t.Errorf("operator pins replace broken release pins: %v", err)
+	}
+}
+
+func TestParseModels_ProviderKeysCollide(t *testing.T) {
+	_, err := ParseModels([]byte(`{"providers":{"openai":{"models":[{"id":"a"}]},"OPENAI":{"models":[{"id":"b"}]}}}`))
+	if err == nil || !strings.Contains(err.Error(), "duplicate key") {
+		t.Fatalf("colliding provider keys: %v", err)
+	}
+}
+
+func TestParseModels_AdapterModelsInBothForms(t *testing.T) {
+	c, err := ParseModels([]byte(`{"providers":{"x":{"models":[{"id":"a"}]}},"adapters":{"A":{"provider":"x","default":"a","models":["a",{"id":"b","label":"B"}]}}}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := c.Adapters["A"].Models; len(got) != 2 || got[0] != "a" || got[1] != "b" {
+		t.Fatalf("adapter models %v", got)
+	}
+	for _, a := range Effective().Models.Adapters {
+		if len(a.Models) == 0 {
+			t.Fatalf("a baseline adapter lists no models: %+v", a)
+		}
 	}
 }
 

@@ -1,10 +1,10 @@
 package api
 
 import (
-	"bytes"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/crewship-ai/crewship/config"
@@ -32,14 +32,15 @@ func TestModelsCatalog_ServesTheValidatedCatalogWithItsVersion(t *testing.T) {
 	if body.Version == "" || body.Version != componentcatalog.Effective().ModelsVersion || body.Source != componentcatalog.SourceBaseline {
 		t.Fatalf("version %q, source %q", body.Version, body.Source)
 	}
-	var served, embedded bytes.Buffer
-	if err := json.Compact(&served, body.Catalog); err != nil {
+	// writeJSON escapes HTML characters, so compare the decoded documents.
+	var served, embedded any
+	if err := json.Unmarshal(body.Catalog, &served); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.Compact(&embedded, config.ModelsJSON); err != nil {
+	if err := json.Unmarshal(config.ModelsJSON, &embedded); err != nil {
 		t.Fatal(err)
 	}
-	if served.String() != embedded.String() {
+	if !reflect.DeepEqual(served, embedded) {
 		t.Fatal("served catalog differs from config/models.json")
 	}
 }

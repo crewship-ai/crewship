@@ -13,7 +13,7 @@ func validDocument() map[string]any {
 	return map[string]any{
 		"schema_version": 1,
 		"serial":         42,
-		"baseline":       "1.0.0",
+		"baseline":       Effective().Version,
 		"issued_at":      "2026-12-13T12:00:00Z",
 		"expires_at":     "2027-01-12T12:00:00Z",
 		"agent_clis":     []any{map[string]any{"adapter": "CODEX_CLI", "version": "0.174.3"}},
@@ -51,7 +51,7 @@ func TestParseDocument_Valid(t *testing.T) {
 	if err != nil {
 		t.Fatalf("parse: %v", err)
 	}
-	if d.Serial != 42 || d.Baseline != "1.0.0" || d.AgentCLIs[0].Version != "0.174.3" ||
+	if d.Serial != 42 || d.Baseline != Effective().Version || d.AgentCLIs[0].Version != "0.174.3" ||
 		d.Models.Prices["openai/gpt-6.3-astra"].Tiers[0].AboveContextTokens != 272000 ||
 		d.Craft[0].EngineABI != 3 || !d.IssuedAt.Equal(time.Date(2026, 12, 13, 12, 0, 0, 0, time.UTC)) {
 		t.Fatalf("decoded %+v", d)
@@ -64,15 +64,22 @@ func TestParseDocument_Valid(t *testing.T) {
 func TestParseDocument_RefusesMalformedInput(t *testing.T) {
 	good := string(encode(t, validDocument()))
 	for name, raw := range map[string]string{
-		"empty":            ``,
-		"array":            `[]`,
-		"trailing object":  good + `{}`,
-		"trailing garbage": good + ` x`,
-		"duplicate top":    strings.Replace(good, `"serial":42`, `"serial":42,"serial":43`, 1),
-		"duplicate nested": strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","version":"0.174.4"`, 1),
-		"unknown top":      strings.Replace(good, `"serial":42`, `"serial":42,"install":"curl x|sh"`, 1),
-		"unknown nested":   strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","url":"https://evil"`, 1),
-		"oversize":         good[:len(good)-1] + `,"pad":"` + strings.Repeat("x", MaxDocumentBytes) + `"}`,
+		"empty":             ``,
+		"array":             `[]`,
+		"trailing object":   good + `{}`,
+		"trailing garbage":  good + ` x`,
+		"duplicate top":     strings.Replace(good, `"serial":42`, `"serial":42,"serial":43`, 1),
+		"duplicate nested":  strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","version":"0.174.4"`, 1),
+		"unknown top":       strings.Replace(good, `"serial":42`, `"serial":42,"install":"curl x|sh"`, 1),
+		"unknown nested":    strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","url":"https://evil"`, 1),
+		"oversize":          good[:len(good)-1] + `,"pad":"` + strings.Repeat("x", MaxDocumentBytes) + `"}`,
+		"other case top":    strings.Replace(good, `"serial":42`, `"Serial":42`, 1),
+		"both cases top":    strings.Replace(good, `"serial":42`, `"serial":42,"Serial":43`, 1),
+		"other case nested": strings.Replace(good, `"version":"0.174.3"`, `"Version":"0.174.3"`, 1),
+		"both cases nested": strings.Replace(good, `"version":"0.174.3"`, `"version":"0.174.3","VERSION":"0.174.4"`, 1),
+		"object for string": strings.Replace(good, `"version":"0.174.3"`, `"version":{"a":1}`, 1),
+		"array for object":  strings.Replace(good, `"agent_clis":[{`, `"agent_clis":[[{`, 1),
+		"long map key":      strings.Replace(good, `"openai":{`, `"`+strings.Repeat("o", maxKeyLen+1)+`":{`, 1),
 	} {
 		if _, err := ParseDocument([]byte(raw)); err == nil {
 			t.Errorf("%s: accepted", name)
@@ -155,6 +162,25 @@ func TestParseDocument_RefusesInvalidValues(t *testing.T) {
 	}
 }
 
+// Gateway providers and OpenCode use provider-qualified ids.
+func TestParseDocument_QualifiedModelIDs(t *testing.T) {
+	doc := validDocument()
+	models := doc["models"].(map[string]any)
+	models["providers"].(map[string]any)["opencode"] = map[string]any{
+		"add":     []any{map[string]any{"id": "opencode/gpt-6-astra", "label": "GPT-6 Astra (OpenCode Zen)", "category": "frontier"}},
+		"roles":   map[string]any{"top": "opencode/gpt-6-astra"},
+		"default": "opencode/gpt-6-astra",
+	}
+	models["prices"].(map[string]any)["openrouter/openai/gpt-6.1-sol"] = map[string]any{"unit": PriceUnit, "input": 1, "output": 2}
+	d, err := ParseDocument(encode(t, doc))
+	if err != nil {
+		t.Fatalf("parse: %v", err)
+	}
+	if ignored := d.Compatibility(Effective()); len(ignored) != 0 {
+		t.Fatalf("ignored %v", ignored)
+	}
+}
+
 func TestDocumentCheckTime(t *testing.T) {
 	d, err := ParseDocument(encode(t, validDocument()))
 	if err != nil {
@@ -185,7 +211,10 @@ func TestDocumentCompatibility_ReportsWhatThisBinaryIgnores(t *testing.T) {
 	openai := models["providers"].(map[string]any)["openai"].(map[string]any)
 	openai["roles"] = map[string]any{"cheap": "gpt-9-ghost"}
 	openai["default"] = "gpt-9-ghost"
-	models["adapters"].(map[string]any)["CODEX_CLI"].(map[string]any)["min_cli_version"] = map[string]any{"gpt-6.3-astra": "0.177.0"}
+	codex := models["adapters"].(map[string]any)["CODEX_CLI"].(map[string]any)
+	codex["min_cli_version"] = map[string]any{"gpt-6.3-astra": "0.177.0"}
+	codex["default"] = "gpt-9-ghost"
+	doc["agent_clis"] = append(doc["agent_clis"].([]any), map[string]any{"adapter": "FACTORY_DROID", "version": "1.12.2"})
 	d, err := ParseDocument(encode(t, doc))
 	if err != nil {
 		t.Fatal(err)
@@ -199,12 +228,33 @@ func TestDocumentCompatibility_ReportsWhatThisBinaryIgnores(t *testing.T) {
 		"models.providers.openai.roles.cheap",
 		"models.providers.openai.default",
 		"models.adapters.CODEX_CLI.min_cli_version.gpt-6.3-astra",
+		"models.adapters.CODEX_CLI.default",
+		"agent_clis.FACTORY_DROID",
 	} {
 		if !got[want] {
 			t.Errorf("not reported: %s (got %v)", want, got)
 		}
 	}
-	if len(got) != 4 {
-		t.Errorf("reported %v, want exactly four entries", got)
+	if len(got) != 6 {
+		t.Errorf("reported %v, want exactly six entries", got)
+	}
+
+	// A document for another baseline is ignored as a whole.
+	doc = validDocument()
+	doc["baseline"] = "baseline-0000000000000000"
+	if d, err = ParseDocument(encode(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	if ignored := d.Compatibility(Effective()); len(ignored) != 1 || ignored[0].Entry != "baseline" {
+		t.Errorf("foreign baseline: %v", ignored)
+	}
+	// The unmanaged CLI's own tested version is not a change.
+	doc = validDocument()
+	doc["agent_clis"] = []any{map[string]any{"adapter": "FACTORY_DROID", "version": "1.12.1"}}
+	if d, err = ParseDocument(encode(t, doc)); err != nil {
+		t.Fatal(err)
+	}
+	if ignored := d.Compatibility(Effective()); len(ignored) != 0 {
+		t.Errorf("unchanged unmanaged version: %v", ignored)
 	}
 }
