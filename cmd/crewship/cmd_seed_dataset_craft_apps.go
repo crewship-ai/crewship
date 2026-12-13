@@ -85,8 +85,9 @@ func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.D
 					r.Status, r.Detail = "FAILED", "turning the application on was refused"
 					break
 				}
-			} else if !current.Component.Available && packagesDir == "" && current.Component.Reason == "component_not_installed" {
-				// Enabled earlier but never installed: start the download again.
+			} else if !current.Component.Available && packagesDir == "" && datasetCraftReinstallable(current.Component.Reason) {
+				// Enabled earlier but not installed, or its download failed
+				// or did not verify: start the download again.
 				_ = opsRequest(c, "POST", datasetCraftAppsPath+"/"+app+"/install", nil, nil)
 			}
 			r.Status = "CREATED"
@@ -119,6 +120,16 @@ func seedDatasetCraftApps(ctx context.Context, instance *cli.Client, wait time.D
 		results = append(results, r)
 	}
 	return results, failure
+}
+
+// datasetCraftReinstallable lists the component states the server's install
+// route recovers from. Any other state is left to the server.
+func datasetCraftReinstallable(reason string) bool {
+	switch craftapps.Reason(reason) {
+	case craftapps.ReasonNotInstalled, craftapps.ReasonInstallFailed, craftapps.ReasonComponentIntegrity:
+		return true
+	}
+	return false
 }
 
 // datasetInstallCraftPackage uploads one verified Craft package through the

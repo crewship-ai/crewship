@@ -51,7 +51,9 @@ Before creating the showcase, `--dataset full` enables Word, Sheet, CAD,
 FigCraft and PDF at the instance level where the release offers them.
 The server verifies the editor packages. A locked-off application or a file
 editor without a package is reported as `PREREQ`. The seed skips those files
-without creating empty Pages. Run the full seed again after an upgrade to
+without creating empty Pages. An editor that is turned on but failed to
+download or verify is installed again; if it still does not start, the step
+and the verification report it as failed rather than as a prerequisite. Run the full seed again after an upgrade to
 add newly supported samples. The ordinary seed uses the editors already available.
 
 The full dataset also makes `demo@crewship.ai` an instance administrator, so the demo owner can open the instance administration settings and receive the instance-level scenarios. An existing grant is left unchanged.

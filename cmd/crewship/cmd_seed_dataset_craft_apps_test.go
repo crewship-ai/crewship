@@ -141,3 +141,55 @@ func TestSeedDatasetCraftAppsFilePackages(t *testing.T) {
 		t.Fatalf("enabled %v", patches)
 	}
 }
+
+// An editor turned on earlier whose download failed, did not verify or never
+// ran is installed again; the seed does not wait out a state it can recover.
+func TestSeedDatasetCraftAppsRetriesFailedInstall(t *testing.T) {
+	for _, reason := range []string{"component_not_installed", "component_install_failed", "component_integrity"} {
+		t.Run(reason, func(t *testing.T) {
+			var mu sync.Mutex
+			installs, ready := 0, false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method == http.MethodGet && r.URL.Path == datasetCraftAppsPath {
+					apps := []datasetCraftApp{
+						{ID: "gridcraft", Desired: "enabled", State: "ready"},
+						{ID: "wordcraft", Desired: "enabled", State: "ready"},
+					}
+					cad := datasetCraftApp{ID: "cadcraft", Desired: "enabled", State: "unavailable", Reason: reason}
+					cad.Component.Reason = reason
+					if ready {
+						cad = datasetCraftApp{ID: "cadcraft", Desired: "enabled", State: "ready"}
+					}
+					apps = append(apps, cad)
+					for _, id := range []string{"figcraft", "pdfcraft"} {
+						a := datasetCraftApp{ID: id, Desired: "disabled", State: "unavailable"}
+						a.Component.Reason = "component_missing"
+						apps = append(apps, a)
+					}
+					json.NewEncoder(w).Encode(map[string]any{"applications": apps})
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != datasetCraftAppsPath+"/cadcraft/install" {
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				installs++
+				ready = true
+				io.WriteString(w, "{}")
+			}))
+			defer srv.Close()
+			rows, err := seedDatasetCraftApps(t.Context(), cli.NewClient(srv.URL, "owner", ""), time.Second, "")
+			if err != nil || len(rows) != 5 || rows[2].Status != "CREATED" {
+				t.Fatalf("rows=%+v err=%v", rows, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if installs != 1 {
+				t.Fatalf("installs = %d, want 1", installs)
+			}
+		})
+	}
+}
