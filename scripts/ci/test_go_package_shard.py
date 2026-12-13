@@ -1,11 +1,12 @@
 """Package partitions cover the listing exactly once and refuse truncation."""
 import importlib.util
 import json
+import re
 import subprocess
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location("go_package_shard", Path(__file__).with_name("go-package-shard.py"))
 SHARD = importlib.util.module_from_spec(SPEC)
@@ -37,7 +38,7 @@ class GoPackageShardTests(unittest.TestCase):
                 scripts = root / 'scripts/ci'
                 scripts.mkdir(parents=True)
                 (scripts / 'go-platform-costs.json').write_text(json.dumps({
-                    'default_seconds': 1, 'platforms': {'macos-arm64': {cli: 50}},
+                    'default_seconds': 1, 'platforms': {'linux-arm64': {cli: 50}},
                 }))
                 output = root / '.ci-results'
                 output.mkdir()
@@ -58,18 +59,102 @@ class GoPackageShardTests(unittest.TestCase):
                     (output / 'go-test.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
 
                 with patch.object(SHARD, 'ROOT', root), patch.dict(SHARD.os.environ, GITHUB_SHA='reviewed', GITHUB_RUN_ID='123'), \
-                        patch.object(SHARD.subprocess, 'check_output', side_effect=['darwin\narm64', 'reviewed', '\n'.join(packages)]), \
+                        patch.object(SHARD.subprocess, 'check_output', side_effect=['linux\narm64', 'reviewed', '\n'.join(packages)]), \
                         patch.object(SHARD.subprocess, 'run', side_effect=run):
                     if result == 'success':
-                        self.assertEqual(SHARD.run_platform('macos-arm64', 0, 3), 0)
+                        self.assertEqual(SHARD.run_platform('linux-arm64', 0, 3), 0)
                         proof = json.loads(receipt.read_text())
                         self.assertTrue(proof['cli_build'])
                         self.assertEqual(proof['completed'], proof['selected'])
                         self.assertEqual(proof['run_id'], '123')
                     else:
                         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                            SHARD.run_platform('macos-arm64', 0, 3)
+                            SHARD.run_platform('linux-arm64', 0, 3)
                         self.assertFalse(receipt.exists())
+
+    def test_native_macos_requires_exact_parent_starts_results_and_both_processes(self):
+        cli = P + "cmd/crewship"
+        packages = [API, cli, *[P + f"internal/p{i}" for i in range(90)]]
+        names, listing = api_inventory()
+        flags = ["-count=1", "-timeout", "30m"]
+        for result in ("success", "start missing", "parent missing", "package missing", "all skipped",
+                       "api failed", "packages failed"):
+            with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                scripts = root / "scripts/ci"
+                scripts.mkdir(parents=True)
+                (scripts / "go-platform-costs.json").write_text(json.dumps({
+                    "default_seconds": 1, "platforms": {"macos-arm64": {cli: 50}},
+                }))
+                receipt = root / ".ci-results/platform-shard.json"
+                receipt.parent.mkdir()
+                receipt.write_text("{}")
+
+                def start_api(args, **kwargs):
+                    self.assertEqual(args[:-1], ["bash", "scripts/ci/go-test.sh", API, *flags, "-run"])
+                    selected = sorted(n for n in names if re.fullmatch(args[-1], n))
+                    self.assertEqual(selected, sorted(names)[:len(names) // 3])
+                    starts = [dict(Package=API, Test=t, Action="run") for t in selected]
+                    ends = [dict(Package=API, Test=t, Action="pass") for t in selected]
+                    ends[0]["Action"] = "skip"
+                    if result == "all skipped":
+                        for end in ends:
+                            end["Action"] = "skip"
+                    if result == "start missing":
+                        starts.pop()
+                    if result == "parent missing":
+                        ends.pop()
+                    package = dict(Package=API, Action="pass", Elapsed=50)
+                    directory = Path(kwargs["env"]["CI_RESULTS_DIR"])
+                    self.events(directory, starts + ends + [package])
+                    (directory / "timings.json").write_text(json.dumps(dict(skips=1, timings=[package])))
+                    return Mock(wait=Mock(return_value=int(result == "api failed")))
+
+                def run(args, **kwargs):
+                    if args[0] == "go":
+                        self.assertEqual(args, ["go", "build", "./cmd/crewship"])
+                        return
+                    self.assertEqual(args[-3:], flags)
+                    self.assertNotIn(API, args)
+                    assigned = args[2:-3]
+                    if result == "package missing":
+                        assigned.pop()
+                    events = [dict(Package=p, Action="pass", Elapsed=1) for p in assigned]
+                    directory = Path(kwargs["env"]["CI_RESULTS_DIR"])
+                    self.events(directory, events)
+                    (directory / "timings.json").write_text(json.dumps(dict(skips=2, timings=events)))
+                    return Mock(returncode=int(result == "packages failed"))
+
+                with patch.object(SHARD, "ROOT", root), patch.dict(SHARD.os.environ, GITHUB_SHA="reviewed", GITHUB_RUN_ID="123"), \
+                        patch.object(SHARD.subprocess, "check_output", side_effect=["darwin\narm64", "reviewed", "\n".join(packages), listing]) as output, \
+                        patch.object(SHARD.subprocess, "Popen", side_effect=start_api), \
+                        patch.object(SHARD.subprocess, "run", side_effect=run):
+                    if "missing" in result or result == "all skipped":
+                        with self.assertRaises(ValueError):
+                            SHARD.run_platform("macos-arm64", 0, 3)
+                    else:
+                        self.assertEqual(SHARD.run_platform("macos-arm64", 0, 3), int(result != "success"))
+                    self.assertEqual(receipt.exists(), result == "success")
+                    if result == "success":
+                        self.assertEqual(output.call_args.args[0], ["go", "test", "./internal/api", "-list", "."])
+                        proof = json.loads(receipt.read_text())
+                        self.assertTrue(proof["cli_build"])
+                        self.assertEqual(proof["inventory"], sorted(packages))
+                        self.assertNotIn(API, proof["selected"])
+                        self.assertEqual(proof["api"]["selected"], sorted(names)[:len(names) // 3])
+                        self.assertEqual(proof["api"]["skipped"], [min(names)])
+                        merged = json.loads((receipt.parent / "timings.json").read_text())
+                        self.assertEqual(merged["skips"], 3)
+                        self.assertEqual(merged["timings"][0]["Package"], API)
+
+    def test_native_compact_slices_fit_when_literal_patterns_are_too_large(self):
+        names = [f"TestRoute{i:05}_WithAnUnusuallyLongButValidGoTestName" for i in range(10500)]
+        packages = [API, *[P + f"internal/p{i}" for i in range(90)]]
+        _, _, inventory, slices = SHARD.split_plan(packages, "\n".join(names), 3, {}, 1, adjacent=True)
+        helper = SHARD._api_race_shard()
+        for selected in slices:
+            self.assertGreater(len("|".join(selected)), helper.MAX_PATTERN_BYTES)
+            self.assertLess(len(helper.selection_pattern(selected, inventory)), helper.MAX_PATTERN_BYTES)
 
     def weights(self):
         costs = json.loads(Path(__file__).with_name("general-race-costs.json").read_text())

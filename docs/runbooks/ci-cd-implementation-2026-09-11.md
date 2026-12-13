@@ -6,7 +6,39 @@ Tracking: #2504. Worktree: `/tmp/crewship-3-ci-hardening`.
 
 `CI Result` is the stable merge check. The change-plan job reads a real Git diff and fails if the diff cannot be obtained. Documentation-only PRs skip build/test jobs explicitly; frontend-only PRs keep the image, embedded server, browser journeys and frontend tests, while skipping the Go test matrix. Unknown paths, dependency files, scripts, workflow changes and embedded markdown trigger full coverage. Pushes on main run the full suite, giving publication evidence for that exact SHA. `merge_group` is supported by CI, Security and CodeQL.
 
-API, CLI and remaining Go race shards run independently. CI Result directly requires all shards, the shuffle job, and the reusable image build. Browser jobs download the same embedded server from Binary Build and retain independent databases, secrets and processes. Nightly browser and harness matrices likewise build their tools once per workflow run.
+Review a fixed head SHA. A review alone does not trigger CI. Batch feedback
+into one tested push and retry only failed jobs after a transient failure.
+Avoid empty pushes and repeated updates from main while queued. The queue
+tests the merge result against its current base.
+
+API, CLI and remaining Go race shards run independently. CI Result directly requires all shards, the shuffle job, and the reusable image build. The CLI breadth and exit-code checks use the same embedded binary as browser jobs from that workflow run. Browser jobs retain independent databases, secrets and processes. Nightly browser and harness matrices likewise build their tools once per workflow run.
+
+Every code change exercises Craft packages through the server and a real browser.
+Only the package compilation is reusable. Changes to recipes, pins, workflow
+defaults, Craft controls or the verdict force a rebuild, as does an unknown diff.
+Edits confined to independent jobs such as Go Lint can reuse the package cache.
+On a miss, the tested tree must match the pinned release recipe before CI can use
+`tools/craft-components/nightly-source.json`. CI checks the immutable tag and
+commit, release signature, archive digests and catalog. A failed verification
+blocks the run. A different recipe builds from source.
+
+Only main pushes populate the Next.js and CI image layer caches. Pull requests
+and merge groups read those caches. Image builds still refresh the runtime,
+scan and boot the result. Worker candidate checks, documentation and packaging
+smoke runs cancel superseded work only within the same workflow and PR.
+
+When migration files, migration helpers or the migration linter change, the
+planner runs the shipped-migration check before starting the matrix. Go Lint
+runs it whenever the planner has no successful result.
+
+Automatic Nightly runs compare their verified commit with live main before
+building. If main has advanced, the workflow records an unpublished manifest
+and skips packaging. The publication check still handles advances during the
+build. Smoke runs are isolated by their Nightly run ID.
+
+Native arm64 workers keep packages whole on Linux. On macOS, the three workers
+also divide `internal/api` by top-level test. CI Result checks complete coverage
+without duplicate tests across those workers.
 
 The API race suite enumerates race-built top-level tests into six sorted,
 interleaved partitions, keeping every parent's subtests together. Each successful

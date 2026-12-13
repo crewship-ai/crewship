@@ -1,0 +1,2 @@
+- **Pull requests spent up to an hour recompiling unchanged Craft editors.** CI can now verify the pinned release on a cold cache, keeps the server and browser checks, and cancels superseded checks on the same PR. macOS workers share the API tests to reduce the wait for the slowest worker.
+- **Invalid migration changes now fail earlier.** CI checks them before starting the full matrix. Automatic nightly builds skip revisions already superseded on main.

@@ -163,6 +163,47 @@ class WorkflowContracts(unittest.TestCase):
     def job(self, text, name):
         return re.search(r'^  ' + re.escape(name) + r':\n(.*?)(?=^  [a-z][\w-]*:\n|\Z)', text, re.M | re.S).group(1)
 
+    def test_superseded_work_is_cancelled_only_within_the_same_workflow_and_pr(self):
+        for path in ('text-worker-candidate.yml', 'native-worker-candidate.yml', 'docs-surface.yml', 'smoke-test.yml'):
+            workflow = self.text(path)
+            self.assertIn("group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
+                          "format('pr-{0}', github.event.pull_request.number) || github.run_id }}", workflow, path)
+            self.assertIn("cancel-in-progress: ${{ github.event_name == 'pull_request' }}", workflow, path)
+
+    def test_next_and_buildkit_caches_are_written_only_on_main_pushes(self):
+        main = "github.event_name == 'push' && github.ref == 'refs/heads/main'"
+        frontend = self.job(self.text('ci.yml'), 'frontend')
+        self.assertIn('actions/cache/restore@', self.step(frontend, 'Restore .next build artifacts'))
+        save = self.step(frontend, 'Save .next build artifacts')
+        self.assertIn(f"if: {main} && steps.next-cache.outputs.cache-hit != 'true'", save)
+        self.assertIn('actions/cache/save@', save)
+        self.assertIn('key: ${{ steps.next-cache.outputs.cache-primary-key }}', save)
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        self.assertIn("cache-to: ${{ " + main + " && format('type=gha,mode=max,scope={0}', env.CACHE_SCOPE) || '' }}", image)
+        for required in ('cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}', 'pull: true',
+                         'no-cache-filters: runtime', 'anchore/scan-action@', 'scripts/ci/smoke-image.sh'):
+            self.assertIn(required, image)
+
+    def test_signed_craft_miss_requires_verification_and_keeps_real_gates(self):
+        ci = self.text('ci.yml')
+        build = self.job(ci, 'craft-packages-build')
+        self.assertIn('craft_signed: ${{ steps.plan.outputs.craft_signed }}', self.job(ci, 'changes'))
+        self.assertNotIn('continue-on-error', build)
+        signed = ("if: needs.changes.outputs.craft == 'false' && needs.changes.outputs.craft_signed == 'true' "
+                  "&& steps.packages.outputs.cache-hit != 'true'")
+        download = self.step(build, 'Download the immutable Craft release')
+        self.assertIn(signed, download)
+        self.assertIn('--jq .immutable)" == true', download)
+        self.assertIn('--jq .sha)" == "$commit"', download)
+        verify = self.step(build, 'Verify the signed Craft release against the pins')
+        self.assertIn(signed, verify)
+        self.assertIn('python3 scripts/ci/verify-craft-source.py', verify)
+        self.assertIn("if: needs.changes.outputs.craft != 'false' || (steps.packages.outputs.cache-hit != 'true' "
+                      "&& steps.signed.outcome == 'skipped')", self.step(build, 'Build packages'))
+        self.assertIn('bash scripts/check-craft-packages.sh', build)
+        self.assertIn('-run ReleaseCraftPackages -v ./internal/server/', build)
+        self.assertIn('bash scripts/ci/craft-package-gate.sh', self.job(ci, 'craft-packages'))
+
     def test_frontend_checks_first_load_js_budget_after_static_export(self):
         lane = self.job(self.text('ci.yml'), 'frontend')
         export = lane.index('      - name: Static export emits the /chat routes\n')
@@ -495,6 +536,19 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotIn('secrets.', lane)
         self.assertIn('managed-environments', self.job(ci, 'result'))
 
+    def test_both_cli_contracts_share_the_tested_binary_from_this_run(self):
+        ci = self.text('ci.yml')
+        job = self.job(ci, 'cli-command-smoke')
+        self.assertIn('needs: [merge-conflict-markers, changes, binary]', job)
+        self.assertIn('name: ci-server-${{ github.sha }}', job)
+        self.assertIn('name: ci-server-${{ github.sha }}', self.job(ci, 'binary'))
+        self.assertIn('chmod +x crewship', job)
+        self.assertIn('bash scripts/cli-command-smoke.sh', job)
+        self.assertIn('bash scripts/cli-exit-code-contract.sh', job)
+        self.assertIn('cli-command-smoke', self.job(ci, 'result'))
+        for forbidden in ('setup-go', 'go build', 'run-id:', 'continue-on-error'):
+            self.assertNotIn(forbidden, job)
+
     def test_browser_jobs_share_real_build_and_keep_independent_db(self):
         ci = self.text('ci.yml')
         for key in ('playwright-pr', 'onboarding-journey'):
@@ -542,6 +596,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_superseded_nightly_skips_both_public_smoke_jobs(self):
         smoke = self.text('nightly-smoke.yml')
+        self.assertIn('group: nightly-smoke-${{ github.event.workflow_run.id || inputs.run_id }}', smoke)
         for name in ('binary', 'docker'):
             self.assertIn("if: needs.resolve.outputs.published == 'true'", self.job(smoke, name))
         nightly = self.text('nightly.yml')
@@ -553,6 +608,80 @@ class WorkflowContracts(unittest.TestCase):
 
     def step(self, text, name):
         return re.search(r'^      - name: ' + re.escape(name) + r'\n(.*?)(?=^      - |\Z)', text, re.M | re.S).group(1)
+
+    def test_nightly_source_fails_closed_before_verification(self):
+        step = self.step(self.text('nightly.yml'), 'Resolve trusted source commit')
+        self.assertIn('SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}\n', step)
+        script = 'git() { [[ "$*" == "merge-base --is-ancestor $SOURCE_SHA origin/main" ]]; }\n'
+        script += textwrap.dedent(step.split('run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'outputs'
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), EVENT='workflow_run', SOURCE_SHA='a' * 40,
+                       SOURCE_EVENT='push', SOURCE_BRANCH='main', SOURCE_RESULT='success', SOURCE_REPO='example/repo',
+                       REPO='example/repo', GITHUB_REF='refs/heads/main', GITHUB_SHA='b' * 40)
+            for override, sha in [
+                ({}, env['SOURCE_SHA']),
+                ({'EVENT': 'workflow_dispatch'}, env['GITHUB_SHA']),
+                ({'EVENT': 'schedule'}, env['GITHUB_SHA']),
+                ({'SOURCE_SHA': ''}, None),
+                ({'SOURCE_BRANCH': 'other'}, None),
+                ({'SOURCE_EVENT': 'pull_request'}, None),
+                ({'SOURCE_RESULT': 'failure'}, None),
+                ({'SOURCE_REPO': 'fork/repo'}, None),
+                ({'EVENT': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/other'}, None),
+            ]:
+                with self.subTest(override=override):
+                    output.write_text('')
+                    result = subprocess.run(['bash', '-c', script], env={**env, **override}, cwd=temp, capture_output=True)
+                    self.assertEqual(result.returncode == 0, sha is not None, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f'sha={sha}' if sha else '')
+
+    def test_nightly_skips_only_proven_superseded_automatic_candidates(self):
+        nightly = self.text('nightly.yml')
+        verified = self.job(nightly, 'verified')
+        step = self.step(verified, 'Check automatic candidate against main')
+        self.assertLess(verified.index('verified_commit.py'), verified.index('id: candidate'))
+        self.assertIn("if: github.event_name == 'workflow_run'", step)
+        self.assertIn('build: ${{ steps.candidate.outputs.build }}', verified)
+        self.assertIn("if: steps.candidate.outputs.build == 'false'", verified)
+        self.assertIn('name: nightly-image-manifest\n          path: ${{ runner.temp }}/image-manifest.json', verified)
+        self.assertIn("if: github.event_name != 'workflow_run' || needs.verified.outputs.build == 'true'",
+                      self.job(nightly, 'craft-packages'))
+        for job in ('binaries', 'docker'):
+            self.assertIn('      - craft-packages', self.job(nightly, job))
+        script = ('gh() { [[ "$*" == "api repos/$REPO/compare/$SHA...main?per_page=1 --jq .status" ]] || return 2\n'
+                  '  echo "$STATUS"\n  return "$RC"\n}\n') + textwrap.dedent(step.split('run: |\n', 1)[1])
+        for status, rc in [('identical', 0), ('ahead', 0), ('behind', 0), ('diverged', 0), ('', 0), ('ahead', 1)]:
+            with self.subTest(status=status, rc=rc), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                output = root / 'outputs'
+                env = dict(os.environ, REPO='example/repo', SHA='a' * 40, STATUS=status, RC=str(rc),
+                           RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output))
+                run = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True)
+                valid = status in ('identical', 'ahead') and rc == 0
+                self.assertEqual(run.returncode == 0, valid, run.stderr)
+                manifest = root / 'image-manifest.json'
+                self.assertEqual(manifest.exists(), valid and status == 'ahead')
+                if valid:
+                    self.assertEqual(output.read_text().strip(), 'build=true' if status == 'identical' else 'build=false')
+                else:
+                    self.assertFalse(output.exists())
+                if manifest.exists():
+                    self.assertEqual(json.loads(manifest.read_text()),
+                                     {'sha': env['SHA'], 'published': False, 'reason': 'superseded'})
+                    smoke = self.job(self.text('nightly-smoke.yml'), 'resolve')
+                    reader = self.step(smoke, "Read the triggering run's publication manifest")
+                    consume = """gh() {
+                      if [[ "$1" == api ]]; then
+                        echo '{"name":"Nightly","conclusion":"success","head_repository":{"full_name":"example/repo"},"head_branch":"main"}'
+                      else
+                        mkdir publication
+                        cp image-manifest.json publication/
+                      fi
+                    }
+                    """ + textwrap.dedent(reader.split('run: |\n', 1)[1])
+                    subprocess.run(['bash', '-c', consume], cwd=root, env=dict(env, RUN_ID='123'), check=True, capture_output=True)
+                    self.assertEqual(output.read_text().splitlines(), ['build=false', 'published=false'])
 
     def test_nightly_upload_rechecks_main_before_publication(self):
         step = self.step(self.text('nightly.yml'), 'Publish immutable nightly release')
@@ -657,11 +786,60 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('GORELEASER_CURRENT_TAG: v0.0.0-ci', job)
 
     def test_required_go_lint_preserves_shipped_migrations(self):
-        job = self.job(self.text('ci.yml'), 'go-lint')
-        self.assertIn('go run ./scripts/lint-migrations "$BASE_SHA"', job)
-        self.assertIn('github.event.merge_group.base_sha', job)
-        self.assertIn('github.event.before', job)
-        self.assertIn('fetch-depth: 0', job)
+        ci = self.text('ci.yml')
+        early = self.job(ci, 'changes')
+        fallback = self.job(ci, 'go-lint')
+        for job in (early, fallback):
+            self.assertIn('go run ./scripts/lint-migrations "$BASE_SHA"', job)
+            self.assertIn('github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha', job)
+            self.assertIn('fetch-depth: 0', job)
+        self.assertIn('migration_lint: ${{ steps.migration_lint.outcome }}', early)
+        self.assertEqual(early.count("if: steps.migration_inputs.outputs.changed == 'true'"), 2)
+        self.assertIn("if: needs.changes.outputs.migration_lint != 'success'",
+                      self.step(fallback, 'Preserve already shipped migrations'))
+
+    def test_early_migration_lint_tracks_the_checked_out_diff(self):
+        step = self.step(self.text('ci.yml'), 'Detect migration inputs')
+        script = textwrap.dedent(step.split('run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            def git(*args):
+                return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                                                '-c', 'commit.gpgSign=false', *args], cwd=root, text=True).strip()
+
+            git('init', '-q')
+            git('commit', '-qm', 'base', '--allow-empty')
+            outputs = root / '.git/outputs'
+            sql = 'internal/database/migrations/20260101000000_first.sql'
+            for path, target, changed in [
+                ('unrelated.go', None, False),
+                ('internal/database/helper.go', None, True),
+                ('scripts/lint-migrations/main.go', None, True),
+                (sql, None, True),
+                (sql, 'docs/moved.md', True),
+                ('docs/moved.md', sql, True),
+                (sql, '', True),
+            ]:
+                with self.subTest(path=path, target=target):
+                    base = git('rev-parse', 'HEAD')
+                    if target is None:
+                        (root / path).parent.mkdir(parents=True, exist_ok=True)
+                        (root / path).write_text('fixture')
+                    elif target:
+                        (root / target).parent.mkdir(parents=True, exist_ok=True)
+                        (root / path).rename(root / target)
+                    else:
+                        (root / path).unlink()
+                    git('add', '.')
+                    git('commit', '-qm', 'change')
+                    outputs.write_text('')
+                    env = dict(os.environ, GITHUB_OUTPUT=str(outputs), BASE_SHA=base)
+                    subprocess.run(['bash', '-c', script], cwd=root, env=env, check=True)
+                    self.assertEqual(outputs.read_text().strip(), 'changed=true' if changed else '')
+            env['BASE_SHA'] = 'f' * 40
+            failed = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True)
+            self.assertNotEqual(failed.returncode, 0)
 
     def test_lint_export_preparation_keeps_the_complete_test_graph_and_fails_closed(self):
         ci = self.text('ci.yml')

@@ -41,6 +41,14 @@ def failures(needs, event=None):
     return errors
 
 
+def _race_shard():
+    path = Path(__file__).with_name('api-race-shard.py')
+    spec = importlib.util.spec_from_file_location('race_shard', path)
+    shard = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(shard)
+    return shard
+
+
 def require_native_coverage(directory, expected_sha, run_id):
     receipts = [json.loads(path.read_text()) for path in sorted(directory.rglob("platform-shard.json"))]
     platforms = {"linux-arm64", "macos-arm64"}
@@ -66,6 +74,21 @@ def require_native_coverage(directory, expected_sha, run_id):
             if shard["cli_build"] is not (cli in selected):
                 raise ValueError(f"{platform}: unexpected CLI build receipt")
             seen.extend(selected)
+        if platform == "macos-arm64":
+            api = "github.com/crewship-ai/crewship/internal/api"
+            manifests = [shard.get("api", {}) for shard in shards]
+            for shard, manifest in zip(shards, manifests):
+                if not isinstance(manifest, dict) or manifest.get("index") != shard["index"]:
+                    raise ValueError("missing or misplaced macOS API slice")
+                skipped = manifest.get("skipped")
+                if (not isinstance(skipped, list) or len(skipped) != len(set(skipped))
+                        or not set(skipped) < set(manifest.get("selected", []))):
+                    raise ValueError("invalid macOS API skip evidence")
+            _, total = _race_shard().validate_manifests(manifests, 3, expected_sha,
+                                                         expected_package=api, run_id=run_id)
+            skipped = sum(len(m["skipped"]) for m in manifests)
+            print(f"{platform}: {total} API parents accounted for exactly once ({skipped} skipped)")
+            seen.append(api)
         if sorted(seen) != sorted(inventory):
             raise ValueError(f"{platform}: packages are missing or duplicated")
         print(f"{platform}: all {len(inventory)} packages covered exactly once")
@@ -74,10 +97,7 @@ def require_native_coverage(directory, expected_sha, run_id):
 def require_backup_coverage(directory, expected_sha, run_id):
     if not expected_sha or not run_id:
         raise ValueError('missing workflow identity')
-    path = Path(__file__).with_name('api-race-shard.py')
-    spec = importlib.util.spec_from_file_location('race_shard', path)
-    shard = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(shard)
+    shard = _race_shard()
     receipts = [json.loads(path.read_text()) for path in sorted(directory.rglob('api-race-shard.json'))]
     _, total = shard.validate_manifests(receipts, 2, expected_sha,
                                         expected_package=shard.BACKUP_PACKAGE, run_id=run_id)

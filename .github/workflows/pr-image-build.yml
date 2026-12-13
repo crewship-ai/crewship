@@ -43,6 +43,7 @@ jobs:
     timeout-minutes: 20
     env:
       PLATFORM: ${{ inputs.platform || 'linux/amd64' }}
+      CACHE_SCOPE: ${{ inputs.platform == 'linux/arm64' && 'pr-image-build-arm64' || 'pr-image-build' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -89,8 +90,8 @@ jobs:
             VERSION=ci-${{ github.sha }}
             COMMIT=${{ github.sha }}
             DATE=${{ steps.metadata.outputs.date }}
-          cache-from: type=gha,scope=${{ env.PLATFORM == 'linux/arm64' && 'pr-image-build-arm64' || 'pr-image-build' }}
-          cache-to: type=gha,mode=max,scope=${{ env.PLATFORM == 'linux/arm64' && 'pr-image-build-arm64' || 'pr-image-build' }}
+          cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}
+          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && format('type=gha,mode=max,scope={0}', env.CACHE_SCOPE) || '' }}
 
       - name: Scan the built image
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6

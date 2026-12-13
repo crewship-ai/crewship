@@ -1,12 +1,8 @@
 #!/usr/bin/env python3
-"""Verify the Word and Sheet packages a nightly re-publishes.
-
-The nightly does not rebuild the packages. It takes the pair from one earlier,
-immutable release and publishes the same two files, so everything that makes
-the pair trustworthy is checked again here, and any mismatch fails the run:
+"""Verify the Craft packages that CI and Nightly reuse from an immutable release.
 
   1. the directory holds exactly the signed checksums, their signature and
-     certificate, and the two packages named in the source file;
+     certificate, and the packages named in the source file;
   2. the checksums are signed by the release workflow of the pinned repository,
      at the pinned tag and commit (Sigstore identity and workflow claims);
   3. each package's SHA-256 equals the source file, the signed checksums and
@@ -15,8 +11,8 @@ the pair trustworthy is checked again here, and any mismatch fails the run:
      (tools/craft-components/catalog.txt); the workflow then runs
      check-craft-packages.sh, the release gate, on the staged packages too.
 
-A new pair is needed when the catalog changes: build it with the release
-workflow, then update the source file.
+When the catalog changes, build new packages with the release workflow and
+update the source file.
 
   verify-craft-source.py --source S --catalog C --dir D --out O [--receipt R]
 
@@ -169,7 +165,7 @@ def main(argv=None) -> int:
     except Fail as e:
         print(f"::error::{e}", file=sys.stderr)
         return 1
-    print(f"Verified Word and Sheet packages from {src['tag']} ({src['commit'][:12]})")
+    print(f"Verified {len(src['archives'])} Craft packages from {src['tag']} ({src['commit'][:12]})")
     return 0
 
 
