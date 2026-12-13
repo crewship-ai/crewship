@@ -400,8 +400,17 @@ function cadEntities(bytes: Buffer): CadEntities {
 
 function figInventory(bytes: Buffer): Map<string, FigNode> {
   const doc = JSON.parse(Buffer.from(unzipSync(bytes)["document.json"]).toString("utf8"))
-  return new Map(Object.values<FigNode & { id: number }>(doc.nodes)
-    .map(({ id, type, width, height, transform, characters, network }) => [String(id), { type, width, height, transform, characters, network }]))
+  // FigCraft's compact encoding moves repeated vector networks into a top-level
+  // "vectors" table that nodes reference by index through "vectorRef".
+  const vectors: unknown[] = Array.isArray(doc.vectors) ? doc.vectors : []
+  return new Map(Object.values<FigNode & { id: number; vectorRef?: number }>(doc.nodes)
+    .map(({ id, type, width, height, transform, characters, network, vectorRef }) => {
+      if (vectorRef !== undefined) {
+        expect(network, `vector ${id} has an inline network or a vectorRef, not both`).toBeUndefined()
+        expect(vectors[vectorRef], `vector ${id} references an existing network`).toBeDefined()
+      }
+      return [String(id), { type, width, height, transform, characters, network: vectorRef === undefined ? network : vectors[vectorRef] }]
+    }))
 }
 
 function expectSampleKept(app: FileApp, sample: Buffer, first: Buffer | undefined, current: Buffer, drawn: number) {
