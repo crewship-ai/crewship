@@ -1015,6 +1015,22 @@ seconds having started nothing at all.
 To start the container, use [`crewship crew start`](#crewship-crew-start).
 </Warning>
 
+### `crewship crew provision lock-pack <directory>`
+
+Package a local mise lock and its auxiliary files as JSON on stdout. This
+command reads the directory locally and makes no server changes.
+
+### `crewship crew provision revisions <slug-or-id>`
+
+List up to 100 recent build records with the revision, build time, image ID
+and definition hash. Add `--format json` for the build hash and any recorded
+toolchain inventory. A record can outlive its image.
+
+```bash
+crewship crew provision lock-pack ./environment > lock-bundle.json
+crewship crew provision revisions engineering --format json
+```
+
 ### `crewship crew provision summary`
 
 List, for the whole workspace and in one request, the crews whose latest image build failed and the crews that have no built image yet.
@@ -1174,8 +1190,7 @@ do next.
 
 ## `crewship crew stop`
 
-Stop a crew's runtime container, along with any sidecar services it
-declared.
+Stop a crew's runtime container and its sidecars. Use `--timeout 5m` to change the default three-minute wait.
 
 ```bash
 crewship crew stop <slug-or-id>
@@ -1410,6 +1425,42 @@ Exactly one of `--style` or `--reset` is required. Backed by `POST /api/v1/crews
 This also drops any [stored avatar renders](/cli/agent#crewship-agent-avatar) for the crew's agents, since those depict the previous style. Affected agents go back to generating from their seed until their renders are stored again — viewing them does not do that; use the [explicit backfill](/api-reference/agents#agent-avatars) in the dashboard.
 
 ---
+
+## `crewship crew home <crew>`
+
+List folders in the crew's shared home with size, last modification time and
+backup coverage. The listing needs a running crew container. Use
+`crewship crew home engineering --format json` to inspect the full result.
+
+## `crewship crew shared-files`
+
+Work with [attachments shared with the crew](/api-reference/crews#list-files-shared-with-the-crew).
+Use a crew slug or ID. These files have attachment IDs and can be shared
+without giving the crew access to the source chat.
+
+### `crewship crew shared-files list <crew>`
+
+List shared files, newest first. Each row includes the attachment `id`,
+filename, size, digest and whether you can open a document now (`can_open`).
+
+### `crewship crew shared-files get <crew> <attachment-id>`
+
+Download to the required `--output` filename. The CLI replaces the file
+atomically after a successful download (up to 32 MiB). A failed download
+leaves the previous file intact.
+
+### `crewship crew shared-files document <crew> <attachment-id>`
+
+The uploader opens a shared workbook first. This can create a crew Sheet,
+so the command requires `--yes`. Later calls retrieve the existing document.
+The CLI prints the page ID and available document metadata and omits the
+editor session credentials.
+
+```bash
+crewship crew shared-files list engineering
+crewship crew shared-files get engineering att_123 --output report.xlsx
+crewship crew shared-files document engineering att_123 --yes
+```
 
 ## `crewship crew files`
 

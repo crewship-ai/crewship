@@ -58,6 +58,7 @@ type operation struct {
 	Description string                `json:"description"`
 	Tags        []string              `json:"tags"`
 	Deprecated  bool                  `json:"deprecated"`
+	ReadOnly    bool                  `json:"x-crewship-read-only"`
 	Parameters  []*parameter          `json:"parameters"`
 	RequestBody *requestBody          `json:"requestBody"`
 	Responses   map[string]*response  `json:"responses"`
@@ -130,15 +131,12 @@ func refName(ref string) string {
 // opEntry is one rendered operation: the spec's operation plus everything the
 // pages need that the spec only implies.
 type opEntry struct {
-	ID         string
-	Method     string // upper case, for display
-	Path       string
-	Tags       []string
-	Public     bool // security: [] — answers without credentials
-	Deprecated bool
-	// Summary and Description are empty for every operation in the current
-	// generated document — it carries no prose at all. Rendered when present
-	// so that adding prose to the generator shows up here without a change.
+	ID          string
+	Method      string // upper case, for display
+	Path        string
+	Tags        []string
+	Public      bool // security: [] — answers without credentials
+	Deprecated  bool
 	Summary     string
 	Description string
 	Op          *operation
@@ -213,7 +211,7 @@ func newIndex(raw []byte) (*index, error) {
 			if e.ID == "" {
 				e.ID = strings.ToLower(m) + "_" + strings.NewReplacer("/", "_", "{", "", "}", "").Replace(strings.TrimPrefix(p, "/"))
 			}
-			e.Search = strings.ToLower(strings.Join([]string{e.Method, p, e.ID, strings.Join(tags, " ")}, " "))
+			e.Search = strings.ToLower(strings.Join([]string{e.Method, p, e.ID, strings.Join(tags, " "), op.Summary, op.Description}, " "))
 			ix.ops = append(ix.ops, e)
 			if e.Public {
 				ix.PublicOps++

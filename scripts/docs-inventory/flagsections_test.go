@@ -182,7 +182,7 @@ func TestFlagSectionBaselineRatchet(t *testing.T) {
 // the row is the baseline line to add — or, better, the section to write.
 func TestStrictGateNamesTheFlagOutsideItsSection(t *testing.T) {
 	r := report{
-		CLI: []cliRecord{{Path: "chat room create", Status: "documented_root", Flags: []string{"kind"},
+		CLI: []cliRecord{{Path: "chat room create", Status: "documented_exact", ExactDocs: []string{"docs/cli/chat.mdx"}, Flags: []string{"kind"},
 			DocumentedFlags: []string{"kind"}, FlagsOutsideSection: []string{"kind"}}},
 		flagSectionMissesNew: []string{"chat room create --kind"},
 	}

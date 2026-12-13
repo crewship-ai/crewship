@@ -409,6 +409,7 @@ type summary struct {
 	APIResourceDocs    int `json:"api_resource_docs"`
 	APIMissingDocs     int `json:"api_missing_docs"`
 	CLIOperations      int `json:"cli_operations"`
+	CLIOnlyRootDocs    int `json:"cli_only_root_docs"`
 	CLIExactDocs       int `json:"cli_exact_docs"`
 	CLIRootDocsPresent int `json:"cli_root_docs_present"`
 	CLIRootDocsMissing int `json:"cli_root_docs_missing"`
@@ -523,6 +524,10 @@ func strictGates() []gate {
 				return cliRowsWhere(r, func(rec cliRecord) bool {
 					return rec.Status != "documented_root" && rec.Status != "documented_exact"
 				})
+			}},
+		{"CLI commands without an exact invocation in docs/cli", func(s summary) int { return s.CLIOnlyRootDocs },
+			func(r report) []string {
+				return cliRowsWhere(r, func(rec cliRecord) bool { return rec.Status == "documented_root" })
 			}},
 		{"CLI commands with undocumented flags", func(s summary) int { return s.CLIMissingFlagDocs },
 			func(r report) []string {
@@ -1410,6 +1415,9 @@ func summarize(r report) summary {
 	}
 	s.CLIMethodUnknownSites = len(r.cliMethodUnknownSites)
 	for _, rec := range r.CLI {
+		if rec.Status == "documented_root" {
+			s.CLIOnlyRootDocs++
+		}
 		if rec.Status == "documented_exact" || rec.Status == "documented_root" || rec.Status == "documented_exact_no_root" {
 			if len(rec.ExactDocs) > 0 {
 				s.CLIExactDocs++

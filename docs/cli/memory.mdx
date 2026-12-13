@@ -294,7 +294,7 @@ crewship memory versions show "crew:<crew_id>/learned-x.md" <sha> > recovered.md
 crewship memory versions restore "crew:<crew_id>/learned-x.md" <sha> <canonical-path> --tier learned
 ```
 
-`restore` requires OWNER/ADMIN, prompts for confirmation (`--yes` skips), and the server confines `<canonical-path>` to its configured memory root.
+`crewship memory versions restore` requires OWNER/ADMIN, prompts for confirmation (`--yes` skips), and the server confines `<canonical-path>` to its configured memory root.
 
 `list` columns: `SHA256`, `WRITTEN`, `BYTES`, `WRITTEN BY`. `--limit` defaults to 20 and the server clamps it to 1–1000.
 

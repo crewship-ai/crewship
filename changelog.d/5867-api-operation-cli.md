@@ -1,0 +1,1 @@
+- **Calling an API operation from the CLI required looking up its method and URL.** `crewship api request` now accepts any published operation ID and repeated `--path name=value` arguments. Each operation page includes a dry run. The CLI reference covers every command and its flags, including new chat inspection and crew shared file commands.

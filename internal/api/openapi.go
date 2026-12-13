@@ -13,7 +13,7 @@ import (
 // registers, not what it is named) — see that command's doc comment for
 // exactly what it does and
 // does not capture (paths/methods/path-params are exact; request/response
-// bodies are a generic placeholder schema, not hand-authored per endpoint).
+// body schemas combine handler analysis with per-operation definitions).
 // Regenerate with `go generate ./internal/api/` after adding or renaming a
 // route.
 //

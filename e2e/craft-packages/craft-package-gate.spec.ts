@@ -1,15 +1,16 @@
 // Craft package gate (tools/craft-components/README.md, "Browser gate"):
-// a Word or Sheet package may be pinned only when its editor works with the real
+// a Word, Sheet, CAD or FigCraft package may be pinned only when its editor works with the real
 // host. scripts/ci/craft-package-gate.sh starts a throwaway server that trusts
 // the freshly built packages, installs them through the CLI and runs this spec in
 // full Chromium. Each application goes through: open, edit, save, reopen, edit,
 // save. The server's head must hold both markers, so the reopened editor started
 // from the saved document rather than a blank one.
 import { execFileSync } from "node:child_process"
+import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Browser, type Page } from "@playwright/test"
-import { strToU8, zipSync } from "fflate"
+import { strToU8, unzipSync, zipSync } from "fflate"
 import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
 import workbookParts from "../../lib/mooring/gridcraft-empty-workbook-parts.json" with { type: "json" }
@@ -283,5 +284,308 @@ test("Legacy Sheet: convert nonempty JSON, edit, reload and download the origina
   } finally {
     await info.attach("console", { body: log.join("\n") || "(none)", contentType: "text/plain" })
     await api.dispose()
+  }
+})
+
+type FileApp = "cadcraft" | "figcraft"
+
+// Observe the editor's own dirty event. The file host shows "Editing" even before a change.
+async function draw(page: Page, app: FileApp, second: boolean) {
+  const canvas = page.frameLocator('[data-testid="file-craft-editor"] iframe').locator("canvas")
+  await canvas.evaluate((el, id) => {
+    el.addEventListener(id + ":dirty", event => {
+      if ((event as CustomEvent).detail.dirty) el.dataset.changed = "yes"
+    })
+  }, app)
+  const paint = () => canvas.evaluate(() => new Promise<void>(resolve =>
+    requestAnimationFrame(() => requestAnimationFrame(() => resolve()))))
+  await paint()
+  await canvas.click({ position: { x: 530, y: 420 } })
+  if (app === "cadcraft") {
+    // The second coordinate is relative to the first.
+    for (const command of ["line", second ? "234,567" : "123,456", "789,1234"]) {
+      await page.keyboard.type(command, { delay: 45 })
+      await page.keyboard.press("Enter")
+    }
+    await page.keyboard.press("Escape")
+  } else {
+    // FigCraft processes input on animation frames. Let focus settle, then
+    // let the rectangle tool activate before sending the drag.
+    await paint()
+    await page.keyboard.press("r")
+    await paint()
+    const box = await canvas.boundingBox()
+    if (!box) throw Error("FigCraft canvas disappeared")
+    const x = box.x + box.width / 2 + (second ? 30 : -140)
+    const y = box.y + box.height / 2 - 60
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    await page.mouse.move(x + 110, y + 120, { steps: 10 })
+    await page.mouse.up()
+  }
+  await expect(canvas).toHaveAttribute("data-changed", "yes", { timeout: 15_000 })
+  await page.keyboard.press("ControlOrMeta+s")
+}
+
+const cadLines = ["123,456,0,912,1690,0", "234,567,0,1023,1801,0"]
+
+function markers(app: FileApp, bytes: Buffer) {
+  if (app === "cadcraft") {
+    // Keep every matching LINE, including duplicates. DXF stores pairs of group codes and values.
+    const lines = bytes.toString("ascii").trim().split(/\r?\n/).map(line => line.trim())
+    const matches: string[] = []
+    let line: Map<string, number> | undefined
+    for (let i = 0; i < lines.length; i += 2) {
+      const code = lines[i], value = lines[i + 1]
+      if (code === "0") {
+        if (line) {
+          const coords = ["10", "20", "30", "11", "21", "31"].map(key => line?.get(key)).join(",")
+          if (cadLines.includes(coords)) matches.push(coords)
+        }
+        line = value === "LINE" ? new Map() : undefined
+      } else if (line) line.set(code, Number(value))
+    }
+    expect(new Set(matches).size, "each drawn CAD line must be unique").toBe(matches.length)
+    return matches.map(id => ({ id }))
+  }
+  const doc = JSON.parse(Buffer.from(unzipSync(bytes)["document.json"]).toString("utf8"))
+  const nodes = Object.values<{
+    id: number; type: string; width: number; height: number; parent: number; transform: number[]; corners?: unknown
+  }>(doc.nodes)
+  expect(nodes.every(node => Number.isSafeInteger(node.id)), "FigCraft node IDs must be integers").toBe(true)
+  expect(new Set(nodes.map(node => node.id)).size, "FigCraft node IDs must be unique").toBe(nodes.length)
+  const rectangles = nodes.filter(node => node.type === "rectangle")
+  expect(rectangles.every(node => node.width > 0 && node.height > 0), "FigCraft rectangles must have area").toBe(true)
+  return rectangles.map(({ id, parent, width, height, transform, corners }) => {
+    expect(transform).toHaveLength(6)
+    expect(transform.every(Number.isFinite)).toBe(true)
+    return { id: String(id), parent, width, height, transform, corners }
+  })
+}
+
+// What the sample already contains, so a save that drops it fails the gate.
+// CAD: the model-space ENTITIES section only. Blocks such as dimension and
+// table renderings may be regenerated by the editor and are not compared.
+// FigCraft: every node by ID with its type, geometry, text and vector network.
+type CadEntities = { counts: Record<string, number>; lines: string[] }
+type FigNode = { type: string; width?: number; height?: number; transform?: number[]; characters?: string; network?: unknown }
+const cadKept = ["CIRCLE", "ARC", "LWPOLYLINE"]
+
+function cadEntities(bytes: Buffer): CadEntities {
+  const rows = bytes.toString("latin1").trim().split(/\r?\n/).map(row => row.trim())
+  const counts: Record<string, number> = {}
+  const lines: string[] = []
+  let section = "", entity: string | undefined, coords: Map<string, number> | undefined
+  const close = () => {
+    if (entity === "LINE" && coords) lines.push(["10", "20", "30", "11", "21", "31"].map(key => (coords?.get(key) ?? 0).toFixed(6)).join(","))
+    entity = undefined
+    coords = undefined
+  }
+  for (let i = 0; i + 1 < rows.length; i += 2) {
+    const code = rows[i], value = rows[i + 1]
+    if (code === "0") {
+      close()
+      if (value === "SECTION" && rows[i + 2] === "2") section = rows[i + 3]
+      else if (value === "ENDSEC") section = ""
+      else if (section === "ENTITIES") {
+        counts[value] = (counts[value] ?? 0) + 1
+        entity = value
+        coords = new Map()
+      }
+    } else if (coords) coords.set(code, Number(value))
+  }
+  close()
+  return { counts, lines: lines.sort() }
+}
+
+function figInventory(bytes: Buffer): Map<string, FigNode> {
+  const doc = JSON.parse(Buffer.from(unzipSync(bytes)["document.json"]).toString("utf8"))
+  // FigCraft's compact encoding moves repeated vector networks into a top-level
+  // "vectors" table that nodes reference by index through "vectorRef".
+  const vectors: unknown[] = Array.isArray(doc.vectors) ? doc.vectors : []
+  return new Map(Object.values<FigNode & { id: number; vectorRef?: number }>(doc.nodes)
+    .map(({ id, type, width, height, transform, characters, network, vectorRef }) => {
+      if (vectorRef !== undefined) {
+        expect(network, `vector ${id} has an inline network or a vectorRef, not both`).toBeUndefined()
+        expect(vectors[vectorRef], `vector ${id} references an existing network`).toBeDefined()
+      }
+      return [String(id), { type, width, height, transform, characters, network: vectorRef === undefined ? network : vectors[vectorRef] }]
+    }))
+}
+
+function expectSampleKept(app: FileApp, sample: Buffer, first: Buffer | undefined, current: Buffer, drawn: number) {
+  if (app === "cadcraft") {
+    const before = cadEntities(sample), now = cadEntities(current)
+    expect(before.lines.length, "sample has model-space lines").toBeGreaterThan(0)
+    const drawnLines = cadLines.slice(0, drawn).map(line => line.split(",").map(value => Number(value).toFixed(6)).join(","))
+    expect(now.lines, "ENTITIES holds exactly the sample's lines plus the drawn ones").toEqual([...before.lines, ...drawnLines].sort())
+    for (const type of cadKept) {
+      expect(before.counts[type] ?? 0, `sample has ${type}`).toBeGreaterThan(0)
+      expect(now.counts[type] ?? 0, `saved DXF keeps the sample's ${type} entities`).toBeGreaterThanOrEqual(before.counts[type] ?? 0)
+    }
+    if (first) {
+      // After the first save the file is the editor's own: the second save adds one LINE and changes nothing else.
+      const was = cadEntities(first)
+      expect(now.counts, "second save keeps every entity of the first").toEqual({ ...was.counts, LINE: (was.counts.LINE ?? 0) + 1 })
+      for (const line of was.lines) expect(now.lines, "first save's line keeps its geometry").toContain(line)
+    }
+    return
+  }
+  const before = figInventory(sample), now = figInventory(current)
+  const count = (nodes: Map<string, FigNode>) => {
+    const counts: Record<string, number> = {}
+    for (const node of nodes.values()) counts[node.type] = (counts[node.type] ?? 0) + 1
+    return counts
+  }
+  const expected = count(before)
+  expected.rectangle = (expected.rectangle ?? 0) + drawn
+  expect(count(now), "FigCraft keeps every sample node type").toEqual(expected)
+  for (const [id, node] of before) {
+    const saved = now.get(id)
+    expect(saved?.type, `sample node ${id} keeps its type`).toBe(node.type)
+    if (node.type === "text") expect(saved?.characters, `sample text ${id} keeps its characters`).toBe(node.characters)
+    if (node.type === "vector") {
+      const network = saved?.network as { vertices?: unknown[]; segments?: unknown[] } | undefined
+      const original = node.network as { vertices?: unknown[]; segments?: unknown[] }
+      expect(network?.vertices?.length ?? 0, `sample vector ${id} keeps its vertices`).toBe(original.vertices?.length ?? 0)
+      expect(network?.segments?.length ?? 0, `sample vector ${id} keeps its segments`).toBe(original.segments?.length ?? 0)
+      expect(network?.vertices?.length ?? 0, `sample vector ${id} has a network`).toBeGreaterThan(0)
+    }
+  }
+  if (first) {
+    const was = figInventory(first)
+    for (const id of before.keys()) expect(now.get(id), `sample node ${id} keeps its geometry across saves`).toEqual(was.get(id))
+  }
+}
+
+for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-and-vectors.figcraft"]] as const) {
+  test(app + " saves a drawing and keeps it through a second edit after reopen", async ({ browser }) => {
+    const api = await apiAs(ORIGIN, owner)
+    try {
+      const bytes = await readFile(new URL("../../public/craft-samples/" + sample, import.meta.url))
+      const ref = await N.createNative(api, WORKSPACE, app, "Package gate " + app, bytes)
+      let previous = markers(app, bytes)
+      if (app === "cadcraft") expect(previous).toEqual([])
+      let version = ref.initVersion
+      let firstSave: Buffer | undefined
+      for (const second of [false, true]) {
+        const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
+        try {
+          const page = await context.newPage()
+          await page.goto(N.editorURL(ref))
+          const host = page.getByTestId("file-craft-editor")
+          const status = host.getByRole("status")
+          await expect(status).toHaveText(/^Editing/, { timeout: CONNECT_MS })
+          await draw(page, app, second)
+          await expect(status).toHaveText("Saved", { timeout: SAVE_MS })
+          const head = await N.readDocument(api, ref, app === "cadcraft" ? "dxf" : "figcraft")
+          expect(BigInt(head.version)).toBeGreaterThan(BigInt(version))
+          const current = markers(app, head.raw)
+          expect(current).toEqual(expect.arrayContaining(previous))
+          const added = current.filter(shape => !previous.some(old => old.id === shape.id))
+          expect(added, "one new shape per save").toHaveLength(1)
+          expect(current).toHaveLength(previous.length + 1)
+          if (app === "cadcraft") expect(added[0].id).toBe(cadLines[second ? 1 : 0])
+          expectSampleKept(app, bytes, firstSave, head.raw, second ? 2 : 1)
+          firstSave ??= head.raw
+          previous = current
+          version = head.version
+          await host.getByRole("button", { name: "Stop editing" }).click()
+          await expect(status).toHaveText("View only")
+        } finally {
+          await context.close()
+        }
+      }
+    } finally {
+      await api.dispose()
+    }
+  })
+}
+
+test("Artifacts creates and opens installed CAD and FigCraft samples in the workspace", async ({ browser }) => {
+  // The gate discards its isolated instance and both new pages on exit.
+  const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
+  try {
+    const page = await context.newPage()
+    const workspaceURL = (url: URL) => url.origin === new URL(ORIGIN).origin && url.searchParams.get("workspace_id") === WORKSPACE
+    const [status] = await Promise.all([
+      page.waitForResponse(response => {
+        const url = new URL(response.url())
+        return workspaceURL(url) && url.pathname === "/api/v1/documents/status" && response.request().method() === "GET"
+      }, { timeout: CONNECT_MS }),
+      page.goto(`/artifacts?workspace_id=${encodeURIComponent(WORKSPACE)}`),
+    ])
+    expect(status.status()).toBe(200)
+    expect(await status.json()).toMatchObject({ craft_files: { cadcraft: true, figcraft: true } })
+
+    const menu = page.getByRole("dialog", { name: "New artifact menu", exact: true })
+    const dialog = page.getByRole("dialog", { name: /New artifact$/ })
+    const waitForPost = (path: RegExp) => page.waitForResponse(response => {
+      const url = new URL(response.url())
+      return response.request().method() === "POST" && workspaceURL(url) && path.test(url.pathname)
+    }, { timeout: CONNECT_MS })
+    const createdIds = new Set<string>()
+    for (const [label, kind, app, format, sample] of [
+      ["CAD", "cad", "cadcraft", "dxf", "apartment.dxf"],
+      ["FigCraft", "fig", "figcraft", "figcraft", "glass-and-vectors.figcraft"],
+    ] as const) {
+      await page.getByRole("button", { name: "All ways to make an artifact" }).click()
+      await menu.getByRole("button", { name: /^All kinds/ }).click()
+      const craft = menu.getByRole("button", { name: "Craft", exact: true })
+      await craft.click()
+      await expect(craft).toHaveAttribute("aria-pressed", "true")
+      const entry = menu.getByRole("button", { name: `New ${label}`, exact: true })
+      await expect(entry).toBeVisible()
+      await expect(entry).toBeEnabled()
+      await entry.click()
+
+      const selected = dialog.getByRole("group", { name: "Kind", exact: true }).getByRole("button", { pressed: true })
+      await expect(selected).toHaveAttribute("data-kind", kind)
+      const option = dialog.getByRole("radio", { name: "Sample file", exact: true })
+      await expect(option).toBeVisible()
+      await expect(option).toBeEnabled()
+      await option.click()
+      await expect(option).toBeChecked()
+      await expect(dialog.getByText(sample, { exact: true })).toBeVisible()
+      const name = `Gate ${label} ${randomUUID()}`
+      await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name)
+      const bytes = await readFile(new URL("../../public/craft-samples/" + sample, import.meta.url))
+      // Arm all three listeners before clicking: initialize can start as soon as the page POST returns.
+      const [source, created, initialized] = await Promise.all([
+        page.waitForResponse(r => r.url() === new URL("/craft-samples/" + sample, ORIGIN).href && r.request().method() === "GET", { timeout: CONNECT_MS }),
+        waitForPost(/^\/api\/v1\/pages$/),
+        waitForPost(/^\/api\/v1\/pages\/[^/]+\/craft\/initialize$/),
+        dialog.getByRole("button", { name: "Create and edit", exact: true }).click(),
+      ])
+      expect(source.status()).toBe(200)
+      expect(N.sha256(await source.body())).toBe(N.sha256(bytes))
+      expect(created.status()).toBe(201)
+      const artifact = await created.json()
+      expect(artifact).toMatchObject({ name, id: expect.stringMatching(/^\S+$/) })
+      const pageId: string = artifact.id
+      expect(createdIds.has(pageId), "each sample creates a separate page").toBe(false)
+      createdIds.add(pageId)
+      expect(decodeURIComponent(new URL(initialized.url()).pathname)).toBe(`/api/v1/pages/@${pageId}/craft/initialize`)
+      expect(initialized.status()).toBe(201)
+      const { page_id, application_id, version } = await initialized.json()
+      expect({ page_id, application_id, version }).toEqual({ page_id: pageId, application_id: app, version: "1" })
+
+      await expect(dialog).toBeHidden({ timeout: CONNECT_MS })
+      await expect(page).toHaveURL(url => workspaceURL(url) && url.pathname === `/artifacts/${encodeURIComponent(pageId)}`, { timeout: CONNECT_MS })
+      const host = page.getByTestId("file-craft-editor")
+      const editorStatus = host.getByRole("status")
+      await expect(editorStatus).toHaveText(/^Editing/, { timeout: CONNECT_MS })
+      await expect(host.frameLocator("iframe").locator("canvas")).toBeVisible({ timeout: CONNECT_MS })
+      const head = await N.readDocument(context.request, { pageId, workspaceId: WORKSPACE, initVersion: version }, format)
+      expect(head.version).toBe(version)
+      expect(N.sha256(head.raw)).toBe(N.sha256(bytes))
+
+      await host.getByRole("button", { name: "Stop editing", exact: true }).click()
+      await expect(editorStatus).toHaveText("View only", { timeout: CONNECT_MS })
+      await page.getByRole("button", { name: "All artifacts", exact: true }).click()
+      await expect(page).toHaveURL(url => workspaceURL(url) && url.pathname === "/artifacts", { timeout: CONNECT_MS })
+    }
+  } finally {
+    await context.close()
   }
 })

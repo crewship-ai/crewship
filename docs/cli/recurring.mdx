@@ -47,6 +47,8 @@ crewship recurring list --format yaml
 
 ## `crewship recurring create`
 
+Use `--filter '.id'` to print only the new ID through `jq` after creation.
+
 `POST /api/v1/recurring-issues`. Registers a schedule: the server stamps out a new issue for `--crew` on the cadence in `--cron` (a standard 5-field `minute hour day-of-month month day-of-week` expression, validated server-side; the crew must belong to the active workspace).
 
 | Flag | Type | Default | Effect |
@@ -71,7 +73,7 @@ crewship recurring create --crew crew_abc --title "Weekly report" --cron "0 9 * 
 
 ## `crewship recurring update <recurring-id>`
 
-`PATCH /api/v1/recurring-issues/{id}`. Only the flags you set are sent. Accepts the same fields as `create` plus `--enabled` to toggle the schedule. Changing `--cron` recomputes the next run server-side.
+`PATCH /api/v1/recurring-issues/{id}`. Update just the fields you need. Change the issue with `--title`, `--description`, `--priority` or `--labels` (JSON). Use `--crew`, `--project` and `--milestone` for IDs. Set `--assignee` to the ID and `--assignee-type` to `agent` or `user`. An empty project or milestone clears that link. Use `--filter` to apply a `jq` expression to the response. Accepts the same fields as `create` plus `--enabled` to toggle the schedule. Changing `--cron` recomputes the next run server-side.
 
 ```bash
 crewship recurring update rec_abc123 --cron "0 8 * * *"

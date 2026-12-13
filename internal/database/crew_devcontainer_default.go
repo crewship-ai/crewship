@@ -82,7 +82,7 @@ const DefaultCrewBaseImage = "mcr.microsoft.com/devcontainers/javascript-node:26
 // config remains an override.
 var effectiveDefaultCrewDevcontainerConfig = strings.Replace(strings.Replace(DefaultCrewDevcontainerConfig,
 	`"ghcr.io/devcontainers-extra/features/claude-code:2": {}`,
-	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.337"}`, 1),
+	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.346"}`, 1),
 	`"mcr.microsoft.com/devcontainers/javascript-node:22-bookworm"`,
 	`"`+DefaultCrewBaseImage+`"`, 1)
 

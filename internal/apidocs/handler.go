@@ -216,6 +216,9 @@ func statusClass(status string) string {
 type opPage struct {
 	chrome
 	Op           *opEntry
+	Preview      string
+	Upgrade      bool
+	Stream       bool
 	Security     []secOption
 	Params       []paramGroup
 	HasBody      bool
@@ -223,6 +226,55 @@ type opPage struct {
 	BodyDesc     string
 	Body         []contentView
 	Responses    []responseView
+}
+
+// Build a copyable, offline preview. Values are examples, never credentials
+// or defaults from the running instance. Never include a write confirmation.
+func (p *opPage) cliPreview() string {
+	args := []string{"crewship", "api", "request", p.Op.ID, "--dry-run"}
+	if p.Op.Public {
+		args = append(args, "--anonymous")
+	}
+	for _, group := range p.Params {
+		for _, param := range group.Params {
+			if !param.Required {
+				continue
+			}
+			pair := param.Name + "=VALUE"
+			switch group.In {
+			case "path", "query":
+				args = append(args, "--"+group.In, pair)
+			case "header":
+				if strings.EqualFold(param.Name, "Idempotency-Key") {
+					args = append(args, "--idempotency-key", "VALUE")
+				} else {
+					args = append(args, "--header", pair)
+				}
+			}
+		}
+	}
+	if len(p.Body) > 0 {
+		switch media := p.Body[0].MediaType; media {
+		case "application/json":
+			args = append(args, "--input", "request.json")
+		case "multipart/form-data":
+			args = append(args, "--input", "request.bin", "--content-type", "'multipart/form-data;boundary=BOUNDARY'")
+		default:
+			args = append(args, "--input", "request.bin", "--content-type", media)
+		}
+	}
+	for _, r := range p.Responses {
+		if !strings.HasPrefix(r.Status, "2") {
+			continue
+		}
+		for _, content := range r.Contents {
+			if content.MediaType != "application/json" {
+				args = append(args, "--output", "response.bin")
+				return strings.Join(args, " ")
+			}
+		}
+	}
+	return strings.Join(args, " ")
 }
 
 func (h *handler) renderOperation(w http.ResponseWriter, id string) {
@@ -302,6 +354,15 @@ func (h *handler) renderOperation(w http.ResponseWriter, id string) {
 		p.Responses = append(p.Responses, rv)
 	}
 
+	_, p.Upgrade = op.Responses["101"]
+	for _, r := range p.Responses {
+		for _, c := range r.Contents {
+			if c.MediaType == "text/event-stream" {
+				p.Stream = true
+			}
+		}
+	}
+	p.Preview = p.cliPreview()
 	h.render(w, http.StatusOK, "operation", p)
 }
 

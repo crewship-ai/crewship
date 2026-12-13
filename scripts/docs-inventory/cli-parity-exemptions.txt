@@ -1,7 +1,7 @@
 # CLI parity exemptions — read by `go run ./scripts/docs-inventory` (cliparity.go).
 #
 # One exemption per line: an optional HTTP method, a public API path, then
-# whitespace and the reason it has no `crewship` command. A line with a method
+# whitespace and the reason it has no dedicated command. A line with a method
 # (`PUT /api/v1/crews/{crewId}  reason`) exempts that one operation; a line
 # with only a path exempts every method on it. A line with no reason is a
 # parse error, and so is a method that is not an upper-case HTTP method.
@@ -10,18 +10,10 @@
 # line here whose operations have since gained a CLI caller or left the spec;
 # delete those lines.
 #
-# Three kinds of line live here, and only the first kind is meant to stay.
+# This gate tracks dedicated callers. Every public operation also has an
+# schema and a request command through its operation ID.
 
-# --- Not a CLI surface ------------------------------------------------------
-GET /api/v1/network-requests                                      Approval inbox cards for the signed-in user's workspace.
-GET /api/v1/crews/{crewId}/shared-files                           Crew panel listing of chat files shared with the crew. No CLI command lists them; crew files list hides attachment folders of chats the caller is not in.
-GET /api/v1/crews/{crewId}/shared-files/{attachmentId}            Browser download of a chat file shared with the crew. No CLI command fetches it; crew files get answers 404 for attachments of chats the caller is not in.
-POST /api/v1/crews/{crewId}/shared-files/{attachmentId}/document    Makes or returns the crew's Craft document from the shared file, for the browser editor; no CLI command calls it.
-GET /api/v1/crews/{crewId}/network-requests                       Crew settings approval cards use the caller's current authority.
-GET /api/v1/chats/{chatId}/network-requests                       Source-chat cards scoped to the signed-in participant's audience.
-POST /api/v1/chats/{chatId}/network-requests/{request}/feedback   Participant action on a request card in its originating chat.
-POST /api/v1/crews/{crewId}/network-requests/{request}/approve    Records the originating Chat or Inbox card for this approval action.
-GET /api/v1/crews/{crewId}/home-folders                           Home view combines live directory metadata with backup coverage for display.
+# --- Browser flows, callbacks and compatibility aliases ------------------------------------------------------
 
 /api/health                                        unauthenticated liveness probe; `crewship doctor` reads /healthz
 GET /api/v1/auth/google/status                     retained legacy compatibility metadata, always enabled=false; current CLI and UI do not support Google sign-in and there is no CLI authentication action
@@ -30,7 +22,6 @@ GET /api/v1/auth/google/status                     retained legacy compatibility
 /api/v1/system/setup-status                        public browser setup/signup discovery; CLI seed authenticates its explicit target and does not alter signup policy
 /api/v1/oauth/callback                             provider redirect target; the browser lands here, `crewship oauth` only names it
 /api/v1/pages/runtime/bootstrap                    serves the page-runtime iframe HTML (#2472)
-/api/v1/pages/{slug}/mooring/session/reauthorize     browser transport maintenance for an already joined original connection; requires its original login credential and same-origin POST, creates no session or application command
 /api/v1/public/pages/{token}                       anonymous share-link viewer, authenticated by the URL token
 /api/v1/public/pages/{token}/unlock                anonymous share-link viewer, password step
 /api/v1/waitpoint-tokens/{token}                   one-click approve/reject link sent by notifications; `crewship routine waitpoints` covers the authenticated path
@@ -41,25 +32,16 @@ GET /api/v1/auth/google/status                     retained legacy compatibility
 POST /api/v1/auth/reset                            browser reset-link flow: the one-time token arrives in the e-mail /auth/forgot sends, and the login page submits it
 PUT /api/v1/crews/{crewId}                         alias of PATCH on the same handler; `crewship crew update` sends PATCH
 GET /api/v1/pages/{slug}/artifact/versions         alias of GET /api/v1/pages/{slug}/artifact on the same handler (GetArtifactProject), which `crewship page artifact versions` reads
-GET /api/v1/crews/{crewId}/issues/{identifier}     redundant with GET /api/v1/issues/{identifier} (identifiers are workspace-unique), which `crewship issue get` reads
 
 POST /api/v1/pages/{slug}/craft/import/{id}/initialize  browser publishes the converted document held by the server; craft import retrieves it and uses the ordinary initialize command path
 GET /api/v1/pages/{slug}/craft/document/operations  editor replays the saved operations over its local draft
 GET /api/v1/pages/{slug}/craft/document/undo         the agent change card reads the saved undo result
 POST /api/v1/pages/{slug}/craft/document/undo        the edit-lease holder reverses an operation from the agent change card
 GET /api/v1/pages/{slug}/craft/document/export.xlsx editor download; the CLI reads workbook bytes through craft version
-GET /api/v1/chats/{chatId}/artifact-refs             private chat composer attachment list
 POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls this automatically on first open; the CLI exposes the original through craft original-workbook
-GET /api/v1/chats/{chatId}/runs/{runId}/audit     sensitive run diagnostics addressed by a chat journal reference; read through the authenticated chat API with its current trusted audience check
 
 # --- Pre-existing gaps: authenticated routes with no command when this gate was
 # introduced (2026-09-15). Listed so the count can only go down; each needs a
 # command, and the line goes when it lands.
 /api/v1/templates                                  legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
 /api/v1/templates/{templateId}                     legacy alias of /workflow-templates over the same table; frontend still uses it (`crewship workflow` drives /workflow-templates)
-
-/api/v1/pages/{slug}/mooring/command-session     default-off native browser session transport with opaque identity-fenced views and exact-origin HTTP; no dedicated CLI command or MCP surface is registered
-
-# --- In flight on another branch: the line goes when that branch lands.
-POST /api/v1/memory/initialize                     CLI in flight on feat/cli-fidelity-oct
-GET /api/v1/agents/{agentId}/peers/{userId}        CLI in flight on feat/cli-fidelity-oct

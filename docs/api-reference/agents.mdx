@@ -2362,7 +2362,9 @@ the audit. Access is checked independently of the reference.
 
 **Request:** Supply the chat ID and run ID in the path, and select the
 chat's workspace with `X-Workspace-ID` or `workspace_id`. This request
-takes no body.
+takes no body. Use `sheet_only=1` to omit archived events and keep the status
+and any available `sheet_apply` records. The equivalent CLI command is
+`crewship chat run-audit <chat-id> <run-id> --sheet-only`.
 
 **Response:** `200 OK` with `Cache-Control: private, no-store`. The
 `status` is `archived`, `incomplete`, or `omitted`. If present, the

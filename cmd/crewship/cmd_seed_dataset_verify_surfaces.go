@@ -7,9 +7,11 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
 func (v *datasetVerifier) board() {
@@ -93,6 +95,24 @@ func (v *datasetVerifier) board() {
 	v.scenarioEvidence("inbox.issue_task_review", e, reviewID == "" || vfBool(review, "needs_review") || vfString(review, "status") == "AWAITING_APPROVAL", visible)
 }
 
+// datasetFileEditorUnavailable says why a file editor cannot create a file.
+// Only a release without the editor's package, or an installation that locks
+// the editor off, is a prerequisite. An editor the seed turned on that did not
+// install or start is a failure.
+func datasetFileEditorUnavailable(apps []verifyObject, app string) string {
+	for _, a := range apps {
+		if vfString(a, "id") != app {
+			continue
+		}
+		if vfString(vfObject(a, "component"), "reason") == string(craftapps.ReasonComponentMissing) ||
+			(vfBool(a, "locked") && vfString(a, "desired") != "enabled") {
+			return "PREREQ"
+		}
+		return "FAILED"
+	}
+	return "PREREQ"
+}
+
 func (v *datasetVerifier) showcase() {
 	status, statusErr := v.object("/api/v1/documents/status")
 	docKey := "showcase." + seeddata.MirrorQakfDoc.Slug
@@ -111,6 +131,9 @@ func (v *datasetVerifier) showcase() {
 		}
 		v.evidence(docKey, e, id)
 	}
+	instanceApps := sync.OnceValues(func() ([]verifyObject, error) {
+		return v.list(datasetCraftAppsPath, "applications")
+	})
 	for _, c := range seeddata.ShowcaseCrafts {
 		key := "showcase." + c.Slug
 		if statusErr != nil {
@@ -118,6 +141,24 @@ func (v *datasetVerifier) showcase() {
 			continue
 		}
 		enabled, ok := status[c.Application+"_native"].(bool)
+		if craftapps.IsFileApp(c.Application) {
+			// Older servers omit craft_files. Only offered editors have a sample.
+			files := vfObject(status, "craft_files")
+			if files == nil {
+				v.row(key, "PREREQ")
+				continue
+			}
+			raw, offered := files[c.Application]
+			if !offered || raw == false {
+				if apps, err := instanceApps(); err != nil {
+					v.evidence(key, err)
+				} else {
+					v.row(key, datasetFileEditorUnavailable(apps, c.Application))
+				}
+				continue
+			}
+			enabled, ok = raw.(bool)
+		}
 		if !ok {
 			v.row(key, "FAILED")
 			continue

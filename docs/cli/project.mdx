@@ -193,9 +193,9 @@ crewship project milestones rm mil_abc123 --yes      # alias on the group + verb
 
 | Verb | Flags | Notes |
 |---|---|---|
-| `create` | `--name` (required), `--description`, `--target-date` (ISO 8601), `--status` (default `active`) | Posts to `/projects/{id}/milestones`. |
-| `update` | `--name`, `--description`, `--target-date`, `--status` (`active`, `completed`, `cancelled`), `--position` | PATCH; only flags actually `Changed()` are forwarded. Reject with `no fields to update` when none are. Prints `Milestone updated: <name> (<id>)`, or the milestone with `--format json`. |
-| `delete` | `-y`, `--yes` | DELETE. Aliases: `remove`, `rm`. |
+| `crewship project milestone create` | `--name` (required), `--description`, `--target-date` (ISO 8601), `--status` (default `active`) | Posts to `/projects/{id}/milestones`. |
+| `crewship project milestone update` | `--name`, `--description`, `--target-date`, `--status` (`active`, `completed`, `cancelled`), `--position` | PATCH; only flags actually `Changed()` are forwarded. Reject with `no fields to update` when none are. Prints `Milestone updated: <name> (<id>)`, or the milestone with `--format json`. |
+| `crewship project milestone delete` | `-y`, `--yes` | DELETE. Aliases: `remove`, `rm`. |
 
 `update`/`delete` take the **milestone id** (not the project id) because milestones are keyed independently once created.
 

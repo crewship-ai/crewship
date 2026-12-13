@@ -38,6 +38,7 @@ import (
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
 // showcaseStats counts items by outcome. Every catalogue item lands in exactly
@@ -48,8 +49,8 @@ type showcaseStats struct {
 	// or holding content the seed did not write. Incomplete: created, but a
 	// later step was refused; the next run retries that step. Unavailable: the
 	// server cannot hold it right now; nothing was created.
-	Created, Completed, Skipped, Incomplete, Unavailable int
-	ClosedWord, ClosedGrid, DocsDisabled                 int
+	Created, Completed, Skipped, Incomplete, Unavailable   int
+	ClosedWord, ClosedGrid, UnavailableFiles, DocsDisabled int
 }
 
 var showcaseCraftLabel = map[string]string{"wordcraft": "native Word (WordCraft)", "gridcraft": "native Sheet (GridCraft)",
@@ -80,6 +81,8 @@ func seedShowcase(ctx context.Context, client *cli.Client, out io.Writer) (showc
 				stats.ClosedWord++
 			} else if item.Application == "gridcraft" && closed["gridcraft"] {
 				stats.ClosedGrid++
+			} else if craftapps.IsFileApp(item.Application) {
+				stats.UnavailableFiles++
 			}
 			fmt.Fprintf(out, "  = %s: skipped (%s is not available on this server)\n", item.Slug, showcaseCraftLabel[item.Application])
 			stats.Unavailable++

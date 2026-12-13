@@ -154,16 +154,16 @@ func TestCLIMCPWritePolicyAndDryRun(t *testing.T) {
 
 func TestCLIMCPPathParameters(t *testing.T) {
 	for _, value := range []string{"", ".", "..", "a/b", "a\\b", "%2e%2e", "%252f", "a\x00", "{id}"} {
-		if _, err := mcpOperationPath("/api/v1/agents/{agentId}", map[string]string{"agentId": value}); err == nil {
+		if _, err := apiOperationPath("/api/v1/agents/{agentId}", map[string]string{"agentId": value}); err == nil {
 			t.Errorf("accepted %q", value)
 		}
 	}
 	for _, params := range []map[string]string{nil, {"agentId": "ok", "extra": "oops"}} {
-		if _, err := mcpOperationPath("/api/v1/agents/{agentId}", params); err == nil {
+		if _, err := apiOperationPath("/api/v1/agents/{agentId}", params); err == nil {
 			t.Errorf("accepted %v", params)
 		}
 	}
-	path, err := mcpOperationPath("/api/v1/agents/{agentId}", map[string]string{"agentId": "a?b#c d"})
+	path, err := apiOperationPath("/api/v1/agents/{agentId}", map[string]string{"agentId": "a?b#c d"})
 	if err != nil || path != "/api/v1/agents/a%3Fb%23c%20d" {
 		t.Fatalf("%s %v", path, err)
 	}
@@ -190,6 +190,11 @@ func TestCLIMCPGuardsAndErrors(t *testing.T) {
 		if _, err := s.request(context.Background(), in); err == nil {
 			t.Errorf("accepted %+v", in)
 		}
+	}
+	// A path parameter that the router sends to another operation is refused,
+	// as `crewship api request` does (agentId=crews-status hits /agents/crews-status).
+	if _, err := s.request(context.Background(), mcpRequestInput{OperationID: mcpOpID(t, s, "GET", "/api/v1/agents/{agentId}"), PathParams: map[string]string{"agentId": "crews-status"}}); cli.ExitCodeFor(err) != cli.ExitValidation {
+		t.Errorf("colliding path parameter: %v", err)
 	}
 	if calls.Load() != 0 {
 		t.Fatal("invalid inputs reached server")

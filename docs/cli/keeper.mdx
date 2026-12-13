@@ -57,7 +57,7 @@ printf '%s\n' 'glab api user' | crewship keeper execute gitlab-secret \
   --intent 'Verify the assigned fixture account' --command-stdin
 ```
 
-#### `keeper request-status <request-id>`
+#### `crewship keeper request-status <request-id>`
 
 Read an existing request's decision through the acting agent's sidecar scope.
 An approval must be presented with `--approval-request-id` on the corresponding
@@ -136,7 +136,7 @@ These commands update one workspace governance field at a time unless noted.
 | `keeper enable` | Enables the behavioral watchdog for this workspace. It is opt-in and off by default. |
 | `keeper disable` | Disables the behavioral watchdog. This does not erase its configuration or audit history. |
 | `keeper contact <email>` | Resolves a workspace member by email and routes findings to that OWNER/ADMIN. |
-| `keeper contact --clear` | Clears the named contact and returns to MANAGER+ fanout. Email and `--clear` cannot be combined. |
+| `crewship keeper contact --clear` | Clears the named contact and returns to MANAGER+ fanout. Email and `--clear` cannot be combined. |
 | `keeper threshold <1-10>` | Sets the risk at or above which a DENY also reaches the inbox. ESCALATE always notifies; the default is 7. |
 | `keeper second-approver enable` | Requires a different human to resolve credential escalations raised by the approver's own agent. |
 | `keeper second-approver disable` | Disables the workspace toggle; a credential tier can still force the rule. |
@@ -210,6 +210,8 @@ crewship keeper config set --enabled inherit
 crewship keeper config reset
 ```
 
+### `crewship keeper config set`
+
 The empty model value clears that override. `set` is a partial update and
 requires at least one flag. Its flags are:
 
@@ -279,7 +281,7 @@ crewship keeper profile set --evidence-facts credential_bound_to_agent
 crewship keeper profile reset
 ```
 
-`profile set [lean|standard|thorough]` accepts:
+### `crewship keeper profile set [lean|standard|thorough]`
 
 | Flag | Values and behavior |
 | --- | --- |
@@ -353,7 +355,7 @@ Resetting after `use-judge` can put slots back on hosted defaults and therefore
 resume token billing. `aux test <slot>` makes one real evaluator call and shares
 the judge-test probe rate limit.
 
-Run one evaluator immediately with:
+### `crewship keeper review run`
 
 ```bash
 crewship keeper review run <slot>
@@ -411,6 +413,8 @@ request. It does not grant a credential or execute a command.
 
 ### Resolve an escalation
 
+#### `crewship keeper resolve`
+
 ```text
 crewship keeper resolve <request-id> --decision allow|deny [--reason <text>]
 ```
@@ -438,7 +442,9 @@ create a real labelled inbox item. It exits non-zero if no recipient is found.
 
 ## Local model evaluation
 
-`keeper eval` replays stored Keeper prompts against human-resolved labels and
+### `crewship keeper eval` — options
+
+This command replays stored Keeper prompts against human-resolved labels and
 candidate models. It is read-only, but can be expensive and may take minutes.
 At least one candidate is required; the incumbent is replayed as the baseline.
 Human-labelled rows are kept ahead of other rows when `--limit` is used, and
@@ -550,7 +556,7 @@ Shows the recent Keeper decision window.
 
 ### `crewship keeper requests`
 
-Lists recent Keeper decision-audit requests.
+List decision records with `--limit` (default 50, maximum 200) and `--offset` (default 0).
 
 ### `crewship keeper sampling`
 

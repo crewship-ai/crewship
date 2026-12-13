@@ -87,8 +87,108 @@ func TestSeedDatasetCraftAppsTurnsSheetAndWordOnOnce(t *testing.T) {
 			}))
 			defer srv.Close()
 			rows, err := seedDatasetCraftApps(context.Background(), cli.NewClient(srv.URL, "owner", ""), 10*time.Millisecond, dir)
-			if (err != nil) != tc.wantErr || len(rows) != 2 || rows[0].Status != tc.wantSheet || rows[1].Status != tc.wantWord || patches != tc.wantPatches || (uploads == 2) != tc.fromFile {
+			if (err != nil) != tc.wantErr || len(rows) != 5 || rows[2].Status != "PREREQ" || rows[3].Status != "PREREQ" || rows[4].Status != "PREREQ" || rows[0].Status != tc.wantSheet || rows[1].Status != tc.wantWord || patches != tc.wantPatches || (uploads == 2) != tc.fromFile {
 				t.Fatalf("rows=%+v err=%v patches=%d", rows, err, patches)
+			}
+		})
+	}
+}
+
+func TestSeedDatasetCraftAppsFilePackages(t *testing.T) {
+	enabled := map[string]bool{"gridcraft": true, "wordcraft": true}
+	var patches []string
+	var mu sync.Mutex
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method == http.MethodGet && r.URL.Path == datasetCraftAppsPath {
+			var apps []datasetCraftApp
+			for _, id := range []string{"gridcraft", "wordcraft", "cadcraft", "figcraft", "pdfcraft"} {
+				a := datasetCraftApp{ID: id, Desired: "disabled", State: "unavailable"}
+				switch {
+				case enabled[id]:
+					a.Desired, a.State = "enabled", "ready"
+				case id == "pdfcraft":
+					a.Component.Reason = "component_missing"
+				default:
+					a.Component.Reason = "component_not_installed"
+				}
+				apps = append(apps, a)
+			}
+			json.NewEncoder(w).Encode(map[string]any{"applications": apps})
+			return
+		}
+		id := strings.TrimPrefix(r.URL.Path, datasetCraftAppsPath+"/")
+		if r.Method != http.MethodPatch || (id != "cadcraft" && id != "figcraft") || enabled[id] {
+			t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+			http.NotFound(w, r)
+			return
+		}
+		enabled[id] = true
+		patches = append(patches, id)
+		io.WriteString(w, "{}")
+	}))
+	defer srv.Close()
+	for _, want := range []string{"CREATED", "EXISTING"} {
+		rows, err := seedDatasetCraftApps(t.Context(), cli.NewClient(srv.URL, "owner", ""), time.Second, "")
+		if err != nil || len(rows) != 5 || rows[2].Status != want || rows[3].Status != want || rows[4].Status != "PREREQ" {
+			t.Fatalf("rows=%+v err=%v", rows, err)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if len(patches) != 2 {
+		t.Fatalf("enabled %v", patches)
+	}
+}
+
+// An editor turned on earlier whose download failed, did not verify or never
+// ran is installed again; the seed does not wait out a state it can recover.
+func TestSeedDatasetCraftAppsRetriesFailedInstall(t *testing.T) {
+	for _, reason := range []string{"component_not_installed", "component_install_failed", "component_integrity"} {
+		t.Run(reason, func(t *testing.T) {
+			var mu sync.Mutex
+			installs, ready := 0, false
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				mu.Lock()
+				defer mu.Unlock()
+				if r.Method == http.MethodGet && r.URL.Path == datasetCraftAppsPath {
+					apps := []datasetCraftApp{
+						{ID: "gridcraft", Desired: "enabled", State: "ready"},
+						{ID: "wordcraft", Desired: "enabled", State: "ready"},
+					}
+					cad := datasetCraftApp{ID: "cadcraft", Desired: "enabled", State: "unavailable", Reason: reason}
+					cad.Component.Reason = reason
+					if ready {
+						cad = datasetCraftApp{ID: "cadcraft", Desired: "enabled", State: "ready"}
+					}
+					apps = append(apps, cad)
+					for _, id := range []string{"figcraft", "pdfcraft"} {
+						a := datasetCraftApp{ID: id, Desired: "disabled", State: "unavailable"}
+						a.Component.Reason = "component_missing"
+						apps = append(apps, a)
+					}
+					json.NewEncoder(w).Encode(map[string]any{"applications": apps})
+					return
+				}
+				if r.Method != http.MethodPost || r.URL.Path != datasetCraftAppsPath+"/cadcraft/install" {
+					t.Errorf("unexpected %s %s", r.Method, r.URL.Path)
+					http.NotFound(w, r)
+					return
+				}
+				installs++
+				ready = true
+				io.WriteString(w, "{}")
+			}))
+			defer srv.Close()
+			rows, err := seedDatasetCraftApps(t.Context(), cli.NewClient(srv.URL, "owner", ""), time.Second, "")
+			if err != nil || len(rows) != 5 || rows[2].Status != "CREATED" {
+				t.Fatalf("rows=%+v err=%v", rows, err)
+			}
+			mu.Lock()
+			defer mu.Unlock()
+			if installs != 1 {
+				t.Fatalf("installs = %d, want 1", installs)
 			}
 		})
 	}

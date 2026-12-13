@@ -10,6 +10,10 @@ import (
 //	Source:  https://models.dev/api.json
 //	Fetched: 2026-11-14
 //	(Zen first added 2026-09-16; full re-fetch 2026-11-14.)
+//	Added 2026-12-13, verbatim from that day's api.json and nothing else:
+//	openai and opencode gpt-6.3-astra, gpt-6.2-sol, gpt-6.2-astra; google and
+//	opencode gemini-4-neon. A full re-fetch drops o3, o3-pro and o3-mini and
+//	reprices gemini-2.5-pro, which needs its own price-table review.
 //	Trim:    9 providers kept — amazon-bedrock, anthropic, deepseek,
 //	         google, mistral, openai, opencode, openrouter, xai. Every model those
 //	         providers publish is kept verbatim, including fields this package

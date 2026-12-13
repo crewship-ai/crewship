@@ -613,6 +613,8 @@ owner of a workspace cannot be moved down, use `transfer` instead.
 
 ### revoke \<email\>
 
+`crewship admin instance revoke <email> --workspace <slug>`
+
 `DELETE /api/v1/admin/instance/workspaces/{workspaceId}/members/{userId}`.
 Takes the person out of the workspace. Their pages move first, as when a
 workspace admin removes them. The last owner stays.
@@ -622,6 +624,8 @@ workspace admin removes them. The last owner stays.
 | `--workspace` | yes | Workspace slug. |
 
 ### create-workspace \<name\>
+
+`crewship admin instance create-workspace <name> --slug <slug> --owner <email>`
 
 `POST /api/v1/admin/instance/workspaces`. Creates an empty workspace owned by
 `--owner`. You are not added to it.
@@ -660,6 +664,8 @@ Makes a member the owner; every previous owner stays on as ADMIN.
 
 ### delete-workspace \<slug\>
 
+`crewship admin instance delete-workspace <slug> --confirm <slug>`
+
 `DELETE /api/v1/admin/instance/workspaces/{workspaceId}`. Deletes the
 workspace with its crews and agents. The instance audit keeps the record.
 
@@ -679,10 +685,14 @@ kept for `reactivate`. You cannot suspend yourself or the instance owner.
 
 ### reactivate \<email\>
 
+`crewship admin instance reactivate <email>`
+
 `POST /api/v1/admin/instance/people/{userId}/reactivate`. Lifts a suspension.
 Ended sessions stay ended; the person signs in again.
 
 ### setup-link \<email\>
+
+`crewship admin instance setup-link <email>`
 
 `POST /api/v1/admin/instance/people/{userId}/setup-link` prints a new setup
 link and voids the previous one. Only an account nobody has signed in to gets
@@ -706,11 +716,15 @@ running server owns the only database writer, and the command refuses beside it.
 
 ### remove-admin \<email\>
 
+`crewship admin instance remove-admin <email>`
+
 `DELETE /api/v1/admin/instance/admins/{userId}`. Removes a named instance
 administrator. Nobody removes themselves; `CREWSHIP_OWNER_EMAIL` is changed in
 the server's environment.
 
 ### audit
+
+`crewship admin instance audit`
 
 `GET /api/v1/admin/instance/audit`. Instance-level actions, newest first.
 
@@ -721,6 +735,8 @@ the server's environment.
 
 ### audit verify
 
+`crewship admin instance audit verify`
+
 `GET /api/v1/admin/instance/audit/verify`. Verifies the whole instance audit
 chain on demand (audited writes check only its tail) and prints the verdict:
 OK, not clean with the `historical_status` of defects behind an authentic tail,
@@ -728,6 +744,8 @@ or broken at the tail, plus the number of unchained fallback records. Exits
 non-zero unless every row verifies. `--format json` prints the raw result.
 
 ### keeper governance
+
+`crewship admin instance keeper governance`
 
 `GET /api/v1/admin/instance/keeper/governance`. What each workspace has
 switched on: the watchdog, its sampling, the DENY alert threshold, four-eyes
@@ -801,6 +819,8 @@ crewship admin instance keeper defaults --watchdog on --sample-every 10 --yes
 
 ### keeper requests
 
+`crewship admin instance keeper requests`
+
 `GET /api/v1/admin/instance/keeper/requests`. Keeper decisions across every
 workspace, newest first: credential requests and the background reviews, each
 row with its workspace. The last line totals what the filter matches.
@@ -814,6 +834,8 @@ row with its workspace. The last line totals what the filter matches.
 | `--offset` | no | Rows to skip. |
 
 ### keeper health
+
+`crewship admin instance keeper health`
 
 `GET /api/v1/admin/instance/keeper/health`. Every workspace's recent decision
 window: how many decisions it holds, how many let work go on, how often the
@@ -1023,6 +1045,8 @@ crewship admin instance artifact-storage recompute
 
 ### retention get
 
+`crewship admin instance retention get`
+
 `GET /api/v1/admin/instance/retention`. How long every workspace keeps each
 kind of data: routine runs, approvals, audit log, credential audit, memory
 versions, page panel data, inbox items, chats and Keeper decisions. A window
@@ -1073,6 +1097,8 @@ crewship admin instance retention set --all --audit-days 730 --dry-run
 | `--keeper-decisions-days` | no | Decided Keeper requests: days or `forever`. |
 
 ### retention defaults get
+
+`crewship admin instance retention defaults get`
 
 `GET /api/v1/admin/instance/retention/defaults`. The retention windows a
 workspace created now starts with, one row per window. SOURCE says whether an
@@ -1130,6 +1156,8 @@ crewship admin instance backups bundles --workspace lab --scope workspace --form
 
 ### backups pin \<path\>
 
+`crewship admin instance backups pin <path>`
+
 `POST /api/v1/admin/instance/backups/bundles/pin`. Pins a bundle so no
 retention rule deletes it — not the age rule, not the count floor, not a
 rotation. The path is the bundle's path as `backups bundles` prints it. Written
@@ -1137,10 +1165,14 @@ to the instance audit log.
 
 ### backups unpin \<path\>
 
+`crewship admin instance backups unpin <path>`
+
 `POST /api/v1/admin/instance/backups/bundles/unpin`. Removes the pin; retention
 rules apply to the bundle again. Written to the instance audit log.
 
 ### backups restores
+
+`crewship admin instance backups restores`
 
 `GET /api/v1/admin/instance/backups/restores`. Every restore, dry run and drill
 the server has run, newest first: who ran it, which bundle, into what, and the
@@ -1155,12 +1187,16 @@ full report.
 
 ### backups plans list
 
+`crewship admin instance backups plans list`
+
 `GET /api/v1/admin/instance/backups/plans`. Every backup plan: its preset,
 scope, when it runs and in which timezone, whether it is switched on, and its
 next run time. Plans run on the server's backup scheduler, never through an
 agent.
 
 ### backups plans get \<id\>
+
+`crewship admin instance backups plans get <id>`
 
 `GET /api/v1/admin/instance/backups/plans/{id}`. One plan in full: scope,
 contents, schedule, keep rules and busy window.
@@ -1244,10 +1280,14 @@ the instance audit log.
 
 ### backups plans delete \<id\>
 
+`crewship admin instance backups plans delete <id>`
+
 `DELETE /api/v1/admin/instance/backups/plans/{id}`. Deletes the plan. Its
 bundles and its run history stay. Written to the instance audit log.
 
 ### backups plans next \<id\>
+
+`crewship admin instance backups plans next <id>`
 
 `GET /api/v1/admin/instance/backups/plans/{id}/next`. The plan's next run
 times, and which of them also take complete environments.
@@ -1257,6 +1297,8 @@ times, and which of them also take complete environments.
 | `--n` | no | How many run times, 1–50. 5 by default. |
 
 ### backups plans calendar \<id\>
+
+`crewship admin instance backups plans calendar <id>`
 
 `GET /api/v1/admin/instance/backups/plans/{id}/calendar`. Day by day: runs
 that were done, skipped, caught up or failed, and runs still planned.
@@ -1284,6 +1326,8 @@ crewship admin instance backups plans preview --contents memory
 | `--env-mode` | no | `files` (the default) or `complete`. |
 
 ### backups runs
+
+`crewship admin instance backups runs`
 
 `GET /api/v1/admin/instance/backups/runs`. Every backup run, newest first: the
 plan, the trigger (`schedule`, `manual`, `catchup`), the workspace, the status
@@ -1340,6 +1384,8 @@ crewship admin instance backups run --scope workspaces --workspace lab --preset 
 
 ### backups run-status \<id\>
 
+`crewship admin instance backups run-status <id>`
+
 `GET /api/v1/admin/instance/backups/run/{runId}`. One run, with the same
 fields as a row of `backups runs`: its status (`running`, `done`,
 `incomplete`, `failed`, `interrupted` or `skipped`), each phase, the bundle it
@@ -1352,6 +1398,8 @@ wrote, how long writes were held, and every gap.
 | `1` | `failed`, `interrupted` or `skipped` |
 
 ### backups overview
+
+`crewship admin instance backups overview`
 
 `GET /api/v1/admin/instance/backups/overview`. Whether a restore would work.
 The verdict is the weakest proof among the latest full backups of what you
@@ -1374,6 +1422,8 @@ count as `crewless_workspaces`.
 
 ### backups vault-keys
 
+`crewship admin instance backups vault-keys`
+
 `GET /api/v1/admin/instance/backups/vault-keys`. Every vault key version the
 database's sealed values reference or this server has configured, the
 environment variable it is read from, how many sealed values use it, whether it
@@ -1381,6 +1431,8 @@ mints new ones, whether this server holds a key for it, and whether the
 recovery kit is on. Counts only: no key material is shown.
 
 ### backups recovery-kit on|off
+
+`crewship admin instance backups recovery-kit on|off`
 
 `PUT /api/v1/admin/instance/backups/settings/recovery-kit`. With the kit on,
 every key version the database references rides inside new **instance**
@@ -1416,6 +1468,8 @@ crewship admin instance backups check /var/lib/crewship/backups/crewship-instanc
 
 ### backups restore-checks \<path\>
 
+`crewship admin instance backups restore-checks <path>`
+
 `POST /api/v1/admin/instance/backups/restore/checks`. What a restore checks
 before anything changes: room on the data directory, whether the bundle's
 format is read directly or through a converter, whether Docker answers (a crew
@@ -1450,6 +1504,8 @@ locally, only the key lines sent, after the same transport check.
 | `--timeout` | no | How long to wait for the server, 30m by default. |
 
 ### backups drills
+
+`crewship admin instance backups drills`
 
 `GET /api/v1/admin/instance/backups/drills`. Every test restore recorded with
 `crewship backup drill --post`, newest first, with its result and how many
@@ -1524,6 +1580,8 @@ crewship admin instance backups services land
 
 ### backups settings get
 
+`crewship admin instance backups settings get`
+
 `GET /api/v1/admin/instance/backups/settings`. The limits (runs at once, CPU
 cores for compression, disk and upload MB/s), the heartbeat URL and its last
 ping, which incidents reach the instance admins and after how many hours a
@@ -1574,6 +1632,8 @@ crewship admin instance backups settings set --alerts failed,stale,offsite --sta
 
 ### backups recipients list
 
+`crewship admin instance backups recipients list`
+
 `GET /api/v1/admin/instance/backups/recipients`. The backup keys: the age
 public keys backups are encrypted to, who holds each private half, its
 fingerprint, and the plans that use it. The private halves never reach the
@@ -1602,11 +1662,15 @@ crewship admin instance backups recipients add --name ops-2026 --public-key age1
 
 ### backups recipients remove \<id\>
 
+`crewship admin instance backups recipients remove <id>`
+
 `DELETE /api/v1/admin/instance/backups/recipients/{id}`. Refused while a plan
 still encrypts to the key; change the plan first. Backups already made stay
 readable with the key's private half. Written to the instance audit log.
 
 ### backups destinations list
+
+`crewship admin instance backups destinations list`
 
 `GET /api/v1/admin/instance/backups/destinations`. Off-site destinations,
 how many bundles have a verified copy in each, the last connection test and
@@ -1649,17 +1713,23 @@ crewship admin instance backups plans update bp_… --destination local --destin
 
 ### backups destinations test \<id\>
 
+`crewship admin instance backups destinations test <id>`
+
 `POST /api/v1/admin/instance/backups/destinations/{id}/test`. Tests the
 connection and permissions again and stores the outcome. Exits non-zero when
 the test fails.
 
 ### backups destinations remove \<id\>
 
+`crewship admin instance backups destinations remove <id>`
+
 `DELETE /api/v1/admin/instance/backups/destinations/{id}`. Refused while a
 plan still copies there. Copies already uploaded stay in the bucket; only the
 server's record of them goes. Written to the instance audit log.
 
 ### backups incidents
+
+`crewship admin instance backups incidents`
 
 `GET /api/v1/admin/instance/backups/incidents`. One incident per plan and kind
 — `failed` (a run failed, was skipped or was interrupted twice), `incomplete`,
@@ -1675,6 +1745,8 @@ first. Each also sits in every instance admin's inbox.
 | `--limit` | no | Rows to return, 100 by default, 500 at most. |
 
 ### backups recovery-sheet
+
+`crewship admin instance backups recovery-sheet`
 
 `GET /api/v1/admin/instance/backups/recovery-sheet`. A Markdown page to keep
 off this server: where the bundles are (this server and every off-site
@@ -1728,6 +1800,8 @@ crewship admin instance backups copies fetch --destination bdst_… \
 | `--timeout` | no | With `--wait`: how long to wait, 6h by default. |
 
 ### backups copies status \<fetch-id\>
+
+`crewship admin instance backups copies status <fetch-id>`
 
 `GET /api/v1/admin/instance/backups/copies/fetch/{id}`. A fetch started
 without `--wait`: running, done (and where the bundle is) or failed. A server
@@ -2013,9 +2087,10 @@ logs. Two subcommands, one per sweep:
 
 ```bash
 crewship admin memory sync user-model              # the operator-model sweep (05:00 UTC)
-crewship admin memory sync user-model --dry-run    # report what it would do; write nothing
+crewship admin memory sync user-model --dry-run --timeout 15m    # preview a longer sweep
 crewship admin memory sync user-model --all -f json
 crewship admin memory sync peer-cards              # the peer-card sweep (04:00 UTC)
+crewship admin memory sync peer-cards --all --dry-run --timeout 15m  # preview all workspaces
 ```
 
 Before this command the sweeps could only be observed by being awake when

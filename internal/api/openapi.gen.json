@@ -30215,7 +30215,7 @@
     }
   },
   "info": {
-    "description": "Generated from internal/api/router_*.go route registrations (cmd/gen-openapi). Paths, methods, parameters, status branches, and audited read response schemas are source-derived; remaining request/response bodies use a generic fallback — see cmd/gen-openapi/main.go.",
+    "description": "Generated from public route registrations in internal/api by cmd/gen-openapi. Each operation includes its method, path and operation ID. Use the ID with crewship api schema or crewship api request --dry-run to inspect the operation offline.",
     "title": "Crewship API",
     "version": "generated"
   },
