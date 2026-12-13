@@ -109,7 +109,7 @@ func TestInstanceLedgerAfterMigration(t *testing.T) {
  CREATE TABLE _migrations(version INTEGER UNIQUE,name TEXT,applied_at TEXT);
  INSERT INTO _migrations SELECT version,name,applied_at FROM original_ledger;
  DROP TABLE original_ledger;
- CREATE TRIGGER break_final_read AFTER INSERT ON _migrations WHEN NEW.version=20261211000117
+ CREATE TRIGGER break_final_read AFTER INSERT ON _migrations WHEN NEW.version=20261213064500
  BEGIN UPDATE _migrations SET version='broken' WHERE version=NEW.version; END;`); err != nil {
 		t.Fatal(err)
 	}
