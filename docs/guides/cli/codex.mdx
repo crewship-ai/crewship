@@ -6,12 +6,12 @@ stability: stable
 tag: Stable
 ---
 
-`@openai/codex` (Rust port, v0.169.0 selected stable). Distributed as an npm package wrapping a per-platform Rust binary.
+`@openai/codex` (Rust port, v0.177.4 selected stable). Distributed as an npm package wrapping a per-platform Rust binary.
 
 ## Install
 
 ```bash
-pnpm add -g @openai/codex@0.169.0
+pnpm add -g @openai/codex@0.177.4
 ```
 
 Pre-installed in every seeded crew container via Crewship's
@@ -120,14 +120,19 @@ Codex CLI is a STRICT subset of OpenAI's general API — only the coding-tuned G
 
 | API string | Tier |
 |---|---|
-| `gpt-6-astra` | frontier — opt-in; availability depends on account and rollout |
-| `gpt-5.6-luna` | fast |
-| `gpt-5.5` | frontier — Crewship default |
-| `gpt-5.4` | frontier |
-| `gpt-5.4-mini` | fast |
-| `gpt-5.3-codex` | frontier (coding-specialised) |
-| `gpt-5.3-codex-spark` | reasoning preview |
-| `gpt-5.2` | legacy — may require API-key sign-in |
+| `gpt-6.3-astra` | frontier — newest; Codex CLI 0.177 or later |
+| `gpt-6.2-sol` | frontier |
+| `gpt-6.2-astra` | frontier |
+| `gpt-6.1-sol` | frontier — Crewship default |
+| `gpt-6.1-terra` | frontier — Codex CLI 0.159 or later |
+| `gpt-6-luna` | fast |
+| `gpt-6-astra`, `gpt-6-sol` | previous generation |
+| `gpt-5.6-luna`, `gpt-5.5`, `gpt-5.4`, `gpt-5.3-codex` | legacy — may require API-key sign-in |
+
+Reasoning levels depend on the model. Codex CLI 0.177 offers `low`, `medium`,
+`high`, `xhigh` and `max` on every GPT-6 model, `ultra` on all except
+`gpt-6-luna`, and `persistent` on `gpt-6.3-astra` only (`codex debug models`
+lists them per account).
 
 Codex CLI rejects `o3`, `o4-mini`, `gpt-4o` etc. — those are general-API only.
 
