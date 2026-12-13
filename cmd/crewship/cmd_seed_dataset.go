@@ -284,6 +284,8 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 	}
 	printDatasetRows(cmd.OutOrStdout(), rows)
 	printDatasetRows(cmd.OutOrStdout(), inbox)
+	mailbox, mailboxErr := seedDatasetMailbox(ctx, actor)
+	printDatasetRows(cmd.OutOrStdout(), mailbox)
 	return finishDatasetPageProducers(pageProducerRoutineSlugs(seeddata.Pages), func(slug string) error {
 		if pack, ok := seeddata.PackForRoutine(slug); ok {
 			if ready, _ := packRunnable(pack); !ready {
@@ -294,7 +296,7 @@ func runSeedDatasetFull(cmd *cobra.Command) (runErr error) {
 		result, err := seedDatasetProducer(client, ws, slug)
 		fmt.Fprintf(cmd.OutOrStdout(), "%s %s %s\n", result.Status, result.Step, result.ID)
 		return err
-	}, nameErr, teamErr, tourErr, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, recoveryErr, inboxErr)
+	}, nameErr, teamErr, tourErr, craftErr, vaultErr, showcaseErr, boardErr, liveErr, opsErr, producerInboxErr, demoAdminErr, recoveryErr, inboxErr, mailboxErr)
 }
 
 func finishDatasetPageProducers(slugs []string, run func(string) error, failures ...error) error {

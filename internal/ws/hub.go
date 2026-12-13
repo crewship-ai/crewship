@@ -28,7 +28,8 @@ import (
 // WebSocket frame (e.g. a `--max-turns` override). Passed variadically so
 // existing callers stay source-compatible; only the WS dispatch supplies one.
 type ChatMessageOption struct {
-	// Server-owned fields. The WS decoder constructs only MaxTurns and Metadata.
+	// Server-owned fields. The WS decoder constructs only MaxTurns, Metadata,
+	// ClientMessageID and the Chat v5 opt-ins.
 	HumanAuthority           *chataudience.Receipt      `json:"-"`
 	OriginalCredential       auth.OriginalCredential    `json:"-"`
 	HumanResume              bool                       `json:"-"`
@@ -60,6 +61,17 @@ type ChatMessageOption struct {
 	DeferOnMissingCredential bool `json:"-"`
 	NativeAttachments        bool `json:"-"`
 	StreamReasoning          bool `json:"-"`
+	// ClientMessageID is the sender's own id for this composed message
+	// (send_message.client_message_id). A client reuses it when it sends the
+	// same message again after a failed send or a reconnect, so the durable
+	// mailbox can answer the retry with the item it already queued. Validated
+	// by validClientMessageID; "" when the client sent none.
+	ClientMessageID string `json:"-"`
+	// SendReservation is the pending reservation of ClientMessageID this
+	// send holds (SendReserver.ReserveSend), taken by the socket or the
+	// server send before the handler runs. Server-owned; "" when the
+	// handler reserves the id itself, or there is none.
+	SendReservation string `json:"-"`
 	// MaxTurns overrides the adapter agent-loop cap for this run. 0 = leave the
 	// adapter default in place.
 	MaxTurns int
@@ -94,6 +106,18 @@ type ChatHandler interface {
 // unlocking the composer mid-generation). handleSendMessage maps this error
 // to a private, sender-only agent_busy frame instead.
 var ErrAgentBusy = errors.New("agent already has a live run")
+
+// ErrServerCapacity refines ErrAgentBusy: the agent is free, but the server
+// or its crew has no run place left (max_concurrent_runs, the crew limit),
+// and the send did not opt into the queue. A refusal that carries it also
+// matches ErrAgentBusy, so callers that only retry a busy agent keep
+// working; readers that name the cause to a person check this first.
+var ErrServerCapacity = errors.New("no free run place on the server")
+
+// ServerCapacityCode names an ErrServerCapacity refusal on the wire: the
+// metadata code of the sender-only agent_busy frame, the not_run_reason of a
+// message kept as not run, and the code of the chats/start 429.
+const ServerCapacityCode = "server_capacity"
 
 // MessageNotRun answers a send of a private chat whose run was refused (agent busy, environment
 // unavailable, hire awaiting approval): the person's message was saved and marked not run with

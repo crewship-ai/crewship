@@ -63,18 +63,15 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
   </Step>
 
   <Step title="Let the agent write to its own memory">
-    No special API needed — the agent writes by running shell or file-tool commands inside its container. The two common patterns:
+    The agent writes through the **memory tool** the sidecar offers over MCP, not by editing the files. Its memory instructions tell it which call to use:
 
-    ```bash
-    # Append a long-term fact to AGENT.md
-    echo "## Preference\nUser likes terse PR descriptions." >> ~/.memory/AGENT.md
-
-    # Drop a session-specific note in today's daily log
-    echo "- Investigated auth/middleware refactor; chose option B." \
-      >> ~/.memory/daily/$(date -I).md
+    ```text
+    memory.write        tier=AGENT mode=append   # a lasting fact, preference or project context
+    memory.append_daily                          # a session note in today's daily log
+    memory.write        tier=CREW  mode=append   # the crew lead, for a crew decision
     ```
 
-    The crew lead writes to `/crew/shared/.memory/CREW.md` the same way — see [File Structure](#file-structure) for the full layout.
+    The tool serialises writes and checks the file's revision, so two runs of the same agent cannot lose each other's entries. Only an adapter that cannot load MCP tools (Cursor today) is told to append to `~/.memory/AGENT.md` and `~/.memory/daily/<date>.md` directly. See [Writing Memory](#1-writing-memory) and [File Structure](#file-structure).
   </Step>
 
   <Step title="Subsequent sessions retrieve memory automatically">
@@ -118,22 +115,25 @@ The end-to-end loop from "memory off" to "agent recalls last week's decision" is
 
 ### A research-assistant agent that remembers user preferences
 
-You spin up `researcher`, ask it five PR reviews. Over the course of a week the agent picks up that you write tight commit messages and prefer the changelog updated in the same PR rather than later. On day one it appends:
+You spin up `researcher`, ask it five PR reviews. Over the course of a week the agent picks up that you write tight commit messages and prefer the changelog updated in the same PR rather than later. On day one it records them with `memory.write` (`tier=AGENT`, `mode=append`):
 
-```bash
-echo "## User preferences\n- Prefers terse commit subjects (≤70 chars)\n- Wants CHANGELOG entries in same PR, not follow-up" \
-  >> ~/.memory/AGENT.md
+```markdown
+## User preferences
+- Prefers terse commit subjects (≤70 chars)
+- Wants CHANGELOG entries in same PR, not follow-up
 ```
 
 On day eight, you ask for a review of an unrelated PR. The orchestrator's `BuildMemoryBlock` injects `AGENT.md` into the system prompt before the LLM ever sees your message, so the agent's first review comment already says "I noticed the CHANGELOG entry is missing from this PR" without having to be told.
 
 ### A crew lead recording an architectural decision once
 
-Your `backend` crew decides Postgres 16 is the new baseline. The lead writes it once:
+Your `backend` crew decides Postgres 16 is the new baseline. The lead records it once with `memory.write` (`tier=CREW`, `mode=append`):
 
-```bash
-echo "## Decision (2026-05-14): PostgreSQL 16 for all new DBs\n- driver: pgx v5\n- migrations: internal/database/migrate.go\n- ADR-007 in repo for full context" \
-  >> /crew/shared/.memory/CREW.md
+```markdown
+## Decision (2026-05-14): PostgreSQL 16 for all new DBs
+- driver: pgx v5
+- migrations: internal/database/migrate.go
+- ADR-007 in repo for full context
 ```
 
 Every other agent in the crew (`migrations`, `api`, `tests`) reads that line on their next session via the crew-tier system-prompt block — the lead doesn't have to update three system prompts, and a new agent joining the crew picks up the same context for free.
@@ -236,17 +236,18 @@ The Lead's sidecar owns the crew FTS5 index and reindexes it every 60 seconds au
 
 ### 1. Writing Memory
 
-Agents write memory by executing file operations inside their container -- shell commands, file tools, or editors. No special API needed.
+Agents write memory with the **memory tool**, not by editing the memory files. Every adapter that loads MCP tools is offered the `crewship-memory` server whenever the sidecar is up, and its memory instructions say:
 
-```bash
-# Agent writes to its personal memory
-echo "## New Fact\nUser prefers dark mode" >> ~/.memory/AGENT.md
+- lasting facts, preferences and project context: `memory.write` with `tier=AGENT`, `mode=append`;
+- daily session notes and decisions: `memory.append_daily`;
+- the crew lead's crew decisions: `memory.write` with `tier=CREW`, `mode=append`;
+- if `memory.write` refuses a write, do not work around it by editing the file; tell the person the note was not saved.
 
-# Lead writes to crew shared memory
-echo "## Decision\nUse PostgreSQL 16 for all DBs" >> /crew/shared/.memory/CREW.md
-```
+The reason is concurrency. Other runs of the same agent (a chat, a routine step, a webhook) may write at the same time. The tool serialises those writes and checks the file's revision; a direct edit is not serialised, can lose another run's entry, and makes the next tool write to that file fail as an edit outside the memory contract (`memory_conflict`, see [Conflicts are visible](#conflicts-are-visible)). The `[MEMORY NUDGE]` block, which reminds an agent of new journal entries, points at `memory.write` for the same reason.
 
-The preferred write surface is the `memory.write` tool the sidecar exposes over MCP. When the agent runs under a per-run capability (every orchestrated run does) and the sidecar has its host channel, `memory.write`, `memory.append_daily` and `memory.read` go to the **host's guaranteed ledger** — the same revision history the HTTP `/memory/write` route uses, keyed `agent:<slug>/<file>` — and the tool result carries a second text item with the write's metadata as JSON: `revision`, `content_sha256`, `operation_id`, `mutation_id`, `audit_path`, `idempotent`, `retry_safe`. The rules a model needs:
+Only a session without memory tools (an adapter that cannot load MCP tools, Cursor today) is told to append to `~/.memory/AGENT.md` and `~/.memory/daily/<date>.md` directly, adding to the end of the file and never rewriting it.
+
+The tool is `memory.write` the sidecar exposes over MCP. When the agent runs under a per-run capability (every orchestrated run does) and the sidecar has its host channel, `memory.write`, `memory.append_daily` and `memory.read` go to the **host's guaranteed ledger** — the same revision history the HTTP `/memory/write` route uses, keyed `agent:<slug>/<file>` — and the tool result carries a second text item with the write's metadata as JSON: `revision`, `content_sha256`, `operation_id`, `mutation_id`, `audit_path`, `idempotent`, `retry_safe`. The rules a model needs:
 
 - **Pass `operation_id`** (mint one, e.g. a UUID) and reuse it verbatim on a retry: the same id with the same content returns the original result and writes nothing again; the same id with other content is `operation_conflict`.
 - **A replace needs a precondition**: `expected_revision` (or `expected_sha256`) from `memory.read`, plus `removals` (pass `[]` when it deletes nothing) — or `first_write: true` when `memory.read` returned revision 0 for a file you are writing for the first time. Two concurrent first writes have one winner.
@@ -260,6 +261,34 @@ It is **durable and fail-closed**:
 - Pending guaranteed-memory writes are **reconciled at boot**, after database migration and before the server accepts requests — and if an intent cannot be settled, startup fails rather than admitting a second writer over an unresolved file. Recovery pins the configured storage root and rejects stale paths outside it.
 - If the persist cannot complete, the tool returns an **`isError` result** (the model sees the failure and reports it) instead of a false "done". Success therefore *means* durability.
 - The tool is **health-gated**: `memory.write` / `memory.read` are only advertised to the model when the memory sidecar is actually reachable. If the sink is down, the model doesn't see a memory tool at all and degrades explicitly ("I couldn't persist that") rather than calling a dead endpoint and getting a phantom success. Because sidecars are container-scoped and persistent, any warm crew container keeps the tools available across runs.
+
+#### Which runs can write
+
+A write is accepted only from a run that still holds its authority, checked against the acting agent resolved from the run's token, never against a name in the request:
+
+- **A run in the durable work ledger** (chat, webhook, schedule, mission work) must be the work item's **current, live attempt**: same workspace and agent, not ended, the attempt's generation equal to the item's current generation and to the one the write declares, and its **lease valid for at least 5 more seconds** (a lease closer to expiry than that is treated as expired; leases run 60 s and are renewed every 10 s, so a healthy run never gets that close).
+- **A run the work ledger does not hold**, such as a routine step (admitted through `POST /internal/runs`) or a legacy assignment, has no generation. It must declare generation `0`, and its authority is its run record in the crew journal: exactly one host-admitted `run.started` for this agent, in this workspace and in the agent's current crew, and no terminal entry (`run.completed`, `run.failed`, `run.cancelled`, `run.timeout`, `run.recovered_stop`) yet. So routine steps can write memory, and a step that has finished cannot.
+- A run scoped to an artifact cannot write memory.
+
+A refusal is final for that write (`403`). When the authority cannot be *read* (the database is busy, a deadline passed) the answer is `503` with `Retry-After: 1` and the message `memory mutation authority could not be verified; retry the same operation_id`: it is not a verdict, and a retry under the same `operation_id` completes the write once the check can be made.
+
+#### Fencing after a lost lease
+
+The authority is checked **twice**: once as the write's permission check, and again as the publication fence. The fence runs after the new content is already in a temporary file next to the memory file, written and `fsync`'d, so the only step left after it is the atomic rename that makes the content visible. A run whose lease expired, or whose work was claimed again under a newer generation, before the fence publishes nothing: the temporary file is removed, the memory file is unchanged, and the durable intent is settled as `conflicted`, so recovery never publishes it later on the lost attempt's behalf. Because the fence also refuses a lease that would expire within 5 seconds, a lease that passes it is still valid when the rename is done.
+
+What the fence does not cover: a run that is revoked without waiting for its lease (a cancel or a re-assignment committed in the instant between the fence and the rename) can still have that one rename land. The write is then recorded like any other, because it was published under an authority that held at the fence. Nothing re-checks after the rename. The guarantee applies to writes that go through Crewship; a process inside the crew container that writes the memory tree directly is stopped by revoking the run's capability and ending its runtime, not by this fence.
+
+Boot recovery applies the same rule. An intent whose file was never renamed is republished only after the run that recorded it is checked again; if that run lost its authority while the server was down, the intent is settled as `conflicted` and counted with the conflicted ones in the startup log line (`memory mutation recovery completed before serving`, with `recovered` and `conflicted`). If the check cannot be made, recovery fails and the intent stays pending. The check is made again once the republished content is in a durable temporary file, so recovery, too, leaves only the rename after its last check. An intent whose bytes are already on disk is only confirmed: it was renamed under an authority checked at the fence, immediately before the rename.
+
+#### Conflicts are visible
+
+Memory is never merged or overwritten silently. A conflict is reported:
+
+- A write based on a stale revision (`expected_revision` or `expected_sha256` no longer current) is refused with `memory_conflict`. The model re-reads and proposes again with a **new** `operation_id`.
+- A file whose bytes no longer match the revision the ledger recorded (it was edited outside the memory tool) is **drift**: every contract write to it is refused with `memory_conflict` until it is restored or imported. Recovery never overwrites such a file.
+- Each write through the host ledger is a row in `memory_mutations` (`intent`, `renamed`, `confirmed` or `conflicted`), and `crewship memory log <workspace-id> agent:<slug>/AGENT.md` lists the versions recorded for a file. The operator runbook [Chat queue and memory intents](https://github.com/crewship-ai/crewship/blob/main/docs/runbooks/chat-queue-and-memory-intents.md) shows how to inspect and resolve them.
+
+The background writers (learned rules, peer cards and the per-user model written by the [consolidator](/guides/consolidate)) publish through the same contract, so their writes advance the file's revision too and do not turn into drift for the next agent write.
 
 <Note>
 Recall (the `[AGENT MEMORY]` injection below) reads the file **directly** and does not depend on the sidecar, so an agent always reads back its durable memory even on a path that skips the sidecar. Writing mid-session is what needs the sink — see [Memory observability](/guides/memory-observability) for the authoritative way to verify a write landed (and why `memory hybrid` can lag it).
@@ -826,6 +855,12 @@ returns a tool error (`memory_guaranteed_unavailable`, `operation_id_required`,
 `expected_revision_required`) or a `503` without writing locally. Leave it off
 on deployments whose agents run without a per-run capability (a token-less
 crew); there the in-container writer is the only one available.
+
+The flag also closes the fallback for a host that cannot be reached. Without
+it, a `POST /memory/write` whose host channel is down falls back to the
+in-container writer and says so (`degraded: true`). With it, the same call is a
+`503` `memory_profile_unmet` and nothing is written inside the container, even
+for a caller that did not ask for the guarantee.
 
 ## Load-time injection scan
 

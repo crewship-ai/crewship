@@ -26,6 +26,7 @@ type queueResolver struct {
 	countingResolver
 	mu      sync.Mutex
 	users   []string
+	chats   []string
 	revoked map[string]bool
 	titles  []string
 }
@@ -40,6 +41,7 @@ func (r *queueResolver) UpdateChatTitle(_ context.Context, _, title string) erro
 func (r *queueResolver) ResolveHumanChat(ctx context.Context, user, chat string) (*ChatInfo, error) {
 	r.mu.Lock()
 	r.users = append(r.users, user)
+	r.chats = append(r.chats, chat)
 	info := *r.info
 	revoked := r.revoked[user]
 	r.mu.Unlock()
@@ -105,6 +107,7 @@ func queueBridge(t *testing.T, info *ChatInfo) (*Bridge, *chatqueue.Store, *queu
 		`INSERT INTO crews(id,workspace_id,name,slug) VALUES ('crew-1','ws','Crew','test-crew')`,
 		`INSERT INTO agents(id,workspace_id,crew_id,name,slug) VALUES ('agent-1','ws','crew-1','Agent','test-agent')`,
 		`INSERT INTO chats(id,workspace_id,agent_id,created_by,mode,origin) VALUES ('` + queueChat + `','ws','agent-1','user-1','CHAT','UI')`,
+		`INSERT INTO chats(id,workspace_id,agent_id,created_by,mode,origin) VALUES ('chat-m1','ws','agent-1','user-1','CHAT','UI'),('chat-m2','ws','agent-1','user-1','CHAT','UI'),('chat-m3','ws','agent-1','user-1','CHAT','UI'),('chat-m4','ws','agent-1','user-1','CHAT','UI'),('chat-m5','ws','agent-1','user-1','CHAT','UI')`,
 	} {
 		if _, err := d.Exec(statement); err != nil {
 			t.Fatalf("seed %s: %v", statement, err)
@@ -207,7 +210,7 @@ func TestQueue_AutoStartOnCompletionKeepsAuthor(t *testing.T) {
 	resolver.users = nil
 	resolver.mu.Unlock()
 	b.markRunEnd(queueChat)
-	b.afterQueuedTurn(queueChat, nil)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
 
 	waitFor(t, "the first queued message to run", func() bool { return userTurns(t, conv, "queued by user 2") == 1 })
 	waitFor(t, "the queue to settle", func() bool {
@@ -242,7 +245,7 @@ func TestQueue_StopPausesQueue(t *testing.T) {
 	b.tryMarkRunStart(queueChat)
 	q, _ := b.EnqueueIfBusy(ctx, "user-1", queueChat, "after stop", ws.ChatMessageOption{})
 	b.markRunEnd(queueChat)
-	b.afterQueuedTurn(queueChat, ws.ErrRunCancelled)
+	b.afterQueuedTurn(queueChat, "agent-1", ws.ErrRunCancelled)
 	time.Sleep(100 * time.Millisecond)
 	it, err := store.Get(ctx, queueChat, q.ItemID)
 	if err != nil || it.State != chatqueue.StatePaused || ctr.starts.Load() != 0 {
@@ -252,7 +255,7 @@ func TestQueue_StopPausesQueue(t *testing.T) {
 		t.Fatal("queue state does not say paused")
 	}
 	// Another successful turn does not resume a paused queue.
-	b.afterQueuedTurn(queueChat, nil)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
 	time.Sleep(100 * time.Millisecond)
 	if ctr.starts.Load() != 0 {
 		t.Fatal("a paused message started on its own")
@@ -271,7 +274,7 @@ func TestQueue_SurvivesRestartPaused(t *testing.T) {
 	if err := b2.RecoverQueueAfterRestart(ctx); err != nil {
 		t.Fatal(err)
 	}
-	b2.afterQueuedTurn(queueChat, nil)
+	b2.afterQueuedTurn(queueChat, "agent-1", nil)
 	time.Sleep(100 * time.Millisecond)
 	it, err := store.Get(ctx, queueChat, q.ItemID)
 	if err != nil || it.State != chatqueue.StatePaused || ctr.starts.Load() != 0 {

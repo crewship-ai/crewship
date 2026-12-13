@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"sync/atomic"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -15,10 +16,16 @@ import (
 // profile is 8 active executions per server, at most 6 of them background, and
 // 2 places reserved for chat that background may not borrow in 1.0.
 //
-// Per agent: the verified Claude profile is chat<=1, background<=1, total<=2.
-// Every other adapter is total<=1 until it passes the same tests — that is the
-// release profile, not a default someone may raise in config and still call
-// supported.
+// The server total is not a second knob: it is the orchestrator's run cap,
+// orchestrator.max_concurrent_runs (env CREWSHIP_MAX_CONCURRENT_RUNS), handed
+// to ConfigureServerTotal once at startup. The chat reserve scales with it
+// (see LimitsForServerTotal).
+//
+// Per agent: the parallel profile is chat<=1, background<=1, total<=2, and no
+// adapter is verified for it yet — the 1.0 candidate (CODEX_CLI) has not passed
+// T06/T07. Until one does, every production dispatcher runs SerialAgentLimits,
+// total<=1. That is the release profile, not a default someone may raise in
+// config and still call supported.
 type Limits struct {
 	ServerTotal      int
 	ServerBackground int
@@ -29,17 +36,53 @@ type Limits struct {
 	AgentBackground int
 }
 
-// DefaultLimits is §6's reference profile. A deployment configured below the
-// 1+1 shape must not advertise the parallel profile in the UI.
-func DefaultLimits() Limits {
+// referenceServerTotal is §6's reference server total, used until
+// ConfigureServerTotal supplies the resolved orchestrator cap.
+const referenceServerTotal = 8
+
+// configuredServerTotal holds the resolved orchestrator run cap; zero means
+// "not configured", i.e. the reference profile.
+var configuredServerTotal atomic.Int64
+
+// ConfigureServerTotal makes total (the orchestrator's resolved
+// max_concurrent_runs) the ledger's server total for every later
+// DefaultLimits/SerialAgentLimits call. A non-positive total restores the
+// reference profile. Call it once at startup, before dispatchers start.
+func ConfigureServerTotal(total int) {
+	if total < 0 {
+		total = 0
+	}
+	configuredServerTotal.Store(int64(total))
+}
+
+// LimitsForServerTotal is the parallel-profile shape for a server that runs at
+// most total executions at once. The chat reserve is a quarter of the total
+// (rounded up; 2 of the reference 8) and never more than total-1, so a
+// background item can always run; the rest may be background. A non-positive
+// total means the reference profile.
+func LimitsForServerTotal(total int) Limits {
+	if total <= 0 {
+		total = referenceServerTotal
+	}
+	reserve := (total + 3) / 4
+	if reserve > total-1 {
+		reserve = total - 1
+	}
 	return Limits{
-		ServerTotal:      8,
-		ServerBackground: 6,
-		ServerChatReserv: 2,
+		ServerTotal:      total,
+		ServerBackground: total - reserve,
+		ServerChatReserv: reserve,
 		AgentTotal:       2,
 		AgentChat:        1,
 		AgentBackground:  1,
 	}
+}
+
+// DefaultLimits is the parallel profile at the configured server total (§6's
+// reference profile when none is configured). A deployment configured below
+// the 1+1 shape must not advertise the parallel profile in the UI.
+func DefaultLimits() Limits {
+	return LimitsForServerTotal(int(configuredServerTotal.Load()))
 }
 
 // AgingThreshold is §6's: work that has been eligible for longer than this
@@ -60,8 +103,8 @@ type ClaimOptions struct {
 	// LeaseOwner identifies the claiming process. Recovery uses it to tell "my
 	// own abandoned attempt" from "someone else's live one".
 	LeaseOwner string
-	// Limits admits the claim. Per-agent limits may be narrowed by the caller
-	// for an adapter that is not yet verified for the parallel profile.
+	// An omitted profile admits only one run per agent. A caller must
+	// explicitly select the parallel profile after verifying the adapter.
 	Limits Limits
 	// Class, when set, restricts the claim to one class. A dispatcher that runs
 	// one pump per class uses this; the default considers both.
@@ -138,13 +181,17 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 		return nil, errors.New("work: claim requires a lease owner")
 	}
 	if opts.Limits == (Limits{}) {
-		opts.Limits = DefaultLimits()
+		opts.Limits = SerialAgentLimits()
 	}
 
 	// An empty poll need not take SQLite's single writer. This is a fresh,
 	// conservative hint only: overdue rows still require global maintenance,
 	// even when the caller's filters would exclude them. Positive hints take
 	// the unchanged immediate transaction and recheck everything below.
+	// A poll, even an empty one, tells the chat probe that this kind's aged
+	// work will be claimed if a chat leaves it the place (chat_waiters.go).
+	s.noteClaimPoll(opts.Kinds, s.now().UTC())
+
 	var pending bool
 	hintTime := tsformat.Format(s.now().UTC())
 	err := s.db.QueryRowContext(ctx, claimPendingQuery,
@@ -195,6 +242,13 @@ func (s *Store) Claim(ctx context.Context, opts ClaimOptions) (*Claimed, error) 
 		if err != nil {
 			return nil, err
 		}
+		if ok && backgroundYieldsToChat(it, opts.Limits, live, agedBackground(it, now)) {
+			// A chat waits for this agent or for the last free place: the
+			// background item stays queued and the next poll after the chat
+			// started takes it (chat_waiters.go). Past AgingThreshold it
+			// yields only to a chat that is already starting.
+			continue
+		}
 		if !ok {
 			// The scan already filtered on every per-row rule, so this branch
 			// means the SQL and the Go rules disagree. Keep going — but see the
@@ -233,7 +287,20 @@ type liveCounts struct {
 	background int
 }
 
-func (s *Store) countLiveTx(ctx context.Context, tx *sql.Tx) (liveCounts, error) {
+// rowQuerier is a transaction or the pool: the admission rules read through
+// it, inside the claiming transaction or, for the read-only chat probe, on
+// plain reads that never take SQLite's writer lock.
+type rowQuerier interface {
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+// rowsQuerier is a rowQuerier that can also return several rows.
+type rowsQuerier interface {
+	rowQuerier
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}
+
+func (s *Store) countLiveTx(ctx context.Context, tx rowQuerier) (liveCounts, error) {
 	var c liveCounts
 	err := tx.QueryRowContext(ctx, liveSlotsCTE+`
 		SELECT
@@ -387,7 +454,30 @@ func (s *Store) scanCandidatesTx(ctx context.Context, tx *sql.Tx, opts ClaimOpti
 // deliberate: the SQL is where a rule has to live to be usable as a filter, and
 // this is where it can be read. TestClaimSQLAndGoAgree pins that they do not
 // drift apart.
-func (s *Store) admitsTx(ctx context.Context, tx *sql.Tx, it *Item, lim Limits, live liveCounts) (bool, error) {
+func (s *Store) admitsTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts) (bool, error) {
+	return s.admitsBesideTx(ctx, tx, it, lim, live, nil)
+}
+
+// admitsBesideTx is admitsTx as if beside, a turn that has not started yet,
+// already held its slot. The chat probe uses it to ask whether starting a
+// chat would take the place an aged background item needs. beside is never
+// in its session (a background item has none to share with a chat).
+func (s *Store) admitsBesideTx(ctx context.Context, tx rowQuerier, it *Item, lim Limits, live liveCounts, beside *Item) (bool, error) {
+	var sameAgent, sameCrew int
+	if beside != nil {
+		live.total++
+		if beside.Class == ClassChat {
+			live.chat++
+		} else {
+			live.background++
+		}
+		if beside.AgentID != "" && beside.AgentID == it.AgentID {
+			sameAgent = 1
+		}
+		if beside.CrewID != "" && beside.CrewID == it.CrewID {
+			sameCrew = 1
+		}
+	}
 	if live.total >= lim.ServerTotal {
 		return false, nil
 	}
@@ -430,6 +520,14 @@ func (s *Store) admitsTx(ctx context.Context, tx *sql.Tx, it *Item, lim Limits, 
 			it.AgentID).Scan(&agentTotal, &agentChat, &agentBackground); err != nil {
 			return false, fmt.Errorf("work: count agent runs: %w", err)
 		}
+		if sameAgent == 1 {
+			agentTotal++
+			if beside.Class == ClassChat {
+				agentChat++
+			} else {
+				agentBackground++
+			}
+		}
 		if agentTotal >= lim.AgentTotal {
 			return false, nil
 		}
@@ -446,7 +544,7 @@ func (s *Store) admitsTx(ctx context.Context, tx *sql.Tx, it *Item, lim Limits, 
 			return false, err
 		}
 		var allowed bool
-		if err := tx.QueryRowContext(ctx, liveSlotsCTE+`SELECT (SELECT COUNT(*) FROM live_slots WHERE crew_id=?) < `+budget, it.CrewID, it.CrewID).Scan(&allowed); err != nil {
+		if err := tx.QueryRowContext(ctx, liveSlotsCTE+`SELECT (SELECT COUNT(*) FROM live_slots WHERE crew_id=?) + ? < `+budget, it.CrewID, sameCrew, it.CrewID).Scan(&allowed); err != nil {
 			return false, fmt.Errorf("work: count crew slots: %w", err)
 		}
 		if !allowed {

@@ -212,6 +212,12 @@ var identitySteps = []identityStep{
 	{key: "chat_credential_waits_removed", deletes: true,
 		sql:  `DELETE FROM chat_credential_waits WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},
+	// The safe-retry records of the subject's sends (which client message
+	// ids were accepted in which chat, and the queue item or message each
+	// became).
+	{key: "chat_send_acceptances_removed", deletes: true,
+		sql:  `DELETE FROM chat_send_acceptances WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
+		args: []identityArg{argWorkspace, argSubject}},
 	{key: "chat_ask_followups_removed", deletes: true,
 		sql:  `DELETE FROM chat_ask_followups WHERE chat_id IN (SELECT id FROM chats WHERE workspace_id = ?) AND user_id = ?`,
 		args: []identityArg{argWorkspace, argSubject}},

@@ -65,6 +65,11 @@ type PeerCardSyncOptions struct {
 	// anything (#1702). The extractor still runs. Mirrors
 	// UserModelSyncOptions.DryRun.
 	DryRun bool
+	// BlobRoot is the memory-version blob store ({memoryRoot}/versions).
+	// With it each card write is recorded in the mutation ledger and its
+	// revision advances; without it the write still goes through
+	// memory.Mutate but has no ledger to record in.
+	BlobRoot string
 }
 
 // RunPeerCardSync is the routine entry point. Walks every active
@@ -129,7 +134,8 @@ func RunPeerCardSync(
 			sum.Errors++
 			continue
 		}
-		out := syncPeerCard(ctx, db, logger, opts.Threshold, cand.PeerCandidate, content, paths, now, opts.DryRun)
+		ledger := cardLedger{DB: db, BlobRoot: opts.BlobRoot, StorageRoot: opts.OutputBasePath}
+		out := syncPeerCard(ctx, db, logger, opts.Threshold, cand.PeerCandidate, content, paths, ledger, now, opts.DryRun)
 		// Any outcome with a non-nil Err is a failure — including
 		// consent-probe failures that surface as Action="skip_opt_out".
 		// Counting them in sum.Errors keeps the routine summary

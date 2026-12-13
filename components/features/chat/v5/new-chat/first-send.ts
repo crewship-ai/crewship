@@ -25,6 +25,8 @@ export interface FirstSendResult {
   messageId: string
   /** Saved, but the agent was busy: the chat shows "Send again". */
   notRun: boolean
+  /** Not saved yet: the agent was busy and the message waits in the chat's queue as this item. The chat shows it there. */
+  queuedItemId?: string
   /** Sheets made from workbooks picked before the first message. */
   sheetPageIds: string[]
 }
@@ -127,6 +129,7 @@ export class FirstSend {
         if (attempt >= RESEND_DELAYS_MS.length) throw new ChatStartError("The message is taking longer than usual to send. Try again.", 202, "in_progress", this.chatId)
         await this.sleep(RESEND_DELAYS_MS[attempt])
       }
+      if (res?.state === "queued" && res.item_id) return { chatId: res.chat_id, messageId: "", notRun: false, queuedItemId: res.item_id, sheetPageIds: [...this.sheets.values()] }
       if (!res?.message_id) throw new ChatStartError("The message was not sent. Try again.", 502, "not_sent", this.chatId)
       return { chatId: res.chat_id, messageId: res.message_id, notRun: res.state === "not_run", sheetPageIds: [...this.sheets.values()] }
     } catch (error) {

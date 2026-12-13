@@ -21,7 +21,8 @@ import { requireApiPathSegment } from "@/lib/api-path-segment"
  * chat, and `send: true` sends the message once.
  * ======================================================================== */
 
-export type ChatStartState = "prepared" | "sent" | "not_run" | "sending"
+/** `queued`: the agent was busy with another run; the message waits in the new chat's queue (`item_id`) and runs once the agent is free. */
+export type ChatStartState = "prepared" | "sent" | "not_run" | "sending" | "queued"
 
 export interface ChatStartAttachment {
   /** The attachment's id; the agent reads a blob attachment by it. */
@@ -40,6 +41,8 @@ export interface ChatStartResult {
   chat_id: string
   message_id?: string
   state: ChatStartState
+  /** The queue item of a queued first message (state `queued`). */
+  item_id?: string
   /** An earlier request with the same key already did this. */
   replayed: boolean
   attachments: ChatStartAttachment[]
@@ -104,6 +107,7 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     form.append("client_request_id", req.clientRequestId)
     form.append("content", req.content ?? "")
     form.append("send", req.send ? "true" : "false")
+    form.append("queue_if_busy", "true")
     if (req.metadata) form.append("metadata", JSON.stringify(req.metadata))
     for (const file of req.files) form.append("file", file, file.name)
     init = { method: "POST", body: form }
@@ -111,7 +115,7 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     init = {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ client_request_id: req.clientRequestId, content: req.content ?? "", send: req.send, ...(req.metadata ? { metadata: req.metadata } : {}) }),
+      body: JSON.stringify({ client_request_id: req.clientRequestId, content: req.content ?? "", send: req.send, queue_if_busy: true, ...(req.metadata ? { metadata: req.metadata } : {}) }),
     }
   }
   let res: Response
@@ -126,6 +130,7 @@ export async function startAgentChat(req: ChatStartRequest): Promise<ChatStartRe
     return {
       chat_id: String(body.chat_id ?? ""),
       ...(body.message_id ? { message_id: body.message_id } : {}),
+      ...(body.item_id ? { item_id: String(body.item_id) } : {}),
       state: (body.state ?? "prepared") as ChatStartState,
       replayed: !!body.replayed,
       attachments: Array.isArray(body.attachments) ? body.attachments : [],
@@ -257,12 +262,23 @@ export interface ChatQueueState {
   /** At least one item is paused (after Stop, a failed run, or a restart). */
   paused: boolean
   credentialWaits: ChatCredentialWait[]
+  /**
+   * Why `queued` items do not start although nothing runs in the chat
+   * (`held_reason`), e.g. "model_credential_missing". Absent when nothing
+   * holds them. Unknown values are kept so the UI can show a generic hold.
+   */
+  heldReason?: string
 }
 
 /** WebSocket frame types of the queue. */
 export const QUEUE_FRAME = {
   /** Server → sender: the send was queued. */
   messageQueued: "message_queued",
+  /**
+   * Server → sender: the send repeated a client_message_id the server had
+   * already accepted (safe retry). Nothing ran again; the original is named.
+   */
+  messageAccepted: "message_accepted",
   /** Server → session channel: the chat's whole queue. */
   queueUpdated: "queue_updated",
   /** Server → requesting socket: result of queue_remove / queue_send_now. */
@@ -276,6 +292,22 @@ export interface MessageQueuedAck {
   sessionId: string
   itemId: string
   position: number
+  receiptId?: string
+  /** True when this ack answers a repeat of a send still waiting in the queue. */
+  duplicate?: boolean
+}
+
+/**
+ * The answer to a send that repeated an accepted client_message_id and no
+ * longer waits in the queue: `saved` (the original is a transcript message)
+ * or `removed` (it was queued and removed before it ran).
+ */
+export interface MessageAcceptedAck {
+  sessionId: string
+  status: "saved" | "removed"
+  clientMessageId?: string
+  messageId?: string
+  itemId?: string
   receiptId?: string
 }
 
@@ -353,14 +385,30 @@ export function parseQueueState(payload: unknown): ChatQueueState | undefined {
   if (!m || !str(m.chat_id)) return undefined
   const items = Array.isArray(m.items) ? m.items.flatMap((i) => parseQueueItem(i) ?? []) : []
   const credentialWaits = Array.isArray(m.credential_waits) ? m.credential_waits.flatMap((w) => parseWait(w) ?? []) : []
-  return { chatId: str(m.chat_id), items, paused: m.paused === true, credentialWaits }
+  const heldReason = str(m.held_reason)
+  return { chatId: str(m.chat_id), items, paused: m.paused === true, credentialWaits, ...(heldReason ? { heldReason } : {}) }
 }
 
 /** Reads a message_queued payload. */
 export function parseMessageQueued(payload: unknown): MessageQueuedAck | undefined {
   const m = record(payload)
   if (!m || !str(m.item_id) || !str(m.session_id)) return undefined
-  return { sessionId: str(m.session_id), itemId: str(m.item_id), position: finiteInt(m.position), ...(str(m.receipt_id) ? { receiptId: str(m.receipt_id) } : {}) }
+  return { sessionId: str(m.session_id), itemId: str(m.item_id), position: finiteInt(m.position), ...(str(m.receipt_id) ? { receiptId: str(m.receipt_id) } : {}), ...(m.duplicate === true ? { duplicate: true } : {}) }
+}
+
+/** Reads a message_accepted payload (a repeated send, safe retry). */
+export function parseMessageAccepted(payload: unknown): MessageAcceptedAck | undefined {
+  const m = record(payload)
+  const status = str(m?.status)
+  if (!m || !str(m.session_id) || m.duplicate !== true || (status !== "saved" && status !== "removed")) return undefined
+  return {
+    sessionId: str(m.session_id),
+    status,
+    ...(str(m.client_message_id) ? { clientMessageId: str(m.client_message_id) } : {}),
+    ...(str(m.message_id) ? { messageId: str(m.message_id) } : {}),
+    ...(str(m.item_id) ? { itemId: str(m.item_id) } : {}),
+    ...(str(m.receipt_id) ? { receiptId: str(m.receipt_id) } : {}),
+  }
 }
 
 /** Reads a queue_action_result payload. */
@@ -389,6 +437,8 @@ export type ChatV5Frame = {
 
 /** Per-send opt-ins of a Chat v5 client. A send without them gets the pre-v5 server behaviour exactly. */
 export const CHAT_V5_SEND_OPT_INS = {
+  /** B4 / serial mailbox: when the chat or its agent is busy, queue the message (private message_queued ack) instead of refusing it. */
+  queue_if_busy: true,
   /** B9: keep a message whose agent has no model credential and run it once a credential is added. */
   defer_on_missing_credential: true,
   /** B8: pass attachments to runtimes that take files natively. */
@@ -398,11 +448,42 @@ export const CHAT_V5_SEND_OPT_INS = {
 } as const
 
 /** send_message that is queued instead of refused when the chat has a live run. */
-export function queuedSendFrame(sessionId: string, content: string, receiptId?: string): ChatV5Frame {
+export function queuedSendFrame(sessionId: string, content: string, receiptId?: string, clientMessageId?: string): ChatV5Frame {
   return {
     type: "send_message",
     channel: `session:${sessionId}`,
-    payload: JSON.stringify({ session_id: sessionId, content, queue_if_busy: true, ...CHAT_V5_SEND_OPT_INS, ...(receiptId ? { receipt_id: receiptId } : {}) }),
+    payload: JSON.stringify({
+      session_id: sessionId,
+      content,
+      ...CHAT_V5_SEND_OPT_INS,
+      ...(receiptId ? { receipt_id: receiptId } : {}),
+      ...(clientMessageId ? { client_message_id: clientMessageId } : {}),
+    }),
+  }
+}
+
+/**
+ * Stable send_message.client_message_id per composed message. The same chat
+ * and text get the same id until the server confirms the send (settle), so a
+ * send that did not leave, or whose answer was lost in a reconnect, is sent
+ * again under the same id and the server's mailbox does not queue it twice.
+ * A different text, chat, or a confirmed send starts a new id.
+ */
+export interface ClientMessageIds {
+  idFor(sessionId: string, content: string): string
+  settle(id: string | undefined): void
+}
+
+export function createClientMessageIds(newId: () => string): ClientMessageIds {
+  let current: { sessionId: string; content: string; id: string } | null = null
+  return {
+    idFor(sessionId, content) {
+      if (!current || current.sessionId !== sessionId || current.content !== content) current = { sessionId, content, id: newId() }
+      return current.id
+    },
+    settle(id) {
+      if (id && current?.id === id) current = null
+    },
   }
 }
 

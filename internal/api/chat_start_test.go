@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
@@ -16,6 +17,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/ws"
 )
 
@@ -31,6 +33,13 @@ type fakeChatSubmitter struct {
 	hold        chan struct{}
 	holdContent string
 	lastOpt     atomic.Pointer[ws.ChatMessageOption]
+	// queueBusy plays an agent busy with another run: a send that opted in
+	// (QueueIfBusy) is queued in the chat's real queue under its client
+	// message id, as the bridge does, and any other is refused with
+	// agent_busy.
+	queueBusy bool
+	// answer, when set, is returned as is (a duplicate client message id).
+	answer *ws.SubmitResult
 }
 
 func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatID, content string, opt ws.ChatMessageOption) (ws.SubmitResult, error) {
@@ -43,6 +52,19 @@ func (f *fakeChatSubmitter) SubmitChatMessage(ctx context.Context, userID, chatI
 		}
 	}
 	n := f.calls.Add(1)
+	if f.answer != nil {
+		return *f.answer, f.err
+	}
+	if f.queueBusy {
+		if !opt.QueueIfBusy {
+			return ws.SubmitResult{}, ws.ErrAgentBusy
+		}
+		item, _, err := chatqueue.NewStore(f.h.db).EnqueueItem(ctx, chatqueue.NewItem{ChatID: chatID, UserID: userID, Content: content, ClientMessageID: opt.ClientMessageID})
+		if err != nil {
+			return ws.SubmitResult{}, err
+		}
+		return ws.SubmitResult{Queued: true, QueuedItemID: item.ID}, nil
+	}
 	if f.err != nil {
 		return ws.SubmitResult{}, f.err
 	}
@@ -82,10 +104,13 @@ func newChatStartFixture(t *testing.T, ipc http.HandlerFunc) (*ChatStartHandler,
 type chatStartReq struct {
 	key, content string
 	send         bool
-	files        map[string]string
-	agentID      string
-	userID       string
-	role         string
+	queueIfBusy  bool
+	// clientMessageID, when set, is sent as client_message_id.
+	clientMessageID string
+	files           map[string]string
+	agentID         string
+	userID          string
+	role            string
 }
 
 func doChatStart(t *testing.T, h *ChatStartHandler, wsID string, in chatStartReq) (*httptest.ResponseRecorder, map[string]any) {
@@ -99,6 +124,9 @@ func doChatStart(t *testing.T, h *ChatStartHandler, wsID string, in chatStartReq
 		if in.send {
 			_ = mw.WriteField("send", "true")
 		}
+		if in.queueIfBusy {
+			_ = mw.WriteField("queue_if_busy", "true")
+		}
 		for name, data := range in.files {
 			fw, err := mw.CreateFormFile("file", name)
 			if err != nil {
@@ -109,7 +137,11 @@ func doChatStart(t *testing.T, h *ChatStartHandler, wsID string, in chatStartReq
 		_ = mw.Close()
 		contentType = mw.FormDataContentType()
 	} else {
-		_ = json.NewEncoder(&body).Encode(map[string]any{"client_request_id": in.key, "content": in.content, "send": in.send})
+		fields := map[string]any{"client_request_id": in.key, "content": in.content, "send": in.send, "queue_if_busy": in.queueIfBusy}
+		if in.clientMessageID != "" {
+			fields["client_message_id"] = in.clientMessageID
+		}
+		_ = json.NewEncoder(&body).Encode(fields)
 		contentType = "application/json"
 	}
 	agentID := in.agentID
@@ -296,6 +328,23 @@ func TestChatStart_LostAnswerIsNotSentTwice(t *testing.T) {
 	}
 }
 
+// F11: the agent is free but the server has no run place. The refusal is a
+// 429 server_capacity, not agent_busy, and a retry may still send.
+func TestChatStart_ServerCapacityRefusesWith429(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.err = fmt.Errorf("agent a1: %w: %w", ws.ErrServerCapacity, ws.ErrAgentBusy)
+	req := chatStartReq{key: "key-server-full", content: "Hi", send: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusTooManyRequests || out["code"] != ws.ServerCapacityCode || out["chat_id"] == "" {
+		t.Fatalf("server full: status=%d out=%v", rr.Code, out)
+	}
+	fake.err = nil
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || again["chat_id"] != out["chat_id"] || again["state"] != "sent" {
+		t.Fatalf("retry: status=%d out=%v", rr.Code, again)
+	}
+}
+
 // A refusal that saved nothing keeps the chat and lets the retry send.
 func TestChatStart_BusyThenRetrySends(t *testing.T) {
 	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
@@ -468,5 +517,223 @@ func TestChatStart_SendIsBoundToTheSession(t *testing.T) {
 	}
 	if got := fake.lastOpt.Load(); got == nil || got.OriginalCredential != source {
 		t.Fatalf("send carried %+v, want the session credential %+v", got, source)
+	}
+}
+
+// An opted-in first send whose agent is busy elsewhere is queued: 202
+// state "queued" with the item id, recorded against the key, so a retry with
+// the same key answers the same item and never queues a second copy.
+func TestChatStart_QueuedIsAcceptedAndRetryIsIdempotent(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueBusy = true
+	req := chatStartReq{key: "key-queued-first", content: "Hi", send: true, queueIfBusy: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || out["state"] != "queued" || out["item_id"] == nil || out["chat_id"] == "" || out["message_id"] != nil {
+		t.Fatalf("queued: status=%d out=%v", rr.Code, out)
+	}
+	if opt := fake.lastOpt.Load(); opt == nil || !opt.QueueIfBusy || opt.ClientMessageID != req.key {
+		t.Fatalf("the opt-in and the key as client message id did not reach the send: %+v", opt)
+	}
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || again["state"] != "queued" || again["item_id"] != out["item_id"] || again["chat_id"] != out["chat_id"] || again["replayed"] != true {
+		t.Fatalf("retry: status=%d out=%v", rr.Code, again)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message submitted %d times, want 1 (one queue item)", got)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE chat_id = ? AND queued_item_id = ? AND message_id IS NULL`, out["chat_id"], out["item_id"]); n != 1 {
+		t.Fatalf("queued key rows = %d, want 1", n)
+	}
+	// The queued chat is a real chat the person was told about: listed.
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chats c WHERE c.id = ? AND `+chatStartVisibleSQL, out["chat_id"]); n != 1 {
+		t.Fatal("a chat whose first message is queued must be listed")
+	}
+
+	// The queue ran the message: the item left the queue and the key now
+	// answers it as sent.
+	if _, err := h.db.Exec(`DELETE FROM chat_queued_messages WHERE id = ?`, out["item_id"]); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.db.Exec(`INSERT INTO conversation_messages (id, session_id, agent_id, role, content) VALUES ('msg-from-queue', ?, 'agent-st', 'user', 'Hi')`, out["chat_id"]); err != nil {
+		t.Fatal(err)
+	}
+	rr, sent := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || sent["state"] != "sent" || sent["message_id"] != "msg-from-queue" || sent["chat_id"] != out["chat_id"] {
+		t.Fatalf("after the queue ran: status=%d out=%v", rr.Code, sent)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message submitted %d times after the queue ran, want 1", got)
+	}
+}
+
+// A client that did not opt in (the CLI, older pages) keeps the agent_busy
+// refusal: nothing is queued and a retry may send.
+func TestChatStart_NoOptInKeepsAgentBusy(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueBusy = true
+	req := chatStartReq{key: "key-legacy-busy", content: "Hi", send: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusConflict || out["code"] != "agent_busy" || out["item_id"] != nil {
+		t.Fatalf("legacy busy: status=%d out=%v", rr.Code, out)
+	}
+	if opt := fake.lastOpt.Load(); opt == nil || opt.QueueIfBusy {
+		t.Fatalf("a send without the opt-in asked to queue: %+v", opt)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE queued_item_id IS NOT NULL`); n != 0 {
+		t.Fatalf("queued keys = %d, want 0", n)
+	}
+}
+
+// F12: the queue item is recorded against the key in a second write after
+// the enqueue. When that write fails, the client still got 202 queued; its
+// retry with the same key sends the same client message id, and the queue
+// answers the item it already holds instead of queuing a second copy.
+func TestChatStart_QueuedRetryAfterLostRecordQueuesOnce(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueBusy = true
+	if _, err := h.db.Exec(`CREATE TRIGGER fail_record_queued BEFORE UPDATE OF queued_item_id ON chat_start_requests
+		BEGIN SELECT RAISE(ABORT, 'database is locked'); END`); err != nil {
+		t.Fatal(err)
+	}
+	req := chatStartReq{key: "key-lost-record", content: "Hi", send: true, queueIfBusy: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || out["state"] != "queued" || out["item_id"] == nil {
+		t.Fatalf("queued: status=%d out=%v", rr.Code, out)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE queued_item_id IS NOT NULL`); n != 0 {
+		t.Fatalf("the failing record wrote %d rows", n)
+	}
+	if _, err := h.db.Exec(`DROP TRIGGER fail_record_queued`); err != nil {
+		t.Fatal(err)
+	}
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || again["state"] != "queued" || again["item_id"] != out["item_id"] || again["chat_id"] != out["chat_id"] {
+		t.Fatalf("retry: status=%d out=%v, want the same queued item %v", rr.Code, again, out["item_id"])
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ?`, out["chat_id"]); n != 1 {
+		t.Fatalf("queue items = %d, want 1", n)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE chat_id = ? AND queued_item_id = ?`, out["chat_id"], out["item_id"]); n != 1 {
+		t.Fatalf("the retry did not record the item: %d rows", n)
+	}
+}
+
+// A request's own client_message_id is the queue item's id for the sender;
+// an id outside send_message's rule is refused before anything is created.
+func TestChatStart_ClientMessageIDIsCarriedAndValidated(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueBusy = true
+	post := func(key, clientMessageID string) *httptest.ResponseRecorder {
+		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: key, content: "Hi", send: true, queueIfBusy: true, clientMessageID: clientMessageID})
+		return rr
+	}
+	if rr := post("key-own-cmid", "cm:01J0-ab_c.d"); rr.Code != http.StatusAccepted {
+		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
+	}
+	if opt := fake.lastOpt.Load(); opt == nil || opt.ClientMessageID != "cm:01J0-ab_c.d" {
+		t.Fatalf("send carried %+v, want the request's client_message_id", opt)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_queued_messages WHERE client_message_id = 'cm:01J0-ab_c.d'`); n != 1 {
+		t.Fatalf("queued under the client id: %d, want 1", n)
+	}
+	if rr := post("key-bad-cmid", "has space"); rr.Code != http.StatusBadRequest {
+		t.Fatalf("invalid client_message_id: status %d, want 400", rr.Code)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE client_request_id = 'key-bad-cmid'`); n != 0 {
+		t.Fatal("an invalid request created a chat")
+	}
+}
+
+// Stale item: the queued first message was removed before it ran. A retry
+// with the key answers a clear 409 queued_removed, never the old item id,
+// and queues nothing again.
+func TestChatStart_QueuedItemRemovedAnswersClearState(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueBusy = true
+	req := chatStartReq{key: "key-removed-item", content: "Hi", send: true, queueIfBusy: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || out["item_id"] == nil {
+		t.Fatalf("queued: status=%d out=%v", rr.Code, out)
+	}
+	if _, err := h.db.Exec(`DELETE FROM chat_queued_messages WHERE id = ?`, out["item_id"]); err != nil {
+		t.Fatal(err)
+	}
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusConflict || again["code"] != "queued_removed" || again["chat_id"] != out["chat_id"] || again["item_id"] != nil {
+		t.Fatalf("retry after removal: status=%d out=%v", rr.Code, again)
+	}
+	if got := fake.calls.Load(); got != 1 {
+		t.Fatalf("message submitted %d times, want 1", got)
+	}
+	if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_queued_messages WHERE chat_id = ?`, out["chat_id"]); n != 0 {
+		t.Fatalf("the retry queued the removed message again: %d items", n)
+	}
+}
+
+// The queue saves the first message and then deletes its row. A retry whose
+// transcript read falls before the save and whose queue read falls after
+// the delete must answer the saved message, not queued_removed.
+func TestChatStart_QueuedRetryDuringDequeueAnswersSent(t *testing.T) {
+	h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+	fake.queueBusy = true
+	req := chatStartReq{key: "key-dequeue-race", content: "Hi", send: true, queueIfBusy: true}
+	rr, out := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusAccepted || out["item_id"] == nil {
+		t.Fatalf("queued: status=%d out=%v", rr.Code, out)
+	}
+	h.betweenQueuedReads = func() {
+		h.betweenQueuedReads = nil
+		if _, err := h.db.Exec(`INSERT INTO conversation_messages (id, session_id, agent_id, role, content) VALUES ('msg-raced', ?, 'agent-st', 'user', 'Hi')`, out["chat_id"]); err != nil {
+			t.Error(err)
+		}
+		if _, err := h.db.Exec(`DELETE FROM chat_queued_messages WHERE id = ?`, out["item_id"]); err != nil {
+			t.Error(err)
+		}
+	}
+	rr, again := doChatStart(t, h, wsID, req)
+	if rr.Code != http.StatusOK || again["state"] != "sent" || again["message_id"] != "msg-raced" {
+		t.Fatalf("retry during dequeue: status=%d out=%v, want sent msg-raced", rr.Code, again)
+	}
+}
+
+// Safe retry: the send repeated a client message id the server had already
+// accepted (its earlier answer and record were lost). The original is
+// answered and recorded against the key, marked duplicate, and nothing is
+// sent again.
+func TestChatStart_DuplicateClientMessageIDAnswersTheOriginal(t *testing.T) {
+	for name, c := range map[string]struct {
+		answer    ws.SubmitResult
+		err       error
+		status    int
+		state     string
+		code      string
+		recordCol string
+	}{
+		"saved":       {answer: ws.SubmitResult{Duplicate: true, MessageID: "msg-orig"}, status: http.StatusOK, state: "sent", recordCol: "message_id"},
+		"queued":      {answer: ws.SubmitResult{Duplicate: true, Queued: true, QueuedItemID: "cq_orig"}, status: http.StatusAccepted, state: "queued", recordCol: "queued_item_id"},
+		"removed":     {answer: ws.SubmitResult{Duplicate: true, Removed: true, QueuedItemID: "cq_gone"}, status: http.StatusConflict, code: "queued_removed"},
+		"in progress": {err: ws.ErrSendInProgress, status: http.StatusConflict, code: "in_progress"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			h, fake, _, wsID, _ := newChatStartFixture(t, nil)
+			answer := c.answer
+			fake.answer, fake.err = &answer, c.err
+			rr, out := doChatStart(t, h, wsID, chatStartReq{key: "key-dup-" + strings.ReplaceAll(name, " ", "-"), content: "Hi", send: true, queueIfBusy: true, clientMessageID: "cm-dup"})
+			if rr.Code != c.status {
+				t.Fatalf("status %d, want %d: %s", rr.Code, c.status, rr.Body.String())
+			}
+			if c.code != "" {
+				if out["code"] != c.code {
+					t.Fatalf("code %v, want %s", out["code"], c.code)
+				}
+				return
+			}
+			if out["state"] != c.state || out["duplicate"] != true || out["replayed"] != true {
+				t.Fatalf("answer %v, want state %s, duplicate", out, c.state)
+			}
+			if n := chatStartCount(t, h, `SELECT COUNT(*) FROM chat_start_requests WHERE `+c.recordCol+` IS NOT NULL AND chat_id = ?`, out["chat_id"]); n != 1 {
+				t.Fatalf("the original was not recorded against the key (%s)", c.recordCol)
+			}
+		})
 	}
 }

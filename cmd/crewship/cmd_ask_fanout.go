@@ -237,6 +237,9 @@ func fanoutOne(ctx context.Context, client *cli.Client, server, wsToken, agentID
 			// blocking until the whole `ask` gives up. Reported per agent,
 			// like every other slot error, so the other N-1 answers still
 			// print.
+			if isServerCapacity(event.Metadata) {
+				return text.String(), fmt.Errorf("server at capacity: %s", event.Content)
+			}
 			return text.String(), fmt.Errorf("agent busy: %s", event.Content)
 		case "error":
 			return text.String(), fmt.Errorf("agent error: %s", event.Content)

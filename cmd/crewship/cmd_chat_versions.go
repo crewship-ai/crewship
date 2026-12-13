@@ -274,18 +274,23 @@ type chatStartResult struct {
 	ChatID      string           `json:"chat_id" yaml:"chat_id"`
 	MessageID   string           `json:"message_id,omitempty" yaml:"message_id,omitempty"`
 	State       string           `json:"state" yaml:"state"`
+	ItemID      string           `json:"item_id,omitempty" yaml:"item_id,omitempty"`
 	Replayed    bool             `json:"replayed" yaml:"replayed"`
+	Duplicate   bool             `json:"duplicate,omitempty" yaml:"duplicate,omitempty"`
 	Attachments []map[string]any `json:"attachments" yaml:"attachments"`
 }
 
 // chatStartForm builds the multipart body of a start with files.
-func chatStartForm(requestID, text string, files []string) (*bytes.Buffer, string, error) {
+func chatStartForm(requestID, text string, files []string, queueIfBusy bool) (*bytes.Buffer, string, error) {
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	_ = mw.WriteField("client_request_id", requestID)
 	_ = mw.WriteField("content", text)
 	if strings.TrimSpace(text) != "" {
 		_ = mw.WriteField("send", "true")
+	}
+	if queueIfBusy {
+		_ = mw.WriteField("queue_if_busy", "true")
 	}
 	var total int64
 	for _, path := range files {
@@ -345,14 +350,18 @@ Examples:
 		}
 		given, _ := cmd.Flags().GetString("request-id")
 		requestID := newCLIIdempotencyKey(given)
+		queueIfBusy, _ := cmd.Flags().GetBool("queue-if-busy")
 		var out chatStartResult
 		if len(files) == 0 {
 			body := map[string]any{"client_request_id": requestID, "content": text, "send": true}
+			if queueIfBusy {
+				body["queue_if_busy"] = true
+			}
 			if err := postJSON(client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", body, &out); err != nil {
 				return err
 			}
 		} else {
-			buf, contentType, err := chatStartForm(requestID, text, files)
+			buf, contentType, err := chatStartForm(requestID, text, files, queueIfBusy)
 			if err != nil {
 				return err
 			}
@@ -371,11 +380,20 @@ Examples:
 		if !f.RoutesToHuman() {
 			return f.Machine(out)
 		}
+		if out.Duplicate {
+			cli.PrintSuccess(fmt.Sprintf("Chat %s: this message was already sent with this request id (%s); nothing ran again.", out.ChatID, out.State))
+			fmt.Fprintln(os.Stderr, "request id: "+requestID)
+			return nil
+		}
 		switch out.State {
 		case "sent", "sending":
 			cli.PrintSuccess(fmt.Sprintf("Started chat %s. Follow the answer with `crewship chat stream %s`.", out.ChatID, out.ChatID))
 		case "prepared":
 			cli.PrintSuccess(fmt.Sprintf("Prepared chat %s with %d file(s); nothing was sent.", out.ChatID, len(out.Attachments)))
+		case "queued":
+			// Only a client that sends queue_if_busy (--queue-if-busy) is
+			// answered this way.
+			cli.PrintSuccess(fmt.Sprintf("Chat %s: the agent is busy, so your message is queued (%s) and runs once it is free. Remove it with `crewship chat queue remove %s %s`.", out.ChatID, out.ItemID, out.ChatID, out.ItemID))
 		default:
 			cli.PrintSuccess(fmt.Sprintf("Chat %s saved your message but did not run it (%s). See `crewship chat %s`.", out.ChatID, out.State, out.ChatID))
 		}
@@ -395,5 +413,6 @@ func init() {
 	chatStartCmd.Flags().StringP("text", "t", "", "The first message")
 	chatStartCmd.Flags().StringArray("file", nil, "Attach a file (repeatable)")
 	chatStartCmd.Flags().String("request-id", "", "Retry an earlier start: the same id returns the same chat")
+	chatStartCmd.Flags().Bool("queue-if-busy", false, "If the agent is busy, queue the first message instead of saving it unrun")
 	chatCmd.AddCommand(chatAnswerAgainCmd, chatEditLastCmd, chatContextCmd, chatStartCmd)
 }

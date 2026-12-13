@@ -224,6 +224,9 @@ func TestApproveProposal_VersionRecordFailureDoesNotAbort(t *testing.T) {
 	w := journal.NewWriter(db, quietLogger(), journal.WriterOptions{FlushSize: 1})
 	defer w.Close()
 	applyV89Schema(t, db) // deliberately NO memory_versions table
+	// The mutation ledger is present: a versioned approve writes through it.
+	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
+		"20260910205604_memory_mutation_ledger.sql")
 
 	proposalID, outputDir := seedPendingProposal(t, db, w)
 	appr, err := ApproveProposal(context.Background(), db, w, quietLogger(), proposalID, "u1",
