@@ -1532,8 +1532,9 @@ jobs:
       # entire app — typically 60-90s wasted per push. Restore-keys fall
       # back to the most recent build with the same lockfile, which Next
       # then upgrades incrementally based on changed source files.
-      - name: Cache .next build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      - name: Restore .next build artifacts
+        id: next-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.next/cache
           key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
@@ -1671,6 +1672,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30
+
+      # Only main produces a baseline shared with future PRs and merge groups.
+      - name: Save .next build artifacts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.next-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.next/cache
+          key: ${{ steps.next-cache.outputs.cache-primary-key }}
 
   frontend-test-types:
     needs: [merge-conflict-markers, changes]

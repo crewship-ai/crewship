@@ -531,6 +531,45 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(len(paths), len(set(paths)), 'duplicate test bucket membership')
         self.assertEqual(set(paths), {str(p.relative_to(ROOT)) for p in (ROOT / 'e2e').glob('*.spec.ts')})
 
+    def test_next_cache_restores_on_every_build_and_saves_only_on_main_pushes(self):
+        frontend = self.job(self.text('ci.yml'), 'frontend')
+        restore = self.step(frontend, 'Restore .next build artifacts')
+        save = self.step(frontend, 'Save .next build artifacts')
+        self.assertNotIn('actions/cache@', frontend)
+        self.assertNotIn('if:', restore)
+        self.assertIn('id: next-cache', restore)
+        self.assertIn('uses: actions/cache/restore@', restore)
+        prefix = "nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-"
+        self.assertIn('key: ' + prefix + '${{ github.sha }}', restore)
+        self.assertIn('restore-keys: |\n            ' + prefix + '\n', restore)
+        self.assertEqual(frontend.count('uses: actions/cache/save@'), 1)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                      "steps.next-cache.outputs.cache-hit != 'true'\n", save)
+        self.assertIn('uses: actions/cache/save@', save)
+        self.assertIn('key: ${{ steps.next-cache.outputs.cache-primary-key }}', save)
+        for step in (restore, save):
+            self.assertIn('path: ${{ github.workspace }}/.next/cache', step)
+        self.assertLess(frontend.index('Restore .next'), frontend.index('run: pnpm build'))
+        self.assertLess(frontend.index('run: pnpm build'), frontend.index('Save .next'))
+
+    def test_buildkit_exports_only_on_main_pushes_and_keeps_image_checks(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        self.assertIn("CACHE_SCOPE: ${{ inputs.platform == 'linux/arm64' && 'pr-image-build-arm64' || 'pr-image-build' }}", image)
+        build = self.step(image, 'Build image (no push)')
+        self.assertIn('cache-from: type=gha,scope=${{ env.CACHE_SCOPE }}', build)
+        self.assertEqual(image.count('cache-to:'), 1)
+        self.assertIn("cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                      "format('type=gha,mode=max,scope={0}', env.CACHE_SCOPE) || '' }}", build)
+        for required in ('pull: true', 'no-cache-filters: runtime', 'load: true'):
+            self.assertIn(required, build)
+        scan = self.step(image, 'Scan the built image')
+        for required in ('anchore/scan-action@', 'fail-build: true', 'severity-cutoff: critical'):
+            self.assertIn(required, scan)
+        smoke = self.step(image, 'Verify image boot and embedded UI')
+        self.assertIn('scripts/ci/smoke-image.sh', smoke)
+        for step in (build, scan, smoke):
+            self.assertNotIn('if:', step)
+
     def test_image_build_is_native_and_cross_compiles(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
         self.assertIn('FROM --platform=$BUILDPLATFORM node:', dockerfile)
