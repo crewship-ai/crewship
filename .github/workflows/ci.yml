@@ -2705,10 +2705,10 @@ jobs:
     if: needs.changes.outputs.go == 'true'
     name: Go Lint
     runs-on: ubuntu-latest
-    # 15 min: same calculus as the Go job above. golangci-lint
-    # itself runs in ~30s with the cached binary; the rest of the
-    # budget is one-time cold-cache buffer.
-    timeout-minutes: 15
+    # 20 min: setup (~2 min), export warm-up (9 min ceiling) and the
+    # golangci-lint step (8 min ceiling). golangci-lint itself runs in
+    # ~30s with the cached binary; the rest is cold-cache buffer.
+    timeout-minutes: 20
     env:
       GOLANGCI_VERSION: v2.14.0
     steps:
@@ -2772,13 +2772,15 @@ jobs:
 
       # Cold package/test export compilation used almost four minutes of the
       # five-minute analysis deadline (#3250). Prepare the complete graph
-      # separately, within the existing job ceiling; no test bodies execute.
+      # separately; no test bodies execute. On 13 December 2026 it took
+      # 205-233 s when it passed and hit the old 5-minute ceiling in three
+      # queue and main runs, so the ceiling is 9 minutes.
       - name: Warm Go export data for lint
-        timeout-minutes: 5
+        timeout-minutes: 9
         run: |
           go list -export -deps -test ./... > /dev/null
 
-      # --timeout=5m (golangci's own) < 8m (this step) < 15m (the job). The
+      # --timeout=5m (golangci's own) < 8m (this step) < 20m (the job). The
       # inner deadline is the one that names the linter that hung.
       - name: Run golangci-lint
         timeout-minutes: 8
