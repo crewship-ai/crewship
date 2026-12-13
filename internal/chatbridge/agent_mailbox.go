@@ -206,8 +206,9 @@ func (b *Bridge) claimMailboxItem(agentID string, skip map[string]bool) (chatque
 		// settled its queue here, or one about to take the agent. Passing
 		// it over would let a younger chat overtake its older message, so
 		// the wake stops; the turn wakes the mailbox again once it frees
-		// the slot (HandleChatMessage).
-		if b.runInFlight(chatID) {
+		// the slot (HandleChatMessage), a claim of the chat's queue that
+		// claimed nothing drains the chat, which wakes the mailbox.
+		if b.runInFlightOrDrainOwed(chatID) {
 			break
 		}
 		// A chat the work ledger cannot admit now (a webhook, schedule or

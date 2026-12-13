@@ -384,3 +384,33 @@ func TestAgentMailbox_MessageQueuedDuringAnEmptyClaimRuns(t *testing.T) {
 		return chatUserTurns(conv, queueChat, "during the claim") == 1 && queuesEmpty(store, queueChat) && settled(b, queueChat)
 	})
 }
+
+// A claimed message that meets its chat's slot held by another drain's
+// empty claim goes back to queued and still runs: its send saw the chat
+// busy, and the claim drains the chat once it frees the slot.
+func TestAgentMailbox_MessageReleasedDuringAnEmptyClaimRuns(t *testing.T) {
+	ctr := &overlapContainer{recordingContainer: successContainer()}
+	b, store, _, conv := surfaceBridge(t, queueChatInfo(), ctr)
+	ctx := context.Background()
+	if !b.tryMarkRunStart(queueChat) {
+		t.Fatal("could not hold the chat")
+	}
+	queueSend(t, b, "user-1", queueChat, "released")
+	b.markRunEnd(queueChat)
+	item, ok, err := store.ClaimNext(ctx, queueChat)
+	if err != nil || !ok {
+		t.Fatalf("claim: ok=%v err=%v", ok, err)
+	}
+	reached, release := blockClaim(t, b)
+	go b.drainQueue(queueChat)
+	<-reached
+	go b.runQueuedItem(item)
+	waitFor(t, "the claimed message to go back to queued", func() bool {
+		it, err := store.Get(ctx, queueChat, item.ID)
+		return err == nil && it.State == chatqueue.StateQueued
+	})
+	release()
+	waitFor(t, "the released message to run", func() bool {
+		return chatUserTurns(conv, queueChat, "released") == 1 && queuesEmpty(store, queueChat) && settled(b, queueChat)
+	})
+}

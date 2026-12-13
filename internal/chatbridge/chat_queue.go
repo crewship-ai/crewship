@@ -581,7 +581,9 @@ func (b *Bridge) drainQueue(chatID string) {
 // its next item directly, and an item that then meets its agent busy joins
 // the mailbox.
 func (b *Bridge) drainQueueFor(chatID, agentID string) {
-	if b.queue == nil || b.runInFlight(chatID) {
+	// A held slot drains the chat when it is freed: a run at its end, a
+	// claim when it claimed nothing (runInFlightOrDrainOwed).
+	if b.queue == nil || b.runInFlightOrDrainOwed(chatID) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
@@ -666,6 +668,15 @@ func (b *Bridge) endQueueClaim(chatID string) (owed bool) {
 		b.activeRuns[chatID]--
 	}
 	return owed
+}
+
+// drainUnlessBusy drains the chat's queue after a change to it, unless the
+// chat's slot is held: a run drains it when it ends, a claim once it frees
+// the slot (runInFlightOrDrainOwed).
+func (b *Bridge) drainUnlessBusy(chatID string) {
+	if !b.runInFlightOrDrainOwed(chatID) {
+		go b.drainQueue(chatID)
+	}
 }
 
 // runInFlightOrDrainOwed is runInFlight for a message just queued: when
@@ -802,8 +813,8 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	if next == chatqueue.StatePaused {
 		_, _ = b.queue.PauseChat(ctx, item.ChatID)
 		b.logger.Info("queued message did not start; queue paused", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
-	} else if !b.runInFlight(item.ChatID) {
-		go b.drainQueue(item.ChatID)
+	} else {
+		b.drainUnlessBusy(item.ChatID)
 	}
 	b.broadcastQueue(item.ChatID)
 	return "", false
@@ -830,9 +841,7 @@ func (b *Bridge) retireQueuedNetworkContinuation(item chatqueue.Item) {
 		b.logger.Warn("cannot retire network continuation", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
 	}
 	b.broadcastQueue(item.ChatID)
-	if !b.runInFlight(item.ChatID) {
-		go b.drainQueue(item.ChatID)
-	}
+	b.drainUnlessBusy(item.ChatID)
 }
 
 // refuseQueuedItem returns a claimed item to paused with the reason it did
@@ -845,9 +854,7 @@ func (b *Bridge) refuseQueuedItem(item chatqueue.Item, reason string, cause erro
 	}
 	b.logger.Info("queued message not run", "chat_id", item.ChatID, "item_id", item.ID, "reason", reason, "error", cause)
 	b.broadcastQueue(item.ChatID)
-	if !b.runInFlight(item.ChatID) {
-		go b.drainQueue(item.ChatID)
-	}
+	b.drainUnlessBusy(item.ChatID)
 }
 
 // resolverRetryDelay: how long a queued item that could not reach the host's
@@ -1099,9 +1106,7 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 			}
 			for _, chat := range chats {
 				b.broadcastQueue(chat)
-				if !b.runInFlight(chat) {
-					go b.drainQueue(chat)
-				}
+				b.drainUnlessBusy(chat)
 			}
 			// Backstop for a mailbox wake that never came.
 			b.wakeWaitingMailboxes(ctx)
@@ -1316,9 +1321,7 @@ func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 	b.broadcastQueue(w.ChatID)
 	// The items queued behind the wait were held while it existed; the
 	// run's own end found them held, so start them now.
-	if !b.runInFlight(w.ChatID) {
-		go b.drainQueue(w.ChatID)
-	}
+	b.drainUnlessBusy(w.ChatID)
 }
 
 // settleCredentialWait records how a replayed credential wait ended.
