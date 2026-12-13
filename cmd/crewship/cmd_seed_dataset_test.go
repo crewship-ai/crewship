@@ -127,6 +127,21 @@ func TestSeedDatasetFullRequiresEveryShowcaseEditor(t *testing.T) {
 	}
 }
 
+func TestSeedDatasetFullUnavailableFileEditor(t *testing.T) {
+	for _, tc := range []struct {
+		stats showcaseStats
+		fail  bool
+	}{
+		{showcaseStats{Created: 9, Unavailable: 1, UnavailableFiles: 1}, false},
+		{showcaseStats{Unavailable: 2, UnavailableFiles: 1}, true},
+		{showcaseStats{Unavailable: 1, UnavailableFiles: 1, Incomplete: 1}, true},
+	} {
+		if _, err := datasetShowcaseOutcome(tc.stats, nil); (err != nil) != tc.fail {
+			t.Errorf("%+v: %v", tc.stats, err)
+		}
+	}
+}
+
 func TestSeedDatasetFullClosedWordPolicy(t *testing.T) {
 	for _, tc := range []struct {
 		missing int
