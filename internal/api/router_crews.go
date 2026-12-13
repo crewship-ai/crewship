@@ -441,6 +441,7 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 		})
 	}
 	r.mux.Handle("GET /api/v1/models", authed(wsCtx(http.HandlerFunc(models.List))))
+	r.mux.Handle("GET /api/v1/models/catalog", authed(http.HandlerFunc(models.Catalog)))
 
 	// Agents (require workspace context)
 	r.mux.Handle("GET /api/v1/agents/crews-status", authed(wsCtx(http.HandlerFunc(agents.CrewsStatus))))

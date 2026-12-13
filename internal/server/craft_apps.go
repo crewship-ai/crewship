@@ -11,6 +11,7 @@ import (
 	"sync"
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftassets"
@@ -63,7 +64,7 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 	if n.AgentsEnabledFromEnv {
 		a.locked[craftapps.Agents] = n.AgentsEnabled
 	}
-	catalog, err := craftassets.ReleaseCatalog(n.ComponentPins, n.ComponentURL)
+	catalog, err := componentcatalog.Effective().CraftCatalog(n.ComponentPins, n.ComponentURL)
 	if err != nil {
 		logger.Error("Craft component catalog refused", "error", err)
 	}

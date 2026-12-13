@@ -1,6 +1,10 @@
 package database
 
-import "strings"
+import (
+	"strings"
+
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
+)
 
 // The default devcontainer a crew gets when it has none of its own.
 //
@@ -78,11 +82,12 @@ const DefaultCrewDevcontainerConfig = `{
 const DefaultCrewBaseImage = "mcr.microsoft.com/devcontainers/javascript-node:26-trixie"
 
 // Keep the legacy literal intact. Only implicit stock crews adopt the pinned
-// feature and the current base image; copying that literal into an explicit
+// feature (the Claude Code version the component catalog selects) and the
+// current base image; copying that literal into an explicit
 // config remains an override.
 var effectiveDefaultCrewDevcontainerConfig = strings.Replace(strings.Replace(DefaultCrewDevcontainerConfig,
 	`"ghcr.io/devcontainers-extra/features/claude-code:2": {}`,
-	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "2.1.337"}`, 1),
+	`"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": "`+componentcatalog.Effective().CLIVersion("CLAUDE_CODE")+`"}`, 1),
 	`"mcr.microsoft.com/devcontainers/javascript-node:22-bookworm"`,
 	`"`+DefaultCrewBaseImage+`"`, 1)
 

@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 )
 
 // An agent's CLI adapter needs a binary in the crew's container image, and
@@ -41,23 +43,36 @@ type AdapterCLI struct {
 	InstallCommand string
 }
 
-// adapterCLIs is the catalogue, in adapter order. The mise tool names are the
+// adapterCLIs is the catalogue, in adapter order. The install recipes live
+// here; the versions come from internal/componentcatalog. The struct is hashed
+// into every image config (configHash), so its shape must not change. The mise tool names are the
 // ones `crewship runtimes list` shows under the "tools" category; the droid
 // installer is the one cmd/crewship/seeddata/builtin/crews.yaml runs.
 var adapterCLIs = []AdapterCLI{
-	{Adapter: "CLAUDE_CODE", Binary: "claude", MiseTool: "claude", Version: "2.1.337", FeatureIDs: []string{"claude-code"}},
-	{Adapter: "CODEX_CLI", Binary: "codex", MiseTool: "codex", Version: "0.174.0"},
-	{Adapter: "GEMINI_CLI", Binary: "gemini", MiseTool: "gemini-cli", Version: "0.72.1"},
-	{Adapter: "OPENCODE", Binary: "opencode", MiseTool: "opencode", Version: "2.4.5"},
-	{Adapter: "CURSOR_CLI", Binary: "cursor-agent", MiseTool: "cursor-agent", Version: "2026.11.13-eacade1"},
+	{Adapter: "CLAUDE_CODE", Binary: "claude", MiseTool: "claude", Version: catalogCLIVersion("CLAUDE_CODE"), FeatureIDs: []string{"claude-code"}},
+	{Adapter: "CODEX_CLI", Binary: "codex", MiseTool: "codex", Version: catalogCLIVersion("CODEX_CLI")},
+	{Adapter: "GEMINI_CLI", Binary: "gemini", MiseTool: "gemini-cli", Version: catalogCLIVersion("GEMINI_CLI")},
+	{Adapter: "OPENCODE", Binary: "opencode", MiseTool: "opencode", Version: catalogCLIVersion("OPENCODE")},
+	{Adapter: "CURSOR_CLI", Binary: "cursor-agent", MiseTool: "cursor-agent", Version: catalogCLIVersion("CURSOR_CLI")},
 	// The Factory installer copies the binary to $HOME/.local/bin, which is
 	// under the home volume and therefore invisible at runtime; it is run
 	// with a throwaway HOME and the binary moved to the image-resident,
 	// agent-owned AgentBinDir (agent_home.go), which is on the agent's PATH.
-	{Adapter: "FACTORY_DROID", Binary: "droid", Version: "1.12.1", InstallCommand: "curl -fsSL https://app.factory.ai/cli -o /tmp/droid-install.sh" +
+	{Adapter: "FACTORY_DROID", Binary: "droid", Version: catalogCLIVersion("FACTORY_DROID"), InstallCommand: "curl -fsSL https://app.factory.ai/cli -o /tmp/droid-install.sh" +
 		" && HOME=/tmp/droid-home sh /tmp/droid-install.sh" +
 		" && install -m 0755 /tmp/droid-home/.local/bin/droid " + AgentBinDir + "/droid" +
 		" && rm -rf /tmp/droid-install.sh /tmp/droid-home"},
+}
+
+// catalogCLIVersion is the version the component catalog selects for an
+// adapter. Every recipe here must have a catalog entry: a missing one is a
+// build defect, refused at start like an invalid catalog.
+func catalogCLIVersion(adapter string) string {
+	cli, ok := componentcatalog.Effective().CLIFor(adapter)
+	if !ok || cli.Version == "" {
+		panic(fmt.Sprintf("component catalog: no version for adapter %s", adapter))
+	}
+	return cli.Version
 }
 
 // AdapterCLIFor returns the CLI an adapter execs. ok is false for an adapter
