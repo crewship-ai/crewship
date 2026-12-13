@@ -71,7 +71,7 @@ func (f *replayFixture) replay(version int, workspaceIDs ...string) {
 
 func TestRestoreReplayFor_RegistersTheFileMigrationsThatRewriteRows(t *testing.T) {
 	known := knownMigrationVersionSet()
-	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757} {
+	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757, 20261211090401, 20261211100200} {
 		if RestoreReplayFor(v) == nil {
 			t.Errorf("v%d has no restore replay", v)
 		}
@@ -452,6 +452,93 @@ func TestFileMigrationsWithDMLDeclareRestoreReplay(t *testing.T) {
 	for v := range restoreReplays {
 		if _, ok := writes[v]; !ok {
 			t.Errorf("restore replay for v%d matches no row-writing file migration above the floor", v)
+		}
+	}
+}
+
+// A bundle from before 20261211090401 carries space-form run timestamps. The
+// replay rewrites them to tsformat in the restored workspace only, leaves
+// tsformat and unreadable values alone, and a second run changes nothing.
+func TestRestoreReplay_PipelineRunTimestampsToTSFormatInRestoredWorkspaceOnly(t *testing.T) {
+	f := newReplayFixture(t)
+	const space, fixed = "2026-12-10 08:00:00.123", "2026-12-10T09:00:00.000000000Z"
+	for _, ws := range []string{"ws_a", "ws_b"} {
+		f.exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, ?, ?)`, ws, ws, strings.ReplaceAll(ws, "_", "-"))
+		f.exec(`INSERT INTO pipelines (id, workspace_id, slug, name, dsl_version, definition_json, definition_hash)
+			VALUES (?, ?, 'rt', 'rt', '1.0', '{}', 'h')`, "pl_"+ws, ws)
+		f.exec(`INSERT INTO pipeline_runs (id, workspace_id, pipeline_id, pipeline_slug, status, started_at, ended_at, created_at, updated_at)
+			VALUES (?, ?, ?, 'rt', 'interrupted', ?, ?, ?, ?)`, "run_"+ws, ws, "pl_"+ws, fixed, space, fixed, space)
+		f.exec(`INSERT INTO pipeline_runs (id, workspace_id, pipeline_id, pipeline_slug, status, started_at, ended_at, created_at, updated_at)
+			VALUES (?, ?, ?, 'rt', 'completed', ?, 'not a time', ?, ?)`, "odd_"+ws, ws, "pl_"+ws, fixed, fixed, fixed)
+	}
+	value := func(id, col string) string {
+		var v string
+		if err := f.conn.QueryRowContext(context.Background(), `SELECT `+col+` FROM pipeline_runs WHERE id = ?`, id).Scan(&v); err != nil {
+			t.Fatal(err)
+		}
+		return v
+	}
+	for pass := 0; pass < 2; pass++ {
+		f.replay(20261211090401, "ws_a")
+		for _, col := range []string{"ended_at", "updated_at"} {
+			if got := value("run_ws_a", col); got != "2026-12-10T08:00:00.123000000Z" {
+				t.Errorf("pass %d: restored %s = %q, want tsformat", pass, col, got)
+			}
+			if got := value("run_ws_b", col); got != space {
+				t.Errorf("pass %d: the replay reached a workspace that was not restored (%s = %q)", pass, col, got)
+			}
+		}
+		if got := value("odd_ws_a", "ended_at"); got != "not a time" {
+			t.Errorf("pass %d: an unreadable value was rewritten to %q", pass, got)
+		}
+		if got := value("odd_ws_a", "updated_at"); got != fixed {
+			t.Errorf("pass %d: a tsformat value was rewritten to %q", pass, got)
+		}
+	}
+}
+
+// A bundle from before 20261211100200 carries links to deleted credentials.
+// The replay removes grants, slot claims and crew links, and clears MCP
+// bindings, in the restored workspace only; links to live credentials stay.
+func TestRestoreReplay_DeletedCredentialLinksInRestoredWorkspaceOnly(t *testing.T) {
+	f := newReplayFixture(t)
+	for _, ws := range []string{"ws_a", "ws_b"} {
+		f.exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, ?, ?)`, ws, ws, strings.ReplaceAll(ws, "_", "-"))
+		f.exec(`INSERT INTO users (id, email) VALUES (?, ?)`, "u_"+ws, ws+"@example.com")
+		f.exec(`INSERT INTO crews (id, workspace_id, name, slug) VALUES (?, ?, 'Crew', ?)`, "crew_"+ws, ws, "crew-"+ws)
+		f.exec(`INSERT INTO agents (id, crew_id, workspace_id, name, slug) VALUES (?, ?, ?, 'A', ?)`, "ag_"+ws, "crew_"+ws, ws, "agent-"+ws)
+		for _, c := range []struct{ id, deleted string }{{"live", ""}, {"del", "2026-11-01T00:00:00Z"}} {
+			id := "cred_" + c.id + "_" + ws
+			f.exec(`INSERT INTO credentials (id, workspace_id, name, encrypted_value, created_by, deleted_at) VALUES (?, ?, ?, 'm', ?, NULLIF(?, ''))`,
+				id, ws, strings.ToUpper(c.id), "u_"+ws, c.deleted)
+			f.exec(`INSERT INTO agent_credentials (id, agent_id, credential_id, env_var_name) VALUES (?, ?, ?, 'ENV')`, "ac_"+id, "ag_"+ws, id)
+			f.exec(`INSERT INTO credential_bindings (id, workspace_id, credential_id, scope, crew_id, slot) VALUES (?, ?, ?, 'CREW', ?, ?)`,
+				"cb_"+id, ws, id, "crew_"+ws, "SLOT_"+c.id)
+			f.exec(`INSERT INTO credential_crews (credential_id, crew_id) VALUES (?, ?)`, id, "crew_"+ws)
+			f.exec(`INSERT INTO workspace_mcp_servers (id, workspace_id, name, display_name, transport, endpoint)
+				VALUES (?, ?, ?, 'd', 'streamable-http', 'https://mcp.example.com')`, "srv_"+id, ws, "srv-"+id)
+			f.exec(`INSERT INTO agent_mcp_bindings (id, agent_id, mcp_server_id, mcp_server_scope, credential_id, credential_approved_by)
+				VALUES (?, ?, ?, 'workspace', ?, ?)`, "mcp_"+id, "ag_"+ws, "srv_"+id, id, "u_"+ws)
+		}
+	}
+	links := func(id string) int {
+		return f.count(`SELECT (SELECT COUNT(*) FROM agent_credentials WHERE credential_id = ?1)
+			+ (SELECT COUNT(*) FROM credential_bindings WHERE credential_id = ?1)
+			+ (SELECT COUNT(*) FROM credential_crews WHERE credential_id = ?1)
+			+ (SELECT COUNT(*) FROM agent_mcp_bindings WHERE credential_id = ?1)`, id)
+	}
+	for pass := 0; pass < 2; pass++ {
+		f.replay(20261211100200, "ws_a")
+		if n := links("cred_del_ws_a"); n != 0 {
+			t.Errorf("pass %d: %d links to the deleted credential survived in the restored workspace", pass, n)
+		}
+		if n := f.count(`SELECT COUNT(*) FROM agent_mcp_bindings WHERE id = 'mcp_cred_del_ws_a' AND credential_approved_by IS NULL`); n != 1 {
+			t.Errorf("pass %d: the MCP binding must stay, without credential and approval", pass)
+		}
+		for _, id := range []string{"cred_live_ws_a", "cred_live_ws_b", "cred_del_ws_b"} {
+			if n := links(id); n != 4 {
+				t.Errorf("pass %d: %s has %d of 4 links (live credential or unrestored workspace)", pass, id, n)
+			}
 		}
 	}
 }

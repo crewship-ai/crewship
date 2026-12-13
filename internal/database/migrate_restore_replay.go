@@ -56,6 +56,8 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261119175019: replayRevokeDeletedAgentCredentialGrants,
 	20261205151434: replayMCPBindingCredentialApproval,
 	20261205185757: replayRoutineHTTPCredentialApprovals,
+	20261211090401: replayPipelineRunsInterruptedTSFormat,
+	20261211100200: replayDeletedCredentialBindings,
 }
 
 // RestoreReplayFor returns the scoped restore replay registered for the given
@@ -280,5 +282,67 @@ func replayRoutineHTTPCredentialApprovals(ctx context.Context, tx *sql.Tx, works
 		       NULL, definition_hash, author_id, datetime('now')
 		FROM resolved
 		WHERE credential_id IS NOT NULL`,
+	)
+}
+
+// replayPipelineRunsInterruptedTSFormat restates
+// 20261211090401_pipeline_runs_interrupted_tsformat: ended_at and updated_at
+// written in the space form datetime('now','subsec') are rewritten to the
+// fixed-width tsformat every reader compares as a string. A bundle from before
+// it carries the space form; restored as-is an interrupted run loses its end
+// time and sorts before same-day tsformat runs.
+//
+// Scope: runs of a restored workspace. Idempotent: only space-form values a
+// strftime can read match, and the rewritten value no longer does.
+func replayPipelineRunsInterruptedTSFormat(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261211090401, workspaceIDs,
+		`UPDATE pipeline_runs
+		SET ended_at = strftime('%Y-%m-%dT%H:%M:%f', ended_at) || '000000Z'
+		WHERE ended_at LIKE '____-__-__ __:__:__%'
+		  AND strftime('%Y-%m-%dT%H:%M:%f', ended_at) IS NOT NULL
+		  AND workspace_id IN (SELECT value FROM json_each(?1))`,
+		`UPDATE pipeline_runs
+		SET updated_at = strftime('%Y-%m-%dT%H:%M:%f', updated_at) || '000000Z'
+		WHERE updated_at LIKE '____-__-__ __:__:__%'
+		  AND strftime('%Y-%m-%dT%H:%M:%f', updated_at) IS NOT NULL
+		  AND workspace_id IN (SELECT value FROM json_each(?1))`,
+	)
+}
+
+// replayDeletedCredentialBindings restates
+// 20261211100200_deleted_credential_bindings: grants, slot claims and crew
+// links of a soft-deleted (or vanished) credential are removed, and an MCP
+// binding to one loses its credential and approval. A bundle from before it
+// carries those leftovers; restored as-is a stale slot claim blocks binding a
+// replacement credential.
+//
+// The replay runs after the restore wrote every table of the bundle, so a
+// credential the bundle carries is already in credentials: NOT EXISTS matches
+// only a credential that is deleted or absent from both the bundle and the
+// target, exactly as the migration does.
+//
+// Scope: a link whose credential belongs to a restored workspace, or whose own
+// workspace (the slot claim's, the crew's, the agent's) is one. Idempotent: a
+// second run matches nothing.
+func replayDeletedCredentialBindings(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	const gone = `NOT EXISTS (SELECT 1 FROM credentials c WHERE c.id = %[1]s.credential_id AND c.deleted_at IS NULL)`
+	const credInScope = `%[1]s.credential_id IN (SELECT c.id FROM credentials c WHERE c.workspace_id IN (SELECT value FROM json_each(?1)))`
+	return runScopedReplay(ctx, tx, 20261211100200, workspaceIDs,
+		`DELETE FROM agent_credentials
+		 WHERE `+fmt.Sprintf(gone, "agent_credentials")+`
+		   AND (`+fmt.Sprintf(credInScope, "agent_credentials")+`
+		        OR agent_credentials.agent_id IN (SELECT a.id FROM agents a WHERE a.workspace_id IN (SELECT value FROM json_each(?1))))`,
+		`DELETE FROM credential_bindings
+		 WHERE `+fmt.Sprintf(gone, "credential_bindings")+`
+		   AND credential_bindings.workspace_id IN (SELECT value FROM json_each(?1))`,
+		`DELETE FROM credential_crews
+		 WHERE `+fmt.Sprintf(gone, "credential_crews")+`
+		   AND (`+fmt.Sprintf(credInScope, "credential_crews")+`
+		        OR credential_crews.crew_id IN (SELECT cr.id FROM crews cr WHERE cr.workspace_id IN (SELECT value FROM json_each(?1))))`,
+		`UPDATE agent_mcp_bindings
+		    SET credential_id = NULL, credential_approved_by = NULL
+		  WHERE credential_id > ''
+		    AND `+fmt.Sprintf(gone, "agent_mcp_bindings")+`
+		    AND agent_mcp_bindings.agent_id IN (SELECT a.id FROM agents a WHERE a.workspace_id IN (SELECT value FROM json_each(?1)))`,
 	)
 }
