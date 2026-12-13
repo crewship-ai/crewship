@@ -14,7 +14,7 @@ import (
 
 func TestBuildMemoryInstructions(t *testing.T) {
 	today := time.Now().UTC().Format("2006-01-02")
-	instructions := buildMemoryInstructions(today)
+	instructions := buildMemoryInstructions(today, true)
 
 	if !strings.Contains(instructions, "[MEMORY INSTRUCTIONS]") {
 		t.Error("missing [MEMORY INSTRUCTIONS] header")
@@ -34,7 +34,7 @@ func TestBuildMemoryInstructions(t *testing.T) {
 }
 
 func TestBuildMemoryInstructionsContent(t *testing.T) {
-	instructions := buildMemoryInstructions("2026-02-19")
+	instructions := buildMemoryInstructions("2026-02-19", true)
 
 	expected := []string{
 		"persistent memory across sessions",
@@ -414,7 +414,7 @@ func TestBuildMemoryContext_CrewCappedAt40Pct(t *testing.T) {
 
 func TestBuildMemoryInstructions_MentionsCrewMemory(t *testing.T) {
 	today := time.Now().UTC().Format("2006-01-02")
-	instructions := buildMemoryInstructions(today)
+	instructions := buildMemoryInstructions(today, true)
 
 	if !strings.Contains(instructions, "/crew/shared/.memory/") {
 		t.Error("instructions should mention crew shared memory path")

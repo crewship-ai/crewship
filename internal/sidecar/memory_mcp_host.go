@@ -209,8 +209,11 @@ func (s *Server) mcpHostWrite(r *http.Request, runID, tool string, a mcpHostWrit
 		return memoryMCPToolCallResult{}, false
 	}
 	if rejection := s.screenBeforeHostMutation(a.Content); rejection != nil {
-		s.emitJournal(r.Context(), "memory.write_rejected", "write rejected: "+rejection.Kind,
-			map[string]any{"scope": scope, "file": file, "reason": rejection.Kind, "hits": len(rejection.Hits), "operation_id": operationID}, nil)
+		// The host will never see this refusal. The generic journal endpoint
+		// does not accept memory events, so record only a local warning.
+		agentID, _, _, _ := s.actingIdentity(r)
+		refusal := memory.WriteRejection{Tier: a.Tier, Reason: rejection.Kind, OperationID: operationID}
+		s.logger.WarnContext(r.Context(), "memory.write_rejected", "agent_id", agentID, "decision", refusal.Fields())
 		return mcpToolError(tool, "memory_write_rejected", rejection.Message, map[string]any{"kind": rejection.Kind, "hits": len(rejection.Hits)}), true
 	}
 

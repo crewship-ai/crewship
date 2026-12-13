@@ -506,6 +506,7 @@
     "A.craft.agent-ui.word.read-absent",
     "A.craft.agent-ui.sheet.free",
     "A.craft.agent-ui.sheet.proposal",
-    "A.craft.agent-ui.sheet.read-absent"
+    "A.craft.agent-ui.sheet.read-absent",
+    "T-F01.agent.mailbox.serial-queued"
   ]
 }

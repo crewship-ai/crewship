@@ -63,8 +63,8 @@ Live status board.
 
 | Endpoint | Used for |
 |---|---|
-| `GET /api/v1/runs?status=RUNNING&limit=20` | Currently-running runs |
-| `GET /api/v1/agents` | Agent inventory; classified into idle vs busy by `status` |
+| `GET /api/v1/runs?status=RUNNING&limit=20` | Up to 20 runs the journal lists as running, including routines waiting for input |
+| `GET /api/v1/agents` | Counts by agent status |
 | `GET /api/v1/approvals?status=pending` | Pending approvals across the workspace (OWNER/ADMIN only; empty for other roles, same as `me`) |
 | `GET /api/v1/runtime/capacity` | Container starts held by host admission control |
 
@@ -82,7 +82,10 @@ Running missions/runs: 2
   r_abc • agent=viktor  started=2026-05-19T14:00:11Z
   r_def • agent=petra   started=2026-05-19T13:58:42Z
 
-Agents: 4 idle, 2 busy
+Waiting routines: 1
+  r_ghi • routine=review  started=2026-05-19T13:56:30Z
+
+Agents: 4 idle, 2 busy, 1 error, 1 pending review
 
 Pending approvals: 1
   appr_xyz • Deploy frontend v2.3
@@ -91,6 +94,14 @@ Held for capacity: 1
   alpha  held 42s  reason=host_memory  host has 900 MiB available, 3072 MiB needed for one more agent container
   (these runs are queued, not hung — `crewship capacity` for the thresholds)
 ```
+
+The table groups routines by `pipeline_status`. When an older server omits this
+field, the routine appears under **Other routines** with `status=unknown`.
+Run counts cover the first page only. Structured output keeps the original
+`running_runs` list, including waiting routines with journal status `RUNNING`.
+
+Only agents with status `IDLE` count as idle. `RUNNING` and `BUSY` count as
+busy. Other states have separate counts.
 
 The **Held for capacity** block appears only when something is actually held.
 It is the one line on this screen that explains why the numbers above it are

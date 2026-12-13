@@ -204,6 +204,7 @@ func (v *datasetVerifier) inspect() {
 	v.crew = vfString(vfFind(crews, "slug", "engineering"), "id")
 	v.evidence("crews.engineering", e, v.crew)
 	v.chats()
+	v.mailbox()
 	v.inbox()
 	v.board()
 	v.operations()

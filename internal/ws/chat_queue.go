@@ -113,6 +113,11 @@ func (c *Client) queueIfBusy(ctx context.Context, channel string, payload sendMe
 			c.sendMessageQueued(channel, payload.ChatID, payload.ReceiptID, asQueued)
 			return true
 		}
+		var accepted *MessageAlreadyAccepted
+		if errors.As(err, &accepted) {
+			c.sendAlreadyAccepted(channel, payload.ChatID, payload.ReceiptID, accepted)
+			return true
+		}
 		c.hub.logger.Info("queue_if_busy refused", "session_id", payload.ChatID, "user_id", c.userID, "error", err)
 		refuse(queueRefusalText(err))
 		return true

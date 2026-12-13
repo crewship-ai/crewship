@@ -166,3 +166,64 @@ func TestArtifactCommentListKeepsNewestWhenOverCap(t *testing.T) {
 		t.Fatalf("first listed comment = %q, want old-001 (oldest of the newest 500)", first)
 	}
 }
+
+// Replies are loaded for all listed comments in one statement. Each comment
+// still gets exactly its own replies, oldest first, and a comment without a
+// reply lists an empty array.
+func TestArtifactCommentListGroupsRepliesPerComment(t *testing.T) {
+	h, page, owner, _, call := commentGrantFixture(t, "comment")
+	var ws string
+	if err := h.db.QueryRow(`SELECT workspace_id FROM pages WHERE id=?`, page).Scan(&ws); err != nil {
+		t.Fatal(err)
+	}
+	for i, id := range []string{"c-a", "c-b", "c-c"} {
+		mustExec(t, h.db, `INSERT INTO artifact_project_comments(id,workspace_id,page_id,version,path,selector,quote,text,author,created_at) VALUES(?,?,?,2,'index.html','#hero','Private two','note',?,?)`,
+			id, ws, page, owner, fmt.Sprintf("2026-01-01T00:00:0%dZ", i))
+	}
+	// Inserted out of order across comments; ids sort against created_at.
+	for _, r := range [][3]string{
+		{"r-9", "c-c", "2026-01-02T00:00:02Z"},
+		{"r-1", "c-a", "2026-01-02T00:00:03Z"},
+		{"r-5", "c-a", "2026-01-02T00:00:01Z"},
+		{"r-3", "c-c", "2026-01-02T00:00:01Z"},
+	} {
+		mustExec(t, h.db, `INSERT INTO artifact_project_comment_replies(id,comment_id,version,text,author,created_at) VALUES(?,?,2,?,'agent',?)`, r[0], r[1], r[0], r[2])
+	}
+	got := call(owner, "GET", "three-screens/artifact/comments?version=2", "")
+	if got.Code != 200 {
+		t.Fatalf("list %d %s", got.Code, got.Body)
+	}
+	var listing struct {
+		Comments []struct {
+			ID      string `json:"id"`
+			Replies []struct {
+				Text string `json:"text"`
+			} `json:"replies"`
+		} `json:"comments"`
+	}
+	if err := json.Unmarshal(got.Body.Bytes(), &listing); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"c-a": "r-5,r-1", "c-b": "", "c-c": "r-3,r-9"}
+	seen := 0
+	for _, c := range listing.Comments {
+		w, ok := want[c.ID]
+		if !ok {
+			continue
+		}
+		seen++
+		if c.Replies == nil {
+			t.Fatalf("%s: replies is null, want an array", c.ID)
+		}
+		texts := make([]string, 0, len(c.Replies))
+		for _, r := range c.Replies {
+			texts = append(texts, r.Text)
+		}
+		if g := strings.Join(texts, ","); g != w {
+			t.Errorf("%s replies = %q, want %q", c.ID, g, w)
+		}
+	}
+	if seen != 3 {
+		t.Fatalf("listed %d of the 3 comments: %s", seen, got.Body)
+	}
+}

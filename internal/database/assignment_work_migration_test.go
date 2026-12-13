@@ -12,7 +12,7 @@ func TestAssignmentWorkMigrationAdoptsOnlyUnexecutedDomains(t *testing.T) {
 	db := migrationBoundaryDB(t)
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := MigrateSkipping(ctx, db, logger, "assignment_work_admission"); err != nil {
+	if err := MigrateBefore(ctx, db, logger, "assignment_work_admission"); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{
@@ -80,7 +80,7 @@ func TestAssignmentWorkMigrationRefusesAmbiguousExecution(t *testing.T) {
 	db := migrationBoundaryDB(t)
 	ctx := context.Background()
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	if err := MigrateSkipping(ctx, db, logger, "assignment_work_admission"); err != nil {
+	if err := MigrateBefore(ctx, db, logger, "assignment_work_admission"); err != nil {
 		t.Fatal(err)
 	}
 	for _, q := range []string{

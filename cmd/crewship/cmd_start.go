@@ -564,6 +564,13 @@ var startCmd = &cobra.Command{
 		// is there (its run ends the wait, so a finished one never returns).
 		if deps.DB != nil {
 			bridge.SetChatQueue(chatqueue.NewStore(deps.DB), srv.WSHub())
+			// A webhook, schedule or other ledger run can hold an agent
+			// without its run lock: chat sends check the ledger before they
+			// save, wait in the mailbox when it is full, and are woken when
+			// a ledger attempt ends. Background claims yield to them.
+			bridge.SetChatLedger(work.NewStore(deps.DB))
+			work.SetAgentWaker(bridge.LedgerWaker())
+			work.SetChatDemand(bridge)
 			bridge.SetAttachmentLookup(chatqueue.NewAttachmentLookup(deps.DB).WithBlobRoot(cfg.Storage.BasePath))
 			if deps.Storage != nil && deps.Container != nil {
 				staged := &stagedupload.Deliverer{Storage: deps.Storage, Container: deps.Container, Logger: logger}
@@ -1580,7 +1587,10 @@ var startCmd = &cobra.Command{
 			usermodel.StartFeedbackPreferenceWorker(deps.DB, logger, peerStop, &peerWg)
 			consolidate.StartPeerCardSyncWorker(
 				deps.DB, logger,
-				consolidate.PeerCardWorkerConfig{BasePath: cfg.Storage.BasePath},
+				consolidate.PeerCardWorkerConfig{
+					BasePath: cfg.Storage.BasePath,
+					BlobRoot: memoryVersionsBlobRoot(cfg.Storage.MemoryRoot),
+				},
 				peerStop, &peerWg,
 			)
 			defer func() {
@@ -1623,6 +1633,7 @@ var startCmd = &cobra.Command{
 				consolidate.UserModelWorkerConfig{
 					BasePath:  cfg.Storage.BasePath,
 					Extractor: userModelExtractor,
+					BlobRoot:  memoryVersionsBlobRoot(cfg.Storage.MemoryRoot),
 				},
 				userModelStop, &userModelWg,
 			)
@@ -2044,4 +2055,14 @@ func relativeDatabaseURL(databaseURL string) bool {
 		return false
 	}
 	return !filepath.IsAbs(path)
+}
+
+// memoryVersionsBlobRoot is {memoryRoot}/versions, the blob store the memory
+// mutation ledger and memory_versions share, or "" when no memory root is
+// configured (the sweeps then write without a ledger).
+func memoryVersionsBlobRoot(memoryRoot string) string {
+	if memoryRoot == "" {
+		return ""
+	}
+	return filepath.Join(memoryRoot, "versions")
 }

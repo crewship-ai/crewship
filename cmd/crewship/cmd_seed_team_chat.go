@@ -615,16 +615,7 @@ func seedTeamChatRoster(ctx context.Context, caller *cli.Client, base string, re
 
 // Accounts are global, while each demo workspace needs independent owned users.
 func teamSeedPeople(workspace string) []seeddata.TeamChatPerson {
-	sum := sha256.Sum256([]byte(workspace))
-	suffix := hex.EncodeToString(sum[:4])
-	people := append([]seeddata.TeamChatPerson(nil), seeddata.TeamChatPeople...)
-	for i := range people {
-		local, domain, ok := strings.Cut(people[i].Email, "@")
-		if ok {
-			people[i].Email = local + "+" + suffix + "@" + domain
-		}
-	}
-	return people
+	return seeddata.TeamChatPeopleIn(workspace)
 }
 
 // Fail closed before the first provision: old servers ignore unknown JSON fields.

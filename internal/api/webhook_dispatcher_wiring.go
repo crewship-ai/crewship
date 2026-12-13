@@ -64,9 +64,10 @@ var ErrNoWebhookRoute = errors.New("api: the agent-webhook route is not register
 //     permissions nobody rechecked. If this cannot be built, the server should
 //     not start a dispatcher at all.
 //   - the limits are SERIAL, for every adapter. The parallel profile is not
-//     verified — T06 and T07 have not been run against a real Claude runtime —
-//     and a dispatcher that quietly allowed two concurrent runs would be
-//     enabling that profile by omission.
+//     verified — T06 and T07 have not been run against the 1.0 candidate
+//     adapter (CODEX_CLI) — and a dispatcher that quietly allowed two
+//     concurrent runs would be enabling that profile by omission. The server
+//     total comes from orchestrator.max_concurrent_runs (work.ConfigureServerTotal).
 //   - the executable KINDS are declared, and as (source, domain) pairs rather
 //     than as a source. `webhook` is not a work type: an agent webhook accepts
 //     {webhook, agent_run} and a routine webhook accepts {webhook,

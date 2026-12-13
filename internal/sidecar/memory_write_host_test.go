@@ -294,6 +294,34 @@ func TestHandleMemoryWrite_RequireGuaranteedRefusesRatherThanDowngrades(t *testi
 	}
 }
 
+// TestHandleMemoryWrite_RuntimeRequirementRefusesTheLegacyFallback pins the
+// deployment-level half of the same rule (study §6.4): when the runtime
+// requires the guaranteed profile, an unreachable host is a 503
+// memory_profile_unmet even for a caller that did not ask for the guarantee,
+// and nothing is written on this side of the bind mount. The legacy fallback
+// is allowed only when the guaranteed profile is not required
+// (TestHandleMemoryWrite_DeclaresTheFallbackWhenTheHostIsUnreachable).
+func TestHandleMemoryWrite_RuntimeRequirementRefusesTheLegacyFallback(t *testing.T) {
+	t.Setenv("CREWSHIP_MEMORY_REQUIRE_GUARANTEED", "1")
+	stub := newHostStub(t)
+	stub.srv.Close()
+	s, base := newHostWriteServer(t, stub.srv.URL)
+
+	rr := postWrite(t, s, MemoryWriteRequest{
+		File: "AGENT.md", Content: "one\n", Mode: "append",
+		OperationID: "op-1", RunID: "run-1", Generation: 3,
+	})
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503: %s", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), "memory_profile_unmet") {
+		t.Errorf("refusal does not carry the profile code: %s", rr.Body.String())
+	}
+	if _, err := os.Stat(filepath.Join(base, "AGENT.md")); !os.IsNotExist(err) {
+		t.Errorf("a required guaranteed profile must not fall through to the legacy write")
+	}
+}
+
 // TestHandleMemoryWrite_RelaysAHostRefusalInsteadOfRetryingLocally is the case
 // a naive fallback gets wrong. A 409 from the host is the CAS working; serving
 // the same write locally under the legacy profile would perform exactly the

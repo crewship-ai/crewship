@@ -3,6 +3,7 @@ package memory
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -45,9 +46,31 @@ type ToolCall struct {
 // allows the model to recover (retry, adjust args) without crashing
 // the run — matches Anthropic + OpenAI tool_result conventions.
 type ToolResult struct {
-	Content  string         `json:"content"`
-	IsError  bool           `json:"is_error,omitempty"`
-	Metadata map[string]any `json:"metadata,omitempty"`
+	// WriteRejection is internal telemetry, separate from model-facing metadata.
+	WriteRejection *WriteRejection `json:"-"`
+	Content        string          `json:"content"`
+	IsError        bool            `json:"is_error,omitempty"`
+	Metadata       map[string]any  `json:"metadata,omitempty"`
+}
+
+// WriteRejection carries only the policy decision and counters. OperationID
+// comes from the caller and must be hashed before journaling.
+type WriteRejection struct {
+	Tier, Reason, OperationID string
+	Attempted, Limit, Current int
+}
+
+// Fields is the allowlist shared by the host journal and local MCP warnings.
+// Keys, hit details, model-facing metadata and caller-supplied IDs stay out.
+func (w WriteRejection) Fields() map[string]any {
+	p := map[string]any{"tier": w.Tier, "reason": w.Reason,
+		"operation_sha256": fmt.Sprintf("%x", sha256.Sum256([]byte(w.OperationID)))}
+	if w.Reason == "cap" {
+		p["bytes_attempted"] = w.Attempted
+		p["bytes_limit"] = w.Limit
+		p["current_size"] = w.Current
+	}
+	return p
 }
 
 // ToolSchema is the per-tool registration record adapters use to wire
@@ -859,12 +882,14 @@ func (d *Dispatcher) handleWrite(ctx context.Context, raw json.RawMessage) (Tool
 		}, nil
 	}
 	if mres.Rejection != nil {
+		refusal := &WriteRejection{Tier: a.Tier, Reason: mres.Rejection.Kind, OperationID: mreq.OperationID}
 		if scanRejected {
-			return ToolResult{IsError: true, Content: scanMessage, Metadata: scanMeta}, nil
+			return ToolResult{IsError: true, WriteRejection: refusal, Content: scanMessage, Metadata: scanMeta}, nil
 		}
 		if mres.Rejection.Kind == "cap" {
 			existing := len(mres.Base)
 			projected, _ := mres.Rejection.Detail["bytes_attempted"].(int)
+			refusal.Attempted, refusal.Limit, refusal.Current = projected, cap, existing
 			// PR #6: instead of a bare rejection, hand the agent everything
 			// it needs to fix this within the SAME turn — the current file
 			// body (current_entries) plus a usage string — and tell it to
@@ -872,7 +897,8 @@ func (d *Dispatcher) handleWrite(ctx context.Context, raw json.RawMessage) (Tool
 			// abandoning the write. The store does not consolidate for the
 			// agent; it just surfaces the material so the agent can.
 			return ToolResult{
-				IsError: true,
+				WriteRejection: refusal,
+				IsError:        true,
 				Content: fmt.Sprintf(
 					"memory.write: cap exceeded for tier=%s. Final would be %d bytes; cap is %d (%s). "+
 						"Consolidate the current entries shown in metadata.current_entries — merge "+
@@ -890,8 +916,9 @@ func (d *Dispatcher) handleWrite(ctx context.Context, raw json.RawMessage) (Tool
 			}, nil
 		}
 		return ToolResult{
-			IsError: true,
-			Content: fmt.Sprintf("memory.write: rejected by %s policy: %s", mres.Rejection.Kind, mres.Rejection.Message),
+			WriteRejection: refusal,
+			IsError:        true,
+			Content:        fmt.Sprintf("memory.write: rejected by %s policy: %s", mres.Rejection.Kind, mres.Rejection.Message),
 			Metadata: map[string]any{
 				"tier":             a.Tier,
 				"rejection_kind":   mres.Rejection.Kind,

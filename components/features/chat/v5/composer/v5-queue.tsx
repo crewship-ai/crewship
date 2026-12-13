@@ -1,8 +1,8 @@
 "use client"
 
-import { useContext } from "react"
+import { useContext, useId } from "react"
 import { Clock, Pause, Pencil, Send, X } from "lucide-react"
-import { V5RunHeldContext } from "./run-held"
+import { V5RunHeldContext, type V5RunHeld } from "./run-held"
 import type { ChatQueueItem, ChatQueueState } from "@/lib/chat-v5-api"
 import { cn } from "@/lib/utils"
 
@@ -18,6 +18,24 @@ export interface V5QueueProps {
   onEdit?: (item: ChatQueueItem) => void
 }
 
+const receivedTime = new Intl.DateTimeFormat("en-GB", {
+  day: "numeric", month: "short", hour: "2-digit", minute: "2-digit", second: "2-digit", timeZoneName: "short",
+})
+
+function pauseHint(item: ChatQueueItem, mine: boolean): string {
+  if (!mine) return "Only the author can resume or remove this message."
+  switch (item.notRunReason) {
+    case "author_busy":
+      return "Your previous message was still running. Once it finishes, choose Send now."
+    case "authority_required":
+      return "Choose Send now to confirm your access again."
+    case "authority_revoked":
+      return "Access to the chat or agent was denied. Restore access before choosing Send now."
+    default:
+      return "Choose Send now to resume this message or Remove to discard it."
+  }
+}
+
 function firstLine(text: string): string {
   const line = text.trim().split("\n")[0] ?? ""
   return line.length > 140 ? `${line.slice(0, 139)}…` : line
@@ -29,28 +47,52 @@ function stateLabel(item: ChatQueueItem): string {
   return "Queued"
 }
 
+/** The server's `held_reason` for a missing model credential. */
+export const HELD_MODEL_CREDENTIAL = "model_credential_missing"
+
+/**
+ * The queue's one-line status. A `queued` item starts on its own, so only a
+ * paused queue asks for "Send now". A Stop, a failed run, or a server restart
+ * while the chat waited for its own reply pauses the queue (the server then
+ * sends `paused`); only a queue that waited for the agent to finish elsewhere
+ * stays `queued` across a restart, so the default text promises nothing about
+ * restarts.
+ * The server's `held_reason` wins over the run preflight; an unknown reason
+ * reads as a generic wait for the agent.
+ */
+export function queueStatusText(state: Pick<ChatQueueState, "paused" | "heldReason">, held: V5RunHeld, agentName?: string): string {
+  const who = agentName?.trim() || "the agent"
+  if (state.paused) return "Paused: these wait until you send one now."
+  if (state.heldReason === HELD_MODEL_CREDENTIAL) {
+    return "Waiting for a model credential: these start on their own once one is added, in this order."
+  }
+  if (state.heldReason) return `Waiting for ${who}: these start on their own once ${who} can run, in this order.`
+  if (held) return `Runs once ${who} can run, in this order.`
+  return `Runs after ${who} finishes, in this order. They start on their own.`
+}
+
 /**
  * Messages sent while the agent was answering (B4), above the composer in run
  * order. Each runs after the current reply. After a Stop or a failed run they
- * wait (paused) until their author sends one now or removes it.
+ * wait (paused) until their author sends one now or removes it. When the
+ * server holds them (`held_reason`) the status line says what they wait for.
  */
 export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onSendNow, onEdit }: V5QueueProps) {
   const held = useContext(V5RunHeldContext)
+  const statusId = useId()
   if (state.items.length === 0) return null
-  const who = agentName?.trim() || "the agent"
   return (
-    <section aria-label="Queued messages" data-testid="v5-queue" className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2">
-      <p className="text-label text-muted-foreground">
-        {state.paused
-          ? "Waiting for you: these run after you send one now."
-          : held ? `Runs once ${who} can run, in this order.` : `Runs after ${who} finishes, in this order.`}
+    <section aria-label="Queued messages" aria-describedby={statusId} data-testid="v5-queue" data-held-reason={state.paused ? undefined : state.heldReason}
+      className="flex flex-col gap-1 rounded-lg border bg-muted/40 px-3 py-2">
+      <p id={statusId} role="status" className="text-label text-muted-foreground">
+        {queueStatusText(state, held, agentName)}
       </p>
       <ul className="flex flex-col gap-1">
         {state.items.map((item) => {
           const mine = !!userId && item.userId === userId
           const canAct = mine && item.state !== "starting"
           return (
-            <li key={item.id} data-testid="v5-queue-item" data-state={item.state} className="flex min-w-0 items-center gap-2 text-body">
+            <li key={item.id} data-testid="v5-queue-item" data-state={item.state} className="flex min-w-0 flex-wrap items-center gap-2 text-body">
               {item.state === "paused"
                 ? <Pause className="size-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
                 : <Clock className={cn("size-3.5 shrink-0 text-muted-foreground", item.state === "starting" && "motion-safe:animate-pulse")} aria-hidden="true" />}
@@ -74,10 +116,21 @@ export function V5Queue({ state, userId, agentName, editingItemId, onRemove, onS
                   <X className="size-3" aria-hidden="true" />Remove
                 </button>
               )}
+              {item.createdAt && item.createdAt.getTime() > 0 && (
+                <time dateTime={item.createdAt.toISOString()} className="basis-full text-label tabular-nums text-muted-foreground">
+                  Received {receivedTime.format(item.createdAt)}
+                </time>
+              )}
+              {item.state === "paused" && (
+                <span className="basis-full text-label text-muted-foreground">
+                  {pauseHint(item, mine)}
+                </span>
+              )}
             </li>
           )
         })}
       </ul>
+      <p className="text-label text-muted-foreground">Queue order applies to this chat only.</p>
     </section>
   )
 }

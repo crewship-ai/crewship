@@ -192,11 +192,8 @@ func artifactAwaitEcho(ws *cli.WSClient, submission string) error {
 		}
 		switch event.Type {
 		case wsproto.AgentBusyEventType:
-			notice := sanitizeTerminal(event.Content)
-			if notice == "" {
-				notice = "the agent is busy with another run"
-			}
-			return agentBusyError(notice)
+			_, _, err := busyRefusal(sanitizeTerminal(event.Content), isServerCapacity(event.Metadata))
+			return err
 		case "error":
 			return fmt.Errorf("task message refused: %s", sanitizeTerminal(event.Content))
 		case "user_message":

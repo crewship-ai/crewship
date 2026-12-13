@@ -2,6 +2,7 @@ package restrictedworkflow
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"strconv"
@@ -28,6 +29,26 @@ func proofText(ctx context.Context, store access.Store, j job, agent string, pro
 }
 
 func (s *Service) readGraphOutputs(ctx context.Context, j job) (map[string]string, error) {
+	store := access.Store{DB: s.db}
+	return s.graphOutputs(j, func(agent string, proof restricteddispatch.RunProof) (string, error) {
+		return proofText(ctx, store, j, agent, proof)
+	})
+}
+
+// readGraphOutputsIn re-checks every leaf inside tx. A caller holding the
+// writer must not wait for a second pool connection.
+func (s *Service) readGraphOutputsIn(ctx context.Context, tx *sql.Tx, j job) (map[string]string, error) {
+	store := access.Store{DB: s.db}
+	return s.graphOutputs(j, func(agent string, proof restricteddispatch.RunProof) (string, error) {
+		entries, err := proof.ReadWorkflowIn(ctx, tx, store, j.Principal, j.Workspace, agent, j.Chat, j.ID)
+		if err != nil || len(entries) != 1 || len(entries[0].Content) > 32768 {
+			return "", ErrDenied
+		}
+		return entries[0].Content, nil
+	})
+}
+
+func (s *Service) graphOutputs(j job, leaf func(string, restricteddispatch.RunProof) (string, error)) (map[string]string, error) {
 	g, err := decodeGraph(j)
 	if err != nil {
 		return nil, err
@@ -37,7 +58,6 @@ func (s *Service) readGraphOutputs(ctx context.Context, j job) (map[string]strin
 		return nil, ErrDenied
 	}
 	used := 0
-	store := access.Store{DB: s.db}
 	var read func(*graphRecipe, string) (map[string]string, error)
 	read = func(r *graphRecipe, path string) (map[string]string, error) {
 		outputs := map[string]string{}
@@ -64,7 +84,7 @@ func (s *Service) readGraphOutputs(ctx context.Context, j job) (map[string]strin
 			if err != nil {
 				return nil, ErrDenied
 			}
-			outputs[node.ID], err = proofText(ctx, store, j, node.Agent, proof)
+			outputs[node.ID], err = leaf(node.Agent, proof)
 			if err != nil {
 				return nil, err
 			}

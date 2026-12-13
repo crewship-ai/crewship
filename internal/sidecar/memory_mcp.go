@@ -377,6 +377,9 @@ func (s *Server) respondMemoryMCPToolsCall(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	if refusal := toolRes.WriteRejection; refusal != nil {
+		s.logger.WarnContext(r.Context(), "memory.write_rejected", "agent_id", ac.AgentID, "decision", refusal.Fields())
+	}
 	// Dispatcher's IsError-on-ToolResult maps to MCP tools/call result.isError.
 	// MCP clients (Claude/Codex/Gemini/OpenCode/Droid) surface isError back
 	// to the model as a recoverable signal — same semantics as Anthropic's

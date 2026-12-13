@@ -46,6 +46,32 @@ describe("useChatQueue", () => {
     expect(hook.result.current.surface.enqueue("next question")).toBe(true)
   })
 
+  it("reuses one client_message_id for a queued message until its ack arrives", () => {
+    let open = false
+    const sent: Array<{ payload?: unknown }> = []
+    const sendRef = { current: (msg: { type: string; payload?: unknown }) => { sent.push(msg); return open } }
+    const hook = renderHook(() => useChatQueue("c1", sendRef))
+    const idOf = (i: number) => (JSON.parse(sent[i].payload as string) as { client_message_id?: string; receipt_id?: string })
+    expect(hook.result.current.surface.enqueue("next question")).toBe(false)
+    open = true
+    expect(hook.result.current.surface.enqueue("next question")).toBe(true)
+    // A reconnect before the ack: the same message goes again under the same id.
+    expect(hook.result.current.surface.enqueue("next question")).toBe(true)
+    const id = idOf(0).client_message_id
+    expect(id).toMatch(/^[0-9a-f-]{36}$/)
+    expect(idOf(1).client_message_id).toBe(id)
+    expect(idOf(2).client_message_id).toBe(id)
+    expect(idOf(2).receipt_id).toBe(id)
+    // Another text is another message.
+    hook.result.current.surface.enqueue("other")
+    expect(idOf(3).client_message_id).not.toBe(id)
+    // Once confirmed, the same text again is a new message.
+    const otherId = idOf(3).client_message_id
+    act(() => { hook.result.current.handleFrame({ type: "message_queued", payload: { session_id: "c1", item_id: "cq_1", position: 1, receipt_id: otherId } }, "c1") })
+    hook.result.current.surface.enqueue("other")
+    expect(idOf(sent.length - 1).client_message_id).not.toBe(otherId)
+  })
+
   it("keeps the queue the server announces for this session only", () => {
     const { hook } = setup()
     act(() => {

@@ -242,7 +242,9 @@ type Store struct {
 	logger   *slog.Logger
 	mu       sync.Mutex
 	files    map[string]*os.File
-	db       *sql.DB
+	// A failed sync keeps the original descriptor for retry, never for a new append.
+	pendingClose map[string]bool
+	db           *sql.DB
 
 	// indexes caches each transcript's revision and supersede rows
 	// (transcript_index.go), extended by the bytes appended since.
@@ -267,6 +269,9 @@ func WithDB(db *sql.DB) Option {
 // NewStore creates a conversation Store that writes session files under
 // basePath. Pass WithDB to also enable the searchable DB mirror.
 func NewStore(basePath string, logger *slog.Logger, opts ...Option) *Store {
+	if logger == nil {
+		logger = slog.Default()
+	}
 	s := &Store{
 		basePath: basePath,
 		logger:   logger,
@@ -348,6 +353,12 @@ func (s *Store) SyncSession(ctx context.Context, sessionID string) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	f := s.files[sessionID]
+	if s.pendingClose[sessionID] {
+		if err := s.syncAndCloseSession(sessionID); err != nil {
+			return err
+		}
+		f = nil
+	}
 	if f == nil {
 		// Restore closes cached descriptors. A different chat's existing transcript
 		// still needs its durability barrier; never create missing history here.
@@ -360,7 +371,12 @@ func (s *Store) SyncSession(ctx context.Context, sessionID string) error {
 		if err != nil {
 			return fmt.Errorf("open existing conversation session: %w", err)
 		}
-		defer f.Close()
+		defer func() {
+			// A failed sync transfers ownership to the retry barrier.
+			if s.files[sessionID] != f {
+				_ = f.Close()
+			}
+		}()
 	}
 	info, err := f.Stat()
 	if err != nil {
@@ -369,10 +385,7 @@ func (s *Store) SyncSession(ctx context.Context, sessionID string) error {
 	if !info.Mode().IsRegular() || info.Size() == 0 {
 		return fmt.Errorf("conversation session has no appended message")
 	}
-	if err := f.Sync(); err != nil {
-		return fmt.Errorf("sync conversation session: %w", err)
-	}
-	return nil
+	return s.syncSessionFile(sessionID, f)
 }
 
 // appendJSONL serializes file handles only. Never hold this mutex while
@@ -385,6 +398,11 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 
+	if s.pendingClose[sessionID] {
+		if err := s.syncAndCloseSession(sessionID); err != nil {
+			return err
+		}
+	}
 	f, ok := s.files[sessionID]
 	if !ok {
 		// The configured store base is trusted. Keep every transcript path below
@@ -400,18 +418,46 @@ func (s *Store) appendJSONL(sessionID string, data []byte) error {
 		if err := root.MkdirAll("conversations", 0750); err != nil {
 			return fmt.Errorf("create conversation dir: %w", err)
 		}
-		f, err = root.OpenFile("conversations/"+sessionID+".jsonl", os.O_APPEND|os.O_CREATE|os.O_WRONLY, 0640)
+		f, err = root.OpenFile("conversations/"+sessionID+".jsonl", os.O_APPEND|os.O_CREATE|os.O_RDWR, 0640)
 		if err != nil {
 			return fmt.Errorf("open conversation file: %w", err)
 		}
 		s.files[sessionID] = f
 	}
 
-	if _, err := f.Write(data); err != nil {
-		return fmt.Errorf("write message: %w", err)
+	// A short earlier write may have left even a valid JSON object without
+	// its line terminator. Appending here would silently join two records.
+	if _, err := completeJSONLSize(f); err != nil {
+		return errors.Join(err, s.syncAndCloseSession(sessionID))
 	}
-
+	if _, err := f.Write(data); err != nil {
+		return errors.Join(fmt.Errorf("write message: %w", err), s.syncAndCloseSession(sessionID))
+	}
 	return nil
+}
+
+// completeJSONLSize returns the length of a newline-terminated snapshot.
+// An empty regular file has no records and is safe to append to.
+func completeJSONLSize(f *os.File) (int64, error) {
+	info, err := f.Stat()
+	if err != nil {
+		return 0, err
+	}
+	if !info.Mode().IsRegular() {
+		return 0, errors.New("conversation transcript is not a regular file")
+	}
+	n := info.Size()
+	if n == 0 {
+		return 0, nil
+	}
+	var tail [1]byte
+	if _, err := f.ReadAt(tail[:], n-1); err != nil {
+		return 0, err
+	}
+	if tail[0] != '\n' {
+		return 0, errors.New("conversation transcript ends with an incomplete JSONL record")
+	}
+	return n, nil
 }
 
 // appendMirror inserts the searchable row. Triggers (migration v111) keep
@@ -473,17 +519,31 @@ func (s *Store) Search(ctx context.Context, agentID, query string, limit int) ([
 // instructions: those reach the strict task run and the people who may read the
 // transcript, and no prompt, memory or other reader built on this store.
 func (s *Store) Read(ctx context.Context, sessionID string, offset, limit int) ([]Message, error) {
-	return s.read(ctx, sessionID, offset, limit, false)
+	return s.read(ctx, sessionID, offset, limit, historyRead)
 }
 
 // ReadTranscript returns a session's whole transcript, native Craft
 // instructions included. Only a caller that has already applied the chat
 // audience and shows the result to that person may use it.
 func (s *Store) ReadTranscript(ctx context.Context, sessionID string) ([]Message, error) {
-	return s.read(ctx, sessionID, 0, 0, true)
+	return s.read(ctx, sessionID, 0, 0, transcriptRead)
 }
 
-func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, instructions bool) ([]Message, error) {
+// ReadTranscriptForRecovery requires a complete JSONL snapshot before a caller
+// can confirm a saved message or treat its absence as grounds for replay.
+func (s *Store) ReadTranscriptForRecovery(ctx context.Context, sessionID string) ([]Message, error) {
+	return s.read(ctx, sessionID, 0, 0, recoveryRead)
+}
+
+type readMode uint8
+
+const (
+	historyRead readMode = iota
+	transcriptRead
+	recoveryRead
+)
+
+func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, mode readMode) ([]Message, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, err
 	}
@@ -501,7 +561,15 @@ func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, i
 	defer f.Close()
 
 	var messages []Message
-	scanner := newMessageScanner(f)
+	var source io.Reader = f
+	if mode == recoveryRead {
+		n, err := completeJSONLSize(f)
+		if err != nil {
+			return nil, err
+		}
+		source = io.NewSectionReader(f, 0, n)
+	}
+	scanner := newMessageScanner(source)
 
 	eligible := 0
 	for scanner.Scan() {
@@ -511,7 +579,13 @@ func (s *Store) read(ctx context.Context, sessionID string, offset, limit int, i
 		}
 
 		var msg Message
-		if err := json.Unmarshal(line, &msg); err != nil || (msg.NativeCraftInstruction && !instructions) || msg.Record != "" {
+		if err := json.Unmarshal(line, &msg); err != nil {
+			if mode == recoveryRead {
+				return nil, fmt.Errorf("invalid conversation record: %w", err)
+			}
+			continue
+		}
+		if (msg.NativeCraftInstruction && mode == historyRead) || msg.Record != "" {
 			continue
 		}
 		if _, replaced := superseded[msg.ID]; replaced {
@@ -614,8 +688,16 @@ func (s *Store) ReadTail(ctx context.Context, sessionID string, maxMessages int)
 func (s *Store) Flush() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	for _, f := range s.files {
-		_ = f.Sync()
+	for id, f := range s.files {
+		var err error
+		if s.pendingClose[id] {
+			err = s.syncAndCloseSession(id)
+		} else {
+			err = s.syncSessionFile(id, f)
+		}
+		if err != nil {
+			s.logger.Error("cannot sync conversation transcript", "session_id", id, "error", err)
+		}
 	}
 }
 
@@ -628,10 +710,36 @@ func (s *Store) Close() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for key, f := range s.files {
-		_ = f.Sync()
-		_ = f.Close()
+		if err := errors.Join(f.Sync(), f.Close()); err != nil {
+			s.logger.Error("cannot sync and close conversation transcript", "session_id", key, "error", err)
+		}
 		delete(s.files, key)
+		delete(s.pendingClose, key)
 	}
+}
+
+// syncSessionFile runs under mu. If sync fails, a later barrier can
+// retry on the same inode, even if the pathname subsequently changes.
+func (s *Store) syncSessionFile(id string, f *os.File) error {
+	if err := f.Sync(); err != nil {
+		if s.pendingClose == nil {
+			s.pendingClose = make(map[string]bool)
+		}
+		s.pendingClose[id] = true
+		s.files[id] = f
+		return fmt.Errorf("sync conversation transcript: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) syncAndCloseSession(id string) error {
+	f := s.files[id]
+	if err := s.syncSessionFile(id, f); err != nil {
+		return err
+	}
+	delete(s.pendingClose, id)
+	delete(s.files, id)
+	return f.Close()
 }
 
 func validateID(s string) error {
@@ -662,19 +770,13 @@ func (s *Store) LockTranscripts(ctx context.Context) (func(), error) {
 		s.mu.Unlock()
 		return nil, err
 	}
-	var first error
-	for id, f := range s.files {
-		if err := f.Sync(); err != nil && first == nil {
-			first = err
-		}
-		if err := f.Close(); err != nil && first == nil {
-			first = err
-		}
-		delete(s.files, id)
+	var closeErr error
+	for id := range s.files {
+		closeErr = errors.Join(closeErr, s.syncAndCloseSession(id))
 	}
-	if first != nil {
+	if closeErr != nil {
 		s.mu.Unlock()
-		return nil, first
+		return nil, closeErr
 	}
 	return s.mu.Unlock, nil
 }

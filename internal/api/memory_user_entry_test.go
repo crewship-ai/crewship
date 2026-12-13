@@ -278,3 +278,30 @@ func TestMemoryEntry_CrewScopeNeedsCrewMembership(t *testing.T) {
 		}
 	}
 }
+
+// Each entry a person adds is its own recorded revision of the file, even
+// when the entries come back to back: the audit watcher coalesces a burst of
+// writes into one version, so the route records the version itself. A retry
+// of the same operation records nothing more.
+func TestMemoryEntry_EachEntryIsARecordedRevision(t *testing.T) {
+	f := newMemMutFixture(t)
+	srv := f.serveEntries(memEntryCaller{userID: "test-user-id", role: "OWNER"}, memMutWS)
+	texts := []string{"First fact.", "Second fact.", "Third fact."}
+	for i, text := range texts {
+		if status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": fmt.Sprintf("rev-%d", i), "text": text}); status != http.StatusCreated {
+			t.Fatalf("entry %d: %d %v", i, status, out)
+		}
+	}
+	if status, out := postEntry(t, srv, memMutAgent, map[string]any{"operation_id": "rev-0", "text": texts[0]}); status != http.StatusCreated || out["idempotent"] != true {
+		t.Fatalf("retry: %d %v", status, out)
+	}
+	path := "agent:" + memMutSlug + "/AGENT.md"
+	var versions, writers int
+	if err := f.db.QueryRow(`SELECT COUNT(*), COUNT(DISTINCT sha256) FROM memory_versions WHERE workspace_id = ? AND path = ? AND written_by = 'test-user-id'`,
+		memMutWS, path).Scan(&versions, &writers); err != nil {
+		t.Fatal(err)
+	}
+	if versions != len(texts) || writers != len(texts) {
+		t.Fatalf("recorded versions = %d (%d distinct), want %d", versions, writers, len(texts))
+	}
+}
