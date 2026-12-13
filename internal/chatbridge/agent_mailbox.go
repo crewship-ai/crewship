@@ -206,8 +206,9 @@ func (b *Bridge) claimMailboxItem(agentID string, skip map[string]bool) (chatque
 		// settled its queue here, or one about to take the agent. Passing
 		// it over would let a younger chat overtake its older message, so
 		// the wake stops; the turn wakes the mailbox again once it frees
-		// the slot (HandleChatMessage).
-		if b.runInFlight(chatID) {
+		// the slot (HandleChatMessage), a claim of the chat's queue that
+		// claimed nothing drains the chat, which wakes the mailbox.
+		if b.runInFlightOrDrainOwed(chatID) {
 			break
 		}
 		// A chat the work ledger cannot admit now (a webhook, schedule or
@@ -216,7 +217,12 @@ func (b *Bridge) claimMailboxItem(agentID string, skip map[string]bool) (chatque
 		if !b.ledgerAdmitsChat(ctx, agentID, chatID) {
 			continue
 		}
-		item, ok, err := b.queue.ClaimNext(ctx, chatID)
+		// The slot is checked again with the claim (claimWhileIdle): a
+		// turn that took it since does not let an item start behind it.
+		item, ok, busy, err := b.claimWhileIdle(ctx, chatID)
+		if busy {
+			break
+		}
 		if err != nil {
 			b.logger.Warn("cannot claim a waiting chat message", "chat_id", chatID, "error", err)
 			continue

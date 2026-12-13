@@ -294,6 +294,15 @@ type Bridge struct {
 	// flag while another is still live.
 	activeRunsMu sync.Mutex
 	activeRuns   map[string]int
+	// queueClaims: chats whose run slot claimWhileIdle holds for a claim,
+	// not for a run. owedDrains: chats where a message was queued during
+	// such a claim; the claim drains again once it frees the slot, since
+	// no run ends there to drain it. Both guarded by activeRunsMu.
+	queueClaims map[string]bool
+	owedDrains  map[string]bool
+	// claimHook, when set (tests only), runs while claimWhileIdle still
+	// holds the chat's run slot, after its claim.
+	claimHook func(chatID string)
 
 	// agentRunLock is the cross-surface, per-AGENT exclusivity lock: at most
 	// one live RunAgent exec per agent, regardless of whether it was started
@@ -416,6 +425,8 @@ func New(
 		logger:         logger,
 		containerCache: make(map[string]string),
 		activeRuns:     make(map[string]int),
+		queueClaims:    make(map[string]bool),
+		owedDrains:     make(map[string]bool),
 		agentRunLock:   NewAgentRunLock(),
 		credentialWake: make(chan struct{}, 1),
 	}

@@ -357,7 +357,7 @@ func (b *Bridge) enqueueMessage(ctx context.Context, userID, chatID, agentID, co
 		b.settleSendWait(opt.SendReservation)
 	}
 	b.broadcastQueue(chatID)
-	if !b.runInFlight(chatID) {
+	if !b.runInFlightOrDrainOwed(chatID) {
 		// The run finished between the busy check and the insert, so no
 		// completion will drain this item.
 		go b.drainQueueFor(chatID, agentID)
@@ -495,10 +495,7 @@ func (b *Bridge) SendQueuedNow(ctx context.Context, chatID, itemID, userID strin
 		return false, asQueueActionError(err)
 	}
 	b.broadcastQueue(chatID)
-	if b.runInFlight(chatID) {
-		return false, nil
-	}
-	item, ok, err := b.queue.ClaimNext(ctx, chatID)
+	item, ok, _, err := b.claimWhileIdle(ctx, chatID)
 	if err != nil || !ok {
 		return false, err
 	}
@@ -584,7 +581,9 @@ func (b *Bridge) drainQueue(chatID string) {
 // its next item directly, and an item that then meets its agent busy joins
 // the mailbox.
 func (b *Bridge) drainQueueFor(chatID, agentID string) {
-	if b.queue == nil || b.runInFlight(chatID) {
+	// A held slot drains the chat when it is freed: a run at its end, a
+	// claim when it claimed nothing (runInFlightOrDrainOwed).
+	if b.queue == nil || b.runInFlightOrDrainOwed(chatID) {
 		return
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), ledgerWriteTimeout)
@@ -603,7 +602,7 @@ func (b *Bridge) drainQueueFor(chatID, agentID string) {
 		}
 		return
 	}
-	item, ok, err := b.queue.ClaimNext(ctx, chatID)
+	item, ok, _, err := b.claimWhileIdle(ctx, chatID)
 	if err != nil {
 		b.logger.Warn("cannot claim the next queued message", "chat_id", chatID, "error", err)
 		return
@@ -612,6 +611,87 @@ func (b *Bridge) drainQueueFor(chatID, agentID string) {
 		return
 	}
 	b.runQueuedItem(item)
+}
+
+// claimWhileIdle claims the chat's next queued item while it holds the
+// chat's run slot, and busy reports that a run of the chat holds it. A
+// check of the slot before the claim is not enough: a turn can take the
+// slot in between, save its own item (which lets ClaimNext pass the next
+// one) and fail. Its pause then misses the item claimed here, which is
+// starting and no longer queued, and that item would run behind the
+// failure. Holding the slot during the claim means a claim sees either no
+// turn of the chat or one that has settled its queue (a failed turn pauses
+// it before it frees the slot).
+//
+// A message queued while the claim holds the slot sees the chat busy and
+// leaves the drain to the run that holds it, but no run ends here: the
+// claim records it (runInFlightOrDrainOwed) and, when it claimed nothing,
+// drains the chat once it has freed the slot. The drain takes the route
+// the new message needs (the agent's mailbox when it waits there).
+func (b *Bridge) claimWhileIdle(ctx context.Context, chatID string) (item chatqueue.Item, ok, busy bool, err error) {
+	if !b.tryMarkQueueClaim(chatID) {
+		return chatqueue.Item{}, false, true, nil
+	}
+	item, ok, err = b.queue.ClaimNext(ctx, chatID)
+	if b.claimHook != nil {
+		b.claimHook(chatID)
+	}
+	if owed := b.endQueueClaim(chatID); owed && !ok {
+		go b.drainQueue(chatID)
+	}
+	return item, ok, false, err
+}
+
+// tryMarkQueueClaim takes the chat's run slot for a claim (tryMarkRunStart).
+func (b *Bridge) tryMarkQueueClaim(chatID string) bool {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	if b.activeRuns[chatID] > 0 {
+		return false
+	}
+	b.activeRuns[chatID]++
+	b.queueClaims[chatID] = true
+	return true
+}
+
+// endQueueClaim frees the slot a claim took and reports whether a message
+// was queued meanwhile.
+func (b *Bridge) endQueueClaim(chatID string) (owed bool) {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	owed = b.owedDrains[chatID]
+	delete(b.owedDrains, chatID)
+	delete(b.queueClaims, chatID)
+	if b.activeRuns[chatID] <= 1 {
+		delete(b.activeRuns, chatID)
+	} else {
+		b.activeRuns[chatID]--
+	}
+	return owed
+}
+
+// drainUnlessBusy drains the chat's queue after a change to it, unless the
+// chat's slot is held: a run drains it when it ends, a claim once it frees
+// the slot (runInFlightOrDrainOwed).
+func (b *Bridge) drainUnlessBusy(chatID string) {
+	if !b.runInFlightOrDrainOwed(chatID) {
+		go b.drainQueue(chatID)
+	}
+}
+
+// runInFlightOrDrainOwed is runInFlight for a message just queued: when
+// the slot is held by a claim rather than a run, the claim owes the chat a
+// drain and the caller leaves it to the claim.
+func (b *Bridge) runInFlightOrDrainOwed(chatID string) bool {
+	b.activeRunsMu.Lock()
+	defer b.activeRunsMu.Unlock()
+	if b.activeRuns[chatID] == 0 {
+		return false
+	}
+	if b.queueClaims[chatID] {
+		b.owedDrains[chatID] = true
+	}
+	return true
 }
 
 // runQueuedItem runs one claimed item as its author and settles the row
@@ -733,8 +813,8 @@ func (b *Bridge) runClaimedItem(item chatqueue.Item) (waitsFor string, retryLate
 	if next == chatqueue.StatePaused {
 		_, _ = b.queue.PauseChat(ctx, item.ChatID)
 		b.logger.Info("queued message did not start; queue paused", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
-	} else if !b.runInFlight(item.ChatID) {
-		go b.drainQueue(item.ChatID)
+	} else {
+		b.drainUnlessBusy(item.ChatID)
 	}
 	b.broadcastQueue(item.ChatID)
 	return "", false
@@ -761,9 +841,7 @@ func (b *Bridge) retireQueuedNetworkContinuation(item chatqueue.Item) {
 		b.logger.Warn("cannot retire network continuation", "chat_id", item.ChatID, "item_id", item.ID, "error", err)
 	}
 	b.broadcastQueue(item.ChatID)
-	if !b.runInFlight(item.ChatID) {
-		go b.drainQueue(item.ChatID)
-	}
+	b.drainUnlessBusy(item.ChatID)
 }
 
 // refuseQueuedItem returns a claimed item to paused with the reason it did
@@ -776,9 +854,7 @@ func (b *Bridge) refuseQueuedItem(item chatqueue.Item, reason string, cause erro
 	}
 	b.logger.Info("queued message not run", "chat_id", item.ChatID, "item_id", item.ID, "reason", reason, "error", cause)
 	b.broadcastQueue(item.ChatID)
-	if !b.runInFlight(item.ChatID) {
-		go b.drainQueue(item.ChatID)
-	}
+	b.drainUnlessBusy(item.ChatID)
 }
 
 // resolverRetryDelay: how long a queued item that could not reach the host's
@@ -1030,9 +1106,7 @@ func (b *Bridge) StartCredentialWaitSweeper(ctx context.Context) {
 			}
 			for _, chat := range chats {
 				b.broadcastQueue(chat)
-				if !b.runInFlight(chat) {
-					go b.drainQueue(chat)
-				}
+				b.drainUnlessBusy(chat)
 			}
 			// Backstop for a mailbox wake that never came.
 			b.wakeWaitingMailboxes(ctx)
@@ -1247,9 +1321,7 @@ func (b *Bridge) runCredentialWait(w chatqueue.Wait) {
 	b.broadcastQueue(w.ChatID)
 	// The items queued behind the wait were held while it existed; the
 	// run's own end found them held, so start them now.
-	if !b.runInFlight(w.ChatID) {
-		go b.drainQueue(w.ChatID)
-	}
+	b.drainUnlessBusy(w.ChatID)
 }
 
 // settleCredentialWait records how a replayed credential wait ended.
