@@ -402,11 +402,73 @@ func TestSingleMemoryReadsAreBounded(t *testing.T) {
 		return &provider.ExecResult{ExecID: "endless", Reader: stream}, nil
 	}
 	o := New(c, newMemState(), covQuietLogger())
-	got, err := o.readContainerFile(t.Context(), "ctr", "/crew/agents/alex/.memory/AGENT.md")
+	got, size, err := o.readContainerFileSized(t.Context(), "ctr", "/crew/agents/alex/.memory/AGENT.md")
+	if size != -1 {
+		t.Fatalf("partial read reported size %d", size)
+	}
 	if err != nil || len(got) != memoryReadMax || stream.read > 2*memoryReadMax {
 		t.Fatalf("file: %d bytes kept, %d read, %v; want its start", len(got), stream.read, err)
 	}
 	if names, err := o.listContainerDir(t.Context(), "ctr", "/crew/agents/alex/.memory/daily"); err == nil || stream.read > 2*memoryReadMax {
 		t.Fatalf("listing: %d names, %d bytes read, want an error", len(names), stream.read)
+	}
+}
+
+func TestAgentFileUsageAtWake(t *testing.T) {
+	const file = "/crew/agents/alex/.memory/AGENT.md"
+	for _, tc := range []struct {
+		name, raw string
+		missing   bool
+		want      int
+	}{
+		{"UTF-8 and trailing newline", "  žluť\n", false, 9},
+		{"prompt truncation", strings.Repeat("ž", 1999) + "\n", false, 3999},
+		{"empty", "", false, 0},
+		{"whitespace", " \t\n", false, 3},
+		{"missing", "", true, -1},
+		{"diagnostic", "cat: " + file + ": unavailable", false, -1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			root := t.TempDir()
+			if !tc.missing {
+				if err := os.MkdirAll(filepath.Dir(root+file), 0755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(root+file, []byte(tc.raw), 0644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, single := range []bool{false, true} {
+				c := &memoryShell{covContainer: &covContainer{}, t: t, root: root, shell: []string{"/bin/sh"}, noBatch: single}
+				got, n := c.build(500)
+				if !single && n != 1 {
+					t.Fatalf("batch used %d execs", n)
+				}
+				if single {
+					reads := 0
+					for _, cmd := range c.calls {
+						if slices.Equal(cmd, []string{"cat", file}) {
+							reads++
+						}
+					}
+					if reads != 1 {
+						t.Fatalf("AGENT.md read %d times", reads)
+					}
+				}
+				if tc.want < 0 {
+					if strings.Contains(got, "AGENT.md used ") {
+						t.Fatal("reported unknown size")
+					}
+					continue
+				}
+				want := fmt.Sprintf("AGENT.md used %d of 4000 bytes at read time.", tc.want)
+				if strings.Count(got, want) != 1 {
+					t.Fatalf("single=%t: missing %q in %.750q", single, want, got)
+				}
+				if tc.want == 3999 && !strings.Contains(got, "Truncated to fit: Agent") {
+					t.Fatal("expected prompt truncation")
+				}
+			}
+		})
 	}
 }
