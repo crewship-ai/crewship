@@ -91,11 +91,10 @@ crewship notify templates rm --category routines.failed
 ```
 
 `list` prints `CATEGORY`, `CHANNEL`, `TITLE`, and `BODY` (workspace-wide rows
-show `(all)` for the channel). `set` requires `--category` and at least one of
-`--title` or `--body`; `--channel` is optional and otherwise applies to every
-channel. `rm` requires `--category`; its optional `--channel` removes only the
-channel-specific override. Set and remove print confirmation lines. All three
-commands support the normal formatter flags.
+show `(all)` for the channel). All three commands support the normal formatter flags.
+
+- `crewship notify templates set` requires `--category` and at least one of `--title` or `--body`. Pass `--channel` to limit the override to one channel.
+- `crewship notify templates rm` takes `--category`. Pass the same `--channel` to remove a channel-specific override.
 
 ## `crewship notify send <title> <body>`
 

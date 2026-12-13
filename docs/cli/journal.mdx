@@ -159,7 +159,13 @@ crewship journal count --type budget.exceeded
 crewship journal count --query "OOMKilled" --format json
 ```
 
-Default text output is the bare integer for shell scripting:
+Narrow the count by `--crew` or `--agent` (name, slug or ID), `--mission`
+(issue identifier or mission ID), `--run-id` or `--trace-id`. The `--actor-type`,
+`--priority` and `--exclude-type` filters take comma-separated values. Set
+`--until` to a relative age such as `1h` or an RFC 3339 timestamp to bound the
+other end of the window.
+
+Default text output is the bare integer for shell scripting.
 
 ```bash
 if [ "$(crewship journal count --type budget.exceeded --since 1h)" -gt 0 ]; then

@@ -27,22 +27,22 @@ An address that ends in `/` is a folder. A path may not climb out of its place (
 
 | Command | What it does |
 |---|---|
-| `files ls <address> [-r]` | List a folder, with what you may do on each item (`read`, `write`, `organize`, `share`, `purge`). |
-| `files tree <address>` | Show a folder and everything below it. |
-| `files get <address> [local]` | Download to stdout, a local file or a local folder. |
-| `files put <local> <address> [-r]` | Upload a file, or a folder with `-r`. A taken name is refused unless `--replace` (overwrite) or `--keep-both` (save as `name (2).ext`). |
-| `files mv <from> <to>` | Move or rename within a crew. Run records, place roots and an agent's home as a whole do not move. |
-| `files cp <from> <to>` | Copy within a crew. A chat attachment or a run record can be copied into a home or Crew shared. |
-| `files mkdir <address>` | Create a folder. |
-| `files rm <address>` | Move to the crew's trash. Nothing is deleted at once. |
-| `files trash ls <crew:crew \| agent:agent>` | What is in the trash that you may see. |
-| `files restore <crew:crew \| agent:agent> <trash-id> [--to <address>]` | Put an item back. A taken name answers 409; restore elsewhere with `--to`. |
-| `files purge <crew:crew \| agent:agent> <trash-id> [-y]` | Delete a trashed item for good. |
-| `files share <address> <user-id> [viewer\|editor\|manager] [--expires]` | Share one item with a workspace member outside the crew. The member's workspace role still caps the level. |
-| `files shares <address>` | Who an item is shared with. |
-| `files unshare <crew:crew \| agent:agent> <grant-id>` | Remove a share. |
-| `files shared-with-me <crew:crew>` | Items of a crew you are not in that were shared with you. |
-| `files log <address>` | Activity on an item or folder: people (web, CLI) and agents (from the run journal). |
+| `crewship files ls <address> [-r]` | List a folder, with what you may do on each item (`read`, `write`, `organize`, `share`, `purge`). |
+| `crewship files tree <address>` | Show a folder and everything below it. |
+| `crewship files get <address> [local]` | Download to stdout, a local file or a local folder. |
+| `crewship files put <local> <address> [-r]` | Upload a file, or a folder with `-r`. A taken name is refused unless `--replace` (overwrite) or `--keep-both` (save as `name (2).ext`). |
+| `crewship files mv <from> <to>` | Move or rename within a crew. Run records, place roots and an agent's home as a whole do not move. |
+| `crewship files cp <from> <to>` | Copy within a crew. A chat attachment or a run record can be copied into a home or Crew shared. |
+| `crewship files mkdir <address>` | Create a folder. |
+| `crewship files rm <address>` | Move to the crew's trash. Nothing is deleted at once. |
+| `crewship files trash ls <crew:crew \| agent:agent>` | What is in the trash that you may see. |
+| `crewship files restore <crew:crew \| agent:agent> <trash-id> [--to <address>]` | Put an item back. A taken name answers 409; restore elsewhere with `--to`. |
+| `crewship files purge <crew:crew \| agent:agent> <trash-id> [-y]` | Delete a trashed item for good. |
+| `crewship files share <address> <user-id> [viewer\|editor\|manager] [--expires]` | Share one item with a workspace member outside the crew. The member's workspace role still caps the level. |
+| `crewship files shares <address>` | Who an item is shared with. |
+| `crewship files unshare <crew:crew \| agent:agent> <grant-id>` | Remove a share. |
+| `crewship files shared-with-me <crew:crew>` | Items of a crew you are not in that were shared with you. |
+| `crewship files log <address>` | Activity on an item or folder: people (web, CLI) and agents (from the run journal). |
 
 ## `crewship files ls`
 

@@ -40,7 +40,25 @@ It is **self-contained**: no CDN, no remote font, no third-party JavaScript. The
   Like `/openapi.json`, this surface is **unauthenticated**: it renders the same public route catalog and carries no data. If you would not want the route map of your instance readable, that was already true of the JSON.
 </Note>
 
-It does not replace these reference pages. The generated document carries no prose — no summaries, no descriptions, no examples — so the rendering shows shape and status, and this section stays the place where behaviour is explained. There is no "try it out": nothing on that page issues a request.
+### Use an operation from the terminal
+
+The index searches summaries and descriptions as well as paths, tags, methods
+and operation IDs. Each operation page includes two offline commands for a
+matching version of [the Crewship CLI](/cli/api). The first prints the schema.
+The second previews the request with placeholders for required parameters.
+
+```bash
+crewship api schema get_api_v1_agents_agentId
+crewship api request get_api_v1_agents_agentId --dry-run --path agentId=VALUE
+```
+
+Replace `VALUE` and any example filenames. Check `requires_yes` and the
+operation's permissions before sending. The preview reads no input and contacts
+no server. The page itself never runs a command. For WebSocket upgrades and live
+streams, use the appropriate client for the connection.
+
+The generated descriptions cover the operation's purpose. The resource pages
+explain the meaning of individual fields and show workflow examples.
 
 ## Query parameters
 
@@ -57,9 +75,9 @@ Over-claiming would tell a client a request will fail when it will succeed, so t
 
 A parameter can also be declared required by hand, with a `!` in the route's annotation (`// openapi: query metric:string!`). That is reserved for handlers whose check is delegated — `GET /api/v1/metrics/timeseries` rejects an absent `?metric` inside `parseTimeseriesParams`, `GET /api/v1/auth/pair/poll` an absent `?code` inside `normalizePairingCode`. Declared and inferred entries are held to the same standard: each is pinned by name in `cmd/gen-openapi`'s tests and each has a test showing the `4xx` when the parameter is omitted, so `required: true` means the same thing however it got there.
 
-## Methods not listed are rejected
+## Supported HTTP methods
 
-If the spec lists only `GET` for a path, every other method on that path answers `405 Method Not Allowed` with an [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#field.allow) `Allow` header naming the methods that do work:
+A `GET` route also accepts `HEAD`. Other unsupported methods answer `405 Method Not Allowed` with an [RFC 9110](https://www.rfc-editor.org/rfc/rfc9110#field.allow) `Allow` header naming the methods that do work:
 
 ```
 $ curl -i -X DELETE https://your-instance/api/v1/inbox/count
@@ -70,7 +88,7 @@ Content-Type: application/json
 {"error":"method_not_allowed"}
 ```
 
-This used not to hold. Go's router matches method and path together, so an unlisted method on a literal path could fall through to a sibling parameterised route — `DELETE /api/v1/notifications/count` reached the delete-notification handler with `id="count"` and answered `401`/`404` instead of `405`. Twenty-nine paths behaved that way. (That particular pair of routes has since been removed — see [#1751](https://github.com/crewship-ai/crewship/issues/1751) — but the failure mode it illustrates is why the guards exist.) {/* docs-inventory: ignore */} A client can now trust the spec's method list: what it does not list, the server refuses.
+This used not to hold. Go's router matches method and path together, so an unlisted method on a literal path could fall through to a sibling parameterised route — `DELETE /api/v1/notifications/count` reached the delete-notification handler with `id="count"` and answered `401`/`404` instead of `405`. Twenty-nine paths behaved that way. (That particular pair of routes has since been removed — see [#1751](https://github.com/crewship-ai/crewship/issues/1751) — but the failure mode it illustrates is why the guards exist.) {/* docs-inventory: ignore */} Check the methods on the exact path and account for implicit `HEAD` support.
 
 <Note>
   This used to say that bodies were a generic placeholder and that every operation documented only `200`. Neither is true any more: the document enumerates the error statuses each operation can answer (`400`, `401`, `403`, `404`, `409`, `429`, `500`, …) alongside its success status.

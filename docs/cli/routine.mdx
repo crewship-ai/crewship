@@ -2271,7 +2271,7 @@ held routine action, has no callback URL (`422`). `-f json` returns
 
 ```bash
 crewship routine waitpoints approve wp_abc123 --comment "LGTM"
-crewship routine waitpoints reject  wp_abc123 --comment "needs revision"
+crewship routine waitpoints reject wp_abc123 --comment "needs revision" --input @decision.json
 ```
 
 An approved legacy wait returns the literal `waited:approval:approved`; its

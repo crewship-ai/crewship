@@ -32,6 +32,10 @@ type apiDocument struct {
 	Info       map[string]any                        `json:"info" yaml:"info"`
 	Paths      map[string]map[string]json.RawMessage `json:"paths" yaml:"paths"`
 	Components map[string]map[string]json.RawMessage `json:"components" yaml:"components"`
+	// serverRoutes keeps every "METHOD /path" of a server catalog, also the
+	// operations filtered out as unknown to this binary. Only the route check
+	// reads it: a newer static route can still capture a concrete path.
+	serverRoutes []string
 }
 
 func loadAPIDocument() (*apiDocument, error) {
@@ -262,7 +266,8 @@ func apiStructuredOutput(cmd *cobra.Command, value any) error {
 
 func newAPICommand() *cobra.Command {
 	root := &cobra.Command{SilenceUsage: true, SilenceErrors: true, Use: "api", Short: "Discover API operations, inspect schemas, and send authenticated requests", Long: `Discover the API embedded in this CLI version, without connecting to a server.
-Use request for HTTP endpoints, including those without a dedicated CLI command.
+Use request with an operation ID or HTTP method and path, including endpoints
+without a dedicated CLI command.
 Server permissions still apply. Prefer dedicated commands for interactive flows
 and streaming. The server's /openapi.json describes its installed version.`}
 	list := &cobra.Command{Use: "operations [search]", Short: "Search the complete embedded API operation catalog", ValidArgsFunction: cobra.NoFileCompletions, Args: apiArgs(cobra.MaximumNArgs(1)), RunE: func(cmd *cobra.Command, args []string) error {
@@ -293,12 +298,6 @@ and streaming. The server's /openapi.json describes its installed version.`}
 		case "", "table", "quiet", "json", "yaml", "ndjson":
 		default:
 			return apiValidation("unsupported output format")
-		}
-		if f.Format == "table" || f.Format == "" {
-			for i := range rows {
-				rows[i] = []string{ops[i].Method, ops[i].Path}
-			}
-			return f.Auto(ops, []string{"METHOD", "PATH"}, rows)
 		}
 		return f.Auto(ops, []string{"OPERATION", "METHOD", "PATH"}, rows)
 	}}

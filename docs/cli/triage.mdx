@@ -25,6 +25,8 @@ crewship triage list --filter '.[] | select(.enabled)'
 
 ## `crewship triage create`
 
+Use `--filter '.id'` to print only the new ID through `jq` after creation.
+
 `POST /api/v1/triage-rules`. Creates a rule that classifies pending issues by title. A rule matches an issue title via `--match-type` against `--pattern`, then applies the configured action fields. Rules evaluate in position order during `process`; the first match wins.
 
 | Flag | Type | Default | Effect |
@@ -47,7 +49,7 @@ A `regex` pattern is compiled server-side; an invalid expression returns `400`.
 
 ## `crewship triage update <rule-id>`
 
-`PATCH /api/v1/triage-rules/{id}`. Only the flags you set are sent. The same string fields as `create` are accepted, plus `--position` (reordering) and `--enabled` (toggle). Passing an empty string to `--crew`/`--assignee`/`--project` clears that field server-side.
+`PATCH /api/v1/triage-rules/{id}`. Only supplied fields change. Use `--filter` to apply a `jq` expression to the response. The same string fields as `create` are accepted, plus `--position` (reordering) and `--enabled` (toggle). Passing an empty string to `--crew`/`--assignee`/`--project` clears that field server-side.
 
 | Flag | Type | Effect |
 |---|---|---|

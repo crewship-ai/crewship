@@ -49,7 +49,7 @@ removed), and future extraction is blocked while opted out. `set off`
 opts back in — it does not recreate anything; agents may simply extract
 new cards going forward.
 
-Opting out is destructive, so it prompts for confirmation unless `--yes`.
+`crewship privacy peer-consent set on` prompts before purging existing cards. Use `--yes` to skip confirmation.
 `set` also accepts `true`/`false` and `yes`/`no`.
 
 | Flag | Type | Default | Description |
@@ -63,7 +63,7 @@ Opting out is destructive, so it prompts for confirmation unless `--yes`.
 ```bash
 crewship privacy peer-cards list
 crewship privacy peer-cards list -f json   # includes full card content
-crewship privacy peer-cards delete -y
+crewship privacy peer-cards delete --yes
 ```
 
 `list` shows one row per card (`ID`, `AGENT`, `BYTES`, `UPDATED`). The
@@ -96,7 +96,7 @@ crewship privacy user-model list --provenance        # where each entry came fro
 crewship privacy user-model show timezone --provenance  # one field
 crewship privacy user-model list -f json             # includes the raw file content
 crewship privacy user-model forget timezone          # this one is wrong; keep the rest
-crewship privacy user-model delete -y                # forget all of it
+crewship privacy user-model delete --yes                # forget all of it
 ```
 
 `list` shows one row per field (`FIELD`, `VALUE`). An empty table means nothing

@@ -191,3 +191,68 @@ func TestMCPLiveRequestsObserveLoginRotationAndLogout(t *testing.T) {
 		t.Fatalf("logout still contacted API: %+v %v", result, err)
 	}
 }
+
+// A newer server may add a static route this binary does not know. It is
+// filtered out of the served catalog, yet it still captures the concrete path
+// /api/v1/agents/<that name>, so a detail call by ID must be refused before
+// anything is sent.
+func TestMCPServerCatalogNewerStaticRouteBlocksPathParameter(t *testing.T) {
+	doc, err := loadAPIDocument()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ops, err := doc.operations("", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	remote := `{"openapi":"3.1.0","info":{"version":"newer"},"paths":{"/api/v1/agents/{agentId}":{"get":{"operationId":"x"}},"/api/v1/agents/newer-static-view":{"get":{"operationId":"y"}},"/bad{":{"get":{}}}}`
+	var detailCalls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/openapi.json" {
+			_, _ = w.Write([]byte(remote))
+			return
+		}
+		detailCalls.Add(1)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	defer srv.Close()
+	c := cli.NewClient(srv.URL, "fixture", "")
+	s := &cliMCP{doc: doc, operations: ops, client: c, refreshClient: func() (*cli.Client, error) { return c, nil }, authenticate: func() error { return nil }, timeout: time.Second, responseLimit: 1024}
+	if err := s.loadCatalog(context.Background(), "server"); err != nil {
+		t.Fatal(err)
+	}
+	id := mcpOpID(t, s, "GET", "/api/v1/agents/{agentId}")
+	if _, err := s.request(context.Background(), mcpRequestInput{OperationID: id, PathParams: map[string]string{"agentId": "newer-static-view"}}); cli.ExitCodeFor(err) != cli.ExitValidation {
+		t.Fatalf("newer static route: %v", err)
+	}
+	if detailCalls.Load() != 0 {
+		t.Fatal("colliding request reached the server")
+	}
+	if _, err := s.request(context.Background(), mcpRequestInput{OperationID: id, PathParams: map[string]string{"agentId": "cagent0000"}}); err != nil || detailCalls.Load() != 1 {
+		t.Fatalf("ordinary id: calls=%d err=%v", detailCalls.Load(), err)
+	}
+}
+
+// A slow route-table build (many routes, a loaded runner, -race) must not eat
+// into the timeout of the first tool call. Run alone, the process is fresh, so
+// the embedded catalog's table is built here too.
+func TestMCPRouteBuildDoesNotCountAgainstCallTimeout(t *testing.T) {
+	s, calls := testCLIMCP(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{}`))
+	})
+	s.timeout = 200 * time.Millisecond
+	build := buildAPIOperationRoutes
+	t.Cleanup(func() { buildAPIOperationRoutes = build })
+	buildAPIOperationRoutes = func(ops []apiOperation, extra ...string) *http.ServeMux {
+		time.Sleep(2 * s.timeout)
+		return build(ops, extra...)
+	}
+	id := mcpOpID(t, s, "POST", "/api/v1/conversations/search")
+	if _, err := s.request(context.Background(), mcpRequestInput{OperationID: id}); err != nil {
+		t.Fatalf("first call after a slow route build: %v", err)
+	}
+	if calls.Load() != 1 {
+		t.Fatalf("HTTP calls: %d", calls.Load())
+	}
+}

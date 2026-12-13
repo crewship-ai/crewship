@@ -57,6 +57,14 @@ code, .p, pre {
   font-size: 0.92em;
 }
 
+pre.cli {
+  background: var(--code);
+  border-radius: 0.5rem;
+  padding: 1rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 a { color: var(--link); text-decoration: none; }
 a:hover { text-decoration: underline; }
 

@@ -151,10 +151,12 @@ func (s *cliMCP) fetchCatalog(ctx context.Context) (*apiDocument, mcpCatalogInfo
 	// arbitrary remote readOnly flag, operationId or tag can never grant access.
 	safePaths := map[string]map[string]json.RawMessage{}
 	total := 0
-	for _, item := range remote.Paths {
+	var serverRoutes []string
+	for path, item := range remote.Paths {
 		for method := range item {
 			if apiHTTPMethod(strings.ToUpper(method)) {
 				total++
+				serverRoutes = append(serverRoutes, strings.ToUpper(method)+" "+path)
 			}
 		}
 	}
@@ -193,6 +195,7 @@ func (s *cliMCP) fetchCatalog(ctx context.Context) (*apiDocument, mcpCatalogInfo
 		return nil, info, fmt.Errorf("server catalog has no operations supported by this binary")
 	}
 	remote.Paths = safePaths
+	remote.serverRoutes = serverRoutes
 	info.IgnoredOperations = total - retained
 	hash := sha256.Sum256(raw)
 	info.SHA256 = hex.EncodeToString(hash[:])

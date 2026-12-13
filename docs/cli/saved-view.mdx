@@ -49,6 +49,8 @@ crewship view list                              # alias
 
 ## `crewship saved-view create`
 
+Use `--filter '.id'` to print only the new ID through `jq` after creation.
+
 `POST /api/v1/saved-views`. Persists a query bookmark for the current user. `--filters` is the filter JSON the web UI stores; `--sort` is optional sort JSON. Both are validated as JSON client-side before the request is sent.
 
 | Flag | Type | Default | Effect |
@@ -77,7 +79,7 @@ A view without `surface` belongs to the issue tracker, whose filter keys are the
 
 ## `crewship saved-view update <view-id>`
 
-`PATCH /api/v1/saved-views/{id}`. Only the flags you set are sent. Accepts the same fields as `create` plus `--default` to mark the view as the default. `--filters`/`--sort` are JSON-validated client-side.
+`PATCH /api/v1/saved-views/{id}`. Only supplied fields change. Set `--view-type` to `board` or `list`. Use `--shared` to share or `--shared=false` to stop sharing. A `--filter` expression runs `jq` on the response and leaves stored filters unchanged. Accepts the same fields as `create` plus `--default` to mark the view as the default. `--filters`/`--sort` are JSON-validated client-side.
 
 <Note>
   Owner-only — the server returns `403` for non-owners.

@@ -7,10 +7,10 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"os"
 	"reflect"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/google/jsonschema-go/jsonschema"
@@ -122,6 +122,33 @@ func (s *cliMCP) validateWriteTags() error {
 	return nil
 }
 
+// operationRoutes resolves paths against the whole document plus every route
+// of a server catalog, not only the served operations: a hidden or newer
+// static route can still capture a concrete path. The
+// router is built once per document; cliMCP values are copied, so the cache
+// lives outside the struct. Building it must never run inside a call's
+// timeout (see buildAPIOperationRoutes).
+func (s *cliMCP) operationRoutes() (*http.ServeMux, error) {
+	build, _ := mcpOperationRoutes.LoadOrStore(s.doc, sync.OnceValues(func() (*http.ServeMux, error) {
+		ops, err := s.doc.operations("", "")
+		if err != nil {
+			return nil, err
+		}
+		return buildAPIOperationRoutes(ops, s.doc.serverRoutes...), nil
+	}))
+	return build.(func() (*http.ServeMux, error))()
+}
+
+var mcpOperationRoutes sync.Map // *apiDocument -> func() (*http.ServeMux, error)
+
+// warmRoutes builds both route tables a call may need: this document's and
+// the embedded catalog behind apiRequestRequiresYes. A catalog error is left
+// to the call itself, which treats it as a mutation.
+func (s *cliMCP) warmRoutes() (*http.ServeMux, error) {
+	_, _ = requestCatalog()
+	return s.operationRoutes()
+}
+
 func (s *cliMCP) operation(id string) (apiOperation, error) {
 	for _, op := range s.operations {
 		if op.ID == id {
@@ -155,41 +182,18 @@ func (s *cliMCP) search(in mcpSearchInput) (any, error) {
 	return map[string]any{"operations": ops[start:end], "total": len(ops), "next_offset": next}, nil
 }
 
-func mcpOperationPath(template string, params map[string]string) (string, error) {
-	parts := strings.Split(template, "/")
-	used := make(map[string]bool)
-	for i, part := range parts {
-		if !strings.HasPrefix(part, "{") || !strings.HasSuffix(part, "}") {
-			continue
-		}
-		key := part[1 : len(part)-1]
-		value, ok := params[key]
-		if !ok || value == "" {
-			return "", apiValidation("missing path parameter: " + key)
-		}
-		// Reject encoded separators as well: proxies and backends may decode twice.
-		if value == "." || value == ".." || strings.ContainsAny(value, "/\\%{}\x00\r\n") {
-			return "", apiValidation("path parameters must be single non-traversing segments")
-		}
-		used[key] = true
-		parts[i] = url.PathEscape(value)
-	}
-	for key := range params {
-		if !used[key] {
-			return "", apiValidation("unexpected path parameter: " + key)
-		}
-	}
-	return apiRequestPath(strings.Join(parts, "/"), nil)
-}
-
 func (s *cliMCP) request(ctx context.Context, in mcpRequestInput) (any, error) {
+	// Build the route tables before the call's clock starts.
+	routes, err := s.warmRoutes()
+	if err != nil {
+		return nil, err
+	}
 	ctx, cancelCall := context.WithTimeout(ctx, s.timeout)
 	defer cancelCall()
 	// Workspace resolution is an HTTP preflight too. Apply the same redirect
 	// policy before resolving a slug, not only inside the eventual API call.
 	client, authenticate := s.client, s.authenticate
 	if !in.DryRun && s.refreshClient != nil {
-		var err error
 		client, err = s.refreshClient()
 		if err != nil {
 			return nil, err
@@ -244,8 +248,11 @@ func (s *cliMCP) request(ctx context.Context, in mcpRequestInput) (any, error) {
 		}
 		params["workspaceId"] = workspace
 	}
-	path, err := mcpOperationPath(op.Path, params)
+	path, err := apiOperationPath(op.Path, params)
 	if err != nil {
+		return nil, err
+	}
+	if err := requireSameOperation(routes, op, path); err != nil {
 		return nil, err
 	}
 	if len(in.Body) > apiInputLimit {
@@ -440,6 +447,10 @@ restart to change the target or fetch a newer catalog.`, RunE: func(cmd *cobra.C
 			return err
 		}
 		if err := s.validateWriteTags(); err != nil {
+			return err
+		}
+		// Warm the route tables so the first tool call does not pay for them.
+		if _, err := s.warmRoutes(); err != nil {
 			return err
 		}
 		server, err := s.server()

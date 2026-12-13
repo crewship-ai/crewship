@@ -129,7 +129,13 @@ crewship hooks update hk_abc123 --disabled
 
 Takes the same flags as `create`, all optional. **Only the flags you pass are sent** — an omitted flag keeps its current server-side value. If a blocking `pre_*` hook is changed to a `post_*` or `on_*` event, explicitly pass `--blocking=false`; the server refuses an observation event that retains the old blocking flag. Passing no flags at all is an error rather than an empty patch.
 
-Converting a hook to `--handler shell`, or editing one that is already shell, requires an instance administrator.
+Use `--event` and `--crew` to change the trigger and scope. For a subagent
+handler, set `--subagent` to the agent slug or ID. Only an instance administrator
+can set the shell `--command`, switch to `--handler shell` or edit a shell hook.
+
+Use `--matcher-agents`, `--matcher-crews` and `--matcher-severities` with
+comma-separated values. For more complex changes, `--matcher` accepts a
+JSON predicate and `--handler-config` accepts JSON handler settings.
 
 ---
 
