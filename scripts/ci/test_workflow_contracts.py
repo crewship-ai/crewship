@@ -42,6 +42,19 @@ class WorkflowContracts(unittest.TestCase):
         self.assertFalse(allowed('https://dev.example', ''))
         self.assertFalse(allowed('https://dev.example', '*.example'))
 
+    def test_superseded_work_is_cancelled_only_within_the_same_workflow_and_pr(self):
+        names = set()
+        for path in ('docs-surface.yml', 'text-worker-candidate.yml', 'native-worker-candidate.yml', 'smoke-test.yml'):
+            with self.subTest(path=path):
+                header = self.text(path).split('\njobs:\n', 1)[0]
+                name = re.search(r'^name: (.+)$', header, re.M).group(1).casefold()
+                self.assertNotIn(name, names)
+                names.add(name)
+                self.assertIn("\nconcurrency:\n"
+                              "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && "
+                              "format('pr-{0}', github.event.pull_request.number) || github.run_id }}\n"
+                              "  cancel-in-progress: ${{ github.event_name == 'pull_request' }}\n", header)
+
     def test_claude_action_keeps_explicit_permissions_and_untrusted_pr_restrictions(self):
         workflow = self.text('claude.yml')
         step = self.step(workflow, 'Run Claude Code')
