@@ -64,6 +64,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/memory"
 	"github.com/crewship-ai/crewship/internal/memory/memdiff"
 	"github.com/crewship-ai/crewship/internal/safepath"
@@ -77,6 +78,7 @@ import (
 // content in — the SAME store memory_versions uses, so a recovered write and a
 // recorded version share their blobs.
 type MemoryMutationHandler struct {
+	journal               journal.Emitter
 	masterToken           string
 	db                    *sql.DB
 	logger                *slog.Logger
@@ -458,12 +460,13 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if res.Rejection != nil {
+		h.recordRefusal(r.Context(), wsID, target, req.RunID, req.OperationID, res.Rejection)
 		writeJSON(w, http.StatusUnprocessableEntity, MemoryMutationRejection{
 			Rejected: true,
 			Kind:     res.Rejection.Kind,
 			Detail:   res.Rejection.Detail,
 			Hits:     res.Rejection.Hits,
-			Message:  res.Rejection.Kind + " policy rejected this write",
+			Message:  target.rejectionMessage(op, res.Rejection),
 		})
 		return
 	}
@@ -485,6 +488,30 @@ func (h *MemoryMutationHandler) Mutate(w http.ResponseWriter, r *http.Request) {
 		AdoptedBase:      res.AdoptedBase,
 		Recovered:        res.Recovered,
 	})
+}
+
+// The sidecar forwards this message to the tool caller. Use only the host's
+// byte counts. A rejected replacement must not prompt another attempt.
+func (t memoryMutationTarget) rejectionMessage(op memory.MutateOp, rejection *memory.MutateRejection) string {
+	fallback := rejection.Kind + " policy rejected this write"
+	if rejection.Kind != "cap" || t.scope != "agent" || t.rel != "AGENT.md" {
+		return fallback
+	}
+	attempted, okAttempted := rejection.Detail["bytes_attempted"].(int)
+	limit, okLimit := rejection.Detail["bytes_limit"].(int)
+	if !okAttempted || !okLimit || limit <= 0 || attempted <= limit {
+		return fallback
+	}
+	msg := fmt.Sprintf("AGENT.md was not saved. The result would be %d bytes, over the %d-byte limit. ", attempted, limit)
+	if op == memory.OpAppend {
+		msg += "Use memory.read tier=AGENT. Only if merging duplicate entries makes room without losing any facts, " +
+			"make one memory.write tier=AGENT mode=replace with the full result including the new fact, " +
+			"expected_revision from that read (if it returned revision 0, first_write: true and expected_sha256 set to its content_sha256), " +
+			"declared removals and a new operation_id. " +
+			"If it cannot fit safely or that write fails, stop and tell the user the note was not saved."
+		return msg
+	}
+	return msg + "Stop and tell the user the note was not saved."
 }
 
 // Read serves GET /api/v1/internal/memory/canonical behind requireInternal.
@@ -856,3 +883,29 @@ func memoryRunStateIsLive(state string) bool {
 // to artifacts (artifact_run_scope): what the agent read there must not become
 // agent or crew memory that another person's chat later reads.
 var errMemoryArtifactRun = errors.New("memory mutation refused: this run works on attached artifacts and learns nothing from them")
+
+// recordRefusal runs only after the run capability and the live attempt have
+// been checked. The bridge relays this decision without emitting it again.
+func (h *MemoryMutationHandler) recordRefusal(ctx context.Context, workspaceID string, target memoryMutationTarget, runID, operationID string, rejection *memory.MutateRejection) {
+	refusal := memory.WriteRejection{Tier: string(target.tier), Reason: rejection.Kind, OperationID: operationID}
+	refusal.Attempted, _ = rejection.Detail["bytes_attempted"].(int)
+	refusal.Limit, _ = rejection.Detail["bytes_limit"].(int)
+	refusal.Current, _ = rejection.Detail["current_size"].(int)
+	fields := refusal.Fields()
+	fields["run_id"] = runID
+	if h.logger != nil {
+		h.logger.WarnContext(ctx, string(journal.EntryMemoryWriteRejected), "agent_id", target.agentID, "decision", fields)
+	}
+	if h.journal == nil {
+		return
+	}
+	_, err := h.journal.Emit(ctx, journal.Entry{
+		WorkspaceID: workspaceID, CrewID: target.crewID, AgentID: target.agentID,
+		ActorType: journal.ActorAgent, ActorID: target.agentID,
+		Type: journal.EntryMemoryWriteRejected, Severity: journal.SeverityWarn,
+		Summary: "Memory write rejected", Payload: fields,
+	})
+	if err != nil && h.logger != nil {
+		h.logger.WarnContext(ctx, "memory refusal journal unavailable", "agent_id", target.agentID)
+	}
+}
