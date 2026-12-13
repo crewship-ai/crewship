@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/avatarstyle"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/llm"
@@ -122,18 +123,26 @@ const (
 	// not one inherited from a change to how clever the onboarding chat is.
 )
 
-// Both come from config/models.json — the Guide runs the Anthropic `top`
-// role, a created crew's agents the provider default — so a re-tier is one
-// edit to the catalog that the wizard, the CLI and the validator all see.
-var (
-	setupAgentModel       = mustRole("anthropic", llm.ModelRoleTop)
-	crewAgentDefaultModel = llm.DefaultModel("anthropic")
-)
+// Both come from the effective component catalog — the Guide runs the
+// Anthropic `top` role, a created crew's agents the provider default — so a
+// re-tier is one catalog change that the wizard, the CLI and the validator all
+// see. They are looked up on each use rather than cached at package init, and
+// the catalog refuses to load without them (componentcatalog requiredRoles),
+// so a catalog in use always answers.
+func setupAgentModel() string {
+	return requiredCatalogModel(componentcatalog.Effective().RequireRole("anthropic", componentcatalog.ModelRoleTop))
+}
 
-func mustRole(provider string, role llm.ModelRole) string {
-	id, ok := llm.CuratedModelForRole(provider, role)
-	if !ok {
-		panic(fmt.Sprintf("config/models.json: provider %q has no model with role %q", provider, role))
+func crewAgentDefaultModel() string {
+	return requiredCatalogModel(componentcatalog.Effective().RequireDefault("anthropic"))
+}
+
+// requiredCatalogModel unwraps a lookup the effective catalog was validated
+// to answer. An error would mean the catalog changed without validation,
+// which no code path can do.
+func requiredCatalogModel(id string, err error) string {
+	if err != nil {
+		panic(err)
 	}
 	return id
 }
@@ -445,7 +454,7 @@ func setupRowState(ctx context.Context, db *sql.DB, table, workspaceID, slug str
 // example) OPENAI credentials and a Claude model: every individual value was
 // syntactically valid, but the combination could never run.
 func resolveSetupAgentRuntime(ctx context.Context, db *sql.DB, logger *slog.Logger, workspaceID string) setupAgentRuntime {
-	runtime := setupAgentRuntime{CLIAdapter: "CLAUDE_CODE", Provider: "ANTHROPIC", Model: setupAgentModel}
+	runtime := setupAgentRuntime{CLIAdapter: "CLAUDE_CODE", Provider: "ANTHROPIC", Model: setupAgentModel()}
 	var p string
 	err := db.QueryRowContext(ctx, `
 		SELECT provider FROM credentials
@@ -772,7 +781,7 @@ func validateCrewModel(provider, model string) (resolved string, substituted boo
 	if len(llm.CuratedModels(provider)) == 0 {
 		return model, false
 	}
-	return crewAgentDefaultModel, true
+	return crewAgentDefaultModel(), true
 }
 
 // setupAgentSystemPromptTemplate is the setup agent's entire authored

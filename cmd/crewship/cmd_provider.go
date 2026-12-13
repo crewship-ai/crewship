@@ -10,6 +10,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 	"github.com/crewship-ai/crewship/internal/llm"
 	"github.com/crewship-ai/crewship/internal/modelcatalog"
 )
@@ -105,7 +106,7 @@ Examples:
 		// debugging a missing key came for. Warn on stderr, report zero
 		// catalog models, carry on. (--all has nothing to add, so it is the
 		// one case that is worth failing.)
-		catalogErr := modelcatalog.DefaultErr()
+		catalogErr := componentcatalog.PricesErr()
 		if catalogErr != nil {
 			if all {
 				return cli.WithExitCode(
@@ -114,7 +115,7 @@ Examples:
 			cli.PrintWarning("embedded model catalog is unreadable; model counts will read 0")
 		}
 
-		res := providerListResult{Providers: buildProviderRows(modelcatalog.Default(), all, os.LookupEnv)}
+		res := providerListResult{Providers: buildProviderRows(componentcatalog.Prices(), all, os.LookupEnv)}
 
 		f := resolvedFormatter(cmd)
 		headers := []string{"PROVIDER", "NAME", "CODEC", "AUTH", "KEY ENV", "KEY", "ENDPOINT", "MODELS"}

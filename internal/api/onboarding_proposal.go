@@ -105,7 +105,7 @@ func providerRuntimeDefaults(provider string) (cliAdapter, model string) {
 	case "CURSOR":
 		return "CURSOR_CLI", "composer"
 	case "FACTORY":
-		return "FACTORY_DROID", crewAgentDefaultModel
+		return "FACTORY_DROID", crewAgentDefaultModel()
 	case "AWS_BEDROCK":
 		return "OPENCODE", "" // An explicitly selected account supplies permitted model IDs.
 	case "OPENCODE", "OPENCODE_GO", "ZAI_CODING_PLAN":
@@ -116,7 +116,7 @@ func providerRuntimeDefaults(provider string) (cliAdapter, model string) {
 		// provider-qualified default rather than inventing a daemon model.
 		return "OPENCODE", "ollama/llama3.2"
 	default:
-		return "CLAUDE_CODE", crewAgentDefaultModel
+		return "CLAUDE_CODE", crewAgentDefaultModel()
 	}
 }
 

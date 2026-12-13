@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/modelcatalog"
 )
@@ -39,7 +40,7 @@ func trustedReservation(ctx context.Context, db *sql.DB, req CallRequest) (Reser
 		return Reservation{}, false, ErrReservationDenied
 	}
 	provider, model := strings.ToLower(req.Provider), strings.ToLower(req.Model)
-	m, ok := modelcatalog.Default().Lookup(provider, model)
+	m, ok := componentcatalog.Prices().Lookup(provider, model)
 	if !ok {
 		return Reservation{}, false, ErrReservationDenied
 	}

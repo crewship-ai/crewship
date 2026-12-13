@@ -105,10 +105,10 @@ func TestEnsureOnboardingSetupCrew_PreservesOperatorChosenAutonomy(t *testing.T)
 // pricing decision, not a side effect of making onboarding smarter. Collapse
 // the two constants back together in either direction and this fails.
 func TestSetupAgentModelOutranksCreatedCrewDefault(t *testing.T) {
-	if setupAgentModel == crewAgentDefaultModel {
+	if setupAgentModel() == crewAgentDefaultModel() {
 		t.Fatalf("setupAgentModel and crewAgentDefaultModel are both %q — "+
 			"the Guide's model and a created crew's default are separate decisions; "+
-			"see their doc comments before collapsing them", setupAgentModel)
+			"see their doc comments before collapsing them", setupAgentModel())
 	}
 
 	// The Guide itself, end to end through the real row it writes.
@@ -123,16 +123,16 @@ func TestSetupAgentModelOutranksCreatedCrewDefault(t *testing.T) {
 	if err := db.QueryRow("SELECT llm_model FROM agents WHERE id = ?", info.AgentID).Scan(&guideModel); err != nil {
 		t.Fatalf("read guide llm_model: %v", err)
 	}
-	if guideModel != setupAgentModel {
-		t.Errorf("guide llm_model = %q, want %q", guideModel, setupAgentModel)
+	if guideModel != setupAgentModel() {
+		t.Errorf("guide llm_model = %q, want %q", guideModel, setupAgentModel())
 	}
 
 	// A crew created FROM the Guide's own proposal path must not inherit it.
 	// providerRuntimeDefaults is what planCustomAgents reads when a proposal
 	// carries no explicit llm_model, so this is the real branch, not a proxy.
-	if _, model := providerRuntimeDefaults("ANTHROPIC"); model != crewAgentDefaultModel {
+	if _, model := providerRuntimeDefaults("ANTHROPIC"); model != crewAgentDefaultModel() {
 		t.Errorf("providerRuntimeDefaults(ANTHROPIC) model = %q, want %q "+
-			"(a created crew's agents must not inherit the Guide's tier)", model, crewAgentDefaultModel)
+			"(a created crew's agents must not inherit the Guide's tier)", model, crewAgentDefaultModel())
 	}
 }
 
@@ -145,7 +145,7 @@ func TestSetupAgentModelOutranksCreatedCrewDefault(t *testing.T) {
 // The marker must offer the crew default instead, and the prompt must tell the
 // Guide to choose a cheaper tier when the work allows it.
 func TestSetupPrompt_MarkerDoesNotProposeTheGuidesOwnModel(t *testing.T) {
-	prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, "ANTHROPIC", setupAgentModel)
+	prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, "ANTHROPIC", setupAgentModel())
 
 	markerLine := ""
 	for _, line := range strings.Split(prompt, "\n") {
@@ -157,12 +157,12 @@ func TestSetupPrompt_MarkerDoesNotProposeTheGuidesOwnModel(t *testing.T) {
 	if markerLine == "" {
 		t.Fatal("could not find the proposal marker template in the rendered prompt")
 	}
-	if !strings.Contains(markerLine, `"llm_model":"`+crewAgentDefaultModel+`"`) {
-		t.Errorf("marker does not offer the crew default model %q:\n%s", crewAgentDefaultModel, markerLine)
+	if !strings.Contains(markerLine, `"llm_model":"`+crewAgentDefaultModel()+`"`) {
+		t.Errorf("marker does not offer the crew default model %q:\n%s", crewAgentDefaultModel(), markerLine)
 	}
-	if strings.Contains(markerLine, setupAgentModel) {
+	if strings.Contains(markerLine, setupAgentModel()) {
 		t.Errorf("marker still hands the crew the GUIDE's own model %q — that is the cost regression:\n%s",
-			setupAgentModel, markerLine)
+			setupAgentModel(), markerLine)
 	}
 	// The menu must actually reach the model, cheapest tier included, or the
 	// "pick something cheaper" instruction has nothing to point at.
@@ -184,7 +184,7 @@ func TestSetupPrompt_MarkerDoesNotProposeTheGuidesOwnModel(t *testing.T) {
 // steps" and an expensive pause in place of an answer, and reasonably asked
 // what it was doing.
 func TestSetupPrompt_ForbidsToolCallsWhileProposing(t *testing.T) {
-	prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, "ANTHROPIC", setupAgentModel)
+	prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, "ANTHROPIC", setupAgentModel())
 	if !strings.Contains(prompt, "CALL NO TOOLS WHILE PROPOSING A CREW") {
 		t.Error("prompt no longer forbids tool calls during the crew proposal")
 	}
@@ -313,8 +313,8 @@ func TestValidateCrewModel(t *testing.T) {
 		{"known top tier passes", "ANTHROPIC", "claude-opus-5", "claude-opus-5", false},
 		{"case-insensitive", "ANTHROPIC", "Claude-Sonnet-5", "claude-sonnet-5", false},
 		{"empty means no override", "ANTHROPIC", "", "", false},
-		{"hallucinated id falls back", "ANTHROPIC", "claude-omega-9", crewAgentDefaultModel, true},
-		{"date-suffixed alias falls back", "ANTHROPIC", "claude-sonnet-5-20260101", crewAgentDefaultModel, true},
+		{"hallucinated id falls back", "ANTHROPIC", "claude-omega-9", crewAgentDefaultModel(), true},
+		{"date-suffixed alias falls back", "ANTHROPIC", "claude-sonnet-5-20260101", crewAgentDefaultModel(), true},
 		// Ollama ships no curated catalogue — its models live on the daemon, so
 		// passing through is the honest answer and substituting a Claude id
 		// would be strictly worse.
@@ -544,7 +544,7 @@ func TestEnsureOnboardingSetupCrew_SystemPromptCarriesLanguageBlock(t *testing.T
 
 func TestBuildSetupAgentSystemPrompt_ListsBuiltinTemplates(t *testing.T) {
 	db := setupTestDB(t)
-	prompt, err := buildSetupAgentSystemPrompt(context.Background(), db, testLogger(), "ANTHROPIC", setupAgentModel)
+	prompt, err := buildSetupAgentSystemPrompt(context.Background(), db, testLogger(), "ANTHROPIC", setupAgentModel())
 	if err != nil {
 		t.Fatalf("buildSetupAgentSystemPrompt: %v", err)
 	}
@@ -875,8 +875,8 @@ func TestEnsureOnboardingSetupCrew_RefreshesExistingAgentPrompt(t *testing.T) {
 		FROM agents WHERE id = ?`, info.AgentID).Scan(&adapter, &provider, &model, &prompt); err != nil {
 		t.Fatalf("read refreshed setup agent: %v", err)
 	}
-	if adapter != "CLAUDE_CODE" || provider != "ANTHROPIC" || model != setupAgentModel {
-		t.Errorf("refreshed runtime = %s/%s/%s, want CLAUDE_CODE/ANTHROPIC/%s", adapter, provider, model, setupAgentModel)
+	if adapter != "CLAUDE_CODE" || provider != "ANTHROPIC" || model != setupAgentModel() {
+		t.Errorf("refreshed runtime = %s/%s/%s, want CLAUDE_CODE/ANTHROPIC/%s", adapter, provider, model, setupAgentModel())
 	}
 	if !strings.Contains(prompt, "Crewship Guide") || !strings.Contains(prompt, "crewship:onboarding-proposal") {
 		t.Error("existing setup agent did not receive the current authored prompt")
@@ -915,7 +915,7 @@ func TestWorkspaceHasCredential_RejectsUnusableRows(t *testing.T) {
 // backstop that fires on every attempt means every onboarding burns a
 // round-trip on an error the prompt should have prevented.
 func TestSetupAgentPrompt_TellsTheGuideItOwnsNothing(t *testing.T) {
-	prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, "ANTHROPIC", setupAgentModel)
+	prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, "ANTHROPIC", setupAgentModel())
 
 	// The consequence, not just the rule. A model that knows ownership picks
 	// the egress allowlist and the container has a reason to get it right on
@@ -964,7 +964,7 @@ func TestSetupAgentPrompt_SuggestsAModelTheValidatorAccepts(t *testing.T) {
 					suggested, provider, resolved)
 			}
 			// And it has to actually reach the prompt, not merely exist.
-			prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, provider, setupAgentModel)
+			prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, provider, setupAgentModel())
 			if !strings.Contains(prompt, `"llm_model":"`+suggested+`"`) {
 				t.Errorf("%s prompt does not carry %q in the marker template", provider, suggested)
 			}
@@ -983,9 +983,9 @@ func TestSetupAgentPrompt_OffersNoModelWhereThereIsNoCatalogue(t *testing.T) {
 			if got := crewDefaultModelForProvider(provider); got != "" {
 				t.Errorf("suggested %q for %s, which has no curated catalogue", got, provider)
 			}
-			prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, provider, setupAgentModel)
-			if strings.Contains(prompt, crewAgentDefaultModel) {
-				t.Errorf("%s prompt names the Anthropic default %q", provider, crewAgentDefaultModel)
+			prompt := renderSetupAgentPrompt(setupAgentSystemPromptTemplate, provider, setupAgentModel())
+			if strings.Contains(prompt, crewAgentDefaultModel()) {
+				t.Errorf("%s prompt names the Anthropic default %q", provider, crewAgentDefaultModel())
 			}
 		})
 	}

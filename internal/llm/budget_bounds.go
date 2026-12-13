@@ -3,7 +3,7 @@ package llm
 import (
 	"strings"
 
-	"github.com/crewship-ai/crewship/internal/modelcatalog"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 	"github.com/crewship-ai/crewship/internal/paymaster"
 )
 
@@ -32,7 +32,7 @@ func providerBudgetBounds(provider Provider, request Request) *paymaster.CallBou
 	default:
 		return nil
 	}
-	model, ok := modelcatalog.Default().Lookup(provider.Name(), request.Model)
+	model, ok := componentcatalog.Prices().Lookup(provider.Name(), request.Model)
 	if !ok || model.Limit.Context < 1 || model.Limit.Context > 2<<20 || model.Limit.Output < 1 || model.Limit.Output > 2<<20 {
 		return nil
 	}

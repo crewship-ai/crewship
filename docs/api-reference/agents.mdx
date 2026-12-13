@@ -204,6 +204,43 @@ GET /api/v1/models?provider={PROVIDER}&workspace_id={workspaceId}
 | `400` | `provider` missing, or not one of the supported providers (`internal/api/models.go:129-137`). |
 | `502` | `OLLAMA` daemon unreachable and no curated fallback exists (`internal/api/models.go:155`). |
 
+### Model Catalog
+
+```
+GET /api/v1/models/catalog
+```
+
+**Auth:** Any authenticated workspace member (`authed` + workspace context, like List Models; the catalog itself is the same for every workspace) (`internal/api/router_crews.go`).
+
+The runtime model catalog the server validated, with its version: every curated provider with its models, roles and default, and the model contract of every CLI adapter. It holds no credential-specific availability; [List Models](#list-models) answers what a workspace's credential can reach. The CLI equivalent is `crewship model catalog`.
+
+**Response:** `200 OK`
+
+```json
+{
+  "version": "baseline-3f9c2a71d04b8e65",
+  "source": "baseline",
+  "catalog": {
+    "version": 1,
+    "providers": { "anthropic": { "label": "Anthropic", "default": "claude-sonnet-5-5", "models": [ { "id": "claude-opus-5-5", "label": "Claude Opus 5.5", "category": "frontier", "role": "top" } ] } },
+    "adapters": { "CLAUDE_CODE": { "provider": "anthropic", "default": "claude-sonnet-5-5", "models": ["claude-opus-5-5"] } }
+  }
+}
+```
+
+| Field | Type | Description |
+|---|---|---|
+| `version` | string | Identifies the model catalog; it changes whenever the catalog does, so a client can tell whether its cached copy is current (`internal/api/models_catalog.go`). |
+| `source` | string | Where the catalog came from. `"baseline"`: compiled into this binary (`internal/componentcatalog/catalog.go`). |
+| `catalog` | object | The validated catalog in the `config/models.json` format: `providers` (label, `default`, `live_only`, `models[]` with `id`, `label`, `category`, optional `role`) and `adapters` (`provider`, `default`, the adapter's model ids). |
+
+| Status | Condition |
+|---|---|
+| `200` | Catalog returned. |
+| `400` | No workspace could be resolved for the request. |
+| `401` | Not authenticated. |
+| `403` | Not a member of the resolved workspace. |
+
 ---
 
 ## Lifecycle & CRUD

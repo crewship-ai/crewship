@@ -63,6 +63,21 @@ offline; `--source catalog` is the escape hatch when the server is unreachable
 or refuses a provider id. A model the snapshot has never heard of — an Ollama
 tag, or a release newer than the fetch date — simply carries no catalog columns.
 
+## `crewship model catalog`
+
+Shows the runtime model catalog the server validated and serves to clients,
+with its version.
+
+```bash
+crewship model catalog
+crewship model catalog --format json
+```
+
+The table lists each curated provider with its default model, how many models
+it carries and whether it is live-only. The version identifies the catalog:
+it changes whenever the catalog does. `--format json` prints the full
+document (`GET /api/v1/models/catalog`) in the `config/models.json` format.
+
 ## `crewship model price`
 
 Prints the per-million-token rates paymaster will bill a `(provider, model)`
