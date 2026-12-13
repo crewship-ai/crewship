@@ -80,15 +80,15 @@ func TestBaselineBounds_AcceptTheNextSelectedUpdates(t *testing.T) {
 // Inside the bounds, only the baseline's own selection counts as tested until
 // conformance evidence names a version for this release line.
 func TestCLITested(t *testing.T) {
-	codex, _ := Effective().CLIFor("CODEX_CLI")
-	if !codex.Tested("1.0", codex.Version) {
+	cli := CLI{Adapter: "CODEX_CLI", Version: "0.174.0", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.159.0", Below: "1.0.0"}}
+	if !cli.Tested("1.0", "0.174.0") {
 		t.Error("the baseline selection is tested by definition")
 	}
-	if codex.Tested("1.0", "0.177.4") {
+	if cli.Tested("1.0", "0.177.4") {
 		t.Error("a version without evidence counted as tested")
 	}
-	codex.Conformance = []Conformance{{ReleaseLine: "1.0", Version: "0.177.4"}}
-	if !codex.Tested("1.0", "0.177.4") || codex.Tested("1.1", "0.177.4") {
+	cli.Conformance = []Conformance{{ReleaseLine: "1.0", Version: "0.177.4"}}
+	if !cli.Tested("1.0", "0.177.4") || cli.Tested("1.1", "0.177.4") {
 		t.Error("evidence applies to its own release line only")
 	}
 }

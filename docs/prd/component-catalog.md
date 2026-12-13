@@ -58,11 +58,11 @@ Each adapter declares **hard technical bounds**, not a tested range (decided aft
 | Adapter | Bounds | Evidence for the minimum |
 |---|---|---|
 | `CLAUDE_CODE` | `>=2.1.226 <3.0.0` | `--setting-sources` and the tool surface measured on 2.1.226 (`adapter_claude.go`) |
-| `CODEX_CLI` | `>=0.159.0 <1.0.0` | the default model `gpt-6.1-terra` needs 0.159.0 (`config/models.json`) |
+| `CODEX_CLI` | `>=0.159.0 <1.0.0` | the offered model `gpt-6.1-terra` needs 0.159.0 (`config/models.json`) |
 | `GEMINI_CLI` | `>=0.68.0 <1.0.0` | headless `-p --output-format stream-json` verified on 0.68.0 (`adapter_gemini.go`) |
 | `OPENCODE` | `>=2.3.0 <3.0.0` | `run --standalone --format json` verified on 2.3.0 (`adapter_opencode.go`); nothing documents 2.0–2.2 |
-| `CURSOR_CLI` | `>=2026.11.13` | the first build Crewship pinned; dated builds have no major |
-| `FACTORY_DROID` | `>=1.12.1 <2.0.0`, unmanaged | the release tested with; its installer is not pinned |
+| `CURSOR_CLI` | `>=2026.11.13` | the first build Crewship pinned (a historical pin, not a known failure of older builds); dated builds have no major |
+| `FACTORY_DROID` | `>=1.12.1 <2.0.0`, unmanaged | the release first tested with (a historical pin); its installer is not pinned |
 
 Craft entries carry the mooring protocol and engine ABI they need; the binary accepts only what it implements. The ranges are the contract that keeps "no upgrade needed" honest.
 

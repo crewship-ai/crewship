@@ -258,11 +258,27 @@ func TestDocumentCompatibility_ReportsWhatThisBinaryIgnores(t *testing.T) {
 	}
 	// The unmanaged CLI's own tested version is not a change.
 	doc = validDocument()
-	doc["agent_clis"] = []any{map[string]any{"adapter": "FACTORY_DROID", "version": "1.12.1"}}
+	doc["agent_clis"] = []any{map[string]any{"adapter": "FACTORY_DROID", "version": Effective().CLIVersion("FACTORY_DROID")}}
 	if d, err = ParseDocument(encode(t, doc)); err != nil {
 		t.Fatal(err)
 	}
 	if ignored := d.Compatibility(Effective()); len(ignored) != 0 {
 		t.Errorf("unchanged unmanaged version: %v", ignored)
+	}
+}
+
+// Cursor has no ceiling, so a future build as a model's minimum is accepted.
+func TestDocumentCompatibility_CursorMinimumWithoutCeiling(t *testing.T) {
+	doc := validDocument()
+	models := doc["models"].(map[string]any)
+	models["adapters"].(map[string]any)["CURSOR_CLI"] = map[string]any{
+		"min_cli_version": map[string]any{"composer": "2031.06.30-abcdef1"},
+	}
+	d, err := ParseDocument(encode(t, doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if ignored := d.Compatibility(Effective()); len(ignored) != 0 {
+		t.Fatalf("ignored %v", ignored)
 	}
 }

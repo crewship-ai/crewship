@@ -86,18 +86,20 @@ func (c CLI) Tested(releaseLine, version string) bool {
 var baselineCLIs = []CLI{
 	// --setting-sources and the measured tool surface: adapter_claude.go, 2.1.226.
 	{Adapter: "CLAUDE_CODE", Version: "2.1.337", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "2.1.226", Below: "3.0.0"}},
-	// The default model gpt-6.1-terra needs 0.159.0 (config/models.json);
+	// The offered model gpt-6.1-terra needs 0.159.0 (config/models.json);
 	// exec --json --skip-git-repo-check since 0.153.2 (adapter_codex.go).
 	{Adapter: "CODEX_CLI", Version: "0.174.0", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.159.0", Below: "1.0.0"}},
 	// -p --output-format stream-json: adapter_gemini.go, 0.68.0.
 	{Adapter: "GEMINI_CLI", Version: "0.72.1", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "0.68.0", Below: "1.0.0"}},
 	// run --standalone --format json: adapter_opencode.go, 2.3.0.
 	{Adapter: "OPENCODE", Version: "2.4.5", Managed: true, Scheme: SchemeSemver, Compatible: Range{Min: "2.3.0", Below: "3.0.0"}},
-	// -p --force --stream-partial-output: the first build Crewship pinned.
-	// Dated builds have no major, so there is no ceiling until a break is known.
+	// -p --force --stream-partial-output: the first build Crewship pinned, a
+	// historical pin rather than a known failure of older builds. Dated builds
+	// have no major, so there is no ceiling until a break is known.
 	{Adapter: "CURSOR_CLI", Version: "2026.11.13-eacade1", Managed: true, Scheme: SchemeCursorBuild, Compatible: Range{Min: "2026.11.13"}},
 	// Factory's installer always fetches its current release; the version
-	// only records what this build was tested with.
+	// only records what this build was tested with, and the minimum is that
+	// historical pin.
 	{Adapter: "FACTORY_DROID", Version: "1.12.1", Managed: false, Scheme: SchemeSemver, Compatible: Range{Min: "1.12.1", Below: "2.0.0"}},
 }
 
