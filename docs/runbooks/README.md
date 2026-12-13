@@ -27,6 +27,7 @@ reports are ignored build output, not an operational procedure.
 
 - [Assignment work ownership upgrade](assignment-work-upgrade.md) — queue cutover, ambiguous legacy exec refusal, cancellation and terminal projection.
 - [Pull-request credential diagnostics](pull-request-credentials.md): distinguish local credential preconditions from provider failures without exposing secrets.
+- [Chat queue and memory intents](chat-queue-and-memory-intents.md): stuck queued chat messages, what a restart does to them, pending and conflicted memory mutations, drift.
 
 ## Recover a pending crew runtime update
 

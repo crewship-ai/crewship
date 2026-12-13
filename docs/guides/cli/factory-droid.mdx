@@ -73,7 +73,7 @@ Configured at `/output/<slug>/runs/<run-id>/.factory/mcp.json`:
 Droid REQUIRES `type: stdio | http` discriminator on every server (Crewship's writer always emits it — `stdio` when `command` is set, `http` when `url` is set).
 
 <Note>
-Crewship auto-injects two sidecar-hosted servers into `.factory/mcp.json` (`injectMemoryMCP` + `injectRoutinesMCP`): `crewship-memory` (`http://127.0.0.1:9119/mcp/memory/<slug>`) and `crewship-routines` (`.../mcp/routines`), both `type: http`. A user-declared server of the same name wins.
+Crewship can add two sidecar-hosted servers into `.factory/mcp.json` (`injectMemoryMCP` + `injectRoutinesMCP`): `crewship-memory` (`http://127.0.0.1:9119/mcp/memory/<slug>`) and `crewship-routines` (`.../mcp/routines`), both `type: http`. Crewship adds `crewship-memory` only when [memory](/guides/agent-memory) is enabled for the run and the sidecar is healthy. If the sidecar reports `memory_configured: false`, Crewship skips the built-in memory server. A user-declared server of the same name wins.
 </Note>
 
 ## Memory

@@ -81,7 +81,7 @@ func TestBuildAgentMemoryBlockDetailed_CzechTruncation_ValidUTF8(t *testing.T) {
 		MemoryEnabled: true,
 	}
 
-	block, _, truncated := o.buildAgentMemoryBlockDetailed(context.Background(), req, 500, "2026-08-27")
+	block, _, truncated, _ := o.buildAgentMemoryBlockDetailed(context.Background(), req, 500, "2026-08-27")
 	if !truncated {
 		t.Fatal("expected truncation at a 500-byte budget against ~2750 bytes of content")
 	}

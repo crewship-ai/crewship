@@ -15,6 +15,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/retention"
 )
 
 // isoMillisNow returns the current UTC time in the fixed-width
@@ -632,14 +633,15 @@ func (h *AgentHandler) DeleteChat(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "delete chat: attachment digests", err)
 		return
 	}
+	replyLo, replyHi := retention.ChatReplyBounds(chatID)
 	for _, stmt := range []struct {
 		q    string
 		args []any
 	}{
 		{`DELETE FROM conversation_messages WHERE session_id = ?`, []any{chatID}},
 		{`DELETE FROM chat_read_cursors WHERE chat_id = ?`, []any{chatID}},
-		{`DELETE FROM inbox_items WHERE workspace_id = ? AND kind = 'message' AND source_id LIKE ? ESCAPE '\'`,
-			[]any{workspaceID, `chat\_reply\_` + escapeLikeWildcards(chatID) + `\_%`}},
+		{`DELETE FROM inbox_items WHERE workspace_id = ? AND ` + retention.ChatReplyItemsSQL,
+			[]any{workspaceID, replyLo, replyHi}},
 		{`DELETE FROM chats WHERE id = ?`, []any{chatID}},
 	} {
 		if _, err := tx.ExecContext(r.Context(), stmt.q, stmt.args...); err != nil {

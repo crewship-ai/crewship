@@ -189,7 +189,20 @@ func ApproveProposal(
 	}
 	canonicalPath := filepath.Join(canonicalDir, "learned-"+now.Format("2006-01-02")+".md")
 
-	published, err := mergeIntoCanonical(opts.StorageRoot, canonicalPath, now, rulesBlock)
+	var published []byte
+	alreadyMerged := false
+	if opts.BlobRoot != "" {
+		// The ledger needs the blob store for its durable intent, so a
+		// versioned approve is also a §8 contract write.
+		var mergedPath string
+		published, mergedPath, err = mutateIntoCanonical(ctx, db, row, userID, opts, canonicalPath, now, rulesBlock)
+		if err == nil && published == nil {
+			alreadyMerged = true
+			canonicalPath = mergedPath
+		}
+	} else {
+		published, err = mergeIntoCanonical(opts.StorageRoot, canonicalPath, now, rulesBlock)
+	}
 	if err != nil {
 		return nil, fmt.Errorf("append to canonical: %w", err)
 	}
@@ -201,7 +214,7 @@ func ApproveProposal(
 	// (distinct from the consolidator's own writes which use
 	// writtenBy='consolidator').
 	var versionSha string
-	if opts.BlobRoot != "" {
+	if opts.BlobRoot != "" && !alreadyMerged {
 		auditPath := canonicalAuditPath(row.CrewID, filepath.Base(canonicalPath))
 		if content := published; content != nil {
 			parent, _ := memory.LatestVersionSha(ctx, db, row.WorkspaceID, auditPath)
@@ -433,6 +446,83 @@ func markProposalDecided(ctx context.Context, db *sql.DB, proposalID, status, us
 		return ErrProposalNotPending
 	}
 	return nil
+}
+
+// mutateIntoCanonical merges the rules block through memory.Mutate (see
+// appendLearned), so the learned file's revision in the mutation ledger
+// advances with the bytes. The FileLock-only merge left the anchor at the
+// pre-approve hash, and the next contract write to the same file was refused
+// as memory_conflict.
+//
+// Every writer of learned files now goes through the contract, so the drift
+// check is not overridden: a learned file edited outside the contract is a
+// real conflict and the approve reports it rather than writing over it.
+//
+// A retry must be idempotent. Each attempt's request pins the bytes it read
+// and the block carries the approve time, so a retry under an operation id an
+// earlier approve already used is a different request (ErrOperationConflict).
+// The ledger is therefore asked first whether an approve of this proposal has
+// already published its block; if so, nothing is merged again and the
+// returned path is the file that holds it. mergedAt is nil on that path: the
+// first approve recorded the version snapshot.
+func mutateIntoCanonical(ctx context.Context, db *sql.DB, row *proposalRow, userID string, opts ApprovalOptions, canonicalPath string, now time.Time, body string) (published []byte, mergedPath string, err error) {
+	if path, merged, err := approveAlreadyMerged(ctx, db, row); err != nil {
+		return nil, "", err
+	} else if merged {
+		return nil, path, nil
+	}
+	prefix := approveOperationPrefix(row.ID)
+	published, err = appendLearned(ctx, db, learnedAppend{
+		WorkspaceID: row.WorkspaceID,
+		CrewID:      row.CrewID,
+		ActorType:   "user",
+		ActorID:     userID,
+		Source:      "consolidator.approve",
+		OperationID: func(attempt int) string { return fmt.Sprintf("%s%d", prefix, attempt) },
+		Path:        canonicalPath,
+		StorageRoot: opts.StorageRoot,
+		BlobRoot:    opts.BlobRoot,
+		Block:       func(exists bool) string { return BuildCanonicalAppendBlock(exists, now, body) },
+	})
+	if errors.Is(err, memory.ErrOperationConflict) {
+		// A concurrent approve of this proposal published first under the
+		// same operation id. Its decision write settles the proposal; this
+		// one ends as not-pending in markProposalDecided.
+		if path, merged, lerr := approveAlreadyMerged(ctx, db, row); lerr == nil && merged {
+			return nil, path, nil
+		}
+	}
+	if err != nil {
+		return nil, "", err
+	}
+	return published, canonicalPath, nil
+}
+
+// approveAlreadyMerged reports whether an earlier approve of row already
+// published its rules block, and in which file. It looks across every path of
+// the workspace, not only today's file: a retry the next day must find the
+// block that landed in yesterday's learned file.
+func approveAlreadyMerged(ctx context.Context, db *sql.DB, row *proposalRow) (string, bool, error) {
+	prefix := approveOperationPrefix(row.ID)
+	var path string
+	err := db.QueryRowContext(ctx, `
+		SELECT canonical_path FROM memory_mutations
+		 WHERE workspace_id = ? AND state = 'confirmed'
+		   AND substr(operation_id, 1, ?) = ?
+		 ORDER BY recorded_at DESC LIMIT 1`,
+		row.WorkspaceID, len(prefix), prefix,
+	).Scan(&path)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", false, nil
+	}
+	if err != nil {
+		return "", false, fmt.Errorf("look up earlier approve: %w", err)
+	}
+	return path, true, nil
+}
+
+func approveOperationPrefix(proposalID string) string {
+	return "consolidate-approve:" + proposalID + ":"
 }
 
 // mergeIntoCanonical is appendToCanonical pinned to the storage root when one

@@ -319,16 +319,13 @@ func (h *InternalMissionHandler) Create(w http.ResponseWriter, r *http.Request) 
 		replyInternalError(w, h.logger, "persist mission origin", err)
 		return
 	}
-	if err := tx.Commit(); err != nil {
-		h.logger.Error("commit tx", "error", err)
-		replyError(w, http.StatusInternalServerError, "internal error")
-		return
-	}
-
-	httpStatus := http.StatusCreated
-	approvalID := ""
+	// A held mission writes its hold in the same transaction: committed
+	// without one, the gate would read the mission as not held and let it
+	// start ungated.
+	var hold pendingAutonomyHold
 	if gate.held() {
-		aid, herr := writeAutonomyHold(r.Context(), h.db, h.logger, h.journal, gate, autonomyHold{
+		var herr error
+		hold, herr = writeAutonomyHoldTx(r.Context(), tx, h.logger, gate, autonomyHold{
 			WorkspaceID: req.WorkspaceID,
 			CrewID:      req.CrewID,
 			AgentID:     req.LeadAgentID,
@@ -345,19 +342,23 @@ func (h *InternalMissionHandler) Create(w http.ResponseWriter, r *http.Request) 
 			RequestedBy: req.LeadAgentID,
 		})
 		if herr != nil {
-			// Without the hold there is nothing for Start to consult, so the
-			// mission would be startable — i.e. ungated. Undo it.
-			h.logger.Error("internal create mission: autonomy hold failed — compensating delete",
+			h.logger.Error("internal create mission: autonomy hold failed",
 				"mission_id", id, "error", herr)
-			if _, derr := h.db.ExecContext(r.Context(),
-				`DELETE FROM missions WHERE id = ? AND workspace_id = ?`, id, req.WorkspaceID); derr != nil {
-				h.logger.Error("internal create mission: compensating delete failed",
-					"mission_id", id, "error", derr)
-			}
 			replyError(w, http.StatusInternalServerError, "internal error")
 			return
 		}
-		approvalID = aid
+	}
+	if err := tx.Commit(); err != nil {
+		h.logger.Error("commit tx", "error", err)
+		replyError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+
+	httpStatus := http.StatusCreated
+	approvalID := ""
+	if gate.held() {
+		hold.afterCommit(r.Context(), h.journal)
+		approvalID = hold.approval.ID
 		httpStatus = http.StatusAccepted
 	} else if gate.wantsInbox() {
 		// guided → AutoLogInbox. The mission is already live and startable;

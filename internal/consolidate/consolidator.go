@@ -254,7 +254,7 @@ func (c *Consolidator) Run(ctx context.Context, cfg Config) (ConsolidationResult
 			fmt.Errorf("consolidate: pre_memory_write hook: %w", hookErr)
 	}
 
-	outPath, outContent, err := c.appendRules(cfg.OutputDir, now, rules)
+	outPath, outContent, err := c.writeRules(ctx, cfg, now, rules)
 	if err != nil {
 		return ConsolidationResult{EntriesScanned: len(filtered)},
 			fmt.Errorf("consolidate: write rules: %w", err)
@@ -641,7 +641,6 @@ func (c *Consolidator) appendRules(outputDir string, now time.Time, rules []Lear
 	}
 	defer func() { _ = lk.Unlock() }()
 
-	var block strings.Builder
 	info, statErr := root.Lstat(fname)
 	if statErr == nil && info.Mode()&os.ModeSymlink != 0 {
 		return "", nil, fmt.Errorf("open %s: refusing symlinked target", path)
@@ -667,6 +666,34 @@ func (c *Consolidator) appendRules(outputDir string, now time.Time, rules []Lear
 			return "", nil, fmt.Errorf("read %s: %w", path, err)
 		}
 	}
+	block := renderRulesBlock(exists, now, rules)
+
+	// Whole-file replace through the durable helper instead of
+	// O_CREATE + a separate write, for the same reason as snapshotPins
+	// (#1807): the two-syscall shape left learned-YYYY-MM-DD.md on disk
+	// with zero bytes in between, visible to every reader that does not
+	// take this flock — the audit watcher, the proposal-diff endpoint,
+	// an agent reading its own learned rules. The rename is atomic, so
+	// they see either the whole old file or the whole new one.
+	//
+	// `content` is also what the caller hands to
+	// recordCanonicalVersion. Building it here rather than re-reading
+	// after the write keeps the property the read-back was there for —
+	// the audit blob is exactly the state this run produced — and is
+	// now true by construction rather than by holding the lock.
+	content := make([]byte, 0, len(prior)+len(block))
+	content = append(content, prior...)
+	content = append(content, block...)
+	if err := memory.WriteFileDurableRoot(root, fname, content, 0o644); err != nil {
+		return "", nil, fmt.Errorf("write %s: %w", path, err)
+	}
+	return path, content, nil
+}
+
+// renderRulesBlock renders one consolidation run's rules: the file header
+// on the first block of the day (exists=false), a divider before later ones.
+func renderRulesBlock(exists bool, now time.Time, rules []LearnedRule) string {
+	var block strings.Builder
 	if !exists {
 		block.WriteString("# Learned rules — ")
 		block.WriteString(now.Format("2006-01-02"))
@@ -692,25 +719,34 @@ func (c *Consolidator) appendRules(outputDir string, now time.Time, rules []Lear
 		}
 	}
 	block.WriteByte('\n')
+	return block.String()
+}
 
-	// Whole-file replace through the durable helper instead of
-	// O_CREATE + a separate write, for the same reason as snapshotPins
-	// (#1807): the two-syscall shape left learned-YYYY-MM-DD.md on disk
-	// with zero bytes in between, visible to every reader that does not
-	// take this flock — the audit watcher, the proposal-diff endpoint,
-	// an agent reading its own learned rules. The rename is atomic, so
-	// they see either the whole old file or the whole new one.
-	//
-	// `content` is also what the caller hands to
-	// recordCanonicalVersion. Building it here rather than re-reading
-	// after the write keeps the property the read-back was there for —
-	// the audit blob is exactly the state this run produced — and is
-	// now true by construction rather than by holding the lock.
-	content := make([]byte, 0, len(prior)+block.Len())
-	content = append(content, prior...)
-	content = append(content, block.String()...)
-	if err := memory.WriteFileDurableRoot(root, fname, content, 0o644); err != nil {
-		return "", nil, fmt.Errorf("write %s: %w", path, err)
+// writeRules lands the run's rules in today's learned file. With a mutation
+// ledger available (a DB and a blob store) the append is a §8 contract write
+// through memory.Mutate, so the file's revision advances with the bytes and a
+// later approve or memory.write of the same file sees no drift. Without one it
+// is the lock-and-rename append below.
+func (c *Consolidator) writeRules(ctx context.Context, cfg Config, now time.Time, rules []LearnedRule) (string, []byte, error) {
+	if c.DB == nil || cfg.BlobRoot == "" || cfg.WorkspaceID == "" {
+		return c.appendRules(cfg.OutputDir, now, rules)
+	}
+	path := filepath.Join(cfg.OutputDir, fmt.Sprintf("learned-%s.md", now.Format("2006-01-02")))
+	opBase := fmt.Sprintf("consolidate-run:%s:%s:%d:", cfg.CrewID, filepath.Base(path), now.UnixNano())
+	content, err := appendLearned(ctx, c.DB, learnedAppend{
+		WorkspaceID: cfg.WorkspaceID,
+		CrewID:      cfg.CrewID,
+		ActorType:   "consolidator",
+		ActorID:     "consolidator",
+		Source:      "consolidator",
+		OperationID: func(attempt int) string { return fmt.Sprintf("%s%d", opBase, attempt) },
+		Path:        path,
+		StorageRoot: cfg.OutputRoot,
+		BlobRoot:    cfg.BlobRoot,
+		Block:       func(exists bool) string { return renderRulesBlock(exists, now, rules) },
+	})
+	if err != nil {
+		return "", nil, err
 	}
 	return path, content, nil
 }

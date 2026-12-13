@@ -136,7 +136,9 @@ packet for you.
 | `--wait` | `false` | Alias for `--no-stream` — same spelling as `crewship pipeline run --wait` / `crewship hire --wait` / `crewship mission start --wait`, for scripts that want one consistent "block until done" flag across commands. |
 | `--max-turns <n>` | `0` | Cap the agent loop at N turns for this run (`0` = adapter default, `50` interactive). |
 | `-q`, `--quiet` | `false` | Suppress `[agent: …]` / `[thinking]` / `[done]` stderr chatter. |
-| `--timeout <secs>` | `0` | HTTP timeout (`0` = unbounded). |
+| `--timeout <secs>` | `0` | HTTP timeout (`0` = unbounded). With `--queue-if-busy` it also bounds the wait in the queue. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the message instead of failing with `agent_busy`, then wait for its answer. See [Queue when the agent is busy](#queue-when-the-agent-is-busy). Not with `--interactive`. |
+| `--client-message-id <id>` | — | Your own id for this message (1–128 letters, digits, `.` `_` `:` `-`), with `--chat`. Running the command again with the same id never runs the message twice. See [Retry without running twice](#retry-without-running-twice). Not with `--interactive`. |
 | `--with-git-diff` | `false` | Append `git diff` as context. |
 | `--with-git-staged` | `false` | Append `git diff --staged`. |
 | `--with-git-log` | `false` | Append the last 20 commits. |
@@ -219,6 +221,52 @@ or a supervisor stops the run server-side instead of orphaning it. A confirmed
 stop exits 0 with whatever output arrived. If no confirmation arrives within
 30 seconds the command exits non-zero. To stop a run from another terminal, use
 [`crewship chat stop`](/cli/chat).
+
+### Queue when the agent is busy
+
+```bash
+crewship run daniel --chat c_abc123 --queue-if-busy "and then check the tests"
+# [queued] the agent is busy; your message waits in the queue (position 1) …
+# [running] your queued message is running now
+# … the answer streams as usual
+```
+
+By default a message sent while the agent is still working bounces with
+`agent_busy` and exits non-zero. With `--queue-if-busy` the send carries
+`queue_if_busy`; a busy agent answers with a private `message_queued` frame and
+the message waits in the chat's queue. The command keeps the connection open,
+skips the frames of the run that is still going, and prints the answer once its
+own queued message runs. When the agent is free the message runs at once, as
+without the flag.
+
+While the message waits, Ctrl-C, SIGTERM or `--timeout` end the wait, not the
+message: it stays queued, the command exits non-zero and says how to remove it
+(`crewship chat queue remove <chat-id> <item-id>`) or follow it
+(`crewship chat stream <chat-id>`). Ctrl-C sends no stop then; once the queued
+message is running, Ctrl-C stops it like any run. If the message leaves the
+queue without running (someone removed it), the command exits non-zero. A
+paused queue is reported with the `crewship chat queue send-now` command that
+resumes it. Restricted chats have no queue and reject the flag.
+
+### Retry without running twice
+
+```bash
+crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check the deploy"
+# the connection drops before the answer; run the same command again:
+crewship run daniel --chat c_abc123 --client-message-id deploy-check-42 "check the deploy"
+# [already accepted] this message was sent earlier (message msg_…); nothing ran again. …
+```
+
+The server accepts a `--client-message-id` at most once per chat and person
+and remembers it for seven days, also after the message ran and across a
+restart. A repeat starts nothing: when the first send is saved (it ran, runs
+now, or was kept as not run) the command says so and exits `0` without
+streaming (follow the chat with `crewship chat stream <chat-id>`); when it
+still waits in the queue, the command waits for that queued message like
+`--queue-if-busy`; when it was removed from the queue before it ran, the
+command exits non-zero. Use a new id for every new message. The flag needs
+`--chat`: an id is remembered per chat. Combine it with `--queue-if-busy` to
+queue the first send when the agent is busy.
 
 ### Attach files, a Page or a form
 
@@ -338,7 +386,7 @@ scripting; the default is a human-readable table.
 | `tool_result` | stderr, `[result] …` | `--verbose` only |
 | `status` | stderr, `[status] …` | unless `--quiet` |
 | `error` | stderr, `[error] …`; exit non-zero | always |
-| `agent_busy` | stderr, `[busy] …`; exit `9` | always |
+| `agent_busy` | stderr, `[busy] …` (or `[server full] …` when `metadata.code` is `server_capacity`); exit `9` | always |
 | `crew_provisioning` | stderr, `[building] …`; keeps waiting | unless `--quiet` |
 | `result` | stderr, `[summary] $0.0123 · 1200 in / 340 out tokens · 2 turns` | unless `--quiet` |
 | `user_message` | stderr, `[form delivered]` when it confirms an `--ask-form` submission; otherwise not shown | unless `--quiet` |
@@ -349,7 +397,11 @@ scripting; the default is a human-readable table.
 An agent runs one message at a time. A send that arrives while the agent
 already has a live run is bounced with `agent_busy` and no `done` follows it —
 that frame ends the exchange. `run` reports it and exits non-zero rather than
-waiting, so retry once the live run finishes.
+waiting, so retry once the live run finishes. When the agent was free but the
+server had no run place left (`max_concurrent_runs` or the crew limit), the
+same frame carries `metadata.code: server_capacity`; `run` prints
+`[server full]` and exits `9` as well. With `--queue-if-busy` the message is
+queued in both cases.
 
 When the crew's environment image has to be built first — a new crew, or a
 cache image that was removed — the send gets `crew_provisioning` followed by a
@@ -372,6 +424,7 @@ A dropped WebSocket connection mid-run exits non-zero so wrapping scripts (`crew
 - **`ws read: ...`** — the WebSocket dropped before `done`. Most often a server restart.
 - **`agent error: <message>`** — the model or a tool returned a hard error event. The exit code is non-zero and the message is sanitised before display.
 - **`agent busy: <message>`** — the agent already had a live run, so this message was rejected and never reached it. Nothing ran and nothing was persisted; send it again once the agent is free. Exits `9`, so a script can tell it from a failed run.
+- **`server at capacity: <message>`** — the agent was free, but the server or its crew had no run place left (`max_concurrent_runs` or the crew limit was reached), so the message did not run. In a private chat it is kept as not run. Try again in a moment, or pass `--queue-if-busy` to wait in the queue. Exits `9`, like a busy agent.
 - **`environment build failed to start: <message>`** — the crew needed a new environment image and the build could not be queued. Nothing ran; fix the cause shown and send again.
 - **`save commit: ...`** — `--save` tempfile couldn't be atomically renamed (disk full, permission denied). Reported separately from a stream error so neither one masks the other.
 

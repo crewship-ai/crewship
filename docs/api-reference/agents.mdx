@@ -1830,21 +1830,46 @@ A token limited to some scopes gets `403` `scoped_token_chat_unavailable`, as on
 the chat socket: the send runs with the person's authority, not the token's scopes.
 
 **Request:** `multipart/form-data` with `client_request_id`, `content`, `send`
-(`true` or `false`), optional `metadata` (a JSON object, validated like a
-socket send's) and zero or more `file` fields; or a JSON object with
-`client_request_id`, `content`, `send` and `metadata` when there are no files.
+(`true` or `false`), optional `queue_if_busy` (`true` or `false`), optional
+`metadata` (a JSON object, validated like a socket send's) and zero or more
+`file` fields; or a JSON object with `client_request_id`, `content`, `send`,
+`queue_if_busy`, `client_message_id` and `metadata` when there are no files.
 
-**Response:** `{ "chat_id", "message_id", "state", "replayed", "attachments" }`.
+`client_message_id` (1–128 ASCII letters, digits or `.` `_` `:` `-`; the key
+itself when omitted) is the message's own id, as on the socket. The server
+accepts it at most once per chat and sender and remembers it for seven days:
+a repeat whose send was already accepted answers the original with
+`"duplicate": true` (`200 sent` with its `message_id`, `202 queued` with its
+`item_id`, or `409 queued_removed`) and sends nothing; one whose original is
+still being admitted answers `409 in_progress`.
+
+`queue_if_busy: true` is for a client that can show a queued message (the Chat
+v5 page sends it). When the agent is busy with another run, the message is not
+saved yet but accepted into the new chat's queue, and the request answers
+`202` with `state: "queued"` and the queue `item_id`. The item is recorded
+against the key: a repeat answers the same item and never queues a second
+copy, and once the queue has run the message a repeat answers it as `sent`.
+Without the field a busy agent is answered as before (`not_run` or
+`409 agent_busy`). When the agent is free but the server or its crew has no
+run place left (`max_concurrent_runs` or the crew limit), the request is
+refused with `429 server_capacity` instead, or, when the message was kept,
+answered `not_run` with a transcript note that names the full server. With
+`queue_if_busy: true` such a message is queued like one for a busy agent.
+
+**Response:** `{ "chat_id", "message_id", "state", "item_id", "replayed", "duplicate", "attachments" }`
+(`duplicate` only when true).
 `state` is `prepared` (chat and files ready, no message), `sent`, `not_run`
-(saved, but the agent was busy) or `sending` (still being saved; repeat the
-request). `attachments` lists `{ filename, size, path, agent_path }` for the
+(saved, but the agent was busy), `queued` (waiting in the chat's queue as
+`item_id`; only with `queue_if_busy`) or `sending` (still being saved; repeat
+the request). `attachments` lists `{ filename, size, path, agent_path }` for the
 files of this request.
 
 **Status:** `201` created now; `200` an earlier request with the key already
-did it; `202` still sending; `400` invalid key, content or form; `403` denied;
+did it; `202` still sending, or queued; `400` invalid key, content or form; `403` denied;
 `404` agent not found; `409` the key belongs to another agent, the first
 message is still being sent (`in_progress`) or the agent is busy
-(`agent_busy`); `413` content or metadata too large; `502` an attachment or
+(`agent_busy`); `429` the agent is free but the server has no run place
+(`server_capacity`); `413` content or metadata too large; `502` an attachment or
 the message could not be saved; `503` chat unavailable or the agent's
 workspace is being prepared (`provisioning`). Every failure after the chat
 exists carries `chat_id`, and a retry with the same key resumes it.

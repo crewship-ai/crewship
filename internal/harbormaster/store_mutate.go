@@ -12,17 +12,30 @@ import (
 )
 
 func Enqueue(ctx context.Context, db *sql.DB, j journal.Emitter, req Request) (string, error) {
+	req, err := EnqueueTx(ctx, db, req)
+	if err != nil {
+		return "", err
+	}
+	JournalEnqueued(ctx, j, req)
+	return req.ID, nil
+}
+
+// EnqueueTx writes only the pending approvals_queue row, on the caller's
+// transaction, so a held creation and its hold commit together or not at
+// all. It emits no journal entry: the caller hands the returned request to
+// JournalEnqueued once the transaction has committed.
+func EnqueueTx(ctx context.Context, tx DBTX, req Request) (Request, error) {
 	if req.WorkspaceID == "" {
-		return "", errors.New("harbormaster: workspace_id required")
+		return req, errors.New("harbormaster: workspace_id required")
 	}
 	if req.RequestedBy == "" {
-		return "", errors.New("harbormaster: requested_by required")
+		return req, errors.New("harbormaster: requested_by required")
 	}
 	if req.Kind == "" {
-		return "", errors.New("harbormaster: kind required")
+		return req, errors.New("harbormaster: kind required")
 	}
 	if req.Reason == "" {
-		return "", errors.New("harbormaster: reason required")
+		return req, errors.New("harbormaster: reason required")
 	}
 
 	if req.ID == "" {
@@ -49,14 +62,14 @@ func Enqueue(ctx context.Context, db *sql.DB, j journal.Emitter, req Request) (s
 
 	payload, err := encodeJSON(req.Payload)
 	if err != nil {
-		return "", fmt.Errorf("harbormaster: marshal payload: %w", err)
+		return req, fmt.Errorf("harbormaster: marshal payload: %w", err)
 	}
 
 	const insertSQL = `INSERT INTO approvals_queue
 		(id, workspace_id, crew_id, agent_id, mission_id, requested_by, kind, reason,
 		 payload, status, timeout_at, created_at, routine_version)
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`
-	_, err = db.ExecContext(ctx, insertSQL,
+	_, err = tx.ExecContext(ctx, insertSQL,
 		req.ID,
 		req.WorkspaceID,
 		nullable(req.CrewID),
@@ -72,9 +85,14 @@ func Enqueue(ctx context.Context, db *sql.DB, j journal.Emitter, req Request) (s
 		nullableRoutineVersion(req.RoutineVersion),
 	)
 	if err != nil {
-		return "", fmt.Errorf("harbormaster: insert approval: %w", err)
+		return req, fmt.Errorf("harbormaster: insert approval: %w", err)
 	}
+	return req, nil
+}
 
+// JournalEnqueued records the approval.requested entry for a row written by
+// EnqueueTx, after its transaction has committed.
+func JournalEnqueued(ctx context.Context, j journal.Emitter, req Request) {
 	if j != nil {
 		_, _ = j.Emit(ctx, journal.Entry{
 			WorkspaceID: req.WorkspaceID,
@@ -90,8 +108,6 @@ func Enqueue(ctx context.Context, db *sql.DB, j journal.Emitter, req Request) (s
 			Refs:        map[string]any{"approval_id": req.ID},
 		})
 	}
-
-	return req.ID, nil
 }
 
 // Decide moves a pending row to approved/denied. The status check happens

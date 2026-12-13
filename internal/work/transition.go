@@ -102,7 +102,8 @@ func (s *Store) Transition(ctx context.Context, req TransitionRequest) error {
 	// Close the attempt whenever the work stops occupying a slot. `waiting`
 	// deliberately does not close it: the runtime is parked, not finished, and
 	// §4 requires the slot to be released only once that parking is confirmed.
-	if to.Terminal() || to == StateRetryWait || to == StateQueued || to == StateNeedsReconciliation {
+	closed := to.Terminal() || to == StateRetryWait || to == StateQueued || to == StateNeedsReconciliation
+	if closed {
 		runStatus := runStatusForState(to)
 		if req.StoppedRunFailed {
 			runStatus = "FAILED"
@@ -123,6 +124,9 @@ func (s *Store) Transition(ctx context.Context, req TransitionRequest) error {
 			return fmt.Errorf("%w: closing attempt %s of %s affected %d rows",
 				ErrNotBound, req.RunID, req.WorkID, n)
 		}
+		// The slot is free once this commits: a chat waiting for the agent
+		// can start (chat_waiters.go).
+		return commitAndWake(tx, it.AgentID)
 	}
 
 	return tx.Commit()
@@ -406,6 +410,7 @@ func (s *Store) RecoverExpiredLeases(ctx context.Context) (RecoveryOutcome, erro
 		generation                    int64
 	}
 	var list []expired
+	var freed []string
 	for rows.Next() {
 		var e expired
 		if err := rows.Scan(&e.runID, &e.workID, &e.generation, &e.locator, &e.phase); err != nil {
@@ -442,6 +447,7 @@ func (s *Store) RecoverExpiredLeases(ctx context.Context) (RecoveryOutcome, erro
 		if err := s.setStateTx(ctx, tx, it, to, e.runID, e.generation, reason, now); err != nil {
 			return out, err
 		}
+		freed = append(freed, it.AgentID)
 		if to == StateQueued {
 			out.Requeued = append(out.Requeued, e.workID)
 		} else {
@@ -449,7 +455,7 @@ func (s *Store) RecoverExpiredLeases(ctx context.Context) (RecoveryOutcome, erro
 		}
 	}
 
-	if err := tx.Commit(); err != nil {
+	if err := commitAndWake(tx, freed...); err != nil {
 		return RecoveryOutcome{}, fmt.Errorf("work: commit recovery: %w", err)
 	}
 	return out, nil
@@ -740,7 +746,7 @@ func (s *Store) Resolve(ctx context.Context, workID string, generation int64, to
 			return fmt.Errorf("work: resolve run projection: %w", err)
 		}
 	}
-	return tx.Commit()
+	return commitAndWake(tx, it.AgentID)
 }
 
 // Defer returns a claimed attempt to the queue WITHOUT spending it, eligible
@@ -837,7 +843,7 @@ func (s *Store) Defer(ctx context.Context, workID, runID string, generation int6
 		if err := s.setStateTx(ctx, tx, it, StateCancelled, runID, generation, why, now); err != nil {
 			return err
 		}
-		return tx.Commit()
+		return commitAndWake(tx, it.AgentID)
 	}
 
 	res, err := tx.ExecContext(ctx, `
@@ -866,5 +872,5 @@ func (s *Store) Defer(ctx context.Context, workID, runID string, generation int6
 	if err := appendEventTx(ctx, tx, workID, string(it.State), StateQueued, runID, generation, reason, now); err != nil {
 		return err
 	}
-	return tx.Commit()
+	return commitAndWake(tx, it.AgentID)
 }

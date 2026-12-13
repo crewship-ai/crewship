@@ -107,7 +107,7 @@ func TestAskFollowup_WaitsForRunningTurn(t *testing.T) {
 		t.Fatal("ran during the live run")
 	}
 	b.markRunEnd(queueChat)
-	b.afterQueuedTurn(queueChat, nil)
+	b.afterQueuedTurn(queueChat, "agent-1", nil)
 	waitFor(t, "the answer to run", func() bool { return userTurns(t, conv, "Q — yes") == 1 })
 }
 

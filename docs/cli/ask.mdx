@@ -57,7 +57,8 @@ git diff | crewship -p "review" --stdin        # --stdin appends piped context, 
 | `-q`, `--quiet` | `false` | Only print the agent's text — no `[agent: …]` / `[done]` banners on stderr. |
 | `--no-stream` | `false` | Wait for `done`, print only the final text. |
 | `--wait` | `false` | Alias for `--no-stream` — same spelling as `crewship pipeline run --wait` / `crewship hire --wait` / `crewship mission start --wait`. |
-| `--timeout <secs>` | `0` | HTTP timeout in seconds; `0` = no timeout. |
+| `--timeout <secs>` | `0` | HTTP timeout in seconds; `0` = no timeout. With `--queue-if-busy` it also bounds the wait in the queue. |
+| `--queue-if-busy` | `false` | If the agent is busy, queue the message instead of failing with `agent_busy` and wait for its answer, as [`crewship run --queue-if-busy`](/cli/run#queue-when-the-agent-is-busy). Not with `--agents`. |
 | `--max-turns <n>` | `0` | Cap the agent loop at N turns for this run (`0` = adapter default, 50 interactive). |
 | `--with-git-diff` | `false` | Append `git diff` as context. |
 | `--with-git-staged` | `false` | Append `git diff --staged` as context. |
@@ -170,6 +171,7 @@ Saved to `~/.crewship/cli-config.yaml`. Unset by passing an empty string or dele
 - **`prompt is required (positional, --prompt, stdin pipe, or --with-* flag)`** — the assembled prompt was empty.
 - **`no agents available in this workspace`** — the picker fired but `GET /api/v1/agents` came back empty.
 - **`agent busy: <message>`** — that agent already had a live run, so the send was rejected and nothing ran. In a fan-out it fails only that agent's slot; the others still answer.
+- **`server at capacity: <message>`** — the agent was free, but the server had no run place left (`max_concurrent_runs` or the crew limit), so nothing ran. Try again in a moment, or use `--queue-if-busy`.
 
 ## See also
 

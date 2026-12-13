@@ -36,6 +36,10 @@ CREATE TABLE IF NOT EXISTS memory_versions (
 );`); err != nil {
 		t.Fatalf("v90 schema: %v", err)
 	}
+	// With a blob root the run's append is a contract write through
+	// memory.Mutate, which needs the mutation ledger.
+	execMigrationFile(t, func(s string) error { _, err := db.Exec(s); return err },
+		"20260910205604_memory_mutation_ledger.sql")
 
 	ids := seedEntries(t, db, w, "ws_test", "crew_test", 12, journal.EntryPeerEscalation)
 	reply := `[{"pattern":"version me","action":"act","evidence":["` + ids[0] + `","` + ids[1] + `"],"confidence":0.8}]`

@@ -129,7 +129,6 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 
 	now := time.Now().UTC()
 	nowStr := now.Format(time.RFC3339)
-
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		replyInternalError(w, h.logger, "supply credential: begin tx", err)
@@ -259,10 +258,12 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 	}
 
 	// The grant IS the answer. A standing row here; the lease, when the
-	// workspace opted in, is issued on top of it after commit by the one writer
-	// every lease goes through (issueCredentialLease) — see
-	// grantLeasedCredentialOnApprove for why the INSERT must not carry lease
-	// columns of its own.
+	// workspace opted in, is issued on top of it before this transaction
+	// commits, by the one writer every lease goes through (issueKeeperLeaseTx)
+	// — see grantLeasedCredentialOnApprove for why the INSERT must not carry
+	// lease columns of its own. Issued after commit, a failed or interrupted
+	// lease write left the agent a standing grant the workspace had asked to
+	// be time-boxed.
 	envVar, _ := credname.Canonical(credName)
 	if _, err := tx.ExecContext(r.Context(), `
 		INSERT OR IGNORE INTO agent_credentials (id, agent_id, credential_id, env_var_name, priority, created_at)
@@ -292,6 +293,25 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 		replyInternalError(w, h.logger, "supply credential: audit", err)
 		return
 	}
+	// Read the lease rule under the same writer that writes the grant, so an
+	// admin turning leases on cannot slip in between, and fail on a read
+	// error: treating it as "leases off" would commit a grant that never
+	// expires.
+	gov, _, err := governance.Get(r.Context(), tx, workspaceID)
+	if err != nil {
+		replyInternalError(w, h.logger, "supply credential: read lease rule", err)
+		return
+	}
+	leaseTTL := gov.AutoLeaseSeconds
+	lease, err := issueKeeperLeaseTx(r.Context(), tx, leaseIssueInput{
+		WorkspaceID: workspaceID, CrewID: crewID, AgentID: fromAgentID, AgentName: fromAgentName,
+		CredentialID: credID, CredentialName: credName, SecurityLevel: level,
+		Source: leaseSourceEscalationSupply, RequestID: escalationID, TTLSeconds: leaseTTL,
+	})
+	if err != nil {
+		replyInternalError(w, h.logger, "supply credential: lease", err)
+		return
+	}
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "supply credential: commit", err)
 		return
@@ -303,13 +323,7 @@ func (h *QueryHandler) SupplyEscalationCredential(w http.ResponseWriter, r *http
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 15*time.Second)
 	defer cancel()
 
-	if ttl := governance.Resolve(ctx, h.db, h.logger, workspaceID).AutoLeaseSeconds; ttl > 0 {
-		issueCredentialLease(ctx, h.db, h.logger, h.journal, leaseIssueInput{
-			WorkspaceID: workspaceID, CrewID: crewID, AgentID: fromAgentID, AgentName: fromAgentName,
-			CredentialID: credID, CredentialName: credName, SecurityLevel: level,
-			Source: leaseSourceEscalationSupply, RequestID: escalationID, TTLSeconds: ttl,
-		})
-	}
+	lease.emit(ctx, h.journal, h.logger)
 
 	inbox.ResolveBySource(ctx, h.db, h.logger, "escalation", escalationID, "approve", user.ID)
 

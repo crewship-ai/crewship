@@ -106,7 +106,7 @@ OpenCode-specific:
 - Env-var syntax is `{env:VAR}` (NOT `${VAR}`) — Crewship translates standard `${VAR}` form on write
 
 <Note>
-Crewship auto-injects two sidecar-hosted servers under `mcp` (`injectMemoryMCP` + `injectRoutinesMCP`): `crewship-memory` and `crewship-routines`, both `type: remote` pointing at `http://127.0.0.1:9119/mcp/memory/<slug>` and `.../mcp/routines`. A user-declared server of the same name wins.
+Crewship can add two sidecar-hosted servers under `mcp` (`injectMemoryMCP` + `injectRoutinesMCP`): `crewship-memory` and `crewship-routines`, both `type: remote` pointing at `http://127.0.0.1:9119/mcp/memory/<slug>` and `.../mcp/routines`. Crewship adds `crewship-memory` only when [memory](/guides/agent-memory) is enabled for the run and the sidecar is healthy. If the sidecar reports `memory_configured: false`, Crewship skips the built-in memory server. A user-declared server of the same name wins.
 </Note>
 
 ## Memory

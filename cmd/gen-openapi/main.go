@@ -1209,7 +1209,8 @@ func responseComponents() map[string]any {
 		// pipeline_slug names the routine a kind=="pipeline" run executed —
 		// such a run has no agent, so agent_slug is null and this is the
 		// field that lets the row name itself. Absent for agent runs.
-		"pipeline_slug": nullable("string"),
+		"pipeline_slug":   nullable("string"),
+		"pipeline_status": nullable("string"),
 		// Session provenance: omitted entirely for runs that recorded none
 		// (older runs, adapters with no session-init), which is why every one
 		// of these is nullable rather than a guaranteed scalar.

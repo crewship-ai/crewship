@@ -117,6 +117,9 @@ type runResponse struct {
 	// as "this was a routine". This is the field that says which routine, so
 	// the row can name itself. Absent for agent runs, which have no routine.
 	PipelineSlug *string `json:"pipeline_slug,omitempty"`
+	// PipelineStatus is the routine store's state, when available. A parked
+	// routine is waiting while the journal still reports Status RUNNING.
+	PipelineStatus *string `json:"pipeline_status,omitempty"`
 }
 
 type runListResponse struct {
@@ -585,7 +588,7 @@ func (h *RunHandler) enrichRuns(ctx context.Context, workspaceID string, aggrega
 	// bounded IN () lookup recovers them. Nothing here writes a value the
 	// journal disagrees with — triggered_via is only used where the journal
 	// had nothing at all.
-	type pipelineLookup struct{ slug, triggeredVia string }
+	type pipelineLookup struct{ slug, triggeredVia, status string }
 	pipelineRuns := map[string]pipelineLookup{}
 	{
 		runIDs := make([]any, 0, len(aggregated))
@@ -609,14 +612,14 @@ func (h *RunHandler) enrichRuns(ctx context.Context, workspaceID string, aggrega
 			args = append(args, workspaceID)
 			args = append(args, runIDs...)
 			rows, err := h.db.QueryContext(ctx,
-				`SELECT id, pipeline_slug, triggered_via FROM pipeline_runs
+				`SELECT id, pipeline_slug, triggered_via, status FROM pipeline_runs
 				 WHERE workspace_id = ? AND id IN (`+ph+`)`, args...)
 			if err == nil {
 				for rows.Next() {
 					var id string
-					var slug, via sql.NullString
-					if err := rows.Scan(&id, &slug, &via); err == nil {
-						pipelineRuns[id] = pipelineLookup{slug: slug.String, triggeredVia: via.String}
+					var slug, via, status sql.NullString
+					if err := rows.Scan(&id, &slug, &via, &status); err == nil {
+						pipelineRuns[id] = pipelineLookup{slug: slug.String, triggeredVia: via.String, status: status.String}
 					}
 				}
 				_ = rows.Close()
@@ -742,7 +745,8 @@ func (h *RunHandler) enrichRuns(ctx context.Context, workspaceID string, aggrega
 				resp.CrewSlug = &c
 			}
 		}
-		if p, ok := pipelineRuns[r.ID]; ok {
+		if p, ok := pipelineRuns[r.ID]; ok && r.Kind == journal.RunKindPipeline {
+			resp.PipelineStatus = stringPtrOrNil(p.status)
 			if p.slug != "" {
 				s := p.slug
 				resp.PipelineSlug = &s

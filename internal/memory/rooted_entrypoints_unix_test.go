@@ -28,7 +28,13 @@ func TestMutateRootedPinsParentDuringAuthorizedWrite(t *testing.T) {
 	}
 	req = f.req("rooted-next", OpAppend, "next\n")
 	req.StorageRoot = f.dir
+	// Authorize also runs as the pre-publication fence; swap once.
+	swapped := false
 	req.Authorize = func(context.Context) error {
+		if swapped {
+			return nil
+		}
+		swapped = true
 		if err := os.Rename(parent, parent+"-original"); err != nil {
 			return err
 		}

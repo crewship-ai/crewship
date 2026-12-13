@@ -139,13 +139,8 @@ func (claudeCodeAdapter) BuildCommand(req AgentRunRequest) []string {
 	// loop guard. Interactive runs default to DefaultMaxTurns; routine runs
 	// carry a tighter RoutineMaxTurns via req.MaxTurns (see resolveMaxTurns).
 	cmd = append(cmd, "--max-turns", strconv.Itoa(resolveMaxTurns(req)))
-	// MCP servers are read from /crew/agents/<slug>/.mcp.json — written by
-	// WriteMCPConfig. PR-A F1: the crewship-memory MCP server is now always
-	// injected by setupMCPConfig regardless of whether the user/crew
-	// declared any other MCP source, so --mcp-config is always set to give
-	// the model native memory.read / write / search / append_daily tool
-	// calls. Pre-PR-A we gated this on a non-empty MCP source list, which
-	// would have stranded memory tools for agents with no other MCP servers.
+	// WriteMCPConfig provides first-party servers such as routines even
+	// without user-declared servers or automatic memory tools.
 	cmd = append(cmd, "--mcp-config", agentHomeDir(req.AgentSlug, req.RunID)+"/.mcp.json")
 	// Pass the user message as a positional argument guarded by `--` (which
 	// stops Claude Code from re-parsing message tokens starting with `-` as

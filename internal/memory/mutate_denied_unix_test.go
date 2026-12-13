@@ -153,6 +153,7 @@ func TestRecoverPendingLeavesADeniedIntentForInlineRecovery(t *testing.T) {
 	var published []string
 	next := f.req("after-boot", OpAppend, "later\n")
 	next.StorageRoot = f.dir
+	next.RecoverAuthorize = func(context.Context, IntentAuthority) error { return nil }
 	next.DeniedWrite = func(_ context.Context, content []byte) error {
 		published = append(published, string(content))
 		_ = os.Chmod(parent, 0o755)

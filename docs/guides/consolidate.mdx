@@ -52,6 +52,8 @@ Rules land in `{memoryRoot}/{crewSlug}/topics/learned-YYYY-MM-DD.md`, inside the
 
 With human-in-the-loop review on, the consolidator stages rules under `.proposed/` and writes the canonical file only when an operator approves -- see [Memory Observability](/guides/memory-observability).
 
+Every consolidator writer -- the learned-rules append, an approved proposal, peer cards and the per-user model -- publishes through the same memory mutation contract agents use (`memory.Mutate`), so each write advances the file's revision in the `memory_mutations` ledger together with the bytes. If another writer changed a learned file between the read and the write, the append is refused as `memory_conflict` and retried on a fresh read (up to three attempts); it never overwrites the other write. See [Conflicts are visible](/guides/agent-memory#conflicts-are-visible).
+
 ### Who reads learned rules
 
 **No agent receives learned rules today.** The files are written, versioned and audited, but nothing delivers them to a running agent:

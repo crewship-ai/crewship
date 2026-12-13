@@ -1,6 +1,11 @@
 package seeddata
 
-import "embed"
+import (
+	"crypto/sha256"
+	"embed"
+	"encoding/hex"
+	"strings"
+)
 
 // TeamChatPerson is a colleague at Harbor Goods; Role is an actual workspace RBAC role, not a new permission model.
 type TeamChatPerson struct {
@@ -26,3 +31,30 @@ func TeamChatAvatar(key string) ([]byte, error) {
 
 // DemoOwnerName is the shop owner the demo account represents.
 const DemoOwnerName = "Clara Weiss"
+
+// TeamChatPeopleIn returns the team-chat people with the addresses the
+// team-chat seed provisions them under in workspace. Accounts are global,
+// while each demo workspace needs its own people, so every address gets the
+// workspace's suffix: paul.team-demo+<4-byte sha256 of the workspace id>@….
+func TeamChatPeopleIn(workspace string) []TeamChatPerson {
+	sum := sha256.Sum256([]byte(workspace))
+	suffix := hex.EncodeToString(sum[:4])
+	people := append([]TeamChatPerson(nil), TeamChatPeople...)
+	for i := range people {
+		if local, domain, ok := strings.Cut(people[i].Email, "@"); ok {
+			people[i].Email = local + "+" + suffix + "@" + domain
+		}
+	}
+	return people
+}
+
+// TeamChatEmail is the address of the team-chat person key in workspace
+// (see TeamChatPeopleIn), or "" for an unknown key.
+func TeamChatEmail(workspace, key string) string {
+	for _, p := range TeamChatPeopleIn(workspace) {
+		if p.Key == key {
+			return p.Email
+		}
+	}
+	return ""
+}

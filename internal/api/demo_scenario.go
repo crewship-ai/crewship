@@ -50,7 +50,7 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 			writeProblem(w, req, 403, "Forbidden")
 			return
 		}
-	case "digest", "run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "automation_enqueue_failed":
+	case "digest", "run_needs_input", "destructive_op", "cost_threshold", "target_environment", "custom", "keeper_access_request", "memory_proposal", "issue_task_review", "missed_schedule", "paused_schedule", "automation_enqueue_failed", "chat_mailbox":
 	default:
 		replyError(w, 400, "unknown scenario")
 		return
@@ -105,6 +105,8 @@ func (r *Router) demoScenario(w http.ResponseWriter, req *http.Request) {
 	case "memory_proposal":
 		worker := consolidate.Consolidator{DB: r.db, Journal: r.Journal(), Logger: r.logger}
 		id, created, scenarioErr = worker.EnsureDemoHandoffProposal(inbox.WithInternalDelivery(ctx), r.demoWorkspace, r.storagePath)
+	case "chat_mailbox":
+		id, created, scenarioErr = r.demoChatMailbox(ctx, UserFromContext(ctx).ID)
 	case "digest":
 		id, created, scenarioErr = inbox.EnsureWorkspaceDigest(ctx, r.db, r.logger, r.demoWorkspace)
 	case "destructive_op", "cost_threshold", "target_environment", "custom":

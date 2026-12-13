@@ -73,3 +73,20 @@ export function toolResultJSON(outcome: ToolOutcome): Record<string, unknown> | 
   }
   return record(current) ? current : undefined
 }
+
+/** For decisions, require one JSON object or a single MCP text block.
+ * Picking the first of several blocks could discard a conflicting result. */
+export function singleToolErrorJSON(outcome: ToolOutcome): Record<string, unknown> | undefined {
+  if (!outcome) return undefined
+  let body = parseJSON(outcome.content)
+  if (record(body)) {
+    if (body.isError === false || body.is_error === false) return undefined
+    if (Array.isArray(body.content)) body = body.content
+  }
+  if (Array.isArray(body)) {
+    const [block] = body
+    if (body.length !== 1 || !record(block) || block.type !== "text" || typeof block.text !== "string") return undefined
+    body = parseJSON(block.text)
+  }
+  return record(body) ? body : undefined
+}

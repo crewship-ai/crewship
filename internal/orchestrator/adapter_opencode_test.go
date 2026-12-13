@@ -174,7 +174,7 @@ func TestOpencodeAdapter_WriteMCPConfig_EmptyMCP_StillEmitsMemoryMCP(t *testing.
 	// behaviour so a future refactor cannot silently drop memory tools.
 	fake := &adapterTestContainer{}
 	err := opencodeAdapter{}.WriteMCPConfig(
-		context.Background(), fake, "ct-mcp", AgentRunRequest{}, "/work", quietAdapterLogger(),
+		context.Background(), fake, "ct-mcp", AgentRunRequest{MemoryEnabled: true}, "/work", quietAdapterLogger(),
 	)
 	if err != nil {
 		t.Errorf("WriteMCPConfig on empty MCP = %v, want nil", err)

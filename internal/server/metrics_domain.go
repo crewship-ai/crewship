@@ -310,21 +310,17 @@ func (s *Server) collectPipelineRunMetrics(ctx context.Context, b *strings.Build
 func (s *Server) collectRunEventMetrics(ctx context.Context, b *strings.Builder, hostname string) {
 	// Agent run lifecycle lives in the unified journal (agent_runs is
 	// deprecated — see internal/api/metrics_fillers_runs_missions.go).
-	// Live + archived rows are summed so journal archiving doesn't read
-	// as a counter reset; retention pruning of the archive still can,
-	// which rate()/increase() absorb as a normal reset.
+	// run.* entries are never compacted (they are not in
+	// consolidate.compactableTypes), so they never reach
+	// journal_entries_archived and the live table holds the full count.
+	// Reading only the live table keeps this refresh on
+	// idx_journal_type_ts instead of scanning the whole archive.
 	counts := map[string]float64{}
 	if s.db != nil {
 		const q = `
-			SELECT entry_type, SUM(n) FROM (
-				SELECT entry_type, COUNT(*) AS n FROM journal_entries
-				 WHERE entry_type IN ('run.started','run.completed','run.failed','run.cancelled','run.timeout')
-				 GROUP BY entry_type
-				UNION ALL
-				SELECT entry_type, COUNT(*) AS n FROM journal_entries_archived
-				 WHERE entry_type IN ('run.started','run.completed','run.failed','run.cancelled','run.timeout')
-				 GROUP BY entry_type
-			) GROUP BY entry_type`
+			SELECT entry_type, COUNT(*) FROM journal_entries
+			 WHERE entry_type IN ('run.started','run.completed','run.failed','run.cancelled','run.timeout')
+			 GROUP BY entry_type`
 		rows, err := s.db.QueryContext(ctx, q)
 		if err != nil {
 			s.logger.Warn("metrics: run events count failed", "error", err)

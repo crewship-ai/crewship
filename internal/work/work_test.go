@@ -301,7 +301,7 @@ func TestClaim_OneChatPlusOneBackgroundThenQueued(t *testing.T) {
 	bg1 := accept(t, s, db, backgroundReq("agent-jamie"))
 	bg2 := accept(t, s, db, backgroundReq("agent-jamie"))
 
-	claimedChat, err := s.Claim(ctx, ClaimOptions{LeaseOwner: "w", Class: ClassChat})
+	claimedChat, err := s.Claim(ctx, ClaimOptions{LeaseOwner: "w", Limits: DefaultLimits(), Class: ClassChat})
 	if err != nil {
 		t.Fatalf("claim chat: %v", err)
 	}
@@ -309,7 +309,7 @@ func TestClaim_OneChatPlusOneBackgroundThenQueued(t *testing.T) {
 		t.Fatalf("claimed %s, want the chat item %s", claimedChat.Item.ID, chat.WorkID)
 	}
 
-	claimedBg, err := s.Claim(ctx, ClaimOptions{LeaseOwner: "w", Class: ClassBackground})
+	claimedBg, err := s.Claim(ctx, ClaimOptions{LeaseOwner: "w", Limits: DefaultLimits(), Class: ClassBackground})
 	if err != nil {
 		t.Fatalf("claim background: %v", err)
 	}
@@ -330,7 +330,7 @@ func TestClaim_OneChatPlusOneBackgroundThenQueued(t *testing.T) {
 	}
 
 	// The third waits. It is queued, not rejected, and not lost.
-	if _, err := s.Claim(ctx, ClaimOptions{LeaseOwner: "w"}); !errors.Is(err, ErrNoWork) {
+	if _, err := s.Claim(ctx, ClaimOptions{LeaseOwner: "w", Limits: DefaultLimits()}); !errors.Is(err, ErrNoWork) {
 		t.Fatalf("third claim = %v, want ErrNoWork", err)
 	}
 	it, err := s.Get(ctx, bg2.WorkID)

@@ -13,8 +13,11 @@ package api
 
 import (
 	"bytes"
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -752,5 +755,193 @@ func TestInternalMemoryMutation_CapabilityCannotNameAnotherLiveRun(t *testing.T)
 	}
 	if n != 0 {
 		t.Fatalf("unauthorized mutation created %d ledger rows", n)
+	}
+}
+
+func TestInternalMemoryMutation_UnconfirmedAppend(t *testing.T) {
+	f := newMemMutFixture(t)
+	// Interrupt the confirmation transaction after the real rename.
+	execOrFatal(t, f.db, `CREATE TRIGGER interrupt_confirmation BEFORE UPDATE OF state ON memory_mutations
+		WHEN NEW.state = 'confirmed' BEGIN SELECT RAISE(ABORT, 'private failure detail'); END`)
+	body := memMutBody(nil)
+	status, out, raw := f.post(f.crewToken(), memMutSlug, body)
+	if status != http.StatusServiceUnavailable || out["code"] != "memory_mutation_unknown" ||
+		out["operation_id"] != body["operation_id"] || out["retryable"] != true || out["sent"] != true ||
+		strings.Contains(raw, "private failure detail") {
+		t.Fatalf("confirmation failure: %d %s", status, raw)
+	}
+	if got := f.onDisk("AGENT.md"); got != "one\n" {
+		t.Fatalf("before recovery: %q", got)
+	}
+	var state string
+	if err := f.db.QueryRow(`SELECT state FROM memory_mutations WHERE operation_id='op-1'`).Scan(&state); err != nil || state != "intent" {
+		t.Fatalf("intent state = %q, err = %v", state, err)
+	}
+	execOrFatal(t, f.db, `DROP TRIGGER interrupt_confirmation`)
+	retry := f.mustPost(body)
+	if got := f.onDisk("AGENT.md"); got != "one\n" || num(t, retry, "revision") != 1 || retry["idempotent"] != true {
+		t.Fatalf("retry: file = %q, response = %v", got, retry)
+	}
+}
+
+func TestInternalMemoryMutation_CanceledPublicationDiagnostic(t *testing.T) {
+	var logs bytes.Buffer
+	h := &MemoryMutationHandler{logger: slog.New(slog.NewJSONHandler(&logs, nil))}
+	w := httptest.NewRecorder()
+	r := httptest.NewRequest(http.MethodPost, "/", nil)
+	h.replyMutationFailure(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: "mm_test"}, "op-1",
+		fmt.Errorf("private provider detail: %w", context.Canceled))
+	var event map[string]any
+	if err := json.Unmarshal(logs.Bytes(), &event); err != nil {
+		t.Fatal(err)
+	}
+	if event["phase"] != "publication" || event["reason"] != "canceled" || event["mutation_id"] != "mm_test" {
+		t.Fatalf("diagnostic: %v", event)
+	}
+	if w.Code != http.StatusServiceUnavailable || strings.Contains(logs.String()+w.Body.String(), "private provider detail") {
+		t.Fatalf("unexpected failure: %d %s %s", w.Code, logs.String(), w.Body.String())
+	}
+}
+
+// A refused append changes neither the base nor the revision. The caller
+// can merge a duplicate and include the new fact in a single guarded write.
+func TestInternalMemoryMutation_AgentCapOneReplacement(t *testing.T) {
+	f := newMemMutFixture(t)
+	const duplicate = "Known.\n"
+	const fact = "Nový údaj.\n" // exercise the byte boundary with UTF-8
+	kept := strings.Repeat("x", 4000-len(duplicate)-len(fact)-1) + "\n" + duplicate
+	base, final := kept+duplicate, kept+fact
+	first := f.mustPost(memMutBody(map[string]any{"content": base}))
+	status, rejected, raw := f.post(f.crewToken(), memMutSlug, memMutBody(map[string]any{
+		"operation_id": "op-full", "content": fact,
+	}))
+	if status != http.StatusUnprocessableEntity || rejected["kind"] != "cap" || rejected["rejected"] != true {
+		t.Fatalf("want 422 cap, got %d", status)
+	}
+	detail, ok := rejected["detail"].(map[string]any)
+	if !ok || num(t, detail, "bytes_attempted") != 4007 || num(t, detail, "bytes_limit") != 4000 || num(t, detail, "current_size") != float64(len(base)) {
+		t.Fatal("wrong capacity detail")
+	}
+	message, _ := rejected["message"].(string)
+	for _, want := range []string{
+		"not saved", "4007 bytes", "4000-byte limit", "memory.read", "duplicate entries",
+		"without losing any facts", "one memory.write", "mode=replace", "full result including the new fact",
+		"expected_revision", "removals", "new operation_id", "stop and tell the user",
+	} {
+		if !strings.Contains(message, want) {
+			t.Errorf("missing guidance %q", want)
+		}
+	}
+	if strings.Contains(raw, "Known.") || strings.Contains(raw, "Nový") || strings.Contains(raw, "op-full") {
+		t.Fatal("cap refusal exposed note contents or operation ID")
+	}
+	status, read, _ := f.get(f.crewToken(), memMutSlug, "agent", "AGENT.md")
+	if status != http.StatusOK || read["content"] != base || read["revision"] != first["revision"] {
+		t.Fatal("cap refusal changed the file or its revision")
+	}
+	replace := func(id, from, to string, revision any) map[string]any {
+		return memMutBody(map[string]any{
+			"op": "replace", "operation_id": id, "expected_revision": revision, "content": to,
+			"removals": memdiff.Removals(memdiff.SplitLines([]byte(from)), memdiff.SplitLines([]byte(to))),
+		})
+	}
+	saved := f.mustPost(replace("op-merge", base, final, read["revision"]))
+	if saved["removals_verified"] != true || saved["base_revision"] != read["revision"] || num(t, saved, "revision") != 2 || len(final) != 4000 || f.onDisk("AGENT.md") != final {
+		t.Fatal("the declared replacement must save exactly 4000 bytes with the new fact")
+	}
+	status, conflict, _ := f.post(f.crewToken(), memMutSlug, replace("op-stale", base, kept, read["revision"]))
+	if status != http.StatusConflict || conflict["code"] != "memory_conflict" || f.onDisk("AGENT.md") != final {
+		t.Fatal("the previous revision must no longer authorize a replacement")
+	}
+	tooLong := strings.TrimSuffix(final, "\n") + "!\n"
+	status, rejected, _ = f.post(f.crewToken(), memMutSlug, replace("op-oversize", final, tooLong, saved["revision"]))
+	message, _ = rejected["message"].(string)
+	if status != http.StatusUnprocessableEntity || rejected["kind"] != "cap" || !strings.Contains(message, "4001 bytes") || strings.Contains(message, "mode=replace") || !strings.Contains(message, "Stop") || f.onDisk("AGENT.md") != final {
+		t.Fatal("a 4001-byte replacement must stop without a further retry or file change")
+	}
+}
+
+// A full AGENT.md written before the revision ledger reads as revision 0.
+// The cap advice must name a precondition the host accepts for it.
+func TestInternalMemoryMutation_AgentCapReplacementWithoutRevision(t *testing.T) {
+	f := newMemMutFixture(t)
+	const duplicate = "Known.\n"
+	const fact = "New fact.\n"
+	kept := strings.Repeat("x", 4000-len(duplicate)-len(fact)-1) + "\n" + duplicate
+	base, final := kept+duplicate, kept+fact
+	if err := os.MkdirAll(filepath.Dir(f.agentFile("AGENT.md")), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(f.agentFile("AGENT.md"), []byte(base), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	status, rejected, _ := f.post(f.crewToken(), memMutSlug, memMutBody(map[string]any{
+		"operation_id": "op-legacy-full", "content": fact,
+	}))
+	message, _ := rejected["message"].(string)
+	if status != http.StatusUnprocessableEntity || rejected["kind"] != "cap" ||
+		!strings.Contains(message, "revision 0") || !strings.Contains(message, "first_write: true") ||
+		!strings.Contains(message, "expected_sha256") || !strings.Contains(message, "content_sha256") {
+		t.Fatalf("want cap advice for a file without a revision, got %d: %q", status, message)
+	}
+	status, read, raw := f.get(f.crewToken(), memMutSlug, "agent", "AGENT.md")
+	if status != http.StatusOK || read["content"] != base || num(t, read, "revision") != 0 {
+		t.Fatalf("want the unrevisioned file at revision 0: %s", raw)
+	}
+	sha, _ := read["content_sha256"].(string)
+	if sha == "" {
+		t.Fatal("read must return content_sha256 for the advised precondition")
+	}
+	saved := f.mustPost(memMutBody(map[string]any{
+		"op": "replace", "operation_id": "op-legacy-merge", "first_write": true, "expected_sha256": sha,
+		"content":  final,
+		"removals": memdiff.Removals(memdiff.SplitLines([]byte(base)), memdiff.SplitLines([]byte(final))),
+	}))
+	if num(t, saved, "revision") != 1 || f.onDisk("AGENT.md") != final {
+		t.Fatalf("the advised replacement must save the merged file as revision 1")
+	}
+}
+
+func TestInternalMemoryMutation_AdviceOnlyForAgentFileCap(t *testing.T) {
+	for _, tc := range []struct{ scope, file, kind string }{
+		{"agent", "pins.md", "cap"}, {"agent", "daily/2026-01-01.md", "cap"},
+		{"crew", "AGENT.md", "cap"}, {"agent", "AGENT.md", "scrubber"}, {"agent", "AGENT.md", "verifier"},
+	} {
+		target := memoryMutationTarget{scope: tc.scope, rel: tc.file}
+		rejection := &memory.MutateRejection{Kind: tc.kind, Detail: map[string]any{"bytes_attempted": 4001, "bytes_limit": 4000}}
+		if got := target.rejectionMessage(memory.OpAppend, rejection); got != tc.kind+" policy rejected this write" {
+			t.Errorf("unexpected guidance for %s/%s %s", tc.scope, tc.file, tc.kind)
+		}
+	}
+}
+
+// Authority that cannot be read after the intent is recorded leaves the intent
+// pending. The answer must say "unknown" with the original operation ID, so the
+// sidecar never repeats the write on its ledgerless local path. Before the
+// intent, nothing can publish later and the plain retryable 503 stays.
+func TestInternalMemoryMutation_AuthorityUnavailableAfterIntentIsUnknown(t *testing.T) {
+	h := &MemoryMutationHandler{}
+	err := fmt.Errorf("%w: private provider detail", memory.ErrAuthorityUnavailable)
+	for _, tc := range []struct {
+		name       string
+		mutationID string
+		unknown    bool
+	}{{"after the intent", "mm_pending", true}, {"before the intent", "", false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			r := httptest.NewRequest(http.MethodPost, "/", nil)
+			h.replyMutationFailure(w, r, memoryMutationTarget{}, memory.MutateResult{MutationID: tc.mutationID}, "op-auth", err)
+			if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") != "1" {
+				t.Fatalf("status %d, Retry-After %q", w.Code, w.Header().Get("Retry-After"))
+			}
+			var body map[string]any
+			if err := json.Unmarshal(w.Body.Bytes(), &body); err != nil {
+				t.Fatal(err)
+			}
+			isUnknown := body["code"] == "memory_mutation_unknown" && body["operation_id"] == "op-auth" && body["retryable"] == true
+			if isUnknown != tc.unknown || strings.Contains(w.Body.String(), "private provider detail") {
+				t.Fatalf("body = %s, want unknown=%v", w.Body.String(), tc.unknown)
+			}
+		})
 	}
 }

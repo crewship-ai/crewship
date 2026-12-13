@@ -34,6 +34,7 @@ than being described as if it did.
 | A finished ask-form message | 32000 characters | `internal/askforms` (`MaxMessageRunes`) | **Silently truncated** at send time | **No** |
 | Session title | 200 characters | `internal/api/agent_chats_rename.go` | `400` — never a silent truncation | **Yes** |
 | Auto-derived session title | 60 characters | `lib/chat-title.ts` | Cut at a word boundary, with an ellipsis | Visible in the title itself |
+| Messages waiting in one chat's queue | 20 | `internal/chatqueue` (`MaxQueuedPerChat`) | A send that would be the 21st is refused and nothing is saved; see [A busy agent](#a-busy-agent) | **Yes** |
 | Inbound WebSocket frame | 64 KiB | `internal/ws/hub.go` | The send is refused; the draft and its attachments survive | **Yes** |
 
 All character counts are **characters, not bytes** — a Czech or Japanese
@@ -225,6 +226,22 @@ A title you set by hand — from the console, or with
 `crewship chat rename` — is normalised server-side and capped at **200
 characters**. Over the cap is a `400`, never a silent truncation, so a long
 title is refused rather than quietly shortened.
+
+## A busy agent
+
+An agent runs one thing at a time, so a message sent while it is busy cannot
+start at once. The web app asks for queueing: the message waits in the chat's
+queue, is shown there as queued, and starts by itself when the agent frees,
+with the longest-waiting chat first. It is not dropped, and a message waiting
+for the agent survives a server restart. The one bound is the queue length
+above: at 20 waiting messages the next send is refused with an `error` and
+nothing is saved.
+
+Clients that do not ask for queueing — `crewship run`, `crewship ask`,
+`crewship chat start`, older pages and plain REST calls — are still answered
+with `agent_busy` (in a private chat, the message is saved and marked *not
+run*). That answer is explicit, but the retry is theirs. See
+[the chat queue](/api-reference/websocket#chat-queue).
 
 ## See also
 

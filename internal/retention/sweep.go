@@ -56,7 +56,36 @@ const (
 	// logged and continues on the next tick.
 	sweepBatch      = 1000
 	sweepMaxBatches = 100
+
+	// chatSweepBatch bounds one chat sweep transaction. One unit is a whole
+	// chat with its messages (each one an FTS delete), read cursors, reply
+	// items and cascades, not one row, so it is far smaller than sweepBatch.
+	// chatSweepMaxBatches keeps the per-tick cap at the same number of chats.
+	chatSweepBatch      = 50
+	chatSweepMaxBatches = sweepBatch * sweepMaxBatches / chatSweepBatch
 )
+
+// ChatReplyItemsSQL matches a chat's "agent replied" inbox items, whose
+// source_id is "chat_reply_<chat>_<user>" and kind 'message'. It takes the two
+// bounds ChatReplyBounds returns. A source_id range, unlike substr() or the
+// case-insensitive LIKE, is served by the unique (workspace_id, kind,
+// source_id) index, so a delete does not read every inbox item of the
+// workspace.
+const ChatReplyItemsSQL = `kind = 'message' AND source_id >= ? AND source_id < ?`
+
+// ChatReplyBounds returns the half-open source_id range of a chat's reply
+// items: the prefix "chat_reply_<chat>_" and the same prefix ending in '`',
+// the byte after '_'. Under the column's BINARY collation that range holds
+// exactly the source_ids that start with the prefix.
+func ChatReplyBounds(chatID string) (lo, hi string) {
+	lo = "chat_reply_" + chatID + "_"
+	return lo, lo[:len(lo)-1] + "`"
+}
+
+func chatReplyArgs(workspaceID, chatID string) []any {
+	lo, hi := ChatReplyBounds(chatID)
+	return []any{workspaceID, lo, hi}
+}
 
 func cutoff(now time.Time, d int) string {
 	return tsformat.Format(now.Add(-time.Duration(d) * 24 * time.Hour).UTC())
@@ -74,8 +103,9 @@ const chatEligible = `c.workspace_id = ?
 	AND NOT EXISTS (SELECT 1 FROM assignments a WHERE a.chat_id = c.id)
 	AND NOT EXISTS (SELECT 1 FROM escalations e WHERE e.chat_id = c.id AND e.resolved_at IS NULL)
 	AND NOT EXISTS (SELECT 1 FROM inbox_items i
-	                 WHERE i.workspace_id = c.workspace_id AND i.state <> 'resolved'
-	                   AND substr(i.source_id, 1, length('chat_reply_' || c.id || '_')) = 'chat_reply_' || c.id || '_')
+	                 WHERE i.workspace_id = c.workspace_id AND i.kind = 'message'
+	                   AND i.source_id >= 'chat_reply_' || c.id || '_' AND i.source_id < 'chat_reply_' || c.id || '` + "`" + `'
+	                   AND i.state <> 'resolved')
 	AND NOT EXISTS (SELECT 1 FROM approvals_queue q
 	                 WHERE q.workspace_id = c.workspace_id AND q.status = 'pending'
 	                   AND json_valid(q.payload) AND json_extract(q.payload, '$.chat_id') = c.id)
@@ -134,7 +164,7 @@ func SweepChats(ctx context.Context, db *sql.DB, workspaceID string, d int, now 
 	}
 	c := cutoff(now, d)
 	deleted := 0
-	for i := 0; i < sweepMaxBatches; i++ {
+	for i := 0; i < chatSweepMaxBatches; i++ {
 		if err := ctx.Err(); err != nil {
 			return deleted, false, err
 		}
@@ -146,7 +176,7 @@ func SweepChats(ctx context.Context, db *sql.DB, workspaceID string, d int, now 
 		if err != nil {
 			return deleted, false, fmt.Errorf("retention: sweep chats for %s: %w", workspaceID, err)
 		}
-		if n < sweepBatch {
+		if n < chatSweepBatch {
 			return deleted, false, nil
 		}
 	}
@@ -159,7 +189,7 @@ func sweepChatBatch(ctx context.Context, db *sql.DB, workspaceID, c string) (int
 		return 0, err
 	}
 	defer func() { _ = tx.Rollback() }()
-	ids, err := selectIDs(ctx, tx, `SELECT c.id FROM chats c WHERE `+chatEligible+` LIMIT ?`, workspaceID, c, c, sweepBatch)
+	ids, err := selectIDs(ctx, tx, `SELECT c.id FROM chats c WHERE `+chatEligible+` LIMIT ?`, workspaceID, c, c, chatSweepBatch)
 	if err != nil || len(ids) == 0 {
 		return 0, err
 	}
@@ -170,8 +200,8 @@ func sweepChatBatch(ctx context.Context, db *sql.DB, workspaceID, c string) (int
 		}{
 			{`DELETE FROM conversation_messages WHERE session_id = ?`, []any{id}},
 			{`DELETE FROM chat_read_cursors WHERE chat_id = ?`, []any{id}},
-			{`DELETE FROM inbox_items WHERE workspace_id = ? AND substr(source_id, 1, length(?)) = ?`,
-				[]any{workspaceID, "chat_reply_" + id + "_", "chat_reply_" + id + "_"}},
+			{`DELETE FROM inbox_items WHERE workspace_id = ? AND ` + ChatReplyItemsSQL,
+				chatReplyArgs(workspaceID, id)},
 			{`DELETE FROM chats WHERE id = ?`, []any{id}},
 		} {
 			if _, err := tx.ExecContext(ctx, stmt.q, stmt.args...); err != nil {

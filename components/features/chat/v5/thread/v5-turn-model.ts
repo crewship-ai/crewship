@@ -1,11 +1,12 @@
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
-import { currentStepLabel, flattenSteps, formatElapsed, settleRetries, stepPhrase, toolState, type ActivityState } from "@/lib/chat-activity"
+import { currentStepLabel, flattenSteps, formatElapsed, settleRetries, stepPhrase, toolIdOf, toolState, type ActivityState } from "@/lib/chat-activity"
 import { reasoningSeconds, safeThinking } from "@/lib/chat-event-contract"
 import { thoughtForLabel } from "@/components/ai-elements/reasoning"
 import { getModelLabel } from "@/lib/cli-adapters"
 import { formatCost } from "@/lib/utils/format"
 import { visibleAgentText } from "@/lib/chat-text"
 import { groupTurnParts, type ToolNode } from "../../turn-grouping"
+import { singleToolErrorJSON, toolNameOf, toolOutcomeOf } from "../cards/tool-part"
 
 /**
  * Pure reads of one assistant turn for the v5 thread. Nothing here renders;
@@ -31,6 +32,59 @@ function thinkingRow(part: TurnPart): ActivityRow {
   const label = running ? "Thinking…" : seconds !== undefined ? thoughtForLabel(seconds) : "Thought"
   const detail = thinking.visibility === "summary" ? thinking.summary : part.thinking ? undefined : part.content || undefined
   return { id: part.id, kind: "thinking", label, state: running ? "running" : "succeeded", detail: detail?.trim() || undefined }
+}
+
+// Keep the server identity. A different MCP server can export the same tool.
+const memoryWriteName = /^(?:memory\.|(?:mcp__crewship-memory__|crewship-memory[._])memory[._])(write|append_daily)$/
+
+function memoryWriteRow({ call, result }: ToolNode, state: ActivityState): ActivityRow | undefined {
+  const match = memoryWriteName.exec(toolNameOf(call))
+  if (!match) return undefined
+
+  // A refusal can contain current_entries. Never use the raw result as detail.
+  const row: ActivityRow = { id: call.id, kind: "tool", label: stepPhrase({ call }, state === "running" ? "doing" : "done"), state }
+  // Codex sends the MCP envelope without metadata.is_error, which makes
+  // toolState default to succeeded even for an error (parser_codex.go).
+  const implicitSuccess = state === "succeeded" && !call.activity && result && result.metadata?.is_error === undefined
+  if (call.activity?.truncated || (state !== "failed" && !implicitSuccess)) return row
+  const tool = `memory.${match[1]}`
+  if (call.metadata?.mcp_server !== undefined && call.metadata.mcp_server !== "crewship-memory") return row
+  if (call.metadata?.mcp_tool !== undefined && call.metadata.mcp_tool !== tool) return row
+  // Legacy grouping also pairs adjacent parts without IDs. Only attribute a
+  // decision to an identified call, or to the activity carrying its own output.
+  if (result && (!toolIdOf(call) || toolIdOf(call) !== toolIdOf(result))) return row
+  const outcome = toolOutcomeOf(call, result)
+  // The MCP envelope's own isError is explicit even when Codex drops
+  // metadata.is_error and the body carries no code (a host 500).
+  const failed: ActivityRow = { ...row, state: "failed" }
+  const envelopeError = implicitSuccess && mcpEnvelopeIsError(outcome?.content)
+  const body = singleToolErrorJSON(outcome)
+  if (!body || (body.tool !== undefined && body.tool !== tool)) return envelopeError ? failed : row
+  if (body.code !== undefined && body.error_code !== undefined && body.code !== body.error_code) return row
+  const code = body.error_code ?? body.code
+  if (body.rejected === true && body.kind === "cap" && code === undefined) {
+    return { ...row, label: "This write exceeded the memory limit", state: "failed" }
+  }
+  if (code === "memory_mutation_unknown" && body.rejected === undefined && body.kind === undefined) {
+    return { ...row, label: "This write is unconfirmed", state: "unknown" }
+  }
+  // Any other error code from the memory server (memory_conflict,
+  // operation_conflict on a retry, …) is a failed write, never a limit.
+  // Codex leaves metadata.is_error out, so without this it reads as success.
+  if (implicitSuccess && ((typeof code === "string" && code !== "") || envelopeError)) return failed
+  return row
+}
+
+function mcpEnvelopeIsError(content: unknown): boolean {
+  if (typeof content !== "string") return false
+  try {
+    const parsed: unknown = JSON.parse(content)
+    if (typeof parsed !== "object" || parsed === null) return false
+    const envelope = parsed as Record<string, unknown>
+    return envelope.isError === true || envelope.is_error === true
+  } catch {
+    return false
+  }
 }
 
 function resultText(step: ToolNode): string | undefined {
@@ -61,7 +115,7 @@ export function activityRows(turn: Pick<ChatTurn, "parts" | "isStreaming">): Act
     const { states } = settleRetries(steps, raw)
     steps.forEach((step, i) => {
       const state = states[i]
-      rows.push({
+      rows.push(memoryWriteRow(step, state) ?? {
         id: step.call.id,
         kind: "tool",
         label: stepPhrase(step, state === "running" ? "doing" : "done"),
