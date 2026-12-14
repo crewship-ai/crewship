@@ -35,9 +35,10 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # upstream main 2026-09-28 (cache 6.3.0)
+      - uses: ./.github/actions/setup-go-embed
         with:
           go-version-file: go.mod
+          check-embed: 'false'
       # Hermetic: contextual config, navigation integrity, description quality,
       # and every internal link written inside a page body — a target that
       # docs.json never declares and Mintlify never fails on (#1774).
