@@ -542,6 +542,67 @@ class WorkflowContracts(unittest.TestCase):
         self.assertEqual(len(paths), len(set(paths)), 'duplicate test bucket membership')
         self.assertEqual(set(paths), {str(p.relative_to(ROOT)) for p in (ROOT / 'e2e').glob('*.spec.ts')})
 
+    def test_next_cache_restores_on_every_build_and_saves_only_on_main_pushes(self):
+        frontend = self.job(self.text('ci.yml'), 'frontend')
+        restore = self.step(frontend, 'Restore .next build artifacts')
+        save = self.step(frontend, 'Save .next build artifacts')
+        self.assertNotIn('actions/cache@', frontend)
+        self.assertNotIn('if:', restore)
+        self.assertIn('id: next-cache', restore)
+        self.assertIn('uses: actions/cache/restore@', restore)
+        key = ("nextjs-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ env.PNPM_VERSION }}-"
+               "${{ hashFiles('pnpm-lock.yaml', 'package.json', 'next.config.ts', 'tsconfig.json', 'postcss.config.mjs') }}")
+        self.assertEqual(re.findall(r'^          key: (.+)$', restore, re.M), [key])
+        self.assertNotIn('restore-keys:', restore)
+        self.assertNotIn('github.sha', restore)
+        self.assertNotIn('steps.next-cache.', frontend[:frontend.index('Save .next')])
+        self.assertEqual(frontend.count('uses: actions/cache/save@'), 1)
+        self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
+                      "steps.next-cache.outputs.cache-hit != 'true'\n", save)
+        self.assertIn('uses: actions/cache/save@', save)
+        self.assertIn('key: ${{ steps.next-cache.outputs.cache-primary-key }}', save)
+        for step in (restore, save):
+            self.assertEqual(re.findall(r'^          path: (.+)$', step, re.M), ['${{ github.workspace }}/.next/cache'])
+        for name in ('Lint', 'Typecheck', 'Build static export', 'Static export emits the /chat routes',
+                     'First-load JavaScript budget', 'Upload static export'):
+            self.assertNotRegex(self.step(frontend, name), r'(?m)^        if:', name)
+        self.assertLess(frontend.index('Restore .next'), frontend.index('run: pnpm build'))
+        self.assertLess(frontend.index('run: pnpm build'), frontend.index('Save .next'))
+
+    def test_buildkit_cache_writers_are_main_push_amd64_and_main_dispatch_arm64(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        step = self.step(image, 'Validate target platform and select build cache')
+        self.assertIn('id: platform', step)
+        script = textwrap.dedent(step.split('run: |\n', 1)[1])
+        producers = {('refs/heads/main', 'push', 'linux/amd64'),
+                     ('refs/heads/main', 'workflow_dispatch', 'linux/arm64')}
+        for ref in ('refs/heads/main', 'refs/heads/topic', 'refs/tags/main'):
+            for event in ('push', 'pull_request', 'merge_group', 'workflow_dispatch'):
+                for platform, scope in [('linux/amd64', 'pr-image-build'), ('linux/arm64', 'pr-image-build-arm64')]:
+                    with self.subTest(ref=ref, event=event, platform=platform), tempfile.TemporaryDirectory() as tmp:
+                        output = Path(tmp) / 'outputs'
+                        env = dict(os.environ, GITHUB_REF=ref, GITHUB_EVENT_NAME=event, PLATFORM=platform,
+                                   GITHUB_OUTPUT=str(output))
+                        subprocess.run(['bash', '-e', '-c', script], env=env, check=True)
+                        cache_to = f'type=gha,mode=max,scope={scope}' if (ref, event, platform) in producers else ''
+                        self.assertEqual(output.read_text().splitlines(), [f'scope={scope}', f'cache_to={cache_to}'])
+
+    def test_buildkit_reads_both_architecture_caches_and_keeps_image_checks(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        build = self.step(image, 'Build image (no push)')
+        self.assertIn('cache-from: type=gha,scope=${{ steps.platform.outputs.scope }}', build)
+        self.assertEqual(image.count('cache-to:'), 1)
+        self.assertIn('cache-to: ${{ steps.platform.outputs.cache_to }}\n', build)
+        for required in ('pull: true', 'no-cache-filters: runtime', 'load: true'):
+            self.assertIn(required, build)
+        scan = self.step(image, 'Scan the built image')
+        for required in ('anchore/scan-action@', 'fail-build: true', 'severity-cutoff: critical'):
+            self.assertIn(required, scan)
+        smoke = self.step(image, 'Verify image boot and embedded UI')
+        self.assertIn('scripts/ci/smoke-image.sh', smoke)
+        for step in (build, scan, smoke):
+            self.assertNotIn('if:', step)
+
     def test_image_build_is_native_and_cross_compiles(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
         self.assertIn('FROM --platform=$BUILDPLATFORM node:', dockerfile)

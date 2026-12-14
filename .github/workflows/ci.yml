@@ -1549,19 +1549,14 @@ jobs:
           node-version: ${{ env.NODE_VERSION }}
           pnpm-version: ${{ env.PNPM_VERSION }}
 
-      # Cache Next.js incremental build artifacts. actions/checkout cleans
-      # the workspace each run (clean: true is the default), so .next/cache
-      # would otherwise be cold every time and Turbopack would re-parse the
-      # entire app — typically 60-90s wasted per push. Restore-keys fall
-      # back to the most recent build with the same lockfile, which Next
-      # then upgrades incrementally based on changed source files.
-      - name: Cache .next build artifacts
-        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      # Share one immutable compiler cache per toolchain and configuration.
+      # Every run builds and checks a fresh static export from this checkout.
+      - name: Restore .next build artifacts
+        id: next-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ github.workspace }}/.next/cache
-          key: nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-${{ github.sha }}
-          restore-keys: |
-            nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-
+          key: nextjs-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ env.PNPM_VERSION }}-${{ hashFiles('pnpm-lock.yaml', 'package.json', 'next.config.ts', 'tsconfig.json', 'postcss.config.mjs') }}
 
       - name: Lint
         run: pnpm lint
@@ -1694,6 +1689,14 @@ jobs:
           if-no-files-found: error
           overwrite: true
           retention-days: 30
+
+      # Only main produces a baseline shared with future PRs and merge groups.
+      - name: Save .next build artifacts
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.next-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ github.workspace }}/.next/cache
+          key: ${{ steps.next-cache.outputs.cache-primary-key }}
 
   frontend-test-types:
     needs: [merge-conflict-markers, changes]
