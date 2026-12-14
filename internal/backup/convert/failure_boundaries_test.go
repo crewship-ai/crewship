@@ -36,7 +36,7 @@ func TestConvertSealingFailureJoinsRewriterAndRemovesTemporaryFiles(t *testing.T
 	}
 	done := make(chan error, 1)
 	go func() {
-		_, err := Convert(context.Background(), Options{BundlePath: source, OutPath: output, Registry: registry, Target: backup.FormatVersion + 1, Recipients: []age.Recipient{refusingRecipient{}}})
+		_, err := Convert(context.Background(), Options{AllowPlaintextSource: true, BundlePath: source, OutPath: output, Registry: registry, Target: backup.FormatVersion + 1, Recipients: []age.Recipient{refusingRecipient{}}})
 		done <- err
 	}()
 	select {
@@ -74,7 +74,7 @@ func TestConvertCollisionAfterIndexingPreservesExistingDestination(t *testing.T)
 	if err != nil {
 		t.Fatal(err)
 	}
-	_, err = Convert(t.Context(), Options{BundlePath: source, OutPath: output, Registry: registry, Target: backup.FormatVersion + 1, Recipients: []age.Recipient{newIdentity(t).Recipient()}})
+	_, err = Convert(t.Context(), Options{AllowPlaintextSource: true, BundlePath: source, OutPath: output, Registry: registry, Target: backup.FormatVersion + 1, Recipients: []age.Recipient{newIdentity(t).Recipient()}})
 	if !errors.Is(err, ErrOutputExists) {
 		t.Fatalf("collision not refused: %v", err)
 	}
@@ -98,21 +98,21 @@ func TestConvertRequiredPathsAndUnavailableOutput(t *testing.T) {
 	source := filepath.Join(dir, "source.tar.zst")
 	writeBundle(t, source, manifestAt(1), v1Payload(t), backup.WriteBundleOptions{NoEncrypt: true})
 	id := newIdentity(t)
-	if _, err := Convert(t.Context(), Options{BundlePath: source}); err == nil || !strings.Contains(err.Error(), "output path required") {
+	if _, err := Convert(t.Context(), Options{AllowPlaintextSource: true, BundlePath: source}); err == nil || !strings.Contains(err.Error(), "output path required") {
 		t.Fatalf("missing output: %v", err)
 	}
-	if _, err := Convert(t.Context(), Options{BundlePath: source, OutPath: filepath.Join(dir, "missing", "out"), Recipients: []age.Recipient{id.Recipient()}}); err == nil || !strings.Contains(err.Error(), "temp file") {
+	if _, err := Convert(t.Context(), Options{AllowPlaintextSource: true, BundlePath: source, OutPath: filepath.Join(dir, "missing", "out"), Recipients: []age.Recipient{id.Recipient()}}); err == nil || !strings.Contains(err.Error(), "temp file") {
 		t.Fatalf("missing output parent: %v", err)
 	}
 	empty, _ := NewRegistry()
-	if _, err := Convert(t.Context(), Options{BundlePath: source, OutPath: filepath.Join(dir, "out"), Registry: empty}); !errors.Is(err, ErrNoConverter) {
+	if _, err := Convert(t.Context(), Options{AllowPlaintextSource: true, BundlePath: source, OutPath: filepath.Join(dir, "out"), Registry: empty}); !errors.Is(err, ErrNoConverter) {
 		t.Fatalf("missing conversion step: %v", err)
 	}
 	link := filepath.Join(dir, "same")
 	if err := os.Link(source, link); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := Convert(t.Context(), Options{BundlePath: source, OutPath: link}); err == nil || !strings.Contains(err.Error(), "never modified") {
+	if _, err := Convert(t.Context(), Options{AllowPlaintextSource: true, BundlePath: source, OutPath: link}); err == nil || !strings.Contains(err.Error(), "never modified") {
 		t.Fatalf("hardlink alias accepted: %v", err)
 	}
 }
@@ -268,7 +268,7 @@ func TestLegacyConversionReportsObservedFilesAndIrrecoverableData(t *testing.T) 
 	id := newIdentity(t)
 	payload := payloadOf(t, entry{dumpEntry, dumpJSON(t, map[string][]map[string]any{"crew_integrations": {{"id": "legacy"}}, "missions": {{"id": "later"}}, "memory_versions": {{"id": "missing-content"}}})}, entry{"crew/eng/.memory/note.md", "recorded memory"}, entry{"crew/eng/config.json", "{}"}, entry{"memory/eng/output.txt", "recorded output"})
 	writeBundle(t, source, m, payload, backup.WriteBundleOptions{NoEncrypt: true})
-	report, err := Convert(t.Context(), Options{BundlePath: source, OutPath: output, Recipients: []age.Recipient{id.Recipient()}, ConverterVersion: "test", Now: func() time.Time { return fixedTime }})
+	report, err := Convert(t.Context(), Options{AllowPlaintextSource: true, BundlePath: source, OutPath: output, Recipients: []age.Recipient{id.Recipient()}, ConverterVersion: "test", Now: func() time.Time { return fixedTime }})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestManifestOnlyLegacyPayloadWithoutDump(t *testing.T) {
 	output := filepath.Join(dir, "converted.tar.zst")
 	id := newIdentity(t)
 	writeBundle(t, source, manifestAt(1), payloadOf(t, entry{"workspace/eng/note.txt", "note"}), backup.WriteBundleOptions{NoEncrypt: true})
-	report, err := Convert(t.Context(), Options{BundlePath: source, OutPath: output, Recipients: []age.Recipient{id.Recipient()}})
+	report, err := Convert(t.Context(), Options{AllowPlaintextSource: true, BundlePath: source, OutPath: output, Recipients: []age.Recipient{id.Recipient()}})
 	if err != nil {
 		t.Fatal(err)
 	}

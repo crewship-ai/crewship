@@ -181,7 +181,8 @@ func TestCheckDBMigrationVersion(t *testing.T) {
 	// this binary (#1645) — it used to be a hand-bumped 85 here and in
 	// cmd_doctor.go, and both had gone ~80 migrations stale.
 	latest := database.MaxKnownMigrationVersion()
-	setVersion(latest)
+	// Every declared version, not just the max: the ledger is a set.
+	setLedger(t, db, database.KnownMigrationVersions())
 	if r := checkDBMigrationVersion(ctx); r.status != "PASS" || !strings.Contains(r.detail, fmt.Sprintf("v%d (latest)", latest)) {
 		t.Errorf("latest: got %+v", r)
 	}

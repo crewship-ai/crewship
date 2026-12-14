@@ -48,15 +48,30 @@ func (c Catalog) URL(application string) string {
 	return strings.TrimSuffix(c.BaseURL, "/") + "/" + AssetName(application)
 }
 
+// ReleasePins returns the pins compiled into this binary, unparsed, in the
+// ParsePins format. internal/componentcatalog reads them as the Craft part of
+// its baseline.
+func ReleasePins() string { return releaseCatalog }
+
+// ReleaseBaseURL returns the download base compiled into this binary.
+func ReleaseBaseURL() string { return releaseBase }
+
 // ReleaseCatalog is the catalog compiled into this binary. Operator
 // configuration may replace either part (a development build, a mirror).
 func ReleaseCatalog(pins, baseURL string) (Catalog, error) {
+	return NewCatalog(releaseCatalog, releaseBase, pins, baseURL)
+}
+
+// NewCatalog builds a catalog from the given release pins and base URL.
+// Operator pins replace the release pins as a whole set, and an operator base
+// URL replaces the release one, as ReleaseCatalog always did.
+func NewCatalog(releasePins, releaseBaseURL, pins, baseURL string) (Catalog, error) {
 	operator := pins != ""
 	if !operator {
-		pins = releaseCatalog
+		pins = releasePins
 	}
 	if baseURL == "" {
-		baseURL = releaseBase
+		baseURL = releaseBaseURL
 	}
 	parsed, err := ParsePins(pins)
 	if err != nil {

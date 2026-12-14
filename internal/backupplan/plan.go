@@ -357,7 +357,7 @@ func (r DBRecipients) Resolve(ctx context.Context, ids []string) ([]age.Recipien
 				return nil, nil, fmt.Errorf("unknown recipient %q (give an age1… public key or a recipient id)", id)
 			}
 		}
-		rec, err := age.ParseX25519Recipient(strings.TrimSpace(key))
+		rec, err := backup.ParseRecipient(key)
 		if err != nil {
 			return nil, nil, fmt.Errorf("recipient %q is not a valid age public key: %v", id, err)
 		}
@@ -366,6 +366,11 @@ func (r DBRecipients) Resolve(ctx context.Context, ids []string) ([]age.Recipien
 			name = shortKey(key)
 		}
 		names = append(names, name)
+	}
+	// age cannot seal one bundle to post-quantum and classic keys together;
+	// refuse the mix here so saving such a plan fails, not every later run.
+	if err := backup.CheckRecipientMix(recs); err != nil {
+		return nil, nil, err
 	}
 	return recs, names, nil
 }

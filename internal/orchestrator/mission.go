@@ -344,11 +344,24 @@ func (e *MissionEngine) runMissionLoop(ctx context.Context, ms *missionState) {
 	ticker := time.NewTicker(3 * time.Second)
 	defer ticker.Stop()
 
+	heldLogged := false
 	for {
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			// The instance queue hold (left by `crewship recover`) stops
+			// every dispatch a tick could start: lead planning, ready
+			// tasks and issue executions. The mission stays as it is and
+			// picks up on the first tick after `holds resume queue`.
+			if queueHeld() {
+				if !heldLogged {
+					e.logger.Info("mission is waiting for the instance queue hold to be resumed", "mission_id", ms.ID)
+					heldLogged = true
+				}
+				continue
+			}
+			heldLogged = false
 			// One tick is one writer in the backup's quiet window barrier: a
 			// window waits for a tick in progress, and no tick runs while one
 			// is closing or held — the mission picks up on the first tick after

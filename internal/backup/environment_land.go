@@ -14,7 +14,6 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"github.com/crewship-ai/crewship/internal/memory"
 	"io"
 	"os"
 	"path/filepath"
@@ -22,6 +21,8 @@ import (
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 // stagedEnvironmentStore is the store recover stages layers into.
@@ -88,14 +89,22 @@ func stageRecoveredEnvironmentLayers(ctx context.Context, rep *RecoverReport, m 
 		if err := validateForceEnvironments(ctx, m.Contents.Environments, layers, envArchives); err != nil {
 			return err
 		}
-	} else if opts.Drill {
-		if err := checkRecoveredEnvironmentKeys(ctx, rep, src, envArchives); err != nil {
+	} else {
+		if err := checkRecoveredEnvironmentArchives(ctx, rep, m.Contents.Environments, envArchives); err != nil {
 			return err
+		}
+		if opts.Drill {
+			if err := checkRecoveredEnvironmentKeys(ctx, rep, src, envArchives); err != nil {
+				return err
+			}
 		}
 	}
 	dir := filepath.Join(rep.DataDir, RecoveredEnvironmentsDir)
 	if missing > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d environment layer file(s) are neither in the bundle nor in %s: the crews they belong to get their data back and their environment rebuilt from the crew image", missing, src.Dir))
+		rep.Incomplete = append(rep.Incomplete, IncompleteItem{
+			Kind: IncompleteEnvironment, Count: missing,
+			Detail: fmt.Sprintf("%d environment layer file(s) are neither in the bundle nor in %s: the crews they belong to get their data back and their environment rebuilt from the crew image. Copy the environment store that sat beside the bundle next to it and recover again to keep those environments", missing, src.Dir),
+		})
 	}
 	if !opts.Drill {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d crew environment(s) are staged under %s (%d layer file(s), %s copied); once the server runs with Docker, land them with `crewship admin instance backups environments land` — processes start fresh, nothing that was only in memory comes back", len(m.Contents.Environments), dir, copied, humanBytes(bytes)))
@@ -176,7 +185,13 @@ func checkRecoveredEnvironmentKeys(ctx context.Context, rep *RecoverReport, src 
 			if resourceFailure(err) {
 				return err
 			}
-			rep.Warnings = append(rep.Warnings, fmt.Sprintf("the environments archive %s does not open: %v", filepath.Base(a), err))
+			ws := strings.TrimSuffix(filepath.Base(a), instanceCrewsSuffix)
+			if !slices.ContainsFunc(rep.Incomplete, func(it IncompleteItem) bool { return it.Kind == IncompleteEnvironment && it.Workspace == ws }) {
+				rep.Incomplete = append(rep.Incomplete, IncompleteItem{
+					Kind: IncompleteEnvironment, Count: 1, Workspace: ws,
+					Detail: fmt.Sprintf("the environments archive %s does not open (%v): its crews get their data back and their environment rebuilt from the crew image", filepath.Base(a), err),
+				})
+			}
 			continue
 		}
 		keys := envEx.EnvironmentKeys()
@@ -202,12 +217,114 @@ func checkRecoveredEnvironmentKeys(ctx context.Context, rep *RecoverReport, src 
 		_ = envEx.Close()
 	}
 	if locked > 0 {
-		rep.Warnings = append(rep.Warnings, fmt.Sprintf("%d encrypted environment layer file(s) do not open with the key the bundle carries: those crews get their data back and their environment rebuilt from the crew image", locked))
+		rep.Incomplete = append(rep.Incomplete, IncompleteItem{
+			Kind: IncompleteEnvironment, Count: locked,
+			Detail: fmt.Sprintf("%d encrypted environment layer file(s) do not open with the key the bundle carries: those crews get their data back and their environment rebuilt from the crew image", locked),
+		})
 	}
 	if checked > 0 {
 		rep.Notes = append(rep.Notes, fmt.Sprintf("%d encrypted environment layer file(s) open with the key the bundle carries", checked))
 	}
 	return ctx.Err()
+}
+
+// IncompleteEnvironment: a crew environment the bundle records cannot be
+// landed as captured — a layer is missing or does not open with the bundle's
+// key, or its workspace's environments archive is absent or unreadable. The
+// crew's data comes back; its environment is rebuilt from the crew image.
+const IncompleteEnvironment = "environment"
+
+// checkRecoveredEnvironmentArchives reads the environment records in each
+// workspace's environments archive (only the small JSON records) and records
+// an incomplete item for an archive that does not open and for every
+// environment the manifest lists that no archive carries.
+func checkRecoveredEnvironmentArchives(ctx context.Context, rep *RecoverReport, summaries []EnvironmentSummary, archives []string) error {
+	found := map[string]bool{}
+	for _, a := range archives {
+		ids, err := environmentIDsInArchive(ctx, a)
+		if err != nil {
+			if resourceFailure(err) || ctx.Err() != nil {
+				return err
+			}
+			rep.Incomplete = append(rep.Incomplete, IncompleteItem{
+				Kind: IncompleteEnvironment, Count: 1, Workspace: strings.TrimSuffix(filepath.Base(a), instanceCrewsSuffix),
+				Detail: fmt.Sprintf("the environments archive %s does not open (%v): its crews get their data back and their environment rebuilt from the crew image", filepath.Base(a), err),
+			})
+			continue
+		}
+		for _, id := range ids {
+			found[id] = true
+		}
+	}
+	var absent []string
+	for _, e := range summaries {
+		if !found[e.ID] {
+			absent = append(absent, e.Crew)
+		}
+	}
+	if len(absent) > 0 {
+		sort.Strings(absent)
+		rep.Incomplete = append(rep.Incomplete, IncompleteItem{
+			Kind: IncompleteEnvironment, Count: len(absent),
+			Detail: fmt.Sprintf("%d environment(s) the manifest lists are in no environments archive of the payload (%s): those crews get their data back and their environment rebuilt from the crew image", len(absent), sampleList(absent, 5)),
+		})
+	}
+	return nil
+}
+
+// environmentIDsInArchive lists the environment ids recorded in one
+// workspace's environments archive, reading only the record entries.
+func environmentIDsInArchive(ctx context.Context, path string) ([]string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = f.Close() }()
+	tr, err := NewTarZstReader(f, ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = tr.Close() }()
+	return environmentIDsInTar(ctx, tr)
+}
+
+// environmentIDsInTar reads tr to its end and returns the ids of the
+// environment records (environments/<slug>.json) in it.
+func environmentIDsInTar(ctx context.Context, tr *TarZstReader) ([]string, error) {
+	var ids []string
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		hdr, err := tr.Next()
+		if err == io.EOF {
+			return ids, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		name := strings.TrimPrefix(hdr.Name, "./")
+		if !strings.HasPrefix(name, environmentsPrefix) || !strings.HasSuffix(name, ".json") || strings.Contains(strings.TrimPrefix(name, environmentsPrefix), "/") {
+			continue
+		}
+		data, err := io.ReadAll(io.LimitReader(RestoreBufferedReader(ctx, tr), maxEnvironmentRecordBytes))
+		if err != nil {
+			return nil, err
+		}
+		var env Environment
+		if err := json.Unmarshal(data, &env); err != nil {
+			return nil, fmt.Errorf("environment record %s does not parse: %w", name, err)
+		}
+		ids = append(ids, env.ID)
+	}
+}
+
+// sampleList renders up to n items, then "and N more".
+func sampleList(items []string, n int) string {
+	if len(items) <= n {
+		return strings.Join(items, ", ")
+	}
+	return fmt.Sprintf("%s and %d more", strings.Join(items[:n], ", "), len(items)-n)
 }
 
 // LandOptions configure LandStagedEnvironments.

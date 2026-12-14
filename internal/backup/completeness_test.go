@@ -232,6 +232,12 @@ func TestCompareRowCounts(t *testing.T) {
 		want             []TableRowCountMismatch
 	}{
 		{
+			name:     "unexpected journal surplus beyond the re-sign notice",
+			recorded: map[string]int{"journal_entries": 4},
+			actual:   map[string]int{"journal_entries": 5},
+			want:     []TableRowCountMismatch{{Table: "journal_entries", Recorded: 4, Actual: 5}},
+		},
+		{
 			name:     "nil recorded produces no comparison",
 			recorded: nil,
 			actual:   map[string]int{"a": 1},

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/servicelifecycle"
 )
 
@@ -157,10 +158,11 @@ func (o *CreateOptions) Validate() error {
 
 // CreateResult is returned by CreateBackup on success.
 type CreateResult struct {
-	Path     string
-	Size     int64
-	SHA256   string
-	Manifest *Manifest
+	volumeGaps []IncompleteItem
+	Path       string
+	Size       int64
+	SHA256     string
+	Manifest   *Manifest
 	// MissingContainerCrews names crews that had a provisioned image
 	// (cached_image set — the marker the provisioning flow leaves) but
 	// no container on the daemon at create time, so the bundle carries
@@ -550,6 +552,13 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 			slog.Warn("backup: memory_versions rows reference blobs missing on disk",
 				"count", len(memoryBlobsResult.Missing), "workspace_id", target.ID)
 		}
+		if memoryBlobsResult.ReferenceOnly > 0 {
+			// Persona history rows point at the live PERSONA.md and never
+			// had a version-store object. They are not a gap, so they stay
+			// out of MemoryBlobsMissing and the Incomplete list.
+			slog.Debug("backup: persona versions carried as references without content",
+				"count", memoryBlobsResult.ReferenceOnly, "workspace_id", target.ID)
+		}
 	}
 	// 5e. Attachment blobs referenced by the dump's attachments rows —
 	// same ordering constraint as 5d. See attachmentblobs.go.
@@ -611,7 +620,12 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 	// resulting manifest is never empty in those slots.
 	migrations := opts.SchemaMigrationVersions
 	if len(migrations) == 0 {
-		migrations = AppliedMigrationVersions(ctx, db)
+		// A failed read must never look like a legacy manifest or a
+		// complete prefix that would trigger spurious restore replays.
+		migrations, err = database.ReadAppliedMigrationVersions(ctx, db)
+		if err != nil {
+			return nil, fmt.Errorf("backup: read source migration ledger: %w", err)
+		}
 	}
 	contents := buildContents(target, level, captures)
 	contents.ChatRunAuditsOmitted = true
@@ -625,6 +639,8 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 		contents.AttachmentsMissing = len(attachmentBlobsResult.Missing)
 	}
 	contents.Incomplete = buildIncomplete(target, contents, attachmentBlobsResult)
+	volumeGaps := (&ExtractedPayload{DBDump: dump}).serviceVolumeGaps()
+	contents.Incomplete = append(contents.Incomplete, serviceVolumeSummary(volumeGaps)...)
 	contents.Incomplete = append(contents.Incomplete, chatIncomplete...)
 	if chatMissing > 0 {
 		contents.Incomplete = append(contents.Incomplete, IncompleteItem{Kind: "agent_chat_transcript_missing", Count: chatMissing, Workspace: target.ID, Detail: "Agent chat transcript files were missing or chat storage was not configured"})
@@ -712,10 +728,11 @@ func CreateBackup(ctx context.Context, db *sql.DB, opts CreateOptions) (result *
 	}
 
 	return &CreateResult{
-		Path:     finalPath,
-		Size:     info.Size(),
-		SHA256:   manifest.Checksums.PayloadSHA256,
-		Manifest: manifest,
+		volumeGaps: volumeGaps,
+		Path:       finalPath,
+		Size:       info.Size(),
+		SHA256:     manifest.Checksums.PayloadSHA256,
+		Manifest:   manifest,
 		// From the manifest's own contents rather than the local, so
 		// the two cannot disagree by construction.
 		MissingContainerCrews: contents.MissingContainerCrews,

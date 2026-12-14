@@ -196,3 +196,6 @@ afbdad6fb551b19259d62b0654eac9f3a1fce83e:.factory/context/K8S-READINESS.md:gener
 cd8e54dd5a2152478eb913aa27d6a26f9af6a1e2:internal/api/integration_secrets_v2_test.go:generic-api-key:16
 f4ffa9c979c0755d260bbd7f763c1c6ba38b05d1:.factory/context/wireframes/07-agent-runs.html:generic-api-key:134
 fc537c638ed326dbfb48c5d252d751eef3fd7f1b:.factory/context/wireframes/21-admin.html:generic-api-key:382
+
+# Test fixture: a made-up heartbeat check path segment, not a credential (later commits use a plain word).
+f4016ad5d6dab61a89c5828fb7b81c5336f080c4:internal/backupplan/offsite_fetch_heartbeat_restorable_test.go:generic-api-key:124

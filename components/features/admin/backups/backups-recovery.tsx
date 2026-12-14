@@ -331,8 +331,8 @@ export function RestoreWizard({ ctx, now = new Date() }: { ctx: SectionCtx; now?
         <>
           <ChecksCard checks={checks} workspaceId={ctx.demo ? null : (restoreWs ?? ctx.currentWorkspaceId)} />
           <SettingsCard icon={ListTodo} title="Also" description="Asked of the server with the restore, and with its dry run">
-            <SettingsRow label="Also bring back service data" description="Databases and caches of crew services">
-              <Switch checked={recoverServices} onCheckedChange={setRecoverServices} aria-label="Also bring back service data" />
+            <SettingsRow label="Retry interrupted quota service maintenance" description="Use only after the previous writer has stopped. Ordinary service volumes need a separate export and restore.">
+              <Switch checked={recoverServices} onCheckedChange={setRecoverServices} aria-label="Retry interrupted quota service maintenance" />
             </SettingsRow>
             {target === "replace" && (
               <SettingsRow label="Discard open workbooks" description="Replacing a workspace deletes its workbooks, which no backup holds. Without this the restore is refused when it has some.">

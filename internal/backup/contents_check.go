@@ -100,8 +100,8 @@ func CheckBundleContents(ctx context.Context, bundlePath string, identities []ag
 		if res.DatabaseCheck != nil && res.RecordedDatabaseCheck == DatabaseCheckUnverified {
 			res.Detail += "; the bundle recorded no database check when it was made (unverified), SQLite's checks on it now: " + res.DatabaseCheck.Status
 		}
-		if n := len(res.Absent); n > 0 {
-			res.Detail += fmt.Sprintf("; the bundle records %d kind(s) of missing content", n)
+		if n := IncompleteCount(res.Absent); n > 0 {
+			res.Detail += fmt.Sprintf("; %d item(s) missing or unverified", n)
 		}
 	} else {
 		res.Detail = fmt.Sprintf("%d mismatch(es): %s", len(res.Problems), strings.Join(res.Problems, "; "))
@@ -147,6 +147,7 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 	var index *InstanceIndex
 	dbSeen, kitSeen := false, false
 	crews := map[string]bool{}
+	environments := map[string]bool{}
 	for {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -233,6 +234,22 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 				return err
 			}
 			crews[strings.TrimSuffix(strings.TrimPrefix(name, instanceCrewsPrefix), instanceCrewsSuffix)] = true
+		case strings.HasPrefix(name, instanceEnvPrefix) && strings.HasSuffix(name, instanceCrewsSuffix):
+			inner, err := NewTarZstReader(tr, ctx)
+			if err == nil {
+				var ids []string
+				ids, err = environmentIDsInTar(ctx, inner)
+				_ = inner.Close()
+				for _, id := range ids {
+					environments[id] = true
+				}
+			}
+			if err != nil {
+				if resourceFailure(err) || ctx.Err() != nil {
+					return err
+				}
+				res.Problems = append(res.Problems, fmt.Sprintf("the environments archive %s does not open: %v", path.Base(name), err))
+			}
 		default:
 			if _, err := io.Copy(io.Discard, tr); err != nil {
 				return err
@@ -246,6 +263,7 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 		}
 		services.serviceConfigKeys = keys
 	}
+	res.Absent = withServiceVolumeGaps(res.Absent, services.serviceVolumeGaps())
 	if _, err := services.prepareServiceRestorePlan(ctx, m.Contents.ServiceSnapshots); err != nil {
 		res.Problems = append(res.Problems, err.Error())
 	}
@@ -258,6 +276,11 @@ func checkInstanceContents(ctx context.Context, tr *TarZstReader, m *Manifest, t
 	for _, id := range inst.CrewArchives {
 		if !crews[id] {
 			res.Problems = append(res.Problems, "crew archive for workspace "+id+" is missing")
+		}
+	}
+	for _, e := range m.Contents.Environments {
+		if !environments[e.ID] {
+			res.Problems = append(res.Problems, "the environment of crew "+e.Crew+" is listed in the manifest and in no environments archive of the payload")
 		}
 	}
 	if index == nil {
@@ -351,6 +374,7 @@ func checkWorkspaceContents(ctx context.Context, tr *TarZstReader, m *Manifest, 
 		}
 	}
 	services.DBDump = dump
+	res.Absent = withServiceVolumeGaps(res.Absent, services.serviceVolumeGaps())
 	if _, err := services.prepareServiceRestorePlan(ctx, m.Contents.ServiceSnapshots); err != nil {
 		res.Problems = append(res.Problems, err.Error())
 	}
