@@ -419,31 +419,73 @@ func TestAgentMailbox_RestartStartsWaitingChats(t *testing.T) {
 // Once the credential is back, the kept message runs first.
 func TestAgentMailbox_CredentialRemovedWhileQueuedHoldsOnlyItsChat(t *testing.T) {
 	b, store, resolver, ctr, conv := queueBridge(t, queueChatInfo())
-	ctx := context.Background()
-	b.AgentRunLock().TryStart("agent-1")
+	ctx := t.Context()
+	waitCount := func(chatID string) int {
+		t.Helper()
+		waits, err := store.ChatWaits(ctx, chatID)
+		if err != nil {
+			t.Fatalf("%s credential waits: %v", chatID, err)
+		}
+		return len(waits)
+	}
+	queueItems := func(chatID string) []chatqueue.Item {
+		t.Helper()
+		items, err := store.List(ctx, chatID)
+		if err != nil {
+			t.Fatalf("%s queue: %v", chatID, err)
+		}
+		return items
+	}
+	userTurns := func(chatID string) []string {
+		t.Helper()
+		msgs, err := conv.Read(ctx, chatID, 0, 200)
+		if err != nil {
+			t.Fatalf("%s transcript: %v", chatID, err)
+		}
+		var turns []string
+		for _, m := range msgs {
+			if m.Role == conversation.RoleUser {
+				turns = append(turns, m.Content)
+			}
+		}
+		return turns
+	}
+
+	if !b.AgentRunLock().TryStart("agent-1") {
+		t.Fatal("could not hold the agent elsewhere")
+	}
 	queueWhileBusy(t, b, "chat-m1", "a")
 	queueWhileBusy(t, b, "chat-m1", "b")
 	queueWhileBusy(t, b, "chat-m2", "c")
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = nil })
 	b.AgentRunLock().End("agent-1")
-	waitFor(t, "both chats' first items to be kept waiting for the credential", func() bool {
-		w1, _ := store.ChatWaits(ctx, "chat-m1")
-		w2, _ := store.ChatWaits(ctx, "chat-m2")
-		return len(w1) == 1 && len(w2) == 1
+	// AddWait precedes the transcript append and dequeueSaved. Wait for the
+	// mailbox to finish both handoffs before inspecting the durable queues.
+	waitFor(t, "both credential waits and mailbox settlement", func() bool {
+		return waitCount("chat-m1") == 1 && waitCount("chat-m2") == 1 &&
+			mailboxSettled(b, "chat-m1", "chat-m2")
 	})
-	time.Sleep(50 * time.Millisecond)
-	items, _ := store.List(ctx, "chat-m1")
+	items := queueItems("chat-m1")
 	if len(items) != 1 || items[0].Content != "b" || items[0].State != chatqueue.StateQueued {
 		t.Fatalf("chat-m1 queue: %+v, want b still queued", items)
 	}
-	if items, _ := store.List(ctx, "chat-m2"); len(items) != 0 {
+	if items := queueItems("chat-m2"); len(items) != 0 {
 		t.Fatalf("chat-m2 queue: %+v, want its item handled", items)
 	}
-	state, _ := b.ChatQueue(ctx, "chat-m1")
+	state, err := b.ChatQueue(ctx, "chat-m1")
+	if err != nil {
+		t.Fatal(err)
+	}
 	if state.Paused || state.HeldReason != notRunCredentialCode {
 		t.Fatalf("queue state: %+v, want held for the credential, not paused", state)
 	}
-	if chatUserTurns(conv, "chat-m1", "b") != 0 || ctr.starts.Load() != 0 {
+	if got := userTurns("chat-m1"); len(got) != 1 || got[0] != "a" {
+		t.Fatalf("chat-m1 user turns %v, want only a while b is queued", got)
+	}
+	if got := userTurns("chat-m2"); len(got) != 1 || got[0] != "c" {
+		t.Fatalf("chat-m2 user turns %v, want only c", got)
+	}
+	if ctr.starts.Load() != 0 {
 		t.Fatal("an item ran while the credential was missing")
 	}
 	resolver.setInfo(func(i *ChatInfo) { i.Credentials = []orchestrator.Credential{claudeLoginCredential} })
@@ -451,23 +493,16 @@ func TestAgentMailbox_CredentialRemovedWhileQueuedHoldsOnlyItsChat(t *testing.T)
 		// Both waits are of one agent: the one that loses the agent to the
 		// other goes back to waiting for a later sweep.
 		b.SweepCredentialWaits(ctx)
-		w1, _ := store.ChatWaits(ctx, "chat-m1")
-		w2, _ := store.ChatWaits(ctx, "chat-m2")
-		return len(w1) == 0 && len(w2) == 0 && ctr.starts.Load() >= 2
+		return waitCount("chat-m1") == 0 && waitCount("chat-m2") == 0 && ctr.starts.Load() >= 2
 	})
-	waitFor(t, "chat-m1 to settle", func() bool {
-		items, _ := store.List(ctx, "chat-m1")
-		return len(items) == 0 || items[0].State != chatqueue.StateStarting && !b.runInFlight("chat-m1")
+	waitFor(t, "both chats to settle", func() bool {
+		items := queueItems("chat-m1")
+		return (len(items) == 0 || items[0].State != chatqueue.StateStarting) &&
+			mailboxSettled(b, "chat-m1", "chat-m2")
 	})
 	// "a" ran before "b": "b" is either still waiting its turn (here paused,
 	// because the test environment fails a's run) or ran after a.
-	msgs, _ := conv.Read(ctx, "chat-m1", 0, 50)
-	var order []string
-	for _, m := range msgs {
-		if m.Role == conversation.RoleUser {
-			order = append(order, m.Content)
-		}
-	}
+	order := userTurns("chat-m1")
 	if len(order) == 0 || order[0] != "a" {
 		t.Fatalf("chat-m1 user turns %v, want a first", order)
 	}
