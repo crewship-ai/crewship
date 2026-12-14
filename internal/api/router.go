@@ -1014,7 +1014,7 @@ func NewRouter(db *sql.DB, jwtSecret string, logger *slog.Logger, opts ...Router
 	// routes straight to r.mux in routeWithRateLimiting and may carry
 	// larger trusted payloads — is left to its own per-handler caps.
 	capped := BodyCap(maxAPIBodyBytes)(r.mux)
-	r.cappedMux = capped
+	r.cappedMux = withUploadLimit(r.ratelimitStore, capped)
 
 	// Warm the signin timing-equalizer hash (lockout.go) off the
 	// request path. Its generation moved out of package init (#967:

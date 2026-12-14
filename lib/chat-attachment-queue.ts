@@ -1,3 +1,5 @@
+import { uploadLimitBytes } from "./upload-limit"
+
 /** Limits and the single upload queue behind every attachment entry point
  *  (picker, paste, drop, camera, retry). CH-18. */
 
@@ -9,7 +11,7 @@ export interface AttachmentLimits {
 /** Chat upload size matches the server. Count applies to the composer queue. */
 export const PROVISIONAL_ATTACHMENT_LIMITS: AttachmentLimits = {
   maxCount: 10,
-  maxBytes: 32 * 1024 * 1024,
+  get maxBytes() { return uploadLimitBytes() },
 }
 
 /** Clipboard text, if any (text/plain). */

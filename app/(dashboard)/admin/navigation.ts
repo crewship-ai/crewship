@@ -48,7 +48,7 @@ export const sections: NavSection[] = [
     items: [
       { key: "providers", label: "Runtime", icon: Server, about: "What the server runs agents on, and how much it logs" },
       { key: "notifications", label: "Notifications", icon: Bell, about: "Which notification services workspaces may use" },
-      { key: "ratelimits", label: "Limits", icon: Gauge, about: "Rate limits for the whole instance" },
+      { key: "ratelimits", label: "Limits", icon: Gauge, about: "Upload sizes and rate limits for the whole instance" },
     ],
   },
   {
