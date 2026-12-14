@@ -3,7 +3,7 @@ package paymaster
 import (
 	"sync"
 
-	"github.com/crewship-ai/crewship/internal/modelcatalog"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 )
 
 // The models.dev snapshot as a second, lower-priority rate source.
@@ -23,7 +23,7 @@ import (
 // thousand rows and every Estimate call would otherwise walk it.
 var catalogPrices = sync.OnceValue(buildCatalogPrices)
 
-// buildCatalogPrices flattens modelcatalog.Default() into modelPrice rows.
+// buildCatalogPrices flattens componentcatalog.Prices() (the models.dev snapshot) into modelPrice rows.
 //
 // Models the catalogue carries no cost for are SKIPPED, not written as a zero
 // row. A hosted model with no published rate must fall through to
@@ -63,7 +63,7 @@ var catalogPrices = sync.OnceValue(buildCatalogPrices)
 // the input rate rather than reading as free — and applies it against the
 // selected tier's own input, not the base block's.
 func buildCatalogPrices() map[string]modelPrice {
-	cat := modelcatalog.Default()
+	cat := componentcatalog.Prices()
 	out := make(map[string]modelPrice, 512)
 	for _, prov := range cat.Providers() {
 		for _, m := range cat.Models(prov) {

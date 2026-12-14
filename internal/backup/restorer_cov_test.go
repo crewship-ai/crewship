@@ -262,8 +262,11 @@ func TestExtractPayload_RejectsTamperedEntries(t *testing.T) {
 		// refuses to ENCODE such an entry, so the malicious header has
 		// to be forged byte-by-byte.
 		{
+			// memory/ and crew/ drop absolute links instead (see
+			// TestExtractPayload_AbsoluteLinkInOutputRecordedIncomplete);
+			// system/ still refuses them.
 			"absolute symlink in strict section",
-			[]payloadEntry{{name: "memory/a/l", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"}},
+			[]payloadEntry{{name: "system/a/var-lib/l", typeflag: tar.TypeSymlink, linkname: "/etc/passwd"}},
 			"link target is absolute",
 		},
 		{

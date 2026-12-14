@@ -492,6 +492,17 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn("if: needs.changes.outputs.go == 'true'", lane)
         self.assertIn('python3 scripts/ci/managed-environments.py', lane)
         self.assertIn('docker pull alpine@sha256:', lane)
+        fixture = (ROOT / 'internal/backup/ordinary_service_exports_integration_test.go').read_text()
+        self.assertIn('CREWSHIP_TEST_SERVICE_EXPORTS: isolated', lane)
+        for image, tag in [('postgres', '16'), ('redis', '7')]:
+            with self.subTest(image=image):
+                pulls = re.findall(rf'(?m)^ +docker pull (?:--platform=linux/amd64 )?({image}[@:]\S+)$', lane)
+                self.assertEqual(len(pulls), 1)
+                self.assertRegex(pulls[0], rf'^{image}@sha256:[0-9a-f]{{64}}$')
+                self.assertIn(pulls[0], fixture)
+                retag = f'docker tag {pulls[0]} {image}:{tag}'
+                self.assertLess(lane.index('docker pull --platform=linux/amd64 ' + pulls[0]), lane.index(retag))
+                self.assertLess(lane.index(retag), lane.index('python3 scripts/ci/managed-environments.py'))
         self.assertNotIn('secrets.', lane)
         self.assertIn('managed-environments', self.job(ci, 'result'))
 
@@ -539,16 +550,22 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotIn('if:', restore)
         self.assertIn('id: next-cache', restore)
         self.assertIn('uses: actions/cache/restore@', restore)
-        prefix = "nextjs-${{ runner.os }}-${{ hashFiles('pnpm-lock.yaml') }}-"
-        self.assertIn('key: ' + prefix + '${{ github.sha }}', restore)
-        self.assertIn('restore-keys: |\n            ' + prefix + '\n', restore)
+        key = ("nextjs-v2-${{ runner.os }}-${{ runner.arch }}-${{ env.NODE_VERSION }}-${{ env.PNPM_VERSION }}-"
+               "${{ hashFiles('pnpm-lock.yaml', 'package.json', 'next.config.ts', 'tsconfig.json', 'postcss.config.mjs') }}")
+        self.assertEqual(re.findall(r'^          key: (.+)$', restore, re.M), [key])
+        self.assertNotIn('restore-keys:', restore)
+        self.assertNotIn('github.sha', restore)
+        self.assertNotIn('steps.next-cache.', frontend[:frontend.index('Save .next')])
         self.assertEqual(frontend.count('uses: actions/cache/save@'), 1)
         self.assertIn("if: github.event_name == 'push' && github.ref == 'refs/heads/main' && "
                       "steps.next-cache.outputs.cache-hit != 'true'\n", save)
         self.assertIn('uses: actions/cache/save@', save)
         self.assertIn('key: ${{ steps.next-cache.outputs.cache-primary-key }}', save)
         for step in (restore, save):
-            self.assertIn('path: ${{ github.workspace }}/.next/cache', step)
+            self.assertEqual(re.findall(r'^          path: (.+)$', step, re.M), ['${{ github.workspace }}/.next/cache'])
+        for name in ('Lint', 'Typecheck', 'Build static export', 'Static export emits the /chat routes',
+                     'First-load JavaScript budget', 'Upload static export'):
+            self.assertNotRegex(self.step(frontend, name), r'(?m)^        if:', name)
         self.assertLess(frontend.index('Restore .next'), frontend.index('run: pnpm build'))
         self.assertLess(frontend.index('run: pnpm build'), frontend.index('Save .next'))
 

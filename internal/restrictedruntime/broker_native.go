@@ -9,7 +9,7 @@ import (
 	"io"
 	"unicode/utf8"
 
-	"github.com/crewship-ai/crewship/internal/modelcatalog"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 )
 
 // NativePolicy opts into the separate Codex scratch-tool protocol. Instructions,
@@ -23,7 +23,7 @@ type NativePolicy struct {
 // Opaque reasoning may represent more decoded input than its wire byte length.
 // Native calls reserve the full known model context rather than guessing a ratio.
 func NativeContextCeiling(model string) (int64, bool) {
-	m, ok := modelcatalog.Default().Lookup("openai", model)
+	m, ok := componentcatalog.Prices().Lookup("openai", model)
 	return m.Limit.Context, ok && m.Limit.Context > 0 && m.Limit.Context <= 2<<20
 }
 

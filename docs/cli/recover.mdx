@@ -23,29 +23,49 @@ crewship recover --bundle b.tar.zst --passphrase-file pass.txt --data-dir ./rest
 
 What it does, in order:
 
-1. Verifies the bundle's checksum, then decrypts it with your key.
-2. Refuses a non-empty `--data-dir` unless `--force`. With `--force` it still
+1. Verifies the bundle's checksum, then decrypts it with your key. A bundle
+   that is not age-encrypted is refused: no release writes one.
+2. Refuses a bundle whose database carries a migration this build does not
+   know, including one numbered between migrations it does know (a sibling
+   nightly build). Upgrade Crewship and run it again.
+3. Refuses a non-empty `--data-dir` unless `--force`. With `--force` it still
    refuses a target database with workbook history and names its page IDs.
    Back up or export the current workbooks, or add `--discard-workbooks` to
-   acknowledge the loss of target history absent from the bundle.
-3. Writes the database and every file store — attachments and workspace files
+   acknowledge the loss of target history absent from the bundle. Without
+   `--force` it writes a `recovery-incomplete` marker first; `crewship start`
+   refuses a data directory that still has it.
+4. Writes the database and every file store — attachments and workspace files
    (`output/`), memory and its version history (`memory/`), page projects
    (`page-projects/`), chats and skills — checking each file against the
-   bundle's own index.
-4. Applies database migrations forward to this Crewship version, with the
+   bundle's own index. Files come back `0600` and directories `0700`: the
+   bundle keeps contents, not symbolic links or modes, and the backup
+   reported any it could not keep (`link_skipped`, `mode_lost`).
+5. Sets the holds (step 9) as soon as the database lands, and reports the
+   source's own holds as "old holds".
+6. Runs the database migrations this build has and the bundle lacks, with the
    recovery kit's keys in place (a migration keyed off `ENCRYPTION_KEY` run
-   under another key would write wrong data).
-5. Drops every sign-in session, clears locks and leases, rewrites the memory
-   version paths to the new data directory, and rotates the session signing
-   key (a new `NEXTAUTH_SECRET` in `<data-dir>/secrets.env`).
-6. Writes the recovery kit's vault keys to `<data-dir>/recovered-keys.env`
+   under another key would write wrong data). Without a kit, every migration
+   that does not read the vault keys still runs; only the oldest key-reading
+   ones wait.
+7. Drops every sign-in session and CLI pairing, deletes pending account setup,
+   password reset and e-mail verification links, clears locks and leases,
+   rewrites the memory version paths to the new data directory, moves
+   unfinished memory writes to it (or marks them conflicted), and rotates the
+   session signing key (a new `NEXTAUTH_SECRET` and
+   `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` in `<data-dir>/secrets.env`). Ordinary CLI
+   tokens and capability links (invitation, webhook, public page and port
+   exposure links) are stored as unkeyed digests and keep working; see
+   [What stops working](/guides/backup#recovering-an-instance).
+8. Writes the recovery kit's vault keys to `<data-dir>/recovered-keys.env`
    (mode `0600`) as `ENCRYPTION_KEY=…`, `ENCRYPTION_KEY_V2=…` lines, exactly as
    the source had them. Give them to the server before it starts, move them
    into your secret store, and delete the file. Without a kit in the bundle it
    says plainly that credentials stay unreadable until you supply the original
    keys.
-7. **Holds** routines and schedules, inbound webhooks (they answer `503`) and
-   queued work, so the restored server boots with nothing firing. Resume each
+9. **Holds** routines and schedules, inbound webhooks (they answer `503`) and
+   queued work, so the restored server boots with nothing firing. The queue
+   hold also keeps queued assignments, missions in progress and in-flight
+   pipeline runs from starting with the source's credentials. Resume each
    with `crewship admin instance holds resume <key>` once you have checked it.
 
 Saved Document content and creation history remain in the recovered database.
@@ -53,19 +73,47 @@ Live document-creation consents and run permissions are cleared. Send a new
 human request before resuming document creation.
 
 It prints a report — `ok`, `partial` (and every gap: files that did not match,
-missing attachment files or memory blobs the bundle recorded, locked
-credentials) or `failed` — and stores it in the restored database's restore
-history. Crew container files are kept under
-`<data-dir>/restore-staging/crews/`: there are no containers to land them in
-until the crews are started.
+missing attachment files (with their ids) or memory blobs the bundle
+recorded, missing or locked environment layers, files the backup could not
+read, locked credentials) or `failed` — and stores it in the restored
+database's restore history. `-f json` and `-f yaml` use the same keys. Crew
+container files are kept under `<data-dir>/restore-staging/crews/`: there are
+no containers to land them in until the crews are started. For crews whose
+environment the bundle captured,
+[`environments land`](/cli/admin#backups-environments-land) puts their home
+and tools volumes back; the other crews' files are landed from a workspace
+bundle or copied in.
+
+| Exit code | Result |
+|---|---|
+| `0` | `ok` |
+| `10` | `partial`: the instance is recovered, and the report lists what is missing |
+| `1` | `failed`, or the bundle was refused before anything was written |
+
+Run it as the user the server runs as. On a `.deb` or `.rpm` install:
+
+```bash
+sudo systemctl stop crewship
+sudo -u crewship CREWSHIP_DATA_DIR=/var/lib/crewship \
+  crewship recover --bundle /path/to/bundle.tar.zst --identity /path/to/ops.key \
+  --data-dir /var/lib/crewship
+```
+
+A recovery run as root leaves root-owned `0600` files the `crewship` service
+cannot read; fix that with `sudo chown -R crewship:crewship /var/lib/crewship`
+before starting the server.
+
+If a recovery without `--force` was interrupted, the data directory keeps the
+`recovery-incomplete` marker and `crewship start` refuses it. Move the
+directory aside and recover again into an empty `--data-dir`.
 
 | Flag | Type | Default | Description |
 |------|------|---------|-------------|
 | `--bundle` | `string` | | The instance bundle (required). |
-| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`) that opens the bundle. |
+| `--identity` | `string` | | age identity file (`AGE-SECRET-KEY-1…`, or post-quantum `AGE-SECRET-KEY-PQ-1…`) that opens the bundle. |
 | `--passphrase-file` | `string` | | Read the passphrase that opens the bundle from a file. |
 | `--data-dir` | `string` | | Where to write the restored instance (required). Must be empty unless `--force`. |
-| `--force` | `bool` | `false` | Allow a non-empty data directory: its database is replaced and files the bundle carries are overwritten. |
+| `--force` | `bool` | `false` | Allow a non-empty data directory: its database is replaced and files the bundle carries are overwritten. Linux only (it needs an atomic directory exchange); elsewhere recover into an empty directory. Files the bundle does not carry stay, so memory and skill files written after the backup remain next to the older database. The original directory is kept in full beside it (`previous_data_dir` in the report), which costs about its size in disk space until you delete it. |
 | `--discard-workbooks` | `bool` | `false` | With `--force` only: acknowledge that workbooks in the replaced database are destroyed. Without it, a forced recovery over a database holding workbooks refuses and names their page IDs. |
 
 See [Instance backup and recovery](/guides/backup#instance-backup-and-recovery)

@@ -39,6 +39,67 @@ func DBSlugLookup(db queryRower) SlugLookup {
 	}
 }
 
+// WorkspaceIDLookup reports the slug and state of the workspace with the
+// given id on this server: SlugFree (and no slug) when there is none.
+type WorkspaceIDLookup func(ctx context.Context, id string) (string, SlugState, error)
+
+// DBWorkspaceByID answers WorkspaceIDLookup from the workspaces table.
+func DBWorkspaceByID(db queryRower) WorkspaceIDLookup {
+	return func(ctx context.Context, id string) (string, SlugState, error) {
+		var slugAtID string
+		var deleted sql.NullString
+		err := db.QueryRowContext(ctx, `SELECT slug, deleted_at FROM workspaces WHERE id = ?`, id).Scan(&slugAtID, &deleted)
+		switch {
+		case errors.Is(err, sql.ErrNoRows):
+			return "", SlugFree, nil
+		case err != nil:
+			return "", SlugFree, err
+		case deleted.Valid:
+			return slugAtID, SlugDeleted, nil
+		}
+		return slugAtID, SlugLive, nil
+	}
+}
+
+// replaceMatch is one workspace a --replace would wipe: the one holding the
+// backup's id, or the one holding the backup's name.
+type replaceMatch struct {
+	ID      string
+	Slug    string
+	Deleted bool
+}
+
+func (w replaceMatch) label() string {
+	var notes []string
+	if w.ID != "" {
+		notes = append(notes, "id "+w.ID)
+	}
+	if w.Deleted {
+		notes = append(notes, "deleted")
+	}
+	if len(notes) == 0 {
+		return w.Slug
+	}
+	return w.Slug + " (" + strings.Join(notes, ", ") + ")"
+}
+
+// refuseAmbiguousReplace is the refusal for a --replace whose two matching
+// rules land on two different live workspaces: the backup's id belongs to one,
+// its name to another. That happens after a rename followed by a new
+// workspace taking the old name. Wiping both would delete a workspace the
+// operator never named, so neither is touched. A deleted workspace on either
+// side is not ambiguous: it is what the replace brings back.
+func refuseAmbiguousReplace(backupSlug string, byID, bySlug *replaceMatch) error {
+	if byID == nil || bySlug == nil || byID.ID == bySlug.ID || byID.Deleted || bySlug.Deleted {
+		return nil
+	}
+	return refuse(ErrRestoreNameTaken,
+		"--replace matches two different workspaces on this server: %s holds the backup's workspace id, and %s holds its name %q. "+
+			"Replacing would delete both, so nothing was changed. Rename or delete the workspace you do not want replaced, "+
+			"or restore the backup next to them with --as-workspace <new-name>",
+		byID.label(), bySlug.label(), backupSlug)
+}
+
 type queryRower interface {
 	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
 }
@@ -50,6 +111,11 @@ type queryRower interface {
 type RestoreTargetSpec struct {
 	Target  string
 	NewName string
+	// WorkspaceByID, when set, lets a replace target resolve the backup's
+	// workspace id as well as its name, so the answer names every workspace
+	// the replace would wipe and refuses one that matches two different live
+	// workspaces. Nil keeps the name-only answer (offline restore checks).
+	WorkspaceByID WorkspaceIDLookup
 }
 
 // RestoreTargetError is a refused target. Detail is the sentence the Recovery
@@ -135,6 +201,9 @@ func ValidateRestoreTarget(ctx context.Context, m *Manifest, t RestoreTargetSpec
 		if err != nil {
 			return "", err
 		}
+		if detail, handled, err := replaceTargetByID(ctx, m, t, ws, st); handled || err != nil {
+			return detail, err
+		}
 		switch st {
 		case SlugLive:
 			return "replaces workspace " + ws + " on this server; its current data is overwritten", nil
@@ -191,4 +260,42 @@ func lookup(ctx context.Context, slugs SlugLookup, s string) (SlugState, error) 
 		return SlugFree, fmt.Errorf("backup: look up workspace %q: %w", s, err)
 	}
 	return st, nil
+}
+
+// replaceTargetByID answers a replace target when the backup's workspace id
+// resolves to a workspace that is not the one holding its name: the backup's
+// workspace was renamed here, or its name now belongs to another workspace.
+// It names every workspace the replace would wipe, and refuses when those are
+// two different live workspaces. handled is false when the id lookup is not
+// available or tells nothing the name lookup did not, and the caller answers
+// by name as before.
+func replaceTargetByID(ctx context.Context, m *Manifest, t RestoreTargetSpec, ws string, slugState SlugState) (string, bool, error) {
+	if t.WorkspaceByID == nil || m.Contents.Workspace == nil || m.Contents.Workspace.ID == "" {
+		return "", false, nil
+	}
+	id := m.Contents.Workspace.ID
+	slugAtID, idState, err := t.WorkspaceByID(ctx, id)
+	if err != nil {
+		return "", true, fmt.Errorf("backup: look up workspace id %q: %w", id, err)
+	}
+	if idState == SlugFree || slugAtID == ws {
+		// Nothing holds the id, or the id and the name are the same
+		// workspace: the name answer is complete.
+		return "", false, nil
+	}
+	byID := &replaceMatch{ID: id, Slug: slugAtID, Deleted: idState == SlugDeleted}
+	if slugState == SlugFree {
+		if byID.Deleted {
+			return "the backup's workspace (now " + byID.label() + ") was deleted on this server; the restore brings it back under the name " + ws, true, nil
+		}
+		return "replaces workspace " + byID.label() + ", which holds the backup's workspace id; its current data is overwritten and it is renamed back to " + ws, true, nil
+	}
+	// The name belongs to a different workspace than the id (the slug
+	// lookup does not report that workspace's id; its name identifies it).
+	bySlug := &replaceMatch{Slug: ws, Deleted: slugState == SlugDeleted}
+	if err := refuseAmbiguousReplace(ws, byID, bySlug); err != nil {
+		return "", true, err
+	}
+	return "replaces two workspaces on this server: " + byID.label() + ", which holds the backup's workspace id, and " + bySlug.label() +
+		", which holds its name; the current data of both is deleted", true, nil
 }

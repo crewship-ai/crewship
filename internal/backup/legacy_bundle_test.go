@@ -13,6 +13,7 @@ package backup
 import (
 	"archive/tar"
 	"bytes"
+	"io"
 	"testing"
 	"time"
 )
@@ -233,5 +234,49 @@ func TestFormatVersion_LegacyBundlesStayReadable(t *testing.T) {
 	}
 	if IsCompatible(FormatVersion + 1) {
 		t.Error("a future format version must not be silently accepted")
+	}
+}
+
+func TestCrewCaptureOmitsGeneratedLogins(t *testing.T) {
+	var entries = []func(*tar.Writer){dirEntry("crew/")}
+	for _, home := range []string{"agents/ada/", "runs/ada/run1/"} {
+		for _, file := range []string{".codex/auth.json", ".gemini/oauth_creds.json", ".local/share/opencode/auth.json", ".codex/config.toml"} {
+			entries = append(entries, fileEntry("crew/"+home+file, "fixture"))
+		}
+	}
+	entries = append(entries, fileEntry("crew/shared/project/.codex/auth.json", "ordinary file"))
+	var bundle bytes.Buffer
+	w, err := NewTarZstWriter(&bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := RepackTarWithExcludes(bytes.NewReader(tarOf(t, entries...)), w, "crew/eng", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := w.Close(); err != nil {
+		t.Fatal(err)
+	}
+	r, err := NewTarZstReader(&bundle)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	want := map[string]bool{"crew/eng/agents/ada/.codex/config.toml": true, "crew/eng/runs/ada/run1/.codex/config.toml": true, "crew/eng/shared/project/.codex/auth.json": true}
+	for {
+		h, err := r.Next()
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !want[h.Name] {
+			t.Errorf("unexpected file %s", h.Name)
+		}
+		delete(want, h.Name)
+	}
+	if len(want) != 0 || res.Files != 3 {
+		t.Fatalf("missing %v, captured %d files", want, res.Files)
 	}
 }

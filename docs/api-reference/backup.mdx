@@ -271,7 +271,7 @@ Returns the manifest JSON as produced by `backup.Inspect` (`internal/backup/mani
 
 ### GET /api/v1/admin/backups/verify
 
-Recompute the sealed-payload SHA-256 and compare against the MANIFEST — integrity. Never decrypts an ENCRYPTED bundle, so this needs no passphrase and is safe to run unattended against a whole directory of nightly bundles.
+Recompute the sealed-payload SHA-256 and compare against the MANIFEST — integrity against corruption, not against deliberate tampering: the manifest and its checksum are plaintext and unsigned, so whoever can rewrite the file can rewrite both. Never decrypts an ENCRYPTED bundle, so this needs no passphrase and is safe to run unattended against a whole directory of nightly bundles.
 
 For an UNENCRYPTED bundle, also compares the payload's actual per-table row counts against `manifest.contents.table_row_counts` (#2009) — completeness. This is what closes the gap that let a bundle which dumped zero rows for a table (a create-side scoping bug, or corruption) still report `valid: true`: that divergence now sets `valid: false` too, not only a checksum mismatch.
 
@@ -372,13 +372,14 @@ Restore a bundle into the current workspace.
 | Field | Notes |
 |---|---|
 | `path` | Required. Subject to the same path-safety checks as `inspect`. |
-| `passphrase` | Required for passphrase-encrypted bundles. Empty for recipient-encrypted bundles and for legacy plaintext bundles. |
-| `identity` | AGE X25519 secret key (`AGE-SECRET-KEY-1…`) for bundles sealed with `--recipient`. Parsed with `age.ParseX25519Identity`; invalid values return 400. |
+| `passphrase` | Required for passphrase-encrypted bundles. Empty for recipient-encrypted bundles. A bundle whose manifest says it is unencrypted is refused with `400` when a passphrase or identity is supplied. |
+| `allow_plaintext_legacy` | Accept a bundle whose manifest says its payload is not encrypted. No Crewship release writes such a bundle, and the manifest is not protected by any key, so without this field a plaintext bundle is refused with `400` and nothing is restored. Set it only for a legacy development bundle written before encryption was required. CLI: `--allow-plaintext-legacy`. |
+| `identity` | age secret key for bundles sealed with `--recipient`: classic X25519 (`AGE-SECRET-KEY-1…`) or post-quantum hybrid (`AGE-SECRET-KEY-PQ-1…`). Invalid values return 400. |
 | `as_workspace` | Land the workspace under a new slug. Docker phase is skipped; finish with `files_only` (below). |
 | `as_crew` | Land the crew under a new slug (crew-scope bundles only). Docker phase is skipped; finish with `files_only`. |
 | `files_only` | Land ONLY per-crew container state into crews that already exist; no database rows are written. Permitted only when the caller's workspace was created by restoring **this** bundle — matched on the payload digest recorded in `backup_restore_origins` at rename time. Rejected with 403 otherwise, and 400 if combined with `as_workspace` / `as_crew` / `replace`. That provenance authorises **only** this mode: a restore of the same bundle into the same workspace WITHOUT `files_only` is refused, because it would address the crews the manifest names — the source crews on a same-instance restore — and overwrite their live data. |
-| `replace` | When `true`, wipe existing target rows matching the bundle's workspace (by id OR slug) before INSERT. Disaster-recovery path: after a `nuke` the fresh-bootstrap workspace has a new CUID but the same slug — `replace` clears the conflicting target so the bundle lands with its original IDs. |
-| `dry_run` | Decrypt + replay the DB transaction, then **roll back**. No workspace / crew / agent writes are applied. |
+| `replace` | When `true`, wipe existing target rows matching the bundle's workspace (by id OR slug) before INSERT. Disaster-recovery path: after a `nuke` the fresh-bootstrap workspace has a new CUID but the same slug — `replace` clears the conflicting target so the bundle lands with its original IDs. Needs the workspace OWNER or an instance administrator, also with `dry_run`; a workspace ADMIN gets `403`. Refused with `409` when the bundle's id and slug belong to two different live workspaces. |
+| `dry_run` | Decrypt + replay the DB transaction, then **roll back**. No workspace / crew / agent writes are applied. `result` reports what the real restore would be. |
 
 ### Response — `200 OK`
 
@@ -403,9 +404,74 @@ Restore a bundle into the current workspace.
   "rows_inserted_shortfalls": [],
   "journal_entries_resigned": 0,
   "journal_checkpoints_resigned": 0,
-  "capability_tokens_reminted": null
+  "capability_tokens_reminted": null,
+  "attachments_restored": 12,
+  "attachments_already_present": 0,
+  "attachments_missing": 0,
+  "attachments_conflicts": 0,
+  "incomplete": [],
+  "environments": [],
+  "result": "ok",
+  "report_id": "…",
+  "users_created": 0,
+  "instance_roles_dropped": 0,
+  "revoked_rows_kept": null,
+  "environment_rebuilds": [],
+  "migration_replays": []
 }
 ```
+
+`result` is `ok`, `partial` or `failed`, and `report_id` names the stored
+restore report. A restore is `partial` when crew filesystems were not landed
+(an `as_workspace` / `as_crew` fork of a bundle with crew files, until
+`files_only` runs), a security
+level was clamped, columns were dropped, payload row counts do not match,
+rows came up short, attachments are missing or conflict, `incomplete` is not
+empty, or an environment was not restored. `crewship backup restore` exits
+`10` for `partial` and `1` for `failed`. `incomplete` items include
+`link_skipped` (absolute symbolic links left out of a crew's `/output` or
+`/crew`, with a count and an example) and `attachment_missing` (with up to 20
+attachment ids). `environments` has one entry per captured environment:
+`restored`, `rebuilt` or `skipped`, with the reason and the settings not
+carried over for safety.
+
+Bundle rows that a target revocation kept out (a webhook, credential,
+credential field, agent grant, invitation, page public link, page webhook,
+port exposure or trust grant deleted on the target after the backup) are not
+restored and are not counted in `rows_inserted_shortfalls`. A user the
+restore creates never gets an instance role.
+
+`users_created` counts the bundle users this restore created here; each is an
+account that can now sign in on this instance. `instance_roles_dropped` counts
+those whose bundle row carried an instance role: a workspace or crew bundle
+never grants instance authority, so they were created without it. Both are `0`
+on a `dry_run`.
+
+`revoked_rows_kept` counts, per table, the bundle rows that were not restored
+because this instance holds a revoked row with the same id: a webhook,
+credential, invitation or public link revoked here after the bundle was
+taken stays revoked. It also counts the membership of members removed here
+and not added back, whatever the bundle's creation time. They stay removed
+on a plain restore, with `replace` and on a fork: their `workspace_members`
+row, their `crew_members` rows in that workspace, and rows hanging off the
+membership (such as `access_grants`), each under its own table. These rows
+are not reported as missing. `null` on a `dry_run` and when nothing was kept
+back.
+
+A bundle that would add a missing field, agent grant, crew link or slot
+binding to a live target credential, or overwrite its current access settings,
+receives HTTP 409 before import. The error identifies the table. Check the
+current access and use a matching backup. A new target can import the rows.
+
+`environment_rebuilds` names the restored crews whose recorded environment
+image is neither in the bundle nor on this instance; they rebuild their
+environment on their next start, which may install newer dependencies.
+`migration_replays` lists the database migrations this instance has run that
+the bundle predates and that were re-applied to the restored rows (on a
+`dry_run`, the ones that would be). Both are always arrays.
+
+The `backup.restore` and `backup.restore.dry_run` audit rows carry the same five
+fields, plus `allow_plaintext_legacy`.
 
 `capability_tokens_reminted` is non-null only on a **forked** restore
 (`as_workspace` / `as_crew`): per-table counts of the capability tokens that
@@ -423,7 +489,7 @@ Re-calling WITHOUT `files_only` after a rename does not work and is not the reco
 
 `columns_dropped` counts the values this restore discarded because the bundle named a column this instance's schema does not have; `dropped_columns` names them as `{table, column, rows}`, bounded to 20 pairs while the count stays exact. On a `dry_run` both report what *would* be discarded, which is the point at which you can still do something about it.
 
-Dropping unknown columns is deliberate — it is what lets a bundle from a newer Crewship restore into an older instance — but it is not always harmless, and `rows_inserted` cannot show the difference. A row whose remaining columns satisfy the table lands **without** those values. A row that needed a dropped column to satisfy a `NOT NULL` or a primary key does not land **at all**, and `INSERT OR IGNORE` reports neither the violation nor the loss. That is what a non-zero `columns_dropped` is warning about: the bundle was written against a different schema, and this restore is incomplete in a way nothing else in the response records. Check each table named before treating the restore as done. Restoring a bundle taken before a **non-additive** migration (one that re-keys or renames rather than adds) is the case that produces it.
+Dropping unknown columns is deliberate, but it is not always harmless, and `rows_inserted` cannot show the difference. (A bundle from a newer Crewship never reaches this point: a newer format, or a schema with a migration this instance does not know, is refused with `400` before any write.) A row whose remaining columns satisfy the table lands **without** those values. A row that needed a dropped column to satisfy a `NOT NULL` or a primary key does not land **at all**, and `INSERT OR IGNORE` reports neither the violation nor the loss. That is what a non-zero `columns_dropped` is warning about: the bundle was written against a different schema, and this restore is incomplete in a way nothing else in the response records. Check each table named before treating the restore as done. Restoring a bundle taken before a **non-additive** migration (one that re-keys or renames rather than adds) is the case that produces it.
 
 `issue_counters_migrated` (#2034) is the one exception the restore repairs instead of merely reporting: a bundle taken before migration `20260820125000_issue_counters_prefix_scope` (#1797) carries `issue_counters` rows keyed on `crew_id`, which the current table does not have a column for — without this, the row would land in `columns_dropped` and, because `crew_id` was part of the old primary key, never actually restore. Each row is resolved instead, by crew, to its workspace and effective prefix (from the bundle's own `crews` table, or the target's if the crew already exists there) and written under the current `(workspace_id, prefix)` key; two crews sharing an effective prefix collapse onto one row, keeping the higher `next_number`. A row whose crew cannot be resolved anywhere still falls through to `columns_dropped` — it is not guessed at. On a `dry_run`, `issue_counters_migrated` reports what *would* be migrated.
 
@@ -440,17 +506,21 @@ Neither field causes the restore to fail or roll back; both are reported so the 
 
 | Status | Condition |
 |---|---|
-| `400` | Invalid path, format too new/old (`ErrFormatTooNew`, `ErrFormatTooOld`), invalid manifest, invalid checksum, decryption failure (wrong passphrase / corrupted bundle). |
-| `403` | Bundle is not bound to the caller's current workspace (by id or slug) and the instance already has at least one workspace. The cross-tenant write guard (`allowRestore`) refuses the restore; restore on the source instance or use a fresh instance for cross-tenant DR. |
+| `400` | Invalid path, format too new/old (`ErrFormatTooNew`, `ErrFormatTooOld`; the message names the bundle's format and the range this server reads), a schema with a migration this server does not know (`ErrSchemaTooOld`), invalid manifest, invalid checksum, decryption failure (wrong passphrase / corrupted bundle), a bundle whose manifest says it is not encrypted (with a key supplied, or without `allow_plaintext_legacy`), or a payload whose workspace id, name or any row's `workspace_id` differs from the workspace the manifest names. |
+| `403` | Bundle is not bound to the caller's current workspace (by id or slug) and the instance already has at least one workspace. The cross-tenant write guard (`allowRestore`) refuses the restore; restore on the source instance or use a fresh instance for cross-tenant DR. Also: `replace` by a workspace ADMIN who is not an instance administrator, and a bundle whose manifest names no workspace on an instance that already has workspaces, unless the caller is an instance administrator. |
 | `404` | Bundle file does not exist on disk (`ErrBundleNotFound`). |
-| `409` | `ErrNoOpRestore` — bundle would insert zero rows; treated as "nothing to do". |
+| `409` | `ErrNoOpRestore` — bundle would insert zero rows; treated as "nothing to do". `ErrRestoreNameTaken` — with `replace`, the bundle's workspace id and slug belong to two different live workspaces; both are named. |
 | `500` | Unexpected failure during extraction / replay, or the cross-tenant authorization probe failed. Also a Page projects section that does not verify: `page_project_*` rows with no `page-projects/` section behind them (an incomplete bundle), a section the rows do not reference, a checksum or checkpoint mismatch, or no `CREWSHIP_PAGE_PROJECTS_PATH` on this instance. The section is verified in a staging directory before the database transaction, on a `dry_run` too, and applied under an exclusive lease before the commit. |
 
 Audit action: `backup.restore` (or `backup.restore.dry_run` for `dry_run: true`).
 
 ### DELETE /api/v1/admin/backups
 
-Delete a bundle from disk. Returns `204 No Content`.
+Delete a bundle from disk. Returns `204 No Content`. When the environment
+layers the bundle released could not be collected, because another bundle
+beside the store cannot be read, the response also carries
+`X-Backup-Environment-Gc: deferred` and the server log names that file;
+collection resumes once it is fixed or removed.
 
 The request has no body. **Response:** `204 No Content`; `400` indicates a
 missing or unsafe `path`, `404` indicates a bundle outside the workspace, and
@@ -474,7 +544,7 @@ Audit action: `backup.delete`.
 | `backup.ErrAgentRunning`, `backup.ErrLockHeld` | `409` |
 | `backup.ErrFormatTooNew`, `backup.ErrFormatTooOld`, `backup.ErrSchemaTooOld`, `backup.ErrInvalidManifest`, `backup.ErrInvalidScope` | `400` |
 | `backup.ErrDecryption`, `backup.ErrInvalidChecksum` | `400` |
-| `backup.ErrNoOpRestore` | `409` |
+| `backup.ErrNoOpRestore`, `backup.ErrRestoreNameTaken` | `409` |
 | _any other_ | `500` |
 
 ## See also

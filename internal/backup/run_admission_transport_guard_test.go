@@ -66,6 +66,7 @@ func TestRunAdmissionClosedBundleBeforeForkReplace(t *testing.T) {
 					t.Fatal(e)
 				}
 				m := covManifestForWorkspace("admission-w", time.Now().UTC())
+				m.Contents.Workspace.Slug = "admission" // the payload below carries this slug
 				m.SchemaMigrationVersions = []int{frontier}
 				m.Contents.TableRowCounts = tableRowCounts(d)
 				path := writeRawBundle(t, t.TempDir(), m, buildPayloadTarZst(t, []payloadEntry{{name: "db/dump.json", body: raw}}), WriteBundleOptions{NoEncrypt: true}, "")
@@ -176,6 +177,7 @@ func TestRunAdmissionNativeEmptyBundleCompatibility(t *testing.T) {
 				t.Fatal(e)
 			}
 			m := covManifestForWorkspace("admission-w", time.Now().UTC())
+			m.Contents.Workspace.Slug = "admission" // the payload below carries this slug
 			m.SchemaMigrationVersions = []int{frontier}
 			m.Contents.TableRowCounts = tableRowCounts(d)
 			path := writeRawBundle(t, t.TempDir(), m, buildPayloadTarZst(t, []payloadEntry{{name: "db/dump.json", body: raw}}), WriteBundleOptions{NoEncrypt: true}, "")

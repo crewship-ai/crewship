@@ -15,6 +15,7 @@ import (
 // The consistent copy stays encrypted on disk while the instance payload is
 // packed. Fences remain owned until publication, including after the window.
 type instanceServiceCapture struct {
+	gaps      []IncompleteItem
 	archive   string
 	fences    []serviceBackupFence
 	snapshots []serviceSnapshot
@@ -93,8 +94,8 @@ func (c *instanceServiceCapture) write(tw *TarZstWriter, sc *stagingCipher, now 
 func instanceServiceDump(ctx context.Context, db *sql.DB) (*DBDump, error) {
 	dump := &DBDump{Tables: map[string][]map[string]any{}}
 	for _, query := range []struct{ name, sql string }{
-		{"crews", `SELECT c.id,c.workspace_id,c.slug,c.services_json FROM crews c JOIN workspaces w ON w.id=c.workspace_id WHERE c.deleted_at IS NULL AND w.deleted_at IS NULL`},
-		{"service_runtime_intents", `SELECT i.crew_id,i.service_name,i.desired_state,i.version FROM service_runtime_intents i JOIN crews c ON c.id=i.crew_id JOIN workspaces w ON w.id=c.workspace_id WHERE c.deleted_at IS NULL AND w.deleted_at IS NULL`},
+		{"crews", `SELECT c.id,c.workspace_id,c.slug,c.services_json FROM crews c JOIN workspaces w ON w.id=c.workspace_id WHERE (c.deleted_at IS NULL OR c.deleted_at='') AND (w.deleted_at IS NULL OR w.deleted_at='')`},
+		{"service_runtime_intents", `SELECT i.crew_id,i.service_name,i.desired_state,i.version FROM service_runtime_intents i JOIN crews c ON c.id=i.crew_id JOIN workspaces w ON w.id=c.workspace_id WHERE (c.deleted_at IS NULL OR c.deleted_at='') AND (w.deleted_at IS NULL OR w.deleted_at='')`},
 	} {
 		rows, err := db.QueryContext(ctx, query.sql)
 		if err != nil {

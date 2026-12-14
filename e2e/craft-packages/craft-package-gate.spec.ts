@@ -9,13 +9,14 @@ import { execFileSync } from "node:child_process"
 import { randomUUID } from "node:crypto"
 import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
-import { expect, test, type Browser, type Page } from "@playwright/test"
+import { expect, test, type Browser, type Page, type Response } from "@playwright/test"
 import { strToU8, unzipSync, zipSync } from "fflate"
 import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
 import workbookParts from "../../lib/mooring/gridcraft-empty-workbook-parts.json" with { type: "json" }
 import { apiAs, loginStorageState, type StorageState } from "../acceptance/prd/auth"
 import * as N from "../acceptance/prd/outage-lostack/native"
+import { activateWordDefault } from "./word-upgrade"
 
 const ORIGIN = process.env.CRAFT_GATE_ORIGIN ?? ""
 const WORKSPACE = process.env.CRAFT_GATE_WORKSPACE ?? ""
@@ -42,12 +43,33 @@ async function open(browser: Browser, ref: N.NativeRef, log: string[]): Promise<
   const page = await context.newPage()
   page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") log.push(`${m.type()} ${m.text().slice(0, 300)}`) })
   page.on("pageerror", (e) => log.push(`pageerror ${e.message.slice(0, 300)}`))
-  await page.goto(N.editorURL(ref))
-  const ready = page.getByRole("status").filter({ hasText: /Read-only|Ready to edit/ }).first()
-  const refused = page.getByText(REFUSED).first()
-  await expect(ready.or(refused)).toBeVisible({ timeout: CONNECT_MS })
-  if (await refused.isVisible()) throw new Error(`the editor did not start: ${await refused.innerText()}`)
-  return page
+  // Only HTTP status codes and elapsed time reach the job log. A zero means
+  // this stage had no response before the editor refused or timed out.
+  const started = Date.now()
+  const stages = { availability: 0, sessions: 0, document: 0, editor: 0 }
+  const observe = (response: Response) => {
+    const url = new URL(response.url())
+    if (url.origin !== ORIGIN) return
+    for (const stage of ["availability", "sessions", "document"] as const) {
+      if (url.pathname.endsWith("/craft/" + stage)) stages[stage] = response.status()
+    }
+    if (url.pathname.startsWith("/_editor/b/") && url.pathname.endsWith("/index.html")) stages.editor = response.status()
+  }
+  page.on("response", observe)
+  try {
+    await page.goto(N.editorURL(ref))
+    const ready = page.getByRole("status").filter({ hasText: /Read-only|Ready to edit/ }).first()
+    const refused = page.getByText(REFUSED).first()
+    await expect(ready.or(refused)).toBeVisible({ timeout: CONNECT_MS })
+    if (await refused.isVisible()) throw new Error("The host refused to open the editor")
+    return page
+  } catch (error) {
+    console.error("Craft editor startup failed", { elapsedMs: Date.now() - started, ...stages })
+    await context.close().catch(() => {})
+    throw error
+  } finally {
+    page.off("response", observe)
+  }
 }
 
 // Word may capitalise a marker that starts a sentence ("Gate-wordcraft-…"). Markers are
@@ -105,32 +127,35 @@ test("WordCraft upgrade: old editor stays on its profile across live default act
   const log: string[] = []
   const api = await apiAs(ORIGIN, owner)
   try {
-    // This fixture is a synthetic demo document made with the historical model.
-    const fixture = new URL("../../cmd/crewship/seeddata/showcase/word/02-zapis-z-porady.json", import.meta.url)
-    const legacy = JSON.parse(await readFile(fixture, "utf8"))
-    const heading = legacy.body[0]
-    const table = legacy.body.find((block: { kind: string }) => block.kind === "table")
-    expect(heading.props.style).toBe("Heading1")
-    expect(table).toBeTruthy()
-    const media = { "image1.png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAAAKElEQVR4nGMQibrznxJ8R0ODIsww6oBRB4w6YNQBow4YdcCoAwbaAQCfenQ9EOdSfAAAAABJRU5ErkJggg==" }
-    legacy.media = media
-    const image = { type: "image", media: "image1.png", w: 32, h: 16, alt: "Synthetic picture" }
-    legacy.body.push({ kind: "para", text: "\uFFFC", runs: [{ len: 3 }], objects: [image] })
+    const { heading, table, media, image, original, ref, page, frame, previewURL } = await activateWordDefault(async () => {
+      // This fixture is a synthetic demo document made with the historical model.
+      const fixture = new URL("../../cmd/crewship/seeddata/showcase/word/02-zapis-z-porady.json", import.meta.url)
+      const legacy = JSON.parse(await readFile(fixture, "utf8"))
+      const heading = legacy.body[0]
+      const table = legacy.body.find((block: { kind: string }) => block.kind === "table")
+      expect(heading.props.style).toBe("Heading1")
+      expect(table).toBeTruthy()
+      const media = { "image1.png": "iVBORw0KGgoAAAANSUhEUgAAACAAAAAQCAYAAAB3AH1ZAAAAKElEQVR4nGMQibrznxJ8R0ODIsww6oBRB4w6YNQBow4YdcCoAwbaAQCfenQ9EOdSfAAAAABJRU5ErkJggg==" }
+      legacy.media = media
+      const image = { type: "image", media: "image1.png", w: 32, h: 16, alt: "Synthetic picture" }
+      legacy.body.push({ kind: "para", text: "\uFFFC", runs: [{ len: 3 }], objects: [image] })
 
-    const original = Buffer.from(JSON.stringify(legacy))
-    const ref = await N.createNative(api, WORKSPACE, "wordcraft", "Retained Word profile", original)
-    expect((await N.readHead(api, ref)).hash).toBe(N.sha256(original))
-    const page = await open(browser, ref, log)
-    const frame = await N.acquire(page, "wordcraft")
-    expect(frame.url()).toContain(`/b/${oldBundle}/index.html`)
-    const previewURL = `/api/v1/pages/${encodeURIComponent("@" + ref.pageId)}/craft/preview?workspace_id=${encodeURIComponent(WORKSPACE)}`
-    await page.getByRole("button", { name: "Publish preview" }).click()
-    await expect.poll(async () => (await api.get(previewURL)).status(), { timeout: 30_000 }).toBe(200)
-
-    const install = await api.post("/api/v1/admin/instance/artifacts/applications/wordcraft/install", {
-      data: await readFile(nextArchive), headers: { "Content-Type": "application/octet-stream" }, timeout: 120_000,
+      const original = Buffer.from(JSON.stringify(legacy))
+      const ref = await N.createNative(api, WORKSPACE, "wordcraft", "Retained Word profile", original)
+      expect((await N.readHead(api, ref)).hash).toBe(N.sha256(original))
+      const page = await open(browser, ref, log)
+      const frame = await N.acquire(page, "wordcraft")
+      expect(frame.url()).toContain(`/b/${oldBundle}/index.html`)
+      const previewURL = `/api/v1/pages/${encodeURIComponent("@" + ref.pageId)}/craft/preview?workspace_id=${encodeURIComponent(WORKSPACE)}`
+      await page.getByRole("button", { name: "Publish preview" }).click()
+      await expect.poll(async () => (await api.get(previewURL)).status(), { timeout: 30_000 }).toBe(200)
+      return { heading, table, media, image, original, ref, page, frame, previewURL }
+    }, async () => {
+      const install = await api.post("/api/v1/admin/instance/artifacts/applications/wordcraft/install", {
+        data: await readFile(nextArchive), headers: { "Content-Type": "application/octet-stream" }, timeout: 120_000,
+      })
+      expect(install.status(), "activate the new WordCraft default").toBe(200)
     })
-    expect(install.status(), (await install.text()).slice(0, 400)).toBe(200)
     expect(frame.url()).toContain(`/b/${oldBundle}/index.html`)
     const untouched = await N.readHead(api, ref)
     expect(untouched.version).toBe(ref.initVersion)

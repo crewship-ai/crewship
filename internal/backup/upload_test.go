@@ -134,7 +134,7 @@ func mutateUploadArchive(t *testing.T, data []byte, kind string) []byte {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if header.Name == manifestFileName && (kind == "future" || kind == "legacy") {
+		if header.Name == manifestFileName && (kind == "future" || kind == "legacy" || kind == "future-unknown-scope") {
 			var manifest map[string]any
 			if err = json.Unmarshal(body, &manifest); err != nil {
 				t.Fatal(err)
@@ -144,6 +144,12 @@ func mutateUploadArchive(t *testing.T, data []byte, kind string) []byte {
 				version = OldestRecoverableFormatVersion
 			}
 			manifest["format_version"] = version
+			if kind == "future-unknown-scope" {
+				// A newer format may add a scope and drop a field this
+				// reader requires; it is still "too new", not "invalid".
+				manifest["scope"] = "fleet"
+				delete(manifest, "compatible_targets")
+			}
 			body, err = json.Marshal(manifest)
 			if err != nil {
 				t.Fatal(err)

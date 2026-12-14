@@ -29,7 +29,45 @@ import (
 	"fmt"
 	"log/slog"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/quiesce"
 )
+
+// ErrResumeQueueHeld is returned by ResumeInterruptedRuns while the instance
+// "queue" hold is set. `crewship recover` leaves that hold so that a
+// recovered instance runs nothing with the source's credentials before an
+// administrator resumes it. The in-flight rows are left untouched (neither
+// resumed nor stamped interrupted); the caller runs the scan again once the
+// hold is resumed (WaitQueueHoldReleased).
+var ErrResumeQueueHeld = errors.New("pipeline: boot resume deferred while the instance queue hold is set")
+
+// resumeQueueHeld reports whether the instance queue hold is set. A variable
+// so tests can swap it without touching the process-wide holds.
+var resumeQueueHeld = func() bool { return quiesce.DefaultHolds().Held(quiesce.HoldQueue) }
+
+// WaitQueueHoldReleased blocks until the instance queue hold is cleared
+// (`crewship holds resume queue`), checking every poll (<= 0: 5s). It returns
+// nil at once when the hold is not set, and ctx.Err() when ctx ends first.
+func WaitQueueHoldReleased(ctx context.Context, poll time.Duration) error {
+	if poll <= 0 {
+		poll = 5 * time.Second
+	}
+	if !resumeQueueHeld() {
+		return nil
+	}
+	t := time.NewTicker(poll)
+	defer t.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return ctx.Err()
+		case <-t.C:
+			if !resumeQueueHeld() {
+				return nil
+			}
+		}
+	}
+}
 
 // errResumePlanStale means another lifetime progressed this run while the
 // plan waited for admission. Stand down; the current wait owns its next wake.
@@ -108,12 +146,22 @@ func resumeDefinitionDrift(stampedHash, currentHash string, dsl *DSL, restored m
 // The supplied ctx should be the server's lifetime context: a resumed
 // run cancelled by shutdown finishes through the executor's normal
 // cancellation path.
+//
+// While the instance queue hold is set it touches nothing and returns
+// ErrResumeQueueHeld; see WaitQueueHoldReleased.
 func (e *Executor) ResumeInterruptedRuns(ctx context.Context, logger *slog.Logger) (resumed, interrupted int, err error) {
 	if e.runStore == nil {
 		return 0, 0, errors.New("pipeline: resume requires a wired RunStore")
 	}
 	if logger == nil {
 		logger = slog.Default()
+	}
+	// The scan restarts agent steps. A recovered instance must not do that
+	// before its queue hold is resumed; the rows stay in flight and the
+	// caller scans again after the resume. The lifetime fence below keeps
+	// that later scan from touching runs this process started meanwhile.
+	if resumeQueueHeld() {
+		return 0, 0, ErrResumeQueueHeld
 	}
 	// Lifetime fence (defense in depth against boot-ordering races):
 	// the scan must only touch runs left over from a PREVIOUS process

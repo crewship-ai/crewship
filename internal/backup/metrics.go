@@ -195,6 +195,13 @@ func classifyErr(err error) string {
 		return "lock_expired"
 	case errors.Is(err, ErrAgentRunning):
 		return "agent_running"
+	// Both of these also match ErrSchemaTooOld, so they are checked first:
+	// a bundle newer than this binary, or a post-deployment migration still
+	// running here, is not a target that needs upgrading.
+	case errors.Is(err, ErrSchemaTooNew):
+		return "schema_too_new"
+	case errors.Is(err, ErrSchemaPostDeployPending):
+		return "schema_post_deploy_pending"
 	case errors.Is(err, ErrSchemaTooOld):
 		return "schema_too_old"
 	case errors.Is(err, ErrInvalidChecksum):

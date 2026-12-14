@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -13,73 +14,105 @@ import (
 	"strings"
 )
 
-// The extracted entries contain the digest and length of the bytes actually
+// rebaseForceMemoryVersionsCounted rewrites the recovered memory_versions
+// rows onto the evidenced version store and returns the count of persona
+// versions it kept without content, for a caller that reports them. The
+// extracted entries contain the digest and length of the bytes actually
 // written. A matching file inherited from the target is not bundle evidence.
-func rebaseForceMemoryVersions(ctx context.Context, db *sql.DB, stageDir, finalMemory string, stores map[string]map[string]IndexEntry, verified map[string]int64) error {
+// Every other row either names an evidenced object or fails the recovery.
+//
+// The persona editor records one memory_versions row per save against the
+// live PERSONA.md and writes no version-store object. Only the newest save
+// can match the bundled file; every superseded save has no bytes anywhere.
+// Such a row (tier 'persona', no object, bytes not in the bundled
+// PERSONA.md) is kept unchanged as a reference without content rather
+// than failing the whole recovery. Its payload_ref is not rewritten into
+// the version store, where nothing would ever exist under it, and
+// memory.ReadVersion refuses it unless the referenced file still hashes
+// to the row's digest.
+func rebaseForceMemoryVersionsCounted(ctx context.Context, db *sql.DB, stageDir, finalMemory string, stores map[string]map[string]IndexEntry, verified map[string]int64) (int, error) {
 	rows, err := db.QueryContext(ctx, `SELECT workspace_id,tier,path,sha256,bytes,payload_ref=path,
 		typeof(sha256)='text' AND typeof(bytes)='integer' FROM memory_versions`)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer rows.Close()
 	// Pre-v91 databases gain an empty table in the foreground migration.
 	// A missing table at this point is a broken migrated schema.
 	personas := map[string]string{}
 	crewOwners := map[string]string{}
+	personaShas := map[string]bool{}
+	referenceOnly := map[string]bool{}
 	for rows.Next() {
 		var workspace, tier, sourcePath, sha string
 		var size int64
 		var personaRef, typed bool
 		if err := rows.Scan(&workspace, &tier, &sourcePath, &sha, &size, &personaRef, &typed); err != nil {
-			return err
+			return 0, err
 		}
 		if !typed || !validSha256Hex(sha) || size < 0 {
-			return errors.New("invalid memory version digest or byte count")
+			return 0, errors.New("invalid memory version digest or byte count")
 		}
-		verified[sha] = size
+		if tier == memoryVersionTierPersona {
+			personaShas[sha] = true
+		}
 		rel := "versions/" + sha[:2] + "/" + sha
 		if entry, ok := stores[StoreMemory][rel]; ok {
 			if entry.SHA256 != sha || entry.Size != size {
-				return fmt.Errorf("memory object %s differs from its digest or byte count", sha)
+				return 0, fmt.Errorf("memory object %s differs from its digest or byte count", sha)
 			}
+			verified[sha] = size
 			continue
 		}
-		// Persona writers historically recorded the mutable PERSONA.md path.
-		// Recover a version only when the bundled persona still has its bytes.
-		outputRel := legacyPersonaEntry(sourcePath, workspace)
-		entry, ok := stores[StoreOutput][outputRel]
-		if tier != "persona" || !personaRef || outputRel == "" || !ok || entry.SHA256 != sha || entry.Size != size {
-			return fmt.Errorf("no verified memory object for %s", sha)
+		if tier != memoryVersionTierPersona {
+			return 0, fmt.Errorf("no verified memory object for %s", sha)
 		}
+		// Persona writers historically recorded the mutable PERSONA.md path.
+		// Recover a version's bytes only when the bundled persona still has
+		// them; otherwise the row stays a reference without content.
+		// Only a row shaped like the persona editor's (payload_ref equal
+		// to a PERSONA.md path) may stay a reference: any other
+		// payload_ref without an object would keep a bundle-chosen file
+		// path in SQLite.
+		outputRel := legacyPersonaEntry(sourcePath, workspace)
+		if !personaRef || outputRel == "" {
+			return 0, fmt.Errorf("no verified memory object for %s", sha)
+		}
+		entry, ok := stores[StoreOutput][outputRel]
+		if !ok || entry.SHA256 != sha || entry.Size != size {
+			referenceOnly[sha] = true
+			continue
+		}
+		verified[sha] = size
 		if crewPath, crewScoped := strings.CutPrefix(outputRel, "crews/"); crewScoped {
 			crew, _, _ := strings.Cut(crewPath, "/")
 			if other, seen := crewOwners[crew]; seen && other != workspace {
-				return errors.New("inconsistent workspace for legacy persona")
+				return 0, errors.New("inconsistent workspace for legacy persona")
 			}
 			crewOwners[crew] = workspace
 		}
 		personas[sha] = entry.Path
 	}
 	if err := rows.Err(); err != nil {
-		return err
+		return 0, err
 	}
 	if err := rows.Close(); err != nil {
-		return err
+		return 0, err
 	}
 
 	for crew, workspace := range crewOwners {
 		var owner string
 		if err := db.QueryRowContext(ctx, `SELECT workspace_id FROM crews WHERE id=?`, crew).Scan(&owner); err != nil {
-			return fmt.Errorf("verify legacy persona crew: %w", err)
+			return 0, fmt.Errorf("verify legacy persona crew: %w", err)
 		}
 		if owner != workspace {
-			return errors.New("legacy persona belongs to a different workspace")
+			return 0, errors.New("legacy persona belongs to a different workspace")
 		}
 	}
 	for sha, rel := range personas {
 		source, err := os.OpenInRoot(RecoveredStoreDir(stageDir, StoreOutput), filepath.FromSlash(rel))
 		if err != nil {
-			return err
+			return 0, err
 		}
 		dst := filepath.Join(RecoveredStoreDir(stageDir, StoreMemory), "versions", sha[:2], sha)
 		if err = refuseLinkedPath(stageDir, dst); err == nil {
@@ -87,13 +120,36 @@ func rebaseForceMemoryVersions(ctx context.Context, db *sql.DB, stageDir, finalM
 		}
 		source.Close()
 		if err != nil {
-			return err
+			return 0, err
 		}
 	}
-	// All rows now name evidenced content-addressed objects. Use the final
+	// A digest another row evidenced has an object after all; only the
+	// rest stay references without content.
+	for sha := range referenceOnly {
+		if _, ok := verified[sha]; ok {
+			delete(referenceOnly, sha)
+		}
+	}
+	// Every non-persona row and every persona row with a verified digest
+	// now names an evidenced content-addressed object. Use the final
 	// published root for references persisted in SQLite.
-	_, err = db.ExecContext(ctx, `UPDATE memory_versions SET payload_ref = ? || '/' || substr(sha256,1,2) || '/' || sha256`, filepath.Join(finalMemory, "versions"))
-	return err
+	var personaVerified []string
+	for sha := range personaShas {
+		if _, ok := verified[sha]; ok {
+			personaVerified = append(personaVerified, sha)
+		}
+	}
+	keep, err := json.Marshal(personaVerified)
+	if err != nil {
+		return 0, err
+	}
+	_, err = db.ExecContext(ctx, `UPDATE memory_versions SET payload_ref = ? || '/' || substr(sha256,1,2) || '/' || sha256
+		WHERE tier IS NOT ? OR sha256 IN (SELECT value FROM json_each(?))`,
+		filepath.Join(finalMemory, "versions"), memoryVersionTierPersona, string(keep))
+	if err != nil {
+		return 0, err
+	}
+	return len(referenceOnly), nil
 }
 
 func verifyForceMemoryVersions(ctx context.Context, db *sql.DB, stageDir, finalMemory string, verified map[string]int64) error {
@@ -113,29 +169,38 @@ func verifyForceMemoryVersions(ctx context.Context, db *sql.DB, stageDir, finalM
 		}
 	}
 	refs, err := db.QueryContext(ctx, `SELECT DISTINCT sha256, bytes, payload_ref,
-		typeof(sha256)='text' AND typeof(bytes)='integer' AND typeof(payload_ref)='text' FROM memory_versions`)
+		typeof(sha256)='text' AND typeof(bytes)='integer' AND typeof(payload_ref)='text',
+		COALESCE(tier = ?, 0) FROM memory_versions`, memoryVersionTierPersona)
 	if err != nil {
 		return err
 	}
 	defer refs.Close()
-	referenced := 0
+	// Keyed by digest: the persona flag is part of the DISTINCT row, so one
+	// verified object can come back once per tier kind.
+	referenced := map[string]bool{}
 	for refs.Next() {
 		var sha, ref string
 		var size int64
-		var typed bool
-		if err := refs.Scan(&sha, &size, &ref, &typed); err != nil {
+		var typed, persona bool
+		if err := refs.Scan(&sha, &size, &ref, &typed, &persona); err != nil {
 			return err
 		}
 		n, ok := verified[sha]
+		if persona && !ok && typed && validSha256Hex(sha) {
+			// A superseded persona save kept as a reference without
+			// content by rebaseForceMemoryVersionsCounted. Its payload_ref was
+			// deliberately not pointed into the version store.
+			continue
+		}
 		if !typed || !ok || n != size || ref != filepath.Join(finalMemory, "versions", sha[:2], sha) {
 			return errors.New("unverified memory version reference after rewrite")
 		}
-		referenced++
+		referenced[sha] = true
 	}
 	if err := refs.Err(); err != nil {
 		return err
 	}
-	if referenced != len(verified) {
+	if len(referenced) != len(verified) {
 		return errors.New("verified memory version reference missing after report insertion")
 	}
 	return nil

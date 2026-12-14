@@ -733,6 +733,9 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 	`, memberUserID, workspaceID); err != nil {
 		return fmt.Errorf("purge departing member's crew memberships: %w", err)
 	}
+	if err := recordMemberRemovalTx(ctx, tx, workspaceID, memberUserID, actorID); err != nil {
+		return err
+	}
 	for _, f := range alsoInTx {
 		if err := f(tx); err != nil {
 			return err

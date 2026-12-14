@@ -91,43 +91,42 @@ func TestLedgerAdmission_LedgerRunHoldsAgentSendQueuedThenRunsAfterRelease(t *te
 	}
 }
 
-// A queued message woken while the ledger still holds the agent goes back
-// to queued: the chat's queue is not paused and nothing is saved.
+// The mailbox checks capacity before claiming a chat's head. A refusal
+// leaves both messages queued, with nothing saved or paused.
 func TestLedgerAdmission_QueuedItemHittingCapacityStaysQueuedWithoutPause(t *testing.T) {
 	b, store, _, ctr, conv := queueBridge(t, queueChatInfo())
 	ledger := &fakeLedger{}
 	b.SetChatLedger(ledger)
 	ctx := context.Background()
-	for _, text := range []string{"first", "second"} {
-		var queued *ws.MessageQueued
-		if err := b.HandleChatMessage(ctx, "user-1", queueChat, text, func(ws.ChatEvent) {}, ledgerQueueOptIn); !errors.As(err, &queued) {
-			t.Fatalf("%s: %v, want queued", text, err)
-		}
-	}
-	// An unrelated release of the run lock wakes the mailbox while the
-	// ledger slot is still held.
-	before := ledger.calls.Load()
+	// Hold the lock throughout both sends so their asynchronous enqueue
+	// wakes cannot probe the ledger before the release.
 	if !b.AgentRunLock().TryStart("agent-1") {
 		t.Fatal("lock")
 	}
+	first := queueSend(t, b, "user-1", queueChat, "first")
+	second := queueSend(t, b, "user-1", queueChat, "second")
+	chatWait := func() ledgerWait {
+		b.ledger.mu.Lock()
+		defer b.ledger.mu.Unlock()
+		return b.ledger.waiting["agent-1"][queueChat]
+	}
+	before := chatWait()
+	if !before.server {
+		t.Fatal("the queued chat never registered its capacity wait")
+	}
+
+	// MailboxChats returns one candidate per chat. Observe the fresh
+	// refusal for this chat after release, regardless of wake coalescing.
 	b.AgentRunLock().End("agent-1")
-	waitFor(t, "the woken item to meet the ledger and go back", func() bool {
-		if ledger.calls.Load() < before+2 {
-			return false
-		}
-		items, _ := store.List(ctx, queueChat)
-		for _, it := range items {
-			if it.State != chatqueue.StateQueued {
-				return false
-			}
-		}
-		return len(items) == 2
+	waitFor(t, "the mailbox to finish a fresh capacity refusal", func() bool {
+		now := chatWait()
+		return now.seq > before.seq && now.server && !now.starting && mailboxSettled(b, queueChat)
 	})
-	items, _ := store.List(ctx, queueChat)
-	for _, it := range items {
-		if it.State == chatqueue.StatePaused {
-			t.Fatalf("ledger capacity paused the chat queue: %+v", items)
-		}
+	items, err := store.List(ctx, queueChat)
+	if err != nil || len(items) != 2 || items[0].ID != first.ItemID || items[1].ID != second.ItemID ||
+		items[0].State != chatqueue.StateQueued || items[1].State != chatqueue.StateQueued ||
+		items[0].AgentID != "agent-1" || items[1].AgentID != "agent-1" {
+		t.Fatalf("after capacity refusal: %v, %v, want both messages queued in order for agent-1", items, err)
 	}
 	if chatUserTurns(conv, queueChat, "") != 0 || ctr.starts.Load() != 0 {
 		t.Fatal("a message was saved or run while the ledger held the agent")
@@ -138,7 +137,12 @@ func TestLedgerAdmission_QueuedItemHittingCapacityStaysQueuedWithoutPause(t *tes
 
 	ledger.open.Store(true)
 	b.LedgerWaker().WakeAgentMailbox("agent-1")
-	waitFor(t, "the first message to run", func() bool { return chatUserTurns(conv, queueChat, "first") == 1 })
+	waitFor(t, "the first message to finish", func() bool {
+		return ctr.starts.Load() == 1 && mailboxSettled(b, queueChat)
+	})
+	if chatUserTurns(conv, queueChat, "first") != 1 || chatUserTurns(conv, queueChat, "") != 1 {
+		t.Fatal("expected only the first message in the transcript after release")
+	}
 }
 
 // The wake of one agent's ledger slot also wakes other agents whose chats
