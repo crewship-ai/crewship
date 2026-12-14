@@ -1,0 +1,1 @@
+- **Database tests could exhaust the 20-minute CI limit.** Three existing Go workers now share these tests. CI checks that every top-level database test appears exactly once and reports skips separately.

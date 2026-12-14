@@ -40,14 +40,29 @@ growth fails clearly instead of truncating coverage.
 The plain (non-race) `Go test (shard N)` lane uses the same split for
 internal/api since #5214, when the whole package reached its 20-minute
 per-binary bound with nothing failing. `go-package-shard.py run N 6 --split-api`
-removes internal/api from the six package partitions and runs top-level test
-slice N of 6 beside shard N's packages. It uses the same exact-cover partition
-as the race lane, so every Test/Example/Fuzz runs in exactly one shard. Each
-shard checks go test's terminal events against its slice and fails if a
-selected test did not run or an unselected one did. The split refuses `-run`,
-`-skip`, `-shuffle` and `-list`. `Go Shuffle (shard N)` still runs the whole
-package, because order dependence needs one shuffled binary, so it has a
-30-minute bound instead (1.5x the 1182 s measured on main).
+removes internal/api and internal/database from the six whole-package
+partitions. Each worker runs API slice N of 6 alongside its assigned packages.
+Workers 0, 4 and 5 also run database slices 0, 1 and 2 respectively. Each
+lists the database tests with `go test ./internal/database -list .` and takes
+every third sorted Test, Example or Fuzz parent, including all its subtests.
+The split refuses `-run`, `-skip`, `-shuffle` and `-list`. Go Shuffle still
+runs both packages whole to exercise order dependence.
+
+All listings must succeed before the worker starts the package partition
+and its assigned slices concurrently. Compare the timestamp of
+`GO_TEST_STARTED` with the job start, including checkout and setup. Starting
+within five minutes leaves five minutes after the 20-minute Go timeout
+before the 30-minute job limit. The marker's `plan_seconds` covers only
+the partition script's preparation, including both listings on workers
+0, 4 and 5.
+
+Each worker checks Go's terminal events against its selection. Whenever the
+plain Go suite runs, `CI Result` checks that the three database receipts cover
+the same inventory exactly once, reports passed and skipped parents separately
+and shows the slowest database package time. Compare it with the 720 s target
+for 40% headroom. Inspect `database/timings.json` in the corresponding
+`go-test-<worker>-<sha>` artifact for individual timings. Retrying one worker
+replaces its artifact and preserves successful peers from the same run and SHA.
 
 The other Go race packages run in two groups balanced by committed historical
 costs. Fresh `go list` output determines membership; timings only choose the

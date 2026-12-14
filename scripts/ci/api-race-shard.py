@@ -151,7 +151,7 @@ def fingerprint(names):
     return hashlib.sha256('\n'.join(sorted(names)).encode()).hexdigest()
 
 
-def partition(inventory, count, *, adjacent=False, boundaries=None):
+def partition(inventory, count, *, adjacent=False, boundaries=None, package=PACKAGE):
     if not 1 <= count <= 32:
         raise ValueError('require 1 <= shard count <= 32')
     names = []
@@ -162,7 +162,7 @@ def partition(inventory, count, *, adjacent=False, boundaries=None):
         raise ValueError('duplicate top-level test in Go inventory')
     names.sort()
     if adjacent:
-        if PACKAGE not in {MODULE + '/internal/api', BACKUP_PACKAGE}:
+        if package not in {MODULE + '/internal/api', BACKUP_PACKAGE}:
             raise ValueError('adjacent partitions require the API or backup package')
         # Adjacent names permit small inventory-checked prefix expressions.
         # Keep exactly the same number of processes and every parent/subtest.
@@ -186,7 +186,7 @@ def partition(inventory, count, *, adjacent=False, boundaries=None):
     peers = ('TestPrivateArtifactConversationAudienceThroughBinary',
              'TestDashboardDataEditShareThroughBinary',
              'TestRunScopeDocumentReach_DraftViewBinaryThroughSidecar')
-    if PACKAGE == MODULE + '/internal/api' and anchor in names:
+    if package == MODULE + '/internal/api' and anchor in names:
         anchor_index = next(i for i, part in enumerate(shards) if anchor in part)
         for peer in peers:
             if peer not in names:
@@ -197,7 +197,7 @@ def partition(inventory, count, *, adjacent=False, boundaries=None):
                 shards[anchor_index].append(peer)
         shards[anchor_index].sort()
     if not names or any(not shard for shard in shards):
-        raise ValueError('empty API test inventory or partition')
+        raise ValueError(f'empty test inventory or partition for {package}')
     return names, shards
 
 
@@ -242,20 +242,25 @@ def selection_pattern(names, inventory=None):
 
 
 def completed_seconds(directory, selected):
+    return completed_tests(directory, selected, PACKAGE)[0]
+
+
+def completed_tests(directory, selected, package):
+    """Verify all parents once, including explicit skips, and a passing binary."""
     events = [json.loads(line) for line in (directory / 'go-test.jsonl').read_text().splitlines()]
-    finished = [e['Test'] for e in events if e.get('Package') == PACKAGE
-                and e.get('Action') in ('pass', 'skip') and e.get('Test')
-                and '/' not in e['Test']]
-    if sorted(finished) != sorted(selected):
+    terminal = [e for e in events if e.get('Package') == package and e.get('Action') in ('pass', 'fail', 'skip')]
+    if any(e['Action'] == 'fail' for e in terminal):
+        raise ValueError(f'failed Go test or package in {package}')
+    parents = [e for e in terminal if e.get('Test') and '/' not in e['Test']]
+    if sorted(e['Test'] for e in parents) != sorted(selected):
         raise ValueError('executed top-level tests do not match selected inventory')
-    results = [e for e in events if e.get('Package') == PACKAGE and not e.get('Test')
-               and e.get('Action') in ('pass', 'fail', 'skip')]
+    results = [e for e in terminal if not e.get('Test')]
     if len(results) != 1 or results[0]['Action'] != 'pass':
-        raise ValueError('missing successful API package result')
+        raise ValueError(f'missing successful package result for {package}')
     seconds = results[0].get('Elapsed')
     if not isinstance(seconds, (int, float)) or not math.isfinite(seconds) or seconds <= 0:
-        raise ValueError('invalid API package duration')
-    return seconds
+        raise ValueError(f'invalid package duration for {package}')
+    return seconds, sorted(e['Test'] for e in parents if e['Action'] == 'skip')
 
 
 def run(index, count, timeout, bootstrap_directory=None, *, profile_directory=None, allocations=False):
