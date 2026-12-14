@@ -12,6 +12,15 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 )
 
+func TestChatUploadRejectsInvalidSizeBeforeOpen(t *testing.T) {
+	for _, size := range []int64{-1, maxChatAttachmentBytes + 1} {
+		data, err := readChatUpload(&multipart.FileHeader{Size: size})
+		if err != multipart.ErrMessageTooLarge || data != nil {
+			t.Errorf("size %d: got %d bytes and %v, want size rejection", size, len(data), err)
+		}
+	}
+}
+
 func TestChatUploadBodyCapScope(t *testing.T) {
 	const base = "/api/v1/agents/a/chats/"
 	for _, tc := range []struct {
