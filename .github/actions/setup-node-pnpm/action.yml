@@ -1,8 +1,7 @@
 name: Setup Node + pnpm
 description: >
-  Checkout-less composite action that installs pnpm + Node with cache, runs
-  `pnpm install --frozen-lockfile`, and generates the Prisma TS client.
-  Shared by Frontend and Frontend Test so the setup lives in one place.
+  Install pinned pnpm and Node, restore the store, run a frozen install
+  and generate the Prisma TS client unless only packaging is needed.
 
 inputs:
   node-version:
@@ -16,6 +15,18 @@ inputs:
       input so existing call sites that still pass it do not break;
       remove from callers and then from here.
     required: false
+  generate-prisma:
+    description: Set to false for packaging checks that only need license texts.
+    required: false
+    default: 'true'
+
+outputs:
+  store-path:
+    description: Path used to restore the pnpm store.
+    value: ${{ steps.pnpm-store.outputs.path }}
+  cache-miss-key:
+    description: Primary key for a missing cache, empty after any restore.
+    value: ${{ steps.cache.outputs.cache-hit != 'true' && steps.cache.outputs.cache-matched-key == '' && steps.cache.outputs.cache-primary-key || '' }}
 
 runs:
   using: composite
@@ -29,7 +40,32 @@ runs:
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
       with:
         node-version: ${{ inputs.node-version }}
-        cache: pnpm
+        package-manager-cache: false
+
+    # Match the pinned setup-node store and key, including Node's lowercase
+    # architecture. Only the pages-apps job can save these downloads.
+    - name: Locate the pnpm store
+      id: pnpm-store
+      shell: bash
+      env:
+        LOCK_HASH: ${{ hashFiles('pnpm-lock.yaml') }}
+      run: |
+        set -euo pipefail
+        [[ -f pnpm-lock.yaml && -s pnpm-lock.yaml && "$LOCK_HASH" =~ ^[0-9a-f]{64}$ && ! "$LOCK_HASH" =~ ^0+$ ]] || {
+          echo "::error::Missing root pnpm lockfile or invalid lockfile digest"
+          exit 1
+        }
+        store="$(pnpm store path --silent)"
+        arch="$(node -p 'require("node:os").arch()')"
+        [[ "$store" == /?* && "$store" != *[$'\r\n']* ]]
+        [[ "$RUNNER_OS" =~ ^[A-Za-z0-9]+$ && "$arch" =~ ^[a-z0-9_]+$ ]]
+        printf 'path=%s\nkey=node-cache-%s-%s-pnpm-%s\n' "$store" "$RUNNER_OS" "$arch" "$LOCK_HASH" >> "$GITHUB_OUTPUT"
+    - name: Restore the pnpm store
+      id: cache
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ steps.pnpm-store.outputs.path }}
+        key: ${{ steps.pnpm-store.outputs.key }}
 
     # Bounded, because this is a third-party registry and #1998 is what a
     # third-party registry hanging inside an unbounded step costs: the job
@@ -49,6 +85,7 @@ runs:
         exit "$rc"
 
     - shell: bash
+      if: inputs.generate-prisma != 'false'
       env:
         DATABASE_URL: "file:./dev.db"
       run: pnpm db:generate

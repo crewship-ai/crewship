@@ -1034,13 +1034,29 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
       - uses: ./.github/actions/setup-node-pnpm
+        id: pnpm
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install Chromium
+        id: chromium
         timeout-minutes: 14
         uses: ./.github/actions/setup-playwright-browser
         with:
           browser: chromium
+      # One non-matrix producer, after the frozen install and browser probe.
+      # Keep uploads outside the browser installation's 14-minute deadline.
+      - name: Save the pnpm store
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm.outputs.cache-miss-key != '' && steps.pnpm.outputs.store-path != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store-path }}
+          key: ${{ steps.pnpm.outputs.cache-miss-key }}
+      - name: Save the Playwright browser
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.chromium.outputs.cache-miss-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.chromium.outputs.cache-miss-key }}
       - name: Verify real compiler, MCP and browser boundaries
         timeout-minutes: 30
         run: bash scripts/test-pages-apps.sh
@@ -3194,12 +3210,10 @@ jobs:
       - run: bash scripts/embed-web-out.sh verify
       # The snapshot must carry the same locked dependency license texts as
       # release/nightly. The frontend export artifact alone has no node_modules.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          generate-prisma: 'false'
       - run: make licenses
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
         with:
