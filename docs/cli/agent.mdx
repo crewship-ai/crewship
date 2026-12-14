@@ -877,8 +877,10 @@ without passing it through the model's context. Same access rule as
 `attachment read`. The bytes are streamed into a temporary file beside the
 target and checked against the size and SHA-256 recorded at upload; only a
 matching file is moved into place, and on any mismatch nothing is kept and
-the command fails. An existing file is replaced only with `--force`; a
-symbolic link never is.
+the command fails. An existing file is replaced only with `--force`. A
+symbolic link already at the path is refused even with `--force`; with
+`--force`, a link created there while the bytes stream may be replaced by
+the file, which is never written through the link.
 
 Save into `~/` (the run's own directory, deleted when the run ends) unless
 the task needs the file elsewhere: the working directory is readable by the

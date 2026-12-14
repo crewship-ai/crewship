@@ -117,7 +117,10 @@ Run inside an agent run, like read. Nothing goes through your context: the
 file is streamed to a temporary file beside <path>, its size and SHA-256 are
 checked against what the server stored at upload, and only then is it moved
 to <path>. On any mismatch nothing is kept and the command fails. An existing
-<path> is not replaced unless --force is given; a symbolic link never is.
+<path> is not replaced unless --force is given. A symbolic link already at
+<path> is refused even with --force; with --force, a link created there while
+the bytes stream may be replaced by the file, which is never written through
+the link.
 
 Prefer a path under ~/ (this run's own directory, deleted when the run ends):
 a copy in the working directory is readable by the whole crew. Use "-" as
