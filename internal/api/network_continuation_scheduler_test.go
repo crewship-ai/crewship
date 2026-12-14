@@ -70,6 +70,12 @@ func TestNetworkContinuationSchedulerRecoversTornRequest(t *testing.T) {
 			// Observe committed claims, including ones too short to sample from another goroutine.
 			execOrFatal(t, h.db, "CREATE TABLE observed_claims(item_id TEXT)")
 			execOrFatal(t, h.db, "CREATE TRIGGER observe_claim AFTER UPDATE OF state ON chat_queued_messages WHEN NEW.state='starting' AND OLD.state<>'starting' BEGIN INSERT INTO observed_claims VALUES(NEW.id); END")
+			// A sweep can reclaim the item before the next poll and exhaust
+			// all retries. Record each committed return to the queue.
+			execOrFatal(t, h.db, "CREATE TABLE observed_retries(item_id TEXT)")
+			execOrFatal(t, h.db, `CREATE TRIGGER observe_retry AFTER UPDATE OF state ON chat_queued_messages
+				WHEN OLD.state='starting' AND NEW.state='queued'
+				BEGIN INSERT INTO observed_retries VALUES(NEW.id); END`)
 			count := func(sql string, args ...any) int {
 				t.Helper()
 				var n int
@@ -145,7 +151,9 @@ func TestNetworkContinuationSchedulerRecoversTornRequest(t *testing.T) {
 			}
 			claims := func() int { return count("SELECT COUNT(*) FROM observed_claims WHERE item_id=?", damaged.ID) }
 			wakeUntil("first retry", func() bool {
-				return count("SELECT COUNT(*) FROM chat_queued_messages WHERE id=? AND state='queued' AND EXISTS (SELECT 1 FROM observed_claims WHERE item_id=?)", damaged.ID, damaged.ID) == 1
+				return count(`SELECT EXISTS (
+					SELECT 1 FROM observed_retries JOIN observed_claims USING (item_id) WHERE item_id=?
+				)`, damaged.ID) == 1
 			})
 			healthy := addChat("healthy")
 			assertStart := func(chat string) {
