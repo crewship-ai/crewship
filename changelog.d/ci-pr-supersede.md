@@ -1,0 +1,1 @@
+- **Outdated checks kept running after a pull request changed.** Documentation, text worker, native worker and release smoke checks now cancel earlier automatic runs of the same workflow on the same pull request. Retrying an older run leaves newer checks running or queued.

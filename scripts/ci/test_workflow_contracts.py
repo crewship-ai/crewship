@@ -42,6 +42,23 @@ class WorkflowContracts(unittest.TestCase):
         self.assertFalse(allowed('https://dev.example', ''))
         self.assertFalse(allowed('https://dev.example', '*.example'))
 
+    def test_only_first_pr_attempts_can_replace_pending_or_active_checks(self):
+        names = set()
+        for path in ('docs-surface.yml', 'text-worker-candidate.yml', 'native-worker-candidate.yml', 'smoke-test.yml'):
+            with self.subTest(path=path):
+                header = self.text(path).split('\njobs:\n', 1)[0]
+                name = re.search(r'^name: (.+)$', header, re.M).group(1).casefold()
+                self.assertNotIn(name, names)
+                names.add(name)
+                concurrency = header.split('\nconcurrency:\n', 1)[1].split('\n\n', 1)[0].splitlines()
+                self.assertIn(
+                    "  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && "
+                    "format('pr-{0}', github.event.pull_request.number) || github.run_id }}",
+                    concurrency, "A retry must use its run ID so it cannot evict the pending PR check.")
+                self.assertIn(
+                    "  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}",
+                    concurrency, "A retry must leave the active PR check running.")
+
     def test_claude_action_keeps_explicit_permissions_and_untrusted_pr_restrictions(self):
         workflow = self.text('claude.yml')
         step = self.step(workflow, 'Run Claude Code')

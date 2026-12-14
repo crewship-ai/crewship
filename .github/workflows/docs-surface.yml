@@ -15,6 +15,11 @@ on:
     - cron: '17 6 * * *'
   workflow_dispatch:
 
+concurrency:
+  # A retry in the PR group could displace a newer pending check even with cancellation off.
+  group: ${{ github.workflow }}-${{ github.event_name == 'pull_request' && github.run_attempt == '1' && format('pr-{0}', github.event.pull_request.number) || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.run_attempt == '1' }}
+
 permissions:
   contents: read
 
