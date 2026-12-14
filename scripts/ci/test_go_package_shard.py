@@ -2,6 +2,7 @@
 import importlib.util
 import json
 import os
+import re
 import subprocess
 from pathlib import Path
 import tempfile
@@ -32,14 +33,14 @@ class GoPackageShardTests(unittest.TestCase):
 
     def test_native_receipt_requires_all_terminal_package_events(self):
         cli = P + 'cmd/crewship'
-        packages = [cli, *[P + f'internal/package{i}' for i in range(89)]]
+        packages = [cli, API, *[P + f'internal/package{i}' for i in range(88)]]
         for result in ('success', 'missing', 'duplicate', 'failed'):
             with self.subTest(result=result), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 scripts = root / 'scripts/ci'
                 scripts.mkdir(parents=True)
                 (scripts / 'go-platform-costs.json').write_text(json.dumps({
-                    'default_seconds': 1, 'platforms': {'macos-arm64': {cli: 50}},
+                    'default_seconds': 1, 'platforms': {'linux-arm64': {cli: 50}},
                 }))
                 output = root / '.ci-results'
                 output.mkdir()
@@ -59,19 +60,104 @@ class GoPackageShardTests(unittest.TestCase):
                     events = [dict(Package=p, Action='skip' if p == cli else 'pass') for p in executed]
                     (output / 'go-test.jsonl').write_text(''.join(json.dumps(e) + '\n' for e in events))
 
-                with patch.object(SHARD, 'ROOT', root), patch.dict(SHARD.os.environ, GITHUB_SHA='reviewed', GITHUB_RUN_ID='123'), \
-                        patch.object(SHARD.subprocess, 'check_output', side_effect=['darwin\narm64', 'reviewed', '\n'.join(packages)]), \
+                with patch.object(SHARD, 'ROOT', root), patch.dict(SHARD.os.environ, GITHUB_SHA='reviewed', GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='1'), \
+                        patch.object(SHARD.subprocess, 'check_output', side_effect=['linux\narm64', 'reviewed', '\n'.join(packages)]), \
                         patch.object(SHARD.subprocess, 'run', side_effect=run):
                     if result == 'success':
-                        self.assertEqual(SHARD.run_platform('macos-arm64', 0, 3), 0)
+                        self.assertEqual(SHARD.run_platform('linux-arm64', 0, 3), 0)
                         proof = json.loads(receipt.read_text())
                         self.assertTrue(proof['cli_build'])
+                        self.assertNotIn('api', proof)
                         self.assertEqual(proof['completed'], proof['selected'])
                         self.assertEqual(proof['run_id'], '123')
                     else:
                         with self.assertRaises((ValueError, subprocess.CalledProcessError)):
-                            SHARD.run_platform('macos-arm64', 0, 3)
+                            SHARD.run_platform('linux-arm64', 0, 3)
                         self.assertFalse(receipt.exists())
+
+    def test_native_macos_splits_only_api_and_merges_timings(self):
+        cli = P + 'cmd/crewship'
+        packages = [cli, API, DB, *[P + f'internal/package{i}' for i in range(200)]]
+        costs = json.loads(Path(__file__).with_name('go-platform-costs.json').read_text())
+        groups, _ = SHARD.partition(packages, 3, costs['platforms']['macos-arm64'], costs['default_seconds'])
+        names, listing = api_inventory()
+        flags = ['-count=1', '-timeout', '30m']
+        for index, fault in [(0, ''), (1, ''), (2, ''), (0, 'missing'), (2, 'skipped'), (2, 'failure')]:
+            with self.subTest(worker=index, fault=fault), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                (root / 'scripts').symlink_to(SHARD.ROOT / 'scripts', target_is_directory=True)
+                output = root / '.ci-results'
+                output.mkdir()
+                receipt = output / 'platform-shard.json'
+                receipt.write_text('{}')
+                assigned = [package for package in groups[index] if package != API]
+                calls = ['darwin\narm64', 'reviewed', '\n'.join(packages)]
+                if index != 1:
+                    calls.append(listing)
+
+                def complete(directory):
+                    self.events(directory, [dict(Package=p, Action='pass') for p in assigned])
+
+                def run(args, **kwargs):
+                    if args[0] == 'go':
+                        self.assertEqual(args, ['go', 'build', './cmd/crewship'])
+                    else:
+                        self.assertEqual(args[2:], [*assigned, *flags])
+                        complete(output)
+
+                def launch(worker, started, directory, commands):
+                    self.assertEqual(worker, index)
+                    self.assertEqual(commands['packages'], [*assigned, *flags])
+                    self.assertEqual(commands['api'][:-1], [API, *flags, '-run'])
+                    pattern = commands['api'][-1]
+                    self.assertIn('.*', pattern)
+                    self.assertNotIn('/', pattern)
+                    parents = sorted(n for n in names if re.fullmatch(pattern, n))
+                    if fault == 'failure':
+                        return 8
+                    complete(directory / 'packages')
+                    events = [dict(Package=API, Test=name, Action='skip' if not i or fault == 'skipped' else 'pass')
+                              for i, name in enumerate(parents)]
+                    if fault == 'missing':
+                        events.pop()
+                    events += [dict(Package=API, Test=parents[1] + '/child', Action='pass'),
+                               dict(Package=API, Action='pass', Elapsed=12)]
+                    self.events(directory / 'api', events)
+                    for part, seconds in [('packages', 3), ('api', 12)]:
+                        (directory / part / 'timings.json').write_text(json.dumps({
+                            'skips': 1, 'timings': [{'Elapsed': seconds}]}))
+                    return 0
+
+                with patch.object(SHARD, 'ROOT', root), patch.dict(os.environ, GITHUB_SHA='reviewed',
+                        GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2'), patch.object(
+                        SHARD.subprocess, 'check_output', side_effect=calls) as probe, patch.object(
+                        SHARD.subprocess, 'run', side_effect=run) as single, patch.object(
+                        SHARD, 'run_partitions', side_effect=launch) as split:
+                    if fault:
+                        with self.assertRaises((ValueError, subprocess.CalledProcessError)):
+                            SHARD.run_platform('macos-arm64', index, 3)
+                        self.assertFalse(receipt.exists())
+                        continue
+                    self.assertEqual(SHARD.run_platform('macos-arm64', index, 3), 0)
+                    proof = json.loads(receipt.read_text())
+                    self.assertEqual(proof['selected'], assigned)
+                    self.assertEqual(proof['completed'], assigned)
+                    self.assertEqual(proof['cli_build'], index == 2)
+                    self.assertEqual(single.call_count, int(index != 0))
+                    if index == 1:
+                        split.assert_not_called()
+                        self.assertNotIn('api', proof)
+                        self.assertIn(DB, assigned)
+                        continue
+                    self.assertEqual(probe.call_args.args[0], ['go', 'test', './internal/api', '-list', '.'])
+                    split.assert_called_once()
+                    selected = sorted(names)[:len(names)//2] if index == 0 else sorted(names)[len(names)//2:]
+                    self.assertEqual(proof['api']['selected'], selected)
+                    self.assertEqual(proof['api']['index'], index // 2)
+                    self.assertEqual(proof['api']['skipped'], selected[:1])
+                    self.assertEqual(proof['api']['attempt'], 2)
+                    self.assertEqual(json.loads((output / 'timings.json').read_text()),
+                                     {'skips': 2, 'timings': [{'Elapsed': 12}, {'Elapsed': 3}]})
 
     def weights(self):
         costs = json.loads(Path(__file__).with_name("general-race-costs.json").read_text())

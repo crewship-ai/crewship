@@ -30,6 +30,7 @@ PREFIX = "github.com/crewship-ai/crewship/"
 API = PREFIX + "internal/api"
 DATABASE = PREFIX + "internal/database"
 DATABASE_SHARDS = (0, 4, 5)
+MAC_API_WORKERS = (0, 2)
 MIN_PACKAGES = 90
 # Packages the race costs file does not carry (they have dedicated race jobs).
 EXTRA_COSTS = {API: 2300, PREFIX + "cmd/crewship": 880}
@@ -197,6 +198,42 @@ def run(index, count, extra, split_api=False, profile=None):
     return 0
 
 
+def run_mac_part(index, started, results, selected, flags, identity):
+    """Run one native API half alongside the worker's existing package list."""
+    for directory in (results / "packages", results / "api"):
+        directory.mkdir(exist_ok=True)
+        for name in ("go-test.jsonl", "timings.json"):
+            (directory / name).unlink(missing_ok=True)
+    race = _api_race_shard()
+    listing = subprocess.check_output(["go", "test", "./internal/api", "-list", "."], cwd=ROOT, text=True)
+    part = MAC_API_WORKERS.index(index)
+    names, halves = race.partition(listing, len(MAC_API_WORKERS), adjacent=True)
+    parents = halves[part]
+    commands = {
+        "packages": [*selected, *flags],
+        "api": [API, *flags, "-run", race.selection_pattern(parents, names)],
+    }
+    code = run_partitions(index, started, results, commands)
+    # Keep one timings artifact per native worker, including failed test runs.
+    paths = [results / name / "timings.json" for name in commands]
+    if not code or all(path.is_file() for path in paths):
+        reports = [json.loads(path.read_text()) for path in paths]
+        timings = [event for report in reports for event in report["timings"]]
+        timings.sort(key=lambda event: event["Elapsed"], reverse=True)
+        merged = {"skips": sum(report["skips"] for report in reports), "timings": timings}
+        (results / "timings.json").write_text(json.dumps(merged) + "\n")
+    if code:
+        raise subprocess.CalledProcessError(code, "native Go partitions")
+    seconds, skipped = verify_slice(race, API, parents, results / "api")
+    if len(skipped) == len(parents):
+        raise ValueError("all macOS API parents skipped")
+    return {
+        **identity, "package": API, "index": part, "count": len(halves),
+        "inventory_count": len(names), "inventory_sha256": race.fingerprint(names),
+        "selected": parents, "skipped": skipped, "seconds": seconds,
+    }
+
+
 def run_platform(platform, index, count):
     if platform not in {"macos-arm64", "linux-arm64"} or count != 3 or not 0 <= index < count:
         raise ValueError("expected macos-arm64 or linux-arm64 and a shard index in [0, 3)")
@@ -211,20 +248,39 @@ def run_platform(platform, index, count):
     results.mkdir(exist_ok=True)
     receipt = results / "platform-shard.json"
     receipt.unlink(missing_ok=True)
+    for name in ("go-test.jsonl", "timings.json"):
+        (results / name).unlink(missing_ok=True)
+    identity = {"source_sha": source_sha, "run_id": os.environ["GITHUB_RUN_ID"],
+                "attempt": int(os.environ["GITHUB_RUN_ATTEMPT"])}
     baseline = json.loads((ROOT / "scripts/ci/go-platform-costs.json").read_text())
     inventory = subprocess.check_output(["go", "list", "./..."], cwd=ROOT, text=True).split()
     groups, _ = partition(inventory, count, baseline["platforms"][platform], baseline["default_seconds"])
     selected = groups[index]
+    if goos == "darwin":
+        # Preserve the measured placement of every other package, including
+        # the database on worker 1 and CLI on worker 2.
+        if API not in inventory:
+            raise ValueError("missing internal/api in native macOS inventory")
+        selected = [package for package in selected if package != API]
+        if not selected:
+            raise ValueError("empty native macOS package assignment")
     cli_build = PREFIX + "cmd/crewship" in selected
     started = time.monotonic()
     if cli_build:
         subprocess.run(["go", "build", "./cmd/crewship"], cwd=ROOT, check=True)
     built = time.monotonic()
-    subprocess.run(["bash", "scripts/ci/go-test.sh", *selected, "-count=1", "-timeout", "30m"],
-                   cwd=ROOT, env=dict(os.environ, CI_RESULTS_DIR=str(results)), check=True)
+    flags = ["-count=1", "-timeout", "30m"]
+    packages_dir = results
+    evidence = {}
+    if goos == "darwin" and index in MAC_API_WORKERS:
+        packages_dir = results / "packages"
+        evidence["api"] = run_mac_part(index, started, results, selected, flags, identity)
+    else:
+        subprocess.run(["bash", "scripts/ci/go-test.sh", *selected, *flags],
+                       cwd=ROOT, env=dict(os.environ, CI_RESULTS_DIR=str(results)), check=True)
     finished = time.monotonic()
     completed = []
-    with (results / "go-test.jsonl").open() as stream:
+    with (packages_dir / "go-test.jsonl").open() as stream:
         for line in stream:
             event = json.loads(line)
             if event.get("Action") in {"pass", "skip"} and "Test" not in event:
@@ -232,7 +288,7 @@ def run_platform(platform, index, count):
     if sorted(completed) != sorted(selected):
         raise ValueError(f"{platform} shard {index}: Go events do not cover its assignment exactly once")
     receipt.write_text(json.dumps({
-        "source_sha": source_sha, "run_id": os.environ["GITHUB_RUN_ID"],
+        **identity, **evidence,
         "platform": platform, "index": index, "count": count, "inventory": sorted(inventory),
         "selected": selected, "completed": completed, "cli_build": cli_build,
         "build_seconds": round(built - started, 3), "test_step_seconds": round(finished - built, 3),

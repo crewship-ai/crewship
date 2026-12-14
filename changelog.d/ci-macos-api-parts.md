@@ -1,0 +1,1 @@
+- **API tests on macOS could exceed the 30-minute CI limit.** Two existing ARM64 workers now share the tests. CI verifies that each parent runs on its assigned worker and reports skips separately.
