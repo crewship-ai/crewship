@@ -242,7 +242,7 @@ func (h *ProxyHandler) migrateChatOutputRow(ctx context.Context, workspaceID str
 	if !isAttachmentDigest(row.digest) {
 		return migrationSkipBadDigest
 	}
-	if row.size < 0 || row.size > maxAttachmentBytes {
+	if row.size < 0 || row.size > maxChatAttachmentBytes {
 		return migrationSkipTooLarge
 	}
 
@@ -272,7 +272,7 @@ func (h *ProxyHandler) migrateChatOutputRow(ctx context.Context, workspaceID str
 		h.logger.Warn("chat attachment migration: write blob", "attachment_id", row.id, "error", err)
 		return migrationSkipStoreFailed
 	}
-	back, err := readAttachmentBlob(h.storagePath, workspaceID, row.digest)
+	back, err := readAttachmentBlobUpTo(h.storagePath, workspaceID, row.digest, maxChatAttachmentBytes)
 	if err != nil || int64(len(back)) != row.size || attachmentDigest(back) != row.digest {
 		return migrationSkipBlobVerify
 	}
@@ -325,11 +325,11 @@ func (h *ProxyHandler) readChatOutputFile(ctx context.Context, crewID, storageKe
 	if resp.StatusCode != http.StatusOK {
 		return nil, migrationSkipReadFailed
 	}
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxAttachmentBytes+1))
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxChatAttachmentBytes+1))
 	if err != nil {
 		return nil, migrationSkipReadFailed
 	}
-	if len(data) > maxAttachmentBytes {
+	if len(data) > maxChatAttachmentBytes {
 		return nil, migrationSkipTooLarge
 	}
 	return data, ""

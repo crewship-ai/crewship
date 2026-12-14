@@ -259,8 +259,8 @@ describe("attaching to a chat that has no row yet", () => {
     const ensureSession = vi.fn(async () => true)
     render(<ChatComposer {...baseProps(ensureSession)} variant="desktop" />)
 
-    // 26 MB — over the composer's own cap, so it never becomes an upload.
-    const huge = new File([new Uint8Array(26 * 1024 * 1024)], "dump.bin", {
+    // 33 MB — over the composer's own cap, so it never becomes an upload.
+    const huge = new File([new Uint8Array(33 * 1024 * 1024)], "dump.bin", {
       type: "application/octet-stream",
     })
     pickFiles([huge])

@@ -30,7 +30,7 @@ import type { AskFormField } from "./types"
  * Two things are deliberately NOT duplicated here:
  *
  *   · **The upload.** `useAttachmentUpload` is the composer's one path — same
- *     endpoint, same 25 MB guard, same abort registry, same per-file failure
+ *     endpoint, same 32 MB guard, same abort registry, same per-file failure
  *     toast, same Retry. A field is a fourth entry point to it, not a second
  *     implementation.
  *   · **The chip.** `Attachments` is the same renderer the composer uses, so a
