@@ -28,11 +28,11 @@ func TestBackupProofLabelsDoNotOverstateRecoveryEvidence(t *testing.T) {
 			}
 		})
 	}
-	if restorable(0) != nil {
+	if restorable(0, nil) != nil {
 		t.Fatal("unknown format described as restorable")
 	}
 	for format, want := range map[int]string{backup.FormatVersion: "direct", backup.FormatVersion + 1: "unsupported", 1: "converter"} {
-		if got := restorable(format); got == nil || *got != want {
+		if got := restorable(format, nil); got == nil || *got != want {
 			t.Fatalf("format %d: %v want %s", format, got, want)
 		}
 	}

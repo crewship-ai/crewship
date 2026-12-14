@@ -8,7 +8,6 @@ import (
 	"sort"
 	"strings"
 
-	"filippo.io/age"
 	"github.com/spf13/cobra"
 	"golang.org/x/term"
 
@@ -159,12 +158,13 @@ var backupCreateCmd = &cobra.Command{
 			return err
 		}
 		var out struct {
-			Path          string `json:"path" yaml:"path"`
-			Size          int64  `json:"size_bytes" yaml:"size_bytes"`
-			SHA256        string `json:"payload_sha256" yaml:"payload_sha256"`
-			FormatVersion int    `json:"format_version" yaml:"format_version"`
-			Scope         string `json:"scope" yaml:"scope"`
-			Encrypted     bool   `json:"encrypted" yaml:"encrypted"`
+			Path          string                  `json:"path" yaml:"path"`
+			Size          int64                   `json:"size_bytes" yaml:"size_bytes"`
+			SHA256        string                  `json:"payload_sha256" yaml:"payload_sha256"`
+			FormatVersion int                     `json:"format_version" yaml:"format_version"`
+			Scope         string                  `json:"scope" yaml:"scope"`
+			Encrypted     bool                    `json:"encrypted" yaml:"encrypted"`
+			Incomplete    []backup.IncompleteItem `json:"incomplete" yaml:"incomplete"`
 			// #2612: provisioned crews whose container was absent from
 			// the daemon — the bundle carries their DB rows and none of
 			// their files.
@@ -173,8 +173,15 @@ var backupCreateCmd = &cobra.Command{
 		if err := cli.ReadJSON(resp, &out); err != nil {
 			return err
 		}
-		return resolvedFormatter(cmd).AutoHuman(out, func() {
-			cli.PrintSuccess(fmt.Sprintf("Backup created: %s", out.Path))
+		if err := resolvedFormatter(cmd).AutoHuman(out, func() {
+			if len(out.Incomplete) == 0 {
+				cli.PrintSuccess(fmt.Sprintf("Backup created: %s", out.Path))
+			} else {
+				cli.PrintWarning(fmt.Sprintf("Backup written with gaps: %s", out.Path))
+				for _, gap := range out.Incomplete {
+					cli.PrintWarning(fmt.Sprintf("%s ×%d — %s", gap.Kind, gap.Count, gap.Detail))
+				}
+			}
 			if len(out.MissingContainerCrews) > 0 {
 				cli.PrintWarning(fmt.Sprintf(
 					"Bundle is DB-rows-only for %d crew(s) whose container is gone from the daemon: %s.\n"+
@@ -192,7 +199,13 @@ var backupCreateCmd = &cobra.Command{
 				truncateLong(out.SHA256, 20),
 			}}
 			f.Table(headers, rows)
-		})
+		}); err != nil {
+			return err
+		}
+		if len(out.Incomplete) > 0 {
+			return newPartialResultError("backup written with %d gap(s); see the incomplete list", backup.IncompleteCount(out.Incomplete))
+		}
+		return nil
 	},
 }
 
@@ -247,10 +260,13 @@ var backupRestoreCmd = &cobra.Command{
 		}
 
 		// In a non-interactive environment without --passphrase-file we
-		// let the caller through with an empty passphrase so unencrypted
-		// bundles restore from CI / scripts. The server will surface a
-		// 400 if the bundle turns out to be encrypted and no passphrase
-		// was supplied — cleaner than "no passphrase on stdin" from us.
+		// let the caller through with an empty passphrase so a legacy
+		// unencrypted bundle restores from CI / scripts with
+		// --allow-plaintext-legacy. The server will surface a 400 if the
+		// bundle turns out to be encrypted and no passphrase was supplied,
+		// or if it is unencrypted and the flag is missing — cleaner than
+		// "no passphrase on stdin" from us.
+		allowPlaintext, _ := cmd.Flags().GetBool("allow-plaintext-legacy")
 		var passphrase string
 		ws := cli.ResolveWorkspace(flagWorkspace, cliCfg)
 		// Mirror the error-propagation policy used during create: the
@@ -273,7 +289,9 @@ var backupRestoreCmd = &cobra.Command{
 			}
 		}
 		if passphrase == "" && identity == "" {
-			if passphraseFile == "" && !term.IsTerminal(int(os.Stdin.Fd())) {
+			// --allow-plaintext-legacy without a key names a bundle that
+			// needs none: do not prompt for one.
+			if passphraseFile == "" && (allowPlaintext || !term.IsTerminal(int(os.Stdin.Fd()))) {
 				passphrase = ""
 			} else {
 				p, err := readPassphrase(passphraseFile, false /*no confirm*/)
@@ -307,6 +325,9 @@ var backupRestoreCmd = &cobra.Command{
 		}
 		if discardWorkbooks {
 			body["discard_workbooks"] = true
+		}
+		if allowPlaintext {
+			body["allow_plaintext_legacy"] = true
 		}
 		if identity != "" {
 			body["identity"] = identity
@@ -352,11 +373,48 @@ var backupRestoreCmd = &cobra.Command{
 			// #2274: capability token rows the fork re-keyed, per table.
 			// nil on a plain restore, which re-keys nothing.
 			CapabilityTokensReminted map[string]int `json:"capability_tokens_reminted" yaml:"capability_tokens_reminted"`
+			// Attachment files written, already there, absent from the
+			// bundle (their downloads will 404) and left alone because a
+			// different file sat at the path.
+			AttachmentsRestored       int `json:"attachments_restored" yaml:"attachments_restored"`
+			AttachmentsAlreadyPresent int `json:"attachments_already_present" yaml:"attachments_already_present"`
+			AttachmentsMissing        int `json:"attachments_missing" yaml:"attachments_missing"`
+			AttachmentsConflicts      int `json:"attachments_conflicts" yaml:"attachments_conflicts"`
+			// Every gap the restore could not close, and each crew's
+			// environment outcome.
+			Incomplete   []backup.IncompleteItem     `json:"incomplete" yaml:"incomplete"`
+			Environments []backup.EnvironmentOutcome `json:"environments" yaml:"environments"`
+			// Users created here and the instance roles their bundle rows
+			// carried but did not get; rows kept out because the target had
+			// revoked them; crews that rebuild their environment; file
+			// migrations re-applied to the restored rows.
+			UsersCreated         int            `json:"users_created" yaml:"users_created"`
+			InstanceRolesDropped int            `json:"instance_roles_dropped" yaml:"instance_roles_dropped"`
+			RevokedRowsKept      map[string]int `json:"revoked_rows_kept" yaml:"revoked_rows_kept"`
+			EnvironmentRebuilds  []string       `json:"environment_rebuilds" yaml:"environment_rebuilds"`
+			MigrationReplays     []int          `json:"migration_replays" yaml:"migration_replays"`
+			// ok | partial | failed, as the server classified it, and the
+			// restore_reports row it was recorded as. Empty from a server
+			// older than the classification.
+			Result   string `json:"result" yaml:"result"`
+			ReportID string `json:"report_id" yaml:"report_id"`
 		}
-		if err := cli.ReadJSON(resp, &out); err != nil {
+		doc, err := readJSONDocument(resp, &out)
+		if err != nil {
 			return err
 		}
+		// --format json/yaml/ndjson: the server's whole response on stdout,
+		// and the same exit code the human form gets.
+		if f := resolvedFormatter(cmd); !f.RoutesToHuman() {
+			if err := f.Machine(doc); err != nil {
+				return err
+			}
+			return restoreOutcomeError(out.Result, out.ReportID, backup.IncompleteCount(out.Incomplete), dryRun)
+		}
 		prefix := "Restore complete"
+		if out.Result == backup.RestoreResultPartial {
+			prefix = "Restore finished with gaps"
+		}
 		if dryRun {
 			// The admin asked for a verify-only run. No workspace /
 			// crew / agent rows changed and the docker phase was
@@ -575,8 +633,148 @@ var backupRestoreCmd = &cobra.Command{
 					len(more), strings.Join(more, "; ")))
 			}
 		}
-		return nil
+		printRestoreGaps(out.AttachmentsRestored, out.AttachmentsAlreadyPresent, out.AttachmentsMissing, out.AttachmentsConflicts,
+			out.Incomplete, out.Environments, dryRun)
+		printRestoreIdentityAndRepairs(restoreRepairs{
+			UsersCreated:         out.UsersCreated,
+			InstanceRolesDropped: out.InstanceRolesDropped,
+			RevokedRowsKept:      out.RevokedRowsKept,
+			EnvironmentRebuilds:  out.EnvironmentRebuilds,
+			MigrationReplays:     out.MigrationReplays,
+		}, dryRun)
+		if out.Result != "" {
+			line := "Result: " + out.Result
+			if out.ReportID != "" {
+				line += " (report " + out.ReportID + ")"
+			}
+			if out.Result == backup.RestoreResultOK {
+				cli.PrintSuccess(line)
+			} else {
+				cli.PrintWarning(line)
+			}
+		}
+		return restoreOutcomeError(out.Result, out.ReportID, backup.IncompleteCount(out.Incomplete), dryRun)
 	},
+}
+
+// printRestoreGaps prints what the server reported a restore could not bring
+// back: attachment files, the incomplete list and each crew's environment.
+// These used to be dropped by the CLI, so a partial restore read as complete.
+func printRestoreGaps(restored, present, missing, conflicts int, incomplete []backup.IncompleteItem,
+	envs []backup.EnvironmentOutcome, dryRun bool) {
+	if restored > 0 || present > 0 {
+		verb := "restored"
+		if dryRun {
+			verb = "would be restored"
+		}
+		cli.PrintSuccess(fmt.Sprintf("Attachment files: %d %s, %d already present.", restored, verb, present))
+	}
+	if missing > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d attachment file(s) are not in this bundle: their chat attachments will not download.", missing))
+	}
+	if conflicts > 0 {
+		cli.PrintWarning(fmt.Sprintf("%d attachment file(s) were left alone because a different file already sits at the same path.", conflicts))
+	}
+	if len(incomplete) > 0 {
+		lines := make([]string, 0, len(incomplete))
+		for _, it := range incomplete {
+			l := fmt.Sprintf("  %s ×%d — %s", it.Kind, it.Count, it.Detail)
+			if it.Workspace != "" {
+				l += " (workspace " + it.Workspace + ")"
+			}
+			lines = append(lines, l)
+		}
+		cli.PrintWarning(fmt.Sprintf("Not restored (%d gap(s)):\n%s", backup.IncompleteCount(incomplete), strings.Join(lines, "\n")))
+	}
+	for _, e := range envs {
+		line := fmt.Sprintf("Environment %s: %s", e.Crew, e.Result)
+		if e.Reason != "" {
+			line += " — " + e.Reason
+		}
+		for _, u := range e.Unsafe {
+			line += "\n  not carried over for safety: " + u
+		}
+		if e.Result == backup.EnvRestored {
+			cli.PrintSuccess(line)
+		} else {
+			cli.PrintWarning(line)
+		}
+	}
+}
+
+// restoreRepairs is what a restore changed on its way in that the operator
+// has to be told: identities it created, authority it did not grant, rows it
+// kept revoked, environments it rebuilds and migrations it re-applied.
+type restoreRepairs struct {
+	UsersCreated         int
+	InstanceRolesDropped int
+	RevokedRowsKept      map[string]int
+	EnvironmentRebuilds  []string
+	MigrationReplays     []int
+}
+
+// printRestoreIdentityAndRepairs prints restoreRepairs in the human form.
+// Created users are a warning, not a success line: each is an account that
+// can sign in on this instance and could not before.
+func printRestoreIdentityAndRepairs(r restoreRepairs, dryRun bool) {
+	if r.UsersCreated > 0 {
+		msg := fmt.Sprintf("%d user account(s) from the bundle were created here and can sign in on this instance. Review them in the member list and remove any that should not have access.", r.UsersCreated)
+		if r.InstanceRolesDropped > 0 {
+			msg += fmt.Sprintf("\n  %d of them carried an instance role in the bundle; a workspace or crew bundle never grants instance authority, so they were created without it.", r.InstanceRolesDropped)
+		}
+		cli.PrintWarning(msg)
+	}
+	if len(r.RevokedRowsKept) > 0 {
+		tables := make([]string, 0, len(r.RevokedRowsKept))
+		n := 0
+		for table, count := range r.RevokedRowsKept {
+			tables = append(tables, fmt.Sprintf("%s (%d)", table, count))
+			n += count
+		}
+		sort.Strings(tables)
+		cli.PrintSuccess(fmt.Sprintf("Kept revoked: %d bundle row(s) across %s were not restored because they were revoked on this instance after the bundle was taken.",
+			n, strings.Join(tables, ", ")))
+	}
+	if len(r.EnvironmentRebuilds) > 0 {
+		verb := "rebuild"
+		if dryRun {
+			verb = "would rebuild"
+		}
+		cli.PrintWarning(fmt.Sprintf("Crews that %s their environment on next start (the recorded image is neither in the bundle nor on this instance, so newer dependencies may be installed): %s.",
+			verb, strings.Join(r.EnvironmentRebuilds, ", ")))
+	}
+	if len(r.MigrationReplays) > 0 {
+		verb := "were re-applied"
+		if dryRun {
+			verb = "would be re-applied"
+		}
+		cli.PrintSuccess(fmt.Sprintf("The bundle predates %d database migration(s) this instance has run; they %s to the restored rows: %s.",
+			len(r.MigrationReplays), verb, joinInts(r.MigrationReplays)))
+	}
+}
+
+// restoreOutcomeError turns the server's restore classification into the
+// command's exit: nil for ok (or a server too old to classify), a
+// partialResultError (exit 10) for partial, and a plain error (exit 1) for
+// failed. A dry run is judged the same way: it reports what the real restore
+// would do, and a pre-restore gate must not pass a restore that would come
+// back partial.
+func restoreOutcomeError(result, reportID string, gaps int, dryRun bool) error {
+	what := "the restore"
+	if dryRun {
+		what = "the restore (dry run)"
+	}
+	ref := ""
+	if reportID != "" {
+		ref = "; report " + reportID
+	}
+	switch result {
+	case backup.RestoreResultPartial:
+		return newPartialResultError("%s finished as partial: not everything in the bundle came back (%d listed gap(s); see the warnings or the response fields%s)", what, gaps, ref)
+	case backup.RestoreResultFailed:
+		return fmt.Errorf("%s failed%s", what, ref)
+	}
+	return nil
 }
 
 var backupDeleteCmd = &cobra.Command{
@@ -625,7 +823,8 @@ var backupDeleteCmd = &cobra.Command{
 
 // readRestoreIdentity reads the age identity `backup restore --identity`
 // sends to the server. The file is parsed with the same reader the offline
-// commands use (recover, drill), and must hold exactly one X25519 identity:
+// commands use (recover, drill), and must hold exactly one native age
+// identity (X25519 or post-quantum hybrid):
 // the API takes one key, and silently picking one of several would decrypt
 // with a key the operator did not choose. Empty file name → no identity.
 func readRestoreIdentity(file, passphraseFile string, useKeyring bool) (string, error) {
@@ -642,9 +841,9 @@ func readRestoreIdentity(file, passphraseFile string, useKeyring bool) (string, 
 	if len(ids) != 1 {
 		return "", fmt.Errorf("--identity: %s holds %d identities; the server takes exactly one", file, len(ids))
 	}
-	x, ok := ids[0].(*age.X25519Identity)
+	key, ok := backup.IdentityString(ids[0])
 	if !ok {
-		return "", fmt.Errorf("--identity: %s does not hold an X25519 identity (AGE-SECRET-KEY-1…)", file)
+		return "", fmt.Errorf("--identity: %s does not hold an age secret key (AGE-SECRET-KEY-1… or AGE-SECRET-KEY-PQ-1…)", file)
 	}
-	return x.String(), nil
+	return key, nil
 }

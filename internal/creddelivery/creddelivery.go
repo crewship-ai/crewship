@@ -28,6 +28,9 @@ package creddelivery
 
 import "strings"
 
+// OpenCodeAuthFileRel is the generated provider-key file under the agent HOME.
+const OpenCodeAuthFileRel = ".local/share/opencode/auth.json"
+
 // Consumer identifies who receives the decrypted value.
 type Consumer string
 

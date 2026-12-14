@@ -57,6 +57,11 @@ Run `bash scripts/verify.sh quick` to exercise the partition and workflow
 contracts. The first hosted execution measures the actual improvement; summed
 historical test costs are placement estimates, not predicted wall-clock times.
 
+Edits confined to the Go Lint, managed environment and Playwright PR jobs in
+`ci.yml` can reuse the Craft package cache. A cache miss, a recipe or control
+change, or an uncertain workflow comparison still requires a build. Catalog,
+server and browser checks run on every code change.
+
 `Security Result` and `CodeQL Result` distinguish planned exclusions from unexpected skipped/cancelled/failed jobs. CodeQL success proves analysis executed, not that all historic SARIF alerts were remediated; the existing alert tracking policy remains. The deterministic API shape checks still block; the broader Schemathesis finding exemption remains explicit and needs its separate API remediation work.
 
 Recommended required contexts are `CI Result`, `Security Result`, `CodeQL Result`, with a pull-request requirement and conversation resolution. Roll out the rules only after these checks exist on the merged workflow. Enabling them while older branches lack the jobs requires those branches to update from main. Review the final diff and findings, record concrete evidence, and label self-review honestly; bot reviews are not a merge prerequisite. Do not remove the repository's claim/review process.

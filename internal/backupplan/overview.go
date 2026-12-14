@@ -229,6 +229,8 @@ func plural(n int, one, many string) string {
 }
 
 var incompleteNoun = map[string][2]string{
+	backup.IncompleteServiceVolume:      {"service volume missing", "service volumes missing"},
+	backup.IncompleteServiceUnverified:  {"crew with unverified service volumes", "crews with unverified service volumes"},
 	backup.IncompleteAttachmentMissing:  {"attachment file missing", "attachment files missing"},
 	backup.IncompleteMemoryBlobMissing:  {"memory version without content", "memory versions without content"},
 	backup.IncompleteContainerMissing:   {"crew without its container", "crews without their containers"},

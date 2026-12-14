@@ -378,10 +378,18 @@ func validateUploadedBundle(ctx context.Context, src io.Reader, maxBytes int64) 
 				return nil, ErrUploadInvalid
 			}
 			manifest, err = ReadManifest(data)
+			if errors.Is(err, ErrFormatTooNew) {
+				// Distinct from a broken archive: the bundle is fine, this
+				// Crewship is too old for it. Both sentinels match.
+				return nil, fmt.Errorf("%w: %w", ErrUploadInvalid, err)
+			}
 			if err != nil {
 				return nil, fmt.Errorf("%w: %v", ErrUploadInvalid, err)
 			}
-			if manifest.FormatVersion < OldestRecoverableFormatVersion || manifest.FormatVersion > FormatVersion || !manifest.Encryption.Enabled || manifest.Encryption.Algorithm != EncryptionAlgorithm {
+			if manifest.FormatVersion > FormatVersion {
+				return nil, fmt.Errorf("%w: %w", ErrUploadInvalid, CompatibilityReason(manifest.FormatVersion))
+			}
+			if manifest.FormatVersion < OldestRecoverableFormatVersion || !manifest.Encryption.Enabled || manifest.Encryption.Algorithm != EncryptionAlgorithm {
 				return nil, ErrUploadInvalid
 			}
 			if manifest.Scope == ScopeInstance && manifest.Contents.Instance == nil || manifest.Scope == ScopeWorkspace && manifest.Contents.Workspace == nil || manifest.Scope == ScopeCrew && len(manifest.Contents.Crews) == 0 {

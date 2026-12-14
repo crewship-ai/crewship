@@ -255,3 +255,13 @@ func TestReplayRestoreBackfills_HookContractIsIdempotent(t *testing.T) {
 			counter.Valid, counter.Int64)
 	}
 }
+
+// Unit fixtures have no RestoreBackup preflight. Load their target versions
+// with the same strict reader before exercising the production hook runner.
+func replayRestoreBackfills(ctx context.Context, db *sql.DB, bundleVersions []int, logger func(string)) error {
+	applied, err := database.ReadAppliedMigrationVersions(ctx, db)
+	if err != nil {
+		return err
+	}
+	return replayVerifiedBackfills(ctx, db, applied, bundleVersions, logger)
+}

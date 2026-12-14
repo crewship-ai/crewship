@@ -1007,6 +1007,56 @@ WHERE status IN ('queued','running')`, now, orchestrator.OutcomeFailed, now)
 	return int(n), nil
 }
 
+// RecoverInterruptedBefore is RecoverInterruptedAtBoot fenced to one process
+// lifetime: only queued/running runs started before cutoff are stamped
+// interrupted. The deferred boot scan can run long after the scheduler and
+// HTTP triggers started new runs; those are healthy and must not be stamped.
+// A row whose started_at cannot be parsed counts as older than the cutoff,
+// as it does in the resume scan.
+func (s *RunStore) RecoverInterruptedBefore(ctx context.Context, cutoff time.Time) (int, error) {
+	rows, err := s.db.QueryContext(ctx,
+		`SELECT id, started_at FROM pipeline_runs WHERE status IN ('queued','running')`)
+	if err != nil {
+		return 0, fmt.Errorf("pipeline_runs: recover scan: %w", err)
+	}
+	var candidates []string
+	for rows.Next() {
+		var id, started string
+		if rows.Scan(&id, &started) != nil {
+			continue
+		}
+		if parseTimeOrZero(started).Before(cutoff) {
+			candidates = append(candidates, id)
+		}
+	}
+	rows.Close()
+	if err := rows.Err(); err != nil {
+		return 0, fmt.Errorf("pipeline_runs: recover scan: %w", err)
+	}
+	n := 0
+	now := formatRFC3339(time.Now())
+	for _, id := range candidates {
+		res, err := s.db.ExecContext(ctx, `
+UPDATE pipeline_runs
+SET status = 'interrupted',
+    ended_at = COALESCE(ended_at, ?),
+    error_message = COALESCE(NULLIF(error_message, ''), 'process restarted with run in flight'),
+    outcome = COALESCE(outcome, ?),
+    updated_at = ?
+WHERE id = ? AND status IN ('queued','running')`, now, orchestrator.OutcomeFailed, now, id)
+		if err != nil {
+			return n, fmt.Errorf("pipeline_runs: recover: %w", err)
+		}
+		if moved, _ := res.RowsAffected(); moved == 0 {
+			continue
+		}
+		n++
+		s.emitSettledTerminal(ctx, id, "interrupted")
+		_ = s.cancelWaitpointsFor(ctx, id)
+	}
+	return n, nil
+}
+
 // ResolveByIdempotencyKey returns the run_id of a prior run that
 // matches (workspace_id, idempotency_key), or "" if no match. The
 // idempotency layer (idempotency.go) stays the source of truth for

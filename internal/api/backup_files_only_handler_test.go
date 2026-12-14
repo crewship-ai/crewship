@@ -54,8 +54,13 @@ func restoreRig(t *testing.T) (h *BackupHandler, userID, wsID, bundlePath string
 	return h, userID, wsID, res.Path
 }
 
+// postRestore posts a restore of restoreRig's unencrypted bundle, so it opts
+// into the legacy plaintext form unless the body says otherwise.
 func postRestore(t *testing.T, h *BackupHandler, userID, wsID string, body map[string]any) *httptest.ResponseRecorder {
 	t.Helper()
+	if _, set := body["allow_plaintext_legacy"]; !set {
+		body["allow_plaintext_legacy"] = true
+	}
 	req := withWorkspaceUser(
 		httptest.NewRequest("POST", "/api/v1/admin/backups/restore", jsonBody(body)),
 		userID, wsID, "OWNER",

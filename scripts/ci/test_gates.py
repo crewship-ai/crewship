@@ -367,6 +367,60 @@ class GateTests(unittest.TestCase):
                 docs = self.run_plan(root, name, wrap(c['base'], c['docs']))
                 self.assertFalse(docs['craft'] or docs['code'], name)
 
+    def test_craft_uses_merge_base_for_independent_jobs_and_keeps_all_gates(self):
+        with tempfile.TemporaryDirectory() as root:
+            self.craft_repo(root)
+            path = Path(root, '.github/workflows/ci.yml')
+            path.parent.mkdir(parents=True)
+
+            def git(*args):
+                return subprocess.check_output(['git', *args], cwd=root, text=True).strip()
+
+            def commit(text, parent):
+                path.write_text(text)
+                git('add', '.')
+                return git('commit-tree', git('write-tree'), '-m', 'workflow', '-p', parent)
+
+            workflow = ('jobs:\n  go-lint:\n    timeout-minutes: 10\n'
+                        '  managed-environments:\n    name: managed\n'
+                        '  playwright-pr:\n    name: browser\n'
+                        '  craft-packages:\n    name: craft\n')
+            base = commit(workflow, 'HEAD')
+            advanced = commit(workflow.replace('name: craft', 'name: updated'), base)
+            head = commit(workflow.replace('10', '20').replace('name: managed', 'name: service')
+                          .replace('name: browser', 'name: restart'), base)
+            for name, event in [
+                ('pull_request', {'pull_request': {'base': {'sha': advanced}, 'head': {'sha': head}}}),
+                ('merge_group', {'merge_group': {'base_sha': base, 'head_sha': head}}),
+                ('push', {'before': base, 'after': head}),
+            ]:
+                result = self.run_plan(root, name, event)
+                self.assertFalse(result['craft'], name)
+                self.assertTrue(result['full'] and result['code'] and result['go'], name)
+            self.assertTrue(self.run_plan(root, 'push', {'before': base, 'after': advanced})['craft'])
+
+    def test_uncertain_or_related_workflow_edits_force_a_craft_rebuild(self):
+        from unittest.mock import patch
+        ci = '.github/workflows/ci.yml'
+        original = b'jobs:\n  go-lint: {name: lint}\n  craft-packages-build: {name: build}\n'
+        for variant in [
+            original.replace(b'name: build', b'name: changed'),
+            b'env: {RUST: changed}\n' + original,
+            original + b'  unknown: {name: new}\n',
+            original + b'  go-lint: {name: duplicate}\n',
+            original.replace(b'{name: lint}', b'&shared {name: lint}'),
+            b'jobs: [',
+        ]:
+            with self.subTest(variant=variant), patch('plan.subprocess.check_output',
+                                                       side_effect=['base\n', original, variant]):
+                self.assertTrue(craft_changed([ci], 'base', 'head'))
+        with patch.dict('sys.modules', yaml=None):
+            self.assertTrue(craft_changed([ci], 'base', 'head'))
+        with patch('plan.subprocess.check_output', side_effect=OSError):
+            self.assertTrue(craft_changed([ci], 'base', 'head'))
+        with patch('plan.subprocess.check_output', side_effect=AssertionError):
+            self.assertTrue(craft_changed([ci, 'tools/craft-components/catalog.txt'], 'base', 'head'))
+
     def test_push_plans_craft_from_its_diff(self):
         with tempfile.TemporaryDirectory() as root:
             c = self.craft_repo(root)

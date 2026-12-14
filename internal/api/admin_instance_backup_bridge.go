@@ -93,7 +93,7 @@ func (e *instanceExecutor) Run(ctx context.Context, spec backupplan.RunSpec, pro
 		return nil, err
 	}
 	hold := res.HoldMS
-	return &backupplan.RunResult{Path: res.Path, Size: res.Size, SHA256: res.SHA256, Manifest: res.Manifest, HoldMS: &hold}, nil
+	return &backupplan.RunResult{ReportedGaps: res.ReportedGaps(), Path: res.Path, Size: res.Size, SHA256: res.SHA256, Manifest: res.Manifest, HoldMS: &hold}, nil
 }
 
 // backupQuiescer opens the quiet window for an instance run: it drains

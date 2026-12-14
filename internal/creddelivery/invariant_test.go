@@ -202,7 +202,7 @@ var decryptAllowlist = map[string]string{
 	"internal/api/webhook.go#WebhookHandler.lookupSecret":                                             "exempt: webhook HMAC verification, not a credential",
 	"internal/backup/environment_crypto.go#EnvironmentStore.generationKey":                            "exempt: backup environment key, not a credential",
 	"internal/backup/instance_drill.go#drillCredentials":                                              "exempt: backup drill proves envelopes open; values are discarded",
-	"internal/backup/instance_recover.go#recoveryEnvelopeInventory":                                   "exempt: recovery kit inventory; values are discarded",
+	"internal/backup/instance_recover.go#recoveryEnvelopeInventoryByColumn":                           "exempt: recovery kit inventory; values are discarded",
 	"internal/backup/keyring.go#Keyring.GetPassphrase":                                                "exempt: backup keyring passphrase, not a credential",
 	"internal/backupplan/destinations.go#DBDestinations":                                              "exempt: off-site backup secret used by the server",
 	"internal/database/migrate_consts_v140_encrypt_webhook_secrets.go#migrationEncryptWebhookSecrets": "exempt: migration that encrypts webhook secrets",

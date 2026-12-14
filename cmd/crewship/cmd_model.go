@@ -6,6 +6,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 	"github.com/crewship-ai/crewship/internal/llm"
 	"github.com/crewship-ai/crewship/internal/modelcatalog"
 	"github.com/spf13/cobra"
@@ -143,15 +144,15 @@ func resolveModelList(provider, source string) (*modelListResult, error) {
 		if err != nil {
 			return nil, err
 		}
-		res.Models = attachCatalogFacts(modelcatalog.Default(), provider, res.Models)
+		res.Models = attachCatalogFacts(componentcatalog.Prices(), provider, res.Models)
 		return res, nil
 	}
 
-	if err := modelcatalog.DefaultErr(); err != nil {
+	if err := componentcatalog.PricesErr(); err != nil {
 		return nil, cli.WithExitCode(
 			fmt.Errorf("embedded model catalog is unreadable: %w", err), cli.ExitGeneric)
 	}
-	cat := modelcatalog.Default()
+	cat := componentcatalog.Prices()
 	models := cat.Models(catalogIDFor(provider))
 	if models == nil {
 		// "Not in the catalog" and "not a provider" are different failures and
@@ -221,7 +222,7 @@ func knownProviderIDs() []string {
 	for _, id := range out {
 		seen[id] = true
 	}
-	for _, id := range modelcatalog.Default().Providers() {
+	for _, id := range componentcatalog.Prices().Providers() {
 		if !seen[id] {
 			seen[id] = true
 			out = append(out, id)

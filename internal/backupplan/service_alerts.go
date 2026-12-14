@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -550,7 +551,7 @@ func (s *Service) pingHeartbeat(raw string) {
 		defer s.wg.Done()
 		ctx, cancel := context.WithTimeout(context.Background(), 30*time.Second)
 		defer cancel()
-		err := s.ping(ctx, raw)
+		err := redactHeartbeatError(s.ping(ctx, raw), raw)
 		status := "ok"
 		if err != nil {
 			status = err.Error()
@@ -560,6 +561,46 @@ func (s *Service) pingHeartbeat(raw string) {
 			s.Logger.Warn("backup heartbeat: record", "error", rerr)
 		}
 	}()
+}
+
+// redactHeartbeatError keeps the heartbeat URL out of an error that is
+// logged and stored. A check URL such as https://hc-ping.com/<uuid> carries
+// its secret in the path, and Go's *url.Error prints the whole URL ("Get
+// \"https://…\": dial tcp: …"). The URL is replaced by scheme://host/…, and
+// any remaining copy of the path or query is masked as well.
+func redactHeartbeatError(err error, raw string) error {
+	if err == nil {
+		return nil
+	}
+	shown := "the heartbeat URL"
+	var secrets []string
+	if u, perr := url.Parse(raw); perr == nil && u.Host != "" {
+		shown = u.Scheme + "://" + u.Host + "/…"
+		if len(u.Path) > 1 {
+			secrets = append(secrets, u.Path, u.EscapedPath())
+		}
+		if u.RawQuery != "" {
+			secrets = append(secrets, u.RawQuery)
+		}
+	}
+	msg := err.Error()
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		inner := "request failed"
+		if ue.Err != nil {
+			inner = ue.Err.Error()
+		}
+		msg = fmt.Sprintf("%s %s: %s", ue.Op, shown, inner)
+	}
+	if raw != "" {
+		msg = strings.ReplaceAll(msg, raw, shown)
+	}
+	for _, sec := range secrets {
+		if sec != "" {
+			msg = strings.ReplaceAll(msg, sec, "/…")
+		}
+	}
+	return errors.New(msg)
 }
 
 func (s *Service) ping(ctx context.Context, raw string) error {
@@ -709,6 +750,22 @@ func StoreEnvironmentBlobs(m *backup.Manifest) []string {
 	return backup.BundleEnvironmentBlobs(&shared)
 }
 
+// ErrFetchedBundleNotEncrypted is returned by FetchOffsiteCopy when the copy
+// at the destination is not an age-v1 encrypted bundle. Nothing is published
+// or cataloged.
+var ErrFetchedBundleNotEncrypted = errors.New("off-site copy is not an encrypted Crewship bundle")
+
+func describeEncryption(e backup.Encryption) string {
+	switch {
+	case !e.Enabled:
+		return "disabled"
+	case e.Algorithm == "":
+		return "enabled without an algorithm"
+	default:
+		return fmt.Sprintf("algorithm %q", e.Algorithm)
+	}
+}
+
 // FetchOffsiteCopy is a restore from off-site: it downloads the copy of a
 // bundle at a destination into dir, with the environment layers the copy's
 // refs object names into dir's environment store, and records those layers
@@ -745,6 +802,15 @@ func FetchOffsiteCopy(ctx context.Context, db *sql.DB, open DestinationOpener, d
 	manifest, err := backup.Inspect(ctx, stagedPath)
 	if err != nil {
 		return "", tr, fmt.Errorf("inspect fetched bundle: %w", err)
+	}
+	// The same rule as an uploaded bundle: no supported Crewship writes an
+	// unencrypted bundle, so a copy whose manifest says it is plaintext (or
+	// sealed with an unknown algorithm) was not written by this product.
+	// Accepting it would let anyone who can write the destination swap in a
+	// forged payload, because a passphrase-sealed payload is the only proof
+	// that the key holder wrote it.
+	if !manifest.Encryption.Enabled || manifest.Encryption.Algorithm != backup.EncryptionAlgorithm {
+		return "", tr, fmt.Errorf("%w: %s says encryption %s; every Crewship bundle is sealed with %s, so this copy was changed or not written by Crewship. Restore from another copy", ErrFetchedBundleNotEncrypted, filepath.Base(key), describeEncryption(manifest.Encryption), backup.EncryptionAlgorithm)
 	}
 	info, err := os.Stat(stagedPath)
 	if err != nil {

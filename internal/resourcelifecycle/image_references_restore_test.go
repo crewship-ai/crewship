@@ -63,3 +63,46 @@ func TestRestoredImageReferencesKeepDeletedCrewEnvironmentsOnlyIfPresent(t *test
 		t.Fatal("unreadable configuration outside restore must stay incomplete evidence")
 	}
 }
+
+// A live crew whose environment the restore did not land keeps its images
+// only if present; a landed crew sharing an image keeps it exact.
+func TestRestoredImageReferencesUnlandedLiveCrewIfPresent(t *testing.T) {
+	db, err := sql.Open("sqlite", ":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	if _, err := db.Exec(`CREATE TABLE crews(id TEXT, cached_image TEXT, last_selected_image TEXT, previous_image TEXT, runtime_image TEXT, devcontainer_config TEXT, deleted_at TEXT, services_json TEXT)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`INSERT INTO crews(id,cached_image,last_selected_image) VALUES
+		('forked','sha256:forked','sha256:shared'),
+		('landed','sha256:landed','sha256:shared'),
+		('broken-live','sha256:broken',NULL)`); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec(`UPDATE crews SET devcontainer_config='{not json' WHERE id='broken-live'`); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now().UTC()
+	got, err := RestoredImageReferencesUnlanded(t.Context(), db, now, map[string]bool{"forked": true}, "forked", "landed")
+	if err != nil {
+		t.Fatal(err)
+	}
+	byRef := map[string]ImageReference{}
+	for _, r := range got {
+		byRef[r.Ref] = r
+	}
+	if r := byRef["sha256:forked"]; r.Required || !r.IfPresent {
+		t.Fatalf("unlanded live environment must be kept only if present: %+v", r)
+	}
+	if r := byRef["sha256:landed"]; !r.Required || r.IfPresent {
+		t.Fatalf("landed environment must stay exact: %+v", r)
+	}
+	if r := byRef["sha256:shared"]; r.IfPresent {
+		t.Fatalf("an image a landed crew also names lost its protection: %+v", r)
+	}
+	if _, err := RestoredImageReferencesUnlanded(t.Context(), db, now, map[string]bool{"broken-live": true}, "broken-live"); err == nil {
+		t.Fatal("a live crew's unreadable configuration must still refuse")
+	}
+}

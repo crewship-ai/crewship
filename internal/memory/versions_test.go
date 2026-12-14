@@ -505,3 +505,27 @@ func TestPruneOldVersions_OrphanSweep_PreservesReferenced(t *testing.T) {
 		t.Errorf("orphan blob still on disk")
 	}
 }
+
+// A version-store file whose bytes do not hash to the row's digest must
+// not be served (or restored) as that version. The store is shared across
+// workspaces and its files are trusted by name.
+func TestReadVersion_RejectsHashMismatch(t *testing.T) {
+	db := openVersionsDB(t)
+	rec, err := RecordVersion(context.Background(), db, VersionRecord{
+		WorkspaceID: "ws_test", Path: "AGENT.md", Tier: TierAgent,
+		Content: []byte("the recorded version\n"), BlobRoot: t.TempDir(),
+	})
+	if err != nil {
+		t.Fatalf("record: %v", err)
+	}
+	if err := os.WriteFile(rec.BlobPath, []byte("planted bytes\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	got, err := ReadVersion(context.Background(), db, "ws_test", "AGENT.md", rec.Sha256)
+	if !errors.Is(err, ErrVersionContentMismatch) {
+		t.Fatalf("ReadVersion = %q, %v; want ErrVersionContentMismatch", got, err)
+	}
+	if got != nil {
+		t.Errorf("ReadVersion returned content alongside the mismatch: %q", got)
+	}
+}

@@ -10,7 +10,7 @@ import (
 // this legacy shape into its credential database at first startup (core's
 // 20260805200742_import_legacy_credentials migration). Each run has its own
 // XDG_DATA_HOME; sidecar-routed provider settings override these dummy keys.
-const OpenCodeAuthFileRel = ".local/share/opencode/auth.json"
+const OpenCodeAuthFileRel = creddelivery.OpenCodeAuthFileRel
 
 // opencodeKeySlots is the one table of the variables an OpenCode run carries a
 // real provider key under, with OpenCode's provider id. Every entry is written

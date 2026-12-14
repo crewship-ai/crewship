@@ -23,6 +23,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/componentcatalog"
 	"github.com/crewship-ai/crewship/internal/modelcatalog"
 	"github.com/crewship-ai/crewship/internal/paymaster"
 )
@@ -157,7 +158,7 @@ func explainRate(provider, model string) PriceExplain {
 // both zero is SKIPPED rather than billed at $0 (see catalog_pricing.go). Without
 // that filter this would report a catalog hit on a row the chain never consults.
 func catalogCard(provider, model string) (rateCard, bool) {
-	m, ok := modelcatalog.Default().Lookup(provider, model)
+	m, ok := componentcatalog.Prices().Lookup(provider, model)
 	if !ok {
 		return rateCard{}, false
 	}

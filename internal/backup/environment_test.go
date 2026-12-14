@@ -46,6 +46,9 @@ type fakeEnvOps struct {
 	loadErr   error
 	createErr []error
 	rtErr     error
+	// savePrefix qualifies the name the saved archive carries, as Podman
+	// does with localhost/.
+	savePrefix string
 }
 
 func newFakeEnvOps() *fakeEnvOps {
@@ -93,9 +96,15 @@ func (f *fakeEnvOps) SaveImage(_ context.Context, ref string) (io.ReadCloser, er
 		_ = tw.WriteHeader(&tar.Header{Name: "blobs/sha256/" + hex.EncodeToString(sum[:]), Typeflag: tar.TypeReg, Mode: 0o444, Size: int64(len(b))})
 		_, _ = tw.Write(b)
 	}
-	idx := []byte(`{"schemaVersion":2}`)
+	// The archive names the image it holds, as docker save does: RepoTags
+	// in manifest.json and the containerd name annotations in index.json.
+	_, tag, _ := strings.Cut(ref, ":")
+	idx := []byte(`{"schemaVersion":2,"manifests":[{"annotations":{"io.containerd.image.name":"docker.io/` + ref + `","org.opencontainers.image.ref.name":"` + tag + `"}}]}`)
 	_ = tw.WriteHeader(&tar.Header{Name: "index.json", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(idx))})
 	_, _ = tw.Write(idx)
+	man := []byte(`[{"Config":"blobs/sha256/x","RepoTags":["` + f.savePrefix + ref + `"],"Layers":[]}]`)
+	_ = tw.WriteHeader(&tar.Header{Name: "manifest.json", Typeflag: tar.TypeReg, Mode: 0o644, Size: int64(len(man))})
+	_, _ = tw.Write(man)
 	_ = tw.WriteHeader(&tar.Header{Name: "latest", Typeflag: tar.TypeSymlink, Linkname: "index.json"})
 	_ = tw.Close()
 	return io.NopCloser(&buf), nil
