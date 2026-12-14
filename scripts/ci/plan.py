@@ -49,16 +49,15 @@ def full_matrix(event_name, paths, labels):
     return release_changed(paths) or FULL_CI_LABEL in labels
 
 
-# Inputs that change what the Word and Sheet packages are built from, or how CI
-# builds and judges them (#5315, #5362). `craft` means "rebuild the packages,
-# do not trust the cache". The packages' browser gate itself (craft-packages)
-# runs on every code change: the host, server and install code it drives is
-# spread over the tree, so no path list can safely skip it.
+# Changes to the Craft recipe or its build controls force a rebuild even on
+# an exact cache hit. CI Result only reads the results after both Craft jobs.
+# Changes to its verdict still require the full matrix. Every code change
+# exercises the host, installation and browser checks (#5315, #5362).
 CRAFT_PREFIXES = ('tools/craft-components/',)
 CRAFT_FILES = {
     'scripts/build-craft-components.py', 'scripts/test_build_craft_components.py', 'scripts/build-mooring-runtime.py',
     'mooring/build-tools.json', 'scripts/check-craft-packages.sh', 'scripts/ci/craft-catalog-pins.sh',
-    '.github/workflows/release.yml', 'scripts/ci/plan.py', 'scripts/ci/verdict.py',
+    '.github/workflows/release.yml', 'scripts/ci/plan.py',
 }
 CI_WORKFLOW = '.github/workflows/ci.yml'
 # Only these independent job bodies may change without invalidating Craft.
@@ -178,8 +177,7 @@ def main():
         paths = ['unknown/full-suite']
         result = classify(paths)
         result['release'] = name == 'workflow_dispatch'
-        # The package build costs 16-20 minutes, so a push is planned from its
-        # own diff; every other suite of a push stays complete.
+        # Use the push diff only for Craft cache reuse. Keep every other suite complete.
         result['craft'] = push_craft(name, event)
     labels = [label.get('name') for label in event.get('pull_request', {}).get('labels', [])]
     result['full'] = full_matrix(name, paths, labels)

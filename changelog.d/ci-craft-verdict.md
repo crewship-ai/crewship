@@ -1,0 +1,1 @@
+- **CI can reuse cached Craft packages when only the final verdict changes.** An exact cache hit saves a rebuild while the full test matrix, package checks and browser tests still run.
