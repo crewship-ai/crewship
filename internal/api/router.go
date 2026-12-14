@@ -1013,8 +1013,8 @@ func NewRouter(db *sql.DB, jwtSecret string, logger *slog.Logger, opts ...Router
 	// auth/general/cred-test route, while internal sidecar IPC — which
 	// routes straight to r.mux in routeWithRateLimiting and may carry
 	// larger trusted payloads — is left to its own per-handler caps.
-	capped := BodyCap(maxAPIBodyBytes)(r.mux)
-	r.cappedMux = withUploadLimit(r.ratelimitStore, capped)
+	capped := withUploadLimit(r.ratelimitStore, BodyCap(maxAPIBodyBytes)(r.mux))
+	r.cappedMux = capped
 
 	// Warm the signin timing-equalizer hash (lockout.go) off the
 	// request path. Its generation moved out of package init (#967:

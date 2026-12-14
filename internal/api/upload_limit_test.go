@@ -94,3 +94,25 @@ func TestUploadLimitLive(t *testing.T) {
 	}
 	send(agent, 2*mib, true, "32", 204)
 }
+
+// Exercise the rate-limited path used by the browser through the real router.
+func TestUploadLimitLiveRouter(t *testing.T) {
+	db := setupTestDB(t)
+	user := seedTestUser(t, db)
+	store := ratelimitcfg.New(db)
+	r, err := NewRouter(db, "this-is-a-32-char-test-secret-pad", newTestLogger(), WithRateLimitStore(store))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Shutdown()
+	if err := store.Set(t.Context(), ratelimitcfg.KeyUploadFileMiB, 2, user); err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest(http.MethodPut, "/api/v1/crews/test/files/save", nil)
+	req.ContentLength = 2<<20 + 1
+	w := httptest.NewRecorder()
+	r.ServeHTTP(w, req)
+	if got := w.Header().Get("X-Crewship-Upload-Limit-MiB"); got != "2" || w.Code != http.StatusRequestEntityTooLarge {
+		t.Fatalf("browser upload limit %q, status %d", got, w.Code)
+	}
+}
