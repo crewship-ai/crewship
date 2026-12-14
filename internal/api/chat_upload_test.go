@@ -92,6 +92,11 @@ func TestChatUploadRouterLimits(t *testing.T) {
 			for _, unknown := range []bool{false, true} {
 				t.Run(fmt.Sprintf("%s/%s/unknown=%t", tc.name, route, unknown), func(t *testing.T) {
 					var body bytes.Buffer
+					size := 1024
+					for _, n := range tc.sizes {
+						size += n
+					}
+					body.Grow(size)
 					mw := multipart.NewWriter(&body)
 					key := fmt.Sprintf("upload-%s-%t-%t", tc.name, unknown, route == "start")
 					if err := mw.WriteField("client_request_id", key); err != nil {
@@ -114,7 +119,7 @@ func TestChatUploadRouterLimits(t *testing.T) {
 					if err := mw.Close(); err != nil {
 						t.Fatal(err)
 					}
-					req := httptest.NewRequest("POST", base+route+"?workspace_id="+ws, &body)
+					req := httptest.NewRequest(http.MethodPost, base+route+"?workspace_id="+ws, &body)
 					if unknown {
 						req.ContentLength = -1
 					}
@@ -141,7 +146,7 @@ func TestChatUploadRouterLimits(t *testing.T) {
 							t.Fatal("wrong uploaded digest")
 						}
 						if route != "start" && tc.name == "thirtyMiB" {
-							get := httptest.NewRequest("GET", "/api/v1/crews/crew-ipc/shared-files/"+id+"?workspace_id="+ws, nil)
+							get := httptest.NewRequest(http.MethodGet, "/api/v1/crews/crew-ipc/shared-files/"+id+"?workspace_id="+ws, nil)
 							get.Header.Set("Authorization", "Bearer "+token)
 							out := httptest.NewRecorder()
 							router.ServeHTTP(out, get)
