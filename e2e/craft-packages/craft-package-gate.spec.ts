@@ -11,6 +11,7 @@ import { readFile } from "node:fs/promises"
 import { fileURLToPath } from "node:url"
 import { expect, test, type Browser, type Page, type Response } from "@playwright/test"
 import { strToU8, unzipSync, zipSync } from "fflate"
+import { sampleResponses } from "./sample-responses"
 import { emptyGridCraftNativeDocument } from "../../lib/mooring/gridcraft-empty"
 import { emptyGridCraftWorkbook } from "../../lib/mooring/gridcraft-empty-workbook"
 import workbookParts from "../../lib/mooring/gridcraft-empty-workbook-parts.json" with { type: "json" }
@@ -545,10 +546,6 @@ test("Artifacts creates and opens installed CAD and FigCraft samples in the work
 
     const menu = page.getByRole("dialog", { name: "New artifact menu", exact: true })
     const dialog = page.getByRole("dialog", { name: /New artifact$/ })
-    const waitForPost = (path: RegExp) => page.waitForResponse(response => {
-      const url = new URL(response.url())
-      return response.request().method() === "POST" && workspaceURL(url) && path.test(url.pathname)
-    }, { timeout: CONNECT_MS })
     const createdIds = new Set<string>()
     for (const [label, kind, app, format, sample] of [
       ["CAD", "cad", "cadcraft", "dxf", "apartment.dxf"],
@@ -575,24 +572,21 @@ test("Artifacts creates and opens installed CAD and FigCraft samples in the work
       const name = `Gate ${label} ${randomUUID()}`
       await dialog.getByRole("textbox", { name: "Name", exact: true }).fill(name)
       const bytes = await readFile(new URL("../../public/craft-samples/" + sample, import.meta.url))
-      // Arm all three listeners before clicking: initialize can start as soon as the page POST returns.
-      const [source, created, initialized] = await Promise.all([
-        page.waitForResponse(r => r.url() === new URL("/craft-samples/" + sample, ORIGIN).href && r.request().method() === "GET", { timeout: CONNECT_MS }),
-        waitForPost(/^\/api\/v1\/pages$/),
-        waitForPost(/^\/api\/v1\/pages\/[^/]+\/craft\/initialize$/),
-        dialog.getByRole("button", { name: "Create and edit", exact: true }).click(),
-      ])
-      expect(source.status()).toBe(200)
-      expect(N.sha256(await source.body())).toBe(N.sha256(bytes))
-      expect(created.status()).toBe(201)
-      const artifact = await created.json()
+      const [source, created, initialized] = await sampleResponses(
+        page, new URL("/craft-samples/" + sample, ORIGIN), WORKSPACE, CONNECT_MS,
+        signal => dialog.getByRole("button", { name: "Create and edit", exact: true }).click({ signal }),
+      )
+      expect(source.status).toBe(200)
+      expect(N.sha256(source.body)).toBe(N.sha256(bytes))
+      expect(created.status).toBe(201)
+      const artifact = created.json()
       expect(artifact).toMatchObject({ name, id: expect.stringMatching(/^\S+$/) })
       const pageId: string = artifact.id
       expect(createdIds.has(pageId), "each sample creates a separate page").toBe(false)
       createdIds.add(pageId)
-      expect(decodeURIComponent(new URL(initialized.url()).pathname)).toBe(`/api/v1/pages/@${pageId}/craft/initialize`)
-      expect(initialized.status()).toBe(201)
-      const { page_id, application_id, version } = await initialized.json()
+      expect(decodeURIComponent(new URL(initialized.url).pathname)).toBe(`/api/v1/pages/@${pageId}/craft/initialize`)
+      expect(initialized.status).toBe(201)
+      const { page_id, application_id, version } = initialized.json()
       expect({ page_id, application_id, version }).toEqual({ page_id: pageId, application_id: app, version: "1" })
 
       await expect(dialog).toBeHidden({ timeout: CONNECT_MS })
