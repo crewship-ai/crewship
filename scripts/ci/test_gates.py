@@ -122,6 +122,9 @@ class NativeCoverageTests(unittest.TestCase):
             last = directory / 'native-coverage-macos-arm64-2-reviewed/platform-shard.json'
             for change in (
                 dict(index=1), dict(completed=[]), dict(inventory=inventory[:-1]), dict(source_sha="other"),
+                dict(completed={p: False for p in receipts[5]['selected']}),
+                dict(selected={p: True for p in receipts[5]['selected']}),
+                dict(selected=[False]), dict(completed=[1]), dict(cli_build=0),
                 dict(selected=receipts[4]['selected'], completed=receipts[4]['selected']),
                 dict(cli_build=True), dict(run_id="456"), dict(platform='linux-arm64'),
                 dict(attempt=0), dict(attempt=3), dict(count=True), dict(api=None),
@@ -134,6 +137,21 @@ class NativeCoverageTests(unittest.TestCase):
             last.unlink()
             with self.assertRaises(ValueError):
                 require_native_coverage(directory, "reviewed", "123")
+
+    @patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2')
+    def test_native_packages_require_real_names_even_when_receipts_agree(self):
+        for invalid in ('', ' ', 'github.com/crewship-ai/crewship/', False, 1):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                receipts = native_receipts(directory)
+                original = receipts[0]['inventory'][-1]
+                for row in receipts[:3]:
+                    for field in ('inventory', 'selected', 'completed'):
+                        row[field] = [invalid if p == original else p for p in row[field]]
+                    folder = directory / f"native-coverage-linux-arm64-{row['index']}-reviewed"
+                    (folder / 'platform-shard.json').write_text(json.dumps(row))
+                with self.assertRaises(ValueError):
+                    require_native_coverage(directory, 'reviewed', '123')
 
     @patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2')
     def test_native_api_requires_the_two_assigned_halves_and_matching_owners(self):
@@ -160,7 +178,8 @@ class NativeCoverageTests(unittest.TestCase):
             paths[3].write_text(json.dumps(receipts[3]))
             paths[5].write_text(json.dumps(receipts[5]))
             for i, change in [(0, {'api': first}), (4, {'api': first}), (3, {'cli_build': False}),
-                              (1, {'attempt': 3}), (5, {'index': 0})]:
+                              (1, {'attempt': 3}), (5, {'index': 0}),
+                              (0, {'index': False}), (1, {'attempt': True}), (3, {'cli_build': 1})]:
                 paths[i].write_text(json.dumps({**receipts[i], **change}))
                 with self.subTest(worker=i, change=list(change)), self.assertRaises(ValueError):
                     require_native_coverage(directory, 'reviewed', '123')

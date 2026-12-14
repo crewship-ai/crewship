@@ -49,13 +49,21 @@ def require_native_coverage(directory, expected_sha, run_id):
              for platform in platforms for index in range(3)}
     if set(directory.rglob("platform-shard.json")) != set(paths.values()):
         raise ValueError("need one receipt from each native worker")
-    cli = "github.com/crewship-ai/crewship/cmd/crewship"
-    api = "github.com/crewship-ai/crewship/internal/api"
+    prefix = "github.com/crewship-ai/crewship/"
+    cli, api = prefix + "cmd/crewship", prefix + "internal/api"
+
+    def valid_packages(values):
+        # Sorting a JSON object would silently treat its keys as passed packages.
+        return isinstance(values, list) and bool(values) and all(
+            isinstance(p, str) and p.startswith(prefix) and len(p) > len(prefix)
+            and not any(c.isspace() for c in p) for p in values
+        )
+
     parts = []
     for platform in platforms:
         shards = [json.loads(paths[platform, i].read_text()) for i in range(3)]
         inventory = shards[0]["inventory"]
-        if (not isinstance(inventory, list) or len(inventory) < 90 or len(set(inventory)) != len(inventory)
+        if (not valid_packages(inventory) or len(inventory) < 90 or len(set(inventory)) != len(inventory)
                 or cli not in inventory or api not in inventory):
             raise ValueError(f"{platform}: invalid Go inventory")
         seen = []
@@ -66,8 +74,8 @@ def require_native_coverage(directory, expected_sha, run_id):
                     or not 1 <= shard["attempt"] <= int(os.environ["GITHUB_RUN_ATTEMPT"])):
                 raise ValueError(f"{platform}: wrong native worker or workflow identity")
             selected = shard["selected"]
-            if (shard["inventory"] != inventory or not isinstance(selected, list) or not selected
-                    or sorted(shard["completed"]) != sorted(selected)):
+            if (shard["inventory"] != inventory or not valid_packages(selected)
+                    or not valid_packages(shard["completed"]) or sorted(shard["completed"]) != sorted(selected)):
                 raise ValueError(f"{platform}: inconsistent inventory or completion evidence")
             if shard["cli_build"] is not (cli in selected):
                 raise ValueError(f"{platform}: unexpected CLI build receipt")
