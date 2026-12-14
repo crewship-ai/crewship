@@ -170,7 +170,7 @@ func (h *ProxyHandler) crewSharedFileBytes(ctx context.Context, crewID, workspac
 		if h.storagePath == "" {
 			return nil, http.StatusServiceUnavailable, errors.New("attachment storage is not configured")
 		}
-		data, err := readAttachmentBlob(h.storagePath, workspaceID, f.digest)
+		data, err := readAttachmentBlobUpTo(h.storagePath, workspaceID, f.digest, limit)
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil, http.StatusNotFound, err
 		}
@@ -214,7 +214,7 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 	filename, contentType, digest := f.filename, f.contentType, f.digest
 	// An output-tree file sits in the agent's folder, which the agent can
 	// write: serve it only while it is still what its uploader shared. Chat
-	// attachments are at most 25 MB, so it is checked whole before anything
+	// attachments are at most 32 MiB, so it is checked whole before anything
 	// is sent.
 	data, status, err := h.crewSharedFileBytes(r.Context(), crewID, workspaceID, f, crewSharedDocumentMaxBytes)
 	if err != nil {

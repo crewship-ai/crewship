@@ -402,6 +402,10 @@ func storeAttachmentBlob(root, workspaceID string, data []byte) (sha, key string
 // Reading it into memory is a decision this function makes now, not one the
 // uploader made then.
 func readAttachmentBlob(root, workspaceID, sha string) ([]byte, error) {
+	return readAttachmentBlobUpTo(root, workspaceID, sha, maxAttachmentBytes)
+}
+
+func readAttachmentBlobUpTo(root, workspaceID, sha string, limit int64) ([]byte, error) {
 	abs, err := attachmentBlobPath(root, workspaceID, sha)
 	if err != nil {
 		return nil, err
@@ -411,7 +415,7 @@ func readAttachmentBlob(root, workspaceID, sha string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, maxAttachmentBytes+1))
+	return io.ReadAll(io.LimitReader(f, limit+1))
 }
 
 // ── Refcounted deletion ────────────────────────────────────────────────────
