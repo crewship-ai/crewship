@@ -591,25 +591,86 @@ class WorkflowContracts(unittest.TestCase):
         step = self.step(image, 'Validate target platform and select build cache')
         self.assertIn('id: platform', step)
         script = textwrap.dedent(step.split('run: |\n', 1)[1])
+        script = 'date() { [[ "$*" == "-u +%F" ]] && echo "$DAY"; }\n' + script
         producers = {('refs/heads/main', 'push', 'linux/amd64'),
                      ('refs/heads/main', 'workflow_dispatch', 'linux/arm64')}
         for ref in ('refs/heads/main', 'refs/heads/topic', 'refs/tags/main'):
-            for event in ('push', 'pull_request', 'merge_group', 'workflow_dispatch'):
+            for event in ('push', 'pull_request', 'pull_request_target', 'merge_group', 'workflow_dispatch'):
                 for platform, scope in [('linux/amd64', 'pr-image-build'), ('linux/arm64', 'pr-image-build-arm64')]:
                     with self.subTest(ref=ref, event=event, platform=platform), tempfile.TemporaryDirectory() as tmp:
-                        output = Path(tmp) / 'outputs'
-                        env = dict(os.environ, GITHUB_REF=ref, GITHUB_EVENT_NAME=event, PLATFORM=platform,
-                                   GITHUB_OUTPUT=str(output))
-                        subprocess.run(['bash', '-e', '-c', script], env=env, check=True)
-                        cache_to = f'type=gha,mode=max,scope={scope}' if (ref, event, platform) in producers else ''
-                        self.assertEqual(output.read_text().splitlines(), [f'scope={scope}', f'cache_to={cache_to}'])
+                        for day in ('2026-12-31', '2027-01-01'):
+                            output = Path(tmp) / day
+                            env = dict(os.environ, GITHUB_REF=ref, GITHUB_EVENT_NAME=event, PLATFORM=platform,
+                                       GITHUB_OUTPUT=str(output), DAY=day)
+                            subprocess.run(['bash', '-e', '-c', script], env=env, check=True)
+                            expected = [f'scope={scope}']
+                            if (ref, event, platform) in producers:
+                                expected.append(f'marker=buildkit-export-v1-{scope}-{day}')
+                            self.assertEqual(output.read_text().splitlines(), expected)
+
+    def test_buildkit_marker_tracks_only_dependency_inputs_and_successful_exports(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        lookup = self.step(image, 'Check BuildKit export marker')
+        save = self.step(image, 'Save BuildKit export marker')
+        self.assertIn("if: steps.platform.outputs.marker != ''\n", lookup)
+        self.assertIn('id: marker\n', lookup)
+        self.assertIn('uses: actions/cache/restore@', lookup)
+        self.assertIn('lookup-only: true\n', lookup)
+        self.assertNotIn('restore-keys:', lookup)
+        inputs = ('Dockerfile', '.dockerignore', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml',
+                  'patches/**', '.npmrc', 'prisma.config.ts', 'prisma/**', 'scripts/gen-frontend-licenses.mjs',
+                  'go.mod', 'go.sum')
+        key = "${{ steps.platform.outputs.marker }}-${{ hashFiles(" + ', '.join(map(repr, inputs)) + ") }}"
+        self.assertEqual(re.findall(r'^          key: (.+)$', lookup, re.M), [key])
+        self.assertIn('uses: actions/cache/save@', save)
+        self.assertIn("if: success() && steps.metadata.outputs.cache_to != '' && steps.build.outcome == 'success'\n", save)
+        self.assertIn('key: ${{ steps.marker.outputs.cache-primary-key }}\n', save)
+        for check in ('Build image (no push)', 'Scan the built image', 'Probe `crewship version`',
+                      'Verify image boot and embedded UI'):
+            self.assertGreater(image.index('Save BuildKit'), image.index(check))
+        self.assertEqual(image.count('continue-on-error:'), 2)
+        for step in (lookup, save):
+            self.assertIn('continue-on-error: true\n', step)
+            self.assertEqual(re.findall(r'^          path: (.+)$', step, re.M), ['${{ runner.temp }}/buildkit-export'])
+
+    def test_buildkit_exports_only_on_a_successful_marker_miss(self):
+        image = self.job(self.text('pr-image-build.yml'), 'build')
+        metadata = self.step(image, 'Resolve commit timestamp and cache export')
+        self.assertIn('SCOPE: ${{ steps.platform.outputs.scope }}', metadata)
+        self.assertIn('LOOKUP: ${{ steps.marker.outcome }}', metadata)
+        self.assertIn('MARKER_KEY: ${{ steps.marker.outputs.cache-primary-key }}', metadata)
+        self.assertIn('HIT: ${{ steps.marker.outputs.cache-hit }}', metadata)
+        script = textwrap.dedent(metadata.split('run: |\n', 1)[1])
+        script = 'git() { [[ "$*" == "log -1 --format=%cI HEAD" ]] && echo "$COMMIT_DATE"; }\n' + script
+
+        def select(scope, lookup, key, hit, minute):
+            with tempfile.TemporaryDirectory() as tmp:
+                output = Path(tmp) / 'outputs'
+                env = dict(os.environ, RUNNER_TEMP=tmp, GITHUB_OUTPUT=str(output), LOOKUP=lookup,
+                           MARKER_KEY=key, HIT=hit, SCOPE=scope, COMMIT_DATE=f'2026-12-14T03:{minute:02}:00Z')
+                subprocess.run(['bash', '-e', '-c', script], cwd=tmp, env=env, check=True)
+                lines = output.read_text().splitlines()
+                self.assertEqual(lines[0], 'date=' + env['COMMIT_DATE'])
+                self.assertEqual((Path(tmp) / 'buildkit-export').is_file(), bool(lines[1:]))
+                return lines[1:]
+
+        for scope in ('pr-image-build', 'pr-image-build-arm64'):
+            export = [f'cache_to=type=gha,mode=max,scope={scope}']
+            # Two commits can miss before either finishes. Only later hits suppress the export.
+            self.assertEqual(select(scope, 'success', 'key', '', 0), export)
+            self.assertEqual(select(scope, 'success', 'key', '', 1), export)
+            self.assertEqual(select(scope, 'success', 'key', 'true', 15), [])
+            self.assertEqual(select(scope, 'success', 'new-key', 'false', 16), export)
+            self.assertEqual(select(scope, 'skipped', '', '', 17), [])
+            self.assertEqual(select(scope, 'failure', 'key', '', 18), [])
+            self.assertEqual(select(scope, 'success', '', 'false', 19), [])
 
     def test_buildkit_reads_both_architecture_caches_and_keeps_image_checks(self):
         image = self.job(self.text('pr-image-build.yml'), 'build')
         build = self.step(image, 'Build image (no push)')
         self.assertIn('cache-from: type=gha,scope=${{ steps.platform.outputs.scope }}', build)
         self.assertEqual(image.count('cache-to:'), 1)
-        self.assertIn('cache-to: ${{ steps.platform.outputs.cache_to }}\n', build)
+        self.assertIn('cache-to: ${{ steps.metadata.outputs.cache_to }}\n', build)
         for required in ('pull: true', 'no-cache-filters: runtime', 'load: true'):
             self.assertIn(required, build)
         scan = self.step(image, 'Scan the built image')
@@ -617,8 +678,10 @@ class WorkflowContracts(unittest.TestCase):
             self.assertIn(required, scan)
         smoke = self.step(image, 'Verify image boot and embedded UI')
         self.assertIn('scripts/ci/smoke-image.sh', smoke)
-        for step in (build, scan, smoke):
+        version = self.step(image, 'Probe `crewship version` inside the built image')
+        for step in (build, scan, version, smoke):
             self.assertNotIn('if:', step)
+            self.assertNotIn('continue-on-error:', step)
 
     def test_image_build_is_native_and_cross_compiles(self):
         dockerfile = (ROOT / 'Dockerfile').read_text()
