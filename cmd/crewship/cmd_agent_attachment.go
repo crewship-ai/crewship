@@ -246,6 +246,9 @@ func saveAttachmentFile(target string, body io.Reader, size int64, wantSHA strin
 	// file lives on under target's name, after a forced rename it is gone.
 	defer func() { _ = os.Remove(tmp.Name()) }()
 	n, sum, err := copyAttachmentChecked(tmp, body, size)
+	if err == nil {
+		err = tmp.Sync()
+	}
 	if cerr := tmp.Close(); err == nil && cerr != nil {
 		err = cerr
 	}

@@ -903,7 +903,7 @@ set -o pipefail; crewship agent attachment save att_123 - | sha256sum
 | `--force` | bool | `false` | Replace an existing regular file at the path. |
 
 Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}/content`,
-which streams from `GET /api/v1/internal/agent-attachments/{id}/content`.
+which streams the file from the server's internal attachment store.
 
 ---
 
