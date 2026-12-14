@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -169,5 +170,82 @@ func TestAcceptance_AgentAttachmentSave(t *testing.T) {
 	}
 	if out, err := save("att-1", filepath.Join(dir, "no-such-dir", "x.xlsx")); err == nil || !strings.Contains(out, "does not exist") {
 		t.Fatalf("missing directory: %v %s", err, out)
+	}
+}
+
+// Two saves racing to the same new path: both pass the early check while
+// their bytes stream, and exactly one may publish. The loser fails and the
+// winner's file is left whole — a replacing rename would silently lose it.
+func TestAcceptance_AgentAttachmentSave_ConcurrentSavesNeverReplace(t *testing.T) {
+	t.Setenv("CREWSHIP_AGENT_TOKEN", "verified-run-token")
+	bodies := map[string][]byte{
+		"/attachment/att-a/content": bytes.Repeat([]byte("A"), 300000),
+		"/attachment/att-b/content": bytes.Repeat([]byte("B"), 300000),
+	}
+	release := make(chan struct{})
+	var arrived sync.WaitGroup
+	arrived.Add(2)
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		body, ok := bodies[r.URL.Path]
+		if !ok {
+			w.WriteHeader(http.StatusNotFound)
+			return
+		}
+		sum := sha256.Sum256(body)
+		w.Header().Set("X-Crewship-Attachment-Size", strconv.Itoa(len(body)))
+		w.Header().Set("X-Crewship-Attachment-Sha256", hex.EncodeToString(sum[:]))
+		arrived.Done()
+		<-release // both commands are past their early check before either gets bytes
+		_, _ = w.Write(body)
+	}))
+	defer host.Close()
+	go func() { arrived.Wait(); close(release) }()
+
+	target := filepath.Join(t.TempDir(), "book.xlsx")
+	type result struct {
+		out string
+		err error
+	}
+	results := make(chan result, 2)
+	for _, id := range []string{"att-a", "att-b"} {
+		go func(id string) {
+			out, err := runChatListCLI(t, host.URL, "agent", "attachment", "save", id, target, "--sidecar", host.URL)
+			results <- result{out, err}
+		}(id)
+	}
+	ok := 0
+	for range 2 {
+		r := <-results
+		if r.err == nil {
+			ok++
+		} else if !strings.Contains(r.out, "already exists") {
+			t.Errorf("loser failed for another reason: %s", r.out)
+		}
+	}
+	if ok != 1 {
+		t.Fatalf("%d saves succeeded, want exactly 1", ok)
+	}
+	got, err := os.ReadFile(target)
+	if err != nil || len(got) != 300000 || (got[0] != 'A' && got[0] != 'B') || !bytes.Equal(got, bytes.Repeat(got[:1], 300000)) {
+		t.Fatalf("target is not one whole attachment: %d bytes, err %v", len(got), err)
+	}
+	if leftovers, _ := filepath.Glob(filepath.Join(filepath.Dir(target), ".crewship-attachment-*")); len(leftovers) != 0 {
+		t.Errorf("temporary files left behind: %v", leftovers)
+	}
+}
+
+// --json is the explicit escape hatch: the server's answer unchanged, with
+// truncated=true for a cut binary, and exit 0. A caller of --json reads the
+// flag; the default output is what refuses.
+func TestAcceptance_AgentAttachmentRead_JSONKeepsTruncatedContract(t *testing.T) {
+	t.Setenv("CREWSHIP_AGENT_TOKEN", "verified-run-token")
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"id":"att-big","encoding":"base64","content":"UEsDBA==","size_bytes":2735965,"truncated":true}`))
+	}))
+	defer host.Close()
+	out, err := runChatListCLI(t, host.URL, "agent", "attachment", "read", "att-big", "--json", "--sidecar", host.URL)
+	if err != nil || !strings.Contains(out, `"truncated": true`) || !strings.Contains(out, "UEsDBA==") {
+		t.Fatalf("--json: %v %s", err, out)
 	}
 }

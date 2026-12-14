@@ -864,7 +864,7 @@ crewship agent attachment read att_123 --json
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
-| `--json` | bool | `false` | Print the whole response (metadata and content) as JSON. |
+| `--json` | bool | `false` | Print the server's response unchanged as JSON. A binary file over the budget then arrives as a base64 prefix with `"truncated": true`, and the command exits 0: check the flag. |
 
 Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}`.
 
@@ -882,12 +882,17 @@ symbolic link never is.
 
 Save into `~/` (the run's own directory, deleted when the run ends) unless
 the task needs the file elsewhere: the working directory is readable by the
-whole crew. `-` as the path writes the bytes to stdout; the command still
-fails if the stream does not match.
+whole crew. `-` as the path writes the bytes to stdout. The command still
+fails if the stream does not match, but the bytes have already left, so run
+the pipeline with `set -o pipefail` and discard its output on failure.
+
+Without `--force` the file is published with a hard link, which never
+replaces a file that appeared at the path meanwhile; a filesystem without
+hard links makes the command fail rather than replace anything.
 
 ```bash
 crewship agent attachment save att_123 ~/book.xlsx
-crewship agent attachment save att_123 - | sha256sum
+set -o pipefail; crewship agent attachment save att_123 - | sha256sum
 ```
 
 | Flag | Type | Default | Description |

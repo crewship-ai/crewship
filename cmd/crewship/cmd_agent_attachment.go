@@ -44,7 +44,7 @@ printed. To get a workbook, document, PDF or any other file whole, use
 		Args: cobra.ExactArgs(1),
 	}
 	cmd.Flags().String("sidecar", "http://127.0.0.1:9119", "Local sidecar HTTP origin (loopback only)")
-	cmd.Flags().Bool("json", false, "Print the whole response (metadata and content) as JSON")
+	cmd.Flags().Bool("json", false, "Print the server's response unchanged as JSON; a binary file over the budget then arrives as a base64 prefix with \"truncated\": true, and the command still exits 0")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		endpoint, _ := cmd.Flags().GetString("sidecar")
 		if err := validateAgentSidecarOrigin(endpoint); err != nil {
@@ -121,8 +121,9 @@ to <path>. On any mismatch nothing is kept and the command fails. An existing
 
 Prefer a path under ~/ (this run's own directory, deleted when the run ends):
 a copy in the working directory is readable by the whole crew. Use "-" as
-<path> to write the bytes to stdout instead; the command still fails when the
-stream does not match.`,
+<path> to write the bytes to stdout instead. The command still fails when the
+stream does not match, but the bytes have already gone down the pipe, so run
+such a pipeline with "set -o pipefail" and discard its output on failure.`,
 		Args: cobra.ExactArgs(2),
 	}
 	cmd.Flags().String("sidecar", "http://127.0.0.1:9119", "Local sidecar HTTP origin (loopback only)")
@@ -238,12 +239,9 @@ func saveAttachmentFile(target string, body io.Reader, size int64, wantSHA strin
 	if err != nil {
 		return err
 	}
-	keep := false
-	defer func() {
-		if !keep {
-			_ = os.Remove(tmp.Name())
-		}
-	}()
+	// The temporary name is always removed: after a no-replace publish the
+	// file lives on under target's name, after a forced rename it is gone.
+	defer func() { _ = os.Remove(tmp.Name()) }()
 	n, sum, err := copyAttachmentChecked(tmp, body, size)
 	if cerr := tmp.Close(); err == nil && cerr != nil {
 		err = cerr
@@ -254,15 +252,33 @@ func saveAttachmentFile(target string, body io.Reader, size int64, wantSHA strin
 	if err := checkAttachmentStream(n, sum, size, wantSHA); err != nil {
 		return fmt.Errorf("%w; nothing was saved", err)
 	}
-	// Re-check right before the rename: the target may have appeared, or
-	// become a link, while the bytes were streaming.
-	if err := checkAttachmentSaveTarget(target, force); err != nil {
-		return err
+	return publishAttachmentFile(tmp.Name(), target, force)
+}
+
+// publishAttachmentFile moves the checked temporary file to target.
+//
+// Without --force it must never replace anything, including a file another
+// process created at target while the bytes were streaming: a check followed
+// by a rename has a window in which that file would be lost. A hard link is
+// the no-replace primitive — it fails with "exists" atomically — and the
+// temporary name is removed afterwards. A filesystem without hard links
+// fails here rather than falling back to a replacing rename.
+//
+// With --force the rename replaces whatever name is at target (a rename
+// never writes through a symbolic link; it replaces the link itself).
+func publishAttachmentFile(tmp, target string, force bool) error {
+	if force {
+		if info, err := os.Lstat(target); err == nil && info.IsDir() {
+			return fmt.Errorf("%s is a directory; give a file path; nothing was saved", target)
+		}
+		return os.Rename(tmp, target)
 	}
-	if err := os.Rename(tmp.Name(), target); err != nil {
-		return err
+	if err := os.Link(tmp, target); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists; use --force to replace it; nothing was saved", target)
+		}
+		return fmt.Errorf("could not place the file at %s without replacing anything (%v); nothing was saved", target, err)
 	}
-	keep = true
 	return nil
 }
 
