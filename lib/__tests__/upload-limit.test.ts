@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { observeUploadLimit, uploadLimitBytes } from "../upload-limit"
-import { refusalMessage, validateAttachmentBatch } from "../chat-attachment-queue"
+import { refusalMessage, uploadFailureLabel, validateAttachmentBatch } from "../chat-attachment-queue"
 import { tooLargeFileError } from "../crew-files/errors"
 
 describe("instance upload limit", () => {
@@ -13,7 +13,8 @@ describe("instance upload limit", () => {
       expect(uploadLimitBytes()).toBe(5 * mib)
       const file = { name: "test.xlsx", size: 6 * mib } as File
       expect(validateAttachmentBatch(0, [file]).rejected).toHaveLength(1)
-      expect(refusalMessage(file.name, "too_large")).toContain("5 MB")
+      expect(refusalMessage(file.name, "too_large")).toContain("5 MiB")
+      expect(uploadFailureLabel("too_large")).toContain("5 MiB")
       expect(tooLargeFileError(file.name, file.size).message).toContain("5 MiB")
       observe("32")
       expect(validateAttachmentBatch(0, [file]).accepted).toEqual([file])
