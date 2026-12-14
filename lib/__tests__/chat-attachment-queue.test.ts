@@ -12,6 +12,13 @@ const file = (name: string, size: number) => new File([new Uint8Array(size)], na
 const limits: AttachmentLimits = { maxCount: 3, maxBytes: 100 }
 
 describe("provisional limits", () => {
+  it("accepts a 30 MiB workbook and the exact boundary", () => {
+    const mib = 1024 * 1024
+    const files = [30 * mib, 32 * mib, 32 * mib + 1].map(size => ({ name: "book.xlsx", size }) as File)
+    const result = validateAttachmentBatch(0, files)
+    expect(result.accepted).toEqual(files.slice(0, 2))
+    expect(result.rejected).toEqual([{ file: files[2], reason: "too_large" }])
+  })
   it("are the single source for the refusal text", () => {
     const m = refusalMessage("x", "too_many")
     expect(m).toContain(String(PROVISIONAL_ATTACHMENT_LIMITS.maxCount))

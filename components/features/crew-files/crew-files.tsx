@@ -683,7 +683,7 @@ export function CrewFiles(props: CrewFilesProps) {
   const detail = selectedItem && !selectedItem.is_dir && (!narrow || !props.onPreviewFile) && <aside aria-label={selectedItem.name} data-testid="crew-files-detail"
     className={cn("flex min-h-0 flex-col", narrow ? "absolute inset-0 z-10 bg-background" : "w-1/2 min-w-[22rem] max-w-[60rem] shrink-0 border-l")}
     onKeyDown={e => { if (e.key === "Escape") { e.stopPropagation(); closeDetail() } }}>
-    <FilePane item={selectedItem} props={props} place={placeOf(places, selectedItem.path) ?? place} lastChange={lastChange(selectedItem)} onClose={closeDetail} say={say} fail={fail}
+    <FilePane item={selectedItem} props={props} place={placeOf(places, selectedItem.path) ?? place} lastChange={lastChange(selectedItem)} onClose={closeDetail} fail={fail}
       onShare={() => setDialog({ kind: "share", item: selectedItem })} onSaved={refresh}
       onMore={opener => { const r = opener.getBoundingClientRect(); setMenu({ item: selectedItem, x: r.left, y: r.bottom, opener }) }} />
   </aside>
@@ -879,13 +879,12 @@ export function ContextMenu({ menu, place, props, close, actions }: {
  * for text the person may change) under one line that says where it is, who
  * sees it and who changed it last. Everything else is in the row's menu.
  */
-function FilePane({ item, props, place, lastChange, onClose, say, fail, onShare, onMore, onSaved }: {
+function FilePane({ item, props, place, lastChange, onClose, fail, onShare, onMore, onSaved }: {
   item: CrewFileItem
   props: CrewFilesProps
   place: Place
   lastChange: string | null
   onClose: () => void
-  say: (text: string) => void
   fail: (error: unknown, prefix?: string) => void
   onShare: () => void
   onMore: (opener: HTMLElement) => void
@@ -916,7 +915,7 @@ function FilePane({ item, props, place, lastChange, onClose, say, fail, onShare,
     actions={<>
       {WORKBOOK.test(item.name) && <button type="button" onClick={() => void openInGridCraft()} disabled={opening} className={button}>
         {opening ? <Spinner className="size-3" /> : <Folder className="size-3" aria-hidden />}Open in GridCraft</button>}
-      {props.onAddToChat && <button type="button" onClick={() => { props.onAddToChat?.({ path: content, name: item.name, size: item.size, crewId }); say(`${item.name} is added to your message.`) }}
+      {props.onAddToChat && <button type="button" onClick={() => { props.onAddToChat?.({ path: content, name: item.name, size: item.size, crewId }) }}
         className={button}>+ Add to chat</button>}
       {has(item, "share") && <button type="button" onClick={onShare} className={button}><Share2 className="size-3" aria-hidden />Share</button>}
       <button type="button" aria-label={`More actions for ${item.name}`} aria-haspopup="menu" onClick={e => onMore(e.currentTarget)}

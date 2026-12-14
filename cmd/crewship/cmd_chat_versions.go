@@ -31,9 +31,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
-// chatStartFileLimit is the server's cap on one chats/start request
-// (internal/api/chat_start.go chatStartMaxBody, less room for the form).
-var chatStartFileLimit int64 = 25 << 20
+// Keep the in-memory multipart builder within the chat upload budgets.
+const (
+	chatStartFileLimit  int64 = 32 << 20
+	chatStartBatchLimit       = 2 * chatStartFileLimit
+)
 
 // chatHistoryHead is what answer-again and edit-last need from the history.
 type chatHistoryHead struct {
@@ -303,13 +305,16 @@ func chatStartForm(requestID, text string, files []string, queueIfBusy bool) (*b
 			fh.Close()
 			return nil, "", err
 		}
-		n, err := io.Copy(fw, io.LimitReader(fh, chatStartFileLimit-total+1))
+		n, err := io.Copy(fw, io.LimitReader(fh, min(chatStartFileLimit, chatStartBatchLimit-total)+1))
 		fh.Close()
 		if err != nil {
 			return nil, "", err
 		}
-		if total += n; total > chatStartFileLimit {
-			return nil, "", fmt.Errorf("files exceed the %s limit of one start", binaryBytes(chatStartFileLimit))
+		if n > chatStartFileLimit {
+			return nil, "", fmt.Errorf("file exceeds the %s limit", binaryBytes(chatStartFileLimit))
+		}
+		if total += n; total > chatStartBatchLimit {
+			return nil, "", fmt.Errorf("files exceed the %s limit of one start", binaryBytes(chatStartBatchLimit))
 		}
 	}
 	if err := mw.Close(); err != nil {

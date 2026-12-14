@@ -6,15 +6,10 @@ export interface AttachmentLimits {
   maxBytes: number
 }
 
-/** PROVISIONAL client-side limits. The server has not approved any attachment
- *  limit yet: 25 MB is the existing upload guard, and the count of 10 is a
- *  placeholder, not a product or server limit. This is the only place either
- *  number is written; the composer, the refusal text and the tests all read
- *  it, so swapping in server capabilities (CH-17) means replacing this one
- *  constant (or passing `limits` through). */
+/** Chat upload size matches the server. Count applies to the composer queue. */
 export const PROVISIONAL_ATTACHMENT_LIMITS: AttachmentLimits = {
   maxCount: 10,
-  maxBytes: 25 * 1024 * 1024,
+  maxBytes: 32 * 1024 * 1024,
 }
 
 /** Clipboard text, if any (text/plain). */

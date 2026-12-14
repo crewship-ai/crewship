@@ -69,7 +69,7 @@ import {
  *      the defect that fixture exists to prevent.
  *   2. **Upload anything itself.** `file` / `photo` fields route through the
  *      composer's own `useAttachmentUpload` — the same endpoint, the same
- *      25 MB guard, the same failure toast, the same Retry (./field-attachments
+ *      32 MB guard, the same failure toast, the same Retry (./field-attachments
  *      .tsx). What the sheet does own is WHICH upload answers which question:
  *      each field reads only the attachments stamped with its own name, so a
  *      contract cannot satisfy a request for an identity photo. While this
