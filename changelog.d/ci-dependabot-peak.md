@@ -1,0 +1,1 @@
+- **Fewer npm update PRs compete for CI at once.** Dependabot now keeps up to two routine npm version updates open across the root project and the docs service, down from ten. Security updates keep their separate limit.
