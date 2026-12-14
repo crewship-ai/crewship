@@ -1,6 +1,7 @@
 """Package partitions cover the listing exactly once and refuse truncation."""
 import importlib.util
 import json
+import os
 import subprocess
 from pathlib import Path
 import tempfile
@@ -12,6 +13,7 @@ SHARD = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(SHARD)
 P = SHARD.PREFIX
 API = P + "internal/api"
+DB = P + "internal/database"
 
 
 def api_inventory(n=50):
@@ -91,16 +93,16 @@ class GoPackageShardTests(unittest.TestCase):
 
     def test_split_runs_every_api_test_exactly_once_and_never_the_whole_package(self):
         weights, default = self.weights()
-        packages = sorted(set(weights) | {P + f"new/pkg{i}" for i in range(3)})
+        packages = sorted(set(weights) | {DB} | {P + f"new/pkg{i}" for i in range(3)})
         tests, inventory = api_inventory()
-        for count in (1, 2, 3, 5):
+        for count in (1, 2, 3, 5, 6):
             with self.subTest(count=count):
                 groups, totals, names, slices = SHARD.split_plan(packages, inventory, count, weights, default)
                 self.assertEqual(len(groups), count)
                 self.assertEqual(len(slices), count)
-                # Every other package exactly once; internal/api never as a whole package.
+                # Every other package exactly once. Both split packages run separately.
                 flat = [p for g in groups for p in g]
-                self.assertEqual(sorted(flat), sorted(set(packages) - {API}))
+                self.assertEqual(sorted(flat), sorted(set(packages) - {API, DB}))
                 self.assertNotIn(API, flat)
                 # Every top-level Test/Example/Fuzz exactly once; benchmarks never selected.
                 selected = [t for s in slices for t in s]
@@ -114,10 +116,13 @@ class GoPackageShardTests(unittest.TestCase):
 
     def test_split_fails_closed_without_api_package_or_inventory(self):
         weights, default = self.weights()
-        packages = sorted(set(weights))
+        packages = sorted(set(weights) | {DB})
         _, inventory = api_inventory()
         for listed, listing, count in [
             ([p for p in packages if p != API], inventory, 3),  # package vanished from go list
+            ([p for p in packages if p != DB], inventory, 6),
+            (packages + [API], inventory, 6),
+            (packages + [DB], inventory, 6),
             (packages, "ok  \t" + API + "\t0.1s\n", 3),          # empty test inventory
             (packages, "TestOnly\n", 2),                          # a shard would run nothing
             (packages, "TestA\nTestA\nTestB\n", 2),               # duplicate parent
@@ -132,12 +137,81 @@ class GoPackageShardTests(unittest.TestCase):
                       ["--run=X"], ["-test.run=X"], ["-bench=."], ["-fuzz=F"], ["-tags=x"], ["-race"]):
             with self.subTest(extra=extra), patch.object(SHARD.subprocess, "run") as run, \
                     self.assertRaises(ValueError):
-                SHARD.run(0, 3, ["-count=1", *extra], split_api=True)
+                SHARD.run(0, 6, ["-count=1", *extra], split_api=True)
             run.assert_not_called()
+        with self.assertRaises(ValueError):
+            SHARD.run(0, 5, ["-count=1"], split_api=True)
 
     def test_split_keeps_ordinary_flags(self):
         self.assertEqual([SHARD._flag(a) for a in ["-count=1", "-timeout", "-test.v", "--parallel=4"]],
                          ["-count", "-timeout", "-v", "-parallel"])
+
+    def test_six_workers_cover_database_and_remove_stale_evidence_on_failure(self):
+        # API-only CLI colocation rules must never move a database test.
+        names = sorted(["TestA", "TestAA", "TestČeský", "TestD", "ExampleDB", "FuzzDB", "TestSkip",
+                        "TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary",
+                        "TestDashboardDataEditShareThroughBinary"])
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / "git").write_text("#!/bin/sh\necho reviewed\n")
+            (root / "git").chmod(0o755)
+            go = root / "go"
+            go.write_text(r'''#!/usr/bin/env python3
+import json, os, re, sys
+args = sys.argv[1:]
+fail = os.environ.get("FAIL")
+prefix = "github.com/crewship-ai/crewship/internal/"
+if args == ["list", "./..."]:
+    print(*(prefix + str(i) for i in range(90)), prefix + "api", prefix + "database")
+    sys.exit(0)
+api = ["TestAPI%d" % i for i in range(12)]
+db = json.loads(os.environ["NAMES"])
+if args == ["test", "./internal/api", "-list", "."]:
+    print(*api, sep="\n")
+    sys.exit(0)
+if args == ["test", "./internal/database", "-list", "."]:
+    assert os.environ["INDEX"] in ("0", "4", "5")
+    print(*reversed(db), "BenchmarkDB", sep="\n")
+    sys.exit(int(fail == "list"))
+assert args[:2] == ["test", "-json"]
+if "-run" not in args:
+    assert prefix + "database" not in args and prefix + "api" not in args
+    sys.exit(int(fail == "packages"))
+package = args[2]
+kind = package.split("/")[-1]
+assert args[3:-1] == ["-count=1", "-timeout", "20m", "-run"]
+pattern = args[-1]
+assert pattern.startswith("^(") and pattern.endswith(")$") and "/" not in pattern
+for name in db if kind == "database" else api:
+    if re.fullmatch(pattern, name):
+        if name != "TestSkip":
+            print(json.dumps(dict(Package=package, Test=name + "/child", Action="pass")))
+        print(json.dumps(dict(Package=package, Test=name, Action="skip" if name == "TestSkip" else "pass")))
+print(json.dumps(dict(Package=package, Action="pass", Elapsed=12.5)))
+sys.exit(int(fail == kind))
+''')
+            go.chmod(0o755)
+            env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], CI_RESULTS_DIR=tmp,
+                       GITHUB_STEP_SUMMARY=os.devnull, GITHUB_SHA="reviewed", GITHUB_RUN_ID="123",
+                       GITHUB_RUN_ATTEMPT="2", NAMES=json.dumps(names))
+            receipt = root / "database/database-shard.json"
+            for worker, failure in ([(i, "") for i in range(6)] +
+                                    [(4, f) for f in ("list", "api", "database", "packages")]):
+                with self.subTest(worker=worker, failure=failure):
+                    result = subprocess.run(["python3", SHARD.__file__, "run", str(worker), "6", "--split-api",
+                                             "-count=1", "-timeout", "20m"], capture_output=True, text=True,
+                                            env=dict(env, INDEX=str(worker), FAIL=failure))
+                    self.assertEqual(bool(result.returncode), bool(failure), result.stderr + result.stdout)
+                    if failure or worker not in (0, 4, 5):
+                        self.assertFalse(receipt.exists())
+                        continue
+                    proof = json.loads(receipt.read_text())
+                    part = (0, 4, 5).index(worker)
+                    self.assertEqual(proof["index"], part)
+                    self.assertEqual(proof["selected"], names[part::3])
+                    self.assertEqual(proof["skipped"], [n for n in names[part::3] if n == "TestSkip"])
+                    self.assertEqual(proof["seconds"], 12.5)
+                    self.assertEqual(proof["attempt"], 2)
 
     def events(self, directory, lines):
         Path(directory, "go-test.jsonl").write_text("".join(json.dumps(e) + "\n" for e in lines))
@@ -148,16 +222,19 @@ class GoPackageShardTests(unittest.TestCase):
         subtest = [{"Package": API, "Test": "TestA/sub", "Action": "pass", "Elapsed": 1}]
         result = [{"Package": API, "Action": "pass", "Elapsed": 12.5}]
         with tempfile.TemporaryDirectory() as directory:
+            race = SHARD._api_race_shard()
             self.events(directory, passed + subtest + result)
-            self.assertEqual(SHARD.verify_api_execution(Path(directory), selected), 12.5)
+            self.assertEqual(race.completed_seconds(Path(directory), selected), 12.5)
             for bad in (passed[1:] + result,                     # a selected test never ran
+                        passed + passed[:1] + result,
+                        passed + [dict(subtest[0], Action="fail")] + result,
                         passed + [dict(passed[0], Test="TestZ")] + result,  # an unselected one did
                         passed,                                  # no package result
                         passed + [dict(result[0], Action="fail")]):
                 with self.subTest(bad=len(bad)):
                     self.events(directory, bad)
                     with self.assertRaises(ValueError):
-                        SHARD.verify_api_execution(Path(directory), selected)
+                        race.completed_seconds(Path(directory), selected)
 
 
 if __name__ == "__main__":

@@ -7,11 +7,9 @@ the listing exactly once, and runs partition INDEX through scripts/ci/go-test.sh
 Costs only decide placement; every listed package always runs in exactly one
 partition.
 
---split-api takes internal/api out of the package partitions and instead runs
-top-level test slice INDEX of COUNT of it (the same exact-cover partition the
-API race lane uses), concurrently with the package partition. Every top-level
-Test/Example/Fuzz of internal/api runs in exactly one shard; the shard proves
-from go test's own events that it executed exactly its slice. Flags that would
+--split-api splits internal/api across six jobs and internal/database across
+three of those jobs. Each slice checks Go's terminal events against its
+assigned top-level Test/Example/Fuzz inventory. Flags that would
 change the selection or the build (-run, -skip, -shuffle, -list, -bench, -fuzz,
 -tags, -race, also as --x or -test.x) are refused: the shuffle
 lane keeps the whole package for order-dependence coverage.
@@ -28,10 +26,12 @@ import time
 ROOT = Path(__file__).resolve().parents[2]
 PREFIX = "github.com/crewship-ai/crewship/"
 API = PREFIX + "internal/api"
+DATABASE = PREFIX + "internal/database"
+DATABASE_SHARDS = (0, 4, 5)
 MIN_PACKAGES = 90
 # Packages the race costs file does not carry (they have dedicated race jobs).
 EXTRA_COSTS = {API: 2300, PREFIX + "cmd/crewship": 880}
-# Flags that change which API tests run, or build a binary unlike the -list one.
+# Flags that change which tests run, or build a binary unlike the -list one.
 SELECTION_FLAGS = ("-run", "-skip", "-shuffle", "-list", "-bench", "-fuzz", "-tags", "-race")
 
 
@@ -75,21 +75,30 @@ def partition(packages, count, costs, default, preload=None):
 
 
 def split_plan(packages, api_listing, count, costs, default):
-    """Package partitions without internal/api, plus its top-level test slices."""
-    if API not in packages:
-        raise ValueError("internal/api missing from go list; refusing to drop its tests")
+    """Reserve both split packages, then balance all remaining packages."""
+    for package in (API, DATABASE):
+        if packages.count(package) != 1:
+            raise ValueError(f"go list must contain {package} exactly once")
     names, slices = _api_race_shard().partition(api_listing, count)
     selected = [name for chunk in slices for name in chunk]
     if len(selected) != len(set(selected)) or sorted(selected) != sorted(names):
         raise ValueError("internal/api slices do not cover its tests exactly once")
     share = max(1, costs.get(API, default)) / count
-    groups, totals = partition([p for p in packages if p != API], count, costs, default, [share] * count)
+    groups, totals = partition([p for p in packages if p not in (API, DATABASE)], count, costs, default, [share] * count)
     return groups, totals, names, slices
 
 
-def verify_api_execution(directory, selected):
-    """Package seconds when go test executed exactly `selected` and passed."""
-    return _api_race_shard().completed_seconds(Path(directory), selected)
+def run_slice(race, package, selected, extra, directory):
+    pattern = race.selection_pattern(selected)
+    code = subprocess.run(["bash", "scripts/ci/go-test.sh", package, *extra, "-run", pattern], cwd=ROOT,
+                          env=dict(os.environ, CI_RESULTS_DIR=str(directory))).returncode
+    if code:
+        print(f"::error::{package} slice failed (exit {code})", flush=True)
+        return code, None, None
+    seconds, skipped = race.completed_tests(directory, selected, package)
+    print(f"{package}: {len(selected) - len(skipped)} passed, {len(skipped)} skipped "
+          f"of {len(selected)} selected parents ({seconds:.3f}s).", flush=True)
+    return 0, seconds, skipped
 
 
 def run(index, count, extra, split_api=False, profile=None):
@@ -97,6 +106,18 @@ def run(index, count, extra, split_api=False, profile=None):
         raise ValueError("require 0 <= index < count")
     if split_api and any(a.startswith("-") and _flag(a) in SELECTION_FLAGS for a in extra):
         raise ValueError("--split-api owns test selection and build flags; drop " + "/".join(SELECTION_FLAGS))
+    if split_api:
+        if count != 6:
+            raise ValueError("--split-api requires the six plain Go shards")
+        results = Path(os.environ.get("CI_RESULTS_DIR", ROOT / ".ci-results")).resolve()
+        db_dir = results / "database"
+        receipt = db_dir / "database-shard.json"
+        # A failed enumeration or invocation must not leave evidence from a retry.
+        receipt.unlink(missing_ok=True)
+        for directory in (results / "api", results / "packages", db_dir):
+            directory.mkdir(parents=True, exist_ok=True)
+            for name in ("go-test.jsonl", "timings.json"):
+                (directory / name).unlink(missing_ok=True)
     baseline = json.loads((ROOT / "scripts/ci/general-race-costs.json").read_text())
     costs = dict(baseline["packages"], **EXTRA_COSTS)
     if profile == "shuffle":
@@ -110,43 +131,50 @@ def run(index, count, extra, split_api=False, profile=None):
               f"(estimated weight {totals[index]:.0f}).", flush=True)
         return subprocess.run(["bash", "scripts/ci/go-test.sh", *groups[index], *extra], cwd=ROOT).returncode
 
+    if index in DATABASE_SHARDS:
+        sha = subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=ROOT, text=True).strip()
+        if sha != os.environ.get("GITHUB_SHA") or not os.environ.get("GITHUB_RUN_ID"):
+            raise ValueError("database shard checkout does not match the workflow identity")
+        attempt = int(os.environ["GITHUB_RUN_ATTEMPT"])
     # Same build configuration as the run (no -race), so build-tagged tests match.
     listing = subprocess.run(["go", "test", "./internal/api", "-list", "."], cwd=ROOT, text=True,
                              stdout=subprocess.PIPE, check=True).stdout
     groups, totals, names, slices = split_plan(packages, listing, count, costs, baseline["default_seconds"])
     race = _api_race_shard()
-    selected = slices[index]
-    pattern = race.selection_pattern(selected)
-    print(f"Go package shard {index + 1}/{count}: {len(groups[index])} of {len(packages) - 1} packages "
-          f"+ internal/api slice of {len(selected)} of {len(names)} top-level tests "
+    print(f"Go package shard {index + 1}/{count}: {len(groups[index])} of {len(packages) - 2} packages "
+          f"+ internal/api slice of {len(slices[index])} of {len(names)} top-level tests "
           f"(inventory sha256 {race.fingerprint(names)}; estimated weight {totals[index]:.0f}).", flush=True)
-    results = Path(os.environ.get("CI_RESULTS_DIR", ROOT / ".ci-results")).resolve()
-    api_dir, packages_dir = results / "api", results / "packages"
-    for directory in (api_dir, packages_dir):
-        directory.mkdir(parents=True, exist_ok=True)
-        (directory / "go-test.jsonl").unlink(missing_ok=True)
-    # internal/api is ~90% serial, so its slice runs beside the package
-    # partition; its output is buffered and printed after, never interleaved.
-    api_log = api_dir / "go-test.log"
-    with api_log.open("w") as log:
-        api = subprocess.Popen(["bash", "scripts/ci/go-test.sh", API, *extra, "-run", pattern], cwd=ROOT,
-                               env=dict(os.environ, CI_RESULTS_DIR=str(api_dir)),
-                               stdout=log, stderr=subprocess.STDOUT)
+    # At most two test commands run together. Buffer the package output while
+    # the API and (on three workers) database slices run one after another.
+    packages_dir = results / "packages"
+    log = packages_dir / "go-test.log"
+    with log.open("w") as stream:
+        worker = subprocess.Popen(["bash", "scripts/ci/go-test.sh", *groups[index], *extra], cwd=ROOT,
+                                  env=dict(os.environ, CI_RESULTS_DIR=str(packages_dir)),
+                                  stdout=stream, stderr=subprocess.STDOUT)
         try:
-            code = subprocess.run(["bash", "scripts/ci/go-test.sh", *groups[index], *extra], cwd=ROOT,
-                                  env=dict(os.environ, CI_RESULTS_DIR=str(packages_dir))).returncode
+            api_code, _, _ = run_slice(race, API, slices[index], extra, results / "api")
+            db_code = 0
+            if index in DATABASE_SHARDS:
+                listing = subprocess.check_output(["go", "test", "./internal/database", "-list", "."],
+                                                  cwd=ROOT, text=True)
+                part, parts = DATABASE_SHARDS.index(index), len(DATABASE_SHARDS)
+                db_names, db_slices = race.partition(listing, parts, package=DATABASE)
+                selected = db_slices[part]
+                db_code, seconds, skipped = run_slice(race, DATABASE, selected, extra, db_dir)
         finally:
-            api_code = api.wait()
-    print(f"\n===== internal/api slice {index + 1}/{count} output =====", flush=True)
-    sys.stdout.write(api_log.read_text())
-    sys.stdout.flush()
-    if api_code == 0:
-        seconds = verify_api_execution(api_dir, selected)
-        print(f"internal/api slice {index + 1}/{count}: exactly the {len(selected)} selected top-level tests "
-              f"executed and passed ({seconds:.1f}s).", flush=True)
-    else:
-        print(f"::error::internal/api slice {index + 1}/{count} failed (exit {api_code}); output above.")
-    return code or api_code
+            package_code = worker.wait()
+            print("\n===== package partition output =====", flush=True)
+            print(log.read_text(), flush=True)
+    code = package_code or api_code or db_code
+    if not code and index in DATABASE_SHARDS:
+        receipt.write_text(json.dumps({
+            "package": DATABASE, "source_sha": sha, "run_id": os.environ["GITHUB_RUN_ID"],
+            "attempt": attempt, "index": part, "count": parts,
+            "inventory_count": len(db_names), "inventory_sha256": race.fingerprint(db_names),
+            "selected": selected, "skipped": skipped, "seconds": seconds,
+        }) + "\n")
+    return code
 
 
 def run_platform(platform, index, count):

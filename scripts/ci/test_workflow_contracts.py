@@ -153,6 +153,23 @@ class WorkflowContracts(unittest.TestCase):
         go_timeout = int(re.search(r'-timeout (\d+)m', command).group(1))
         self.assertGreaterEqual(go_timeout * 60, 1.5 * 1182)
 
+    def test_plain_go_database_receipts_are_scoped_to_worker_and_revision(self):
+        ci = self.text('ci.yml')
+        plain = self.job(ci, 'go-test')
+        self.assertIn("if: needs.changes.outputs.go == 'true'\n", plain)
+        self.assertIn('timeout-minutes: 30', plain)
+        self.assertIn('6 --split-api -count=1 -timeout 20m', plain)
+        upload = self.step(plain, 'Upload Go partition timings')
+        self.assertIn('name: go-test-${{ matrix.shard }}-${{ github.sha }}', upload)
+        self.assertIn('overwrite: true', upload)
+        self.assertIn('if-no-files-found: error', upload)
+        for path in ('api/timings.json', 'packages/timings.json', 'database/timings.json', 'database/database-shard.json'):
+            self.assertIn('.ci-results/' + path, upload)
+        read = self.step(self.job(ci, 'result'), 'Read database shard receipts')
+        self.assertIn("if: needs.go-test.result == 'success'\n", read)
+        self.assertIn('pattern: go-test-[045]-${{ github.sha }}', read)
+        self.assertIn('path: ${{ runner.temp }}/ci-database-tests', read)
+
     def test_go_platforms_require_all_native_packages_and_keep_timeouts(self):
         ci = self.text('ci.yml')
         lane = self.job(ci, 'go-platforms')
