@@ -2,8 +2,11 @@ package devcontainer
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"log/slog"
 	"os"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -22,8 +25,8 @@ import (
 // signature is right but plumbing (option pattern, total counter, message
 // strings) drifts from what the API surface expects.
 //
-// Cap: 180 s. A first-time cold pull of devcontainers/base + common-utils on
-// a fast network finishes in ~60-90 s; we double it as headroom.
+// Keep the cold pull, feature install and commit inside the same 180 s.
+// The full devcontainers/base image alone took 174 s on a cold CI runner.
 func TestProvisioner_Progress_RealDocker(t *testing.T) {
 	if testing.Short() {
 		t.Skip("skipping real-Docker provisioner test in short mode")
@@ -47,12 +50,24 @@ func TestProvisioner_Progress_RealDocker(t *testing.T) {
 	installer := NewInstaller(docker, logger)
 	p := NewProvisioner(docker, installer, dl, logger)
 
+	// Give both cache tags a fresh namespace so the test cannot reuse
+	// another provision's result or remove it during cleanup.
+	var identity [32]byte
+	if _, err := rand.Read(identity[:]); err != nil {
+		t.Fatal(err)
+	}
+	instance := hex.EncodeToString(identity[:])
+	p.SetInstanceID(instance)
+
 	cfg := &Config{
-		Image: "mcr.microsoft.com/devcontainers/base:bookworm",
+		// Pin the multi-platform index. Bookworm slim has Bash but still
+		// needs the real common-utils installation.
+		Image: "debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e",
 		Features: map[string]map[string]any{
 			"ghcr.io/devcontainers/features/common-utils:2": {
-				"installZsh":     false,
-				"installOhMyZsh": false,
+				"installZsh":      false,
+				"installOhMyZsh":  false,
+				"upgradePackages": false,
 			},
 		},
 	}
@@ -72,17 +87,34 @@ func TestProvisioner_Progress_RealDocker(t *testing.T) {
 		mu.Unlock()
 	}
 
-	result, err := p.Provision(ctx, cfg.Image, cfg, "", WithProgress(cb))
+	// Acquisition reports the final tag before the feature tag, even if
+	// provisioning later fails. Never remove by image ID or prune parents.
+	var tags []string
+	track := func(_ context.Context, refs ...string) error {
+		for _, ref := range refs {
+			if strings.HasPrefix(ref, cacheImageRepoPrefix+instance+"-") || strings.HasPrefix(ref, FeatureImageTagPrefix+instance+"-") {
+				tags = append(tags, ref)
+			}
+		}
+		return nil
+	}
+	defer func() {
+		cleanup, stop := context.WithTimeout(context.Background(), 10*time.Second)
+		defer stop()
+		for _, tag := range tags {
+			if _, err := docker.ImageRemove(cleanup, tag, client.ImageRemoveOptions{}); err != nil && !isImageNotFound(err) {
+				t.Errorf("remove test image %s: %v", tag, err)
+			}
+		}
+	}()
+
+	result, err := p.Provision(ctx, cfg.Image, cfg, "", WithProgress(cb), WithImageAcquisition(track))
 	if err != nil {
 		t.Fatalf("Provision: %v", err)
 	}
-
-	// Best-effort cleanup: drop the cache image so we don't leak across runs.
-	defer func() {
-		if result != nil && result.CachedImage != "" {
-			_, _ = docker.ImageRemove(context.Background(), result.CachedImage, client.ImageRemoveOptions{Force: true, PruneChildren: true})
-		}
-	}()
+	if result == nil || result.CachedImage == "" {
+		t.Fatal("expected a committed image")
+	}
 
 	mu.Lock()
 	defer mu.Unlock()

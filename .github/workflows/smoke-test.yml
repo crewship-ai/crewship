@@ -527,12 +527,10 @@ jobs:
       # Archives and packages now include both Go and frontend dependency
       # texts. Generate the same bundle as release/nightly from the locked
       # install before the snapshot, even though this smoke skips the UI build.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: "22"
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          generate-prisma: 'false'
       - run: make licenses
 
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7

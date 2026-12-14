@@ -5,12 +5,9 @@ version: 2
 # Minor and patch version updates travel together in one PR per *group*.
 # Majors and security updates stay on their own.
 #
-# "Per group", not "per ecosystem", and the difference is not pedantry:
-# Dependabot opens one PR per group that has updates, npm defines three
-# groups, and an ecosystem spread over several `directory:` entries — the
-# composite actions below, the two Dockerfiles — is several entries, each
-# with its own group and so its own PR. Expect a handful on a busy Monday,
-# not one.
+# The npm groups share one version-update limit across both directories
+# to spread out Monday's CI load. Security updates have a separate limit.
+# Each composite action and Dockerfile below has its own entry and limit.
 #
 # Why (#1868): on 2026-08-10 a single Monday produced fourteen open PRs,
 # because only the npm entry had `groups` — gomod, github-actions, docker and
@@ -46,7 +43,7 @@ updates:
       interval: "weekly"
       day: "monday"
       time: "09:00"
-    open-pull-requests-limit: 10
+    open-pull-requests-limit: 2
     labels:
       - "dependencies"
     commit-message:

@@ -1,0 +1,1 @@
+- **Pull requests no longer save separate copies of pnpm and Playwright downloads.** CI restores the same versioned caches and still installs locked packages and checks the browser. One job fills missing caches on pushes to main.

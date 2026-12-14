@@ -224,7 +224,31 @@ jobs:
       - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
+          package-manager-cache: false
+
+      # Keep this restore in the publishing workflow. A checked-out release
+      # revision can carry an older local action with automatic cache writes.
+      - name: Locate the pnpm store
+        id: pnpm-store
+        shell: bash
+        env:
+          LOCK_HASH: ${{ hashFiles('pnpm-lock.yaml') }}
+        run: |
+          set -euo pipefail
+          [[ -f pnpm-lock.yaml && -s pnpm-lock.yaml && "$LOCK_HASH" =~ ^[0-9a-f]{64}$ && ! "$LOCK_HASH" =~ ^0+$ ]] || {
+            echo "::error::Missing root pnpm lockfile or invalid lockfile digest"
+            exit 1
+          }
+          store="$(pnpm store path --silent)"
+          arch="$(node -p 'require("node:os").arch()')"
+          [[ "$store" == /?* && "$store" != *[$'\r\n']* ]]
+          [[ "$RUNNER_OS" =~ ^[A-Za-z0-9]+$ && "$arch" =~ ^[a-z0-9_]+$ ]]
+          printf 'path=%s\nkey=node-cache-%s-%s-pnpm-%s\n' "$store" "$RUNNER_OS" "$arch" "$LOCK_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore the pnpm store
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm-store.outputs.path }}
+          key: ${{ steps.pnpm-store.outputs.key }}
       - run: pnpm install --frozen-lockfile
       - name: Generate Prisma Client
         run: pnpm db:generate

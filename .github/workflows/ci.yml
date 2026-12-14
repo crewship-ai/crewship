@@ -1044,13 +1044,29 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
       - uses: ./.github/actions/setup-node-pnpm
+        id: pnpm
         with:
           node-version: ${{ env.NODE_VERSION }}
       - name: Install Chromium
+        id: chromium
         timeout-minutes: 14
         uses: ./.github/actions/setup-playwright-browser
         with:
           browser: chromium
+      # One non-matrix producer, after the frozen install and browser probe.
+      # Keep uploads outside the browser installation's 14-minute deadline.
+      - name: Save the pnpm store
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.pnpm.outputs.cache-miss-key != '' && steps.pnpm.outputs.store-path != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ steps.pnpm.outputs.store-path }}
+          key: ${{ steps.pnpm.outputs.cache-miss-key }}
+      - name: Save the Playwright browser
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.chromium.outputs.cache-miss-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: ${{ steps.chromium.outputs.cache-miss-key }}
       - name: Verify real compiler, MCP and browser boundaries
         timeout-minutes: 30
         run: bash scripts/test-pages-apps.sh
@@ -2073,13 +2089,15 @@ jobs:
   # every Test/Example/Fuzz runs in exactly one shard, and each shard checks
   # go test's events against its slice). 3 → 6 shards because one -run
   # regexp for a third of the 9.4k API tests is ~137 KB, over the 120 KB
-  # argv guard; a sixth is ~69 KB. A slice is ~1/6 of ≤1200 s ≈ 200–230 s,
-  # so `-timeout 20m` per binary keeps ≥5x headroom for API slices and ~1.8x
-  # for the largest remaining binary (internal/database, 666 s in the same
-  # run). Both binaries run concurrently, so the daylight rule still reads
-  # overhead (≤3m07s, plus the API -list compile reused by its run) + 20m <
-  # 30m. The check name pattern `Go test (shard N)` is unchanged; CI Result
-  # aggregates the job id, so shards 3–5 are required through it.
+  # argv guard; a sixth is ~69 KB.
+  #
+  # internal/database also reached the 20m limit (job 151226761208).
+  # Workers 0, 4 and 5 enumerate both slices before starting API, database
+  # and remaining packages concurrently. Waiting for API first would leave
+  # only 171 s after the database timeout on job 151320005788. Check that
+  # GO_TEST_STARTED is within 5 minutes of job start to keep 5 minutes
+  # after the 20m Go timeout. CI Result checks all six jobs and exact
+  # database coverage, including on reduced pull request runs.
   go-test:
     needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.go == 'true'
@@ -2098,7 +2116,7 @@ jobs:
         with:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
-      - name: Go test (package partition + internal/api slice)
+      - name: Go test (package partition and assigned test slices)
         env:
           SHARD_INDEX: ${{ matrix.shard }}
         run: python3 scripts/ci/go-package-shard.py run "$SHARD_INDEX" 6 --split-api -count=1 -timeout 20m
@@ -2107,11 +2125,15 @@ jobs:
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
         with:
           name: go-test-${{ matrix.shard }}-${{ github.sha }}
+          # A targeted rerun replaces this worker's evidence only.
+          overwrite: true
           path: |
             .ci-results/api/timings.json
             .ci-results/packages/timings.json
+            .ci-results/database/timings.json
+            .ci-results/database/database-shard.json
           include-hidden-files: true
-          if-no-files-found: warn
+          if-no-files-found: error
           retention-days: 7
 
   go-shuffle:
@@ -3169,6 +3191,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           persist-credentials: false
+      - name: Read database shard receipts
+        if: needs.go-test.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: go-test-[045]-${{ github.sha }}
+          path: ${{ runner.temp }}/ci-database-tests
       - name: Read native shard receipts
         if: needs.go-platforms.result == 'success'
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
@@ -3208,12 +3236,10 @@ jobs:
       - run: bash scripts/embed-web-out.sh verify
       # The snapshot must carry the same locked dependency license texts as
       # release/nightly. The frontend export artifact alone has no node_modules.
-      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115
-      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      - uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: ${{ env.NODE_VERSION }}
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
+          generate-prisma: 'false'
       - run: make licenses
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de
         with:

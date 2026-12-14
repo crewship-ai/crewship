@@ -48,9 +48,6 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Resolve commit timestamp
-        id: metadata
-        run: echo "date=$(git log -1 --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
       - name: Validate target platform and select build cache
         id: platform
         run: |
@@ -60,13 +57,40 @@ jobs:
             *) echo 'Unsupported image smoke platform' >&2; exit 1 ;;
           esac
           # CI builds AMD64 on push. Only the manual rehearsal builds ARM64.
-          cache_to=
+          echo "scope=$scope" >> "$GITHUB_OUTPUT"
           case "$GITHUB_REF:$GITHUB_EVENT_NAME:$PLATFORM" in
             refs/heads/main:push:linux/amd64|refs/heads/main:workflow_dispatch:linux/arm64)
-              cache_to="type=gha,mode=max,scope=$scope" ;;
+              echo "marker=buildkit-export-v1-$scope-$(date -u +%F)" >> "$GITHUB_OUTPUT" ;;
           esac
-          echo "scope=$scope" >> "$GITHUB_OUTPUT"
-          echo "cache_to=$cache_to" >> "$GITHUB_OUTPUT"
+
+      # Keep intermediate dependency layers, but avoid exporting a new set of
+      # binaries per commit. Renew daily in case layers were evicted separately.
+      # Concurrent cold builds can both export before either saves a marker.
+      - name: Check BuildKit export marker
+        id: marker
+        if: steps.platform.outputs.marker != ''
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          lookup-only: true
+          path: ${{ runner.temp }}/buildkit-export
+          key: ${{ steps.platform.outputs.marker }}-${{ hashFiles('Dockerfile', '.dockerignore', 'package.json', 'pnpm-lock.yaml', 'pnpm-workspace.yaml', 'patches/**', '.npmrc', 'prisma.config.ts', 'prisma/**', 'scripts/gen-frontend-licenses.mjs', 'go.mod', 'go.sum') }}
+
+      - name: Resolve commit timestamp and cache export
+        id: metadata
+        env:
+          SCOPE: ${{ steps.platform.outputs.scope }}
+          LOOKUP: ${{ steps.marker.outcome }}
+          MARKER_KEY: ${{ steps.marker.outputs.cache-primary-key }}
+          HIT: ${{ steps.marker.outputs.cache-hit }}
+        run: |
+          echo "date=$(git log -1 --format=%cI HEAD)" >> "$GITHUB_OUTPUT"
+          if [[ "$LOOKUP" == success && -n "$MARKER_KEY" && "$HIT" != true ]] &&
+             printf 'ok\n' > "$RUNNER_TEMP/buildkit-export"; then
+            echo "cache_to=type=gha,mode=max,scope=$SCOPE" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: docker/setup-qemu-action@99012661954931238ded8c8b007157a8430204e1
         if: inputs.platform == 'linux/arm64'
         with:
@@ -99,7 +123,7 @@ jobs:
             COMMIT=${{ github.sha }}
             DATE=${{ steps.metadata.outputs.date }}
           cache-from: type=gha,scope=${{ steps.platform.outputs.scope }}
-          cache-to: ${{ steps.platform.outputs.cache_to }}
+          cache-to: ${{ steps.metadata.outputs.cache_to }}
 
       - name: Scan the built image
         uses: anchore/scan-action@11983a512817154c80a9db660c1a184be7513ed6
@@ -129,6 +153,15 @@ jobs:
         env:
           EXPECTED_SHA: ${{ github.sha }}
         run: bash scripts/ci/smoke-image.sh crewship:pr-build "$EXPECTED_SHA" "$PLATFORM"
+
+      - name: Save BuildKit export marker
+        if: success() && steps.metadata.outputs.cache_to != '' && steps.build.outcome == 'success'
+        continue-on-error: true
+        timeout-minutes: 1
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ${{ runner.temp }}/buildkit-export
+          key: ${{ steps.marker.outputs.cache-primary-key }}
 
   registry-smoke:
     name: Smoke existing registry image (both platforms)
