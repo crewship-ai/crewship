@@ -80,12 +80,17 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 // Storage needs the digest before it reserves a row. Allocate once for the
 // current file using the size measured by the multipart parser.
 func readChatUpload(header *multipart.FileHeader) ([]byte, error) {
+	// Enforce the hard ceiling here too, independently of form validation.
+	size := header.Size
+	if size < 0 || size > maxChatAttachmentBytes {
+		return nil, multipart.ErrMessageTooLarge
+	}
 	f, err := header.Open()
 	if err != nil {
 		return nil, err
 	}
 	defer f.Close()
-	data := make([]byte, header.Size)
+	data := make([]byte, size)
 	_, err = io.ReadFull(f, data)
 	return data, err
 }
