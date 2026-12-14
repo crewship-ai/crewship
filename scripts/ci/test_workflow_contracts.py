@@ -12,6 +12,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WorkflowContracts(unittest.TestCase):
+    def test_dependabot_npm_shares_one_version_update_limit(self):
+        import yaml
+        updates = yaml.safe_load((ROOT / '.github/dependabot.yml').read_text())['updates']
+        npm, = [entry for entry in updates if entry['package-ecosystem'] == 'npm']
+        self.assertCountEqual(npm['directories'], ['/', '/tools/docs-service'])
+        self.assertEqual(npm['open-pull-requests-limit'], 2)
+        groups = npm['groups']
+        self.assertCountEqual(groups['document-editor']['patterns'], ['@tiptap/*', 'yjs'])
+        for group in groups.values():
+            self.assertEqual(group['applies-to'], 'version-updates')
+            self.assertCountEqual(group['update-types'], ['minor', 'patch'])
+
     def test_artifact_uploads_exclude_generated_logs_and_browser_captures(self):
         for workflow in (ROOT / '.github/workflows').glob('*.yml'):
             for step in re.split(r'^      - ', workflow.read_text(), flags=re.M):
