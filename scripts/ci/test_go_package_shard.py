@@ -6,7 +6,7 @@ import subprocess
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 SPEC = importlib.util.spec_from_file_location("go_package_shard", Path(__file__).with_name("go-package-shard.py"))
 SHARD = importlib.util.module_from_spec(SPEC)
@@ -146,7 +146,19 @@ class GoPackageShardTests(unittest.TestCase):
         self.assertEqual([SHARD._flag(a) for a in ["-count=1", "-timeout", "-test.v", "--parallel=4"]],
                          ["-count", "-timeout", "-v", "-parallel"])
 
-    def test_six_workers_cover_database_and_remove_stale_evidence_on_failure(self):
+    def test_failed_database_launch_still_waits_for_both_started_workers(self):
+        packages, api = Mock(returncode=0), Mock(returncode=0)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(
+                SHARD.subprocess, "Popen", side_effect=[packages, api, OSError("launch failed")]):
+            groups = {"packages": [], "api": [], "database": []}
+            for name in groups:
+                (Path(tmp) / name).mkdir()
+            with self.assertRaisesRegex(OSError, "launch failed"):
+                SHARD.run_partitions(4, 0, Path(tmp), groups)
+            packages.wait.assert_called_once_with()
+            api.wait.assert_called_once_with()
+
+    def test_six_workers_start_slices_concurrently_and_remove_stale_evidence_on_failure(self):
         # API-only CLI colocation rules must never move a database test.
         names = sorted(["TestA", "TestAA", "TestČeský", "TestD", "ExampleDB", "FuzzDB", "TestSkip",
                         "TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary",
@@ -157,9 +169,12 @@ class GoPackageShardTests(unittest.TestCase):
             (root / "git").chmod(0o755)
             go = root / "go"
             go.write_text(r'''#!/usr/bin/env python3
-import json, os, re, sys
+import json, os, re, sys, time
+from pathlib import Path
 args = sys.argv[1:]
 fail = os.environ.get("FAIL")
+barrier = Path(os.environ["BARRIER"])
+database = os.environ["INDEX"] in ("0", "4", "5")
 prefix = "github.com/crewship-ai/crewship/internal/"
 if args == ["list", "./..."]:
     print(*(prefix + str(i) for i in range(90)), prefix + "api", prefix + "database")
@@ -168,15 +183,30 @@ api = ["TestAPI%d" % i for i in range(12)]
 db = json.loads(os.environ["NAMES"])
 if args == ["test", "./internal/api", "-list", "."]:
     print(*api, sep="\n")
+    (barrier / "listed-api").touch()
     sys.exit(0)
 if args == ["test", "./internal/database", "-list", "."]:
-    assert os.environ["INDEX"] in ("0", "4", "5")
+    assert database
     print(*reversed(db), "BenchmarkDB", sep="\n")
+    (barrier / "listed-database").touch()
     sys.exit(int(fail == "list"))
 assert args[:2] == ["test", "-json"]
+# No test starts before enumeration. No child exits until its peers start.
+assert (barrier / "listed-api").exists()
+assert not database or (barrier / "listed-database").exists()
+group = Path(os.environ["CI_RESULTS_DIR"]).name
+peers = ["api", "packages"] + (["database"] if database else [])
+(barrier / group).touch()
+deadline = time.monotonic() + 3
+while not all((barrier / peer).exists() for peer in peers):
+    if time.monotonic() >= deadline:
+        sys.exit("test commands ran sequentially")
+    time.sleep(0.01)
+print("output-" + group, file=sys.stderr)
 if "-run" not in args:
+    assert args[-3:] == ["-count=1", "-timeout", "20m"]
     assert prefix + "database" not in args and prefix + "api" not in args
-    sys.exit(int(fail == "packages"))
+    sys.exit(7 if fail == "packages" else 0)
 package = args[2]
 kind = package.split("/")[-1]
 assert args[3:-1] == ["-count=1", "-timeout", "20m", "-run"]
@@ -188,7 +218,7 @@ for name in db if kind == "database" else api:
             print(json.dumps(dict(Package=package, Test=name + "/child", Action="pass")))
         print(json.dumps(dict(Package=package, Test=name, Action="skip" if name == "TestSkip" else "pass")))
 print(json.dumps(dict(Package=package, Action="pass", Elapsed=12.5)))
-sys.exit(int(fail == kind))
+sys.exit(8 if fail == kind else 0)
 ''')
             go.chmod(0o755)
             env = dict(os.environ, PATH=tmp + os.pathsep + os.environ["PATH"], CI_RESULTS_DIR=tmp,
@@ -198,10 +228,21 @@ sys.exit(int(fail == kind))
             for worker, failure in ([(i, "") for i in range(6)] +
                                     [(4, f) for f in ("list", "api", "database", "packages")]):
                 with self.subTest(worker=worker, failure=failure):
+                    barrier = root / f"barrier-{worker}-{failure}"
+                    barrier.mkdir()
                     result = subprocess.run(["python3", SHARD.__file__, "run", str(worker), "6", "--split-api",
                                              "-count=1", "-timeout", "20m"], capture_output=True, text=True,
-                                            env=dict(env, INDEX=str(worker), FAIL=failure))
-                    self.assertEqual(bool(result.returncode), bool(failure), result.stderr + result.stdout)
+                                            timeout=15, env=dict(env, INDEX=str(worker), FAIL=failure, BARRIER=str(barrier)))
+                    expected = {"": 0, "list": 1, "api": 8, "database": 8, "packages": 7}
+                    self.assertEqual(result.returncode, expected[failure], result.stderr + result.stdout)
+                    if failure == "list":
+                        self.assertEqual({p.name for p in barrier.iterdir()}, {"listed-api", "listed-database"})
+                        self.assertNotIn("GO_TEST_STARTED", result.stdout)
+                    else:
+                        groups = ["packages", "api"] + (["database"] if worker in (0, 4, 5) else [])
+                        self.assertIn(f"GO_TEST_STARTED shard={worker} groups={','.join(groups)} plan_seconds=", result.stdout)
+                        for group in groups:
+                            self.assertIn("output-" + group, result.stdout)
                     if failure or worker not in (0, 4, 5):
                         self.assertFalse(receipt.exists())
                         continue

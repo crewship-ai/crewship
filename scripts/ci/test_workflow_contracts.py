@@ -133,7 +133,11 @@ class WorkflowContracts(unittest.TestCase):
             go_timeout = int(re.search(r'go-package-shard\.py (?:run|shuffle) .*-timeout (\d+)m', lane).group(1))
             job_cap = int(re.search(r'^    timeout-minutes: (\d+)', lane, re.M).group(1))
             self.assertGreaterEqual(go_timeout, 20, name)
-            self.assertGreaterEqual(job_cap - go_timeout, 3 + 5, name)  # measured overhead ≤ 3m07s
+            # Slices start concurrently (barrier in test_go_package_shard).
+            # Allow for measured 3m07s setup plus 113 s for the extra listing
+            # in the plain lane, and retain five minutes after Go times out.
+            setup_seconds = 187 + (113 if name == 'go-test' else 0)
+            self.assertGreaterEqual((job_cap - go_timeout) * 60 - setup_seconds, 300, name)
 
     def test_plain_go_lane_slices_api_and_shuffle_keeps_the_whole_package(self):
         # #5214: the whole internal/api binary reached the 20m bound (1200.6 s,

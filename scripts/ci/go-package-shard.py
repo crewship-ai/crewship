@@ -14,11 +14,13 @@ change the selection or the build (-run, -skip, -shuffle, -list, -bench, -fuzz,
 -tags, -race, also as --x or -test.x) are refused: the shuffle
 lane keeps the whole package for order-dependence coverage.
 """
+from contextlib import nullcontext
 import importlib.util
 import json
 import math
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import time
@@ -88,17 +90,40 @@ def split_plan(packages, api_listing, count, costs, default):
     return groups, totals, names, slices
 
 
-def run_slice(race, package, selected, extra, directory):
-    pattern = race.selection_pattern(selected)
-    code = subprocess.run(["bash", "scripts/ci/go-test.sh", package, *extra, "-run", pattern], cwd=ROOT,
-                          env=dict(os.environ, CI_RESULTS_DIR=str(directory))).returncode
-    if code:
-        print(f"::error::{package} slice failed (exit {code})", flush=True)
-        return code, None, None
+def run_partitions(index, started, results, commands):
+    """Start all binaries before waiting so they share the same deadline window."""
+    workers = {}
+    try:
+        for name, args in commands.items():
+            directory = results / name
+            # Stream the package partition live. Buffer each slice separately.
+            output = nullcontext() if name == "packages" else (directory / "go-test.log").open("w")
+            with output as stream:
+                workers[name] = subprocess.Popen(
+                    ["bash", "scripts/ci/go-test.sh", *args], cwd=ROOT,
+                    env=dict(os.environ, CI_RESULTS_DIR=str(directory)), stdout=stream, stderr=subprocess.STDOUT)
+        print(f"GO_TEST_STARTED shard={index} groups={','.join(workers)} "
+              f"plan_seconds={time.monotonic() - started:.3f}", flush=True)
+    finally:
+        # Even if the last launch fails, reap every earlier child before
+        # reading any log or checking execution evidence.
+        for worker in workers.values():
+            worker.wait()
+        for name, worker in workers.items():
+            if name != "packages":
+                print(f"\n===== internal/{name} slice output =====", flush=True)
+                with (results / name / "go-test.log").open() as stream:
+                    shutil.copyfileobj(stream, sys.stdout)
+            if worker.returncode:
+                print(f"::error::{name} failed (exit {worker.returncode})", flush=True)
+    return next((worker.returncode for worker in workers.values() if worker.returncode), 0)
+
+
+def verify_slice(race, package, selected, directory):
     seconds, skipped = race.completed_tests(directory, selected, package)
     print(f"{package}: {len(selected) - len(skipped)} passed, {len(skipped)} skipped "
           f"of {len(selected)} selected parents ({seconds:.3f}s).", flush=True)
-    return 0, seconds, skipped
+    return seconds, skipped
 
 
 def run(index, count, extra, split_api=False, profile=None):
@@ -107,6 +132,7 @@ def run(index, count, extra, split_api=False, profile=None):
     if split_api and any(a.startswith("-") and _flag(a) in SELECTION_FLAGS for a in extra):
         raise ValueError("--split-api owns test selection and build flags; drop " + "/".join(SELECTION_FLAGS))
     if split_api:
+        started = time.monotonic()
         if count != 6:
             raise ValueError("--split-api requires the six plain Go shards")
         results = Path(os.environ.get("CI_RESULTS_DIR", ROOT / ".ci-results")).resolve()
@@ -144,37 +170,31 @@ def run(index, count, extra, split_api=False, profile=None):
     print(f"Go package shard {index + 1}/{count}: {len(groups[index])} of {len(packages) - 2} packages "
           f"+ internal/api slice of {len(slices[index])} of {len(names)} top-level tests "
           f"(inventory sha256 {race.fingerprint(names)}; estimated weight {totals[index]:.0f}).", flush=True)
-    # At most two test commands run together. Buffer the package output while
-    # the API and (on three workers) database slices run one after another.
-    packages_dir = results / "packages"
-    log = packages_dir / "go-test.log"
-    with log.open("w") as stream:
-        worker = subprocess.Popen(["bash", "scripts/ci/go-test.sh", *groups[index], *extra], cwd=ROOT,
-                                  env=dict(os.environ, CI_RESULTS_DIR=str(packages_dir)),
-                                  stdout=stream, stderr=subprocess.STDOUT)
-        try:
-            api_code, _, _ = run_slice(race, API, slices[index], extra, results / "api")
-            db_code = 0
-            if index in DATABASE_SHARDS:
-                listing = subprocess.check_output(["go", "test", "./internal/database", "-list", "."],
-                                                  cwd=ROOT, text=True)
-                part, parts = DATABASE_SHARDS.index(index), len(DATABASE_SHARDS)
-                db_names, db_slices = race.partition(listing, parts, package=DATABASE)
-                selected = db_slices[part]
-                db_code, seconds, skipped = run_slice(race, DATABASE, selected, extra, db_dir)
-        finally:
-            package_code = worker.wait()
-            print("\n===== package partition output =====", flush=True)
-            print(log.read_text(), flush=True)
-    code = package_code or api_code or db_code
-    if not code and index in DATABASE_SHARDS:
+    commands = {
+        "packages": [*groups[index], *extra],
+        "api": [API, *extra, "-run", race.selection_pattern(slices[index])],
+    }
+    if index in DATABASE_SHARDS:
+        # Enumerate independently after the API build has warmed shared dependencies.
+        listing = subprocess.check_output(["go", "test", "./internal/database", "-list", "."],
+                                          cwd=ROOT, text=True)
+        part, parts = DATABASE_SHARDS.index(index), len(DATABASE_SHARDS)
+        db_names, db_slices = race.partition(listing, parts, package=DATABASE)
+        selected = db_slices[part]
+        commands["database"] = [DATABASE, *extra, "-run", race.selection_pattern(selected)]
+    code = run_partitions(index, started, results, commands)
+    if code:
+        return code
+    verify_slice(race, API, slices[index], results / "api")
+    if index in DATABASE_SHARDS:
+        seconds, skipped = verify_slice(race, DATABASE, selected, db_dir)
         receipt.write_text(json.dumps({
             "package": DATABASE, "source_sha": sha, "run_id": os.environ["GITHUB_RUN_ID"],
             "attempt": attempt, "index": part, "count": parts,
             "inventory_count": len(db_names), "inventory_sha256": race.fingerprint(db_names),
             "selected": selected, "skipped": skipped, "seconds": seconds,
         }) + "\n")
-    return code
+    return 0
 
 
 def run_platform(platform, index, count):

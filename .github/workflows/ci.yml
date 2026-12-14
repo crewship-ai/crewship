@@ -2066,10 +2066,12 @@ jobs:
   # argv guard; a sixth is ~69 KB.
   #
   # internal/database also reached the 20m limit (job 151226761208).
-  # Workers 0, 4 and 5 run one database slice each after their API slice,
-  # alongside the remaining packages. This keeps at most two concurrent
-  # test commands and three database setups. CI Result checks all six jobs
-  # and exact database coverage, including on reduced pull request runs.
+  # Workers 0, 4 and 5 enumerate both slices before starting API, database
+  # and remaining packages concurrently. Waiting for API first would leave
+  # only 171 s after the database timeout on job 151320005788. Check that
+  # GO_TEST_STARTED is within 5 minutes of job start to keep 5 minutes
+  # after the 20m Go timeout. CI Result checks all six jobs and exact
+  # database coverage, including on reduced pull request runs.
   go-test:
     needs: [merge-conflict-markers, changes]
     if: needs.changes.outputs.go == 'true'
