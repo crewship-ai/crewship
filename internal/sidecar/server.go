@@ -818,6 +818,9 @@ func (s *Server) buildHandler(proxy *Proxy) http.Handler {
 				s.handleProposalCreate(w, r)
 			// A run reads one chat attachment stored outside the container
 			// (chat_attachments.go); the server authorizes run and attachment.
+			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/attachment/") && strings.HasSuffix(r.URL.Path, "/content"):
+				s.handleChatAttachmentContent(w, r)
+				return
 			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/attachment/"):
 				s.handleChatAttachmentRead(w, r)
 				return

@@ -29,7 +29,7 @@ func TestAgentTurnContentWith_BlobAttachmentNamesIDAndCommand(t *testing.T) {
 	got := agentTurnContentWith(original+"\n\n[Page context]", original, "scout", stored)
 	want := "compare these\n\nI've attached 2 files to this message:\n\n" +
 		"- /output/scout/attachments/" + blobTurnChat + "/att-old/old.csv\n" +
-		"- new.csv (attachment id att-new; not in your working directory, print it with: crewship agent attachment read att-new)" +
+		"- new.csv (attachment id att-new; not in your working directory. Save the whole file with: crewship agent attachment save att-new ~/new.csv — for short text you can print it with: crewship agent attachment read att-new)" +
 		"\n\n[Page context]"
 	if got != want {
 		t.Fatalf("got\n%q\nwant\n%q", got, want)
@@ -91,5 +91,19 @@ func TestTurnAttachments_BlobBytesOnlyForClaude(t *testing.T) {
 				t.Errorf("%s: blob attachment carries bytes or a path: %+v", adapter, a)
 			}
 		}
+	}
+}
+
+// The line for a blob names its size and a save command the agent can paste:
+// a file name with spaces or shell characters becomes one safe word.
+func TestBlobAttachmentLine_SizeAndShellSafeSaveTarget(t *testing.T) {
+	got := blobAttachmentLine(chatqueue.StoredAttachment{ID: "att-x", RelPath: "attachments/c/att-x/Valuation model (v2);rm.xlsx", Size: 2735965, Storage: chatqueue.StorageBlob})
+	for _, want := range []string{"attachment id att-x, 2735965 bytes", "crewship agent attachment save att-x ~/Valuation_model__v2__rm.xlsx "} {
+		if !strings.Contains(got, want) {
+			t.Errorf("line %q lacks %q", got, want)
+		}
+	}
+	if got := shellSafeFileName("...", "att-y"); got != "att-y" {
+		t.Errorf("empty name fallback = %q", got)
 	}
 }

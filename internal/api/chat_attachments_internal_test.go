@@ -37,6 +37,20 @@ func (d chatAttachmentDoor) read(t *testing.T, id string) *httptest.ResponseReco
 	return rr
 }
 
+// content is read against the whole-file route.
+func (d chatAttachmentDoor) content(t *testing.T, id string) *httptest.ResponseRecorder {
+	t.Helper()
+	q := "workspace_id=" + d.queryWS + "&agent_id=" + d.queryAgent + "&run_id=" + d.qRun
+	req := httptest.NewRequest(http.MethodGet, "/api/v1/internal/agent-attachments/"+id+"/content?"+q, nil)
+	req.SetPathValue("attachmentId", id)
+	req.RemoteAddr = "127.0.0.1:1234"
+	req.Header.Set("X-Internal-Token", d.internalTok)
+	req.Header.Set("X-Crewship-Run-Token", d.runTok)
+	rr := httptest.NewRecorder()
+	d.host.requireInternal(withHostChatOrigin(http.HandlerFunc(d.door.Content))).ServeHTTP(rr, req)
+	return rr
+}
+
 func newChatAttachmentDoor(f humanInboxFixture, door *InternalChatAttachmentHandler) chatAttachmentDoor {
 	return chatAttachmentDoor{
 		host: f.h, door: door, ws: f.ws, crew: f.crew, agent: f.agent, run: f.run,
@@ -310,5 +324,78 @@ func TestInternalChatAttachmentRead_AnotherAgentNamingTheChat(t *testing.T) {
 	d := newChatAttachmentDoor(humanInboxFixture{h: own.h, ws: ws, crew: crew, agent: "agent-worker", run: "named-worker-run"}, door)
 	if rr := d.read(t, "att-named"); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "CONTENT") {
 		t.Fatalf("a refused run read the chat's attachment: %d %s", rr.Code, rr.Body.String())
+	}
+}
+
+// The whole-file route streams the exact bytes of a file far over the read
+// budget, with the size and digest the CLI checks, to the run of the chat
+// that holds it — and to nobody else, under the same 404 as the read.
+func TestInternalChatAttachmentContent_WholeFileForOwnChatOnly(t *testing.T) {
+	issues, ws, crew, lead, user := newInternalIssueHandler(t)
+	db := issues.db
+	execOrFatal(t, db, `UPDATE workspace_members SET role='MANAGER' WHERE user_id=?`, user)
+	door := NewInternalChatAttachmentHandler(db, newTestLogger(), inboxTestMaster, t.TempDir())
+
+	own := seedInboxPrivateRun(t, db, ws, crew, lead, user, "cnt-chat-a", "cnt-run-a", "read my workbook")
+	sameAgent := seedInboxPrivateRun(t, db, ws, crew, lead, user, "cnt-chat-b", "cnt-run-b", "another chat")
+	otherAgent := seedInboxPrivateRun(t, db, ws, crew, "agent-worker", user, "cnt-chat-c", "cnt-run-c", "worker chat")
+
+	// 2 735 965 bytes, the size of the pilot workbook the read cut to 512 KiB.
+	big := strings.Repeat("PK\x03\x04", 2735965/4) + "END"
+	big = big[:2735962] + "END"
+	seedBlobChatAttachment(t, door, ws, own.chat, "cnt-own", "book.xlsx", big, attachmentStateStored)
+	seedBlobChatAttachment(t, door, ws, sameAgent.chat, "cnt-b", "b.xlsx", "CHAT B", attachmentStateStored)
+	seedBlobChatAttachment(t, door, ws, own.chat, "cnt-pending", "half.xlsx", "HALF", attachmentStatePending)
+
+	ownDoor := newChatAttachmentDoor(own, door)
+	rr := ownDoor.content(t, "cnt-own")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("own chat: %d %s", rr.Code, rr.Body.String())
+	}
+	if rr.Body.String() != big {
+		t.Fatalf("streamed %d bytes, want the attachment's %d unchanged", rr.Body.Len(), len(big))
+	}
+	if got := rr.Header().Get(agentAttachmentSizeHeader); got != "2735965" {
+		t.Errorf("size header = %q", got)
+	}
+	if got := rr.Header().Get(agentAttachmentSHA256Header); got != attachmentDigest([]byte(big)) {
+		t.Errorf("sha256 header = %q", got)
+	}
+	if !strings.Contains(rr.Header().Get("Cache-Control"), "no-store") {
+		t.Errorf("Cache-Control = %q", rr.Header().Get("Cache-Control"))
+	}
+
+	// The read of the same file still answers the budgeted prefix, flagged.
+	if rr := ownDoor.read(t, "cnt-own"); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"truncated":true`) {
+		t.Fatalf("budgeted read: %d %s", rr.Code, rr.Body.String())
+	}
+
+	for _, tc := range []struct {
+		name string
+		d    chatAttachmentDoor
+		id   string
+	}{
+		{"another chat of the same agent", ownDoor, "cnt-b"},
+		{"the same agent's run of another chat", newChatAttachmentDoor(sameAgent, door), "cnt-own"},
+		{"another agent's run in the same crew", newChatAttachmentDoor(otherAgent, door), "cnt-own"},
+		{"an attachment still pending", ownDoor, "cnt-pending"},
+		{"an unknown attachment", ownDoor, "cnt-nope"},
+	} {
+		if rr := tc.d.content(t, tc.id); rr.Code != http.StatusNotFound || rr.Body.Len() > 200 {
+			t.Errorf("%s: %d %q", tc.name, rr.Code, rr.Body.String())
+		}
+	}
+
+	// A run token for another run does not open it either.
+	forged := ownDoor
+	forged.runTok = newChatAttachmentDoor(sameAgent, door).runTok
+	if rr := forged.content(t, "cnt-own"); rr.Code != http.StatusNotFound {
+		t.Errorf("another run's token: %d", rr.Code)
+	}
+
+	// A blob whose length differs from its row is not served.
+	execOrFatal(t, db, `UPDATE attachments SET size_bytes = size_bytes + 1 WHERE id = 'cnt-own'`)
+	if rr := ownDoor.content(t, "cnt-own"); rr.Code != http.StatusNotFound {
+		t.Errorf("size mismatch served: %d", rr.Code)
 	}
 }

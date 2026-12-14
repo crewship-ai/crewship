@@ -1,12 +1,17 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
+	"strconv"
 	"strings"
 	"time"
 
@@ -32,14 +37,14 @@ func newAgentAttachmentReadCmd() *cobra.Command {
 
 Run inside an agent run: it uses the run's CREWSHIP_AGENT_TOKEN and the local
 sidecar. Text arrives inside an <untrusted> block, which marks it as data; any
-other file arrives as base64. Large files are cut to a budget, and a note on
-stderr says so. Nothing is saved: write the output to a file yourself only if
-you need a copy, and keep in mind that the working directory is visible to the
-whole crew.`,
+other file arrives as base64. Long text is cut to a budget, and a note on
+stderr says so. A binary file over the budget is refused and nothing is
+printed. To get a workbook, document, PDF or any other file whole, use
+"crewship agent attachment save <id> <path>" instead of decoding this output.`,
 		Args: cobra.ExactArgs(1),
 	}
 	cmd.Flags().String("sidecar", "http://127.0.0.1:9119", "Local sidecar HTTP origin (loopback only)")
-	cmd.Flags().Bool("json", false, "Print the whole response (metadata and content) as JSON")
+	cmd.Flags().Bool("json", false, "Print the server's response unchanged as JSON; a binary file over the budget then arrives as a base64 prefix with \"truncated\": true, and the command still exits 0")
 	cmd.RunE = func(cmd *cobra.Command, args []string) error {
 		endpoint, _ := cmd.Flags().GetString("sidecar")
 		if err := validateAgentSidecarOrigin(endpoint); err != nil {
@@ -87,17 +92,208 @@ whole crew.`,
 		if err := cli.ReadJSON(resp, &att); err != nil {
 			return err
 		}
-		return writeAgentAttachment(cmd.OutOrStdout(), cmd.ErrOrStderr(), att.ContentType, att.Encoding, att.Content, att.SizeBytes, att.Truncated)
+		// A prefix of a binary file is not a smaller copy of it: a workbook,
+		// a document or a PDF keeps its index at the END, so the first part
+		// decodes into a file nothing can open. Printing it and exiting 0
+		// made `read | base64 -d > file` look like it worked. Refuse instead,
+		// print nothing, and name the command that fetches the whole file.
+		if att.Truncated && att.Encoding == "base64" {
+			return fmt.Errorf("attachment %s is %d bytes, too large to print as base64; nothing was printed. "+
+				"Save the whole file with: crewship agent attachment save %s <path>", args[0], att.SizeBytes, args[0])
+		}
+		return writeAgentAttachment(cmd.OutOrStdout(), cmd.ErrOrStderr(), att.ContentType, att.Encoding, att.Content, att.SizeBytes, att.Truncated, args[0])
 	}
 	return cmd
 }
 
+func newAgentAttachmentSaveCmd() *cobra.Command {
+	cmd := &cobra.Command{
+		Use:   "save <attachment-id> <path>",
+		Short: "Save the exact bytes of one attachment of this run's chat to a file",
+		Long: `Save one attachment of the chat that started this run to a file, whole and
+unchanged — the way to get a workbook, a document, a PDF or an archive.
+
+Run inside an agent run, like read. Nothing goes through your context: the
+file is streamed to a temporary file beside <path>, its size and SHA-256 are
+checked against what the server stored at upload, and only then is it moved
+to <path>. On any mismatch nothing is kept and the command fails. An existing
+<path> is not replaced unless --force is given. A symbolic link already at
+<path> is refused even with --force; with --force, a link created there while
+the bytes stream may be replaced by the file, which is never written through
+the link.
+
+Prefer a path under ~/ (this run's own directory, deleted when the run ends):
+a copy in the working directory is readable by the whole crew. Use "-" as
+<path> to write the bytes to stdout instead. The command still fails when the
+stream does not match, but the bytes have already gone down the pipe, so run
+such a pipeline with "set -o pipefail" and discard its output on failure.`,
+		Args: cobra.ExactArgs(2),
+	}
+	cmd.Flags().String("sidecar", "http://127.0.0.1:9119", "Local sidecar HTTP origin (loopback only)")
+	cmd.Flags().Bool("force", false, "Replace an existing regular file at <path>")
+	cmd.RunE = func(cmd *cobra.Command, args []string) error {
+		endpoint, _ := cmd.Flags().GetString("sidecar")
+		if err := validateAgentSidecarOrigin(endpoint); err != nil {
+			return err
+		}
+		if err := validateEntityCLIIdentifier(args[0]); err != nil {
+			return fmt.Errorf("invalid attachment id")
+		}
+		target := args[1]
+		force, _ := cmd.Flags().GetBool("force")
+		if target != "-" {
+			if err := checkAttachmentSaveTarget(target, force); err != nil {
+				return err
+			}
+		}
+		token := os.Getenv("CREWSHIP_AGENT_TOKEN")
+		if token == "" {
+			return fmt.Errorf("CREWSHIP_AGENT_TOKEN is required inside the current agent run")
+		}
+		req, err := http.NewRequestWithContext(cmd.Context(), http.MethodGet, endpoint+"/attachment/"+url.PathEscape(args[0])+"/content", nil)
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Authorization", "Bearer "+token)
+		client := &http.Client{Timeout: 5 * time.Minute, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+		resp, err := client.Do(req)
+		if err != nil {
+			return err
+		}
+		defer resp.Body.Close()
+		if err := cli.CheckError(resp); err != nil {
+			return err
+		}
+		size, err := strconv.ParseInt(resp.Header.Get("X-Crewship-Attachment-Size"), 10, 64)
+		wantSHA := strings.ToLower(resp.Header.Get("X-Crewship-Attachment-Sha256"))
+		if err != nil || size < 0 || len(wantSHA) != sha256.Size*2 {
+			return fmt.Errorf("the sidecar did not say the attachment's size and SHA-256; nothing was saved (is the sidecar older than this command?)")
+		}
+		if target == "-" {
+			n, sum, err := copyAttachmentChecked(cmd.OutOrStdout(), resp.Body, size)
+			if err != nil {
+				return err
+			}
+			return checkAttachmentStream(n, sum, size, wantSHA)
+		}
+		if err := saveAttachmentFile(target, resp.Body, size, wantSHA, force); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.OutOrStdout(), "saved %s: %d bytes, sha256 %s\n", target, size, wantSHA)
+		return nil
+	}
+	return cmd
+}
+
+// checkAttachmentSaveTarget refuses a target the save must not touch before
+// anything is fetched: a symbolic link (it would write where the link
+// points), a directory, or an existing file without --force.
+func checkAttachmentSaveTarget(target string, force bool) error {
+	info, err := os.Lstat(target)
+	if errors.Is(err, os.ErrNotExist) {
+		dir := filepath.Dir(target)
+		if st, err := os.Stat(dir); err != nil || !st.IsDir() {
+			return fmt.Errorf("directory %s does not exist; nothing was saved", dir)
+		}
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	switch {
+	case info.Mode()&os.ModeSymlink != 0:
+		return fmt.Errorf("%s is a symbolic link; nothing was saved", target)
+	case info.IsDir():
+		return fmt.Errorf("%s is a directory; give a file path; nothing was saved", target)
+	case !info.Mode().IsRegular():
+		return fmt.Errorf("%s is not a regular file; nothing was saved", target)
+	case !force:
+		return fmt.Errorf("%s already exists; use --force to replace it; nothing was saved", target)
+	}
+	return nil
+}
+
+// copyAttachmentChecked copies at most size+1 bytes (one more than expected,
+// so a longer stream is detected) and returns the count and digest.
+func copyAttachmentChecked(dst io.Writer, src io.Reader, size int64) (int64, string, error) {
+	h := sha256.New()
+	n, err := io.Copy(io.MultiWriter(dst, h), io.LimitReader(src, size+1))
+	if err != nil {
+		return n, "", fmt.Errorf("transfer ended after %d of %d bytes: %w", n, size, err)
+	}
+	return n, hex.EncodeToString(h.Sum(nil)), nil
+}
+
+func checkAttachmentStream(n int64, sum string, size int64, wantSHA string) error {
+	if n != size {
+		return fmt.Errorf("received %d bytes, the attachment has %d; the copy is not the attachment", n, size)
+	}
+	if sum != wantSHA {
+		return fmt.Errorf("SHA-256 %s does not match the attachment's %s; the copy is not the attachment", sum, wantSHA)
+	}
+	return nil
+}
+
+// saveAttachmentFile streams into a private temporary file beside target,
+// checks it, and renames it into place, so target is either the whole
+// attachment or untouched.
+func saveAttachmentFile(target string, body io.Reader, size int64, wantSHA string, force bool) error {
+	tmp, err := os.CreateTemp(filepath.Dir(target), ".crewship-attachment-*")
+	if err != nil {
+		return err
+	}
+	// The temporary name is always removed: after a no-replace publish the
+	// file lives on under target's name, after a forced rename it is gone.
+	defer func() { _ = os.Remove(tmp.Name()) }()
+	n, sum, err := copyAttachmentChecked(tmp, body, size)
+	if err == nil {
+		err = tmp.Sync()
+	}
+	if cerr := tmp.Close(); err == nil && cerr != nil {
+		err = cerr
+	}
+	if err != nil {
+		return fmt.Errorf("%w; nothing was saved", err)
+	}
+	if err := checkAttachmentStream(n, sum, size, wantSHA); err != nil {
+		return fmt.Errorf("%w; nothing was saved", err)
+	}
+	return publishAttachmentFile(tmp.Name(), target, force)
+}
+
+// publishAttachmentFile moves the checked temporary file to target.
+//
+// Without --force it must never replace anything, including a file another
+// process created at target while the bytes were streaming: a check followed
+// by a rename has a window in which that file would be lost. A hard link is
+// the no-replace primitive — it fails with "exists" atomically — and the
+// temporary name is removed afterwards. A filesystem without hard links
+// fails here rather than falling back to a replacing rename.
+//
+// With --force the rename replaces whatever name is at target (a rename
+// never writes through a symbolic link; it replaces the link itself).
+func publishAttachmentFile(tmp, target string, force bool) error {
+	if force {
+		if info, err := os.Lstat(target); err == nil && info.IsDir() {
+			return fmt.Errorf("%s is a directory; give a file path; nothing was saved", target)
+		}
+		return os.Rename(tmp, target)
+	}
+	if err := os.Link(tmp, target); err != nil {
+		if errors.Is(err, os.ErrExist) {
+			return fmt.Errorf("%s already exists; use --force to replace it; nothing was saved", target)
+		}
+		return fmt.Errorf("could not place the file at %s without replacing anything (%v); nothing was saved", target, err)
+	}
+	return nil
+}
+
 // writeAgentAttachment prints the content to out and one line of metadata to
 // errOut, so `> file` captures only the content.
-func writeAgentAttachment(out, errOut io.Writer, contentType, encoding, content string, size int64, truncated bool) error {
+func writeAgentAttachment(out, errOut io.Writer, contentType, encoding, content string, size int64, truncated bool, id string) error {
 	note := fmt.Sprintf("%s, %d bytes, %s", contentType, size, encoding)
 	if truncated {
-		note += ", truncated to the read budget"
+		note += ", truncated to the read budget: only the beginning is shown; save the whole file with: crewship agent attachment save " + id + " <path>"
 	}
 	fmt.Fprintln(errOut, "attachment: "+note)
 	if _, err := io.WriteString(out, content); err != nil {
@@ -112,5 +308,6 @@ func writeAgentAttachment(out, errOut io.Writer, contentType, encoding, content 
 
 func init() {
 	agentAttachmentCmd.AddCommand(newAgentAttachmentReadCmd())
+	agentAttachmentCmd.AddCommand(newAgentAttachmentSaveCmd())
 	agentCmd.AddCommand(agentAttachmentCmd)
 }
