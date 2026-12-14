@@ -133,7 +133,11 @@ class WorkflowContracts(unittest.TestCase):
             go_timeout = int(re.search(r'go-package-shard\.py (?:run|shuffle) .*-timeout (\d+)m', lane).group(1))
             job_cap = int(re.search(r'^    timeout-minutes: (\d+)', lane, re.M).group(1))
             self.assertGreaterEqual(go_timeout, 20, name)
-            self.assertGreaterEqual(job_cap - go_timeout, 3 + 5, name)  # measured overhead ≤ 3m07s
+            # Slices start concurrently (barrier in test_go_package_shard).
+            # Allow for measured 3m07s setup plus 113 s for the extra listing
+            # in the plain lane, and retain five minutes after Go times out.
+            setup_seconds = 187 + (113 if name == 'go-test' else 0)
+            self.assertGreaterEqual((job_cap - go_timeout) * 60 - setup_seconds, 300, name)
 
     def test_plain_go_lane_slices_api_and_shuffle_keeps_the_whole_package(self):
         # #5214: the whole internal/api binary reached the 20m bound (1200.6 s,
@@ -152,6 +156,23 @@ class WorkflowContracts(unittest.TestCase):
         self.assertNotRegex(command, r' -(run|skip)\b')
         go_timeout = int(re.search(r'-timeout (\d+)m', command).group(1))
         self.assertGreaterEqual(go_timeout * 60, 1.5 * 1182)
+
+    def test_plain_go_database_receipts_are_scoped_to_worker_and_revision(self):
+        ci = self.text('ci.yml')
+        plain = self.job(ci, 'go-test')
+        self.assertIn("if: needs.changes.outputs.go == 'true'\n", plain)
+        self.assertIn('timeout-minutes: 30', plain)
+        self.assertIn('6 --split-api -count=1 -timeout 20m', plain)
+        upload = self.step(plain, 'Upload Go partition timings')
+        self.assertIn('name: go-test-${{ matrix.shard }}-${{ github.sha }}', upload)
+        self.assertIn('overwrite: true', upload)
+        self.assertIn('if-no-files-found: error', upload)
+        for path in ('api/timings.json', 'packages/timings.json', 'database/timings.json', 'database/database-shard.json'):
+            self.assertIn('.ci-results/' + path, upload)
+        read = self.step(self.job(ci, 'result'), 'Read database shard receipts')
+        self.assertIn("if: needs.go-test.result == 'success'\n", read)
+        self.assertIn('pattern: go-test-[045]-${{ github.sha }}', read)
+        self.assertIn('path: ${{ runner.temp }}/ci-database-tests', read)
 
     def test_go_platforms_require_all_native_packages_and_keep_timeouts(self):
         ci = self.text('ci.yml')

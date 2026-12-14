@@ -71,13 +71,48 @@ def require_native_coverage(directory, expected_sha, run_id):
         print(f"{platform}: all {len(inventory)} packages covered exactly once")
 
 
-def require_backup_coverage(directory, expected_sha, run_id):
-    if not expected_sha or not run_id:
-        raise ValueError('missing workflow identity')
+def shard_helpers():
     path = Path(__file__).with_name('api-race-shard.py')
     spec = importlib.util.spec_from_file_location('race_shard', path)
     shard = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(shard)
+    return shard
+
+
+def require_database_coverage(directory, expected_sha, run_id):
+    if not expected_sha or not run_id:
+        raise ValueError('missing workflow identity')
+    # One stable artifact per worker. A partial rerun replaces just its worker,
+    # so successful peers can belong to an earlier attempt of this same run.
+    workers = (0, 4, 5)
+    paths = [directory / f'go-test-{worker}-{expected_sha}' / 'database/database-shard.json' for worker in workers]
+    if set(directory.rglob('database-shard.json')) != set(paths):
+        raise ValueError('expected database receipts from Go test workers 0, 4 and 5')
+    receipts = [json.loads(path.read_text()) for path in paths]
+    skipped = 0
+    for index, row in enumerate(receipts):
+        if (any(type(row[key]) is not int for key in ('index', 'count', 'attempt', 'inventory_count'))
+                or type(row['seconds']) not in (int, float)):
+            raise ValueError('invalid database shard metadata')
+        if row['index'] != index or not 1 <= row['attempt'] <= int(os.environ['GITHUB_RUN_ATTEMPT']):
+            raise ValueError('wrong database shard or attempt')
+        skips = row['skipped']
+        if (not isinstance(row['selected'], list) or not isinstance(skips, list)
+                or len(skips) != len(set(skips)) or not set(skips) <= set(row['selected'])):
+            raise ValueError('invalid database test outcomes')
+        skipped += len(skips)
+    shard = shard_helpers()
+    _, total = shard.validate_manifests(receipts, len(workers), expected_sha,
+                                        expected_package=shard.MODULE + '/internal/database', run_id=run_id)
+    slowest = max(row['seconds'] for row in receipts)
+    print(f'internal/database: {total} parents covered exactly once, {total - skipped} passed, '
+          f'{skipped} skipped, slowest shard {slowest:.3f}s (target <=720s)')
+
+
+def require_backup_coverage(directory, expected_sha, run_id):
+    if not expected_sha or not run_id:
+        raise ValueError('missing workflow identity')
+    shard = shard_helpers()
     receipts = [json.loads(path.read_text()) for path in sorted(directory.rglob('api-race-shard.json'))]
     _, total = shard.validate_manifests(receipts, 2, expected_sha,
                                         expected_package=shard.BACKUP_PACKAGE, run_id=run_id)
@@ -89,12 +124,15 @@ if __name__ == '__main__':
     errors = failures(needs, os.environ.get('GITHUB_EVENT_NAME'))
     if not errors:
         for job, directory, verify in (
+            ('go-test', 'ci-database-tests', require_database_coverage),
             ('go-platforms', '.ci-native-platforms', require_native_coverage),
             ('go-race-backup', '.ci-backup-race', require_backup_coverage),
         ):
             if needs[job]['result'] != 'success':
                 continue
             try:
+                if job == 'go-test':
+                    directory = Path(os.environ['RUNNER_TEMP']) / directory
                 verify(Path(directory), os.environ['GITHUB_SHA'], os.environ['GITHUB_RUN_ID'])
             except (KeyError, OSError, TypeError, ValueError) as error:
                 errors.append(f'{job}: {error}')

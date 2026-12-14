@@ -6,8 +6,10 @@ from pathlib import Path
 import subprocess
 import tempfile
 import unittest
+from unittest.mock import patch
 from plan import classify, changed_paths, craft_changed, full_matrix, release_changed
-from verdict import ALWAYS, CODE, CRAFT, FULL, GO, PARITY, failures, require_backup_coverage, require_native_coverage
+from verdict import (ALWAYS, CODE, CRAFT, FULL, GO, PARITY, failures, require_backup_coverage,
+                     require_database_coverage, require_native_coverage)
 from parity import TESTS, missing_tests
 
 
@@ -39,6 +41,49 @@ def backup_receipts(directory):
                        package='github.com/crewship-ai/crewship/internal/backup',
                        inventory_count=len(names), inventory_sha256=digest, selected=[name], seconds=10)
         (folder / 'api-race-shard.json').write_text(json.dumps(receipt))
+
+
+def database_receipts(directory):
+    names = ['ExampleDB', 'FuzzDB', 'TestA', 'TestAA']
+    digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
+    for index, worker in enumerate((0, 4, 5)):
+        folder = directory / f'go-test-{worker}-reviewed' / 'database'
+        folder.mkdir(parents=True)
+        receipt = dict(source_sha='reviewed', run_id='123', attempt=2 if worker == 4 else 1,
+                       index=index, count=3, package='github.com/crewship-ai/crewship/internal/database',
+                       inventory_count=len(names), inventory_sha256=digest, selected=names[index::3],
+                       skipped=['FuzzDB'] if worker == 4 else [], seconds=710 + index)
+        (folder / 'database-shard.json').write_text(json.dumps(receipt))
+
+
+class DatabaseCoverageTests(unittest.TestCase):
+    def test_partial_rerun_requires_an_exact_cover_from_this_run_and_revision(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2'):
+            directory = Path(tmp)
+            database_receipts(directory)
+            require_database_coverage(directory, 'reviewed', '123')
+            last = directory / 'go-test-5-reviewed/database/database-shard.json'
+            row = json.loads(last.read_text())
+            for change in (dict(index=1), dict(count=2), dict(run_id='456'), dict(source_sha='other'),
+                           dict(attempt=0), dict(attempt=3), dict(inventory_sha256='different'),
+                           dict(package='wrong'), dict(selected=[]), dict(selected=['FuzzDB']),
+                           dict(selected=['TestB']), dict(skipped=['TestA', 'TestA']),
+                           dict(skipped=['TestAA']), dict(seconds=0), dict(seconds=True)):
+                last.write_text(json.dumps({**row, **change}))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    require_database_coverage(directory, 'reviewed', '123')
+            last.write_text('broken')
+            with self.assertRaises(ValueError):
+                require_database_coverage(directory, 'reviewed', '123')
+            last.write_text(json.dumps(row))
+            extra = directory / 'database-shard.json'
+            extra.write_text(json.dumps(row))
+            with self.assertRaises(ValueError):
+                require_database_coverage(directory, 'reviewed', '123')
+            extra.unlink()
+            last.unlink()
+            with self.assertRaises(ValueError):
+                require_database_coverage(directory, 'reviewed', '123')
 
 
 class BackupCoverageTests(unittest.TestCase):
@@ -647,13 +692,24 @@ class GateTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             native_receipts(Path(tmp) / '.ci-native-platforms')
             backup_receipts(Path(tmp) / '.ci-backup-race')
+            database_receipts(Path(tmp) / 'ci-database-tests')
+            env.update(GITHUB_SHA='reviewed', GITHUB_RUN_ID='123', GITHUB_RUN_ATTEMPT='2', RUNNER_TEMP=tmp)
             for event, needs, code in [(None, reduced, 1), ('merge_group', reduced, 1),
+                                       ('merge_group', self.results(), 0), ('push', self.results(), 0),
                                        ('pull_request', reduced, 0), (None, self.results(), 0)]:
-                run_env = dict(env, CI_NEEDS=json.dumps(needs), GITHUB_SHA='reviewed', GITHUB_RUN_ID='123')
+                run_env = dict(env, CI_NEEDS=json.dumps(needs))
                 if event:
                     run_env['GITHUB_EVENT_NAME'] = event
                 result = subprocess.run(['python3', str(script)], cwd=tmp, env=run_env, capture_output=True, text=True)
                 self.assertEqual(result.returncode, code, (event, result.stdout))
+                if code == 0:
+                    self.assertIn('3 passed, 1 skipped, slowest shard 712.000s', result.stdout)
+            # A reduced PR still needs the receipts. A planned Go skip does not.
+            (Path(tmp) / 'ci-database-tests/go-test-4-reviewed/database/database-shard.json').unlink()
+            for needs, code in [(reduced, 1), (self.results(go='false'), 0)]:
+                run_env = dict(env, CI_NEEDS=json.dumps(needs), GITHUB_EVENT_NAME='pull_request')
+                result = subprocess.run(['python3', str(script)], cwd=tmp, env=run_env, capture_output=True, text=True)
+                self.assertEqual(result.returncode, code, result.stdout)
 
 
 if __name__ == '__main__':
