@@ -32,6 +32,18 @@ listing's root: the crew's output root (plus `shared/…`) for
 with `lib/crew-files/paths.ts`, one function per shape;
 `internal/server/routes_files_contract_test.go` pins the server side.
 
+## Upload size
+
+Admin → Infrastructure → Limits → Uploads sets the instance limit for one
+new chat attachment or Files upload. The default and maximum are 32 MiB.
+The minimum is 1 MiB. Changes apply to the next request and leave downloads
+of existing files available. The API reports the current size in
+`X-Crewship-Upload-Limit-MiB`.
+
+Files sends one raw file per PUT. Chat uses multipart requests and reserves
+another 1 MiB for form fields and framing. A first message accepts up to
+eight files totaling at most 64 MiB. Issue attachments keep their own limit.
+
 ## Who writes what
 
 | Place | People and scripts (file routes) | The runtime |
@@ -193,7 +205,7 @@ its item; a removed item is shown to those who could read where it was.
 
 ## Not delivered yet
 
-- Resumable uploads above the 16 MiB body cap, file versions, and the
+- Resumable uploads above the configured file limit, file versions, and the
   per-file (5 GiB) and per-crew (20 GiB) limits.
 - An agent principal at the API: agents do not call the file routes, so
   "another agent reads only working outputs" holds for nothing yet (see the

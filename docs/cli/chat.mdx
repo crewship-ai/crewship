@@ -164,7 +164,7 @@ The transcript renders assistant / `model` messages through the markdown ANSI re
 | --- | --- | --- |
 | `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent. By default the CLI walks `GET /api/v1/agents` and asks each agent for its chats until the chat id is found. |
 
-The upload is one multipart POST to `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments`. Each file can be up to 32 MiB. The server allows 1 MiB more for multipart framing and fields. A single `chat start` request accepts up to eight files totaling at most 64 MiB, plus 1 MiB for the form.
+The upload is one multipart POST to `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments`. The default limit is 32 MiB per file. An instance administrator can lower it in Infrastructure → Limits → Uploads. The server allows 1 MiB more for multipart framing and fields. A single `chat start` request accepts up to eight files totaling at most 64 MiB, plus 1 MiB for the form.
 
 New uploads go to the server's blob store. The attachment ID identifies the file within the chat. The displayed `attachments/<chat-id>/<attachment-id>/<filename>` path is a reference. Older uploads can still have a path inside the container.
 

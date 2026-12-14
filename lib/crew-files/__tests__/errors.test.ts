@@ -53,7 +53,7 @@ describe("fileRequestError — a reason and a next step for each refusal", () =>
   })
 
   it("refuses an oversized file before sending it", () => {
-    const error = tooLargeFileError("video.mp4" * 2)
+    const error = tooLargeFileError("video.mp4", uploadLimitBytes() * 2)
     expect(error.status).toBe(413)
     expect(error.message).toBe("video.mp4 is 64 MiB. One upload can be at most 32 MiB. Split the file or compress it.")
   })
