@@ -729,11 +729,69 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('GORELEASER_CURRENT_TAG: v0.0.0-ci', job)
 
     def test_required_go_lint_preserves_shipped_migrations(self):
-        job = self.job(self.text('ci.yml'), 'go-lint')
-        self.assertIn('go run ./scripts/lint-migrations "$BASE_SHA"', job)
-        self.assertIn('github.event.merge_group.base_sha', job)
-        self.assertIn('github.event.before', job)
-        self.assertIn('fetch-depth: 0', job)
+        ci = self.text('ci.yml')
+        early = self.job(ci, 'changes')
+        fallback = self.job(ci, 'go-lint')
+        for job in (early, fallback):
+            self.assertIn('go run ./scripts/lint-migrations "$BASE_SHA"', job)
+            self.assertIn('github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha', job)
+            self.assertIn('fetch-depth: 0', job)
+        self.assertIn('migration_lint: ${{ steps.migration_lint.outcome }}', early)
+        guard = "if: steps.migration_inputs.outputs.changed == 'true'"
+        self.assertRegex(early, r'uses: actions/setup-go@[0-9a-f]{40}\n        ' + re.escape(guard))
+        lint = self.step(early, 'Preserve already shipped migrations')
+        self.assertIn('id: migration_lint', lint)
+        self.assertIn(guard, lint)
+        self.assertNotIn('continue-on-error', early)
+        self.assertIn("if: needs.changes.outputs.migration_lint != 'success'",
+                      self.step(fallback, 'Preserve already shipped migrations'))
+
+    def test_early_migration_lint_tracks_the_checked_out_diff(self):
+        step = self.step(self.text('ci.yml'), 'Detect migration inputs')
+        script = textwrap.dedent(step.split('run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+
+            def git(*args):
+                return subprocess.check_output(['git', '-c', 'user.name=Test', '-c', 'user.email=test@example.org',
+                                                '-c', 'commit.gpgSign=false', *args], cwd=root, text=True).strip()
+
+            git('init', '-q')
+            git('commit', '-qm', 'base', '--allow-empty')
+            outputs = root / '.git/outputs'
+            sql = 'internal/database/migrations/20260101000000_first.sql'
+            for path, target, changed in [
+                ('unrelated.go', None, False),
+                ('internal/database/migrations/README.md', None, False),
+                ('internal/database/helper.go', None, True),
+                ('scripts/lint-migrations/main.go', None, True),
+                ('internal/database/migrations/post_deploy/20260101000001_later.sql', None, True),
+                (sql, None, True),
+                (sql, 'docs/moved.md', True),
+                ('docs/moved.md', sql, True),
+                (sql, '', True),
+            ]:
+                with self.subTest(path=path, target=target):
+                    base = git('rev-parse', 'HEAD')
+                    if target is None:
+                        (root / path).parent.mkdir(parents=True, exist_ok=True)
+                        (root / path).write_text('fixture')
+                    elif target:
+                        (root / target).parent.mkdir(parents=True, exist_ok=True)
+                        (root / path).rename(root / target)
+                    else:
+                        (root / path).unlink()
+                    git('add', '.')
+                    git('commit', '-qm', 'change')
+                    outputs.write_text('')
+                    env = dict(os.environ, GITHUB_OUTPUT=str(outputs), BASE_SHA=base)
+                    subprocess.run(['bash', '-c', script], cwd=root, env=env, check=True)
+                    self.assertEqual(outputs.read_text().strip(), 'changed=true' if changed else '')
+            for base in ('f' * 40, 'HEAD', ''):
+                with self.subTest(invalid_base=base):
+                    env['BASE_SHA'] = base
+                    failed = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True)
+                    self.assertNotEqual(failed.returncode, 0)
 
     def test_lint_export_preparation_keeps_the_complete_test_graph_and_fails_closed(self):
         ci = self.text('ci.yml')

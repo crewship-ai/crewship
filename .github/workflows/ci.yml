@@ -174,8 +174,11 @@ jobs:
   changes:
     name: CI change plan
     runs-on: ubuntu-latest
-    timeout-minutes: 3
+    timeout-minutes: 6
+    env:
+      BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
     outputs:
+      migration_lint: ${{ steps.migration_lint.outcome }}
       code: ${{ steps.plan.outputs.code }}
       go: ${{ steps.plan.outputs.go }}
       release: ${{ steps.plan.outputs.release }}
@@ -191,6 +194,31 @@ jobs:
           persist-credentials: false
       - id: plan
         run: python3 scripts/ci/plan.py
+
+      # Fail before fan-out on a changed registry, sibling Go helper or lint
+      # tool. Compare the checked-out merge result with the exact event base.
+      - name: Detect migration inputs
+        id: migration_inputs
+        if: steps.plan.outputs.go == 'true'
+        run: |
+          set -euo pipefail
+          [[ "$BASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+          paths=$(git diff --no-renames --name-only "$BASE_SHA" HEAD -- \
+            ':(glob)internal/database/*.go' ':(glob)internal/database/migrations/**/*.sql' scripts/lint-migrations/)
+          if [[ -n "$paths" ]]; then
+            echo "changed=true" >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        if: steps.migration_inputs.outputs.changed == 'true'
+        timeout-minutes: 2
+        with:
+          go-version: ${{ env.GO_VERSION }}
+          cache: false
+      - name: Preserve already shipped migrations
+        id: migration_lint
+        if: steps.migration_inputs.outputs.changed == 'true'
+        timeout-minutes: 2
+        run: go run ./scripts/lint-migrations "$BASE_SHA"
 
   # ── Sentinel: reject leaked git merge-conflict markers ──
   #
@@ -2751,7 +2779,9 @@ jobs:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
 
+      # Retain the guard on every other Go change, including manual runs.
       - name: Preserve already shipped migrations
+        if: needs.changes.outputs.migration_lint != 'success'
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before || github.sha }}
         run: go run ./scripts/lint-migrations "$BASE_SHA"
