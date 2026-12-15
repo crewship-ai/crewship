@@ -652,7 +652,9 @@ describe("<RoutinesDetailPanel> — a slug with a draft and no published routine
         <RoutinesDetailPanel {...defaultProps} slug="daily-report-copy" actionsInBar />
       </>,
     )
-    expect(await screen.findByRole("heading", { name: "Daily report (copy)" })).toBeInTheDocument()
+    // Harbor 4 (v82): inside Routines the path names the routine, so the page has no name heading.
+    expect(await screen.findByTestId("routine-page-header")).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Daily report (copy)" })).toBeNull()
     const slot = document.querySelector("[data-slot=sub-bar-actions]") as HTMLElement
     expect(within(slot).getByRole("button", { name: "Test draft" })).toBeInTheDocument()
     expect(within(slot).getByRole("button", { name: "Publish" })).toBeInTheDocument()

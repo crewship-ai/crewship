@@ -468,7 +468,7 @@ export function RoutineRunDetail({ workspaceId, runId, actionsInBar, onClose, on
           </Link>
         </SubBarSecondary>
       )}
-      {onClose && <SubBarIconButton icon={X} onClick={onClose} aria-label="Back to routine" title="Back to routine" />}
+      {onClose && !actionsInBar && <SubBarIconButton icon={X} onClick={onClose} aria-label="Back to routine" title="Back to routine" />}
     </>
   )
   const doneSteps = executions.rows ? new Set(executions.rows.filter((r) => r.status === "completed" || r.status === "succeeded").map((r) => r.step_id)).size : null
@@ -479,6 +479,7 @@ export function RoutineRunDetail({ workspaceId, runId, actionsInBar, onClose, on
       {/* A run reached by a deep link (Inbox banner, a shared URL) needs a way
         back to its routine and to the list; the layout's breadcrumb bar only
         renders around the routine detail. */}
+      {!actionsInBar && (
       <nav
         aria-label="Run location"
         className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground"
@@ -496,12 +497,14 @@ export function RoutineRunDetail({ workspaceId, runId, actionsInBar, onClose, on
         <span aria-hidden>›</span>
         <span>Run</span>
       </nav>
+      )}
       {actionsInBar && <SubBarActions>{runActions}</SubBarActions>}
       <RoutineIdentityHeader
         routine={identity}
         workspaceId={workspaceId}
         onChanged={() => setIdentityRevision((v) => v + 1)}
         actions={actionsInBar ? undefined : runActions}
+        nameInPath={actionsInBar}
       >
         <StatusPill size="md" tone={toStatusTone(presentation.tone)} label={presentation.label} />
         {/* The facts of this run as one sentence: what used to be a four-cell
@@ -607,7 +610,8 @@ export function RoutineRunDetail({ workspaceId, runId, actionsInBar, onClose, on
         <Kpi label="Steps" value={doneSteps != null && totalSteps ? `${doneSteps} / ${totalSteps}` : totalSteps ? `— / ${totalSteps}` : "—"} />
         <Kpi label="Produced" value={produced ? `${produced.count}${produced.more ? "+" : ""}` : "—"} note={produced && produced.count > 0 ? (produced.count === 1 && !produced.more ? "file" : "files") : undefined} />
       </dl>
-      {siblings.length > 1 && (
+      {/* In Routines the panel lists this routine's runs (v82): no second strip. */}
+      {!actionsInBar && siblings.length > 1 && (
         <RoutinePreviousRuns runs={siblings} current={runId} onPeek={setPeek} />
       )}
       {failed && (

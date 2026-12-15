@@ -7,13 +7,10 @@
 // row with "Runs and history" and the Simple / Full detail switch.
 
 import * as React from "react"
-import Link from "next/link"
-import { Activity, CheckCircle2, ChevronRight, Pencil } from "lucide-react"
+import { CheckCircle2, Pencil } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { StatusPill } from "@/components/ui/status-pill"
 import { Segmented } from "@/components/ui/segmented"
-import { CrewIcon } from "@/components/ui/crew-icon"
-import { CrewIconPopover } from "@/components/crew-icon-popover"
 import { useWorkspaceAgentDirectory } from "@/hooks/use-workspace-agent-directory"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { relTime } from "@/lib/time"
@@ -21,7 +18,6 @@ import { cn } from "@/lib/utils"
 import { isRoutineTestFixture } from "@/lib/routine-filters"
 import {
   TAB_LABEL,
-  routineActivityHref,
   routineStateBadges,
   visibleTabs,
   type DetailDepth,
@@ -36,12 +32,12 @@ export function RoutinePageHeader({
   workspaceId,
   crewName,
   depth,
-  appearance,
-  canEditAppearance,
-  onAppearance,
   onVersions,
   pills,
+  nameInPath = false,
 }: {
+  /** Inside Routines the top bar's path names the routine (Harbor 4 v82): no heading here. */
+  nameInPath?: boolean
   routine: RoutineDetail
   workspaceId: string
   crewName?: string
@@ -63,14 +59,11 @@ export function RoutinePageHeader({
   const published = live.tone === "success"
   return (
     <header className="flex flex-col gap-3" data-testid="routine-page-header">
+      {/* Harbor 4 (v82): no name heading and no coloured glyph; the name is
+          the last crumb of the path in the top bar. */}
       <div className="flex min-w-0 items-start gap-3">
-        {canEditAppearance ? (
-          <CrewIconPopover {...appearance} size="lg" ariaLabel="Change icon and colour" onIconChange={(icon) => onAppearance({ icon })} onColorChange={(color) => onAppearance({ color })} />
-        ) : (
-          <CrewIcon {...appearance} size="lg" />
-        )}
         <div className="flex min-w-0 flex-1 flex-col gap-1">
-          <h2 className="break-words text-xl font-semibold tracking-tight">{routine.name || routine.slug}</h2>
+          {!nameInPath && <h2 className="break-words text-xl font-semibold tracking-tight">{routine.name || routine.slug}</h2>}
           <p className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground" data-testid="routine-meta-line">
             {crewName && <span>{crewName} crew</span>}
             {crewName && agent && <span aria-hidden>·</span>}
@@ -174,11 +167,9 @@ export function RoutineDraftBar({
 
 /** Overview · Steps · Triggers N · (Versions) · Settings, Runs and history, Simple | Full detail. */
 export function RoutineTabRow({
-  slug,
   tab,
   depth,
   triggers,
-  runs,
   onTab,
   onDepth,
 }: {
@@ -195,7 +186,8 @@ export function RoutineTabRow({
   return (
     <div className="flex flex-col gap-2 border-b border-hairline sm:flex-row sm:items-end">
       {/* On a phone the switch and the Activity link sit above the tabs. */}
-      <div className="order-2 -mb-px flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] sm:order-1" role="tablist" aria-label="Routine">
+      {/* On a desktop the tabs are the panel (v81); a phone keeps them here. */}
+      <div className="order-2 -mb-px flex min-w-0 flex-1 overflow-x-auto [scrollbar-width:none] sm:order-1 md:hidden" role="tablist" aria-label="Routine">
         {tabs.map((t) => (
           <button
             key={t}
@@ -214,14 +206,7 @@ export function RoutineTabRow({
         ))}
       </div>
       <div className="order-1 flex shrink-0 items-center justify-between gap-2 pb-1.5 sm:order-2">
-        <Button asChild variant="ghost" size="sm" className="gap-1.5 text-xs coarse:h-[44px]">
-          <Link href={routineActivityHref(slug)} title="Every run and change of this routine, in Activity">
-            <Activity className="h-3.5 w-3.5" aria-hidden />
-            Runs and history
-            {runs != null && runs > 0 && <span className="tabular-nums text-muted-foreground">· {runs}</span>}
-            <ChevronRight className="h-3 w-3" aria-hidden />
-          </Link>
-        </Button>
+        <span />
         <span title="Simple hides ids, retries, limits and code. Your choice is remembered.">
           <Segmented<DetailDepth>
             ariaLabel="Detail"

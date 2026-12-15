@@ -7,31 +7,23 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { AlertTriangle, BarChart3, CheckCircle2, ChevronRight, Circle, Info, ListOrdered, Play, RotateCcw, Type, X } from "lucide-react"
+import { AlertTriangle, CheckCircle2, ChevronRight, Info, KeyRound, ListOrdered, Play, Type } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { DetailCard } from "@/components/ui/detail"
-import { cn } from "@/lib/utils"
 import { describeStep } from "@/lib/routine-step-describe"
 import { describeRoutine } from "@/lib/routine-readable"
 import { routineInputSpecs, formatInputDefault } from "@/lib/routine-inputs"
 import { formatRoutineTime } from "@/lib/routine-time"
-import { lastRunBars, routineActivityHref, runBarTone, type DetailDepth, type RunBarTone, type TriggerRow } from "@/lib/routine-page"
+import { routineActivityHref, runBarTone, type DetailDepth, type TriggerRow } from "@/lib/routine-page"
 import { usePendingApproval } from "@/hooks/use-pending-approval"
 import type { PipelineRunRecord } from "@/hooks/use-pipeline-run-records"
 import { RoutineCheckupCard } from "./routine-checkup-card"
+import { RoutineRunsQuietList } from "./routines-quiet-list"
 import { RoutineApprovalBanner } from "./routine-approval-banner"
 import { InOneLookCard, lastRunReason } from "./routine-card-detail"
 import { nameLookup } from "@/lib/routine-steps-layout"
 import { isRecord } from "@/lib/routine-step-describe"
 import type { RoutineDetail } from "./routines-detail-panel"
-
-const BAR: Record<RunBarTone, string> = {
-  ok: "bg-success",
-  bad: "bg-destructive",
-  warn: "bg-warn",
-  mut: "bg-muted-foreground/40",
-  info: "bg-primary",
-}
 
 /** "What it does": the description, else the steps in order. Written from the
  *  definition in the browser — never by a model. */
@@ -78,7 +70,6 @@ export function RoutineOverviewTab({
   const failed = last && runBarTone(last).tone === "bad" ? last : null
   const published = (routine.head_version ?? 0) > 0 && !routine.draft_only
   const fresh = published && records.length === 0 && (routine.invocation_count ?? 0) === 0
-  const bars = lastRunBars(records)
   const completed = records.slice(0, 20).filter((r) => runBarTone(r).tone === "ok").length
   const inputs = routineInputSpecs(def)
   const schedules = triggers.filter((t) => t.kind === "schedule")
@@ -101,7 +92,7 @@ export function RoutineOverviewTab({
         </div>
       )}
       {failed && !approval.waitpoint && (
-        <FailureBlock run={failed} steps={steps.map((s) => ({ id: String(s.id), title: nameOf(String(s.id)) }))} reason={lastRunReason(failed, nameOf)} canRun={canRun} onRun={onRun} onOpen={() => onOpenRun(failed.id)} />
+        <FailureBlock run={failed} steps={steps.map((s) => ({ id: String(s.id), title: nameOf(String(s.id)) }))} reason={lastRunReason(failed, nameOf)} onOpen={() => onOpenRun(failed.id)} />
       )}
       {fresh && !routine.draft && (
         <section className="flex flex-col gap-3 rounded-lg border border-success/25 bg-success/[0.06] px-4 py-3 sm:flex-row sm:items-center">
@@ -127,7 +118,7 @@ export function RoutineOverviewTab({
 
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-[minmax(0,1.6fr)_minmax(0,1fr)]">
         <div className="flex min-w-0 flex-col gap-4">
-          <RoutineCheckupCard routine={routine} runs={records} onTab={onTab} workspaceId={workspaceId} />
+          <RoutineCheckupCard routine={routine} runs={records} onTab={onTab} workspaceId={workspaceId} problemAbove={!!failed && !approval.waitpoint} />
           <DetailCard
             title="Steps"
             icon={ListOrdered}
@@ -158,49 +149,27 @@ export function RoutineOverviewTab({
             )}
           </DetailCard>
 
-          <DetailCard
-            title={records.length ? "Last 20 runs" : "Runs"}
-            icon={BarChart3}
-            action={
-              <Link href={routineActivityHref(routine.slug)} className="inline-flex items-center gap-1 text-xs text-primary hover:underline">
-                All runs in Activity
+          {/* v81/v82: the runs as one quiet list, detail under the row, Open run in it. */}
+          <section className="flex flex-col gap-2" aria-labelledby="routine-runs-heading" data-testid="routine-runs">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+              <h3 id="routine-runs-heading" className="text-sm font-semibold">Runs</h3>
+              {records.length > 0 && (
+                <span className="text-xs text-muted-foreground">
+                  {records.length} · {completed} completed{last?.started_at ? ` · last ${formatRoutineTime(last.started_at)}` : ""}
+                </span>
+              )}
+              <span className="flex-1" />
+              <Link href={routineActivityHref(routine.slug)} className="inline-flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                Every run in Activity
                 <ChevronRight className="h-3 w-3" aria-hidden />
               </Link>
-            }
-          >
+            </div>
             {records.length === 0 ? (
               <p className="text-xs text-muted-foreground">No runs yet.</p>
             ) : (
-              <div className="flex flex-col gap-2">
-                <div className="flex h-12 items-end gap-1" role="list" aria-label="Last runs, oldest first" data-testid="routine-run-bars">
-                  {bars.map((b) => (
-                    <button
-                      key={b.id}
-                      type="button"
-                      role="listitem"
-                      title={b.label}
-                      aria-label={`Run ${b.id.slice(0, 8)} · ${b.label}`}
-                      onClick={() => onOpenRun(b.id)}
-                      className={cn("min-w-1.5 max-w-6 flex-1 rounded-sm transition-opacity hover:opacity-80", BAR[b.tone], b.tone === "mut" ? "h-1/3" : "h-full")}
-                    />
-                  ))}
-                </div>
-                <p className="flex flex-wrap gap-x-3 gap-y-1 text-xs text-muted-foreground">
-                  <span>{bars.length} {bars.length === 1 ? "run" : "runs"}</span>
-                  <span>{completed} completed</span>
-                  {last?.started_at && <span>last {formatRoutineTime(last.started_at)}</span>}
-                </p>
-                <p className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground-soft">
-                  {(["ok", "mut", "warn", "bad"] as const).map((t) => (
-                    <span key={t} className="inline-flex items-center gap-1">
-                      <i className={cn("inline-block h-2 w-2 rounded-sm", BAR[t])} aria-hidden />
-                      {{ ok: "Completed", mut: "Nothing changed", warn: "Waiting", bad: "Could not finish" }[t]}
-                    </span>
-                  ))}
-                </p>
-              </div>
+              <RoutineRunsQuietList runs={records} showRoutine={false} label="Runs" limit={8} onOpenRun={(_slug, id) => onOpenRun(id)} />
             )}
-          </DetailCard>
+          </section>
 
           <InOneLookCard routine={routine} files={files} />
         </div>
@@ -254,22 +223,24 @@ export function RoutineOverviewTab({
   )
 }
 
+const CREDENTIAL_ERROR = /credential|unauthori[sz]ed|\b401\b|\b403\b|token|api key|forbidden/i
+
+/** The last failure, said once (v82): the cause, Fix credential when a
+ *  credential was refused, and Open run. The steps are in the Steps tab and
+ *  Run is in the top bar, so neither is repeated here. */
 function FailureBlock({
   run,
   steps,
   reason,
-  canRun,
-  onRun,
   onOpen,
 }: {
   run: PipelineRunRecord
   steps: { id: string; title: string }[]
   reason?: string
-  canRun: boolean
-  onRun: () => void
   onOpen: () => void
 }) {
   const at = steps.findIndex((s) => s.id === run.failed_at_step)
+  const credential = CREDENTIAL_ERROR.test(`${run.error_message ?? ""} ${reason ?? ""}`)
   return (
     <section className="flex flex-col gap-3 rounded-lg border border-destructive/30 bg-destructive/[0.06] px-4 py-3" data-testid="routine-failure">
       <header className="flex items-start gap-2">
@@ -283,30 +254,18 @@ function FailureBlock({
         </div>
       </header>
       {reason && <p className="text-sm">{reason}</p>}
-      {at >= 0 && (
-        <ol className="flex flex-wrap items-center gap-1.5 text-xs" aria-label="What ran">
-          {steps.map((s, i) => {
-            const state = i < at ? "ok" : i === at ? "bad" : "mut"
-            const Icon = state === "ok" ? CheckCircle2 : state === "bad" ? X : Circle
-            return (
-              <li key={s.id} className={cn("inline-flex items-center gap-1", state === "ok" && "text-success", state === "bad" && "text-destructive", state === "mut" && "text-muted-foreground")}>
-                <Icon className="h-3 w-3" aria-hidden />
-                {s.title}
-              </li>
-            )
-          })}
-        </ol>
-      )}
       <footer className="flex flex-wrap items-center gap-2">
+        {credential && (
+          <Button asChild size="sm" className="gap-1.5 coarse:h-[44px]">
+            <Link href="/credentials">
+              <KeyRound className="h-3.5 w-3.5" aria-hidden />
+              Fix credential
+            </Link>
+          </Button>
+        )}
         <Button type="button" variant="outline" size="sm" onClick={onOpen} className="coarse:h-[44px]">
           Open run
         </Button>
-        {canRun && (
-          <Button type="button" size="sm" onClick={onRun} className="gap-1.5 coarse:h-[44px]">
-            <RotateCcw className="h-3.5 w-3.5" aria-hidden />
-            Run again
-          </Button>
-        )}
       </footer>
     </section>
   )
