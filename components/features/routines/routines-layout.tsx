@@ -23,7 +23,7 @@ import { RoutinesExplorer, ROUTINE_VIEWS, type PanelCrew, type RoutinePlace, typ
 import { isRoutineTestFixture, matchesRoutineFilters, routineFilterInput, type RoutineFilterState as RoutineFilters } from "@/lib/routine-filters"
 import { RoutineRunDetail } from "./routine-run-detail"
 import { withActiveRuns } from "./routines-workspace"
-import { RoutineDraftsQuietList, RoutineRunsQuietList, RoutinesQuietList } from "./routines-quiet-list"
+import { RoutineDraftsQuietList, RoutineRunsQuietList, RoutinesQuietList, shortRunId } from "./routines-quiet-list"
 import { RoutinesDetailPanel } from "./routines-detail-panel"
 import { RoutineNewWizard } from "./routine-new-wizard"
 import { needsYou } from "./routines-views"
@@ -330,7 +330,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     ? [
         ...(routinePlace && routinePlaceName ? [{ label: routinePlaceName, onClick: () => showView("overview", routinePlace) }] : []),
         { label: selectedRoutine?.name || selectedSlug, onClick: selectedRun ? () => openRoutine(selectedSlug) : undefined },
-        ...(selectedRun ? [{ label: `Run #${selectedRun.slice(0, 8)}` }] : []),
+        ...(selectedRun ? [{ label: `Run #${shortRunId(selectedRun)}` }] : []),
       ]
     : showIntro
       ? [{ label: "How routines work" }]

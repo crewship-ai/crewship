@@ -58,7 +58,7 @@ const BAR: Record<string, string> = {
 
 /** The last 12 runs, oldest first, as a strip of small bars (the only colour besides the dot). */
 export function RunStrip({ runs }: { runs: readonly PipelineRun[] }) {
-  if (runs.length === 0) return <span className="w-[86px] text-label text-muted-foreground-soft">No runs yet</span>
+  if (runs.length === 0) return <span className="w-[86px] whitespace-nowrap text-right text-label text-muted-foreground-soft">No runs yet</span>
   const last = runs.slice(0, 12).reverse()
   return (
     <span className="flex h-4 w-[86px] items-end justify-end gap-0.5" role="img" aria-label={`Last ${last.length} runs`} data-testid="routine-run-strip">
@@ -68,6 +68,11 @@ export function RunStrip({ runs }: { runs: readonly PipelineRun[] }) {
       })}
     </span>
   )
+}
+
+/** A run's short id for people: "run_cmxl13b7…" reads "cmxl13b7". */
+export function shortRunId(id: string): string {
+  return id.replace(/^run[_-]/, "").slice(0, 8)
 }
 
 /** "today 09:30" · "Thu 09:30" · "18 Dec" */
@@ -206,7 +211,8 @@ export function RoutinesQuietList(props: RoutinesQuietListProps) {
                 const running = liveSlugs.has(r.slug)
                 const lastTone: QuietTone = n ? n.tone : running ? "running" : rr[0] ? runTone(rr[0]) : "neutral"
                 const next = props.index.nextRun.get(r.slug)
-                const who = r.author_agent_name || props.crewName(r.author_crew_id)
+                // The crew is already in the reason; "who" is the agent when the list knows it.
+                const who = r.author_agent_name || undefined
                 return (
                   <QuietRow
                     key={r.slug}
@@ -376,7 +382,7 @@ function RoutineRowDetail({
                 className="kit-tap flex w-full items-center gap-2.5 border-b border-border px-3 py-1.5 text-left text-label last:border-b-0 hover:bg-foreground/[0.03] coarse:min-h-[44px]"
               >
                 <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT_OF[runTone(r)])} />
-                <span className="font-medium text-foreground">Run #{r.id.slice(0, 8)}</span>
+                <span className="font-medium text-foreground">Run #{shortRunId(r.id)}</span>
                 <span className="min-w-0 flex-1 truncate text-muted-foreground">
                   {t.label}
                   {r.outcome === "NO_CHANGE" ? " · nothing changed" : ""}
@@ -458,8 +464,8 @@ export function RoutineRunsQuietList({
               key={r.id}
               id={`run-${r.id}`}
               tone={runTone(r)}
-              title={showRoutine ? name : `Run #${r.id.slice(0, 8)}`}
-              reason={`${t.label}${r.outcome === "NO_CHANGE" ? " · nothing changed" : ""}${showRoutine ? ` · #${r.id.slice(0, 8)}` : ""}`}
+              title={showRoutine ? name : `Run #${shortRunId(r.id)}`}
+              reason={`${t.label}${r.outcome === "NO_CHANGE" ? " · nothing changed" : ""}${showRoutine ? ` · #${shortRunId(r.id)}` : ""}`}
               who={(r.triggered_via && TRIGGER_WORD[r.triggered_via]) || r.triggered_via || "By hand"}
               time={<span className="inline-block w-[88px] text-right">{shortWhen(r.started_at)}</span>}
               open={isOpen(r.id)}

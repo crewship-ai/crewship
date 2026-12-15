@@ -133,7 +133,7 @@ describe("<RoutinesQuietList>", () => {
     expect(detail.getByText("Labels new issues.")).toBeInTheDocument()
     expect(detail.getByTestId("routine-row-problem")).toHaveTextContent("Issue triage could not finish")
     expect(detail.getByRole("link", { name: "Fix credential" })).toHaveAttribute("href", "/credentials")
-    fireEvent.click(detail.getAllByRole("button", { name: /Run #run-tri-/ })[0])
+    fireEvent.click(detail.getAllByRole("button", { name: /Run #tri-/ })[0])
     expect(props.onOpenRun).toHaveBeenCalledWith("triage", "run-tri-0001")
     fireEvent.click(detail.getByRole("button", { name: "Open routine" }))
     expect(props.onOpenRoutine).toHaveBeenCalledWith("triage")

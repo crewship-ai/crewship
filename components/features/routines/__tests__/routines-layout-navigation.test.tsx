@@ -40,6 +40,7 @@ vi.mock("../routines-quiet-list", () => ({
   RoutinesQuietList: (p: { routines: { slug: string; name: string }[]; filter: string; onOpenRoutine: (s: string) => void }) => <div data-filter={p.filter}>{p.routines.map(r => <button key={r.slug} onClick={() => p.onOpenRoutine(r.slug)}>Select {r.name}</button>)}</div>,
   RoutineRunsQuietList: () => <div>View pane runs</div>,
   RoutineDraftsQuietList: () => <div>View pane drafts</div>,
+  shortRunId: (id: string) => id.replace(/^run[_-]/, "").slice(0, 8),
 }))
 vi.mock("@/hooks/use-workspace-waitpoints", () => ({ useWorkspaceWaitpoints: () => ({ waitpoints: [], decide: vi.fn(), refresh: vi.fn() }) }))
 vi.mock("../routines-views", () => ({ needsYou: () => [], RoutinesViewPane: ({ view }: { view: string }) => <div>View pane {view}</div> }))
@@ -85,7 +86,7 @@ it("keeps navigation in the URL, clears stale run/edit selection and preserves e
   fireEvent.click(screen.getByRole("button", { name: "Start historical run" }))
   expect(screen.getByText("Run run-1")).toBeInTheDocument()
   // Path: Routines › Nightly report › Run #run-1; the routine's crumb goes back to it.
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Run #run-1")
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Run #1")
   // Back to the routine (the panel's ‹ and the crumb do this), then leave it.
   act(() => {
     window.history.replaceState(null, "", "/routines?slug=nightly")

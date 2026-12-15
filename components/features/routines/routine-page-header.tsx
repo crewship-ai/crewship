@@ -96,7 +96,8 @@ export function RoutinePageHeader({
           </div>
         </div>
       </div>
-      {routine.description && <p className="max-w-prose text-sm leading-relaxed text-foreground/85">{routine.description}</p>}
+      {/* Inside Routines, Overview's "What it does" says it (rule 1). */}
+      {routine.description && !nameInPath && <p className="max-w-prose text-sm leading-relaxed text-foreground/85">{routine.description}</p>}
       {isRoutineTestFixture(routine.slug) && (
         <p className="rounded-lg border border-warn/20 bg-warn/10 px-3 py-2 text-xs text-warn">
           Test recipe · release verification, not a client example. Its inputs may be technical test parameters.

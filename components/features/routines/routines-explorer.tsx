@@ -41,6 +41,7 @@ import { RoutineFolderDialog } from "./routine-folder-dialog"
 import { RoutineFolderMenu } from "./routine-folder-menu"
 import type { PeekRun } from "./routine-run-peek"
 import { runBarTone, type RoutineTab } from "@/lib/routine-page"
+import { shortRunId } from "./routines-quiet-list"
 
 // The Routines secondary panel (Harbor 4, prototype v93 routines.js, rev.
 // 81–82c). The panel filters the list on the right; it never repeats it:
@@ -210,7 +211,7 @@ function RoutineRunsPanel({ routineName, runs, current, onOpen, onBack }: NonNul
   }
   return (
     <div className="flex h-full flex-col">
-      <PanelLevelHeader parent={routineName} onBack={onBack} icon={List} title="Runs" count={runs.length} />
+      <PanelLevelHeader parent={routineName} onBack={onBack} icon={List} title={routineName} count={runs.length} />
       <div className="min-h-0 flex-1 overflow-y-auto pb-1">
         {(["Today", "This week", "Earlier"] as const).map((g) => {
           const list = runs.filter((r) => day(r) === g)
@@ -226,7 +227,7 @@ function RoutineRunsPanel({ routineName, runs, current, onOpen, onBack }: NonNul
                       key={r.id}
                       type="button"
                       aria-current={r.id === current ? "page" : undefined}
-                      aria-label={`Run ${r.id.slice(0, 8)} · ${t.label}`}
+                      aria-label={`Run ${shortRunId(r.id)} · ${t.label}`}
                       onClick={() => onOpen(r.id)}
                       className={cn(
                         "mx-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-md px-2 py-1.5 text-left transition-colors hover:bg-foreground/[0.04] coarse:min-h-[44px]",
@@ -235,7 +236,7 @@ function RoutineRunsPanel({ routineName, runs, current, onOpen, onBack }: NonNul
                     >
                       <i aria-hidden className={cn("h-2 w-2 shrink-0 rounded-full", RUN_DOT[t.tone])} />
                       <span className="min-w-0 flex-1 truncate text-label text-foreground/85">
-                        #{r.id.slice(0, 8)} · {t.label}
+                        #{shortRunId(r.id)} · {t.label}
                       </span>
                       <span className="shrink-0 font-mono text-micro tabular-nums text-muted-foreground">
                         {g === "Today" ? at.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" }) : at.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}

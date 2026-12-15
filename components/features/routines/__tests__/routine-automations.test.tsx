@@ -302,7 +302,7 @@ describe("overview", () => {
     h.records = [{ id: "run-1abcdefgh", pipeline_id: "pipe-1", pipeline_slug: "daily-triage", status: "completed", mode: "run", started_at: "2026-08-07T09:00:00Z", cost_usd: 0, duration_ms: 10, triggered_via: "schedule" }]
     renderPage(routine())
     const runs = within(screen.getByTestId("routine-runs"))
-    const row = runs.getByRole("button", { name: /Run #run-1abc/ })
+    const row = runs.getByRole("button", { name: /Run #1abcdefg/ })
     expect(row).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(row)
     expect(row).toHaveAttribute("aria-expanded", "true")
