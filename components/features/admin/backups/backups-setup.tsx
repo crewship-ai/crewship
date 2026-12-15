@@ -156,7 +156,7 @@ function KeyStep({ demo, onSaved }: { demo: boolean; onSaved: (id: string) => vo
   const [busy, setBusy] = React.useState(false)
   const name = `Backup key ${new Date().toISOString().slice(0, 10)}`
   const publicKey = mode === "make" ? key?.recipient ?? "" : pasted.trim()
-  const valid = /^age1[02-9ac-hj-np-z]{58}$/.test(publicKey) && (mode === "paste" || kept)
+  const valid = /^age1(?:pq1[02-9ac-hj-np-z]+|[02-9ac-hj-np-z]{58})$/.test(publicKey) && (mode === "paste" || kept)
 
   const make = async () => {
     try { setKey(await generateAgeKey()); setKept(false) } catch (e) {
@@ -195,7 +195,7 @@ function KeyStep({ demo, onSaved }: { demo: boolean; onSaved: (id: string) => vo
       </p>
       <div role="radiogroup" aria-label="Backup key" className="flex flex-col gap-2 sm:flex-row">
         {choice("make", "Make one here", "In this browser; the private half never reaches the server", !canGenerateAgeKey())}
-        {choice("paste", "I have one", "Paste a public key from age-keygen (age1…)")}
+        {choice("paste", "I have one", "Paste a public key from age-keygen (age1… or age1pq1…)")}
       </div>
       {mode === "make" && !key && (
         <Button type="button" size="sm" className="self-start" onClick={() => void make()}><KeyRound />Make the key</Button>

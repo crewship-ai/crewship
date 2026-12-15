@@ -4,6 +4,7 @@ package backup
 
 import (
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 	"os"
 	"path/filepath"
 	"testing"
@@ -18,7 +19,7 @@ func TestForcedInstanceRecoveryReplacesQuotaStaging(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO service_runtime_intents(id,crew_id,service_name,desired_state,version,updated_at) VALUES('forced-intent',?,'database','running',7,'2026-10-01T16:00:00Z')`, crew); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

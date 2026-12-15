@@ -15,7 +15,7 @@ import (
 	"strings"
 	"testing"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 )
@@ -59,7 +59,7 @@ func TestBK3_Create_AgeRecipient_EncryptedBundle(t *testing.T) {
 		t.Fatalf("create trigger: %v", err)
 	}
 
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("generate age identity: %v", err)
 	}

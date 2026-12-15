@@ -12,7 +12,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/testutil"
@@ -105,7 +105,7 @@ func newHarness(t *testing.T, start string) *harness {
 			t.Fatal(err)
 		}
 	}
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -563,7 +563,7 @@ func TestManualRun_PassphraseLostOnRestartFailsClearly(t *testing.T) {
 func TestManualRun_RecipientsOverrideAPlansForThisRun(t *testing.T) {
 	h := newHarness(t, "2026-09-30T12:00:00Z")
 	p := h.plan(nil)
-	other, _ := age.GenerateX25519Identity()
+	other, _ := agetest.GenerateX25519Identity()
 	ids, err := h.svc.StartManual(context.Background(), ManualRequest{PlanID: p.ID, Recipients: []string{other.Recipient().String()}}, "u1")
 	if err != nil {
 		t.Fatal(err)

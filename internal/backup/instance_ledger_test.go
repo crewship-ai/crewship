@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/database"
@@ -113,7 +114,7 @@ func TestInstanceLedgerAfterMigration(t *testing.T) {
  BEGIN UPDATE _migrations SET version='broken' WHERE version=NEW.version; END;`); err != nil {
 		t.Fatal(err)
 	}
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

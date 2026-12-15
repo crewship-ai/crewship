@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/quiesce"
 	"github.com/crewship-ai/crewship/internal/quota"
@@ -23,7 +24,7 @@ func TestInstanceBackupIncludesQuotaServiceData(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO service_runtime_intents(id,crew_id,service_name,desired_state,version,updated_at) VALUES('instance-quota-intent',?,'database','running',7,'2026-10-01T16:00:00Z')`, crew); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestInstanceRecoveryKeepsQuotaImagesAndMaintenance(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO service_runtime_intents(id,crew_id,service_name,desired_state,version,updated_at) VALUES('recovery-intent',?,'database','running',7,'2026-10-01T16:00:00Z')`, crew); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -151,7 +152,7 @@ func TestCompletedServiceCaptureReleasesMaintenanceOnPackFailure(t *testing.T) {
 			if _, err := db.Exec(`INSERT INTO service_runtime_intents(id,crew_id,service_name,desired_state,version,updated_at) VALUES('pack-intent',?,'database','running',7,'2026-10-01T16:00:00Z')`, crew); err != nil {
 				t.Fatal(err)
 			}
-			identity, err := age.GenerateX25519Identity()
+			identity, err := agetest.GenerateX25519Identity()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -199,7 +200,7 @@ func TestInstanceQuotaExportPrecedesGlobalQuietWindow(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO service_runtime_intents(id,crew_id,service_name,desired_state,version,updated_at) VALUES('outside-window',?,'database','running',7,'2026-10-01T16:00:00Z')`, crew); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

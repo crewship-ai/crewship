@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 func TestWriteReadBundle_Passphrase(t *testing.T) {
@@ -56,7 +57,7 @@ func TestWriteReadBundle_Passphrase(t *testing.T) {
 }
 
 func TestWriteReadBundle_Recipient(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("gen identity: %v", err)
 	}

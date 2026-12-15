@@ -276,7 +276,7 @@ func init() {
 	backupCreateCmd.Flags().Bool("no-encrypt", false, "Refused: every new backup is encrypted (kept so old scripts get a clear error)")
 	backupCreateCmd.Flags().String("passphrase-file", "", "Read passphrase from file instead of prompting")
 	backupCreateCmd.Flags().Bool("use-keyring", false, "Store and reuse the passphrase via the local backup keyring (~/.crewship/backup-keyring.enc)")
-	backupCreateCmd.Flags().String("recipient", "", "AGE X25519 public key (age1…) for asymmetric encryption")
+	backupCreateCmd.Flags().String("recipient", "", "age public key (age1pq1… post-quantum, or classic age1…) for asymmetric encryption")
 	backupCreateCmd.Flags().String("output", "", "Override output directory (default: CREWSHIP_DATA_DIR/backups on the server, or ~/.crewship/backups if unset)")
 
 	backupRestoreCmd.Flags().String("as-workspace", "", "Restore the workspace under a new slug")

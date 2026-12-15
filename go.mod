@@ -6,7 +6,7 @@ toolchain go1.27.5
 
 require (
 	cel.dev/cel-go v0.33.4
-	filippo.io/age v1.3.2
+	filippo.io/age v1.4.0
 	github.com/charmbracelet/bubbletea v1.3.11
 	github.com/charmbracelet/glamour v1.0.1
 	github.com/charmbracelet/huh v1.0.1

@@ -114,4 +114,20 @@ describe("Set up backups", () => {
     await waitFor(() => expect(posts("/run")).toHaveLength(1))
     expect(posts("/run")[0]).toMatchObject({ plan_id: "p-all" })
   })
+
+  it("takes a pasted post-quantum public key (age1pq1…), and refuses a malformed one", async () => {
+    // age-keygen writes post-quantum keys by default from age v1.4. The shape
+    // is what the wizard checks; the server parses the key itself.
+    const pq = "age1pq1" + "qpzry9x8gf2tvdw0s3jn54khce6mua7l".repeat(60)
+    render(<BackupsSetup open onOpenChange={() => {}} keys={[]} plans={[INSTANCE] as never} demo={false} onChanged={() => {}} onOpenRuns={() => {}} />)
+    const dialog = screen.getByRole("dialog")
+    fireEvent.click(within(dialog).getByRole("radio", { name: /I have one/ }))
+    const field = within(dialog).getByRole("textbox", { name: "Public key" })
+    fireEvent.change(field, { target: { value: "age1pq1NOT-BECH32" } })
+    expect(within(dialog).getByRole("button", { name: /Save the key/ })).toBeDisabled()
+    fireEvent.change(field, { target: { value: pq } })
+    fireEvent.click(within(dialog).getByRole("button", { name: /Save the key/ }))
+    await waitFor(() => expect(posts("/recipients")).toHaveLength(1))
+    expect(posts("/recipients")[0]).toMatchObject({ public_key: pq })
+  })
 })

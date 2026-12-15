@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -53,7 +54,7 @@ func TestAcceptance_BackupUploadStreamsArchiveAboveTheAPIBodyCap(t *testing.T) {
 	srv.Start()
 	defer srv.Close()
 
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 const testPayload = "the quick brown fox jumps over the lazy dog\n" +
@@ -42,7 +43,7 @@ func TestEncryptDecrypt_Passphrase_Roundtrip(t *testing.T) {
 }
 
 func TestEncryptDecrypt_X25519_Roundtrip(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("gen identity: %v", err)
 	}
@@ -129,7 +130,7 @@ func TestEncryptStreamPassphrase_EmptyPassword(t *testing.T) {
 }
 
 func TestEncryptStream_RejectsMixedScryptAndX25519(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("gen identity: %v", err)
 	}

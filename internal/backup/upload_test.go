@@ -14,12 +14,13 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 	"github.com/klauspost/compress/zstd"
 )
 
 func encryptedUploadFixture(t *testing.T) []byte {
 	t.Helper()
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

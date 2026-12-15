@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/serviceconfig"
@@ -152,7 +153,7 @@ func checkOrdinaryRecovery(t *testing.T, ctx context.Context) {
 			t.Fatalf("%s: missing gaps %v", step, missing)
 		}
 	}
-	key, err := age.GenerateX25519Identity()
+	key, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

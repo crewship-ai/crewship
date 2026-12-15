@@ -6,7 +6,7 @@ import (
 	"strings"
 	"testing"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backupplan"
 )
@@ -27,7 +27,7 @@ func TestInstanceBackupPlansAreForInstanceAdminsOnly(t *testing.T) {
 
 func ageKey(t *testing.T) string {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

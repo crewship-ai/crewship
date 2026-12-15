@@ -7,6 +7,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 // TestSealPayload_NoEncryptPath drives the cheap-write branch where
@@ -49,7 +50,7 @@ func TestSealPayload_PassphrasePath(t *testing.T) {
 }
 
 func TestSealPayload_RecipientsPath(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatalf("genkey: %v", err)
 	}

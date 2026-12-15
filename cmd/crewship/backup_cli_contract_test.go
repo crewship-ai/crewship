@@ -9,7 +9,7 @@ import (
 	"strings"
 	"testing"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/cli/clitest"
@@ -235,7 +235,7 @@ func TestRestoreChecks_FailExitsNonZero(t *testing.T) {
 
 func writeTestIdentityFile(t *testing.T) (string, string) {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

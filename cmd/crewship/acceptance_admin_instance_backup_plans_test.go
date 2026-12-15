@@ -16,7 +16,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -78,7 +78,7 @@ func TestAcceptance_AdminInstanceBackupPlans(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO cli_tokens(id,user_id,name,token_hash,created_at) VALUES('bp-token','bp-boss','test',?,datetime('now'))`, sha256HexToken(token)); err != nil {
 		t.Fatal(err)
 	}
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

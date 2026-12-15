@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 // plaintextBundleFromDump writes an unencrypted bundle whose payload is dump
@@ -110,7 +111,7 @@ func TestRestore_RefusesPlaintextBundleWhenKeySupplied(t *testing.T) {
 
 func covIdentities(t *testing.T) []age.Identity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

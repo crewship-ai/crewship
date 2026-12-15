@@ -50,14 +50,16 @@ func opsRequest(c *cli.Client, method, path string, body, out any) error {
 	return nil
 }
 
-func opsIdentity(dir string) (*age.X25519Identity, error) {
+// opsIdentity loads the dataset's recovery key, or creates a post-quantum one.
+// A classic key saved by an earlier seed still loads.
+func opsIdentity(dir string) (age.Identity, error) {
 	path := filepath.Join(dir, "backup.agekey")
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
 	f, e := openNoFollow(path)
 	if errors.Is(e, os.ErrNotExist) {
-		id, e := age.GenerateX25519Identity()
+		id, e := age.GenerateHybridIdentity()
 		if e != nil {
 			return nil, e
 		}
@@ -78,14 +80,29 @@ func opsIdentity(dir string) (*age.X25519Identity, error) {
 	if e != nil {
 		return nil, e
 	}
-	return age.ParseX25519Identity(strings.TrimSpace(string(raw)))
+	return backup.ParseIdentity(string(raw))
 }
 
 type opsDataset struct {
 	ctx                 context.Context
 	c                   *cli.Client
 	ws, crew, root, dir string
-	identity            *age.X25519Identity
+	identity            age.Identity
+}
+
+// key is the recovery key's secret text; opsIdentity only returns native keys.
+func (d opsDataset) key() string {
+	s, _ := backup.IdentityString(d.identity)
+	return s
+}
+
+// recipient is the recovery key's public key.
+func (d opsDataset) recipient() string {
+	r, _ := backup.IdentityRecipient(d.identity)
+	if s, ok := r.(fmt.Stringer); ok {
+		return s.String()
+	}
+	return ""
 }
 
 func seedDatasetOps(ctx context.Context, client *cli.Client, out io.Writer) ([]datasetStepResult, error) {
@@ -416,7 +433,7 @@ func (d opsDataset) webhook() (string, string, error) {
 	if e = opsRequest(d.c, "GET", path, nil, &rows); e != nil {
 		return "", "", e
 	}
-	mac := hmac.New(sha256.New, []byte(d.identity.String()))
+	mac := hmac.New(sha256.New, []byte(d.key()))
 	mac.Write([]byte("dispatch-receipt-signing-v1"))
 	secret := hex.EncodeToString(mac.Sum(nil))
 	var hook opsWebhook
@@ -609,7 +626,7 @@ func (d opsDataset) keeper() (string, string, error) {
 
 func (d opsDataset) backup() (string, string, error) {
 	const path = "/api/v1/admin/backups"
-	recipient := d.identity.Recipient().String()
+	recipient := d.recipient()
 	var list struct {
 		Data []struct {
 			Path, Scope string
@@ -661,7 +678,7 @@ func (d opsDataset) backup() (string, string, error) {
 	if !checked.Valid || checked.Size == 0 || len(m.Contents.Crews) != 1 || m.Contents.Crews[0].ID != d.crew || len(m.Contents.MissingContainerCrews) > 0 {
 		return "", "", errors.New("demo backup verification failed")
 	}
-	if e := opsRequest(d.c, "POST", path+"/restore", map[string]any{"path": file, "identity": d.identity.String(), "as_crew": "order-archive-check", "dry_run": true}, nil); e != nil {
+	if e := opsRequest(d.c, "POST", path+"/restore", map[string]any{"path": file, "identity": d.key(), "as_crew": "order-archive-check", "dry_run": true}, nil); e != nil {
 		return "", "", e
 	}
 	return status, m.Checksums.PayloadSHA256, nil
@@ -1081,7 +1098,7 @@ func (d opsDataset) notification() (string, string, error) {
 	if e := opsRequest(d.c, "GET", path, nil, &list); e != nil {
 		return "", "", e
 	}
-	mac := hmac.New(sha256.New, []byte(d.identity.String()))
+	mac := hmac.New(sha256.New, []byte(d.key()))
 	encoded, err := json.Marshal(body)
 	if err != nil {
 		return "", "", errors.New("invalid notification settings")

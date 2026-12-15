@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup/offsite"
 )
@@ -103,7 +104,7 @@ func imageFiles(t *testing.T, ops *fakeEnvOps, ref string) [][]byte {
 // backup identity — alone — opens it again.
 func TestEnvironmentLayersNeedTheBackupKey(t *testing.T) {
 	ctx := context.Background()
-	backupID, err := age.GenerateX25519Identity()
+	backupID, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -210,7 +211,7 @@ func TestEnvironmentLayersNeedTheBackupKey(t *testing.T) {
 	if err != nil || !bytes.Equal(got, ops.layers[0]) {
 		t.Fatalf("decrypted layer = %q, %v", got, err)
 	}
-	other, _ := age.GenerateX25519Identity()
+	other, _ := agetest.GenerateX25519Identity()
 	if k, _ := UnsealStoreKeys(keyDir, other); len(k) != 0 {
 		t.Fatal("a stranger's identity unsealed the store key")
 	}
@@ -236,7 +237,7 @@ func TestEnvironmentLayersNeedTheBackupKey(t *testing.T) {
 
 func TestSealedBlobs(t *testing.T) {
 	ctx := context.Background()
-	id, _ := age.GenerateX25519Identity()
+	id, _ := agetest.GenerateX25519Identity()
 	store := &EnvironmentStore{Dir: t.TempDir()}
 	k, err := store.KeyFor([]age.Recipient{id.Recipient()}, "", time.Now())
 	if err != nil {
@@ -303,7 +304,7 @@ func TestSealedBlobs(t *testing.T) {
 		t.Errorf("mismatched content accepted: %v", err)
 	}
 	// Under another generation the same layer is another object.
-	other, _ := age.GenerateX25519Identity()
+	other, _ := agetest.GenerateX25519Identity()
 	k2, err := store.KeyFor([]age.Recipient{other.Recipient()}, "", time.Now())
 	if err != nil || k2.Gen == k.Gen {
 		t.Fatalf("second generation: %v %v", k2, err)
@@ -317,8 +318,8 @@ func TestSealedBlobs(t *testing.T) {
 // recipient gets a sealed copy of the key; a removed recipient starts a new
 // generation; a passphrase or unencrypted run gets one of its own.
 func TestStoreKeyGenerations(t *testing.T) {
-	a, _ := age.GenerateX25519Identity()
-	b, _ := age.GenerateX25519Identity()
+	a, _ := agetest.GenerateX25519Identity()
+	b, _ := agetest.GenerateX25519Identity()
 	store := &EnvironmentStore{Dir: t.TempDir()}
 	now := time.Date(2026, 9, 30, 3, 0, 0, 0, time.UTC)
 	key := func(rs []age.Recipient, pass string) *StoreKey {
@@ -370,7 +371,7 @@ func TestStoreKeyGenerations(t *testing.T) {
 // restart continues the generation (and its dedup); without a vault key the
 // key lives in memory only and a restart starts a new generation.
 func TestStoreKeySurvivesARestartOnlyWithAVaultKey(t *testing.T) {
-	id, _ := age.GenerateX25519Identity()
+	id, _ := agetest.GenerateX25519Identity()
 	rs := []age.Recipient{id.Recipient()}
 	restart := func(s *EnvironmentStore) {
 		storeKeyCache.Range(func(k, _ any) bool {

@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -168,7 +168,7 @@ func TestAcceptance_AdminInstanceBackupSettings(t *testing.T) {
 	must(cli("settings", "set", "--heartbeat-url", "")...)
 
 	// ── Backup keys.
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -303,7 +303,7 @@ func TestAcceptance_AdminInstanceBackupSettings(t *testing.T) {
 	}
 
 	// Change the plan, then both can go.
-	other, _ := age.GenerateX25519Identity()
+	other, _ := agetest.GenerateX25519Identity()
 	must(cli("plans", "update", plan.ID, "--recipient", other.Recipient().String(), "--destination", "local")...)
 	must(cli("recipients", "remove", rec.ID)...)
 	must(cli("destinations", "remove", created.Destination.ID)...)

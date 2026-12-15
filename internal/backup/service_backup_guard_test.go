@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 const guardedQuotaServices = `[{"name":"db","quota_enforced":true,"volumes":[{"name":"data","generation":7,"mount":"/data","quota_bytes":33554432}]}]`
@@ -21,7 +22,7 @@ func TestCreateInstanceBackupRejectsStandaloneServiceData(t *testing.T) {
 		t.Run(fmt.Sprint(changedAfterAdmission), func(t *testing.T) {
 			db := openMigratedDBCov(t)
 			_, crew := seedCovWorkspace(t, db, "instanceserviceguard")
-			identity, err := age.GenerateX25519Identity()
+			identity, err := agetest.GenerateX25519Identity()
 			if err != nil {
 				t.Fatal(err)
 			}

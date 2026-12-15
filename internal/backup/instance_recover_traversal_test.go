@@ -8,6 +8,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 // TestExtractInstancePayload_RefusesTraversalEntries pins the guards that
@@ -55,7 +56,7 @@ func TestExtractInstancePayload_RefusesTraversalEntries(t *testing.T) {
 // every release writes them, whose payload holds the named regular files, and returns the identity that opens it.
 func writeInstanceBundleWithEntries(t *testing.T, path string, files map[string]string) (*Manifest, age.Identity) {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
