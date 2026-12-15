@@ -138,6 +138,14 @@ function show() {
   return render(<QueryClientProvider client={client}><InboxV2 /></QueryClientProvider>)
 }
 
+
+/** Harbor 4: the places live on the panel's root level; go up first. */
+function goToSpace(name: RegExp) {
+  const up = document.querySelector<HTMLElement>("[data-slot=panel-level-back]")
+  if (up) fireEvent.click(up)
+  fireEvent.click(within(document.querySelector("[data-slot=secondary-panel]") as HTMLElement).getByRole("tab", { name }))
+}
+
 const panel = () => within(document.querySelector("[data-slot=secondary-panel]") as HTMLElement)
 const pane = () => within(screen.getByRole("main", { name: "Inbox detail" }))
 const card = () => within(screen.getByTestId("decision-card"))
@@ -147,7 +155,7 @@ function open(title: string) {
   const inList = () => panel().queryByText(title)
   for (const space of [/To handle/, /Updates/, /History/]) {
     if (inList()) break
-    fireEvent.click(panel().getByRole("tab", { name: space }))
+    goToSpace(space)
   }
   fireEvent.click(panel().getByText(title))
 }
@@ -293,7 +301,7 @@ describe("bulk", () => {
 
   it("archives the picked rows through the bulk endpoint, leaving open decisions alone", async () => {
     show()
-    fireEvent.click(panel().getByRole("tab", { name: /Updates/ }))
+    goToSpace(/Updates/)
     fireEvent.click(screen.getByRole("button", { name: "Select several" }))
     pick("Atlas replied")
     await act(async () => { fireEvent.click(within(screen.getByTestId("inbox-bulk")).getByRole("button", { name: /Archive/ })) })
@@ -404,7 +412,7 @@ describe("history and the states nobody looks at until they happen", () => {
     m.items = []
     show()
     expect(await screen.findByRole("heading", { name: "Nothing waits for you" })).toBeInTheDocument()
-    fireEvent.click(panel().getByRole("tab", { name: /History/ }))
+    goToSpace(/History/)
     expect(panel().getByText(/No decisions recorded yet/)).toBeInTheDocument()
   })
 })

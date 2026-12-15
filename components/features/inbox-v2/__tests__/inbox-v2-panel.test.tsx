@@ -77,11 +77,12 @@ describe("Inbox on SecondaryPanel", () => {
     expect(screen.getByRole("main", { name: "Inbox detail" })).not.toHaveClass("hidden")
   })
 
-  it("never opens a row by itself on desktop: the pane is the Overview and nothing is marked read", () => {
+  it("never opens a row by itself on desktop: the pane says nothing is open and nothing is marked read", () => {
     show()
-    expect(screen.getByRole("main", { name: "Inbox detail" })).toHaveTextContent("Detail none")
+    expect(screen.getByTestId("inbox-nothing-open")).toHaveTextContent("Nothing is open")
     expect(m.patch).not.toHaveBeenCalled()
-    expect(screen.getByRole("button", { name: "Overview" })).toHaveAttribute("aria-pressed", "true")
+    // Harbor 4 (owner, v58): no Overview row in the panel.
+    expect(screen.queryByRole("button", { name: "Overview" })).toBeNull()
   })
 
   it("walks the list with J and K, shows n / N, and keeps Archive off an undecided decision", () => {
