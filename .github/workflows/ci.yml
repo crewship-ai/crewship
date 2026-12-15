@@ -833,6 +833,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-embed
+        id: go-cache
         with:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
@@ -842,6 +843,15 @@ jobs:
         run: bash scripts/cli-command-smoke.sh
       - name: Run C2 exit-code contract
         run: bash scripts/cli-exit-code-contract.sh
+      # Warm the native Linux cache without cross-compiled Windows objects.
+      - name: Save Go module and build caches
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.save-key != ''
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-cache.outputs.save-key }}
+          path: |
+            ${{ steps.go-cache.outputs.GOMODCACHE }}
+            ${{ steps.go-cache.outputs.GOCACHE }}
 
   # ── Can a default crew actually run an agent? ──
   #
@@ -2747,6 +2757,7 @@ jobs:
         with:
           persist-credentials: false
       - uses: ./.github/actions/setup-go-embed
+        id: go-cache
         with:
           go-version: ${{ env.GO_VERSION }}
           prime-modules: 'true'
@@ -2774,6 +2785,19 @@ jobs:
           include-hidden-files: true
           if-no-files-found: error
           retention-days: 7
+      # The CLI can move between shards when the native timings change.
+      - name: Identify the native CLI builder
+        id: native-cli
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.save-key != ''
+        run: jq -r 'select(.cli_build == true) | "built=true"' .ci-results/platform-shard.json >> "$GITHUB_OUTPUT"
+      - name: Save Go module and build caches
+        if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go-cache.outputs.save-key != '' && steps.native-cli.outputs.built == 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-cache.outputs.save-key }}
+          path: |
+            ${{ steps.go-cache.outputs.GOMODCACHE }}
+            ${{ steps.go-cache.outputs.GOCACHE }}
 
   # ── Go lint: golangci-lint ──
   go-lint:
@@ -3056,9 +3080,10 @@ jobs:
           mkdir -p build/craft-packages
           cp build/craft-components/dist/*.craftpkg build/craft-packages/
           bash scripts/check-craft-packages.sh "$(tr -d '\n' < tools/craft-components/catalog.txt)" build/craft-packages
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - uses: ./.github/actions/setup-go-embed
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-embed: 'false'
       - name: Prime the Go module cache
         timeout-minutes: 4
         run: python3 scripts/ci/prime-go-modules.py
@@ -3130,10 +3155,11 @@ jobs:
               --pattern crewship-craft-wordcraft.craftpkg --dir "$RUNNER_TEMP/craft-retained-word"
             echo "CRAFT_GATE_RETAINED_WORD_DIR=$RUNNER_TEMP/craft-retained-word" >> "$GITHUB_ENV"
           fi
-      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+      - uses: ./.github/actions/setup-go-embed
         if: env.CRAFT_GATE_RETAINED_WORD_DIR != ''
         with:
           go-version: ${{ env.GO_VERSION }}
+          check-embed: 'false'
       - name: Qualify agent writes with both WordCraft WASI engines
         if: env.CRAFT_GATE_RETAINED_WORD_DIR != ''
         timeout-minutes: 12

@@ -36,8 +36,31 @@ jobs:
           SHA: ${{ github.sha }}
         run: python3 scripts/ci/verified_commit.py "$REPO" "$SHA"
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        id: go-setup
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Resolve Go cache key
+        id: go-platform
+        shell: bash
+        env:
+          VERSION: ${{ steps.go-setup.outputs.go-version }}
+          MOD_HASH: ${{ hashFiles('go.mod') }}
+        run: |
+          [[ -n "$VERSION" && -n "$MOD_HASH" ]] || exit 0
+          arch=$(node -p process.arch) || exit 0
+          image=
+          if [[ "$RUNNER_OS" == Linux ]]; then image="${ImageOS-undefined}-"; fi
+          echo "key=setup-go-$RUNNER_OS-$arch-${image}go-$VERSION-$MOD_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module and build caches
+        id: go-restore
+        if: steps.go-platform.outputs.key && steps.go-setup.outputs.GOMODCACHE && steps.go-setup.outputs.GOCACHE
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-platform.outputs.key }}
+          path: |
+            ${{ steps.go-setup.outputs.GOMODCACHE }}
+            ${{ steps.go-setup.outputs.GOCACHE }}
       - name: Test the text runner
         run: go test ./cmd/crewship-restricted-runner -count=1 -timeout 5m
       - name: Prepare the licensed text worker context
@@ -63,8 +86,31 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5
+        id: go-setup
         with:
           go-version-file: go.mod
+          cache: false
+      - name: Resolve Go cache key
+        id: go-platform
+        shell: bash
+        env:
+          VERSION: ${{ steps.go-setup.outputs.go-version }}
+          MOD_HASH: ${{ hashFiles('go.mod') }}
+        run: |
+          [[ -n "$VERSION" && -n "$MOD_HASH" ]] || exit 0
+          arch=$(node -p process.arch) || exit 0
+          image=
+          if [[ "$RUNNER_OS" == Linux ]]; then image="${ImageOS-undefined}-"; fi
+          echo "key=setup-go-$RUNNER_OS-$arch-${image}go-$VERSION-$MOD_HASH" >> "$GITHUB_OUTPUT"
+      - name: Restore Go module and build caches
+        id: go-restore
+        if: steps.go-platform.outputs.key && steps.go-setup.outputs.GOMODCACHE && steps.go-setup.outputs.GOCACHE
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          key: ${{ steps.go-platform.outputs.key }}
+          path: |
+            ${{ steps.go-setup.outputs.GOMODCACHE }}
+            ${{ steps.go-setup.outputs.GOCACHE }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
         with:
           name: text-worker-context-${{ github.sha }}
