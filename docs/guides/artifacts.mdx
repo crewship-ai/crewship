@@ -26,12 +26,8 @@ they are off, the create, version and comment routes answer `404`.
 ## The Artifacts library
 
 The `/artifacts` library is a browser view over the Pages the caller can
-read. `NEXT_PUBLIC_ARTIFACTS_LIBRARY=true` at build time opens this library
-and makes the **Artifacts** sidebar entry lead there. The Design build flag
-`NEXT_PUBLIC_ARTIFACTS_DESIGN=true` also opens `/artifacts`, but without the
-library flag the sidebar still leads to `/pages`; open `/artifacts` directly.
-When both flags are off, `/artifacts` sends the browser to `/pages`. With the
-library flag on, old Pages addresses lead to the library as well; see
+read. It is always part of the web build, and the **Artifacts** sidebar entry
+leads there. Old Pages addresses lead to the library as well; see
 [One address per artifact](#one-address-per-artifact).
 
 The library lists each Page with its kind: Project, Dashboard, Page, Word,
@@ -63,7 +59,7 @@ Every artifact opens at `/artifacts/<id>?workspace_id=<workspace-id>`, where
 `crewship doc create` and the project commands, and the `page_path` the agent
 project tool reports.
 
-With `NEXT_PUBLIC_ARTIFACTS_LIBRARY` in the build, older addresses keep working
+Older addresses keep working
 and replace themselves with that address, so Back does not return to them:
 
 | Old address | Opens |
@@ -93,9 +89,6 @@ before: every `/pages` address shows their catalog of declared Page actions,
 and `/artifacts` stays outside their access. The library reads
 (`GET /api/v1/pages` and `GET /api/v1/pages/{slug}`) are not on the restricted
 allowlist.
-
-Without the library flag, `/artifacts/<id>` opens on Pages: a project in the
-Pages project viewer, every other kind in its Pages detail.
 
 ## Versions
 

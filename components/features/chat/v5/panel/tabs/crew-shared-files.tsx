@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState } from "react"
 import { Download, ExternalLink, Users } from "lucide-react"
 import { apiFetch } from "@/lib/api-fetch"
 import { Spinner } from "@/components/ui/spinner"
+import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { formatFileSize } from "./format"
 
 /**
@@ -33,10 +34,6 @@ const OPEN_REFUSAL: Record<string, string> = {
 }
 
 export const opensAsDocument = (name: string) => /\.(xlsx|xlsm)$/i.test(name)
-
-export function pageHref(workspaceId: string, pageId: string): string {
-  return `/pages/${encodeURIComponent("@" + pageId)}?${new URLSearchParams({ workspace_id: workspaceId })}`
-}
 
 /** Opens (making it first when needed) the crew's document for a shared file. */
 export async function openCrewSharedDocument(workspaceId: string, crewId: string, fileId: string): Promise<{ pageId: string } | { error: string }> {
@@ -89,7 +86,7 @@ export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate }: {
     try {
       const result = file.document?.state === "ready" ? { pageId: file.document.page_id } : await openCrewSharedDocument(workspaceId, crewId, file.id)
       if ("error" in result) { setMessage(result.error); return }
-      const href = pageHref(workspaceId, result.pageId)
+      const href = artifactsItemHref(workspaceId, result.pageId)
       if (navigate) navigate(href)
       else window.location.assign(href)
     } finally {

@@ -12,7 +12,7 @@ Work with the Docs service's structured document protocol in the selected
 workspace. Native WordCraft/GridCraft use a separate whole-snapshot
 and edit-lease profile; these commands operate on Docs documents. A document is
 saved on an artifact, and the artifact's slug or `@<artifact-id>` addresses it.
-With the Artifacts library enabled, Docs documents are listed there as **Word**.
+The Artifacts library lists Docs documents as **Word**.
 The service rechecks your current credential and document permissions before reading or
 saving. Scoped credentials need `pages:read` for reads and both `pages:read` and
 `pages:write` for editing; `pages:*` covers both. These scopes do not grant access
@@ -27,7 +27,6 @@ crewship doc <subcommand> [<slug|@artifact-id>] [flags]
 | Switch | Kind | Default | Effect |
 |---|---|---|---|
 | `CREWSHIP_DOCUMENTS_ENABLED=true` | Server startup | Off | Turns on the document service. While it is off, `doc status` reports `enabled: false` and `read`, `outline`, `patch`, `initialize`, `checkpoints` and `checkpoint` return `503 Docs are not enabled on this server`. |
-| `NEXT_PUBLIC_ARTIFACTS_LIBRARY=true` | Web build | Off | Lists saved documents in the Artifacts library. The CLI does not need it. |
 
 `doc create`, `doc draft` and the chat **Create document** control also need
 the workspace's agent artifact policy to allow the crew

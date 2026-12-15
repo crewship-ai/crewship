@@ -117,8 +117,7 @@ artifact-policy show`). `crewship page artifact availability` reports whether
 Project is on. A disabled kind answers 404 (Craft answers 503). Flags, policy
 and instance config are the admin's decision: report what is missing, do not
 change them to get an operation through. The web screens are build-time
-options: the Artifacts library needs `NEXT_PUBLIC_ARTIFACTS_LIBRARY=true`,
-Dashboard previews `NEXT_PUBLIC_ARTIFACT_DASHBOARDS`, Slides
+options (the Artifacts library itself is always on): Dashboard previews `NEXT_PUBLIC_ARTIFACT_DASHBOARDS`, Slides
 `NEXT_PUBLIC_ARTIFACT_SLIDES`, Design `NEXT_PUBLIC_ARTIFACTS_DESIGN` and
 project cards in chat `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS`. Do not promise a
 screen you cannot confirm; the slug and version always identify the work.

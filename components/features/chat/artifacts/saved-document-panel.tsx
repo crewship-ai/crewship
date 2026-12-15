@@ -5,13 +5,13 @@ import dynamic from "next/dynamic"
 import { ExternalLink, Pencil } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Spinner } from "@/components/ui/spinner"
-import { artifactsLibrary, chatCraftLease } from "@/lib/feature-flags"
+import { chatCraftLease } from "@/lib/feature-flags"
 import { useDocumentViewerRead, type DocumentViewerReadInput } from "@/hooks/use-document-viewer-read"
 import { DocumentReadonly } from "@/components/features/pages/document-readonly/document-readonly"
 import { DocumentViewer } from "../artifact-viewer/document-viewer"
 import { CraftLockBarView, craftEditorHref } from "../artifact-context/craft/craft-lock-bar"
 import { useCraftLeaseState } from "../artifact-context/craft/use-craft-lease"
-import { chatItemHref } from "../artifact-context/artifacts-href"
+import { artifactsItemHref } from "../artifact-context/artifacts-href"
 import type { DocumentViewerProps } from "../artifact-viewer/types"
 
 // The Page editor (Tiptap, collaboration, code-block grammars) renders only
@@ -65,9 +65,9 @@ export function SavedDocumentPanel({ headerExtra, onClose, ...props }: SavedDocu
             ? <CraftEditControl workspaceId={document.target.workspaceId} pageId={document.target.pageId}>{editHere}</CraftEditControl>
             : editHere}
         <Button asChild variant="outline" size="sm" className="coarse:min-h-[44px]">
-          <a href={chatItemHref(document.target.workspaceId, document.target.pageId, `/pages?${new URLSearchParams({ ref: document.target.pageId, workspace_id: document.target.workspaceId })}`)}
+          <a href={artifactsItemHref(document.target.workspaceId, document.target.pageId)}
             target="_blank" rel="noopener noreferrer">
-            {artifactsLibrary() ? "Open in Artifacts" : "Open full editor"}<ExternalLink className="size-4" aria-hidden />
+            Open in Artifacts<ExternalLink className="size-4" aria-hidden />
           </a>
         </Button>
       </div>

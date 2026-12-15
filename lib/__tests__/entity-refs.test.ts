@@ -6,7 +6,7 @@ describe("refHref", () => {
     expect(refHref("crew/ops")).toBe("/crews?crew=ops")
     expect(refHref("agent/riley")).toBe("/crews?agent=riley")
     expect(refHref("routine/uptime-sweep")).toBe("/routines?slug=uptime-sweep")
-    expect(refHref("page/watch")).toBe("/pages/watch")
+    expect(refHref("page/watch")).toBe("/artifacts?item=watch")
   })
   it("returns null for anything it cannot route rather than a dead link", () => {
     expect(refHref("script/ops.sh")).toBeNull()

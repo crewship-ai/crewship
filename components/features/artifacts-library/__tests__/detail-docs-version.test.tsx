@@ -58,7 +58,6 @@ const open = (version?: number) => render(<QueryClientProvider client={new Query
 
 beforeEach(() => {
   state.pages = [page({ has_document: true })]
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
 })
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 

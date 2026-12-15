@@ -1307,8 +1307,7 @@ The static export has no server redirect. `/artifacts/[id]` is exported once
 as `/artifacts/_.html`, the Go binary serves it for every ID, and the client
 reads the ID from `window.location` (`useUrlSegment`), as `/pages/[slug]` does.
 
-With `NEXT_PUBLIC_ARTIFACTS_LIBRARY` in the build, the client maps every old
-address with `legacyPagesTarget`
+The client maps every old address with `legacyPagesTarget`
 (`components/features/artifacts-library/legacy-pages-url.ts`), resolves the
 reference with the same page read Pages makes and calls `router.replace`:
 
@@ -1331,8 +1330,7 @@ entry address, so navigation inside Pages never tears down an open editor.
 
 A restricted session has no Pages screen (#5132). Its one surface, the
 server's `pages` surface (`internal/api/restricted_surfaces.go`), is
-`/artifacts` (`lib/restricted-surfaces.ts`), with or without
-`NEXT_PUBLIC_ARTIFACTS_LIBRARY`. There `ArtifactsRoute` renders only
+`/artifacts` (`lib/restricted-surfaces.ts`). There `ArtifactsRoute` renders only
 `RestrictedArtifacts`: the artifacts that have declared actions shared with
 the member, and those actions. It sends exactly the requests the Page actions
 catalog sent at `/pages`: `GET /api/v1/workspaces/{id}/restricted-pages`, the
@@ -1363,9 +1361,7 @@ it first runs the same local read-loss proof, whose only request is the
 allowlisted `draft-key`. Only `workspace_id` is kept. Permissions are
 unchanged, and the server remains authoritative.
 
-Without the library, `/artifacts/<id>` resolves the kind and opens
-`/pages/@<id>?artifact=1[&version=N]` for a project and `/pages/@<id>` for any
-other kind. `/p/<token>` is a separate public route and is unchanged.
+`/p/<token>` is a separate public route and is unchanged.
 
 ## 10. Data model
 

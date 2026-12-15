@@ -170,7 +170,7 @@ export function IncomingWebhooksView({
                 <Link
                   href={
                     target.kind === "page"
-                      ? artifactsRefHref(null, target.slug, `/pages/${encodeURIComponent(target.slug)}`)
+                      ? artifactsRefHref(null, target.slug)
                       : target.kind === "agent"
                         ? `/activity?walk=agent:${encodeURIComponent(target.id)}`
                         : `/activity?pipeline=${encodeURIComponent(target.slug)}`

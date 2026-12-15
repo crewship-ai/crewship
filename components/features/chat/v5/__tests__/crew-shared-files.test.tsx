@@ -53,10 +53,10 @@ describe("files shared with the crew", () => {
     // A PDF downloads; only Excel files open as the crew's Sheet.
     expect(screen.queryByRole("button", { name: "Open Notes.pdf" })).toBeNull()
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Budget.xlsx" })) })
-    expect(navigate).toHaveBeenLastCalledWith("/pages/%40p3?workspace_id=ws")
+    expect(navigate).toHaveBeenLastCalledWith("/artifacts/p3?workspace_id=ws")
     expect(apiFetch.mock.calls.some(([u]) => String(u).includes("/f3/document"))).toBe(false)
     await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Plan.xlsx" })) })
-    await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/pages/%40p1?workspace_id=ws"))
+    await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/artifacts/p1?workspace_id=ws"))
   })
 
   it("explains when the person who shared it has not opened it yet", async () => {

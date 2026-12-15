@@ -3,8 +3,7 @@ import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { AccessMode } from "@/hooks/use-access-mode"
 import { toPageView, type WirePage } from "@/hooks/use-pages"
 
-// /pages/<slug> hands one page to its Artifacts detail whenever the library is
-// on (#5129); its editor addresses open the editor inside that detail. Single-page
+// /pages/<slug> hands one page to its Artifacts detail (#5129); its editor addresses open the editor inside that detail. Single-page
 // reference links and anything that cannot be resolved to an ID stay on Pages.
 // A restricted member moves to their Artifacts catalog by address alone (#5132).
 const state = vi.hoisted(() => ({
@@ -35,7 +34,6 @@ const wire = (extra: Record<string, unknown> = {}) => ({ id: "page-brief", slug:
 beforeEach(() => {
   Object.assign(state, { workspace: "ws1", query: "workspace_id=ws1", slug: "brief", access: "trusted", wire: wire({ artifact_kind: "word", has_document: true }), loading: false, error: null, denied: false, session: "authenticated" })
   state.replace.mockReset(); state.read.mockReset()
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
 })
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 
@@ -52,14 +50,6 @@ it.each([
   expect(state.read).toHaveBeenCalledWith("ws1", "brief")
   expect(state.replace).toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1")
   expect(screen.queryByText(/Pages view/)).toBeNull()
-})
-
-it("stays on Pages without reading the page when the library is off", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "false")
-  render(<PageDetailClient />)
-  expect(state.read).not.toHaveBeenCalled()
-  expect(state.replace).not.toHaveBeenCalled()
-  expect(screen.getByText("Pages view brief")).toBeTruthy()
 })
 
 it.each([

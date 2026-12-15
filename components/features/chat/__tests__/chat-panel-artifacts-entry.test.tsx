@@ -58,7 +58,7 @@ describe("chat artifact entry points", () => {
     }) as typeof fetch
     render(<ChatPanel {...props} />)
     const link = await screen.findByRole("link", { name: "Open document Saved launch report" })
-    expect(link).toHaveAttribute("href", "/pages?ref=saved-document&workspace_id=ws-test")
+    expect(link).toHaveAttribute("href", "/artifacts/saved-document?workspace_id=ws-test")
     expect(screen.getByText("On behalf of you")).toBeInTheDocument()
     expect(screen.queryByTestId("artifact-pane")).not.toBeInTheDocument()
   })

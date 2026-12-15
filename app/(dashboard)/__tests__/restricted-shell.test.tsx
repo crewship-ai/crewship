@@ -214,7 +214,7 @@ describe("dashboard shell for a restricted account (#2861)", () => {
     for (const name of ["Chat", "Routines", "Artifacts", "Settings"]) {
       expect(screen.getAllByRole("link", { name }).length).toBeGreaterThan(0)
     }
-    // #5132: their Artifacts is /artifacts whatever the library flag; /pages only redirects.
+    // #5132: their Artifacts is /artifacts; /pages only redirects.
     for (const link of screen.getAllByRole("link", { name: "Artifacts" })) {
       expect(link).toHaveAttribute("href", "/artifacts")
     }

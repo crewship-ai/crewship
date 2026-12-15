@@ -1,5 +1,3 @@
-import { artifactsLibrary } from "@/lib/feature-flags"
-
 /**
  * The Pages editor's shared vocabulary.
  *
@@ -637,10 +635,10 @@ export const SAVE_EFFECT_NOTE: Readonly<Record<SaveEffect, string>> = {
 
 /**
  * The address the editor shows and copies for this Page: its one Artifacts
- * address, `/artifacts/<id>`, once the library is on and the id is known.
+ * address, `/artifacts/<id>`, once the id is known.
  * Pages is never shown to users (owner, 8 Nov 2026).
  */
 export function pageAddress(slug: string, pageId: string | null | undefined): string {
   const id = typeof pageId === "string" ? pageId.trim() : ""
-  return artifactsLibrary() && id ? `/artifacts/${encodeURIComponent(id)}` : `/pages/${slug}`
+  return id ? `/artifacts/${encodeURIComponent(id)}` : `/pages/${slug}`
 }

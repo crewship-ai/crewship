@@ -1,13 +1,13 @@
 import { describe, it, expect } from "vitest"
 import { readdirSync, readFileSync } from "node:fs"
 import { parseEnv } from "node:util"
-import { ALWAYS_ON_FLAGS, buildProfile, checkProfile, PREVIEW_PROFILE_DIR, previewProfile, refTargetsMain, RELEASE_FLAGS } from "../../e2e/build-profile"
+import { buildProfile, checkProfile, PREVIEW_PROFILE_DIR, previewProfile, refTargetsMain, RELEASE_FLAGS } from "../../e2e/build-profile"
 
 // Gating policy (#5261): the checked-in .env.production is main, release, or a
 // declared preview of a shared dev slot. Anything bound for main is main.
 const env = (lines: Record<string, string>) => ({ ...lines })
-const mainEnv = env({ CREWSHIP_BUILD_PROFILE: "main", NEXT_PUBLIC_ARTIFACTS_LIBRARY: "true", NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS: "false", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "false" })
-const releaseEnv = env({ CREWSHIP_BUILD_PROFILE: "release", NEXT_PUBLIC_ARTIFACTS_LIBRARY: "true", ...Object.fromEntries(RELEASE_FLAGS.map(f => [f, "true"])) })
+const mainEnv = env({ CREWSHIP_BUILD_PROFILE: "main", NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS: "false", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "false" })
+const releaseEnv = env({ CREWSHIP_BUILD_PROFILE: "release", ...Object.fromEntries(RELEASE_FLAGS.map(f => [f, "true"])) })
 
 describe("refTargetsMain fails closed", () => {
   it.each([
@@ -52,10 +52,11 @@ describe("checkProfile", () => {
   it("refuses an undeclared preview", () => {
     expect(checkProfile({ name: "preview", preview: "nowhere", env: mainEnv }, { targetsMain: false })).not.toEqual([])
   })
-  it("never lets the sharing mock or a missing always-on flag through", () => {
+  it("never lets the sharing mock through", () => {
     expect(checkProfile({ name: "main", env: { ...mainEnv, NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK: "true" } }, { targetsMain: false })).not.toEqual([])
-    const noLibrary = { ...mainEnv }; delete noLibrary.NEXT_PUBLIC_ARTIFACTS_LIBRARY
-    expect(checkProfile({ name: "main", env: noLibrary }, { targetsMain: false })).not.toEqual([])
+  })
+  it("still accepts a profile that sets the retired NEXT_PUBLIC_ARTIFACTS_LIBRARY", () => {
+    expect(checkProfile({ name: "main", env: { ...mainEnv, NEXT_PUBLIC_ARTIFACTS_LIBRARY: "true" } }, { targetsMain: true })).toEqual([])
   })
 })
 
@@ -69,7 +70,6 @@ describe("declared preview profiles", () => {
       expect(declared.CREWSHIP_BUILD_PROFILE, file).toBe(`preview:${name}`)
       expect(checkProfile({ name: "preview", preview: name, env: declared }, { targetsMain: false }), file).toEqual([])
       expect(declared.NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK, file).not.toBe("true")
-      for (const flag of ALWAYS_ON_FLAGS) expect(declared[flag], `${file} ${flag}`).toBe("true")
     }
   })
 })

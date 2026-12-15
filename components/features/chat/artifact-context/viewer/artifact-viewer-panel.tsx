@@ -17,7 +17,7 @@ import { LocalDraftReadRevoked } from "@/lib/local-draft-seal"
 import { artifactDraftKey, loadArtifactDraft, writeArtifactDraft, clearArtifactDraft, artifactDraftRevision } from "@/lib/artifact-drafts"
 import { useArtifactAgentDispatch } from "@/hooks/use-artifact-agent-dispatch"
 import { cn } from "@/lib/utils"
-import { artifactDashboards, artifactDesignSystem, artifactsLibrary } from "@/lib/feature-flags"
+import { artifactDashboards, artifactDesignSystem } from "@/lib/feature-flags"
 import { artifactsEditHref, artifactsItemHref } from "../artifacts-href"
 import { parseDashboardManifest } from "@/lib/pages/artifact-dashboard"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
@@ -550,7 +550,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
     <div className="flex-1" />
     {library && librarySwitch}
     {/* The chat shows the artifact beside the conversation; its home, with the library, list and history, is Artifacts. */}
-    {!library && artifactsLibrary() && <Button asChild type="button" variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 coarse:min-h-[44px]">
+    {!library && <Button asChild type="button" variant="ghost" size="sm" className="h-7 shrink-0 gap-1 px-2 coarse:min-h-[44px]">
       <Link href={artifactsItemHref(workspaceId, data.page_id)}>Open in Artifacts<ArrowUpRight className="size-3.5" aria-hidden /></Link>
     </Button>}
   </>
@@ -568,7 +568,7 @@ function LoadedViewer({ data, target, setViewing, readForRetry, workspaceId, she
     </PopoverContent>
   </Popover>
   // The App source editor opens inside the artifact's own frame, /artifacts/<id>?edit=1 (never Pages).
-  const editSourceHref = artifactsEditHref(workspaceId, data.page_id, `/pages/${encodeURIComponent(target.slug)}?${new URLSearchParams({artifact:"1",edit:"1",workspace_id:workspaceId})}`)
+  const editSourceHref = artifactsEditHref(workspaceId, data.page_id)
   const toolbar = <div className="flex shrink-0 flex-wrap items-center gap-1.5 border-b px-3 py-2">
     {!library && <Segmented ariaLabel="Version" size="xs" value={versionValue} options={versionOptions} onChange={pickVersion} />}
     {!library && versions.length > 0 && <Button type="button" variant="ghost" size="sm" className="h-7 gap-1.5" aria-pressed={historyOpen} onClick={() => setHistoryOpen(open => !open)}>

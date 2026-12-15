@@ -1,7 +1,6 @@
 import { devices } from "@playwright/test"
 
 import { test, expect } from "./fixtures/auth"
-import { buildProfile } from "./build-profile"
 import { incomingWebhookFlow } from "./incoming-webhook-flow"
 
 // One browser context is intentional. NextAuth rotates the session cookie on
@@ -398,11 +397,8 @@ test.describe("PR browser contract subset: saved Document preview fixture", () =
       await page.goto(`/chat/${encodeURIComponent(agent.slug)}?session=${chatId}`)
       const card = page.getByRole("button", { name: "Open Creation fixture title" })
       await expect(card).toBeVisible({ timeout: 20_000 })
-      // The Artifacts library is on in every profile: chat links saved items there.
-      const release = buildProfile().env.NEXT_PUBLIC_ARTIFACTS_LIBRARY === "true"
-      const itemHref = release
-        ? `/artifacts/${encodeURIComponent(pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`
-        : `/pages?ref=${encodeURIComponent(pageId)}&workspace_id=${encodeURIComponent(workspaceId)}`
+      // The Artifacts library is always on: chat links saved items there.
+      const itemHref = `/artifacts/${encodeURIComponent(pageId)}?workspace_id=${encodeURIComponent(workspaceId)}`
       const composer = page.getByTestId("v5-composer").getByRole("textbox", { name: `Reply to ${agent.name}` })
       await expect(composer).toBeVisible()
       const original = await composer.elementHandle()
@@ -412,7 +408,7 @@ test.describe("PR browser contract subset: saved Document preview fixture", () =
       await expect(page.getByRole("heading", { name: "Current fixture saved title" })).toBeVisible()
       await expect(page.getByRole("region", { name: "Saved document body" })).toHaveText("Current fixture saved body")
       await expect(page.getByText("Current saved document", { exact: true })).toBeVisible()
-      const editor = page.getByRole("link", { name: release ? "Open in Artifacts" : "Open full editor", exact: true })
+      const editor = page.getByRole("link", { name: "Open in Artifacts", exact: true })
       await expect(editor).toHaveAttribute("href", itemHref)
       await expect(editor).toHaveAttribute("target", "_blank")
       await page.getByRole("region", { name: "Document preview" }).getByRole("button", { name: phone ? "Back to chat" : "Close document preview", exact: true }).click()

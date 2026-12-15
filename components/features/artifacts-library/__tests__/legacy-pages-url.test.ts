@@ -5,7 +5,7 @@ import { canonicalArtifactHref, legacyPagesTarget, resolvedArtifactId, type Lega
 // #5129: every artifact has one address, /artifacts/<immutable page ID>. Each
 // old Pages address shape either names its canonical target directly or names
 // the reference that resolves to the ID; anything only Pages can show stays.
-const trusted = { workspaceId: "ws1", library: true, trusted: true }
+const trusted = { workspaceId: "ws1", trusted: true }
 
 const resolve = (reference: string, extra: Partial<Extract<LegacyPagesTarget, { to: "resolve" }>> = {}): Extract<LegacyPagesTarget, { to: "resolve" }> =>
   ({ to: "resolve", reference, workspaceId: "ws1", project: false, ...extra })
@@ -73,9 +73,8 @@ describe("legacyPagesTarget: every old URL shape and its canonical target", () =
     ["/pages/craft/editor", "workspace_id=ws1&page_id=page-brief"],
     ["/pages/brief", "mode=edit&workspace_id=ws1"],
     ["/pages/%40page-brief", "artifact=1&edit=1&workspace_id=ws1"],
-  ])("keeps a restricted member on Pages and the library-off build on Pages: %s?%s", (pathname, search) => {
+  ])("keeps a restricted member on Pages: %s?%s", (pathname, search) => {
     expect(legacyPagesTarget(pathname, search, { ...trusted, trusted: false })).toEqual({ to: "stay" })
-    expect(legacyPagesTarget(pathname, search, { ...trusted, library: false })).toEqual({ to: "stay" })
   })
 
   it("does not touch the public share address", () => {

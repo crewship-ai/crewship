@@ -7,7 +7,6 @@ import { usePageWorkspace } from "@/hooks/use-page-workspace"
 import { PagesLayout } from "@/components/features/pages/pages-layout"
 import { RestrictedPagesRedirect } from "@/components/features/artifacts-library/restricted-pages-redirect"
 import { useAccessMode } from "@/hooks/use-access-mode"
-import { artifactsLibrary } from "@/lib/feature-flags"
 import { legacyPagesTarget } from "@/components/features/artifacts-library/legacy-pages-url"
 import { LegacyPagesRedirect, LegacyPagesSkeleton as DetailSkeleton } from "@/components/features/artifacts-library/legacy-pages-redirect"
 
@@ -44,12 +43,12 @@ export function PageDetailClient() {
   const view = project
     ? <ArtifactProject key={`${workspaceId}:${slug}:${initialVersion ?? "latest"}`} workspaceId={workspaceId} slug={slug} initialVersion={initialVersion} />
     : <PagesLayout workspaceId={workspaceId} slug={slug} {...(initialVersion === undefined ? {} : { initialArtifactVersion: initialVersion })} />
-  // With the library on, a page opens at its one address, /artifacts/<id>
+  // A page opens at its one address, /artifacts/<id>
   // (#5129): a plain, @<id>, project (#4995) or pinned link resolves to it,
   // and the Pages editor (`mode=edit`) and project source editor
   // (`artifact=1&edit=1`) open inside it at `?edit=1`. Anything that does not
   // resolve stays here. The decision is taken once for the entry address.
-  const target = legacyPagesTarget(`/pages/${encodeURIComponent(slug)}`, search.toString(), { workspaceId, library: artifactsLibrary(), trusted: accessMode === "trusted" })
+  const target = legacyPagesTarget(`/pages/${encodeURIComponent(slug)}`, search.toString(), { workspaceId, trusted: accessMode === "trusted" })
   if (target.to !== "resolve") return view
   return <LegacyPagesRedirect key={project ? `${workspaceId}:${slug}` : undefined} target={target}>{view}</LegacyPagesRedirect>
 }

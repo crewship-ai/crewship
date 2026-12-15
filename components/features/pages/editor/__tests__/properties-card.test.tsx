@@ -71,7 +71,7 @@ describe("the Properties card", () => {
     const card = screen.getByTestId("page-properties")
     // The address is a fact, not a field: the server refuses a slug change
     // through PATCH because every producer pushes to that address.
-    expect(within(card).getByText("/pages/fleet-overview")).toBeTruthy()
+    expect(within(card).getByText("/artifacts/cpage1")).toBeTruthy()
     expect(within(card).getByRole("button", { name: /copy address/i })).toBeTruthy()
     // §7.1 rule 1: the kind is printed, never trimmed off.
     expect(card.textContent).toContain("crew")

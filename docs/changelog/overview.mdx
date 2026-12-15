@@ -27,14 +27,12 @@ tag: Stable
 
 The sidebar, the command palette, the Dashboard strip and the Activity filter
 now say **Artifacts** where they said Pages; addresses, API routes and
-`crewship page` commands are unchanged. In the default build the **Artifacts**
-item still opens the Pages overview. A build made with
-`NEXT_PUBLIC_ARTIFACTS_LIBRARY=true` gets the Artifacts library at
-`/artifacts`: one gallery or table of projects, Word, Sheet, Slides, Design
+`crewship page` commands are unchanged. The **Artifacts** item opens the
+Artifacts library at `/artifacts`: one gallery or table of projects, Word, Sheet, Slides, Design
 and Dashboard items with their kind and shared version, views such as Home,
 Mine, Favorites, Test items and Archive, and a detail that opens the item
 itself. Every item has its own address, `/artifacts/<id>`, so a reload or a
-shared link opens it again. In that build every old Pages address
+shared link opens it again. Every old Pages address
 (`/pages`, `/pages/<slug>`, `/pages/@<id>`, `/pages?ref=<id>` and
 `/pages/craft/editor?page_id=<id>`) leads to the same `/artifacts/<id>`.
 
@@ -47,7 +45,7 @@ last column:
 
 | Kind | Workspace flag | Server switch | Build-time switches for the browser |
 |---|---|---|---|
-| Versioned projects: immutable versions, a shared version, restore, comments anchored to an element and sent to the agent | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED` | `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` for the project viewer in chat and in the library detail; `NEXT_PUBLIC_ARTIFACTS_LIBRARY` for the library itself |
+| Versioned projects: immutable versions, a shared version, restore, comments anchored to an element and sent to the agent | `artifact_projects` | `CREWSHIP_ARTIFACT_PROJECTS_ENABLED` | `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` for the project viewer in chat and in the library detail |
 | Dashboard data: datasets written through the API, CLI or agent tools with version checks; every number shows its dataset, producer and update time | `artifact_dashboard_data` and `artifact_projects` | `CREWSHIP_ARTIFACT_DASHBOARD_DATA_ENABLED` | `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` and `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` |
 | Slides: authored decks with thumbnails, presentation, comments and PDF download | `artifact_slides` and `artifact_projects` | `CREWSHIP_ARTIFACT_SLIDES_ENABLED` | `NEXT_PUBLIC_ARTIFACT_SLIDES` and `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` |
 | Design: a collaborative canvas of frames, shapes, text and images for people and agents | `artifacts_design` | `CREWSHIP_ARTIFACTS_DESIGN_ENABLED`; the server also needs a `node` executable on its `PATH` | `NEXT_PUBLIC_ARTIFACTS_DESIGN` |
@@ -59,7 +57,7 @@ change them; published builds leave them off. For a source build, set the
 variables in the environment of `make build`, for example:
 
 ```bash
-NEXT_PUBLIC_ARTIFACTS_LIBRARY=true NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true make build
+NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true make build
 ```
 
 See [installation](/quickstart#installation). Set a server bypass to exactly

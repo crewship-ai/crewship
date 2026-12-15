@@ -18,7 +18,7 @@ export type LegacyPagesTarget =
  * are outside the restricted allowlist. Their /pages addresses move to their
  * catalog by address alone (`restricted-artifacts-url.ts`, #5132).
  */
-export interface LegacyPagesContext { workspaceId: string; library: boolean; trusted: boolean }
+export interface LegacyPagesContext { workspaceId: string; trusted: boolean }
 
 /** The one canonical address of an artifact: its immutable page ID, workspace, optional pin and its editor (`edit=1`). */
 export const canonicalArtifactHref = artifactsProjectHref
@@ -45,7 +45,7 @@ function byId(params: URLSearchParams, key: string, workspaceId: string): Legacy
  * page read and moves only when `resolvedArtifactId` returns an ID.
  */
 export function legacyPagesTarget(pathname: string, search: string, context: LegacyPagesContext): LegacyPagesTarget {
-  if (!context.library || !context.trusted) return STAY
+  if (!context.trusted) return STAY
   const params = new URLSearchParams(search)
   const path = pathname.replace(/\/+$/, "")
   if (path === "/pages") {
