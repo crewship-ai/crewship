@@ -2,9 +2,19 @@
 
 import * as React from "react"
 import Link from "next/link"
-import { Hand, KeyRound, List, PenLine, Play, Workflow } from "lucide-react"
+import { FolderInput, Hand, KeyRound, List, Pause, PenLine, Play, Workflow, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
+import { ConfirmDialog } from "@/components/ui/confirm-dialog"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuItem,
+  DropdownMenuLabel,
+  DropdownMenuSeparator,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { toast } from "@/lib/toast"
 import { PageEmpty, PageError, PageLoading } from "@/components/layout/page-state"
 import { QuietList, QuietRow, useQuietOpen, type QuietTone } from "@/components/layout/quiet-row"
 import { isAwaitingApproval } from "@/hooks/use-active-routine-runs"
@@ -13,7 +23,7 @@ import type { Pipeline } from "@/hooks/use-pipelines"
 import { isCostShown } from "@/lib/cost-visibility"
 import type { RoutineDraftListEntry } from "@/lib/routine-drafts"
 import { runBarTone } from "@/lib/routine-page"
-import { ROUTINE_TRIGGER_KINDS, type RoutinePanelIndex } from "@/lib/routine-panel-index"
+import { ROUTINE_TRIGGER_KINDS, folderPath, type PanelFolder, type RoutinePanelIndex } from "@/lib/routine-panel-index"
 import { cn } from "@/lib/utils"
 import { formatStepDuration } from "./routine-cost-format"
 
@@ -115,12 +125,104 @@ export interface RoutinesQuietListProps {
   onOpenRun: (slug: string, runId: string) => void
   onRunNow?: (slug: string) => void
   onApprove?: (runId: string) => Promise<boolean> | void
+  /** Select several (PNL-03, moved from the panel into the list): absent when the role may not act. */
+  bulk?: {
+    canTurnOff: boolean
+    onRunNow: (slugs: string[]) => Promise<void> | void
+    onTurnOff: (slugs: string[]) => Promise<void> | void
+  }
+  /** Folders a routine can be moved to; `onMove` absent below Manager. */
+  folders?: { list: PanelFolder[]; onMove?: (slugs: string[], folderId: string | null) => Promise<string | null> }
+}
+
+/** "Move to folder…": the folders by path, then No folder. Resolves the move and says how it went. */
+export function MoveToFolderMenu({
+  folders,
+  slugs,
+  current,
+  onMoved,
+  size = "sm",
+  variant = "ghost",
+}: {
+  folders: NonNullable<RoutinesQuietListProps["folders"]>
+  slugs: string[]
+  /** The folder the routine is in now (single routine), to leave it out. */
+  current?: string
+  onMoved?: () => void
+  size?: "sm" | "xs"
+  variant?: "ghost" | "outline"
+}) {
+  const byId = new Map(folders.list.map((f) => [f.id, f]))
+  const move = async (folderId: string | null) => {
+    const message = await folders.onMove?.(slugs, folderId)
+    if (message) toast.error(slugs.length === 1 ? "Could not move the routine" : "Could not move the routines", { description: message })
+    else {
+      toast.success(folderId ? `Moved to ${byId.get(folderId)?.name ?? "the folder"}` : "Taken out of the folder")
+      onMoved?.()
+    }
+  }
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button size={size} variant={variant} disabled={!slugs.length}>
+          <FolderInput className="size-3.5" aria-hidden />
+          Move to folder…
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="start" className="w-56">
+        <DropdownMenuLabel>Move to folder</DropdownMenuLabel>
+        {folders.list.length === 0 && (
+          <DropdownMenuItem disabled>No folders yet · New folder is in the panel</DropdownMenuItem>
+        )}
+        {[...folders.list]
+          .sort((a, b) => folderPath(byId, a.id).localeCompare(folderPath(byId, b.id)))
+          .filter((f) => f.id !== current)
+          .map((f) => (
+            <DropdownMenuItem key={f.id} onSelect={() => void move(f.id)}>
+              {folderPath(byId, f.id)}
+            </DropdownMenuItem>
+          ))}
+        {(current || slugs.length > 1) && (
+          <>
+            <DropdownMenuSeparator />
+            <DropdownMenuItem onSelect={() => void move(null)}>No folder</DropdownMenuItem>
+          </>
+        )}
+      </DropdownMenuContent>
+    </DropdownMenu>
+  )
 }
 
 /** The routines root: summary line, then Needs you / Running now / Running on their own. */
 export function RoutinesQuietList(props: RoutinesQuietListProps) {
   const { routines, filter, runs, active } = props
   const { toggle, isOpen } = useQuietOpen()
+  const [picked, setPicked] = React.useState<Set<string>>(() => new Set())
+  const anchor = React.useRef<string | null>(null)
+  const [confirmOff, setConfirmOff] = React.useState(false)
+  const [busy, setBusy] = React.useState(false)
+  const clearPicked = React.useCallback(() => {
+    setPicked(new Set())
+    anchor.current = null
+  }, [])
+  // Esc clears the selection first (before the layout's Esc clears filters).
+  React.useEffect(() => {
+    if (picked.size === 0) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key !== "Escape" || document.querySelector('[role="dialog"][data-state="open"], [role="menu"]')) return
+      e.preventDefault()
+      e.stopImmediatePropagation()
+      clearPicked()
+    }
+    window.addEventListener("keydown", onKey, true)
+    return () => window.removeEventListener("keydown", onKey, true)
+  }, [picked.size, clearPicked])
+  // A routine that left the list (a filter, a move) leaves the selection too.
+  const listedSlugs = routines.map((r) => r.slug).join(",")
+  React.useEffect(() => {
+    const here = new Set(listedSlugs.split(","))
+    setPicked((cur) => (Array.from(cur).every((s) => here.has(s)) ? cur : new Set(Array.from(cur).filter((s) => here.has(s)))))
+  }, [listedSlugs])
   const runsBySlug = React.useMemo(() => {
     const m = new Map<string, PipelineRun[]>()
     for (const r of runs) {
@@ -147,6 +249,29 @@ export function RoutinesQuietList(props: RoutinesQuietListProps) {
       ["rest", "Running on their own", rest],
     ] as const
   ).filter(([id, , list]) => list.length > 0 && (filter === "overview" || filter === id))
+  const order = groups.flatMap(([, , list]) => list.map((r) => r.slug))
+  const pick = (slug: string, range: boolean) => {
+    setPicked((cur) => {
+      const next = new Set(cur)
+      if (range && anchor.current && order.includes(anchor.current)) {
+        const [a, b] = [order.indexOf(anchor.current), order.indexOf(slug)].sort((x, y) => x - y)
+        for (const s of order.slice(a, b + 1)) next.add(s)
+      } else if (next.has(slug)) next.delete(slug)
+      else next.add(slug)
+      return next
+    })
+    anchor.current = slug
+  }
+  const pickedSlugs = order.filter((s) => picked.has(s))
+  const runBulk = async (action: () => Promise<void> | void) => {
+    setBusy(true)
+    try {
+      await action()
+      clearPicked()
+    } finally {
+      setBusy(false)
+    }
+  }
 
   const nextRuns = routines.map((r) => props.index.nextRun.get(r.slug)).filter((x): x is string => !!x).sort()
   const month = props.spend?.month ? new Date(`${props.spend.month}-01T12:00:00Z`).toLocaleString("en-GB", { month: "long" }) : null
@@ -195,6 +320,50 @@ export function RoutinesQuietList(props: RoutinesQuietListProps) {
             </React.Fragment>
           ))}
       </p>
+      {props.bulk && pickedSlugs.length > 0 && (
+        <div role="toolbar" aria-label="Selected routines" data-testid="routines-selection-bar" className="sticky top-0 z-20 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-label">
+          <span className="mr-1 font-medium text-foreground">{pickedSlugs.length} selected</span>
+          <Button
+            size="sm"
+            variant="ghost"
+            disabled={busy}
+            title="Starts the selected routines that need no answer; a routine with a required input is skipped"
+            onClick={() => void runBulk(() => props.bulk!.onRunNow(pickedSlugs))}
+          >
+            <Play className="size-3.5" aria-hidden />
+            Run now
+          </Button>
+          {props.bulk.canTurnOff && (
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => setConfirmOff(true)}>
+              <Pause className="size-3.5" aria-hidden />
+              Turn off
+            </Button>
+          )}
+          {props.folders?.onMove && <MoveToFolderMenu folders={props.folders} slugs={pickedSlugs} onMoved={clearPicked} />}
+          <span className="flex-1" />
+          <Button size="sm" variant="ghost" onClick={clearPicked} title="Clear the selection (Esc)">
+            <X className="size-3.5" aria-hidden />
+            Clear
+          </Button>
+        </div>
+      )}
+      {props.bulk && (
+        <ConfirmDialog
+          open={confirmOff}
+          onOpenChange={setConfirmOff}
+          title={`Turn off ${pickedSlugs.length} ${pickedSlugs.length === 1 ? "routine" : "routines"}?`}
+          description="They cannot run until each is turned on again."
+          consequences={[
+            { tone: "lost", text: "Schedules, webhooks and the Run button stop starting them." },
+            { tone: "kept", text: "Their runs, versions and settings stay." },
+          ]}
+          confirmLabel="Turn off"
+          destructive
+          onConfirm={async () => {
+            await runBulk(() => props.bulk!.onTurnOff(pickedSlugs))
+          }}
+        />
+      )}
       {groups.length === 0 ? (
         <p className="px-1 py-6 text-center text-label text-muted-foreground-soft">Nothing here.</p>
       ) : (
@@ -232,6 +401,11 @@ export function RoutinesQuietList(props: RoutinesQuietListProps) {
                     time={<span className="inline-block w-[88px] text-right">{r.status === "disabled" ? "off" : next ? shortWhen(next) : "—"}</span>}
                     open={isOpen(r.slug)}
                     onToggle={() => toggle(r.slug)}
+                    select={
+                      props.bulk
+                        ? { checked: picked.has(r.slug), shown: picked.size > 0, label: `Select ${r.name || r.slug}`, onToggle: (range) => pick(r.slug, range) }
+                        : undefined
+                    }
                   >
                     <RoutineRowDetail {...props} routine={r} need={n ?? null} runs={rr} running={running} />
                   </QuietRow>
@@ -257,6 +431,7 @@ function RoutineRowDetail({
   onOpenRun,
   onRunNow,
   onApprove,
+  folders,
 }: RoutinesQuietListProps & { routine: Pipeline; need: RoutineNeed | null; runs: PipelineRun[]; running: boolean }) {
   const last = runs[0]
   const credential = need?.kind === "failed" && !!last?.error_message && CREDENTIAL.test(last.error_message)
@@ -403,6 +578,7 @@ function RoutineRowDetail({
           <PenLine className="size-3.5" aria-hidden />
           Edit steps
         </Button>
+        {folders?.onMove && <MoveToFolderMenu folders={folders} slugs={[routine.slug]} current={routine.folder_id} />}
       </div>
     </div>
   )

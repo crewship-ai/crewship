@@ -177,3 +177,65 @@ describe("<RoutineRunsQuietList> and <RoutineDraftsQuietList>", () => {
     expect(onOpen).toHaveBeenCalledWith("weekly")
   })
 })
+
+describe("<RoutinesQuietList> select several and move", () => {
+  const folders = { list: [{ id: "f_ops", name: "Ops daily" }, { id: "f_fin", name: "Finance" }], onMove: vi.fn(async () => null) }
+  const bulk = () => ({ canTurnOff: true, onRunNow: vi.fn(), onTurnOff: vi.fn() })
+
+  it("checkboxes select rows, shift-click selects a range, the bar acts on the selection, Esc clears", async () => {
+    const b = bulk()
+    renderList({ bulk: b, folders })
+    expect(screen.queryByTestId("routines-selection-bar")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Issue triage" }))
+    const bar = within(screen.getByTestId("routines-selection-bar"))
+    expect(bar.getByText("1 selected")).toBeInTheDocument()
+    // Shift-click the third row: the range (triage, weekly, invoice) is selected.
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select Invoice intake" }), { shiftKey: true })
+    expect(bar.getByText("3 selected")).toBeInTheDocument()
+    expect(screen.getByRole("checkbox", { name: "Select Weekly report" })).toBeChecked()
+    // Selecting does not open the row.
+    expect(screen.getByRole("button", { name: /Issue triage/ })).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(bar.getByRole("button", { name: /Run now/ }))
+    expect(b.onRunNow).toHaveBeenCalledWith(["triage", "weekly", "invoice"])
+    await vi.waitFor(() => expect(screen.queryByTestId("routines-selection-bar")).not.toBeInTheDocument())
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select PR review" }))
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(screen.queryByTestId("routines-selection-bar")).not.toBeInTheDocument()
+  })
+
+  it("Turn off asks first; it is not offered without Owner or Admin", async () => {
+    const b = bulk()
+    renderList({ bulk: b, folders })
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select PR review" }))
+    fireEvent.click(within(screen.getByTestId("routines-selection-bar")).getByRole("button", { name: /Turn off/ }))
+    const dialog = await screen.findByRole("alertdialog")
+    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }))
+    await vi.waitFor(() => expect(b.onTurnOff).toHaveBeenCalledWith(["pr"]))
+    cleanup()
+    renderList({ bulk: { ...bulk(), canTurnOff: false }, folders })
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select PR review" }))
+    expect(within(screen.getByTestId("routines-selection-bar")).queryByRole("button", { name: /Turn off/ })).not.toBeInTheDocument()
+  })
+
+  it("Move to folder… moves the selection, and one routine from its row detail", async () => {
+    const openMenu = (el: HTMLElement) => fireEvent.pointerDown(el, { button: 0, ctrlKey: false, pointerType: "mouse" })
+    const user = { click: async (el: HTMLElement) => (el.getAttribute("aria-haspopup") === "menu" ? openMenu(el) : fireEvent.click(el)) }
+    folders.onMove.mockClear()
+    renderList({ bulk: bulk(), folders })
+    await user.click(screen.getByRole("checkbox", { name: "Select PR review" }))
+    await user.click(within(screen.getByTestId("routines-selection-bar")).getByRole("button", { name: /Move to folder/ }))
+    await user.click(await screen.findByRole("menuitem", { name: "Ops daily" }))
+    expect(folders.onMove).toHaveBeenCalledWith(["pr"], "f_ops")
+    await user.click(screen.getByRole("button", { name: /Weekly report/ }))
+    await user.click(within(screen.getByTestId("routine-row-detail")).getByRole("button", { name: /Move to folder/ }))
+    await user.click(await screen.findByRole("menuitem", { name: "Finance" }))
+    expect(folders.onMove).toHaveBeenCalledWith(["weekly"], "f_fin")
+  })
+
+  it("without bulk actions there are no checkboxes, and below Manager no Move", () => {
+    renderList({ folders: { list: folders.list } })
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /Weekly report/ }))
+    expect(screen.queryByRole("button", { name: /Move to folder/ })).not.toBeInTheDocument()
+  })
+})

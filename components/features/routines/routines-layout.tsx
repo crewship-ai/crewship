@@ -10,8 +10,8 @@ import { useAppStore } from "@/lib/store"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { roleAtLeast } from "@/lib/routine-governance"
-import { bulkRunNow } from "@/lib/routine-bulk"
+import { canKillRoutine, roleAtLeast } from "@/lib/routine-governance"
+import { bulkRunNow, bulkSummary, bulkTurnOff } from "@/lib/routine-bulk"
 import { toast } from "@/lib/toast"
 import { useRoutinePurposes } from "@/hooks/use-routine-purposes"
 import { usePipelines } from "@/hooks/use-pipelines"
@@ -126,6 +126,29 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
   const panelIndex = useRoutinePanelIndex(workspaceId, pipelines)
   const stepMatches = useRoutineStepSearch(workspaceId, search)
   const nameOf = (slug: string) => pipelines.find((p) => p.slug === slug)?.name || slug
+  // Select several (PNL-03), in the list on the right since Harbor 4: Turn off
+  // (Owner/Admin, one disable per routine) and Run now (routines that need no answer).
+  const bulk = {
+    canTurnOff: canKillRoutine(role),
+    onTurnOff: async (slugs: string[]) => {
+      const result = await bulkTurnOff(workspaceId, slugs, apiFetch)
+      if (result.failed.length)
+        toast.error(`Turned off ${result.done.length} of ${slugs.length}`, {
+          description: result.failed.map((f) => `${nameOf(f.slug)}: ${f.reason}`).join(" · "),
+        })
+      else toast.success(`Turned off ${result.done.length} ${result.done.length === 1 ? "routine" : "routines"}`)
+      changed()
+    },
+    onRunNow: async (slugs: string[]) => {
+      const result = await bulkRunNow(workspaceId, slugs, apiFetch)
+      const details = [
+        ...result.skipped.map((x) => `${nameOf(x.slug)}: ${x.reason}`),
+        ...result.failed.map((f) => `${nameOf(f.slug)}: ${f.reason}`),
+      ].join(" · ")
+      ;(result.failed.length || result.skipped.length ? toast.warning : toast.success)(bulkSummary(result), details ? { description: details } : undefined)
+      changed()
+    },
+  }
   // The selected routine lives in the URL: /routines?slug=<slug> (every
   // routine link in the app points here; ?routine= is read as an alias).
   const [selectedRun, setSelectedRun] = useUrlSelection("run")
@@ -524,6 +547,8 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                         onOpenRoutine={openRoutine}
                         onOpenRun={openRun}
                         onRunNow={roleAtLeast(role, "MEMBER") ? (slug) => void runNow(slug) : undefined}
+                        bulk={roleAtLeast(role, "MEMBER") ? bulk : undefined}
+                        folders={{ list: routineFolders.folders, onMove: canCreate ? routineFolders.move : undefined }}
                         onApprove={async (runId) => {
                           const ok = await decide(runId, true)
                           if (ok) toast.success("Approved · the run continues")

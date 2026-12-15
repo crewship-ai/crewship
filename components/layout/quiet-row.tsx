@@ -41,6 +41,7 @@ export function QuietRow({
   who,
   time,
   aside,
+  select,
   open = false,
   onToggle,
   children,
@@ -55,6 +56,8 @@ export function QuietRow({
   time?: React.ReactNode
   /** A small mark before `who` (a strip of last runs); hidden on a phone. */
   aside?: React.ReactNode
+  /** Selection: a checkbox left of the row, shown on hover/focus or once anything is selected. */
+  select?: { checked: boolean; shown: boolean; label: string; onToggle: (range: boolean) => void }
   open?: boolean
   onToggle?: () => void
   /** The detail under the row: summary, facts and the main action. */
@@ -65,7 +68,21 @@ export function QuietRow({
   const expandable = children != null
   const word = TONE_WORD[tone]
   return (
-    <div data-slot="quiet-row" data-open={open ? "true" : undefined} className={className}>
+    <div data-slot="quiet-row" data-open={open ? "true" : undefined} className={cn(select && "group/qrow relative", className)}>
+      {select && (
+        <input
+          type="checkbox"
+          aria-label={select.label}
+          checked={select.checked}
+          onChange={() => {}}
+          onClick={(e) => select.onToggle(e.shiftKey)}
+          data-slot="quiet-row-select"
+          className={cn(
+            "absolute left-2 top-[0.7rem] z-10 size-3.5 cursor-pointer accent-primary coarse:top-3.5",
+            !select.shown && "opacity-0 focus-visible:opacity-100 group-hover/qrow:opacity-100 coarse:opacity-100",
+          )}
+        />
+      )}
       <button
         type="button"
         onClick={onToggle}
@@ -74,6 +91,7 @@ export function QuietRow({
         className={cn(
           "kit-tap flex w-full min-w-0 items-center gap-2.5 px-3 py-2 text-left text-body transition-colors hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring coarse:min-h-[44px]",
           open && "bg-foreground/[0.03]",
+          select && "pl-7",
         )}
       >
         <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT[tone])} />
