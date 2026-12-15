@@ -795,7 +795,7 @@ export function InboxV2() {
         title="Inbox"
         section={section}
         path={path}
-        meta={live ? <StatusPill tone="success" live label="Live" className="ml-1 hidden sm:inline-flex" /> : undefined}
+        meta={live && !isMobile ? <StatusPill tone="success" live label="Live" className="ml-1 hidden sm:inline-flex" /> : undefined}
         leading={phoneDetail ? back : undefined}
         actions={isMobile && displayed ? undefined : topActions}
         menu={phoneMenu}

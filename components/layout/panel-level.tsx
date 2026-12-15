@@ -13,7 +13,8 @@ import { cn } from "@/lib/utils"
  * place you are in read as one line ("‹ To handle 16", "‹ Scout 6").
  *
  * The section's root level has no parent: then the row is the section's icon
- * and name ("Inbox", "Chat") without the arrow.
+ * and name ("Inbox", "Chat") without the arrow, on desktop only (a phone's
+ * top bar names the section already).
  *
  * Icons are neutral (text colour, rule 5). A level that is an agent passes
  * its avatar as `leading`, the one place colour belongs.
@@ -49,7 +50,8 @@ export function PanelLevelHeader({
     <div
       data-slot="panel-level"
       data-root={back ? undefined : "true"}
-      className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-2", className)}
+      // A phone's top bar already names the section: the root row would repeat it.
+      className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-2", !back && "max-md:hidden", className)}
     >
       {back && (
         <button
