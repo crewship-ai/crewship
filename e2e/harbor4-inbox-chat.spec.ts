@@ -102,6 +102,9 @@ test.describe("Harbor 4 Chat", () => {
     await page.goto("/dashboard")
     await page.getByRole("link", { name: /^Chat/ }).first().click()
     await expect(page).toHaveURL(/\/chat/)
+    // Let the roster and the last chat settle: the list remounts once the
+    // workspace and the person are known.
+    await page.waitForLoadState("networkidle")
 
     // The sidebar opens a place's list (rule 7), never a home page.
     const up = panel(page).getByRole("button", { name: /^Back to (Chat|Agents)$/ })
@@ -143,6 +146,7 @@ test.describe("Harbor 4 Chat", () => {
     await page.goto("/chat")
     const list = page.getByRole("navigation", { name: "Conversations" })
     await expect(list).toBeVisible()
+    await page.waitForLoadState("networkidle")
     if (await panel(page).getByRole("button", { name: "Back to Agents" }).count()) {
       await panel(page).getByRole("button", { name: "Back to Agents" }).click()
     }
