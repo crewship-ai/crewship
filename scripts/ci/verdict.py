@@ -42,33 +42,76 @@ def failures(needs, event=None):
 
 
 def require_native_coverage(directory, expected_sha, run_id):
-    receipts = [json.loads(path.read_text()) for path in sorted(directory.rglob("platform-shard.json"))]
-    platforms = {"linux-arm64", "macos-arm64"}
-    if len(receipts) != 6 or {r["platform"] for r in receipts} != platforms:
-        raise ValueError("need six native receipts across both arm64 platforms")
-    if not expected_sha or not run_id or any(
-        r["source_sha"] != expected_sha or r["run_id"] != run_id for r in receipts
-    ):
-        raise ValueError("native receipts come from another revision or workflow run")
-    cli = "github.com/crewship-ai/crewship/cmd/crewship"
-    for platform in sorted(platforms):
-        shards = [r for r in receipts if r["platform"] == platform]
-        if sorted(r["index"] for r in shards) != [0, 1, 2] or any(r["count"] != 3 for r in shards):
-            raise ValueError(f"{platform}: missing or duplicate shard")
+    if not expected_sha or not run_id:
+        raise ValueError("missing native workflow identity")
+    platforms = ("linux-arm64", "macos-arm64")
+    paths = {(platform, index): directory / f"native-coverage-{platform}-{index}-{expected_sha}" / "platform-shard.json"
+             for platform in platforms for index in range(3)}
+    if set(directory.rglob("platform-shard.json")) != set(paths.values()):
+        raise ValueError("need one receipt from each native worker")
+    prefix = "github.com/crewship-ai/crewship/"
+    cli, api = prefix + "cmd/crewship", prefix + "internal/api"
+
+    def valid_packages(values):
+        # Sorting a JSON object would silently treat its keys as passed packages.
+        return isinstance(values, list) and bool(values) and all(
+            isinstance(p, str) and p.startswith(prefix) and len(p) > len(prefix)
+            and not any(c.isspace() for c in p) for p in values
+        )
+
+    parts = []
+    for platform in platforms:
+        shards = [json.loads(paths[platform, i].read_text()) for i in range(3)]
         inventory = shards[0]["inventory"]
-        if len(inventory) < 90 or len(set(inventory)) != len(inventory) or cli not in inventory:
+        if (not valid_packages(inventory) or len(inventory) < 90 or len(set(inventory)) != len(inventory)
+                or cli not in inventory or api not in inventory):
             raise ValueError(f"{platform}: invalid Go inventory")
         seen = []
-        for shard in shards:
+        for index, shard in enumerate(shards):
+            if (any(type(shard[key]) is not int for key in ("index", "count", "attempt"))
+                    or shard["index"] != index or shard["count"] != 3 or shard["platform"] != platform
+                    or shard["source_sha"] != expected_sha or shard["run_id"] != run_id
+                    or not 1 <= shard["attempt"] <= int(os.environ["GITHUB_RUN_ATTEMPT"])):
+                raise ValueError(f"{platform}: wrong native worker or workflow identity")
             selected = shard["selected"]
-            if shard["inventory"] != inventory or not selected or sorted(shard["completed"]) != sorted(selected):
+            if (shard["inventory"] != inventory or not valid_packages(selected)
+                    or not valid_packages(shard["completed"]) or sorted(shard["completed"]) != sorted(selected)):
                 raise ValueError(f"{platform}: inconsistent inventory or completion evidence")
             if shard["cli_build"] is not (cli in selected):
                 raise ValueError(f"{platform}: unexpected CLI build receipt")
+            if platform == "macos-arm64" and index in (0, 2):
+                part = shard.get("api")
+                if not isinstance(part, dict) or part.get("attempt") != shard["attempt"]:
+                    raise ValueError("missing macOS API part or inconsistent attempt")
+                parts.append(part)
+            elif "api" in shard:
+                raise ValueError("unexpected API part on native worker")
             seen.extend(selected)
+        if platform == "macos-arm64":
+            require_mac_api_coverage(parts, expected_sha, run_id, api)
+            seen.append(api)
         if sorted(seen) != sorted(inventory):
             raise ValueError(f"{platform}: packages are missing or duplicated")
         print(f"{platform}: all {len(inventory)} packages covered exactly once")
+
+
+def require_mac_api_coverage(parts, expected_sha, run_id, api):
+    helper = shard_helpers()
+    _, total = helper.validate_manifests(parts, 2, expected_sha, expected_package=api, run_id=run_id)
+    names = [name for part in parts for name in part["selected"]]
+    _, expected = helper.partition("\n".join(names), 2, adjacent=True, package=api)
+    skipped = 0
+    for index, part in enumerate(parts):
+        skips = part["skipped"]
+        if (any(type(part[key]) is not int for key in ("index", "count", "attempt", "inventory_count"))
+                or type(part["seconds"]) not in (int, float) or part["index"] != index
+                or part["selected"] != expected[index] or not isinstance(skips, list)
+                or len(skips) != len(set(skips)) or not set(skips) < set(part["selected"])):
+            raise ValueError("invalid macOS API assignment or outcomes")
+        skipped += len(skips)
+    slowest = max(part["seconds"] for part in parts)
+    print(f"macOS internal/api: {total} parents covered exactly once, {total - skipped} passed, "
+          f"{skipped} skipped, slowest part {slowest:.3f}s (target <=1080s)")
 
 
 def shard_helpers():

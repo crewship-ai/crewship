@@ -15,19 +15,26 @@ from parity import TESTS, missing_tests
 
 def native_receipts(directory):
     prefix = 'github.com/crewship-ai/crewship/'
-    cli = prefix + 'cmd/crewship'
-    inventory = [cli, *[f'{prefix}internal/package{i}' for i in range(89)]]
+    cli, api = prefix + 'cmd/crewship', prefix + 'internal/api'
+    inventory = [cli, api, *[f'{prefix}internal/package{i}' for i in range(88)]]
+    names = ['ExampleAPI', 'FuzzAPI', 'TestA', 'TestAA']
+    digest = hashlib.sha256('\n'.join(names).encode()).hexdigest()
     receipts = []
     for platform in ('linux-arm64', 'macos-arm64'):
         for index in range(3):
-            selected = inventory[index::3]
-            receipts.append(dict(source_sha="reviewed", run_id="123", platform=platform, index=index, count=3,
-                                 inventory=inventory, selected=selected, completed=selected,
-                                 cli_build=cli in selected))
-    for index, receipt in enumerate(receipts):
-        folder = directory / str(index)
-        folder.mkdir(parents=True)
-        (folder / 'platform-shard.json').write_text(json.dumps(receipt))
+            packages = inventory if platform == 'linux-arm64' else [p for p in inventory if p != api]
+            selected = packages[index::3]
+            identity = dict(source_sha="reviewed", run_id="123", attempt=2 if index == 2 else 1)
+            receipt = dict(**identity, platform=platform, index=index, count=3, inventory=inventory,
+                           selected=selected, completed=selected, cli_build=cli in selected)
+            if platform == 'macos-arm64' and index in (0, 2):
+                receipt['api'] = dict(**identity, package=api, index=index // 2, count=2,
+                                      inventory_count=4, inventory_sha256=digest, seconds=17,
+                                      selected=names[index:index+2], skipped=[] if index else ['FuzzAPI'])
+            folder = directory / f'native-coverage-{platform}-{index}-reviewed'
+            folder.mkdir(parents=True)
+            (folder / 'platform-shard.json').write_text(json.dumps(receipt))
+            receipts.append(receipt)
     return receipts
 
 
@@ -105,17 +112,24 @@ class BackupCoverageTests(unittest.TestCase):
 
 
 class NativeCoverageTests(unittest.TestCase):
+    @patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2')
     def test_reject_missing_duplicate_and_unexecuted_native_packages(self):
         with tempfile.TemporaryDirectory() as tmp:
             directory = Path(tmp)
             receipts = native_receipts(directory)
             inventory = receipts[0]['inventory']
             require_native_coverage(directory, "reviewed", "123")
-            last = directory / '5' / 'platform-shard.json'
+            last = directory / 'native-coverage-macos-arm64-2-reviewed/platform-shard.json'
             for change in (
                 dict(index=1), dict(completed=[]), dict(inventory=inventory[:-1]), dict(source_sha="other"),
+                dict(completed={p: False for p in receipts[5]['selected']}),
+                dict(selected={p: True for p in receipts[5]['selected']}),
+                dict(selected=[False]), dict(completed=[1]), dict(cli_build=0),
                 dict(selected=receipts[4]['selected'], completed=receipts[4]['selected']),
-                dict(cli_build=True), dict(run_id="456"),
+                dict(cli_build=True), dict(run_id="456"), dict(platform='linux-arm64'),
+                dict(attempt=0), dict(attempt=3), dict(count=True), dict(api=None),
+                dict(selected=receipts[5]['selected'] + [inventory[1]],
+                     completed=receipts[5]['selected'] + [inventory[1]]),
             ):
                 last.write_text(json.dumps({**receipts[5], **change}))
                 with self.subTest(change=list(change)), self.assertRaises(ValueError):
@@ -123,6 +137,56 @@ class NativeCoverageTests(unittest.TestCase):
             last.unlink()
             with self.assertRaises(ValueError):
                 require_native_coverage(directory, "reviewed", "123")
+
+    @patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2')
+    def test_native_packages_require_real_names_even_when_receipts_agree(self):
+        for invalid in ('', ' ', 'github.com/crewship-ai/crewship/', False, 1):
+            with self.subTest(invalid=invalid), tempfile.TemporaryDirectory() as tmp:
+                directory = Path(tmp)
+                receipts = native_receipts(directory)
+                original = receipts[0]['inventory'][-1]
+                for row in receipts[:3]:
+                    for field in ('inventory', 'selected', 'completed'):
+                        row[field] = [invalid if p == original else p for p in row[field]]
+                    folder = directory / f"native-coverage-linux-arm64-{row['index']}-reviewed"
+                    (folder / 'platform-shard.json').write_text(json.dumps(row))
+                with self.assertRaises(ValueError):
+                    require_native_coverage(directory, 'reviewed', '123')
+
+    @patch.dict(os.environ, GITHUB_RUN_ATTEMPT='2')
+    def test_native_api_requires_the_two_assigned_halves_and_matching_owners(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            directory = Path(tmp)
+            receipts = native_receipts(directory)
+            paths = [directory / f"native-coverage-{r['platform']}-{r['index']}-reviewed/platform-shard.json"
+                     for r in receipts]
+            first, last = receipts[3]['api'], receipts[5]['api']
+            for change in (dict(index=0), dict(count=3), dict(index=True), dict(package='other'),
+                           dict(attempt=1), dict(source_sha='other'), dict(run_id='other'),
+                           dict(inventory_count=3), dict(inventory_sha256='other'), dict(selected=[]),
+                           dict(selected=first['selected']), dict(selected=['TestA', 'TestOther']),
+                           dict(skipped=['TestA', 'TestA']), dict(skipped=['FuzzAPI']),
+                           dict(skipped=last['selected']), dict(seconds=True), dict(seconds=0)):
+                paths[5].write_text(json.dumps({**receipts[5], 'api': {**last, **change}}))
+                with self.subTest(change=change), self.assertRaises(ValueError):
+                    require_native_coverage(directory, 'reviewed', '123')
+            # A disjoint union alone must not permit trading the two workers' assignments.
+            paths[3].write_text(json.dumps({**receipts[3], 'api': {**first, 'selected': last['selected'], 'skipped': []}}))
+            paths[5].write_text(json.dumps({**receipts[5], 'api': {**last, 'selected': first['selected']}}))
+            with self.assertRaises(ValueError):
+                require_native_coverage(directory, 'reviewed', '123')
+            paths[3].write_text(json.dumps(receipts[3]))
+            paths[5].write_text(json.dumps(receipts[5]))
+            for i, change in [(0, {'api': first}), (4, {'api': first}), (3, {'cli_build': False}),
+                              (1, {'attempt': 3}), (5, {'index': 0}),
+                              (0, {'index': False}), (1, {'attempt': True}), (3, {'cli_build': 1})]:
+                paths[i].write_text(json.dumps({**receipts[i], **change}))
+                with self.subTest(worker=i, change=list(change)), self.assertRaises(ValueError):
+                    require_native_coverage(directory, 'reviewed', '123')
+                paths[i].write_text(json.dumps(receipts[i]))
+            paths[3].rename(directory / 'platform-shard.json')
+            with self.assertRaises(ValueError):
+                require_native_coverage(directory, 'reviewed', '123')
 
 
 class GateTests(unittest.TestCase):

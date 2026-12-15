@@ -64,6 +64,17 @@ for 40% headroom. Inspect `database/timings.json` in the corresponding
 `go-test-<worker>-<sha>` artifact for individual timings. Retrying one worker
 replaces its artifact and preserves successful peers from the same run and SHA.
 
+On macOS ARM64, workers 0 and 2 independently list the native API tests and
+run adjacent halves alongside their existing packages. Tests that build the
+same CLI stay together. Worker 1 and Linux ARM64 still run whole packages.
+Each worker writes `platform-shard.json` and `timings.json` to its existing
+`timings-native-<platform>-<worker>-<sha>` artifact. `CI Result` checks the
+worker, run, revision, full package inventory and both API selections. A
+partial rerun may use successful peers from earlier attempts of the same run.
+Compare the slowest API half with 1,080 seconds for 40% headroom under the
+unchanged 30-minute package timeout. Check the full 45-minute job window too,
+since listing, compilation and the other packages also consume runner time.
+
 The other Go race packages run in two groups balanced by committed historical
 costs. Fresh `go list` output determines membership; timings only choose the
 group and execution order. New packages receive a default cost automatically,
