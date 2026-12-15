@@ -1,0 +1,116 @@
+import { test, expect, type Page } from "@playwright/test"
+
+// Harbor 4 acceptance for Routines on a real server with real data (no
+// fixtures): one quiet list of every routine whose rows open their detail
+// UNDER the row, a panel that filters it (views, Records › All runs, folders
+// or crews), a routine page whose name is only in the path and whose tabs are
+// the panel, a run page under "‹ <routine>", and every crumb a working link.
+// Run against a dev server:
+//   PLAYWRIGHT_BASE_URL=https://crewship-devN.example E2E_EMAIL=… E2E_PASSWORD=… \
+//     pnpm exec playwright test e2e/harbor4-routines.spec.ts --project=chromium
+
+const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
+
+async function seed(page: Page) {
+  await page.addInitScript((e) => {
+    for (const [k, v] of Object.entries(e)) localStorage.setItem(k, v)
+  }, PINNED)
+}
+
+function watchErrors(page: Page): string[] {
+  const errors: string[] = []
+  page.on("console", (msg) => { if (msg.type() === "error") errors.push(msg.text()) })
+  page.on("response", (res) => {
+    const url = new URL(res.url())
+    if (url.pathname.startsWith("/api/") && res.status() >= 500) errors.push(`${res.status()} ${url.pathname}`)
+  })
+  return errors
+}
+
+const panel = (page: Page) => page.locator("[data-slot=secondary-panel]")
+const crumbs = (page: Page) => page.locator("[data-slot=sub-bar-crumb]")
+const list = (page: Page) => page.getByTestId("routines-quiet-list")
+
+test.describe("Harbor 4 Routines", () => {
+  test.use({ viewport: { width: 1440, height: 900 } })
+
+  test("list → detail under the row → routine → run → crumbs back", async ({ page }) => {
+    const errors = watchErrors(page)
+    await seed(page)
+    await page.goto("/routines")
+    await expect(list(page)).toBeVisible()
+    await expect(page.getByTestId("routines-summary")).toContainText(/\d+ routines?/)
+    await expect(crumbs(page).last()).toHaveText("All routines")
+
+    // The panel filters the list and does not repeat it.
+    const views = panel(page).getByRole("group", { name: "Views" })
+    for (const name of ["All routines", "Needs you", "Running now", "Drafts"]) await expect(views.getByText(name)).toBeVisible()
+    await expect(panel(page).getByText("All runs")).toBeVisible()
+
+    // A row opens its detail under it, one at a time.
+    const rows = list(page).locator("[data-slot=quiet-row] > button")
+    test.skip((await rows.count()) === 0, "environment prerequisite: no routines")
+    await rows.first().click()
+    await expect(rows.first()).toHaveAttribute("aria-expanded", "true")
+    const detail = list(page).getByTestId("routine-row-detail")
+    await expect(detail).toHaveCount(1)
+    await expect(detail.getByRole("button", { name: "Open routine" })).toBeVisible()
+    await expect(detail.getByRole("button", { name: "Edit steps" })).toBeVisible()
+
+    // Open routine: the name is the last crumb, not a heading on the page; the panel is its tabs.
+    const name = (await rows.first().locator("span.font-medium").first().textContent())!.trim()
+    await detail.getByRole("button", { name: "Open routine" }).click()
+    await expect(crumbs(page).last()).toHaveText(name)
+    await expect(page.getByTestId("routine-page-header").getByRole("heading", { name })).toHaveCount(0)
+    const tabs = panel(page).getByRole("group", { name: "Routine" })
+    await expect(tabs.getByText("Overview")).toBeVisible()
+    await tabs.getByText("Steps").click()
+    await expect(page).toHaveURL(/[?&]tab=steps/)
+    await tabs.getByText("Overview").click()
+
+    // The routine's runs are one quiet list; Open run under the row opens the run page.
+    const runRows = page.getByTestId("routine-runs").locator("[data-slot=quiet-row] > button")
+    if ((await runRows.count()) > 0) {
+      await runRows.first().click()
+      await page.getByTestId("run-row-detail").getByRole("button", { name: "Open run" }).click()
+      await expect(page).toHaveURL(/[?&]run=/)
+      await expect(crumbs(page).last()).toHaveText(/^Run #/)
+      // The panel is "‹ <routine>" + the routine's runs; no "Previous runs" strip, no "Run location" bar.
+      await expect(panel(page).getByRole("button", { name: `Back to ${name}` })).toBeVisible()
+      await expect(page.getByTestId("run-previous")).toHaveCount(0)
+      await expect(page.getByRole("navigation", { name: "Run location" })).toHaveCount(0)
+      // The routine's crumb goes back to the routine.
+      await crumbs(page).filter({ hasText: name }).click()
+      await expect(page).not.toHaveURL(/[?&]run=/)
+      await expect(crumbs(page).last()).toHaveText(name)
+    }
+
+    // Back to the list through the panel's ‹ Routines.
+    await panel(page).getByRole("button", { name: "Back to Routines" }).click()
+    await expect(list(page)).toBeVisible()
+
+    // Records › All runs and Drafts: quiet rows, the crumb names the view.
+    await panel(page).getByText("All runs").click()
+    await expect(crumbs(page).last()).toHaveText("All runs")
+    await panel(page).getByRole("group", { name: "Views" }).getByText("Drafts").click()
+    await expect(crumbs(page).last()).toHaveText("Drafts")
+    // The area crumb leads back to the first list.
+    await page.locator("[data-slot=area-crumb-link]").click()
+    await expect(crumbs(page).last()).toHaveText("All routines")
+
+    expect(errors).toEqual([])
+  })
+
+  test("phone: the list fits without sideways scroll and the detail opens under the row", async ({ page }) => {
+    await page.setViewportSize({ width: 390, height: 844 })
+    await seed(page)
+    await page.goto("/routines")
+    await expect(list(page)).toBeVisible()
+    const rows = list(page).locator("[data-slot=quiet-row] > button")
+    test.skip((await rows.count()) === 0, "environment prerequisite: no routines")
+    await rows.first().click()
+    await expect(list(page).getByTestId("routine-row-detail")).toBeVisible()
+    const { scroll, client } = await page.evaluate(() => ({ scroll: document.documentElement.scrollWidth, client: document.documentElement.clientWidth }))
+    expect(scroll).toBeLessThanOrEqual(client)
+  })
+})
