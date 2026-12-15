@@ -17,6 +17,7 @@ import (
 	"sync"
 	"syscall"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/memory"
@@ -108,7 +109,10 @@ func memoryShells() [][]string {
 }
 
 func TestMemoryBatchBuildsTheSamePrompt(t *testing.T) {
-	now := time.Now().UTC()
+	// Each synctest bubble starts at the same instant. Use that UTC date for
+	// the daily files and both prompt builds, even if a shell spans midnight.
+	var now time.Time
+	synctest.Test(t, func(*testing.T) { now = time.Now().UTC() })
 	day := func(back int) string { return now.AddDate(0, 0, -back).Format("2006-01-02") + ".md" }
 	const agent, crew = "/crew/agents/alex/.memory/", "/crew/shared/.memory/"
 	peer := peerCardContainerPath("alex", memory.UserSlug("u1", "ws1"))
@@ -200,7 +204,7 @@ func TestMemoryBatchBuildsTheSamePrompt(t *testing.T) {
 		}},
 		{name: "directories in place of files", files: with(map[string]string{agent + "AGENT.md": "<missing>", agent + "AGENT.md/x": "x"}), execs: 1},
 	} {
-		t.Run(tc.name, func(t *testing.T) {
+		compare := func(t *testing.T) {
 			root := t.TempDir()
 			for p, body := range tc.files {
 				if err := os.MkdirAll(filepath.Dir(root+p), 0o755); err != nil {
@@ -230,7 +234,8 @@ func TestMemoryBatchBuildsTheSamePrompt(t *testing.T) {
 					}
 				}
 			}
-		})
+		}
+		t.Run(tc.name, func(t *testing.T) { synctest.Test(t, compare) })
 	}
 }
 
