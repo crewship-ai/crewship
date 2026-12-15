@@ -532,6 +532,8 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                       <RoutineDraftsQuietList drafts={drafts} routines={pipelines} onOpenRoutine={openRoutine} />
                     ) : (
                       <RoutinesQuietList
+                        // A new view or place starts with no row open and nothing selected.
+                        key={`${listView}:${place?.kind ?? ""}:${place?.id ?? ""}`}
                         routines={listed}
                         filter={listView}
                         runs={listRuns}

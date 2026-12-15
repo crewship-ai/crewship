@@ -101,6 +101,60 @@ test.describe("Harbor 4 Routines", () => {
     expect(errors).toEqual([])
   })
 
+  test("Move to folder… from a row, the folder filters the list and names the routine's path; select several shows the bar", async ({ page }) => {
+    const errors = watchErrors(page)
+    await seed(page)
+    await page.goto("/routines")
+    await expect(list(page)).toBeVisible()
+    const rows = list(page).locator("[data-slot=quiet-row] > button")
+    test.skip((await rows.count()) === 0, "environment prerequisite: no routines")
+    test.skip((await panel(page).getByRole("button", { name: "New folder" }).count()) === 0, "needs Manager or above")
+
+    // A throwaway folder, so the test does not depend on (or change) the workspace's own.
+    const folder = `E2E move ${Date.now().toString(36)}`
+    await panel(page).getByRole("button", { name: "New folder" }).click()
+    await page.getByLabel("Name").fill(folder)
+    await page.getByRole("button", { name: "Create folder" }).click()
+    const folderRow = panel(page).getByRole("group", { name: "Folders" }).getByText(folder)
+    await expect(folderRow).toBeVisible()
+
+    // Select several: the bar appears, Esc clears it.
+    await rows.first().hover()
+    await list(page).getByRole("checkbox").first().check()
+    await expect(page.getByTestId("routines-selection-bar")).toContainText("1 selected")
+    await page.keyboard.press("Escape")
+    await expect(page.getByTestId("routines-selection-bar")).toHaveCount(0)
+
+    // Move one routine from its row detail.
+    const name = (await rows.first().locator("span.font-medium").first().textContent())!.trim()
+    await rows.first().click()
+    const detail = list(page).getByTestId("routine-row-detail")
+    await detail.getByRole("button", { name: /Move to folder/ }).click()
+    await page.getByRole("menuitem", { name: folder }).click()
+    await expect(page.getByText(`Moved to ${folder}`)).toBeVisible()
+
+    // The folder filters the list to it; the routine's path carries the folder.
+    await folderRow.click()
+    await expect(crumbs(page).last()).toHaveText(folder)
+    await expect(list(page).locator("[data-slot=quiet-row] > button")).toHaveCount(1)
+    await list(page).locator("[data-slot=quiet-row] > button").first().click()
+    await list(page).getByTestId("routine-row-detail").getByRole("button", { name: "Open routine" }).click()
+    await expect(crumbs(page)).toHaveText([folder, name])
+
+    // Clean up: back to No folder, then delete the folder.
+    await crumbs(page).first().click()
+    await list(page).locator("[data-slot=quiet-row] > button").first().click()
+    await list(page).getByTestId("routine-row-detail").getByRole("button", { name: /Move to folder/ }).click()
+    await page.getByRole("menuitem", { name: "No folder" }).click()
+    await expect(page.getByText("Taken out of the folder")).toBeVisible()
+    await panel(page).getByRole("button", { name: `Options for folder ${folder}` }).click()
+    await page.getByRole("menuitem", { name: /Delete folder/ }).click()
+    await page.getByRole("alertdialog").getByRole("button", { name: "Delete folder" }).click()
+    await expect(panel(page).getByText(folder)).toHaveCount(0)
+
+    expect(errors).toEqual([])
+  })
+
   test("phone: the list fits without sideways scroll and the detail opens under the row", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     await seed(page)
