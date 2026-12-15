@@ -31,6 +31,16 @@ const panel = (page: Page) => page.locator("[data-slot=secondary-panel]")
 const crumbs = (page: Page) => page.locator("[data-slot=sub-bar-crumb]")
 const list = (page: Page) => page.getByTestId("routines-quiet-list")
 
+/** Open the first row's detail once the list has settled (a view change fades the old list out). */
+async function openFirstRow(page: Page) {
+  const row = list(page).locator("[data-slot=quiet-row] > button").first()
+  await expect(async () => {
+    if ((await row.getAttribute("aria-expanded")) !== "true") await row.click()
+    await expect(row).toHaveAttribute("aria-expanded", "true", { timeout: 1000 })
+  }).toPass({ timeout: 10_000 })
+  return list(page).getByTestId("routine-row-detail")
+}
+
 test.describe("Harbor 4 Routines", () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
@@ -137,17 +147,16 @@ test.describe("Harbor 4 Routines", () => {
     await folderRow.click()
     await expect(crumbs(page).last()).toHaveText(folder)
     await expect(list(page).locator("[data-slot=quiet-row] > button")).toHaveCount(1)
-    await list(page).locator("[data-slot=quiet-row] > button").first().click()
-    await list(page).getByTestId("routine-row-detail").getByRole("button", { name: "Open routine" }).click()
+    await (await openFirstRow(page)).getByRole("button", { name: "Open routine" }).click()
     await expect(crumbs(page)).toHaveText([folder, name])
 
     // Clean up: back to No folder, then delete the folder.
     await crumbs(page).first().click()
-    await list(page).locator("[data-slot=quiet-row] > button").first().click()
-    await list(page).getByTestId("routine-row-detail").getByRole("button", { name: /Move to folder/ }).click()
+    await expect(crumbs(page).last()).toHaveText(folder)
+    await (await openFirstRow(page)).getByRole("button", { name: /Move to folder/ }).click()
     await page.getByRole("menuitem", { name: "No folder" }).click()
     await expect(page.getByText("Taken out of the folder")).toBeVisible()
-    await panel(page).getByRole("button", { name: `Options for folder ${folder}` }).click()
+    await panel(page).getByRole("button", { name: `Options for folder ${folder}`, exact: true }).click()
     await page.getByRole("menuitem", { name: /Delete folder/ }).click()
     await page.getByRole("alertdialog").getByRole("button", { name: "Delete folder" }).click()
     await expect(panel(page).getByText(folder)).toHaveCount(0)

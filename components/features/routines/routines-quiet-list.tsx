@@ -209,7 +209,7 @@ export function RoutinesQuietList(props: RoutinesQuietListProps) {
   React.useEffect(() => {
     if (picked.size === 0) return
     const onKey = (e: KeyboardEvent) => {
-      if (e.key !== "Escape" || document.querySelector('[role="dialog"][data-state="open"], [role="menu"]')) return
+      if (e.key !== "Escape" || document.querySelector('[role="dialog"][data-state="open"], [role="alertdialog"][data-state="open"], [role="menu"][data-state="open"]')) return
       e.preventDefault()
       e.stopImmediatePropagation()
       clearPicked()
