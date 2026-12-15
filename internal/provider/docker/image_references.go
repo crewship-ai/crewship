@@ -49,11 +49,45 @@ type ImageReferenceClient interface {
 type ImageReferences struct {
 	client ImageReferenceClient
 	owner  string
-	mu     sync.Mutex
+	// gate serialises retention and release. A channel instead of a mutex
+	// lets Preserve stop waiting when its caller's deadline passes.
+	gate chan struct{}
 }
 
 func NewImageReferences(cli ImageReferenceClient, owner string) *ImageReferences {
-	return &ImageReferences{client: cli, owner: devcontainer.ImageNamespace(owner)}
+	return &ImageReferences{client: cli, owner: devcontainer.ImageNamespace(owner), gate: make(chan struct{}, 1)}
+}
+
+func (p *ImageReferences) lock(ctx context.Context) error {
+	select {
+	case p.gate <- struct{}{}:
+		return nil
+	case <-ctx.Done():
+		return fmt.Errorf("wait for image reference protection: %w", ctx.Err())
+	}
+}
+
+func (p *ImageReferences) tryLock() bool {
+	select {
+	case p.gate <- struct{}{}:
+		return true
+	default:
+		return false
+	}
+}
+
+func (p *ImageReferences) unlock() { <-p.gate }
+
+// needsDaemon reports whether retaining ref requires an engine reference.
+// A public/foreign repository alias already excludes its image from managed
+// GC, so ordinary configuration saves must not require Docker.
+func needsDaemon(ref resourcelifecycle.ImageReference) bool {
+	if ref.Ref == "" {
+		return false
+	}
+	canonical := devcontainer.CanonicalCacheRef(ref.Ref)
+	return ref.Required || dockerutil.IsLocalImageID(ref.Ref) ||
+		strings.HasPrefix(canonical, "crewship-cache:") || strings.HasPrefix(canonical, devcontainer.FeatureImageTagPrefix)
 }
 
 func imageReferenceName(owner, id string) string {
@@ -61,19 +95,16 @@ func imageReferenceName(owner, id string) string {
 }
 
 func (p *ImageReferences) Preserve(ctx context.Context, refs []resourcelifecycle.ImageReference) (map[string]string, error) {
-	p.mu.Lock()
-	defer p.mu.Unlock()
 	resolved := map[string]string{}
+	refs = slices.DeleteFunc(slices.Clone(refs), func(ref resourcelifecycle.ImageReference) bool { return !needsDaemon(ref) })
+	if len(refs) == 0 {
+		return resolved, nil
+	}
+	if err := p.lock(ctx); err != nil {
+		return nil, err
+	}
+	defer p.unlock()
 	for _, ref := range refs {
-		if ref.Ref == "" {
-			continue
-		}
-		// A public/foreign repository alias already excludes its image from
-		// managed GC. Ordinary configuration saves must not require Docker.
-		if !ref.Required && !dockerutil.IsLocalImageID(ref.Ref) &&
-			!strings.HasPrefix(devcontainer.CanonicalCacheRef(ref.Ref), "crewship-cache:") && !strings.HasPrefix(devcontainer.CanonicalCacheRef(ref.Ref), devcontainer.FeatureImageTagPrefix) {
-			continue
-		}
 		stepCtx, cancel := context.WithTimeout(ctx, imageReferenceStepTimeout)
 		id, err := p.preserve(stepCtx, ref)
 		cancel()
@@ -324,10 +355,10 @@ func (p *ImageReferences) releaseUnused(ctx context.Context, gate *resourcelifec
 	defer release()
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	if !p.mu.TryLock() {
+	if !p.tryLock() {
 		return &referenceInventoryError{errors.New("image reference protection busy")}
 	}
-	defer p.mu.Unlock()
+	defer p.unlock()
 	c, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
 	if err != nil {
 		return err

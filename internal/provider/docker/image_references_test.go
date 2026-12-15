@@ -742,3 +742,37 @@ func TestImageReferenceCreateWaitsForBusyEngine(t *testing.T) {
 		t.Fatalf("create budget %v ignored the caller's 2s deadline", daemon.budgets)
 	}
 }
+
+// A retention waiting behind another must give up when its caller's deadline
+// passes instead of consuming the whole budget of a concurrent publish.
+func TestImageReferencePreserveStopsWaitingAtCallerDeadline(t *testing.T) {
+	f, id := referenceFixture(t)
+	p := NewImageReferences(f, referenceBorrower)
+	if !p.tryLock() {
+		t.Fatal("fresh protection was busy")
+	}
+	defer p.unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err := p.Preserve(ctx, []resourcelifecycle.ImageReference{{Ref: id, Required: true}})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 5*time.Second || len(f.creates) != 0 {
+		t.Fatalf("held protection returned %v after %v with %d creates", err, time.Since(started), len(f.creates))
+	}
+}
+
+// References that need no engine work must not wait for other retentions.
+func TestImageReferencePreserveSkipsNoOpReferencesWithoutLock(t *testing.T) {
+	f, _ := referenceFixture(t)
+	p := NewImageReferences(f, referenceBorrower)
+	if !p.tryLock() {
+		t.Fatal("fresh protection was busy")
+	}
+	defer p.unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	resolved, err := p.Preserve(ctx, []resourcelifecycle.ImageReference{{}, {Ref: "docker.io/library/ubuntu:24.04"}})
+	if err != nil || len(resolved) != 0 {
+		t.Fatalf("no-op references returned %v, %v", resolved, err)
+	}
+}

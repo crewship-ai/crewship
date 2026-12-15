@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
 
 func revisionFixture() *devcontainer.ProvisionResult {
@@ -216,5 +217,36 @@ func TestProvisionResultOutwaitsBusyWriter(t *testing.T) {
 	defer released.Stop()
 	if _, err := h.publishProvisionResult(crewID, wsID, provisionDefinition{Config: config}, revisionFixture()); err != nil {
 		t.Fatalf("save lost to a busy writer: %v", err)
+	}
+}
+
+// A slow engine retention must not eat the database's budget. Each phase stays
+// within its own budget here, but together they exceed either one.
+func TestProvisionResultSeparatesRetentionFromSaveBudget(t *testing.T) {
+	config := `{"image":"ubuntu:22.04"}`
+	h, wsID, crewID := covProvRig(t, &covCommitClient{}, config)
+	saveBudget, retainBudget := provisionSaveBudget, provisionRetainBudget
+	provisionSaveBudget, provisionRetainBudget = 3*time.Second, 3*time.Second
+	t.Cleanup(func() { provisionSaveBudget, provisionRetainBudget = saveBudget, retainBudget })
+	resourcelifecycle.Images(h.db).SetReferenceProtector(imageProtectionFunc(func(ctx context.Context, _ []resourcelifecycle.ImageReference) (map[string]string, error) {
+		select {
+		case <-time.After(2 * time.Second):
+			return nil, nil
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		}
+	}))
+	t.Cleanup(func() { resourcelifecycle.Images(h.db).SetReferenceProtector(nil) })
+	writer, err := h.db.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := writer.Exec(`UPDATE crews SET name=name WHERE id=?`, crewID); err != nil {
+		t.Fatal(err)
+	}
+	released := time.AfterFunc(4*time.Second, func() { _ = writer.Rollback() })
+	defer released.Stop()
+	if _, err := h.publishProvisionResult(crewID, wsID, provisionDefinition{Config: config}, revisionFixture()); err != nil {
+		t.Fatalf("slow retention plus a busy writer lost the build: %v", err)
 	}
 }

@@ -2029,11 +2029,17 @@ func (p *Provider) forceTeardown(ctx context.Context, containerID, crewID string
 	return nil
 }
 
+// errExecExitUnknown reports an exec the engine marked stopped without ever
+// recording its exit code within the poll cap.
+var errExecExitUnknown = errors.New("exec stopped but the engine did not record its exit code")
+
 // waitExecExit polls ContainerExecInspect for execID every 50ms until the
-// exec stops running or maxPolls polls have been made. It returns the exec's
-// exit code once it has stopped, stillRunning=true when the poll cap was hit
-// while the exec was still running, or the first inspect error encountered.
+// exec stops with a recorded exit code or maxPolls polls have been made. It
+// returns the exit code once known, stillRunning=true when the poll cap was hit
+// while the exec was still running, errExecExitUnknown when the engine kept
+// reporting a stopped exec with no code, or the first inspect error.
 func (p *Provider) waitExecExit(ctx context.Context, execID string, maxPolls int) (exitCode int, stillRunning bool, err error) {
+	unknown := false
 	for i := 0; i < maxPolls; i++ {
 		inspect, ierr := p.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
 		if ierr != nil {
@@ -2044,7 +2050,18 @@ func (p *Provider) waitExecExit(ctx context.Context, execID string, maxPolls int
 		if !inspect.Running && inspect.ExitCode >= 0 {
 			return inspect.ExitCode, false, nil
 		}
-		time.Sleep(50 * time.Millisecond)
+		unknown = !inspect.Running
+		if i+1 < maxPolls {
+			select {
+			case <-ctx.Done():
+				return 0, false, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	if unknown {
+		p.logger.Warn("exec stopped without a recorded exit code", "exec", provider.ShortID(execID))
+		return 0, false, errExecExitUnknown
 	}
 	return 0, true, nil
 }
@@ -2101,7 +2118,14 @@ func (p *Provider) runPostStartCommands(ctx context.Context, containerID string,
 		}
 		// Poll exit code briefly; cap at ~60s total via runCtx timeout.
 		exitCode, stillRunning, ierr := p.waitExecExit(runCtx, ex.ID, 1200) // 1200 * 50ms = 60s
-		if ierr == nil && !stillRunning {
+		switch {
+		case ierr != nil:
+			p.logger.Warn("postStartCommand result unknown",
+				"container", provider.ShortID(containerID), "cmd", cmd, "error", ierr)
+		case stillRunning:
+			p.logger.Warn("postStartCommand still running after 60s",
+				"container", provider.ShortID(containerID), "cmd", cmd)
+		default:
 			if exitCode != 0 {
 				p.logger.Warn("postStartCommand exited non-zero",
 					"container", provider.ShortID(containerID), "cmd", cmd, "exit_code", exitCode)
