@@ -23,7 +23,13 @@ export async function sampleResponses(page: Page, sample: URL, workspace: string
     const resume = () => session.send("Fetch.continueRequest", { requestId })
     const kind = match(request.method, request.url)
     if (!kind || bodies.has(request.url)) {
-      void resume().catch(failed.reject)
+      void resume().catch(error => {
+        // The list GET shares the creation POST's URL. Chromium can discard
+        // its interception on cancellation before we resume it.
+        if (!kind && request.method === "GET" && error instanceof Error &&
+          error.message === "cdpSession.send: Protocol error (Fetch.continueRequest): Invalid InterceptionId.") return
+        failed.reject(error)
+      })
       if (kind) failed.reject(new Error("Ambiguous duplicate Craft " + kind + " response"))
       return
     }

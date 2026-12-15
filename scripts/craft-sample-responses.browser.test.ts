@@ -1,8 +1,8 @@
 // @vitest-environment node
-import { once } from "node:events"
+import { EventEmitter, once } from "node:events"
 import { createServer } from "node:http"
 import type { AddressInfo } from "node:net"
-import { chromium } from "@playwright/test"
+import { chromium, type Page } from "@playwright/test"
 import { expect, it } from "vitest"
 import { sampleResponses } from "../e2e/craft-packages/sample-responses"
 
@@ -78,5 +78,45 @@ it("keeps the original sample responses through immediate navigation and release
   } finally {
     server.close()
     await browser.close()
+  }
+})
+
+it("only tolerates an expired interception when resuming an unrelated GET", async () => {
+  const sample = new URL("https://example.test/craft-samples/apartment.dxf")
+  const create = sample.origin + "/api/v1/pages?workspace_id=w"
+  const init = sample.origin + "/api/v1/pages/%40p/craft/initialize?workspace_id=w"
+  const expired = new Error("cdpSession.send: Protocol error (Fetch.continueRequest): Invalid InterceptionId.")
+  const clickFailed = new Error("click failed after interception")
+  const capture = (method: string, url: string, error = expired, duplicate = false) => {
+    const session = Object.assign(new EventEmitter(), {
+      async send(command: string, { requestId }: { requestId?: string }) {
+        if (command === "Fetch.continueRequest" && requestId === "gone") throw error
+        return { body: "{}", base64Encoded: false }
+      },
+      async detach() {},
+    })
+    const page = {
+      context: () => ({ newCDPSession: () => session }),
+      waitForResponse: (_: unknown, { signal }: { signal: AbortSignal }) =>
+        new Promise<never>((_, reject) => signal.addEventListener("abort", () => reject(signal.reason), { once: true })),
+    } as unknown as Page
+    return sampleResponses(page, sample, "w", 5000, async () => {
+      const request = { method, url }
+      if (duplicate) session.emit("Fetch.requestPaused", { request, requestId: "first" })
+      session.emit("Fetch.requestPaused", { request, requestId: "gone" })
+      // Drain the CDP promise chain. Passing the interception must still
+      // surface the click error, never satisfy the three response waits.
+      await new Promise<void>(resolve => setImmediate(resolve))
+      throw clickFailed
+    })
+  }
+  await expect(capture("GET", create)).rejects.toBe(clickFailed)
+  for (const other of [new Error(expired.message + " Unexpected failure"), new Error("Session closed")]) {
+    await expect(capture("GET", create, other)).rejects.toBe(other)
+  }
+  await expect(capture("POST", sample.href)).rejects.toBe(expired)
+  for (const [kind, method, url] of [["sample", "GET", sample.href], ["created", "POST", create], ["initialized", "POST", init]]) {
+    await expect(capture(method, url)).rejects.toBe(expired)
+    await expect(capture(method, url, expired, true)).rejects.toThrow("Ambiguous duplicate Craft " + kind + " response")
   }
 })
