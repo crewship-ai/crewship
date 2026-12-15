@@ -4,12 +4,14 @@ import * as React from "react"
 import type { LucideIcon } from "lucide-react"
 import { Slot } from "radix-ui"
 import { createPortal } from "react-dom"
+import Link from "next/link"
 import { ArrowLeft, ChevronRight, MoreHorizontal, Plus } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { Button } from "@/components/ui/button"
 import { MenuSheet } from "@/components/ui/menu-sheet"
-import { useAppStore } from "@/lib/store"
+import { useAppStore, type BreadcrumbItem } from "@/lib/store"
+
 import { useIsMobile } from "@/hooks/use-mobile"
 
 /**
@@ -68,6 +70,14 @@ export interface SubBarProps<T extends string = string> {
    * `section` is a node; a string `section` is used as is.
    */
   sectionText?: string
+  /**
+   * Harbor 4 (rule 2): the path inside the area, Linear style, after the
+   * area's own crumb in the top bar ("Inbox › To handle › Approval step").
+   * Every crumb with an `href` or `onClick` is a working link to its level;
+   * the last one is where you are. Desktop and tablet only; the phone keeps
+   * `title` / `section`. When given, it replaces `section` in the top bar.
+   */
+  path?: BreadcrumbItem[]
   /** Live, "·"-separated context (counts / status). Muted, hidden on mobile. */
   description?: React.ReactNode
   /** Extra inline nodes after the description (status badges, Live dot, …). */
@@ -182,6 +192,7 @@ export function SubBar<T extends string = string>({
   title,
   section,
   sectionText,
+  path,
   description,
   meta,
   leading,
@@ -223,6 +234,12 @@ export function SubBar<T extends string = string>({
         {createPortal(
           <div className="flex min-w-0 flex-1 items-center gap-2" role="group" aria-label={ariaLabel} data-slot="sub-bar">
             {leading && <div className="flex shrink-0 items-center">{leading}</div>}
+            {path && path.length > 0 ? (
+              <Heading className="flex min-w-0 items-center gap-1.5 whitespace-nowrap text-sm" data-slot="sub-bar-path">
+                {repeatsArea ? <span className="sr-only">{title}</span> : null}
+                {path.map((crumb, i) => <SubBarCrumb key={`${crumb.label}-${i}`} crumb={crumb} last={i === path.length - 1} />)}
+              </Heading>
+            ) : (
             <Heading className={cn("flex min-w-0 items-center gap-1.5 whitespace-nowrap text-sm", repeatsArea && section == null && "sr-only")}>
               {!repeatsArea && (
                 <>
@@ -241,6 +258,7 @@ export function SubBar<T extends string = string>({
                 </>
               )}
             </Heading>
+            )}
             {description != null && (
               <span className="hidden min-w-0 truncate text-label text-muted-foreground lg:block">{description}</span>
             )}
@@ -369,6 +387,27 @@ export function SubBar<T extends string = string>({
 
       {hasRow2 && <SubBarRow2 tabs={tabs} activeTab={activeTab} onTabChange={onTabChange} tools={tools} ariaLabel={ariaLabel} />}
     </div>
+  )
+}
+
+/** One crumb of a SubBar path: a link to its level, the last one bold. */
+function SubBarCrumb({ crumb, last }: { crumb: BreadcrumbItem; last: boolean }) {
+  const look = cn(
+    "min-w-0 truncate rounded-sm",
+    last ? "font-semibold text-foreground" : "text-muted-foreground",
+    (crumb.href || crumb.onClick) && "transition-colors hover:text-foreground hover:underline underline-offset-2 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring",
+  )
+  return (
+    <>
+      <ChevronRight className="size-3.5 shrink-0 text-muted-foreground-soft" aria-hidden />
+      {crumb.href ? (
+        <Link href={crumb.href} className={look} aria-current={last ? "page" : undefined} data-slot="sub-bar-crumb">{crumb.label}</Link>
+      ) : crumb.onClick ? (
+        <button type="button" onClick={crumb.onClick} className={look} aria-current={last ? "page" : undefined} data-slot="sub-bar-crumb">{crumb.label}</button>
+      ) : (
+        <span className={look} aria-current={last ? "page" : undefined} data-slot="sub-bar-crumb">{crumb.label}</span>
+      )}
+    </>
   )
 }
 

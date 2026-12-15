@@ -1,0 +1,114 @@
+"use client"
+
+import * as React from "react"
+import type { LucideIcon } from "lucide-react"
+import { ChevronLeft } from "lucide-react"
+
+import { cn } from "@/lib/utils"
+
+/**
+ * The header of one level of a section's secondary panel (Harbor 4, rule 3):
+ * the panel is a stack, each level one screen. "‹" goes up one level and the
+ * level's own title sits beside it, in the same row, so the way back and the
+ * place you are in read as one line ("‹ To handle 16", "‹ Scout 6").
+ *
+ * The section's root level has no parent: then the row is the section's icon
+ * and name ("Inbox", "Chat") without the arrow.
+ *
+ * Icons are neutral (text colour, rule 5). A level that is an agent passes
+ * its avatar as `leading`, the one place colour belongs.
+ *
+ * Esc is not bound here: a panel that wants Esc or Alt+← for "up" binds it
+ * on its list (the chat list already does), so a field's Esc stays its own.
+ */
+export function PanelLevelHeader({
+  parent,
+  onBack,
+  icon: Icon,
+  leading,
+  title,
+  count,
+  actions,
+  className,
+}: {
+  /** The level above, for the arrow's accessible name ("Back to Inbox"). Omit at the root. */
+  parent?: string
+  onBack?: () => void
+  icon?: LucideIcon
+  /** Instead of `icon`: an avatar or a status mark. */
+  leading?: React.ReactNode
+  title: React.ReactNode
+  /** How many rows the level lists, when that is worth saying. */
+  count?: React.ReactNode
+  /** A small tool at the end of the row (an icon button). */
+  actions?: React.ReactNode
+  className?: string
+}) {
+  const back = parent != null && onBack != null
+  return (
+    <div
+      data-slot="panel-level"
+      data-root={back ? undefined : "true"}
+      className={cn("flex h-12 shrink-0 items-center gap-1.5 border-b border-border px-2", className)}
+    >
+      {back && (
+        <button
+          type="button"
+          onClick={onBack}
+          aria-label={`Back to ${parent}`}
+          title={`Back to ${parent}`}
+          data-slot="panel-level-back"
+          className="kit-tap grid size-7 shrink-0 place-items-center rounded-md border border-border bg-card text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]"
+        >
+          <ChevronLeft className="size-4" aria-hidden />
+        </button>
+      )}
+      {leading ?? (Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : null)}
+      <h2 className="min-w-0 flex-1 truncate text-body font-semibold text-foreground">{title}</h2>
+      {count != null && count !== "" && (
+        <span className="shrink-0 text-label tabular-nums text-muted-foreground" data-slot="panel-level-count">{count}</span>
+      )}
+      {actions}
+    </div>
+  )
+}
+
+/**
+ * A short list under a quiet heading inside a panel level ("Needs you first 4",
+ * "Working now 2"), with an optional "All ›" that opens the level holding the
+ * whole list. The rows are the caller's.
+ */
+export function PanelShortList({
+  label,
+  count,
+  onAll,
+  allLabel = "All",
+  children,
+  className,
+}: {
+  label: string
+  count?: number
+  onAll?: () => void
+  allLabel?: string
+  children: React.ReactNode
+  className?: string
+}) {
+  return (
+    <section aria-label={label} data-slot="panel-short-list" className={cn("shrink-0 pt-2", className)}>
+      <div className="flex items-center gap-1.5 px-3 pb-1">
+        <span className="type-group-head text-muted-foreground-soft">{label}</span>
+        {count != null && <span className="type-group-head tabular-nums text-muted-foreground-soft">{count}</span>}
+        {onAll && (
+          <button
+            type="button"
+            onClick={onAll}
+            className="kit-tap ml-auto rounded px-1 text-label font-medium text-primary-hover hover:underline"
+          >
+            {allLabel} ›
+          </button>
+        )}
+      </div>
+      {children}
+    </section>
+  )
+}

@@ -40,20 +40,22 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { AppToolbar } from "../app-toolbar"
 
 describe("the chat breadcrumb", () => {
-  it("renders the names the chat page published, each a link", () => {
-    breadcrumbs = [{ label: "Crews", href: "/crews" }, { label: "Ops", href: "/crews?crew=ops" }, { label: "Riley", href: "/crews?agent=riley" }]
-    render(<TooltipProvider><AppToolbar /></TooltipProvider>)
-    expect(screen.getByRole("link", { name: "Ops" }).getAttribute("href")).toBe("/crews?crew=ops")
-    expect(screen.getByRole("link", { name: "Riley" }).getAttribute("href")).toBe("/crews?agent=riley")
-    expect(screen.getByText("Chat")).toBeInTheDocument()
-    expect(screen.queryByText("riley")).not.toBeInTheDocument()
-  })
-
-  it("falls back to the slug only while nothing is published, and never to an internal one", () => {
+  // Harbor 4 (rule 2): the area is a working link and the chat page adds its
+  // own path through the SubBar; the toolbar no longer builds Crews / crew /
+  // agent from the URL.
+  it("shows the Chat area as a link to its first list, never a slug", () => {
     breadcrumbs = []
     pathname = "/chat/_crewship-setup-guide"
     render(<TooltipProvider><AppToolbar /></TooltipProvider>)
     expect(screen.queryByText("_crewship-setup-guide")).not.toBeInTheDocument()
-    expect(screen.getByRole("link", { name: "Crews" })).toBeInTheDocument()
+    expect(screen.getByRole("link", { name: "Chat" }).getAttribute("href")).toBe("/chat")
+  })
+
+  it("still renders crumbs a page publishes, each a link", () => {
+    breadcrumbs = [{ label: "Agents", href: "/chat?level=agents" }]
+    pathname = "/chat/riley"
+    render(<TooltipProvider><AppToolbar /></TooltipProvider>)
+    expect(screen.getByRole("link", { name: "Agents" }).getAttribute("href")).toBe("/chat?level=agents")
+    expect(screen.queryByText("riley")).not.toBeInTheDocument()
   })
 })
