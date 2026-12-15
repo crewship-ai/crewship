@@ -1034,7 +1034,7 @@ export function ActivityStreamView({
               </div>
             </div>
           ) : (
-            <div className="mx-auto grid min-w-0 max-w-[1240px] gap-3.5 p-4 md:p-6">
+            <div className="mx-auto grid min-w-0 max-w-[1240px] grid-cols-[minmax(0,1fr)] gap-3.5 p-4 md:p-6">
               {isMobile && (
                 <div className="flex flex-wrap items-center gap-2">
                   <button

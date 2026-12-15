@@ -51,7 +51,8 @@ export function ActivityRange({
     >
       <CalendarDays className="size-3.5 text-muted-foreground" aria-hidden />
       <b className="font-semibold">{label}</b>
-      <span className="text-muted-foreground">{dates}</span>
+      {/* A phone's top bar has no room for the dates; the label says enough. */}
+      <span className="text-muted-foreground max-[480px]:hidden">{dates}</span>
       <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
     </button>
   ) : (

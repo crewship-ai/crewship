@@ -241,9 +241,9 @@ function Chip({ icon: Icon, label, href, onClick }: { icon: React.ComponentType<
 
 function TextLink({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
   return (
-    <button type="button" onClick={onClick} className="kit-tap inline-flex items-center gap-0.5 text-label font-medium text-primary hover:underline">
-      {children}
-      <ChevronRight className="size-3" aria-hidden />
+    <button type="button" onClick={onClick} className="kit-tap inline-flex min-w-0 max-w-full items-center gap-0.5 text-label font-medium text-primary hover:underline">
+      <span className="truncate">{children}</span>
+      <ChevronRight className="size-3 shrink-0" aria-hidden />
     </button>
   )
 }
@@ -370,7 +370,7 @@ export function WorkDetail({
         </div>
       )}
       {(item.routineSlug || (c.issues ?? []).length > 0) && (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {item.routineSlug && <Chip icon={Workflow} label={rname!} href={routineViewHref(item.routineSlug, "definition")} />}
           {(c.issues ?? []).slice(0, 4).map((i) =>
             i.identifier ? (
@@ -468,7 +468,7 @@ export function ChangeDetail({ item, routineName, onShowRoutine, onShowIssue, on
         ]}
       />
       {(item.missionId || item.routineSlug) && (
-        <div className="flex flex-wrap items-center gap-1.5">
+        <div className="flex min-w-0 flex-wrap items-center gap-1.5">
           {item.routineSlug && <Chip icon={Workflow} label={rname!} href={routineViewHref(item.routineSlug, "definition")} />}
           {item.missionId && <Chip icon={KindIcon} label={item.object} onClick={() => onShowIssue(item.missionId!)} />}
           {item.routineSlug ? (
