@@ -146,15 +146,19 @@ export function SidebarFilterButton({
       className={cn(
         "kit-tap inline-flex items-center gap-1.5 h-8 shrink-0 rounded-md border text-micro whitespace-nowrap transition-colors",
         inPanel ? "px-2" : "px-2.5",
+        inPanel && activeCount === 0 && "w-8 justify-center px-0",
         on
           ? "bg-primary/10 border-primary/30 text-primary-hover"
           : "bg-foreground/[0.04] border-foreground/[0.08] text-muted-foreground hover:text-foreground",
         className,
       )}
+      title={inPanel && typeof children === "string" ? children : undefined}
       {...props}
     >
       <Icon className="h-3 w-3" />
-      {children}
+      {/* Harbor 4 (decision 5): in a panel the trigger is the funnel and its
+          count; the word stays for assistive technology and the tooltip. */}
+      {inPanel ? <span className="sr-only">{children}</span> : children}
       {activeCount > 0 && (
         <span className="ml-0.5 rounded-full bg-primary-hover px-1.5 min-w-[15px] text-center text-micro leading-4 font-bold text-background tabular-nums">
           {activeCount}

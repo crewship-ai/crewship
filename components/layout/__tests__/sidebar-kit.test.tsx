@@ -45,14 +45,15 @@ describe("sidebar-kit", () => {
     expect(btn.className).toContain("border-foreground/[0.08]")
   })
 
-  it("SidebarFilterButton keeps its \"Filter\" label inside a 272 px panel, with the active count beside it (PAR-155)", () => {
+  it("SidebarFilterButton in a panel is the funnel and its count, named Filter for assistive technology (Harbor 4, decision 5)", () => {
     render(
       <SecondaryPanelContext.Provider value={{ toggle: null, claim: () => () => undefined }}>
         <SidebarFilterButton activeCount={1} />
       </SecondaryPanelContext.Provider>,
     )
     const btn = screen.getByRole("button", { name: /filter/i })
-    expect(btn.querySelector(".sr-only")).toBeNull()
+    expect(btn.querySelector(".sr-only")?.textContent).toBe("Filter")
+    expect(btn).toHaveAttribute("title", "Filter")
     expect(btn.textContent).toBe("Filter1")
   })
 
