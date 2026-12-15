@@ -43,7 +43,7 @@ describe("CrewAuditSection", () => {
     expect(await screen.findByText("Pavel Srba")).toBeTruthy()
     // The row states the action in words now; the raw verb moved into the
     // detail panel, where the machine-readable form belongs.
-    expect(screen.getByText("created")).toBeTruthy()
+    expect(screen.getByText(/· created$/)).toBeTruthy()
 
     // The person filter also reads the member list; find the audit request.
     const url = apiFetch.mock.calls.map(([u]) => String(u)).find((u) => u.startsWith("/api/v1/audit"))

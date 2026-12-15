@@ -79,9 +79,10 @@ describe("Audit log filters", () => {
     expect(screen.getByText(/filters by time only/i)).toBeTruthy()
   })
 
-  it("shows the event as a verb pill and the actor by name", async () => {
+  it("shows the event's action in words and the actor by name", async () => {
     render(<AuditLogPage />)
     expect((await screen.findAllByText("Demo User")).length).toBeGreaterThan(0)
-    expect(screen.getByText("updated").closest("[data-slot='status-pill']")).not.toBeNull()
+    // Harbor 4 v76: the action is words in the quiet row's reason, not a coloured pill.
+    expect(screen.getAllByText(/· updated$/).length).toBeGreaterThan(0)
   })
 })

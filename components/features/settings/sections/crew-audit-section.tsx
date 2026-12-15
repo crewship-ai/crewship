@@ -1,11 +1,10 @@
 "use client"
 
 import { createContext, useCallback, useContext, useEffect, useRef, useState, type ReactNode } from "react"
-import { Shield, ChevronRight, ChevronLeft, RefreshCw, Download, Cpu } from "lucide-react"
-import { motion, AnimatePresence } from "motion/react"
+import { Shield, ChevronRight, ChevronLeft, RefreshCw, Download, Cpu, KeyRound } from "lucide-react"
+import { QuietRow } from "@/components/layout/quiet-row"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
-import { StatusPill } from "@/components/ui/status-pill"
 import type { StatusTone } from "@/lib/format-status"
 import { cn } from "@/lib/utils"
 import { apiFetch } from "@/lib/api-fetch"
@@ -191,6 +190,8 @@ interface CrewAuditSectionProps {
   avatars?: Record<string, string | null | undefined>
   /** "Everything about <entity>" in an event's detail: the page narrows to it. */
   onEntity?: (entityId: string, label: string) => void
+  /** Harbor 4 v76: the record's integrity check, in the summary line. */
+  summary?: ReactNode
 }
 
 /** The rows read the photos from here rather than through every prop list. */
@@ -198,10 +199,11 @@ const AuditAvatars = createContext<Record<string, string | null | undefined>>({}
 /** What "Everything about <entity>" does; absent, the link is not offered. */
 const AuditEntityAction = createContext<((entityId: string, label: string) => void) | null>(null)
 
-export function CrewAuditSection({ workspaceId, filters: controlled, onFiltersChange, title = "All changes", rangeText, chart, avatars = EMPTY_AVATARS, onEntity }: CrewAuditSectionProps) {
-  // The two display switches of the card header (chips).
-  const [groupRepeats, setGroupRepeats] = useState(true)
-  const [highlightAccess, setHighlightAccess] = useState(true)
+export function CrewAuditSection({ workspaceId, filters: controlled, onFiltersChange, title = "All changes", rangeText, chart, avatars = EMPTY_AVATARS, onEntity, summary }: CrewAuditSectionProps) {
+  // Harbor 4 v76: repeats are always grouped and access changes always wear
+  // the key; the two display switches are gone.
+  const groupRepeats = true
+  const highlightAccess = true
   const [logs, setLogs] = useState<AuditLog[]>([])
   const [loading, setLoading] = useState(true)
   const [refreshing, setRefreshing] = useState(false)
@@ -368,31 +370,23 @@ export function CrewAuditSection({ workspaceId, filters: controlled, onFiltersCh
   const rangeEnd = Math.min(page * PAGE_SIZE, total)
   const filtered = activeFilterChips(filters, {}).length > 0
 
-  const chipClass = (on: boolean) =>
-    cn(
-      "inline-flex h-7 items-center rounded-full border px-2.5 text-label transition-colors coarse:min-h-[44px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring/50",
-      on ? "border-primary bg-primary/10 text-foreground" : "border-border text-muted-foreground hover:text-foreground",
-    )
+  const accessCount = logs.filter(isSecurityRelevant).length
 
   return (
     <AuditAvatars.Provider value={avatars}>
     <AuditEntityAction.Provider value={onEntity ?? null}>
     <SettingsCard title={title} hideHeader>
-      {/* One header for the record: its name, how many events and over what,
-          the two display switches as chips, and the export. */}
-      <div data-slot="audit-events-head" className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-3">
-        <h3 aria-hidden className="text-control font-semibold text-foreground">{title}</h3>
+      {/* The summary line (Harbor 4 v76): how many events over what, how many
+          change who can reach what, the integrity check, refresh and export. */}
+      <div data-slot="audit-events-head" className="flex flex-wrap items-center gap-x-3 gap-y-2 border-b border-border px-4 py-2.5">
+        <h3 className="sr-only">{title}</h3>
         <span data-testid="audit-count" className="text-label text-muted-foreground">
-          {loading && !pagination ? "Loading…" : `${total.toLocaleString("en-US")} ${total === 1 ? "event" : "events"}`}
+          <b className="font-semibold text-foreground">{loading && !pagination ? "Loading…" : `${total.toLocaleString("en-US")} ${total === 1 ? "event" : "events"}`}</b>
           {rangeText ? ` · ${rangeText}` : ""}
+          {accessCount > 0 && ` · ${accessCount} on this page change who can reach what`}
         </span>
+        {summary}
         <span className="flex-1" />
-        <button type="button" aria-pressed={groupRepeats} onClick={() => setGroupRepeats((v) => !v)} className={chipClass(groupRepeats)}>
-          Group repeats
-        </button>
-        <button type="button" aria-pressed={highlightAccess} onClick={() => setHighlightAccess((v) => !v)} className={chipClass(highlightAccess)}>
-          Mark access changes
-        </button>
         <Button
           variant="ghost"
           size="icon-sm"
@@ -434,17 +428,6 @@ export function CrewAuditSection({ workspaceId, filters: controlled, onFiltersCh
       {error && logs.length > 0 && (
         <div role="alert" className="text-label text-destructive px-4 py-2 border-b border-border/40 bg-destructive/5">
           {error}
-        </div>
-      )}
-
-      {/* Column heads — the rows below are a table, read left to right. */}
-      {!loading && logs.length > 0 && (
-        <div className="hidden grid-cols-[14px_72px_minmax(0,7rem)_minmax(0,1fr)_auto] items-center xl:grid-cols-[14px_72px_minmax(0,12rem)_minmax(0,1fr)_auto] gap-3 border-b border-border/60 bg-surface-subtle px-4 py-1.5 sm:grid">
-          <span />
-          <span className="eyebrow text-muted-foreground">Time</span>
-          <span className="eyebrow text-muted-foreground">Who</span>
-          <span className="eyebrow text-muted-foreground">What happened</span>
-          <span />
         </div>
       )}
 
@@ -490,7 +473,7 @@ export function CrewAuditSection({ workspaceId, filters: controlled, onFiltersCh
               {/* A day is the unit people actually search in ("what happened
                   on the 27th"), and it is free to compute — the server
                   already returns newest-first. */}
-              <h3 className="sticky top-0 z-10 border-b border-border/40 bg-card/95 px-4 py-1.5 text-micro font-semibold uppercase tracking-[0.04em] text-muted-foreground backdrop-blur">
+              <h3 className="sticky top-0 z-10 border-b border-border bg-card/95 px-3 pb-1 pt-2.5 text-label font-medium text-muted-foreground backdrop-blur">
                 {dayHeading(bucket.day)}
                 <span className="ml-1.5 font-normal tabular-nums text-muted-foreground-soft">
                   · {bucket.logs.length}
@@ -602,114 +585,64 @@ function AuditRow({
   const label = entityLabel(log)
   const onEntity = useContext(AuditEntityAction)
   const security = highlightAccess && isSecurityRelevant(log)
+  // Harbor 4 v76: the Audit log wears Activity's quiet row — dot · what ·
+  // kind and action · who · time — and the detail opens under it.
   return (
-    <div data-audit-weight={security ? "security" : "routine"}>
-      <button
-        type="button"
-        aria-expanded={expanded}
-        aria-controls={`audit-detail-${log.id}`}
-        className={cn(
-          "grid w-full items-center gap-x-3 gap-y-1 border-b border-border/40 px-4 py-2 text-left transition-colors hover:bg-[var(--row-hover-bg)]",
-          "grid-cols-[14px_minmax(0,1fr)_auto] sm:grid-cols-[14px_72px_minmax(0,7rem)_minmax(0,1fr)_auto] xl:grid-cols-[14px_72px_minmax(0,12rem)_minmax(0,1fr)_auto]",
-          expanded && "bg-[var(--selection-bg)]",
-        )}
-        onClick={onToggle}
+    <div data-audit-weight={security ? "security" : "routine"} className="border-b border-border/60">
+      <QuietRow
+        id={`audit-${log.id}`}
+        tone={verbTone(log.action) === "danger" ? "bad" : "neutral"}
+        title={
+          <span className="inline-flex min-w-0 items-center gap-1.5" title={label}>
+            <span className="truncate">{shortIdLabel(label)}</span>
+            {security && (
+              <span title="Changes who can reach what" className="inline-flex">
+                <KeyRound className="size-3 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="sr-only">Access</span>
+              </span>
+            )}
+          </span>
+        }
+        reason={`${entityNoun(log.entity_type)} · ${actionVerb(log.action)}`}
+        who={<Actor user={log.user} />}
+        time={<span className="font-mono">{formatTimeOfDay(log.created_at)}</span>}
+        open={expanded}
+        onToggle={onToggle}
       >
-        <ChevronRight
-          className={cn(
-            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150",
-            expanded && "rotate-90 text-foreground",
+        <div id={`audit-detail-${log.id}`} className="grid gap-2.5 pt-1">
+          <dl className="grid max-w-3xl grid-cols-[minmax(84px,auto)_minmax(0,1fr)] gap-x-4 gap-y-1 text-label">
+            <dt className="text-muted-foreground">Action</dt>
+            <dd className="font-mono text-foreground/80">{log.action}</dd>
+            <dt className="text-muted-foreground">Entity</dt>
+            <dd className="truncate font-mono text-foreground/80" title={log.entity_id ?? ""}>{log.entity_type} · {log.entity_id ?? "—"}</dd>
+            <dt className="text-muted-foreground">IP address</dt>
+            <dd className="font-mono text-foreground/80">{log.ip_address ?? "—"}</dd>
+            <dt className="text-muted-foreground">User agent</dt>
+            <dd className="truncate font-mono text-foreground/80" title={log.user_agent ?? ""}>{log.user_agent ?? "—"}</dd>
+          </dl>
+          {log.metadata && Object.keys(log.metadata).length > 0 && (
+            <pre className="max-h-32 max-w-3xl overflow-auto rounded border border-border/60 bg-muted/40 p-2 font-mono text-micro text-muted-foreground">
+              {JSON.stringify(log.metadata, null, 2)}
+            </pre>
           )}
-        />
-        <span className="hidden font-mono text-micro tabular-nums text-muted-foreground sm:block">
-          {formatTimeOfDay(log.created_at)}
-        </span>
-        <span className="hidden min-w-0 sm:block"><Actor user={log.user} /></span>
-        <span className="flex min-w-0 items-center gap-2 text-xs">
-          <StatusPill tone={verbTone(log.action)} label={actionVerb(log.action)} />
-          <span className="min-w-0 shrink truncate text-muted-foreground">{entityNoun(log.entity_type)}</span>
-          <span className="truncate font-medium text-foreground" title={label}>{shortIdLabel(label)}</span>
-        </span>
-        <span className="flex items-center gap-2">
-          <span className="font-mono text-micro tabular-nums text-muted-foreground sm:hidden">{formatTimeOfDay(log.created_at)}</span>
-          {security && <StatusPill tone="warn" label="Access" title="Changes who can reach what" />}
-        </span>
-      </button>
-
-      <AnimatePresence initial={false}>
-        {expanded && (
-          <motion.div
-            id={`audit-detail-${log.id}`}
-            role="region"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: 0.15, ease: "easeInOut" }}
-            className="overflow-hidden border-b border-border/40 bg-surface-subtle"
-          >
-            <div className="px-4 py-3 sm:pl-[calc(1rem+14px+0.75rem)]">
-              <div className="grid max-w-3xl gap-3 sm:grid-cols-2">
-                <div>
-                  <div className="eyebrow mb-1 text-muted-foreground">
-                    Action
-                  </div>
-                  <div className="font-mono text-micro text-foreground/80">{log.action}</div>
-                </div>
-                <div>
-                  <div className="eyebrow mb-1 text-muted-foreground">
-                    Entity
-                  </div>
-                  <div className="truncate font-mono text-micro text-foreground/80" title={log.entity_id ?? ""}>
-                    {log.entity_type} · {log.entity_id ?? "—"}
-                  </div>
-                </div>
-                <div>
-                  <div className="eyebrow mb-1 text-muted-foreground">
-                    IP address
-                  </div>
-                  <div className="font-mono text-micro text-foreground/80">{log.ip_address ?? "—"}</div>
-                </div>
-                <div>
-                  <div className="eyebrow mb-1 text-muted-foreground">
-                    User agent
-                  </div>
-                  <div className="truncate font-mono text-micro text-foreground/80" title={log.user_agent ?? ""}>
-                    {log.user_agent ?? "—"}
-                  </div>
-                </div>
-                {log.entity_id && onEntity && (
-                  <div className="sm:col-span-2">
-                    <div className="eyebrow mb-1 text-muted-foreground">
-                      More
-                    </div>
-                    <button
-                      type="button"
-                      onClick={() => onEntity(log.entity_id!, label)}
-                      className="max-w-full truncate text-control text-primary-hover underline-offset-2 hover:underline coarse:min-h-[44px]"
-                    >
-                      Everything about {shortIdLabel(label)}
-                    </button>
-                  </div>
-                )}
-                {log.metadata && Object.keys(log.metadata).length > 0 && (
-                  <div className="sm:col-span-2">
-                    <div className="eyebrow mb-1 text-muted-foreground">
-                      Details
-                    </div>
-                    <pre className="max-h-32 overflow-auto rounded border border-border/60 bg-muted/40 p-2 font-mono text-micro text-muted-foreground">
-                      {JSON.stringify(log.metadata, null, 2)}
-                    </pre>
-                  </div>
-                )}
-              </div>
-              <div className="mt-3 flex items-center gap-1.5 text-micro text-muted-foreground">
-                <Shield className="h-3 w-3" />
-                This record is immutable.
-              </div>
-            </div>
-          </motion.div>
-        )}
-      </AnimatePresence>
+          <div className="flex flex-wrap items-center gap-3 text-micro text-muted-foreground">
+            {log.entity_id && onEntity && (
+              <button
+                type="button"
+                onClick={() => onEntity(log.entity_id!, label)}
+                className="max-w-full truncate text-label font-medium text-primary underline-offset-2 hover:underline coarse:min-h-[44px]"
+              >
+                Everything about {shortIdLabel(label)}
+              </button>
+            )}
+            <span className="flex-1" />
+            <span className="inline-flex items-center gap-1.5">
+              <Shield className="h-3 w-3" aria-hidden />
+              This record is immutable.
+            </span>
+          </div>
+        </div>
+      </QuietRow>
     </div>
   )
 }
@@ -728,42 +661,23 @@ function FoldedRun({ group, highlightAccess = true }: { group: AuditGroup; highl
   const first = group.logs[0]
   const security = highlightAccess && isSecurityRelevant(first)
   return (
-    <div data-audit-weight={security ? "security" : "routine"}>
-      <button
-        type="button"
-        aria-expanded={open}
-        className={cn(
-          "grid w-full items-center gap-x-3 gap-y-1 border-b border-border/40 px-4 py-2 text-left transition-colors hover:bg-[var(--row-hover-bg)]",
-          "grid-cols-[14px_minmax(0,1fr)_auto] sm:grid-cols-[14px_72px_minmax(0,7rem)_minmax(0,1fr)_auto] xl:grid-cols-[14px_72px_minmax(0,12rem)_minmax(0,1fr)_auto]",
-          open && "bg-[var(--selection-bg)]",
-        )}
-        onClick={() => setOpen((v) => !v)}
-      >
-        <ChevronRight
-          className={cn(
-            "h-3 w-3 shrink-0 text-muted-foreground transition-transform duration-150",
-            open && "rotate-90 text-foreground",
-          )}
-        />
-        <span className="hidden font-mono text-micro tabular-nums text-muted-foreground sm:block">
-          {formatTimeOfDay(first.created_at)}
-        </span>
-        <span className="hidden min-w-0 sm:block"><Actor user={first.user} /></span>
-        <span className="flex min-w-0 items-center gap-2 text-xs">
-          <StatusPill tone={verbTone(first.action)} label={`${group.logs.length} × ${actionVerb(first.action)}`} />
-          <span className="text-muted-foreground">
-            {entityNoun(first.entity_type)}
-            {group.logs.length === 1 ? "" : "s"}
+    <div data-audit-weight={security ? "security" : "routine"} className="border-b border-border/60">
+      <QuietRow
+        id={`audit-run-${first.id}`}
+        title={
+          <span className="inline-flex min-w-0 items-center gap-1.5">
+            <span className="truncate">{entityNoun(first.entity_type)}{group.logs.length === 1 ? "" : "s"}</span>
+            <span className="font-mono text-micro font-normal text-muted-foreground">×{group.logs.length}</span>
+            {security && <KeyRound className="size-3 shrink-0 text-muted-foreground" aria-label="Access" />}
           </span>
-        </span>
-        <span className="flex items-center gap-2">
-          <span className="font-mono text-micro tabular-nums text-muted-foreground sm:hidden">{formatTimeOfDay(first.created_at)}</span>
-          {security && <StatusPill tone="warn" label="Access" title="Changes who can reach what" />}
-        </span>
-      </button>
-
-      {open && (
-        <div className="border-b border-border/40 bg-muted/10 pl-6">
+        }
+        reason={`${group.logs.length} × ${actionVerb(first.action)}`}
+        who={<Actor user={first.user} />}
+        time={<span className="font-mono">{formatTimeOfDay(first.created_at)}</span>}
+        open={open}
+        onToggle={() => setOpen((v) => !v)}
+      >
+        <div className="-ml-3 border-l border-border">
           {group.logs.map((log) => (
             <AuditRow
               key={log.id}
@@ -774,7 +688,7 @@ function FoldedRun({ group, highlightAccess = true }: { group: AuditGroup; highl
             />
           ))}
         </div>
-      )}
+      </QuietRow>
     </div>
   )
 }
