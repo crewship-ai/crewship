@@ -262,3 +262,49 @@ func TestChatStop_RestrictedChatStopsOverHTTP(t *testing.T) {
 		t.Fatalf("stop without a run: %v", err)
 	}
 }
+
+// The CLI checks a start's files against the server's ceilings before it
+// sends anything: 80 MiB per file, two such files per start.
+func TestChatStartForm_FollowsTheUploadCeiling(t *testing.T) {
+	dir := t.TempDir()
+	sparse := func(name string, size int64) string {
+		p := filepath.Join(dir, name)
+		f, err := os.Create(p)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := f.Truncate(size); err != nil {
+			t.Fatal(err)
+		}
+		f.Close()
+		return p
+	}
+	if chatStartFileLimit != 80<<20 || chatStartBatchLimit != 160<<20 {
+		t.Fatalf("limits %d/%d", chatStartFileLimit, chatStartBatchLimit)
+	}
+	over := sparse("over.xlsx", chatStartFileLimit+1)
+	if _, _, err := chatStartForm("k", "x", []string{over}, false); err == nil || !strings.Contains(err.Error(), binaryBytes(chatStartFileLimit)) {
+		t.Fatalf("over the file ceiling: %v", err)
+	}
+	big := sparse("big.xlsx", 60<<20)
+	if _, _, err := chatStartForm("k", "x", []string{big, big, big}, false); err == nil || !strings.Contains(err.Error(), binaryBytes(chatStartBatchLimit)) {
+		t.Fatalf("over the batch ceiling: %v", err)
+	}
+}
+
+// A multipart upload gets room for a slow link unless the person set a timeout.
+func TestUploadHTTPClient_Timeout(t *testing.T) {
+	client := cli.NewClient("http://example.invalid", "", "")
+	t.Setenv("CREWSHIP_HTTP_TIMEOUT", "")
+	if got := uploadHTTPClient(client).Timeout; got != cliUploadTimeout {
+		t.Fatalf("default upload timeout %v", got)
+	}
+	if client.HTTPClient.Timeout == cliUploadTimeout {
+		t.Fatal("the shared client was changed")
+	}
+	t.Setenv("CREWSHIP_HTTP_TIMEOUT", "45")
+	client = cli.NewClient("http://example.invalid", "", "")
+	if got := uploadHTTPClient(client).Timeout; got.Seconds() != 45 {
+		t.Fatalf("explicit timeout %v", got)
+	}
+}

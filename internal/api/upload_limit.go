@@ -9,6 +9,7 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
@@ -27,6 +28,15 @@ func withUploadLimit(store *ratelimitcfg.Store, next http.Handler) http.Handler 
 		w.Header().Set("X-Crewship-Upload-Limit-MiB", strconv.Itoa(mib))
 		if r.Method == http.MethodPost || r.Method == http.MethodPut {
 			r = r.WithContext(context.WithValue(r.Context(), uploadLimitKey{}, int64(mib)<<20))
+		}
+		if chatMultipartUpload(r) || fileSaveUpload(r) {
+			n := uploadReservation(r)
+			if !reserveUpload(n) {
+				w.Header().Set("Retry-After", "60")
+				replyError(w, http.StatusServiceUnavailable, "Other large uploads are in progress. Try again in a minute.")
+				return
+			}
+			defer releaseUpload(n)
 		}
 		next.ServeHTTP(w, r)
 	})
@@ -54,16 +64,78 @@ func fileSaveUpload(r *http.Request) bool {
 	return false
 }
 
-// uploadReadWindow is how long an authenticated upload may take to arrive.
-// The server reads every other request within its short ReadTimeout, which an
-// 80 MiB file over an ordinary office uplink cannot meet: 80 MiB at 2 Mbit/s
-// takes about six minutes. The size limit, not this window, bounds the body.
-const uploadReadWindow = 15 * time.Minute
+// An authenticated upload arrives at the client's pace. The server reads every
+// other request within its short ReadTimeout, which an 80 MiB file over an
+// ordinary office uplink cannot meet (80 MiB at 2 Mbit/s takes about six
+// minutes). The read deadline moves forward while bytes arrive, as for backup
+// uploads, and never past an absolute end: 160 MiB at 2 Mbit/s is 11 minutes.
+var (
+	uploadIdleWindow  = 2 * time.Minute
+	uploadTotalWindow = 15 * time.Minute
+)
 
-// extendUploadRead lifts the connection read deadline for the body of this
-// one request. Callers have already authenticated the request.
-func extendUploadRead(w http.ResponseWriter) {
-	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadReadWindow))
+type uploadProgressReader struct {
+	body       io.ReadCloser
+	controller *http.ResponseController
+	end        time.Time
+}
+
+func (u *uploadProgressReader) Read(p []byte) (int, error) {
+	deadline := time.Now().Add(uploadIdleWindow)
+	if deadline.After(u.end) {
+		deadline = u.end
+	}
+	if err := u.controller.SetReadDeadline(deadline); err != nil && !errors.Is(err, http.ErrNotSupported) {
+		return 0, err
+	}
+	return u.body.Read(p)
+}
+
+func (u *uploadProgressReader) Close() error { return u.body.Close() }
+
+// uploadBody wraps an upload body that the caller has authorized and capped.
+func uploadBody(w http.ResponseWriter, body io.ReadCloser) io.ReadCloser {
+	return &uploadProgressReader{body: body, controller: http.NewResponseController(w), end: time.Now().Add(uploadTotalWindow)}
+}
+
+// Large uploads are held in memory and on temporary disk while they are
+// stored, so the bytes of uploads in flight share one budget: four files at
+// the ceiling. Over it, an upload is refused at once with 503 rather than
+// queued behind a connection the server cannot see the end of.
+const uploadInFlightBudget = 4 * (ratelimitcfg.MaxUploadFileMiB << 20)
+
+var uploadInFlight struct {
+	sync.Mutex
+	bytes int64
+}
+
+func reserveUpload(n int64) bool {
+	uploadInFlight.Lock()
+	defer uploadInFlight.Unlock()
+	if uploadInFlight.bytes+n > uploadInFlightBudget {
+		return false
+	}
+	uploadInFlight.bytes += n
+	return true
+}
+
+func releaseUpload(n int64) {
+	uploadInFlight.Lock()
+	uploadInFlight.bytes -= n
+	uploadInFlight.Unlock()
+}
+
+// uploadReservation is what an upload route reserves: the announced length,
+// or the most the route accepts when the length is not announced.
+func uploadReservation(r *http.Request) int64 {
+	most := uploadLimit(r)
+	if chatMultipartUpload(r) {
+		most = maxChatBatchBytes + chatFormOverhead
+	}
+	if r.ContentLength >= 0 && r.ContentLength < most {
+		return r.ContentLength
+	}
+	return most
 }
 
 // spoolFileSave receives a Files upload at the client's pace into a private
@@ -71,7 +143,7 @@ func extendUploadRead(w http.ResponseWriter) {
 // 30 seconds, carries the bytes from local disk. The caller closes and
 // removes the file. The body is already capped by BodyCap at the upload limit.
 func spoolFileSave(w http.ResponseWriter, r *http.Request) (*os.File, int64, error) {
-	extendUploadRead(w)
+	r.Body = uploadBody(w, r.Body)
 	f, err := os.CreateTemp("", "crewship-files-save-*")
 	if err != nil {
 		return nil, 0, fmt.Errorf("create upload spool: %w", err)

@@ -330,8 +330,8 @@ func uploadChatAttachment(ctx context.Context, client *cli.Client, agentID, chat
 	}
 	defer fh.Close()
 
-	// Multipart body assembled in memory: the 25 MB server-side cap keeps it
-	// small, and streaming through io.Pipe buys nothing at that size.
+	// Multipart body assembled in memory: the 80 MiB server-side cap keeps it
+	// bounded, and the upload client allows a slow link.
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, err := mw.CreateFormFile("file", filepath.Base(localPath))

@@ -187,3 +187,88 @@ func TestUploadOutlastsServerReadTimeout(t *testing.T) {
 		t.Fatalf("slow chat upload: %v %v", resp, err)
 	}
 }
+
+// A stalled upload ends after the idle window, and a moving one at the
+// absolute end; neither holds the connection open on the window alone.
+func TestUploadReadWindowEndsStalledAndEndlessUploads(t *testing.T) {
+	idle, total := uploadIdleWindow, uploadTotalWindow
+	t.Cleanup(func() { uploadIdleWindow, uploadTotalWindow = idle, total })
+	handler := withUploadLimit(nil, BodyCap(maxAPIBodyBytes)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		spool, _, err := spoolFileSave(w, r)
+		if err != nil {
+			w.WriteHeader(400)
+			return
+		}
+		defer os.Remove(spool.Name())
+		defer spool.Close()
+		w.WriteHeader(204)
+	})))
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.ReadTimeout = 300 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+	put := func(pause time.Duration, chunks int) (int, error) {
+		pr, pw := io.Pipe()
+		go func() {
+			for i := 0; i < chunks; i++ {
+				time.Sleep(pause)
+				if _, err := pw.Write(make([]byte, 64<<10)); err != nil {
+					return
+				}
+			}
+			_ = pw.Close()
+		}()
+		req, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/crews/c/files/save", pr)
+		req.ContentLength = int64(chunks) * 64 << 10
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return 0, err
+		}
+		resp.Body.Close()
+		return resp.StatusCode, nil
+	}
+
+	uploadIdleWindow, uploadTotalWindow = 200*time.Millisecond, time.Minute
+	if code, err := put(50*time.Millisecond, 10); err != nil || code != 204 {
+		t.Fatalf("moving upload: %d %v", code, err)
+	}
+	if code, err := put(600*time.Millisecond, 2); err == nil && code == 204 {
+		t.Fatal("an upload stalled past the idle window was kept")
+	}
+	uploadIdleWindow, uploadTotalWindow = time.Second, 400*time.Millisecond
+	if code, err := put(100*time.Millisecond, 10); err == nil && code == 204 {
+		t.Fatal("an upload past the absolute window was kept")
+	}
+}
+
+// Uploads in flight share one byte budget; over it the next is refused at
+// once, and a finished upload returns its share.
+func TestUploadInFlightBudget(t *testing.T) {
+	if !reserveUpload(uploadInFlightBudget) {
+		t.Fatal("empty budget refused")
+	}
+	handler := withUploadLimit(nil, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(204) }))
+	r := httptest.NewRequest(http.MethodPut, "/api/v1/crews/c/files/save", bytes.NewReader([]byte("x")))
+	w := httptest.NewRecorder()
+	handler.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || w.Header().Get("Retry-After") == "" {
+		t.Fatalf("over budget: %d", w.Code)
+	}
+	releaseUpload(uploadInFlightBudget)
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodPut, "/api/v1/crews/c/files/save", bytes.NewReader([]byte("x"))))
+	if w.Code != 204 || !reserveUpload(uploadInFlightBudget) {
+		t.Fatalf("after release: %d", w.Code)
+	}
+	releaseUpload(uploadInFlightBudget)
+	// A request that is not an upload never touches the budget.
+	if !reserveUpload(uploadInFlightBudget) {
+		t.Fatal("budget leaked")
+	}
+	w = httptest.NewRecorder()
+	handler.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/api/v1/crews/c/files", nil))
+	releaseUpload(uploadInFlightBudget)
+	if w.Code != 204 {
+		t.Fatalf("non-upload refused: %d", w.Code)
+	}
+}

@@ -165,6 +165,12 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// A multipart start carries files. Refuse it before the body is read, so
+	// only a member who may upload gets the long upload read window.
+	if media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type")); media == "multipart/form-data" && !canRole(RoleFromContext(r.Context()), "create") {
+		replyError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
 	defer func() {
 		if r.MultipartForm != nil {
 			_ = r.MultipartForm.RemoveAll()

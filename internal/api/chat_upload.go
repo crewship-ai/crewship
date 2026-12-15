@@ -50,8 +50,7 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 		replyError(w, http.StatusRequestEntityTooLarge, tooBig)
 		return false
 	}
-	extendUploadRead(w)
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	r.Body = uploadBody(w, http.MaxBytesReader(w, r.Body, maxBody))
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		if r.MultipartForm != nil {
 			_ = r.MultipartForm.RemoveAll()
