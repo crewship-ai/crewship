@@ -154,7 +154,7 @@ describe("Audit log — repetition collapses", () => {
     render(<CrewAuditSection workspaceId="ws-1" />)
 
     // One summary line stands in for the burst…
-    const summary = await screen.findByRole("button", { name: /12 × delete/i })
+    const summary = await screen.findByRole("button", { name: /×12.*delete/i })
     expect(summary).toBeInTheDocument()
     // …and the individual events are not all on screen until asked for.
     expect(screen.queryByText("Agent 7")).toBeNull()

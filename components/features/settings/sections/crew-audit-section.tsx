@@ -671,7 +671,7 @@ function FoldedRun({ group, highlightAccess = true }: { group: AuditGroup; highl
             {security && <KeyRound className="size-3 shrink-0 text-muted-foreground" aria-label="Access" />}
           </span>
         }
-        reason={`${group.logs.length} × ${actionVerb(first.action)}`}
+        reason={actionVerb(first.action)}
         who={<Actor user={first.user} />}
         time={<span className="font-mono">{formatTimeOfDay(first.created_at)}</span>}
         open={open}
