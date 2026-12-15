@@ -593,6 +593,8 @@ export function ActivityStreamView({
     else if (pendingEntryId) p.set("entry", pendingEntryId)
     return p.toString()
   }, [path, filters, group, bundle, range, peekId, peekItem, record, pendingEntryId])
+  // The address this list last wrote; anything else came from a link.
+  const written = React.useRef(typeof window === "undefined" ? "" : window.location.search.replace(/^\?/, ""))
   const position = `${path.stops.map((s) => s.id).join("/")}|${peekId ?? ""}|${record?.id ?? ""}`
   const lastPosition = React.useRef(position)
   React.useEffect(() => {
@@ -600,6 +602,7 @@ export function ActivityStreamView({
     const next = url ? `${window.location.pathname}?${url}` : window.location.pathname
     const moved = lastPosition.current !== position
     lastPosition.current = position
+    written.current = url
     // A move is a history entry even when the address stays the same (a
     // change's Peek → its full record are both ?entry=): an open Peek holds an
     // overlay entry of its own, and closing it unwinds that entry with Back,
@@ -609,8 +612,22 @@ export function ActivityStreamView({
     else window.history.replaceState(null, "", next)
   }, [url, position])
 
+  // A link inside the app to /activity with other words (the top bar's area
+  // crumb, a link from another page while this one is open) changes the
+  // address without remounting the list: read it like a Back would. The
+  // list's own writes land here too, and then match what it wrote.
+  const searchKey = searchParams.toString()
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+    const here = window.location.search.replace(/^\?/, "")
+    if (here === written.current) return
+    written.current = here
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  }, [searchKey])
+
   React.useEffect(() => {
     const onPop = () => {
+      written.current = window.location.search.replace(/^\?/, "")
       const s = readInitial(new URLSearchParams(window.location.search))
       lastPosition.current = `${s.path.stops.map((x) => x.id).join("/")}|${s.peek ?? ""}|${s.entryId ?? ""}`
       setPath(s.path)

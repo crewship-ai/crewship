@@ -361,6 +361,19 @@ describe("ActivityStreamView", () => {
     expect(await screen.findByRole("heading", { level: 1, name: /Everything$/ })).toBeInTheDocument()
   })
 
+  // Harbor 4: the top bar's area crumb is a Next link to /activity; the page
+  // does not remount, so the list reads the new address itself.
+  it("a link to /activity from elsewhere in the app returns to Everything", async () => {
+    const view = show()
+    await screen.findByTestId("activity-summary")
+    fireEvent.keyDown(window, { key: "4" })
+    expect(await screen.findByRole("heading", { level: 1, name: /Could not finish$/ })).toBeInTheDocument()
+    window.history.pushState(null, "", "/activity")
+    view.rerender(<ActivityStreamView workspaceId="ws" />)
+    expect(await screen.findByRole("heading", { level: 1, name: /Everything$/ })).toBeInTheDocument()
+    expect(window.location.search).toBe("")
+  })
+
   it("Display › Group repeated runs off lists the runs one by one", async () => {
     show()
     await screen.findByTestId("activity-summary")
