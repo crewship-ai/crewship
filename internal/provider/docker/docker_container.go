@@ -2039,7 +2039,9 @@ func (p *Provider) waitExecExit(ctx context.Context, execID string, maxPolls int
 		if ierr != nil {
 			return 0, false, ierr
 		}
-		if !inspect.Running {
+		// Podman can report a stopped session with exit code -1 before it
+		// records the real code. No process exits negative; keep polling.
+		if !inspect.Running && inspect.ExitCode >= 0 {
 			return inspect.ExitCode, false, nil
 		}
 		time.Sleep(50 * time.Millisecond)

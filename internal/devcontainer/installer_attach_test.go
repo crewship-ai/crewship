@@ -97,6 +97,41 @@ func TestProvisionExecWaitsForExitAfterEOF(t *testing.T) {
 	}
 }
 
+// Podman under load reports a stopped exec with exit code -1 before it records
+// the real code. That interim status must not become the command's result.
+func TestProvisionExecWaitsForRecordedExitCode(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	peer.Close()
+	calls := 0
+	daemon := &testProvisionExecDaemon{conn: conn, inspect: func() client.ExecInspectResult {
+		calls++
+		if calls < 3 {
+			return client.ExecInspectResult{Running: false, ExitCode: -1}
+		}
+		return client.ExecInspectResult{ExitCode: 0}
+	}}
+	_, code, err := NewInstaller(daemon, testLogger()).execInContainer(t.Context(), "scratch", []string{"fixture"}, nil)
+	if err != nil || code != 0 || calls != 3 {
+		t.Fatalf("wanted recorded exit 0 after two unknown statuses, got code %d, %d calls, error %v", code, calls, err)
+	}
+}
+
+func TestProvisionExecRejectsUnknownExitAfterWaitDeadline(t *testing.T) {
+	conn, peer := net.Pipe()
+	defer conn.Close()
+	peer.Close()
+	daemon := &testProvisionExecDaemon{conn: conn, inspect: func() client.ExecInspectResult {
+		return client.ExecInspectResult{Running: false, ExitCode: -1}
+	}}
+	ctx, cancel := context.WithTimeout(t.Context(), 150*time.Millisecond)
+	defer cancel()
+	_, code, err := NewInstaller(daemon, testLogger()).execInContainer(ctx, "scratch", []string{"fixture"}, nil)
+	if !errors.Is(err, context.DeadlineExceeded) || code != -1 {
+		t.Fatalf("unknown exit returned code %d, error %v", code, err)
+	}
+}
+
 type testScratchCleanupDaemon struct {
 	mockCommitClient
 	stopErr, removeErr error

@@ -291,8 +291,11 @@ func (inst *Installer) execInContainerStream(ctx context.Context, containerID st
 
 	// EOF confirms the stream ended, but the daemon can need another
 	// scheduling turn to announce process exit. Never use a running exec's
-	// default exit code as proof of completion.
-	wait, cancel := context.WithTimeout(ctx, 2*time.Second)
+	// default exit code as proof of completion. Podman can also report a
+	// stopped session with exit code -1 before it records the real code; no
+	// process exits with a negative code, so keep polling. A busy engine (a
+	// rebuild while an agent runs) needs more than a couple of seconds.
+	wait, cancel := context.WithTimeout(ctx, execExitWait)
 	defer cancel()
 	poll := time.NewTicker(25 * time.Millisecond)
 	defer poll.Stop()
@@ -304,7 +307,7 @@ func (inst *Installer) execInContainerStream(ctx context.Context, containerID st
 		if err := wait.Err(); err != nil {
 			return output.String(), -1, fmt.Errorf("wait for exec exit: %w", err)
 		}
-		if !inspect.Running {
+		if !inspect.Running && inspect.ExitCode >= 0 {
 			if memory, _ := ctx.Value(scratchMemoryLimitContextKey{}).(int64); inspect.ExitCode == 137 && memory > 0 {
 				return output.String(), inspect.ExitCode, fmt.Errorf(
 					"build command returned exit 137 (typically SIGKILL); check the engine's OOM events and the %d MiB scratch limit (container.build.scratch_memory_mb)", memory)
@@ -320,6 +323,10 @@ func (inst *Installer) execInContainerStream(ctx context.Context, containerID st
 }
 
 const maxProvisionExecOutput = 8 << 20
+
+// execExitWait bounds how long a finished exec stream may wait for the engine
+// to report the process's exit code.
+const execExitWait = 15 * time.Second
 
 // Keep a bounded prefix for human-readable hook/install logs while draining
 // remaining output. Parsers must receive the entire output or an error.
