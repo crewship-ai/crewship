@@ -28,6 +28,13 @@ const imageReferenceDigestsLabel = "crewship.image.reference.repo-digests"
 const imageReferenceIDLabel = "crewship.image.reference.image-id"
 const imageReferenceNamePrefix = "crewship-image-ref-"
 
+// imageReferenceStepTimeout bounds the daemon calls that retain one image.
+// Creating a reference container waits for the engine's storage lock, which a
+// running agent's rebuild holds while it commits and cleans up a multi-GiB
+// scratch container. A few seconds is too short then on both Docker and
+// Podman. The caller's own deadline still applies when it is shorter.
+const imageReferenceStepTimeout = 30 * time.Second
+
 type ImageReferenceClient interface {
 	ImageInspect(context.Context, string, ...client.ImageInspectOption) (client.ImageInspectResult, error)
 	ContainerCreate(context.Context, client.ContainerCreateOptions) (client.ContainerCreateResult, error)
@@ -67,7 +74,7 @@ func (p *ImageReferences) Preserve(ctx context.Context, refs []resourcelifecycle
 			!strings.HasPrefix(devcontainer.CanonicalCacheRef(ref.Ref), "crewship-cache:") && !strings.HasPrefix(devcontainer.CanonicalCacheRef(ref.Ref), devcontainer.FeatureImageTagPrefix) {
 			continue
 		}
-		stepCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+		stepCtx, cancel := context.WithTimeout(ctx, imageReferenceStepTimeout)
 		id, err := p.preserve(stepCtx, ref)
 		cancel()
 		if err != nil {
