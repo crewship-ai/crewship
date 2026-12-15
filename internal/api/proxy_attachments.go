@@ -84,7 +84,7 @@ const (
 //
 // POST /api/v1/agents/{agentId}/chats/{chatId}/attachments
 //
-// Body: multipart/form-data with one "file" field (32 MiB cap).
+// Body: multipart/form-data with one "file" field (capped by the instance upload limit, at most 80 MiB).
 // Returns: {filename, size, path, agent_path, id, storage}. agent_path is empty
 // for a blob-stored attachment: there is no file in the container.
 func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Request) {

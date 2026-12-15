@@ -1,5 +1,5 @@
 const mib = 1024 * 1024
-const maximum = 32
+const maximum = 80
 let current = maximum
 
 /** A browser learns the server's policy on ordinary API responses. The server

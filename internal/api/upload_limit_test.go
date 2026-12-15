@@ -6,7 +6,9 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
@@ -16,7 +18,7 @@ func TestUploadLimitLive(t *testing.T) {
 	user := seedTestUser(t, db)
 	store := ratelimitcfg.New(db)
 	key := ratelimitcfg.KeyUploadFileMiB
-	if err := store.Set(t.Context(), key, 33, user); err == nil {
+	if err := store.Set(t.Context(), key, 81, user); err == nil {
 		t.Fatal("accepted over hard ceiling")
 	}
 	if err := store.Set(t.Context(), key, 0, user); err == nil {
@@ -72,9 +74,9 @@ func TestUploadLimitLive(t *testing.T) {
 			t.Fatalf("%s size %d announced %t: status %d header %q want %d %q", route, size, known, w.Code, got, want, limit)
 		}
 	}
-	send(files, 30*mib, true, "32", 204)
+	send(files, 70*mib, true, "80", 204)
 	for _, other := range []string{files + "/more", "/api/v1/crews/a/b/files/save", "/api/v1/agents//files/save", "/api/v1/agents/a/files/delete"} {
-		send(other, 17*mib, true, "32", 413)
+		send(other, 17*mib, true, "80", 413)
 	}
 	if err := store.Set(t.Context(), key, 1, user); err != nil {
 		t.Fatal(err)
@@ -92,7 +94,7 @@ func TestUploadLimitLive(t *testing.T) {
 	if err := store.Reset(t.Context(), key, user); err != nil {
 		t.Fatal(err)
 	}
-	send(agent, 2*mib, true, "32", 204)
+	send(agent, 2*mib, true, "80", 204)
 }
 
 // Exercise the rate-limited path used by the browser through the real router.
@@ -114,5 +116,74 @@ func TestUploadLimitLiveRouter(t *testing.T) {
 	r.ServeHTTP(w, req)
 	if got := w.Header().Get("X-Crewship-Upload-Limit-MiB"); got != "2" || w.Code != http.StatusRequestEntityTooLarge {
 		t.Fatalf("browser upload limit %q, status %d", got, w.Code)
+	}
+}
+
+// An upload arrives at the client's pace. Under a server ReadTimeout far
+// shorter than the transfer, both upload doors must still receive it whole.
+func TestUploadOutlastsServerReadTimeout(t *testing.T) {
+	handler := withUploadLimit(nil, BodyCap(maxAPIBodyBytes)(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodPost {
+			if !parseChatMultipart(w, r, maxChatBatchBytes+chatFormOverhead) {
+				return
+			}
+			defer r.MultipartForm.RemoveAll()
+			if got := r.MultipartForm.File["file"][0].Size; got != 3<<20 {
+				http.Error(w, "short multipart", 500)
+				return
+			}
+			w.WriteHeader(204)
+			return
+		}
+		spool, n, err := spoolFileSave(w, r)
+		if err != nil {
+			http.Error(w, err.Error(), 400)
+			return
+		}
+		defer os.Remove(spool.Name())
+		defer spool.Close()
+		if n != 3<<20 {
+			http.Error(w, "short spool", 500)
+			return
+		}
+		w.WriteHeader(204)
+	})))
+	srv := httptest.NewUnstartedServer(handler)
+	srv.Config.ReadTimeout = 300 * time.Millisecond
+	srv.Start()
+	defer srv.Close()
+
+	slow := func(body []byte) io.Reader {
+		pr, pw := io.Pipe()
+		go func() {
+			for off := 0; off < len(body); off += 256 << 10 {
+				time.Sleep(100 * time.Millisecond)
+				if _, err := pw.Write(body[off:min(off+256<<10, len(body))]); err != nil {
+					return
+				}
+			}
+			_ = pw.Close()
+		}()
+		return pr
+	}
+	data := make([]byte, 3<<20)
+
+	put, _ := http.NewRequest(http.MethodPut, srv.URL+"/api/v1/crews/c/files/save", slow(data))
+	put.ContentLength = int64(len(data))
+	put.Header.Set("Content-Type", "application/octet-stream")
+	if resp, err := srv.Client().Do(put); err != nil || resp.StatusCode != 204 {
+		t.Fatalf("slow Files upload: %v %v", resp, err)
+	}
+
+	var b bytes.Buffer
+	mw := multipart.NewWriter(&b)
+	part, _ := mw.CreateFormFile("file", "book.xlsx")
+	_, _ = part.Write(data)
+	_ = mw.Close()
+	post, _ := http.NewRequest(http.MethodPost, srv.URL+"/api/v1/agents/a/chats/c/attachments", slow(b.Bytes()))
+	post.ContentLength = int64(b.Len())
+	post.Header.Set("Content-Type", mw.FormDataContentType())
+	if resp, err := srv.Client().Do(post); err != nil || resp.StatusCode != 204 {
+		t.Fatalf("slow chat upload: %v %v", resp, err)
 	}
 }

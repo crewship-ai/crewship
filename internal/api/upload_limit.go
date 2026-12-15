@@ -2,9 +2,14 @@ package api
 
 import (
 	"context"
+	"errors"
+	"fmt"
+	"io"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
@@ -47,4 +52,44 @@ func fileSaveUpload(r *http.Request) bool {
 		}
 	}
 	return false
+}
+
+// uploadReadWindow is how long an authenticated upload may take to arrive.
+// The server reads every other request within its short ReadTimeout, which an
+// 80 MiB file over an ordinary office uplink cannot meet: 80 MiB at 2 Mbit/s
+// takes about six minutes. The size limit, not this window, bounds the body.
+const uploadReadWindow = 15 * time.Minute
+
+// extendUploadRead lifts the connection read deadline for the body of this
+// one request. Callers have already authenticated the request.
+func extendUploadRead(w http.ResponseWriter) {
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(uploadReadWindow))
+}
+
+// spoolFileSave receives a Files upload at the client's pace into a private
+// temporary file, so the hop to crewshipd, whose IPC server and client allow
+// 30 seconds, carries the bytes from local disk. The caller closes and
+// removes the file. The body is already capped by BodyCap at the upload limit.
+func spoolFileSave(w http.ResponseWriter, r *http.Request) (*os.File, int64, error) {
+	extendUploadRead(w)
+	f, err := os.CreateTemp("", "crewship-files-save-*")
+	if err != nil {
+		return nil, 0, fmt.Errorf("create upload spool: %w", err)
+	}
+	n, err := io.Copy(f, r.Body)
+	if err == nil {
+		_, err = f.Seek(0, io.SeekStart)
+	}
+	if err != nil {
+		_ = f.Close()
+		_ = os.Remove(f.Name())
+		return nil, 0, err
+	}
+	return f, n, nil
+}
+
+// isBodyTooLarge reports an upload refused by its size cap.
+func isBodyTooLarge(err error) bool {
+	var tooLarge *http.MaxBytesError
+	return errors.As(err, &tooLarge)
 }

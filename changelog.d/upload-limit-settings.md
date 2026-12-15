@@ -1,1 +1,1 @@
-- **Administrators can set the maximum file size for chat and Files.** Under Infrastructure → Limits → Uploads, choose 1–32 MiB per file. The default is 32 MiB. Changes apply immediately to new uploads and leave existing downloads available.
+- **Administrators can set the maximum file size for chat and Files.** Under Infrastructure → Limits → Uploads, choose 1–80 MiB per file. The default is 80 MiB. Changes apply immediately to new uploads and leave existing downloads available.
