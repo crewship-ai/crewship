@@ -16,6 +16,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 	_ "modernc.org/sqlite"
 
 	"github.com/crewship-ai/crewship/internal/database"
@@ -179,7 +180,7 @@ func TestCreateBackup_RecipientsMode(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 )
@@ -33,7 +34,7 @@ func TestForceGenerationWrongIdentity(t *testing.T) {
 		}
 		originals[p] = info
 	}
-	other, err := age.GenerateX25519Identity()
+	other, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

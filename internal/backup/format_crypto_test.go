@@ -11,6 +11,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 // futureManifestJSON is a manifest a later format could legitimately write:
@@ -185,7 +186,7 @@ func TestAgeKeys_PostQuantumAndClassic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classic, err := age.GenerateX25519Identity()
+	classic, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

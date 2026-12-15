@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/backupplan"
@@ -60,7 +61,7 @@ func TestInstanceExecutorScopeLevelFollowsPreset(t *testing.T) {
 				OutputDir: t.TempDir(), DockerOps: ops,
 				CrewContainerName: func(id, slug string) string { return "ctr-" + slug },
 			})
-			id, err := age.GenerateX25519Identity()
+			id, err := agetest.GenerateX25519Identity()
 			if err != nil {
 				t.Fatal(err)
 			}

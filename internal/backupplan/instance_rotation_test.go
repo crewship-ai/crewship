@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/backup/offsite"
@@ -91,7 +92,7 @@ func TestService_InstancePlanRotatesItsBundles(t *testing.T) {
 	store := backup.EnvironmentStoreFor(dir)
 	// The store holds layers encrypted (and the off-site copy refuses any
 	// that is not): each test layer is sealed under one store generation.
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

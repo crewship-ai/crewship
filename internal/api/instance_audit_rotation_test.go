@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/database"
@@ -147,7 +148,7 @@ func TestInstanceAuditRecoveryAfterCompleteReencrypt(t *testing.T) {
 	if original.proof.integrity(original.fields) != "entry_verified" {
 		t.Fatal("source audit was not verified before capture")
 	}
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

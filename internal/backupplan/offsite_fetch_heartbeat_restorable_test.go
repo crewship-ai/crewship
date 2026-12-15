@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/backup/offsite"
@@ -82,7 +83,7 @@ func TestFetchOffsiteCopy_RefusesPlaintext(t *testing.T) {
 	}
 
 	// The same bundle sealed with age-v1 is fetched and cataloged.
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

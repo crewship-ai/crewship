@@ -2795,8 +2795,8 @@ reach the server.
 
 ## `POST /api/v1/admin/instance/backups/recipients`
 
-Adds a backup key. `public_key` must be an age X25519 public key (`age1…`); a
-private key (`AGE-SECRET-KEY-1…`) is refused. Plans name the key by its id in
+Adds a backup key. `public_key` must be an age public key: post-quantum (`age1pq1…`) or classic
+X25519 (`age1…`); a private key (`AGE-SECRET-KEY-…`) is refused. Plans name the key by its id in
 `recipient_ids`. Audited as `instance.backup_recipient_added`.
 
 **Auth:** instance administrator. **Request:**

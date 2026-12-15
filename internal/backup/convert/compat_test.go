@@ -38,6 +38,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 	"github.com/klauspost/compress/zstd"
 
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -442,7 +443,7 @@ func writeMissingFixtures(t *testing.T) {
 	}
 	idPath := filepath.Join(compatDir, identityFile)
 	if _, err := os.Stat(idPath); os.IsNotExist(err) {
-		id, err := age.GenerateX25519Identity()
+		id, err := agetest.GenerateX25519Identity()
 		if err != nil {
 			t.Fatal(err)
 		}

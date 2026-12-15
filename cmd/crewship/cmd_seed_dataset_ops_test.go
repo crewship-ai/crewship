@@ -187,6 +187,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	keyed := opsDataset{identity: identity}
 	rawKeeper := `{"decision":"WARN"}`
 	verifiedBackup := false
 	queued := true
@@ -216,7 +217,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 		case path == "/api/v1/admin/backups" && r.Method == "GET":
 			io.WriteString(w, `{"data":[{"path":"demo-bundle","scope":"crew","encrypted":true}]}`)
 		case path == "/api/v1/admin/backups/inspect":
-			fmt.Fprintf(w, `{"contents":{"crews":[{"id":"crew"}]},"encryption":{"recipients":[%q]}}`, identity.Recipient().String())
+			fmt.Fprintf(w, `{"contents":{"crews":[{"id":"crew"}]},"encryption":{"recipients":[%q]}}`, keyed.recipient())
 		case path == "/api/v1/admin/backups/verify":
 			io.WriteString(w, `{"valid":true,"size_bytes":100,"manifest":{"contents":{"crews":[{"id":"crew"}]},"checksums":{"payload_sha256":"fixture-checksum"}}}`)
 		case path == "/api/v1/admin/backups/restore":
@@ -224,7 +225,7 @@ func TestSeedDatasetOperations(t *testing.T) {
 				Dry      bool `json:"dry_run"`
 				Identity string
 			}
-			if json.NewDecoder(r.Body).Decode(&b) != nil || !b.Dry || b.Identity != identity.String() {
+			if json.NewDecoder(r.Body).Decode(&b) != nil || !b.Dry || b.Identity != keyed.key() {
 				t.Error("invalid restore dry run")
 			}
 			verifiedBackup = true

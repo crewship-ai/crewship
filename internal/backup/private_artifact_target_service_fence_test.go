@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 // Reuse the existing no-Docker snapshot transport and count target detaches.
@@ -36,7 +37,7 @@ func TestPrivateArtifactTargetRefusalPrecedesServiceFence(t *testing.T) {
 				const suffix = "private-service-fence"
 				workspace, crew := seedCovWorkspace(t, db, suffix)
 				actor := Actor{UserID: "u_cov_" + suffix, Role: "OWNER"}
-				identity, err := age.GenerateX25519Identity()
+				identity, err := agetest.GenerateX25519Identity()
 				if err != nil {
 					t.Fatal(err)
 				}

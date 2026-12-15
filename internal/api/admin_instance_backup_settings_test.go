@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup/offsite"
 	"github.com/crewship-ai/crewship/internal/backupplan"
@@ -103,7 +103,7 @@ func TestInstanceBackupSettingsGetAndPartialPut(t *testing.T) {
 
 func TestInstanceBackupRecipientsLifecycle(t *testing.T) {
 	f := newInstanceFixture(t)
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -131,7 +131,7 @@ func TestInstanceBackupRecipientsLifecycle(t *testing.T) {
 	if !strings.Contains(rr.Body.String(), "Nightly") {
 		t.Fatalf("409 does not name the plan: %s", rr.Body.String())
 	}
-	other, _ := age.GenerateX25519Identity()
+	other, _ := agetest.GenerateX25519Identity()
 	wantCode(t, f.do(f.boss, "PUT", "/api/v1/admin/instance/backups/plans/"+plan.ID, `{"recipient_ids":["`+other.Recipient().String()+`"]}`), http.StatusOK, "change the plan")
 	wantCode(t, f.do(f.boss, "DELETE", "/api/v1/admin/instance/backups/recipients/"+rec.ID, ""), http.StatusNoContent, "delete")
 	wantCode(t, f.do(f.boss, "DELETE", "/api/v1/admin/instance/backups/recipients/"+rec.ID, ""), http.StatusNotFound, "delete again")
@@ -237,7 +237,7 @@ func TestInstanceBackupDestinationsLifecycle(t *testing.T) {
 	}
 
 	// A plan copies there; the destination cannot go until the plan changes.
-	id, _ := age.GenerateX25519Identity()
+	id, _ := agetest.GenerateX25519Identity()
 	rr = f.do(f.boss, "POST", "/api/v1/admin/instance/backups/plans", `{"preset":"workspace","name":"Offsite","recipient_ids":["`+id.Recipient().String()+`"],"destinations":["`+created.Destination.ID+`"]}`)
 	wantCode(t, rr, http.StatusCreated, "plan with destination")
 	plan := decodeAs[backupplan.Plan](t, rr.Body.Bytes())
@@ -331,7 +331,7 @@ func TestBackupIncidentReachesEveryInstanceAdminsInbox(t *testing.T) {
 func TestInstanceBackupRecoverySheet(t *testing.T) {
 	t.Setenv(encryption.KeyEnvVar("v1"), strings.Repeat("b8", 32))
 	f := newInstanceFixture(t)
-	id, _ := age.GenerateX25519Identity()
+	id, _ := agetest.GenerateX25519Identity()
 	wantCode(t, f.do(f.boss, "POST", "/api/v1/admin/instance/backups/recipients", `{"name":"ops-2026","public_key":"`+id.Recipient().String()+`","holder":"the platform lead"}`), http.StatusCreated, "key")
 	rr := f.do(f.boss, "GET", "/api/v1/admin/instance/backups/recovery-sheet", "")
 	wantCode(t, rr, http.StatusOK, "sheet")

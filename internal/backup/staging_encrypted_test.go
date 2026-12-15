@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/quiesce"
@@ -66,7 +67,7 @@ func TestCreateBackup_StagingNeverHoldsPlaintext(t *testing.T) {
 		opts func(o *backup.CreateOptions)
 	}{
 		{"recipients", func(o *backup.CreateOptions) {
-			id, err := age.GenerateX25519Identity()
+			id, err := agetest.GenerateX25519Identity()
 			if err != nil {
 				t.Fatal(err)
 			}

@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/serviceconfig"
 )
@@ -43,7 +44,7 @@ func TestInstanceReportsUncapturedServiceVolumes(t *testing.T) {
 			if _, err := db.Exec("UPDATE crews SET services_json=? WHERE id=?", body, crew); err != nil {
 				t.Fatal(err)
 			}
-			key, err := age.GenerateX25519Identity()
+			key, err := agetest.GenerateX25519Identity()
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -272,7 +273,7 @@ func TestServiceVolumesWithoutVaultKey(t *testing.T) {
 	if _, err = db.Exec("UPDATE crews SET services_json=? WHERE id=?", body, crew); err != nil {
 		t.Fatal(err)
 	}
-	key, err := age.GenerateX25519Identity()
+	key, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

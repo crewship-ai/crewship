@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 // age-keygen from age v1.4 on writes post-quantum hybrid keys (age1pq1…) by
@@ -47,7 +48,7 @@ func TestRecipients_RefuseMixedPostQuantumAndClassic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	classic, err := age.GenerateX25519Identity()
+	classic, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -55,7 +56,7 @@ func TestRecipients_RefuseMixedPostQuantumAndClassic(t *testing.T) {
 	if err == nil || !strings.Contains(err.Error(), "-pq=false") {
 		t.Fatalf("mixed plan recipients: err = %v; want a refusal naming age-keygen -pq=false", err)
 	}
-	other, err := age.GenerateX25519Identity()
+	other, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

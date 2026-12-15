@@ -18,7 +18,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/backup/offsite"
@@ -798,7 +798,7 @@ func TestRecipients_ValidateStoreAndRefuseDeletingOneInUse(t *testing.T) {
 	if _, err := DeleteRecipient(ctx, h.db, h.db, r.ID); !errors.Is(err, ErrRecipientInUse) {
 		t.Fatalf("delete while a plan names the raw key: %v", err)
 	}
-	other, err := age.GenerateX25519Identity()
+	other, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

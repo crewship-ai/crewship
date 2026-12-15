@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 )
@@ -116,7 +117,7 @@ func readConverted(t *testing.T, path string, ids ...age.Identity) (*backup.Mani
 
 func newIdentity(t *testing.T) *age.X25519Identity {
 	t.Helper()
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

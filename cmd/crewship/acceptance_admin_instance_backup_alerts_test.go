@@ -17,7 +17,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/backup"
@@ -146,7 +146,7 @@ func TestAcceptance_AdminInstanceBackupAlertChannels(t *testing.T) {
 	}
 
 	// A run whose off-site copy fails raises an incident; the route hears it.
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

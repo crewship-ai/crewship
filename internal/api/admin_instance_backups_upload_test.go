@@ -12,6 +12,7 @@ import (
 
 	"filippo.io/age"
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 func TestInstanceBackupUploadRequiresInstanceAdminAndRollsBackAuditFailure(t *testing.T) {
@@ -30,7 +31,7 @@ func TestInstanceBackupUploadRequiresInstanceAdminAndRollsBackAuditFailure(t *te
 	wantCode(t, request(f.wsAdmin, []byte("untrusted"), "application/octet-stream"), http.StatusForbidden, "workspace admin uploads")
 	wantCode(t, request(f.boss, nil, "application/json"), http.StatusUnsupportedMediaType, "wrong content type")
 	wantCode(t, request(f.boss, []byte("not an archive"), "application/octet-stream"), http.StatusUnprocessableEntity, "invalid encrypted archive")
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -73,7 +74,7 @@ func TestInstanceBackupUploadRequiresInstanceAdminAndRollsBackAuditFailure(t *te
 
 func uploadFixtureArchive(t *testing.T) []byte {
 	t.Helper()
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

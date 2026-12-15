@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/database"
 )
@@ -26,7 +27,7 @@ func TestLegacyInstanceWithoutServiceFenceTablesRecoversWithoutVaultKey(t *testi
 		t.Fatal(err)
 	}
 	seedCovWorkspace(t, db, "legacy-service-schema")
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

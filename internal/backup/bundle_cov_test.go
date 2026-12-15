@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 )
 
 // minValidManifest returns a manifest that passes Validate once a
@@ -51,7 +52,7 @@ func TestSealPayload_NoEncrypt(t *testing.T) {
 }
 
 func TestSealPayload_Recipients_RoundTrip(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -113,7 +114,7 @@ func TestSealPayload_Errors(t *testing.T) {
 		}
 	})
 	t.Run("recipients copy error", func(t *testing.T) {
-		id, err := age.GenerateX25519Identity()
+		id, err := agetest.GenerateX25519Identity()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -311,7 +312,7 @@ func TestWriteBundle_Branches(t *testing.T) {
 		}
 	})
 	t.Run("recipients mode records recipient strings", func(t *testing.T) {
-		id, err := age.GenerateX25519Identity()
+		id, err := agetest.GenerateX25519Identity()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -405,7 +406,7 @@ func TestReadBundle_ErrorBranches(t *testing.T) {
 func TestWriteBundle_EncryptedCopyErrors(t *testing.T) {
 	boom := errors.New("payload source torn")
 	t.Run("recipients mode", func(t *testing.T) {
-		id, err := age.GenerateX25519Identity()
+		id, err := agetest.GenerateX25519Identity()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -494,7 +495,7 @@ func TestWriteBundle_SinkWriteError(t *testing.T) {
 }
 
 func TestRecipientString(t *testing.T) {
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

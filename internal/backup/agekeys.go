@@ -33,7 +33,9 @@ func ParseRecipient(s string) (age.Recipient, error) {
 		}
 		return r, nil
 	case strings.HasPrefix(s, ageRecipientPrefix):
-		r, err := age.ParseX25519Recipient(s)
+		// Classic keys stay accepted: existing recipients and plans use them,
+		// and age 1.4 has no non-deprecated parser for them.
+		r, err := age.ParseX25519Recipient(s) //nolint:staticcheck // SA1019: classic age1… keys must keep working
 		if err != nil {
 			return nil, fmt.Errorf("not a valid age public key (age1…): %w", err)
 		}

@@ -73,7 +73,7 @@ Create a new backup bundle. Runs inline (seconds to minutes); no async job queue
 | `scope_level` | `"quick"` \| `"standard"` \| `"full"` | Optional. Defaults to `backup.DefaultScopeLevel` when omitted. Invalid values rejected with 400. |
 | `crew_id` | string | Required when `scope == "crew"`. Whitespace-only values are rejected. |
 | `passphrase` | string | AGE passphrase. Exactly one of `passphrase` / `recipient` must be supplied. |
-| `recipient` | string | AGE X25519 public key (`age1…`). Parsed with `age.ParseX25519Recipient`. |
+| `recipient` | string | age public key: post-quantum (`age1pq1…`) or classic X25519 (`age1…`). |
 | `no_encrypt` | bool | Refused with `400`: every new bundle is encrypted, because agent home folders inside a bundle can hold credentials the vault never sealed (`~/.aws`, `~/.ssh`, tool logins). |
 | `output_dir` | string | Optional override. Must resolve under the default backups directory (`$CREWSHIP_DATA_DIR/backups`, or `~/.crewship/backups` if unset); symlinks rejected. |
 

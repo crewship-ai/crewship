@@ -9,7 +9,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/testutil"
@@ -52,7 +52,7 @@ func TestDeleteRecipientSaturatedPool(t *testing.T) {
 			db := testutil.MigratedDBAt(t, filepath.Join(t.TempDir(), "backup.db")).DB
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
-			identity, err := age.GenerateX25519Identity()
+			identity, err := agetest.GenerateX25519Identity()
 			if err != nil {
 				t.Fatal(err)
 			}

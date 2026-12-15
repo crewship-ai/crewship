@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup/offsite"
 	"github.com/crewship-ai/crewship/internal/testutil"
@@ -871,7 +872,7 @@ var jsonMarshal = json.Marshal
 // testIdentity is the backup identity the environment tests seal store keys
 // to.
 var testIdentity = func() *age.X25519Identity {
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		panic(err)
 	}

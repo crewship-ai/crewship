@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/chataudience"
@@ -149,7 +150,7 @@ func newInstanceFixture(t *testing.T) *instanceFixture {
 	t.Setenv(encryption.KeyVersionEnvVar, "v2")
 	seal("cred_v2", "ws_lab", "second-generation-secret")
 
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -397,7 +398,7 @@ func TestInstanceRecoverWithoutKitIsPartialAndSaysWhy(t *testing.T) {
 func TestInstanceRecoverRefusesAndGuards(t *testing.T) {
 	f := newInstanceFixture(t)
 	created := f.create(t, true)
-	other, _ := age.GenerateX25519Identity()
+	other, _ := agetest.GenerateX25519Identity()
 	occupied := t.TempDir()
 	if err := os.WriteFile(filepath.Join(occupied, "crewship.db"), []byte("live"), 0o600); err != nil {
 		t.Fatal(err)

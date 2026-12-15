@@ -12,6 +12,7 @@ import (
 	"testing"
 
 	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/database"
@@ -69,7 +70,7 @@ func TestInstanceRecoverFailureAfterDBLeavesHoldsAndMarker(t *testing.T) {
 func TestInstanceRecoverRefusalLeavesNoMarker(t *testing.T) {
 	f := newInstanceFixture(t)
 	created := f.create(t, true)
-	other, err := age.GenerateX25519Identity()
+	other, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -272,7 +273,7 @@ func TestDrillKeylessOldSchemaRunsForwardMigrations(t *testing.T) {
 	if err := database.MigrateBefore(t.Context(), db, slog.New(slog.NewTextHandler(io.Discard, nil)), "convert_waitpoint_identities"); err != nil {
 		t.Fatal(err)
 	}
-	identity, err := age.GenerateX25519Identity()
+	identity, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}

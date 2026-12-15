@@ -10,7 +10,7 @@ import (
 	"testing"
 	"time"
 
-	"filippo.io/age"
+	"github.com/crewship-ai/crewship/internal/backup/agetest"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/encryption"
@@ -150,7 +150,7 @@ func TestInstanceRunCheckAndDrill(t *testing.T) {
 		OutputDir: outDir, DataDir: storage, Quiesce: quiesce.New(),
 		Paths: backup.InstancePaths{Output: storage},
 	})
-	id, err := age.GenerateX25519Identity()
+	id, err := agetest.GenerateX25519Identity()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -237,7 +237,7 @@ func TestInstanceRunCheckAndDrill(t *testing.T) {
 	if e, _ := backup.GetCatalogEntry(context.Background(), f.db, bundle); e.ProofLevel != 2 {
 		t.Fatalf("proof level = %d", e.ProofLevel)
 	}
-	other, _ := age.GenerateX25519Identity()
+	other, _ := agetest.GenerateX25519Identity()
 	body, _ = json.Marshal(map[string]string{"path": bundle, "identity": other.String()})
 	wantCode(t, f.do(f.boss, "POST", "/api/v1/admin/instance/backups/bundles/check", string(body)), http.StatusUnprocessableEntity, "wrong key")
 	wantCode(t, f.do(f.boss, "POST", "/api/v1/admin/instance/backups/bundles/check", `{"path":"/not/catalogued"}`), http.StatusNotFound, "uncatalogued")

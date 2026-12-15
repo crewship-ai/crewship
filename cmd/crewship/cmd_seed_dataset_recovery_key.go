@@ -51,7 +51,7 @@ func datasetEnsureRecoveryRecipient(instance *cli.Client, ws string) (datasetSte
 		r.Detail = "instance backup keys unavailable"
 		return r, errors.New(r.Step + ": " + r.Detail)
 	}
-	public := identity.Recipient().String()
+	public := opsDataset{identity: identity}.recipient()
 	for _, rec := range list.Data {
 		if rec.Name == datasetRecoveryRecipientName && rec.CreatedBy != nil && *rec.CreatedBy == self {
 			r.Status, r.ID = "EXISTING", rec.ID
