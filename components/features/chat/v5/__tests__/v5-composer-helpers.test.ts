@@ -22,7 +22,7 @@ describe("composer helpers", () => {
   })
 
   it("gives each refusal a short reason", () => {
-    expect(refusalReason("too_large")).toBe("Larger than 32 MB")
+    expect(refusalReason("too_large")).toBe("Larger than 80 MB")
     expect(refusalReason("empty")).toBe("The file is empty")
     expect(refusalReason("too_many")).toBe("At most 10 files per message")
   })

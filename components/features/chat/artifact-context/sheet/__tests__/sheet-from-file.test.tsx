@@ -17,10 +17,18 @@ import { splitForSheets } from "../sheet-intake"
 import { unfinishedImports } from "../unfinished-imports"
 import { XlsxImportError } from "@/lib/craft-xlsx-import"
 import { installMemoryStorage } from "./memory-storage"
+import { observeUploadLimit } from "@/lib/upload-limit"
 
 installMemoryStorage()
 
 const MiB = 1024 * 1024
+// The default upload limit (80 MiB) is above the Sheet import limit, so a
+// workbook too large to attach exists only where an administrator lowered it.
+const withUploadLimit = (mib: number, body: () => void) => {
+  const set = (v: number) => observeUploadLimit(new Response(null, { headers: { "X-Crewship-Upload-Limit-MiB": String(v) } }))
+  set(mib)
+  try { body() } finally { set(80) }
+}
 const xlsx = (name = "Budget.xlsx", size = 10) => { const f = new File(["x"], name); Object.defineProperty(f, "size", { value: size }); return f }
 const row = (over: Partial<Parameters<typeof SheetFromFileRow>[0]> = {}) => {
   const props = { workspaceId: "ws1", file: xlsx(), attached: true, sideBySide: true, onOpen: vi.fn(), onDismiss: vi.fn(), ...over }
@@ -35,8 +43,14 @@ describe("which files can become a Sheet", () => {
     expect(splitForSheets([a, b, c])).toEqual({ offers: [{ file: a, attached: true }, { file: c, attached: true }], attach: [a, b, c] })
   })
   it("offers a workbook too large to attach, and does not try to attach it", () => {
+    withUploadLimit(32, () => {
+      const big = xlsx("big.xlsx", 33 * MiB)
+      expect(splitForSheets([big])).toEqual({ offers: [{ file: big, attached: false }], attach: [] })
+    })
+  })
+  it("attaches a workbook within the default upload limit as well as offering it", () => {
     const big = xlsx("big.xlsx", 33 * MiB)
-    expect(splitForSheets([big])).toEqual({ offers: [{ file: big, attached: false }], attach: [] })
+    expect(splitForSheets([big])).toEqual({ offers: [{ file: big, attached: true }], attach: [big] })
   })
   it("offers a macro-enabled workbook (.xlsm) too", () => {
     const m = xlsx("Model.xlsm"), b = xlsx("Model.xlsb")
@@ -312,9 +326,11 @@ describe("SheetFromFileRow", () => {
   })
 
   it("says a large workbook is not attached and what the limits are", () => {
-    row({ attached: false, file: xlsx("Budget.xlsx", 33 * MiB) })
-    expect(screen.getByText(/32 MB/)).toBeInTheDocument()
-    expect(screen.getByText(/64 MB/)).toBeInTheDocument()
+    withUploadLimit(32, () => {
+      row({ attached: false, file: xlsx("Budget.xlsx", 33 * MiB) })
+      expect(screen.getByText(/32 MB/)).toBeInTheDocument()
+      expect(screen.getByText(/64 MB/)).toBeInTheDocument()
+    })
   })
 
   it("notes a Sheet left empty when the person leaves during the conversion, for the library to offer deleting it", async () => {
