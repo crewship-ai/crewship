@@ -1558,11 +1558,36 @@ func agentTurnContentWith(content, original, agentSlug string, stored []chatqueu
 }
 
 // blobAttachmentLine names a blob-stored attachment for the agent: the file's
-// name, its id, and the command that prints its content. The command saves
-// nothing — the file stays out of the shared working tree unless the agent
-// writes a copy itself.
+// name, its id and size, and the command that saves the whole file into the
+// run's own HOME (deleted when the run ends, so the copy does not join the
+// crew's shared tree). Printing with `read` is offered only for text: a
+// binary file over the read budget is refused there, and a prefix of a
+// workbook or PDF opens as nothing.
 func blobAttachmentLine(a chatqueue.StoredAttachment) string {
-	return fmt.Sprintf("- %s (attachment id %s; not in your working directory, print it with: crewship agent attachment read %s)", path.Base(a.RelPath), a.ID, a.ID)
+	name := path.Base(a.RelPath)
+	size := ""
+	if a.Size > 0 {
+		size = fmt.Sprintf(", %d bytes", a.Size)
+	}
+	return fmt.Sprintf("- %s (attachment id %s%s; not in your working directory. Save the whole file with: crewship agent attachment save %s ~/%s — for short text you can print it with: crewship agent attachment read %s)",
+		name, a.ID, size, a.ID, shellSafeFileName(name, a.ID), a.ID)
+}
+
+// shellSafeFileName is a file name the agent can paste into a shell command
+// unquoted: letters, digits, dot, dash and underscore, anything else an
+// underscore. A name with nothing usable left falls back to the id.
+func shellSafeFileName(name, id string) string {
+	b := []byte(name)
+	for i, c := range b {
+		if !(c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= '0' && c <= '9' || c == '.' || c == '-' || c == '_') {
+			b[i] = '_'
+		}
+	}
+	out := strings.TrimLeft(string(b), ".")
+	if strings.Trim(out, "_") == "" {
+		return id
+	}
+	return out
 }
 
 // Lead-ins written by lib/attachment-message.ts (composeMessageWithAttachments).
