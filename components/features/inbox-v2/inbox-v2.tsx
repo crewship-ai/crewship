@@ -780,7 +780,7 @@ export function InboxV2() {
         />
       )}
     </span>
-  ) : !displayed && !confirmation && unreadVisibleIDs.length > 0 ? (
+  ) : !displayed && !confirmation && panelLevel === "list" && unreadVisibleIDs.length > 0 ? (
     <Button size="sm" variant="outline" className="gap-1.5" onClick={() => void markVisibleRead()}>
       <Check className="h-3.5 w-3.5" /> Mark {unreadVisibleIDs.length} read
     </Button>

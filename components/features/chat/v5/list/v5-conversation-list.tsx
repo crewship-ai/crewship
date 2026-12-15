@@ -178,11 +178,11 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     let path: BreadcrumbItem[]
     if (openRoom) {
       const place: V5ListSpace = openRoom.is_direct ? "people" : "channels"
-      path = [{ label: PLACE[place], onClick: toPlace(place) }, { label: conversationTitle(openRoom) }]
+      path = [{ label: PLACE[place], onClick: toPlace(place) }]
     } else if (openAgent) {
+      // The thread's own header names the session (with its privacy and
+      // link), so the path stops at the agent (rule 1: each fact once).
       path = [{ label: "Agents", onClick: toAgents }, { label: openAgent.name, onClick: toAgent(openAgent.id) }]
-      if (openRow) path.push({ label: openRow.thread.title?.trim() || "Untitled session" })
-      else if (draftConversation) path.push({ label: "New session" })
     } else if (atRoot) {
       path = []
     } else if (space === "agents" && focused) {
@@ -330,7 +330,9 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     body = <>
       {props.loadError && <p role="alert" className="px-3 py-2 text-xs">Agents could not be loaded. <button type="button" className="underline" onClick={props.onRetryRoster}>Retry</button></p>}
       {pinned.length > 0 && <SidebarSection label="Favorites" count={pinned.length}>{pinned.map(agentRow)}</SidebarSection>}
-      <SidebarSection label="Agents" count={rest.length}>
+      {/* The level header already says "Agents 9" (rule 1): the list needs a
+          heading only to set itself apart from Favorites. */}
+      <SidebarSection label={pinned.length > 0 ? "All agents" : ""} count={pinned.length > 0 ? rest.length : undefined} headerClassName={pinned.length > 0 ? undefined : "hidden"}>
         {rest.map(agentRow)}
         {!!agents && !props.loadError && matching.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No matching agents.</p>}
       </SidebarSection>
@@ -388,7 +390,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const levelHeader = atRoot
     ? <PanelLevelHeader icon={MessageSquare} title="Chat" />
     : space === "agents" && focused
-      ? <PanelLevelHeader parent="Agents" onBack={backToAgents} leading={<Avatar agent={focused} size="sm" status={agentStatus(focused.status, focusedThreads, threadStates)} />} title={focused.name} count={Object.hasOwn(threadsByAgent, focused.id) ? props.totalsByAgent?.[focused.id] ?? focusedThreads.length : undefined} />
+      ? <PanelLevelHeader parent="Agents" onBack={backToAgents} leading={<Avatar agent={focused} size="sm" status={agentStatus(focused.status, focusedThreads, threadStates)} />} title={focused.name} />
       : <PanelLevelHeader parent="Chat" onBack={() => { setAtRoot(true); setQuery("") }} icon={PLACE_ICON[space]} title={PLACE_LABEL[space]} count={placeCount || undefined} />
 
   const filterCount = Number(crewFilter !== null) + Number(unreadOnly) + Number(liveOnly) + Number(scope !== "direct")
