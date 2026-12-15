@@ -40,6 +40,7 @@ export function QuietRow({
   reason,
   who,
   time,
+  aside,
   open = false,
   onToggle,
   children,
@@ -52,6 +53,8 @@ export function QuietRow({
   reason?: React.ReactNode
   who?: React.ReactNode
   time?: React.ReactNode
+  /** A small mark before `who` (a strip of last runs); hidden on a phone. */
+  aside?: React.ReactNode
   open?: boolean
   onToggle?: () => void
   /** The detail under the row: summary, facts and the main action. */
@@ -78,6 +81,7 @@ export function QuietRow({
         <span className="min-w-0 shrink truncate font-medium text-foreground">{title}</span>
         {reason != null && <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">{reason}</span>}
         {reason == null && <span className="flex-1" />}
+        {aside != null && <span className="hidden shrink-0 md:inline-flex">{aside}</span>}
         {who != null && <span className="hidden shrink-0 truncate text-label text-muted-foreground sm:inline max-w-[12rem]">{who}</span>}
         {time != null && <span className="shrink-0 whitespace-nowrap text-label tabular-nums text-muted-foreground-soft">{time}</span>}
       </button>

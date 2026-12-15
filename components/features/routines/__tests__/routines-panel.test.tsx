@@ -1,9 +1,9 @@
-// The Routines secondary panel (Harbor 2): Views first, then the routines
-// grouped by their crew, one status pill per row, a pencil for changes that
-// are not live, and Filter facets that agree with the groups.
+// The Routines secondary panel (Harbor 4, v81–82c): views of the one list,
+// Records › All runs, folders (or crews) that filter the list, facets; a
+// routine's level is its tabs, a run's level is the routine's runs by day.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
-import { render, screen, fireEvent, within, cleanup, waitFor } from "@testing-library/react"
+import { render, screen, fireEvent, within, cleanup } from "@testing-library/react"
 
 import { RoutinesExplorer, routineRowState } from "../routines-explorer"
 import type { Pipeline } from "@/hooks/use-pipelines"
@@ -54,29 +54,11 @@ const crews = new Map([
 ])
 const filters: RoutineFilterState = { status: "all", invocations: "all", authorAgentId: null, showEphemeral: false }
 
-function baseProps(): React.ComponentProps<typeof RoutinesExplorer> {
-  return {
-    routines,
-    search: "",
-    onSearchChange: vi.fn(),
-    selectedSlug: null,
-    onSelectRoutine: vi.fn(),
-    filters,
-    onChange: vi.fn(),
-    view: "overview",
-    onViewChange: vi.fn(),
-    counts: { needs: 4, live: 1, drafts: 2 },
-    crews,
-  }
-}
-
 function renderPanel(over: Partial<React.ComponentProps<typeof RoutinesExplorer>> = {}) {
   const props = {
     routines,
     search: "",
     onSearchChange: vi.fn(),
-    selectedSlug: null,
-    onSelectRoutine: vi.fn(),
     filters,
     onChange: vi.fn(),
     view: "overview" as const,
@@ -97,37 +79,6 @@ beforeEach(() => {
 afterEach(cleanup)
 
 describe("<RoutinesExplorer> Harbor 2 panel", () => {
-  it("puts the Views first, in order, with their counts", () => {
-    const props = renderPanel()
-    const views = screen.getByRole("group", { name: "Views" })
-    const rows = within(views).getAllByRole("button")
-    expect(rows.map((r) => r.textContent)).toEqual(["Overview", "Needs you4", "Running now1", "All runs", "Drafts2"])
-    expect(rows[0]).toHaveAttribute("aria-pressed", "true")
-    fireEvent.click(rows[1])
-    expect(props.onViewChange).toHaveBeenCalledWith("needs")
-  })
-
-  it("groups routines by crew and shows draft and state badges", () => {
-    renderPanel()
-    const research = screen.getByRole("group", { name: "Research" })
-    expect(within(research).getByText("Weekly report")).toBeInTheDocument()
-    expect(within(research).getByText("News digest")).toBeInTheDocument()
-    expect(within(research).getByLabelText("Changes not live")).toBeInTheDocument()
-    expect(within(research).getByText("Failed")).toBeInTheDocument()
-    expect(within(screen.getByRole("group", { name: "Finance" })).getByText("Proposed")).toBeInTheDocument()
-    expect(within(screen.getByRole("group", { name: "Ops" })).getByText("Off")).toBeInTheDocument()
-    expect(within(screen.getByRole("group", { name: "No crew" })).getByText("Orphan")).toBeInTheDocument()
-    // One pill per row, never a dot plus a chip.
-    for (const pill of document.querySelectorAll('[data-slot="status-pill"]')) expect(pill.closest("[data-routine-row]")).toBeTruthy()
-  })
-
-  it("a live run outranks the last result", () => {
-    h.live = new Map([["news", { status: "waiting" }], ["weekly", { status: "running" }]])
-    renderPanel()
-    expect(within(screen.getByRole("group", { name: "Research" })).getByText("Waiting")).toBeInTheDocument()
-    expect(within(screen.getByRole("group", { name: "Research" })).getByText("Running")).toBeInTheDocument()
-  })
-
   it("filter facets count Status, Last run and Crew", () => {
     const props = renderPanel()
     fireEvent.click(screen.getByRole("button", { name: /Filter/ }))
@@ -153,12 +104,6 @@ describe("<RoutinesExplorer> Harbor 2 panel", () => {
     expect(props.onChange).toHaveBeenCalledWith({ ...filters, lifecycle: "proposed", crewId: null })
   })
 
-  it("selecting a routine reports its slug and marks the row", () => {
-    const props = renderPanel({ selectedSlug: "invoice", view: null })
-    expect(within(screen.getByRole("group", { name: "Views" })).getByRole("button", { name: "Overview" })).toHaveAttribute("aria-pressed", "false")
-    fireEvent.click(screen.getByText("News digest"))
-    expect(props.onSelectRoutine).toHaveBeenCalledWith("news")
-  })
 })
 
 describe("<RoutinesExplorer> triggers, next run and spend (RT-02)", () => {
@@ -192,46 +137,6 @@ describe("<RoutinesExplorer> triggers, next run and spend (RT-02)", () => {
     expect(props.onChange).toHaveBeenCalledWith({ ...filters, trigger: "webhook" })
   })
 
-  it("a Trigger filter keeps only the routines that start that way, and shows as a chip", () => {
-    const props = renderPanel({ index, filters: { ...filters, trigger: "schedule" } })
-    expect(screen.getByText("Weekly report")).toBeInTheDocument()
-    expect(screen.getByText("News digest")).toBeInTheDocument()
-    expect(screen.queryByText("Invoice intake")).not.toBeInTheDocument()
-    expect(screen.queryByText("Orphan")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Remove filter Schedule" }))
-    expect(props.onChange).toHaveBeenCalledWith({ ...filters, trigger: null })
-  })
-
-  it("View offers Group by Trigger and Sort by Next run and Spend", async () => {
-    renderPanel({ index })
-    fireEvent.pointerDown(screen.getByRole("button", { name: "View: group and sort" }), { button: 0, ctrlKey: false })
-    expect(await screen.findByRole("menuitemradio", { name: "Trigger" })).toBeInTheDocument()
-    expect(screen.getByRole("menuitemradio", { name: "Next run" })).toBeInTheDocument()
-    expect(screen.getByRole("menuitemradio", { name: "Spend" })).toBeInTheDocument()
-    expect(screen.getByRole("menuitemradio", { name: "Last run" })).toBeInTheDocument()
-    expect(screen.getByRole("menuitemradio", { name: "Name" })).toBeInTheDocument()
-  })
-
-  it("Group by Trigger puts each routine under how it starts", async () => {
-    h.prefs = { "routines.panel.group": "trigger" }
-    renderPanel({ index })
-    expect(within(await screen.findByRole("group", { name: "Schedule" })).getAllByText(/Weekly report|News digest/)).toHaveLength(2)
-    expect(within(screen.getByRole("group", { name: "Webhook" })).getByText("Invoice intake")).toBeInTheDocument()
-    const manual = screen.getByRole("group", { name: "Only when someone presses Run" })
-    expect(within(manual).getByText("Cert check")).toBeInTheDocument()
-    expect(within(manual).getByText("Orphan")).toBeInTheDocument()
-  })
-
-  it("Sort by Next run puts the soonest start first; Spend puts the most spent first", async () => {
-    h.prefs = { "routines.panel.group": "none", "routines.panel.sort": "next" }
-    const { unmount } = render(<RoutinesExplorer {...baseProps()} index={index} />)
-    const order = () => Array.from(document.querySelectorAll("[data-routine-row]")).map((el) => el.textContent?.replace(/(Failed|Proposed|Off)$/, ""))
-    await waitFor(() => expect(order().slice(0, 2)).toEqual(["News digest", "Weekly report"]))
-    unmount()
-    h.prefs = { "routines.panel.group": "none", "routines.panel.sort": "spend" }
-    render(<RoutinesExplorer {...baseProps()} index={index} />)
-    await waitFor(() => expect(order().slice(0, 2)).toEqual(["Weekly report", "Invoice intake"]))
-  })
 })
 
 describe("<RoutinesExplorer> facets inside the panel (RT-01, kit COM-01)", () => {
@@ -260,52 +165,43 @@ describe("<RoutinesExplorer> facets inside the panel (RT-01, kit COM-01)", () =>
   })
 })
 
-describe("<RoutinesExplorer> select several (RT-03, PNL-03)", () => {
-  const bulk = () => ({ canTurnOff: true, onTurnOff: vi.fn(async () => {}), onRunNow: vi.fn(async () => {}) })
-
-  it("Select several turns rows into checkboxes and shows the bulk bar at the bottom", () => {
-    const b = bulk()
-    const props = renderPanel({ bulk: b })
-    fireEvent.click(screen.getByRole("button", { name: "Select several" }))
-    const bar = screen.getByRole("toolbar", { name: "Selected routines" })
-    expect(within(bar).getByText("Pick routines")).toBeInTheDocument()
-    expect(within(bar).getByRole("button", { name: "Turn off" })).toBeDisabled()
-    expect(within(bar).getByRole("button", { name: "Run now" })).toBeDisabled()
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Weekly report" }))
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select News digest" }))
-    // Picking a row selects it; it does not open the routine.
-    expect(props.onSelectRoutine).not.toHaveBeenCalled()
-    expect(within(bar).getByText("2 selected")).toBeInTheDocument()
-    fireEvent.click(within(bar).getByRole("button", { name: "Run now" }))
-    expect(b.onRunNow).toHaveBeenCalledWith(["weekly", "news"])
+describe("<RoutinesExplorer> Harbor 4 views and places", () => {
+  it("lists All routines / Needs you / Running now / Drafts with counts, then Records › All runs, with neutral icons and no routine rows", () => {
+    const props = renderPanel({ counts: { needs: 4, live: 1, drafts: 2, runs: 37 } })
+    const views = within(screen.getByRole("group", { name: "Views" }))
+    expect(views.getAllByRole("button").map((b) => b.textContent)).toEqual(["All routines5", "Needs you4", "Running now1", "Drafts2"])
+    expect(views.getByRole("button", { name: /All routines/ })).toHaveAttribute("aria-current", "page")
+    fireEvent.click(screen.getByRole("button", { name: /All runs/ }))
+    expect(props.onViewChange).toHaveBeenCalledWith("runs")
+    // The panel never repeats the list on the right (rule 3): no routine rows.
+    expect(screen.queryByText("Weekly report")).not.toBeInTheDocument()
+    // Rule 5: no coloured icon in the panel.
+    for (const svg of document.querySelectorAll("svg")) expect(svg.getAttribute("class") ?? "").not.toMatch(/text-(success|warn|destructive|primary|purple|info)/)
   })
 
-  it("Turn off asks first and then turns off the selected routines", async () => {
-    const b = bulk()
-    renderPanel({ bulk: b })
-    fireEvent.click(screen.getByRole("button", { name: "Select several" }))
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Weekly report" }))
-    fireEvent.click(within(screen.getByRole("toolbar", { name: "Selected routines" })).getByRole("button", { name: "Turn off" }))
-    const dialog = await screen.findByRole("alertdialog")
-    expect(within(dialog).getByText("Turn off 1 routine?")).toBeInTheDocument()
-    expect(b.onTurnOff).not.toHaveBeenCalled()
-    fireEvent.click(within(dialog).getByRole("button", { name: "Turn off" }))
-    await waitFor(() => expect(b.onTurnOff).toHaveBeenCalledWith(["weekly"]))
+  it("without folders the crews filter the list; picking one reports the place and marks it", () => {
+    const props = renderPanel({ onPlace: vi.fn() })
+    const crewsGroup = within(screen.getByRole("group", { name: "Crews" }))
+    expect(crewsGroup.getAllByRole("button").map((b) => b.textContent)).toEqual(["Finance1", "Ops1", "Research2"])
+    fireEvent.click(crewsGroup.getByRole("button", { name: /Research/ }))
+    expect(props.onPlace).toHaveBeenCalledWith({ kind: "crew", id: "crew_res" })
+    cleanup()
+    renderPanel({ place: { kind: "crew", id: "crew_res" } })
+    expect(within(screen.getByRole("group", { name: "Crews" })).getByRole("button", { name: /Research/ })).toHaveAttribute("aria-current", "page")
+    expect(within(screen.getByRole("group", { name: "Views" })).getByRole("button", { name: /All routines/ })).not.toHaveAttribute("aria-current")
   })
 
-  it("Turn off is not offered without Owner or Admin; Done leaves selection", () => {
-    renderPanel({ bulk: { ...bulk(), canTurnOff: false } })
-    fireEvent.click(screen.getByRole("button", { name: "Select several" }))
-    const bar = screen.getByRole("toolbar", { name: "Selected routines" })
-    expect(within(bar).queryByRole("button", { name: "Turn off" })).not.toBeInTheDocument()
-    fireEvent.click(within(bar).getByRole("button", { name: "Done selecting" }))
-    expect(screen.queryByRole("toolbar", { name: "Selected routines" })).not.toBeInTheDocument()
-    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
-  })
-
-  it("without bulk actions (a phone) there is no Select several", () => {
-    renderPanel()
-    expect(screen.queryByRole("button", { name: "Select several" })).not.toBeInTheDocument()
+  it("an open routine turns the panel into ‹ Routines + its tabs", () => {
+    const onTab = vi.fn()
+    const onBack = vi.fn()
+    renderPanel({ routinePage: { name: "Weekly report", tab: "overview", tabs: [{ id: "overview", label: "Overview" }, { id: "steps", label: "Steps" }, { id: "triggers", label: "Triggers" }, { id: "settings", label: "Settings" }], onTab, onBack } })
+    expect(screen.getByRole("heading", { name: "Weekly report" })).toBeInTheDocument()
+    const tabs = within(screen.getByRole("group", { name: "Routine" }))
+    expect(tabs.getByRole("button", { name: "Overview" })).toHaveAttribute("aria-current", "page")
+    fireEvent.click(tabs.getByRole("button", { name: "Steps" }))
+    expect(onTab).toHaveBeenCalledWith("steps")
+    fireEvent.click(screen.getByRole("button", { name: "Back to Routines" }))
+    expect(onBack).toHaveBeenCalled()
   })
 })
 
@@ -329,36 +225,23 @@ describe("<RoutinesExplorer> runs of the open routine (RT-07, v67 rtPanel)", () 
     routineName: "Weekly report",
     runs: [rec("run_20", { status: "waiting" }), rec("run_19"), rec("run_16", { status: "failed", started_at: longAgo.toISOString(), triggered_via: "manual" })],
     current: "run_20",
-    onPeek: vi.fn(),
+    onOpen: vi.fn(),
     onBack: vi.fn(),
     ...over,
   })
 
-  it("lists the routine's runs by status and day; a row opens the peek", () => {
+  it("v82: ‹ <routine> + Runs, the runs by day; a row opens that run, no status list", () => {
     const r = runsOf()
-    renderPanel({ runsOf: r as never, view: null, selectedSlug: "weekly" })
-    expect(screen.getByRole("button", { name: "All routines" })).toBeInTheDocument()
-    expect(screen.getByText("Weekly report")).toBeInTheDocument()
-    const status = screen.getByRole("group", { name: "Run status" })
-    expect(within(status).getByRole("button", { name: /^All\s*3/ })).toBeInTheDocument()
-    expect(within(status).getByRole("button", { name: /Waiting for a person\s*1/ })).toBeInTheDocument()
-    expect(within(status).getByRole("button", { name: /Could not finish\s*1/ })).toBeInTheDocument()
-    expect(screen.getByRole("group", { name: "Today" })).toBeInTheDocument()
-    expect(screen.getByRole("group", { name: "Earlier" })).toBeInTheDocument()
-    // The routines list is not shown while the runs are.
-    expect(screen.queryByText("Invoice intake")).not.toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: /run_16/ }))
-    expect(r.onPeek).toHaveBeenCalledWith("run_16")
-  })
-
-  it("a status narrows the runs; All routines goes back to the list", () => {
-    const r = runsOf()
-    renderPanel({ runsOf: r as never, view: null, selectedSlug: "weekly" })
-    fireEvent.click(within(screen.getByRole("group", { name: "Run status" })).getByRole("button", { name: /Could not finish/ }))
-    expect(screen.queryByRole("button", { name: /run_19/ })).not.toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /run_16/ })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "All routines" }))
+    renderPanel({ runsOf: r })
+    expect(screen.getByRole("heading", { name: "Runs" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Back to Weekly report" }))
     expect(r.onBack).toHaveBeenCalled()
+    expect(within(screen.getByRole("group", { name: "Today" })).getAllByRole("button")).toHaveLength(2)
+    expect(within(screen.getByRole("group", { name: "Earlier" })).getAllByRole("button")).toHaveLength(1)
+    expect(screen.getByRole("button", { name: /run_20/ })).toHaveAttribute("aria-current", "page")
+    fireEvent.click(screen.getByRole("button", { name: /run_19/ }))
+    expect(r.onOpen).toHaveBeenCalledWith("run_19")
+    expect(screen.queryByRole("group", { name: "Run status" })).not.toBeInTheDocument()
   })
 })
 
@@ -382,22 +265,6 @@ describe("<RoutinesExplorer> folders (ODCH-RT-01)", () => {
     { id: "f_intel", name: "Market intel" },
     { id: "f_empty", name: "Archive" },
   ]
-  const bulk = () => ({ canTurnOff: true, onTurnOff: vi.fn(async () => {}), onRunNow: vi.fn(async () => {}) })
-
-  it("groups by folder first once a folder exists, with the unfiled last and an empty folder kept", () => {
-    renderPanel({ routines: folderRoutines, folders: { list } })
-    const names = screen.getAllByRole("group").map((g) => g.getAttribute("aria-label"))
-    expect(names.slice(1)).toEqual(["Archive", "Market intel", "No folder"])
-    expect(within(screen.getByRole("group", { name: "Market intel" })).getByText("Weekly report")).toBeInTheDocument()
-    expect(within(screen.getByRole("group", { name: "No folder" })).getByText("Invoice intake")).toBeInTheDocument()
-  })
-
-  it("falls back to the crews while there is no folder", () => {
-    renderPanel({ routines: folderRoutines, folders: { list: [] } })
-    expect(screen.getByRole("group", { name: "Research" })).toBeInTheDocument()
-    expect(screen.queryByRole("group", { name: "No folder" })).toBeNull()
-  })
-
   it("New folder opens a dialog and shows the server's refusal without losing the name", async () => {
     const onCreate = vi.fn(async () => 'a folder named "Ops" already exists')
     renderPanel({ routines: folderRoutines, folders: { list, onCreate } })
@@ -415,36 +282,5 @@ describe("<RoutinesExplorer> folders (ODCH-RT-01)", () => {
     expect(screen.queryByRole("button", { name: "New folder" })).toBeNull()
   })
 
-  it("Move files the selected routines in a folder or out of any", async () => {
-    const onMove = vi.fn(async () => null)
-    renderPanel({ routines: folderRoutines, folders: { list, onMove }, bulk: bulk() })
-    fireEvent.click(screen.getByRole("button", { name: "Select several" }))
-    fireEvent.click(screen.getByRole("checkbox", { name: "Select Invoice intake" }))
-    const move = screen.getByRole("button", { name: "Move" })
-    fireEvent.pointerDown(move, { button: 0, ctrlKey: false })
-    fireEvent.click(await screen.findByRole("menuitem", { name: "Market intel" }))
-    await waitFor(() => expect(onMove).toHaveBeenCalledWith(["invoice"], "f_intel"))
-  })
-
-  it("the selection bar wraps instead of pushing Done selecting out of the 272 px panel (nightly RT-03)", () => {
-    renderPanel({ routines: folderRoutines, folders: { list, onMove: vi.fn(async () => null) }, bulk: bulk() })
-    fireEvent.click(screen.getByRole("button", { name: "Select several" }))
-    const bar = screen.getByRole("toolbar", { name: "Selected routines" })
-    expect(bar.className).toContain("flex-wrap")
-    expect(within(bar).getByRole("button", { name: "Done selecting" })).toBeInTheDocument()
-  })
-
-  it("does not offer Move before the person may create", () => {
-    renderPanel({ routines: folderRoutines, folders: { list }, bulk: bulk() })
-    fireEvent.click(screen.getByRole("button", { name: "Select several" }))
-    expect(screen.queryByRole("button", { name: "Move" })).toBeNull()
-  })
 })
 
-describe("<RoutinesExplorer> search over steps (ODCH-RT-03)", () => {
-  it("lists a routine the server found by its step text", () => {
-    renderPanel({ search: "pricing", stepMatches: new Set(["cert"]) })
-    expect(screen.getByText("Cert check")).toBeInTheDocument()
-    expect(screen.queryByText("Weekly report")).toBeNull()
-  })
-})

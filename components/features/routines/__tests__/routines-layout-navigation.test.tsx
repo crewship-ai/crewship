@@ -26,16 +26,22 @@ vi.mock("@/hooks/use-pipeline-run-records", () => ({ usePipelineRunRecords: () =
 vi.mock("motion/react", () => ({ AnimatePresence: ({ children }: { children: ReactNode }) => <>{children}</>, motion: { div: ({ children, className }: { children: ReactNode; className?: string }) => <div className={className}>{children}</div> } }))
 vi.mock("../routines-explorer", async (importOriginal) => ({
   ...(await importOriginal<typeof import("../routines-explorer")>()),
-  RoutinesExplorer: (p: { routines: { slug: string; name: string }[]; search: string; view: string | null; onViewChange: (v: string) => void; onSearchChange: (s: string) => void; onSelectRoutine: (s: string) => void; filters: RoutineFilterState; onChange: (f: RoutineFilterState) => void }) => <nav aria-label="Routine explorer" data-view={p.view ?? "none"}>
+  RoutinesExplorer: (p: { routines: { slug: string; name: string }[]; search: string; view: string | null; onViewChange: (v: string) => void; onSearchChange: (s: string) => void; filters: RoutineFilterState; onChange: (f: RoutineFilterState) => void }) => <nav aria-label="Routine explorer" data-view={p.view ?? "none"}>
     <div data-routines-search><input aria-label="Routine search" value={p.search} onChange={e => p.onSearchChange(e.target.value)} /></div>
-    {p.routines.map(r => <button key={r.slug} onClick={() => p.onSelectRoutine(r.slug)}>Select {r.name}</button>)}
     <button onClick={() => p.onViewChange("drafts")}>View drafts</button>
     <button onClick={() => p.onChange({ ...p.filters, showTestRoutines: true })}>Show test routines</button>
   </nav>,
 }))
 vi.mock("@/hooks/use-pipeline-runs", () => ({ usePipelineRuns: () => ({ runs: [], loading: false, error: null }) }))
 vi.mock("@/hooks/use-routine-budget", () => ({ useBudgetSummary: () => ({ summary: null, loading: false, error: null, refresh: vi.fn() }) }))
-vi.mock("../routines-workspace", () => ({ RoutinesWorkspace: ({ search }: { search: string }) => <div>Overview search: {search}</div> }))
+vi.mock("../routines-workspace", () => ({ withActiveRuns: <T,>(a: T[]) => a }))
+// Harbor 4: the routines are rows of the quiet list on the right; a row's Open routine opens it.
+vi.mock("../routines-quiet-list", () => ({
+  RoutinesQuietList: (p: { routines: { slug: string; name: string }[]; filter: string; onOpenRoutine: (s: string) => void }) => <div data-filter={p.filter}>{p.routines.map(r => <button key={r.slug} onClick={() => p.onOpenRoutine(r.slug)}>Select {r.name}</button>)}</div>,
+  RoutineRunsQuietList: () => <div>View pane runs</div>,
+  RoutineDraftsQuietList: () => <div>View pane drafts</div>,
+}))
+vi.mock("@/hooks/use-workspace-waitpoints", () => ({ useWorkspaceWaitpoints: () => ({ waitpoints: [], decide: vi.fn(), refresh: vi.fn() }) }))
 vi.mock("../routines-views", () => ({ needsYou: () => [], RoutinesViewPane: ({ view }: { view: string }) => <div>View pane {view}</div> }))
 vi.mock("../routines-detail-panel", () => ({ RoutinesDetailPanel: (p: { slug: string; onClose: () => void; onChanged: () => void; onRunStarted: (s: string) => void }) => <section aria-label={`Detail ${p.slug}`}><button onClick={p.onClose}>Close detail</button><button onClick={p.onChanged}>Refresh detail</button><button onClick={() => p.onRunStarted("run-1")}>Start historical run</button></section> }))
 vi.mock("../routine-run-detail", () => ({ RoutineRunDetail: ({ runId }: { runId: string }) => <div>Run {runId}</div> }))
@@ -63,10 +69,9 @@ afterEach(cleanup)
 
 it("keeps navigation in the URL, clears stale run/edit selection and preserves explorer search", () => {
   render(<RoutinesLayout workspaceId="workspace" />)
-  // The breadcrumb carries no counts any more; the overview opens with its own page head.
+  // The breadcrumb carries no counts; Harbor 4: the path is the only heading (Routines › All routines).
   expect(screen.queryByText("1 routine · 1 run")).not.toBeInTheDocument()
-  // The sub-bar hands the h1 to the overview (RoutinesOverviewBoard) when it has routines.
-  expect(screen.queryByRole("heading", { level: 1 })).not.toBeInTheDocument()
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("All routines")
   expect(screen.queryByRole("button", { name: "Select Fixture" })).not.toBeInTheDocument()
   fireEvent.change(screen.getByRole("textbox", { name: "Routine search" }), { target: { value: "night" } })
   fireEvent.click(screen.getByRole("button", { name: "Select Nightly report" }))
@@ -79,14 +84,16 @@ it("keeps navigation in the URL, clears stale run/edit selection and preserves e
   expect(h.refresh).toHaveBeenCalledTimes(1)
   fireEvent.click(screen.getByRole("button", { name: "Start historical run" }))
   expect(screen.getByText("Run run-1")).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "Select Nightly report" }))
-  expect(new URLSearchParams(window.location.search).has("run")).toBe(false)
+  // Path: Routines › Nightly report › Run #run-1; the routine's crumb goes back to it.
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Run #run-1")
+  // Back to the routine (the panel's ‹ and the crumb do this), then leave it.
+  act(() => {
+    window.history.replaceState(null, "", "/routines?slug=nightly")
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  })
   fireEvent.click(screen.getByRole("button", { name: "Close detail" }))
   expect(window.location.search).toBe("")
   expect(screen.getByRole("textbox", { name: "Routine search" })).toHaveValue("night")
-  fireEvent.click(screen.getByRole("button", { name: "Select Nightly report" }))
-  fireEvent.click(screen.getByRole("button", { name: "Select Nightly report" }))
-  expect(screen.queryByRole("region", { name: "Detail nightly" })).not.toBeInTheDocument()
 })
 
 it("keeps the list view in ?view= and switches views with 1–5", () => {
@@ -99,9 +106,11 @@ it("keeps the list view in ?view= and switches views with 1–5", () => {
   expect(window.location.search).toBe("?view=needs")
   fireEvent.keyDown(window, { key: "1" })
   expect(window.location.search).toBe("")
-  expect(screen.getByText(/Overview search/)).toBeInTheDocument()
-  // Opening a routine leaves the list view; the panel marks no view.
-  fireEvent.keyDown(window, { key: "4" })
+  expect(document.querySelector("[data-filter=overview]")).not.toBeNull()
+  // Running now is a filter of the same list; opening a routine leaves the list view.
+  fireEvent.keyDown(window, { key: "3" })
+  expect(window.location.search).toBe("?view=live")
+  expect(document.querySelector("[data-filter=live]")).not.toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Select Nightly report" }))
   expect(window.location.search).toBe("?slug=nightly")
   expect(screen.getByRole("navigation", { name: "Routine explorer" })).toHaveAttribute("data-view", "none")
@@ -171,8 +180,8 @@ it("normalizes a linked draft and puts the phone explorer in the panel sheet", (
   fireEvent.click(screen.getByRole("button", { name: /All routines|Ops/ }))
   const sheet = screen.getByRole("dialog", { name: "Routine list" })
   expect(sheet).toContainElement(screen.getByRole("navigation", { name: "Routine explorer" }))
-  // Picking a routine means "show me that": the sheet closes.
-  fireEvent.click(screen.getByRole("button", { name: "Select Nightly report" }))
+  // Picking a view means "show me that": the sheet closes.
+  fireEvent.click(screen.getByRole("button", { name: "View drafts" }))
   expect(useAppStore.getState().secondaryPanelOpen).toBe(false)
 })
 

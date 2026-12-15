@@ -10,8 +10,8 @@ import { useAppStore } from "@/lib/store"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { canKillRoutine, roleAtLeast } from "@/lib/routine-governance"
-import { bulkRunNow, bulkSummary, bulkTurnOff } from "@/lib/routine-bulk"
+import { roleAtLeast } from "@/lib/routine-governance"
+import { bulkRunNow } from "@/lib/routine-bulk"
 import { toast } from "@/lib/toast"
 import { useRoutinePurposes } from "@/hooks/use-routine-purposes"
 import { usePipelines } from "@/hooks/use-pipelines"
@@ -19,15 +19,15 @@ import { useUrlSelection } from "@/hooks/use-issue-detail"
 import { useActiveRoutineRuns, isAwaitingApproval } from "@/hooks/use-active-routine-runs"
 import { SecondaryPanel, useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
 import { listRoutineDrafts, type RoutineDraftListEntry } from "@/lib/routine-drafts"
-import { RoutinesExplorer, ROUTINE_VIEWS, type PanelCrew, type RoutinesView } from "./routines-explorer"
-import { isRoutineTestFixture, type RoutineFilterState as RoutineFilters } from "@/lib/routine-filters"
+import { RoutinesExplorer, ROUTINE_VIEWS, type PanelCrew, type RoutinePlace, type RoutinesView } from "./routines-explorer"
+import { isRoutineTestFixture, matchesRoutineFilters, routineFilterInput, type RoutineFilterState as RoutineFilters } from "@/lib/routine-filters"
 import { RoutineRunDetail } from "./routine-run-detail"
-import { RoutinesWorkspace } from "./routines-workspace"
+import { withActiveRuns } from "./routines-workspace"
+import { RoutineDraftsQuietList, RoutineRunsQuietList, RoutinesQuietList } from "./routines-quiet-list"
 import { RoutinesDetailPanel } from "./routines-detail-panel"
 import { RoutineNewWizard } from "./routine-new-wizard"
-import { RoutinesViewPane, needsYou } from "./routines-views"
+import { needsYou } from "./routines-views"
 import { RoutinesIntro } from "./routines-intro"
-import { RoutineRunPeek } from "./routine-run-peek"
 import { usePipelineRunRecords } from "@/hooks/use-pipeline-run-records"
 import { ImportRoutineDialog } from "./routine-import-dialog"
 import { useUserPreference } from "@/hooks/use-user-preference"
@@ -37,6 +37,9 @@ import { outcomeKpis, type DashboardRun } from "./routines-dashboard"
 import { useRoutinePanelIndex } from "@/hooks/use-routine-panel-index"
 import { useRoutineStepSearch } from "@/hooks/use-routine-step-search"
 import { useRoutineFolders } from "@/hooks/use-routine-folders"
+import { useWorkspaceWaitpoints } from "@/hooks/use-workspace-waitpoints"
+import { DETAIL_DEPTH_PREF, TAB_LABEL, parseTab, visibleTabs, type DetailDepth } from "@/lib/routine-page"
+import type { BreadcrumbItem } from "@/lib/store"
 
 // Keep the shared panel mounted across the views, a routine and a run. The
 // URL identifies the view (?view=needs|live|runs|drafts), the routine
@@ -122,30 +125,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
   )
   const panelIndex = useRoutinePanelIndex(workspaceId, pipelines)
   const stepMatches = useRoutineStepSearch(workspaceId, search)
-  // Select several in the panel (PNL-03): Turn off (Owner/Admin, one
-  // disable per routine) and Run now (routines that need no answer).
   const nameOf = (slug: string) => pipelines.find((p) => p.slug === slug)?.name || slug
-  const bulk = {
-    canTurnOff: canKillRoutine(role),
-    onTurnOff: async (slugs: string[]) => {
-      const result = await bulkTurnOff(workspaceId, slugs, apiFetch)
-      if (result.failed.length)
-        toast.error(`Turned off ${result.done.length} of ${slugs.length}`, {
-          description: result.failed.map((f) => `${nameOf(f.slug)}: ${f.reason}`).join(" · "),
-        })
-      else toast.success(`Turned off ${result.done.length} ${result.done.length === 1 ? "routine" : "routines"}`)
-      changed()
-    },
-    onRunNow: async (slugs: string[]) => {
-      const result = await bulkRunNow(workspaceId, slugs, apiFetch)
-      const details = [
-        ...result.skipped.map((s) => `${nameOf(s.slug)}: ${s.reason}`),
-        ...result.failed.map((f) => `${nameOf(f.slug)}: ${f.reason}`),
-      ].join(" · ")
-      ;(result.failed.length || result.skipped.length ? toast.warning : toast.success)(bulkSummary(result), details ? { description: details } : undefined)
-      changed()
-    },
-  }
   // The selected routine lives in the URL: /routines?slug=<slug> (every
   // routine link in the app points here; ?routine= is read as an alias).
   const [selectedRun, setSelectedRun] = useUrlSelection("run")
@@ -173,15 +153,18 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     setSelectedRun(null, { replace: true })
     setSelectedSlug(null)
   }
-  // While a run is open the panel lists its routine's runs (v67 rtPanel);
-  // "All routines" there goes back to the routine list. A row opens the peek.
+  // While a run is open the panel lists its routine's runs (v82): "‹ <routine>"
+  // goes back to the routine, a row opens that run.
   const { records: runRecords } = usePipelineRunRecords(selectedRun && selectedSlug ? workspaceId : null, selectedRun ? selectedSlug : null)
-  const [routinesInPanel, setRoutinesInPanel] = useState(false)
-  const [peekRun, setPeekRun] = useState<string | null>(null)
-  useEffect(() => {
-    setRoutinesInPanel(false)
-    setPeekRun(null)
-  }, [selectedRun])
+  // The folder (or crew) the list is narrowed to: ?folder= / ?crew=.
+  const [folderParam, setFolderParam] = useUrlSelection("folder")
+  const [crewParam, setCrewParam] = useUrlSelection("crew")
+  const place = useMemo<RoutinePlace | null>(
+    () => (folderParam ? { kind: "folder", id: folderParam } : crewParam ? { kind: "crew", id: crewParam } : null),
+    [folderParam, crewParam],
+  )
+  const [tabParam] = useUrlSelection("tab")
+  const [depthPref] = useUserPreference<DetailDepth>(DETAIL_DEPTH_PREF, "simple")
   const [importDialogOpen, setImportDialogOpen] = useState(false)
   const [createDialogOpen, setCreateDialogOpen] = useState(false)
   const [drafts, setDrafts] = useState<RoutineDraftListEntry[] | null>(null)
@@ -221,12 +204,21 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [linkedDraft, linkedDraftId, linkedWorkspace])
 
-  const showView = (view: RoutinesView) => {
+  const showView = (view: RoutinesView, nextPlace: RoutinePlace | null = null) => {
     setSelectedRun(null, { replace: true })
     setSelectedSlug(null, { replace: true })
     setTabParam(null, { replace: true })
     setVersionParam(null, { replace: true })
+    setFolderParam(nextPlace?.kind === "folder" ? nextPlace.id : null, { replace: true })
+    setCrewParam(nextPlace?.kind === "crew" ? nextPlace.id : null, { replace: true })
     setViewParam(view === "overview" ? null : view)
+    closePanelSheet()
+  }
+  const openRoutine = (slug: string, tab?: "steps") => {
+    setSelectedRun(null, { replace: true })
+    clearRoutineView()
+    setSelectedSlug(slug)
+    if (tab) setTabParam(tab, { replace: true })
     closePanelSheet()
   }
 
@@ -289,13 +281,6 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
     return () => window.removeEventListener("keydown", onKey)
   })
 
-  const handleSelect = (slug: string) => {
-    setSelectedRun(null, { replace: true })
-    clearRoutineView()
-    setSelectedSlug(selectedSlug === slug && !selectedRun ? null : slug)
-    closePanelSheet()
-  }
-
   // Looked up from the loaded list so the breadcrumb can name the routine
   // without a second fetch; the detail fetches the full definition itself.
   const selectedRoutine = selectedSlug ? pipelines.find((p) => p.slug === selectedSlug) : null
@@ -303,15 +288,57 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
   const needsCount = useMemo(() => needsYou(visiblePipelines, activeRuns).length, [visiblePipelines, activeRuns])
   const liveCount = activeRuns.filter((r) => !isAwaitingApproval(r.status)).length
 
-  const overviewHead = !selectedSlug && !selectedRun && !showIntro && listView === "overview" && visiblePipelines.length > 0
+  // The data of the one quiet list (v81): the newest runs for each row's
+  // strip and last runs, a decision to approve in the row, this month's spend.
+  const { runs: recordedRuns, loading: runsLoading } = usePipelineRuns(workspaceId, "all", 200)
+  const listRuns = useMemo(() => withActiveRuns(recordedRuns, activeRuns), [recordedRuns, activeRuns])
+  const { decide } = useWorkspaceWaitpoints(workspaceId)
+  const { summary: spendSummary } = useBudgetSummary(workspaceId)
+  const { bySlug: liveBySlug } = useActiveRoutineRuns()
+  const folderName = (id?: string) => (id ? routineFolders.folders.find((f) => f.id === id)?.name : undefined)
+  const crewNameOf = (id?: string) => (id ? crews.get(id)?.name : undefined)
+  const placeName = place ? (place.kind === "folder" ? folderName(place.id) : crewNameOf(place.id)) ?? "…" : null
+  const listed = useMemo(
+    () =>
+      visiblePipelines.filter(
+        (p) =>
+          matchesRoutineFilters(routineFilterInput(p, panelIndex.triggers.get(p.slug)), filters, liveBySlug, search, stepMatches) &&
+          (!place || (place.kind === "folder" ? p.folder_id === place.id : p.author_crew_id === place.id)),
+      ),
+    [visiblePipelines, filters, liveBySlug, search, stepMatches, panelIndex, place],
+  )
+  const runNow = async (slug: string) => {
+    const result = await bulkRunNow(workspaceId, [slug], apiFetch)
+    if (result.started.length) {
+      toast.success(`${nameOf(slug)} started`)
+      refresh()
+    } else if (result.skipped.length) {
+      toast.message(`${nameOf(slug)} needs an answer before it runs`, { description: result.skipped[0].reason })
+      openRoutine(slug)
+    } else toast.error(`Could not start ${nameOf(slug)}`, { description: result.failed[0]?.reason })
+  }
 
-  const section = selectedRun
-    ? [selectedRoutine?.name || selectedSlug || "Routine", "Run"].join(" › ")
-    : selectedSlug
-      ? [crewName, selectedRoutine?.name || selectedSlug].filter(Boolean).join(" › ")
-      : showIntro
-        ? "How routines work"
-        : ROUTINE_VIEWS.find((v) => v.id === listView)!.label
+  // The path (Harbor 4 rule 2): Routines › folder › routine › Run #id, or
+  // Routines › view. Every crumb but the last is a working link.
+  const routinePlace: RoutinePlace | null = selectedRoutine?.folder_id
+    ? { kind: "folder", id: selectedRoutine.folder_id }
+    : selectedRoutine?.author_crew_id && !routineFolders.folders.length
+      ? { kind: "crew", id: selectedRoutine.author_crew_id }
+      : null
+  const routinePlaceName = routinePlace ? (routinePlace.kind === "folder" ? folderName(routinePlace.id) : crewNameOf(routinePlace.id)) : undefined
+  const path: BreadcrumbItem[] = selectedSlug
+    ? [
+        ...(routinePlace && routinePlaceName ? [{ label: routinePlaceName, onClick: () => showView("overview", routinePlace) }] : []),
+        { label: selectedRoutine?.name || selectedSlug, onClick: selectedRun ? () => openRoutine(selectedSlug) : undefined },
+        ...(selectedRun ? [{ label: `Run #${selectedRun.slice(0, 8)}` }] : []),
+      ]
+    : showIntro
+      ? [{ label: "How routines work" }]
+      : listView === "overview"
+        ? [{ label: placeName ?? "All routines" }]
+        : [{ label: ROUTINE_VIEWS.find((v) => v.id === listView)!.label }]
+  const section = path.map((c) => c.label).join(" › ")
+  const routineTab = parseTab(tabParam)
 
   const createActions = (
     <>
@@ -362,8 +389,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
         title="Routines"
         section={section}
         ariaLabel="Routines"
-        // The overview draws its own h1 (v67 page head) when it has routines.
-        heading={!overviewHead}
+        path={path}
         actions={!selectedSlug && !selectedRun ? createActions : undefined}
       />
 
@@ -373,26 +399,42 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
             routines={visiblePipelines}
             search={search}
             onSearchChange={setSearch}
-            selectedSlug={selectedSlug}
-            onSelectRoutine={handleSelect}
             filters={filters}
             onChange={setFilters}
             view={panelView}
             onViewChange={showView}
-            counts={{ needs: needsCount, live: liveCount, drafts: drafts?.length ?? null }}
+            counts={{ needs: needsCount, live: liveCount, drafts: drafts?.length ?? null, runs: recordedRuns.length || null }}
+            place={place}
+            onPlace={(next) => showView("overview", next)}
             crews={crews}
             index={panelIndex}
-            bulk={isMobile ? undefined : bulk}
             folders={folderProps}
             stepMatches={stepMatches}
             runsOf={
-              selectedRun && selectedSlug && !routinesInPanel
+              selectedRun && selectedSlug
                 ? {
                     routineName: selectedRoutine?.name || selectedSlug,
                     runs: runRecords,
                     current: selectedRun,
-                    onPeek: setPeekRun,
-                    onBack: () => setRoutinesInPanel(true),
+                    onOpen: (id) => {
+                      setSelectedRun(id)
+                      closePanelSheet()
+                    },
+                    onBack: () => setSelectedRun(null),
+                  }
+                : undefined
+            }
+            routinePage={
+              selectedSlug && !selectedRun
+                ? {
+                    name: selectedRoutine?.name || selectedSlug,
+                    tab: routineTab,
+                    tabs: visibleTabs(depthPref === "full" ? "full" : "simple", routineTab).map((t) => ({ id: t, label: TAB_LABEL[t] })),
+                    onTab: (t) => {
+                      setTabParam(t === "overview" ? null : t)
+                      closePanelSheet()
+                    },
+                    onBack: leaveRoutine,
                   }
                 : undefined
             }
@@ -452,52 +494,51 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                 <motion.div key="intro" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="absolute inset-0 overflow-auto">
                   <IntroPane workspaceId={workspaceId} onNew={canCreate ? () => setCreateDialogOpen(true) : undefined} onOverview={() => setViewParam(null)} />
                 </motion.div>
-              ) : listView !== "overview" ? (
-                <motion.div key={`view-${listView}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="absolute inset-0 overflow-hidden">
-                  <RoutinesViewPane
-                    view={listView}
-                    workspaceId={workspaceId}
-                    routines={visiblePipelines}
-                    drafts={drafts}
-                    onSelect={handleSelect}
-                    onOpenRun={openRun}
-                  />
-                </motion.div>
               ) : (
-                <motion.div key="overview" initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="absolute inset-0 overflow-hidden">
-                  <RoutinesWorkspace
-                    search={search}
-                    filters={filters}
-                    stepMatches={stepMatches}
-                    workspaceId={workspaceId}
-                    routines={visiblePipelines}
-                    loading={loading}
-                    error={error}
-                    onSelect={handleSelect}
-                    onRetry={refresh}
-                    onOpenRun={openRun}
-                    onNew={canCreate ? () => setCreateDialogOpen(true) : undefined}
-                  />
+                <motion.div key={`view-${listView}`} initial={{ opacity: 0 }} animate={{ opacity: 1 }} exit={{ opacity: 0 }} transition={{ duration: 0.15 }} className="absolute inset-0 overflow-auto">
+                  <section aria-label={section} className="p-4 md:p-6">
+                    {listView === "runs" ? (
+                      <RoutineRunsQuietList
+                        runs={place || search || filters !== EMPTY_FILTERS ? listRuns.filter((r) => listed.some((p) => p.slug === r.pipeline_slug)) : listRuns}
+                        loading={runsLoading}
+                        label="All runs"
+                        limit={50}
+                        onOpenRun={openRun}
+                      />
+                    ) : listView === "drafts" ? (
+                      <RoutineDraftsQuietList drafts={drafts} routines={pipelines} onOpenRoutine={openRoutine} />
+                    ) : (
+                      <RoutinesQuietList
+                        routines={listed}
+                        filter={listView}
+                        runs={listRuns}
+                        active={activeRuns}
+                        index={panelIndex}
+                        crewName={crewNameOf}
+                        folderName={folderName}
+                        spend={spendSummary ? { spent: spendSummary.total_spent_usd, budget: spendSummary.total_budget_usd, month: spendSummary.month } : null}
+                        loading={loading}
+                        error={error}
+                        onRetry={refresh}
+                        onNew={canCreate ? () => setCreateDialogOpen(true) : undefined}
+                        onOpenRoutine={openRoutine}
+                        onOpenRun={openRun}
+                        onRunNow={roleAtLeast(role, "MEMBER") ? (slug) => void runNow(slug) : undefined}
+                        onApprove={async (runId) => {
+                          const ok = await decide(runId, true)
+                          if (ok) toast.success("Approved · the run continues")
+                          else toast.error("The decision was not accepted", { description: "It may have been answered already. Open the run to see." })
+                          return ok
+                        }}
+                      />
+                    )}
+                  </section>
                 </motion.div>
               )}
             </AnimatePresence>
           </div>
         </div>
       </div>
-
-      {peekRun && selectedSlug && (
-        <RoutineRunPeek
-          workspaceId={workspaceId}
-          runs={runRecords}
-          runId={peekRun}
-          onChange={setPeekRun}
-          onClose={() => setPeekRun(null)}
-          onOpen={(id) => {
-            setPeekRun(null)
-            setSelectedRun(id)
-          }}
-        />
-      )}
 
       {importDialogOpen && canCreate && (
         <ImportRoutineDialog
