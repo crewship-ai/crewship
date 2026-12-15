@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation"
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import { getIssueWorker } from "@/lib/issue-execution"
-import { getCrewIconDef, iconColorProps } from "@/lib/entities"
+import { getCrewIconDef } from "@/lib/entities"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { Button } from "@/components/ui/button"
 import {
@@ -237,9 +237,9 @@ export function IssuesPanel({
           <SidebarInlineFacet
             label="Crew"
             values={crews.map((c) => {
+              // Neutral icons (Harbor 4, rule 5): the crew's glyph, not its colour.
               const Icon = getCrewIconDef(c.icon || "users").icon
-              const color = iconColorProps(c.color)
-              return { value: c.id, label: c.name, text: c.name, count: facets_.crew.get(c.id) ?? 0, icon: <Icon className={cn("size-3.5 shrink-0", color.className)} style={color.style} /> }
+              return { value: c.id, label: c.name, text: c.name, count: facets_.crew.get(c.id) ?? 0, icon: <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> }
             })}
             selected={filters.crewId}
             onToggle={(v) => onFilters({ crewId: filters.crewId === v ? null : v })}
@@ -289,7 +289,6 @@ export function IssuesPanel({
         {projects.map((p) => {
           const s: IssuesPanelSelection = { kind: "project", id: p.id }
           const Icon = getCrewIconDef(p.icon || "folder").icon
-          const color = iconColorProps(p.color)
           // done over total, as v67's bar; a project with no issues has nothing to measure, so no bar.
           const total = p.issue_count || 0
           const done = Math.min(total, p.done_count || 0)
@@ -298,9 +297,7 @@ export function IssuesPanel({
             <div key={p.id} className="group/proj">
               <div className="flex items-center">
                 <SidebarRow selected={isOn(s)} onSelect={() => onSelect(s)} as="div" className="min-w-0 flex-1">
-                  <span className="grid size-[18px] shrink-0 place-items-center rounded-md bg-foreground/[0.05]">
-                    <Icon className={cn("size-3", color.className)} style={color.style} />
-                  </span>
+                  <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="min-w-0 flex-1 truncate">{p.name}</span>
                   <span
                     aria-label={`Health: ${p.health.replace("_", " ")}`}

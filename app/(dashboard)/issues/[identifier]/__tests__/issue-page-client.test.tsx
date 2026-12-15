@@ -97,7 +97,7 @@ describe("<IssuePageClient> — identifier resolution (static-export regression)
 
     // The issue loads and its title renders — proving the fetch used OPS-4.
     await waitFor(
-      () => expect(screen.getByText(/Fetch current weather data/)).toBeInTheDocument(),
+      () => expect(screen.getAllByText(/Fetch current weather data/)[0]).toBeInTheDocument(),
       { timeout: 3000 },
     )
 
@@ -113,7 +113,7 @@ describe("<IssuePageClient> — identifier resolution (static-export regression)
     // the session block and the brief, the aside with Work & control and the
     // properties, and the figures band under Technical details.
     render(<IssuePageClient />)
-    await waitFor(() => expect(screen.getByText(/Fetch current weather data/)).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getAllByText(/Fetch current weather data/)[0]).toBeInTheDocument(), {
       timeout: 3000,
     })
     expect(screen.getByRole("region", { name: "Session" })).toBeInTheDocument()
@@ -128,7 +128,7 @@ describe("<IssuePageClient> — identifier resolution (static-export regression)
     // The old /issues/<identifier> page could edit; a promotion that made it
     // read-only would look like a redesign and be a regression.
     render(<IssuePageClient />)
-    await waitFor(() => expect(screen.getByText(/Fetch current weather data/)).toBeInTheDocument(), {
+    await waitFor(() => expect(screen.getAllByText(/Fetch current weather data/)[0]).toBeInTheDocument(), {
       timeout: 3000,
     })
     for (const name of [
@@ -196,7 +196,7 @@ describe("<IssuePageClient> — creator attribution", () => {
   it("omits the creator line entirely on a legacy issue without created_by", async () => {
     setupFetch(ISSUE)
     render(<IssuePageClient />)
-    await waitFor(() => expect(screen.getByText(/Fetch current weather data/)).toBeInTheDocument(), { timeout: 3000 })
+    await waitFor(() => expect(screen.getAllByText(/Fetch current weather data/)[0]).toBeInTheDocument(), { timeout: 3000 })
     expect(screen.queryByTestId("issue-created-by")).not.toBeInTheDocument()
   })
 })

@@ -31,7 +31,11 @@ import { PageLoading } from "@/components/layout/page-state"
 import { IssueDetailSurface } from "@/components/features/issues/issue-detail-surface"
 import { IssueOptionsMenu } from "@/components/features/issues/issue-options-menu"
 import type { GroupBy, OrderBy } from "@/components/features/issues/issues-view-model"
-import { IssuePagePanel, useIssuePageLists } from "@/components/features/orchestration/issue-page-panel"
+import { useIssuePageLists } from "@/components/features/orchestration/issue-page-panel"
+import { IssueLevelPanel } from "@/components/features/issues/issue-level-panel"
+import type { IssueLinks } from "@/components/features/issues/issue-detail-surface"
+import { SecondaryPanel } from "@/components/layout/secondary-panel"
+import type { BreadcrumbItem } from "@/lib/store"
 import { issueNeighbours, issueSequence } from "@/components/features/orchestration/issues-page-links"
 import { PageSaveBar, PageSaveProvider, usePageSaveGuard } from "@/components/ui/page-save-bar"
 import type { Mission } from "@/lib/types/mission"
@@ -85,15 +89,41 @@ function IssuePage() {
     () => (identifier ? issueNeighbours(issueSequence(lists.issues, origin?.href, { groupBy, orderBy }), identifier) : { prev: null, next: null }),
     [lists.issues, origin?.href, groupBy, orderBy, identifier],
   )
+  // Another issue's page keeps where the reader came from, so ‹ Issues and
+  // ↑/↓ still mean that list.
+  const issueHref = useCallback(
+    (to: string) => `/issues/${encodeURIComponent(to)}${origin ? `?${buildReturnTo(origin.href, origin.label)}` : ""}`,
+    [origin],
+  )
   const step = (to: string | null) => {
     if (!to) return
-    const keep = origin ? `?${buildReturnTo(origin.href, origin.label)}` : ""
-    go(`/issues/${encodeURIComponent(to)}${keep}`)
+    go(issueHref(to))
   }
+  const listHref = origin?.href.startsWith("/issues") ? origin.href : "/issues"
 
   // The ⋯ menu acts on the issue the surface loaded, then has it reload.
   const [loaded, setLoaded] = useState<Mission | null>(null)
   const [reloadKey, setReloadKey] = useState(0)
+  // The panel level lists what the surface loaded beside the issue.
+  const [links, setLinks] = useState<IssueLinks>({ subIssues: [], relations: [] })
+  const shown = loaded && (loaded.identifier ?? loaded.id) === identifier ? loaded : null
+  const project = shown?.project_id ? lists.projects.find((p) => p.id === shown.project_id) ?? null : null
+  const parent = shown?.parent_issue_id ? lists.issues.find((i) => i.id === shown.parent_issue_id) ?? null : null
+  const siblings = useMemo(
+    () => (shown?.project_id ? lists.issues.filter((i) => i.project_id === shown.project_id && i.id !== shown.id) : []),
+    [lists.issues, shown?.project_id, shown?.id],
+  )
+  const byKey = (k: string | null) => (k ? lists.issues.find((i) => (i.identifier ?? i.id) === k) ?? null : null)
+
+  // Issues › project › ID (Harbor 4, rule 2). The area crumb is the top
+  // bar's own; each crumb here goes to its level.
+  const path: BreadcrumbItem[] = [
+    ...(project ? [{ label: project.name, onClick: () => go(`/issues?project=${encodeURIComponent(project.id)}`) }] : []),
+    ...(parent ? [{ label: parent.identifier ?? parent.title, onClick: () => go(issueHref(parent.identifier ?? parent.id)) }] : []),
+    { label: identifier ?? "…" },
+  ]
+  // Arrived from outside Issues (an agent, a routine): the way back there.
+  const outside = origin && !origin.href.startsWith("/issues") ? origin : null
 
   const copyLink = useCallback(() => {
     navigator.clipboard
@@ -109,11 +139,15 @@ function IssuePage() {
           identity — title, crew, status — is the first card below. */}
       <SubBar
         icon={CircleDot}
-        title={origin?.label ?? "Issues"}
+        title="Issues"
         section={<span className="font-mono">{identifier ?? "…"}</span>}
+        sectionText={identifier ?? undefined}
+        path={path}
         ariaLabel="Issue"
         leading={
-          <SubBarIconButton icon={ArrowLeft} onClick={back} aria-label={origin ? `Back to ${origin.label}` : "Back to issues"} />
+          outside || isMobile ? (
+            <SubBarIconButton icon={ArrowLeft} onClick={back} aria-label={outside ? `Back to ${outside.label}` : "Back to issues"} />
+          ) : undefined
         }
         actions={
           <>
@@ -140,7 +174,22 @@ function IssuePage() {
       />
 
       <div className="relative flex min-h-0 flex-1">
-        <IssuePagePanel lists={lists} workspaceId={workspaceId} navigate={go} />
+        <SecondaryPanel id="issues" label="This issue">
+          <IssueLevelPanel
+            issue={shown}
+            identifier={identifier ?? "…"}
+            project={project}
+            parent={parent}
+            subIssues={shown ? links.subIssues : []}
+            relations={shown ? links.relations : []}
+            siblings={siblings}
+            prev={byKey(neighbours.prev)}
+            next={byKey(neighbours.next)}
+            listHref={listHref}
+            navigate={go}
+            issueHref={issueHref}
+          />
+        </SecondaryPanel>
         <div className="relative min-h-0 min-w-0 flex-1">
           <div className="relative h-full overflow-y-auto pb-20">
             {wsLoading || !workspaceId || !identifier ? (
@@ -153,6 +202,8 @@ function IssuePage() {
                 viewerId={me}
                 reloadKey={reloadKey}
                 onLoaded={setLoaded}
+                onLinks={setLinks}
+                identityInPath={!isMobile}
               />
             )}
           </div>
