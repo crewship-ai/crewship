@@ -1,9 +1,11 @@
 "use client"
 
 import { useEffect, useMemo, useState } from "react"
-import { Bot, ChevronLeft, Hash, Lock, MailOpen, Plus, Radio, Search, User } from "lucide-react"
+import { Bot, Hash, Lock, MailOpen, MessageSquare, Plus, Radio, Search, User } from "lucide-react"
 
 import { AgentAvatar } from "@/components/ui/agent-avatar"
+import { PanelLevelHeader, PanelShortList } from "@/components/layout/panel-level"
+import type { BreadcrumbItem } from "@/lib/store"
 import {
   SidebarCollapseButton,
   SidebarFacet,
@@ -50,6 +52,12 @@ export interface V5ConversationListProps extends Omit<SidebarProps, "agents" | "
   collapsed?: boolean
   /** Phone: the list is its own navigation step; rows are 44 px touch targets. */
   layout?: "desktop" | "phone"
+  /**
+   * Harbor 4 (rule 2): the path of the panel's level and the open chat
+   * ("Agents › Scout › Collections plan"), every crumb a link to its level.
+   * The page draws it in the top bar after the area.
+   */
+  onPathChange?: (path: BreadcrumbItem[]) => void
 }
 
 const PULSE = "agent-active-dot motion-reduce:[animation:none]"
@@ -91,6 +99,10 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const [crewFilter, setCrewFilter] = useState<string | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [liveOnly, setLiveOnly] = useState(false)
+  // Harbor 4: the panel is a stack. The sidebar opens the remembered place's
+  // list (rule 7); "‹ Chat" goes up to the root with the places, what is
+  // working now and what needs you.
+  const [atRoot, setAtRoot] = useState(false)
   const previousScope = chat?.workspaceId && chat.userId
     ? JSON.stringify(["chat-sidebar", chat.workspaceId, chat.userId])
     : undefined
@@ -151,6 +163,38 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const sessionSearch = useSidebarSessionSearch(chat?.workspaceId, focused ? [focused] : [], focused ? query : "", scope, { titlesOnly: true })
   const q = query.trim().toLowerCase()
 
+  // The path for the top bar: what is open on the right, else the panel's level.
+  const openRow = activeThreadId ? rows.find((r) => r.thread.id === activeThreadId) ?? null : null
+  const openAgent = openRow?.agent ?? (draftConversation ? draftConversation.agent : null)
+  const openRoom = chat?.selectedId ? rooms.find((r) => r.id === chat.selectedId) ?? null : null
+  const onPathChange = props.onPathChange
+  const pathKey = JSON.stringify([atRoot, space, focused?.id ?? null, focused?.name ?? null, openAgent?.id ?? null, openAgent?.name ?? null, openRow?.thread.title ?? null, Boolean(draftConversation), openRoom?.id ?? null, openRoom ? conversationTitle(openRoom) : null, openRoom?.is_direct ?? null])
+  useEffect(() => {
+    if (!onPathChange) return
+    const toAgents = () => { setAtRoot(false); setSpace("agents"); setFocusedId(null); setQuery("") }
+    const toAgent = (id: string) => () => { setAtRoot(false); setSpace("agents"); setFocusedId(id); setQuery("") }
+    const toPlace = (place: V5ListSpace) => () => { setAtRoot(false); setSpace(place); setQuery("") }
+    const PLACE: Record<V5ListSpace, string> = { channels: "Channels", people: "People", agents: "Agents" }
+    let path: BreadcrumbItem[]
+    if (openRoom) {
+      const place: V5ListSpace = openRoom.is_direct ? "people" : "channels"
+      path = [{ label: PLACE[place], onClick: toPlace(place) }, { label: conversationTitle(openRoom) }]
+    } else if (openAgent) {
+      path = [{ label: "Agents", onClick: toAgents }, { label: openAgent.name, onClick: toAgent(openAgent.id) }]
+      if (openRow) path.push({ label: openRow.thread.title?.trim() || "Untitled session" })
+      else if (draftConversation) path.push({ label: "New session" })
+    } else if (atRoot) {
+      path = []
+    } else if (space === "agents" && focused) {
+      path = [{ label: "Agents", onClick: toAgents }, { label: focused.name, onClick: toAgent(focused.id) }]
+    } else {
+      path = [{ label: PLACE[space], onClick: toPlace(space) }]
+    }
+    onPathChange(path)
+    // pathKey carries every value the path reads.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [pathKey, onPathChange])
+
   if (collapsed && !phone) {
     return <div className={cn("flex h-full flex-col items-center gap-1 py-2", SIDEBAR_WIDTH_COLLAPSED, props.className)}>
       {props.onToggleCollapse && <SidebarCollapseButton collapsed onToggle={props.onToggleCollapse} aria-label="Show conversations" title="Show conversations" />}
@@ -164,7 +208,7 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   ]
 
   const rowTap = phone ? "min-h-9 coarse:min-h-[44px]" : "min-h-9"
-  const selectSpace = (next: V5ListSpace) => { setSpace(next); setQuery("") }
+  const selectSpace = (next: V5ListSpace) => { setSpace(next); setQuery(""); setAtRoot(false); if (next === "agents") setFocusedId(null) }
 
   function agentRow(agent: V5ListAgent) {
     const threads = threadsByAgent[agent.id] ?? []
@@ -253,23 +297,13 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     const focusedStatusText = heldState?.kind === "held" ? runHeldText(heldState.reason)
       : workingOn ? `Working on “${workingOn.title!.trim()}”` : AGENT_STATUS_TEXT[status] || focused.crew?.name || focused.role_title || "Agent"
     body = <>
-      {/* The way back is a full row, not a small link (owner, 3 Dec): 44 px, the whole width, Esc or Alt+← from anywhere in the list. */}
-      <button type="button" data-testid="all-agents" onClick={backToAgents} aria-keyshortcuts="Escape Alt+ArrowLeft" title="All agents (Esc)"
-        className="kit-tap mx-1 mb-1 flex min-h-11 w-[calc(100%-0.5rem)] items-center gap-2 rounded-md border border-border bg-card px-2.5 text-left text-control font-medium text-foreground hover:bg-accent focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring coarse:min-h-[44px]">
-        <ChevronLeft aria-hidden className="size-4 shrink-0 text-muted-foreground" />
-        <span className="min-w-0 flex-1 truncate">All agents</span>
-        <span className="shrink-0 text-micro tabular-nums text-muted-foreground" aria-hidden>{roster.length}</span>
-      </button>
-      <div className="flex items-center gap-3 px-3 py-2" data-testid="focused-agent">
-        <Avatar agent={focused} size="lg" status={status} />
-        <span className="flex min-w-0 flex-col">
-          <span className="truncate text-body font-semibold text-foreground">{focused.name}</span>
-          <span data-testid="focused-agent-status" className={cn("flex min-w-0 items-center gap-1.5 text-label", status === "error" || status === "waiting" ? "text-chip-warn-fg" : "text-muted-foreground")}>
-            {status === "running" && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-primary", PULSE)} />}
-            <span className="truncate">{focusedStatusText}</span>
-          </span>
+      {/* The level header names the agent ("‹ Scout"); this line says what it does now. */}
+      <p data-testid="focused-agent" className="flex min-w-0 items-center gap-1.5 px-3 pb-1 pt-2 text-label">
+        <span data-testid="focused-agent-status" className={cn("flex min-w-0 items-center gap-1.5", status === "error" || status === "waiting" ? "text-chip-warn-fg" : "text-muted-foreground")}>
+          {status === "running" && <span aria-hidden className={cn("size-1.5 shrink-0 rounded-full bg-primary", PULSE)} />}
+          <span className="truncate">{focusedStatusText}</span>
         </span>
-      </div>
+      </p>
       {canChat && <button type="button" onClick={() => (onNewSession ?? onStartConversation)(focused)} aria-label={`New session with ${focused.name}`}
         className={cn("kit-tap mx-3 mb-1 flex w-[calc(100%-1.5rem)] items-center justify-center gap-1.5 rounded-md border border-border text-label text-foreground hover:bg-accent", phone ? "min-h-8 coarse:min-h-[44px]" : "min-h-8")}>
         <Plus aria-hidden className="size-3.5" />New session
@@ -311,23 +345,61 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     if (from && typeof window !== "undefined") requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-agent-row="${CSS.escape(from)}"]`)?.focus())
   }
   const onListKeyDown = (e: React.KeyboardEvent) => {
-    if (space !== "agents" || !focused || e.defaultPrevented) return
+    if (atRoot || e.defaultPrevented) return
     const back = (e.key === "Escape" && !query && !e.altKey && !e.metaKey && !e.ctrlKey) || (e.key === "ArrowLeft" && e.altKey && !e.metaKey && !e.ctrlKey)
     if (!back) return
     // Esc inside an open menu or popover is theirs.
     if ((e.target as HTMLElement).closest("[role=menu],[role=dialog],[role=listbox]")) return
     e.preventDefault()
-    backToAgents()
+    if (space === "agents" && focused) backToAgents()
+    else { setAtRoot(true); setQuery("") }
   }
 
+  // Harbor 4 root level: the places, what is working now and what needs you.
+  function rootRow(agent: V5ListAgent, thread: ChatTreeThread) {
+    const sub = threadSubtitle(thread, { live: live.has(thread.id), state: threadStates?.[thread.id], now })
+    const current = thread.id === activeThreadId
+    return <button key={thread.id} type="button" aria-current={current ? "page" : undefined} onClick={() => onSelectThread(agent, thread)}
+      className={cn("kit-tap relative mx-1 flex w-[calc(100%-0.5rem)] min-w-0 items-center gap-2 rounded-md px-2 py-1.5 text-left hover:bg-foreground/[0.04]", rowTap, current && "bg-primary/10")}>
+      <Avatar agent={agent} size="sm" status="idle" />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className={cn("truncate type-nav text-foreground", sub.unread && "font-semibold")}>{thread.title || "Untitled session"}</span>
+        <span className={cn("truncate text-micro", sub.tone === "attention" ? "text-chip-warn-fg" : "text-muted-foreground")}>{agent.name}{sub.text ? ` · ${sub.text}` : ""}</span>
+      </span>
+      {sub.pulse && <span role="img" aria-label="Working" className={cn("size-2 shrink-0 rounded-full bg-primary", PULSE)} />}
+    </button>
+  }
+  const workingRows = rows.filter((r) => live.has(r.thread.id))
+  const needsRows = rows.filter((r) => { const k = threadStates[r.thread.id]?.kind; return k === "asks" || k === "approval" || k === "held" })
+  const rootBody = <>
+    <SidebarSpaces label="Chat spaces" spaces={spaces} value={null} onChange={selectSpace} />
+    {workingRows.length > 0 && <PanelShortList label="Working now" count={workingRows.length} onAll={workingRows.length > 4 ? () => { setLiveOnly(true); selectSpace("agents") } : undefined} className="pt-3">
+      {workingRows.slice(0, 4).map((r) => rootRow(r.agent as V5ListAgent, r.thread))}
+    </PanelShortList>}
+    {needsRows.length > 0 && <PanelShortList label="Needs you" count={needsRows.length} className="pt-3">
+      {needsRows.slice(0, 5).map((r) => rootRow(r.agent as V5ListAgent, r.thread))}
+    </PanelShortList>}
+    {workingRows.length === 0 && needsRows.length === 0 && props.threadsLoaded && <p data-testid="chat-root-quiet" className="px-3 py-3 text-label text-muted-foreground">Nothing is running and nothing waits for you.</p>}
+  </>
+  const PLACE_ICON = { channels: Hash, people: User, agents: Bot } as const
+  const PLACE_LABEL = { channels: "Channels", people: "People", agents: "Agents" } as const
+  const placeCount = space === "channels" ? allChannels.length : space === "people" ? allPeople.length : roster.length
+  const focusedThreads = focused ? threadsByAgent[focused.id] ?? [] : []
+  const levelHeader = atRoot
+    ? <PanelLevelHeader icon={MessageSquare} title="Chat" />
+    : space === "agents" && focused
+      ? <PanelLevelHeader parent="Agents" onBack={backToAgents} leading={<Avatar agent={focused} size="sm" status={agentStatus(focused.status, focusedThreads, threadStates)} />} title={focused.name} count={Object.hasOwn(threadsByAgent, focused.id) ? props.totalsByAgent?.[focused.id] ?? focusedThreads.length : undefined} />
+      : <PanelLevelHeader parent="Chat" onBack={() => { setAtRoot(true); setQuery("") }} icon={PLACE_ICON[space]} title={PLACE_LABEL[space]} count={placeCount || undefined} />
+
   const filterCount = Number(crewFilter !== null) + Number(unreadOnly) + Number(liveOnly) + Number(scope !== "direct")
-  const searchLabel = space === "agents" && focused ? `Search ${focused.name}’s sessions…` : space === "agents" ? "Search agents…" : "Search chats…"
+  const searchLabel = atRoot ? "Search chat titles…" : space === "agents" && focused ? `Search ${focused.name}’s sessions…` : space === "agents" ? "Search agents…" : "Search chats…"
   return <nav aria-label="Conversations" onKeyDown={onListKeyDown} className={cn("flex h-full min-h-0 flex-col", props.className)}>
+    {levelHeader}
     {searchOpen && <ChatSearchDialog open={searchOpen} onOpenChange={setSearchOpen} workspaceId={chat?.workspaceId} roster={roster} current={focused && activeThreadId ? { agentId: focused.id, sessionId: activeThreadId } : null} />}
     <SidebarToolbar>
-      <div className="min-w-0 flex-1"><SidebarSearch value={query} onValueChange={setQuery} aria-label={searchLabel.replace("…", "")} placeholder={searchLabel} onKeyDown={(e) => { if (e.key === "Escape") setQuery("") }} /></div>
+      <div className="min-w-0 flex-1"><SidebarSearch value={query} onValueChange={(next) => { setQuery(next); if (next.trim()) setAtRoot(false) }} aria-label={searchLabel.replace("…", "")} placeholder={searchLabel} onKeyDown={(e) => { if (e.key === "Escape") setQuery("") }} /></div>
       <button type="button" aria-label="Search all chats" aria-keyshortcuts={chatSearchKeyShortcuts(apple)} title={`Search all chats (${chatSearchShortcutLabel(apple)})`} onClick={() => setSearchOpen(true)} className="kit-tap flex size-8 coarse:size-[44px] shrink-0 items-center justify-center rounded-md text-muted-foreground hover:bg-accent"><Search aria-hidden className="size-3.5" /></button>
-      {space === "agents" && <SidebarFilterPopover label="Filter chats" activeCount={filterCount} onClear={() => { setCrewFilter(null); setUnreadOnly(false); setLiveOnly(false); onScopeChange("direct") }}>
+      {space === "agents" && !atRoot && <SidebarFilterPopover label="Filter chats" activeCount={filterCount} onClear={() => { setCrewFilter(null); setUnreadOnly(false); setLiveOnly(false); onScopeChange("direct") }}>
         <SidebarFacet label="Session type" resetLabel="Direct conversations" resetActive={scope === "direct"} onReset={() => onScopeChange("direct")} first>
           {CHAT_SCOPES.filter((item) => item.id !== "direct").map((item) => <SidebarFacetOption key={item.id} active={scope === item.id} onToggle={() => onScopeChange(scope === item.id ? "direct" : item.id)}><item.icon className="size-3.5" />{item.id === "all" ? "All sessions" : item.label}</SidebarFacetOption>)}
         </SidebarFacet>
@@ -341,7 +413,6 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
       </SidebarFilterPopover>}
       {props.onToggleCollapse && <SidebarCollapseButton collapsed={false} onToggle={props.onToggleCollapse} {...(props.collapseLabel ? { "aria-label": props.collapseLabel, title: props.collapseLabel } : {})} />}
     </SidebarToolbar>
-    <SidebarSpaces label="Chat spaces" spaces={spaces} value={space} onChange={selectSpace} />
-    <div className="min-h-0 flex-1 overflow-y-auto pb-3 pt-1">{body}</div>
+    <div className="min-h-0 flex-1 overflow-y-auto pb-3 pt-1" data-chat-level={atRoot ? "root" : space === "agents" && focused ? "agent" : space}>{atRoot ? rootBody : body}</div>
   </nav>
 }
