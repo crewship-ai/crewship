@@ -137,7 +137,7 @@ export function RateLimitsTab({ workspaceId }: { workspaceId: string | null }) {
 
   if (error) {
     return (
-      <PageError className="px-0 py-0" title="Couldn’t load the rate limits" detail={`${error} from GET /api/v1/admin/rate-limits`}
+      <PageError className="px-0 py-0" title="Couldn’t load the limits" detail={`${error} from GET /api/v1/admin/rate-limits`}
         description="Nothing was changed. The limits the server holds still apply." onRetry={() => void refresh()} />
     )
   }
@@ -252,6 +252,7 @@ function validDraft(l: Limiter, raw: string): boolean {
 /** What each area protects, in one line, and its tile. Unknown groups fall
  *  back to the gauge. */
 const GROUP_META: Record<string, { icon: LucideIcon; tint: string; about: string }> = {
+  Uploads: { icon: FileText, tint: "var(--primary)", about: "Set the maximum size of each new file across all workspaces" },
   "HTTP (per-IP)": { icon: Globe, tint: "var(--primary)", about: "Requests per client address, before anything else runs" },
   Login: { icon: KeyRound, tint: "var(--destructive)", about: "When repeated failed sign-ins lock an account, and for how long" },
   Notifications: { icon: Bell, tint: "var(--purple)", about: "How many messages one recipient can get before throttling" },

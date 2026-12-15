@@ -95,13 +95,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
-// maxAttachmentBytes caps a single upload.
-//
-// 25 MiB is not a new number: ProxyHandler.AgentChatAttachment has used it for
-// chat attachments since it was written, and one ceiling for both surfaces is
-// worth more than a per-surface optimum nobody can remember. It is well above a
-// screenshot or a log dump and well below anything that would make buffering an
-// upload in memory a denial-of-service lever.
+// Issue uploads retain their own ceiling regardless of the chat upload policy.
 const maxAttachmentBytes = 25 << 20
 
 // maxAttachmentFilename mirrors the 255-byte limit essentially every filesystem

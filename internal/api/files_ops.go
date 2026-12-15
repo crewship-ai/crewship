@@ -644,6 +644,11 @@ func (h *ProxyHandler) saveWithEvent(w http.ResponseWriter, r *http.Request, cre
 	}
 	resp, err := h.ipcDo(r.Context(), http.MethodPut, ipcURL, r.Body, r, "If-Match", "If-None-Match", "Content-Type")
 	if err != nil {
+		var tooLarge *http.MaxBytesError
+		if errors.As(err, &tooLarge) {
+			replyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file exceeds %d MiB", uploadLimit(r)>>20))
+			return
+		}
 		replyError(w, http.StatusBadGateway, "Failed to save file")
 		return
 	}

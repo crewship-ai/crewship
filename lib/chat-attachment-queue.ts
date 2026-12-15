@@ -1,3 +1,5 @@
+import { uploadLimitBytes } from "./upload-limit"
+
 /** Limits and the single upload queue behind every attachment entry point
  *  (picker, paste, drop, camera, retry). CH-18. */
 
@@ -9,7 +11,7 @@ export interface AttachmentLimits {
 /** Chat upload size matches the server. Count applies to the composer queue. */
 export const PROVISIONAL_ATTACHMENT_LIMITS: AttachmentLimits = {
   maxCount: 10,
-  maxBytes: 32 * 1024 * 1024,
+  get maxBytes() { return uploadLimitBytes() },
 }
 
 /** Clipboard text, if any (text/plain). */
@@ -59,7 +61,7 @@ export function refusalMessage(
 ): string {
   switch (reason) {
     case "too_large":
-      return `${name} exceeds ${Math.round(limits.maxBytes / 1024 / 1024)} MB`
+      return `${name} exceeds ${Math.round(limits.maxBytes / 1024 / 1024)} MiB`
     case "empty":
       return `${name} is empty`
     case "too_many":
@@ -132,7 +134,7 @@ export function createUploadQueue(onIdle?: () => void) {
  *  a path or echo a driver error. Safe to show and to announce. */
 export function uploadFailureLabel(reason: string | undefined): string {
   switch (reason) {
-    case "too_large": return "too large"
+    case "too_large": return `too large (file limit ${uploadLimitBytes() / 1048576} MiB)`
     case "unsupported_type": return "type not allowed"
     case "empty": return "empty file"
     case "too_many": return "too many files"

@@ -226,13 +226,17 @@ func BodyCap(max int64) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if r.ContentLength > max {
+			limit := max
+			if fileSaveUpload(r) {
+				limit = uploadLimit(r)
+			}
+			if r.ContentLength > limit {
 				writeProblem(w, r, http.StatusRequestEntityTooLarge,
 					"Request body too large")
 				return
 			}
 			if r.Body != nil {
-				r.Body = http.MaxBytesReader(w, r.Body, max)
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
 			}
 			next.ServeHTTP(w, r)
 		})

@@ -2,15 +2,18 @@ package api
 
 import (
 	"errors"
+	"fmt"
 	"io"
 	"mime"
 	"mime/multipart"
 	"net/http"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
 
 const (
-	maxChatAttachmentBytes = 32 << 20
+	maxChatAttachmentBytes = ratelimitcfg.MaxUploadFileMiB << 20
 	maxChatBatchBytes      = 2 * maxChatAttachmentBytes
 	chatFormOverhead       = 1 << 20
 )
@@ -42,8 +45,9 @@ func chatUploadSegment(s string) bool {
 // Validate every part before creating a chat or publishing the first file.
 // The caller removes the temporary files even on later validation failures.
 func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) bool {
+	tooBig := fmt.Sprintf("chat upload exceeds %d MiB per file or %d MiB for the form", uploadLimit(r)>>20, maxBody>>20)
 	if r.ContentLength > maxBody {
-		replyError(w, http.StatusRequestEntityTooLarge, "chat upload body too large")
+		replyError(w, http.StatusRequestEntityTooLarge, tooBig)
 		return false
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
@@ -53,7 +57,7 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 		}
 		var tooLarge *http.MaxBytesError
 		if errors.As(err, &tooLarge) || errors.Is(err, multipart.ErrMessageTooLarge) {
-			replyError(w, http.StatusRequestEntityTooLarge, "chat upload body too large")
+			replyError(w, http.StatusRequestEntityTooLarge, tooBig)
 		} else {
 			replyError(w, http.StatusBadRequest, "invalid multipart form")
 		}
@@ -63,9 +67,9 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 	for _, files := range r.MultipartForm.File {
 		for _, file := range files {
 			total += file.Size
-			if file.Size > maxChatAttachmentBytes || total > maxChatBatchBytes {
+			if file.Size > uploadLimit(r) || total > maxChatBatchBytes {
 				_ = r.MultipartForm.RemoveAll()
-				replyError(w, http.StatusRequestEntityTooLarge, "chat attachments allow 32 MiB per file and 64 MiB per request")
+				replyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("chat attachments allow %d MiB per file and 64 MiB per request", uploadLimit(r)>>20))
 				return false
 			}
 		}

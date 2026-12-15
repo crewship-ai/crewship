@@ -1,11 +1,12 @@
 "use client"
 
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Download, Expand, File as FileIcon, Folder, FolderOpen, FolderPlus, Lock, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
-import { fileErrorMessage, FileRequestError, MAX_SINGLE_UPLOAD_BYTES } from "@/lib/crew-files/errors"
+import { fileErrorMessage, FileRequestError } from "@/lib/crew-files/errors"
 import { crewContentPath, DROP_REFUSAL_TEXT, dropTarget, fileDropRefusal } from "@/lib/crew-files/paths"
 import { uploadCrewFile, UploadConflict, type UploadOutcome } from "@/lib/crew-files/upload"
 import {
@@ -349,7 +350,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
 
   const existing = (target: string, name: string) => (folders[target]?.items ?? []).find(i => i.name === name) ?? null
   const fileCheck = (file: File, target: string): { state: "ready" | "script" | "taken" | "blocked"; text: string; item?: CrewFileItem } => {
-    if (file.size > MAX_SINGLE_UPLOAD_BYTES) return { state: "blocked", text: `${formatSize(file.size)} is over the ${formatSize(MAX_SINGLE_UPLOAD_BYTES)} limit. It won’t be uploaded.` }
+    if (file.size > uploadLimitBytes()) return { state: "blocked", text: `${formatSize(file.size)} is over the ${formatSize(uploadLimitBytes())} limit. It won’t be uploaded.` }
     const refusal = fileDropRefusal(crewId, target, file.name)
     if (refusal) return { state: "blocked", text: DROP_REFUSAL_TEXT[refusal] }
     const item = existing(target, file.name)

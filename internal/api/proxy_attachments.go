@@ -106,7 +106,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	if !parseChatMultipart(w, r, maxChatAttachmentBytes+chatFormOverhead) {
+	if !parseChatMultipart(w, r, uploadLimit(r)+chatFormOverhead) {
 		return
 	}
 	defer r.MultipartForm.RemoveAll()
