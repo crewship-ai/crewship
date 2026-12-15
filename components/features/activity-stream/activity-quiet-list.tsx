@@ -339,7 +339,9 @@ export function WorkDetail({
           </span>
         </div>
       )}
-      <Chain steps={steps} />
+      {/* The sentence above already says cause → work; the chain earns its
+          line only when the work reached issues (rule 1). */}
+      {steps.length > 2 && <Chain steps={steps} />}
       <Facts
         rows={[
           ["Status", WORK_STATUS_LABEL[item.status]],

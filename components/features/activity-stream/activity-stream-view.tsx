@@ -821,9 +821,7 @@ export function ActivityStreamView({
   const timeStrip = (
     <section aria-label="Activity over time" className="rounded-lg border border-border bg-card px-3 pb-2 pt-2.5" data-testid="activity-histogram">
       <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
-        <b className="font-semibold text-foreground">
-          {feed.length} {feed.length === 1 ? "item" : "items"}
-        </b>
+        {/* The count is in the summary line under the strip (rule 1: once). */}
         <span className="inline-flex items-center gap-1.5">
           <span aria-hidden className="size-2 rounded-xs bg-destructive" />
           Could not finish
@@ -841,9 +839,7 @@ export function ActivityStreamView({
             <ChevronLeft className="size-3" aria-hidden />
             Back to {rangeLabel(zoomFrom).toLowerCase()}
           </button>
-        ) : (
-          <span className="max-sm:hidden">Drag across the bars to narrow the time</span>
-        )}
+        ) : null}
       </div>
       <EventHistogram
         times={chart.times}
