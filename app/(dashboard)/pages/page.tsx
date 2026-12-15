@@ -5,7 +5,6 @@ import { useRouter, useSearchParams } from "next/navigation"
 import { Skeleton } from "@/components/ui/skeleton"
 import { usePageWorkspace } from "@/hooks/use-page-workspace"
 import { useAccessMode } from "@/hooks/use-access-mode"
-import { artifactsLibrary } from "@/lib/feature-flags"
 import { legacyPagesTarget } from "@/components/features/artifacts-library/legacy-pages-url"
 import { LegacyPagesRedirect } from "@/components/features/artifacts-library/legacy-pages-redirect"
 import { PagesLayout } from "@/components/features/pages/pages-layout"
@@ -32,12 +31,12 @@ function PagesEntry() {
   // membership restricts every request the account makes (#2861).
   const accessMode = useAccessMode()
   const router = useRouter()
-  // With the library on the overview lives in the Artifacts library, and a
+  // The overview lives in the Artifacts library, and a
   // reference link opens its artifact at /artifacts/<id> (#5129). A restricted
   // member's catalog is their Artifacts screen (#5132): every /pages address
   // moves there without a page read (RestrictedPagesRedirect).
   const target = workspaceId && accessMode !== "loading"
-    ? legacyPagesTarget("/pages", search, { workspaceId, library: artifactsLibrary(), trusted: accessMode === "trusted" })
+    ? legacyPagesTarget("/pages", search, { workspaceId, trusted: accessMode === "trusted" })
     : null
   const toLibrary = target?.to === "library"
   useEffect(() => {

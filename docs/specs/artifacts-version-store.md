@@ -18,7 +18,7 @@ Each content family has its own gate. Nothing here is enabled by default.
 
 | Family | Server gate | Browser build switch |
 |---|---|---|
-| `artifact_project` (projects, Dashboard, Slides) | workspace flag `artifact_projects`, or `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` for every workspace | `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` for creation from chat; `NEXT_PUBLIC_ARTIFACTS_LIBRARY` for the Artifacts library |
+| `artifact_project` (projects, Dashboard, Slides) | workspace flag `artifact_projects`, or `CREWSHIP_ARTIFACT_PROJECTS_ENABLED=true` for every workspace | `NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS` for creation from chat; the Artifacts library is always on |
 | `design` | workspace flag `artifacts_design`, or `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true` | `NEXT_PUBLIC_ARTIFACTS_DESIGN` |
 | `wordcraft`, `gridcraft` | instance setting `craft_native.enabled` / `CREWSHIP_CRAFT_NATIVE_ENABLED=true` and a qualified profile | see [Native Craft](craft-native.md) |
 

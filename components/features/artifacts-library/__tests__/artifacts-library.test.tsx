@@ -55,6 +55,8 @@ vi.mock("../new-artifact-dialog", () => ({
     </div>,
 }))
 vi.mock("@/components/layout/secondary-panel", async importOriginal => ({ ...(await importOriginal<typeof import("@/components/layout/secondary-panel")>()), SecondaryPanel: ({ label, children }: { label: string; children: React.ReactNode }) => <aside aria-label={label}>{children}</aside> }))
+// The document service is off in this suite: a Docs page shows its saved version.
+vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ data: false, isPending: false }) }))
 vi.mock("@/components/features/chat/artifact-context/craft/craft-lock-bar", () => ({
   CraftLockBar: ({ slug }: { slug: string }) => <div data-testid="lock-bar" data-slug={slug} />,
   craftEditorHref: (ws: string, slug: string) => `/editor?${ws}&${slug}`,
@@ -133,7 +135,6 @@ it("lists every kind with something in it, a panel Page as a Dashboard, and keep
 })
 
 it("without the server catalog flag, All filters the full list in the browser and never asks for a window", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
   renderLibrary()
   openAll()
   expect(screen.getAllByText("Pricing site").length).toBeGreaterThan(0)
@@ -143,7 +144,6 @@ it("without the server catalog flag, All filters the full list in the browser an
 })
 
 it("with the server catalog flag, All shows the server's window, its total and pages through it", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
   vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG", "true")
   windowState.pages = [wire({ slug: "server-only", id: "page-server-only", name: "Server window row", artifact_kind: "project" })]
   windowState.total = 120
@@ -160,7 +160,7 @@ it("with the server catalog flag, All shows the server's window, its total and p
   expect(last()).toMatchObject({ offset: 50, limit: 50 })
 })
 
-const serverOn = () => { vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true"); vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG", "true") }
+const serverOn = () => { vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG", "true") }
 const listedNames = () => within(screen.getByRole("list", { name: "Artifacts" })).getAllByRole("listitem").map(row => within(row).getByRole("heading").textContent)
 
 it.each([
@@ -506,12 +506,6 @@ it("a panel Page offers Edit, which opens its editor in place", async () => {
   expect(screen.getByTestId("page-editor").dataset.page).toBe("page-weekly")
   fireEvent.click(screen.getByRole("button", { name: "Back to view" }))
   expect(screen.getByTestId("page-content")).toBeTruthy()
-})
-
-it("a native Word detail shows its edit lock by Page reference", () => {
-  state.item = "page-brief"
-  renderLibrary()
-  expect(screen.getByTestId("lock-bar").dataset.slug).toBe("@page-brief")
 })
 
 it("a Word detail shows the saved document read-only, never an editor", () => {

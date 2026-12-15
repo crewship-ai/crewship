@@ -506,8 +506,9 @@ workspace flags `artifact_dashboard_data`, `artifact_slides` and
 `artifacts_design` are turned on with `crewship feature-flag enable <key>`. Craft needs the server switch
 `CREWSHIP_CRAFT_NATIVE_ENABLED`, and Craft agent tasks also need
 `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED`. The web UI additionally needs
-build-time `NEXT_PUBLIC_*` variables, such as `NEXT_PUBLIC_ARTIFACTS_LIBRARY`
-for the library. The full list, with routes and error codes, is in the
+build-time `NEXT_PUBLIC_*` variables for some surfaces, such as
+`NEXT_PUBLIC_ARTIFACTS_DESIGN` for the Design canvas; the library itself is
+always on. The full list, with routes and error codes, is in the
 [Artifacts API reference](/api-reference/artifacts).
 
 ## Crew Journal Platform

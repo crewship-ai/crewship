@@ -36,7 +36,6 @@ const project = (extra: Record<string, unknown> = {}) => ({ id: "page-brief", sl
 beforeEach(() => {
   Object.assign(state, { query: "artifact=1&workspace_id=ws1", slug: "brief", wire: project(), loading: false, error: null, denied: false })
   state.replace.mockReset(); state.read.mockReset()
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
   vi.stubEnv("NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS", "true")
 })
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
@@ -59,15 +58,6 @@ it("resolves an @<page_id> reference to the same page", () => {
   render(<PageDetailClient />)
   expect(state.read).toHaveBeenCalledWith("ws1", "@page-brief")
   expect(state.replace).toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1&version=2")
-})
-
-it("keeps the Pages project viewer, pin included, in a build without the library", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "false")
-  state.query = "artifact=1&version=1&workspace_id=ws1"
-  render(<PageDetailClient />)
-  expect(state.read).not.toHaveBeenCalled()
-  expect(state.replace).not.toHaveBeenCalled()
-  expect(screen.getByTestId("legacy").dataset).toMatchObject({ page: "brief", pin: "1" })
 })
 
 it.each([

@@ -56,7 +56,6 @@ beforeEach(() => {
   state.read = "ready"
   state.fetch.mockReset()
   state.pages = [page({ artifact_kind: "word", has_document: true, artifact_shared_version: 2, native_craft_application: "wordcraft" })]
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
 })
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 

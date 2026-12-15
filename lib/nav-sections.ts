@@ -133,7 +133,7 @@ export function visibleItems(items: NavItem[], { role, instanceAdmin, surfaces }
 }
 
 /** A restricted session's row points at the surface's screen, never at an old
- *  address: Artifacts is /artifacts whatever the build's library flag (#5132). */
+ *  address: Artifacts is /artifacts (#5132). */
 function restrictedDestination(item: NavItem): NavItem {
   const surface = (Object.keys(RESTRICTED_LEGACY_PATHS) as RestrictedSurface[]).find((s) => RESTRICTED_LEGACY_PATHS[s] === item.href)
   return surface ? { ...item, href: RESTRICTED_SURFACE_PATHS[surface] } : item

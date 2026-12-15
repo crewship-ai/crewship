@@ -11,7 +11,6 @@ import {FileCraftEditorHost} from "@/components/features/pages/file-craft-editor
 import {isCraftFileApp} from "@/lib/mooring/craft-apps"
 import {verifyNativeReadLoss} from "@/lib/mooring/native-read-loss"
 import {useAccessMode} from "@/hooks/use-access-mode"
-import {artifactsLibrary} from "@/lib/feature-flags"
 import {legacyPagesTarget} from "@/components/features/artifacts-library/legacy-pages-url"
 import {LegacyPagesRedirect} from "@/components/features/artifacts-library/legacy-pages-redirect"
 import {RestrictedPagesRedirect} from "@/components/features/artifacts-library/restricted-pages-redirect"
@@ -19,14 +18,13 @@ import {appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 
 interface Availability {scope:string;state:"loading"|"enabled"|"preview"|"disabled"|"error";off?:string;preview?:boolean;application?:string}
 export default function CraftPage(){return <Suspense fallback={<p className="p-6">Connecting…</p>}><CraftEntry/></Suspense>}
-// With the library on, a trusted session opens the document in its Artifacts
-// detail, /artifacts/<id>, which mounts this same editor host (#5129). Any
-// address that does not resolve, and every restricted session, keeps this route.
-// The build-time flag never changes at runtime, so the branch is stable.
+// A trusted session opens the document in its Artifacts detail, /artifacts/<id>,
+// which mounts this same editor host (#5129). Any address that does not resolve,
+// and every restricted session, keeps this route.
 // A restricted session never mounts the editor host (its availability read is
 // outside the restricted allowlist): it moves to /artifacts/<id> (#5132), after
 // the same read-loss proof the host ran when admission failed (draft-key only).
-function CraftEntry(){const accessMode=useAccessMode();if(accessMode==='restricted')return <RestrictedCraftEntry/>;return artifactsLibrary()?<CraftEntryWithLibrary/>:<NativeWordEntry/>}
+function CraftEntry(){const accessMode=useAccessMode();if(accessMode==='restricted')return <RestrictedCraftEntry/>;return <CraftEntryWithLibrary/>}
 function RestrictedCraftEntry(){
  const params=useSearchParams(),session=useSession(),workspace=usePageWorkspace()
  if(session.status==='loading'||workspace.loading)return <p className="p-6">Connecting…</p>
@@ -38,7 +36,7 @@ function RestrictedCraftEntry(){
 function CraftEntryWithLibrary(){
  const params=useSearchParams(),workspace=usePageWorkspace(),accessMode=useAccessMode()
  if(workspace.loading||accessMode==='loading')return <p className="p-6">Connecting…</p>
- const target=workspace.workspaceId&&!workspace.linkUnavailable?legacyPagesTarget('/pages/craft/editor',params?.toString()??'',{workspaceId:workspace.workspaceId,library:true,trusted:accessMode==='trusted'}):null
+ const target=workspace.workspaceId&&!workspace.linkUnavailable?legacyPagesTarget('/pages/craft/editor',params?.toString()??'',{workspaceId:workspace.workspaceId,trusted:accessMode==='trusted'}):null
  return target?.to==='resolve'?<LegacyPagesRedirect target={target}><NativeWordEntry/></LegacyPagesRedirect>:<NativeWordEntry/>
 }
 function NativeWordEntry(){

@@ -27,8 +27,7 @@ Use another playbook for other kinds of work:
 You cannot create a Design. Creation is a human action; if the owner wants a
 new canvas, ask them to create it in the Artifacts library (or with
 `crewship page design create <slug> --name <title>`), connect your chat to it
-and send you the request as a comment. The Artifacts library is off by
-default and needs the build-time `NEXT_PUBLIC_ARTIFACTS_LIBRARY=true`.
+and send you the request as a comment.
 
 ## Rights and mandate
 
@@ -41,9 +40,8 @@ the requested operation:
   (`crewship feature-flag enable artifacts_design`) or the instance switch
   `CREWSHIP_ARTIFACTS_DESIGN_ENABLED=true`. Both are off by default. The
   browser canvas also needs the build-time `NEXT_PUBLIC_ARTIFACTS_DESIGN=true`,
-  and creating a Design in the browser needs the Artifacts library
-  (`NEXT_PUBLIC_ARTIFACTS_LIBRARY=true`). Both build-time switches are off by
-  default.
+  which is off by default; a Design is created in the browser in the
+  Artifacts library.
 - The workspace's agent artifact policy is enabled and lists your crew
   (`crewship workspace artifact-policy show`); a listed crew under a
   disabled policy is refused.

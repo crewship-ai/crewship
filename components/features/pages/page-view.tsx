@@ -76,7 +76,6 @@ import { ChevronLeft, ChevronRight } from "lucide-react"
 import { EmptyState } from "@/components/layout/empty-state"
 import { Skeleton } from "@/components/ui/skeleton"
 import { CONCEPT_ICON } from "@/lib/concept-icons"
-import { artifactsLibrary } from "@/lib/feature-flags"
 import { PageAvatarPopover } from "@/components/features/pages/page-avatar-popover"
 import { cn } from "@/lib/utils"
 import { PanelRenderer } from "@/components/features/pages/panels"
@@ -449,29 +448,24 @@ function SilentProducers({ producers }: { producers: string[] }) {
   )
 }
 
-/** Where a typed artifact is read instead: the library detail, or the versioned reader with its history. */
-export function artifactReaderHref(slug: string, kind: string, workspaceId?: string | null): string | null {
+/** Where a typed artifact is read instead: its detail in the Artifacts library. */
+export function artifactReaderHref(slug: string, workspaceId?: string | null): string {
   const query = new URLSearchParams()
   if (workspaceId) query.set("workspace_id", workspaceId)
-  if (artifactsLibrary()) {
-    // "@<id>" is the immutable ID address; a slug opens by slug and the library moves it to the ID.
-    if (slug.startsWith("@")) return `/artifacts/${encodeURIComponent(slug.slice(1))}${query.size ? `?${query}` : ""}`
-    query.set("item", slug)
-    return `/artifacts?${query}`
-  }
-  if (kind !== "project" && kind !== "dashboard" && kind !== "slides") return null
-  query.set("artifact", "1")
-  return `/pages/${encodeURIComponent(slug)}?${query}`
+  // "@<id>" is the immutable ID address; a slug opens by slug and the library moves it to the ID.
+  if (slug.startsWith("@")) return `/artifacts/${encodeURIComponent(slug.slice(1))}${query.size ? `?${query}` : ""}`
+  query.set("item", slug)
+  return `/artifacts?${query}`
 }
 
-function ArtifactElsewhere({ slug, kind, workspaceId }: { slug: string; kind: string; workspaceId?: string | null }) {
-  const href = artifactReaderHref(slug, kind, workspaceId)
+function ArtifactElsewhere({ slug, workspaceId }: { slug: string; workspaceId?: string | null }) {
+  const href = artifactReaderHref(slug, workspaceId)
   return (
     <EmptyState
       icon={CONCEPT_ICON.pages}
       title="Can't show this artifact here"
       description="It opens in its own viewer, with its versions in History."
-      action={href ? <Link href={href} className="text-sm font-medium text-primary hover:underline">Open in its viewer</Link> : undefined}
+      action={<Link href={href} className="text-sm font-medium text-primary hover:underline">Open in its viewer</Link>}
     />
   )
 }
@@ -584,7 +578,7 @@ function PageBody({
       </div>
 
       {panels.length === 0 && artifactKind ? (
-        <ArtifactElsewhere slug={slug} kind={artifactKind} workspaceId={workspaceId} />
+        <ArtifactElsewhere slug={slug} workspaceId={workspaceId} />
       ) : panels.length === 0 ? (
         <EmptyState
           icon={CONCEPT_ICON.pages}

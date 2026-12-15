@@ -1,8 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { readFileSync } from "node:fs"
-import { parseEnv } from "node:util"
-import { ALWAYS_ON_FLAGS, buildProfile, previewProfile, refTargetsMain, RELEASE_FLAGS, UNACCEPTED_FLAGS, type BuildProfile } from "../../e2e/build-profile"
-import { artifactDesignSystem, artifactSlides, artifactsLibrary, artifactsServerCatalog, chatArtifactProjects, chatCraftLease, crewsUnifiedUI, legacyMcpIntegrations } from "@/lib/feature-flags"
+import { buildProfile, previewProfile, refTargetsMain, RELEASE_FLAGS, UNACCEPTED_FLAGS, type BuildProfile } from "../../e2e/build-profile"
+import { artifactDesignSystem, artifactSlides, artifactsServerCatalog, chatArtifactProjects, chatCraftLease, crewsUnifiedUI, legacyMcpIntegrations } from "@/lib/feature-flags"
 
 // The value a flag must have in the checked-in profile: on in release for release
 // flags, off on main, and exactly the declared value in a preview (#5261).
@@ -26,28 +25,6 @@ describe.each([
   it("allows an explicit build-time opt-in", () => {
     vi.stubEnv(name, "true")
     expect(enabled()).toBe(true)
-  })
-})
-
-// The owner's decision (8 Nov 2026): Pages does not exist for users, on main
-// as on a release. The library is on in the checked-in profile, whichever it is.
-describe("production NEXT_PUBLIC_ARTIFACTS_LIBRARY", () => {
-  afterEach(() => vi.unstubAllEnvs())
-
-  it("is on in the checked-in build profile, main or release", () => {
-    const profile = buildProfile()
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", profile.env.NEXT_PUBLIC_ARTIFACTS_LIBRARY)
-    expect(artifactsLibrary()).toBe(true)
-  })
-
-  it("is an always-on flag, never a release flag", () => {
-    expect(ALWAYS_ON_FLAGS).toContain("NEXT_PUBLIC_ARTIFACTS_LIBRARY")
-    expect(RELEASE_FLAGS as readonly string[]).not.toContain("NEXT_PUBLIC_ARTIFACTS_LIBRARY")
-  })
-
-  it("still reads only a literal true", () => {
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "1")
-    expect(artifactsLibrary()).toBe(false)
   })
 })
 
@@ -142,17 +119,6 @@ describe("build profile", () => {
     for (const flag of RELEASE_FLAGS) expect(profile.env[flag] === "true", flag).toBe(expectedOn(profile, flag, true))
     expect(profile.env.NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK).not.toBe("true")
   })
-  it("turns every always-on flag on in both profiles", () => {
-    const profile = buildProfile()
-    for (const flag of ALWAYS_ON_FLAGS) expect(profile.env[flag], flag).toBe("true")
-    expect(ALWAYS_ON_FLAGS.filter(flag => (RELEASE_FLAGS as readonly string[]).includes(flag) || (UNACCEPTED_FLAGS as readonly string[]).includes(flag))).toEqual([])
-  })
-  it("a release commit switches only the profile and the release flags, so the library stays on", () => {
-    const file = readFileSync(".env.production", "utf8")
-    const release = parseEnv(file.replace(/^CREWSHIP_BUILD_PROFILE=.*$/m, "CREWSHIP_BUILD_PROFILE=release")
-      + RELEASE_FLAGS.map(flag => `\n${flag}=true`).join(""))
-    for (const flag of ALWAYS_ON_FLAGS) expect(release[flag], flag).toBe("true")
-  })
   it("keeps unaccepted milestones off in main and release; only a declared preview may turn one on", () => {
     const profile = buildProfile()
     for (const flag of UNACCEPTED_FLAGS) expect(profile.env[flag] === "true", flag).toBe(expectedOn(profile, flag, false))
@@ -179,11 +145,11 @@ describe("artifactDesignSystem", () => {
 
 describe("artifactsServerCatalog", () => {
   afterEach(() => vi.unstubAllEnvs())
-  it("defaults off and needs the library itself", () => {
+  it("defaults off and requires literal true at build time", () => {
+    expect(artifactsServerCatalog()).toBe(false)
+    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG", "1")
     expect(artifactsServerCatalog()).toBe(false)
     vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG", "true")
-    expect(artifactsServerCatalog()).toBe(false)
-    vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
     expect(artifactsServerCatalog()).toBe(true)
   })
 })

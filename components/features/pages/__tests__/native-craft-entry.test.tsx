@@ -68,24 +68,17 @@ it('does not open either surface when legacy enabled lacks explicit edit and pre
  expect(m.host).not.toHaveBeenCalled();expect(m.preview).not.toHaveBeenCalled()
 })
 
-// #5129: with the library on, a trusted session opens the document at its
-// Artifacts detail; a restricted session and the library-off build keep this route.
-it('with the library on resolves a trusted session to the Artifacts detail, keeping this editor as the fallback',async()=>{
- vi.stubEnv('NEXT_PUBLIC_ARTIFACTS_LIBRARY','true');r.access='trusted'
+// #5129: a trusted session opens the document at its Artifacts detail.
+it('resolves a trusted session to the Artifacts detail, keeping this editor as the fallback',async()=>{
+ r.access='trusted'
  render(<CraftPage/>)
  expect(screen.getByTestId('resolve').dataset).toMatchObject({reference:'@p',ws:'w'})
  await screen.findByText('Full native Word')
 })
-it('keeps a trusted session with the library off on this route',async()=>{
- vi.stubEnv('NEXT_PUBLIC_ARTIFACTS_LIBRARY','false');r.access='trusted'
- render(<CraftPage/>)
- expect(screen.queryByTestId('resolve')).toBeNull()
- await screen.findByText('Full native Word')
-})
 // #5132: a restricted member's surface is /artifacts; the old editor address
 // is replaced there and the native editor never mounts.
-it.each(['true','false'])('replaces a restricted session at the old editor address with /artifacts (library %s)',async(library)=>{
- vi.stubEnv('NEXT_PUBLIC_ARTIFACTS_LIBRARY',library);r.access='restricted';nav.replace.mockClear()
+it('replaces a restricted session at the old editor address with /artifacts',async()=>{
+ r.access='restricted';nav.replace.mockClear()
  window.history.replaceState(null,'','/pages/craft/editor?page_id=p')
  render(<CraftPage/>)
  await vi.waitFor(()=>expect(nav.replace).toHaveBeenCalledWith('/artifacts/p'))

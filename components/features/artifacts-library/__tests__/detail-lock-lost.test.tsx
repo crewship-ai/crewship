@@ -56,7 +56,6 @@ const open = () => render(tree(client()))
 it("offers a recovered local draft when the lock is held by someone else", () => {
   saveLocalDraft("u1", "ws1", "@page-brief", { content: "My unsaved paragraph", baseVersion: 2, savedAt: "2026-10-28T11:14:00Z" })
   open()
-  expect(screen.getByTestId("lock-bar")).toBeInTheDocument()
   expect(screen.getByText("Recovered local draft")).toBeInTheDocument()
   expect(screen.getByText(/Pavel Srba edits now, so it is not saved over their work\./)).toBeInTheDocument()
   fireEvent.click(screen.getByRole("button", { name: "Compare" }))

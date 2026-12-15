@@ -10,11 +10,10 @@ import { DocumentReadonly } from "@/components/features/pages/document-readonly/
 import { createDocumentPeople } from "@/lib/documents/people"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { formatRelativeShort } from "@/lib/time"
-import { artifactDashboards, artifactSlides, artifactsDesign, artifactsLibrary } from "@/lib/feature-flags"
+import { artifactDashboards, artifactSlides, artifactsDesign } from "@/lib/feature-flags"
 import { ArtifactViewerProvider } from "@/components/features/chat/artifact-context/projects/artifact-viewer-context"
 import { useArtifactProjectsAvailable } from "@/components/features/chat/artifact-context/projects/use-artifact-project-data"
 import { ArtifactViewerPanel } from "@/components/features/chat/artifact-context/viewer/artifact-viewer-panel"
-import { CraftLockBar, craftEditorHref } from "@/components/features/chat/artifact-context/craft/craft-lock-bar"
 import { useCraftLeaseState } from "@/components/features/chat/artifact-context/craft/use-craft-lease"
 import { readLocalDraft, type LocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { LocalDraftBanner } from "@/components/features/chat/artifact-context/craft/local-draft-banner"
@@ -101,14 +100,6 @@ function RecoveredDraft({ userId, workspaceId, slug }: { userId: string; workspa
   </>
 }
 
-/** The Craft lock and an Edit that opens the full Craft editor in a new tab. */
-function WordLockBar({ workspaceId, pageId }: { workspaceId: string; pageId: string }) {
-  return <div className="overflow-hidden rounded-card border">
-    <CraftLockBar workspaceId={workspaceId} slug={"@" + pageId}
-      onEdit={() => window.open(craftEditorHref(workspaceId, "@" + pageId), "_blank", "noopener,noreferrer")} />
-  </div>
-}
-
 /** The existing chat, with this artifact as its context and the prompt as an unsent draft (chat-client `?page=`). */
 export function chatAskHref(workspaceId: string, slug: string, prompt: string): string {
   const query = new URLSearchParams({ workspace_id: workspaceId, page: slug })
@@ -188,12 +179,12 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   // A legacy Page shows its own content here, with the views Pages draws; `edit` opens its panel editor.
   const pageContent = item.kind === "page" && Boolean(item.pageId)
   const pageEditor = pageContent && editing
-  // Behind the single-home switch a native Word or Sheet is edited here, in the
-  // one Craft editor and its lease; /pages/<slug> sends it back here.
-  const nativeEditor = artifactsLibrary() && item.native && (item.kind === "word" || item.kind === "sheet" || item.kind === "file") && Boolean(item.pageId)
-  // Behind the same switch a Docs page (a native Tiptap/Yjs document) opens in its Docs view here, whose Canvas view
+  // A native Word or Sheet is edited here, in the one Craft editor and its
+  // lease; /pages/<slug> sends it back here.
+  const nativeEditor = item.native && (item.kind === "word" || item.kind === "sheet" || item.kind === "file") && Boolean(item.pageId)
+  // A Docs page (a native Tiptap/Yjs document) opens in its Docs view here, whose Canvas view
   // appears at content schema 6; a legacy board (Canvas-only storage) has no Docs document behind it yet.
-  const docsPage = artifactsLibrary() && resolved.kind === "docs" && resolved.mode !== "canvas" && Boolean(item.pageId)
+  const docsPage = resolved.kind === "docs" && resolved.mode !== "canvas" && Boolean(item.pageId)
   const [docs, setDocs] = useState<DocsFrameReport | null>(null)
   // Older storage Pages drew itself: a deck and a workbook without a version head.
   const legacyDeck = item.kind === "slides" && !item.projectBacked && Boolean(item.pageId)
@@ -258,8 +249,6 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
   else if (legacyDeck) body = <LegacyDeckBody workspaceId={workspaceId} pageId={item.pageId!} name={item.name} />
   else if (legacyWorkbook) body = <LegacyWorkbookBody workspaceId={workspaceId} pageId={item.pageId!} name={item.name} />
   else body = documentColumn(<>
-    {item.native && item.kind === "word" && item.pageId && <WordLockBar workspaceId={workspaceId} pageId={item.pageId} />}
-    {item.native && item.kind === "word" && item.pageId && <LockLostDraft workspaceId={workspaceId} slug={"@" + item.pageId} />}
     {item.kind === "word" && !item.empty && item.pageId && <WordPreview workspaceId={workspaceId} item={item} />}
     {!item.pageId && <p role="status" className="rounded-card border border-dashed p-4 text-sm text-muted-foreground">This artifact has no stable address yet, so it can&apos;t be shown here. Nothing was changed.</p>}
   </>)

@@ -38,16 +38,13 @@ import { usePages, summarisePages } from "@/hooks/use-pages"
 import { PAGE_STATE_META } from "@/components/features/pages/page-state"
 import type { PanelState } from "@/components/features/pages/panels/types"
 import { EM_DASH, formatInstant } from "@/components/features/pages/panels/freshness"
-import { artifactsLibrary } from "@/lib/feature-flags"
 import type { PageView } from "@/hooks/use-pages"
 
 /**
- * Where a row opens: with the Artifacts library on, the item's own address
- * there (its immutable ID, or the legacy item link that canonicalizes to it);
- * otherwise its Page.
+ * Where a row opens: the item's own address in the Artifacts library (its
+ * immutable ID, or the legacy item link that canonicalizes to it).
  */
 function rowHref(page: PageView): string {
-  if (!artifactsLibrary()) return `/pages/${encodeURIComponent(page.slug)}`
   return page.immutablePageId
     ? `/artifacts/${encodeURIComponent(page.immutablePageId)}`
     : `/artifacts?${new URLSearchParams({ item: page.slug })}`
@@ -107,7 +104,7 @@ export function PagesStrip({ now }: PagesStripProps) {
         : "all fresh"
 
   return (
-    <DashCard title="Artifacts" concept="pages" meta={hint} link={{ label: "All artifacts", href: artifactsLibrary() ? "/artifacts" : "/pages" }}>
+    <DashCard title="Artifacts" concept="pages" meta={hint} link={{ label: "All artifacts", href: "/artifacts" }}>
       {loading && pages.length === 0 ? (
         <div className="space-y-2 border-t border-border px-4 py-3">
           {Array.from({ length: 3 }, (_, i) => <Skeleton key={i} className="h-8 w-full rounded-md" />)}

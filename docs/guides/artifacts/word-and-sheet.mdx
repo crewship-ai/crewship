@@ -28,8 +28,7 @@ save becomes a new **version**.
   disabled policy, is refused with `403`, and a running task stops at its next
   step (any agent tool call, dispatch or confirmation) once the crew is removed
   or the policy is turned off.
-- **Build-time UI flags:** the Artifacts library needs
-  `NEXT_PUBLIC_ARTIFACTS_LIBRARY=true`. The lock bar in the library and in chat
+- **Build-time UI flags:** the Artifacts library is always on. The lock bar in the library and in chat
   needs `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true`; the default production build sets it
   to `false`. The editor page itself needs no build flag.
 - **Version history** (list and restore) also needs the workspace feature
@@ -61,17 +60,13 @@ document instead; follow [Document save state](/guides/document-drafts). A
 native profile alone does not make the Word tile available in the current UI;
 use **New Doc** in the older view when that view is available.
 
-The older Pages view still has a **New Doc** button whose **Format** field
-offers **Word** and **Sheet**. It opens at `/pages` on your Crewship address
-(for example `https://crewship.example.com/pages`), but only when
-`/pages` does not redirect to Artifacts. It redirects when the build flag
-`NEXT_PUBLIC_ARTIFACTS_LIBRARY` is `true`; then there is no place in the app to
-create a Sheet.
+The older Pages view has a **New Doc** button whose **Format** field offers
+**Word** and **Sheet**, but `/pages` now always redirects to Artifacts, so there
+is no place in the app to create a Sheet.
 
 ## Open the editor
 
-Open the native Word document or Sheet in **Artifacts**. With the build flag
-`NEXT_PUBLIC_ARTIFACTS_LIBRARY` enabled, the Craft editor opens inside the detail when the server confirms editing is
+Open the native Word document or Sheet in **Artifacts**. The Craft editor opens inside the detail when the server confirms editing is
 available. Follow [Take over editing](#take-over-editing) in that editor. In this
 mode there is no full-view link, and `/pages/<slug>` and
 `/pages/craft/editor?page_id=<id>` lead to the artifact detail. Readers without edit access get the shared preview.

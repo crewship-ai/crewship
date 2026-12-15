@@ -704,17 +704,14 @@ it("retires an acknowledged agent comment when send permission changes while Edi
  await act(async()=>success(comment({task_id:"task"})))
  expect(send).not.toHaveBeenCalled()
 })
-it("opens the source editor inside the artifact's frame, never on /pages, with the library on", () =>{
- vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY","true")
- try {
-  render(<ArtifactViewerPanel variant="library" />)
-  expect(screen.getByRole("link",{name:"Edit source"})).toHaveAttribute("href","/artifacts/p1?workspace_id=ws1&edit=1")
- } finally { vi.unstubAllEnvs() }
+it("opens the source editor inside the artifact's frame, never on /pages", () =>{
+ render(<ArtifactViewerPanel variant="library" />)
+ expect(screen.getByRole("link",{name:"Edit source"})).toHaveAttribute("href","/artifacts/p1?workspace_id=ws1&edit=1")
 })
-it("offers only editors an escaped unpinned source editor link", async () =>{
+it("offers only editors an unpinned source editor link at the artifact's ID, whatever its slug", async () =>{
  state.target={slug:"a/b ?&"}
  render(<ArtifactViewerPanel variant="library" />)
- expect(screen.getByRole("link",{name:"Edit source"})).toHaveAttribute("href","/pages/a%2Fb%20%3F%26?artifact=1&edit=1&workspace_id=ws1")
+ expect(screen.getByRole("link",{name:"Edit source"})).toHaveAttribute("href","/artifacts/p1?workspace_id=ws1&edit=1")
  cleanup();state.snapshot.data=snap({can_write:false});render(<ArtifactViewerPanel variant="library" />)
  expect(screen.queryByRole("link",{name:"Edit source"})).toBeNull()
 })
@@ -777,18 +774,12 @@ it("retires a reader's selection when the Comment grant is lost", () => {
   expect(screen.queryByRole("form", { name: "New comment" })).toBeNull()
 })
 
-it("links the chat viewer to the artifact's own address in Artifacts only with the library on", () => {
+it("links the chat viewer, not the library detail, to the artifact's own address in Artifacts", () => {
   render(<ArtifactViewerPanel />)
-  expect(screen.queryByRole("link", { name: /Open in Artifacts/ })).toBeNull()
+  expect(screen.getByRole("link", { name: /Open in Artifacts/ }).getAttribute("href")).toBe("/artifacts/p1?workspace_id=ws1")
   cleanup()
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
-  try {
-    render(<ArtifactViewerPanel />)
-    expect(screen.getByRole("link", { name: /Open in Artifacts/ }).getAttribute("href")).toBe("/artifacts/p1?workspace_id=ws1")
-    cleanup()
-    render(<ArtifactViewerPanel variant="library" />)
-    expect(screen.queryByRole("link", { name: /Open in Artifacts/ })).toBeNull()
-  } finally { vi.unstubAllEnvs() }
+  render(<ArtifactViewerPanel variant="library" />)
+  expect(screen.queryByRole("link", { name: /Open in Artifacts/ })).toBeNull()
 })
 
 it("keeps the inert preview for an interactive.json Project when the server sends no runtime (flag off)", async () => {

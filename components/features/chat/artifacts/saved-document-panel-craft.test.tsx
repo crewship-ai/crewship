@@ -71,7 +71,7 @@ it("on a free document Edit opens the native editor in a new tab, which takes th
   await screen.findByText("Free")
   expect(screen.queryByRole("button", { name: "Edit here" })).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Edit" }))
-  expect(open).toHaveBeenCalledWith("/pages/craft/editor?page_id=page1&workspace_id=ws1", "_blank", "noopener,noreferrer")
+  expect(open).toHaveBeenCalledWith("/artifacts/page1?workspace_id=ws1", "_blank", "noopener,noreferrer")
   expect(screen.queryByTestId("page-document")).toBeNull()
 })
 
@@ -80,5 +80,5 @@ it("my own hold elsewhere links to the native editor", async () => {
   lease.heldByMe = true
   render(<SavedDocumentPanel {...props()} />)
   expect(await screen.findByText("Editing: you")).toBeInTheDocument()
-  expect(screen.getByRole("link", { name: "Open in new tab" }).getAttribute("href")).toBe("/pages/craft/editor?page_id=page1&workspace_id=ws1")
+  expect(screen.getByRole("link", { name: "Open in new tab" }).getAttribute("href")).toBe("/artifacts/page1?workspace_id=ws1")
 })

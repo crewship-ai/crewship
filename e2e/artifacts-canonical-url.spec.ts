@@ -1,15 +1,10 @@
 import { test, expect, type Page } from "@playwright/test"
-import { buildProfile } from "./build-profile"
 
 // #5129: one address per artifact, /artifacts/<immutable page ID>. An old
 // /pages/<slug> link from a chat, a notification or an e-mail resolves the
 // slug with one page read and replaces itself with that address, so Back does
 // not return to it. Every /api request is answered here; the spec needs only
 // the static export (served by e2e/serve-restricted-ui.mjs).
-//
-// The library is on in every checked-in build profile (ALWAYS_ON_FLAGS); a
-// build made with NEXT_PUBLIC_ARTIFACTS_LIBRARY=false keeps the old link on Pages.
-const library = process.env.NEXT_PUBLIC_ARTIFACTS_LIBRARY === "true" || buildProfile().env.NEXT_PUBLIC_ARTIFACTS_LIBRARY === "true"
 
 const WORKSPACE = { id: "ws-a", name: "Alpha", slug: "alpha", currentUserRole: "OWNER" }
 const PAGE = { id: "page-brief", slug: "q4-brief", name: "Q4 brief", owner: "user/u-t", reach: ["owner"], updated_at: "2026-11-08T08:00:00Z" }
@@ -42,17 +37,12 @@ for (const [name, link] of [
     await trustedSession(page, reads)
     await page.goto("/routines")
     await page.goto(link)
-    if (library) {
-      await page.waitForURL(url => url.pathname === `/artifacts/${PAGE.id}`, { timeout: 20_000 })
-      expect(new URL(page.url()).searchParams.get("workspace_id")).toBe(WORKSPACE.id)
-      expect(reads.length).toBeGreaterThan(0)
-      // Replaced, not pushed: Back returns to where the person was before the link.
-      await page.goBack()
-      await page.waitForURL(url => url.pathname === "/routines", { timeout: 10_000 })
-    } else {
-      await page.waitForTimeout(2_000)
-      expect(new URL(page.url()).pathname).toMatch(/^\/pages(\/|$)/)
-    }
+    await page.waitForURL(url => url.pathname === `/artifacts/${PAGE.id}`, { timeout: 20_000 })
+    expect(new URL(page.url()).searchParams.get("workspace_id")).toBe(WORKSPACE.id)
+    expect(reads.length).toBeGreaterThan(0)
+    // Replaced, not pushed: Back returns to where the person was before the link.
+    await page.goBack()
+    await page.waitForURL(url => url.pathname === "/routines", { timeout: 10_000 })
   })
 }
 
@@ -63,7 +53,6 @@ for (const [name, link, kept] of [
   ["an /artifacts/@<id> link", `/artifacts/%40${PAGE.id}?workspace_id=${WORKSPACE.id}&version=2`, { version: "2" }],
 ] as const) {
   test(`${name} ends on the artifact's one address`, async ({ page }) => {
-    test.skip(!library, "the library is off in this build")
     await trustedSession(page, [])
     await page.goto("/routines")
     await page.goto(link)
@@ -77,7 +66,6 @@ for (const [name, link, kept] of [
 }
 
 test("an /artifacts/<slug> outside the catalog answers like one that does not exist", async ({ page }) => {
-  test.skip(!library, "the library is off in this build")
   const probes: string[] = []
   await trustedSession(page, [])
   // The server answers 404 alike for a page that is missing and one that is not the caller's.

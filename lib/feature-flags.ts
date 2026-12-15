@@ -134,24 +134,13 @@ export function chatCraftLease(): boolean {
 }
 
 /**
- * Gates the Artifacts library at /artifacts: a gallery of versioned projects,
- * Word, Sheet, Slides and dashboards with their shared version and a project
- * history detail. It is also the single home (#5129): with it on, an old
- * /pages address opens its artifact at /artifacts/<id>. Default OFF;
- * /artifacts then sends saved links to /pages.
- */
-export function artifactsLibrary(): boolean {
-  return process.env.NEXT_PUBLIC_ARTIFACTS_LIBRARY === "true"
-}
-
-/**
  * Pages the library's All view on the server (`GET /api/v1/pages` filters,
  * sort, `limit`/`offset`, #4471) instead of filtering the whole list in the
- * browser. Only with the library itself on; views and filters the server
- * cannot express stay client-side. Default OFF.
+ * browser. Views and filters the server cannot express stay client-side.
+ * Default OFF.
  */
 export function artifactsServerCatalog(): boolean {
-  return artifactsLibrary() && process.env.NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG === "true"
+  return process.env.NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG === "true"
 }
 
 /**

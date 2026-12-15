@@ -71,15 +71,15 @@ The web screens for these artifacts also need build-time switches of the web
 app, set to "true" when the web app is built (default off, rebuild required;
 this command does not change them):
   artifact_projects          NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS (cards and
-                             viewer in chat) and NEXT_PUBLIC_ARTIFACTS_LIBRARY
-                             (the /artifacts library)
+                             viewer in chat)
   artifact_dashboard_data    NEXT_PUBLIC_ARTIFACT_DASHBOARDS
   artifact_slides            NEXT_PUBLIC_ARTIFACT_SLIDES
   artifacts_design           NEXT_PUBLIC_ARTIFACTS_DESIGN
-Prebuilt releases ship with these off. To turn them on, build from source
-with the variables exported, for example
-NEXT_PUBLIC_ARTIFACTS_LIBRARY=true make build; exported variables override
-the bundled .env.production, which sets NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=false.
+The /artifacts library itself is always on. Prebuilt releases ship with
+these off. To turn them on, build from source with the variables exported,
+for example NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=true make build; exported
+variables override the bundled .env.production, which sets
+NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS=false.
 
 Server settings and environment variables, including the gridcraft ones:
 https://docs.crewship.ai/configuration/environment`,

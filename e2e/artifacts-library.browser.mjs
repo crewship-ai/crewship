@@ -4,7 +4,7 @@
 // Dashboard, App static and interactive, Slides, Design, Word, Sheet) with its title menu, status chip,
 // the lock in the chip's popover (Request edit, Take over editing), the Agent drawer offering only Ask,
 // and the Info drawer; a project's comment, new version and restore; and the New artifact dialog.
-// Flags follow the release build profile (e2e/build-profile.ts RELEASE_FLAGS and ALWAYS_ON_FLAGS). Every Pages, artifact,
+// Flags follow the release build profile (e2e/build-profile.ts RELEASE_FLAGS). Every Pages, artifact,
 // document and Craft request goes to in-memory mocks; anything else fails the run. Two hooks are
 // stand-ins: the Design socket (artifacts-library.design-fixture.ts) and the native Craft host
 // (artifacts-library.craft-host-fixture.tsx). No live instance, provider or credentials are used.
@@ -50,7 +50,7 @@ try {
   await build({
     entryPoints: ["e2e/artifacts-library.fixture.tsx"], bundle: true, outfile: join(output, "bundle.js"), platform: "browser", format: "esm", jsx: "automatic",
     alias: { "@": process.cwd() }, logLevel: "error", external: ["/fonts/*"],
-    define: { "process.env": JSON.stringify({ NODE_ENV: "test", NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS: "true", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "true", NEXT_PUBLIC_ARTIFACTS_LIBRARY: "true", NEXT_PUBLIC_ARTIFACTS_DESIGN: "true", NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM: "true", NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK: "true" }) },
+    define: { "process.env": JSON.stringify({ NODE_ENV: "test", NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS: "true", NEXT_PUBLIC_CHAT_CRAFT_LEASE: "true", NEXT_PUBLIC_ARTIFACTS_DESIGN: "true", NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM: "true", NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK: "true" }) },
     plugins: [{ name: "fixture-neighbours", setup(b) {
       b.onResolve({ filter: /(?:^@\/hooks\/use-auth$|\/hooks\/use-auth(?:\.tsx?)?$|^@\/hooks\/use-workspace$|^next\/navigation$)/ }, args => ({ path: stubOf(args.path), namespace: "fixture" }))
       b.onLoad({ filter: /.*/, namespace: "fixture" }, args => ({ loader: "js", contents: STUBS[args.path] }))

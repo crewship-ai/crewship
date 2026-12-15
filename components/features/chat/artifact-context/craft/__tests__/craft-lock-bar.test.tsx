@@ -60,7 +60,7 @@ it("recognises my own hold in the editor by account, with an Open in new tab lin
   expect(screen.getByText("Editing: you")).toBeTruthy()
   expect(screen.getByText("in the editor")).toBeTruthy()
   const link = screen.getByRole("link", { name: "Open in new tab" })
-  expect(link.getAttribute("href")).toBe("/pages/q%26a?workspace_id=w+1")
+  expect(link.getAttribute("href")).toBe("/artifacts?item=q%26a&workspace_id=w+1")
   expect(link.getAttribute("target")).toBe("_blank")
   expect(screen.queryByRole("button", { name: "Release" })).toBeNull()
   expect(screen.queryByRole("button", { name: "Request edit" })).toBeNull()
@@ -117,16 +117,9 @@ it("can_write only says whether this admission holds the lease, so chat still of
   expect(screen.getByRole("button", { name: "Edit" })).toBeTruthy()
 })
 
-it("a Page reference opens the native Craft editor", () => {
-  expect(craftEditorHref("ws 1", "@page1")).toBe("/pages/craft/editor?page_id=page1&workspace_id=ws+1")
-})
-
-it("with the library on a Page reference and a slug both open in Artifacts, never on /pages", () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
-  try {
-    expect(craftEditorHref("ws 1", "@page1")).toBe("/artifacts/page1?workspace_id=ws+1")
-    expect(craftEditorHref("ws1", "brief")).toBe("/artifacts?item=brief&workspace_id=ws1")
-  } finally { vi.unstubAllEnvs() }
+it("a Page reference and a slug both open in Artifacts, never on /pages", () => {
+  expect(craftEditorHref("ws 1", "@page1")).toBe("/artifacts/page1?workspace_id=ws+1")
+  expect(craftEditorHref("ws1", "brief")).toBe("/artifacts?item=brief&workspace_id=ws1")
 })
 
 it("announces holder changes politely", () => {
@@ -135,13 +128,13 @@ it("announces holder changes politely", () => {
   expect(screen.getByRole("status").getAttribute("aria-live")).toBe("polite")
 })
 
-it("preview shows the engine and routes Edit to the page editor; no handoff banner, chat never holds the lease", () => {
+it("preview shows the engine and routes Edit to the artifact's editor; no handoff banner, chat never holds the lease", () => {
   render(<CraftPreview workspaceId="w 1" slug="q&a" kind="word" title="Plan"><p>body</p></CraftPreview>)
   expect(screen.getByText("WordCraft")).toBeTruthy()
   expect(screen.getByText("Plan")).toBeTruthy()
   expect(screen.getByText("body")).toBeTruthy()
   fireEvent.click(screen.getByRole("button", { name: "Edit" }))
-  expect(push).toHaveBeenCalledWith("/pages/q%26a?workspace_id=w+1")
+  expect(push).toHaveBeenCalledWith("/artifacts?item=q%26a&workspace_id=w+1")
   cleanup()
   render(<CraftPreview workspaceId="w" slug="doc" kind="sheet" title="Model"><p>grid</p></CraftPreview>)
   expect(screen.getByText("GridCraft")).toBeTruthy()

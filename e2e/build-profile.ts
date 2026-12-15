@@ -6,13 +6,6 @@ import { parseEnv } from "node:util"
 // switches it to "release" and nothing else, so the same tests verify either
 // build instead of being ignored on the release.
 
-// On in every profile. The Artifacts library is the only home of saved work:
-// users never see Pages, on main as on a release (owner, 8 Nov 2026). The
-// /api/v1/pages API and its data model stay as they are.
-export const ALWAYS_ON_FLAGS = [
-  "NEXT_PUBLIC_ARTIFACTS_LIBRARY",
-] as const
-
 export const RELEASE_FLAGS = [
   "NEXT_PUBLIC_CHAT_ARTIFACT_CONTEXT",
   "NEXT_PUBLIC_CHAT_ARTIFACT_PROJECTS",
@@ -67,12 +60,11 @@ export function refTargetsMain(ref = process.env.GITHUB_REF, base = process.env.
 // Every rule the checked-in profile must satisfy, as a list of violations.
 // main: release and unaccepted flags off. release: release flags on, unaccepted
 // off, never bound for main. preview: exactly its declaration, never bound for main.
-// Every profile: always-on flags on, the sharing mock off.
+// Every profile: the sharing mock off.
 export function checkProfile(profile: BuildProfile, { targetsMain }: { targetsMain: boolean }): string[] {
   const errors: string[] = []
   const env = profile.env
   if (targetsMain && profile.name !== "main") errors.push(`code bound for main must carry the main profile, not ${profile.name}`)
-  for (const flag of ALWAYS_ON_FLAGS) if (env[flag] !== "true") errors.push(`${flag} must be on in every profile`)
   if (env.NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK === "true") errors.push("NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK must never be on")
   if (profile.name === "main" || profile.name === "release") {
     for (const flag of RELEASE_FLAGS) if ((env[flag] === "true") !== (profile.name === "release")) errors.push(`${flag} must be ${profile.name === "release" ? "on" : "off"} in ${profile.name}`)

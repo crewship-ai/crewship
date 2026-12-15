@@ -8,8 +8,8 @@ tag: Stable
 # crewship slides
 
 Read or initialize a native schema-1 Slides deck. The deck is saved on a
-private artifact, and the artifact's slug or `@<artifact-id>` addresses it. With
-the Artifacts library enabled, the deck is listed there as **Slides**. The
+private artifact, and the artifact's slug or `@<artifact-id>` addresses it. The
+Artifacts library lists the deck as **Slides**. The
 singular `slide` alias accepts the same commands. These human commands refuse
 agent credentials.
 
@@ -22,7 +22,6 @@ crewship slides <read|at-rev|initialize> <slug|@artifact-id> [flags]
 | Switch | Kind | Default | Effect |
 |---|---|---|---|
 | `CREWSHIP_SLIDES_ENABLED=true` (or `slides.enabled: true`) | Server startup | Off | Registers the three routes. While it is off, every subcommand returns `404` with `404 page not found`. |
-| `NEXT_PUBLIC_ARTIFACTS_LIBRARY=true` | Web build | Off | Shows saved decks in the Artifacts library. The CLI does not need it. |
 
 This is the native Slides adapter. It is separate from the Slides preview of a
 typed artifact version (`crewship page artifact slides`), which the

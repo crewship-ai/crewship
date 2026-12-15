@@ -2,6 +2,7 @@ import { ArrowUpRight, CircleDot, MessageSquare } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import type { InboxItem } from "@/hooks/use-inbox"
+import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 
 import type { Actor, Bucket } from "./inbox-types"
 
@@ -346,10 +347,7 @@ export function jumpFor(
   }
   if (item.kind === "message" && payloadString(item, "subkind") === "agent_request_result") {
     const page = payloadString(item, "page_id")
-    if (page) {
-      const query = new URLSearchParams({ ref: page, workspace_id: item.workspace_id })
-      return { label: "Open document", icon: ArrowUpRight, href: `/pages?${query}` }
-    }
+    if (page) return { label: "Open document", icon: ArrowUpRight, href: artifactsItemHref(item.workspace_id, page) }
   }
   const chat = safeChatURL(item)
   if (chat) return { label: "Open chat", icon: MessageSquare, href: chat }

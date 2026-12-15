@@ -26,7 +26,7 @@ function mount(enabled = true, onOpenDocument?: (target: ViewerTarget, opener: H
 it("opens the durable native Document identity with truthful provenance and no writes", async () => {
   mount()
   const link = await screen.findByRole("link", { name: "Open document Finished plan" })
-  expect(link.getAttribute("href")).toBe("/pages?ref=saved-doc&workspace_id=ws+%2F%26")
+  expect(link.getAttribute("href")).toBe("/artifacts/saved-doc?workspace_id=ws+%2F%26")
   expect(screen.getByText("Document · Ada")).toBeTruthy()
   expect(screen.getByText("On behalf of you")).toBeTruthy()
   // Chat-created Documents are private-audience Pages; nothing widens that audience later.
@@ -100,7 +100,7 @@ it("intercepts only a plain click and passes the saved identity plus actual anch
   act(() => { link.querySelector("p")!.dispatchEvent(event) })
   expect(event.defaultPrevented).toBe(true)
   expect(open).toHaveBeenCalledExactlyOnceWith({ workspaceId: "ws /&", pageId: "saved-doc", type: "document", mode: "latest" }, link)
-  expect(link).toHaveAttribute("href", "/pages?ref=saved-doc&workspace_id=ws+%2F%26")
+  expect(link).toHaveAttribute("href", "/artifacts/saved-doc?workspace_id=ws+%2F%26")
   expect(link).toHaveAttribute("target", "_blank")
   expect(link).toHaveAttribute("rel", "noopener noreferrer")
   expect(vi.mocked(apiFetch).mock.calls.every(call => !call[1]?.method)).toBe(true)
@@ -149,11 +149,8 @@ it("hides the old workspace card while the next workspace query is pending", asy
   expect(screen.queryByText("Finished plan")).toBeNull()
   expect(open).not.toHaveBeenCalled()
 })
-it("opens the saved document in Artifacts, not Pages, with the library on", async () => {
-  vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", "true")
-  try {
-    mount()
-    const link = await screen.findByRole("link", { name: "Open document Finished plan" })
-    expect(link.getAttribute("href")).toBe("/artifacts/saved-doc?workspace_id=ws+%2F%26")
-  } finally { vi.unstubAllEnvs() }
+it("opens the saved document in Artifacts, not Pages", async () => {
+  mount()
+  const link = await screen.findByRole("link", { name: "Open document Finished plan" })
+  expect(link.getAttribute("href")).toBe("/artifacts/saved-doc?workspace_id=ws+%2F%26")
 })

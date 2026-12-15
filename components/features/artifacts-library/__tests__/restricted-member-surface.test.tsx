@@ -123,8 +123,8 @@ async function expectGate(...secrets: string[]) {
 beforeEach(() => { requests.length = 0; nav.push.mockReset(); readLoss.mockClear() })
 afterEach(() => { cleanup(); vi.unstubAllEnvs() })
 
-describe.each(["true", "false"])("a restricted member with NEXT_PUBLIC_ARTIFACTS_LIBRARY=%s", library => {
-  beforeEach(() => { vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_LIBRARY", library); vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true") })
+describe("a restricted member", () => {
+  beforeEach(() => { vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_DESIGN", "true") })
 
   it("sees at /artifacts exactly the catalog items and requests they had at /pages", async () => {
     expect(await visit("/artifacts?workspace_id=ws1")).toBe("/artifacts?workspace_id=ws1")

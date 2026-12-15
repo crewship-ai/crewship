@@ -86,7 +86,7 @@ it("retries the same frozen Page admission and clears a revoked private result",
   expect(submits[0][1].headers["Idempotency-Key"]).toBe(submits[1][1].headers["Idempotency-Key"])
 })
 
-it("ordinary Pages moves a restricted member to Artifacts and keeps the trusted editor", async () => {
+it("ordinary Pages moves a restricted member to Artifacts, and a trusted member to the library", async () => {
   window.history.replaceState(null, "", "/pages")
   api.mockResolvedValue(response([]))
   render(<PagesPage />)
@@ -94,9 +94,11 @@ it("ordinary Pages moves a restricted member to Artifacts and keeps the trusted 
   expect(api).not.toHaveBeenCalled()
   expect(screen.queryByText("Trusted Page editor")).toBeNull()
   cleanup()
+  nav.replace.mockReset()
   workspace.mode = "trusted"
   render(<PagesPage />)
-  expect(screen.getByText("Trusted Page editor")).toBeTruthy()
+  expect(nav.replace).toHaveBeenCalledWith("/artifacts")
+  expect(screen.queryByText("Trusted Page editor")).toBeNull()
 })
 
 it("names neither a missing artifact nor the catalog behind the gate", async () => {

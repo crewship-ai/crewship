@@ -50,11 +50,11 @@ Turn a workspace flag on with
 turns the family on for every workspace. See [Feature flags](/api-reference/feature-flags).
 
 The web UI has its own build-time switches. They only decide what the browser
-shows; the server still enforces the flags above.
+shows; the server still enforces the flags above. The Artifacts library at
+`/artifacts`, where old `/pages` addresses lead, needs none: it is always on.
 
 | Build-time variable | What it shows |
 |---|---|
-| `NEXT_PUBLIC_ARTIFACTS_LIBRARY` | The Artifacts library at `/artifacts`, and old `/pages` addresses leading to `/artifacts/<id>`. Without it, the **Artifacts** sidebar item opens `/pages`. |
 | `NEXT_PUBLIC_ARTIFACT_DASHBOARDS` | Live Dashboard previews. |
 | `NEXT_PUBLIC_ARTIFACT_SLIDES` | Slides previews of a project. |
 | `NEXT_PUBLIC_ARTIFACTS_DESIGN` | The Design canvas. |
