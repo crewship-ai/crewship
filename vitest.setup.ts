@@ -128,6 +128,39 @@ if (typeof globalThis.Animation === 'function') {
 // were through 14.6. Guarded by __tests__/vitest-setup-motion-transform.test.tsx.
 supportsFlags.linearEasing = false
 
+// happy-dom calls an Animation's `onfinish`/`oncancel`/`onremove` without `this`.
+//
+// Per the HTML event handler processing algorithm, a handler property is
+// invoked with `this` set to the event's currentTarget — the Animation. happy-dom
+// 21.0.4 calls it as a bare function. From 15.0 motion pools WAAPI animations and
+// finishes them through `native.onfinish = onNativeFinish`, which reads
+// `this.track`; in happy-dom that throws, the exit never completes, and an
+// `AnimatePresence mode="wait"` never mounts what comes next. Real browsers bind
+// `this`; this is a test-DOM gap. Binding the handler on assignment restores the
+// spec behaviour, and the getter still returns what was assigned. Guarded by
+// __tests__/vitest-setup-animation-handler-this.test.tsx.
+if (typeof globalThis.Animation === 'function') {
+  for (const name of ['onfinish', 'oncancel', 'onremove'] as const) {
+    // The window's Animation subclasses happy-dom's, which owns the accessor.
+    let owner: object | null = globalThis.Animation.prototype
+    while (owner && !Object.prototype.hasOwnProperty.call(owner, name)) owner = Object.getPrototypeOf(owner)
+    const descriptor = owner ? Object.getOwnPropertyDescriptor(owner, name) : undefined
+    if (!descriptor?.get || !descriptor.set) continue
+    const { get, set } = descriptor
+    const assigned = new WeakMap<Animation, unknown>()
+    Object.defineProperty(globalThis.Animation.prototype, name, {
+      ...descriptor,
+      get(this: Animation) {
+        return assigned.has(this) ? assigned.get(this) : get.call(this)
+      },
+      set(this: Animation, value: unknown) {
+        assigned.set(this, value)
+        set.call(this, typeof value === 'function' ? value.bind(this) : value)
+      },
+    })
+  }
+}
+
 // happy-dom's window is 1024 px wide, which Harbor 2 (#3358) treats as a
 // tablet: the SecondaryPanel then starts closed and floats (COM-05, #3481).
 // Unit tests are written against the desktop layout unless they set a width
