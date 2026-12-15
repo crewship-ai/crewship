@@ -5,7 +5,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
 	"log/slog"
 	"mime"
 	"mime/multipart"
@@ -98,7 +97,6 @@ var chatStartKeyPattern = regexp.MustCompile(`^[A-Za-z0-9_-]{8,128}$`)
 var chatStartClientMessageIDPattern = regexp.MustCompile(`^[A-Za-z0-9._:-]{1,128}$`)
 
 const (
-	chatStartMaxBody     = 26 << 20 // one 25 MB attachment plus the form
 	chatStartMaxContent  = 256 << 10
 	chatStartMaxMetadata = 64 << 10
 )
@@ -167,16 +165,15 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	r.Body = http.MaxBytesReader(w, r.Body, chatStartMaxBody)
-	in, ok := h.readInput(w, r)
-	if !ok {
-		return
-	}
 	defer func() {
 		if r.MultipartForm != nil {
 			_ = r.MultipartForm.RemoveAll()
 		}
 	}()
+	in, ok := h.readInput(w, r)
+	if !ok {
+		return
+	}
 	if len(in.files) > 0 && !canRole(RoleFromContext(r.Context()), "create") {
 		replyError(w, http.StatusForbidden, "Forbidden")
 		return
@@ -399,8 +396,7 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 	var rawMeta string
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if media == "multipart/form-data" {
-		if err := r.ParseMultipartForm(chatStartMaxBody); err != nil {
-			replyError(w, http.StatusBadRequest, "invalid multipart form or file too large (max 25MB)")
+		if !parseChatMultipart(w, r, maxChatBatchBytes+chatFormOverhead) {
 			return in, false
 		}
 		in.key = r.FormValue("client_request_id")
@@ -600,12 +596,7 @@ func (h *ChatStartHandler) storeAttachment(r *http.Request, workspaceID, chatID 
 	if filename == "" || filename == "." || filename == ".." || strings.ContainsAny(filename, "/\\") || len(filename) > 255 {
 		return chatStartAttachment{}, http.StatusBadRequest, "invalid filename"
 	}
-	f, err := fh.Open()
-	if err != nil {
-		return chatStartAttachment{}, http.StatusBadRequest, "read upload body"
-	}
-	body, err := io.ReadAll(f)
-	_ = f.Close()
+	body, err := readChatUpload(fh)
 	if err != nil {
 		return chatStartAttachment{}, http.StatusBadRequest, "read upload body"
 	}

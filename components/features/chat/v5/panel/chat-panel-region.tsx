@@ -150,8 +150,8 @@ function Region({ sessionId, agentId, agentName, crewName, executionProfile, wor
       const response = await apiFetch(fileRoute({ kind: "crew", crewId: file.crewId }, agentId, "download", workspaceId, file.path))
       if (!response.ok) throw new Error(String(response.status))
       const blob = await response.blob()
+      // The upload queue reports readiness or refusal on the attachment chip.
       await upload([new File([blob], file.name, { type: blob.type || "application/octet-stream" })], "picker")
-      toast.success(`${file.name} added to your message`)
     } catch {
       toast.error(`${file.name} could not be added to your message.`)
     }

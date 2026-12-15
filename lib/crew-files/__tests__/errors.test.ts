@@ -1,6 +1,7 @@
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { describe, expect, it } from "vitest"
 
-import { fileRequestError, MAX_SINGLE_UPLOAD_BYTES, networkFileError, serverErrorText, tooLargeFileError } from "../errors"
+import { fileRequestError, networkFileError, serverErrorText, tooLargeFileError } from "../errors"
 
 const response = (body: string, status: number, type = "application/json") => new Response(body, { status, headers: { "Content-Type": type } })
 
@@ -30,7 +31,7 @@ describe("fileRequestError — a reason and a next step for each refusal", () =>
 
   it("413 names the limit", async () => {
     const error = await fileRequestError(response(JSON.stringify({ title: "Payload Too Large", detail: "Request body too large" }), 413))
-    expect(error.message).toBe("The file is too large. One upload can be at most 16 MiB. Split the file or compress it.")
+    expect(error.message).toBe("The file is too large. One upload can be at most 32 MiB. Split the file or compress it.")
   })
 
   it("409 keeps the server's own reason without a generic next step", async () => {
@@ -52,8 +53,8 @@ describe("fileRequestError — a reason and a next step for each refusal", () =>
   })
 
   it("refuses an oversized file before sending it", () => {
-    const error = tooLargeFileError("video.mp4", MAX_SINGLE_UPLOAD_BYTES * 2)
+    const error = tooLargeFileError("video.mp4", uploadLimitBytes() * 2)
     expect(error.status).toBe(413)
-    expect(error.message).toBe("video.mp4 is 32 MiB. One upload can be at most 16 MiB. Split the file or compress it.")
+    expect(error.message).toBe("video.mp4 is 64 MiB. One upload can be at most 32 MiB. Split the file or compress it.")
   })
 })

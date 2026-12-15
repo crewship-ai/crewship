@@ -84,7 +84,7 @@ const (
 //
 // POST /api/v1/agents/{agentId}/chats/{chatId}/attachments
 //
-// Body: multipart/form-data with one "file" field (25 MB cap).
+// Body: multipart/form-data with one "file" field (32 MiB cap).
 // Returns: {filename, size, path, agent_path, id, storage}. agent_path is empty
 // for a blob-stored attachment: there is no file in the container.
 func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Request) {
@@ -106,30 +106,16 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// 25 MB upload cap — best-practice for chat attachments. Bigger
-	// than the crew-messaging WriteFile (10 MB) which is for inter-
-	// crew transfers; the chat composer needs headroom for log dumps
-	// and screenshots without hitting the cap.
-	const maxBytes = 25 << 20
-	r.Body = http.MaxBytesReader(w, r.Body, maxBytes)
-	if err := r.ParseMultipartForm(maxBytes); err != nil {
-		replyError(w, http.StatusBadRequest, "invalid multipart form or file too large (max 25MB)")
+	if !parseChatMultipart(w, r, uploadLimit(r)+chatFormOverhead) {
 		return
 	}
-	// ParseMultipartForm spills uploads near the size limit to disk —
-	// without this defer those temp files accumulate under repeated
-	// uploads.
-	defer func() {
-		if r.MultipartForm != nil {
-			_ = r.MultipartForm.RemoveAll()
-		}
-	}()
-	file, header, err := r.FormFile("file")
-	if err != nil {
-		replyError(w, http.StatusBadRequest, "file field is required")
+	defer r.MultipartForm.RemoveAll()
+	files := r.MultipartForm.File["file"]
+	if len(files) != 1 {
+		replyError(w, http.StatusBadRequest, "exactly one file field is required")
 		return
 	}
-	defer file.Close()
+	header := files[0]
 
 	// Who besides the chat's audience may use the file, chosen by the uploader
 	// and stored with it: "crew" shares it with the crew of the chat's agent
@@ -167,10 +153,7 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Buffer the upload: the digest has to be known BEFORE the row is written,
-	// and the row has to be written before the bytes are published. 25 MB is
-	// the cap, so memory pressure stays bounded.
-	body, err := io.ReadAll(file)
+	body, err := readChatUpload(header)
 	if err != nil {
 		replyError(w, http.StatusBadRequest, "read upload body")
 		return

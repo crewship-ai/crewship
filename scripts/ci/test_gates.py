@@ -432,8 +432,9 @@ class GateTests(unittest.TestCase):
         for path in ['tools/craft-components/catalog.txt', 'tools/craft-components/patches/gridcraft-wasi.patch',
                      'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py', 'mooring/build-tools.json',
                      'scripts/check-craft-packages.sh', 'scripts/ci/craft-catalog-pins.sh', '.github/workflows/ci.yml',
-                     'scripts/ci/plan.py', 'scripts/ci/verdict.py']:
+                     'scripts/ci/plan.py', 'scripts/test_build_craft_components.py', '.github/workflows/release.yml']:
             self.assertTrue(craft_changed([path]), path)
+            self.assertTrue(craft_changed(['scripts/ci/verdict.py', path]), path)
         self.assertFalse(craft_changed(['components/button.tsx', 'docs/guide.mdx', 'internal/api/foo.go']))
 
     def craft_repo(self, root):
@@ -443,9 +444,10 @@ class GateTests(unittest.TestCase):
         git('config', 'user.email', 'ci@example.invalid')
         git('config', 'user.name', 'CI')
         commits = {}
-        for name, path, text in [('base', 'README.md', 'a\n'), ('docs', 'README.md', 'b\n'),
+        for name, path, text in [('base', 'scripts/ci/verdict.py', '# original\n'), ('docs', 'README.md', 'b\n'),
                                  ('pins', 'tools/craft-components/catalog.txt', 'pins\n'),
-                                 ('host', 'components/features/pages/native-craft-editor-host.tsx', 'host\n')]:
+                                 ('host', 'components/features/pages/native-craft-editor-host.tsx', 'host\n'),
+                                 ('verdict', 'scripts/ci/verdict.py', '# updated\n')]:
             Path(root, path).parent.mkdir(parents=True, exist_ok=True)
             Path(root, path).write_text(text)
             git('add', '.')
@@ -473,6 +475,9 @@ class GateTests(unittest.TestCase):
                 # Nothing to rebuild, but the host changed: the gate jobs are planned with code.
                 self.assertFalse(host['craft'], name)
                 self.assertTrue(host['code'], name)
+                verdict = self.run_plan(root, name, wrap(c['host'], c['verdict']))
+                self.assertFalse(verdict['craft'], name)
+                self.assertTrue(all(verdict[k] for k in ('full', 'code', 'go', 'release')), name)
                 docs = self.run_plan(root, name, wrap(c['base'], c['docs']))
                 self.assertFalse(docs['craft'] or docs['code'], name)
 
@@ -541,6 +546,9 @@ class GateTests(unittest.TestCase):
             self.assertTrue(plan('push', {'before': c['docs'], 'after': c['pins']})['craft'])
             self.assertTrue(plan('push', {'before': c['base'], 'after': c['pins']})['craft'])
             self.assertFalse(plan('push', {'before': c['pins'], 'after': c['host']})['craft'])
+            verdict = plan('push', {'before': c['host'], 'after': c['verdict']})
+            self.assertFalse(verdict['craft'])
+            self.assertTrue(verdict['full'] and verdict['code'] and verdict['go'])
             # No computable diff: a new branch, a forced push, an unknown commit, a dispatch.
             for name, event in [('push', {'before': '0' * 40, 'after': c['docs']}),
                                 ('push', {'before': c['base'], 'after': c['docs'], 'forced': True}),

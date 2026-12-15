@@ -43,6 +43,7 @@ crewship agent <subcommand> [flags]
 | `file-write` | Write a file into the agent's working directory |
 | `inbox` | Show peer messages received by the agent |
 | `attachment read` | Inside an agent run: print one attachment of the run's chat |
+| `attachment save` | Inside an agent run: save one attachment of the run's chat to a file, whole |
 | `git-log` | Show git log inside the agent's container |
 
 ---
@@ -848,9 +849,12 @@ that started this run, and answers "not found" for anything else. Nothing is
 written to disk.
 
 Text arrives inside an `<untrusted>` block; other files arrive as base64.
-Large files are cut to a read budget. A one-line note on stderr gives the
-content type, size, encoding and whether the content was truncated, so
-`> file` captures only the content.
+Long text is cut to a read budget (128 KiB). A binary file over its budget
+(512 KiB) is refused: nothing is printed and the command exits non-zero,
+because the beginning of a workbook, document or PDF does not open. Use
+`attachment save` for those. A one-line note on stderr gives the content
+type, size, encoding and whether the text was truncated, so `> file`
+captures only the content.
 
 ```bash
 crewship agent attachment read att_123
@@ -860,9 +864,46 @@ crewship agent attachment read att_123 --json
 | Flag | Type | Default | Description |
 |---|---|---|---|
 | `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
-| `--json` | bool | `false` | Print the whole response (metadata and content) as JSON. |
+| `--json` | bool | `false` | Print the server's response unchanged as JSON. A binary file over the budget then arrives as a base64 prefix with `"truncated": true`, and the command exits 0: check the flag. |
 
 Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}`.
+
+---
+
+## `crewship agent attachment save`
+
+Run inside an agent run. Saves one chat attachment to a file, byte for byte,
+without passing it through the model's context. Same access rule as
+`attachment read`. The bytes are streamed into a temporary file beside the
+target and checked against the size and SHA-256 recorded at upload; only a
+matching file is moved into place, and on any mismatch nothing is kept and
+the command fails. An existing file is replaced only with `--force`. A
+symbolic link already at the path is refused even with `--force`; with
+`--force`, a link created there while the bytes stream may be replaced by
+the file, which is never written through the link.
+
+Save into `~/` (the run's own directory, deleted when the run ends) unless
+the task needs the file elsewhere: the working directory is readable by the
+whole crew. `-` as the path writes the bytes to stdout. The command still
+fails if the stream does not match, but the bytes have already left, so run
+the pipeline with `set -o pipefail` and discard its output on failure.
+
+Without `--force` the file is published with a hard link, which never
+replaces a file that appeared at the path meanwhile; a filesystem without
+hard links makes the command fail rather than replace anything.
+
+```bash
+crewship agent attachment save att_123 ~/book.xlsx
+set -o pipefail; crewship agent attachment save att_123 - | sha256sum
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+| `--force` | bool | `false` | Replace an existing regular file at the path. |
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}/content`,
+which streams the file from the server's internal attachment store.
 
 ---
 

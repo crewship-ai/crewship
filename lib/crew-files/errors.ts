@@ -1,3 +1,5 @@
+import { uploadLimitBytes } from "../upload-limit"
+
 /**
  * Why a file request failed, in words a person can act on.
  *
@@ -8,13 +10,6 @@
  * {@link fileRequestError}, which keeps the server's own sentence and adds the
  * next step for the status.
  */
-
-/**
- * The largest body one PUT may carry: the API's global body cap
- * (`maxAPIBodyBytes` in internal/api/middleware.go). A file above it is
- * refused before any byte is sent.
- */
-export const MAX_SINGLE_UPLOAD_BYTES = 16 * 1024 * 1024
 
 export class FileRequestError extends Error {
   /** HTTP status, or 0 when the request never got an answer. */
@@ -72,7 +67,7 @@ function nextStep(status: number, kind: FileRequestKind = "write"): string {
     case 404: return "The folder may have been moved or deleted. Refresh the list and try again."
     case 409: return "Something with that name is in the way. Rename the file and try again."
     case 412: return "The file changed since you opened it. Refresh and try again."
-    case 413: return `One upload can be at most ${formatLimit(MAX_SINGLE_UPLOAD_BYTES)}. Split the file or compress it.`
+    case 413: return `One upload can be at most ${formatLimit(uploadLimitBytes())}. Split the file or compress it.`
     case 507: return "The server is out of space. Free some space or ask an admin."
     default:
       return status >= 500 ? "The server had a problem. Try again in a moment." : "Try again."

@@ -95,13 +95,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/safepath"
 )
 
-// maxAttachmentBytes caps a single upload.
-//
-// 25 MiB is not a new number: ProxyHandler.AgentChatAttachment has used it for
-// chat attachments since it was written, and one ceiling for both surfaces is
-// worth more than a per-surface optimum nobody can remember. It is well above a
-// screenshot or a log dump and well below anything that would make buffering an
-// upload in memory a denial-of-service lever.
+// Issue uploads retain their own ceiling regardless of the chat upload policy.
 const maxAttachmentBytes = 25 << 20
 
 // maxAttachmentFilename mirrors the 255-byte limit essentially every filesystem
@@ -402,6 +396,10 @@ func storeAttachmentBlob(root, workspaceID string, data []byte) (sha, key string
 // Reading it into memory is a decision this function makes now, not one the
 // uploader made then.
 func readAttachmentBlob(root, workspaceID, sha string) ([]byte, error) {
+	return readAttachmentBlobUpTo(root, workspaceID, sha, maxAttachmentBytes)
+}
+
+func readAttachmentBlobUpTo(root, workspaceID, sha string, limit int64) ([]byte, error) {
 	abs, err := attachmentBlobPath(root, workspaceID, sha)
 	if err != nil {
 		return nil, err
@@ -411,7 +409,7 @@ func readAttachmentBlob(root, workspaceID, sha string) ([]byte, error) {
 		return nil, err
 	}
 	defer f.Close()
-	return io.ReadAll(io.LimitReader(f, maxAttachmentBytes+1))
+	return io.ReadAll(io.LimitReader(f, limit+1))
 }
 
 // ── Refcounted deletion ────────────────────────────────────────────────────

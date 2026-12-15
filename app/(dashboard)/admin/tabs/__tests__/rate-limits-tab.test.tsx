@@ -66,7 +66,7 @@ describe("rendering", () => {
   it("shows an error state when the list fetch fails", async () => {
     h.apiFetch.mockImplementation(async () => fail(500))
     render(<RateLimitsTab workspaceId="ws1" />)
-    expect(await screen.findByText("Couldn’t load the rate limits")).toBeInTheDocument()
+    expect(await screen.findByText("Couldn’t load the limits")).toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Retry" })).toBeInTheDocument()
   })
 })

@@ -1,11 +1,12 @@
 "use client"
 
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react"
 import { AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Download, Expand, File as FileIcon, Folder, FolderOpen, FolderPlus, Lock, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
-import { fileErrorMessage, FileRequestError, MAX_SINGLE_UPLOAD_BYTES } from "@/lib/crew-files/errors"
+import { fileErrorMessage, FileRequestError } from "@/lib/crew-files/errors"
 import { crewContentPath, DROP_REFUSAL_TEXT, dropTarget, fileDropRefusal } from "@/lib/crew-files/paths"
 import { uploadCrewFile, UploadConflict, type UploadOutcome } from "@/lib/crew-files/upload"
 import {
@@ -349,7 +350,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
 
   const existing = (target: string, name: string) => (folders[target]?.items ?? []).find(i => i.name === name) ?? null
   const fileCheck = (file: File, target: string): { state: "ready" | "script" | "taken" | "blocked"; text: string; item?: CrewFileItem } => {
-    if (file.size > MAX_SINGLE_UPLOAD_BYTES) return { state: "blocked", text: `${formatSize(file.size)} is over the ${formatSize(MAX_SINGLE_UPLOAD_BYTES)} limit. It won’t be uploaded.` }
+    if (file.size > uploadLimitBytes()) return { state: "blocked", text: `${formatSize(file.size)} is over the ${formatSize(uploadLimitBytes())} limit. It won’t be uploaded.` }
     const refusal = fileDropRefusal(crewId, target, file.name)
     if (refusal) return { state: "blocked", text: DROP_REFUSAL_TEXT[refusal] }
     const item = existing(target, file.name)
@@ -559,7 +560,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
           {entry.hint && <small className="truncate text-micro text-muted-foreground">in {entry.hint}</small>}
           {!item.is_dir && <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{formatSize(item.size)}</span>}
         </button>
-        {!item.is_dir && props.onAddToChat && has(item, "read") && <button type="button" onClick={() => { props.onAddToChat?.(fileRef(item)); say(`${item.name} is added to your message.`) }} aria-label={`Add ${item.name} to chat`} title="Add to your message"
+        {!item.is_dir && props.onAddToChat && has(item, "read") && <button type="button" onClick={() => { props.onAddToChat?.(fileRef(item)) }} aria-label={`Add ${item.name} to chat`} title="Add to your message"
           className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><Plus className="size-3.5" aria-hidden /></button>}
         <button type="button" aria-label={`More actions for ${item.name}`} aria-haspopup="menu"
           onClick={e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMore(null); setMenu({ item, x: r.left, y: r.bottom, opener: e.currentTarget }) }}
@@ -580,7 +581,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       <button type="button" onClick={() => { const key = peekItem.item.path; setSelected(null); rowRefs.current.get(key)?.focus() }} aria-label="Close" className="grid size-6 shrink-0 place-items-center rounded-md text-muted-foreground hover:bg-accent"><X className="size-3.5" aria-hidden /></button>
     </div>
     <div className="mt-2 flex flex-wrap items-center gap-1.5">
-      {props.onAddToChat && has(peekItem.item, "read") && <button type="button" onClick={() => { props.onAddToChat?.(fileRef(peekItem.item)); say(`${peekItem.item.name} is added to your message.`) }}
+      {props.onAddToChat && has(peekItem.item, "read") && <button type="button" onClick={() => { props.onAddToChat?.(fileRef(peekItem.item)) }}
         className="inline-flex h-7 items-center gap-1 rounded-md bg-primary px-2 text-xs font-medium text-primary-foreground hover:bg-primary/90"><Plus className="size-3" aria-hidden />Add to chat</button>}
       {props.onPreviewFile && has(peekItem.item, "read") && <button type="button" onClick={() => openFile(peekItem.item)} className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs hover:bg-accent"><FolderOpen className="size-3" aria-hidden />Open</button>}
       {has(peekItem.item, "read") && <AuthenticatedDownload href={downloadHref(peekItem.item)} download={peekItem.item.name} className="inline-flex h-7 items-center gap-1 rounded-md border px-2 text-xs hover:bg-accent"><Download className="size-3" aria-hidden />Download</AuthenticatedDownload>}
@@ -630,7 +631,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     {menu && menuPlace && <ContextMenu menu={menu} place={menuPlace} props={{ ...props, layout: "narrow" }} close={() => { setMenu(null); menu.opener?.focus() }}
       actions={{
         open: () => { if (menu.item.is_dir) toggleFolder(menu.item.path, true); else openFile(menu.item) },
-        addToChat: props.onAddToChat ? () => { props.onAddToChat?.(fileRef(menu.item)); say(`${menu.item.name} is added to your message.`) } : undefined,
+        addToChat: props.onAddToChat ? () => { props.onAddToChat?.(fileRef(menu.item)) } : undefined,
         newFolder: () => startNewFolder(menu.item.path),
         uploadHere: () => pick(menu.item.path),
         rename: () => setEditing({ kind: "rename", item: menu.item }),

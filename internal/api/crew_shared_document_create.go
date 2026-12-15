@@ -38,7 +38,7 @@ import (
 // stays half made.
 
 const (
-	crewSharedDocumentMaxBytes = 32 << 20
+	crewSharedDocumentMaxBytes = maxChatAttachmentBytes
 	// crewSharedDocumentStale is how long a document being made is left to
 	// its request before the uploader's next request makes it again.
 	crewSharedDocumentStale = 2 * time.Minute

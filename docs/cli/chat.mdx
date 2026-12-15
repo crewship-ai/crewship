@@ -37,7 +37,7 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat refs <chat-id>` | Read one authorized page of durable Issue cards, with an opaque continuation cursor. |
 | `chat read <chat-id>` | Mark a chat read for you: clears its unread count and the paired "agent replied" inbox notification. |
 | `chat rename <chat-id> <title>` | Give the session a name — what `chat list`, the sidebar and reply notifications call it. Alias: `title`. |
-| `chat attach <chat-id> <path>` | Upload a file into the chat (lands under `/output/<agent-slug>/attachments/<chat-id>/<attachment-id>/` in the container). |
+| `chat attach <chat-id> <path>` | Upload a file into the chat (stored outside the crew container). |
 | `chat attachments list <chat-id>` | List the files attached to a chat: id, name, size, checksum and the path the agent reads. Alias: `attachment`. |
 | `crewship chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
 | `chat attachments delete <chat-id> <attachment-id>` | Remove one attachment — the row and the stored bytes. Idempotent. Aliases: `rm` / `remove`. |
@@ -164,11 +164,11 @@ The transcript renders assistant / `model` messages through the markdown ANSI re
 | --- | --- | --- |
 | `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent. By default the CLI walks `GET /api/v1/agents` and asks each agent for its chats until the chat id is found. |
 
-The upload is one multipart POST to `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments`. The server caps the body at 25 MB; the CLI assembles the multipart body in memory rather than streaming because the bound is small.
+The upload is one multipart POST to `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments`. The default limit is 32 MiB per file. An instance administrator can lower it in Infrastructure → Limits → Uploads. The server allows 1 MiB more for multipart framing and fields. A single `chat start` request accepts up to eight files totaling at most 64 MiB, plus 1 MiB for the form.
 
-**The crew has to be running.** The file lands in the agent's `/output` tree, which a provisioned crew owns as uid 1001 — the server cannot create `attachments/<chat-id>/` there itself, so it writes through the crew container as that uid. On a stopped crew the upload returns `409` with `failed to save attachment: the agent's output directory is owned by the crew runtime; … start the crew and retry`. Start the crew and re-run the attach; nothing partial is left behind, and no attachment metadata row is recorded for an upload that did not land.
+New uploads go to the server's blob store. The attachment ID identifies the file within the chat. The displayed `attachments/<chat-id>/<attachment-id>/<filename>` path is a reference. Older uploads can still have a path inside the container.
 
-**Each upload gets its own directory.** The file lands at `attachments/<chat-id>/<attachment-id>/<filename>` — the readable filename is still the last segment, and the id in front of it is what makes the location unique. Attaching two different files called `evidence.pdf` gives you two attachments and two blobs, each with its own checksum; neither replaces the other. Attaching the *same* file twice is a retry and resolves to the attachment that already exists.
+Two different files called `evidence.pdf` have separate checksums and IDs. Uploading the same name and content again in the same chat returns the existing attachment.
 
 Both facts are printed by `chat attachments list`, which is also where you get the id that `chat attachments delete` takes.
 

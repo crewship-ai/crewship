@@ -226,13 +226,17 @@ func BodyCap(max int64) func(http.Handler) http.Handler {
 				next.ServeHTTP(w, r)
 				return
 			}
-			if r.ContentLength > max {
+			limit := max
+			if fileSaveUpload(r) {
+				limit = uploadLimit(r)
+			}
+			if r.ContentLength > limit {
 				writeProblem(w, r, http.StatusRequestEntityTooLarge,
 					"Request body too large")
 				return
 			}
 			if r.Body != nil {
-				r.Body = http.MaxBytesReader(w, r.Body, max)
+				r.Body = http.MaxBytesReader(w, r.Body, limit)
 			}
 			next.ServeHTTP(w, r)
 		})
@@ -240,10 +244,10 @@ func BodyCap(max int64) func(http.Handler) http.Handler {
 }
 
 // bodyCapExempt names the streaming routes that enforce their own, larger
-// limit while reading — never buffering — the body. The encrypted backup
+// limit while reading the body. Chat uploads spill to disk. The encrypted backup
 // upload accepts archives up to 64 GiB, a Word or Sheet package 512 MiB.
 func bodyCapExempt(r *http.Request) bool {
-	return r.Method == http.MethodPost && (r.URL.Path == instanceBackupUploadPath || craftPackageUploadPath(r.URL.Path) || craftNativeLargeBodyPath(r.URL.Path))
+	return r.Method == http.MethodPost && (r.URL.Path == instanceBackupUploadPath || craftPackageUploadPath(r.URL.Path) || craftNativeLargeBodyPath(r.URL.Path) || chatMultipartUpload(r))
 }
 
 // craftNativeLargeBodyPath names the three POST routes of a native Sheet that carry a whole

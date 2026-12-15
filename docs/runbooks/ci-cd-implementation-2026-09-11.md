@@ -83,10 +83,12 @@ Run `bash scripts/verify.sh quick` to exercise the partition and workflow
 contracts. The first hosted execution measures the actual improvement; summed
 historical test costs are placement estimates, not predicted wall-clock times.
 
-Edits confined to the Go Lint, managed environment and Playwright PR jobs in
-`ci.yml` can reuse the Craft package cache. A cache miss, a recipe or control
-change, or an uncertain workflow comparison still requires a build. Catalog,
-server and browser checks run on every code change.
+Edits to `scripts/ci/verdict.py` still require the full matrix. CI Result reads
+the completed jobs, so those edits alone can reuse an exact Craft cache hit.
+The same applies to edits confined to the Go Lint, managed environment and
+Playwright PR jobs in `ci.yml`. A cache miss, a recipe or build control change,
+or an uncertain workflow comparison still requires a build. Catalog, server
+and browser checks run on every code change.
 
 `Security Result` and `CodeQL Result` distinguish planned exclusions from unexpected skipped/cancelled/failed jobs. CodeQL success proves analysis executed, not that all historic SARIF alerts were remediated; the existing alert tracking policy remains. The deterministic API shape checks still block; the broader Schemathesis finding exemption remains explicit and needs its separate API remediation work.
 

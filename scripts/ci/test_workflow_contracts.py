@@ -12,6 +12,18 @@ ROOT = Path(__file__).resolve().parents[2]
 
 
 class WorkflowContracts(unittest.TestCase):
+    def test_dependabot_npm_shares_one_version_update_limit(self):
+        import yaml
+        updates = yaml.safe_load((ROOT / '.github/dependabot.yml').read_text())['updates']
+        npm, = [entry for entry in updates if entry['package-ecosystem'] == 'npm']
+        self.assertCountEqual(npm['directories'], ['/', '/tools/docs-service'])
+        self.assertEqual(npm['open-pull-requests-limit'], 2)
+        groups = npm['groups']
+        self.assertCountEqual(groups['document-editor']['patterns'], ['@tiptap/*', 'yjs'])
+        for group in groups.values():
+            self.assertEqual(group['applies-to'], 'version-updates')
+            self.assertCountEqual(group['update-types'], ['minor', 'patch'])
+
     def test_artifact_uploads_exclude_generated_logs_and_browser_captures(self):
         for workflow in (ROOT / '.github/workflows').glob('*.yml'):
             for step in re.split(r'^      - ', workflow.read_text(), flags=re.M):
@@ -953,6 +965,37 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('needs.resolve.outputs.image', smoke)
         self.assertIn('cosign verify --certificate-identity', smoke)
         self.assertNotIn('docker pull "ghcr.io/$OWNER/crewship:nightly"', smoke)
+
+    def test_craft_cache_reuses_only_the_build_before_ci_result(self):
+        import yaml
+        jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
+        self.assertEqual(jobs['changes']['outputs']['craft'], '${{ steps.plan.outputs.craft }}')
+        self.assertNotIn('verdict', str(jobs['changes']))
+        for name in ('craft-packages-build', 'craft-packages'):
+            self.assertEqual(jobs[name]['if'], "needs.changes.outputs.code == 'true'")
+            self.assertIn(name, jobs['result']['needs'])
+            self.assertNotIn('verdict', str(jobs[name]))
+        for source in ('scripts/ci/plan.py', 'scripts/build-craft-components.py', 'scripts/build-mooring-runtime.py'):
+            self.assertNotRegex((ROOT / source).read_text(), r'\bverdict\.py\b|\b(?:from|import) [^\n]*\bverdict\b')
+
+        build, browser = jobs['craft-packages-build']['steps'], jobs['craft-packages']['steps']
+        cache, = [s for s in build if s.get('id') == 'packages']
+        self.assertTrue(cache['uses'].startswith('actions/cache@'))
+        self.assertNotIn('restore-keys', cache['with'])
+        rebuild = "steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'"
+        for steps, command, condition in [
+            (build, 'rustup toolchain install', rebuild),
+            (build, 'python3 scripts/build-craft-components.py', rebuild),
+            (build, 'cmp build/craft-components/dist/catalog.txt', None),
+            (build, 'bash scripts/check-craft-packages.sh', None),
+            (build, '-run ReleaseCraftPackages', None),
+            (browser, 'TestReleaseCraftPackagesWordAgentProfiles', "env.CRAFT_GATE_RETAINED_WORD_DIR != ''"),
+            (browser, 'bash scripts/ci/craft-package-gate.sh', None),
+        ]:
+            with self.subTest(command=command):
+                step, = [s for s in steps if command in s.get('run', '')]
+                self.assertEqual(step.get('if'), condition)
+                self.assertNotIn('continue-on-error', step)
 
     def test_expensive_lanes_run_in_merge_queue_not_on_every_pull_request(self):
         # #4752: the expensive matrix runs on merge_group/push (and on PRs that

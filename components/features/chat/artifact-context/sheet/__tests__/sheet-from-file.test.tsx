@@ -35,7 +35,7 @@ describe("which files can become a Sheet", () => {
     expect(splitForSheets([a, b, c])).toEqual({ offers: [{ file: a, attached: true }, { file: c, attached: true }], attach: [a, b, c] })
   })
   it("offers a workbook too large to attach, and does not try to attach it", () => {
-    const big = xlsx("big.xlsx", 30 * MiB)
+    const big = xlsx("big.xlsx", 33 * MiB)
     expect(splitForSheets([big])).toEqual({ offers: [{ file: big, attached: false }], attach: [] })
   })
   it("offers a macro-enabled workbook (.xlsm) too", () => {
@@ -312,8 +312,8 @@ describe("SheetFromFileRow", () => {
   })
 
   it("says a large workbook is not attached and what the limits are", () => {
-    row({ attached: false, file: xlsx("Budget.xlsx", 30 * MiB) })
-    expect(screen.getByText(/25 MB/)).toBeInTheDocument()
+    row({ attached: false, file: xlsx("Budget.xlsx", 33 * MiB) })
+    expect(screen.getByText(/32 MB/)).toBeInTheDocument()
     expect(screen.getByText(/64 MB/)).toBeInTheDocument()
   })
 

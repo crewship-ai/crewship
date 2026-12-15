@@ -1,6 +1,7 @@
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { apiFetch } from "@/lib/api-fetch"
 
-import { fileRequestError, FileRequestError, MAX_SINGLE_UPLOAD_BYTES, networkFileError, tooLargeFileError, fileErrorMessage } from "./errors"
+import { fileRequestError, FileRequestError, networkFileError, tooLargeFileError, fileErrorMessage } from "./errors"
 import { crewContentPath, DROP_REFUSAL_TEXT, fileDropRefusal, joinContentPath } from "./paths"
 
 /**
@@ -31,7 +32,7 @@ export async function uploadCrewFile({ workspaceId, crewId, folderKey, file, nam
   const target = name ?? file.name
   const refusal = fileDropRefusal(crewId, folderKey, target)
   if (refusal) throw new FileRequestError(400, DROP_REFUSAL_TEXT[refusal], null)
-  if (file.size > MAX_SINGLE_UPLOAD_BYTES) throw tooLargeFileError(file.name, file.size)
+  if (file.size > uploadLimitBytes()) throw tooLargeFileError(file.name, file.size)
   const path = joinContentPath(folder, target)
   const headers: Record<string, string> = { "Content-Type": file.type || "application/octet-stream" }
   if (onConflict === "ask") headers["If-None-Match"] = "*"
