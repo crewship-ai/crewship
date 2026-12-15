@@ -49,7 +49,7 @@ export function ActivityRange({
       className="kit-tap inline-flex h-[var(--control-sm)] items-center gap-1.5 rounded-full border border-border bg-card px-3 text-label"
       aria-haspopup="dialog"
     >
-      <CalendarDays className="size-3.5 text-primary" aria-hidden />
+      <CalendarDays className="size-3.5 text-muted-foreground" aria-hidden />
       <b className="font-semibold">{label}</b>
       <span className="text-muted-foreground">{dates}</span>
       <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
@@ -64,7 +64,7 @@ export function ActivityRange({
       )}
       aria-haspopup="dialog"
     >
-      <CalendarDays className="size-3.5 text-primary" aria-hidden />
+      <CalendarDays className="size-3.5 text-muted-foreground" aria-hidden />
       <b className="font-semibold">{label}</b>
       <span className="border-l border-border pl-2 tabular-nums text-muted-foreground">{dates}</span>
       <ChevronDown className="size-3 text-muted-foreground" aria-hidden />

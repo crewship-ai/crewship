@@ -125,8 +125,9 @@ const listState = (over: Record<string, unknown> = {}) => ({
 })
 
 const show = () => render(<ActivityStreamView workspaceId="ws" />)
-// Queried by selector: an open Peek hides the page from the accessibility tree.
-const table = () => document.querySelector<HTMLElement>("[role=table][aria-label=Activity]")!
+// The quiet list (Harbor 4 v76): rows open their detail under the row.
+const table = () => document.querySelector<HTMLElement>("[data-slot=activity-quiet-list]")!
+const openRow = () => table().querySelector("[aria-expanded=true]")?.closest("[data-row-id]")
 
 beforeEach(() => {
   vi.clearAllMocks()
@@ -150,7 +151,7 @@ afterEach(async () => {
 describe("ActivityStreamView", () => {
   it("renders Everything list with summary line and Display", async () => {
     show()
-    expect(screen.getByRole("heading", { level: 1, name: "Everything" })).toBeVisible()
+    expect(screen.getByRole("heading", { level: 1, name: /Everything$/ })).toBeInTheDocument()
     const summary = await screen.findByTestId("activity-summary")
     // 2 work rows today, 1 bundle of 3 runs yesterday, 1 change.
     expect(summary).toHaveTextContent("4 items")
@@ -161,10 +162,11 @@ describe("ActivityStreamView", () => {
     const t = table()
     expect(within(t).getByText("Active now")).toBeVisible()
     expect(within(t).getByText("Yesterday")).toBeVisible()
-    expect(within(t).getByText("×3 runs")).toBeVisible()
+    expect(within(t).getByText("×3")).toBeVisible()
     expect(within(t).getByText("CRW-1 Fix flaky login")).toBeVisible()
-    expect(within(t).getByText("In progress → In review")).toBeVisible()
-    for (const h of ["Work", "Agent", "Took", "Started"]) expect(within(t).getByRole("columnheader", { name: h })).toBeInTheDocument()
+    // Harbor 4: no h1 in the content, a time strip above the list.
+    expect(screen.getByTestId("activity-histogram")).toHaveTextContent("Could not finish")
+    expect(document.querySelectorAll("main h1")).toHaveLength(0)
 
     // The views count over the same window.
     // Everything folds repeated runs the way the list does.
@@ -178,47 +180,53 @@ describe("ActivityStreamView", () => {
     await screen.findByTestId("activity-summary")
     const h1s = screen.getAllByRole("heading", { level: 1 })
     expect(h1s).toHaveLength(1)
-    expect(h1s[0]).toHaveTextContent(/^Everything$/)
+    expect(h1s[0]).toHaveTextContent(/Everything$/)
   })
 
-  it("j/k moves selection and opens Peek", async () => {
+  it("j/k opens the next row's detail under the row", async () => {
     show()
     await screen.findByTestId("activity-summary")
     fireEvent.keyDown(window, { key: "j" })
-    const peek = await screen.findByTestId("activity-peek-work")
-    expect(peek).toHaveTextContent("How it connects")
-    expect(table().querySelector("[data-selected=true]")).toHaveAttribute("data-row-id", "run_live")
+    const detail = await screen.findByTestId("activity-row-detail")
+    expect(detail).toHaveTextContent("Started")
+    expect(openRow()).toHaveAttribute("data-row-id", "run_live")
     expect(window.location.search).toBe("?run=run_live")
-    // Inside the Peek, J steps to the next row in the order the table shows:
-    // the change 45 min ago, written as ?entry=.
-    fireEvent.keyDown(screen.getByTestId("activity-peek-work"), { key: "j" })
-    expect(await screen.findByTestId("activity-peek-change")).toHaveTextContent("In progress")
+    // J steps to the next row in the order the list shows: the change 45 min
+    // ago, written as ?entry=. One row is open at a time.
+    fireEvent.keyDown(window, { key: "j" })
+    await waitFor(() => expect(openRow()).toHaveAttribute("data-row-id", "e1"))
+    expect(screen.getAllByTestId("activity-row-detail")).toHaveLength(1)
+    expect(screen.getByTestId("activity-row-detail")).toHaveTextContent("In progress")
     expect(window.location.search).toBe("?entry=e1")
+    // No right-side Peek anywhere.
+    expect(document.querySelector("[data-slot=peek]")).toBeNull()
   })
 
   // RT-07 (#3492): a click on an Activity row of a routine run opens the run
   // peek in place (no navigation); the run's own page is one click further.
-  it("RT-07 a click on a routine-run row opens the run peek in place, with its status, duration and Open run", async () => {
+  it("a click on a routine-run row opens its detail under the row, with status, duration and Open run", async () => {
     show()
     await screen.findByTestId("activity-summary")
-    const row = table().querySelector<HTMLElement>("[data-row-id=run_bad]")!
+    const row = table().querySelector<HTMLElement>("[data-row-id=run_bad] button")!
     fireEvent.click(row)
-    const peek = await screen.findByTestId("activity-peek-work")
-    expect(peek).toHaveTextContent("Could not finish")
-    expect(peek).toHaveTextContent("Took")
-    expect(screen.getByText("Routine run")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Open run" })).toBeInTheDocument()
+    const detail = await screen.findByTestId("activity-row-detail")
+    expect(detail).toHaveTextContent("Could not finish")
+    expect(detail).toHaveTextContent("Took")
+    expect(within(detail).getByRole("button", { name: "Open run" })).toBeInTheDocument()
     expect(window.location.pathname).toBe("/activity")
     expect(window.location.search).toBe("?run=run_bad")
-    expect(table().querySelector("[data-selected=true]")).toHaveAttribute("data-row-id", "run_bad")
+    expect(openRow()).toHaveAttribute("data-row-id", "run_bad")
+    // The same row again closes it.
+    fireEvent.click(row)
+    await waitFor(() => expect(screen.queryByTestId("activity-row-detail")).toBeNull())
   })
 
   it("?run=<id> opens the Peek and closing it drops run from the URL", async () => {
     window.history.replaceState(null, "", "/activity?run=run_bad")
     show()
-    expect(await screen.findByTestId("activity-peek-work")).toHaveTextContent("Could not finish")
-    fireEvent.keyDown(document.activeElement ?? document.body, { key: "Escape" })
-    await waitFor(() => expect(screen.queryByTestId("activity-peek-work")).toBeNull())
+    expect(await screen.findByTestId("activity-row-detail")).toHaveTextContent("Could not finish")
+    fireEvent.keyDown(window, { key: "Escape" })
+    await waitFor(() => expect(screen.queryByTestId("activity-row-detail")).toBeNull())
     expect(window.location.search).toBe("")
   })
 
@@ -227,7 +235,7 @@ describe("ActivityStreamView", () => {
     mock.chains.mockReturnValue(chainsState({ chains: [...CHAINS, old] }))
     window.history.replaceState(null, "", "/activity?run=run_old")
     show()
-    expect(await screen.findByTestId("activity-peek-work")).toBeInTheDocument()
+    expect(await screen.findByTestId("activity-row-detail")).toBeInTheDocument()
     await waitFor(() => expect(table().querySelector("[data-row-id=run_old]")).not.toBeNull())
     expect(window.location.search).toContain("range=30d")
     expect(window.location.search).toContain("run=run_old")
@@ -236,19 +244,20 @@ describe("ActivityStreamView", () => {
   it("?run=<id> inside the range keeps the default range", async () => {
     window.history.replaceState(null, "", "/activity?run=run_bad")
     show()
-    await screen.findByTestId("activity-peek-work")
+    await screen.findByTestId("activity-row-detail")
     expect(window.location.search).not.toContain("range=")
   })
 
   it("Open run walks to the run's page", async () => {
     window.history.replaceState(null, "", "/activity?run=run_bad")
     show()
-    await screen.findByTestId("activity-peek-work")
+    await screen.findByTestId("activity-row-detail")
     fireEvent.click(screen.getByRole("button", { name: "Open run" }))
     expect(await screen.findByText("Run page run_bad")).toBeVisible()
     expect(window.location.search).toContain("walk=workflow%3Arun_bad")
-    fireEvent.click(screen.getByRole("button", { name: /Back to activity/ }))
-    expect(await screen.findByRole("heading", { level: 1, name: "Everything" })).toBeVisible()
+    // Back to the list (the top bar's path does the same on a desktop).
+    fireEvent.keyDown(window, { key: "Escape" })
+    expect(await screen.findByTestId("activity-summary")).toBeInTheDocument()
   })
 
   it("a run page keeps one h1: its own title, not the top-bar path", async () => {
@@ -293,7 +302,7 @@ describe("ActivityStreamView", () => {
     mock.detail.mockImplementation((p) => <h1>{p.entry.summary}</h1>)
     window.history.replaceState(null, "", "/activity?entry=e1")
     show()
-    await screen.findByTestId("activity-peek-change")
+    await screen.findByTestId("activity-row-detail")
     fireEvent.click(screen.getByRole("button", { name: "Open full record" }))
     await screen.findByText("CRW-1 moved to In review", { selector: "h1" })
     // Counted in the DOM: the closing Peek still hides the page from the
@@ -319,7 +328,7 @@ describe("ActivityStreamView", () => {
     await act(async () => {})
     state = listState({ entries: [change], loading: false })
     rerender(<ActivityStreamView workspaceId="ws" />)
-    expect(await screen.findByTestId("activity-peek-change")).toHaveTextContent("In progress")
+    expect(await screen.findByTestId("activity-row-detail")).toHaveTextContent("In progress")
     expect(screen.getByRole("button", { name: "Open full record" })).toBeInTheDocument()
     expect(window.location.search).toBe("?entry=e1")
   })
@@ -337,19 +346,19 @@ describe("ActivityStreamView", () => {
     act(() => { window.dispatchEvent(new PopStateEvent("popstate")) })
     state = listState({ entries: [change], loading: false })
     rerender(<ActivityStreamView workspaceId="ws" />)
-    expect(await screen.findByTestId("activity-peek-change")).toHaveTextContent("In progress")
+    expect(await screen.findByTestId("activity-row-detail")).toHaveTextContent("In progress")
   })
 
   it("keys 1–4 switch views and the view is written to the URL", async () => {
     show()
     await screen.findByTestId("activity-summary")
     fireEvent.keyDown(window, { key: "4" })
-    expect(await screen.findByRole("heading", { level: 1, name: "Could not finish" })).toBeVisible()
+    expect(await screen.findByRole("heading", { level: 1, name: /Could not finish$/ })).toBeInTheDocument()
     expect(window.location.search).toBe("?view=failed")
     // Changes belong to Everything only.
     expect(within(table()).queryByText("CRW-1 Fix flaky login")).toBeNull()
     fireEvent.keyDown(window, { key: "1" })
-    expect(await screen.findByRole("heading", { level: 1, name: "Everything" })).toBeVisible()
+    expect(await screen.findByRole("heading", { level: 1, name: /Everything$/ })).toBeInTheDocument()
   })
 
   it("Display › Group repeated runs off lists the runs one by one", async () => {
@@ -357,12 +366,12 @@ describe("ActivityStreamView", () => {
     await screen.findByTestId("activity-summary")
     fireEvent.click(screen.getByRole("button", { name: /Display/ }))
     fireEvent.click(await screen.findByRole("switch", { name: "Group repeated runs" }))
-    await waitFor(() => expect(within(table()).queryByText("×3 runs")).toBeNull())
+    await waitFor(() => expect(within(table()).queryByText("×3")).toBeNull())
     expect(screen.getByTestId("activity-summary")).toHaveTextContent("6 items")
     expect(window.location.search).toBe("?bundle=off")
   })
 
-  it("three updates to one issue on one day show as one story row with a story Peek", async () => {
+  it("three updates to one issue on one day show as one story row with its steps under the row", async () => {
     const upd = (id: string, h: number, from: string, to: string): JournalEntry => ({ ...change, id, ts: yesterday(h), payload: { from, to } })
     mock.list.mockReturnValue(listState({ entries: [upd("s3", 11, "In progress", "In review"), upd("s2", 10, "Todo", "In progress"), upd("s1", 9, "Backlog", "Todo")] }))
     show()
@@ -371,17 +380,16 @@ describe("ActivityStreamView", () => {
     // One row for the three, not three rows.
     expect(table().querySelectorAll("[data-row-id=s1],[data-row-id=s2],[data-row-id=s3]")).toHaveLength(0)
     fireEvent.click(row)
-    const peek = await screen.findByTestId("activity-peek-story")
-    expect(peek).toHaveTextContent("What happened, in order")
-    expect(peek).toHaveTextContent("3 updates about one issue on one day")
-    const steps = within(peek).getAllByRole("button", { name: /Status changed/ })
+    const detail = await screen.findByTestId("activity-row-detail")
+    expect(detail).toHaveTextContent("3 updates about one issue")
+    const steps = within(detail).getAllByRole("button", { name: /Backlog|Todo|In progress/ })
     expect(steps).toHaveLength(3)
     // Oldest first, the way it happened.
     expect(steps[0]).toHaveTextContent("Backlog → Todo")
-    expect(within(peek).getByRole("button", { name: /Everything about CRW-1 Fix flaky login/ })).toBeVisible()
-    // A step opens that change in the Peek.
+    expect(within(detail).getByRole("button", { name: /Everything about this issue/ })).toBeVisible()
+    // A step opens that change's full record.
     fireEvent.click(steps[0])
-    expect(await screen.findByTestId("activity-peek-change")).toHaveTextContent("Backlog")
+    expect(await screen.findByText("Record s1")).toBeVisible()
     expect(window.location.search).toBe("?entry=s1")
   })
 
@@ -399,7 +407,8 @@ describe("ActivityStreamView", () => {
   it("old lens links group the list", async () => {
     window.history.replaceState(null, "", "/activity?lens=agents")
     show()
-    expect(await within(table()).findByText("Scout")).toBeVisible()
+    // The group header names the agent (and its rows name it again under who).
+    expect((await within(table()).findAllByText("Scout"))[0]).toBeVisible()
     expect(within(table()).getByText("No agent")).toBeVisible()
     expect(window.location.search).toBe("?group=who")
   })
@@ -407,7 +416,7 @@ describe("ActivityStreamView", () => {
   it("a walk ending on an issue narrows the list to that issue", async () => {
     window.history.replaceState(null, "", "/activity?walk=issue:m1")
     show()
-    expect(await screen.findByRole("heading", { level: 1, name: "CRW-1 Fix flaky login" })).toBeVisible()
+    expect(await screen.findByRole("heading", { level: 1, name: /CRW-1 Fix flaky login$/ })).toBeInTheDocument()
     expect(screen.getByText(/Everything about this issue/)).toBeVisible()
     expect(screen.getByRole("link", { name: /Open issue/ })).toHaveAttribute("href", "/issues/CRW-1")
     expect(mock.list.mock.calls.at(-1)![0].params.mission_id).toBe("m1")
@@ -429,7 +438,7 @@ describe("ActivityStreamView", () => {
 
     window.history.replaceState(null, "", "/activity?mission=CRW-1")
     show()
-    expect(await screen.findByRole("heading", { level: 1, name: "CRW-1 Fix flaky login" })).toBeVisible()
+    expect(await screen.findByRole("heading", { level: 1, name: /CRW-1 Fix flaky login$/ })).toBeInTheDocument()
     expect(window.location.search).toBe("?mission=m1")
   })
 
@@ -465,7 +474,7 @@ describe("ActivityStreamView", () => {
     show()
     expect(await screen.findByText("Nothing matches these filters")).toBeVisible()
     fireEvent.click(screen.getByRole("button", { name: "Clear filters" }))
-    expect(await screen.findByRole("heading", { level: 1, name: "Everything" })).toBeVisible()
+    expect(await screen.findByRole("heading", { level: 1, name: /Everything$/ })).toBeInTheDocument()
   })
 
   it("keeps the changes when only the runs fail to load", async () => {
