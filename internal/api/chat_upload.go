@@ -20,6 +20,9 @@ const (
 
 // Only multipart uploads need a larger body. JSON chat starts retain the API cap.
 func chatMultipartUpload(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
 	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/api/v1/agents/")
 	if !ok {
 		return false

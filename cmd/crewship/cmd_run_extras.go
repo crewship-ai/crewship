@@ -330,16 +330,20 @@ func uploadChatAttachment(ctx context.Context, client *cli.Client, agentID, chat
 	}
 	defer fh.Close()
 
-	// Multipart body assembled in memory: the 80 MiB server-side cap keeps it
-	// bounded, and the upload client allows a slow link.
+	// Multipart body assembled in memory, read no further than the server's
+	// ceiling per file, so a larger file is refused here before it is sent.
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
 	fw, err := mw.CreateFormFile("file", filepath.Base(localPath))
 	if err != nil {
 		return result, fmt.Errorf("multipart form: %w", err)
 	}
-	if _, err := io.Copy(fw, fh); err != nil {
+	n, err := io.Copy(fw, io.LimitReader(fh, chatStartFileLimit+1))
+	if err != nil {
 		return result, fmt.Errorf("multipart copy: %w", err)
+	}
+	if n > chatStartFileLimit {
+		return result, fmt.Errorf("%s exceeds the %s limit", filepath.Base(localPath), binaryBytes(chatStartFileLimit))
 	}
 	if err := mw.Close(); err != nil {
 		return result, fmt.Errorf("multipart close: %w", err)

@@ -130,7 +130,10 @@ func releaseUpload(n int64) {
 func uploadReservation(r *http.Request) int64 {
 	most := uploadLimit(r)
 	if chatMultipartUpload(r) {
-		most = maxChatBatchBytes + chatFormOverhead
+		most += chatFormOverhead
+		if strings.HasSuffix(r.URL.EscapedPath(), "/chats/start") {
+			most = maxChatBatchBytes + chatFormOverhead
+		}
 	}
 	if r.ContentLength >= 0 && r.ContentLength < most {
 		return r.ContentLength
