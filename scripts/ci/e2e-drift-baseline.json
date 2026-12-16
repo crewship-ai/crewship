@@ -115,10 +115,10 @@
     "[\"smoke.spec.ts\", \"smoke.spec.ts\", \"Server Health\", \"no 500 errors in Go server logs\", \"chromium\"]": "skipped",
     "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"legacy /agents redirects to /crews\", \"chromium\"]": "passed",
     "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"legacy /agents?agent=<slug> keeps the agent\", \"chromium\"]": "passed",
-    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"/crews shows the panel and the list of crews, not a catalogue\", \"chromium\"]": "passed",
-    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"opening a crew from the list lands on Overview\", \"chromium\"]": "passed",
-    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"crew level lists its six sections\", \"chromium\"]": "passed",
-    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"agent level lists its six sections and a way back to its crew\", \"chromium\"]": "passed",
+    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"/crews shows the panel and a crew page, not a catalogue\", \"chromium\"]": "passed",
+    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"clicking a crew in the panel opens it on Overview\", \"chromium\"]": "passed",
+    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"crew page renders its six tabs\", \"chromium\"]": "passed",
+    "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"agent page renders its six tabs and a way back to its crew\", \"chromium\"]": "passed",
     "[\"crews-unification.spec.ts\", \"crews-unification.spec.ts\", \"Crews unification\", \"the dock is the crew container's Terminal and Files\", \"chromium\"]": "passed"
   }
 }

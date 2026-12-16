@@ -22,7 +22,7 @@ const agents = [
 type Extra = Partial<React.ComponentProps<typeof CrewsPanel>>
 
 /** The layout owns the list state; this stands in for it. */
-function Harness(props: Extra & { onCrewSelect: () => void; onAgentSelect: () => void }) {
+function Harness(props: Extra & Pick<React.ComponentProps<typeof CrewsPanel>, "onCrewSelect" | "onAgentSelect">) {
   const [state, setState] = usePanelUrlState()
   const [search, setSearch] = useState("")
   return (

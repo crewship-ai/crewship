@@ -29,7 +29,7 @@ test.describe("Crews unification", () => {
   // Harbor 4: /crews opens the list of crews (no crew opened for you); the
   // open crew and agent are panel levels whose rows are the sections on a
   // desktop (the content's tabs are phone-only).
-  test("/crews shows the panel and the list of crews, not a catalogue", async ({ page }) => {
+  test("/crews shows the panel and a crew page, not a catalogue", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
     await expect(page.locator("[data-slot=secondary-panel][data-panel-id=crews]")).toBeVisible()
@@ -37,7 +37,7 @@ test.describe("Crews unification", () => {
     await expect(page).not.toHaveURL(/[?&]crew=/)
   })
 
-  test("opening a crew from the list lands on Overview", async ({ page }) => {
+  test("clicking a crew in the panel opens it on Overview", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
     const rows = page.getByTestId("crews-root-list").locator("[data-slot=quiet-row]").filter({ has: page.locator("[data-crew-row]") })
@@ -49,7 +49,7 @@ test.describe("Crews unification", () => {
     await expect(page.getByTestId("crews-level-overview")).toHaveAttribute("aria-pressed", "true")
   })
 
-  test("crew level lists its six sections", async ({ page }) => {
+  test("crew page renders its six tabs", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
     await page.goto(`/crews?crew=${crew}`)
@@ -58,7 +58,7 @@ test.describe("Crews unification", () => {
     }
   })
 
-  test("agent level lists its six sections and a way back to its crew", async ({ page }) => {
+  test("agent page renders its six tabs and a way back to its crew", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
     await page.goto(`/crews?crew=${crew}&tab=team`)

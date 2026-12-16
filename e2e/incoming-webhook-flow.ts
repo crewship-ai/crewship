@@ -113,7 +113,7 @@ export async function incomingWebhookFlow(page: Page) {
     await page.reload()
     await expect(crumbs(page).last()).toHaveText(`${slug} GitHub`)
     await expect(
-      page.getByRole("heading", { name: `${slug} GitHub`, exact: true }),
+      page.getByRole("heading", { level: 1, name: `${slug} GitHub`, exact: true }),
     ).toBeAttached()
     await expect(page.getByText(`Starts routine ${slug}`, { exact: true })).toBeVisible()
     // After creation the URL is not shown again.
