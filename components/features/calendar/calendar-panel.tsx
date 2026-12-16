@@ -192,7 +192,14 @@ export function CalendarPanel({
       {counts.routines.length > 0 && (
         <SidebarSection label="Routines" count={counts.routines.length}>
           {counts.routines.map((r) => (
-            <SidebarRow key={r.slug} as="div" selected={filters.routine === r.slug} onSelect={() => place({ routine: filters.routine === r.slug ? null : r.slug })}>
+            <SidebarRow
+              key={r.slug}
+              as="div"
+              data-calendar-routine={r.slug}
+              data-calendar-routine-name={r.title}
+              selected={filters.routine === r.slug}
+              onSelect={() => place({ routine: filters.routine === r.slug ? null : r.slug })}
+            >
               <Workflow className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
               <span className="min-w-0 flex-1 truncate">{r.title}</span>
               <span className="text-micro tabular-nums text-muted-foreground-soft">{r.count}</span>

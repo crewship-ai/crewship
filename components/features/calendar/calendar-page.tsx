@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { CalendarDays, CalendarClock, ChevronLeft, ChevronRight, Download, ListFilter, Plus } from "lucide-react"
+import { CalendarDays, CalendarClock, ChevronLeft, ChevronRight, Download, Plus } from "lucide-react"
 import { toast } from "@/lib/toast"
 import { SubBar, SubBarIconButton } from "@/components/layout/sub-bar"
 import { SecondaryPanel, useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
@@ -16,7 +16,6 @@ import { useAbilities } from "@/hooks/use-abilities"
 import { usePipelines } from "@/hooks/use-pipelines"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useCalendarEvents } from "@/hooks/use-calendar-events"
-import { useAppStore } from "@/lib/store"
 import { apiFetch } from "@/lib/api-fetch"
 import { routinePermissions } from "@/lib/routine-governance"
 import { routineTimeZone } from "@/lib/routine-time"
@@ -98,7 +97,6 @@ async function downloadIcs(workspaceId: string) {
 export function CalendarPage({ workspaceId }: { workspaceId: string }) {
   const isMobile = useIsMobile()
   const closePanelSheet = useCloseSecondaryPanelSheet()
-  const openPanelSheet = useAppStore((s) => s.setSecondaryPanelOpen)
   const [viewParam, setViewParam] = useUrlSelection("view")
   const [dateParam, setDateParam] = useUrlSelection("date")
   const view: CalendarPageView = isCalendarPageView(viewParam) ? viewParam : isMobile ? "agenda" : "week"
@@ -341,11 +339,7 @@ export function CalendarPage({ workspaceId }: { workspaceId: string }) {
         <main className="min-w-0 flex-1 overflow-y-auto">
           <div className="mx-auto grid max-w-[1400px] grid-cols-[minmax(0,1fr)] gap-3 px-4 py-4 md:px-6 md:py-5">
             <div className="flex flex-wrap items-center gap-2.5">
-              {isMobile && (
-                <Button size="icon-sm" variant="outline" aria-label="Views and filters" onClick={() => openPanelSheet(true)}>
-                  <ListFilter className="size-3.5" aria-hidden />
-                </Button>
-              )}
+              {/* On a phone the top bar's panel button opens views and filters; no second one here. */}
               <ButtonGroup aria-label="Calendar view">
                 {CALENDAR_PAGE_VIEWS.map((v) => (
                   <Button key={v} size="sm" variant={v === view ? "secondary" : "outline"} aria-pressed={v === view} onClick={() => setView(v)}>
