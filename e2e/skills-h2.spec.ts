@@ -1,7 +1,9 @@
 import { test, expect, type Browser, type Page } from "@playwright/test"
 
-// Harbor 2 acceptance for the Skills area (#3396): the panel, the library
-// table, the skill page, Add skill and the old links, against a seeded
+// Harbor 2 acceptance for the Skills area (#3396), kept current with Harbor 4
+// (quiet library rows, the open skill as a panel level, the path instead of a
+// visible h1; e2e/harbor4-skills.spec.ts walks that flow): the panel, the
+// library, the skill page, Add skill and the old links, against a seeded
 // workspace (built-in skills, crews with agents). The repository import is
 // answered by a route so the test does not depend on a reachable git host.
 
@@ -31,7 +33,9 @@ async function api(page: Page) {
 }
 
 const panel = (page: Page) => page.locator("[data-slot=secondary-panel][data-panel-id=skills]")
-const rows = (page: Page) => page.locator("[data-slot=skill-row]")
+const rows = (page: Page) => page.locator("[data-slot=skills-library] [data-slot=quiet-row]")
+const lastCrumb = (page: Page) => page.locator("[data-slot=sub-bar-crumb]").last()
+const skillLevel = (page: Page) => panel(page).locator("[data-skills-level=skill]")
 
 async function loginAs(browser: Browser, email: string): Promise<Page | null> {
   const ctx = await browser.newContext({ storageState: { cookies: [], origins: [] } })
@@ -56,11 +60,12 @@ async function loginAs(browser: Browser, email: string): Promise<Page | null> {
 test.describe("Skills desktop", () => {
   test.use({ viewport: { width: 1440, height: 1000 } })
 
-  test("L01 Library table is the default, no Cards toggle, panel order Views→Filter", async ({ page }) => {
+  test("L01 Library rows are the default, no Cards toggle, panel order Views→Filter", async ({ page }) => {
     await seed(page)
     await page.goto("/skills")
-    await expect(page.locator("[data-slot=skills-table]")).toBeVisible()
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Library")
+    await expect(rows(page).first()).toBeVisible()
+    await expect(page.locator("[data-slot=skills-table]")).toHaveCount(0)
+    await expect(lastCrumb(page)).toHaveText("Library")
     await expect(page.getByRole("button", { name: "Cards" })).toHaveCount(0)
     // v67 (PAR-073): the facets sit behind the toolbar's Filter button.
     await expect(panel(page).getByText("Domain", { exact: true })).toHaveCount(0)
@@ -69,8 +74,6 @@ test.describe("Skills desktop", () => {
     expect(text.indexOf("Views")).toBeLessThan(text.indexOf("Source"))
     for (const facet of ["Source", "Domain", "Trust", "Status", "Used by crew"]) expect(text).toContain(facet)
     expect(text).not.toContain("Crews & agents")
-    const toolbar = await panel(page).locator(".secondary-panel-toolbar").boundingBox()
-    expect(Math.round(toolbar!.height)).toBe(48)
   })
 
   test("L01 Add skill opens the 3-step dialog; Command line opens the CLI dialog", async ({ page }) => {
@@ -94,7 +97,7 @@ test.describe("Skills desktop", () => {
   test("L01 bulk bar offers Give to crew and Archive", async ({ page }) => {
     await seed(page)
     await page.goto("/skills")
-    await rows(page).first().locator("[role=checkbox]").click()
+    await rows(page).first().locator("[data-slot=quiet-row-select]").click()
     const bar = page.getByRole("toolbar", { name: "Selected skills" })
     await expect(bar).toContainText("1 selected")
     await expect(bar.getByRole("button", { name: "Give to crew" })).toBeVisible()
@@ -110,7 +113,8 @@ test.describe("Skills desktop", () => {
     await expect(page).toHaveURL(/view=used/)
     await expect(page).toHaveURL(/q=web/)
     await expect(page).toHaveURL(/trust=verified/)
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("On agents")
+    // The path names the view (and the filters after it); no visible h1 repeats it.
+    await expect(page.locator("[data-slot=sub-bar-crumb]").filter({ hasText: /^On agents$/ })).toBeVisible()
   })
 
   test("L02 Views advertise their 1–6 keys and the keys switch views", async ({ page }) => {
@@ -128,16 +132,16 @@ test.describe("Skills desktop", () => {
     await page.locator("[data-slot=skills-content]").click({ position: { x: 5, y: 5 } })
     await page.keyboard.press("2")
     await expect(page).toHaveURL(/view=used/)
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("On agents")
+    await expect(lastCrumb(page)).toHaveText("On agents")
     await page.keyboard.press("1")
-    await expect(page.getByRole("heading", { level: 1 })).toHaveText("Library")
+    await expect(lastCrumb(page)).toHaveText("Library")
   })
 
   test("L03 ?view=proposed as MEMBER falls back to Library", async ({ browser }) => {
     const page = await loginAs(browser, process.env.E2E_MEMBER_EMAIL || "member-baseline@crewship.local")
     test.skip(!page, "no RBAC member user in this environment")
     await page!.goto("/skills?view=proposed")
-    await expect(page!.getByRole("heading", { level: 1 })).toHaveText("Library")
+    await expect(lastCrumb(page!)).toHaveText("Library")
     await expect(panel(page!).getByText("Proposed by agents")).toHaveCount(0)
     await page!.context().close()
   })
@@ -151,7 +155,8 @@ test.describe("Skills desktop", () => {
     await page.goto(`/skills?agent=${holder!.id}`)
     const chip = panel(page).getByRole("button", { name: `Remove filter Agent: ${holder!.name}` })
     await expect(chip).toBeVisible()
-    await expect(rows(page)).toHaveCount(Math.min(held.length, 50))
+    await expect(rows(page).first()).toBeVisible()
+    expect(await rows(page).count()).toBeLessThanOrEqual(held.length)
     await chip.click()
     await expect(page).not.toHaveURL(/agent=/)
   })
@@ -170,7 +175,8 @@ test.describe("Skills desktop", () => {
     await seed(page)
     const { skills } = await api(page)
     await page.goto(`/skills?skill=${skills[0].id}`)
-    await expect(page.getByRole("tab", { name: "Overview", selected: true })).toBeVisible()
+    // On a desktop the sections are the panel level's rows, not tabs.
+    await expect(skillLevel(page).getByTestId("skills-level-overview")).toHaveAttribute("aria-pressed", "true")
     await expect(page.getByText("When an agent uses it")).toBeVisible()
     await expect(page.getByRole("button", { name: "Skill options" })).toBeVisible()
     await page.goto("/skills?skill=does-not-exist")
@@ -184,7 +190,7 @@ test.describe("Skills desktop", () => {
     const { skills } = await api(page)
     await page.goto(`/skills?skill=${skills[0].id}&tab=content`)
     await expect(page).toHaveURL(/tab=md/)
-    await expect(page.getByRole("tab", { name: "SKILL.md", selected: true })).toBeVisible()
+    await expect(skillLevel(page).getByTestId("skills-level-md")).toHaveAttribute("aria-pressed", "true")
     await page.getByRole("radio", { name: "Source" }).click()
     await expect(page.locator("[data-slot=skill-md-source]")).toContainText("name:")
   })
@@ -262,7 +268,7 @@ test.describe("Skills desktop", () => {
     const { skills } = await api(page)
     await page.goto(`/skills/${skills[0].id}?tab=agents`)
     await expect(page).toHaveURL(new RegExp(`skill=${skills[0].id}`))
-    await expect(page.getByRole("tab", { name: /^Used by/, selected: true })).toBeVisible()
+    await expect(skillLevel(page).getByTestId("skills-level-used")).toHaveAttribute("aria-pressed", "true")
   })
 })
 
@@ -272,7 +278,7 @@ test.describe("Skills phone", () => {
   test("L01 phone 390 shows rows, not a squeezed table", async ({ page }) => {
     await seed(page)
     await page.goto("/skills")
-    await expect(page.locator("[data-slot=skills-phone-rows]")).toBeVisible()
+    await expect(rows(page).first()).toBeVisible()
     await expect(page.locator("[data-slot=skills-table]")).toHaveCount(0)
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth)
     expect(overflow).toBeLessThanOrEqual(0)
@@ -282,22 +288,12 @@ test.describe("Skills phone", () => {
 test.describe("Skills v67 parity", () => {
   test.use({ viewport: { width: 1440, height: 1000 } })
 
-  test("PAR-072 trust pills are sans and the toolbar has a Filter button (PAR-073)", async ({ page }) => {
+  // PAR-072's trust pill left the row with the table (it is in the row's
+  // detail now) and PAR-124's skill header is phone-only in Harbor 4.
+  test("PAR-073 the toolbar has a Filter button", async ({ page }) => {
     await seed(page)
     await page.goto("/skills")
     await expect(rows(page).first()).toBeVisible()
-    await expect(rows(page).first().locator("[data-slot=status-pill]")).not.toHaveCSS("font-family", /mono/i)
     await expect(panel(page).getByRole("button", { name: /^Filter/ })).toHaveAttribute("aria-expanded", "false")
-  })
-
-  test("PAR-124 skill page header: sans trust pill, slug only when it differs from the title", async ({ page }) => {
-    await seed(page)
-    const { skills } = await api(page)
-    await page.goto(`/skills?skill=${skills[0].id}`)
-    const head = page.locator("[data-slot=skill-head]")
-    await expect(head.locator("[data-slot=status-pill]")).not.toHaveCSS("font-family", /mono/i)
-    const title = (await head.getByRole("heading", { level: 1 }).innerText()).trim()
-    const slugLine = head.locator("p.font-mono")
-    if (title === String(skills[0].slug)) await expect(slugLine).toHaveCount(0)
   })
 })

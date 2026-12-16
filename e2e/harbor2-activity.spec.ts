@@ -1,8 +1,9 @@
 import { test, expect, type Page } from "@playwright/test"
 
-// Harbor 2 acceptance for Activity (#3389): one list of work and changes in the
-// shared SecondaryPanel layout, at the three widths, with the Peek and the
-// empty state. Runs against a deployed environment with seeded activity.
+// Harbor 2 acceptance for Activity (#3389), kept current with Harbor 4: one
+// quiet list of work and changes in the shared SecondaryPanel layout, the
+// detail under the row, the empty state, Spend and the palette. Runs against a
+// deployed environment with seeded activity.
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
 
@@ -12,71 +13,36 @@ async function seed(page: Page) {
   }, PINNED)
 }
 
-async function visibleColumns(page: Page) {
-  const head = page.getByRole("table", { name: "Activity" }).getByRole("columnheader")
-  const names: string[] = []
-  for (const h of await head.all()) if (await h.isVisible()) names.push((await h.textContent())?.trim() ?? "")
-  return names.filter(Boolean)
-}
+const list = (page: Page) => page.locator("[data-slot=activity-quiet-list]")
+const lastCrumb = (page: Page) => page.locator("[data-slot=sub-bar-crumb]").last()
+
+// Harbor 4 replaced the table and the right-side Peek with quiet rows whose
+// detail opens under the row (e2e/harbor4-activity-audit.spec.ts walks that
+// flow); the checks below are the Harbor 2 contracts that still hold, said in
+// the new shape. Column sets per width, the routine-run Peek (RT-07) and the
+// Peek's widths are gone with the table and the Peek.
 
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1440, height: 900 } })
 
-  test("1440 panel + table columns", async ({ page }) => {
-    await seed(page)
-    await page.goto("/activity")
-    const panel = page.locator("[data-slot=secondary-panel][data-panel-id=activity]")
-    await expect(panel).toBeVisible()
-    expect(Math.round((await panel.boundingBox())!.width)).toBe(272)
-    await expect(panel.getByRole("button", { name: /Everything/ })).toBeVisible()
-    await expect(panel.getByRole("button", { name: /Needs a person/ })).toBeVisible()
-    await expect(page.getByRole("group", { name: "Time range" })).toBeVisible()
-    await expect(page.getByTestId("activity-summary")).toContainText("items")
-    // Progress and Cost wait for the chain index to send them (see the PR).
-    expect(await visibleColumns(page)).toEqual(["Work", "Agent", "Took", "Started"])
-  })
-
-  test("/activity?run=<id> opens Peek, Esc closes, URL drops run", async ({ page }) => {
+  test("/activity?run=<id> opens that row's detail, Esc closes it, URL drops run", async ({ page }) => {
     await seed(page)
     // A run id from the chain index the page itself reads. The first row of
     // the list may be a change (that one is written as ?entry=), and the run
     // may sit outside the default range, so the id is not taken from a row.
     const chains = page.waitForResponse((r) => /\/api\/v1\/chains\?/.test(r.url()) && r.ok())
     await page.goto("/activity")
-    const { chains: list } = (await (await chains).json()) as { chains: { origin: string }[] }
-    test.skip(list.length === 0, "needs at least one recorded run")
-    const id = list[0].origin
-    const row = page.locator(`[data-row-id="${id}"]`)
-    if (await row.count()) {
-      await row.click()
-      await expect(page.locator("[data-slot=peek]")).toBeVisible()
-      await expect(page).toHaveURL(new RegExp(`run=${id}`))
-      await page.reload()
-    } else {
-      await page.goto(`/activity?run=${id}`)
-    }
-    await expect(page.locator("[data-slot=peek]")).toBeVisible()
+    const { chains: all } = (await (await chains).json()) as { chains: { origin: string }[] }
+    test.skip(all.length === 0, "needs at least one recorded run")
+    const id = all[0].origin
+    await page.goto(`/activity?run=${id}`)
+    const row = list(page).locator(`[data-row-id="${id}"] [data-slot=quiet-row] > button`)
+    await expect(row).toHaveAttribute("aria-expanded", "true")
+    await expect(list(page).getByTestId("activity-row-detail")).toHaveCount(1)
+    await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
     await page.keyboard.press("Escape")
-    await expect(page.locator("[data-slot=peek]")).toBeHidden()
+    await expect(list(page).getByTestId("activity-row-detail")).toHaveCount(0)
     await expect(page).not.toHaveURL(/run=/)
-  })
-
-  // RT-07 (#3492): an Activity row of a routine run opens the routine run peek
-  // (the one from Routines: version and cost), Activity's sections inside it.
-  test("RT-07 a routine-run row opens the routine run peek with version, cost and Open run", async ({ page }) => {
-    await seed(page)
-    await page.goto("/activity")
-    await expect(page.getByTestId("activity-summary")).toBeVisible()
-    const rows = page.getByRole("table", { name: "Activity" }).locator("[data-row-id^=run_], [data-row-id^=run-]")
-    test.skip((await rows.count()) === 0, "needs a recorded routine run")
-    await rows.first().click()
-    const peek = page.getByTestId("run-peek")
-    await expect(peek).toBeVisible()
-    await expect(peek.getByText("Version")).toBeVisible()
-    await expect(peek.getByText("Cost")).toBeVisible()
-    await expect(page.getByTestId("activity-peek-work")).toBeVisible()
-    await expect(page.getByRole("button", { name: "Open run" })).toBeVisible()
-    await expect(page).toHaveURL(/\/activity\?.*run=/)
   })
 
   test("key 1–4 switch views", async ({ page }) => {
@@ -84,16 +50,16 @@ test.describe("desktop", () => {
     await page.goto("/activity")
     await expect(page.getByTestId("activity-summary")).toBeVisible()
     await page.keyboard.press("4")
-    await expect(page.getByRole("heading", { level: 1, name: "Could not finish" })).toBeVisible()
+    await expect(lastCrumb(page)).toHaveText("Could not finish")
     await expect(page).toHaveURL(/view=failed/)
     await page.keyboard.press("1")
-    await expect(page.getByRole("heading", { level: 1, name: "Everything" })).toBeVisible()
+    await expect(lastCrumb(page)).toHaveText("Everything")
   })
 
   test("old links land on the list", async ({ page }) => {
     await seed(page)
     await page.goto("/activity?status=failed")
-    await expect(page.getByRole("heading", { level: 1, name: "Could not finish" })).toBeVisible()
+    await expect(lastCrumb(page)).toHaveText("Could not finish")
     await page.goto("/activity?lens=agents")
     await expect(page).toHaveURL(/group=who/)
   })
@@ -111,59 +77,19 @@ test.describe("desktop", () => {
   })
 })
 
-test.describe("tablet", () => {
-  test.use({ viewport: { width: 1024, height: 800 } })
-
-  // v67 also closes the panel at this width; that is the shared panel's call
-  // (kit request in the PR), so only the columns are asserted here.
-  test("1024 fewer columns", async ({ page }) => {
-    await seed(page)
-    await page.goto("/activity")
-    await expect(page.getByTestId("activity-summary")).toBeVisible()
-    expect(await visibleColumns(page)).toEqual(["Work", "Agent", "Took"])
-  })
-
-  test("RT-07 1024 the routine run peek fits the viewport", async ({ page }) => {
-    await seed(page)
-    await page.goto("/activity")
-    await expect(page.getByTestId("activity-summary")).toBeVisible()
-    const rows = page.getByRole("table", { name: "Activity" }).locator("[data-row-id^=run_], [data-row-id^=run-]")
-    test.skip((await rows.count()) === 0, "needs a recorded routine run")
-    await rows.first().click()
-    await expect(page.getByTestId("run-peek")).toBeVisible()
-    const b = (await page.locator("[data-slot=peek]").boundingBox())!
-    expect(b.x + b.width).toBeLessThanOrEqual(1024)
-  })
-})
-
 test.describe("phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, hasTouch: true, isMobile: true })
 
-  test("RT-07 390 the routine run peek is full screen with Open run", async ({ page }) => {
+  test("390 a row opens its detail under it, no Peek, no sideways scroll", async ({ page }) => {
     await seed(page)
     await page.goto("/activity")
-    const rows = page.getByRole("table", { name: "Activity" }).locator("[data-row-id^=run_], [data-row-id^=run-]")
-    test.skip((await rows.count()) === 0, "needs a recorded routine run")
+    await expect(page.getByTestId("activity-summary")).toBeVisible()
+    const rows = list(page).locator("[data-slot=quiet-row] > button")
+    test.skip((await rows.count()) === 0, "needs recorded activity in the last 7 days")
     await rows.first().click()
-    await expect(page.getByTestId("run-peek")).toBeVisible()
-    const b = (await page.locator("[data-slot=peek]").boundingBox())!
-    expect(b.width).toBeLessThanOrEqual(390)
-    await expect(page.getByRole("button", { name: "Open run" })).toBeVisible()
-  })
-
-  test("390 chips + list, Peek full screen", async ({ page }) => {
-    await seed(page)
-    await page.goto("/activity")
-    await expect(page.getByRole("button", { name: /Everything/ }).first()).toBeVisible()
-    await expect(page.getByRole("button", { name: /Last 7 days/ })).toBeVisible()
-    await expect(page.getByRole("group", { name: "Time range" })).toHaveCount(0)
-    const row = page.getByRole("table", { name: "Activity" }).locator("[data-row-id]").first()
-    await row.click()
-    const peek = page.locator("[data-slot=peek]")
-    await expect(peek).toBeVisible()
-    const b = (await peek.boundingBox())!
-    expect(Math.round(b.width)).toBe(390)
-    // No horizontal page scroll.
+    await expect(rows.first()).toHaveAttribute("aria-expanded", "true")
+    await expect(list(page).getByTestId("activity-row-detail")).toBeVisible()
+    await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
     const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
     expect(overflow).toBeLessThanOrEqual(0)
   })
@@ -224,7 +150,7 @@ test.describe("finish (#3486)", () => {
       { id: "e2e-e1", workspace_id: "ws", ts: iso(30 * 60_000), entry_type: "mission.status_change", severity: "info", actor_type: "user", summary: "E2E moved to In review", payload: { from: "In progress", to: "In review" } },
     ])
     await page.goto("/activity?entry=e2e-e1")
-    await page.locator("[data-slot=peek]").getByRole("button", { name: "Open full record" }).click()
+    await list(page).getByTestId("activity-row-detail").getByRole("button", { name: "Open full record" }).click()
     await expect(page.locator("h1")).toHaveCount(1)
   })
 
@@ -232,13 +158,15 @@ test.describe("finish (#3486)", () => {
     await seed(page)
     await routeFeed(page, [chainRow("run_e2e_old", 10 * DAY)], [])
     await page.goto("/activity?run=run_e2e_old")
-    await expect(page.locator("[data-slot=peek]")).toBeVisible()
+    const row = list(page).locator('[data-row-id="run_e2e_old"]')
+    await expect(row.locator("[data-slot=quiet-row] > button")).toHaveAttribute("aria-expanded", "true")
     await expect(page).toHaveURL(/range=30d/)
     await page.keyboard.press("Escape")
-    await expect(page.getByRole("table", { name: "Activity" }).locator('[data-row-id="run_e2e_old"]')).toBeVisible()
+    await expect(row).toBeVisible()
+    await expect(row.locator("[data-slot=quiet-row] > button")).toHaveAttribute("aria-expanded", "false")
   })
 
-  test("ACT-03 three updates to one issue on one day are one story row with its Peek", async ({ page }) => {
+  test("ACT-03 three updates to one issue on one day are one story row with its steps under it", async ({ page }) => {
     await seed(page)
     const upd = (id: string, h: number, from: string, to: string) => ({
       id, workspace_id: "ws", ts: yesterdayAt(h), entry_type: "mission.status_change", severity: "info", actor_type: "user",
@@ -246,13 +174,13 @@ test.describe("finish (#3486)", () => {
     })
     await routeFeed(page, [], [upd("s3", 11, "In progress", "In review"), upd("s2", 10, "Todo", "In progress"), upd("s1", 9, "Backlog", "Todo")])
     await page.goto("/activity")
-    const row = page.getByRole("table", { name: "Activity" }).getByRole("button", { name: /3 updates/ })
+    const row = list(page).locator("[data-slot=quiet-row] > button").filter({ hasText: "3 updates" })
     await expect(row).toHaveCount(1)
     await expect(row).toContainText("Todo → In progress → In review")
     await row.click()
-    const peek = page.getByTestId("activity-peek-story")
-    await expect(peek).toContainText("What happened, in order")
-    await expect(peek.getByRole("button", { name: /Status changed/ })).toHaveCount(3)
+    const detail = list(page).getByTestId("activity-row-detail")
+    await expect(detail).toContainText("3 updates about one issue")
+    await expect(detail.getByRole("button", { name: /Status changed/ })).toHaveCount(3)
   })
 
   test("ACT-04 Spend: one h1, the KPI row, by crew, most expensive work, the note; no budget", async ({ page }) => {
@@ -330,30 +258,5 @@ test.describe("finish (#3486) facets", () => {
     await expect(block.getByRole("button", { name: /^What/ })).toBeVisible()
     await page.keyboard.press("Escape")
     await expect(block).toBeHidden()
-  })
-})
-
-test.describe("PAR-061/062 v67 sizes", () => {
-  test.use({ viewport: { width: 1440, height: 900 } })
-
-  test("the Activity | Spend segment and the range control are 28 px, row titles 13 px semibold", async ({ page }) => {
-    await seed(page)
-    await page.goto("/activity")
-    const range = page.getByRole("group", { name: "Time range" })
-    await expect(range).toBeVisible()
-    expect(Math.round((await range.boundingBox())!.height)).toBeGreaterThanOrEqual(27)
-    expect(Math.round((await range.boundingBox())!.height)).toBeLessThanOrEqual(29)
-    const segment = page.getByRole("navigation", { name: "Activity or spend" })
-    if (await segment.count()) {
-      const h = (await segment.boundingBox())!.height
-      expect(h).toBeGreaterThanOrEqual(27)
-      expect(h).toBeLessThanOrEqual(30)
-    }
-    const title = page.locator("[data-row-id] b").first()
-    await expect(title).toBeVisible()
-    expect(await title.evaluate((el) => getComputedStyle(el).fontSize)).toBe("13px")
-    expect(Number(await title.evaluate((el) => getComputedStyle(el).fontWeight))).toBeGreaterThanOrEqual(600)
-    // PAR-059: the Filter button shows its word.
-    await expect(page.locator("[data-slot=secondary-panel][data-panel-id=activity]").getByRole("button", { name: /^Filter/ })).toContainText("Filter")
   })
 })

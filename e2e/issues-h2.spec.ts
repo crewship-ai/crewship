@@ -1,8 +1,9 @@
 import { test, expect, type Page } from "@playwright/test"
 
-// Harbor 2 acceptance for the Issues page (#3386): the panel, the row, the
-// peek and the deep links, measured in a real browser against a seeded
-// workspace with issues in it.
+// Harbor 2 acceptance for the Issues page (#3386), kept current with Harbor 4
+// (a row opens the issue's page, no peek; the page's panel is the issue's own
+// level): the panel, the row, the issue page and the deep links, measured in a
+// real browser against a seeded workspace with issues in it.
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
 

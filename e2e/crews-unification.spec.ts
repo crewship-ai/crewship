@@ -26,35 +26,39 @@ test.describe("Crews unification", () => {
     await page.waitForURL(/\/crews\?agent=some-agent/, { timeout: 10_000 })
   })
 
-  test("/crews shows the panel and a crew page, not a catalogue", async ({ page }) => {
+  // Harbor 4: /crews opens the list of crews (no crew opened for you); the
+  // open crew and agent are panel levels whose rows are the sections on a
+  // desktop (the content's tabs are phone-only).
+  test("/crews shows the panel and the list of crews, not a catalogue", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
     await expect(page.locator("[data-slot=secondary-panel][data-panel-id=crews]")).toBeVisible()
-    await expect(page).toHaveURL(/[?&]crew=/)
-    await expect(page.getByTestId("crew-header")).toBeVisible()
+    await expect(page.getByTestId("crews-root-list")).toBeVisible()
+    await expect(page).not.toHaveURL(/[?&]crew=/)
   })
 
-  test("clicking a crew in the panel opens it on Overview", async ({ page }) => {
+  test("opening a crew from the list lands on Overview", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
-    const rows = page.locator("[data-crew-row]")
+    const rows = page.getByTestId("crews-root-list").locator("[data-slot=quiet-row]").filter({ has: page.locator("[data-crew-row]") })
     const target = (await rows.count()) > 1 ? rows.nth(1) : rows.first()
-    const slug = (await target.getAttribute("data-crew-row"))!
-    await target.locator("[role=button]").first().click()
+    const slug = (await target.locator("[data-crew-row]").getAttribute("data-crew-row"))!
+    await target.getByRole("button", { expanded: false }).click()
+    await target.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: /^Open / }).click()
     await expect(page).toHaveURL(new RegExp(`crew=${slug}`))
-    await expect(page.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
+    await expect(page.getByTestId("crews-level-overview")).toHaveAttribute("aria-pressed", "true")
   })
 
-  test("crew page renders its six tabs", async ({ page }) => {
+  test("crew level lists its six sections", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
     await page.goto(`/crews?crew=${crew}`)
-    for (const label of ["Overview", "Team", "Tools and access", "Environment", "Memory", "Settings"]) {
-      await expect(page.getByRole("tab", { name: new RegExp(`^${label}`) })).toBeVisible()
+    for (const id of ["overview", "team", "tools", "env", "memory", "settings"]) {
+      await expect(page.locator("[data-crews-level=crew]").getByTestId(`crews-level-${id}`)).toBeVisible()
     }
   })
 
-  test("agent page renders its six tabs and a way back to its crew", async ({ page }) => {
+  test("agent level lists its six sections and a way back to its crew", async ({ page }) => {
     const crew = await firstCrew(page)
     test.skip(!crew, "no seeded crews")
     await page.goto(`/crews?crew=${crew}&tab=team`)
@@ -62,10 +66,11 @@ test.describe("Crews unification", () => {
     test.skip(!(await row.waitFor({ state: "visible", timeout: 10_000 }).then(() => true, () => false)), "crew has no agents")
     await row.click()
     await expect(page).toHaveURL(/[?&]agent=/)
-    for (const label of ["Overview", "Instructions", "Model and limits", "Tools and access", "Memory", "Settings"]) {
-      await expect(page.getByRole("tab", { name: label })).toBeVisible()
+    const level = page.locator("[data-crews-level=agent]")
+    for (const id of ["overview", "persona", "model", "tools", "memory", "settings"]) {
+      await expect(level.getByTestId(`crews-level-${id}`)).toBeVisible()
     }
-    await page.getByTestId("agent-header").locator("xpath=preceding-sibling::button[1]").click()
+    await level.getByRole("button", { name: /^Back to / }).click()
     await expect(page).toHaveURL(new RegExp(`crew=${crew}`))
     await expect(page).not.toHaveURL(/[?&]agent=/)
   })

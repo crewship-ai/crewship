@@ -388,7 +388,9 @@ test.describe("phone", () => {
   test("SET-01/02/03 drill pages at 390: no horizontal overflow; the member Peek is a bottom sheet", async ({ page }) => {
     for (const path of ["/settings/members", "/settings/crew-links", "/settings/audit"]) {
       await page.goto(path)
-      await expect(page.locator("[data-slot=drill-head]")).toBeVisible()
+      // Harbor 4: the Audit log has no section head (the path names it); its
+      // summary line heads the list instead.
+      await expect(page.locator(path === "/settings/audit" ? "[data-slot=audit-events-head]" : "[data-slot=drill-head]")).toBeVisible()
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       expect(overflow, path).toBeLessThanOrEqual(0)
     }
@@ -437,7 +439,7 @@ test.describe("tablet", () => {
       const back = page.getByRole("link", { name: "Back to Settings" })
       await expect(back).toBeVisible()
       await expect(back).toContainText("Settings")
-      await expect(page.locator("[data-slot=drill-head]")).toBeVisible()
+      await expect(page.locator(path === "/settings/audit" ? "[data-slot=audit-events-head]" : "[data-slot=drill-head]")).toBeVisible()
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       expect(overflow, path).toBeLessThanOrEqual(0)
     }
