@@ -40,7 +40,9 @@ try {
  assert.deepEqual(valid.workbook.sheets[0].table.rows[1], [' Unicode Žofie ', '2', '[Formula not evaluated: no cached result]'])
  assert.equal(valid.workbook.missingFormulaResults, 1)
  assert.match((await run(new Uint8Array([1, 2, 3]))).error, /supported XLSX/)
- assert.match((await run(archive('<row><c r="XFD1"><v>1</v></c></row>'))).error, /100-column/)
+ // A far-away cell is counted in the sheet's extent and left out of the window; past the worksheet limits it is refused.
+ assert.deepEqual((await run(archive('<row><c r="A1"><v>1</v></c><c r="XFD1"><v>2</v></c></row>'))).workbook.sheets[0].extent, { rows: 1, columns: 16384 })
+ assert.match((await run(archive('<row><c r="XFE1"><v>1</v></c></row>'))).error, /worksheet limits/)
  assert.match((await run(archive('', { 'xl/vbaProject.bin': new Uint8Array([1]) }))).error, /Macros/)
  assert.equal(external.length, 0)
  console.log(JSON.stringify({ browser: await browser.version(), workerBytes: Buffer.byteLength(bundle), savedValuesAndCoordinates: true, missingFormulaMarked: true, corruptLimitMacroRefused: true, externalRequests: external.length }))

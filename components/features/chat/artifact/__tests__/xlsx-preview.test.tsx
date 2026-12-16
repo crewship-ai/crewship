@@ -1,7 +1,8 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
-import { XlsxPreview } from "../xlsx-preview"
-import type { WorkbookData } from "../xlsx-data"
+import { zipSync, strToU8 } from "fflate"
+import { XlsxPreview, workbookWindowNote } from "../xlsx-preview"
+import { parseXlsxWorkbook, type WorkbookData } from "../xlsx-data"
 import type { TableRow } from "../table-data"
 
 vi.mock("react-virtuoso", () => ({ TableVirtuoso: ({ data, fixedHeaderContent, itemContent }: { data: TableRow[]; fixedHeaderContent: () => React.ReactNode; itemContent: (index: number, row: TableRow) => React.ReactNode }) => <table><thead>{fixedHeaderContent()}</thead><tbody>{data.map((row, index) => <tr key={row.index}>{itemContent(index, row)}</tr>)}</tbody></table> }))
@@ -57,7 +58,7 @@ describe("XLSX worker preview", () => {
   it("timeout is terminal and unmount terminates the worker", async () => {
     vi.useFakeTimers()
     const view = render(<XlsxPreview path="a.xlsx" bytes={new Uint8Array([1])} />)
-    act(() => vi.advanceTimersByTime(5001))
+    act(() => vi.advanceTimersByTime(15_001))
     expect(screen.getByRole("alert")).toHaveTextContent("timed out")
     await act(async () => workers[0].deliver())
     expect(screen.queryByText("Alpha")).not.toBeInTheDocument()
@@ -74,5 +75,24 @@ describe("XLSX worker preview", () => {
     await act(async () => workers[1].deliver())
     fireEvent.click(screen.getByLabelText("Select source row 1"))
     expect(screen.getByRole("button", { name: "Ask about selection (1)" })).toBeDisabled()
+  })
+  it("shows the first rows and columns of a large workbook with a quiet note, and none for one that fits", async () => {
+    const NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main", REL = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    const rows = Array.from({ length: 620 }, (_, r) => `<row r="${r + 1}">${Array.from({ length: 60 }, () => `<c><v>${r}</v></c>`).join("")}</row>`).join("")
+    const bytes = zipSync({
+      "[Content_Types].xml": strToU8("<Types/>"),
+      "xl/workbook.xml": strToU8(`<workbook xmlns="${NS}" xmlns:r="${REL}"><sheets><sheet name="Strats" sheetId="1" r:id="r0"/><sheet name="Small" sheetId="2" r:id="r1"/></sheets></workbook>`),
+      "xl/_rels/workbook.xml.rels": strToU8(`<Relationships><Relationship Id="r0" Type="${REL}/worksheet" Target="worksheets/sheet0.xml"/><Relationship Id="r1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`),
+      "xl/worksheets/sheet0.xml": strToU8(`<worksheet xmlns="${NS}"><dimension ref="A1:XFD1048576"/><sheetData>${rows}<row r="1048576"><c r="XFD1048576"/></row></sheetData></worksheet>`),
+      "xl/worksheets/sheet1.xml": strToU8(`<worksheet xmlns="${NS}"><sheetData><row r="1"><c r="A1"><v>1</v></c></row></sheetData></worksheet>`),
+    })
+    const parsed = await parseXlsxWorkbook(bytes)
+    render(<XlsxPreview path="Agent_1_strats.xlsx" bytes={new Uint8Array([1])} />)
+    await act(async () => workers[0].deliver(parsed))
+    expect(screen.getByTestId("xlsx-window-note")).toHaveTextContent("Showing rows 1–500 of 620 · columns A–AX of 60. Download for the full workbook.")
+    expect(screen.getAllByLabelText(/^Select source row \d+$/)).toHaveLength(500)
+    fireEvent.change(screen.getByLabelText("Worksheet"), { target: { value: "1" } })
+    expect(screen.queryByTestId("xlsx-window-note")).toBeNull()
+    expect(workbookWindowNote({ rows: [["a"]], columns: 1 }, undefined)).toBeNull()
   })
 })

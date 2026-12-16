@@ -66,12 +66,35 @@ describe("bounded local XLSX data", () => {
     }))
     expect(result.sheets[0].table.rows).toEqual([["one two", "1904-01-02T00:00:00.000Z"]])
   })
+  it("shows a window when a stray far-away cell or an inflated used range would have refused the preview", async () => {
+    const result = await parseXlsxWorkbook(workbook([
+      '<row r="1"><c r="A1" t="inlineStr"><is><t>Strategy</t></is></c><c r="B1"><v>2</v></c></row>'
+      + '<row r="2"><c r="A2"><v>3</v></c><c r="CV2"/></row>'
+      + '<row r="1048576"><c r="XFD1048576"/></row>',
+    ], { "xl/worksheets/sheet0.xml": `<worksheet xmlns="${NS}"><dimension ref="A1:XFD1048576"/><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>Strategy</t></is></c><c r="B1"><v>2</v></c></row><row r="2"><c r="A2"><v>3</v></c><c r="CV2"/></row><row r="1048576"><c r="XFD1048576"/></row></sheetData></worksheet>` }))
+    // The declared dimension and the empty stray cells count for nothing.
+    expect(result.sheets[0].table.rows).toEqual([["Strategy", "2"], ["3", ""]])
+    expect(result.sheets[0].extent).toEqual({ rows: 2, columns: 2 })
+  })
+  it("counts a far-away cell that holds a value in the extent without allocating up to it", async () => {
+    const result = await parseXlsxWorkbook(workbook(['<row r="1"><c r="A1"><v>1</v></c></row><row r="20000"><c r="CV20000"><v>9</v></c></row>']))
+    expect(result.sheets[0].table.rows).toEqual([["1"]])
+    expect(result.sheets[0].extent).toEqual({ rows: 20000, columns: 100 })
+  })
+  it("keeps the first rows and columns of a workbook larger than the window, and its real size", async () => {
+    const rows = Array.from({ length: 620 }, (_, r) => `<row r="${r + 1}">${Array.from({ length: 60 }, (_, c) => `<c><v>${r * 100 + c}</v></c>`).join("")}</row>`).join("")
+    const result = await parseXlsxWorkbook(workbook([rows]))
+    const sheet = result.sheets[0]
+    expect(sheet.table.rows).toHaveLength(XLSX_LIMITS.windowRows)
+    expect(sheet.table.columns).toBe(XLSX_LIMITS.windowColumns)
+    expect(sheet.table.rows[499][49]).toBe(String(499 * 100 + 49))
+    expect(sheet.extent).toEqual({ rows: 620, columns: 60 })
+  })
   it.each([
-    ['<row r="1"><c r="XFD1"><v>1</v></c></row>', "100-column"],
-    ['<row r="999999"><c r="A999999"><v>1</v></c></row>', "coordinate"],
-    ['<row r="20000"><c r="CV20000"><v>1</v></c></row>', "sparse coordinates"],
+    ['<row r="1"><c r="XFE1"><v>1</v></c></row>', "worksheet limits"],
+    ['<row r="1048577"><c r="A1048577"><v>1</v></c></row>', "coordinate"],
     ['<row r="1"><c r="A1"><v>1</v></c><c r="A1"><v>2</v></c></row>', "duplicated"],
-  ])("refuses dangerous sparse/out-of-order dimensions", async (xml, reason) => {
+  ])("refuses impossible or out-of-order coordinates", async (xml, reason) => {
     await expect(parseXlsxWorkbook(workbook([xml]))).rejects.toThrow(reason)
   })
   it("bounds worksheets and strings before the library allocates a grid", async () => {

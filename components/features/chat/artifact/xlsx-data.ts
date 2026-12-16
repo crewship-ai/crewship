@@ -3,7 +3,13 @@ import { zipSync } from "fflate"
 import { unpackBoundedWorkbook, workbookRefusal, XLSX_LIMITS } from "./xlsx-archive"
 import { inspectWorkbookXml, xmlBytes, xmlEscape, type XmlBudget } from "./xlsx-xml"
 
-export interface WorkbookSheet { name: string; table: { rows: string[][]; columns: number } }
+/**
+ * One sheet as the preview shows it: at most the first windowRows by
+ * windowColumns, and the sheet's real extent from the cells that hold a value
+ * (never its declared dimension, so a stray far-away cell or an inflated used
+ * range does not refuse the preview).
+ */
+export interface WorkbookSheet { name: string; table: { rows: string[][]; columns: number }; extent?: { rows: number; columns: number } }
 export interface WorkbookData { sheets: WorkbookSheet[]; formulas: number; missingFormulaResults: number }
 const MISSING_FORMULA_RESULT = "[Formula not evaluated: no cached result]"
 const NS = "http://schemas.openxmlformats.org/spreadsheetml/2006/main"
@@ -30,7 +36,7 @@ function coordinate(address: string): { row: number; column: number } {
   const row = boundedInteger(match[2], XLSX_LIMITS.rows)
   let column = 0
   for (const letter of match[1]) column = column * 26 + letter.charCodeAt(0) - 64
-  if (column > XLSX_LIMITS.columns) throw workbookRefusal("Workbook exceeds the 100-column preview limit.")
+  if (column > XLSX_LIMITS.columns) throw workbookRefusal("Workbook cell coordinates exceed the worksheet limits.")
   return { row, column }
 }
 function columnName(column: number): string {
@@ -79,11 +85,12 @@ function normalizeStyles(bytes: Uint8Array | undefined, budget: XmlBudget): Uint
 
 interface Cell { address: string; row: number; column: number; type: string; style?: string; value: string; inline: string; hasValue: boolean; hasInline: boolean; formula: boolean; formulaCharacters: number }
 interface WorkbookBudget { cells: number; projectedBytes: number; formulas: number; missing: number; rectangleCells: number }
-function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudget, budget: WorkbookBudget): { bytes: Uint8Array; rows: number; columns: number } {
+function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudget, budget: WorkbookBudget): { bytes: Uint8Array; rows: number; columns: number; extent: { rows: number; columns: number } } {
   const rows: string[] = [], cells: string[] = []
-  let cell: Cell | null = null, row = 0, previousRow = 0, previousColumn = 0, maxRow = 0, maxColumn = 0
+  let cell: Cell | null = null, row = 0, previousRow = 0, previousColumn = 0, maxRow = 0, maxColumn = 0, extentRow = 0, extentColumn = 0
   let explicitRow = false, hasSheetData = false
-  const flushRow = () => { rows.push(`<row r="${row}">${cells.join("")}</row>`); cells.length = 0; previousRow = row }
+  const inWindow = (r: number, c: number) => r <= XLSX_LIMITS.windowRows && c <= XLSX_LIMITS.windowColumns
+  const flushRow = () => { if (cells.length) rows.push(`<row r="${row}">${cells.join("")}</row>`); cells.length = 0; previousRow = row }
   inspectWorkbookXml(bytes, xmlBudget, {
     open(name, attrs, stack) {
       if (name === "sheetData") {
@@ -107,7 +114,8 @@ function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudg
         }
         if (position.column <= previousColumn) throw workbookRefusal("Workbook cells are duplicated or out of order.")
         previousColumn = position.column
-        maxRow = Math.max(maxRow, row); maxColumn = Math.max(maxColumn, position.column)
+        // Only the window is ever allocated as a grid, so a far-away cell no longer refuses the preview.
+        if (inWindow(row, position.column)) { maxRow = Math.max(maxRow, row); maxColumn = Math.max(maxColumn, position.column) }
         // Check sparse allocation bounds before the library creates any gaps.
         if (maxRow * maxColumn + budget.rectangleCells > XLSX_LIMITS.cells) throw workbookRefusal("Workbook sparse coordinates exceed the 200,000-cell preview limit.")
         if (attrs.s !== undefined) boundedInteger(attrs.s, 9999)
@@ -144,6 +152,10 @@ function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudg
         if (type === "d" && !Number.isFinite(Date.parse(value))) { type = "inlineStr"; value = "[Invalid date]" }
         boundedText(value)
         if (type === "n" && value && (!/^[+-]?(?:\d+(?:\.\d*)?|\.\d+)(?:[Ee][+-]?\d+)?$/.test(value) || !Number.isFinite(Number(value)))) throw workbookRefusal("Workbook has an invalid numeric value.")
+        // The sheet's real extent: every cell in the window, and past it the cells that hold something.
+        const shown = inWindow(cell.row, cell.column)
+        if (shown || value !== "") { extentRow = Math.max(extentRow, cell.row); extentColumn = Math.max(extentColumn, cell.column) }
+        if (!shown) { cell = null; return }
         budget.projectedBytes += xmlBytes(value).byteLength
         if (budget.projectedBytes > XLSX_LIMITS.projectedTextBytes) throw workbookRefusal("Workbook values exceed the 10 MiB text preview limit.")
         const style = cell.style === undefined || type === "inlineStr" ? "" : ` s="${cell.style}"`
@@ -155,7 +167,7 @@ function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudg
   })
   if (!hasSheetData) throw workbookRefusal("Workbook worksheet has no cell data part.")
   budget.rectangleCells += maxRow * maxColumn
-  return { bytes: xmlBytes(`<worksheet xmlns="${NS}"><sheetData>${rows.join("")}</sheetData></worksheet>`), rows: maxRow, columns: maxColumn }
+  return { bytes: xmlBytes(`<worksheet xmlns="${NS}"><sheetData>${rows.join("")}</sheetData></worksheet>`), rows: maxRow, columns: maxColumn, extent: { rows: extentRow, columns: extentColumn } }
 }
 
 /** Never pass the original untrusted ZIP to the third-party reader. */
@@ -203,7 +215,7 @@ export async function parseXlsxWorkbook(bytes: Uint8Array): Promise<WorkbookData
   const dimensions = sheets.map((sheet, index) => {
     const normalized = normalizeSheet(required(files, sheet.path), strings, xmlBudget, budget)
     canonical[`xl/worksheets/sheet${index}.xml`] = normalized.bytes
-    return { rows: normalized.rows, columns: normalized.columns }
+    return { rows: normalized.rows, columns: normalized.columns, extent: normalized.extent }
   })
   // Ignored drawings/themes must not hide DTDs or unbounded XML structures.
   const inspected = new Set(["[Content_Types].xml", "xl/workbook.xml", shared, style, ...sheets.map(sheet => sheet.path)])
@@ -224,6 +236,6 @@ export async function parseXlsxWorkbook(bytes: Uint8Array): Promise<WorkbookData
       if (displayedBytes > XLSX_LIMITS.projectedTextBytes) throw workbookRefusal("Workbook values exceed the 10 MiB text preview limit.")
       return text
     }))
-    return { name: sheet.sheet, table: { rows, columns: dimensionsForSheet.columns } }
+    return { name: sheet.sheet, table: { rows, columns: dimensionsForSheet.columns }, extent: dimensionsForSheet.extent }
   }) }
 }
