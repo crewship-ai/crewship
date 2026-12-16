@@ -85,8 +85,8 @@ test.describe("Harbor 4 shell", () => {
 
     // One Inbox number: the sidebar row says what the bell says.
     await expect.poll(async () => {
-      const side = await navLink(page, "Inbox").locator("[data-slot=rail-count]").textContent().catch(() => null)
-      const bell = await page.getByTestId("bell-badge").textContent().catch(() => null)
+      const side = await navLink(page, "Inbox").locator("[data-slot=rail-count]").textContent({ timeout: 1_000 }).catch(() => null)
+      const bell = await page.getByTestId("bell-badge").textContent({ timeout: 1_000 }).catch(() => null)
       return (side ?? "0") === (bell ?? "0")
     }, { timeout: 15_000 }).toBe(true)
     await shot(page, "sh-01-dashboard-sidebar")
@@ -171,8 +171,8 @@ test.describe("Harbor 4 shell", () => {
     await page.goto("/")
     await expect(page.getByTestId("dashboard-greeting")).toBeVisible()
     for (const { title } of SECTIONS) await expect(navLink(page, title)).toHaveCount(1)
-    const badge = await navLink(page, "Inbox").locator("[data-slot=rail-badge]").textContent().catch(() => null)
-    const bell = await page.getByTestId("bell-badge").textContent().catch(() => null)
+    const badge = await navLink(page, "Inbox").locator("[data-slot=rail-badge]").textContent({ timeout: 1_000 }).catch(() => null)
+    const bell = await page.getByTestId("bell-badge").textContent({ timeout: 1_000 }).catch(() => null)
     expect(badge ?? "0").toBe(bell ?? "0")
     await navLink(page, "Issues").click()
     await expect.poll(() => inSection(page, "/issues")).toBe(true)
@@ -205,7 +205,7 @@ test.describe("Harbor 4 shell on a phone", () => {
     const grid = page.getByRole("list", { name: "Navigation" })
     await expect(grid).toBeVisible()
     expect(await grid.locator("[data-slot=concept-tile]:not([data-neutral])").count()).toBe(0)
-    const moreCount = await grid.locator(".more-count").textContent().catch(() => null)
+    const moreCount = await grid.locator(".more-count").textContent({ timeout: 1_000 }).catch(() => null)
     await expect(tabs.locator("[data-slot=tab-inbox-dot]")).toHaveCount(moreCount ? 1 : 0)
     // The sheet slides up; let it land before the picture.
     await grid.evaluate((el) => Promise.all(el.closest("[role=dialog]")?.getAnimations({ subtree: true }).map((a) => a.finished) ?? []))
