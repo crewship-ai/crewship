@@ -126,4 +126,26 @@ describe("chat Files panel by origin (Harbor 4)", () => {
     expect(hit.textContent).toContain("run Today 09:14")
     expect(hit.textContent).not.toContain("run_done")
   })
+
+  it("caps a group at six with a way to Crews › Files in the chat, and lists it whole on the agent's Files page", async () => {
+    server()
+    const many = Array.from({ length: 9 }, (_, i) => ({ id: `c${i}`, title: `Chat ${i}`, kind: "direct", origin: "UI", started_at: today(8, i), last_activity_at: today(8, i) }))
+    const base = api.fetch.getMockImplementation()!
+    api.fetch.mockImplementation((url: string, init?: RequestInit) => url.includes("/chats?") && url.includes("kind=direct") ? json(many, 200, { "X-Total-Count": "9" }) : base(url, init))
+    const onExpand = vi.fn()
+    const { unmount } = panel({ onExpand })
+    fireEvent.click(await item(/Other chats/))
+    expect(await item(/Chat 8/)).toBeTruthy()
+    expect(screen.queryByRole("treeitem", { name: /Chat 2/ })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /Show all 9 in Crews › Files/ }))
+    expect(onExpand).toHaveBeenCalled()
+    unmount()
+    panel({ page: true, chatId: undefined, onExpand: undefined })
+    fireEvent.click(await item(/Other chats/))
+    expect(await item(/Chat 0/)).toBeTruthy()
+    expect(screen.queryByText(/Show all/)).toBeNull()
+    expect(screen.getByTestId("crew-files").getAttribute("data-layout")).toBe("page")
+    // Without a chat there is no This chat.
+    expect(document.querySelector("[data-section=chat]")).toBeNull()
+  })
 })

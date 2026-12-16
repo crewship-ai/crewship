@@ -47,7 +47,6 @@ function renderPanel(openCrewId: string | null, extra: Extra = {}) {
   const onAgentSelect = vi.fn()
   const onTabChange = vi.fn()
   const onBack = vi.fn()
-  const onOpenFiles = vi.fn()
   render(
     <Harness
       openCrewId={openCrewId}
@@ -56,11 +55,10 @@ function renderPanel(openCrewId: string | null, extra: Extra = {}) {
       onAgentSelect={onAgentSelect}
       onTabChange={onTabChange}
       onBack={onBack}
-      onOpenFiles={onOpenFiles}
       {...extra}
     />,
   )
-  return { onCrewSelect, onAgentSelect, onTabChange, onBack, onOpenFiles }
+  return { onCrewSelect, onAgentSelect, onTabChange, onBack }
 }
 
 beforeEach(() => {
@@ -133,13 +131,14 @@ describe("CrewsPanel · crew and agent levels", () => {
   })
 
   it("an open agent is a level under its crew: ‹ Ops + its name, sections and Files", () => {
-    const { onBack, onOpenFiles, onTabChange } = renderPanel("c-ops", { selectedCrewId: "c-ops", selectedAgentId: "a1" })
+    const { onBack, onTabChange } = renderPanel("c-ops", { selectedCrewId: "c-ops", selectedAgentId: "a1" })
     expect(document.querySelector("[data-crews-level=agent]")).not.toBeNull()
     expect(screen.getByRole("heading", { name: "Opsy" })).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Back to Ops" }))
     expect(onBack).toHaveBeenCalled()
+    // Files is a section of the agent (Harbor 4), right after Overview, not a jump to the dock.
     fireEvent.click(screen.getByTestId("crews-level-files"))
-    expect(onOpenFiles).toHaveBeenCalled()
+    expect(onTabChange).toHaveBeenCalledWith("files")
     fireEvent.click(screen.getByTestId("crews-level-persona"))
     expect(onTabChange).toHaveBeenCalledWith("persona")
   })

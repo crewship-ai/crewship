@@ -5,11 +5,12 @@
  * ?tab=work, ?tab=skills, ?tab=credentials or ?tab=settings; each lands on
  * the tab that holds that content now.
  *
- * Files is not a tab: a crew's and an agent's files live in the dock at the
- * bottom of Crews. ?tab=files opens that dock (see opensFilesDock).
+ * An agent's Files is a tab (Harbor 4): the same explorer as the chat's Files
+ * panel, sorted by origin. A crew's files stay in the dock at the bottom of
+ * Crews, where ?tab=files on a crew page opens them (see opensFilesDock).
  */
 export type CrewTab = "overview" | "team" | "tools" | "env" | "memory" | "settings"
-export type AgentTab = "overview" | "persona" | "model" | "tools" | "memory" | "settings"
+export type AgentTab = "overview" | "files" | "persona" | "model" | "tools" | "memory" | "settings"
 
 export const CREW_TABS: { id: CrewTab; label: string }[] = [
   { id: "overview", label: "Overview" },
@@ -22,6 +23,7 @@ export const CREW_TABS: { id: CrewTab; label: string }[] = [
 
 export const AGENT_TABS: { id: AgentTab; label: string }[] = [
   { id: "overview", label: "Overview" },
+  { id: "files", label: "Files" },
   { id: "persona", label: "Instructions" },
   { id: "model", label: "Model and limits" },
   { id: "tools", label: "Tools and access" },
@@ -48,6 +50,7 @@ const AGENT_LEGACY: Record<string, AgentTab> = {
   skills: "tools",
   credentials: "tools",
   access: "tools",
+  output: "files",
 }
 
 export function crewTabFromParam(raw: string | null | undefined): CrewTab {
@@ -62,8 +65,12 @@ export function agentTabFromParam(raw: string | null | undefined): AgentTab {
   return AGENT_LEGACY[raw] ?? "overview"
 }
 
-/** ?tab=files, and the older ?tab=shared and ?tab=output, open the dock's Files. */
-export function opensFilesDock(raw: string | null | undefined): boolean {
+/**
+ * On a crew page ?tab=files, and the older ?tab=shared and ?tab=output, open
+ * the dock's Files. On an agent page Files is a tab, so only ?tab=shared does.
+ */
+export function opensFilesDock(raw: string | null | undefined, onAgent = false): boolean {
+  if (onAgent) return raw === "shared"
   return raw === "files" || raw === "shared" || raw === "output"
 }
 

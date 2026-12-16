@@ -169,13 +169,14 @@ export function CrewsLayout({
   const openFiles = useCallback(() => { setPhoneDock(true); setDockRequest({ tab: "files", at: Date.now() }) }, [])
   const onPhoneDockChange = useCallback((open: boolean) => { if (!open) setPhoneDock(false) }, [])
 
-  // Files is the dock, not a tab: a link that says ?tab=files opens the dock
-  // on Files and the page stays on Overview.
+  // A crew's Files is the dock: a link that says ?tab=files on a crew page
+  // opens the dock on Files and the page stays on Overview. An agent's Files
+  // is its own tab (the chat panel's "Open in Crews › Files" lands there).
   useEffect(() => {
-    if (!opensFilesDock(tab)) return
+    if (!opensFilesDock(tab, !!selectedAgentSlug)) return
     openFiles()
     setTab(null)
-  }, [tab, openFiles, setTab])
+  }, [tab, openFiles, setTab, selectedAgentSlug])
 
   const bottomContext = useMemo(() => {
     // The crew's icon and its agents' faces, so the explorer shows the same ones as the sidebar.
@@ -232,7 +233,6 @@ export function CrewsLayout({
           }
           selectCrew(null)
         })}
-        onOpenFiles={openFiles}
         crews={crews}
         agents={agents}
         openCrewId={openCrewId}

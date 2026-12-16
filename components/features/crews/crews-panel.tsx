@@ -57,8 +57,6 @@ export interface CrewsPanelProps {
   onTabChange?: (tab: string) => void
   /** "‹" of a level: from a crew to the list, from an agent to its crew. */
   onBack?: () => void
-  /** The agent level's Files row opens the dock on Files. */
-  onOpenFiles?: () => void
   crews: CrewsPanelCrew[]
   agents: CrewsPanelAgent[]
   /** The crew whose agents are listed under it: the open crew, or the open agent's crew. */
@@ -81,7 +79,7 @@ const CREW_TAB_ICON: Record<string, LucideIcon> = {
   overview: LayoutDashboard, team: Users, tools: KeyRound, env: Server, memory: Brain, settings: Settings,
 }
 const AGENT_TAB_ICON: Record<string, LucideIcon> = {
-  overview: LayoutDashboard, persona: FileText, model: Gauge, tools: KeyRound, memory: Brain, settings: Settings,
+  overview: LayoutDashboard, files: FolderOpen, persona: FileText, model: Gauge, tools: KeyRound, memory: Brain, settings: Settings,
 }
 
 const VIEW_ICON: Record<CrewView, LucideIcon> = {
@@ -162,7 +160,6 @@ export function CrewsPanel({
   tab = null,
   onTabChange,
   onBack,
-  onOpenFiles,
 }: CrewsPanelProps) {
   const setState = onStateChange
   const [query, setQuery] = useState("")
@@ -288,12 +285,8 @@ export function CrewsPanel({
         />
         <div className="flex-1 overflow-y-auto pb-2">
           <div role="group" aria-label={`${selectedAgent.name} sections`} className="py-1.5">
-            {AGENT_TABS.map((t, i) => (
-              <span key={t.id} className="contents">
-                {sectionRow(t.id, t.label, AGENT_TAB_ICON[t.id] ?? LayoutGrid, agentTab === t.id, () => onTabChange?.(t.id))}
-                {i === 0 && selectedAgent.crew_id && onOpenFiles && sectionRow("files", "Files", FolderOpen, false, onOpenFiles)}
-              </span>
-            ))}
+            {AGENT_TABS.filter((t) => t.id !== "files" || selectedAgent.crew_id).map((t) =>
+              sectionRow(t.id, t.label, AGENT_TAB_ICON[t.id] ?? LayoutGrid, agentTab === t.id, () => onTabChange?.(t.id)))}
           </div>
         </div>
       </div>

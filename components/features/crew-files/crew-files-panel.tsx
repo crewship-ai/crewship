@@ -68,8 +68,12 @@ function sectionLabel(place: Place, agentName?: string | null): string {
  * actions wait on the file, and Run records and Trash wait one step away.
  * Every button follows the actions the server allows on that item.
  */
-export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPlace" | "lockPlace">) {
+export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPlace" | "lockPlace"> & {
+  /** Crews › agent › Files: the same explorer at full height, every group listed whole. */
+  page?: boolean
+}) {
   const { workspaceId, crewId } = props
+  const cap = props.page ? Number.POSITIVE_INFINITY : GROUP_CAP
   const places = useMemo(() => buildPlaces({ crewId, crewName: props.crewName, agentSlug: props.agentSlug, agentName: props.agentName, chatId: props.chatId, agents: [], people: props.people }),
     [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId, props.people])
   // The agent's files first, then the crew's; This chat last, and only when
@@ -127,11 +131,11 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       for (const list of Object.values(origins.groups)) for (const inst of list) {
         if (!openGroups.has(`g:inst:${inst.key}`)) continue
         if (inst.chats.length === 1) ids.add(inst.chats[0].id)
-        else for (const chat of inst.chats.slice(0, GROUP_CAP)) if (openGroups.has(`g:chat:${chat.id}`)) ids.add(chat.id)
+        else for (const chat of inst.chats.slice(0, cap)) if (openGroups.has(`g:chat:${chat.id}`)) ids.add(chat.id)
       }
     }
     return [...ids]
-  }, [props.chatId, origins, openGroups])
+  }, [props.chatId, origins, openGroups, cap])
   const logicalKeys = useMemo(() => {
     const keys: string[] = []
     if (!agentSlug) return keys
@@ -336,7 +340,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       if (!open) return
       if (inst.chats.length === 1) { chatRows(inst.chats[0], depth + 1); return }
       // A routine or a schedule makes one chat per run: each is a row named by when it ran.
-      const shown = inst.chats.slice(0, GROUP_CAP)
+      const shown = inst.chats.slice(0, cap)
       for (const chat of shown) if (group({ key: `g:chat:${chat.id}`, depth: depth + 1, label: whenLabel(chat.startedAt || chat.lastAt), icon: Play })) chatRows(chat, depth + 2)
       if (inst.chats.length > shown.length) out.push({ type: "more", key: `more:${inst.key}`, depth: depth + 1, text: `Show all ${inst.chats.length} in Crews › Files` })
     }
@@ -378,9 +382,9 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
           const list = origins.groups[g.id]
           if (!list.length) continue
           if (!group({ key: `g:${g.id}`, depth: 0, label: g.label, icon: GROUP_ICON[g.id], count: String(origins.totals[g.id]), full: true })) continue
-          for (const inst of list.slice(0, GROUP_CAP)) instanceRows(inst, 1)
+          for (const inst of list.slice(0, cap)) instanceRows(inst, 1)
           const cut = origins.truncated && (g.id === "routines" || g.id === "auto")
-          if (list.length > GROUP_CAP || origins.totals[g.id] > list.length || cut) out.push({ type: "more", key: `more:${g.id}`, depth: 1, text: cut ? "Show all in Crews › Files" : `Show all ${origins.totals[g.id]} in Crews › Files` })
+          if (list.length > cap || origins.totals[g.id] > list.length || cut) out.push({ type: "more", key: `more:${g.id}`, depth: 1, text: props.page ? "Only the newest 100 are listed here." : cut ? "Show all in Crews › Files" : `Show all ${origins.totals[g.id]} in Crews › Files` })
         }
         const loose = folders[place.root]?.items
         if (group({ key: "g:loose", depth: 0, label: "Loose files", icon: Folder, count: loose ? plural(loose.filter(visible).length, "item") : undefined, title: "Files in the agent’s home that no chat, routine or issue made" })) walk(place.root, 1, place)
@@ -730,7 +734,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
             className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 coarse:opacity-100 hover:bg-background focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"><ExternalLink className="size-3.5" aria-hidden /></button>}
         </div>
       }
-      if (entry.type === "more") return props.onExpand
+      if (entry.type === "more") return props.onExpand && !props.page
         ? <button key={entry.key} type="button" onClick={props.onExpand} style={indent(entry.depth + 1)} className="flex items-center gap-1 py-1 text-xs text-muted-foreground hover:text-foreground hover:underline">{entry.text}<ChevronRight className="size-3" aria-hidden /></button>
         : <p key={entry.key} style={indent(entry.depth + 1)} className="py-1 text-xs text-muted-foreground">{entry.text.replace(/^Show all/, "More").replace(/ in Crews › Files$/, " in Crews › Files")}</p>
       if (entry.type === "note") return <p key={entry.key} role={entry.tone === "error" ? "alert" : entry.tone === "busy" ? "status" : undefined} style={indent(entry.depth + 1)}
@@ -820,7 +824,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   const homeRoot = sections.find(s => s.id === "home")?.root
   const sharedRoot = sections.find(s => s.id === "shared")?.root
 
-  return <div className="relative flex h-full min-h-0 flex-col gap-2 p-2 text-sm" data-testid="crew-files" data-layout="narrow" data-view="list"
+  return <div className="relative flex h-full min-h-0 flex-col gap-2 p-2 text-sm" data-testid="crew-files" data-layout={props.page ? "page" : "narrow"} data-view="list"
     onDragOver={e => onDragOver(e, null)} onDragLeave={() => setDropOn(null)} onDrop={e => onDrop(e, null)}
     onClick={() => { if (menu) setMenu(null); if (more) setMore(null) }}>
     {toolbar}

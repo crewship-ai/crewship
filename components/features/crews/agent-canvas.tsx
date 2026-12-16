@@ -5,6 +5,8 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { toast } from "@/lib/toast"
 import { Brain, ChevronLeft, Clock, Lock, RotateCcw, Trash2 } from "lucide-react"
+
+import { CrewFilesPanel } from "@/components/features/crew-files/crew-files-panel"
 import { AvatarPickerDialog } from "@/components/features/crews/avatar-picker-dialog"
 import { AgentHeadTile } from "./agent-ring-avatar"
 import { getModelLabel } from "@/lib/cli-adapters"
@@ -423,6 +425,16 @@ export function AgentCanvas({
               <TeammateMessages messages={peerMessages} unavailable={peersUnavailable} />
             </>
           )}
+          {tab === "files" && (agent.crew_id ? (
+            // The chat's Files panel, at full height: this agent's files by origin, Crew shared, Run records and Trash.
+            <div data-testid="agent-files" className="h-[max(28rem,calc(100dvh-16rem))] overflow-hidden rounded-lg border bg-background">
+              <CrewFilesPanel key={`files:${agent.id}`} page workspaceId={workspaceId} crewId={agent.crew_id} crewName={agent.crew?.name}
+                agentId={agent.id} agentSlug={agent.slug} agentName={agent.name}
+                people={{ crew: agent.crew ? { color: agent.crew.color } : null, agents: [{ slug: agent.slug, name: agent.name, seed: agent.avatar_seed || agent.slug, style: agent.avatar_style || agent.crew?.avatar_style, url: agent.avatar_url }] }} />
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{agent.name} is not in a crew, so it has no crew files.</p>
+          ))}
           {tab === "persona" && (
             <>
               <CreateAgentDialog key={`persona:${editorKey}:${personaRev}`} {...editorProps} inlineSections={["instructions", "chat"]} inlineLabel="Instructions" />
