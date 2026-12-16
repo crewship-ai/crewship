@@ -133,13 +133,16 @@ export function SidebarFilterButton({
   icon: Icon = FilterIcon,
   children = "Filter",
   className,
+  iconOnly = false,
   ...props
-}: React.ComponentProps<"button"> & { activeCount?: number; active?: boolean; icon?: LucideIcon }) {
+}: React.ComponentProps<"button"> & { activeCount?: number; active?: boolean; icon?: LucideIcon; iconOnly?: boolean }) {
   const on = active ?? activeCount > 0
   // v67: a labelled "Filter" button beside the panel's search, with the count
   // when filters apply — icon and label in a panel too, so a person does not
   // have to guess what the funnel is.
-  const inPanel = React.useContext(SecondaryPanelContext) != null
+  // `iconOnly` gives a list outside a SecondaryPanel (Chat on a phone) the
+  // same compact trigger.
+  const inPanel = React.useContext(SecondaryPanelContext) != null || iconOnly
   return (
     <button
       type="button"
@@ -205,6 +208,7 @@ export function SidebarFilterPopover({
   triggerLabel,
   panelClassName,
   className,
+  iconOnly,
   children,
 }: {
   /** Accessible name for the panel, e.g. "Filter issues". */
@@ -218,6 +222,8 @@ export function SidebarFilterPopover({
   triggerLabel?: React.ReactNode
   panelClassName?: string
   className?: string
+  /** The trigger is the funnel and its count even outside a SecondaryPanel. */
+  iconOnly?: boolean
   children: React.ReactNode
 }) {
   const [uncontrolled, setUncontrolled] = React.useState(false)
@@ -250,6 +256,7 @@ export function SidebarFilterPopover({
       <SidebarFilterButton
         activeCount={activeCount}
         icon={icon}
+        iconOnly={iconOnly}
         aria-expanded={open}
         // Without these the trigger reads as an ordinary action button:
         // nothing tells a screen reader that activating it reveals more

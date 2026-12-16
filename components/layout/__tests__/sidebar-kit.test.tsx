@@ -57,6 +57,13 @@ describe("sidebar-kit", () => {
     expect(btn.textContent).toBe("Filter1")
   })
 
+  it("SidebarFilterButton outside a panel is the funnel too when asked (Chat on a phone)", () => {
+    render(<SidebarFilterButton iconOnly />)
+    const btn = screen.getByRole("button", { name: "Filter" })
+    expect(btn.querySelector(".sr-only")?.textContent).toBe("Filter")
+    expect(btn).toHaveAttribute("title", "Filter")
+  })
+
   it("SidebarViewButton renders an accessible view control", () => {
     render(<SidebarViewButton />)
     expect(screen.getByRole("button", { name: /view/i })).toBeTruthy()
