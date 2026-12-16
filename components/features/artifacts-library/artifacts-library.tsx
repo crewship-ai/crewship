@@ -530,7 +530,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   return <div className="flex h-app-content min-h-0 flex-col bg-background">
     {subBar}
     <div className="@container relative flex min-h-0 flex-1 overflow-hidden">
-      {!loading && !(error && !items.length) && <SecondaryPanel id="artifacts" label={selected ? selected.name : "Artifacts"}>
+      {!loading && !(error && !items.length) && <SecondaryPanel id="artifacts" label="Artifacts">
         {item !== null && selected
           ? <ArtifactLevelPanel item={selected} parent={trail[trail.length - 1].label} siblings={listItems} onBack={() => onSelect(null)} onOpen={open} />
           : <LibraryPanel items={items} folders={folders} filters={filters} personal={personal} attention={attention} onOpen={open}
