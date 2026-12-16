@@ -30,7 +30,6 @@ import { JournalSavedViews } from "@/components/features/journal/journal-saved-v
 import { ResourcesStrip } from "@/components/features/logs/resources-strip"
 import type { CustomRange } from "@/components/features/logs/time-range-picker"
 import type { JournalTimeRange } from "@/hooks/use-journal-url-state"
-import { refreshRateMs, type RefreshRate } from "@/components/features/logs/refresh-rate-picker"
 import type { ScopeOption, SeverityFilter } from "@/components/features/logs/logs-toolbar"
 import { journalFiltersFromSearch, useJournalUrlState } from "@/hooks/use-journal-url-state"
 import type { RunWindow } from "@/lib/runs-insights"
@@ -130,14 +129,9 @@ export function JournalLedger({
   // Live-tail pause is a session control, not a view: it says "stop moving
   // while I read this", which is meaningless to whoever opens the link.
   const [live, setLive] = useState(true)
-  // Auto-refresh cadence — defaults to "live" (SSE-driven, no polling)
-  // so we don't load the backend with redundant requests when a
-  // working stream is already pushing events. Pollers (5s/10s/…) are
-  // additive on top of SSE for users who want a hard freshness floor.
-  const [refreshRate] = useUserPreference<RefreshRate>(
-    "journal.timeline.refreshRate",
-    "live",
-  )
+  // The old refresh-rate picker (5s / 10s / …) is gone with the Timeline; the
+  // Technical log is Live (the stream) or paused. A rate saved by that picker
+  // is no longer read, so it cannot keep polling with no control to stop it.
 
   // Per-user list of entry types to hide from the Timeline. Defaults to
   // ["container.metrics"] — those are high-volume performance samples
@@ -337,18 +331,6 @@ export function JournalLedger({
     void refresh()
   }, [reconnectStream, refresh])
 
-  // Periodic auto-refresh — only when the user has explicitly opted
-  // in via the picker. "live" / "off" → no timer.
-  useEffect(() => {
-    if (!timelineEnabled) return
-    const ms = refreshRateMs(refreshRate)
-    if (ms === null) return
-    const id = setInterval(() => {
-      if (!liveRef.current) return // paused live tail → don't auto-refresh either
-      void refresh()
-    }, ms)
-    return () => clearInterval(id)
-  }, [timelineEnabled, refreshRate, refresh])
 
   // Eager pagination — once the initial fetch lands, keep walking the
   // cursor until the backend reports no more pages OR we hit the
