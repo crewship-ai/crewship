@@ -428,8 +428,9 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     if (id) onSelect(id); else onSelect(null, slug)
   }
   useLibraryKeys(contentRef, { detailOpen: item !== null, onBack: () => onSelect(null), openRow: rowOpen.openId, onRow: rowOpen.setOpenId, onOpen: open })
-  // A selection and an open row belong to the list they were made in.
-  useEffect(() => { setPicked(new Set()); rowOpen.setOpenId(null) }, [filters.view, filters.folder, filters.kinds.join(","), item]) // eslint-disable-line react-hooks/exhaustive-deps
+  // A selection and an open row belong to the list they were made in: a new view, folder, kind,
+  // facet, search or server page is a new list.
+  useEffect(() => { setPicked(new Set()); rowOpen.setOpenId(null) }, [filters.view, filters.folder, filters.kinds.join(","), filters.access.join(","), filters.version.join(","), filters.owners.join(","), filters.q, serverPage, item]) // eslint-disable-line react-hooks/exhaustive-deps
   // The path (Harbor 4, rule 2): Artifacts › view › folder › kind, every crumb a link to its level.
   const folderName = (slug: string) => folders.find(entry => entry.slug === slug)?.name
   const trail = libraryTrail(filters, folderName)

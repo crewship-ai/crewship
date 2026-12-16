@@ -724,6 +724,16 @@ it("selecting rows in the list opens the bulk bar with exactly those items", () 
   expect(screen.getByRole("toolbar", { name: "Bulk actions" }).dataset.slugs).toBe("brief")
 })
 
+it("a new search is a new list: the selection made before it is dropped", () => {
+  state.item = null
+  const f = { view: "all" as const, q: "", kinds: [], access: [], version: [], owners: [], folder: null }
+  const { rerender } = render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={f} />))
+  fireEvent.click(screen.getByRole("checkbox", { name: "Select Partner brief" }))
+  expect(screen.getByRole("toolbar", { name: "Bulk actions" })).toBeTruthy()
+  rerender(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} filters={{ ...f, q: "brief" }} />))
+  expect(screen.queryByRole("toolbar", { name: "Bulk actions" })).toBeNull()
+})
+
 it("a detail offers Share, Move and access in its Info drawer", async () => {
   state.item = "page-model"
   renderLibrary()
