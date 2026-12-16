@@ -1,5 +1,5 @@
 import { useState } from "react"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
 import type { CalendarItem } from "@/lib/calendar/model"
 import { CalendarAgenda, CalendarLanes, CalendarMonth, CalendarWeek } from "../calendar-views"
@@ -145,7 +145,7 @@ describe("calendar items open in place (Harbor 4)", () => {
     expect(within(today).queryByTestId("detail")).toBeNull()
   })
 
-  it("week: a chip opens its detail in a popover on the chip, not a side peek; Escape closes it", () => {
+  it("week: a chip opens its detail in a popover on the chip, not a side peek; Escape closes it", async () => {
     render(<Picker view="week" />)
     const chip = screen.getAllByRole("button", { name: /Weekly scan/ })[0]
     fireEvent.click(chip)
@@ -154,6 +154,8 @@ describe("calendar items open in place (Harbor 4)", () => {
     expect(chip).toHaveAttribute("aria-pressed", "true")
     fireEvent.keyDown(pop, { key: "Escape" })
     expect(screen.queryByTestId("calendar-item-popover")).toBeNull()
+    // Focus goes back to the chip, not to the page body.
+    await waitFor(() => expect(chip).toHaveFocus())
   })
 
   it("week chips are neutral: no layer colour, only the state icon carries colour", () => {

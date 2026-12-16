@@ -136,6 +136,11 @@ describe("calendar-states", () => {
     // A pick there opens the date in place, on its chip.
     fireEvent.click(within(soon).getByRole("button", { name: /Nightly triage/ }))
     expect(await screen.findByTestId("calendar-item-popover")).toHaveTextContent("Nightly triage")
+    // The open item popover is a dialog too; J / K keep walking the dates.
+    fireEvent.keyDown(document.body, { key: "j" })
+    expect(await screen.findByTestId("calendar-item-popover")).toHaveTextContent("Weekly scan")
+    fireEvent.keyDown(document.body, { key: "k" })
+    expect(await screen.findByTestId("calendar-item-popover")).toHaveTextContent("Nightly triage")
     expect(screen.getByTestId("calendar-range")).toHaveTextContent("12 – 18 October 2026")
     fireEvent.click(screen.getByRole("button", { name: "Month" }))
     expect(h.url).toMatchObject({ view: "month", date: "2026-10-15" })

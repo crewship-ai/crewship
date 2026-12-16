@@ -196,7 +196,7 @@ export function CalendarPage({ workspaceId }: { workspaceId: string }) {
     const onKey = (e: KeyboardEvent) => {
       const t = e.target as HTMLElement | null
       if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA" || t.tagName === "SELECT" || t.isContentEditable)) return
-      if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector("[role=dialog]")) return
+      if (e.metaKey || e.ctrlKey || e.altKey || document.querySelector("[role=dialog]:not([data-slot=popover-content])")) return
       if (e.key === "1") onChange({ scope: "mine", crewId: null, agentId: null, routine: null })
       else if (e.key === "2") onChange({ scope: "workspace", crewId: null, agentId: null, routine: null })
       else if ((e.key === "j" || e.key === "k") && visible.length) {

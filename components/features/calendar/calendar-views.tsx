@@ -1,6 +1,6 @@
 "use client"
 
-import type * as React from "react"
+import * as React from "react"
 import type { LucideIcon } from "lucide-react"
 import { Check, Clock, Hand, Info, Play, Plus, User, X } from "lucide-react"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
@@ -76,8 +76,11 @@ function ItemChip({
   detail?: CalendarDetail
   compact?: boolean
 }) {
+  const chipRef = React.useRef<HTMLButtonElement>(null)
+  const outside = React.useRef(false)
   const chip = (
     <button
+      ref={chipRef}
       type="button"
       data-calendar-item={item.id}
       aria-pressed={selected}
@@ -111,9 +114,18 @@ function ItemChip({
         aria-label={item.title}
         data-testid="calendar-item-popover"
         // A click on another chip picks that one; the popover must not swallow it as "outside".
+        onOpenAutoFocus={() => {
+          outside.current = false
+        }}
         onInteractOutside={(e) => {
           const t = e.target as HTMLElement | null
           if (t?.closest?.("[data-calendar-item]")) e.preventDefault()
+          else outside.current = true
+        }}
+        // Closed with Esc (or J/K), focus goes back to the chip, not to the page body.
+        onCloseAutoFocus={(e) => {
+          e.preventDefault()
+          if (!outside.current) chipRef.current?.focus()
         }}
       >
         {detail(item)}
