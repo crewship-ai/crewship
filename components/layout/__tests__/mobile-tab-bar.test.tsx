@@ -3,6 +3,7 @@ import { render, screen, cleanup, fireEvent } from "@testing-library/react"
 
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test" }) }))
 vi.mock("@/hooks/use-inbox", () => ({ useInboxUnreadCount: () => 4 }))
+vi.mock("@/hooks/use-inbox-badge", () => ({ useInboxBadge: () => { const count = 4; return { count, tone: "active", label: `${count} unread` } } }))
 
 const { setMobileNavOpen } = vi.hoisted(() => ({ setMobileNavOpen: vi.fn() }))
 vi.mock("@/lib/store", () => ({

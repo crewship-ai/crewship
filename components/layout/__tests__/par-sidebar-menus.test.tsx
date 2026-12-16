@@ -27,6 +27,7 @@ vi.mock("@/hooks/use-access-mode", () => ({
 }))
 vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: "OWNER" }) }))
 vi.mock("@/hooks/use-inbox", () => ({ useInboxUnreadCount: () => 0 }))
+vi.mock("@/hooks/use-inbox-badge", () => ({ useInboxBadge: () => { const count = 0; return { count, tone: "active", label: `${count} unread` } } }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("@/hooks/use-auth", () => ({
   useAuth: () => ({ session: { user: { id: "u1", name: "Pavel Srba", email: "pavel@acme.test" } }, signOut: vi.fn().mockResolvedValue(undefined) }),

@@ -6,7 +6,7 @@ import { LayoutGrid } from "lucide-react"
 
 import { cn } from "@/lib/utils"
 import { visiblePhoneTabs } from "@/lib/nav-sections"
-import { useInboxUnreadCount } from "@/hooks/use-inbox"
+import { useInboxBadge } from "@/hooks/use-inbox-badge"
 import { useRestrictedSurfaces, useTrustedWorkspaceId } from "@/hooks/use-access-mode"
 import { useAppStore } from "@/lib/store"
 
@@ -84,11 +84,13 @@ export function MobileTabBar() {
  * glance needs to answer is "is anything waiting", not "how many".
  */
 function TabUnreadDot({ workspaceId }: { workspaceId: string | null }) {
-  const unread = useInboxUnreadCount(workspaceId)
-  if (!unread) return null
+  // The bell's and the sidebar's number (useInboxBadge), shown as a dot.
+  const badge = useInboxBadge(workspaceId)
+  if (!badge.count) return null
   return (
     <span
-      aria-label={`${unread} unread`}
+      data-slot="tab-inbox-dot"
+      aria-label={badge.label}
       className="absolute top-1.5 right-[calc(50%-1.25rem)] h-2 w-2 rounded-full bg-primary"
     />
   )

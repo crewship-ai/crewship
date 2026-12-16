@@ -5,7 +5,7 @@ import { usePathname } from "next/navigation"
 import { PanelLeft, PanelLeftClose, PanelLeftDashed, Search, type LucideIcon } from "lucide-react"
 import { CONCEPT_ICON } from "@/lib/concept-icons"
 import { navSections, visibleItems } from "@/lib/nav-sections"
-import { useInboxUnreadCount } from "@/hooks/use-inbox"
+import { useInboxBadge } from "@/hooks/use-inbox-badge"
 import { useRestrictedSurfaces, useTrustedWorkspaceId } from "@/hooks/use-access-mode"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useAuthAvailable, useIsInstanceAdmin } from "@/hooks/use-auth"
@@ -50,22 +50,22 @@ export function AppSidebar() {
   const pathname = usePathname()
   const { role } = useAbilities()
   const instanceAdmin = useIsInstanceAdmin()
-  // Live unread count for the Inbox row — shared with the top-bar bell so
-  // they stay in lockstep without two pollers.
-  // /inbox/count and /system/* are not on the restricted allowlist.
+  // The Inbox row's count is the top-bar bell's number (decisions waiting,
+  // else unread), read from the same list, so the two never disagree.
+  // The inbox and /system/* are not on the restricted allowlist.
   const trustedWorkspaceId = useTrustedWorkspaceId()
-  const inboxUnread = useInboxUnreadCount(trustedWorkspaceId)
+  const inbox = useInboxBadge(trustedWorkspaceId)
   // A restricted session sees only the screens the server says it may open.
   const surfaces = useRestrictedSurfaces()
   const authAvailable = useAuthAvailable()
   const visible = (items: NavItem[]) => visibleItems(items, { role, instanceAdmin, surfaces })
   const row = (item: NavItem) => {
     const isActive = pathname === item.href || (item.href !== "/" && pathname.startsWith(item.href))
-    const unread = item.href === "/inbox" ? inboxUnread : 0
+    const unread = item.href === "/inbox" ? inbox.count : 0
     return (
       <SidebarMenuItem key={item.href}>
         <SidebarMenuButton asChild isActive={isActive} tooltip={item.title} className={RAIL_ROW}>
-          <Link href={item.href} aria-label={unread ? `${item.title}, ${unread > 99 ? "99+" : unread} unread` : undefined}>
+          <Link href={item.href} aria-label={unread ? `${item.title}, ${inbox.label}` : undefined}>
             <RailTile icon={item.icon} concept={conceptOf(item.href)} active={isActive} badge={unread} />
             <RailLabel>{item.title}</RailLabel>
             <RailCount value={unread} />
