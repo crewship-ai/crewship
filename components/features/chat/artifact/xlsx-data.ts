@@ -85,9 +85,71 @@ function normalizeStyles(bytes: Uint8Array | undefined, budget: XmlBudget): Uint
 
 interface Cell { address: string; row: number; column: number; type: string; style?: string; value: string; inline: string; hasValue: boolean; hasInline: boolean; formula: boolean; formulaCharacters: number }
 interface WorkbookBudget { cells: number; projectedBytes: number; formulas: number; missing: number; rectangleCells: number }
-function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudget, budget: WorkbookBudget): { bytes: Uint8Array; rows: number; columns: number; extent: { rows: number; columns: number } } {
+/**
+ * Cuts a worksheet down to the rows the preview shows before anything parses
+ * it. Rows past the window are never parsed into cells: a cheap scan of their
+ * row and cell references gives the sheet's real extent, counting only cells
+ * that hold something. What is kept keeps its own XML (and is then parsed and
+ * checked in full); what follows the sheet data is dropped.
+ */
+export function windowSheetXml(bytes: Uint8Array): { bytes: Uint8Array; extent: { rows: number; columns: number } } {
+  let xml: string
+  try { xml = new TextDecoder("utf-8", { fatal: true }).decode(bytes) }
+  catch { throw workbookRefusal("Workbook XML is not valid UTF-8.") }
+  if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw workbookRefusal("Workbook XML declarations are not supported.")
+  const root = /<([\w.-]+:)?worksheet[\s>/]/.exec(xml)
+  const open = /<([\w.-]+:)?sheetData\b[^>]*?(\/?)>/.exec(xml)
+  if (!root || !open || open[2]) return { bytes, extent: { rows: 0, columns: 0 } }
+  const p = open[1] ?? "", head = open.index + open[0].length
+  const end = xml.indexOf(`</${p}sheetData>`, head)
+  if (end < 0) throw workbookRefusal("Workbook XML is incomplete.")
+  const kept: string[] = []
+  let previous = 0, extentRow = 0, extentColumn = 0, past = false
+  const q = p.replace(/\./g, "\\.")
+  const rowTag = new RegExp(`<${q}row\\b([^>]*?)(/?)>`, "g")
+  const cellTag = new RegExp(`<${q}c\\b([^>]*?)(/?)>`, "g")
+  const holdsValue = new RegExp(`<${q}(?:v|t)\\b[^>]*>[^<]`)
+  rowTag.lastIndex = head
+  // Anything between rows that is not a row is kept, so the full parse below refuses it.
+  let from = head
+  const between = (to: number) => { const gap = xml.slice(from, to); if (gap.trim()) kept.push(gap) }
+  for (let match = rowTag.exec(xml); match && match.index < end; match = rowTag.exec(xml)) {
+    between(match.index)
+    const r = /\br="(\d+)"/.exec(match[1])
+    const number = r ? boundedInteger(r[1], XLSX_LIMITS.rows) : previous + 1
+    previous = number
+    const close = match[2] ? match.index + match[0].length : xml.indexOf(`</${p}row>`, match.index)
+    if (close < 0 || close > end) throw workbookRefusal("Workbook row structure is unsupported.")
+    const stop = match[2] ? close : close + `</${p}row>`.length
+    if (!past && number <= XLSX_LIMITS.windowRows) kept.push(xml.slice(match.index, stop))
+    else {
+      // Past the window: only the references, never the cells.
+      past = true
+      const content = xml.slice(match.index, stop)
+      if (holdsValue.test(content)) {
+        extentRow = Math.max(extentRow, number)
+        cellTag.lastIndex = 0
+        for (let cell = cellTag.exec(content); cell; cell = cellTag.exec(content)) {
+          const at = /\br="([A-Z]{1,3})\d+"/.exec(cell[1])
+          if (cell[2] || !at) continue
+          let column = 0
+          for (const letter of at[1]) column = column * 26 + letter.charCodeAt(0) - 64
+          if (column > XLSX_LIMITS.columns) throw workbookRefusal("Workbook cell coordinates exceed the worksheet limits.")
+          extentColumn = Math.max(extentColumn, column)
+        }
+      }
+    }
+    rowTag.lastIndex = from = stop
+  }
+  between(end)
+  const rootName = `${root[1] ?? ""}worksheet`
+  return { bytes: xmlBytes(`${xml.slice(0, head)}${kept.join("")}</${p}sheetData></${rootName}>`), extent: { rows: extentRow, columns: extentColumn } }
+}
+
+function normalizeSheet(source: Uint8Array, strings: string[], xmlBudget: XmlBudget, budget: WorkbookBudget): { bytes: Uint8Array; rows: number; columns: number; extent: { rows: number; columns: number } } {
+  const windowed = windowSheetXml(source), bytes = windowed.bytes
   const rows: string[] = [], cells: string[] = []
-  let cell: Cell | null = null, row = 0, previousRow = 0, previousColumn = 0, maxRow = 0, maxColumn = 0, extentRow = 0, extentColumn = 0
+  let cell: Cell | null = null, row = 0, previousRow = 0, previousColumn = 0, maxRow = 0, maxColumn = 0, extentRow = windowed.extent.rows, extentColumn = windowed.extent.columns
   let explicitRow = false, hasSheetData = false
   const inWindow = (r: number, c: number) => r <= XLSX_LIMITS.windowRows && c <= XLSX_LIMITS.windowColumns
   const flushRow = () => { if (cells.length) rows.push(`<row r="${row}">${cells.join("")}</row>`); cells.length = 0; previousRow = row }
@@ -105,7 +167,7 @@ function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudg
       }
       if (name === "c") {
         if (stack.length !== 4 || stack.at(-2) !== "row" || stack.at(-3) !== "sheetData") throw workbookRefusal("Workbook cell structure is unsupported.")
-        if (cell || ++budget.cells > XLSX_LIMITS.cells) throw workbookRefusal("Workbook exceeds the 200,000-cell preview limit.")
+        if (cell) throw workbookRefusal("Workbook cell structure is unsupported.")
         const address = attrs.r ?? `${columnName(previousColumn + 1)}${row}`
         const position = coordinate(address)
         if (position.row !== row) {
@@ -114,8 +176,11 @@ function normalizeSheet(bytes: Uint8Array, strings: string[], xmlBudget: XmlBudg
         }
         if (position.column <= previousColumn) throw workbookRefusal("Workbook cells are duplicated or out of order.")
         previousColumn = position.column
-        // Only the window is ever allocated as a grid, so a far-away cell no longer refuses the preview.
-        if (inWindow(row, position.column)) { maxRow = Math.max(maxRow, row); maxColumn = Math.max(maxColumn, position.column) }
+        // Only the window is ever allocated as a grid, so a far-away cell no longer refuses the preview; only its cells count.
+        if (inWindow(row, position.column)) {
+          if (++budget.cells > XLSX_LIMITS.cells) throw workbookRefusal("Workbook exceeds the 200,000-cell preview limit.")
+          maxRow = Math.max(maxRow, row); maxColumn = Math.max(maxColumn, position.column)
+        }
         // Check sparse allocation bounds before the library creates any gaps.
         if (maxRow * maxColumn + budget.rectangleCells > XLSX_LIMITS.cells) throw workbookRefusal("Workbook sparse coordinates exceed the 200,000-cell preview limit.")
         if (attrs.s !== undefined) boundedInteger(attrs.s, 9999)

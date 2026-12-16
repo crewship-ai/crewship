@@ -90,6 +90,24 @@ describe("bounded local XLSX data", () => {
     expect(sheet.table.rows[499][49]).toBe(String(499 * 100 + 49))
     expect(sheet.extent).toEqual({ rows: 620, columns: 60 })
   })
+  it("parses a 300,000-cell sheet into its window without reading the rows past it", async () => {
+    const col = (n: number) => { let s = ""; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s }
+    const letters = Array.from({ length: 100 }, (_, c) => col(c + 1))
+    const rows = Array.from({ length: 3000 }, (_, r) => `<row r="${r + 1}">${letters.map(l => `<c r="${l}${r + 1}"><v>${r}</v></c>`).join("")}</row>`).join("")
+    const started = performance.now()
+    const result = await parseXlsxWorkbook(workbook([rows]))
+    const sheet = result.sheets[0]
+    expect(sheet.table.rows).toHaveLength(XLSX_LIMITS.windowRows)
+    expect(sheet.table.columns).toBe(XLSX_LIMITS.windowColumns)
+    expect(sheet.table.rows[499][0]).toBe("499")
+    expect(sheet.extent).toEqual({ rows: 3000, columns: 100 })
+    expect(performance.now() - started).toBeLessThan(15_000)
+  })
+  it("keeps the cell cap for the cells it shows", async () => {
+    // 10 sheets of a full 500 by 50 window are 250,000 shown cells: over the cap.
+    const full = Array.from({ length: 500 }, (_, r) => `<row r="${r + 1}">${Array.from({ length: 50 }, () => "<c><v>1</v></c>").join("")}</row>`).join("")
+    await expect(parseXlsxWorkbook(workbook(Array(10).fill(full)))).rejects.toThrow("200,000")
+  })
   it.each([
     ['<row r="1"><c r="XFE1"><v>1</v></c></row>', "worksheet limits"],
     ['<row r="1048577"><c r="A1048577"><v>1</v></c></row>', "coordinate"],
