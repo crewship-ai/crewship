@@ -605,6 +605,12 @@ export function CredentialDetailSheet({
     </div>
   ) : null
 
+  // The Overview's Rejected / Expires banner carries its own Replace; while it
+  // is on screen the header does not offer the same action twice.
+  const bannerReplaces =
+    activeTab === "overview" && isSecret && canReplace &&
+    (state.key === "rejected" || (state.key === "expiring" && expiryDays !== null && !(credential.type === "OAUTH2" && canUpdate)))
+
   // ── Overview ───────────────────────────────────────────────────────────
   const overview = (
     <div className="flex flex-col gap-4">
@@ -1095,7 +1101,7 @@ export function CredentialDetailSheet({
                   />
                 ) : (
                   <>
-                    {canReplace && (
+                    {canReplace && !bannerReplaces && (
                       <Button size="sm" variant="ghost" onClick={() => replaceValue()}>
                         <RefreshCw className="size-3.5" aria-hidden /> Replace value
                       </Button>
