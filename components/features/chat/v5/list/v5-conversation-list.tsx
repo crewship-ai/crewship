@@ -350,8 +350,12 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     if (atRoot || e.defaultPrevented) return
     const back = (e.key === "Escape" && !query && !e.altKey && !e.metaKey && !e.ctrlKey) || (e.key === "ArrowLeft" && e.altKey && !e.metaKey && !e.ctrlKey)
     if (!back) return
-    // Esc inside an open menu or popover is theirs.
-    if ((e.target as HTMLElement).closest("[role=menu],[role=dialog],[role=listbox]")) return
+    const target = e.target as HTMLElement
+    // Esc inside an open menu, popover or the Filter panel is theirs.
+    // (Its open trigger too: Esc there closes the panel, it does not leave the level.)
+    if (target.closest("[role=menu],[role=dialog],[role=listbox],[data-slot=filter-panel],[data-radix-popper-content-wrapper],[aria-haspopup][aria-expanded=true]")) return
+    // Alt+← in a text field moves by word; it is not a way back.
+    if (e.key === "ArrowLeft" && (target.closest("input,textarea,select") || target.isContentEditable)) return
     e.preventDefault()
     if (space === "agents" && focused) backToAgents()
     else { setAtRoot(true); setQuery("") }

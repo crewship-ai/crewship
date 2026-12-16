@@ -280,6 +280,7 @@ export function SidebarFilterPopover({
               {...FILTER_PANEL_ANIM}
               id={panelId}
               role="group"
+              data-slot="filter-panel"
               aria-label={label}
               className={cn(
                 "absolute right-0 top-9 z-50 min-w-[200px] max-h-[360px] overflow-y-auto",

@@ -152,6 +152,16 @@ describe("V5ConversationList · back to all agents and held runs (owner, 3 Dec)"
     fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
     fireEvent.keyDown(screen.getByRole("button", { name: "New session with Atlas" }), { key: "ArrowLeft", altKey: true })
     expect(screen.queryByTestId("focused-agent")).not.toBeInTheDocument()
+    // Esc in the open Filter panel closes the panel and stays on the level; Alt+← in a text field moves the caret.
+    fireEvent.click(screen.getByRole("button", { name: /^Atlas/ }))
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Search Atlas/ }), { key: "ArrowLeft", altKey: true })
+    expect(screen.getByTestId("focused-agent")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /Filter/ }))
+    const panel = screen.getByRole("group", { name: "Filter chats" })
+    fireEvent.keyDown(within(panel).getAllByRole("button")[0], { key: "Escape" })
+    expect(screen.getByTestId("focused-agent")).toBeInTheDocument()
+    fireEvent.keyDown(screen.getByRole("textbox", { name: /Search Atlas/ }), { key: "Escape" })
+    expect(screen.queryByTestId("focused-agent")).not.toBeInTheDocument()
     // From a place's list, Esc goes up to the root.
     fireEvent.keyDown(screen.getByRole("button", { name: /^Nova/ }), { key: "Escape" })
     expect(level()).toHaveTextContent("Chat")
