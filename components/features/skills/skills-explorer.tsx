@@ -1,8 +1,11 @@
 "use client"
 
+import * as React from "react"
 import { useMemo, useState } from "react"
-import { AlertTriangle, Archive, Bot, Check, CircleDashed, Library, Search, Sparkles, type LucideIcon } from "lucide-react"
+import { AlertTriangle, Archive, Bot, Check, CircleDashed, FileCode, Layers, LayoutGrid, Library, Search, ShieldCheck, Sparkles, Users, type LucideIcon } from "lucide-react"
 
+import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { SecondaryPanelContext } from "@/components/layout/secondary-panel"
 import {
   SidebarActiveChip,
   SidebarActiveChips,
@@ -16,9 +19,11 @@ import { useSidebarFacets } from "@/components/layout/sidebar-facets"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { cn } from "@/lib/utils"
-import { SourceMark } from "./skill-marks"
+import { SkillSourceMark, SourceMark } from "./skill-marks"
 import {
   FACET_KEYS,
+  SKILL_TABS,
+  SKILL_TAB_LABEL,
   STATUS_LABEL,
   TRUST_LABEL,
   TRUST_LEVELS,
@@ -26,10 +31,12 @@ import {
   activeFilterCount,
   domainMeta,
   panelCounts,
+  skillName,
   type FacetCount,
   type FacetKey,
   type SkillFilters,
   type SkillRow,
+  type SkillTab,
   type SkillSourceKind,
   type SkillStatus,
   type SkillsAgent,
@@ -37,9 +44,96 @@ import {
   type SkillsView,
 } from "./skills-model"
 
-// The Skills secondary panel (Harbor 2 #3396): search, the active filters,
-// the views (keys 1–6), then the facets Source, Domain, Trust, Status and Used
-// by crew. Each facet picks one value; its counts leave its own pick out.
+// The Skills secondary panel (Harbor 4): a stack of two levels (rule 3).
+// Root: "Skills", search, the active filters, the views (keys 1–6), then the
+// facets Source, Domain, Trust, Status and Used by crew under Filter. Each
+// facet picks one value; its counts leave its own pick out. An open skill is
+// the next level: "‹ <list>" + the skill, its sections, then the list's other
+// skills, so moving to the next one is one click.
+
+const TAB_ICON: Record<SkillTab, LucideIcon> = { overview: LayoutGrid, md: FileCode, used: Users, security: ShieldCheck, version: Layers }
+
+/** A level's header that also holds the panel's collapse button (as in Crews). */
+function LevelHeader(props: React.ComponentProps<typeof PanelLevelHeader>) {
+  const panel = React.useContext(SecondaryPanelContext)
+  const claim = panel?.claim
+  React.useLayoutEffect(() => (claim ? claim() : undefined), [claim])
+  return <PanelLevelHeader {...props} actions={<>{props.actions}{panel?.toggle}</>} />
+}
+
+/** The open skill as a panel level. */
+export interface SkillLevel {
+  skill: SkillRow
+  /** The list it was opened from ("Library", "Coding"), for "‹" and the heading of the siblings. */
+  listLabel: string
+  /** That list, in its order. */
+  siblings: SkillRow[]
+  tab: SkillTab
+  onTab: (t: SkillTab) => void
+  onBack: () => void
+  onOpen: (id: string) => void
+}
+
+const SIBLINGS_MAX = 50
+
+function SkillLevelPanel({ level, onPicked }: { level: SkillLevel; onPicked?: () => void }) {
+  const { skill, listLabel, siblings, tab } = level
+  const holders = skill.installed_on?.length ?? 0
+  const shown = siblings.slice(0, SIBLINGS_MAX)
+  if (!shown.some((s) => s.id === skill.id) && siblings.some((s) => s.id === skill.id)) shown.push(skill)
+  return (
+    <div className="flex h-full min-h-0 flex-col overflow-hidden" data-slot="skills-panel" data-skills-level="skill">
+      <LevelHeader parent={listLabel} onBack={level.onBack} leading={<SkillSourceMark skill={skill} size={20} />} title={skillName(skill)} />
+      <div className="min-h-0 flex-1 overflow-y-auto pb-4">
+        <div role="group" aria-label={`${skillName(skill)} sections`} className="py-1.5">
+          {SKILL_TABS.map((t) => {
+            const Icon = TAB_ICON[t]
+            return (
+              <SidebarRow
+                key={t}
+                selected={tab === t}
+                onSelect={() => {
+                  level.onTab(t)
+                  onPicked?.()
+                }}
+                data-testid={`skills-level-${t}`}
+              >
+                <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+                <span className="min-w-0 flex-1 truncate text-foreground/85">{SKILL_TAB_LABEL[t]}</span>
+                {t === "used" && <Count n={holders} />}
+              </SidebarRow>
+            )
+          })}
+        </div>
+        {shown.length > 1 && (
+          <SidebarSection label={listLabel} count={siblings.length}>
+            <nav aria-label={`Skills in ${listLabel}`}>
+              {shown.map((s) => (
+                <SidebarRow
+                  key={s.id}
+                  selected={s.id === skill.id}
+                  aria-current={s.id === skill.id ? "page" : undefined}
+                  onSelect={() => {
+                    level.onOpen(s.id)
+                    onPicked?.()
+                  }}
+                >
+                  <SkillSourceMark skill={s} size={16} />
+                  <span className="min-w-0 flex-1 truncate text-foreground/85">{skillName(s)}</span>
+                </SidebarRow>
+              ))}
+              {siblings.length > shown.length && (
+                <button type="button" onClick={level.onBack} className="kit-tap mx-1.5 px-2 py-1 text-left text-label text-primary-hover hover:underline">
+                  All {siblings.length.toLocaleString("en-US").replace(/,/g, " ")} in {listLabel} ›
+                </button>
+              )}
+            </nav>
+          </SidebarSection>
+        )}
+      </div>
+    </div>
+  )
+}
 
 const VIEW_ICON: Record<SkillsView, LucideIcon> = {
   library: Library,
@@ -87,13 +181,20 @@ export interface SkillsExplorerProps {
   onPicked?: () => void
   /** Whether a skill is open: the view rows are then not "selected". */
   skillOpen?: boolean
+  /** The open skill: the panel shows its level instead of the root. */
+  level?: SkillLevel | null
 }
 
 export function visibleViews(canReview: boolean): SkillsView[] {
   return (["library", "used", "unused", "attention", "proposed", "archived"] as SkillsView[]).filter((v) => v !== "proposed" || canReview)
 }
 
-export function SkillsExplorer({ skills, agents, crews, proposedCount, canReview, filters, onChange, onPicked, skillOpen = false }: SkillsExplorerProps) {
+export function SkillsExplorer(props: SkillsExplorerProps) {
+  if (props.level) return <SkillLevelPanel level={props.level} onPicked={props.onPicked} />
+  return <SkillsRootPanel {...props} />
+}
+
+function SkillsRootPanel({ skills, agents, crews, proposedCount, canReview, filters, onChange, onPicked, skillOpen = false }: SkillsExplorerProps) {
   const counts = useMemo(() => panelCounts(skills, filters), [skills, filters])
   const [open, setOpen] = useState<Record<FacetKey, boolean | undefined>>({ source: undefined, domain: undefined, trust: undefined, status: undefined, crewId: undefined })
   const [pickQuery, setPickQuery] = useState("")
@@ -139,7 +240,8 @@ export function SkillsExplorer({ skills, agents, crews, proposedCount, canReview
   const crewRows = crews.map((c) => ({ crew: c, n: counts.crew.get(c.id) ?? 0 })).filter((x) => x.n > 0 || filters.crewId === x.crew.id)
 
   return (
-    <div className="flex h-full flex-col" data-slot="skills-panel">
+    <div className="flex h-full flex-col" data-slot="skills-panel" data-skills-level="root">
+      <LevelHeader icon={Library} title="Skills" />
       <SidebarToolbar>
         <div data-skills-search className="min-w-0 flex-1">
           <SidebarSearch
@@ -180,7 +282,7 @@ export function SkillsExplorer({ skills, agents, crews, proposedCount, canReview
                   aria-keyshortcuts={String(i + 1)}
                   data-testid={`skills-view-${v}`}
                 >
-                  <Icon className={cn("size-3.5 shrink-0", v === "attention" && n > 0 ? "text-warn" : "text-muted-foreground")} aria-hidden />
+                  <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="min-w-0 flex-1 truncate text-foreground/85">{VIEW_LABEL[v]}</span>
                   <Count n={n} />
                 </SidebarRow>

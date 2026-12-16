@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 import { SkillsLibrary, type SkillsLibraryProps } from "@/components/features/skills/skills-library"
 import type { SkillRow } from "@/components/features/skills/skills-model"
 
@@ -21,26 +21,57 @@ function renderLib(over: Partial<SkillsLibraryProps> = {}) {
   return props
 }
 
+const items = () => document.querySelectorAll("[data-slot=quiet-row]")
+
 describe("SkillsLibrary", () => {
   it("sort and group keep URL; 50 rows then more on scroll", () => {
     const p = renderLib()
-    expect(screen.getAllByRole("row")).toHaveLength(51) // header + 50
+    expect(items()).toHaveLength(50)
     expect(screen.getByText("Showing 50 of 120")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: "Load 50 more" }))
-    expect(screen.getAllByRole("row")).toHaveLength(101)
+    expect(items()).toHaveLength(100)
     fireEvent.click(screen.getByRole("radio", { name: "Name" }))
     expect(p.onSort).toHaveBeenCalledWith("name")
     fireEvent.click(screen.getByRole("radio", { name: "Domain" }))
     expect(p.onGroup).toHaveBeenCalledWith("domain")
   })
 
-  it("is a table with the v67 columns and no Cards toggle", () => {
+  it("is a list of quiet rows, not a table: name · when to use it · who has it · uses", () => {
     renderLib()
-    expect(screen.getAllByRole("columnheader").map((c) => c.textContent)).toEqual(["Select", "Skill", "Source", "Domain", "Trust", "Used by", "Uses · 30 d"])
-    expect(screen.queryByRole("button", { name: "Cards" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("table")).not.toBeInTheDocument()
+    const row = screen.getByRole("button", { name: /skill-119/ })
+    expect(row).toHaveAttribute("aria-expanded", "false")
+    expect(row.textContent).toContain("does 119")
+    expect(row.textContent).toContain("Not on any agent")
+    expect(row.textContent).toContain("119 uses")
   })
 
-  it("groups into cards with a count and Show all", () => {
+  it("opens the detail under the row, one at a time, with Open and Give to agents", () => {
+    const p = renderLib()
+    fireEvent.click(screen.getByRole("button", { name: /skill-119/ }))
+    const detail = screen.getByRole("region", { name: "skill-119" })
+    expect(detail.textContent).toContain("Crewship built-in · Coding · Verified")
+    fireEvent.click(within(detail).getByRole("button", { name: "Open" }))
+    expect(p.onOpen).toHaveBeenCalledWith("s119")
+    fireEvent.click(within(detail).getByRole("button", { name: "Give to agents" }))
+    expect(p.onGiveToCrew).toHaveBeenCalledWith([expect.objectContaining({ id: "s119" })])
+    fireEvent.click(screen.getByRole("button", { name: /skill-118/ }))
+    expect(screen.queryByRole("region", { name: "skill-119" })).not.toBeInTheDocument()
+    expect(screen.getByRole("region", { name: "skill-118" })).toBeInTheDocument()
+  })
+
+  it("a flagged skill wears the problem dot and says why under the row; members get no Give", () => {
+    const flagged = { ...skill(7), scan_status: "FLAGGED", description_quality: "Asks to send files out" }
+    renderLib({ rows: [flagged], canGive: false })
+    const row = screen.getByRole("button", { name: /skill-007/ })
+    expect(row.textContent).toContain("Problem")
+    fireEvent.click(row)
+    const detail = screen.getByRole("region", { name: "skill-007" })
+    expect(detail.textContent).toContain("Flagged by the scan")
+    expect(within(detail).queryByRole("button", { name: "Give to agents" })).not.toBeInTheDocument()
+  })
+
+  it("groups under a quiet heading with a count and Show all", () => {
     const p = renderLib({ group: "domain" })
     expect(screen.getByRole("region", { name: "Coding · 60" })).toBeInTheDocument()
     fireEvent.click(screen.getAllByRole("button", { name: /Show all 60 in/ })[0])
@@ -74,30 +105,13 @@ describe("SkillsLibrary", () => {
     expect(again).toHaveBeenCalledWith([expect.objectContaining({ id: "s119" })], "restore")
   })
 
-  it("members see no checkboxes; a phone sees rows, not a table", () => {
+  it("members see no checkboxes; a phone sees the same quiet rows without them", () => {
     renderLib({ canGive: false })
     expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
     cleanup()
     renderLib({ phone: true })
     expect(screen.queryByRole("table")).not.toBeInTheDocument()
-    expect(document.querySelectorAll("[data-slot=skills-phone-rows] li")).toHaveLength(50)
-  })
-})
-
-// PAR-072 / PAR-152 / PAR-153: v67's trust pill is a sans chip and the uses
-// column is a sans tabular numeral.
-describe("SkillsLibrary typography (v67)", () => {
-  it("draws the trust pill in sans, not mono", () => {
-    renderLib()
-    const pill = screen.getAllByText("Verified")[0].closest("[data-slot=status-pill]")!
-    expect(pill.className).toContain("font-sans")
-    expect(pill.className).toContain("tracking-normal")
-  })
-
-  it("draws the uses numerals sans and tabular", () => {
-    renderLib()
-    const cell = screen.getAllByRole("row")[2].lastElementChild!
-    expect(cell.className).toContain("tabular-nums")
-    expect(cell.className).not.toContain("font-mono")
+    expect(screen.queryByRole("checkbox")).not.toBeInTheDocument()
+    expect(items()).toHaveLength(50)
   })
 })

@@ -11,6 +11,7 @@ import { useUrlSelection } from "@/hooks/use-issue-detail"
 import { useProposedSkills, useReviewProposedSkill, useSetSkillLifecycle, useSkillsAgents, useSkillsCrews, useSkillsList } from "@/hooks/use-skills"
 import { toast } from "@/lib/toast"
 import { useWorkspace } from "@/hooks/use-workspace"
+import type { BreadcrumbItem } from "@/lib/store"
 import { AddSkillDialog } from "./add-skill-dialog"
 import { GiveToPicker } from "./give-to-picker"
 import { SkillEditor, type SkillEditorTarget } from "./skill-editor"
@@ -33,7 +34,7 @@ import {
   isSkillSort,
   legacyView,
   skillSource,
-  sourceCount,
+  sortSkills,
   tabFromParam,
   viewFromParam,
   visibleSkills,
@@ -47,14 +48,14 @@ import {
   type TrustLevel,
 } from "./skills-model"
 
-// /skills (Harbor 2 #3396) on the shared skeleton: the SubBar's identity and
-// actions in the top bar, the SecondaryPanel, and the page. The URL holds what
-// a reload must keep — the open skill and its tab, the view, every facet, the
-// agent chip, sort and group; only the search text is the panel's own.
-
-function fmt(n: number) {
-  return n.toLocaleString("en-US").replace(/,/g, " ")
-}
+// /skills (Harbor 4) on the shared skeleton: the path and actions in the top
+// bar, the SecondaryPanel as a stack (root: views and filters; an open skill:
+// its level), and the page. The section opens on its first list, the Library
+// (rule 7); the path is Skills › view › facets › skill and every crumb is a
+// link to its level (rule 2), so the page has no visible heading repeating it.
+// The URL holds what a reload must keep — the open skill and its tab, the
+// view, every facet, the agent chip, sort and group; only the search text is
+// the panel's own.
 
 const TRUST_PARAM = new Set<TrustLevel>(["verified", "unreviewed", "flagged"])
 const STATUS_PARAM = new Set<SkillStatus>(["stale", "made"])
@@ -224,8 +225,8 @@ export function SkillsLayout() {
 
   const loading = list.isLoading || wsLoading
   const rows = useMemo(() => visibleSkills(skills, filters), [skills, filters.view, filters.agentId, filters.crewId, filters.domain, filters.source, filters.trust, filters.status, filters.query]) // eslint-disable-line react-hooks/exhaustive-deps
+  const sortedRows = useMemo(() => sortSkills(rows, sort), [rows, sort])
   const selectedRow = skillId ? skills.find((s) => s.id === skillId) : undefined
-  const libraryCount = skills.filter((s) => (s.lifecycle_state ?? "").toLowerCase() !== "archived").length
 
   const agent = filters.agentId ? agents.find((a) => a.id === filters.agentId) : undefined
   const pageTitle = agent
@@ -247,6 +248,33 @@ export function SkillsLayout() {
   ]
     .filter(Boolean)
     .join(" · ")
+
+  // The path (rule 2): the view, then each facet in a fixed order; a crumb
+  // keeps the facets before it and drops the ones after it. With a skill
+  // open every list crumb is a link that closes it.
+  const crumbs: { label: string; drop: Partial<SkillFilters> }[] = []
+  const after: (keyof SkillFilters)[] = ["source", "domain", "crewId", "agentId", "trust", "status"]
+  const dropFrom = (i: number) => Object.fromEntries(after.slice(i).map((k) => [k, null])) as Partial<SkillFilters>
+  crumbs.push({ label: VIEW_LABEL[view], drop: dropFrom(0) })
+  if (filters.source) crumbs.push({ label: skills.map(skillSource).find((s) => s.key === filters.source)?.label ?? "Source", drop: dropFrom(1) })
+  if (filters.domain) crumbs.push({ label: domainMeta(filters.domain).label, drop: dropFrom(2) })
+  if (filters.crewId) crumbs.push({ label: `Used by ${crews.find((c) => c.id === filters.crewId)?.name ?? "crew"}`, drop: dropFrom(3) })
+  if (agent) crumbs.push({ label: agent.name, drop: dropFrom(4) })
+  if (filters.trust) crumbs.push({ label: TRUST_LABEL[filters.trust], drop: dropFrom(5) })
+  if (filters.status) crumbs.push({ label: STATUS_LABEL[filters.status], drop: {} })
+  const listLabel = crumbs[crumbs.length - 1].label
+  const path: BreadcrumbItem[] = crumbs.map((c, i) => {
+    const last = i === crumbs.length - 1
+    if (last && !skillId) return { label: c.label }
+    return {
+      label: c.label,
+      onClick: () => {
+        // onChange closes an open skill itself when it changes the list.
+        if (Object.keys(c.drop).length) onChange(c.drop)
+        else if (skillId) closeSkill()
+      },
+    }
+  })
 
   const addSkill = () => setAdding(true)
 
@@ -306,6 +334,7 @@ export function SkillsLayout() {
           icon={Library}
           title="Skills"
           section={pageTitle}
+          path={path}
           heading={false}
           ariaLabel="Skills"
           actions={
@@ -337,6 +366,19 @@ export function SkillsLayout() {
             onChange={onChange}
             onPicked={closePanelSheet}
             skillOpen={!!skillId}
+            level={
+              skillId && selectedRow
+                ? {
+                    skill: selectedRow,
+                    listLabel,
+                    siblings: sortedRows,
+                    tab,
+                    onTab: (t) => setTabParam(t === "overview" ? null : t, { replace: true }),
+                    onBack: closeSkill,
+                    onOpen: (id) => openSkill(id),
+                  }
+                : null
+            }
           />
         </SecondaryPanel>
 
@@ -357,15 +399,14 @@ export function SkillsLayout() {
               onEditor={setEditor}
               canGive={canGive}
               canManage={canManageSkills(role)}
+              path={path}
             />
           ) : (
             <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-4 p-4 pb-24 md:p-6" data-slot="skills-page">
-              <div className="flex flex-col gap-1" data-slot="skills-head">
-                <h1 className="text-title font-semibold tracking-tight text-balance">{pageTitle}</h1>
-                <p className="text-control text-muted-foreground">
-                  Instructions agents load when a task needs them · {fmt(libraryCount)} in the library from {sourceCount(skills)} {sourceCount(skills) === 1 ? "source" : "sources"}
-                </p>
-              </div>
+              {/* The path names the list (rule 1): the heading stays for assistive technology only. */}
+              <h1 className="sr-only" data-slot="skills-head">
+                {pageTitle}
+              </h1>
               {content}
             </div>
           )}

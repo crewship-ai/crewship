@@ -42,6 +42,7 @@ import { StatusPill } from "@/components/ui/status-pill"
 import { Switch } from "@/components/ui/switch"
 import { PageError, PageLoading, PageNotFound } from "@/components/layout/page-state"
 import { SubBar, SubBarIconButton, SubBarPrimary, SubBarSecondary } from "@/components/layout/sub-bar"
+import type { BreadcrumbItem } from "@/lib/store"
 import { useJournalList } from "@/hooks/use-journal-list"
 import { activityUrl } from "@/lib/activity-url"
 import { useDeleteSkill, useSetSkillAssignment, useSetSkillLifecycle, useSkillDetail } from "@/hooks/use-skills"
@@ -53,6 +54,7 @@ import type { SkillEditorTarget } from "./skill-editor"
 import { SkillSourceMark } from "./skill-marks"
 import {
   SKILL_TABS,
+  SKILL_TAB_LABEL,
   attentionReasons,
   domainMeta,
   isArchived,
@@ -70,11 +72,14 @@ import {
   type SkillsCrew,
 } from "./skills-model"
 
-// One skill (Harbor 2 #3396): "‹ Skills", the header with its source mark
-// and facts, then Overview · SKILL.md · Used by N · Security · Version. The
-// actions sit in the top bar: Activity, the ⋯ menu and Give to agents.
+// One skill (Harbor 4): the path in the top bar names it (Skills › list ›
+// skill, every crumb a link) and the panel is its level ("‹ list", the
+// sections Overview · SKILL.md · Used by N · Security · Version, then the
+// list's other skills). So on a tablet and desktop the page drops the visible
+// name, the "‹ Skills" link and the tab strip; a phone keeps them, because its
+// top bar names only the area. The actions sit in the top bar: Activity, the
+// ⋯ menu and Give to agents.
 
-const TAB_LABEL: Record<SkillTab, string> = { overview: "Overview", md: "SKILL.md", used: "Used by", security: "Security", version: "Version" }
 
 /** Where each runner finds an assigned skill (internal/orchestrator/skills_writer.go). */
 export const RUNNERS: [string, string, string][] = [
@@ -657,9 +662,11 @@ export interface SkillPageProps {
   onEditor: (t: SkillEditorTarget) => void
   canGive: boolean
   canManage: boolean
+  /** The path to this skill's list (Skills › view › facet); the skill's name is added last. */
+  path?: BreadcrumbItem[]
 }
 
-export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab, onBack, onGive, onDeleted, onEditor, canGive, canManage }: SkillPageProps) {
+export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab, onBack, onGive, onDeleted, onEditor, canGive, canManage, path }: SkillPageProps) {
   const { data, isLoading, isError, error, refetch } = useSkillDetail(workspaceId, skillId)
   const del = useDeleteSkill(workspaceId)
   const lifecycle = useSetSkillLifecycle(workspaceId)
@@ -669,7 +676,7 @@ export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab
   const skill: SkillRow | undefined = data ?? row
 
   const back = (
-    <button type="button" onClick={onBack} className="kit-tap inline-flex items-center gap-1 self-start text-label text-muted-foreground hover:text-foreground" data-slot="skill-back">
+    <button type="button" onClick={onBack} className="kit-tap inline-flex items-center gap-1 self-start text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px] md:hidden" data-slot="skill-back">
       <ChevronLeft className="size-3.5" aria-hidden />
       Skills
     </button>
@@ -679,7 +686,7 @@ export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab
     const missing = isError && /\b404\b/.test(error instanceof Error ? error.message : "")
     return (
       <div className="mx-auto flex w-full max-w-[1240px] flex-col gap-3.5 p-4 md:p-6">
-        <SubBar title="Skills" heading={false} />
+        <SubBar title="Skills" heading={false} path={path} />
         {back}
         {isError ? (
           missing ? (
@@ -723,6 +730,7 @@ export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab
       <SubBar
         title="Skills"
         section={`${src.label} › ${skillName(skill)}`}
+        path={path ? [...path, { label: skillName(skill) }] : undefined}
         heading={false}
         actions={
           <>
@@ -793,9 +801,9 @@ export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab
       {back}
 
       <div className="flex items-start gap-4" data-slot="skill-head">
-        <SkillSourceMark skill={skill} size={52} />
+        <SkillSourceMark skill={skill} size={52} className="md:hidden" />
         <div className="grid min-w-0 gap-1.5">
-          <h1 className="text-title font-semibold tracking-tight">{skillName(skill)}</h1>
+          <h1 className="text-title font-semibold tracking-tight md:sr-only">{skillName(skill)}</h1>
           {skillName(skill) !== skill.slug && <p className="font-mono text-label text-muted-foreground-soft">{skill.slug}</p>}
           {skill.description && <p className="text-control text-muted-foreground">{skill.description}</p>}
           <div className="flex flex-wrap items-center gap-1.5" data-slot="skill-chips">
@@ -809,7 +817,7 @@ export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab
         </div>
       </div>
 
-      <div role="tablist" aria-label="Skill sections" className="flex gap-5 overflow-x-auto border-b border-border [scrollbar-width:none]">
+      <div role="tablist" aria-label="Skill sections" className="flex gap-5 overflow-x-auto border-b border-border [scrollbar-width:none] md:hidden">
         {SKILL_TABS.map((t) => (
           <button
             key={t}
@@ -822,13 +830,13 @@ export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab
               tab === t ? "border-foreground font-medium text-foreground" : "border-transparent text-muted-foreground hover:text-foreground",
             )}
           >
-            {TAB_LABEL[t]}
+            {SKILL_TAB_LABEL[t]}
             {t === "used" && ` ${holders.length}`}
           </button>
         ))}
       </div>
 
-      <div role="tabpanel" aria-label={TAB_LABEL[tab]}>
+      <div role="tabpanel" aria-label={SKILL_TAB_LABEL[tab]}>
         {tab === "overview" && <OverviewTab skill={skill} onTab={onTab} />}
         {tab === "md" && (detail ? <MdTab skill={detail} canEdit={canEdit} onEdit={() => onEditor({ kind: "edit", skill: detail })} /> : isLoading ? <PageLoading rows={3} /> : null)}
         {tab === "used" && <UsedByTab skill={skill} agents={agents} crews={crews} workspaceId={workspaceId} canGive={canGive} recentRef={recentRef} />}

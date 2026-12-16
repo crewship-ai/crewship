@@ -8,6 +8,7 @@ import { SkillsLayout } from "../skills-layout"
 
 const h = vi.hoisted(() => ({
   mobile: false,
+  pagePath: undefined as undefined | { label: string; onClick?: () => void }[],
   skills: [{ id: "s1", name: "a", slug: "a", display_name: null, description: null, version: null, author: null, category: "CODING", source: "BUNDLED", icon: null }],
 }))
 vi.mock("next/navigation", () => ({
@@ -43,7 +44,12 @@ vi.mock("../skills-explorer", () => ({
   ),
 }))
 vi.mock("../skills-library", () => ({ SkillsLibrary: () => <div>Library</div> }))
-vi.mock("../skill-page", () => ({ SkillPage: () => null }))
+vi.mock("../skill-page", () => ({
+  SkillPage: (p: { path?: { label: string; onClick?: () => void }[] }) => {
+    h.pagePath = p.path
+    return null
+  },
+}))
 vi.mock("../skill-editor", () => ({ SkillEditor: () => null }))
 
 beforeEach(() => {
@@ -95,11 +101,12 @@ it("puts Command line and Add skill in the page actions", () => {
   expect(screen.queryByRole("button", { name: "New skill" })).not.toBeInTheDocument()
 })
 
-it("has one visible h1 naming the view and the library line", () => {
+it("names the list once, in the path: the h1 is for assistive technology only", () => {
   render(<SkillsLayout />)
-  expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1)
-  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent("Library")
-  expect(screen.getByText(/Instructions agents load when a task needs them · 1 in the library from 1 source/)).toBeInTheDocument()
+  const h1 = screen.getByRole("heading", { level: 1 })
+  expect(h1).toHaveTextContent("Library")
+  expect(h1).toHaveClass("sr-only")
+  expect(screen.queryByText(/Instructions agents load when a task needs them/)).not.toBeInTheDocument()
 })
 
 it("a legacy ?view= lands on its new name and keeps the other parameters", () => {
@@ -116,4 +123,45 @@ it("number keys switch views", () => {
   expect(new URLSearchParams(window.location.search).get("view")).toBe("used")
   fireEvent.keyDown(window, { key: "1" })
   expect(new URLSearchParams(window.location.search).get("view")).toBeNull()
+})
+
+/** The top bar's slot, where a desktop SubBar draws its path (AppToolbar provides it in the app). */
+function withSlot() {
+  const slot = document.createElement("div")
+  slot.dataset.areaTitle = "Skills"
+  document.body.appendChild(slot)
+  act(() => useAppStore.getState().setPageBarSlot(slot))
+  return () => {
+    act(() => useAppStore.getState().setPageBarSlot(null))
+    slot.remove()
+  }
+}
+
+it("the path names the view and each facet; an earlier crumb is a link that drops the later facets", () => {
+  window.history.replaceState(null, "", "/skills?view=used&domain=CODING&trust=verified")
+  const done = withSlot()
+  render(<SkillsLayout />)
+  const path = document.querySelector('[data-slot="sub-bar-path"]')!
+  expect(path.textContent).toBe("SkillsOn agentsCodingVerified") // "Skills" is sr-only: the top bar names the area
+  expect(screen.getByText("Verified", { selector: "[data-slot=sub-bar-crumb]" })).toHaveAttribute("aria-current", "page")
+  fireEvent.click(screen.getByRole("button", { name: "Coding" }))
+  let q = new URLSearchParams(window.location.search)
+  expect(q.get("domain")).toBe("CODING")
+  expect(q.get("trust")).toBeNull()
+  fireEvent.click(screen.getByRole("button", { name: "On agents" }))
+  q = new URLSearchParams(window.location.search)
+  expect(q.get("view")).toBe("used")
+  expect(q.get("domain")).toBeNull()
+  done()
+})
+
+it("an open skill gets the list's path, and its list crumb closes the skill", () => {
+  window.history.replaceState(null, "", "/skills?skill=s1&domain=CODING")
+  render(<SkillsLayout />)
+  expect(h.pagePath?.map((c) => c.label)).toEqual(["Library", "Coding"])
+  expect(h.pagePath?.every((c) => c.onClick)).toBe(true)
+  act(() => h.pagePath![1].onClick!())
+  const q = new URLSearchParams(window.location.search)
+  expect(q.get("skill")).toBeNull()
+  expect(q.get("domain")).toBe("CODING")
 })

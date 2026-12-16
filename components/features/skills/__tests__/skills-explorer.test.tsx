@@ -113,3 +113,44 @@ describe("SkillsExplorer", () => {
     expect(screen.getByText("Crewship built-in")).toBeInTheDocument()
   })
 })
+
+// Harbor 4: the panel is a stack. The root names the section; an open skill
+// is the next level with its sections and the list's other skills.
+describe("SkillsExplorer levels (Harbor 4)", () => {
+  it("the root is the Skills level and its view icons are neutral", () => {
+    renderExplorer()
+    expect(screen.getByRole("heading", { level: 2, name: "Skills" })).toBeInTheDocument()
+    expect(document.querySelector('[data-testid="skills-view-attention"] svg')).not.toHaveClass("text-warn")
+    expect(screen.queryByRole("button", { name: /^Back to/ })).not.toBeInTheDocument()
+  })
+
+  it("an open skill is a level: back to its list, its sections, then the list's other skills", () => {
+    const onTab = vi.fn(), onBack = vi.fn(), onOpen = vi.fn()
+    render(
+      <SkillsExplorer
+        skills={skills}
+        agents={agents}
+        crews={crews}
+        proposedCount={0}
+        canReview
+        filters={EMPTY_SKILL_FILTERS}
+        onChange={vi.fn()}
+        skillOpen
+        level={{ skill: skills[0], listLabel: "Coding", siblings: skills, tab: "overview", onTab, onBack, onOpen }}
+      />,
+    )
+    expect(screen.getByRole("heading", { level: 2, name: "s1" })).toBeInTheDocument()
+    expect(screen.queryByRole("navigation", { name: "Skill views" })).not.toBeInTheDocument()
+    const sections = screen.getByRole("group", { name: "s1 sections" })
+    expect(sections.textContent).toContain("Overview")
+    expect(screen.getByTestId("skills-level-used").textContent).toContain("2")
+    fireEvent.click(screen.getByTestId("skills-level-md"))
+    expect(onTab).toHaveBeenCalledWith("md")
+    const list = screen.getByRole("navigation", { name: "Skills in Coding" })
+    expect(list.querySelector("[aria-current=page]")?.textContent).toContain("s1")
+    fireEvent.click(screen.getByText("s3"))
+    expect(onOpen).toHaveBeenCalledWith("s3")
+    fireEvent.click(screen.getByRole("button", { name: "Back to Coding" }))
+    expect(onBack).toHaveBeenCalled()
+  })
+})

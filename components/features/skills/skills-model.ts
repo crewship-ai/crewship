@@ -597,6 +597,7 @@ export const PAGE_SIZE = 50
 
 export type SkillTab = "overview" | "md" | "used" | "security" | "version"
 export const SKILL_TABS: SkillTab[] = ["overview", "md", "used", "security", "version"]
+export const SKILL_TAB_LABEL: Record<SkillTab, string> = { overview: "Overview", md: "SKILL.md", used: "Used by", security: "Security", version: "Version" }
 
 /** `?tab=` values from before Harbor 2. Activity now lives under Used by. */
 const LEGACY_TAB: Record<string, SkillTab> = { content: "md", agents: "used", activity: "used", versions: "version" }
