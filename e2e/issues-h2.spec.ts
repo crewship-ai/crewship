@@ -133,13 +133,15 @@ test.describe("S01 desktop", () => {
     await expect(page.getByRole("dialog")).toBeVisible()
   })
 
-  test("S08 /issues/<id>?from=/inbox&fromLabel=Inbox shows Inbox crumb and Back returns", async ({ page }) => {
+  // Harbor 4: the path is Issues › … › ID; where the reader came from from
+  // outside Issues is the ← before it, named for that place.
+  test("S08 /issues/<id>?from=/inbox&fromLabel=Inbox: Back to Inbox before the path returns there", async ({ page }) => {
     await seed(page, PINNED)
     await listView(page)
     await page.goto("/issues")
     const id = await firstRow(page).getAttribute("data-issue")
     await page.goto(`/issues/${id}?from=/inbox&fromLabel=Inbox`)
-    await expect(page.locator("header h1")).toContainText("Inbox")
+    await expect(page.locator("[data-slot=sub-bar-crumb]").last()).toHaveText(id!)
     await page.getByRole("button", { name: "Back to Inbox" }).click()
     await expect(page).toHaveURL(/\/inbox/)
   })
@@ -318,15 +320,15 @@ test.describe("#3484 finish desktop", () => {
   test("ISS-01 top bar: ↑/↓ step, ⋯ lists Move to project / Cancel / Delete, ✕ goes back to the list", async ({ page }) => {
     const id = await firstIssueId(page)
     await page.goto(`/issues/${id}?from=/issues&fromLabel=Issues`)
-    const next = page.getByRole("button", { name: "Next issue" })
+    const next = page.getByRole("button", { name: "Next issue", exact: true })
     // The neighbours are known once the list behind the page has loaded.
     await expect(page.getByRole("button", { name: "Issue options" })).toBeVisible()
-    await expect(page.getByRole("button", { name: "Previous issue" })).toBeVisible()
+    await expect(page.getByRole("button", { name: "Previous issue", exact: true })).toBeVisible()
     test.skip(await next.isDisabled(), "only one issue in the seed")
     await next.click()
     await expect(page).not.toHaveURL(new RegExp(`/issues/${id}\\?`))
     await expect(page).toHaveURL(/fromLabel=Issues/)
-    await page.getByRole("button", { name: "Previous issue" }).click()
+    await page.getByRole("button", { name: "Previous issue", exact: true }).click()
     await expect(page).toHaveURL(new RegExp(`/issues/${id}\\?`))
     await page.getByRole("button", { name: "Issue options" }).click()
     const menu = page.getByRole("menu")
