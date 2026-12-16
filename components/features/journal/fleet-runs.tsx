@@ -398,7 +398,8 @@ export function FleetRuns({
 
       <section aria-label="Numbers" className="grid grid-cols-2 overflow-hidden rounded-lg border border-border bg-card md:grid-cols-4" data-testid="fleet-kpis">
         {[
-          { k: "Runs", v: t ? t.total.toLocaleString() : "—", s: WINDOW_LABEL[window] },
+          // A capped aggregate is a floor: "at least" this many.
+          { k: "Runs", v: t ? `${insights?.truncated ? "≥ " : ""}${t.total.toLocaleString()}` : "—", s: WINDOW_LABEL[window] },
           { k: "Succeeded", v: rate == null ? "—" : `${rate} %`, s: t ? `${t.succeeded} of ${t.succeeded + t.failed}` : "" },
           { k: "Could not finish", v: t ? String(t.failed) : "—", s: t && t.failed > 0 ? <span className="text-destructive">needs a look</span> : "" },
           {
@@ -414,6 +415,11 @@ export function FleetRuns({
           </div>
         ))}
       </section>
+      {insights?.truncated && (
+        <p className="px-1 text-label text-muted-foreground" data-testid="fleet-capped">
+          The numbers cover the most recent runs in this window; there were more than the count can hold.
+        </p>
+      )}
       {t && t.total === 0 && t.running === 0 && runs.length > 0 && (
         <p className="px-1 text-label text-muted-foreground">The numbers count agent runs; routine runs show in the list only.</p>
       )}

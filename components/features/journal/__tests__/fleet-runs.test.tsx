@@ -71,6 +71,12 @@ describe("FleetRuns", () => {
     expect(within(screen.getByRole("region", { name: "By model" })).getByText("haiku-5-5")).toBeTruthy()
   })
 
+  it("says when the numbers are a floor because the server capped its count", () => {
+    render(<FleetRuns data={data({ insights: { ...INSIGHTS, truncated: true } })} window="24h" page={1} onPageChange={vi.fn()} filtered={false} onClearFilters={vi.fn()} onTechnicalLog={vi.fn()} />)
+    expect(screen.getByTestId("fleet-capped")).toHaveTextContent("most recent runs")
+    expect(screen.getByTestId("fleet-kpis")).toHaveTextContent("≥ 12")
+  })
+
   it("opens the run's detail under its row, one at a time, with the technical log of that run", () => {
     const onTechnicalLog = vi.fn()
     render(<FleetRuns data={data()} window="24h" page={1} onPageChange={vi.fn()} filtered={false} onClearFilters={vi.fn()} onTechnicalLog={onTechnicalLog} />)

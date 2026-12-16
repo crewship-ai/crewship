@@ -144,6 +144,18 @@ describe("TechnicalLog", () => {
     }
   })
 
+  it("a /regex/ search narrows the list", () => {
+    render(<TechnicalLog {...props({ query: "/^blocked/" })} />)
+    expect(document.querySelectorAll("[data-slot=technical-log-row]")).toHaveLength(1)
+    expect(screen.getByText("blocked · example.org:443")).toBeTruthy()
+  })
+
+  it("does not filter again in the browser what the server already filtered by its tokens", () => {
+    // agent:scout is bound on the server (by slug); the rows it returns carry agent ids, not the slug.
+    render(<TechnicalLog {...props({ query: "agent:scout" })} />)
+    expect(document.querySelectorAll("[data-slot=technical-log-row]")).toHaveLength(3)
+  })
+
   it("the detail's actions narrow to the run and to the same entries", () => {
     const p = props()
     render(<TechnicalLog {...p} />)
