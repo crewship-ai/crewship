@@ -106,7 +106,7 @@ export function DashboardResults({ review, inProgress, completed, activeAgentRun
         ? <AgentAvatar seed={agent.slug} alt={agent.name} className="h-7 w-7 rounded-md bg-muted" />
         : crew
           ? <CrewIcon icon={crew.icon || "users"} color={crew.color} size="sm" />
-          : <CircleDot className="h-6 w-6 text-primary-hover" aria-hidden />
+          : <CircleDot className="h-6 w-6 text-muted-foreground" aria-hidden />
     return { lead, owner, crew }
   }
 
@@ -176,7 +176,7 @@ export function DashboardResults({ review, inProgress, completed, activeAgentRun
                 return (
                   <DashLine
                     key={`agent-${run.id}`}
-                    lead={<Lead live>{agent ? <AgentAvatar seed={agent.slug} alt={agent.name} className="h-7 w-7 rounded-md bg-muted" /> : <Bot className="h-6 w-6 text-primary-hover" aria-hidden />}</Lead>}
+                    lead={<Lead live>{agent ? <AgentAvatar seed={agent.slug} alt={agent.name} className="h-7 w-7 rounded-md bg-muted" /> : <Bot className="h-6 w-6 text-muted-foreground" aria-hidden />}</Lead>}
                     title={issue?.title || `${name} is working`}
                     sub={sub}
                     href={href}
@@ -189,7 +189,7 @@ export function DashboardResults({ review, inProgress, completed, activeAgentRun
                 return (
                   <DashLine
                     key={`routine-live-${run.id}`}
-                    lead={<Lead live><ConceptIcon concept="routines" variant="chip" className="h-7 w-7 rounded-md" /></Lead>}
+                    lead={<Lead live><ConceptIcon concept="routines" neutral variant="chip" className="h-7 w-7 rounded-md" /></Lead>}
                     title={run.pipeline_name || run.pipeline_slug}
                     sub={["Routine", formatRelativeTime(run.started_at)].join(" · ")}
                     href={href}
@@ -221,7 +221,7 @@ export function DashboardResults({ review, inProgress, completed, activeAgentRun
                 return (
                   <DashLine
                     key={`routine-done-${run.id}`}
-                    lead={<Lead><ConceptIcon concept="routines" variant="chip" className="h-7 w-7 rounded-md" /></Lead>}
+                    lead={<Lead><ConceptIcon concept="routines" neutral variant="chip" className="h-7 w-7 rounded-md" /></Lead>}
                     title={<>{run.pipeline_name || run.pipeline_slug}{count > 1 && <span className="ml-1.5 text-label font-normal tabular-nums text-muted-foreground" title={`${count} completed runs`}>×{count}</span>}</>}
                     sub={["Routine", count > 1 ? `last ${when}` : when].join(" · ")}
                     href={href}

@@ -8,7 +8,6 @@ import { OfflineBanner, PageLoading, StaleData } from "@/components/layout/page-
 import { Button } from "@/components/ui/button"
 import {
   AttentionTiles,
-  attentionState,
   heldForWorkspace,
   DashboardKpis,
   DashboardUpNext,
@@ -19,7 +18,7 @@ import {
 } from "@/components/features/dashboard/dashboard-overview"
 import { DashCard, DashNote } from "@/components/features/dashboard/dash-card"
 import { Segmented } from "@/components/ui/segmented"
-import { DashboardHead, dashboardMeta, greeting, nextScheduledRun, useMinuteClock } from "@/components/features/dashboard/dashboard-head"
+import { DashboardHead, dashboardDate, greeting, useMinuteClock } from "@/components/features/dashboard/dashboard-head"
 import { DashboardEmpty } from "@/components/features/dashboard/dashboard-empty"
 import { RunVolumeChart, type RunVolumeBucket, type RunVolumeSeries } from "@/components/features/dashboard/run-volume-chart"
 import { FleetBoard, deriveFleetBoard } from "@/components/features/dashboard/fleet-board"
@@ -228,14 +227,13 @@ export default function DashboardPage() {
       expiringKeys: expiring,
       inbox: inbox.items,
       heldCrews,
-      reviewCount: reviewQ.data?.length ?? 0,
-      reviewIdentifiers: (reviewQ.data ?? []).map((issue) => issue.identifier).filter((id): id is string => Boolean(id)),
+      // Issues for review are not a tile: Results & review lists them with
+      // their Review work action right below (Harbor 4 rule 1, each fact once).
       activeByKind: inbox.activeByKind,
       decisionCount: inbox.decisionCount,
     }),
-    [inbox.items, inbox.activeByKind, inbox.decisionCount, heldCrews, rebuildCrews, expiring, reviewQ.data],
+    [inbox.items, inbox.activeByKind, inbox.decisionCount, heldCrews, rebuildCrews, expiring],
   )
-  const attention = attentionState({ items: attentionItems, inboxLoading: inbox.loading, inboxError: inbox.error })
 
   const fleet = useMemo(
     () => deriveFleetHealth({ crews, agents, gapsByCrew, servicesByCrew: services.byCrew }),
@@ -308,8 +306,6 @@ export default function DashboardPage() {
     [fleet, agents, runVolumeBuckets],
   )
 
-  const runningAgents = agents.filter((agent) => agent.status === "RUNNING").length
-  const nextRunAt = nextScheduledRun(schedules.schedules, now.getTime())
 
   const bar = <DashboardBar value={reportWindow} onChange={setReportWindow} />
 
@@ -347,7 +343,9 @@ export default function DashboardPage() {
         <StaleData stale={offline.offline}>
           <DashboardHead
             title={greeting(now, session.data?.user.name)}
-            meta={dashboardMeta({ now, attentionCount: attentionItems.length, attentionKnown: attention.inboxKnown, runningAgents, nextRunAt })}
+            // Only the date: what needs you, what runs and what is next are
+            // the tiles, Running now and Up next right below (rule 1).
+            meta={dashboardDate(now)}
           />
           <WelcomeChecklist firstAgentId={firstAgentId} />
 

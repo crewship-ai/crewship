@@ -247,7 +247,8 @@ export function buildAttentionItems({
       count: String(n),
       title: plural(n, "Crew needs a rebuild", "Crews need a rebuild"),
       detail: rebuildCrews[0]?.name || "Open Crews",
-      href: "/crews",
+      // The Crews list's own "Needs you" view, not the whole list.
+      href: "/crews?status=needs",
       tone: "warn",
     })
   }
@@ -259,7 +260,8 @@ export function buildAttentionItems({
       count: String(n),
       title: plural(n, "Key expiring", "Keys expiring"),
       detail: `${keys[0].name} · ${daysLeft(keys[0].days)}`,
-      href: "/credentials",
+      // The Vault's "Expiring" view: the keys this tile counts, nothing else.
+      href: "/credentials?view=expiring",
       tone: "warn",
     })
   }
@@ -400,7 +402,7 @@ export function DashboardUpNext({ schedules, now }: { schedules: PipelineSchedul
           return (
             <DashLine
               key={schedule.id}
-              lead={<ConceptIcon concept="routines" variant="chip" className="h-7 w-7 rounded-md" />}
+              lead={<ConceptIcon concept="routines" neutral variant="chip" className="h-7 w-7 rounded-md" />}
               title={routine}
               sub={schedule.name !== routine ? schedule.name : undefined}
               href={entityHref({ kind: "routine", slug: schedule.target_pipeline_slug || "" })}

@@ -38,6 +38,11 @@ export function nextScheduledRun(schedules: PipelineSchedule[], now: number): nu
  * "Nothing needs you" is said only when the inbox actually answered, because
  * it is a claim about the workspace, not the absence of one.
  */
+/** The line under the greeting (Harbor 4): the date alone. */
+export function dashboardDate(now: Date): string {
+  return now.toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" })
+}
+
 export function dashboardMeta({
   now,
   attentionCount,

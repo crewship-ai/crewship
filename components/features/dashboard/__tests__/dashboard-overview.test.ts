@@ -267,7 +267,7 @@ describe("crews that need a rebuild", () => {
     const items = buildAttentionItems({ inbox: [], heldCrews: [], rebuildCrews: crews })
     expect(items.map((i) => i.id)).toEqual(ids)
     if (!label) return
-    expect(items[0]).toMatchObject({ label, detail, href: "/crews", tone: "warn", count: String(crews.length) })
+    expect(items[0]).toMatchObject({ label, detail, href: "/crews?status=needs", tone: "warn", count: String(crews.length) })
   })
 
   it("comes after capacity and before schedule alerts", () => {
@@ -312,7 +312,7 @@ describe("keys that are about to expire", () => {
       expiringKeys: keys,
     })
     expect(items.map((i) => i.id)).toEqual(["rebuild", "keys", "schedules"])
-    expect(items[1]).toMatchObject({ label: "2 keys expiring", detail: "OpenAI production · 3 days", href: "/credentials", tone: "warn", count: "2" })
+    expect(items[1]).toMatchObject({ label: "2 keys expiring", detail: "OpenAI production · 3 days", href: "/credentials?view=expiring", tone: "warn", count: "2" })
     expect(buildAttentionItems({ inbox: [], heldCrews: [], expiringKeys: [keys[0]] })[0]).toMatchObject({ label: "1 key expiring" })
   })
 
