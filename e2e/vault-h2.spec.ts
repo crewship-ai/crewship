@@ -347,7 +347,7 @@ test("PAR-075/079 header: the space is a crumb and a panel row, the CLI button i
   await expect(crumbs(page)).toHaveText(["Secrets"])
   await expect(page.getByTestId("vault-space-crumb")).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Command line" }).locator("svg.lucide-terminal")).toHaveCount(1)
-  await panel(page).getByRole("navigation", { name: "Vault spaces" }).getByText("AI providers").click()
+  await panel(page).getByRole("tablist", { name: "Vault spaces" }).getByText("AI providers").click()
   await expect(page).toHaveURL(/space=providers/)
   await expect(crumbs(page)).toHaveText(["AI providers"])
 })

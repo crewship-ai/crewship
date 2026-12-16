@@ -345,7 +345,7 @@ describe("Integrations on four spaces", () => {
     render(<IntegrationsLayout workspaceId="ws" />)
     const panel = await waitFor(() => document.querySelector<HTMLElement>("[data-slot=secondary-panel]")!)
     expect(panel).toHaveAttribute("data-panel-id", "integrations")
-    const spaces = within(panel).getByRole("tablist", { name: "Spaces" })
+    const spaces = within(panel).getByRole("tablist", { name: "Integrations" })
     expect(within(spaces).getAllByRole("tab").map((t) => t.textContent?.replace(/\d+$/, ""))).toEqual(["Tools", "Triggers", "Channels", "Webhooks"])
   })
 

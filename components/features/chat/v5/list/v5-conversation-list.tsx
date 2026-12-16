@@ -5,6 +5,7 @@ import { Bot, Hash, Lock, MailOpen, MessageSquare, Plus, Radio, Search, User } f
 
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { PanelLevelHeader, PanelShortList } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import type { BreadcrumbItem } from "@/lib/store"
 import {
   SidebarCollapseButton,
@@ -13,7 +14,6 @@ import {
   SidebarFilterPopover,
   SidebarSearch,
   SidebarSection,
-  SidebarSpaces,
   SidebarToolbar,
   SIDEBAR_WIDTH_COLLAPSED,
 } from "@/components/layout/sidebar-kit"
@@ -204,10 +204,12 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     </div>
   }
 
+  // A space's unread count, read out as "n unread"; none at zero.
+  const unread = (n: number) => (n ? <>{n}<span className="sr-only"> unread</span></> : undefined)
   const spaces = [
-    { key: "channels" as const, label: "Channels", icon: Hash, count: unreadOf(allChannels) || undefined, countLabel: "unread" },
-    { key: "people" as const, label: "People", icon: User, count: unreadOf(allPeople) || undefined, countLabel: "unread" },
-    { key: "agents" as const, label: "Agents", icon: Bot, count: running ? `${running} working` : agentUnread || undefined, countLabel: running ? undefined : "unread" },
+    { key: "channels" as const, label: "Channels", icon: Hash, count: unread(unreadOf(allChannels)) },
+    { key: "people" as const, label: "People", icon: User, count: unread(unreadOf(allPeople)) },
+    { key: "agents" as const, label: "Agents", icon: Bot, count: running ? `${running} working` : unread(agentUnread) },
   ]
 
   const rowTap = phone ? "min-h-9 coarse:min-h-[44px]" : "min-h-9"
@@ -381,7 +383,8 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const workingRows = rows.filter((r) => live.has(r.thread.id))
   const needsRows = rows.filter((r) => { const k = threadStates[r.thread.id]?.kind; return k === "asks" || k === "approval" || k === "held" })
   const rootBody = <>
-    <SidebarSpaces label="Chat spaces" spaces={spaces} value={null} onChange={selectSpace} />
+    {/* Plain digits stay with an open document (Sheet cells); the card binds none. */}
+    <PanelSpaces<V5ListSpace> label="Chat spaces" keys="none" items={spaces} value={null} onChange={selectSpace} />
     {workingRows.length > 0 && <PanelShortList label="Working now" count={workingRows.length} onAll={workingRows.length > 4 ? () => { setLiveOnly(true); selectSpace("agents") } : undefined} className="pt-3">
       {workingRows.slice(0, 4).map((r) => rootRow(r.agent as V5ListAgent, r.thread))}
     </PanelShortList>}

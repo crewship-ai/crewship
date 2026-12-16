@@ -115,7 +115,7 @@ test.describe("desktop", () => {
   test("panel shows the four spaces and 1–4 switch them", async ({ page }) => {
     await seed(page)
     await page.goto("/integrations")
-    const spaces = panel(page).getByRole("tablist", { name: "Spaces" })
+    const spaces = panel(page).getByRole("tablist", { name: "Integrations" })
     await expect(spaces.getByRole("tab")).toHaveText([/Tools/, /Triggers/, /Channels/, /Webhooks/])
     await page.locator("body").press("3")
     await expect(named(page, "Channels")).toBeAttached()

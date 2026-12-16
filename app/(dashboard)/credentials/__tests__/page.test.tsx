@@ -373,7 +373,7 @@ describe("URL filters from other pages", () => {
     renderPage()
     expect(await findRow("STRIPE_API_KEY")).toBeInTheDocument()
     expect(screen.getByRole("note")).toHaveTextContent("AI provider accounts are managed by owners and admins.")
-    expect(screen.queryByRole("navigation", { name: "Vault spaces" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("tablist", { name: "Vault spaces" })).not.toBeInTheDocument()
   })
 })
 
@@ -628,7 +628,7 @@ describe("the panel is the shared SecondaryPanel", () => {
     await findRow("STRIPE_API_KEY")
     const panel = document.querySelector('[data-slot="secondary-panel"]') as HTMLElement
     expect(panel).toHaveAttribute("data-panel-id", "vault")
-    expect(within(panel).getByRole("navigation", { name: "Vault spaces" })).toBeInTheDocument()
+    expect(within(panel).getByRole("tablist", { name: "Vault spaces" })).toBeInTheDocument()
     expect(within(panel).getByText("All secrets")).toBeInTheDocument()
     // Folders are real (an owner can start one); external vaults still have no backend.
     expect(within(panel).getByRole("button", { name: "New folder" })).toBeInTheDocument()

@@ -48,7 +48,7 @@ for (const role of ["MANAGER", "MEMBER", "VIEWER"]) {
     await expect(page.getByRole("note").filter({ hasText: "AI provider accounts are managed by owners and admins." })).toBeVisible()
     await expect(page.getByRole("button", { name: /^Add (AI )?provider$/ })).toHaveCount(0)
     await expect(page.getByRole("tab", { name: /Providers/ })).toHaveCount(0)
-    await expect(page.getByRole("button", { name: /^AI providers/ })).toHaveCount(0)
+    await expect(page.getByRole("tab", { name: /^AI providers/ })).toHaveCount(0)
     expect(providerReads).toBe(0)
     if (role === "MANAGER") await expect(page.getByRole("button", { name: "Add secret", exact: true }).first()).toBeVisible()
   })
@@ -123,7 +123,7 @@ for (const viewport of [{ width: 1280, height: 900 }, { width: 390, height: 844 
       // Pin global navigation so its hover overlay cannot cover the vault rail.
       // Harbor 2 (vault V-PANEL): the rail's providers entry is the AI
       // providers space, counting connected accounts only.
-      await expect(page.getByRole("navigation", { name: "Vault spaces" }).getByRole("button", { name: "AI providers 0", exact: true })).toBeVisible()
+      await expect(page.getByRole("tablist", { name: "Vault spaces" }).getByRole("tab", { name: /^AI providers\s*0$/ })).toBeVisible()
       // Since #2622 the rail lists only CONNECTED providers — an empty
       // workspace shows none, and the full catalog lives in Add provider
       // (asserted below). Zero-account rows with "N connected accounts"

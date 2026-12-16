@@ -151,7 +151,7 @@ export async function incomingWebhookFlow(page: Page) {
     await page.reload()
     await expect(triggerRow(page, `${slug} refreshed`)).toBeVisible()
     // The Tools space is a separate place: switching to it leaves the triggers.
-    await page.getByRole("tablist", { name: "Spaces" }).getByRole("tab", { name: /^Tools/ }).click()
+    await page.getByRole("tablist", { name: /^(Integrations|Spaces)$/ }).getByRole("tab", { name: /^Tools/ }).click()
     await expect(page).toHaveURL(/[?&]space=tools/)
     await expect(triggerRow(page, `${slug} refreshed`)).toHaveCount(0)
     await triggerDetailLoadErrorFlow(page, hook.id, `${slug} GitHub`)

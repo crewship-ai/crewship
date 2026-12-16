@@ -11,7 +11,7 @@ import {
 import { remainingLabel } from "@/components/features/inbox/inbox-derive"
 import {
   SidebarActiveChip, SidebarActiveChips, SidebarFilterButton, SidebarRow, SidebarSearch,
-  SidebarSection, SidebarSpaces, SidebarToolbar, SidebarViewButton,
+  SidebarSection, SidebarToolbar, SidebarViewButton,
 } from "@/components/layout/sidebar-kit"
 import {
   FACET_VALUE_LIMIT, SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets, type SidebarFacetValue,
@@ -21,6 +21,7 @@ import { Badge } from "@/components/ui/badge"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import { InlineEmpty } from "@/components/ui/inline-empty"
 import { PanelLevelHeader, PanelShortList } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -263,11 +264,12 @@ export function InboxV2Explorer({
           </div>
         </SidebarToolbar>
         <div ref={scrollRef} data-inbox-list-scroller className="min-h-0 flex-1 overflow-y-auto pb-2">
-          <SidebarSpaces
+          <PanelSpaces
             label="Inbox spaces"
+            keys="page"
             value={null}
             onChange={onView}
-            spaces={SPACES.map((s) => ({ ...s, count: spaceMeta[s.key] ?? (s.key !== "history" && viewCounts[s.key] ? viewCounts[s.key] : undefined) }))}
+            items={SPACES.map((s) => ({ ...s, count: spaceMeta[s.key] ?? (s.key !== "history" && viewCounts[s.key] ? viewCounts[s.key] : undefined) }))}
           />
           {loading && entries.length === 0 ? (
             <p role="status" className="px-3 py-3 text-label text-muted-foreground">Loading inbox…</p>
@@ -418,11 +420,13 @@ export function InboxV2Explorer({
       </SidebarFacetBlock>
 
       {/* With levels the places are the root's; the list level is one place. */}
-      {!onLevel && <SidebarSpaces
+      {!onLevel && <PanelSpaces
         label="Inbox spaces"
+        keys="page"
+        className="shrink-0"
         value={attention ? null : view}
         onChange={onView}
-        spaces={SPACES.map((s) => (s.key !== "history" ? { ...s, count: viewCounts[s.key] } : s))}
+        items={SPACES.map((s) => (s.key !== "history" ? { ...s, count: viewCounts[s.key] } : s))}
       />}
 
       <div ref={scrollRef} data-inbox-list-scroller className="min-h-0 flex-1 overflow-y-auto pb-1 pt-1">
