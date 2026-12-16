@@ -225,6 +225,10 @@ export interface TechnicalLogProps {
   onAgent: (id: string) => void
   missionId: string
   onClearMission: () => void
+  /** Event groups hidden by a link or a saved view (`?mute=`); each is a
+   *  removable chip, so a hidden group can always be shown again. */
+  hiddenGroups?: readonly string[]
+  onShowGroup?: (group: string) => void
   live: boolean
   onLive: (on: boolean) => void
   /** container.metrics hidden from the list (they draw the resources strip). */
@@ -269,6 +273,7 @@ export function TechnicalLog(p: TechnicalLogProps) {
     ...(p.agentId ? [{ key: "agent", label: agentName(p.agentId) ?? `Agent ${p.agentId.slice(-5)}`, clear: () => p.onAgent("") }] : []),
     ...(type ? [{ key: "type", label: type, clear: () => p.onQuery(withTypeFilter(p.query, null)) }] : []),
     ...(p.missionId ? [{ key: "issue", label: `Issue ${p.missionId.slice(-6)}`, clear: p.onClearMission }] : []),
+    ...(p.hiddenGroups ?? []).map((g) => ({ key: `hidden-${g}`, label: `Hiding ${g}`, clear: () => p.onShowGroup?.(g) })),
   ]
   const filtered = chips.length > 0 || p.severity !== "all" || p.query.trim() !== ""
 

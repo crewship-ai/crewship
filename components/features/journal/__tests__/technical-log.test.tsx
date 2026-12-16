@@ -121,6 +121,15 @@ describe("TechnicalLog", () => {
     expect(p.onQuery).toHaveBeenCalledWith("")
   })
 
+  it("shows a group hidden by a link or saved view as a chip that shows it again", () => {
+    const onShowGroup = vi.fn()
+    render(<TechnicalLog {...props({ hiddenGroups: ["container", "network"], onShowGroup })} />)
+    const chips = screen.getByLabelText("Active filters")
+    expect(within(chips).getByText("Hiding container")).toBeInTheDocument()
+    fireEvent.click(within(chips).getByRole("button", { name: "Clear Hiding network" }))
+    expect(onShowGroup).toHaveBeenCalledWith("network")
+  })
+
   it("narrows by free text on the client and offers to clear when nothing matches", () => {
     const p = props({ query: "nothing-matches-this" })
     render(<TechnicalLog {...p} />)

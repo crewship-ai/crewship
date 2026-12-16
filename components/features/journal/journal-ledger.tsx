@@ -546,6 +546,11 @@ export function JournalLedger({
               onAgent={setAgentId}
               missionId={missionId}
               onClearMission={() => setMissionId("")}
+              hiddenGroups={[...muted]}
+              onShowGroup={(g) => {
+                const rest = [...muted].filter((m) => m !== g)
+                setParams({ mute: rest.length > 0 ? rest.join(",") : null })
+              }}
               live={live}
               onLive={setLive}
               metricsHidden={metricsHidden}
