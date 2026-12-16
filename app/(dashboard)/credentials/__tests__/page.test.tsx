@@ -717,6 +717,8 @@ describe("the header (Harbor 4)", () => {
     expect(within(panel).getByText("Value history")).toBeInTheDocument()
     fireEvent.click(within(panel).getByText("Value history"))
     expect(query().get("tab")).toBe("history")
+    await waitFor(() => expect(within(panel).getByTestId("vault-level-history")).toHaveAttribute("aria-current", "page"))
+    expect(within(panel).getByTestId("vault-level-overview")).not.toHaveAttribute("aria-current")
     fireEvent.click(within(panel).getByText("OTHER_KEY"))
     expect(nav.push).toHaveBeenCalledWith("/credentials?id=cred_2", { scroll: false })
     fireEvent.click(within(panel).getByRole("button", { name: "Back to Secrets" }))

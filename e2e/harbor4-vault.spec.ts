@@ -135,6 +135,10 @@ test.describe("Harbor 4 Vault", () => {
       // A section from the panel.
       await level.getByTestId("vault-level-access").click()
       await expect(page).toHaveURL(/[?&]tab=access/)
+      await expect(level.getByTestId("vault-level-access")).toHaveAttribute("aria-current", "page")
+      await expect(level.getByTestId("vault-level-overview")).not.toHaveAttribute("aria-current", "page")
+      await page.mouse.move(900, 600)
+      await page.waitForTimeout(400)
       await shot(page, "va-04-access")
 
       // The view crumb is a link back to the list; Back returns to the secret.
