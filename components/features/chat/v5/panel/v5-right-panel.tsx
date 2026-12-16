@@ -1,6 +1,8 @@
 "use client"
 
 import { FileWorkspace } from "../../files/file-workspace"
+import { ChatAttachmentPreview, openAttachmentAsSheet } from "@/components/features/crew-files/attachment-preview"
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
 
@@ -54,10 +56,19 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const [drag, setDrag] = useState<{ pointerId: number; width: number } | null>(null)
 
   const [filePreview, setFilePreview] = useState<{ file: V5PanelFile; opener: HTMLButtonElement } | null>(null)
+  // A chat attachment's preview: read from the chat's own route, shown in the chat only.
+  const [attPreview, setAttPreview] = useState<{ att: ChatAttachment; crewId: string; opener: HTMLElement } | null>(null)
   const file = filePreview?.file
-  const showsFile = !!file && !!workspaceId && activeTab === "files" && (!openDocument || openDocument.visible === false)
+  const filesFree = !!workspaceId && activeTab === "files" && (!openDocument || openDocument.visible === false)
+  const showsFile = !!file && filesFree
   const closeFile = () => setFilePreview(null)
-  const doc: V5PanelDocument | null = showsFile && file && workspaceId ? {
+  const doc: V5PanelDocument | null = attPreview && filesFree && workspaceId ? {
+    id: JSON.stringify(["attachment", attPreview.att.chatId, attPreview.att.id]),
+    title: attPreview.att.filename,
+    opener: attPreview.opener,
+    content: <ChatAttachmentPreview att={attPreview.att} workspaceId={workspaceId} agentId={agentId} onClose={() => setAttPreview(null)}
+      onOpenAsArtifact={att => openAttachmentAsSheet(workspaceId, attPreview.crewId, att)} />,
+  } : showsFile && file && workspaceId ? {
     id: JSON.stringify(["file", file.crewId, file.path]),
     title: file.name,
     opener: filePreview?.opener,
@@ -222,7 +233,8 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
             : activeTab === "work" ? <V5WorkTab agentId={agentId} workspaceId={workspaceId ?? null} header={workHeader} takeover={workTakeover} />
             : activeTab === "memory" ? <V5MemoryTab agentId={agentId} workspaceId={workspaceId ?? null} />
             : <V5FilesTab agentId={agentId} workspaceId={workspaceId ?? null} chatId={sessionId ?? null} onAddFileToMessage={onAddFileToMessage}
-              onPreviewFile={(selected, opener) => setFilePreview({ file: selected, opener })} />}
+              onPreviewFile={(selected, opener) => { setAttPreview(null); setFilePreview({ file: selected, opener }) }}
+              onPreviewAttachment={(att, crewId, opener) => { setFilePreview(null); setAttPreview({ att, crewId, opener }) }} />}
         </div>}
         {doc && <section data-v5-document-host="" data-testid="v5-document-host" aria-label={doc.title} hidden={!docShown}
           className="flex min-h-0 flex-1 flex-col [&_[data-testid=sheet-side-panel]]:border-l-0 [&>*]:min-h-0 [&>*]:flex-1">

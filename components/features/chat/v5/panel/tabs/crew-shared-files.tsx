@@ -127,7 +127,7 @@ export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate, exclu
             )}
             {opensAsDocument(file.filename) && file.can_open !== false && (
               <button type="button" onClick={() => void open(file)} disabled={busy === file.id} data-testid="crew-shared-open"
-                aria-label={`Open ${file.filename}`} title="Open in Sheet"
+                aria-label={`Open ${file.filename}`} title="Open as Sheet in Artifacts"
                 className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
                 {busy === file.id ? <Spinner className="size-3" /> : <ExternalLink className="size-3.5" aria-hidden />}
               </button>

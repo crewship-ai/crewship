@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch, broadcastSessionExpired: vi.fn() }))
@@ -64,24 +64,34 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
     await waitFor(async () => expect(await attachmentsGroup()).toHaveTextContent("2"))
   })
 
-  it("opens a workbook as the crew's Sheet", async () => {
+  it("previews a workbook in the chat on click and creates no artifact", async () => {
+    const onPreviewAttachment = vi.fn()
+    server({ attachments: [att("at1", "Agent_1_strats.xlsx", 2048)] })
+    panel({ onPreviewAttachment })
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ }))
+    expect(onPreviewAttachment).toHaveBeenCalledWith(expect.objectContaining({ id: "at1", chatId: "chat1", filename: "Agent_1_strats.xlsx" }), expect.any(HTMLElement))
+    await act(async () => {})
+    expect(api.fetch.mock.calls.some(([u]) => String(u).includes("/document"))).toBe(false)
+  })
+
+  it("makes the crew's Sheet only from the explicit Open as Sheet in Artifacts", async () => {
     const assign = vi.fn()
     vi.spyOn(window, "location", "get").mockReturnValue({ ...window.location, assign })
     server({ attachments: [att("at1", "Agent_1_strats.xlsx", 2048)] })
-    panel()
-    fireEvent.click(await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ }))
+    panel({ onPreviewAttachment: vi.fn() })
+    fireEvent.click(await screen.findByRole("button", { name: "Open Agent_1_strats.xlsx as Sheet in Artifacts" }))
     await waitFor(() => expect(assign).toHaveBeenCalledWith(expect.stringContaining("page9")))
     expect(api.fetch).toHaveBeenCalledWith(expect.stringContaining("/crews/c1/shared-files/at1/document"), expect.objectContaining({ method: "POST" }))
   })
 
-  it("says why a workbook can't open and offers the download", async () => {
+  it("says why the Sheet can't be made", async () => {
     server({ attachments: [att("at1", "Agent_1_strats.xlsx", 2048)], document: { status: 409, body: { code: "unsupported" } } })
     panel()
-    fireEvent.click(await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ }))
+    fireEvent.click(await screen.findByRole("button", { name: "Open Agent_1_strats.xlsx as Sheet in Artifacts" }))
     expect(await screen.findByText(/can't be opened here yet/)).toBeInTheDocument()
   })
 
-  it("downloads any other attachment", async () => {
+  it("downloads an attachment where there is no chat preview, creating nothing", async () => {
     const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {})
     server({ attachments: [att("at2", "notes.pdf", 10)] })
     panel()

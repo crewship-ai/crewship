@@ -6,6 +6,7 @@ import { CrewFilesPanel } from "@/components/features/crew-files/crew-files-pane
 import type { CrewFilesPeople } from "@/components/features/crew-files/places"
 import { apiFetch } from "@/lib/api-fetch"
 import { fileErrorMessage, fileRequestError, networkFileError } from "@/lib/crew-files/errors"
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 
 import { CrewSharedFiles } from "./crew-shared-files"
 
@@ -33,12 +34,14 @@ type AgentBody = {
  * chat, the agent's files and the crew's shared files, each saying who sees
  * it. What a person may do on each file is the server's answer.
  */
-export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, onPreviewFile }: {
+export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, onPreviewFile, onPreviewAttachment }: {
   agentId: string
   workspaceId: string | null
   chatId?: string | null
   onAddFileToMessage: (file: V5PanelFile) => void
   onPreviewFile?: (file: V5PanelFile, opener: HTMLButtonElement) => void
+  /** A chat attachment opens as a preview in the chat; the crew is named for the explicit Open as Sheet. */
+  onPreviewAttachment?: (att: ChatAttachment, crewId: string, opener: HTMLElement) => void
 }) {
   const [agent, setAgent] = useState<AgentCrew>({ status: "loading" })
   const [nonce, setNonce] = useState(0)
@@ -77,7 +80,8 @@ export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, o
   return <div className="flex min-h-full flex-col">
     <div className="px-3 pt-3 empty:hidden"><CrewSharedFiles workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} exclude={inThisChat} /></div>
     <CrewFilesPanel workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} agentSlug={agent.slug} agentName={agent.name} people={agent.people}
-    agentId={agentId} chatId={chatId} onChatAttachmentIds={onChatAttachmentIds} onAddToChat={onAddFileToMessage} onPreviewFile={onPreviewFile}
+    agentId={agentId} chatId={chatId} onChatAttachmentIds={onChatAttachmentIds}
+    onPreviewAttachment={onPreviewAttachment ? (att, opener) => onPreviewAttachment(att, agent.crewId, opener) : undefined} onAddToChat={onAddFileToMessage} onPreviewFile={onPreviewFile}
     onExpand={agent.slug ? () => window.open(`/crews?agent=${encodeURIComponent(agent.slug!)}&tab=files`, "_blank", "noopener") : undefined} />
   </div>
 }

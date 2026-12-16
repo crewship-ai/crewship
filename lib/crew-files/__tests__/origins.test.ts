@@ -1,4 +1,6 @@
 import { describe, expect, it } from "vitest"
+import { strToU8, zipSync } from "fflate"
+import { readDocxBlocks } from "../docx-text"
 
 import { chatAttachmentHref, craftAppOf, groupOrigins, looseAttachmentFiles, runLabels, runPill, toChatAttachment, toOriginChat, toOriginRun, whenLabel, type OriginChat, type OriginRun } from "../origins"
 
@@ -82,5 +84,16 @@ describe("chat attachments", () => {
     expect(looseAttachmentFiles([a], folder).map(f => `${f.name}:${f.size}`)).toEqual(["Book.xlsx:21", "old.csv:3"])
     expect(looseAttachmentFiles([a], null)).toEqual([])
     expect(chatAttachmentHref("w s", "a1", "c", "at1")).toBe("/api/v1/agents/a1/chats/c/attachments/at1?workspace_id=w%20s")
+  })
+})
+
+describe("Word preview text", () => {
+  const W = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+  const doc = (body: string) => zipSync({ "word/document.xml": strToU8(`<w:document ${W}><w:body>${body}</w:body></w:document>`) })
+  it("reads headings, paragraphs and tables, and refuses what is not a Word document", () => {
+    expect(readDocxBlocks(doc(`<w:p><w:pPr><w:pStyle w:val="Heading2"/></w:pPr><w:r><w:t>Title</w:t></w:r></w:p><w:p><w:r><w:t>a</w:t><w:tab/><w:t>b</w:t></w:r></w:p><w:tbl><w:tr><w:tc><w:p><w:r><w:t>x</w:t></w:r></w:p></w:tc></w:tr></w:tbl>`)))
+      .toEqual([{ kind: "heading", level: 2, text: "Title" }, { kind: "paragraph", text: "a\tb" }, { kind: "table", rows: [["x"]] }])
+    expect(() => readDocxBlocks(strToU8("not a zip"))).toThrow(/not a Word document/)
+    expect(() => readDocxBlocks(zipSync({ "a.txt": strToU8("x") }))).toThrow(/not a Word document/)
   })
 })

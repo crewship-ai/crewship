@@ -15,8 +15,7 @@ import {
 } from "@/lib/crew-files/api"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { useFilesLive } from "@/hooks/use-files-live"
-import { openCrewSharedDocument } from "@/components/features/chat/v5/panel/tabs/crew-shared-files"
-import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
+import { openAttachmentAsSheet } from "./attachment-preview"
 import {
   attachmentsKey, chatAttachmentHref, craftAppOf, listChatAttachments, looseAttachmentFiles, type ChatAttachment, groupOrigins, listAgentChats, listAgentRuns, ORIGIN_GROUPS, runKey, runLabels, runPill, whenLabel,
   type AgentOrigins, type OriginChat, type OriginGroupId, type OriginInstance, type OriginRun,
@@ -76,6 +75,8 @@ function sectionLabel(place: Place, agentName?: string | null): string {
 export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPlace" | "lockPlace"> & {
   /** Crews › agent › Files: the same explorer at full height, every group listed whole. */
   page?: boolean
+  /** Opens a chat attachment's preview in the chat; without it an attachment downloads. */
+  onPreviewAttachment?: (att: ChatAttachment, opener: HTMLElement) => void
   /** The ids of this chat's attachments once listed, so a strip above can leave them out. */
   onChatAttachmentIds?: (ids: string[]) => void
 }) {
@@ -264,16 +265,16 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   const currentAtts = props.chatId ? chatAtts[props.chatId]?.items ?? null : null
   const onChatAttachmentIds = props.onChatAttachmentIds
   useEffect(() => { if (currentAtts) onChatAttachmentIds?.(currentAtts.map(a => a.id)) }, [currentAtts, onChatAttachmentIds])
-  // An attachment opens where it is read: a workbook as the crew's Sheet (as the shared strip does), anything else downloads.
-  const openAttachment = async (att: ChatAttachment) => {
-    if (craftAppOf(att.filename)) {
-      setStatus({ kind: "busy", text: `Opening ${att.filename}…` })
-      const result = await openCrewSharedDocument(workspaceId, crewId, att.id).catch(() => ({ error: "The document could not be opened." }))
-      if ("pageId" in result) { setStatus(null); window.location.assign(artifactsItemHref(workspaceId, result.pageId)); return }
-      setStatus({ kind: "failed", text: result.error, action: { label: "Download", run: () => attLinks.current.get(att.id)?.click() } })
-      return
-    }
-    attLinks.current.get(att.id)?.click()
+  // An attachment opens as a preview in the chat and creates nothing (owner decision 2026-12-16); without a chat it downloads.
+  const openAttachment = (att: ChatAttachment, opener: HTMLElement) => {
+    if (props.onPreviewAttachment) props.onPreviewAttachment(att, opener)
+    else attLinks.current.get(att.id)?.click()
+  }
+  // The explicit action, and the only one, that makes the crew's Sheet (an Artifacts item) from a chat workbook.
+  const shareAsSheet = async (att: ChatAttachment) => {
+    setStatus({ kind: "busy", text: `Opening ${att.filename} as a Sheet…` })
+    const refusal = await openAttachmentAsSheet(workspaceId, crewId, att)
+    setStatus(refusal ? { kind: "failed", text: refusal } : null)
   }
   const toggleGroup = useCallback((key: string) => setOpenGroups(set => {
     const next = new Set(set)
@@ -777,8 +778,8 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
         // Add to chat needs a file in the crew's tree; one stored by content address has none.
         const ref: CrewFileRef | null = att.storage === "output" && att.path && agentSlug ? { path: `${crewId}/${agentSlug}/${att.path}`, name: att.filename, size: att.size, crewId, where: "Attachments" } : null
         return <div key={`att:${att.id}`} data-attachment={att.id} className="group flex items-center rounded-md hover:bg-accent">
-          <button type="button" role="treeitem" aria-level={entry.depth + 1} aria-selected={false} style={indent(entry.depth)} onClick={() => void openAttachment(att)}
-            title={[app ? `Open in ${app}` : "Download", att.uploadedBy && `attached by ${att.uploadedBy}`].filter(Boolean).join(" · ")}
+          <button type="button" role="treeitem" aria-level={entry.depth + 1} aria-selected={false} style={indent(entry.depth)} onClick={event => openAttachment(att, event.currentTarget)}
+            title={[props.onPreviewAttachment ? "Preview" : "Download", att.uploadedBy && `attached by ${att.uploadedBy}`].filter(Boolean).join(" · ")}
             className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <span className="w-3 shrink-0" aria-hidden />
             <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
@@ -786,6 +787,8 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
             {app && <small data-testid="crew-files-app" className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">{app}</small>}
             <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{[formatWhen(att.createdAt), formatSize(att.size)].filter(Boolean).join(" · ")}</span>
           </button>
+          {app && <button type="button" onClick={() => void shareAsSheet(att)} aria-label={`Open ${att.filename} as Sheet in Artifacts`} title="Open as Sheet in Artifacts: makes the crew’s Sheet from this file"
+            className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><ExternalLink className="size-3.5" aria-hidden /></button>}
           {ref && props.onAddToChat && <button type="button" onClick={() => props.onAddToChat?.(ref)} aria-label={`Add ${att.filename} to chat`} title="Add to your message"
             className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><Plus className="size-3.5" aria-hidden /></button>}
           <AuthenticatedDownload href={href} download={att.filename} ref={el => { if (el) attLinks.current.set(att.id, el); else attLinks.current.delete(att.id) }}
