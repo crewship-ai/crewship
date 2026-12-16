@@ -54,6 +54,7 @@ var responseShapeContracts = []struct {
 	// A zero value of the struct the handler serializes.
 	value any
 }{
+	{name: "ChatAttachmentDocument", pointer: "/components/schemas/ChatAttachmentDocument", value: chatAttachmentDocumentResponse{}},
 	{name: "CrewMiseLockProposal", pointer: "/components/schemas/CrewMiseLockProposal", value: devcontainer.MiseResolution{}},
 	{name: "CrewMiseNativeLockBundle", pointer: "/components/schemas/CrewMiseNativeLockBundle", value: devcontainer.MiseLockBundle{}},
 	{name: "CrewMiseResolvedTool", pointer: "/components/schemas/CrewMiseLockProposal/properties/tools/items", value: devcontainer.MiseResolvedTool{}},

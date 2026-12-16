@@ -51,6 +51,7 @@ var workspaceTablesNotBundled = map[string]string{
 	"artifact_storage_workspaces":      "target-local capacity counters; restored payload rows recharge them through triggers",
 	"artifact_project_message_intents": "original-message run authority requires fresh admission after restore",
 	"artifact_chat_refs":               "the destination must admit chat attachments against its live authority",
+	"chat_attachment_documents":        "a chat file's document is made again from the restored attachment when it is next opened",
 	"agent_files":                      "initialize agent file access by attaching the Sheet on the destination",
 	"artifact_message_refs":            "checked chat references require fresh admission after restore; bundles must not replay them",
 	"artifact_project_run_consents":    "live original-run Page permissions cannot travel in a bundle",

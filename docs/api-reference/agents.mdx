@@ -62,6 +62,8 @@ An **agent** is an AI coding agent with a configurable role, CLI adapter, skills
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments](#list-chat-attachments) | List a chat's attachments |
 | GET | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#download-chat-attachment) | Download one chat attachment |
 | DELETE | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}](#delete-chat-attachment) | Delete one chat attachment |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document](#open-a-chat-file-in-its-craft-application) | Open a chat file in its Craft application |
+| POST | [/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share](#share-a-chat-files-document-as-an-artifact) | Share a chat file's document as an artifact |
 | GET | [/api/v1/agents/{agentId}/card](#agent-card) | The agent card: runtime, version, tools, memory summary, skills |
 | GET | [/api/v1/agents/{agentId}/runs](#agent-runs) | List execution history |
 | GET | [/api/v1/agents/{agentId}/credential-bindings](#credential-bindings) | List MCP credential bindings |
@@ -2138,6 +2140,62 @@ without read access, `404` for an unknown, mis-nested, cross-tenant or not yet
 stored attachment, errors from the storage layer forwarded as-is.
 
 CLI: `crewship chat attachments get <chat-id> <attachment-id> [--out <path>]`.
+
+### Open a Chat File in Its Craft Application
+
+```
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document?workspace_id={workspaceId}
+```
+
+Makes, or returns, the chat's own document for a file attached in the chat:
+an Excel workbook (`.xlsx`, `.xlsm`) opens in Sheet, a `.dxf` drawing in CAD
+and a `.figcraft` file in FigCraft. The server creates a Page owned by the
+person who started the chat, reads the stored file, checks it against the
+digest recorded at upload and publishes it as version 1, named to the chat:
+private to that person when the chat is private, referenced by the chat and
+kept with the chat's agent. The same attachment always answers with the same
+document. The document is not listed in the Artifacts library until it is
+shared as an artifact.
+
+**Auth:** Authenticated workspace member who can open the chat, with an
+interactive session or CLI token (not an agent). Only the person who started
+the chat may make the document.
+
+**Request:** No body. Path parameters `agentId`, `chatId`, `attachmentId`.
+
+**Response:** `201 Created` with the editor session (`token`, `session_id`,
+`page_id`, `version`) when this request made the document; `200 OK` with
+`page_id`, `slug`, `application`, `state` and `shared` when it exists.
+
+**Statuses:** `403` `chat_owner_only` (someone else started the chat) or
+`cannot_create` (the role may not create Pages); `404` chat or attachment not
+found, also for anyone outside the chat's audience; `409` `app_off` (the
+application is not turned on), `preparing` (being made; retry) or
+`source_changed`; `413` larger than 32 MiB; `422` `unsupported` (no Craft
+application opens the file, or a Word `.docx`, which has no verified
+conversion yet); `502` the file could not be read; `503` documents
+unavailable.
+
+### Share a Chat File's Document as an Artifact
+
+```
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share?workspace_id={workspaceId}
+```
+
+Puts the chat's document for this file into the Artifacts library. From then
+on it follows the library's own sharing like any Page. Nothing else lists a
+chat's document in the library.
+
+**Auth:** Authenticated workspace member who can open the chat and who made
+the document.
+
+**Request:** No body. Path parameters `agentId`, `chatId`, `attachmentId`.
+
+**Response:** `200 OK` with `page_id`, `slug`, `application`, `state` and
+`shared: true`.
+
+**Statuses:** `403` `chat_owner_only`; `404` chat, attachment or document not
+found; `503` documents unavailable.
 
 ### Agent Card
 

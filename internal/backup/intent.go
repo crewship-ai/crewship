@@ -54,6 +54,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"artifact_project_run_consents":    IntentExcludeRuntime,
 	"artifact_project_message_intents": IntentExcludeRuntime,
 	"artifact_chat_refs":               IntentExcludeRuntime, // private chat references require fresh admission after a portable restore
+	"chat_attachment_documents":        IntentExcludeRuntime, // a chat file's document is made again from the restored attachment
 	"agent_files":                      IntentExcludeRuntime, // fresh attachment required for agent access on a target
 	"artifact_message_refs":            IntentExcludeRuntime, // checked chat references must be re-admitted after restore, never replayed
 

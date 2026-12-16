@@ -129,6 +129,18 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 		NoRequest: true, Response: map[string]any{"oneOf": []any{ref("NativeCraftInitializeReceipt"), ref("CrewSharedDocument")}},
 		SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"403", "404", "409", "413", "422", "502", "503"},
 	}
+	// A chat's file opened in its Craft application: 201 with the initialize
+	// receipt when this request made the chat's document, 200 with it when it
+	// exists. Out of the Artifacts library until /share.
+	schemas["ChatAttachmentDocument"] = obj(map[string]any{"page_id": str(), "slug": str(), "application": map[string]any{"type": "string", "enum": []string{"gridcraft", "cadcraft", "figcraft"}}, "state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}}, "shared": map[string]any{"type": "boolean"}}, "page_id", "slug", "application", "state", "shared")
+	chatDocPath := "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document"
+	routes["POST "+chatDocPath] = DomainSchema{
+		NoRequest: true, Response: map[string]any{"oneOf": []any{ref("NativeCraftInitializeReceipt"), ref("ChatAttachmentDocument")}},
+		SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"403", "404", "409", "413", "422", "502", "503"},
+	}
+	routes["POST "+chatDocPath+"/share"] = DomainSchema{
+		NoRequest: true, Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"403", "404", "503"},
+	}
 	importPath := "/api/v1/pages/{slug}/craft/import"
 	jobPath := importPath + "/{id}"
 	routes["POST "+importPath] = DomainSchema{

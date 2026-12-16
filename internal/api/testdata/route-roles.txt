@@ -223,6 +223,8 @@ POST /api/v1/agents/{agentId}/chats roleSelf
 POST /api/v1/agents/{agentId}/chats/start roleSelf
 POST /api/v1/agents/{agentId}/chats/{chatId}/answer-again roleSelf
 POST /api/v1/agents/{agentId}/chats/{chatId}/attachments roleCreate
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document roleSelf
+POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share roleSelf
 POST /api/v1/agents/{agentId}/chats/{chatId}/edit-last roleSelf
 POST /api/v1/agents/{agentId}/chats/{chatId}/memory-saves roleInline
 POST /api/v1/agents/{agentId}/chats/{chatId}/shares roleSelf

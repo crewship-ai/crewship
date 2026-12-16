@@ -140,6 +140,10 @@ type craftNativeImportSource struct {
 	job    *craftNativeImportJob
 	native []byte
 	crew   *crewSharedPublication
+	// chat: a chat file's document published by the server; application names
+	// its Craft application ("" is a Sheet).
+	chat        *chatAttachmentPublication
+	application string
 }
 
 func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http.Request, held *craftNativeImportSource) {
@@ -172,6 +176,14 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 			e = errCraftNativeAccess
 		}
 		craftNativeInitializeRefused(w, "crew_shared", e)
+		return
+	}
+	// A chat file's document likewise starts only from that file, published by the server.
+	if allowed, e := chatAttachmentInitializeAllowed(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), recForUpload.ID, held); e != nil || !allowed {
+		if e == nil {
+			e = errCraftNativeAccess
+		}
+		craftNativeInitializeRefused(w, "chat_attachment", e)
 		return
 	}
 	// X-Craft-Chat: the Sheet is opened from a file in this chat and belongs to it from version 1.
@@ -212,6 +224,9 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	}
 	if held != nil {
 		body.ApplicationID, body.Bytes = "gridcraft", held.native
+		if held.application != "" {
+			body.ApplicationID = held.application
+		}
 	} else {
 		decoder := json.NewDecoder(http.MaxBytesReader(w, r.Body, 45<<20))
 		decoder.DisallowUnknownFields()
@@ -390,11 +405,14 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	if held != nil && held.crew != nil {
 		record = crewSharedRecord(record, held.crew)
 	}
+	if held != nil && held.chat != nil {
+		record = chatAttachmentRecord(record, held.chat)
+	}
 	lease, receipt, err := mooring.NewNativeStore(m.pages.db, cfg).InitializeRecorded(nativeCtx, scope, craftNativePrincipal(entry), body.Bytes, record)
 	if err != nil {
 		if errors.Is(err, errCraftPrivateRequired) {
 			replyCode(w, 409, "private_required", "This Sheet could not be made private, so nothing was saved. Try again.")
-		} else if errors.Is(err, errCrewSharedSourceGone) {
+		} else if errors.Is(err, errCrewSharedSourceGone) || errors.Is(err, errChatAttachmentSourceGone) {
 			replyCode(w, 409, "source_changed", "The shared file changed or is no longer shared, so no document was made.")
 		} else if errors.Is(err, errWordDocumentProfileUnavailable) {
 			craftNativeDocumentError(w, err)

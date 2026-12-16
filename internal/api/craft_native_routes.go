@@ -179,6 +179,12 @@ func (r *Router) registerCraftNativeRoutes() {
 	d.sharedFiles = r.crewSharedFilesReader(socketPath)
 	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
 	r.authedMut("POST", "/api/v1/crews/{crewId}/shared-files/{attachmentId}/document", roleSelf, d.crewSharedDocument)
+	// A chat's file opened in its Craft application: the chat's own document,
+	// out of the Artifacts library until it is shared as an artifact.
+	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document", roleSelf, d.chatAttachmentDocument)
+	// openapi: responses 200,401,403,404,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share", roleSelf, d.chatAttachmentDocumentShare)
 	// openapi: responses 200,401,403,404,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/import/{id}", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.importStatus)))))
 	// openapi: responses 201,401,403,404,409,413,422,503,507
