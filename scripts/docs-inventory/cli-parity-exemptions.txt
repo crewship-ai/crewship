@@ -33,8 +33,6 @@ POST /api/v1/auth/reset                            browser reset-link flow: the 
 PUT /api/v1/crews/{crewId}                         alias of PATCH on the same handler; `crewship crew update` sends PATCH
 GET /api/v1/pages/{slug}/artifact/versions         alias of GET /api/v1/pages/{slug}/artifact on the same handler (GetArtifactProject), which `crewship page artifact versions` reads
 
-POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document  browser opens a chat file in its Craft application from the chat's Files panel; the CLI reads the file through chat attachments get
-POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share  the chat's Share as artifact button; the document is then an ordinary Page the CLI reaches through pages
 POST /api/v1/pages/{slug}/craft/import/{id}/initialize  browser publishes the converted document held by the server; craft import retrieves it and uses the ordinary initialize command path
 GET /api/v1/pages/{slug}/craft/document/operations  editor replays the saved operations over its local draft
 GET /api/v1/pages/{slug}/craft/document/undo         the agent change card reads the saved undo result
