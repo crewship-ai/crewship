@@ -3,7 +3,6 @@
 import type * as React from "react"
 import type { LucideIcon } from "lucide-react"
 import { Check, Clock, Hand, Info, Play, Plus, User, X } from "lucide-react"
-import { Badge } from "@/components/ui/badge"
 import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { QuietList, QuietRow, type QuietTone } from "@/components/layout/quiet-row"
 import { addDays, dateKey } from "@/lib/routine-calendar"
@@ -351,7 +350,7 @@ export function CalendarAgenda({
         }
         reason={group ? `Planned · ${group[0].time}–${group.at(-1)!.time}` : item.subtitle}
         who={item.agents.length ? item.agents.map((a) => a.name).join(", ") : undefined}
-        time={scope === "workspace" && item.mine ? <Badge variant="secondary">Mine</Badge> : undefined}
+        time={scope === "workspace" && item.mine ? "Mine" : undefined}
       >
         {detail ? detail(picked) : null}
       </QuietRow>

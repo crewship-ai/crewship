@@ -93,6 +93,8 @@ describe("calendar-item-detail", () => {
   it("under an agenda row the detail has no heading: the row and the day say both", () => {
     render(<CalendarItemDetail item={byId("planned:plan")} routines={ROUTINES} permissions={MANAGER} heading={false} onRunNow={vi.fn()} onCancelStart={vi.fn()} />)
     expect(screen.queryByRole("heading")).toBeNull()
+    expect(screen.getByTestId("calendar-item-detail")).not.toHaveTextContent("Repeating schedule ·")
+    expect(screen.getByTestId("calendar-item-detail")).toHaveTextContent("Repeating schedule of Weekly scan")
   })
 
   it("Run now loads the routine's inputs, starts it and opens the run", async () => {

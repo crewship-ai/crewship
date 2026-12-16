@@ -190,7 +190,8 @@ export function CalendarItemDetail({
           <p className="font-mono text-label text-muted-foreground">{whenOf(item)}</p>
         </header>
       )}
-      <p className="text-muted-foreground">{item.subtitle}</p>
+      {/* Under an agenda row the row's reason already says what it is. */}
+      {heading && <p className="text-muted-foreground">{item.subtitle}</p>}
       {otherZone && <p className="font-mono text-label text-muted-foreground">{otherZone}</p>}
       {item.status === "bad" && (
         <div className="flex items-start gap-2 rounded-md border border-destructive/30 bg-chip-danger-bg px-3 py-2 text-chip-danger-fg">

@@ -179,7 +179,11 @@ export function CalendarPage({ workspaceId }: { workspaceId: string }) {
   if (kindLabel) path.push({ label: kindLabel })
   path[path.length - 1] = { label: path[path.length - 1].label }
 
-  const setView = (v: CalendarPageView) => setViewParam(v, { replace: true })
+  const setView = (v: CalendarPageView) => {
+    // A new view starts with nothing open: a popover must not pop up on its own.
+    setSelectedId(null)
+    setViewParam(v, { replace: true })
+  }
   const goTo = (d: Date) => setDateParam(dateKey(d), { replace: true })
   const openDay = (key: string) => {
     setDateParam(key, { replace: true })
@@ -367,9 +371,8 @@ export function CalendarPage({ workspaceId }: { workspaceId: string }) {
               </span>
               <span className="flex-1" />
               {!isMobile && (
-                <Button size="sm" variant="ghost" onClick={() => void downloadIcs(workspaceId)} title="The next 31 days as an iCalendar file">
+                <Button size="icon-sm" variant="ghost" aria-label="Download .ics" onClick={() => void downloadIcs(workspaceId)} title="Download .ics · the next 31 days as an iCalendar file">
                   <Download className="size-3.5" aria-hidden />
-                  Download .ics
                 </Button>
               )}
               {!isMobile && addDate}
