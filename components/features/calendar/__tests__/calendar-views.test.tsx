@@ -1,5 +1,7 @@
+import { useState } from "react"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { describe, expect, it, vi } from "vitest"
+import type { CalendarItem } from "@/lib/calendar/model"
 import { CalendarAgenda, CalendarLanes, CalendarMonth, CalendarWeek } from "../calendar-views"
 import { at, entry, items } from "./fixtures"
 
@@ -63,7 +65,7 @@ describe("calendar-agenda", () => {
     const sections = screen.getAllByRole("region")
     expect(sections.map((s) => s.getAttribute("aria-label"))).toEqual(["Today", "Tomorrow", "Tue 20 Oct"])
     const today = within(sections[0]).getAllByRole("button")
-    expect(today.map((b) => b.textContent)).toEqual([expect.stringMatching(/^07:00.*Nightly triage/), expect.stringMatching(/^08:00.*Weekly scan.*Mine$/)])
+    expect(today.map((b) => b.textContent)).toEqual([expect.stringMatching(/07:00.*Nightly triage/), expect.stringMatching(/^08:00.*Weekly scan.*Mine$/)])
     // Four planned starts of one routine in a day fold into one row.
     expect(within(sections[1]).getByRole("button")).toHaveTextContent("×4")
     expect(within(sections[1]).getByRole("button")).toHaveTextContent("09:00–12:00")
@@ -108,5 +110,65 @@ describe("calendar-lanes (Agents view)", () => {
     fireEvent.click(within(rows[1]).getByRole("button", { name: /Weekly scan/ }))
     expect(onPick).toHaveBeenCalledWith("planned:a")
     expect(within(rows[rows.length - 1]).getByRole("button", { name: /Nightly triage/ })).toBeInTheDocument()
+  })
+})
+
+describe("calendar items open in place (Harbor 4)", () => {
+  const list = items([
+    entry({ id: "a", at: at(2026, 10, 15, 8), slug: "scan" }),
+    entry({ id: "b", at: at(2026, 10, 15, 9), slug: "triage", kind: "run", status: "failed" }),
+    ...Array.from({ length: 4 }, (_, i) => entry({ id: `x${i}`, at: at(2026, 10, 17, 9, 0), slug: "triage" })),
+  ])
+  const detail = (i: CalendarItem) => <p data-testid="detail">Detail of {i.title}</p>
+
+  function Picker({ view }: { view: "week" | "agenda" | "month" }) {
+    const [id, setId] = useState<string | null>(null)
+    if (view === "agenda") return <CalendarAgenda items={list} scope="mine" selectedId={id} onPick={setId} detail={detail} now={NOW} />
+    if (view === "month")
+      return <CalendarMonth items={list} anchor={new Date(2026, 9, 1)} selectedId={id} onPick={setId} onOpenDay={vi.fn()} detail={detail} now={NOW} />
+    return <CalendarWeek items={list} from={MONDAY} selectedId={id} onPick={setId} onOpenDay={vi.fn()} detail={detail} now={NOW} />
+  }
+
+  it("agenda: the detail opens under the row, one at a time, and a second click closes it", () => {
+    render(<Picker view="agenda" />)
+    const today = screen.getByRole("region", { name: "Today" })
+    const rows = within(today).getAllByRole("button")
+    fireEvent.click(rows[0])
+    expect(rows[0]).toHaveAttribute("aria-expanded", "true")
+    expect(within(today).getByTestId("detail")).toHaveTextContent("Detail of Weekly scan")
+    fireEvent.click(rows[1])
+    expect(within(today).getAllByTestId("detail")).toHaveLength(1)
+    expect(within(today).getByTestId("detail")).toHaveTextContent("Detail of Nightly triage")
+    // The dot is the state, said in words for a screen reader; nothing else is coloured.
+    expect(rows[1]).toHaveTextContent("Problem:")
+    fireEvent.click(rows[1])
+    expect(within(today).queryByTestId("detail")).toBeNull()
+  })
+
+  it("week: a chip opens its detail in a popover on the chip, not a side peek; Escape closes it", () => {
+    render(<Picker view="week" />)
+    const chip = screen.getAllByRole("button", { name: /Weekly scan/ })[0]
+    fireEvent.click(chip)
+    const pop = screen.getByTestId("calendar-item-popover")
+    expect(pop).toHaveTextContent("Detail of Weekly scan")
+    expect(chip).toHaveAttribute("aria-pressed", "true")
+    fireEvent.keyDown(pop, { key: "Escape" })
+    expect(screen.queryByTestId("calendar-item-popover")).toBeNull()
+  })
+
+  it("week chips are neutral: no layer colour, only the state icon carries colour", () => {
+    render(<Picker view="week" />)
+    for (const chip of screen.getAllByRole("button", { pressed: false }).filter((b) => b.hasAttribute("data-calendar-item"))) {
+      expect(chip.className).not.toMatch(/purple|violet/)
+    }
+  })
+
+  it("month: a picked item beyond the cap still gets a chip to open on", () => {
+    function Picked() {
+      const [id, setId] = useState<string | null>("planned:x3")
+      return <CalendarMonth items={list} anchor={new Date(2026, 9, 1)} selectedId={id} onPick={setId} onOpenDay={vi.fn()} detail={detail} now={NOW} />
+    }
+    render(<Picked />)
+    expect(screen.getByTestId("calendar-item-popover")).toHaveTextContent("Detail of Nightly triage")
   })
 })

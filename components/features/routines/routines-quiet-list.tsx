@@ -319,6 +319,10 @@ export function RoutinesQuietList(props: RoutinesQuietListProps) {
               {part}
             </React.Fragment>
           ))}
+        {/* Harbor 4 (routines.js): the dates themselves live in Calendar, one click away. */}
+        <Link href="/calendar?view=agenda" className="ml-2 font-medium text-primary-hover hover:underline" data-testid="routines-calendar-link">
+          Next 24 hours in Calendar ›
+        </Link>
       </p>
       {props.bulk && pickedSlugs.length > 0 && (
         <div role="toolbar" aria-label="Selected routines" data-testid="routines-selection-bar" className="sticky top-0 z-20 flex flex-wrap items-center gap-1.5 rounded-lg border border-border bg-card px-3 py-1.5 text-label">

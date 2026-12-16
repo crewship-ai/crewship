@@ -14,6 +14,7 @@ import {
   AGENT_FACETS,
   EMPTY_CALENDAR_FILTERS,
   STATUS_FACETS,
+  isCalendarKind,
   type AgentFacet,
   type CalendarFilters,
   type StatusFacet,
@@ -33,6 +34,8 @@ export function encodeCalendarFilters(f: CalendarFilters): string {
   if (f.scope !== EMPTY_CALENDAR_FILTERS.scope) params.scope = f.scope
   if (f.crewId) params.crew = f.crewId
   if (f.agentId) params.agent = f.agentId
+  if (f.routine) params.routine = f.routine
+  if (f.kind) params.kind = f.kind
   if (f.statuses.length) params.status = f.statuses.join(",")
   if (f.agentFacets.length) params.agent_facet = f.agentFacets.join(",")
   if (f.query.trim()) params.q = f.query.trim()
@@ -51,6 +54,8 @@ export function decodeCalendarFilters(json: string): CalendarFilters | null {
       scope: p.scope === "workspace" ? "workspace" : "mine",
       crewId: typeof p.crew === "string" && p.crew ? p.crew : null,
       agentId: typeof p.agent === "string" && p.agent ? p.agent : null,
+      routine: typeof p.routine === "string" && p.routine ? p.routine : null,
+      kind: typeof p.kind === "string" && isCalendarKind(p.kind) ? p.kind : null,
       statuses: list<StatusFacet>(p.status, STATUS_FACETS.map((f) => f.id)),
       agentFacets: list<AgentFacet>(p.agent_facet, AGENT_FACETS.map((f) => f.id)),
       query: typeof p.q === "string" ? p.q : "",

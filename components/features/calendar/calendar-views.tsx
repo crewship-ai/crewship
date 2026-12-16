@@ -1,8 +1,11 @@
 "use client"
 
+import type * as React from "react"
 import type { LucideIcon } from "lucide-react"
 import { Check, Clock, Hand, Info, Play, Plus, User, X } from "lucide-react"
 import { Badge } from "@/components/ui/badge"
+import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
+import { QuietList, QuietRow, type QuietTone } from "@/components/layout/quiet-row"
 import { addDays, dateKey } from "@/lib/routine-calendar"
 import {
   CELL_CAP,
@@ -18,9 +21,10 @@ import {
 } from "@/lib/calendar/model"
 import { cn } from "@/lib/utils"
 
-// Week, Agenda and Month (CAL-WEEK / CAL-AGENDA / CAL-MONTH). The colour of an
-// item is its layer, the icon its state — never colour alone. Routine starts
-// and runs are the violet layer.
+// Week, Agenda and Month (CAL-WEEK / CAL-AGENDA / CAL-MONTH). Harbor 4: an
+// item is neutral; only its state has colour (the icon on a grid, the dot in
+// the agenda), never colour alone. A picked item opens in place: a popover on
+// its chip in the grids, the detail under its row in the agenda.
 
 export const STATUS_ICON: Record<CalendarItemStatus, { icon: LucideIcon; className: string; label: string }> = {
   ok: { icon: Check, className: "text-success", label: "Done" },
@@ -31,8 +35,25 @@ export const STATUS_ICON: Record<CalendarItemStatus, { icon: LucideIcon; classNa
   info: { icon: Info, className: "text-muted-foreground", label: "Stopped" },
 }
 
-/** The layer's colour bar, as a CSS variable the item classes read. */
-const LAYER_BAR = "[--lc:var(--purple)]"
+/** The agenda row's dot: the state, the row's only colour. */
+export const STATUS_TONE: Record<CalendarItemStatus, QuietTone> = {
+  ok: "good",
+  wait: "attention",
+  bad: "bad",
+  plan: "neutral",
+  run: "running",
+  info: "neutral",
+}
+
+/** The detail of a picked item, drawn by the page (it owns the actions and their dialogs). */
+export type CalendarDetail = (item: CalendarItem) => React.ReactNode
+
+/** The first `cap` items of a cell, plus the picked one when it sits beyond them, so its popover has a place. */
+const capWith = (list: CalendarItem[], cap: number, selectedId: string | null) => {
+  const shown = list.slice(0, cap)
+  const picked = selectedId ? list.find((i) => i.id === selectedId) : undefined
+  return picked && !shown.includes(picked) ? [...shown, picked] : shown
+}
 
 function StatusIcon({ status, className }: { status: CalendarItemStatus; className?: string }) {
   const s = STATUS_ICON[status]
@@ -42,26 +63,37 @@ function StatusIcon({ status, className }: { status: CalendarItemStatus; classNa
 
 const weekdays = Array.from({ length: 7 }, (_, i) => new Date(2026, 0, 5 + i).toLocaleDateString("en-GB", { weekday: "short" }))
 
-/** One item in a week cell or a month day: time, state icon, name. */
-function ItemChip({ item, selected, onPick, compact = false }: { item: CalendarItem; selected: boolean; onPick: (id: string) => void; compact?: boolean }) {
-  return (
+/** One item in a week cell or a month day: time, state icon, name; picked, its detail in a popover. */
+function ItemChip({
+  item,
+  selected,
+  onPick,
+  detail,
+  compact = false,
+}: {
+  item: CalendarItem
+  selected: boolean
+  onPick: (id: string | null) => void
+  detail?: CalendarDetail
+  compact?: boolean
+}) {
+  const chip = (
     <button
       type="button"
       data-calendar-item={item.id}
       aria-pressed={selected}
+      aria-haspopup={detail ? "dialog" : undefined}
       onClick={(e) => {
         e.stopPropagation()
-        onPick(item.id)
+        onPick(selected ? null : item.id)
       }}
       title={`${item.title} · ${item.subtitle}`}
       className={cn(
         "kit-tap flex w-full min-w-0 items-center gap-1 rounded-md text-left text-label transition-colors",
-        LAYER_BAR,
         compact ? "px-1.5 py-px" : "px-1.5 py-1",
-        "shadow-[inset_3px_0_0_var(--lc)]",
-        item.status === "plan" ? "bg-card ring-1 ring-inset ring-border" : "bg-purple/10",
+        item.status === "plan" ? "bg-card ring-1 ring-inset ring-border" : "bg-muted",
         item.status === "bad" && "ring-1 ring-inset ring-destructive/50",
-        "hover:bg-purple/20",
+        "hover:bg-foreground/[0.06]",
         selected && "outline outline-2 outline-offset-1 outline-primary",
       )}
     >
@@ -69,6 +101,25 @@ function ItemChip({ item, selected, onPick, compact = false }: { item: CalendarI
       <StatusIcon status={item.status} />
       <span className="min-w-0 truncate font-medium">{item.title}</span>
     </button>
+  )
+  if (!detail) return chip
+  return (
+    <Popover open={selected} onOpenChange={(open) => !open && onPick(null)}>
+      <PopoverAnchor asChild>{chip}</PopoverAnchor>
+      <PopoverContent
+        align="start"
+        className="w-80 p-3"
+        aria-label={item.title}
+        data-testid="calendar-item-popover"
+        // A click on another chip picks that one; the popover must not swallow it as "outside".
+        onInteractOutside={(e) => {
+          const t = e.target as HTMLElement | null
+          if (t?.closest?.("[data-calendar-item]")) e.preventDefault()
+        }}
+      >
+        {detail(item)}
+      </PopoverContent>
+    </Popover>
   )
 }
 
@@ -90,12 +141,14 @@ export function CalendarWeek({
   onPick,
   onOpenDay,
   onPlan,
+  detail,
   now = new Date(),
 }: {
   items: CalendarItem[]
   from: Date
   selectedId: string | null
-  onPick: (id: string) => void
+  onPick: (id: string | null) => void
+  detail?: CalendarDetail
   /** "+N" in a cell: the day's agenda. */
   onOpenDay: (key: string) => void
   /** A click on an empty part of a cell plans a start there (absent without the right). */
@@ -110,7 +163,7 @@ export function CalendarWeek({
   const GRID = "grid grid-cols-[56px_repeat(7,minmax(0,1fr))]"
   const cell = (list: CalendarItem[], day: Date, time: string | null) => {
     const key = dateKey(day)
-    const shown = list.slice(0, CELL_CAP)
+    const shown = capWith(list, CELL_CAP, selectedId)
     const more = list.length - shown.length
     return (
       <div
@@ -119,7 +172,7 @@ export function CalendarWeek({
         className={cn("group relative flex min-h-11 min-w-0 flex-col gap-1 border-l border-border p-1", key === todayKey && "bg-primary/[0.04]")}
       >
         {shown.map((i) => (
-          <ItemChip key={i.id} item={i} selected={selectedId === i.id} onPick={onPick} />
+          <ItemChip key={i.id} item={i} selected={selectedId === i.id} onPick={onPick} detail={detail} />
         ))}
         {more > 0 && (
           <button type="button" onClick={() => onOpenDay(key)} className="kit-tap self-start rounded px-1 text-micro text-muted-foreground hover:text-foreground">
@@ -191,12 +244,14 @@ export function CalendarLanes({
   from,
   selectedId,
   onPick,
+  detail,
   now = new Date(),
 }: {
   items: CalendarItem[]
   from: Date
   selectedId: string | null
-  onPick: (id: string) => void
+  onPick: (id: string | null) => void
+  detail?: CalendarDetail
   now?: Date
 }) {
   const { days, lanes, none } = agentLanes(items, from)
@@ -204,11 +259,11 @@ export function CalendarLanes({
   const GRID = "grid grid-cols-[140px_repeat(7,minmax(0,1fr))]"
   const dayCell = (list: CalendarItem[], day: Date, laneKey: string) => {
     const key = dateKey(day)
-    const shown = list.slice(0, CELL_CAP)
+    const shown = capWith(list, CELL_CAP, selectedId)
     return (
       <div key={key} data-testid={`lane-cell-${laneKey}-${key}`} className={cn("flex min-h-11 min-w-0 flex-col gap-1 border-l border-border p-1", key === todayKey && "bg-primary/[0.04]")}>
         {shown.map((i) => (
-          <ItemChip key={i.id} item={i} selected={selectedId === i.id} onPick={onPick} />
+          <ItemChip key={i.id} item={i} selected={selectedId === i.id} onPick={onPick} detail={detail} />
         ))}
         {list.length > shown.length && <small className="px-1 text-micro text-muted-foreground">+{list.length - shown.length} more</small>}
       </div>
@@ -255,50 +310,53 @@ export function CalendarLanes({
   )
 }
 
-/** Agenda: Today, Tomorrow, then each day that has something; a busy routine folds into one row. */
+/**
+ * Agenda: Today, Tomorrow, then each day that has something, as quiet rows
+ * (dot · time and name · what it is · who · Mine); the detail opens under the
+ * row. A busy routine folds into one row.
+ */
 export function CalendarAgenda({
   items,
   scope,
   selectedId,
   onPick,
+  detail,
   now = new Date(),
 }: {
   items: CalendarItem[]
   scope: CalendarScope
   selectedId: string | null
-  onPick: (id: string) => void
+  onPick: (id: string | null) => void
+  detail?: CalendarDetail
   now?: Date
 }) {
   const days = agendaLayout(items)
   const todayKey = dateKey(now)
-  const row = (item: CalendarItem, extra?: { count: number; first: string; range: string }) => (
-    <button
-      key={item.id}
-      type="button"
-      data-calendar-item={item.id}
-      aria-pressed={selectedId === item.id}
-      onClick={() => onPick(item.id)}
-      className={cn(
-        "kit-tap flex w-full min-w-0 items-center gap-2.5 rounded-lg border border-border bg-card px-3 py-2 text-left transition-colors hover:border-foreground/20",
-        LAYER_BAR,
-        selectedId === item.id && "border-primary ring-1 ring-primary",
-      )}
-    >
-      <span className="w-11 shrink-0 font-mono text-label text-muted-foreground">{extra ? extra.first : (item.time ?? "Due")}</span>
-      <i aria-hidden className="w-[3px] self-stretch rounded-sm bg-[var(--lc)]" />
-      <span className="min-w-0 flex-1">
-        <b className="block truncate text-body font-medium">
-          {item.title}
-          {extra && <span className="ml-1.5 font-mono text-label font-semibold text-primary">×{extra.count}</span>}
-        </b>
-        <small className="flex min-w-0 items-center gap-1 text-label text-muted-foreground">
-          <StatusIcon status={item.status} />
-          <span className="truncate">{extra ? `Planned · ${extra.range}` : item.subtitle}</span>
-        </small>
-      </span>
-      {scope === "workspace" && item.mine && <Badge variant="secondary">Mine</Badge>}
-    </button>
-  )
+  const row = (item: CalendarItem, group?: CalendarItem[]) => {
+    const open = selectedId === item.id || (!!group && group.some((g) => g.id === selectedId))
+    const picked = group ? (group.find((g) => g.id === selectedId) ?? item) : item
+    return (
+      <QuietRow
+        key={item.id}
+        id={item.id.replace(/[^a-zA-Z0-9_-]/g, "-")}
+        tone={STATUS_TONE[item.status]}
+        open={open}
+        onToggle={() => onPick(open ? null : item.id)}
+        title={
+          <span data-calendar-item={item.id}>
+            <span className="mr-2 inline-block w-11 font-mono text-label font-normal text-muted-foreground">{item.time ?? "Due"}</span>
+            {item.title}
+            {group && <span className="ml-1.5 font-mono text-label text-muted-foreground">×{group.length}</span>}
+          </span>
+        }
+        reason={group ? `Planned · ${group[0].time}–${group.at(-1)!.time}` : item.subtitle}
+        who={item.agents.length ? item.agents.map((a) => a.name).join(", ") : undefined}
+        time={scope === "workspace" && item.mine ? <Badge variant="secondary">Mine</Badge> : undefined}
+      >
+        {detail ? detail(picked) : null}
+      </QuietRow>
+    )
+  }
   return (
     <div className="grid gap-3.5" aria-label="Agenda">
       {days.map((d) => (
@@ -309,11 +367,9 @@ export function CalendarAgenda({
               <small className="text-label text-muted-foreground">{new Date(`${d.key}T12:00:00`).toLocaleDateString("en-GB", { weekday: "short", day: "numeric", month: "short" })}</small>
             )}
           </header>
-          {d.rows.map((r) =>
-            r.kind === "item"
-              ? row(r.item)
-              : row(r.items[0], { count: r.items.length, first: r.items[0].time ?? "", range: `${r.items[0].time}–${r.items.at(-1)!.time}` }),
-          )}
+          <QuietList label={dayLabel(d.key, now)}>
+            {d.rows.map((r) => (r.kind === "item" ? row(r.item) : row(r.items[0], r.items)))}
+          </QuietList>
         </section>
       ))}
     </div>
@@ -327,12 +383,14 @@ export function CalendarMonth({
   selectedId,
   onPick,
   onOpenDay,
+  detail,
   now = new Date(),
 }: {
   items: CalendarItem[]
   anchor: Date
   selectedId: string | null
-  onPick: (id: string) => void
+  onPick: (id: string | null) => void
+  detail?: CalendarDetail
   onOpenDay: (key: string) => void
   now?: Date
 }) {
@@ -370,8 +428,8 @@ export function CalendarMonth({
               {c.risk && <i role="img" aria-label="Something could not finish" className="size-2 rounded-full bg-destructive" />}
             </header>
             <div className="hidden min-w-0 flex-col gap-0.5 md:flex">
-              {c.shown.map((i) => (
-                <ItemChip key={i.id} item={i} selected={selectedId === i.id} onPick={onPick} compact />
+              {capWith([...c.shown, ...c.rest], c.shown.length, selectedId).map((i) => (
+                <ItemChip key={i.id} item={i} selected={selectedId === i.id} onPick={onPick} detail={detail} compact />
               ))}
               {c.more > 0 && (
                 <button type="button" onClick={() => onOpenDay(c.key)} className="kit-tap self-start px-1 text-micro text-muted-foreground hover:text-foreground">

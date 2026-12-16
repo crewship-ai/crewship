@@ -74,10 +74,9 @@ describe("calendar-panel", () => {
     expect(document.activeElement).toBe(filter)
   })
 
-  it("shows active filters as chips whose × names what it removes", () => {
+  it("shows facets as chips whose × names what it removes; a crew is a row and a crumb, not a chip (Harbor 4)", () => {
     render(<Harness initial={{ ...EMPTY_CALENDAR_FILTERS, scope: "workspace", crewId: "ops", statuses: ["risk"] }} />)
-    fireEvent.click(screen.getByRole("button", { name: "Remove filter Ops" }))
-    expect(state().crewId).toBeNull()
+    expect(screen.queryByRole("button", { name: "Remove filter Ops" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Remove filter At risk" }))
     expect(state().statuses).toEqual([])
   })

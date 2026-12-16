@@ -1,7 +1,7 @@
 import { useState } from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { CalendarPeek, comesFrom, type CalendarPermissions } from "../calendar-peek"
+import { CalendarItemDetail, comesFrom, useCalendarItemActions, type CalendarPermissions } from "../calendar-item-detail"
 import type { CalendarItem } from "@/lib/calendar/model"
 import { ROUTINES, at, entry, items } from "./fixtures"
 
@@ -26,16 +26,13 @@ const byId = (id: string) => list.find((i) => i.id === id)!
 
 function Harness({ start, permissions, onChanged = vi.fn() }: { start: string; permissions: CalendarPermissions; onChanged?: () => void }) {
   const [id, setId] = useState<string | null>(start)
+  const actions = useCalendarItemActions({ workspaceId: "ws", routines: ROUTINES, onChanged, onDone: () => setId(null) })
+  const item = list.find((i) => i.id === id)
   return (
-    <CalendarPeek
-      item={list.find((i) => i.id === id) ?? null}
-      items={list}
-      workspaceId="ws"
-      routines={ROUTINES}
-      permissions={permissions}
-      onSelect={setId}
-      onChanged={onChanged}
-    />
+    <>
+      {item && <CalendarItemDetail item={item} routines={ROUTINES} permissions={permissions} onRunNow={(i) => void actions.runNow(i)} onCancelStart={actions.askCancel} />}
+      {actions.dialogs}
+    </>
   )
 }
 const MANAGER = { run: true, author: true }
@@ -47,18 +44,21 @@ beforeEach(() => {
   vi.clearAllMocks()
 })
 
-describe("calendar-peek", () => {
+describe("calendar-item-detail", () => {
   it("pending start offers Cancel with ConfirmDialog and cancels through the pending queue", async () => {
     fetcher.mockResolvedValue({ ok: true, json: async () => ({}) })
     const onChanged = vi.fn()
     render(<Harness start="pending:once" permissions={MANAGER} onChanged={onChanged} />)
-    const peek = screen.getByRole("dialog")
-    expect(within(peek).getByRole("link", { name: "Open routine" })).toHaveAttribute("href", "/routines?slug=scan&view=plan")
-    fireEvent.click(within(peek).getByRole("button", { name: "Cancel start" }))
+    const detail = screen.getByTestId("calendar-item-detail")
+    expect(within(detail).getByRole("link", { name: "Open routine" })).toHaveAttribute("href", "/routines?slug=scan&view=plan")
+    // A one-time start is not run again from here: it starts on its own.
+    expect(within(detail).queryByRole("button", { name: /Run/ })).toBeNull()
+    fireEvent.click(within(detail).getByRole("button", { name: "Cancel start" }))
     const confirm = await screen.findByRole("alertdialog")
     expect(confirm).toHaveTextContent("Cancel this start?")
     fireEvent.click(within(confirm).getByRole("button", { name: "Cancel start" }))
     await waitFor(() => expect(onChanged).toHaveBeenCalled())
+    expect(screen.queryByTestId("calendar-item-detail")).toBeNull()
     expect(fetcher).toHaveBeenCalledWith("/api/v1/workspaces/ws/pipelines/pending/once/cancel", { method: "POST" })
     expect(toast.success).toHaveBeenCalledWith("Start cancelled · the calendar follows")
   })
@@ -79,14 +79,20 @@ describe("calendar-peek", () => {
     expect(screen.getByRole("link", { name: "Open run" })).toBeInTheDocument()
   })
 
-  it("a failed run is At risk; J / K walk the visible items", () => {
-    render(<Harness start="run:r2" permissions={MEMBER} />)
-    expect(screen.getByTestId("calendar-peek")).toHaveTextContent("At risk")
-    fireEvent.click(screen.getByRole("button", { name: "Next (J)" }))
-    expect(screen.getByTestId("calendar-peek")).not.toHaveTextContent("At risk")
-    expect(screen.getByTestId("calendar-peek")).toHaveTextContent("Waiting")
-    fireEvent.click(screen.getByRole("button", { name: "Previous (K)" }))
-    expect(screen.getByTestId("calendar-peek")).toHaveTextContent("At risk")
+  it("a failed run is At risk, says who does it, and offers Run again and Open routine beside Open run", () => {
+    render(<Harness start="run:r2" permissions={MANAGER} />)
+    const detail = screen.getByTestId("calendar-item-detail")
+    expect(detail).toHaveTextContent("At risk")
+    expect(detail).toHaveTextContent("Done by")
+    expect(within(detail).getByRole("heading", { name: "Nightly triage" })).toBeInTheDocument()
+    expect(within(detail).getByRole("link", { name: "Open run" })).toHaveAttribute("href", "/routines?slug=triage&run=r2")
+    expect(within(detail).getByRole("link", { name: "Open routine" })).toHaveAttribute("href", "/routines?slug=triage&view=plan")
+    expect(within(detail).getByRole("button", { name: "Run again" })).toBeInTheDocument()
+  })
+
+  it("under an agenda row the detail has no heading: the row and the day say both", () => {
+    render(<CalendarItemDetail item={byId("planned:plan")} routines={ROUTINES} permissions={MANAGER} heading={false} onRunNow={vi.fn()} onCancelStart={vi.fn()} />)
+    expect(screen.queryByRole("heading")).toBeNull()
   })
 
   it("Run now loads the routine's inputs, starts it and opens the run", async () => {
