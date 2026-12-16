@@ -30,6 +30,8 @@ vi.mock("../routines-explorer", async (importOriginal) => ({
     <div data-routines-search><input aria-label="Routine search" value={p.search} onChange={e => p.onSearchChange(e.target.value)} /></div>
     <button onClick={() => p.onViewChange("drafts")}>View drafts</button>
     <button onClick={() => p.onChange({ ...p.filters, showTestRoutines: true })}>Show test routines</button>
+    <button onClick={() => (p as unknown as { onPlace: (pl: { kind: string; id: string }) => void }).onPlace({ kind: "folder", id: "f1" })}>Folder one</button>
+    <button onClick={() => (p as unknown as { onPlace: (pl: { kind: string; id: string }) => void }).onPlace({ kind: "folder", id: "f2" })}>Folder two</button>
   </nav>,
 }))
 vi.mock("@/hooks/use-pipeline-runs", () => ({ usePipelineRuns: () => ({ runs: [], loading: false, error: null }) }))
@@ -41,6 +43,7 @@ vi.mock("../routines-quiet-list", () => ({
   RoutineRunsQuietList: () => <div>View pane runs</div>,
   RoutineDraftsQuietList: () => <div>View pane drafts</div>,
   shortRunId: (id: string) => id.replace(/^run[_-]/, "").slice(0, 8),
+  routineNeed: () => null,
 }))
 vi.mock("@/hooks/use-workspace-waitpoints", () => ({ useWorkspaceWaitpoints: () => ({ waitpoints: [], decide: vi.fn(), refresh: vi.fn() }) }))
 vi.mock("../routines-views", () => ({ needsYou: () => [], RoutinesViewPane: ({ view }: { view: string }) => <div>View pane {view}</div> }))
@@ -217,4 +220,15 @@ it("PAR-051: New routine carries the C shortcut chip, hidden from assistive name
   expect(chip).toHaveTextContent("C")
   expect(chip).toHaveAttribute("aria-hidden", "true")
   expect(chip!.className).toMatch(/coarse:hidden/)
+})
+
+it("a folder change is one step Back returns from", () => {
+  render(<RoutinesLayout workspaceId="workspace" />)
+  const before = window.history.length
+  fireEvent.click(screen.getByRole("button", { name: "Folder one" }))
+  expect(new URLSearchParams(window.location.search).get("folder")).toBe("f1")
+  fireEvent.click(screen.getByRole("button", { name: "Folder two" }))
+  expect(new URLSearchParams(window.location.search).get("folder")).toBe("f2")
+  // Two clicks, two entries: Back from folder two lands on folder one.
+  expect(window.history.length).toBe(before + 2)
 })

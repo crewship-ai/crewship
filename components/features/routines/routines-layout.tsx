@@ -23,10 +23,9 @@ import { RoutinesExplorer, ROUTINE_VIEWS, type PanelCrew, type RoutinePlace, typ
 import { isRoutineTestFixture, matchesRoutineFilters, routineFilterInput, type RoutineFilterState as RoutineFilters } from "@/lib/routine-filters"
 import { RoutineRunDetail } from "./routine-run-detail"
 import { withActiveRuns } from "./routines-workspace"
-import { RoutineDraftsQuietList, RoutineRunsQuietList, RoutinesQuietList, shortRunId } from "./routines-quiet-list"
+import { RoutineDraftsQuietList, RoutineRunsQuietList, RoutinesQuietList, routineNeed, shortRunId } from "./routines-quiet-list"
 import { RoutinesDetailPanel } from "./routines-detail-panel"
 import { RoutineNewWizard } from "./routine-new-wizard"
-import { needsYou } from "./routines-views"
 import { RoutinesIntro } from "./routines-intro"
 import { usePipelineRunRecords } from "@/hooks/use-pipeline-run-records"
 import { ImportRoutineDialog } from "./routine-import-dialog"
@@ -64,6 +63,20 @@ const EMPTY_FILTERS: RoutineFilters = {
   showEphemeral: false,
   lifecycle: "all",
   crewId: null,
+}
+
+/** Whether any panel filter narrows the list, compared by value (a fresh object equal to the empty one is not a filter). */
+function routineFiltersActive(f: RoutineFilters): boolean {
+  return Boolean(
+    f.status !== "all" ||
+      (f.lifecycle ?? "all") !== "all" ||
+      f.crewId ||
+      f.trigger ||
+      f.invocations !== "all" ||
+      f.authorAgentId ||
+      f.showEphemeral ||
+      f.showTestRoutines,
+  )
 }
 
 const LIST_VIEWS = new Set<RoutinesView>(["needs", "live", "runs", "drafts"])
@@ -228,13 +241,17 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
   }, [linkedDraft, linkedDraftId, linkedWorkspace])
 
   const showView = (view: RoutinesView, nextPlace: RoutinePlace | null = null) => {
+    // A new folder or crew is a step Back returns from: one history entry for the whole change
+    // (the current address is kept as the entry to return to, the writes below then replace).
+    const placeChanged = (nextPlace?.kind ?? null) !== (place?.kind ?? null) || (nextPlace?.id ?? null) !== (place?.id ?? null)
+    if (placeChanged && typeof window !== "undefined") window.history.pushState(null, "", window.location.pathname + window.location.search)
     setSelectedRun(null, { replace: true })
     setSelectedSlug(null, { replace: true })
     setTabParam(null, { replace: true })
     setVersionParam(null, { replace: true })
     setFolderParam(nextPlace?.kind === "folder" ? nextPlace.id : null, { replace: true })
     setCrewParam(nextPlace?.kind === "crew" ? nextPlace.id : null, { replace: true })
-    setViewParam(view === "overview" ? null : view)
+    setViewParam(view === "overview" ? null : view, placeChanged ? { replace: true } : undefined)
     closePanelSheet()
   }
   const openRoutine = (slug: string, tab?: "steps") => {
@@ -271,16 +288,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
         return
       }
       if (e.key === "Escape") {
-        const filtered =
-          search ||
-          filters.status !== "all" ||
-          (filters.lifecycle ?? "all") !== "all" ||
-          filters.crewId ||
-          filters.trigger ||
-          filters.invocations !== "all" ||
-          filters.authorAgentId ||
-          filters.showEphemeral ||
-          filters.showTestRoutines
+        const filtered = search || routineFiltersActive(filters)
         if (filtered) {
           e.preventDefault()
           setSearch("")
@@ -308,7 +316,6 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
   // without a second fetch; the detail fetches the full definition itself.
   const selectedRoutine = selectedSlug ? pipelines.find((p) => p.slug === selectedSlug) : null
   const crewName = selectedRoutine?.author_crew_id ? crews.get(selectedRoutine.author_crew_id)?.name : undefined
-  const needsCount = useMemo(() => needsYou(visiblePipelines, activeRuns).length, [visiblePipelines, activeRuns])
   const liveCount = activeRuns.filter((r) => !isAwaitingApproval(r.status)).length
 
   // The data of the one quiet list (v81): the newest runs for each row's
@@ -330,6 +337,8 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
       ),
     [visiblePipelines, filters, liveBySlug, search, stepMatches, panelIndex, place],
   )
+  // The Needs you badge counts the routines the Needs you list shows (the same rows, the same filters).
+  const needsCount = useMemo(() => listed.filter((p) => routineNeed(p, activeRuns)).length, [listed, activeRuns])
   const runNow = async (slug: string) => {
     const result = await bulkRunNow(workspaceId, [slug], apiFetch)
     if (result.started.length) {
@@ -522,7 +531,7 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                   <section aria-label={section} className="p-4 md:p-6">
                     {listView === "runs" ? (
                       <RoutineRunsQuietList
-                        runs={place || search || filters !== EMPTY_FILTERS ? listRuns.filter((r) => listed.some((p) => p.slug === r.pipeline_slug)) : listRuns}
+                        runs={place || search || routineFiltersActive(filters) ? listRuns.filter((r) => listed.some((p) => p.slug === r.pipeline_slug)) : listRuns}
                         loading={runsLoading}
                         label="All runs"
                         limit={50}
