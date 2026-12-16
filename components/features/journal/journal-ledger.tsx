@@ -10,31 +10,33 @@
 // component is never mounted for anyone else.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { AnimatePresence, motion } from "motion/react"
-import { Activity, ListOrdered, Radio, RadioTower, ScrollText, Zap } from "lucide-react"
+import { Activity, Filter, RadioTower, ScrollText } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SubBar } from "@/components/layout/sub-bar"
-import { cn } from "@/lib/utils"
-import { useAbilities } from "@/hooks/use-abilities"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useBatchedPrepend, PREPEND_FLUSH_MS } from "@/hooks/use-batched-prepend"
 import { useJournalList } from "@/hooks/use-journal-list"
 import { useJournalStream } from "@/hooks/use-journal-stream"
 import { useUserPreference } from "@/hooks/use-user-preference"
-import { RunsView } from "@/components/features/journal/runs-view"
+import { FleetRuns, FleetRunsPanel, FleetWindow, useFleetRuns } from "@/components/features/journal/fleet-runs"
+import { TechnicalLog, TechnicalLogPanel } from "@/components/features/journal/technical-log"
+import { SecondaryPanel, useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
+import { PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
+import { ActivityRange } from "@/components/features/activity-stream/activity-range"
+import { useIsMobile } from "@/hooks/use-mobile"
+import { useAppStore } from "@/lib/store"
+import { rangeBounds, rangeLabel, type TimeRange as ActivityTimeRange } from "@/lib/activity-feed"
 import { JournalSavedViews } from "@/components/features/journal/journal-saved-views"
-import { LogsPanel } from "@/components/features/logs/logs-panel"
 import { ResourcesStrip } from "@/components/features/logs/resources-strip"
 import { sinceFromTimeRange, type CustomRange, type TimeRange } from "@/components/features/logs/time-range-picker"
 import { refreshRateMs, type RefreshRate } from "@/components/features/logs/refresh-rate-picker"
 import type { ScopeOption, SeverityFilter } from "@/components/features/logs/logs-toolbar"
 import { journalFiltersFromSearch, useJournalUrlState } from "@/hooks/use-journal-url-state"
-import { type EntryGroup } from "@/lib/journal-style"
 import type { RunWindow } from "@/lib/runs-insights"
 import { entryTypesForGroups } from "@/lib/journal-groups"
 import { parseStructuredQuery } from "@/lib/log-search"
-import { adminActivityUrl, canSeeJournalViews, JOURNAL_VIEW_SECTION, type JournalView } from "@/lib/journal-redirect"
+import { adminActivityUrl, type JournalView } from "@/lib/journal-redirect"
 import { apiFetch } from "@/lib/api-fetch"
 import type { JournalEntry } from "@/lib/types/journal"
 
@@ -70,11 +72,6 @@ interface AgentSummary {
   crew?: { avatar_style?: string | null } | null
 }
 
-const TABS: { id: JournalLedgerView; label: string; icon: typeof ListOrdered }[] = [
-  { id: "log", label: JOURNAL_LEDGER_LABEL.log, icon: ScrollText },
-  { id: "runs", label: JOURNAL_LEDGER_LABEL.runs, icon: Activity },
-]
-
 export function JournalLedger({
   view,
   actions,
@@ -84,8 +81,6 @@ export function JournalLedger({
   actions?: React.ReactNode
 }) {
   const { workspaceId, loading: wsLoading } = useWorkspace()
-  const { role } = useAbilities()
-  const isAdmin = canSeeJournalViews(role)
   const router = useRouter()
 
   // ── The URL IS the filter state ─────────────────────────────────────────
@@ -100,19 +95,6 @@ export function JournalLedger({
   // handlers only. See hooks/use-journal-url-state.ts.
   const { state: url, search: urlSearch, setParams } = useJournalUrlState()
   const { timeRange, customRange, crewId, agentId, traceId, missionId, severity, muted } = url
-
-  const setTimeRange = useCallback(
-    (next: TimeRange) => {
-      // Leaving "custom" drops the bounds with it — a stale from/to left in
-      // the URL would come back the next time the picker reached "custom".
-      setParams(
-        next === "custom"
-          ? { time: "custom" }
-          : { time: next === "24h" ? null : next, from: null, to: null },
-      )
-    },
-    [setParams],
-  )
 
   const setCustomRange = useCallback(
     (next: CustomRange | null) => {
@@ -145,11 +127,6 @@ export function JournalLedger({
     (next: SeverityFilter) => setParams({ severity: next === "all" ? null : next }),
     [setParams],
   )
-  const setMuted = useCallback(
-    (next: Set<EntryGroup>) =>
-      setParams({ mute: next.size > 0 ? Array.from(next).join(",") : null }),
-    [setParams],
-  )
   // Live-tail pause is a session control, not a view: it says "stop moving
   // while I read this", which is meaningless to whoever opens the link.
   const [live, setLive] = useState(true)
@@ -157,7 +134,7 @@ export function JournalLedger({
   // so we don't load the backend with redundant requests when a
   // working stream is already pushing events. Pollers (5s/10s/…) are
   // additive on top of SSE for users who want a hard freshness floor.
-  const [refreshRate, setRefreshRate] = useUserPreference<RefreshRate>(
+  const [refreshRate] = useUserPreference<RefreshRate>(
     "journal.timeline.refreshRate",
     "live",
   )
@@ -173,18 +150,7 @@ export function JournalLedger({
     ["container.metrics"],
   )
 
-  // The view is `?section=` (ActivityWorkspace reads it); the tabs switch it
-  // and keep every other param, as the Journal's tabs did.
   const activeTab = view
-  const setActiveTab = useCallback(
-    (next: JournalLedgerView) => {
-      const sp = new URLSearchParams(urlSearch)
-      sp.delete("tab")
-      sp.set("section", JOURNAL_VIEW_SECTION[next])
-      router.push(`/activity?${sp}`, { scroll: false })
-    },
-    [router, urlSearch],
-  )
 
   // Crew + agent options for the toolbar selects.
   const [crews, setCrews] = useState<ScopeOption[]>([])
@@ -257,37 +223,12 @@ export function JournalLedger({
     [setParams],
   )
 
-  // id → name lookup so the LogsPanel stats rail can render "viktor"
-  // instead of a UUID.
-  const agentLookup = useMemo<Record<string, string>>(() => {
-    const out: Record<string, string> = {}
-    for (const a of agents) out[a.id] = a.name
-    return out
-  }, [agents])
-
   // ── Search box ──────────────────────────────────────────────────────────
   //
-  // The one filter that cannot be read straight off the URL: the input needs
-  // the character the user just typed, and the URL should only carry the
-  // query they stopped typing. So the draft is local, the committed value
-  // lives in `?q=` (LogsPanel debounces the commit for us), and `committedRef`
-  // records who wrote the URL last.
-  //
-  // That ref is what keeps the two-way sync from oscillating. A commit sets
-  // it before writing, so the adopt-from-URL effect sees its own value and
-  // stands down; an external change (Back, a saved view, a deeplink) does not
-  // match, so the draft adopts it exactly once. Each direction terminates the
-  // other.
-  const [searchDraft, setSearchDraft] = useState(url.q)
-  const committedRef = useRef(url.q)
-  useEffect(() => {
-    if (url.q === committedRef.current) return
-    committedRef.current = url.q
-    setSearchDraft(url.q)
-  }, [url.q])
+  // The field keeps its own draft (TechnicalLog) and commits after a pause;
+  // the committed value lives in `?q=`.
   const commitSearch = useCallback(
     (next: string) => {
-      committedRef.current = next
       // `replace`, not `push`: typing is continuous input, and one history
       // entry per 300 ms pause would bury the view the user came from.
       setParams({ q: next || null }, { replace: true })
@@ -395,8 +336,6 @@ export function JournalLedger({
     void refresh()
   }, [reconnectStream, refresh])
 
-  const handleRefresh = useCallback(() => { void refresh() }, [refresh])
-
   // Periodic auto-refresh — only when the user has explicitly opted
   // in via the picker. "live" / "off" → no timer.
   useEffect(() => {
@@ -424,10 +363,6 @@ export function JournalLedger({
     if (entries.length >= JOURNAL_MAX_ENTRIES) return
     void loadMore()
   }, [timelineEnabled, loading, loadingMore, nextCursor, entries.length, loadMore])
-
-  // Stats-rail Network card — admin-only and only meaningful when a single
-  // crew is in scope (metrics are per-container).
-  const showNetworkCard = isAdmin && Boolean(crewId)
 
   // ── Runs tab ────────────────────────────────────────────────────────────
   // Window / status / trigger / page were component state, so "the CRON runs
@@ -478,249 +413,187 @@ export function JournalLedger({
     [router],
   )
 
+  // ── Time: Activity's picker, mapped onto the Journal's `time` / `from` / `to` ──
+  const [now, setNow] = useState(() => Date.now())
+  useEffect(() => {
+    const id = setInterval(() => setNow(Date.now()), 60_000)
+    return () => clearInterval(id)
+  }, [])
+  const activityRange = useMemo(() => journalToActivityRange(timeRange, customRange, now), [timeRange, customRange, now])
+  const pickRange = useCallback((r: ActivityTimeRange) => setParams(activityToJournalRange(r, Date.now())), [setParams])
+  // A slice picked on the strip narrows the range; "‹ Back to …" restores the one before.
+  const [zoomFrom, setZoomFrom] = useState<ActivityTimeRange | null>(null)
+  const stripWindow = useMemo(() => {
+    const b = rangeBounds(activityRange, now)
+    return { fromMs: b.since, toMs: b.until ?? now }
+  }, [activityRange, now])
+
+  // ── Fleet runs: one fetch for the panel and the page ──
+  const fleet = useFleetRuns({
+    workspaceId,
+    enabled: !wsLoading && activeTab === "runs",
+    window: url.runWindow,
+    status: url.runStatus,
+    trigger: url.runTrigger,
+    page: url.runPage,
+  })
+
+  const isMobile = useIsMobile()
+  const openPanelSheet = useAppStore((s) => s.setSecondaryPanelOpen)
+  const closeSheet = useCloseSecondaryPanelSheet()
+  const label = JOURNAL_LEDGER_LABEL[activeTab]
+  const metricsHidden = excludedTypes.includes("container.metrics")
+  const savedViews = (
+    <JournalSavedViews workspaceId={workspaceId} filters={savedViewFilters} onApply={applySavedView} />
+  )
+
   return (
     <div className="flex min-h-0 flex-1 flex-col bg-background">
-      <SubBar<JournalLedgerView>
+      {/* Harbor 4: the path is the heading (Activity › Technical log), each crumb a link; no tabs. */}
+      <SubBar
         icon={Activity}
         title="Activity"
-        section={JOURNAL_LEDGER_LABEL[activeTab]}
+        section={label}
+        path={[{ label: "Activity", href: "/activity" }, { label }]}
         ariaLabel="Activity"
-        description={activeTab === "log" ? `${entries.length} loaded` : undefined}
-        meta={
-          activeTab === "log" && (
-            <>
-              <StreamStatus
-                status={streamStatus}
-                error={streamError}
-                gapDetected={streamGap}
-                onReconnect={handleReconnect}
-              />
-              <AnomalyBadge
-                entries={entries}
-                // One navigation, not two — a pair of writes would leave a
-                // half-applied view sitting in the history for Back to land on.
-                onClick={() => setParams({ severity: "error", time: "5m", from: null, to: null })}
-              />
-              <MetricsVisibilityChip
-                excludedTypes={excludedTypes}
-                onChange={setExcludedTypes}
-              />
-            </>
-          )
+        meta={activeTab === "log" ? (
+          <StreamStatus status={streamStatus} error={streamError} gapDetected={streamGap} onReconnect={handleReconnect} />
+        ) : undefined}
+        actions={
+          <>
+            {actions}
+            {actions && <span aria-hidden className="mx-1 h-5 w-px bg-border" />}
+            {activeTab === "log"
+              ? !isMobile && <ActivityRange value={activityRange} onChange={(r) => { setZoomFrom(null); pickRange(r) }} now={now} />
+              : !isMobile && <FleetWindow value={url.runWindow} onChange={setRunWindow} />}
+          </>
         }
-        actions={actions}
-        tabs={TABS.map((t) => ({ id: t.id, label: t.label, icon: t.icon, badge: "admin" }))}
-        activeTab={activeTab}
-        onTabChange={setActiveTab}
       />
-
-      {/* ---- Saved views ---- */}
-      {/* Above the tab content, not inside it: a saved view can name the tab,
-          so the control that applies one cannot live in a single tab. */}
-      <JournalSavedViews
-        workspaceId={workspaceId}
-        filters={savedViewFilters}
-        onApply={applySavedView}
-      />
-
-      {/* ---- Tab content (animated swap) ---- */}
-      <AnimatePresence mode="wait">
-        {activeTab === "log" && (
-          <motion.div
-            key="timeline"
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="flex-1 min-h-0 flex flex-col"
-          >
-            <motion.div
-              key="resources-strip"
-              initial={{ opacity: 0, height: 0 }}
-              animate={{ opacity: 1, height: "auto" }}
-              transition={{ duration: 0.22, ease: "easeOut" }}
-              className="overflow-hidden"
-            >
-              <ResourcesStrip
-                workspaceId={workspaceId}
-                crewId={crewId}
-                mode={crewId ? "single" : "aggregate"}
-              />
-            </motion.div>
-            <div className="flex-1 min-h-0">
-              <LogsPanel
-                entries={entries}
-                timeRange={timeRange}
-                onTimeRangeChange={setTimeRange}
-                customRange={customRange}
-                onCustomRangeChange={setCustomRange}
-                crewScope={{ value: crewId, options: crews, onChange: onCrewChange }}
-                agentScope={{ value: agentId, options: agents, onChange: setAgentId }}
-                agentLookup={agentLookup}
-                showNetworkCard={showNetworkCard}
-                severity={severity}
-                onSeverityChange={setSeverity}
-                muted={muted}
-                onMutedChange={setMuted}
-                traceId={traceId}
-                onClearTraceId={() => setTraceId("")}
-                missionId={missionId}
-                onClearMissionId={() => setMissionId("")}
-                onSelectTrace={setTraceId}
-                onSelectAgent={setAgentId}
-                onSelectCrew={onCrewChange}
-                onSelectMission={setMissionId}
-                query={searchDraft}
-                onQueryChange={setSearchDraft}
-                onServerSearch={commitSearch}
-                onRefresh={handleRefresh}
-                loading={loading}
-                error={error}
-                refreshRate={refreshRate}
-                onRefreshRateChange={setRefreshRate}
-                live={live}
-                onLiveChange={setLive}
-                hasMore={Boolean(nextCursor)}
-                loadingMore={loadingMore}
-                cappedAt={entries.length >= JOURNAL_MAX_ENTRIES ? JOURNAL_MAX_ENTRIES : undefined}
-              />
+      <div className="flex min-h-0 flex-1">
+        <SecondaryPanel id="activity" label={`${label} filters`}>
+          <div className="flex min-h-0 flex-1 flex-col">
+            <PanelLevelHeaderWithToggle
+              parent="Activity"
+              onBack={() => router.push("/activity")}
+              icon={activeTab === "log" ? ScrollText : Activity}
+              title={label}
+              count="Admins"
+            />
+            <div className="min-h-0 flex-1 overflow-y-auto pb-3" data-testid="ledger-panel">
+              {activeTab === "log" ? (
+                <TechnicalLogPanel
+                  entries={entries}
+                  agents={agents}
+                  severity={severity}
+                  onSeverity={(s) => { setSeverity(s); closeSheet() }}
+                  agentId={agentId}
+                  onAgent={(id) => { setAgentId(id); closeSheet() }}
+                  crews={crews}
+                  crewId={crewId}
+                  onCrew={(id) => { onCrewChange(id); closeSheet() }}
+                  traceId={traceId}
+                  onTrace={(id) => { setTraceId(id); closeSheet() }}
+                  query={url.q}
+                  onQuery={(q) => { commitSearch(q); closeSheet() }}
+                  savedViews={savedViews}
+                />
+              ) : (
+                <>
+                  <FleetRunsPanel
+                    insights={fleet.insights}
+                    status={url.runStatus}
+                    onStatus={(s) => { setRunStatus(s); closeSheet() }}
+                    trigger={url.runTrigger}
+                    onTrigger={(t) => { setRunTrigger(t); closeSheet() }}
+                  />
+                  <div className="px-1 pt-2">{savedViews}</div>
+                </>
+              )}
             </div>
-          </motion.div>
-        )}
-
-        {activeTab === "runs" && (
-          <motion.div
-            key="runs"
-            initial={{ opacity: 0, y: 4 }}
-            animate={{ opacity: 1, y: 0 }}
-            exit={{ opacity: 0, y: -4 }}
-            transition={{ duration: 0.18, ease: "easeOut" }}
-            className="flex-1 min-h-0 overflow-hidden flex flex-col"
-          >
-            <RunsView
-              workspaceId={workspaceId}
-              workspaceLoading={wsLoading}
+          </div>
+        </SecondaryPanel>
+        <main className="min-h-0 min-w-0 flex-1 overflow-y-auto" aria-label={label}>
+          {isMobile && (
+            <div className="flex flex-wrap items-center gap-2 px-3 pt-3">
+              <button
+                type="button"
+                onClick={() => openPanelSheet(true)}
+                className="kit-tap inline-flex h-[var(--control-sm)] items-center gap-1.5 rounded-full border border-border bg-card px-3 text-label"
+              >
+                <Filter className="size-3.5" aria-hidden />
+                Filters
+              </button>
+              {activeTab === "log" ? (
+                <ActivityRange value={activityRange} onChange={(r) => { setZoomFrom(null); pickRange(r) }} now={now} compact />
+              ) : (
+                <FleetWindow value={url.runWindow} onChange={setRunWindow} />
+              )}
+            </div>
+          )}
+          {activeTab === "log" ? (
+            <TechnicalLog
+              entries={entries}
+              loading={loading}
+              error={error}
+              agents={agents}
+              window={stripWindow}
+              endsToday={timeRange !== "custom"}
+              onZoom={(r) => {
+                setZoomFrom((z) => z ?? activityRange)
+                setCustomRange({ fromMs: Math.round(r.fromMs), toMs: Math.round(Math.min(r.toMs, Date.now())) })
+              }}
+              zoomBack={zoomFrom ? { label: rangeLabel(zoomFrom).toLowerCase(), onClick: () => { pickRange(zoomFrom); setZoomFrom(null) } } : null}
+              severity={severity}
+              onSeverity={setSeverity}
+              query={url.q}
+              onQuery={commitSearch}
+              traceId={traceId}
+              onTrace={setTraceId}
+              agentId={agentId}
+              onAgent={setAgentId}
+              missionId={missionId}
+              onClearMission={() => setMissionId("")}
+              live={live}
+              onLive={setLive}
+              metricsHidden={metricsHidden}
+              onMetricsHidden={(hide) =>
+                setExcludedTypes(hide ? [...excludedTypes, "container.metrics"] : excludedTypes.filter((t) => t !== "container.metrics"))
+              }
+              onClearAll={() => setParams({ severity: null, q: null, trace_id: null, agent_id: null, crew_id: null, mission_id: null, mute: null })}
+              cappedAt={entries.length >= JOURNAL_MAX_ENTRIES ? JOURNAL_MAX_ENTRIES : undefined}
+              resources={<ResourcesStrip workspaceId={workspaceId} crewId={crewId} mode={crewId ? "single" : "aggregate"} />}
+            />
+          ) : (
+            <FleetRuns
+              data={fleet}
               window={url.runWindow}
-              onWindowChange={setRunWindow}
-              statusFilter={url.runStatus}
-              onStatusFilterChange={setRunStatus}
-              triggerFilter={url.runTrigger}
-              onTriggerFilterChange={setRunTrigger}
               page={url.runPage}
               onPageChange={setRunPage}
+              filtered={url.runStatus !== "all" || url.runTrigger !== "all"}
+              onClearFilters={() => setParams({ run_status: null, run_trigger: null, run_page: null })}
+              onTechnicalLog={(runId) => router.push(`/activity?section=log&trace_id=${encodeURIComponent(runId)}`)}
             />
-          </motion.div>
-        )}
-      </AnimatePresence>
+          )}
+        </main>
+      </div>
     </div>
   )
 }
 
-/**
- * Live error/warn count over the last ANOMALY_WINDOW_MS milliseconds,
- * surfaced as a pulsing red pill in the header. Acts as a "you should
- * look at this" signal so a viewer scrolling through routine
- * exec.command + container.metrics traffic doesn't miss a fresh
- * cluster of failures. Clicking jumps the filter to severity=error +
- * time=5m so the pill always resolves to a useful narrowed view.
- *
- * Threshold (ANOMALY_THRESHOLD) deliberately starts low (>= 3) — false
- * positives here are cheap (a quick glance) and false negatives are
- * not (a missed cluster of run.failed events).
- */
-const ANOMALY_WINDOW_MS = 5 * 60 * 1000
-const ANOMALY_THRESHOLD = 3
-
-function AnomalyBadge({
-  entries,
-  onClick,
-}: {
-  entries: Array<{ ts: string; severity?: string }>
-  onClick: () => void
-}) {
-  // Wall-clock tick keeps the rolling window honest when no new entries
-  // arrive: without it the cutoff would freeze at the timestamp of the
-  // most recent render, so a quiet stream of errors three minutes ago
-  // would keep firing the badge forever instead of aging out.
-  const [now, setNow] = useState(() => Date.now())
-  useEffect(() => {
-    const id = setInterval(() => setNow(Date.now()), 30_000)
-    return () => clearInterval(id)
-  }, [])
-  const errCount = useMemo(() => {
-    const cutoff = now - ANOMALY_WINDOW_MS
-    let n = 0
-    for (const e of entries) {
-      if (e.severity !== "error" && e.severity !== "warn") continue
-      const t = Date.parse(e.ts)
-      if (Number.isFinite(t) && t >= cutoff) n++
-    }
-    return n
-  }, [entries, now])
-  if (errCount < ANOMALY_THRESHOLD) return null
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      aria-label={`Focus ${errCount} error or warning events from the last 5 minutes`}
-      className="inline-flex items-center gap-1.5 h-5 px-2 rounded-full border border-destructive/40 bg-destructive/10 text-micro font-mono text-destructive hover:bg-destructive/20 transition-colors"
-      title={`${errCount} error/warn events in the last 5 minutes — click to focus`}
-    >
-      <span className="relative inline-flex">
-        <span className="absolute inline-flex h-1.5 w-1.5 rounded-full bg-destructive opacity-75 animate-ping" />
-        <span className="relative inline-flex h-1.5 w-1.5 rounded-full bg-destructive" />
-      </span>
-      <span className="tabular-nums">{errCount}</span>
-      <span className="opacity-80">in 5m</span>
-    </button>
-  )
+/** The Journal's time (`time` + `from`/`to`) as Activity's range, for the shared picker. */
+export function journalToActivityRange(time: TimeRange, custom: CustomRange | null | undefined, now: number): ActivityTimeRange {
+  if (time === "1h" || time === "24h" || time === "7d" || time === "30d") return { key: time }
+  if (time === "custom" && custom) return { key: "custom", from: custom.fromMs, to: custom.toMs }
+  const back: Record<string, number> = { "5m": 5 * 60_000, "15m": 15 * 60_000, "90d": 90 * 86_400_000, all: 365 * 86_400_000 }
+  return { key: "custom", from: now - (back[time] ?? 86_400_000), to: now }
 }
 
-/**
- * Toggle for hiding/showing `container.metrics` in the timeline event
- * stream. Metrics are visualised in the resources strip above; rendering
- * them in the event log too produces a wall of stats noise that buries
- * other event types. The chip persists user choice via
- * useUserPreference (see "journal.timeline.excludedTypes"). Other entry
- * types in excludedTypes are not exposed here yet — this is the
- * highest-volume type by far and the only one users have flagged.
- */
-function MetricsVisibilityChip({
-  excludedTypes,
-  onChange,
-}: {
-  excludedTypes: string[]
-  onChange: (next: string[]) => void
-}) {
-  const hidden = excludedTypes.includes("container.metrics")
-  const toggle = () => {
-    if (hidden) {
-      onChange(excludedTypes.filter((t) => t !== "container.metrics"))
-    } else {
-      onChange([...excludedTypes, "container.metrics"])
-    }
-  }
-  return (
-    <button
-      type="button"
-      onClick={toggle}
-      aria-pressed={!hidden}
-      title={
-        hidden
-          ? "Metrics are hidden from the timeline (still visible in the resources strip). Click to show them inline."
-          : "Metrics are shown inline in the timeline. Click to hide them — they remain in the resources strip."
-      }
-      className={cn(
-        "inline-flex items-center gap-1.5 h-5 px-2 rounded-full border text-micro font-mono transition-colors",
-        hidden
-          ? "border-border/60 bg-card/50 text-muted-foreground hover:bg-card hover:text-foreground/80"
-          : "border-notice/40 bg-notice/10 text-notice hover:bg-notice/20",
-      )}
-    >
-      <Activity className="h-3 w-3" />
-      <span>{hidden ? "metrics: hidden" : "metrics: shown"}</span>
-    </button>
-  )
+/** Activity's range as the Journal's URL patch: presets stay presets, the rest a custom window. */
+export function activityToJournalRange(r: ActivityTimeRange, now: number): { time: string | null; from: string | null; to: string | null } {
+  if (r.key === "24h") return { time: null, from: null, to: null }
+  if (r.key === "1h" || r.key === "7d" || r.key === "30d") return { time: r.key, from: null, to: null }
+  const b = rangeBounds(r, now)
+  return { time: "custom", from: String(Math.round(b.since)), to: String(Math.round(b.until ?? now)) }
 }
 
 /**
@@ -744,13 +617,8 @@ function StreamStatus({
   gapDetected?: boolean
   onReconnect?: () => void
 }) {
-  if (status === "connected" && !gapDetected) {
-    return <StatusPill tone="success" icon={<Zap className="h-3 w-3" />} label="Live" />
-  }
-  if (status === "connecting" && !gapDetected) {
-    return <StatusPill tone="blue" icon={<Radio className="h-3 w-3" />} label="Connecting" />
-  }
-  if (status === "idle" && !gapDetected) return null
+  // Live is said once, by the toolbar's Live button; only a degraded feed speaks here.
+  if ((status === "connected" || status === "connecting" || status === "idle") && !gapDetected) return null
 
   // Degraded: polling, offline, or live-but-with-a-hole. All of these are
   // states the user can act on, so the pill sits inside a button.
