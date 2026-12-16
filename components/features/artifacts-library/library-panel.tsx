@@ -138,7 +138,7 @@ export function LibraryPanel({ items, folders, filters, personal, attention = []
         </SidebarRow>)}
       </PanelShortList>}
 
-      {kindCounts.length > 1 && <SidebarSection label="Kinds" count={kindCounts.length}>
+      {(kindCounts.length > 1 || filters.kinds.length > 0) && <SidebarSection label="Kinds" count={kindCounts.length}>
         {[...kindCounts].sort((a, b) => b[1] - a[1]).map(([kind, n]) => {
           const on = filters.kinds.length === 1 && filters.kinds[0] === kind
           return <SidebarRow key={kind} selected={on} aria-current={on ? "page" : undefined} data-kind={kind}

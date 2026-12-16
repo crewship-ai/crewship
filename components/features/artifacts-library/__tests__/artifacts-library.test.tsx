@@ -891,3 +891,15 @@ it("the guide over All artifacts starts a kind, browses a family, hides on Got i
   fireEvent.click(within(openNewMenu()).getByRole("button", { name: "Show the guide on Home" }))
   expect(screen.getByRole("region", { name: "Two kinds of things live here" })).toBeTruthy()
 })
+
+it("a row does not repeat the kind the path already names, and the chosen kind stays in the panel to clear it", () => {
+  const change = vi.fn()
+  render(withQuery(<ArtifactsLibrary workspaceId="ws1" item={null} onSelect={state.select} onFiltersChange={change}
+    filters={{ view: "all", q: "", kinds: ["sheet"], access: [], version: [], owners: [], folder: null }} />))
+  const row = screen.getByRole("button", { name: /^Price model/, expanded: false })
+  expect(row.textContent).not.toMatch(/Sheet/)
+  const kind = screen.getByRole("button", { name: /^Sheets/ })
+  expect(kind.getAttribute("aria-current")).toBe("page")
+  fireEvent.click(kind)
+  expect(change).toHaveBeenLastCalledWith(expect.objectContaining({ kinds: [] }))
+})

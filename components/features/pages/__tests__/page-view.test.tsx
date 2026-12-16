@@ -192,6 +192,15 @@ describe("PageView hosted in the Artifacts frame", () => {
     expect(screen.getByTestId("page-silent-producers")).toBeTruthy()
   })
 
+  it("leaves the name to the path: the heading is for assistive technology only, with no avatar (Harbor 4, rule 1)", () => {
+    renderPage({ hosted: true })
+    const heading = screen.getByRole("heading", { level: 1 })
+    expect(heading.className).toContain("sr-only")
+    cleanup()
+    renderPage()
+    expect(screen.getByRole("heading", { level: 1 }).className).not.toContain("sr-only")
+  })
+
   it("still draws the breadcrumb on its own", () => {
     renderPage()
     expect(screen.getByRole("button", { name: /Back to pages/ })).toBeTruthy()

@@ -85,12 +85,15 @@ function GalleryCard({ item, onOpen }: { item: LibraryItem; onOpen: () => void }
 
 type Selection = { has: (slug: string) => boolean; toggle: (slug: string, range: boolean) => void; any: boolean }
 
-/** The row's short reason: the kind, then what needs the person or what is shared. */
-function rowReason(item: LibraryItem, drafts?: ReadonlySet<string>): string {
+/** What the list already names in its path, so a row does not say it again (rule 1). */
+interface RowContext { kind: boolean; folder: boolean }
+
+/** The row's short reason: the kind, then what needs the person or what is shared, then the folder. */
+function rowReason(item: LibraryItem, drafts?: ReadonlySet<string>, context?: RowContext): string {
   const reason = attentionReason(item, { drafts })
   const state = reason === "draft" ? "Recovered draft" : reason === "failed" ? "Refresh failed" : reason === "stale" ? "Stale data"
     : versioned(item) ? item.sharedVersion ? `Shared v${item.sharedVersion}` : "Not shared" : null
-  return [kindText(kindOf(item)), state, item.private ? "Private" : null, item.folder?.name].filter(Boolean).join(" · ")
+  return [context?.kind ? kindOf(item).badge : kindText(kindOf(item)), state, item.private ? "Private" : null, context?.folder ? null : item.folder?.name].filter(Boolean).join(" · ")
 }
 
 /**
@@ -98,9 +101,9 @@ function rowReason(item: LibraryItem, drafts?: ReadonlySet<string>): string {
  * owner · time; the detail opens under the row with a preview, the facts and
  * Open (rule 6). It reads nothing beyond the list's own data.
  */
-function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, favorite, onFavorite, drafts }: {
+function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, favorite, onFavorite, drafts, context }: {
   workspaceId: string; item: LibraryItem; open: boolean; onToggle: () => void; onOpen: () => void; selection?: Selection
-  favorite: boolean; onFavorite: () => void; drafts?: ReadonlySet<string>
+  favorite: boolean; onFavorite: () => void; drafts?: ReadonlySet<string>; context?: RowContext
 }) {
   const [sharing, setSharing] = useState(false)
   const attention = attentionReason(item, { drafts }) !== null
@@ -116,7 +119,7 @@ function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, fav
     ["Owner", item.ownerLabel ?? "Someone else"],
   ]
   return <div data-library-item={item.slug}>
-    <QuietRow id={item.slug} tone={attention ? "attention" : "neutral"} title={item.name} reason={rowReason(item, drafts)}
+    <QuietRow id={item.slug} tone={attention ? "attention" : "neutral"} title={item.name} reason={rowReason(item, drafts, context) || undefined}
       who={item.ownerLabel ?? undefined} time={item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : undefined}
       open={open} onToggle={onToggle}
       select={selection ? { checked: selection.has(item.slug), shown: selection.any, label: `Select ${item.name}`, onToggle: range => selection.toggle(item.slug, range) } : undefined}>
@@ -176,6 +179,7 @@ interface RowState {
   favorites?: ReadonlySet<string>
   onFavorite: (slug: string) => void
   drafts?: ReadonlySet<string>
+  context?: RowContext
 }
 
 /** List: quiet rows with the detail under the row. Gallery and Table open an artifact at once. */
@@ -188,7 +192,7 @@ function ItemsView({ items, layout, onOpen, selection, rows }: {
   </ul>
   return <QuietList label="Artifacts">
     {items.map(entry => <ArtifactRow key={entry.slug} workspaceId={rows.workspaceId} item={entry} open={rows.openId === entry.slug} onToggle={() => rows.onToggle(entry.slug)}
-      onOpen={() => onOpen(entry.slug)} selection={selection} favorite={rows.favorites?.has(entry.slug) ?? false} onFavorite={() => rows.onFavorite(entry.slug)} drafts={rows.drafts} />)}
+      onOpen={() => onOpen(entry.slug)} selection={selection} favorite={rows.favorites?.has(entry.slug) ?? false} onFavorite={() => rows.onFavorite(entry.slug)} drafts={rows.drafts} context={rows.context} />)}
   </QuietList>
 }
 
@@ -490,10 +494,11 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
       any: picked.size > 0,
       toggle: slug => setPicked(prev => { const next = new Set(prev); if (next.has(slug)) next.delete(slug); else next.add(slug); return next }),
     }
-    const rows: RowState = { workspaceId, openId: rowOpen.openId, onToggle: rowOpen.toggle, favorites: personal.favorites, onFavorite: toggleFavorite, drafts }
+    const rows: RowState = { workspaceId, openId: rowOpen.openId, onToggle: rowOpen.toggle, favorites: personal.favorites, onFavorite: toggleFavorite, drafts,
+      context: { kind: filters.kinds.length === 1, folder: filters.folder !== null } }
     const note = VIEW_NOTE[filters.view]
     // The first-run guide to New artifact sits over All artifacts until dismissed (there is no Home).
-    const guide = filters.view === "all" && newEntries.length > 0 && newPrefs.guide ? <NewArtifactGuide available={newEntries.map(entry => entry.kind)} reasons={newReasons}
+    const guide = filters.view === "all" && filters.folder === null && !filters.kinds.length && !filters.q && newEntries.length > 0 && newPrefs.guide ? <NewArtifactGuide available={newEntries.map(entry => entry.kind)} reasons={newReasons}
       onNew={kind => { const flow = newEntries.find(entry => entry.kind === kind)?.flow; if (flow) { newPrefs.record(kind); startNew(flow) } }}
       onBrowse={family => setNewMenu({ open: true, family })} onDismiss={() => newPrefs.setGuide(false)} /> : null
     content = <div className="grid content-start gap-3">
