@@ -1,0 +1,75 @@
+import { describe, expect, it } from "vitest"
+
+import { craftAppOf, groupOrigins, runLabels, runPill, toOriginChat, toOriginRun, whenLabel, type OriginChat, type OriginRun } from "../origins"
+
+const chat = (id: string, o: Partial<OriginChat> = {}): OriginChat => ({ id, title: id, kind: "direct", origin: "UI", startedAt: "2026-12-10T09:00:00Z", lastAt: "2026-12-10T09:00:00Z", source: null, ...o })
+const run = (id: string, chatId: string, o: Partial<OriginRun> = {}): OriginRun => ({ id, chatId, status: "COMPLETED", startedAt: "2026-12-10T09:00:00Z", ...o })
+
+describe("groupOrigins", () => {
+  it("sorts chats by origin and never repeats the open chat", () => {
+    const g = groupOrigins([
+      chat("current"),
+      chat("cli", { origin: "CLI", lastAt: "2026-12-12T09:00:00Z" }),
+      chat("peer", { kind: "agent", origin: "AGENT", lastAt: "2026-12-11T09:00:00Z" }),
+      chat("issue-chat", { kind: "issue", source: { kind: "issue", id: "m1", name: "Merge duplicates", slug: "RES-31" } }),
+      chat("step-1", { kind: "routine", origin: "ROUTINE", source: { kind: "routine", id: "p1", name: "Weekly scan" } }),
+      chat("step-2", { kind: "routine", origin: "ROUTINE", source: { kind: "routine", id: "p1", name: "Weekly scan" }, lastAt: "2026-12-11T07:00:00Z" }),
+      chat("cron-1", { kind: "routine", origin: "CRON", title: "Inbox triage" }),
+      chat("hook-1", { kind: "routine", origin: "WEBHOOK", title: "new-loan" }),
+    ], [], "current")
+    expect(g.chats.map(i => [i.label, i.tag])).toEqual([["cli", "CLI"], ["peer", "From an agent"]])
+    expect(g.issues.map(i => i.label)).toEqual(["RES-31 · Merge duplicates"])
+    expect(g.routines).toHaveLength(1)
+    expect(g.routines[0].label).toBe("Weekly scan")
+    // Newest chat (= run) of the routine first.
+    expect(g.routines[0].chats.map(c => c.id)).toEqual(["step-2", "step-1"])
+    expect(g.auto.map(i => [i.label, i.tag]).sort()).toEqual([["Inbox triage", "Schedule"], ["new-loan", "Webhook"]])
+    expect([...g.chats, ...g.routines, ...g.issues, ...g.auto].flatMap(i => i.chats).some(c => c.id === "current")).toBe(false)
+  })
+
+  it("marks a routine Failing when its newest run failed, not an older one", () => {
+    const src = { kind: "routine" as const, id: "p1", name: "Sanctions check" }
+    const chats = [chat("old", { kind: "routine", origin: "ROUTINE", source: src, lastAt: "2026-12-01T07:00:00Z" }), chat("new", { kind: "routine", origin: "ROUTINE", source: src, lastAt: "2026-12-08T07:00:00Z" })]
+    expect(groupOrigins(chats, [run("r1", "old", { status: "FAILED" }), run("r2", "new")]).routines[0].failing).toBe(false)
+    expect(groupOrigins(chats, [run("r1", "old"), run("r2", "new", { status: "TIMEOUT" })]).routines[0].failing).toBe(true)
+  })
+})
+
+describe("run names", () => {
+  const now = new Date(2026, 11, 16, 12, 0)
+  it("names a run by when it ran, never by its id", () => {
+    expect(whenLabel(new Date(2026, 11, 16, 9, 14).toISOString(), now)).toBe("Today 09:14")
+    expect(whenLabel(new Date(2026, 11, 15, 17, 20).toISOString(), now)).toBe("Yesterday 17:20")
+    expect(whenLabel(new Date(2026, 11, 8, 7, 0).toISOString(), now)).toBe("8 Dec 07:00")
+    expect(whenLabel(new Date(2025, 0, 3, 7, 0).toISOString(), now)).toBe("3 Jan 2025 07:00")
+    expect(whenLabel("nonsense", now)).toBe("Run")
+  })
+  it("tells two runs of the same minute apart", () => {
+    const at = new Date(2026, 11, 16, 9, 14).toISOString()
+    const labels = runLabels([run("a", "c", { startedAt: at }), run("b", "c", { startedAt: at })], now)
+    expect([labels.get("a"), labels.get("b")].sort()).toEqual(["Today 09:14", "Today 09:14 (2)"])
+  })
+  it("gives a pill only to runs that need attention", () => {
+    expect(runPill("COMPLETED")).toBeNull()
+    expect(runPill("RUNNING")).toEqual({ label: "Running", tone: "live" })
+    expect(runPill("FAILED")?.tone).toBe("bad")
+    expect(runPill("CANCELLED")?.tone).toBe("muted")
+  })
+  it("tags only the files a craft app opens from the explorer today", () => {
+    expect(craftAppOf("Overdue loans.xlsx")).toBe("GridCraft")
+    expect(craftAppOf("model.XLSM")).toBe("GridCraft")
+    expect(craftAppOf("report.pdf")).toBeNull()
+  })
+})
+
+describe("API rows", () => {
+  it("reads a chat row with its source, and falls back for a missing title or kind", () => {
+    expect(toOriginChat({ id: "c1", title: " ", kind: "weird", started_at: "s", last_activity_at: "", source: { kind: "routine", id: "p", name: "R" } }))
+      .toEqual({ id: "c1", title: "Untitled chat", kind: "direct", origin: null, startedAt: "s", lastAt: "s", source: { kind: "routine", id: "p", name: "R", slug: undefined } })
+    expect(toOriginChat({ id: "c2", kind: "issue", source: { kind: "other" } }).source).toBeNull()
+  })
+  it("reads a run row", () => {
+    expect(toOriginRun({ id: "r", chat_id: "c", status: "RUNNING", started_at: "t" })).toEqual({ id: "r", chatId: "c", status: "RUNNING", startedAt: "t", finishedAt: null })
+    expect(toOriginRun({ id: "r", created_at: "t" })).toMatchObject({ chatId: null, status: "COMPLETED", startedAt: "t" })
+  })
+})

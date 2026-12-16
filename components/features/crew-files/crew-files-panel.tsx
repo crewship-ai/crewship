@@ -2,7 +2,7 @@
 
 import { uploadLimitBytes } from "@/lib/upload-limit"
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent } from "react"
-import { AlertCircle, ArrowLeft, Check, ChevronDown, ChevronRight, Download, Expand, File as FileIcon, Folder, FolderOpen, FolderPlus, Lock, MoreHorizontal, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, X } from "lucide-react"
+import { AlertCircle, ArrowLeft, CalendarClock, Check, ChevronDown, ChevronRight, CircleDot, Download, Expand, ExternalLink, File as FileIcon, Folder, FolderOpen, FolderPlus, History, Lock, MessageSquare, MoreHorizontal, Paperclip, Play, Plus, RefreshCw, RotateCcw, Search, Trash2, Upload, Workflow, X, type LucideIcon } from "lucide-react"
 
 import { Spinner } from "@/components/ui/spinner"
 import { cn } from "@/lib/utils"
@@ -14,6 +14,10 @@ import {
   type CrewFileItem, type FileAction, type FileEvent,
 } from "@/lib/crew-files/api"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
+import {
+  attachmentsKey, craftAppOf, groupOrigins, listAgentChats, listAgentRuns, ORIGIN_GROUPS, runKey, runLabels, runPill, whenLabel,
+  type AgentOrigins, type OriginChat, type OriginGroupId, type OriginInstance, type OriginRun,
+} from "@/lib/crew-files/origins"
 
 import {
   ContextMenu, CrewFiles, formatSize, formatWhen, freeFolderName, has, MenuButton, MenuShell, NameEditor, OpDialog,
@@ -35,6 +39,14 @@ type Entry =
   | { type: "row"; item: CrewFileItem; depth: number; place: Place; hint?: string }
   | { type: "note"; key: string; text: string; depth: number; tone?: "error" | "busy" }
   | { type: "new-folder"; parent: string; depth: number; initial: string }
+  | { type: "group"; key: string; depth: number; label: string; icon: LucideIcon; count?: string; tag?: string; pill?: { label: string; tone: "live" | "bad" | "muted" }; title?: string; full?: boolean }
+  | { type: "more"; key: string; depth: number; text: string }
+
+/** How many instances a group shows before "Show all … in Crews › Files". */
+const GROUP_CAP = 6
+const GROUP_ICON: Record<OriginGroupId, LucideIcon> = { chats: MessageSquare, routines: Workflow, issues: CircleDot, auto: CalendarClock }
+type Origins = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; groups: AgentOrigins; totals: Record<OriginGroupId, number>; truncated: boolean }
+type ChatRuns = { runs: OriginRun[] | null; error: string | null }
 
 const SCRIPT = /\.(sh|bash|zsh|fish|py|js|mjs|cjs|ts|rb|pl|php|ps1|bat|cmd)$/i
 
@@ -47,9 +59,12 @@ function sectionLabel(place: Place, agentName?: string | null): string {
 
 
 /**
- * The crew file explorer in the chat side panel: what this chat made, the
- * agent's own files and the crew's shared files in one list, each saying who
- * sees it. Search and Upload are the only things always in view; a file's
+ * The crew file explorer in the chat side panel (Harbor 4 explorer): This
+ * chat (its attachments and the runs it started), the agent's files by origin
+ * (other chats, routines, issues, schedules and webhooks, loose files) and the
+ * crew's shared files, in one list, each saying who sees it. The origin tree
+ * is read from the chats the reader may open and their runs; every file is
+ * still listed and decided by the crew file routes. Search and Upload are the only things always in view; a file's
  * actions wait on the file, and Run records and Trash wait one step away.
  * Every button follows the actions the server allows on that item.
  */
@@ -59,10 +74,16 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     [crewId, props.crewName, props.agentSlug, props.agentName, props.chatId, props.people])
   // The agent's files first, then the crew's; This chat last, and only when
   // something is attached to it (see the walk below).
-  const sections = useMemo(() => (["home", "shared", "chat"] as const).map(id => places.find(p => p.id === id)).filter((p): p is Place => !!p), [places])
+  // Harbor 4: This chat, then the agent's files by origin, then Crew shared.
+  const sections = useMemo(() => (["chat", "home", "shared"] as const).map(id => places.find(p => p.id === id)).filter((p): p is Place => !!p), [places])
+  const runsPlace = places.find(p => p.id === "runs")
   const label = useCallback((place: Place) => sectionLabel(place, props.agentName), [props.agentName])
 
   const [view, setView] = useState<"list" | "runs" | "trash">("list")
+  // Logical groups (Attachments, Runs in this chat, Other chats, a routine, a run …) that are open.
+  const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set(["g:attachments", "g:chat-runs", "g:loose"]))
+  const [origins, setOrigins] = useState<Origins>({ status: "loading" })
+  const [chatRuns, setChatRuns] = useState<Record<string, ChatRuns>>({})
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set())
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [folders, setFolders] = useState<Record<string, FolderState>>({})
@@ -96,12 +117,45 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   const fail = useCallback((error: unknown, prefix = "") => setStatus({ kind: "failed", text: `${prefix}${fileErrorMessage(error)}` }), [])
 
   // ── Listings: each open section's root and each expanded folder ──────────
+  const agentSlug = props.agentSlug
+  const currentRuns = props.chatId ? chatRuns[props.chatId]?.runs ?? null : null
+  // Folders the logical tree reads: attachments of open chats and records of open runs.
+  const wantedChats = useMemo(() => {
+    const ids = new Set<string>()
+    if (props.chatId) ids.add(props.chatId)
+    if (origins.status === "ready") {
+      for (const list of Object.values(origins.groups)) for (const inst of list) {
+        if (!openGroups.has(`g:inst:${inst.key}`)) continue
+        if (inst.chats.length === 1) ids.add(inst.chats[0].id)
+        else for (const chat of inst.chats.slice(0, GROUP_CAP)) if (openGroups.has(`g:chat:${chat.id}`)) ids.add(chat.id)
+      }
+    }
+    return [...ids]
+  }, [props.chatId, origins, openGroups])
+  const logicalKeys = useMemo(() => {
+    const keys: string[] = []
+    if (!agentSlug) return keys
+    for (const group of openGroups) if (group.startsWith("g:run:")) keys.push(runKey(crewId, agentSlug, group.slice(6)))
+    // An open chat: its attachments, and the files of its only run (shown without a run row).
+    for (const id of wantedChats) {
+      if (id === props.chatId) continue
+      keys.push(attachmentsKey(crewId, agentSlug, id))
+      const runs = chatRuns[id]?.runs
+      if (runs?.length === 1) keys.push(runKey(crewId, agentSlug, runs[0].id))
+    }
+    // This chat's newest runs are listed up front, so each row can say how many files it made.
+    if (!closed.has("chat") && openGroups.has("g:chat-runs")) for (const run of (currentRuns ?? []).slice(0, 8)) keys.push(runKey(crewId, agentSlug, run.id))
+    return keys
+  }, [openGroups, agentSlug, crewId, closed, currentRuns, wantedChats, chatRuns, props.chatId])
+  const isAttachments = useCallback((key: string) => !!agentSlug && key.startsWith(`${crewId}/${agentSlug}/attachments/`), [crewId, agentSlug])
+  const isRunRecord = useCallback((key: string) => !!agentSlug && key.startsWith(`${crewId}/${agentSlug}/runs/`), [crewId, agentSlug])
   const wanted = useMemo(() => {
     const keys = sections.filter(s => !closed.has(s.id)).map(s => s.root)
+    keys.push(...logicalKeys)
     for (const key of expanded) keys.push(key)
     if (pending) keys.push(pending.target)
     return [...new Set(keys)]
-  }, [sections, closed, expanded, pending])
+  }, [sections, closed, expanded, pending, logicalKeys])
   const wantedKey = wanted.join("\n")
   useEffect(() => {
     for (const key of wanted) {
@@ -110,7 +164,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       const section = sections.find(s => s.root === key)
       // A chat keeps each attachment in a folder named by its id. Nobody
       // reads those ids, so This chat lists the files themselves.
-      const flat = section?.id === "chat"
+      const flat = section?.id === "chat" || isAttachments(key)
       listFolder({ workspaceId, crewId, folderKey: key, recursive: flat })
         .then(listing => {
           if (!alive.current) return
@@ -121,7 +175,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
         .catch(error => {
           if (!alive.current) return
           // A place nobody wrote into yet has no folder: empty, not an error.
-          const empty = error instanceof FileRequestError && error.status === 404 && !!section
+          const empty = error instanceof FileRequestError && error.status === 404 && (!!section || isAttachments(key) || isRunRecord(key))
           setFolders(f => ({ ...f, [key]: { items: empty ? [] : f[key]?.items ?? null, actions: empty ? null : f[key]?.actions ?? null, error: empty ? null : fileErrorMessage(error) } }))
         })
     }
@@ -147,25 +201,83 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     return fresh
   }, [activity])
 
+  // ── The agent's files by origin: chats the reader may open, sorted by where they came from ──
+  const agentId = props.agentId
+  useEffect(() => {
+    if (!agentId || !agentSlug) return
+    const controller = new AbortController()
+    setOrigins(o => o.status === "ready" ? o : { status: "loading" })
+    const signal = controller.signal
+    Promise.all([
+      listAgentChats({ workspaceId, agentId, kinds: ["direct", "agent"], signal }),
+      listAgentChats({ workspaceId, agentId, kinds: ["routine"], signal }),
+      listAgentChats({ workspaceId, agentId, kinds: ["issue"], signal }),
+      listAgentRuns({ workspaceId, agentId, signal }).catch(() => [] as OriginRun[]),
+    ]).then(([direct, machine, issues, runs]) => {
+      if (signal.aborted) return
+      const groups = groupOrigins([...direct.chats, ...machine.chats, ...issues.chats], runs, props.chatId)
+      const truncated = direct.total > direct.chats.length || machine.total > machine.chats.length || issues.total > issues.chats.length
+      setOrigins({ status: "ready", groups, truncated, totals: {
+        chats: Math.max(groups.chats.length, direct.total - (direct.chats.some(c => c.id === props.chatId) ? 1 : 0)),
+        // Routines and schedules are counted from the newest 100 chats they made; a longer history says so with "Show all".
+        routines: groups.routines.length,
+        issues: Math.max(groups.issues.length, issues.total),
+        auto: groups.auto.length,
+      } })
+    }).catch(error => { if (!signal.aborted) setOrigins({ status: "error", message: fileErrorMessage(error) }) })
+    return () => controller.abort()
+  }, [workspaceId, agentId, agentSlug, props.chatId, nonce])
+
+  // Runs of the open chat, and of each chat opened in the tree.
+  const chatRunsAt = useRef(new Map<string, number>())
+  useEffect(() => {
+    if (!agentId) return
+    for (const chatId of wantedChats) {
+      if (chatRunsAt.current.get(chatId) === nonce) continue
+      chatRunsAt.current.set(chatId, nonce)
+      setChatRuns(c => c[chatId] ? c : { ...c, [chatId]: { runs: null, error: null } })
+      listAgentRuns({ workspaceId, agentId, chatId })
+        .then(runs => { if (alive.current) setChatRuns(c => ({ ...c, [chatId]: { runs, error: null } })) })
+        .catch(error => { if (alive.current) setChatRuns(c => ({ ...c, [chatId]: { runs: c[chatId]?.runs ?? null, error: fileErrorMessage(error) } })) })
+    }
+  }, [wantedChats, workspaceId, agentId, nonce])
+  const toggleGroup = useCallback((key: string) => setOpenGroups(set => {
+    const next = new Set(set)
+    if (next.has(key)) next.delete(key); else next.add(key)
+    return next
+  }), [])
+  // A run's files found by search name the run, never its id.
+  const runOfPath = useCallback((path: string) => {
+    if (!isRunRecord(path)) return null
+    const id = path.split("/")[3]
+    return currentRuns?.find(r => r.id === id) ?? { id, chatId: null, status: "COMPLETED", startedAt: "" }
+  }, [isRunRecord, currentRuns])
+  const runHint = (run: OriginRun) => run.startedAt ? `run ${whenLabel(run.startedAt)}` : "a run of this chat"
+
   // Search looks through every section, folders included.
   useEffect(() => {
     const text = query.trim().toLowerCase()
     if (!text) { setHits(null); return }
     const controller = new AbortController()
     const timer = setTimeout(() => {
-      Promise.all(sections.map(s => listFolder({ workspaceId, crewId, folderKey: s.root, recursive: true, signal: controller.signal }).then(l => l.items).catch(() => [] as CrewFileItem[])))
-        .then(lists => {
+      const read = (key: string) => listFolder({ workspaceId, crewId, folderKey: key, recursive: true, signal: controller.signal }).then(l => l.items).catch(() => [] as CrewFileItem[])
+      // This chat's runs are searched with it: what the agent made here is this chat's.
+      const runKeys = agentSlug ? (currentRuns ?? []).slice(0, 20).map(r => runKey(crewId, agentSlug, r.id)) : []
+      Promise.all([Promise.all(sections.map(s => read(s.root))), Promise.all(runKeys.map(read))])
+        .then(([lists, runLists]) => {
           if (controller.signal.aborted) return
           const out: Record<string, CrewFileItem[]> = {}
+          const match = (item: CrewFileItem) => !item.is_dir && item.name.toLowerCase().includes(text)
           sections.forEach((s, i) => {
             const skip = (s.hidden ?? []).map(h => `${s.root}/${h}/`)
             out[s.id] = lists[i].filter(item => item.name.toLowerCase().includes(text) && !skip.some(prefix => `${item.path}/`.startsWith(prefix)))
           })
+          if (sections.some(s => s.id === "chat")) out.chat = [...(out.chat ?? []), ...runLists.flat().filter(match)]
           setHits(out)
         })
     }, 200)
     return () => { clearTimeout(timer); controller.abort() }
-  }, [query, sections, workspaceId, crewId, nonce])
+  }, [query, sections, workspaceId, crewId, nonce, agentSlug, currentRuns])
 
   const visible = useCallback((item: CrewFileItem) => showHidden || !item.name.startsWith("."), [showHidden])
   const sorted = (items: CrewFileItem[]) => [...items].filter(visible)
@@ -180,32 +292,107 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       if (state.error) { out.push({ type: "note", key: `err:${key}`, text: `This folder couldn’t be listed: ${state.error}`, depth, tone: "error" }); return }
       const items = sorted(state.items ?? [])
       if (!items.length && !(editing?.kind === "new-folder" && editing.parent === key)) {
-        out.push({ type: "note", key: `empty:${key}`, depth, text: depth > 0 ? "Empty folder." : place.id === "chat" ? "Files sent or made in this chat show up here." : "Nothing here yet." })
+        out.push({ type: "note", key: `empty:${key}`, depth, text: isRunRecord(key) && key.split("/").length === 4 ? "This run left no files." : place.id === "chat" && key === place.root ? "Files sent in this chat show up here." : key === place.root ? "Nothing here yet." : "Empty folder." })
       }
       for (const item of items) {
         out.push({ type: "row", item, depth, place })
         if (item.is_dir && expanded.has(item.path)) walk(item.path, depth + 1, place)
       }
     }
+    const fileCount = (key: string) => {
+      const items = folders[key]?.items
+      return items ? items.filter(i => !i.is_dir && visible(i)).length : null
+    }
+    const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
+    const group = (g: Omit<Extract<Entry, { type: "group" }>, "type">) => { out.push({ type: "group", ...g }); return openGroups.has(g.key) }
+    // One run: its time, its state, how many files it left; open, its records.
+    const runRows = (runs: OriginRun[], depth: number) => {
+      const labels = runLabels(runs)
+      for (const run of runs) {
+        const key = runKey(crewId, agentSlug!, run.id)
+        const n = fileCount(key)
+        if (group({ key: `g:run:${run.id}`, depth, label: labels.get(run.id) ?? whenLabel(run.startedAt), icon: Play, count: n === null ? undefined : plural(n, "file"), pill: runPill(run.status) ?? undefined }) && runsPlace) walk(key, depth + 1, runsPlace)
+      }
+    }
+    // One chat: what people attached and what each run made. A chat with one run and nothing attached opens straight onto its files.
+    const chatRows = (chat: OriginChat, depth: number) => {
+      const state = chatRuns[chat.id]
+      if (!state || (!state.runs && !state.error)) { out.push({ type: "note", key: `load:runs:${chat.id}`, text: "Loading…", depth, tone: "busy" }); return }
+      if (state.error) { out.push({ type: "note", key: `err:runs:${chat.id}`, text: `Runs couldn’t be listed: ${state.error}`, depth, tone: "error" }); return }
+      const runs = state.runs ?? []
+      const attKey = attachmentsKey(crewId, agentSlug!, chat.id)
+      const attached = fileCount(attKey)
+      if (attached) {
+        if (group({ key: `g:att:${chat.id}`, depth, label: "Attachments", icon: Paperclip, count: String(attached) })) walk(attKey, depth + 1, placeOf(places, attKey) ?? sections[0])
+      }
+      if (!runs.length) { if (!attached) out.push({ type: "note", key: `empty:chat:${chat.id}`, text: "No files in this chat yet.", depth }); return }
+      if (runs.length === 1 && !attached && runsPlace) { walk(runKey(crewId, agentSlug!, runs[0].id), depth, runsPlace); return }
+      runRows(runs, depth)
+    }
+    const instanceRows = (inst: OriginInstance, depth: number) => {
+      const meta = inst.chats.length > 1 ? plural(inst.chats.length, "run") : whenLabel(inst.lastAt)
+      const open = group({ key: `g:inst:${inst.key}`, depth, label: inst.label, icon: inst.key.startsWith("chat:") ? MessageSquare : inst.key.startsWith("issue:") ? CircleDot : inst.key.startsWith("routine:") ? Workflow : CalendarClock,
+        count: meta, tag: inst.tag, pill: inst.failing ? { label: "Failing", tone: "bad" } : undefined })
+      if (!open) return
+      if (inst.chats.length === 1) { chatRows(inst.chats[0], depth + 1); return }
+      // A routine or a schedule makes one chat per run: each is a row named by when it ran.
+      const shown = inst.chats.slice(0, GROUP_CAP)
+      for (const chat of shown) if (group({ key: `g:chat:${chat.id}`, depth: depth + 1, label: whenLabel(chat.startedAt || chat.lastAt), icon: Play })) chatRows(chat, depth + 2)
+      if (inst.chats.length > shown.length) out.push({ type: "more", key: `more:${inst.key}`, depth: depth + 1, text: `Show all ${inst.chats.length} in Crews › Files` })
+    }
+
     for (const place of sections) {
       if (hits) {
         const found = sorted(hits[place.id] ?? [])
         if (place.id === "chat" && !found.length) continue
         out.push({ type: "section", place, count: found.length })
         for (const item of found) {
+          const run = runOfPath(item.path)
           const inner = parentKey(item.path).slice(place.root.length + 1)
-          out.push({ type: "row", item, depth: 0, place, hint: inner || undefined })
+          out.push({ type: "row", item, depth: 0, place: run && runsPlace ? runsPlace : place, hint: run ? runHint(run) : inner || undefined })
         }
         continue
       }
+      if (place.id === "chat") {
+        const attached = fileCount(place.root)
+        const runFiles = (currentRuns ?? []).map(r => fileCount(runKey(crewId, agentSlug!, r.id)) ?? 0).reduce((a, b) => a + b, 0)
+        out.push({ type: "section", place, count: attached === null ? null : attached + runFiles })
+        if (closed.has(place.id)) continue
+        if (group({ key: "g:attachments", depth: 0, label: "Attachments", icon: Paperclip, count: attached === null ? undefined : String(attached) })) walk(place.root, 1, place)
+        const state = props.chatId ? chatRuns[props.chatId] : undefined
+        const runCount = state?.runs ? String(state.runs.length) : undefined
+        if (group({ key: "g:chat-runs", depth: 0, label: "Runs in this chat", icon: History, count: runCount, title: "Read-only records of what each run made" })) {
+          if (!state || (!state.runs && !state.error)) out.push({ type: "note", key: "load:chat-runs", text: "Loading…", depth: 1, tone: "busy" })
+          else if (state.error) out.push({ type: "note", key: "err:chat-runs", text: `Runs couldn’t be listed: ${state.error}`, depth: 1, tone: "error" })
+          else if (!state.runs?.length) out.push({ type: "note", key: "empty:chat-runs", text: "Files the agent makes in this chat show up here.", depth: 1 })
+          else runRows(state.runs, 1)
+        }
+        continue
+      }
+      if (place.id === "home" && agentSlug && props.agentId) {
+        out.push({ type: "section", place, count: null })
+        if (closed.has(place.id)) continue
+        if (origins.status === "loading") out.push({ type: "note", key: "load:origins", text: "Loading…", depth: 0, tone: "busy" })
+        else if (origins.status === "error") out.push({ type: "note", key: "err:origins", text: `${label(place)} couldn’t be sorted by origin: ${origins.message}`, depth: 0, tone: "error" })
+        else for (const g of ORIGIN_GROUPS) {
+          const list = origins.groups[g.id]
+          if (!list.length) continue
+          if (!group({ key: `g:${g.id}`, depth: 0, label: g.label, icon: GROUP_ICON[g.id], count: String(origins.totals[g.id]), full: true })) continue
+          for (const inst of list.slice(0, GROUP_CAP)) instanceRows(inst, 1)
+          const cut = origins.truncated && (g.id === "routines" || g.id === "auto")
+          if (list.length > GROUP_CAP || origins.totals[g.id] > list.length || cut) out.push({ type: "more", key: `more:${g.id}`, depth: 1, text: cut ? "Show all in Crews › Files" : `Show all ${origins.totals[g.id]} in Crews › Files` })
+        }
+        const loose = folders[place.root]?.items
+        if (group({ key: "g:loose", depth: 0, label: "Loose files", icon: Folder, count: loose ? plural(loose.filter(visible).length, "item") : undefined, title: "Files in the agent’s home that no chat, routine or issue made" })) walk(place.root, 1, place)
+        continue
+      }
       const state = folders[place.root]
-      if (place.id === "chat" && !state?.items?.length) continue
       out.push({ type: "section", place, count: state?.items ? state.items.filter(visible).length : null })
       if (!closed.has(place.id)) walk(place.root, 0, place)
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sorted depends on visible only
-  }, [sections, folders, expanded, closed, hits, editing, visible])
+  }, [sections, folders, expanded, closed, hits, editing, visible, openGroups, origins, chatRuns, currentRuns, places, runsPlace, agentSlug, crewId, props.chatId, props.agentId])
 
   const rows = useMemo(() => entries.filter((e): e is Extract<Entry, { type: "row" }> => e.type === "row"), [entries])
   const selectedRow = rows.find(r => r.item.path === selected) ?? null
@@ -526,6 +713,26 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
           </button>
         </div>
       }
+      if (entry.type === "group") {
+        const open = openGroups.has(entry.key)
+        const Icon = entry.icon
+        return <div key={entry.key} data-group={entry.key} className="group flex items-center rounded-md hover:bg-accent">
+          <button type="button" role="treeitem" aria-level={entry.depth + 1} aria-selected={false} aria-expanded={open} onClick={() => toggleGroup(entry.key)} title={entry.title} style={indent(entry.depth)}
+            className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            {open ? <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />}
+            <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="truncate">{entry.label}</span>
+            {entry.tag && <small className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">{entry.tag}</small>}
+            {entry.pill && <small data-testid="crew-files-pill" className={cn("shrink-0 rounded px-1 text-micro", entry.pill.tone === "bad" ? "bg-destructive/10 text-destructive" : entry.pill.tone === "live" ? "bg-primary/10 text-primary" : "bg-muted text-muted-foreground")}>{entry.pill.label}</small>}
+            {entry.count && <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{entry.count}</span>}
+          </button>
+          {entry.full && props.onExpand && <button type="button" onClick={props.onExpand} aria-label={`Open ${entry.label} in the full explorer`} title="Open in Crews › Files"
+            className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 coarse:opacity-100 hover:bg-background focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"><ExternalLink className="size-3.5" aria-hidden /></button>}
+        </div>
+      }
+      if (entry.type === "more") return props.onExpand
+        ? <button key={entry.key} type="button" onClick={props.onExpand} style={indent(entry.depth + 1)} className="flex items-center gap-1 py-1 text-xs text-muted-foreground hover:text-foreground hover:underline">{entry.text}<ChevronRight className="size-3" aria-hidden /></button>
+        : <p key={entry.key} style={indent(entry.depth + 1)} className="py-1 text-xs text-muted-foreground">{entry.text.replace(/^Show all/, "More").replace(/ in Crews › Files$/, " in Crews › Files")}</p>
       if (entry.type === "note") return <p key={entry.key} role={entry.tone === "error" ? "alert" : entry.tone === "busy" ? "status" : undefined} style={indent(entry.depth + 1)}
         className={cn("flex items-center gap-1.5 py-1 pr-2 text-xs", entry.tone === "error" ? "text-destructive" : "text-muted-foreground")}>
         {entry.tone === "busy" && <Spinner className="size-3" />}{entry.text}
@@ -556,6 +763,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
           <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
           <span className="truncate">{item.name}</span>
           {newPaths.has(item.path) && <small className="rounded bg-primary/10 px-1 text-micro text-primary">New</small>}
+          {!item.is_dir && craftAppOf(item.name) && <small data-testid="crew-files-app" title={`Opens in ${craftAppOf(item.name)}`} className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">{craftAppOf(item.name)}</small>}
           {item.pending && <small data-testid="crew-files-pending" title="Saved. The crew is idle, so the agent sees this file when the crew next starts." className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">Waiting for agent</small>}
           {entry.hint && <small className="truncate text-micro text-muted-foreground">in {entry.hint}</small>}
           {!item.is_dir && <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{formatSize(item.size)}</span>}
@@ -603,7 +811,6 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     className="inline-flex items-center gap-1 self-start rounded-md border px-2 py-0.5 text-xs hover:bg-accent">
     <RotateCcw className="size-3" aria-hidden />Retry {failedFiles.files.length === 1 ? failedFiles.files[0].name : `the ${failedFiles.files.length} that failed`}</button>
 
-  const runsPlace = places.find(p => p.id === "runs")
   const footer = <div className="flex items-center gap-3 border-t pt-1.5 text-xs">
     {runsPlace && <button type="button" onClick={() => setView("runs")} className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"><Lock className="size-3" aria-hidden />Run records</button>}
     <button type="button" onClick={() => setView("trash")} className="inline-flex items-center gap-1 text-muted-foreground hover:text-foreground hover:underline"><Trash2 className="size-3" aria-hidden />Trash</button>
