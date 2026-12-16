@@ -54,6 +54,7 @@ test.describe("Harbor 4 Activity", () => {
 
     // A row opens its detail under it, one at a time; no Peek.
     const rows = list(page).locator("[data-slot=quiet-row] > button")
+    await rows.first().waitFor({ timeout: 10_000 }).catch(() => {})
     test.skip((await rows.count()) === 0, "environment prerequisite: no activity in the last 7 days")
     await rows.first().click()
     await expect(rows.first()).toHaveAttribute("aria-expanded", "true")
@@ -90,6 +91,7 @@ test.describe("Harbor 4 Activity", () => {
     await page.goto("/activity?what=work&range=30d")
     await expect(page.getByTestId("activity-summary")).toBeVisible()
     const rows = list(page).locator("[data-slot=quiet-row] > button")
+    await rows.first().waitFor({ timeout: 10_000 }).catch(() => {})
     test.skip((await rows.count()) === 0, "environment prerequisite: no runs in the last 7 days")
     await rows.first().click()
     const open = list(page).getByTestId("activity-row-detail").getByRole("button", { name: /^Open (run|work)$/ })
@@ -122,6 +124,7 @@ test.describe("Harbor 4 Audit log", () => {
     await expect(page).toHaveURL(/audit_range=30d/)
 
     const rows = page.locator("[data-slot=settings-card] [data-slot=quiet-row] > button")
+    await rows.first().waitFor({ timeout: 10_000 }).catch(() => {})
     test.skip((await rows.count()) === 0, "environment prerequisite: no audit events in the last 30 days")
     await rows.first().click()
     await expect(rows.first()).toHaveAttribute("aria-expanded", "true")
