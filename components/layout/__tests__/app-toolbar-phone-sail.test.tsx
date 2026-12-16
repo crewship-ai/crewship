@@ -19,7 +19,7 @@ vi.mock("@/hooks/use-auth", () => ({
 vi.mock("@/hooks/use-realtime", () => ({ useRealtime: () => ({ status: "connected" }) }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test" }) }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => m.mobile }))
-vi.mock("@/hooks/use-access-mode", () => ({ useAccessMode: () => "trusted" }))
+vi.mock("@/hooks/use-access-mode", () => ({ useAccessMode: () => "trusted", useRestrictedSurfaces: () => null }))
 vi.mock("@/lib/store", () => ({
   useAppStore: (selector: (s: Record<string, unknown>) => unknown) =>
     selector({ breadcrumbs: [], setPageBarSlot: () => {}, secondaryPanel: null, setSecondaryPanelOpen: () => {}, secondaryPanelOpen: false }),

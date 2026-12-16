@@ -48,8 +48,14 @@ beforeEach(() => {
     return Response.json({ conversations: [room], next_offset: null })
   })
 })
+// Harbor 4: the places are on the panel's root level ("‹ Chat"); a deeper
+// level goes up first.
 const chooseSpace = (name: "Agents" | "People" | "Channels") => {
-  fireEvent.click(screen.getByRole("tab", { name }))
+  const agentBack = screen.queryByRole("button", { name: "Back to Agents" })
+  if (agentBack) fireEvent.click(agentBack)
+  const chatBack = screen.queryByRole("button", { name: "Back to Chat" })
+  if (chatBack) fireEvent.click(chatBack)
+  fireEvent.click(screen.getByRole("tab", { name: new RegExp(`^${name}`) }))
 }
 const openAva = () => fireEvent.click(screen.getByRole("button", { name: /^Ava(?:,|$)/ }))
 const avaHistory = () => screen.getByRole("button", { name: /^Ava history/ })
@@ -250,7 +256,7 @@ describe("unified Chat v5", () => {
     params = new URLSearchParams(window.location.search)
     render(wrap(<UnifiedChatProvider><ChatClient /></UnifiedChatProvider>))
     await screen.findByTestId("agent-panel")
-    chooseSpace("Agents")
+    // Harbor 4: the list opens on the Agents level, so the row is already there.
     expect(avaHistory()).toHaveAttribute("aria-current", "page")
   })
 
