@@ -8,6 +8,23 @@ import { SecondaryPanelContext } from "@/components/layout/secondary-panel"
 import { cn } from "@/lib/utils"
 
 /**
+ * Whether the keyboard's last stop was inside a secondary panel. A level change
+ * unmounts the focused control (‹ Back, the row that opened the level) and focus
+ * falls to <body>; this remembers that it had been in the panel, so the new
+ * level can take it.
+ */
+let focusWasInPanel = false
+let focusListening = false
+function watchPanelFocus() {
+  if (focusListening || typeof document === "undefined") return
+  focusListening = true
+  document.addEventListener("focusin", (e) => {
+    const t = e.target as HTMLElement | null
+    focusWasInPanel = !!t?.closest?.("[data-slot=secondary-panel],[data-slot=secondary-panel-sheet]")
+  })
+}
+
+/**
  * The header of one level of a section's secondary panel (Harbor 4, rule 3):
  * the panel is a stack, each level one screen. "‹" goes up one level and the
  * level's own title sits beside it, in the same row, so the way back and the
@@ -47,6 +64,17 @@ export function PanelLevelHeader({
   className?: string
 }) {
   const back = parent != null && onBack != null
+  // A new level (entered from a row, or left with ‹) takes the keyboard focus on its heading
+  // when focus was in the panel and the control that held it is gone.
+  const heading = React.useRef<HTMLHeadingElement>(null)
+  const levelKey = `${parent ?? ""}\u0000${typeof title === "string" ? title : ""}`
+  React.useEffect(() => {
+    watchPanelFocus()
+  }, [])
+  React.useLayoutEffect(() => {
+    const active = document.activeElement
+    if (focusWasInPanel && (!active || active === document.body)) heading.current?.focus({ preventScroll: true })
+  }, [levelKey])
   return (
     <div
       data-slot="panel-level"
@@ -67,7 +95,7 @@ export function PanelLevelHeader({
         </button>
       )}
       {leading ?? (Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : null)}
-      <h2 className="min-w-0 flex-1 truncate text-body font-semibold text-foreground">{title}</h2>
+      <h2 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate text-body font-semibold text-foreground focus:outline-none">{title}</h2>
       {count != null && count !== "" && (
         <span className="shrink-0 text-label tabular-nums text-muted-foreground" data-slot="panel-level-count">{count}</span>
       )}
