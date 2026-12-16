@@ -16,7 +16,6 @@ import {
   Activity,
   AlertCircle,
   CheckCircle2,
-  ChevronLeft,
   CircleSlash,
   ClipboardList,
   Clock,
@@ -31,8 +30,8 @@ import {
   SidebarActiveChips,
   SidebarRow,
   SidebarSection,
-  SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
+import { PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
 import type { LedgerAgent } from "@/hooks/use-work-items"
 import {
   LEDGER_TONE_LABEL,
@@ -131,29 +130,33 @@ function FamilyRows({
   )
 }
 
+/** The ledger's full name, as Activity's root lists it and the top bar's path ends. */
+const LEDGER_TITLE: Record<LedgerSection, string> = { work: "Work queue", deliveries: "Webhook deliveries" }
+
 const LEDGERS = [
   ["work", "Work queue", ClipboardList],
   ["deliveries", "Deliveries", Webhook],
 ] as const
 
 /**
- * The rail's frame: Back to all activity is the panel toolbar (inside
- * SecondaryPanel the kit toolbar is the panel's and carries its collapse
- * button), and the rows scroll beneath it.
+ * The rail's frame: a level below Activity's root (round 83, one header shape
+ * everywhere): "‹ [icon] Work queue" in the panel's first row, which also
+ * holds the panel's collapse button, and the rows scroll beneath it. The
+ * total is said once, in the ledger's own line under the switch.
  */
-function RailFrame({ onLeave, children }: { onLeave: () => void; children: React.ReactNode }) {
+function RailFrame({
+  section,
+  onLeave,
+  children,
+}: {
+  section: LedgerSection
+  onLeave: () => void
+  children: React.ReactNode
+}) {
+  const [, , Icon] = LEDGERS.find(([key]) => key === section)!
   return (
     <div className="flex min-h-0 flex-1 flex-col">
-      <SidebarToolbar>
-        <button
-          type="button"
-          onClick={onLeave}
-          className="inline-flex items-center gap-1 rounded-md px-1.5 py-1 text-xs text-muted-foreground transition-colors hover:bg-muted hover:text-foreground"
-        >
-          <ChevronLeft className="h-3.5 w-3.5" />
-          All activity
-        </button>
-      </SidebarToolbar>
+      <PanelLevelHeaderWithToggle parent="Activity" onBack={onLeave} icon={Icon} title={LEDGER_TITLE[section]} />
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">{children}</div>
     </div>
   )
@@ -243,7 +246,7 @@ export function WorkRail(p: WorkRailProps) {
     ...LEDGER_TONES.map((t) => ({ key: t, label: LEDGER_TONE_LABEL[t], count: p.counts[t], tone: LEDGER_TONE_TEXT[t], icon: TONE_ICON[t] })),
   ]
   return (
-    <RailFrame onLeave={p.onLeave}>
+    <RailFrame section="work" onLeave={p.onLeave}>
       <Header
         section="work"
         onSection={p.onSection}
@@ -289,7 +292,7 @@ export function DeliveriesRail(p: DeliveriesRailProps) {
     { key: "ignored", label: "Ignored", count: p.counts.ignored, tone: "text-muted-foreground", icon: CircleSlash },
   ]
   return (
-    <RailFrame onLeave={p.onLeave}>
+    <RailFrame section="deliveries" onLeave={p.onLeave}>
       <Header
         section="deliveries"
         onSection={p.onSection}

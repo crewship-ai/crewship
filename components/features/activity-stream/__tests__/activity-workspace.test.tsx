@@ -84,7 +84,7 @@ it("keeps the overview default and loads the ledger only when requested", () => 
   fireEvent.click(screen.getByRole("button", { name: "Rail: Work queue" }))
   expect(mocks.push).toHaveBeenCalledWith("/activity?section=work", { scroll: false })
   view.rerender(<ActivityWorkspace workspaceId="ws-a" />)
-  expect(screen.getByRole("heading", { name: "Work queue" })).toBeInTheDocument()
+  expect(screen.getByRole("heading", { level: 1, name: "Work queue" })).toBeInTheDocument()
   expect(screen.queryByText("Execution overview")).toBeNull()
   expect(mocks.work).toHaveBeenCalledWith("ws-a", expect.stringMatching(/^\d{4}-\d\d-\d\dT\d\d:00:00\.000Z$/))
 })
@@ -96,7 +96,9 @@ it("switches the rail to the ledger's rows and leaves to all activity with legac
   expect(within(ledgers).getByRole("button", { name: "Work queue" })).toHaveAttribute("aria-current", "page")
   expect(screen.getByRole("region", { name: "Status" })).toHaveTextContent("Needs you")
   expect(screen.getByRole("region", { name: "Status" })).not.toHaveTextContent("Expired")
-  fireEvent.click(screen.getByRole("button", { name: "All activity" }))
+  // Round 83: the ledger is a level below Activity's root, one header shape everywhere.
+  expect(screen.getByRole("heading", { level: 2, name: "Work queue" })).toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button", { name: "Back to Activity" }))
   expect(mocks.push).toHaveBeenCalledWith("/activity?run=run-7", { scroll: false })
 })
 
@@ -172,7 +174,7 @@ it("keeps an agent picked on the Work queue removable on Deliveries, where it ha
   expect(screen.getByRole("heading", { name: /Webhook deliveries · Casey/ })).toBeInTheDocument()
   expect(screen.getByLabelText(/^Casey, none here/)).toBeInTheDocument()
   fireEvent.click(screen.getByRole("button", { name: /^Remove filter/ }))
-  expect(screen.getByRole("heading", { name: "Webhook deliveries" })).toBeInTheDocument()
+  expect(screen.getByRole("heading", { level: 1, name: "Webhook deliveries" })).toBeInTheDocument()
 })
 
 it("says the ledger did not load, and loads it again on request", () => {
@@ -193,24 +195,25 @@ it("opens on a phone with the rail in the closed panel sheet, which a pick close
     capped: false, loading: false, error: null, refetch: vi.fn(),
   })
   render(<ActivityWorkspace workspaceId="ws-a" />)
-  expect(screen.getByRole("heading", { name: "Work queue" })).toBeInTheDocument()
-  expect(screen.queryByRole("button", { name: "All activity" })).toBeNull()
+  expect(screen.getByRole("heading", { level: 1, name: "Work queue" })).toBeInTheDocument()
+  expect(screen.queryByRole("button", { name: "Back to Activity" })).toBeNull()
   expect(document.querySelector("[data-slot=secondary-panel]")).toBeNull()
   act(() => useAppStore.getState().setSecondaryPanelOpen(true))
   const sheet = screen.getByRole("dialog", { name: "Activity views" })
-  expect(within(sheet).getByRole("button", { name: "All activity" })).toBeInTheDocument()
+  expect(within(sheet).getByRole("button", { name: "Back to Activity" })).toBeInTheDocument()
   fireEvent.click(within(sheet).getByLabelText(/^Casey,/))
   expect(useAppStore.getState().secondaryPanelOpen).toBe(false)
 })
 
 // Harbor 2 M3 (#3350): the ledger rail is Activity's SecondaryPanel.
-it("puts the ledger rail in the activity SecondaryPanel with Back in its toolbar and one collapse", () => {
+it("puts the ledger rail in the activity SecondaryPanel with ‹ Activity in its level header and one collapse", () => {
   window.history.replaceState(null, "", "/activity?section=work")
   render(<ActivityWorkspace workspaceId="ws-a" />)
   const panel = document.querySelector("[data-slot=secondary-panel]") as HTMLElement
   expect(panel).toHaveAttribute("data-panel-id", "activity")
-  const toolbar = panel.querySelector(".secondary-panel-toolbar") as HTMLElement
-  expect(within(toolbar).getByRole("button", { name: "All activity" })).toBeInTheDocument()
+  const header = panel.querySelector("[data-slot=panel-level]") as HTMLElement
+  expect(within(header).getByRole("button", { name: "Back to Activity" })).toBeInTheDocument()
+  expect(within(header).getByRole("button", { name: "Hide Activity views" })).toBeInTheDocument()
   expect(screen.getAllByRole("button", { name: "Hide Activity views" })).toHaveLength(1)
   fireEvent.click(screen.getByRole("button", { name: "Hide Activity views" }))
   expect(panel).toHaveAttribute("data-collapsed", "true")
