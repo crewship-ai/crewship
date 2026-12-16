@@ -653,7 +653,11 @@ export default function CredentialsPage() {
   }
   const listLabel = listCrumbs[listCrumbs.length - 1].label
   const path: BreadcrumbItem[] = [
-    ...listCrumbs.map((c, i) => (i === listCrumbs.length - 1 && !detail ? { label: c.label } : { label: c.label, onClick: c.open })),
+    // With a credential open, the last list crumb is the way back to that exact list (every filter,
+    // search and grouping kept), the same as the panel's ‹.
+    ...listCrumbs.map((c, i) =>
+      i === listCrumbs.length - 1 ? (detail ? { label: c.label, onClick: closeSecret } : { label: c.label }) : { label: c.label, onClick: c.open },
+    ),
     ...(detail ? [{ label: detail.name }] : []),
   ]
   const subBar = (
@@ -864,6 +868,7 @@ export default function CredentialsPage() {
             selectable={canSelect}
             selectedIds={selectedIds}
             onToggle={(id) => setSelectedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n })}
+            onSelectMany={(ids, checked) => setSelectedIds((prev) => { const n = new Set(prev); for (const id of ids) { if (checked) n.add(id); else n.delete(id) } return n })}
             onOpen={openSecret}
             onReplace={(c, mode) => setRotateCredential({ cred: c as Credential, mode })}
             onChanged={handleRefresh}

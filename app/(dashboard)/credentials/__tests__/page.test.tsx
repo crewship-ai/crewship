@@ -694,7 +694,7 @@ describe("the header (Harbor 4)", () => {
   })
 
   it("an open secret ends the path, and its list crumb closes it", async () => {
-    nav.reset("id=cred_1")
+    nav.reset("id=cred_1&q=STRIPE&group=type")
     routeApi({ credentials: [makeCredential()] })
     const done = withSlot()
     renderPage()
@@ -703,6 +703,9 @@ describe("the header (Harbor 4)", () => {
     expect(path.textContent).toBe("VaultSecretsSTRIPE_API_KEY")
     fireEvent.click(within(path).getByRole("button", { name: "Secrets" }))
     expect(query().get("id")).toBeNull()
+    // The way back keeps the list as it was: search and grouping stay.
+    expect(query().get("q")).toBe("STRIPE")
+    expect(query().get("group")).toBe("type")
     done()
   })
 

@@ -77,6 +77,7 @@ export function SecretsQuietList({
   selectable,
   selectedIds,
   onToggle,
+  onSelectMany,
   onOpen,
   onReplace,
   onChanged,
@@ -91,6 +92,8 @@ export function SecretsQuietList({
   selectable: boolean
   selectedIds: ReadonlySet<string>
   onToggle: (id: string) => void
+  /** Adds (`checked`) or removes several rows at once: Select all shown, and Shift+click for a range. */
+  onSelectMany?: (ids: string[], checked: boolean) => void
   onOpen: (id: string) => void
   /** Opens the Replace value dialog: "rotate" keeps a grace period, "patch" replaces at once. */
   onReplace: (row: QuietSecret, mode: "rotate" | "patch") => void
@@ -123,6 +126,24 @@ export function SecretsQuietList({
     return [...by.entries()].sort((a, b) => b[1].length - a[1].length || a[0].localeCompare(b[0]))
   }, [rows, group])
 
+  // A group shows five rows until "Show all"; which groups are opened is kept here so
+  // "Select all shown" and a Shift+click range mean the rows on screen.
+  const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(new Set())
+  const shownRows = React.useMemo(
+    () => (groups ? groups.flatMap(([label, items]) => (expanded.has(label) ? items : items.slice(0, 5))) : rows.slice(0, limit)),
+    [groups, expanded, rows, limit],
+  )
+  const anchor = React.useRef<string | null>(null)
+  const toggleRow = (id: string, range: boolean) => {
+    const order = shownRows.map((r) => r.id)
+    if (range && onSelectMany && anchor.current && anchor.current !== id && order.includes(anchor.current) && order.includes(id)) {
+      const [a, b] = [order.indexOf(anchor.current), order.indexOf(id)].sort((x, y) => x - y)
+      onSelectMany(order.slice(a, b + 1), true)
+    } else onToggle(id)
+    anchor.current = id
+  }
+  const allShownSelected = shownRows.length > 0 && shownRows.every((r) => selectedIds.has(r.id))
+
   const anySelected = selectedIds.size > 0
   const row = (c: QuietSecret) => (
     <QuietRow
@@ -135,7 +156,7 @@ export function SecretsQuietList({
       time={c.last_used_at ? formatRelativeTime(c.last_used_at) : "never"}
       open={quiet.isOpen(c.id)}
       onToggle={() => quiet.toggle(c.id)}
-      select={selectable ? { checked: selectedIds.has(c.id), shown: anySelected, label: `Select ${c.name}`, onToggle: () => onToggle(c.id) } : undefined}
+      select={selectable ? { checked: selectedIds.has(c.id), shown: anySelected, label: `Select ${c.name}`, onToggle: (range) => toggleRow(c.id, range) } : undefined}
     >
       <SecretRowDetail
         c={c}
@@ -152,6 +173,18 @@ export function SecretsQuietList({
   return (
     <div className="flex flex-col gap-3" data-slot="secrets-list">
       <div className="flex flex-wrap items-center gap-2">
+        {selectable && onSelectMany && shownRows.length > 0 && (
+          <label className="kit-tap inline-flex items-center gap-1.5 text-label text-muted-foreground">
+            <input
+              type="checkbox"
+              className="size-3.5 accent-primary"
+              checked={allShownSelected}
+              onChange={() => onSelectMany(shownRows.map((r) => r.id), !allShownSelected)}
+              aria-label={allShownSelected ? "Clear the selection of the secrets shown" : `Select all ${shownRows.length} shown`}
+            />
+            <span aria-hidden>All shown</span>
+          </label>
+        )}
         <span className="text-label text-muted-foreground" aria-live="polite">
           {rows.length} secret{rows.length === 1 ? "" : "s"}
         </span>
@@ -177,7 +210,16 @@ export function SecretsQuietList({
       </div>
 
       {groups ? (
-        groups.map(([label, items]) => <Group key={label} label={label} items={items} row={row} />)
+        groups.map(([label, items]) => (
+          <Group
+            key={label}
+            label={label}
+            items={items}
+            row={row}
+            all={expanded.has(label)}
+            onShowAll={() => setExpanded((cur) => new Set(cur).add(label))}
+          />
+        ))
       ) : (
         <>
           <QuietList label="Secrets">{rows.slice(0, limit).map(row)}</QuietList>
@@ -198,8 +240,19 @@ export function SecretsQuietList({
   )
 }
 
-function Group({ label, items, row }: { label: string; items: QuietSecret[]; row: (c: QuietSecret) => React.ReactNode }) {
-  const [all, setAll] = React.useState(false)
+function Group({
+  label,
+  items,
+  row,
+  all,
+  onShowAll,
+}: {
+  label: string
+  items: QuietSecret[]
+  row: (c: QuietSecret) => React.ReactNode
+  all: boolean
+  onShowAll: () => void
+}) {
   const shown = all ? items : items.slice(0, 5)
   return (
     <section aria-label={`${label} · ${items.length}`} className="flex flex-col gap-1.5">
@@ -207,7 +260,7 @@ function Group({ label, items, row }: { label: string; items: QuietSecret[]; row
         <span className="type-group-head text-muted-foreground-soft">{label}</span>
         <span className="type-group-head tabular-nums text-muted-foreground-soft">{items.length}</span>
         {items.length > 5 && !all && (
-          <button type="button" onClick={() => setAll(true)} className="kit-tap ml-auto rounded px-1 text-label font-medium text-primary-hover hover:underline">
+          <button type="button" onClick={onShowAll} className="kit-tap ml-auto rounded px-1 text-label font-medium text-primary-hover hover:underline">
             Show all {items.length} ›
           </button>
         )}

@@ -156,6 +156,19 @@ describe("secrets quiet list", () => {
     expect(screen.getAllByRole("listitem")).toHaveLength(63)
   })
 
+  it("Select all shown picks the rows on screen; Shift+click picks a range", () => {
+    h.apiFetch.mockResolvedValue(access({}))
+    const rows = Array.from({ length: 63 }, (_, i) => secret({ id: `k${i}`, name: `KEY_${i}` }))
+    const onSelectMany = vi.fn()
+    const props = renderList(rows, { selectable: true, onSelectMany })
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select all 50 shown" }))
+    expect(onSelectMany).toHaveBeenCalledWith(rows.slice(0, 50).map((r) => r.id), true)
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select KEY_2" }))
+    expect(props.onToggle).toHaveBeenCalledWith("k2")
+    fireEvent.click(screen.getByRole("checkbox", { name: "Select KEY_5" }), { shiftKey: true })
+    expect(onSelectMany).toHaveBeenLastCalledWith(["k2", "k3", "k4", "k5"], true)
+  })
+
   it("grouped by type: a quiet heading with a count and Show all", () => {
     h.apiFetch.mockResolvedValue(access({}))
     const rows = Array.from({ length: 7 }, (_, i) => secret({ id: `k${i}`, name: `KEY_${i}` }))
