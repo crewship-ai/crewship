@@ -8,6 +8,7 @@ import { apiFetch } from "@/lib/api-fetch"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { FilePreview } from "@/components/features/chat/files/file-preview"
 import { XlsxPreview } from "@/components/features/chat/artifact/xlsx-preview"
+import { XLSX_LIMITS } from "@/components/features/chat/artifact/xlsx-limits"
 import { TablePreview } from "@/components/features/chat/artifact/table-preview"
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
 import { readDocxBlocks, type DocxBlock } from "@/lib/crew-files/docx-text"
@@ -68,7 +69,8 @@ export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOp
   const [loaded, setLoaded] = useState<{ href: string; bytes?: Uint8Array<ArrayBuffer>; error?: string } | null>(null)
   const [busy, setBusy] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
-  const tooLarge = att.size > ATTACHMENT_PREVIEW_LIMIT
+  // A workbook is read only up to its window, so it may be larger than other files.
+  const tooLarge = att.size > (kind === "workbook" ? XLSX_LIMITS.compressedBytes : ATTACHMENT_PREVIEW_LIMIT)
   useEffect(() => {
     if (kind === "none" || tooLarge) return
     const controller = new AbortController()

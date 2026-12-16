@@ -55,15 +55,42 @@ describe("XLSX worker preview", () => {
     await act(async () => workers[1].deliver())
     expect(screen.getByRole("button", { name: "Ask about selection (0)" })).toBeDisabled()
   })
-  it("timeout is terminal and unmount terminates the worker", async () => {
+  it("on timeout shows the sheets read so far, and the file with Download when none arrived", async () => {
     vi.useFakeTimers()
     const view = render(<XlsxPreview path="a.xlsx" bytes={new Uint8Array([1])} />)
-    act(() => vi.advanceTimersByTime(15_001))
-    expect(screen.getByRole("alert")).toHaveTextContent("timed out")
+    // The first sheet arrives and shows at once; the second never does.
+    await act(async () => { await workers[0].onmessage?.({ data: { progress: { index: 0, names: ["Revenue", "Costs"], sheet: workbook.sheets[0] } } } as MessageEvent) })
+    expect(screen.getByText("Alpha")).toBeInTheDocument()
+    await act(async () => { vi.advanceTimersByTime(15_001) })
+    expect(screen.getByText("Alpha")).toBeInTheDocument()
+    expect(workers[0].terminate).toHaveBeenCalled()
+    fireEvent.change(screen.getByLabelText("Worksheet"), { target: { value: "1" } })
+    expect(screen.getByTestId("xlsx-sheet-not-shown")).toHaveTextContent("Not read in time")
+    // A late final answer from the terminated worker changes nothing.
     await act(async () => workers[0].deliver())
-    expect(screen.queryByText("Alpha")).not.toBeInTheDocument()
-    expect(screen.getByRole("alert")).toHaveTextContent("timed out")
-    view.unmount(); expect(workers[0].terminate).toHaveBeenCalled()
+    expect(screen.getByTestId("xlsx-sheet-not-shown")).toBeInTheDocument()
+    view.unmount()
+    render(<XlsxPreview path="slow.xlsx" bytes={new Uint8Array([1, 2])} />)
+    act(() => vi.advanceTimersByTime(15_001))
+    expect(screen.getByRole("alert")).toHaveTextContent("took too long")
+    expect(screen.getByText("slow.xlsx")).toBeInTheDocument()
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument()
+  })
+  it("marks a sheet that couldn't be shown and opens on the first one that can", async () => {
+    render(<XlsxPreview path="a.xlsx" bytes={new Uint8Array([1])} />)
+    await act(async () => workers[0].deliver({ formulas: 0, missingFormulaResults: 0, sheets: [
+      { name: "Broken", table: { rows: [], columns: 0 }, error: "Couldn’t be shown — download to see it." },
+      { name: "Good", table: { rows: [["ok"]], columns: 1 } },
+    ] }))
+    expect(screen.getByText("ok")).toBeInTheDocument()
+    expect(screen.getByRole("option", { name: "Broken (not shown)" })).toBeInTheDocument()
+    fireEvent.change(screen.getByLabelText("Worksheet"), { target: { value: "0" } })
+    expect(screen.getByTestId("xlsx-sheet-not-shown")).toHaveTextContent("Couldn’t be shown — download to see it.")
+    expect(screen.getByRole("button", { name: "Download" })).toBeInTheDocument()
+  })
+  it("says a sheet was read only in part", () => {
+    expect(workbookWindowNote({ rows: [["a"], ["b"]], columns: 1 }, { rows: 2, columns: 1 }, true)).toBe("Showing rows 1–2 of 2+ · columns A–A of 1. Download for the full workbook.")
+    expect(workbookWindowNote({ rows: [["a"]], columns: 1 }, { rows: 1, columns: 1 })).toBeNull()
   })
   it("offers fallback on parse error and disables selection context without SHA", async () => {
     const view = render(<XlsxPreview path="a.xlsx" bytes={new Uint8Array([1])} />)
