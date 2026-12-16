@@ -3,7 +3,7 @@
 // detail under the row with the one action that fixes the problem.
 
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
 
 import { RoutineDraftsQuietList, RoutineRunsQuietList, RoutinesQuietList, routineNeed } from "../routines-quiet-list"
 import type { Pipeline } from "@/hooks/use-pipelines"
@@ -144,6 +144,28 @@ describe("<RoutinesQuietList>", () => {
     expect(triage).toHaveAttribute("aria-expanded", "false")
     fireEvent.click(within(screen.getByTestId("routine-row-detail")).getByRole("button", { name: "Approve" }))
     expect(props.onApprove).toHaveBeenCalledWith("run-wee-0001")
+  })
+
+  it("Approve is absent without the permission and disabled while the decision is in flight", async () => {
+    renderList({ onApprove: undefined })
+    fireEvent.click(screen.getByRole("button", { name: /Weekly report/ }))
+    const detail = within(screen.getByTestId("routine-row-detail"))
+    expect(detail.queryByRole("button", { name: "Approve" })).toBeNull()
+    expect(detail.getByRole("button", { name: "Open run" })).toBeInTheDocument()
+    cleanup()
+
+    let resolve: (ok: boolean) => void = () => {}
+    const onApprove = vi.fn(() => new Promise<boolean>((r) => (resolve = r)))
+    renderList({ onApprove })
+    fireEvent.click(screen.getByRole("button", { name: /Weekly report/ }))
+    const open = within(screen.getByTestId("routine-row-detail"))
+    fireEvent.click(open.getByRole("button", { name: "Approve" }))
+    const busy = open.getByRole("button", { name: "Approving…" })
+    expect(busy).toBeDisabled()
+    fireEvent.click(busy)
+    expect(onApprove).toHaveBeenCalledTimes(1)
+    await act(async () => resolve(false))
+    expect(open.getByRole("button", { name: "Approve" })).toBeEnabled()
   })
 
   it("a proposal's action is Review and approve; a quiet routine offers Run now", () => {

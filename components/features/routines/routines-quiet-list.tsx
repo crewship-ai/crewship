@@ -437,6 +437,7 @@ function RoutineRowDetail({
   onApprove,
   folders,
 }: RoutinesQuietListProps & { routine: Pipeline; need: RoutineNeed | null; runs: PipelineRun[]; running: boolean }) {
+  const [approving, setApproving] = React.useState(false)
   const last = runs[0]
   const credential = need?.kind === "failed" && !!last?.error_message && CREDENTIAL.test(last.error_message)
   const triggers = index.triggers.get(routine.slug) ?? []
@@ -459,8 +460,21 @@ function RoutineRowDetail({
     need?.kind === "waiting" && need.runId ? (
       <>
         {onApprove && (
-          <Button size="sm" onClick={() => void onApprove(need.runId!)}>
-            Approve
+          <Button
+            size="sm"
+            disabled={approving}
+            aria-busy={approving || undefined}
+            onClick={async () => {
+              if (approving) return
+              setApproving(true)
+              try {
+                await onApprove(need.runId!)
+              } finally {
+                setApproving(false)
+              }
+            }}
+          >
+            {approving ? "Approving…" : "Approve"}
           </Button>
         )}
         <Button size="sm" variant="outline" onClick={() => onOpenRun(routine.slug, need.runId!)}>

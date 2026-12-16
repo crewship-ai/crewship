@@ -10,7 +10,7 @@ import { useAppStore } from "@/lib/store"
 import { apiFetch } from "@/lib/api-fetch"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { canKillRoutine, roleAtLeast } from "@/lib/routine-governance"
+import { canApproveRoutine, canKillRoutine, roleAtLeast } from "@/lib/routine-governance"
 import { bulkRunNow, bulkSummary, bulkTurnOff } from "@/lib/routine-bulk"
 import { toast } from "@/lib/toast"
 import { useRoutinePurposes } from "@/hooks/use-routine-purposes"
@@ -551,12 +551,16 @@ export function RoutinesLayout({ workspaceId }: RoutinesLayoutProps) {
                         onRunNow={roleAtLeast(role, "MEMBER") ? (slug) => void runNow(slug) : undefined}
                         bulk={roleAtLeast(role, "MEMBER") ? bulk : undefined}
                         folders={{ list: routineFolders.folders, onMove: canCreate ? routineFolders.move : undefined }}
-                        onApprove={async (runId) => {
-                          const ok = await decide(runId, true)
-                          if (ok) toast.success("Approved · the run continues")
-                          else toast.error("The decision was not accepted", { description: "It may have been answered already. Open the run to see." })
-                          return ok
-                        }}
+                        onApprove={
+                          canApproveRoutine(role)
+                            ? async (runId) => {
+                                const ok = await decide(runId, true)
+                                if (ok) toast.success("Approved · the run continues")
+                                else toast.error("The decision was not accepted", { description: "It may have been answered already. Open the run to see." })
+                                return ok
+                              }
+                            : undefined
+                        }
                       />
                     )}
                   </section>
