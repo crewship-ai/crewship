@@ -697,14 +697,13 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   </div>
 
   const indent = (depth: number) => ({ paddingLeft: `${4 + depth * 14}px` })
-  const tree = <div role="tree" aria-label="Files" onKeyDown={onTreeKey} data-testid="crew-files-list" className="space-y-px pb-2">
-    {entries.map(entry => {
+  const renderEntry = (entry: (typeof entries)[number]) => {
       if (entry.type === "section") {
         const { place } = entry
         const isClosed = closed.has(place.id) && !hits
         return <div key={`s:${place.id}`} data-section={place.id}
           onDragOver={e => onDragOver(e, place.root)} onDrop={e => onDrop(e, place.root)}
-          className={cn("sticky top-0 z-[1] mt-2 flex items-start gap-1 bg-background pb-1 pt-1 first:mt-0", dropOn === place.root && "rounded-md ring-1 ring-primary/50")}>
+          className={cn("sticky top-0 z-[1] flex items-start gap-1 rounded-md bg-card", dropOn === place.root && "rounded-md ring-1 ring-primary/50")}>
           <button type="button" aria-expanded={!isClosed} onClick={() => setClosed(set => { const next = new Set(set); if (next.has(place.id)) next.delete(place.id); else next.add(place.id); return next })}
             className="flex min-w-0 flex-1 items-start gap-1.5 rounded-md px-1 py-0.5 text-left outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring">
             {isClosed ? <ChevronRight className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronDown className="mt-0.5 size-3.5 shrink-0 text-muted-foreground" aria-hidden />}
@@ -777,6 +776,24 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
         <button type="button" aria-label={`More actions for ${item.name}`} aria-haspopup="menu"
           onClick={e => { e.stopPropagation(); const r = e.currentTarget.getBoundingClientRect(); setMore(null); setMenu({ item, x: r.left, y: r.bottom, opener: e.currentTarget }) }}
           className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 coarse:opacity-100 hover:bg-background focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"><MoreHorizontal className="size-3.5" aria-hidden /></button>
+      </div>
+  }
+  // Each place is one closed card: its header, and everything under it indented on a guide line, so the
+  // groups read as the place's children, never as more places beside it.
+  const chunks: (typeof entries)[] = []
+  for (const entry of entries) {
+    if (entry.type === "section" || chunks.length === 0) chunks.push([entry])
+    else chunks[chunks.length - 1].push(entry)
+  }
+  const tree = <div role="tree" aria-label="Files" onKeyDown={onTreeKey} data-testid="crew-files-list" className="space-y-2 pb-2">
+    {chunks.map((chunk, i) => {
+      const [head, ...rest] = chunk
+      const isSection = head.type === "section"
+      return <div key={isSection ? `card:${head.place.id}` : `card:${i}`} data-testid="crew-files-card" className="rounded-lg border bg-card p-1">
+        {isSection ? renderEntry(head) : null}
+        {(isSection ? rest : chunk).length > 0 && <div data-slot="crew-files-children" className={cn("space-y-px", isSection && "ml-[13px] mt-0.5 border-l border-border pl-1")}>
+          {(isSection ? rest : chunk).map(renderEntry)}
+        </div>}
       </div>
     })}
     {hits && rows.length === 0 && <p className="px-2 py-3 text-sm text-muted-foreground">Nothing matches “{query.trim()}”.</p>}
