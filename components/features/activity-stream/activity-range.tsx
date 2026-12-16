@@ -8,11 +8,13 @@ import { Button } from "@/components/ui/button"
 import { Calendar } from "@/components/ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
-  RANGE_PRESETS,
   rangeBounds,
   rangeDates,
   rangeLabel,
+  rangePresets,
+  rangeSteps,
   stepRange,
+  type ExtraRangeKey,
   type RangeKey,
   type TimeRange,
 } from "@/lib/activity-feed"
@@ -29,6 +31,7 @@ export function ActivityRange({
   onChange,
   now,
   compact = false,
+  extra,
 }: {
   value: TimeRange
   onChange: (r: TimeRange) => void
@@ -36,23 +39,26 @@ export function ActivityRange({
   now: number
   /** Phone: one chip, no arrows. */
   compact?: boolean
+  /** Presets beyond Activity's that this page offers (Technical log, Audit log). */
+  extra?: readonly ExtraRangeKey[]
 }) {
   const [open, setOpen] = React.useState(false)
   const label = rangeLabel(value)
   const dates = rangeDates(value, now)
-  const shorter = stepRange(value.key, -1)
-  const longer = stepRange(value.key, 1)
+  const steps = rangeSteps(extra)
+  const shorter = stepRange(value.key, -1, steps)
+  const longer = stepRange(value.key, 1, steps)
 
   const trigger = compact ? (
     <button
       type="button"
-      className="kit-tap inline-flex h-[var(--control-sm)] items-center gap-1.5 rounded-full border border-border bg-card px-3 text-label"
+      className="kit-tap inline-flex h-[var(--control-sm)] min-w-0 max-w-full items-center gap-1.5 rounded-full border border-border bg-card px-3 text-label"
       aria-haspopup="dialog"
     >
       <CalendarDays className="size-3.5 text-muted-foreground" aria-hidden />
-      <b className="font-semibold">{label}</b>
-      {/* A phone's top bar has no room for the dates; the label says enough. */}
-      <span className="text-muted-foreground max-[480px]:hidden">{dates}</span>
+      <b className="shrink-0 whitespace-nowrap font-semibold">{label}</b>
+      {/* A narrow phone's top bar may not fit the dates: they shrink away, the label stays. */}
+      <span className="min-w-0 truncate text-muted-foreground">{dates}</span>
       <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
     </button>
   ) : (
@@ -79,6 +85,7 @@ export function ActivityRange({
         <RangePicker
           value={value}
           now={now}
+          extra={extra}
           onApply={(r) => {
             onChange(r)
             setOpen(false)
@@ -136,14 +143,18 @@ export function RangePicker({
   now,
   onApply,
   onCancel,
+  extra,
 }: {
   value: TimeRange
   now: number
   onApply: (r: TimeRange) => void
   onCancel: () => void
+  extra?: readonly ExtraRangeKey[]
 }) {
+  const presets = rangePresets(extra)
   const initial = rangeBounds(value, now)
-  const [from, setFrom] = React.useState<number>(initial.since)
+  // All time has no start; the calendar opens on the last 30 days instead of 1970.
+  const [from, setFrom] = React.useState<number>(initial.since || now - 30 * 86_400_000)
   const [to, setTo] = React.useState<number>(initial.until ?? now)
   const zone = React.useMemo(() => {
     try {
@@ -162,7 +173,7 @@ export function RangePicker({
     const stamp = Date.now()
     const text = (stamp - typed.current.at < 900 ? typed.current.text : "") + e.key.toLowerCase()
     typed.current = { text, at: stamp }
-    const hit = RANGE_PRESETS.find((p) => p.kbd.toLowerCase() === text)
+    const hit = presets.find((p) => p.kbd.toLowerCase() === text)
     if (hit) {
       e.preventDefault()
       typed.current = { text: "", at: 0 }
@@ -180,7 +191,7 @@ export function RangePicker({
           aria-label="Presets"
           className="flex flex-wrap gap-1.5 border-b border-border p-2 sm:grid sm:content-start sm:gap-px sm:border-r sm:border-b-0 sm:p-1.5"
         >
-          {RANGE_PRESETS.map((p) => {
+          {presets.map((p) => {
             const on = value.key === p.key
             return (
               <button

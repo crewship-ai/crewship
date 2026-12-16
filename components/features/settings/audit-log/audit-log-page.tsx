@@ -65,18 +65,20 @@ const utcDayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10)
  * what the audit API filters by.
  */
 export function auditToTimeRange(f: { range: string; from: string; to: string }, now: number): TimeRange {
-  if (f.range === "1h" || f.range === "24h" || f.range === "7d" || f.range === "30d") return { key: f.range }
+  if (f.range === "1h" || f.range === "24h" || f.range === "7d" || f.range === "30d" || f.range === "90d" || f.range === "all") return { key: f.range }
   if (f.range === "custom") {
     const from = f.from ? Date.parse(`${f.from}T00:00:00Z`) : now - 7 * DAY_MS
     const to = f.to ? Math.min(now, Date.parse(`${f.to}T00:00:00Z`) + DAY_MS - 1) : now
     return { key: "custom", from, to }
   }
-  const days = f.range === "90d" ? 90 : 365
-  return { key: "custom", from: now - days * DAY_MS, to: now }
+  return { key: "7d" }
 }
 
+/** The Audit log's presets beyond Activity's: it kept 90 days and All time before the shared picker. */
+export const AUDIT_EXTRA_RANGES = ["90d", "all"] as const
+
 export function timeRangeToAudit(r: TimeRange, now: number): { range: AuditFilters["range"]; from: string; to: string; sliceFrom: string; sliceTo: string } {
-  if (r.key === "1h" || r.key === "24h" || r.key === "7d" || r.key === "30d") return { range: r.key, from: "", to: "", sliceFrom: "", sliceTo: "" }
+  if (r.key === "1h" || r.key === "24h" || r.key === "7d" || r.key === "30d" || r.key === "90d" || r.key === "all") return { range: r.key, from: "", to: "", sliceFrom: "", sliceTo: "" }
   const b = activityRangeBounds(r, now)
   return { range: "custom", from: utcDayOf(b.since), to: utcDayOf(b.until ?? now), sliceFrom: "", sliceTo: "" }
 }
@@ -271,6 +273,7 @@ export function AuditLogPage() {
           onChange={(r) => setFilters(timeRangeToAudit(r, now.getTime()))}
           now={now.getTime()}
           compact={isMobile}
+          extra={AUDIT_EXTRA_RANGES}
         />
       )}
       spaces={allowed ? spaces : undefined}

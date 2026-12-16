@@ -85,7 +85,11 @@ describe("Audit log page", () => {
     const custom = auditToTimeRange({ range: "custom", from: "2026-09-01", to: "2026-09-03" }, now)
     expect(custom.key).toBe("custom")
     expect(new Date(custom.from!).toISOString()).toBe("2026-09-01T00:00:00.000Z")
-    expect(auditToTimeRange({ range: "90d", from: "", to: "" }, now).key).toBe("custom")
+    // 90 days and All time stay presets (and say so), not "Custom, last 365 days".
+    expect(auditToTimeRange({ range: "90d", from: "", to: "" }, now)).toEqual({ key: "90d" })
+    expect(auditToTimeRange({ range: "all", from: "", to: "" }, now)).toEqual({ key: "all" })
+    expect(timeRangeToAudit({ key: "all" }, now)).toMatchObject({ range: "all", from: "", to: "" })
+    expect(timeRangeToAudit({ key: "90d" }, now)).toMatchObject({ range: "90d" })
   })
 
   // The Crew Journal's chart, as is: a bar picked on it narrows the table to
