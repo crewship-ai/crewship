@@ -70,7 +70,8 @@ const (
 type Source string
 
 const (
-	// SourceDefault: nobody has chosen; the application is off.
+	// SourceDefault: nobody has chosen. An application this build trusts a
+	// package of is on (Policy.DefaultOn); anything else, agents included, is off.
 	SourceDefault Source = "default"
 	// SourceAdmin: an instance administrator chose it in Admin or the CLI.
 	SourceAdmin Source = "admin"
@@ -167,7 +168,13 @@ type Execer interface {
 // server configuration; nil means every subject is decided in Admin.
 type Policy struct {
 	Locked map[string]bool
-	Now    func() time.Time
+	// DefaultOn names the subjects that are on while nobody has chosen: the
+	// applications this build trusts a package of, so a fresh install works
+	// without a visit to Admin (owner request, 16 Dec 2026). An administrator's
+	// choice, stored as a row, always wins, so an application turned off stays
+	// off across upgrades. Agents are never in it.
+	DefaultOn map[string]bool
+	Now       func() time.Time
 }
 
 func (p *Policy) now() time.Time {
@@ -198,7 +205,11 @@ func (p *Policy) Get(ctx context.Context, q Querier, subject string) (Setting, e
 	var drain sql.NullString
 	err := q.QueryRowContext(ctx, `SELECT desired, drain_until, updated_by, updated_at FROM craft_application_settings WHERE subject=?`, subject).Scan(&desired, &drain, &updatedBy, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
-		return Setting{Subject: subject, Desired: Disabled, Source: SourceDefault}, nil
+		d := Disabled
+		if p != nil && p.DefaultOn[subject] && subject != Agents {
+			d = Enabled
+		}
+		return Setting{Subject: subject, Desired: d, Source: SourceDefault}, nil
 	}
 	if err != nil {
 		return Setting{}, err

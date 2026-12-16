@@ -204,3 +204,46 @@ func TestAgentsOpenOnlyWhileEnabled(t *testing.T) {
 		t.Fatal("draining agents still open")
 	}
 }
+
+// A pinned application is on until an administrator chooses; the choice is a
+// stored row, so an application turned off stays off when a later release (or
+// restart) still names it in DefaultOn. Agents never default on.
+func TestPolicyDefaultOnUntilAnAdministratorChooses(t *testing.T) {
+	db := settingsDB(t)
+	ctx := context.Background()
+	p := &Policy{DefaultOn: map[string]bool{Word: true, Sheet: true, Agents: true}}
+	for _, subject := range []string{Word, Sheet} {
+		s, err := p.Get(ctx, db, subject)
+		if err != nil || s.Desired != Enabled || s.Source != SourceDefault || p.Mode(ctx, db, subject) != ModeOpen {
+			t.Fatalf("%s default = %+v, %v", subject, s, err)
+		}
+	}
+	if s, err := p.Get(ctx, db, PDF); err != nil || s.Desired != Disabled || s.Source != SourceDefault {
+		t.Fatalf("an application without a package defaulted on: %+v %v", s, err)
+	}
+	if s, err := p.Get(ctx, db, Agents); err != nil || s.Desired != Disabled || AgentsOpen(ctx, p, db) {
+		t.Fatalf("agents defaulted on: %+v %v", s, err)
+	}
+	// Turning a default-on application off drains it like any enabled one.
+	_, after, err := p.Set(ctx, db, Word, Disabled, "admin", 0)
+	if err != nil || after.Desired != Disabled || after.Source != SourceAdmin {
+		t.Fatalf("turn off: %+v %v", after, err)
+	}
+	// A new Policy (an upgrade or restart) keeps the administrator's choice.
+	upgraded := &Policy{DefaultOn: map[string]bool{Word: true, Sheet: true}}
+	if s, err := upgraded.Get(ctx, db, Word); err != nil || s.Desired != Disabled || s.Source != SourceAdmin || upgraded.Mode(ctx, db, Word) != ModeClosed {
+		t.Fatalf("Word after an upgrade = %+v %v", s, err)
+	}
+	if upgraded.Mode(ctx, db, Sheet) != ModeOpen {
+		t.Fatal("Sheet left on by default lost its default")
+	}
+	// Explicitly turning a default-on application on records the choice.
+	if _, after, err = upgraded.Set(ctx, db, Sheet, Enabled, "admin", 0); err != nil || after.Source != SourceAdmin || after.Desired != Enabled {
+		t.Fatalf("explicit on: %+v %v", after, err)
+	}
+	// A server configuration lock still wins over the default.
+	locked := &Policy{DefaultOn: map[string]bool{Word: true}, Locked: map[string]bool{Word: false}}
+	if s, _ := locked.Get(ctx, db, Word); s.Desired != Disabled || s.Source != SourceServerConfig {
+		t.Fatalf("lock ignored: %+v", s)
+	}
+}
