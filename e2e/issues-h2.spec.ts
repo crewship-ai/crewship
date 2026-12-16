@@ -114,18 +114,14 @@ test.describe("S01 desktop", () => {
     await expect(page).toHaveURL(new RegExp(`crew_id=${crews[0].id}`))
   })
 
-  test("S05 click row opens 480 peek; Enter opens full page", async ({ page }) => {
+  // Harbor 4 round 79: a row opens the issue's page directly; no peek.
+  test("S05 click row opens the issue page, keeping the list as where Back goes", async ({ page }) => {
     await seed(page, PINNED)
     await listView(page)
     await page.goto("/issues")
     await firstRow(page).locator("button").last().click()
-    const peek = page.locator("[data-slot=peek]")
-    await expect(peek).toBeVisible()
-    expect(Math.round((await peek.boundingBox())!.width)).toBe(480)
-    await expect(page).toHaveURL(/[?&]issue=/)
-    await peek.focus()
-    await page.keyboard.press("Enter")
     await expect(page).toHaveURL(/\/issues\/[^/?]+\?from=/)
+    await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
   })
 
   test("S07 C opens New issue", async ({ page }) => {
@@ -309,33 +305,14 @@ test.describe("#3484 finish desktop", () => {
     return (await firstRow(page).getAttribute("data-issue"))!
   }
 
-  test("ISS-07 the peek opens with focus on its content, so Enter opens the full page", async ({ page }) => {
-    await firstIssueId(page)
-    await firstRow(page).locator("button").last().click()
-    const peek = page.locator("[data-slot=peek]")
-    await expect(peek).toBeFocused()
-    await page.keyboard.press("Enter")
-    await expect(page).toHaveURL(/\/issues\/[^/?]+\?from=/)
-  })
-
-  test("COM-15 closing the peek returns focus to the row that opened it", async ({ page }) => {
-    await firstIssueId(page)
-    const opener = firstRow(page).locator("button").last()
-    await opener.click()
-    await expect(page.locator("[data-slot=peek]")).toBeFocused()
-    await page.keyboard.press("Escape")
-    await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
-    await expect(opener).toBeFocused()
-  })
-
-  test("ISS-02 /issues/<id> shows the Issues panel; a project row opens it on /issues", async ({ page }) => {
+  // Harbor 4 round 79: on the page the panel is the issue's own level.
+  test("ISS-02 /issues/<id> shows the issue's level; ‹ Issues goes back to the list", async ({ page }) => {
     const id = await firstIssueId(page)
     await page.goto(`/issues/${id}`)
-    await expect(panel(page)).toBeVisible()
-    await expect(panel(page).getByText("All issues")).toBeVisible()
-    await panel(page).getByText("My work").click()
+    await expect(panel(page).getByRole("heading", { name: id })).toBeVisible()
+    await expect(panel(page).getByRole("group", { name: "Path" })).toBeVisible()
+    await panel(page).getByRole("button", { name: "Back to Issues" }).click()
     await expect(page).toHaveURL(/\/issues(\?|$)/)
-    await expect(page).not.toHaveURL(/view=mine/)
   })
 
   test("ISS-01 top bar: ↑/↓ step, ⋯ lists Move to project / Cancel / Delete, ✕ goes back to the list", async ({ page }) => {
@@ -477,9 +454,9 @@ test.describe("ODCH-ISS-05 Intake", () => {
   })
 })
 
-test.describe("ODCH-ISS-04 agent checkpoint in the peek", () => {
+test.describe("ODCH-ISS-04 agent checkpoint on the issue page", () => {
   for (const vp of [GAP_VIEWPORTS[0], GAP_VIEWPORTS[2]]) {
-    test(`the peek shows next step and blockers at ${vp.w}`, async ({ page }) => {
+    test(`the issue page shows next step and blockers at ${vp.w}`, async ({ page }) => {
       await page.setViewportSize({ width: vp.w, height: vp.h })
       await seed(page, PINNED)
       await listView(page)
@@ -495,21 +472,12 @@ test.describe("ODCH-ISS-04 agent checkpoint in the peek", () => {
       await page.route(/\/issues\/[^/]+\/sessions\?/, (route) => route.fulfill({ json: [{ id: "s1", agent_id: "a-scout", agent_name: "Scout", state: "active" }] }))
       await page.goto("/issues")
       await firstRow(page).locator("button").last().click()
-      if (vp.w < 768) {
-        // A phone has no peek: a row opens the issue page (orchestration-layout
-        // openIssue), and the checkpoint is on that page.
-        await expect(page).toHaveURL(/\/issues\/[^/?]+\?/)
-        await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
-        const main = page.getByRole("main")
-        await expect(main.getByText("Write the remaining four answers")).toBeVisible()
-        await expect(main.getByText("Pricing page is not published")).toBeVisible()
-        return
-      }
-      const peek = page.locator("[data-slot=peek]")
-      await expect(peek.getByText("Write the remaining four answers")).toBeVisible()
-      await expect(peek.getByText("Pricing page is not published")).toBeVisible()
-      // The peek is the compact form: no plan and no done list.
-      await expect(peek.getByText("Drafted six answers")).toHaveCount(0)
+      // Harbor 4 round 79: a row opens the issue page on every width; the checkpoint is there.
+      await expect(page).toHaveURL(/\/issues\/[^/?]+\?/)
+      await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
+      const main = page.getByRole("main")
+      await expect(main.getByText("Write the remaining four answers")).toBeVisible()
+      await expect(main.getByText("Pricing page is not published")).toBeVisible()
     })
   }
 })

@@ -110,8 +110,13 @@ function IssuePage() {
   const project = shown?.project_id ? lists.projects.find((p) => p.id === shown.project_id) ?? null : null
   const parent = shown?.parent_issue_id ? lists.issues.find((i) => i.id === shown.parent_issue_id) ?? null : null
   const siblings = useMemo(
-    () => (shown?.project_id ? lists.issues.filter((i) => i.project_id === shown.project_id && i.id !== shown.id) : []),
-    [lists.issues, shown?.project_id, shown?.id],
+    () => {
+      if (!shown?.project_id) return []
+      // Each fact once: the parent and the sub-issues have their own sections.
+      const listed = new Set([shown.id, shown.parent_issue_id, ...links.subIssues.map((s) => s.id)])
+      return lists.issues.filter((i) => i.project_id === shown.project_id && !listed.has(i.id))
+    },
+    [lists.issues, shown?.project_id, shown?.id, shown?.parent_issue_id, links.subIssues],
   )
   const byKey = (k: string | null) => (k ? lists.issues.find((i) => (i.identifier ?? i.id) === k) ?? null : null)
 
@@ -203,7 +208,7 @@ function IssuePage() {
                 reloadKey={reloadKey}
                 onLoaded={setLoaded}
                 onLinks={setLinks}
-                identityInPath={!isMobile}
+                identityInPath={{ id: true, project: !isMobile }}
               />
             )}
           </div>

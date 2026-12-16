@@ -109,8 +109,8 @@ interface Props {
   onLoaded?: (issue: Mission | null) => void
   /** Its sub-issues and relations as loaded, for the page's panel level (Harbor 4). */
   onLinks?: (links: IssueLinks) => void
-  /** The host's path names the id and project; the surface does not repeat them. */
-  identityInPath?: boolean
+  /** What the host's path already names (id, project); the surface does not repeat it. */
+  identityInPath?: { id?: boolean; project?: boolean }
 }
 
 /** What the issue page's panel level lists besides the issue itself. */
@@ -140,7 +140,7 @@ export function IssueDetailSurface({
   reloadKey,
   onLoaded,
   onLinks,
-  identityInPath = false,
+  identityInPath,
 }: Props) {
   const [issue, setIssue] = React.useState<Mission | null>(null)
   const [loading, setLoading] = React.useState(true)

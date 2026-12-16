@@ -203,10 +203,11 @@ interface Props {
    */
   routineRuns?: PipelineRunRecord[]
   /**
-   * The page's path already names the issue's id and project (Issues ›
-   * project › ID, Harbor 4 rule 1): the line above the title leaves them out.
+   * What the page's top bar and panel already say (Issues › project › ID and
+   * the panel's Sub-issues, Harbor 4 rule 1): the line above the title leaves
+   * those out.
    */
-  identityInPath?: boolean
+  identityInPath?: { id?: boolean; project?: boolean }
 }
 
 type FootTab = "all" | "comments" | "history" | "runs"
@@ -235,7 +236,7 @@ export function IssueCardDetail({
   filesPanel,
   automations = [],
   routineRuns = [],
-  identityInPath = false,
+  identityInPath,
 }: Props) {
   const [footTab, setFootTab] = React.useState<FootTab>("all")
 
@@ -345,7 +346,7 @@ export function IssueCardDetail({
         <Appear order={0}>
           <div className="flex flex-col gap-1.5">
             <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-label text-muted-foreground">
-              {!identityInPath && <span className="font-mono">{issue.identifier ?? issue.id.slice(0, 8)}</span>}
+              {!identityInPath?.id && <span className="font-mono">{issue.identifier ?? issue.id.slice(0, 8)}</span>}
               <StatusIcon status={issue.status} className="size-3.5" />
               <span>{statusLabel[issue.status] ?? formatStatus(issue.status).label}</span>
               {issue.priority && issue.priority !== "none" && (
@@ -355,7 +356,7 @@ export function IssueCardDetail({
                   label={priorityLabel[issue.priority]}
                 />
               )}
-              {project && !identityInPath && (
+              {project && !identityInPath?.project && (
                 <>
                   <span aria-hidden>·</span>
                   <Link href={`/issues?project=${encodeURIComponent(project.id)}`} className="inline-flex items-center gap-1 hover:text-foreground hover:underline">
@@ -370,7 +371,7 @@ export function IssueCardDetail({
                   <CrewLink issue={issue} />
                 </>
               )}
-              {(issue.sub_issues_count ?? 0) > 0 && (
+              {(issue.sub_issues_count ?? 0) > 0 && !identityInPath && (
                 <Badge variant="secondary">
                   {issue.sub_issues_count} sub-{issue.sub_issues_count === 1 ? "issue" : "issues"}
                 </Badge>

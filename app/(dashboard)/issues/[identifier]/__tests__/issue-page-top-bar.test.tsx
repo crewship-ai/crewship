@@ -163,6 +163,23 @@ describe("/issues/<id> — the issue's level in the panel (Harbor 4)", () => {
     fireEvent.click(within(within(p).getByRole("group", { name: "Path" })).getByText("Launch v2"))
     expect(push).toHaveBeenLastCalledWith("/issues?project=p1")
   })
+
+  it("Also in <project> leaves out what the panel already lists as a sub-issue", async () => {
+    const inProject = { ...ISSUE, project_id: "p1" }
+    const list = LIST.map((i) => (i.id === "i3" || i.id === "i4" ? { ...i, project_id: "p1" } : i))
+    global.fetch = vi.fn((url: string) => {
+      const u = String(url)
+      if (u.includes("/subtasks")) return json([list[0]])
+      if (u.includes("/api/v1/issues/OPS-4")) return json(inProject)
+      if (/\/api\/v1\/issues\?/.test(u)) return json(list)
+      if (u.includes("/api/v1/projects?")) return json(PROJECTS)
+      return json([])
+    }) as unknown as typeof fetch
+    await ready()
+    const p = panel()
+    await within(p).findByRole("group", { name: "Sub-issues" })
+    expect(within(p).queryByRole("group", { name: "Also in Launch v2" })).toBeNull()
+  })
 })
 
 describe("/issues/<id> — the top bar (ISS-01)", () => {
