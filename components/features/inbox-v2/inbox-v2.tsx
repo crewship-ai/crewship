@@ -308,6 +308,8 @@ export function InboxV2() {
     if (!first && appliedView.current === requestedView) return
     appliedView.current = requestedView
     if (first && !requestedView) return
+    // The root level is a panel level, not a place: the place chosen before stays chosen.
+    if (requestedView === "root") return
     setView(requestedView === "action" || requestedView === "updates" || requestedView === "history" ? requestedView : null)
   }, [requestedView])
   const appliedKind = useRef(requestedKind)
@@ -391,7 +393,11 @@ export function InboxV2() {
     setView(next)
     setSelectedKey(null)
     setConfirmation(null)
-    router.push(`/inbox?view=${next}`)
+    // The crumb keeps the filters the address carries (agent, kind); only the open item goes.
+    const query = new URLSearchParams(params?.toString())
+    query.delete("item")
+    query.set("view", next)
+    router.push(`/inbox?${query.toString()}`)
   }
   /**
    * A facet change narrows the list, so an open row may no longer be in it:
@@ -590,8 +596,8 @@ export function InboxV2() {
 
   // Keys (v67): J/K next/previous, E archive, R reply, 1–3 spaces. Bound once;
   // the handlers read the latest render through a ref.
-  const keys = useRef({ step, archiveCurrent, showView })
-  keys.current = { step, archiveCurrent, showView }
+  const keys = useRef({ step, archiveCurrent, showView, atRoot: panelLevel === "root" })
+  keys.current = { step, archiveCurrent, showView, atRoot: panelLevel === "root" }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
@@ -600,6 +606,8 @@ export function InboxV2() {
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
       const k = e.key.toLowerCase()
       if (k === "j" || k === "k") {
+        // At the root level no list is shown; J / K have nothing to walk.
+        if (keys.current.atRoot) return
         e.preventDefault()
         keys.current.step(k === "j" ? 1 : -1)
       } else if (k === "e") {

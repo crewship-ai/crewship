@@ -7,12 +7,12 @@ import type { InboxItem } from "@/hooks/use-inbox"
 // Harbor 2 M3 (#3350): the inbox list is the section's SecondaryPanel, so
 // width, collapse and the phone pattern are the panel's, not the page's.
 
-const m = vi.hoisted(() => ({ mobile: false, push: vi.fn(), patch: vi.fn(async () => {}), bulk: vi.fn(async () => ({ ok: true as const, result: { updated: 1 } })), items: [] as InboxItem[] }))
+const m = vi.hoisted(() => ({ mobile: false, push: vi.fn(), patch: vi.fn(async () => {}), bulk: vi.fn(async () => ({ ok: true as const, result: { updated: 1 } })), items: [] as InboxItem[], search: "" }))
 vi.mock("@/lib/api/inbox", () => ({ inboxBulk: m.bulk }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => m.mobile }))
 vi.mock("next/navigation", () => ({
   useRouter: () => ({ push: m.push, replace: vi.fn() }),
-  useSearchParams: () => new URLSearchParams(),
+  useSearchParams: () => new URLSearchParams(m.search),
   usePathname: () => "/inbox",
 }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn(async () => new Response("[]")) }))
@@ -56,6 +56,7 @@ function show() {
 
 beforeEach(() => {
   m.mobile = false
+  m.search = ""
   m.items = [item({ id: "wp1" }), item({ id: "wp2", title: "Approve the hire" })]
   try { window.localStorage.removeItem("crewship.pref.panel.inbox.collapsed") } catch { /* no storage */ }
   act(() => useAppStore.getState().setSecondaryPanelOpen(false))
@@ -96,6 +97,13 @@ describe("Inbox on SecondaryPanel", () => {
     expect(screen.getByText("2 / 2")).toBeInTheDocument()
     fireEvent.keyDown(window, { key: "k" })
     expect(m.push).toHaveBeenLastCalledWith("/inbox?item=wp1")
+  })
+
+  it("J and K do nothing at the root level, where no list is shown", () => {
+    m.search = "view=root"
+    show()
+    fireEvent.keyDown(window, { key: "j" })
+    expect(m.push).not.toHaveBeenCalled()
   })
 
   it("switches spaces with 1–3 but never while typing", () => {
