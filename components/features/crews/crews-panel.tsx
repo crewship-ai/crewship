@@ -10,7 +10,7 @@ import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { InlineEmpty } from "@/components/ui/inline-empty"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SidebarRow, SidebarSearch, SidebarSection, SidebarToolbar } from "@/components/layout/sidebar-kit"
-import { PanelLevelHeader, PanelLevelHeaderWithToggle as LevelHeader } from "@/components/layout/panel-level"
+import { PanelLevelHeader, PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
 import { cn } from "@/lib/utils"
 
 import { CrSegment, LeadMark, LeadStar } from "./cr-card"
@@ -255,7 +255,7 @@ export function CrewsPanel({
     const live = own.filter((a) => !a.expired_at)
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden" data-crews-level="crew">
-        <LevelHeader
+        <PanelLevelHeaderWithToggle
           parent="Crews"
           onBack={onBack}
           leading={<CrewTile icon={levelCrew.icon} color={levelCrew.color} size={20} />}
@@ -279,7 +279,7 @@ export function CrewsPanel({
     const parent = selectedAgent.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id) ?? null : null
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden" data-crews-level="agent">
-        <LevelHeader
+        <PanelLevelHeaderWithToggle
           parent={parent?.name ?? "Crews"}
           onBack={onBack}
           leading={

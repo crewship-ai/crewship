@@ -4,7 +4,7 @@ import * as React from "react"
 import { useMemo, useState } from "react"
 import { AlertTriangle, Archive, Bot, Check, CircleDashed, FileCode, Layers, LayoutGrid, Library, Search, ShieldCheck, Sparkles, Users, type LucideIcon } from "lucide-react"
 
-import { PanelLevelHeader, PanelLevelHeaderWithToggle as LevelHeader } from "@/components/layout/panel-level"
+import { PanelLevelHeader, PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
 import {
   SidebarActiveChip,
   SidebarActiveChips,
@@ -75,7 +75,7 @@ function SkillLevelPanel({ level, onPicked }: { level: SkillLevel; onPicked?: ()
   if (!shown.some((s) => s.id === skill.id) && siblings.some((s) => s.id === skill.id)) shown.push(skill)
   return (
     <div className="flex h-full min-h-0 flex-col overflow-hidden" data-slot="skills-panel" data-skills-level="skill">
-      <LevelHeader parent={listLabel} onBack={level.onBack} leading={<SkillSourceMark skill={skill} size={20} />} title={skillName(skill)} />
+      <PanelLevelHeaderWithToggle parent={listLabel} onBack={level.onBack} leading={<SkillSourceMark skill={skill} size={20} />} title={skillName(skill)} />
       <div className="min-h-0 flex-1 overflow-y-auto pb-4">
         <div role="group" aria-label={`${skillName(skill)} sections`} className="py-1.5">
           {SKILL_TABS.map((t) => {

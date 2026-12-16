@@ -34,6 +34,11 @@ function watchPanelFocus() {
  * and name ("Inbox", "Chat") without the arrow, on desktop only (a phone's
  * top bar names the section already).
  *
+ * One shape in every section (round 83, variant A): below the root the row
+ * is "‹ [mark] Name  count" — the NAME of the place, never its code, in the
+ * same sans semibold everywhere, cut with an ellipsis and whole in the
+ * tooltip; callers pass plain text, not styled nodes.
+ *
  * Icons are neutral (text colour, rule 5). A level that is an agent passes
  * its avatar as `leading`, the one place colour belongs.
  *
@@ -95,7 +100,7 @@ export function PanelLevelHeader({
         </button>
       )}
       {leading ?? (Icon ? <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden /> : null)}
-      <h2 ref={heading} tabIndex={-1} className="min-w-0 flex-1 truncate text-body font-semibold text-foreground focus:outline-none">{title}</h2>
+      <h2 ref={heading} tabIndex={-1} title={typeof title === "string" ? title : undefined} className="min-w-0 flex-1 truncate text-body font-semibold text-foreground focus:outline-none">{title}</h2>
       {count != null && count !== "" && (
         <span className="shrink-0 text-label tabular-nums text-muted-foreground" data-slot="panel-level-count">{count}</span>
       )}

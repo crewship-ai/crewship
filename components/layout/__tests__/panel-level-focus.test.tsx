@@ -51,3 +51,16 @@ describe("PanelLevelHeader focus", () => {
     expect(field).toHaveFocus()
   })
 })
+
+describe("PanelLevelHeader shape (round 83, variant A)", () => {
+  it("a long string title is whole in the heading's tooltip; a node title gets none", () => {
+    const long = "Fetch current weather data from wttr.in for every office"
+    const { rerender } = render(<PanelLevelHeader parent="Issues" onBack={() => {}} title={long} count={3} />)
+    const h = screen.getByRole("heading", { level: 2, name: long })
+    expect(h).toHaveAttribute("title", long)
+    expect(h.className).toMatch(/truncate/)
+    expect(h.className).toMatch(/font-semibold/)
+    rerender(<PanelLevelHeader parent="Issues" onBack={() => {}} title={<span>Node</span>} />)
+    expect(screen.getByRole("heading", { level: 2, name: "Node" })).not.toHaveAttribute("title")
+  })
+})
