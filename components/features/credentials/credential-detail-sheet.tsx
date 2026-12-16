@@ -1081,7 +1081,7 @@ export function CredentialDetailSheet({
                   {brand.cli && <Pill tone="blue"><TerminalSquare className="size-3" />CLI</Pill>}
                 </div>
               </div>
-              <div className="flex flex-wrap items-center gap-1.5" data-slot="secret-actions">
+              <div className="flex flex-wrap items-center gap-1.5 max-md:w-full" data-slot="secret-actions">
                 {seat ? (
                   <ProviderLoginActions
                     credential={seat}
