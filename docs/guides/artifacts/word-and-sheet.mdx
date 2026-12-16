@@ -14,12 +14,15 @@ document read-only until the lease is released or handed over. Every confirmed
 save becomes a new **version**.
 
 <Note>
-**Availability.** Native Word and Sheet are off by default.
+**Availability.** Word and Sheet are on by default in an official release:
+Crewship downloads and verifies their packages at startup, and an instance
+administrator can turn either off in Admin › Artifacts › Applications. Agents in
+them stay off until the administrator turns them on.
 
-- **Instance switch (required):** the operator starts the server with
-  `CREWSHIP_CRAFT_NATIVE_ENABLED=true` and a qualified Word or Sheet editor
-  profile. Without it, the native editor page shows *The native editor is not turned on*. The separate Docs backend may still
-  offer Word creation.
+- **Server configuration:** `CREWSHIP_CRAFT_NATIVE_ENABLED` (`true` or
+  `false`) fixes both applications on or off and locks the Admin setting; with
+  `true` an operator can also run a qualified Word or Sheet editor profile.
+  The separate Docs backend may still offer Word creation.
 - **Agent tasks** also need `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true` on the
   server, and the workspace's agent artifact policy must be enabled and list the
   agent's crew (a workspace admin can check it with

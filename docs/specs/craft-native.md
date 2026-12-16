@@ -5,8 +5,10 @@ document engine is a WebAssembly module run inside the server by wazero, each
 editor a pinned bundle served by the editor origin. They are not part of the
 binary. A release binary carries a catalog: for each application the version and
 the SHA-256 of its package's `manifest.json` (`craftassets.releaseCatalog`, set
-at build time), and the address the packages are published at. When an
-administrator turns an application on, Crewship downloads
+at build time), and the address the packages are published at. Every
+application the release trusts a package of is on by default, so at startup,
+in the background, and whenever an administrator turns an application on,
+Crewship downloads
 `crewship-craft-<application>.craftpkg`, unpacks only regular files with valid
 names, accepts it only if its manifest matches the pin and every file matches
 the manifest, and moves it into `<data directory>/craft-components/<application>/<pin>/`
@@ -23,8 +25,15 @@ the components report `development: true`), and name a mirror with
 On a system without a suspend-aware clock (today: not Linux) the server starts
 and both applications report `clock_unsupported`. Whether people may use an application is the instance
 administrator's setting (`craft_application_settings`, Admin › Artifacts ›
-Applications, `crewship admin instance applications`); Word, Sheet and agents
-start **off**. The setting is applied per request:
+Applications, `crewship admin instance applications`). Every application this
+build trusts a package of starts **on** until an administrator chooses; that
+choice is stored and kept across upgrades, so an application turned off stays
+off. An application without a package (today PDF) and agents start **off**. A
+failed startup download (offline) never delays the start: Admin shows
+`component_install_failed` with the error and a retry, and the server retries
+on its own with a growing delay (1 minute up to 1 hour). Pins without a
+download address (operator pins and no `CREWSHIP_CRAFT_COMPONENT_URL`) are
+installed only by an administrator. The setting is applied per request:
 
 | Mode | Allowed |
 |---|---|

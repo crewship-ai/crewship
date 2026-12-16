@@ -869,9 +869,10 @@ them for the whole instance. Both applications run inside Crewship: the
 document engine runs in the server (WebAssembly, no extra process) and the
 editor is served by Crewship itself. They are not part of the binary: each
 release trusts one package of each application, and Crewship downloads,
-verifies and starts it without a restart when an administrator turns the
-application on (or installs it from a file, offline). Each application, and
-agents in them, starts **off**. For each one the command shows the setting
+verifies and starts it without a restart (or installs it from a file,
+offline). Each application the release trusts a package of starts **on** and
+is downloaded at startup; turning it off is kept across upgrades. Agents in
+them, and an application without a package, start **off**. For each one the command shows the setting
 (`desired`, `source`: `default`, `admin` or `server_config`), the resulting
 `state` (`ready`, `draining`, `disabled`, `unavailable`) with a `reason`, the
 installed component's version and how many documents exist. `crewship admin instance applications` without a subcommand
