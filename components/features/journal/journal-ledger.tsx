@@ -556,6 +556,7 @@ export function JournalLedger({
               filtered={url.runStatus !== "all" || url.runTrigger !== "all"}
               onClearFilters={() => setParams({ run_status: null, run_trigger: null, run_page: null })}
               onTechnicalLog={(runId) => router.push(`/activity?section=log&trace_id=${encodeURIComponent(runId)}`)}
+              onOpenRun={(runId) => router.push(`/activity?run=${encodeURIComponent(runId)}`)}
             />
           )}
         </main>

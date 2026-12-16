@@ -71,6 +71,13 @@ describe("FleetRuns", () => {
     expect(within(screen.getByRole("region", { name: "By model" })).getByText("haiku-5-5")).toBeTruthy()
   })
 
+  it("a Running now card whose run the list does not show opens the run itself", () => {
+    const onOpenRun = vi.fn()
+    render(<FleetRuns data={data()} window="24h" page={1} onPageChange={vi.fn()} filtered onClearFilters={vi.fn()} onTechnicalLog={vi.fn()} onOpenRun={onOpenRun} />)
+    fireEvent.click(within(screen.getByRole("region", { name: "Running now" })).getByRole("button"))
+    expect(onOpenRun).toHaveBeenCalledWith("r3")
+  })
+
   it("says when the numbers are a floor because the server capped its count", () => {
     render(<FleetRuns data={data({ insights: { ...INSIGHTS, truncated: true } })} window="24h" page={1} onPageChange={vi.fn()} filtered={false} onClearFilters={vi.fn()} onTechnicalLog={vi.fn()} />)
     expect(screen.getByTestId("fleet-capped")).toHaveTextContent("most recent runs")

@@ -343,6 +343,7 @@ export function FleetRuns({
   filtered,
   onClearFilters,
   onTechnicalLog,
+  onOpenRun,
 }: {
   data: FleetRunsData
   window: RunWindow
@@ -353,6 +354,8 @@ export function FleetRuns({
   onClearFilters: () => void
   /** Open the technical log narrowed to one run. */
   onTechnicalLog: (runId: string) => void
+  /** Open one run's own page: a live card whose run this page does not list. */
+  onOpenRun?: (runId: string) => void
 }) {
   const { runs, total, totalPages, insights, live, loading, error } = data
   const { openId, toggle, setOpenId } = useQuietOpen()
@@ -362,6 +365,12 @@ export function FleetRuns({
   const to = Math.min(page * FLEET_PAGE_SIZE, total)
 
   const openLive = (id: string) => {
+    // A run a filter or another page hides has no row here to open: go to the run itself.
+    if (!runs.some((r) => r.id === id)) {
+      if (onOpenRun) onOpenRun(id)
+      else onTechnicalLog(id)
+      return
+    }
     setOpenId(id)
     requestAnimationFrame(() => document.getElementById(`fleet-run-${id}`)?.scrollIntoView({ block: "nearest" }))
   }
