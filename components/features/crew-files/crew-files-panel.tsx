@@ -815,7 +815,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       }
       if (entry.type === "more") return props.onExpand && !props.page
         ? <button key={entry.key} type="button" onClick={props.onExpand} style={indent(entry.depth + 1)} className="flex items-center gap-1 py-1 text-xs text-muted-foreground hover:text-foreground hover:underline">{entry.text}<ChevronRight className="size-3" aria-hidden /></button>
-        : <p key={entry.key} style={indent(entry.depth + 1)} className="py-1 text-xs text-muted-foreground">{entry.text.replace(/^Show all/, "More").replace(/ in Crews › Files$/, " in Crews › Files")}</p>
+        : <p key={entry.key} style={indent(entry.depth + 1)} className="py-1 text-xs text-muted-foreground">{entry.text.replace(/^Show all/, "More")}</p>
       if (entry.type === "note") return <p key={entry.key} role={entry.tone === "error" ? "alert" : entry.tone === "busy" ? "status" : undefined} style={indent(entry.depth + 1)}
         className={cn("flex items-center gap-1.5 py-1 pr-2 text-xs", entry.tone === "error" ? "text-destructive" : "text-muted-foreground")}>
         {entry.tone === "busy" && <Spinner className="size-3" />}{entry.text}
