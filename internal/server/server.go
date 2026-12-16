@@ -1154,6 +1154,8 @@ func (s *Server) mountAPIRouter(
 		}
 	} else {
 		s.apiRouter = apiRouter
+		// Applications that are on but not installed download in the background.
+		apiRouter.StartCraftInstalls()
 		apiRouter.RegisterSlidesHuman(cfg.Slides.Enabled)
 		if cfg.GridCraft.Enabled {
 			runner, err := appengine.NewWorkerClient(cfg.GridCraft.ServiceSocket, cfg.GridCraft.ServiceTokenFile)

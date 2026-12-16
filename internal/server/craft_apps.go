@@ -249,7 +249,21 @@ func (a *craftApps) policy() *craftapps.Policy {
 	if a == nil {
 		return &craftapps.Policy{}
 	}
-	return &craftapps.Policy{Locked: a.locked}
+	// Every application this build trusts a package of is on until an
+	// administrator chooses otherwise; startup then installs it (autoInstall).
+	on := map[string]bool{}
+	for app := range a.catalog.Pins {
+		on[app] = true
+	}
+	return &craftapps.Policy{Locked: a.locked, DefaultOn: on}
+}
+
+// autoInstall reports whether the server may download a missing package on
+// its own: it can install, and the catalog names where packages are published.
+// A catalog without a download address (an operator's file-only pins) leaves
+// installation to the administrator.
+func (a *craftApps) autoInstall() bool {
+	return a.installable() && a.catalog.BaseURL != ""
 }
 
 // activate makes an installed package runnable: the editor origin verifies

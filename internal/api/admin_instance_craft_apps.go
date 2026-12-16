@@ -184,6 +184,73 @@ func (h *CraftAppsAdminHandler) startInstall(app string) error {
 	return nil
 }
 
+// Retry delays of the startup installation; variables so tests can shorten them.
+var (
+	craftInstallRetryFirst = time.Minute
+	craftInstallRetryMax   = time.Hour
+)
+
+// StartCraftInstalls installs, in the background, every application that is
+// on (by default or by the administrator) and not installed yet, so a fresh
+// install works without a visit to Admin. It returns at once: an offline
+// server starts as usual, Admin shows component_install_failed with the error
+// and its Install button retries now, and this loop retries on its own with
+// a growing delay. An application that is off is left alone; turning it on
+// later downloads it (Patch). Router.Shutdown stops the loop.
+func (r *Router) StartCraftInstalls() {
+	if r == nil || !r.craftNativeHTTPConfig.AutoInstall || r.craftNativeHTTPConfig.Install == nil {
+		return
+	}
+	h := &CraftAppsAdminHandler{r: r}
+	ctx := r.craftInstallContext()
+	delay, longest := craftInstallRetryFirst, craftInstallRetryMax
+	go func() {
+		// One application at a time: each package is a large download, and
+		// an installed editor is held in memory.
+		for ctx.Err() == nil {
+			retry := false
+			for _, app := range craftapps.Applications {
+				retry = h.installIfOn(ctx, app) || retry
+			}
+			if !retry {
+				return
+			}
+			select {
+			case <-ctx.Done():
+				return
+			case <-time.After(delay):
+			}
+			delay = min(2*delay, longest)
+		}
+	}()
+}
+
+// installIfOn installs app if it is on and installable, and reports whether
+// to try again later: the setting was unreadable, the installation failed,
+// or another one is still running.
+func (h *CraftAppsAdminHandler) installIfOn(ctx context.Context, app string) bool {
+	s, err := h.policy().Get(ctx, h.r.db, app)
+	switch {
+	case err != nil:
+		h.r.logger.Warn("Craft application setting unreadable; installation retried later", "application", app, "error", err)
+		return true
+	case s.Desired != craftapps.Enabled:
+		return false
+	case h.installable(app):
+		previous, err := h.beginInstall(app)
+		if err != nil {
+			return true
+		}
+		done := beginBackgroundWork()
+		defer done()
+		attempt, cancel := context.WithTimeout(ctx, 30*time.Minute)
+		defer cancel()
+		return h.finishInstall(attempt, app, previous, nil) != nil
+	}
+	// It runs, this build trusts no package of it, or an installation is under way.
+	return h.component(app).Reason == craftapps.ReasonInstalling
+}
+
 func (h *CraftAppsAdminHandler) editorState() string {
 	if h.r.workbookEditorDetail == nil {
 		return "off"

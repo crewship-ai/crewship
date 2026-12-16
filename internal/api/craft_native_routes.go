@@ -43,6 +43,9 @@ type CraftNativeHTTPConfig struct {
 	// archive is nil) and returns its profile, ready to run. Nil means
 	// applications cannot be installed while the server runs.
 	Install CraftComponentInstall
+	// AutoInstall lets Router.StartCraftInstalls download, in the background,
+	// every application that is on and not installed yet (with Install).
+	AutoInstall bool
 	// Package-private trusted clock injection; server configuration uses the native boot clock.
 	newOwnerClock func() (mooring.OwnerClock, error)
 }

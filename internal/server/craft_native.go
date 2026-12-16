@@ -66,6 +66,7 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 	}
 	if craft.installable() && editor != nil {
 		out.Install = craft.installer(editor)
+		out.AutoInstall = craft.autoInstall()
 	}
 	out.Enabled = len(out.Profiles) > 0 || len(out.RetainedWordProfiles) > 0 || out.Install != nil
 	out.AgentsEnabled = out.Enabled

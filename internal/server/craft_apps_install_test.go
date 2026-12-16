@@ -56,6 +56,11 @@ func TestCraftApplicationsInstallWithoutRestart(t *testing.T) {
 	if err != nil || !out.Enabled || out.Install == nil || len(out.Profiles) != 0 {
 		t.Fatalf("native config before install: %+v %v", out, err)
 	}
+	// Both pinned applications are on by default and download at startup;
+	// an application without a pin and agents stay off.
+	if !out.AutoInstall || !out.Policy.DefaultOn["wordcraft"] || !out.Policy.DefaultOn["gridcraft"] || out.Policy.DefaultOn[craftapps.PDF] || out.Policy.DefaultOn[craftapps.Agents] {
+		t.Fatalf("defaults: auto %v, on %v", out.AutoInstall, out.Policy.DefaultOn)
+	}
 	// The gate is built at startup, before anything is installed.
 	gate := nativeCraftCredentialGate(cfg, craft, editor, editor)
 	withCookie := func(digest string) int {
@@ -118,8 +123,15 @@ func TestCraftApplicationsInstallWithoutRestart(t *testing.T) {
 	if none.enabled() || none.components["wordcraft"].Reason != craftapps.ReasonComponentMissing {
 		t.Fatalf("no catalog = %+v", none.components)
 	}
-	if out3, _ := nativeCraftHTTPConfig(plain, none, newEditorOrigin(plain, none, logger)); out3.Enabled || out3.Install != nil {
+	if out3, _ := nativeCraftHTTPConfig(plain, none, newEditorOrigin(plain, none, logger)); out3.Enabled || out3.Install != nil || out3.AutoInstall || len(out3.Policy.DefaultOn) != 0 {
 		t.Fatalf("no catalog wired: %+v", out3)
+	}
+	// Pins without a download address install only from a file.
+	fileOnly := *cfg
+	fileOnly.CraftNative.ComponentURL = ""
+	local := resolveCraftApps(&fileOnly, logger)
+	if out4, err := nativeCraftHTTPConfig(&fileOnly, local, newEditorOrigin(&fileOnly, local, logger)); err != nil || out4.Install == nil || out4.AutoInstall {
+		t.Fatalf("file-only pins: install %v, auto %v, %v", out4.Install != nil, out4.AutoInstall, err)
 	}
 	if !strings.Contains(craftassets.String(again.catalog.Pins), word.Pin.ManifestSHA256) {
 		t.Fatal("catalog lost the pin")
