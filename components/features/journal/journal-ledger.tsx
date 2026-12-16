@@ -13,7 +13,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Activity, RadioTower, ScrollText } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { StatusPill } from "@/components/ui/status-pill"
-import { SubBar } from "@/components/layout/sub-bar"
+import { SubBar, SubBarBack } from "@/components/layout/sub-bar"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { useBatchedPrepend, PREPEND_FLUSH_MS } from "@/hooks/use-batched-prepend"
 import { useJournalList } from "@/hooks/use-journal-list"
@@ -454,7 +454,9 @@ export function JournalLedger({
         section={label}
         path={[{ label }]}
         ariaLabel="Activity"
-        meta={activeTab === "log" ? (
+        // A phone names the ledger in the top bar with the way back ("‹ Technical log").
+        leading={isMobile ? <SubBarBack label="Activity" onClick={() => router.push("/activity")} /> : undefined}
+        meta={activeTab === "log" && (streamGap || !["connected", "connecting", "idle"].includes(streamStatus)) ? (
           <StreamStatus status={streamStatus} error={streamError} gapDetected={streamGap} onReconnect={handleReconnect} />
         ) : undefined}
         actions={

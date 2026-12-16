@@ -82,8 +82,11 @@ test.describe("ADMIN: the Journal's views inside Activity", () => {
     await expect(page).toHaveURL(/\/activity\?mode=spend$/)
     await expect(page.getByRole("main", { name: "Spend" })).toBeVisible()
     await page.goto("/activity?section=log&trace_id=run_e2e")
-    await expect(page.getByRole("tab", { name: /Technical log/ })).toHaveAttribute("aria-selected", "true")
-    await page.getByRole("tab", { name: /Fleet runs/ }).click()
+    // Harbor 4: the ledger is a level of the panel (‹ Activity + title), no tabs.
+    await expect(panel.getByRole("heading", { name: "Technical log" })).toBeVisible()
+    await expect(page.getByRole("tab", { name: /Technical log|Fleet runs/ })).toHaveCount(0)
+    await panel.getByRole("button", { name: "Back to Activity" }).click()
+    await panel.getByRole("button", { name: /Fleet runs/ }).click()
     await expect(page).toHaveURL(/section=runs/)
     await page.close()
   })
