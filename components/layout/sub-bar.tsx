@@ -282,7 +282,11 @@ export function SubBar<T extends string = string>({
     // v67 names only the area in a phone header: a title that repeats it
     // draws no row, even with the area's current view as its section or a
     // leading control (that one sits in the top bar). Meta still needs a row.
-    const showIdentity = !repeatsArea || meta != null
+    // With a way back, the top bar already shows the title in full
+    // (sub-bar-detail-title); a row would only say it again (Harbor 4, each
+    // fact once — Settings › Audit log on a phone).
+    const titleInTopBar = leading != null && section == null
+    const showIdentity = (!repeatsArea && !titleInTopBar) || meta != null
     return (
       <div className={cn("shrink-0", className)}>
         {createPortal(
@@ -312,7 +316,7 @@ export function SubBar<T extends string = string>({
         {!showIdentity && heading && <h1 className="sr-only">{sectionLabel != null ? `${title} / ${sectionLabel}` : title}</h1>}
         {showIdentity && (
           <div data-slot="sub-bar-row" className={cn(ROW, "min-h-9 gap-2", SCROLL_X)} role="group" aria-label={ariaLabel}>
-            <Heading className={cn("text-body whitespace-nowrap shrink-0", repeatsArea && section == null && "sr-only")}>
+            <Heading className={cn("text-body whitespace-nowrap shrink-0", (repeatsArea || titleInTopBar) && section == null && "sr-only")}>
               <span className={section != null ? "font-normal text-muted-foreground" : "font-semibold tracking-[-0.005em] text-foreground"}>{title}</span>
               {section != null && (
                 <>
