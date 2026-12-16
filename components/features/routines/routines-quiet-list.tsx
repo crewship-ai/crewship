@@ -74,7 +74,7 @@ export function RunStrip({ runs }: { runs: readonly PipelineRun[] }) {
     <span className="flex h-4 w-[86px] items-end justify-end gap-0.5" role="img" aria-label={`Last ${last.length} runs`} data-testid="routine-run-strip">
       {last.map((r) => {
         const t = runBarTone(r)
-        return <i key={r.id} title={t.label} className={cn("w-1.5 rounded-[1.5px]", BAR[t.tone], r.outcome === "NO_CHANGE" ? "h-[55%]" : "h-full")} />
+        return <i key={r.id} title={t.label} className={cn("w-1.5 rounded-xs", BAR[t.tone], r.outcome === "NO_CHANGE" ? "h-[55%]" : "h-full")} />
       })}
     </span>
   )
