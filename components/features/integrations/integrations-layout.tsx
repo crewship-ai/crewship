@@ -531,7 +531,8 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
     },
   ]
   const viewLabel = VIEW_LABEL[route.space][route.view]
-  if (route.view !== defaultView(route.space) && viewLabel) listCrumbs.push({ label: viewLabel, open: () => guard(() => { setPageTarget(null); setRoute({ ...route, id: null, pane: null, starts: null, target: null }) }) })
+  // The view crumb drops what comes after it, the kind picked in the panel too.
+  if (route.view !== defaultView(route.space) && viewLabel) listCrumbs.push({ label: viewLabel, open: () => guard(() => { setPageTarget(null); setFilters((f) => ({ ...f, kind: null })); setRoute({ ...route, id: null, pane: null, starts: null, target: null }) }) })
   if (route.space === "channels" && filters.kind) {
     const kind = filters.kind
     listCrumbs.push({ label: CHANNEL_KINDS.find((k) => k.key === kind)?.label ?? kind, open: () => guard(() => setRoute({ ...route, id: null, pane: null })) })
