@@ -131,6 +131,7 @@ test.describe("Harbor 4 Activity › Ledgers", () => {
     await expect(page).toHaveURL(/section=log&trace_id=/)
     await expect(page.getByTestId("technical-log")).toBeVisible()
     await page.locator("[data-slot=technical-log-row]").first().waitFor({ timeout: 15_000 }).catch(() => {})
+    await page.waitForTimeout(1500)
     await expect(page.getByTestId("technical-log-filters")).toContainText("Run #")
     await shot(page, "fr-03-run-log")
     expect(errors).toEqual([])

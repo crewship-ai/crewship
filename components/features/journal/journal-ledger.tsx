@@ -470,7 +470,7 @@ export function JournalLedger({
         }
       />
       <div className="flex min-h-0 flex-1">
-        <SecondaryPanel id="activity" label={`${label} filters`}>
+        <SecondaryPanel id="activity" label="Filters">
           <div className="flex min-h-0 flex-1 flex-col">
             <PanelLevelHeaderWithToggle
               parent="Activity"
