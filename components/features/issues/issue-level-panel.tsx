@@ -60,23 +60,28 @@ function Row({
   onClick?: () => void
   label?: string
 }) {
-  return (
-    <button
-      type="button"
-      onClick={onClick}
-      disabled={!onClick && !current}
-      aria-current={current ? "page" : undefined}
-      aria-label={label}
-      data-slot="issue-level-row"
-      className={cn(
-        "mx-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-md py-1.5 pr-2 text-left text-label transition-colors hover:bg-foreground/[0.04] disabled:cursor-default coarse:min-h-[44px]",
-        indent ? "pl-6" : "pl-2",
-        current && "bg-foreground/[0.06] font-medium",
-      )}
-    >
+  const className = cn(
+    "mx-1.5 flex w-[calc(100%-0.75rem)] items-center gap-2 rounded-md py-1.5 pr-2 text-left text-label transition-colors coarse:min-h-[44px]",
+    indent ? "pl-6" : "pl-2",
+    current ? "bg-foreground/[0.06] font-medium" : "hover:bg-foreground/[0.04] disabled:cursor-default",
+  )
+  const body = (
+    <>
       <span className="flex size-3.5 shrink-0 items-center justify-center text-muted-foreground">{lead}</span>
       <span className="min-w-0 flex-1 truncate text-foreground/85">{title}</span>
       {meta != null && meta !== "" && <span className="shrink-0 font-mono text-micro tabular-nums text-muted-foreground">{meta}</span>}
+    </>
+  )
+  // The row you are on says so (aria-current); it is not a button that does nothing.
+  if (current)
+    return (
+      <div aria-current="page" aria-label={label} data-slot="issue-level-row" className={className}>
+        {body}
+      </div>
+    )
+  return (
+    <button type="button" onClick={onClick} disabled={!onClick} aria-label={label} data-slot="issue-level-row" className={className}>
+      {body}
     </button>
   )
 }

@@ -80,9 +80,12 @@ afterEach(cleanup)
 describe("ActivityQuietList (Harbor 4 v76)", () => {
   it("draws one quiet row per item: state dot, title, reason, who, time; grouped", () => {
     render(<Harness a={actions()} />)
-    const list = screen.getByRole("list", { name: "Activity" })
+    const list = screen.getByRole("group", { name: "Activity" })
     expect(within(list).getByText("Active now")).toBeVisible()
     expect(within(list).getByText("Today")).toBeVisible()
+    // Each heading names its own list; no heading sits between list items.
+    expect(within(list).getByRole("list", { name: "Active now · 1" })).toBeInTheDocument()
+    expect(within(list).getByRole("list", { name: "Today · 2" })).toBeInTheDocument()
     const rows = within(list).getAllByRole("listitem")
     expect(rows).toHaveLength(3)
     // The state is a dot plus words for screen readers, not a coloured icon tile.

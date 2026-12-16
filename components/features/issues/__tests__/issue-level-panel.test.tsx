@@ -33,8 +33,11 @@ describe("IssueLevelPanel (Harbor 4 round 79)", () => {
     expect(screen.getByText("In Progress")).toBeInTheDocument()
     const path = screen.getByRole("group", { name: "Path" })
     const rows = within(path).getAllByRole("button")
-    expect(rows.map((r) => r.textContent)).toEqual(["All issues", "Fetch weather4"])
-    expect(rows[1]).toHaveAttribute("aria-current", "page")
+    expect(rows.map((r) => r.textContent)).toEqual(["All issues"])
+    // The issue you are on is marked current, not a button that does nothing.
+    const here = path.querySelector("[aria-current=page]")!
+    expect(here.tagName).not.toBe("BUTTON")
+    expect(here).toHaveTextContent("Fetch weather")
     fireEvent.click(screen.getByRole("button", { name: "Back to Issues" }))
     expect(navigate).toHaveBeenLastCalledWith("/issues")
     fireEvent.click(rows[0])
@@ -55,7 +58,8 @@ describe("IssueLevelPanel (Harbor 4 round 79)", () => {
       prev: issue("i3", "OPS-3", "Third", "TODO"),
     })
     const path = screen.getByRole("group", { name: "Path" })
-    expect(within(path).getAllByRole("button").map((r) => r.textContent)).toEqual(["Launch v2", "Parent work1", "Fetch weather4"])
+    expect(within(path).getAllByRole("button").map((r) => r.textContent)).toEqual(["Launch v2", "Parent work1"])
+    expect(path.querySelector("[aria-current=page]")).toHaveTextContent("Fetch weather")
     fireEvent.click(within(path).getByText("Parent work"))
     expect(navigate).toHaveBeenLastCalledWith("/issues/OPS-1")
     expect(within(screen.getByRole("group", { name: "Also in Launch v2" })).getAllByRole("button")).toHaveLength(6)

@@ -68,6 +68,9 @@ export function QuietRow({
   className?: string
 }) {
   const detailId = `quiet-${id}-detail`
+  const titleId = `quiet-${id}-title`
+  // The region is named by `label`, a plain-text title, or else by the title's own text.
+  const regionLabel = label ?? (typeof title === "string" ? title : undefined)
   const expandable = children != null
   const word = TONE_WORD[tone]
   return (
@@ -99,7 +102,7 @@ export function QuietRow({
       >
         <span aria-hidden className={cn("size-2 shrink-0 rounded-full", DOT[tone])} />
         {word && <span className="sr-only">{word}: </span>}
-        <span className="min-w-0 shrink truncate font-medium text-foreground">{title}</span>
+        <span id={titleId} className="min-w-0 shrink truncate font-medium text-foreground">{title}</span>
         {reason != null && <span className="min-w-0 flex-1 truncate text-label text-muted-foreground">{reason}</span>}
         {reason == null && <span className="flex-1" />}
         {aside != null && <span className="hidden shrink-0 md:inline-flex">{aside}</span>}
@@ -107,7 +110,7 @@ export function QuietRow({
         {time != null && <span className="shrink-0 whitespace-nowrap text-label tabular-nums text-muted-foreground-soft">{time}</span>}
       </button>
       {expandable && open && (
-        <div id={detailId} role="region" aria-label={label ?? (typeof title === "string" ? title : undefined)} data-slot="quiet-row-detail" className="px-3 pb-3 pl-[1.85rem]">
+        <div id={detailId} role="region" aria-label={regionLabel} aria-labelledby={regionLabel ? undefined : titleId} data-slot="quiet-row-detail" className="px-3 pb-3 pl-[1.85rem]">
           {children}
         </div>
       )}

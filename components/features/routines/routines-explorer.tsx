@@ -211,7 +211,7 @@ function RoutineRunsPanel({ routineName, runs, current, onOpen, onBack }: NonNul
   }
   return (
     <div className="flex h-full flex-col">
-      <PanelLevelHeader parent={routineName} onBack={onBack} icon={List} title={routineName} count={runs.length} />
+      <PanelLevelHeader parent={routineName} onBack={onBack} icon={List} title="Runs" count={runs.length} />
       <div className="min-h-0 flex-1 overflow-y-auto pb-1">
         {(["Today", "This week", "Earlier"] as const).map((g) => {
           const list = runs.filter((r) => day(r) === g)

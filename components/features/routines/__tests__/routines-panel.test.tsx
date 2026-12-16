@@ -233,7 +233,9 @@ describe("<RoutinesExplorer> runs of the open routine (RT-07, v67 rtPanel)", () 
   it("v82: ‹ <routine> + Runs, the runs by day; a row opens that run, no status list", () => {
     const r = runsOf()
     renderPanel({ runsOf: r })
-    expect(screen.getByRole("heading", { name: "Weekly report" })).toBeInTheDocument()
+    // The level reads "‹ Weekly report  Runs", not the routine's name twice.
+    expect(screen.getByRole("heading", { name: "Runs" })).toBeInTheDocument()
+    expect(screen.queryByRole("heading", { name: "Weekly report" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Back to Weekly report" }))
     expect(r.onBack).toHaveBeenCalled()
     expect(within(screen.getByRole("group", { name: "Today" })).getAllByRole("button")).toHaveLength(2)

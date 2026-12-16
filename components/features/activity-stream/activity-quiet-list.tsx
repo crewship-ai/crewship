@@ -116,13 +116,16 @@ export function ActivityQuietList({
 }) {
   const { now } = actions
   return (
-    <div role="list" aria-label={label} data-slot="activity-quiet-list" className="overflow-hidden rounded-lg border border-border bg-card">
+    // One group per heading: each is its own list, named by its heading, so a screen reader hears
+    // "Today, list, 4 items" instead of a heading text wedged between list items.
+    <div role="group" aria-label={label} data-slot="activity-quiet-list" className="overflow-hidden rounded-lg border border-border bg-card">
       {groups.map((g) => (
-        <React.Fragment key={g.key}>
-          <div role="presentation" className="flex items-center gap-2 border-b border-border px-3 pb-1 pt-2.5 text-label font-medium text-muted-foreground">
+        <div key={g.key} className="border-b border-border last:border-b-0">
+          <div aria-hidden className="flex items-center gap-2 border-b border-border px-3 pb-1 pt-2.5 text-label font-medium text-muted-foreground">
             {g.label}
             <span className="font-mono text-micro text-muted-foreground-soft">{g.items.length}</span>
           </div>
+          <div role="list" aria-label={`${g.label} · ${g.items.length}`}>
           {g.items.map((x) => {
             const open = openId === x.id
             return (
@@ -181,7 +184,8 @@ export function ActivityQuietList({
               </div>
             )
           })}
-        </React.Fragment>
+          </div>
+        </div>
       ))}
     </div>
   )
