@@ -75,8 +75,10 @@ type Router struct {
 	craftComponentsMu sync.Mutex
 	craftInstalling   map[string]bool
 	// craftInstallCtx ends background installations at Shutdown.
-	craftInstallCtx        context.Context
-	craftInstallCancel     context.CancelFunc
+	craftInstallCtx    context.Context
+	craftInstallCancel context.CancelFunc
+	// craftInstallLoop joins the StartCraftInstalls loop at Shutdown.
+	craftInstallLoop       sync.WaitGroup
 	mooringStartupErr      error
 	mooringHTTPConfig      MooringHTTPConfig
 	mooringHTTP            *collaborationHTTPManager
@@ -1143,6 +1145,7 @@ func (r *Router) Shutdown() {
 		r.craftInstallCancel()
 	}
 	r.craftComponentsMu.Unlock()
+	r.craftInstallLoop.Wait()
 	if r.craftNativeHTTP != nil && r.craftNativeHTTP.agents != nil {
 		r.craftNativeHTTP.agents.Close()
 	}

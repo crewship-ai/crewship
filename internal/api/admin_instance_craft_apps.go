@@ -196,7 +196,7 @@ var (
 // server starts as usual, Admin shows component_install_failed with the error
 // and its Install button retries now, and this loop retries on its own with
 // a growing delay. An application that is off is left alone; turning it on
-// later downloads it (Patch). Router.Shutdown stops the loop.
+// later downloads it (Patch). Router.Shutdown cancels the loop and joins it.
 func (r *Router) StartCraftInstalls() {
 	if r == nil || !r.craftNativeHTTPConfig.AutoInstall || r.craftNativeHTTPConfig.Install == nil {
 		return
@@ -204,7 +204,9 @@ func (r *Router) StartCraftInstalls() {
 	h := &CraftAppsAdminHandler{r: r}
 	ctx := r.craftInstallContext()
 	delay, longest := craftInstallRetryFirst, craftInstallRetryMax
+	r.craftInstallLoop.Add(1)
 	go func() {
+		defer r.craftInstallLoop.Done()
 		// One application at a time: each package is a large download, and
 		// an installed editor is held in memory.
 		for ctx.Err() == nil {
