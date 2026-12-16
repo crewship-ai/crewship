@@ -127,7 +127,7 @@ export function windowSheetXml(bytes: Uint8Array, cut = false): { bytes: Uint8Ar
   }
   const kept: string[] = []
   let previous = 0, extentRow = 0, extentColumn = 0, past = false, from = head
-  const q = p.replace(/\./g, "\\.")
+  const q = p.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
   const rowTag = new RegExp(`<${q}row\\b([^>]*?)(/?)>`, "g")
   const cellTag = new RegExp(`<${q}c\\b([^>]*?)(/?)>`, "g")
   const holdsValue = new RegExp(`<${q}(?:v|t)\\b[^>]*>[^<]`)
