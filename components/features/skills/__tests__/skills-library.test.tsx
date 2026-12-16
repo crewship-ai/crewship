@@ -36,6 +36,14 @@ describe("SkillsLibrary", () => {
     expect(p.onGroup).toHaveBeenCalledWith("domain")
   })
 
+  it("counts the list only while something narrows it; the panel counts the view", () => {
+    renderLib({ showCount: false })
+    expect(screen.queryByText("120 skills")).not.toBeInTheDocument()
+    cleanup()
+    renderLib({ showCount: true })
+    expect(screen.getByText("120 skills")).toBeInTheDocument()
+  })
+
   it("is a list of quiet rows, not a table: name · when to use it · who has it · uses", () => {
     renderLib()
     expect(screen.queryByRole("table")).not.toBeInTheDocument()

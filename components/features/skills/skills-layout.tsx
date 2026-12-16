@@ -312,6 +312,7 @@ export function SkillsLayout() {
           onGiveToCrew={setGiveTo}
           onLifecycle={canReview ? onLifecycle : undefined}
           phone={phone}
+          showCount={activeFilterCount(filters) > 0 || Boolean(filters.query)}
           empty={
             activeFilterCount(filters) > 0 || filters.query ? (
               <PageNoResults filters={filterWords} onClear={clearFilters} />

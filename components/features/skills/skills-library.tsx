@@ -182,11 +182,14 @@ export interface SkillsLibraryProps {
   /** Managers only: archive the selection, or restore it in the Archived view. */
   onLifecycle?: (rows: SkillRow[], action: "archive" | "restore") => void
   phone: boolean
+  /** Say how many skills the list holds. Off while nothing narrows the view:
+   *  the panel already counts it (Harbor 4, each fact once). */
+  showCount?: boolean
   /** Rendered in place of the table when nothing matches. */
   empty?: React.ReactNode
 }
 
-export function SkillsLibrary({ rows, sort, group, onSort, onGroup, onOpen, onShowGroup, canGive, onGiveToCrew, onGive, onLifecycle, phone, empty }: SkillsLibraryProps) {
+export function SkillsLibrary({ rows, sort, group, onSort, onGroup, onOpen, onShowGroup, canGive, onGiveToCrew, onGive, onLifecycle, phone, showCount = true, empty }: SkillsLibraryProps) {
   const sorted = useMemo(() => sortSkills(rows, sort), [rows, sort])
   const quiet = useQuietOpen()
   const [limit, setLimit] = useState(PAGE_SIZE)
@@ -226,7 +229,7 @@ export function SkillsLibrary({ rows, sort, group, onSort, onGroup, onOpen, onSh
 
   const toolbar = (
     <div className="flex flex-wrap items-center gap-2" data-slot="skills-library-toolbar">
-      <span className="text-label tabular-nums text-muted-foreground">{fmt(sorted.length)} skills</span>
+      {showCount && <span className="text-label tabular-nums text-muted-foreground">{fmt(sorted.length)} {sorted.length === 1 ? "skill" : "skills"}</span>}
       <span className="flex-1" />
       <span className="text-label text-muted-foreground-soft">Sort</span>
       <Segmented label="Sort" value={sort} onChange={onSort} options={(Object.keys(SORT_LABEL) as SkillSort[]).map((k) => [k, SORT_LABEL[k]])} />
