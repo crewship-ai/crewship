@@ -90,6 +90,20 @@ async function downloadIcs(workspaceId: string) {
 }
 
 /**
+ * Several address params written for one click (a place replaces another, a saved view sets four)
+ * make one history entry: Back undoes the click, not each param.
+ */
+export function oneHistoryStep(write: (opts: { replace: true }) => void) {
+  if (typeof window === "undefined") return write({ replace: true })
+  const before = window.location.pathname + window.location.search
+  write({ replace: true })
+  const after = window.location.pathname + window.location.search
+  if (after === before) return
+  window.history.replaceState(null, "", before)
+  window.history.pushState(null, "", after)
+}
+
+/**
  * /calendar (Harbor 2, F-01). A view, not a store: every date belongs to an
  * object that already exists and changes there. The URL holds what a reload
  * keeps — the view and the day; Mine / Workspace is remembered per person.
@@ -122,10 +136,12 @@ export function CalendarPage({ workspaceId }: { workspaceId: string }) {
     (patch: Partial<CalendarFilters>) => {
       const { scope: nextScope, crewId, agentId, routine, kind: nextKind, ...rest } = patch
       if (nextScope) setPref({ ...pref, scope: nextScope })
-      if (crewId !== undefined) setCrewParam(crewId)
-      if (agentId !== undefined) setAgentParam(agentId)
-      if (routine !== undefined) setRoutineParam(routine)
-      if (nextKind !== undefined) setKindParam(nextKind)
+      oneHistoryStep((o) => {
+        if (crewId !== undefined) setCrewParam(crewId, o)
+        if (agentId !== undefined) setAgentParam(agentId, o)
+        if (routine !== undefined) setRoutineParam(routine, o)
+        if (nextKind !== undefined) setKindParam(nextKind, o)
+      })
       if (Object.keys(rest).length) setLocal((l) => ({ ...l, ...rest }))
     },
     [pref, setPref, setCrewParam, setAgentParam, setRoutineParam, setKindParam],
@@ -133,10 +149,12 @@ export function CalendarPage({ workspaceId }: { workspaceId: string }) {
   const applyView = useCallback(
     (f: CalendarFilters) => {
       setPref({ ...pref, scope: f.scope })
-      setCrewParam(f.crewId)
-      setAgentParam(f.agentId)
-      setRoutineParam(f.routine ?? null)
-      setKindParam(f.kind ?? null)
+      oneHistoryStep((o) => {
+        setCrewParam(f.crewId, o)
+        setAgentParam(f.agentId, o)
+        setRoutineParam(f.routine ?? null, o)
+        setKindParam(f.kind ?? null, o)
+      })
       setLocal({ statuses: f.statuses, agentFacets: f.agentFacets, query: f.query })
     },
     [pref, setPref, setCrewParam, setAgentParam, setRoutineParam, setKindParam],

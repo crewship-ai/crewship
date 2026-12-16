@@ -241,3 +241,20 @@ describe("calendar-ics", () => {
     expect(await created[0].text()).toContain("BEGIN:VCALENDAR")
   })
 })
+
+describe("oneHistoryStep", () => {
+  it("several params written for one click make one history entry", async () => {
+    const { oneHistoryStep } = await import("../calendar-page")
+    window.history.replaceState(null, "", "/calendar?crew=ops")
+    const before = window.history.length
+    oneHistoryStep(() => {
+      window.history.replaceState(null, "", "/calendar")
+      window.history.replaceState(null, "", "/calendar?agent=a1")
+    })
+    expect(window.location.search).toBe("?agent=a1")
+    expect(window.history.length).toBe(before + 1)
+    // Nothing changed, nothing pushed.
+    oneHistoryStep(() => {})
+    expect(window.history.length).toBe(before + 1)
+  })
+})
