@@ -4,7 +4,7 @@ import { test, expect, type Page } from "@playwright/test"
 // four spaces in the panel, the lists (quiet rows, detail under the row), the
 // object pages at ?id= (sections on the panel level on a desktop, tabs on a
 // phone) and every old ?tab=&section= link, measured in a real browser against
-// a seeded workspace. e2e/harbor4-integrations.spec.ts walks the Harbor 4 flow.
+// a seeded workspace. e2e/harbor4/integrations.spec.ts walks the Harbor 4 flow.
 // Harbor 4 names a page in the top bar's path and keeps its h1 for assistive
 // technology only (sr-only on a list, md:sr-only on an object page), so the
 // checks below read the page's name from its h1 in the accessibility tree.
@@ -352,7 +352,7 @@ test.describe("desktop", () => {
 test.describe("PAR-084 / PAR-139 parity", () => {
   // PAR-084/PAR-139's space chooser in the breadcrumb is gone: Harbor 4 puts
   // the spaces in the panel (a segment on a phone, keys 1–4) and the space
-  // crumb is a plain link to its list (e2e/harbor4-integrations.spec.ts).
+  // crumb is a plain link to its list (e2e/harbor4/integrations.spec.ts).
   test("Triggers has no Artifacts card; artifact webhooks are rows", async ({ page }) => {
     await seed(page)
     await page.goto("/integrations?space=triggers")

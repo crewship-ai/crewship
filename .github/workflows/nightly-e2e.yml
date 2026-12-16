@@ -219,10 +219,6 @@ env:
   # Credential reveal and provider pools have their own blocking PR configs.
   # artifacts-canonical-url.spec.ts runs on every PR in ci.yml's restricted
   # browser job (playwright.restricted.config.ts), against its own mocked API.
-  # e2e/harbor4-*.spec.ts walk the Harbor 4 screens against a dev server with
-  # real data (run by hand with PLAYWRIGHT_BASE_URL, E2E_EMAIL, E2E_PASSWORD);
-  # several create throwaway records and none is measured on this workflow's
-  # seed yet. Promote one to a bucket only after such a measured run.
   EXCLUDED_SPECS: >-
     e2e/artifacts-canonical-url.spec.ts
     e2e/credential-reveal.spec.ts
@@ -230,18 +226,6 @@ env:
     e2e/visual.spec.ts
     e2e/onboarding-wizard.spec.ts
     e2e/pr-contract.spec.ts
-    e2e/harbor4-activity-audit.spec.ts
-    e2e/harbor4-artifacts.spec.ts
-    e2e/harbor4-calendar.spec.ts
-    e2e/harbor4-crews.spec.ts
-    e2e/harbor4-inbox-chat.spec.ts
-    e2e/harbor4-integrations.spec.ts
-    e2e/harbor4-issues.spec.ts
-    e2e/harbor4-ledgers.spec.ts
-    e2e/harbor4-routines.spec.ts
-    e2e/harbor4-shell.spec.ts
-    e2e/harbor4-skills.spec.ts
-    e2e/harbor4-vault.spec.ts
   # HARBOR2: the Harbor 2 redesign's acceptance specs (#3350 / #3366). Hard
   # gate in their own job, `e2e-harbor2`, because they were written against
   # the RBAC demo seed rather than this workflow's demo-only one: they sign

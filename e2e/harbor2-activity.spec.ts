@@ -17,7 +17,7 @@ const list = (page: Page) => page.locator("[data-slot=activity-quiet-list]")
 const lastCrumb = (page: Page) => page.locator("[data-slot=sub-bar-crumb]").last()
 
 // Harbor 4 replaced the table and the right-side Peek with quiet rows whose
-// detail opens under the row (e2e/harbor4-activity-audit.spec.ts walks that
+// detail opens under the row (e2e/harbor4/activity-audit.spec.ts walks that
 // flow); the checks below are the Harbor 2 contracts that still hold, said in
 // the new shape. Column sets per width, the routine-run Peek (RT-07) and the
 // Peek's widths are gone with the table and the Peek.

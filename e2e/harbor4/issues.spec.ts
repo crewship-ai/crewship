@@ -9,7 +9,7 @@ import { test, expect, type Page } from "@playwright/test"
 // a blocker) and deletes them at the end.
 // Run against a dev server:
 //   PLAYWRIGHT_BASE_URL=https://crewship-devN.example E2E_EMAIL=… E2E_PASSWORD=… \
-//     pnpm exec playwright test e2e/harbor4-issues.spec.ts --project=chromium
+//     pnpm exec playwright test e2e/harbor4/issues.spec.ts --project=chromium
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
 const VIEW_MODE = "orchestration.issues.viewMode"

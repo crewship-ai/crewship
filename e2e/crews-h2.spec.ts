@@ -4,7 +4,7 @@ import { test, expect, type Page } from "@playwright/test"
 // current with Harbor 4: /crews opens the list of crews (no crew opened for
 // you), the open crew and agent are panel levels whose rows are the sections
 // on a tablet and desktop (the content's tabs are phone-only), and the name is
-// in the top bar's path. e2e/harbor4-crews.spec.ts walks that flow.
+// in the top bar's path. e2e/harbor4/crews.spec.ts walks that flow.
 // Runs against a deployed environment with the demo seed (global-setup logs in).
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }

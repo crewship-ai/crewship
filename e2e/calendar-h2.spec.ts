@@ -238,7 +238,7 @@ test.describe("desktop", () => {
   }
   // CAL-09 (the Routines overview's Calendar link) went with the overview:
   // Routines opens its first list, whose summary links to Calendar's agenda
-  // (covered on a real server by e2e/harbor4-calendar.spec.ts).
+  // (covered on a real server by e2e/harbor4/calendar.spec.ts).
 })
 
 test.describe("phone", () => {

@@ -2,7 +2,7 @@ import { test, expect, type Browser, type Page } from "@playwright/test"
 
 // Harbor 2 acceptance for the Skills area (#3396), kept current with Harbor 4
 // (quiet library rows, the open skill as a panel level, the path instead of a
-// visible h1; e2e/harbor4-skills.spec.ts walks that flow): the panel, the
+// visible h1; e2e/harbor4/skills.spec.ts walks that flow): the panel, the
 // library, the skill page, Add skill and the old links, against a seeded
 // workspace (built-in skills, crews with agents). The repository import is
 // answered by a route so the test does not depend on a reachable git host.

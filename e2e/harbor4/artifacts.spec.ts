@@ -8,7 +8,7 @@ import { test, expect, type Page } from "@playwright/test"
 // crumb a link. The spec makes two throwaway dashboards and deletes them.
 // Run against a dev server:
 //   PLAYWRIGHT_BASE_URL=https://crewship-devN.example E2E_EMAIL=… E2E_PASSWORD=… \
-//     pnpm exec playwright test e2e/harbor4-artifacts.spec.ts --project=chromium
+//     pnpm exec playwright test e2e/harbor4/artifacts.spec.ts --project=chromium
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
 

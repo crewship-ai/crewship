@@ -7,7 +7,7 @@ import { test, expect, type Page } from "@playwright/test"
 // Agenda) with its actions there, never a side peek.
 // Run against a dev server:
 //   PLAYWRIGHT_BASE_URL=https://crewship-devN.example E2E_EMAIL=… E2E_PASSWORD=… \
-//     pnpm exec playwright test e2e/harbor4-calendar.spec.ts --project=chromium
+//     pnpm exec playwright test e2e/harbor4/calendar.spec.ts --project=chromium
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
 
