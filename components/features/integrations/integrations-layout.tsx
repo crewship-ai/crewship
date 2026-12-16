@@ -520,7 +520,16 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
   // ── The path (Harbor 4, rule 2): Integrations › space › view › kind › object.
   // Every crumb before the last is a link to its level; a crumb keeps what is
   // before it and drops what is after it, and closes an open object.
-  const listCrumbs: { label: string; open: () => void }[] = [{ label: meta.label, open: () => goSpace(route.space) }]
+  const listCrumbs: { label: string; open: () => void }[] = [
+    {
+      label: meta.label,
+      open: () => {
+        // Also leaves an artifact's webhooks (Triggers › artifact).
+        setPageTarget(null)
+        goSpace(route.space)
+      },
+    },
+  ]
   const viewLabel = VIEW_LABEL[route.space][route.view]
   if (route.view !== defaultView(route.space) && viewLabel) listCrumbs.push({ label: viewLabel, open: () => guard(() => { setPageTarget(null); setRoute({ ...route, id: null, pane: null, starts: null, target: null }) }) })
   if (route.space === "channels" && filters.kind) {

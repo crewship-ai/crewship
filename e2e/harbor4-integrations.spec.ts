@@ -57,7 +57,10 @@ async function seenH1(page: Page): Promise<string[]> {
 }
 
 async function shot(page: Page, name: string) {
-  if (SHOTS) await page.screenshot({ path: `${SHOTS}/${name}.png` })
+  if (!SHOTS) return
+  // Panel rows animate their selection; let it settle so the picture shows the state.
+  await page.waitForTimeout(400)
+  await page.screenshot({ path: `${SHOTS}/${name}.png` })
 }
 
 type Channel = { id: string; to?: string; url?: string }
@@ -170,6 +173,18 @@ test.describe("Harbor 4 Integrations", () => {
     await expect(crumbs(page).last()).toHaveText("Triggers")
     expect(await seenH1(page)).toEqual([])
     await shot(page, "in-07-triggers")
+
+    // An artifact's row opens its webhooks; the space crumb leaves them again.
+    const pageRow = page.locator("[data-slot=quiet-row]").filter({ hasText: "webhooks kept on the page" }).first()
+    if (await pageRow.count()) {
+      await pageRow.getByRole("button", { expanded: false }).click()
+      await pageRow.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: "Open webhooks" }).click()
+      await expect(crumbs(page)).toHaveCount(2)
+      await shot(page, "in-08-trigger-artifact-webhooks")
+      await crumbs(page).filter({ hasText: /^Triggers$/ }).click()
+      await expect(crumbs(page)).toHaveCount(1)
+      await expect(crumbs(page).last()).toHaveText("Triggers")
+    }
 
     expect(errors, errors.join("\n")).toEqual([])
   })
