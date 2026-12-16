@@ -10,7 +10,7 @@
 // component is never mounted for anyone else.
 
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
-import { Activity, Filter, RadioTower, ScrollText } from "lucide-react"
+import { Activity, RadioTower, ScrollText } from "lucide-react"
 import { useRouter } from "next/navigation"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SubBar } from "@/components/layout/sub-bar"
@@ -25,7 +25,6 @@ import { SecondaryPanel, useCloseSecondaryPanelSheet } from "@/components/layout
 import { PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
 import { ActivityRange } from "@/components/features/activity-stream/activity-range"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { useAppStore } from "@/lib/store"
 import { rangeBounds, rangeLabel, type TimeRange as ActivityTimeRange } from "@/lib/activity-feed"
 import { JournalSavedViews } from "@/components/features/journal/journal-saved-views"
 import { ResourcesStrip } from "@/components/features/logs/resources-strip"
@@ -439,7 +438,6 @@ export function JournalLedger({
   })
 
   const isMobile = useIsMobile()
-  const openPanelSheet = useAppStore((s) => s.setSecondaryPanelOpen)
   const closeSheet = useCloseSecondaryPanelSheet()
   const label = JOURNAL_LEDGER_LABEL[activeTab]
   const metricsHidden = excludedTypes.includes("container.metrics")
@@ -454,7 +452,7 @@ export function JournalLedger({
         icon={Activity}
         title="Activity"
         section={label}
-        path={[{ label: "Activity", href: "/activity" }, { label }]}
+        path={[{ label }]}
         ariaLabel="Activity"
         meta={activeTab === "log" ? (
           <StreamStatus status={streamStatus} error={streamError} gapDetected={streamGap} onReconnect={handleReconnect} />
@@ -513,16 +511,9 @@ export function JournalLedger({
           </div>
         </SecondaryPanel>
         <main className="min-h-0 min-w-0 flex-1 overflow-y-auto" aria-label={label}>
+          {/* A phone opens the panel (the filters) from the top bar's panel button. */}
           {isMobile && (
             <div className="flex flex-wrap items-center gap-2 px-3 pt-3">
-              <button
-                type="button"
-                onClick={() => openPanelSheet(true)}
-                className="kit-tap inline-flex h-[var(--control-sm)] items-center gap-1.5 rounded-full border border-border bg-card px-3 text-label"
-              >
-                <Filter className="size-3.5" aria-hidden />
-                Filters
-              </button>
               {activeTab === "log" ? (
                 <ActivityRange value={activityRange} onChange={(r) => { setZoomFrom(null); pickRange(r) }} now={now} compact />
               ) : (

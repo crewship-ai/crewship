@@ -37,7 +37,7 @@ const SEVERITIES: { id: SeverityFilter; label: string; short: string }[] = [
 
 /** The severity mark: a thin bar, the row's one colour besides an error's text. */
 const SEV_BAR: Record<string, string> = {
-  info: "bg-muted-foreground-soft",
+  info: "bg-border",
   notice: "bg-primary/60",
   warn: "bg-warn",
   error: "bg-destructive",
