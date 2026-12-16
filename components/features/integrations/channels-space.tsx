@@ -64,10 +64,11 @@ export function ChannelState({ row, size = "sm" }: { row: ConnectionRow; size?: 
 }
 
 export function ChannelMark({ row, size = 28 }: { row: ConnectionRow; size?: 16 | 24 | 28 | 30 | 52 }) {
-  // In a quiet row or a panel level: the bare logo, neutral for built-in kinds (rule 5).
+  // Email and webhook are Crewship's own kinds, not a third-party brand: a
+  // neutral glyph, never a coloured category tile (Harbor 4, rule 5).
+  const Own = row.provider === "webhook" ? Webhook : row.provider === "email" ? Mail : null
   if (size === 16) {
-    // Email and webhook are Crewship's own kinds, not a third-party brand: a neutral glyph.
-    const Own = row.provider === "webhook" ? Webhook : row.provider === "email" ? Mail : null
+    // In a quiet row or a panel level: the bare logo.
     return (
       <span className="inline-grid size-4 shrink-0 place-items-center text-muted-foreground" aria-hidden>
         {Own ? <Own className="size-3.5" /> : <ProviderMark provider={row.provider} label={row.providerLabel} bare neutral />}
@@ -75,6 +76,12 @@ export function ChannelMark({ row, size = 28 }: { row: ConnectionRow; size?: 16 
     )
   }
   const cls = size === 52 ? "size-[52px]" : size === 30 ? "size-[30px]" : size === 28 ? "size-7" : "size-6"
+  if (Own)
+    return (
+      <span className={cn("inline-grid shrink-0 place-items-center rounded-md border border-border bg-card text-muted-foreground", cls)} data-provider-mark={row.provider} aria-hidden>
+        <Own className={size === 52 ? "size-6" : "size-3.5"} />
+      </span>
+    )
   return <ProviderMark provider={row.provider} label={row.providerLabel} className={cls} />
 }
 
