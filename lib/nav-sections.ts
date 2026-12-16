@@ -132,6 +132,14 @@ export function visibleItems(items: NavItem[], { role, instanceAdmin, surfaces }
   })
 }
 
+/** Whether a restricted session may open the area's first list. The top-bar
+ *  area crumb is a link only then; otherwise it names the area as plain text,
+ *  so a restricted shell never offers a screen outside its access. */
+export function areaLinkAllowed(area: NavItem, surfaces: readonly RestrictedSurface[] | null): boolean {
+  if (!surfaces) return true
+  return restrictedPathAllowed(restrictedDestination(area).href, surfaces)
+}
+
 /** A restricted session's row points at the surface's screen, never at an old
  *  address: Artifacts is /artifacts (#5132). */
 function restrictedDestination(item: NavItem): NavItem {

@@ -5,10 +5,10 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { ChevronRight, PanelLeft, Search } from "lucide-react"
 
-import { areaOf } from "@/lib/nav-sections"
+import { areaLinkAllowed, areaOf } from "@/lib/nav-sections"
 import { SAIL_PATH } from "@/components/branding/crewship-logo"
 import { Button } from "@/components/ui/button"
-import { useAccessMode } from "@/hooks/use-access-mode"
+import { useAccessMode, useRestrictedSurfaces } from "@/hooks/use-access-mode"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { CommandPalette } from "@/components/command-palette"
 import { InboxBell } from "@/components/features/inbox/inbox-bell"
@@ -134,6 +134,10 @@ export function AppToolbar() {
 
 
   const area = areaOf(pathname)
+  // A restricted session gets the area as a link only when its first list is
+  // part of the session's access (#2861); otherwise the name is plain text.
+  const surfaces = useRestrictedSurfaces()
+  const areaLinked = area ? areaLinkAllowed(area, surfaces) : false
 
   function renderBreadcrumbs() {
     // Chat page: a path back out of the conversation — Crews / <crew> /
@@ -149,16 +153,22 @@ export function AppToolbar() {
             {isMobile && pilotSail(pathname) ? <PhoneSail /> : <span className="area-tile" aria-hidden><area.icon /></span>}
             {/* Harbor 4 (rule 2): the area is always a working link to its
                 first list; it is bold while nothing follows it. */}
-            <Link
-              href={area.href}
-              data-slot="area-crumb-link"
-              className={cn(
-                "truncate text-sm transition-colors hover:text-foreground",
-                breadcrumbs.length > 0 ? "text-muted-foreground" : "font-semibold text-foreground",
-              )}
-            >
-              {area.title}
-            </Link>
+            {areaLinked ? (
+              <Link
+                href={area.href}
+                data-slot="area-crumb-link"
+                className={cn(
+                  "truncate text-sm transition-colors hover:text-foreground",
+                  breadcrumbs.length > 0 ? "text-muted-foreground" : "font-semibold text-foreground",
+                )}
+              >
+                {area.title}
+              </Link>
+            ) : (
+              <span className={cn("truncate text-sm", breadcrumbs.length > 0 ? "text-muted-foreground" : "font-semibold text-foreground")}>
+                {area.title}
+              </span>
+            )}
           </>
         ) : (
           <span className="text-sm font-semibold truncate">Crewship</span>
