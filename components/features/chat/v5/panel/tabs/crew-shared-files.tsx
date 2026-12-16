@@ -54,10 +54,16 @@ async function downloadSharedFile(workspaceId: string, crewId: string, file: Cre
   setTimeout(() => URL.revokeObjectURL(url), 0)
 }
 
-export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate }: {
+export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate, exclude }: {
   workspaceId: string
   crewId: string
   crewName?: string | null
+  /**
+   * Attachments already listed below under This chat › Attachments (each fact
+   * once). Matched by attachment id, so the strip still never says which chat
+   * the other files came from.
+   */
+  exclude?: ReadonlySet<string>
   /** Where an opened document goes; the page by default. */
   navigate?: (href: string) => void
 }) {
@@ -78,7 +84,8 @@ export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate }: {
     return () => controller.abort()
   }, [load])
 
-  if (!files || files.length === 0) return null
+  const shown = exclude?.size ? (files ?? []).filter((f) => !exclude.has(f.id)) : files
+  if (!shown || shown.length === 0) return null
 
   const open = async (file: CrewSharedFile) => {
     setBusy(file.id)
@@ -104,7 +111,7 @@ export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate }: {
         <Users className="size-3.5" aria-hidden />Shared with {crewName || "the crew"}
       </h3>
       <ul className="space-y-0.5">
-        {files.map((file) => (
+        {shown.map((file) => (
           <li key={file.id} className="flex items-center gap-1 rounded-md py-1 pl-1.5 text-body hover:bg-accent">
             <span className="min-w-0 flex-1 truncate" title={file.uploaded_by ? `${file.filename} · ${file.uploaded_by}` : file.filename}>{file.filename}</span>
             <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(file.size_bytes)}</small>

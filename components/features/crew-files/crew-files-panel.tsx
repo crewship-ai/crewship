@@ -14,8 +14,10 @@ import {
   type CrewFileItem, type FileAction, type FileEvent,
 } from "@/lib/crew-files/api"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
+import { openCrewSharedDocument } from "@/components/features/chat/v5/panel/tabs/crew-shared-files"
+import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import {
-  attachmentsKey, craftAppOf, groupOrigins, listAgentChats, listAgentRuns, ORIGIN_GROUPS, runKey, runLabels, runPill, whenLabel,
+  attachmentsKey, chatAttachmentHref, craftAppOf, listChatAttachments, looseAttachmentFiles, type ChatAttachment, groupOrigins, listAgentChats, listAgentRuns, ORIGIN_GROUPS, runKey, runLabels, runPill, whenLabel,
   type AgentOrigins, type OriginChat, type OriginGroupId, type OriginInstance, type OriginRun,
 } from "@/lib/crew-files/origins"
 
@@ -41,12 +43,14 @@ type Entry =
   | { type: "new-folder"; parent: string; depth: number; initial: string }
   | { type: "group"; key: string; depth: number; label: string; icon: LucideIcon; count?: string; tag?: string; pill?: { label: string; tone: "live" | "bad" | "muted" }; title?: string; full?: boolean }
   | { type: "more"; key: string; depth: number; text: string }
+  | { type: "attachment"; att: ChatAttachment; depth: number }
 
 /** How many instances a group shows before "Show all … in Crews › Files". */
 const GROUP_CAP = 6
 const GROUP_ICON: Record<OriginGroupId, LucideIcon> = { chats: MessageSquare, routines: Workflow, issues: CircleDot, auto: CalendarClock }
 type Origins = { status: "loading" } | { status: "error"; message: string } | { status: "ready"; groups: AgentOrigins; totals: Record<OriginGroupId, number>; truncated: boolean }
 type ChatRuns = { runs: OriginRun[] | null; error: string | null }
+type ChatAtts = { items: ChatAttachment[] | null; error: string | null }
 
 const SCRIPT = /\.(sh|bash|zsh|fish|py|js|mjs|cjs|ts|rb|pl|php|ps1|bat|cmd)$/i
 
@@ -71,6 +75,8 @@ function sectionLabel(place: Place, agentName?: string | null): string {
 export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPlace" | "lockPlace"> & {
   /** Crews › agent › Files: the same explorer at full height, every group listed whole. */
   page?: boolean
+  /** The ids of this chat's attachments once listed, so a strip above can leave them out. */
+  onChatAttachmentIds?: (ids: string[]) => void
 }) {
   const { workspaceId, crewId } = props
   const cap = props.page ? Number.POSITIVE_INFINITY : GROUP_CAP
@@ -88,6 +94,8 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   const [openGroups, setOpenGroups] = useState<ReadonlySet<string>>(new Set(["g:attachments", "g:chat-runs", "g:loose"]))
   const [origins, setOrigins] = useState<Origins>({ status: "loading" })
   const [chatRuns, setChatRuns] = useState<Record<string, ChatRuns>>({})
+  const [chatAtts, setChatAtts] = useState<Record<string, ChatAtts>>({})
+  const attLinks = useRef(new Map<string, HTMLAnchorElement>())
   const [closed, setClosed] = useState<ReadonlySet<string>>(new Set())
   const [expanded, setExpanded] = useState<ReadonlySet<string>>(new Set())
   const [folders, setFolders] = useState<Record<string, FolderState>>({})
@@ -243,8 +251,27 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       listAgentRuns({ workspaceId, agentId, chatId })
         .then(runs => { if (alive.current) setChatRuns(c => ({ ...c, [chatId]: { runs, error: null } })) })
         .catch(error => { if (alive.current) setChatRuns(c => ({ ...c, [chatId]: { runs: c[chatId]?.runs ?? null, error: fileErrorMessage(error) } })) })
+      // What people attached: stored rows (on disk or by content address), read through the chat's own route.
+      setChatAtts(c => c[chatId] ? c : { ...c, [chatId]: { items: null, error: null } })
+      listChatAttachments({ workspaceId, agentId, chatId })
+        .then(items => { if (alive.current) setChatAtts(c => ({ ...c, [chatId]: { items, error: null } })) })
+        .catch(error => { if (alive.current) setChatAtts(c => ({ ...c, [chatId]: { items: c[chatId]?.items ?? null, error: fileErrorMessage(error) } })) })
     }
   }, [wantedChats, workspaceId, agentId, nonce])
+  const currentAtts = props.chatId ? chatAtts[props.chatId]?.items ?? null : null
+  const onChatAttachmentIds = props.onChatAttachmentIds
+  useEffect(() => { if (currentAtts) onChatAttachmentIds?.(currentAtts.map(a => a.id)) }, [currentAtts, onChatAttachmentIds])
+  // An attachment opens where it is read: a workbook as the crew's Sheet (as the shared strip does), anything else downloads.
+  const openAttachment = async (att: ChatAttachment) => {
+    if (craftAppOf(att.filename)) {
+      setStatus({ kind: "busy", text: `Opening ${att.filename}…` })
+      const result = await openCrewSharedDocument(workspaceId, crewId, att.id).catch(() => ({ error: "The document could not be opened." }))
+      if ("pageId" in result) { setStatus(null); window.location.assign(artifactsItemHref(workspaceId, result.pageId)); return }
+      setStatus({ kind: "failed", text: result.error, action: { label: "Download", run: () => attLinks.current.get(att.id)?.click() } })
+      return
+    }
+    attLinks.current.get(att.id)?.click()
+  }
   const toggleGroup = useCallback((key: string) => setOpenGroups(set => {
     const next = new Set(set)
     if (next.has(key)) next.delete(key); else next.add(key)
@@ -308,6 +335,22 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       return items ? items.filter(i => !i.is_dir && visible(i)).length : null
     }
     const plural = (n: number, one: string) => `${n} ${one}${n === 1 ? "" : "s"}`
+    // A chat's attachments: its stored rows, plus files an older chat left in its folder that no row names.
+    const attCount = (chatId: string, key: string): number | null => {
+      const rows = chatAtts[chatId]?.items
+      if (!rows) return null
+      return rows.length + looseAttachmentFiles(rows, folders[key]?.items).filter(visible).length
+    }
+    const attachmentRows = (chatId: string, key: string, depth: number, place: Place, empty: string) => {
+      const state = chatAtts[chatId]
+      if (!state || (!state.items && !state.error)) { out.push({ type: "note", key: `load:att:${chatId}`, text: "Loading…", depth, tone: "busy" }); return }
+      if (state.error && !state.items) { out.push({ type: "note", key: `err:att:${chatId}`, text: `Attachments couldn’t be listed: ${state.error}`, depth, tone: "error" }); return }
+      const rows = state.items ?? []
+      const loose = sorted(looseAttachmentFiles(rows, folders[key]?.items).filter(visible))
+      if (!rows.length && !loose.length) { out.push({ type: "note", key: `empty:att:${chatId}`, text: empty, depth }); return }
+      for (const att of rows) out.push({ type: "attachment", att, depth })
+      for (const item of loose) out.push({ type: "row", item, depth, place })
+    }
     const group = (g: Omit<Extract<Entry, { type: "group" }>, "type">) => { out.push({ type: "group", ...g }); return openGroups.has(g.key) }
     // One run: its time, its state, how many files it left; open, its records.
     const runRows = (runs: OriginRun[], depth: number) => {
@@ -325,9 +368,9 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       if (state.error) { out.push({ type: "note", key: `err:runs:${chat.id}`, text: `Runs couldn’t be listed: ${state.error}`, depth, tone: "error" }); return }
       const runs = state.runs ?? []
       const attKey = attachmentsKey(crewId, agentSlug!, chat.id)
-      const attached = fileCount(attKey)
+      const attached = attCount(chat.id, attKey)
       if (attached) {
-        if (group({ key: `g:att:${chat.id}`, depth, label: "Attachments", icon: Paperclip, count: String(attached) })) walk(attKey, depth + 1, placeOf(places, attKey) ?? sections[0])
+        if (group({ key: `g:att:${chat.id}`, depth, label: "Attachments", icon: Paperclip, count: String(attached) })) attachmentRows(chat.id, attKey, depth + 1, placeOf(places, attKey) ?? sections[0], "Nothing attached.")
       }
       if (!runs.length) { if (!attached) out.push({ type: "note", key: `empty:chat:${chat.id}`, text: "No files in this chat yet.", depth }); return }
       if (runs.length === 1 && !attached && runsPlace) { walk(runKey(crewId, agentSlug!, runs[0].id), depth, runsPlace); return }
@@ -345,11 +388,15 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
       if (inst.chats.length > shown.length) out.push({ type: "more", key: `more:${inst.key}`, depth: depth + 1, text: `Show all ${inst.chats.length} in Crews › Files` })
     }
 
+    const text = query.trim().toLowerCase()
+    const foundAtts = hits && text ? (currentAtts ?? []).filter(a => a.filename.toLowerCase().includes(text)) : []
     for (const place of sections) {
       if (hits) {
-        const found = sorted(hits[place.id] ?? [])
-        if (place.id === "chat" && !found.length) continue
-        out.push({ type: "section", place, count: found.length })
+        // An attachment row and its file in the chat's folder are one file: the row wins.
+        const found = sorted(place.id === "chat" ? looseAttachmentFiles(foundAtts, hits[place.id] ?? []) : hits[place.id] ?? [])
+        if (place.id === "chat" && !found.length && !foundAtts.length) continue
+        out.push({ type: "section", place, count: found.length + (place.id === "chat" ? foundAtts.length : 0) })
+        if (place.id === "chat") for (const att of foundAtts) out.push({ type: "attachment", att, depth: 0 })
         for (const item of found) {
           const run = runOfPath(item.path)
           const inner = parentKey(item.path).slice(place.root.length + 1)
@@ -358,11 +405,14 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
         continue
       }
       if (place.id === "chat") {
-        const attached = fileCount(place.root)
+        const attached = props.chatId ? attCount(props.chatId, place.root) : fileCount(place.root)
         const runFiles = (currentRuns ?? []).map(r => fileCount(runKey(crewId, agentSlug!, r.id)) ?? 0).reduce((a, b) => a + b, 0)
         out.push({ type: "section", place, count: attached === null ? null : attached + runFiles })
         if (closed.has(place.id)) continue
-        if (group({ key: "g:attachments", depth: 0, label: "Attachments", icon: Paperclip, count: attached === null ? undefined : String(attached) })) walk(place.root, 1, place)
+        if (group({ key: "g:attachments", depth: 0, label: "Attachments", icon: Paperclip, count: attached === null ? undefined : String(attached) })) {
+          if (props.chatId && props.agentId) attachmentRows(props.chatId, place.root, 1, place, "Files sent in this chat show up here.")
+          else walk(place.root, 1, place)
+        }
         const state = props.chatId ? chatRuns[props.chatId] : undefined
         const runCount = state?.runs ? String(state.runs.length) : undefined
         if (group({ key: "g:chat-runs", depth: 0, label: "Runs in this chat", icon: History, count: runCount, title: "Read-only records of what each run made" })) {
@@ -396,7 +446,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     }
     return out
     // eslint-disable-next-line react-hooks/exhaustive-deps -- sorted depends on visible only
-  }, [sections, folders, expanded, closed, hits, editing, visible, openGroups, origins, chatRuns, currentRuns, places, runsPlace, agentSlug, crewId, props.chatId, props.agentId])
+  }, [sections, folders, expanded, closed, hits, editing, visible, openGroups, origins, chatRuns, chatAtts, currentAtts, query, currentRuns, places, runsPlace, agentSlug, crewId, props.chatId, props.agentId])
 
   const rows = useMemo(() => entries.filter((e): e is Extract<Entry, { type: "row" }> => e.type === "row"), [entries])
   const selectedRow = rows.find(r => r.item.path === selected) ?? null
@@ -714,6 +764,30 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
               <span className="block truncate text-micro text-muted-foreground" data-testid={`crew-files-audience-${place.id}`}>Visible to {place.who}</span>
             </span>
           </button>
+        </div>
+      }
+      if (entry.type === "attachment") {
+        const { att } = entry
+        const Icon = fileKindIcon(att.filename)
+        const app = craftAppOf(att.filename)
+        const href = chatAttachmentHref(workspaceId, props.agentId ?? "", att.chatId, att.id)
+        // Add to chat needs a file in the crew's tree; one stored by content address has none.
+        const ref: CrewFileRef | null = att.storage === "output" && att.path && agentSlug ? { path: `${crewId}/${agentSlug}/${att.path}`, name: att.filename, size: att.size, crewId, where: "Attachments" } : null
+        return <div key={`att:${att.id}`} data-attachment={att.id} className="group flex items-center rounded-md hover:bg-accent">
+          <button type="button" role="treeitem" aria-level={entry.depth + 1} aria-selected={false} style={indent(entry.depth)} onClick={() => void openAttachment(att)}
+            title={[app ? `Open in ${app}` : "Download", att.uploadedBy && `attached by ${att.uploadedBy}`].filter(Boolean).join(" · ")}
+            className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
+            <span className="w-3 shrink-0" aria-hidden />
+            <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            <span className="truncate">{att.filename}</span>
+            {app && <small data-testid="crew-files-app" className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">{app}</small>}
+            <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{[formatWhen(att.createdAt), formatSize(att.size)].filter(Boolean).join(" · ")}</span>
+          </button>
+          {ref && props.onAddToChat && <button type="button" onClick={() => props.onAddToChat?.(ref)} aria-label={`Add ${att.filename} to chat`} title="Add to your message"
+            className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><Plus className="size-3.5" aria-hidden /></button>}
+          <AuthenticatedDownload href={href} download={att.filename} ref={el => { if (el) attLinks.current.set(att.id, el); else attLinks.current.delete(att.id) }}
+            aria-label={`Download ${att.filename}`} title="Download"
+            className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 coarse:opacity-100 hover:bg-background focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"><Download className="size-3.5" aria-hidden /></AuthenticatedDownload>
         </div>
       }
       if (entry.type === "group") {

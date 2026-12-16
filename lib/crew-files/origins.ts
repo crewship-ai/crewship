@@ -211,3 +211,43 @@ export async function listAgentRuns(args: { workspaceId: string; agentId: string
 /** Storage keys of a chat's attachments and of a run's records, under the agent's home. */
 export const attachmentsKey = (crewId: string, agentSlug: string, chatId: string) => `${crewId}/${agentSlug}/attachments/${chatId}`
 export const runKey = (crewId: string, agentSlug: string, runId: string) => `${crewId}/${agentSlug}/runs/${runId}`
+
+// ── Chat attachments ───────────────────────────────────────────────────────
+
+/** A file attached to a chat: a stored row (GET …/chats/{chatId}/attachments), on disk or by content address. */
+export interface ChatAttachment {
+  id: string
+  chatId: string
+  filename: string
+  size: number
+  contentType: string
+  createdAt: string
+  uploadedBy?: string
+  /** "output": also a file in the agent's tree at `path` (relative to the agent); "blob": stored outside every container. */
+  storage: "output" | "blob" | string
+  path: string
+}
+
+export function toChatAttachment(row: Record<string, unknown>, chatId: string): ChatAttachment {
+  return {
+    id: str(row.id), chatId, filename: str(row.filename) || "file", size: typeof row.size_bytes === "number" ? row.size_bytes : 0,
+    contentType: str(row.content_type), createdAt: str(row.created_at), uploadedBy: str(row.uploaded_by_name) || undefined,
+    storage: str(row.storage) || "output", path: str(row.path),
+  }
+}
+
+/** The chat's attachments the reader may see (the route checks the chat's audience), newest first. */
+export async function listChatAttachments(args: { workspaceId: string; agentId: string; chatId: string; signal?: AbortSignal }): Promise<ChatAttachment[]> {
+  const { body } = await getJSON(`/api/v1/agents/${encodeURIComponent(args.agentId)}/chats/${encodeURIComponent(args.chatId)}/attachments?workspace_id=${encodeURIComponent(args.workspaceId)}`, args.signal)
+  return (Array.isArray(body) ? body : []).map(row => toChatAttachment(row as Record<string, unknown>, args.chatId)).filter(a => a.id)
+}
+
+/** Where one attachment downloads from. */
+export const chatAttachmentHref = (workspaceId: string, agentId: string, chatId: string, attachmentId: string) =>
+  `/api/v1/agents/${encodeURIComponent(agentId)}/chats/${encodeURIComponent(chatId)}/attachments/${encodeURIComponent(attachmentId)}?workspace_id=${encodeURIComponent(workspaceId)}`
+
+/** Files in an older chat's attachments folder that no attachment row names (same name and size), so nothing is listed twice. */
+export function looseAttachmentFiles<T extends { name: string; size: number; is_dir?: boolean }>(rows: ChatAttachment[], folder: T[] | null | undefined): T[] {
+  const known = new Set(rows.map(r => `${r.filename}\u0000${r.size}`))
+  return (folder ?? []).filter(f => !f.is_dir && !known.has(`${f.name}\u0000${f.size}`))
+}

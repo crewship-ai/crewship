@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useCallback, useEffect, useState } from "react"
 
 import { CrewFilesPanel } from "@/components/features/crew-files/crew-files-panel"
 import type { CrewFilesPeople } from "@/components/features/crew-files/places"
@@ -42,6 +42,9 @@ export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, o
 }) {
   const [agent, setAgent] = useState<AgentCrew>({ status: "loading" })
   const [nonce, setNonce] = useState(0)
+  // This chat's attachments are listed in the explorer; the strip above leaves them out.
+  const [inThisChat, setInThisChat] = useState<ReadonlySet<string>>(new Set())
+  const onChatAttachmentIds = useCallback((ids: string[]) => setInThisChat(new Set(ids)), [])
   useEffect(() => {
     if (!workspaceId) return
     const controller = new AbortController()
@@ -72,9 +75,9 @@ export function V5FilesTab({ agentId, workspaceId, chatId, onAddFileToMessage, o
   if (agent.status === "none") return <p className="p-3 text-sm text-muted-foreground">This agent is not in a crew, so it has no crew files.</p>
   // Files people shared from their chats with the crew (#5824) sit above the explorer.
   return <div className="flex min-h-full flex-col">
-    <div className="px-3 pt-3 empty:hidden"><CrewSharedFiles workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} /></div>
+    <div className="px-3 pt-3 empty:hidden"><CrewSharedFiles workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} exclude={inThisChat} /></div>
     <CrewFilesPanel workspaceId={workspaceId} crewId={agent.crewId} crewName={agent.crewName} agentSlug={agent.slug} agentName={agent.name} people={agent.people}
-    agentId={agentId} chatId={chatId} onAddToChat={onAddFileToMessage} onPreviewFile={onPreviewFile}
+    agentId={agentId} chatId={chatId} onChatAttachmentIds={onChatAttachmentIds} onAddToChat={onAddFileToMessage} onPreviewFile={onPreviewFile}
     onExpand={agent.slug ? () => window.open(`/crews?agent=${encodeURIComponent(agent.slug!)}&tab=files`, "_blank", "noopener") : undefined} />
   </div>
 }

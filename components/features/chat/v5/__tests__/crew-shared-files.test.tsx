@@ -86,6 +86,15 @@ describe("files shared with the crew", () => {
     expect(screen.getByRole("button", { name: "Download Plan.xlsx" })).toBeInTheDocument()
   })
 
+  it("leaves out the files this chat already lists under Attachments", async () => {
+    apiFetch.mockImplementation(() => json({ files }))
+    const { rerender, container } = render(<CrewSharedFiles workspaceId="ws" crewId="c1" exclude={new Set(["f1"])} />)
+    expect(await screen.findByText("Notes.pdf")).toBeInTheDocument()
+    expect(screen.queryByText("Plan.xlsx")).toBeNull()
+    rerender(<CrewSharedFiles workspaceId="ws" crewId="c1" exclude={new Set(["f1", "f2", "f3"])} />)
+    expect(container).toBeEmptyDOMElement()
+  })
+
   it("renders nothing when nothing is shared or the crew is out of reach", async () => {
     apiFetch.mockImplementation(() => json({ error: "Only members" }, 403))
     const { container } = render(<CrewSharedFiles workspaceId="ws" crewId="c1" />)

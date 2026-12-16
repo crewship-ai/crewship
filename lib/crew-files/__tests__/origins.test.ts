@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 
-import { craftAppOf, groupOrigins, runLabels, runPill, toOriginChat, toOriginRun, whenLabel, type OriginChat, type OriginRun } from "../origins"
+import { chatAttachmentHref, craftAppOf, groupOrigins, looseAttachmentFiles, runLabels, runPill, toChatAttachment, toOriginChat, toOriginRun, whenLabel, type OriginChat, type OriginRun } from "../origins"
 
 const chat = (id: string, o: Partial<OriginChat> = {}): OriginChat => ({ id, title: id, kind: "direct", origin: "UI", startedAt: "2026-12-10T09:00:00Z", lastAt: "2026-12-10T09:00:00Z", source: null, ...o })
 const run = (id: string, chatId: string, o: Partial<OriginRun> = {}): OriginRun => ({ id, chatId, status: "COMPLETED", startedAt: "2026-12-10T09:00:00Z", ...o })
@@ -71,5 +71,16 @@ describe("API rows", () => {
   it("reads a run row", () => {
     expect(toOriginRun({ id: "r", chat_id: "c", status: "RUNNING", started_at: "t" })).toEqual({ id: "r", chatId: "c", status: "RUNNING", startedAt: "t", finishedAt: null })
     expect(toOriginRun({ id: "r", created_at: "t" })).toMatchObject({ chatId: null, status: "COMPLETED", startedAt: "t" })
+  })
+})
+
+describe("chat attachments", () => {
+  it("reads a row and keeps only folder files no row names", () => {
+    const a = toChatAttachment({ id: "at1", filename: "Book.xlsx", size_bytes: 20, storage: "output", path: "attachments/c/at1/Book.xlsx", uploaded_by_name: "Ann" }, "c")
+    expect(a).toMatchObject({ id: "at1", chatId: "c", filename: "Book.xlsx", size: 20, storage: "output", uploadedBy: "Ann" })
+    const folder = [{ name: "Book.xlsx", size: 20 }, { name: "Book.xlsx", size: 21 }, { name: "old.csv", size: 3 }, { name: "dir", size: 0, is_dir: true }]
+    expect(looseAttachmentFiles([a], folder).map(f => `${f.name}:${f.size}`)).toEqual(["Book.xlsx:21", "old.csv:3"])
+    expect(looseAttachmentFiles([a], null)).toEqual([])
+    expect(chatAttachmentHref("w s", "a1", "c", "at1")).toBe("/api/v1/agents/a1/chats/c/attachments/at1?workspace_id=w%20s")
   })
 })
