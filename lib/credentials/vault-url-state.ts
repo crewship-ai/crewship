@@ -42,6 +42,21 @@ export type VaultGroup = "none" | "type"
 export const SECRET_TABS = ["overview", "access", "history", "activity", "settings"] as const
 export type SecretTab = (typeof SECRET_TABS)[number]
 
+/**
+ * The sections a credential's page offers: a provider account pays for agents
+ * instead of having Access and has no value history; Activity needs edit
+ * rights (the audit is gated). The page's tabs and the panel level read this.
+ */
+export function secretTabsFor(seat: boolean, canUpdate: boolean): { id: SecretTab; label: string }[] {
+  return [
+    { id: "overview", label: "Overview" },
+    { id: "access", label: seat ? "Pays for" : "Access" },
+    ...(!seat ? [{ id: "history" as const, label: "Value history" }] : []),
+    ...(canUpdate ? [{ id: "activity" as const, label: "Activity" }] : []),
+    { id: "settings", label: "Settings" },
+  ]
+}
+
 const VIEWS: readonly CredentialStatusFilter[] = [
   "all",
   "attention",

@@ -8,7 +8,7 @@ const DAY = 24 * 3600 * 1000
 const base = { provider: "GITHUB", scope: "WORKSPACE", status: "ACTIVE", last_used_at: new Date(NOW - DAY).toISOString() }
 
 describe("vault health", () => {
-  it("tiles count rejected/expiring/unused and open the view", () => {
+  it("tiles count rejected and expiring and open the view; Not used is the panel's view, not a tile", () => {
     const counts = buildVaultHealth(
       [
         { ...base, id: "1", name: "a", status: "REVOKED" },
@@ -26,9 +26,15 @@ describe("vault health", () => {
     render(<VaultHealth counts={counts} onOpen={onOpen} />)
     fireEvent.click(screen.getByRole("button", { name: /^2 rejected/i }))
     fireEvent.click(screen.getByRole("button", { name: /^1 expire within 14 days/i }))
-    fireEvent.click(screen.getByRole("button", { name: /^2 not used in 30 days/i }))
-    expect(onOpen.mock.calls.map((c) => c[0])).toEqual(["rejected", "expiring", "unused"])
+    expect(onOpen.mock.calls.map((c) => c[0])).toEqual(["rejected", "expiring"])
     // Old values and Shared with everyone need server data that does not exist yet.
-    expect(screen.getAllByRole("button")).toHaveLength(3)
+    expect(screen.getAllByRole("button")).toHaveLength(2)
+  })
+
+  it("draws only tiles with something in them, and nothing when all is well", () => {
+    const { container, rerender } = render(<VaultHealth counts={{ rejected: 0, expiring: 3, unused: 9 }} onOpen={() => {}} />)
+    expect(screen.getAllByRole("button")).toHaveLength(1)
+    rerender(<VaultHealth counts={{ rejected: 0, expiring: 0, unused: 9 }} onOpen={() => {}} />)
+    expect(container.querySelector("[data-slot=vault-health]")).toBeNull()
   })
 })

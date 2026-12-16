@@ -4,6 +4,7 @@ import * as React from "react"
 import type { LucideIcon } from "lucide-react"
 import { ChevronLeft } from "lucide-react"
 
+import { SecondaryPanelContext } from "@/components/layout/secondary-panel"
 import { cn } from "@/lib/utils"
 
 /**
@@ -73,6 +74,18 @@ export function PanelLevelHeader({
       {actions}
     </div>
   )
+}
+
+/**
+ * A level's header that also holds the secondary panel's collapse button, so
+ * a level below the root has no empty toolbar row above it (Crews, Skills,
+ * Vault). It claims the button from the panel while it is mounted.
+ */
+export function PanelLevelHeaderWithToggle(props: React.ComponentProps<typeof PanelLevelHeader>) {
+  const panel = React.useContext(SecondaryPanelContext)
+  const claim = panel?.claim
+  React.useLayoutEffect(() => (claim ? claim() : undefined), [claim])
+  return <PanelLevelHeader {...props} actions={<>{props.actions}{panel?.toggle}</>} />
 }
 
 /**

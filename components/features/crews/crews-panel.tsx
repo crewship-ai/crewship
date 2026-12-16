@@ -10,8 +10,7 @@ import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { InlineEmpty } from "@/components/ui/inline-empty"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SidebarRow, SidebarSearch, SidebarSection, SidebarToolbar } from "@/components/layout/sidebar-kit"
-import { PanelLevelHeader } from "@/components/layout/panel-level"
-import { SecondaryPanelContext } from "@/components/layout/secondary-panel"
+import { PanelLevelHeader, PanelLevelHeaderWithToggle as LevelHeader } from "@/components/layout/panel-level"
 import { cn } from "@/lib/utils"
 
 import { CrSegment, LeadMark, LeadStar } from "./cr-card"
@@ -116,13 +115,6 @@ export function usePanelUrlState(): [PanelState, (next: PanelState) => void] {
   return [state, write]
 }
 
-/** A level's header that also holds the panel's collapse button (no empty toolbar row above it). */
-function LevelHeader(props: React.ComponentProps<typeof PanelLevelHeader>) {
-  const panel = React.useContext(SecondaryPanelContext)
-  const claim = panel?.claim
-  React.useLayoutEffect(() => (claim ? claim() : undefined), [claim])
-  return <PanelLevelHeader {...props} actions={<>{props.actions}{panel?.toggle}</>} />
-}
 
 function typing(t: EventTarget | null): boolean {
   const el = t as HTMLElement | null

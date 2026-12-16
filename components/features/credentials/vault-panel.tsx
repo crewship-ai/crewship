@@ -16,6 +16,7 @@ import * as React from "react"
 import type { LucideIcon } from "lucide-react"
 import { AlertTriangle, Clock, CircleDashed, Folder, FolderCog, FolderPlus, KeyRound, PackageX, Sparkles } from "lucide-react"
 
+import { PanelLevelHeader } from "@/components/layout/panel-level"
 import {
   SidebarActiveChip,
   SidebarActiveChips,
@@ -29,7 +30,7 @@ import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/compo
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import type { CredentialCrewRef } from "@/hooks/use-credential-readiness"
-import { getBrand, brandColor } from "@/lib/credential-providers/registry"
+import { getBrand } from "@/lib/credential-providers/registry"
 import { buildFolderTree, type CredentialFolder } from "@/lib/credentials/folders"
 import {
   CLASSIFICATIONS,
@@ -160,7 +161,7 @@ export function VaultPanel({
       mark: (o) => {
         const b = getBrand(o.value)
         const Icon = b.Icon
-        return <Icon className="size-3.5 shrink-0" style={{ color: brandColor(b) }} aria-hidden />
+        return <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       },
     },
     { key: "crew", title: "Used by crew", reset: "Any crew", options: crews, mark: (o) => crewMark(o.value) },
@@ -177,6 +178,8 @@ export function VaultPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* The panel's root level (Harbor 4); the open credential is the level below it. */}
+      <PanelLevelHeader icon={KeyRound} title="Vault" />
       <SidebarToolbar>
         <div className="min-w-0 flex-1" data-vault-search>
           <SidebarSearch

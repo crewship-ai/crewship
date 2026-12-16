@@ -54,7 +54,7 @@ import { getBrand } from "@/lib/credential-providers/registry"
 import { credentialTypeLabel } from "@/lib/credentials/item-types"
 import { daysUntilExpiry, deriveSecretState } from "@/lib/credentials/facets"
 import { tierMeta, tierOf, type CredentialTierLevel } from "@/lib/credentials/tiers"
-import type { SecretTab } from "@/lib/credentials/vault-url-state"
+import { secretTabsFor, type SecretTab } from "@/lib/credentials/vault-url-state"
 import type { CredentialCrewRef, CredentialToolGap } from "@/hooks/use-credential-readiness"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import { cn } from "@/lib/utils"
@@ -507,13 +507,7 @@ export function CredentialDetailSheet({
 
   const isSecret = !seat
   const replaceValue = () => onRotate(credential, canRotate ? "rotate" : "patch")
-  const tabs: { id: SecretTab; label: string }[] = [
-    { id: "overview", label: "Overview" },
-    { id: "access", label: seat ? "Pays for" : "Access" },
-    ...(isSecret ? [{ id: "history" as const, label: "Value history" }] : []),
-    ...(canUpdate ? [{ id: "activity" as const, label: "Activity" }] : []),
-    { id: "settings", label: "Settings" },
-  ]
+  const tabs = secretTabsFor(!isSecret, canUpdate)
   const activeTab: SecretTab = tabs.some((t) => t.id === tab) ? (tab as SecretTab) : "overview"
   const showTab = (t: SecretTab) => onTabChange?.(t)
   const state = deriveSecretState(seat ? { ...credential, token_expires_at: seat.login.expires_at ?? credential.token_expires_at } : credential)
@@ -1052,16 +1046,18 @@ export function CredentialDetailSheet({
       <div className="flex h-full flex-col" data-slot="secret-page">
         <div className="min-h-0 flex-1 overflow-y-auto">
           <div className="mx-auto flex w-full max-w-6xl flex-col gap-4 p-4 md:p-6">
+            {/* Harbor 4: on a tablet or desktop the panel level ("‹ list" + name + sections)
+                and the path say where this is; a phone keeps the back link, name and tabs. */}
             {onBack && (
-              <button type="button" onClick={onBack} className="kit-tap inline-flex w-fit items-center gap-1 text-label text-muted-foreground hover:text-foreground">
+              <button type="button" onClick={onBack} className="kit-tap inline-flex w-fit items-center gap-1 text-label text-muted-foreground hover:text-foreground md:hidden">
                 <ChevronLeft className="size-3.5" aria-hidden /> {backLabel}
               </button>
             )}
             <header className="flex flex-wrap items-start gap-4">
-              <BrandTile provider={credential.provider} size={52} />
+              <span className="md:hidden"><BrandTile provider={credential.provider} size={52} /></span>
               <div className="min-w-0 flex-1">
-                <h1 className="truncate text-title font-semibold tracking-tight text-foreground">{credential.name}</h1>
-                <p className="mt-0.5 text-body text-muted-foreground">
+                <h1 className="truncate text-title font-semibold tracking-tight text-foreground md:sr-only">{credential.name}</h1>
+                <p className="mt-0.5 text-body text-muted-foreground md:mt-0">
                   {credentialTypeLabel(credential.type)} · {brand.label}
                   {credential.account_label ? ` · ${credential.account_label}` : ""} · added {formatDate(credential.created_at)}
                 </p>
@@ -1113,7 +1109,7 @@ export function CredentialDetailSheet({
             </header>
             {seat && testBadge}
 
-            <TabBar value={activeTab} onValueChange={(v) => showTab(v as SecretTab)} ariaLabel="Secret sections" className="overflow-x-auto">
+            <TabBar value={activeTab} onValueChange={(v) => showTab(v as SecretTab)} ariaLabel="Secret sections" className="overflow-x-auto md:hidden">
               {tabs.map((t) => <TabBar.Item key={t.id} value={t.id}>{t.label}</TabBar.Item>)}
             </TabBar>
             <div role="tabpanel" aria-label={tabs.find((t) => t.id === activeTab)?.label}>{body}</div>

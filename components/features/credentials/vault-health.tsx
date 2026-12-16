@@ -6,6 +6,10 @@
  * views read the same predicates (lib/credentials/facets.ts), so a tile can
  * never promise five and open four.
  *
+ * Harbor 4 (rule 1): only a tile that has something in it is drawn, and "Not
+ * used" is not a tile — the panel's "Not used" view already counts it. With
+ * nothing rejected or expiring, the strip is not drawn at all.
+ *
  * Two tiles the design draws are not here yet: "Old values" needs the date a
  * value was last replaced on the list payload, and "Shared with everyone" is
  * a folder grant. Neither exists on the server today, so neither is drawn.
@@ -13,7 +17,7 @@
 
 import * as React from "react"
 import type { LucideIcon } from "lucide-react"
-import { AlertTriangle, CircleDashed, Clock } from "lucide-react"
+import { AlertTriangle, Clock } from "lucide-react"
 
 import {
   isExpiringSoon,
@@ -66,13 +70,14 @@ export function VaultHealth({
   onOpen: (view: CredentialStatusFilter) => void
   className?: string
 }) {
-  const tiles: Tile[] = [
+  const all: Tile[] = [
     { view: "rejected", icon: AlertTriangle, label: "Rejected", hint: "Runs that use them stop", count: counts.rejected, tone: "bad" },
     { view: "expiring", icon: Clock, label: "Expire within 14 days", hint: "Certificates and tokens with a date", count: counts.expiring, tone: "warn" },
-    { view: "unused", icon: CircleDashed, label: "Not used in 30 days", hint: "Candidates to delete", count: counts.unused, tone: "muted" },
   ]
+  const tiles = all.filter((t) => t.count > 0)
+  if (tiles.length === 0) return null
   return (
-    <div role="group" aria-label="Vault health" className={cn("grid grid-cols-2 gap-2 md:grid-cols-3", className)}>
+    <div role="group" aria-label="Vault health" className={cn("grid grid-cols-2 gap-2 md:grid-cols-3", className)} data-slot="vault-health">
       {tiles.map((t) => {
         const Icon = t.icon
         return (

@@ -37,13 +37,14 @@ import { PROVIDER_VIEW_LABEL, ProvidersPanel } from "@/components/features/crede
 import { AccountGroupPage } from "@/components/features/credentials/account-group-page"
 import { NewAccountGroupDialog } from "@/components/features/credentials/new-account-group-dialog"
 import { AddProviderDialog } from "@/components/features/credentials/add-provider-dialog"
-import { SecretsTable, type VaultSecret } from "@/components/features/credentials/secrets-table"
+import { type VaultSecret } from "@/components/features/credentials/secrets-table"
+import { SecretsQuietList, secretTone } from "@/components/features/credentials/secrets-quiet-list"
+import { CredentialLevelPanel, type CredentialLevel } from "@/components/features/credentials/credential-level-panel"
 import { VaultHealth, buildVaultHealth } from "@/components/features/credentials/vault-health"
 import { VIEW_LABEL, VaultPanel, VaultSpaces, buildClassFacet } from "@/components/features/credentials/vault-panel"
 import { BulkDeleteDialog, BulkTierDialog } from "@/components/features/credentials/bulk-actions"
 import { NewFolderDialog } from "@/components/features/credentials/new-folder-dialog"
 import { EditFolderDialog } from "@/components/features/credentials/edit-folder-dialog"
-import { VaultSpaceCrumb } from "@/components/features/credentials/vault-space-crumb"
 import { VaultCliDialog } from "@/components/features/credentials/vault-cli-dialog"
 import type { WizardInitial } from "@/components/features/credentials/add-credential-wizard"
 import {
@@ -59,6 +60,9 @@ import {
   type ProviderLogin,
 } from "@/lib/credentials/provider-logins"
 import { loginProvider } from "@/lib/credentials/login-providers"
+import { credentialTypeLabel } from "@/lib/credentials/item-types"
+import { getBrand } from "@/lib/credential-providers/registry"
+import type { BreadcrumbItem } from "@/lib/store"
 import { poolKeys, poolRequest, useProviderPools, type ProviderPool } from "@/hooks/use-provider-pools"
 import { useUserPreference } from "@/hooks/use-user-preference"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -613,21 +617,54 @@ export default function CredentialsPage() {
     </>
   )
 
-  // v67: "Vault › Secrets ▾ › <view or secret>": the space is the chooser.
-  const crumbRest = detail ? detail.name : space === "secrets" && filters.status !== "all" ? viewTitle : space === "providers" && (providerPage || loginFilters.status !== "all") ? providersTitle : undefined
+  // ── The path (Harbor 4, rule 2): Vault › space › view › folder › type › service › credential.
+  // Every crumb before the last is a link to its level; a crumb keeps the
+  // filters before it and drops the ones after it, and closes an open credential.
+  const seatOpen = Boolean(detail && hasLogin(detail))
+  const pathSpace: VaultSpace = detail ? (seatOpen ? "providers" : "secrets") : space
+  const listCrumbs: { label: string; open: () => void }[] = []
+  if (pathSpace === "secrets") {
+    const keep = (patch: Partial<CredentialFilters>) => {
+      setSelectedIds(new Set())
+      go({ space: "secrets", filters: { ...EMPTY_CREDENTIAL_FILTERS, search: filters.search, ...patch }, id: null, tab: null }, "push")
+    }
+    const status = space === "secrets" ? filters.status : "all"
+    const f = space === "secrets" ? url.filters : EMPTY_CREDENTIAL_FILTERS
+    listCrumbs.push({ label: "Secrets", open: () => keep({}) })
+    if (status !== "all") listCrumbs.push({ label: VIEW_LABEL[status], open: () => keep({ status }) })
+    const folder = f.folder.length === 1 ? folderApi.folders.find((x) => x.id === f.folder[0]) : undefined
+    if (folder) listCrumbs.push({ label: folder.name, open: () => keep({ status, folder: f.folder }) })
+    if (f.shape.length === 1) listCrumbs.push({ label: credentialTypeLabel(f.shape[0]), open: () => keep({ status, folder: f.folder, shape: f.shape }) })
+    if (f.brand.length === 1) listCrumbs.push({ label: getBrand(f.brand[0]).label, open: () => keep({ status, folder: f.folder, shape: f.shape, brand: f.brand }) })
+  } else {
+    const keepP = (patch: Partial<ProvidersUrlState>) =>
+      go({ space: "providers", providers: { ...DEFAULT_PROVIDERS_STATE, layout: pv.layout, ...patch }, id: null, tab: null }, "push")
+    listCrumbs.push({ label: "AI providers", open: () => keepP({}) })
+    if (space === "providers" && loginFilters.status !== "all") {
+      const status = loginFilters.status
+      listCrumbs.push({ label: PROVIDER_VIEW_LABEL[status] ?? "AI providers", open: () => keepP({ filters: { ...EMPTY_LOGIN_FILTERS, status } }) })
+    }
+    if (space === "providers" && providerPage) {
+      const fl = { ...EMPTY_LOGIN_FILTERS, status: loginFilters.status, provider: [providerPage] }
+      listCrumbs.push({ label: providerLabel(providerPage), open: () => keepP({ filters: fl }) })
+    }
+    const pool = space === "providers" && pv.pool ? poolItems?.find((p) => p.id === pv.pool) : undefined
+    if (pool) listCrumbs.push({ label: pool.name, open: () => keepP({ pool: pool.id }) })
+  }
+  const listLabel = listCrumbs[listCrumbs.length - 1].label
+  const path: BreadcrumbItem[] = [
+    ...listCrumbs.map((c, i) => (i === listCrumbs.length - 1 && !detail ? { label: c.label } : { label: c.label, onClick: c.open })),
+    ...(detail ? [{ label: detail.name }] : []),
+  ]
   const subBar = (
     <SubBar
       icon={Key}
       title="Vault"
-      section={
-        <>
-          <VaultSpaceCrumb space={space} onSpace={changeSpace} chooser={canBind} />
-          {crumbRest != null && <span className="font-normal text-muted-foreground"> › {crumbRest}</span>}
-        </>
-      }
+      section={listLabel}
+      path={path}
       ariaLabel="Vault"
       actions={headerActions}
-      // The list and the secret page carry their own visible h1.
+      // The list's h1 is for screen readers; the path says where you are.
       heading={false}
     />
   )
@@ -742,7 +779,7 @@ export default function CredentialsPage() {
             onAdd={canBind ? () => openAddProvider(providerPage) : undefined}
           />
         ) : (
-          <PageHead title={providersTitle} description="The model accounts your agents think and pay with." />
+          <PageHead title={providersTitle} />
         )}
         {loginsError && providerLogins.length === 0 && (
           <div role="alert" className="page-banner page-banner-warn mb-4">
@@ -809,10 +846,7 @@ export default function CredentialsPage() {
       <>
         {phoneSpaces}
         {providersDenied && <ProvidersNote />}
-        <PageHead
-          title={viewTitle}
-          description="Keys, tokens, logins, files and certificates your tools need. Agents use them through the crew proxy; people reveal them only with a reason."
-        />
+        <PageHead title={listLabel} />
         {filters.status === "all" && activeFacetCount(filters) === 0 && !filters.search.trim() && (
           <VaultHealth className="mb-4" counts={health} onOpen={(view) => setFilters({ ...EMPTY_CREDENTIAL_FILTERS, status: view })} />
         )}
@@ -822,7 +856,7 @@ export default function CredentialsPage() {
             onClear={() => setFilters(EMPTY_CREDENTIAL_FILTERS)}
           />
         ) : (
-          <SecretsTable
+          <SecretsQuietList
             rows={visible}
             now={now}
             group={url.group}
@@ -830,8 +864,12 @@ export default function CredentialsPage() {
             selectable={canSelect}
             selectedIds={selectedIds}
             onToggle={(id) => setSelectedIds((prev) => { const n = new Set(prev); if (n.has(id)) n.delete(id); else n.add(id); return n })}
-            onToggleAll={(ids, on) => setSelectedIds((prev) => { const n = new Set(prev); for (const id of ids) { if (on) n.add(id); else n.delete(id) } return n })}
             onOpen={openSecret}
+            onReplace={(c, mode) => setRotateCredential({ cred: c as Credential, mode })}
+            onChanged={handleRefresh}
+            workspaceId={workspaceId}
+            crewsById={readiness.crewsById}
+            folderName={(id) => folderApi.folders.find((f) => f.id === id)?.name}
           />
         )}
         {bulkBar}
@@ -841,6 +879,19 @@ export default function CredentialsPage() {
 
   const isPage = Boolean(detail && workspaceId && !loading && !loadError)
 
+  // The open credential as the panel's level: "‹ <list>", its sections, the list's other rows.
+  const siblingRows: Credential[] = seatOpen ? visibleLogins : visible
+  const level: CredentialLevel | null = detail ? {
+    credential: detail,
+    seat: seatOpen,
+    listLabel,
+    siblings: siblingRows.map((c) => ({ id: c.id, name: c.name, provider: c.provider, tone: secretTone(c, now) })),
+    tab: url.tab ?? "overview",
+    onTab: (t) => go({ tab: t === "overview" ? null : t }),
+    onBack: closeSecret,
+    onOpen: (id) => go({ id, tab: null }, "push"),
+  } : null
+
   return (
     <div className="flex h-app-content flex-col bg-background">
       {subBar}
@@ -848,7 +899,9 @@ export default function CredentialsPage() {
       <div className="relative flex flex-1 overflow-hidden">
         {!loadError && (
           <SecondaryPanel id="vault" label="Vault">
-            {space === "providers" ? (
+            {detail && workspaceId ? (
+              <CredentialLevelPanel key={detail.id} level={level!} workspaceId={workspaceId} onPicked={closePanelSheet} />
+            ) : space === "providers" ? (
               <ProvidersPanel
                 filters={loginFilters}
                 onFiltersChange={setLoginFilters}
@@ -978,13 +1031,9 @@ export default function CredentialsPage() {
 }
 
 /** The page heading — the page's one visible h1 (the top bar's title is not a heading here). */
-function PageHead({ title, description }: { title: string; description: string }) {
-  return (
-    <header className="mb-4">
-      <h1 className="text-title font-semibold tracking-tight text-foreground">{title}</h1>
-      <p className="mt-1 max-w-[80ch] text-body text-muted-foreground">{description}</p>
-    </header>
-  )
+function PageHead({ title }: { title: string }) {
+  // Harbor 4, rule 1: the path already names the list; the heading stays for screen readers.
+  return <h1 className="sr-only">{title}</h1>
 }
 
 function ProvidersNote() {

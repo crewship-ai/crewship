@@ -4,8 +4,7 @@ import * as React from "react"
 import { useMemo, useState } from "react"
 import { AlertTriangle, Archive, Bot, Check, CircleDashed, FileCode, Layers, LayoutGrid, Library, Search, ShieldCheck, Sparkles, Users, type LucideIcon } from "lucide-react"
 
-import { PanelLevelHeader } from "@/components/layout/panel-level"
-import { SecondaryPanelContext } from "@/components/layout/secondary-panel"
+import { PanelLevelHeader, PanelLevelHeaderWithToggle as LevelHeader } from "@/components/layout/panel-level"
 import {
   SidebarActiveChip,
   SidebarActiveChips,
@@ -53,13 +52,6 @@ import {
 
 const TAB_ICON: Record<SkillTab, LucideIcon> = { overview: LayoutGrid, md: FileCode, used: Users, security: ShieldCheck, version: Layers }
 
-/** A level's header that also holds the panel's collapse button (as in Crews). */
-function LevelHeader(props: React.ComponentProps<typeof PanelLevelHeader>) {
-  const panel = React.useContext(SecondaryPanelContext)
-  const claim = panel?.claim
-  React.useLayoutEffect(() => (claim ? claim() : undefined), [claim])
-  return <PanelLevelHeader {...props} actions={<>{props.actions}{panel?.toggle}</>} />
-}
 
 /** The open skill as a panel level. */
 export interface SkillLevel {

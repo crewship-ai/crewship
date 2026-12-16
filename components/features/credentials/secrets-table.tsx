@@ -18,7 +18,7 @@ import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { Button } from "@/components/ui/button"
 import { Checkbox } from "@/components/ui/checkbox"
 import { StatusPill } from "@/components/ui/status-pill"
-import { getBrand, brandColor } from "@/lib/credential-providers/registry"
+import { getBrand } from "@/lib/credential-providers/registry"
 import { classificationOf, deriveSecretState, type CredentialLike } from "@/lib/credentials/facets"
 import { credentialTypeLabel } from "@/lib/credentials/item-types"
 import { tierOf } from "@/lib/credentials/tiers"
@@ -39,7 +39,7 @@ export interface VaultSecret extends CredentialLike {
   delivery_reason?: string | null
 }
 
-/** The service mark on a neutral tile — the one colourful thing in a row. */
+/** The service mark on a neutral tile; the glyph says the service, in text colour (Harbor 4, rule 5). */
 export function BrandTile({ provider, size = 28 }: { provider: string; size?: 28 | 40 | 52 }) {
   const brand = getBrand(provider)
   const Icon = brand.Icon
@@ -51,7 +51,7 @@ export function BrandTile({ provider, size = 28 }: { provider: string; size?: 28
         size === 28 ? "size-7" : size === 40 ? "size-10" : "size-[52px] rounded-xl",
       )}
     >
-      <Icon className={size === 28 ? "size-4" : size === 40 ? "size-5" : "size-7"} style={{ color: brandColor(brand) }} />
+      <Icon className={cn("text-muted-foreground", size === 28 ? "size-4" : size === 40 ? "size-5" : "size-7")} />
     </span>
   )
 }
