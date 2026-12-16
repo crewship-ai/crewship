@@ -94,8 +94,10 @@ describe("bounded local XLSX data", () => {
     const col = (n: number) => { let s = ""; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s }
     const letters = Array.from({ length: 100 }, (_, c) => col(c + 1))
     const rows = Array.from({ length: 3000 }, (_, r) => `<row r="${r + 1}">${letters.map(l => `<c r="${l}${r + 1}"><v>${r}</v></c>`).join("")}</row>`).join("")
+    // Only the parse is timed: building the test archive is not the worker's work.
+    const archive = workbook([rows])
     const started = performance.now()
-    const result = await parseXlsxWorkbook(workbook([rows]))
+    const result = await parseXlsxWorkbook(archive)
     const sheet = result.sheets[0]
     expect(sheet.table.rows).toHaveLength(XLSX_LIMITS.windowRows)
     expect(sheet.table.columns).toBe(XLSX_LIMITS.windowColumns)
@@ -118,8 +120,10 @@ describe("bounded local XLSX data", () => {
     const col = (n: number) => { let s = ""; for (; n > 0; n = Math.floor((n - 1) / 26)) s = String.fromCharCode(65 + (n - 1) % 26) + s; return s }
     const letters = Array.from({ length: 100 }, (_, c) => col(c + 1))
     const rows = Array.from({ length: 10_000 }, (_, r) => `<row r="${r + 1}">${letters.map(l => `<c r="${l}${r + 1}"><v>${r}</v></c>`).join("")}</row>`).join("")
+    // Only the parse is timed: building the test archive is not the worker's work.
+    const archive = workbook([rows])
     const started = performance.now()
-    const result = await parseXlsxWorkbook(workbook([rows]))
+    const result = await parseXlsxWorkbook(archive)
     const sheet = result.sheets[0]
     expect(sheet.error).toBeUndefined()
     expect(sheet.table.rows).toHaveLength(XLSX_LIMITS.windowRows)
