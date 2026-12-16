@@ -14,6 +14,7 @@ import {
   type CrewFileItem, type FileAction, type FileEvent,
 } from "@/lib/crew-files/api"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
+import { useFilesLive } from "@/hooks/use-files-live"
 import { openCrewSharedDocument } from "@/components/features/chat/v5/panel/tabs/crew-shared-files"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import {
@@ -125,6 +126,8 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
   const alive = useRef(true)
   useEffect(() => { alive.current = true; return () => { alive.current = false } }, [])
   const refresh = useCallback(() => setNonce(n => n + 1), [])
+  // Runs starting and finishing, the agent writing files and new attachments show without a reload.
+  useFilesLive({ crewId, agentId: props.agentId, agentSlug: props.agentSlug, chatId: props.chatId, onChange: refresh })
   const say = useCallback((text: string) => setStatus({ kind: "done", text }), [])
   const fail = useCallback((error: unknown, prefix = "") => setStatus({ kind: "failed", text: `${prefix}${fileErrorMessage(error)}` }), [])
 

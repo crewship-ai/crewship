@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
-vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch, broadcastSessionExpired: vi.fn() }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ role: "OWNER" }) }))
 
 import { CrewFilesPanel } from "../crew-files-panel"

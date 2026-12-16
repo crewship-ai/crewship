@@ -27,6 +27,7 @@ import {
 } from "@/lib/chat-attachment-jobs"
 import { apiFetch } from "@/lib/api-fetch"
 import { emitChatEvent, mimeKind, uploadFailureReason } from "@/lib/telemetry"
+import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import {
   PROVISIONAL_ATTACHMENT_LIMITS,
   filesFromClipboard,
@@ -282,6 +283,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
           // finished attachment must not pin a 32 MB File in memory.
           file: undefined,
         })
+        announceChatAttachments(sessionId)
         emitChatEvent("attachment_uploaded", {
           session_id: sessionId,
           mime_kind: mimeKind(file.type),

@@ -3,6 +3,7 @@
 import { useCallback, useEffect, useState } from "react"
 import { Download, ExternalLink, Users } from "lucide-react"
 import { apiFetch } from "@/lib/api-fetch"
+import { useFilesLive } from "@/hooks/use-files-live"
 import { Spinner } from "@/components/ui/spinner"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { formatFileSize } from "./format"
@@ -78,11 +79,14 @@ export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate, exclu
     setFiles(body.files ?? [])
   }, [crewId, workspaceId])
 
+  // A file attached and shared from any chat shows here without a reload.
+  const [nonce, setNonce] = useState(0)
+  useFilesLive({ crewId, onChange: useCallback(() => setNonce((n) => n + 1), []) })
   useEffect(() => {
     const controller = new AbortController()
-    load(controller.signal).catch(() => { if (!controller.signal.aborted) setFiles([]) })
+    load(controller.signal).catch(() => { if (!controller.signal.aborted) setFiles((f) => f ?? []) })
     return () => controller.abort()
-  }, [load])
+  }, [load, nonce])
 
   const shown = exclude?.size ? (files ?? []).filter((f) => !exclude.has(f.id)) : files
   if (!shown || shown.length === 0) return null
