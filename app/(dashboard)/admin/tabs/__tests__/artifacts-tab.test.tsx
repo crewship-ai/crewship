@@ -127,6 +127,23 @@ describe("Admin artifact applications", () => {
     await waitFor(() => expect(screen.queryByText("Uploading and verifying Word…")).not.toBeInTheDocument())
   })
 
+  it("says a pinned application is on by default and offers a retry after a failed download", async () => {
+    const failed = {
+      ...word, source: "default", state: "unavailable", reason: "component_install_failed",
+      message: "The download or its verification failed. Crewship tries again on its own; retry now, or install it from a file.",
+      component: { available: false, reason: "component_install_failed", detail: "dial tcp: network is unreachable" },
+    }
+    mocks.apiFetch.mockResolvedValue(response(settings(failed)))
+    view()
+    const wordCard = await screen.findByRole("region", { name: "Word" })
+    expect(within(wordCard).getByText(/On by default/)).toBeVisible()
+    expect(within(wordCard).getByText("dial tcp: network is unreachable")).toBeVisible()
+    expect(within(wordCard).getByRole("button", { name: "Turn off Word" })).toBeEnabled()
+    fireEvent.click(within(wordCard).getByRole("button", { name: "Retry installing Word" }))
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith(`${PATH}/wordcraft/install`, { method: "POST" }))
+    expect(within(screen.getByRole("region", { name: "Agents in Word and Sheet" })).queryByText(/On by default/)).not.toBeInTheDocument()
+  })
+
   it("shows progress when enabling an application starts a download", async () => {
     const missing = { ...word, desired: "disabled", state: "unavailable", reason: "component_not_installed", component: { available: false } }
     const installing = { ...missing, desired: "enabled", reason: "component_installing" }
