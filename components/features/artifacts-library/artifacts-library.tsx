@@ -1,18 +1,18 @@
 "use client"
 import { useEffect, useMemo, useRef, useState } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { ArrowLeft, LayoutGrid, Library, List, Lock, Maximize2, Plus, Settings2, Share2, Star, Table2, X } from "lucide-react"
+import { ArrowLeft, LayoutGrid, Library, List, Lock, Maximize2, Plus, Share2, Star, Table2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Segmented } from "@/components/ui/segmented"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SubBar } from "@/components/layout/sub-bar"
 import { SecondaryPanel } from "@/components/layout/secondary-panel"
+import { QuietList, QuietRow, useQuietOpen } from "@/components/layout/quiet-row"
 import { PageEmpty, PageError, PageLoading, PageNoResults } from "@/components/layout/page-state"
 import { usePageCatalogWindow, usePages, type PageCatalogFilter } from "@/hooks/use-pages"
 import { usePageFolders } from "@/hooks/use-page-folders"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { useUserPreference } from "@/hooks/use-user-preference"
-import { useIsMobile } from "@/hooks/use-mobile"
 import { NewDocumentDialog } from "@/components/features/pages/new-document-dialog"
 import { formatRelativeShort } from "@/lib/time"
 import { artifactsDesign, artifactsServerCatalog, artifactsSharingMock } from "@/lib/feature-flags"
@@ -27,18 +27,18 @@ import { ShareDialog } from "./sharing/share-dialog"
 import { FolderSettingsDialog } from "./sharing/folder-settings-dialog"
 import { BulkBar } from "./sharing/bulk-actions"
 import {
-  applyFilters, EMPTY_FILTERS, groupItems, hiddenAsEmpty, inView, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, versioned,
-  type GroupKey, type LibraryFilters, type Personal, type SortKey,
+  applyFilters, EMPTY_FILTERS, groupItems, hiddenAsEmpty, inView, libraryTrail, serverCatalogParams, SERVER_PAGE_SIZE, sortItems, versioned,
+  type GroupKey, type LibraryFilters, type Personal, type SortKey, type TrailStep,
 } from "./library-filter"
-import { attentionItems } from "./attention"
+import { attentionItems, attentionReason } from "./attention"
 import { ArtifactDetail } from "./artifact-detail"
 import { ArtifactFrame, NO_FRAME_CAPABILITIES } from "./frame"
 import { kindOf, kindText } from "./kinds"
 import { KindBadge, KindTile } from "./kind-tile"
-import { creatableUiKinds, LibraryHome, type LibraryCreationFlow } from "./library-home"
+import { creatableUiKinds, type LibraryCreationFlow } from "./library-home"
 import { NewArtifactButton, NewArtifactGuide, newArtifactReasons, useNewArtifactPrefs } from "./new-artifact-button"
 import type { KindFamily } from "./kinds"
-import { LibraryPanel } from "./library-panel"
+import { ArtifactLevelPanel, LibraryPanel } from "./library-panel"
 import { KindThumb } from "./kind-thumb"
 import { useArtifactAccess } from "./use-artifact-access"
 import { UnfinishedImportsNotice } from "./unfinished-imports-notice"
@@ -64,15 +64,14 @@ const CATALOG: PageCatalogFilter = { archived: "include", testItems: "include" }
 
 const meta = (item: LibraryItem) => [item.ownerLabel, item.folder?.name, item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : null].filter(Boolean).join(" · ")
 
-function GalleryCard({ item, onOpen, peeked }: { item: LibraryItem; onOpen: () => void; peeked?: boolean }) {
+function GalleryCard({ item, onOpen }: { item: LibraryItem; onOpen: () => void }) {
   return <li className="min-w-0">
-    <button type="button" aria-label={`Open ${item.name}`} onClick={onOpen} data-library-item={item.slug} aria-current={peeked || undefined}
-      className={cn("grid h-full w-full min-w-0 content-start overflow-hidden rounded-card border bg-card text-left transition-colors hover:border-foreground/20 focus-visible:outline-2 focus-visible:outline-primary",
-        peeked && "border-primary/60 ring-1 ring-primary/40")}>
+    <button type="button" aria-label={`Open ${item.name}`} onClick={onOpen} data-library-item={item.slug}
+      className="grid h-full w-full min-w-0 content-start overflow-hidden rounded-card border bg-card text-left transition-colors hover:border-foreground/20 focus-visible:outline-2 focus-visible:outline-primary">
       <KindThumb kind={kindOf(item).kind} mode={kindOf(item).mode} empty={item.empty} className="rounded-none border-b" />
       <span className="grid min-w-0 gap-2 p-3">
         <span className="flex min-w-0 items-center gap-2.5">
-          <KindTile kind={kindOf(item).kind} />
+          <KindTile kind={kindOf(item).kind} neutral />
           <span className="grid min-w-0 gap-0.5">
             <h3 className="truncate text-sm font-semibold">{item.name}</h3>
             <small className="truncate text-xs text-muted-foreground">{meta(item)}</small>
@@ -84,41 +83,81 @@ function GalleryCard({ item, onOpen, peeked }: { item: LibraryItem; onOpen: () =
   </li>
 }
 
-type Selection = { has: (slug: string) => boolean; toggle: (slug: string) => void }
+type Selection = { has: (slug: string) => boolean; toggle: (slug: string, range: boolean) => void; any: boolean }
 
-function ListRow({ item, onOpen, selection, peeked }: { item: LibraryItem; onOpen: () => void; selection?: Selection; peeked?: boolean }) {
-  return <li className={cn("flex min-w-0 items-center border-t first:border-t-0", peeked && "bg-accent")}>
-    {selection && <label className="flex shrink-0 cursor-pointer items-center self-stretch pl-3 coarse:min-w-[44px] coarse:justify-center coarse:pl-0">
-      <input type="checkbox" className="size-4 accent-primary" aria-label={`Select ${item.name}`}
-        checked={selection.has(item.slug)} onChange={() => selection.toggle(item.slug)} />
-    </label>}
-    <button type="button" aria-label={`Open ${item.name}`} onClick={onOpen} data-library-item={item.slug} aria-current={peeked || undefined}
-      className="row-interactive row-hover flex w-full min-w-0 items-center gap-3 px-3 py-2 text-left coarse:min-h-[44px]">
-      <KindTile kind={kindOf(item).kind} />
-      <span className="grid min-w-0 flex-1">
-        <span className="truncate text-sm font-medium">{item.name}</span>
-        <small className="truncate text-xs text-muted-foreground">{kindText(kindOf(item))}{meta(item) ? ` · ${meta(item)}` : ""}</small>
-      </span>
-      <span className="hidden shrink-0 items-center gap-1.5 sm:flex"><StateChips item={item} /></span>
-    </button>
-  </li>
+/** The row's short reason: the kind, then what needs the person or what is shared. */
+function rowReason(item: LibraryItem, drafts?: ReadonlySet<string>): string {
+  const reason = attentionReason(item, { drafts })
+  const state = reason === "draft" ? "Recovered draft" : reason === "failed" ? "Refresh failed" : reason === "stale" ? "Stale data"
+    : versioned(item) ? item.sharedVersion ? `Shared v${item.sharedVersion}` : "Not shared" : null
+  return [kindText(kindOf(item)), state, item.private ? "Private" : null, item.folder?.name].filter(Boolean).join(" · ")
 }
 
-function LibraryTable({ items, onOpen, peeked }: { items: LibraryItem[]; onOpen: (slug: string) => void; peeked?: string | null }) {
+/**
+ * One artifact as a quiet row (Harbor 4, rule 4): dot · name · kind and state ·
+ * owner · time; the detail opens under the row with a preview, the facts and
+ * Open (rule 6). It reads nothing beyond the list's own data.
+ */
+function ArtifactRow({ workspaceId, item, open, onToggle, onOpen, selection, favorite, onFavorite, drafts }: {
+  workspaceId: string; item: LibraryItem; open: boolean; onToggle: () => void; onOpen: () => void; selection?: Selection
+  favorite: boolean; onFavorite: () => void; drafts?: ReadonlySet<string>
+}) {
+  const [sharing, setSharing] = useState(false)
+  const attention = attentionReason(item, { drafts }) !== null
+  const facts: [string, React.ReactNode][] = [
+    ["Version", versioned(item)
+      ? item.sharedVersion ? <StatusPill tone="success" label={`Shared v${item.sharedVersion}`} /> : <StatusPill tone="muted" label="Not shared" />
+      : "No versions"],
+    ["Folder", item.folder?.name ?? "Unfiled"],
+    ["Who can open", <>
+      {item.private ? "Private" : "Everyone with access"}
+      <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setSharing(true)}>Manage</Button>
+    </>],
+    ["Owner", item.ownerLabel ?? "Someone else"],
+  ]
+  return <div data-library-item={item.slug}>
+    <QuietRow id={item.slug} tone={attention ? "attention" : "neutral"} title={item.name} reason={rowReason(item, drafts)}
+      who={item.ownerLabel ?? undefined} time={item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : undefined}
+      open={open} onToggle={onToggle}
+      select={selection ? { checked: selection.has(item.slug), shown: selection.any, label: `Select ${item.name}`, onToggle: range => selection.toggle(item.slug, range) } : undefined}>
+      <div className="grid gap-3 pt-1 sm:grid-cols-[160px_1fr]">
+        <KindThumb kind={kindOf(item).kind} mode={kindOf(item).mode} empty={item.empty} className="h-[100px] rounded-card border" />
+        <div className="grid min-w-0 content-start gap-2.5">
+          <dl className="m-0 grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs">
+            {facts.map(([term, value]) => <div key={term} className="contents">
+              <dt className="text-muted-foreground">{term}</dt>
+              <dd className="m-0 flex min-w-0 flex-wrap items-center gap-1.5">{value}</dd>
+            </div>)}
+          </dl>
+          <div className="flex flex-wrap items-center gap-1.5">
+            <Button type="button" size="sm" className="coarse:min-h-[44px]" onClick={onOpen} title="Open (Enter)"><Maximize2 aria-hidden />Open</Button>
+            <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => setSharing(true)}><Share2 aria-hidden />Share</Button>
+            <Button type="button" size="sm" variant="ghost" aria-pressed={favorite} className="coarse:min-h-[44px]" onClick={onFavorite}>
+              <Star aria-hidden className={cn(favorite && "fill-current")} />{favorite ? "Starred" : "Star"}
+            </Button>
+          </div>
+        </div>
+      </div>
+    </QuietRow>
+    {sharing && <ShareDialog workspaceId={workspaceId} item={item} open onOpenChange={next => { if (!next) setSharing(false) }} />}
+  </div>
+}
+
+function LibraryTable({ items, onOpen }: { items: LibraryItem[]; onOpen: (slug: string) => void }) {
   return <div className="overflow-x-auto rounded-card border bg-card">
     <table className="w-full text-sm">
       <thead className="bg-muted/50 text-left text-xs text-muted-foreground">
         <tr><th className="px-3 py-2 font-medium">Name</th><th className="px-3 py-2 font-medium">Kind</th><th className="px-3 py-2 font-medium">Shared</th><th className="px-3 py-2 font-medium">Folder</th><th className="px-3 py-2 font-medium">Updated</th></tr>
       </thead>
       <tbody>
-        {items.map(item => <tr key={item.slug} className={cn("border-t", peeked === item.slug && "bg-accent")}>
+        {items.map(item => <tr key={item.slug} className="border-t">
           <td className="max-w-[320px] px-3 py-2">
-            <button type="button" data-library-item={item.slug} aria-current={peeked === item.slug || undefined}
+            <button type="button" data-library-item={item.slug}
               className="flex min-w-0 items-center gap-2 font-medium hover:underline" onClick={() => onOpen(item.slug)}>
-              <KindTile kind={kindOf(item).kind} /><span className="truncate">{item.name}</span>
+              <KindTile kind={kindOf(item).kind} size="sm" neutral /><span className="truncate">{item.name}</span>
             </button>
           </td>
-          <td className="px-3 py-2"><KindLabel item={item} /></td>
+          <td className="px-3 py-2"><KindBadge resolved={kindOf(item)} neutral /></td>
           <td className="px-3 py-2 text-xs">{versioned(item) ? item.sharedVersion ? <span className="font-mono">v{item.sharedVersion}</span> : <span className="text-muted-foreground">Not shared</span> : "—"}</td>
           <td className="max-w-[180px] truncate px-3 py-2 text-xs text-muted-foreground">{item.folder?.name ?? "—"}</td>
           <td className="whitespace-nowrap px-3 py-2 text-xs text-muted-foreground">{item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : "—"}</td>
@@ -130,30 +169,37 @@ function LibraryTable({ items, onOpen, peeked }: { items: LibraryItem[]; onOpen:
 
 type Layout = "list" | "gallery" | "table"
 
-function ItemsView({ items, layout, onOpen, selection, peeked }: {
-  items: LibraryItem[]; layout: Layout; onOpen: (slug: string) => void; selection?: Selection; peeked?: string | null
+interface RowState {
+  workspaceId: string
+  openId: string | null
+  onToggle: (slug: string) => void
+  favorites?: ReadonlySet<string>
+  onFavorite: (slug: string) => void
+  drafts?: ReadonlySet<string>
+}
+
+/** List: quiet rows with the detail under the row. Gallery and Table open an artifact at once. */
+function ItemsView({ items, layout, onOpen, selection, rows }: {
+  items: LibraryItem[]; layout: Layout; onOpen: (slug: string) => void; selection?: Selection; rows: RowState
 }) {
-  if (layout === "table") return <LibraryTable items={items} onOpen={onOpen} peeked={peeked} />
+  if (layout === "table") return <LibraryTable items={items} onOpen={onOpen} />
   if (layout === "gallery") return <ul aria-label="Artifacts" className="grid grid-cols-[repeat(auto-fill,minmax(min(100%,220px),1fr))] gap-3">
-    {items.map(entry => <GalleryCard key={entry.slug} item={entry} onOpen={() => onOpen(entry.slug)} peeked={peeked === entry.slug} />)}
+    {items.map(entry => <GalleryCard key={entry.slug} item={entry} onOpen={() => onOpen(entry.slug)} />)}
   </ul>
-  return <ul aria-label="Artifacts" className="overflow-hidden rounded-card border bg-card">
-    {items.map(entry => <ListRow key={entry.slug} item={entry} onOpen={() => onOpen(entry.slug)} selection={selection} peeked={peeked === entry.slug} />)}
-  </ul>
+  return <QuietList label="Artifacts">
+    {items.map(entry => <ArtifactRow key={entry.slug} workspaceId={rows.workspaceId} item={entry} open={rows.openId === entry.slug} onToggle={() => rows.onToggle(entry.slug)}
+      onOpen={() => onOpen(entry.slug)} selection={selection} favorite={rows.favorites?.has(entry.slug) ?? false} onFavorite={() => rows.onFavorite(entry.slug)} drafts={rows.drafts} />)}
+  </QuietList>
 }
 
 /** Sort, group and layout over the list, never in the panel (Harbor 2 Display row). */
-function DisplayRow({ count, sort, group, layout, onSort, onGroup, onLayout, selecting, onSelecting }: {
+function DisplayRow({ count, sort, group, layout, onSort, onGroup, onLayout }: {
   count: number; sort: SortKey; group: GroupKey; layout: Layout
   onSort: (sort: SortKey) => void; onGroup: (group: GroupKey) => void; onLayout: (layout: Layout) => void
-  // Phones show row checkboxes only in select mode; desktop leaves this unset.
-  selecting?: boolean; onSelecting?: (selecting: boolean) => void
 }) {
   const select = "h-[var(--control-sm)] rounded-md border border-border bg-card px-2 text-xs text-foreground coarse:min-h-[44px]"
   return <div role="toolbar" aria-label="Display" className="flex min-w-0 flex-wrap items-center gap-2">
     <span className="mr-auto text-xs tabular-nums text-muted-foreground">{count} {count === 1 ? "artifact" : "artifacts"}</span>
-    {onSelecting && <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]"
-      onClick={() => onSelecting(!selecting)}>{selecting ? "Done" : "Select"}</Button>}
     <label className="flex items-center gap-1.5 text-xs text-muted-foreground">Sort
       <select aria-label="Sort" className={select} value={sort} onChange={event => onSort(event.target.value as SortKey)}>
         <option value="updated">Last edited</option><option value="name">Name</option><option value="kind">Kind</option>
@@ -172,66 +218,6 @@ function DisplayRow({ count, sort, group, layout, onSort, onGroup, onLayout, sel
   </div>
 }
 
-/**
- * The peek on the right: what an item is, without leaving the list. The list
- * keeps its filter, selection and scroll; Open (or Enter) opens the full
- * detail. It reads nothing beyond the list's own data: no document, lease or
- * project fetch per J/K step.
- */
-function ArtifactPeek({ workspaceId, item, favorite, onFavorite, onOpen, onClose }: {
-  workspaceId: string; item: LibraryItem; favorite: boolean; onFavorite: () => void; onOpen: () => void; onClose: () => void
-}) {
-  const [sharing, setSharing] = useState(false)
-  const facts: [string, React.ReactNode][] = [
-    ["Kind", kindText(kindOf(item))],
-    ["Version", versioned(item)
-      ? item.sharedVersion ? <StatusPill tone="success" label={`Shared v${item.sharedVersion}`} /> : <StatusPill tone="muted" label="Not shared" />
-      : "No versions"],
-    ["Folder", item.folder?.name ?? "Unfiled"],
-    ["Who can open", <>
-      {item.private ? "Private" : "Everyone with access"}
-      <Button type="button" variant="link" size="sm" className="h-auto p-0 text-xs" onClick={() => setSharing(true)}>Manage</Button>
-    </>],
-    ["Owner", item.ownerLabel ?? "Someone else"],
-    ["Edited", item.updatedAt ? formatRelativeShort(item.updatedAt.toISOString()) : "—"],
-  ]
-  return <aside aria-label="Preview" className="flex min-h-0 flex-col">
-    <div className="flex h-12 shrink-0 items-center gap-1.5 border-b pl-3.5 pr-2">
-      <KindLabel item={item} />
-      <Button type="button" variant="ghost" size="icon-sm" aria-pressed={favorite} className="ml-auto coarse:min-h-[44px] coarse:min-w-[44px]"
-        aria-label={favorite ? "Remove from favorites" : "Add to favorites"} title={favorite ? "Remove from favorites" : "Add to favorites"} onClick={onFavorite}>
-        <Star aria-hidden className={cn("size-4", favorite && "fill-current text-warn")} />
-      </Button>
-      <Button type="button" variant="ghost" size="icon-sm" aria-label="Close preview" title="Close preview (Esc)" className="coarse:min-h-[44px] coarse:min-w-[44px]" onClick={onClose}>
-        <X aria-hidden className="size-4" />
-      </Button>
-    </div>
-    <div className="min-h-0 flex-1 overflow-y-auto">
-      <div className="grid gap-2.5 border-b p-3.5">
-        <KindThumb kind={kindOf(item).kind} mode={kindOf(item).mode} empty={item.empty} className="h-[140px] rounded-card border" />
-        <div className="flex min-w-0 items-center gap-2.5">
-          <KindTile kind={kindOf(item).kind} />
-          <div className="grid min-w-0 gap-0.5">
-            <h2 className="truncate text-sm font-semibold">{item.name}</h2>
-            {meta(item) && <small className="truncate text-xs text-muted-foreground">{meta(item)}</small>}
-          </div>
-        </div>
-        <div className="flex flex-wrap items-center gap-1.5">
-          <Button type="button" size="sm" className="coarse:min-h-[44px]" onClick={onOpen} title="Open (Enter)"><Maximize2 aria-hidden />Open</Button>
-          <Button type="button" size="sm" variant="outline" className="coarse:min-h-[44px]" onClick={() => setSharing(true)}><Share2 aria-hidden />Share</Button>
-        </div>
-      </div>
-      <dl className="m-0 grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-2 border-b px-3.5 py-3 text-xs">
-        {facts.map(([term, value]) => <div key={term} className="contents">
-          <dt className="text-muted-foreground">{term}</dt>
-          <dd className="m-0 flex min-w-0 flex-wrap items-center gap-1.5">{value}</dd>
-        </div>)}
-      </dl>
-    </div>
-    {sharing && <ShareDialog workspaceId={workspaceId} item={item} open onOpenChange={open => { if (!open) setSharing(false) }} />}
-  </aside>
-}
-
 /** What a tidy-up view is, said where it is chosen; acting on it is a previewed bulk action. */
 const VIEW_NOTE: Partial<Record<LibraryFilters["view"], string>> = {
   series: "Suggested clean-up: runs of the same thing with a number or date in the name. Select what you no longer need and archive it after a preview. Nothing is deleted.",
@@ -243,17 +229,20 @@ const VIEW_NOTE: Partial<Record<LibraryFilters["view"], string>> = {
 interface LibraryKeys {
   detailOpen: boolean
   onBack: () => void
-  /** The peeked item's slug; J and K move it, Enter opens it, Escape closes it. */
-  peek: string | null
-  /** Null where there is no peek (a phone): J and K only move focus. */
-  onPeek: ((slug: string | null) => void) | null
+  /** The row whose detail is open; J and K move it, Enter on it opens the artifact, Escape closes it. */
+  openRow: string | null
+  onRow: (slug: string | null) => void
   onOpen: (slug: string) => void
 }
 
+/** The focusable control of an item: a quiet row's disclosure button, or the card or table button itself. */
+const control = (node: HTMLElement | null | undefined) =>
+  node?.matches("button") ? node : node?.querySelector<HTMLElement>("[data-slot=quiet-row] > button") ?? null
+
 /**
- * J and K move between the items on screen and peek at each; Enter opens the
- * peeked one; Escape closes the peek, or leaves a detail. Keys meant for a
- * field, a chord or an open dialog are left alone.
+ * J and K move between the items on screen and open each row's detail; Enter
+ * on an open row opens the artifact; Escape closes the row, or leaves an
+ * artifact. Keys meant for a field, a chord or an open dialog are left alone.
  */
 function useLibraryKeys(root: React.RefObject<HTMLElement | null>, keys: LibraryKeys) {
   const latest = useRef(keys)
@@ -263,35 +252,35 @@ function useLibraryKeys(root: React.RefObject<HTMLElement | null>, keys: Library
       if (event.defaultPrevented || event.metaKey || event.ctrlKey || event.altKey) return
       const target = event.target as HTMLElement | null
       if (target?.closest?.("input, textarea, select, [contenteditable=''], [contenteditable=true], [role=dialog], [role=alertdialog]")) return
-      if (document.querySelector("[role=dialog][data-state=open], [role=alertdialog][data-state=open]")) return
-      const { detailOpen, onBack, peek, onPeek, onOpen } = latest.current
+      if (document.querySelector("[role=dialog][data-state=open], [role=alertdialog][data-state=open], [role=menu][data-state=open]")) return
+      const { detailOpen, onBack, openRow, onRow, onOpen } = latest.current
       if (event.key === "Escape" && detailOpen) { event.preventDefault(); onBack(); return }
       if (detailOpen) return
-      const row = (slug: string) => root.current?.querySelector<HTMLElement>(`[data-library-item="${CSS.escape(slug)}"]`)
-      if (event.key === "Escape" && peek && onPeek) {
+      const item = (slug: string) => root.current?.querySelector<HTMLElement>(`[data-library-item="${CSS.escape(slug)}"]`)
+      if (event.key === "Escape" && openRow) {
         event.preventDefault()
-        onPeek(null)
-        row(peek)?.focus()
+        onRow(null)
+        control(item(openRow))?.focus()
         return
       }
-      if (event.key === "Enter" && peek) {
-        // The peeked row, or nothing in particular: open it. Another control keeps its own Enter.
-        const onRow = target?.closest?.<HTMLElement>("[data-library-item]")
-        if (onRow ? onRow.dataset.libraryItem !== peek : target?.closest?.("button, a, [role=button], [tabindex]")) return
+      if (event.key === "Enter" && openRow) {
+        // On the open row's own button, Enter opens the artifact instead of closing the row.
+        if (target !== control(item(openRow))) return
         event.preventDefault()
-        onOpen(peek)
+        onOpen(openRow)
         return
       }
       if (event.key !== "j" && event.key !== "k") return
       const items = [...(root.current?.querySelectorAll<HTMLElement>("[data-library-item]") ?? [])]
       if (!items.length) return
       event.preventDefault()
-      let at = items.indexOf(document.activeElement as HTMLElement)
-      if (at < 0 && peek) at = items.findIndex(entry => entry.dataset.libraryItem === peek)
+      let at = items.findIndex(entry => control(entry) === document.activeElement)
+      if (at < 0 && openRow) at = items.findIndex(entry => entry.dataset.libraryItem === openRow)
       const next = at < 0 ? 0 : Math.min(items.length - 1, Math.max(0, at + (event.key === "j" ? 1 : -1)))
-      items[next].focus()
+      control(items[next])?.focus()
       const slug = items[next].dataset.libraryItem
-      if (slug && onPeek) onPeek(slug)
+      // Only quiet rows have a detail; cards and table rows just take focus.
+      if (slug && items[next].querySelector("[data-slot=quiet-row]")) onRow(slug)
     }
     window.addEventListener("keydown", onKey)
     return () => window.removeEventListener("keydown", onKey)
@@ -316,6 +305,8 @@ interface ArtifactsLibraryProps {
   /** `?edit=1`: the open artifact shows its editor inside the frame. */
   edit?: boolean
   onEditChange?: (edit: boolean) => void
+  /** Opens a list with these filters as a new entry (a crumb or ‹ from an open artifact); otherwise filters change in place. */
+  onList?: (filters: LibraryFilters) => void
 }
 
 /**
@@ -329,7 +320,7 @@ export function looksLikeArtifactId(address: string): boolean {
   return /^c[0-9a-z]{19,31}$/.test(address)
 }
 
-export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters: controlled, onFiltersChange, edit, onEditChange }: ArtifactsLibraryProps) {
+export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect, onCanonical, filters: controlled, onFiltersChange, edit, onEditChange, onList }: ArtifactsLibraryProps) {
   const { pages, loading, error, refresh } = usePages(workspaceId, undefined, CATALOG)
   const { folders } = usePageFolders(workspaceId)
   const caps = useArtifactCapabilities(workspaceId)
@@ -343,7 +334,6 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     return withLibraryState(base, sharing.libraryState(base))
   }, [pages, sharing, stateTick]) // eslint-disable-line react-hooks/exhaustive-deps -- stateTick is the re-read signal
   const [picked, setPicked] = useState<ReadonlySet<string>>(new Set())
-  const [selecting, setSelecting] = useState(false)
   const [folderSettings, setFolderSettings] = useState<{ slug: string; name: string } | null>(null)
   const folderChoices = useMemo(() => folders.map(folder => ({ slug: folder.slug, name: folder.name })), [folders])
   const [own, setOwn] = useState<LibraryFilters>(EMPTY_FILTERS)
@@ -426,39 +416,48 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     const list = [...(personal.favorites ?? [])]
     setFavorites(list.includes(slug) ? list.filter(entry => entry !== slug) : [slug, ...list])
   }
-  // Desktop: a click peeks on the right and the list stays; the peeked row's
-  // second click, Enter or Open opens the detail. A phone opens it directly.
-  const mobile = useIsMobile()
-  const [peek, setPeek] = useState<string | null>(null)
-  const peeked = !mobile && item === null ? items.find(entry => entry.slug === peek) ?? null : null
+  // A list row opens its detail under the row (Harbor 4, rule 4); Open there, Enter, a card or a table row opens the artifact.
+  const rowOpen = useQuietOpen()
   const open = (slug: string) => {
-    setPeek(null)
+    rowOpen.setOpenId(null)
     const id = items.find(entry => entry.slug === slug)?.pageId
     if (id) onSelect(id); else onSelect(null, slug)
   }
-  const pick = (slug: string) => { if (mobile || peek === slug) open(slug); else setPeek(slug) }
-  useLibraryKeys(contentRef, { detailOpen: item !== null, onBack: () => onSelect(null), peek: peeked?.slug ?? null, onPeek: mobile ? null : setPeek, onOpen: open })
-  // A selection and a peek belong to the list they were made in.
-  useEffect(() => { setPicked(new Set()); setPeek(null) }, [filters.view, filters.folder, item])
+  useLibraryKeys(contentRef, { detailOpen: item !== null, onBack: () => onSelect(null), openRow: rowOpen.openId, onRow: rowOpen.setOpenId, onOpen: open })
+  // A selection and an open row belong to the list they were made in.
+  useEffect(() => { setPicked(new Set()); rowOpen.setOpenId(null) }, [filters.view, filters.folder, filters.kinds.join(","), item]) // eslint-disable-line react-hooks/exhaustive-deps
+  // The path (Harbor 4, rule 2): Artifacts › view › folder › kind, every crumb a link to its level.
+  const folderName = (slug: string) => folders.find(entry => entry.slug === slug)?.name
+  const trail = libraryTrail(filters, folderName)
+  const goList = (next: LibraryFilters) => {
+    if (item === null) { setFilters(next); return }
+    if (onList) onList(next)
+    else { setFilters(next); onSelect(null) }
+  }
+  const crumbs = (steps: TrailStep[], here: boolean) => steps.map((step, index) => ({
+    label: step.label,
+    onClick: here && index === steps.length - 1 ? undefined : () => goList(step.filters),
+  }))
 
   // The open artifact's frame owns the bar; the library's bar is only for lists.
-  const subBar = item === null ? <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" heading={false}
+  const subBar = item === null ? <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" heading={false} path={crumbs(trail, true)}
     actions={<NewArtifactButton entries={newEntries} prefs={newPrefs} reasons={newReasons} onNew={startNew} open={newMenu.open} family={newMenu.family}
       onOpenChange={open => setNewMenu({ open, family: open ? newMenu.family : null })} />} /> : null
   // Not in the catalog: ask the server why, so the frame can say signed out, no access or not there.
   const access = useArtifactAccess(workspaceId, item === null ? null : bySlug ? item : "@" + item, item !== null && !selected && !loading)
-  // The folder panel steps aside while an artifact is open, unless pinned; its own toggle still works per open.
-  const [pinned, setPinned] = useUserPreference<boolean>("artifacts.panelPinned", false)
-  const [panelOpen, setPanelOpen] = useState(false)
-  useEffect(() => { setPanelOpen(false) }, [item])
-  const panelCollapsed = item === null ? undefined : !(pinned || panelOpen)
-  const folderInView = filters.folder ? folders.find(entry => entry.slug === filters.folder) : undefined
+  // The list the open artifact came from: its level in the panel and the crumbs before its name.
+  const listItems = useMemo(() => {
+    const filtered = applyFilters(items, filters, personal)
+    return filters.view === "opened" && sort === "updated" ? filtered : sortItems(filtered, sort)
+  }, [items, filters, personal, sort])
+  const attention = useMemo(() => attentionItems(inView(items, "all", personal), { drafts }), [items, personal, drafts])
 
   let content: React.ReactNode
   if (loading) content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
   else if (error && !items.length) content = <PageError title="Artifacts could not be loaded" onRetry={refresh} retryLabel="Try again" />
   else if (item !== null) {
     content = selected ? <ArtifactDetail key={selected.slug} workspaceId={workspaceId} item={selected} version={version} folders={folderChoices} onBack={() => onSelect(null)}
+      trail={crumbs(trail, false).map(step => ({ label: step.label, onClick: step.onClick ?? (() => goList(filters)) }))}
       favorite={personal.favorites?.has(selected.slug) ?? false} onFavorite={() => toggleFavorite(selected.slug)} edit={edit} onEditChange={onEditChange} />
       : access === "loading" ? <div aria-label="Loading artifact"><PageLoading variant="cards" /></div>
         : access === "unknown" || access === "ok" ? <div className="grid gap-2 p-4 text-sm md:p-6">
@@ -475,13 +474,6 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
         : "Ask an agent in Chat to make a project or a dashboard, or start a document here."}
       primary={newEntries.length ? { label: "New artifact", icon: Plus, onClick: () => setNewKind(null) } : undefined}
       secondary={blank ? { label: `Show empty (${blank})`, onClick: () => setFilters({ ...EMPTY_FILTERS, view: "empty" }) } : undefined} />
-  } else if (filters.view === "home") {
-    const inHome = inView(items, "all", personal).filter(entry => filters.folder === null || (entry.folder?.slug ?? "") === filters.folder)
-    content = <LibraryHome items={inHome} attention={attentionItems(inHome, { drafts })} title={folderInView?.name ?? (filters.folder === "" ? "Unfiled" : "All artifacts")}
-      onOpen={pick} peeked={peeked?.slug}
-      guide={newEntries.length > 0 && newPrefs.guide ? <NewArtifactGuide available={newEntries.map(entry => entry.kind)} reasons={newReasons}
-        onNew={kind => { const flow = newEntries.find(entry => entry.kind === kind)?.flow; if (flow) { newPrefs.record(kind); startNew(flow) } }}
-        onBrowse={family => setNewMenu({ open: true, family })} onDismiss={() => newPrefs.setGuide(false)} /> : undefined} />
   } else if (serverParams && catalogWindow.loading) {
     content = <div aria-label="Loading artifacts"><PageLoading variant="cards" /></div>
   } else if (serverParams && catalogWindow.error) {
@@ -495,19 +487,19 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
     const chosen = shown.filter(entry => picked.has(entry.slug))
     const selection: Selection = {
       has: slug => picked.has(slug),
+      any: picked.size > 0,
       toggle: slug => setPicked(prev => { const next = new Set(prev); if (next.has(slug)) next.delete(slug); else next.add(slug); return next }),
     }
-    const folder = filters.folder ? folders.find(entry => entry.slug === filters.folder) : undefined
+    const rows: RowState = { workspaceId, openId: rowOpen.openId, onToggle: rowOpen.toggle, favorites: personal.favorites, onFavorite: toggleFavorite, drafts }
     const note = VIEW_NOTE[filters.view]
+    // The first-run guide to New artifact sits over All artifacts until dismissed (there is no Home).
+    const guide = filters.view === "all" && newEntries.length > 0 && newPrefs.guide ? <NewArtifactGuide available={newEntries.map(entry => entry.kind)} reasons={newReasons}
+      onNew={kind => { const flow = newEntries.find(entry => entry.kind === kind)?.flow; if (flow) { newPrefs.record(kind); startNew(flow) } }}
+      onBrowse={family => setNewMenu({ open: true, family })} onDismiss={() => newPrefs.setGuide(false)} /> : null
     content = <div className="grid content-start gap-3">
-      {folder && <div className="flex min-w-0 items-center gap-2">
-        <h1 className="truncate text-lg font-semibold">{folder.name}</h1>
-        <Button type="button" variant="outline" size="sm" className="ml-auto coarse:min-h-[44px]" onClick={() => setFolderSettings({ slug: folder.slug, name: folder.name })}>
-          <Settings2 aria-hidden />Folder settings
-        </Button>
-      </div>}
-      <DisplayRow count={total} sort={sort} group={group} layout={layout} onSort={setSort} onGroup={setGroup} onLayout={setLayout}
-        selecting={mobile ? selecting || picked.size > 0 : undefined} onSelecting={mobile && layout === "list" ? next => { setSelecting(next); if (!next) setPicked(new Set()) } : undefined} />
+      <h1 className="sr-only">{trail.map(step => step.label).join(" › ")}</h1>
+      {guide}
+      <DisplayRow count={total} sort={sort} group={group} layout={layout} onSort={setSort} onGroup={setGroup} onLayout={setLayout} />
       {note && <div className="flex min-w-0 flex-wrap items-center gap-2 rounded-card border border-dashed p-3 text-sm text-muted-foreground">
         <span className="min-w-0 flex-[1_1_260px]">{note}</span>
         {shown.length > 0 && <Button type="button" size="sm" variant="outline" onClick={() => setPicked(new Set(shown.map(entry => entry.slug)))}>Select all {shown.length}</Button>}
@@ -518,7 +510,7 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
         ? <PageNoResults onClear={() => setFilters({ ...EMPTY_FILTERS, view: filters.view })} />
         : groupItems(shown, group).map(entry => <section key={entry.key} aria-label={entry.label || undefined} className="grid gap-2">
           {entry.label && <h2 className="text-xs font-semibold text-muted-foreground">{entry.label} <span className="tabular-nums">{entry.items.length}</span></h2>}
-          <ItemsView items={entry.items} layout={layout} onOpen={pick} selection={layout === "list" && (!mobile || selecting || picked.size > 0) ? selection : undefined} peeked={peeked?.slug} />
+          <ItemsView items={entry.items} layout={layout} onOpen={open} selection={layout === "list" ? selection : undefined} rows={rows} />
         </section>)}
       {serverParams && (total > SERVER_PAGE_SIZE || serverPage > 0) && <nav aria-label="Artifact pages" className="flex items-center justify-end gap-2 text-sm text-muted-foreground">
         <span className="tabular-nums">{shown.length ? `${first + 1}–${first + shown.length}` : "None"} of {total}</span>
@@ -533,28 +525,22 @@ export function ArtifactsLibrary({ workspaceId, item, version, bySlug, onSelect,
   return <div className="flex h-app-content min-h-0 flex-col bg-background">
     {subBar}
     <div className="@container relative flex min-h-0 flex-1 overflow-hidden">
-      {!loading && !(error && !items.length) && <SecondaryPanel id="artifacts" label="Artifacts" collapsed={panelCollapsed} onCollapsedChange={shut => setPanelOpen(!shut)}>
-        <LibraryPanel items={items} folders={folders} filters={filters} personal={personal}
-          pin={item !== null ? { pinned, onToggle: () => setPinned(!pinned) } : undefined}
-          onFiltersChange={next => {
-            setFilters(next)
-            // The route drops ?item= with its own replace; a second navigation would race it.
-            if (item !== null && !onFiltersChange) onSelect(null)
-          }} />
+      {!loading && !(error && !items.length) && <SecondaryPanel id="artifacts" label={selected ? selected.name : "Artifacts"}>
+        {item !== null && selected
+          ? <ArtifactLevelPanel item={selected} parent={trail[trail.length - 1].label} siblings={listItems} onBack={() => onSelect(null)} onOpen={open} />
+          : <LibraryPanel items={items} folders={folders} filters={filters} personal={personal} attention={attention} onOpen={open}
+            onFolderSettings={setFolderSettings}
+            onFiltersChange={next => {
+              setFilters(next)
+              // The route drops ?item= with its own replace; a second navigation would race it.
+              if (item !== null && !onFiltersChange) onSelect(null)
+            }} />}
       </SecondaryPanel>}
       <div ref={contentRef} className={cn("min-w-0 flex-1", item !== null ? "flex min-h-0 flex-col overflow-hidden" : "overflow-y-auto")}>
         {item !== null
           ? <div className="flex min-h-0 flex-1 flex-col">{content}</div>
           : <div className="mx-auto flex w-full max-w-6xl flex-col p-4 md:p-6">{content}</div>}
       </div>
-      {/* Beside the list on a wide app; over it, behind a scrim, where the app is narrower. */}
-      {peeked && <>
-        <div aria-hidden data-testid="peek-scrim" className="absolute inset-0 z-20 hidden bg-foreground/6 @max-[1180px]:block" onClick={() => setPeek(null)} />
-        <div className="flex w-[330px] shrink-0 flex-col border-l bg-background @max-[1180px]:absolute @max-[1180px]:inset-y-0 @max-[1180px]:right-0 @max-[1180px]:z-30 @max-[1180px]:shadow-lg @max-[560px]:w-full">
-          <ArtifactPeek key={peeked.slug} workspaceId={workspaceId} item={peeked} onOpen={() => open(peeked.slug)} onClose={() => setPeek(null)}
-            favorite={personal.favorites?.has(peeked.slug) ?? false} onFavorite={() => toggleFavorite(peeked.slug)} />
-        </div>
-      </>}
     </div>
     {folderSettings && <FolderSettingsDialog workspaceId={workspaceId} folder={folderSettings} open onOpenChange={open => { if (!open) setFolderSettings(null) }} />}
     {/* A just-created artifact is not in the list yet. With its ID it opens at /artifacts/<id> at once: opening it by

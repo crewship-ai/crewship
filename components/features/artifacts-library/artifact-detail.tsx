@@ -17,7 +17,7 @@ import { ArtifactViewerPanel } from "@/components/features/chat/artifact-context
 import { useCraftLeaseState } from "@/components/features/chat/artifact-context/craft/use-craft-lease"
 import { readLocalDraft, type LocalDraft } from "@/components/features/chat/artifact-context/craft/local-draft"
 import { LocalDraftBanner } from "@/components/features/chat/artifact-context/craft/local-draft-banner"
-import { ArtifactFrame, craftFrameStatus, type FrameAction, type FrameCapabilities, type FrameStatus } from "./frame"
+import { ArtifactFrame, craftFrameStatus, type FrameAction, type FrameCrumb, type FrameCapabilities, type FrameStatus } from "./frame"
 import { ArtifactPageContent } from "./page-content"
 import { ArtifactProject } from "@/components/features/pages/artifact-project"
 import { FramePageEditor } from "./edit/frame-page-editor"
@@ -146,8 +146,10 @@ function ArtifactInfo({ workspaceId, item, onShare }: { workspaceId: string; ite
  * behind a build switch opens read-only in the view Pages used to show, and
  * `edit` (`/artifacts/<id>?edit=1`) hosts the editor Pages used to open.
  */
-export function ArtifactDetail({ workspaceId, item, version, folders, onBack, favorite, onFavorite, edit = false, onEditChange }: {
+export function ArtifactDetail({ workspaceId, item, version, folders, onBack, favorite, onFavorite, edit = false, onEditChange, trail }: {
   workspaceId: string; item: LibraryItem; version?: number; folders: { slug: string; name: string }[]; onBack: () => void; favorite: boolean; onFavorite: () => void
+  /** The path to the list the artifact was opened from, each step a link (Harbor 4). */
+  trail?: FrameCrumb[]
   /** `?edit=1`: the App source editor or the panel editor, inside this frame. */
   edit?: boolean
   /** The frame entered or left the editor; the route keeps `?edit=1` in step. */
@@ -253,7 +255,7 @@ export function ArtifactDetail({ workspaceId, item, version, folders, onBack, fa
     {!item.pageId && <p role="status" className="rounded-card border border-dashed p-4 text-sm text-muted-foreground">This artifact has no stable address yet, so it can&apos;t be shown here. Nothing was changed.</p>}
   </>)
 
-  return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} caps={caps} onHome={onBack}
+  return <ArtifactFrame name={item.name} kind={kindFrame?.kind ?? resolved} folder={item.folder?.name ?? null} trail={trail} caps={caps} onHome={onBack}
     href={item.pageId ? `/artifacts/${encodeURIComponent(item.pageId)}` : undefined} onShare={() => setDialog("share")} presence={kindFrame?.presence ?? (docsPage ? docs?.presence : undefined)}
     statusActions={docsPage ? docs?.statusActions : nativeEditor ? craftLease.statusActions : undefined}
     statusFoot={docsPage && docs?.statusFoot ? docs.statusFoot : item.kind === "word" || item.kind === "sheet" ? CRAFT_LOCK_RULE : `${KINDS[resolved.kind].label}${item.sharedVersion ? ` · shared v${item.sharedVersion}` : ""}${item.ownerLabel ? ` · owned by ${item.ownerLabel}` : ""}`}
