@@ -121,12 +121,17 @@ test.describe("Harbor 4 Audit log", () => {
     await page.getByRole("option", { name: /^Last 30 days/ }).click()
     await expect(page).toHaveURL(/audit_range=30d/)
 
-    const rows = page.locator("[data-audit-weight] [data-slot=quiet-row] > button")
+    const rows = page.locator("[data-slot=settings-card] [data-slot=quiet-row] > button")
     test.skip((await rows.count()) === 0, "environment prerequisite: no audit events in the last 30 days")
     await rows.first().click()
     await expect(rows.first()).toHaveAttribute("aria-expanded", "true")
     // A single event shows its record; a folded burst lists its events.
     await expect(page.locator("[data-slot=quiet-row-detail]").first()).toBeVisible()
+
+    // A link to the whole history keeps saying so; it is not turned into a 365-day custom window.
+    await page.goto("/settings/audit?audit_range=all")
+    await expect(page.getByRole("group", { name: "Time range" }).getByRole("button", { name: /All time/ })).toBeVisible()
+    await expect(rows.first()).toBeVisible()
 
     await head.getByRole("button", { name: "Check now" }).click()
     await expect(head.locator("[data-slot=journal-integrity]")).toHaveAttribute("data-state", /ok|broken|error|running/)
