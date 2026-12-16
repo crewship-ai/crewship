@@ -209,7 +209,11 @@ type RunsQuery struct {
 	AgentID     string
 	// MissionID narrows to the runs of one issue (mission id, not
 	// identifier — the API layer resolves ENG-4 to the id).
-	MissionID   string
+	MissionID string
+	// ChatID narrows to the runs one chat started (run.started's
+	// payload.chat_id). The caller decides whether the reader may see that
+	// chat; this package does not know who is asking.
+	ChatID      string
 	Status      RunStatus // RUNNING / COMPLETED / FAILED / CANCELLED / TIMEOUT
 	TriggerType string
 	Tag         string // matches a value inside metadata.tags array
@@ -454,6 +458,10 @@ func ListRuns(ctx context.Context, db *sql.DB, q RunsQuery) ([]RunAggregated, in
 	if q.MissionID != "" {
 		outerConds = append(outerConds, "mission_id = ?")
 		outerArgs = append(outerArgs, q.MissionID)
+	}
+	if q.ChatID != "" {
+		outerConds = append(outerConds, "json_extract(started_payload, '$.chat_id') = ?")
+		outerArgs = append(outerArgs, q.ChatID)
 	}
 	if q.Status != "" {
 		switch q.Status {

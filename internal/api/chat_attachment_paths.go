@@ -133,6 +133,21 @@ func (g *attachmentGate) allowsRun(runID string) (bool, error) {
 	return allowed, nil
 }
 
+// allowsChatOf is allowsChat for a chat that must also belong to agentID in
+// this workspace. A chat of another agent, or no chat at all, is refused even
+// for those who read every chat: the caller asked about this agent's chat.
+func (g *attachmentGate) allowsChatOf(chatID, agentID string) (bool, error) {
+	var one int
+	err := g.db.QueryRowContext(g.r.Context(), `SELECT 1 FROM chats WHERE id = ? AND agent_id = ? AND workspace_id = ?`, chatID, agentID, g.workspaceID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return g.allowsChat(chatID)
+}
+
 // allowsChat decides by one chat's audience.
 func (g *attachmentGate) allowsChat(chatID string) (bool, error) {
 	if v, done := g.seen[chatID]; done {

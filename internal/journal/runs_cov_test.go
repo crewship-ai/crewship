@@ -289,3 +289,35 @@ func TestRunStats_RequiresWorkspaceAndClosedDB(t *testing.T) {
 		t.Error("RunStats on closed DB should error")
 	}
 }
+
+func TestListRuns_ChatFilter(t *testing.T) {
+	db := openTestDB(t)
+	defer db.Close()
+	w := NewWriter(db, quietLogger(), WriterOptions{FlushSize: 1})
+	defer w.Close()
+	ctx := context.Background()
+	base := time.Date(2026, 6, 1, 8, 0, 0, 0, time.UTC)
+	for i, run := range []struct{ id, chat string }{{"run_a1", "chat_a"}, {"run_b1", "chat_b"}, {"run_a2", "chat_a"}} {
+		if _, err := w.Emit(ctx, Entry{
+			WorkspaceID: "ws_test", AgentID: "ag_1", Type: EntryRunStarted,
+			ActorType: ActorSidecar, ActorID: "user_7", Summary: "started",
+			TraceID: run.id, TS: base.Add(time.Duration(i) * time.Minute),
+			Payload: map[string]any{"trigger_type": "USER", "chat_id": run.chat},
+		}); err != nil {
+			t.Fatalf("emit %s: %v", run.id, err)
+		}
+	}
+	if err := w.Flush(ctx); err != nil {
+		t.Fatalf("flush: %v", err)
+	}
+	runs, total, err := ListRuns(ctx, db, RunsQuery{WorkspaceID: "ws_test", ChatID: "chat_a"})
+	if err != nil {
+		t.Fatalf("ListRuns chat: %v", err)
+	}
+	if total != 2 || len(runs) != 2 || runs[0].ID != "run_a2" || runs[1].ID != "run_a1" {
+		t.Fatalf("chat filter: got %+v (total %d), want run_a2, run_a1", runs, total)
+	}
+	if _, total, _ := ListRuns(ctx, db, RunsQuery{WorkspaceID: "ws_test", ChatID: "chat_none"}); total != 0 {
+		t.Fatalf("unknown chat matched %d runs", total)
+	}
+}

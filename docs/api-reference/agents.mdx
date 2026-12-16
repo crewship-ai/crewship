@@ -2254,7 +2254,11 @@ unknown or cross-workspace agents return `404`.
 GET /api/v1/agents/{agentId}/runs?workspace_id={workspaceId}
 ```
 
-List execution history for an agent.
+List execution history for an agent, newest first (up to 100 runs).
+
+| Query | Description |
+|-------|-------------|
+| `chat_id` | Only the runs this chat started. A chat of another agent, a missing chat, or one you can't read answers `404`. |
 
 **Response:** `200 OK` -- array of run objects.
 
