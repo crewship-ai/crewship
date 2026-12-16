@@ -96,9 +96,10 @@ test.describe("Harbor 4 Crews", () => {
     await expect.poll(() => seenH1(page)).toBe(0)
     await shot(page, "cr-04-agent-level")
 
-    // Files from the agent level opens the explorer in the dock.
+    // Files from the agent level opens the agent's Files section with the chat panel's explorer.
     await agentLevel.getByTestId("crews-level-files").click()
-    await expect(page.getByRole("tab", { name: "Files", selected: true })).toBeVisible()
+    await expect(page).toHaveURL(/tab=files/)
+    await expect(page.getByTestId("crew-files-audience-home")).toBeVisible({ timeout: 15_000 })
     await shot(page, "cr-05-agent-files")
 
     // The crew crumb is a link to the crew; ‹ goes up a level at a time.
