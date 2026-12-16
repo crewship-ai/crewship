@@ -94,6 +94,16 @@ describe("V5ConversationList · spaces (L1)", () => {
     expect(onSelectThread).toHaveBeenCalledWith(expect.objectContaining({ id: "a-atlas" }), expect.objectContaining({ id: "t-ask" }))
   })
 
+  it("the root's Needs you shows five and an All › for the rest", () => {
+    const many = Array.from({ length: 7 }, (_, i) => t(`q-${i}`, `Question ${i}`, `2026-12-02T0${i}:00:00`))
+    renderList({ threadsByAgent: { "a-atlas": many }, threadStates: Object.fromEntries(many.map((x) => [x.id, { kind: "asks" as const }])) })
+    toRoot()
+    const needs = screen.getByRole("region", { name: "Needs you" })
+    expect(within(needs).getAllByRole("button", { name: /Question/ })).toHaveLength(5)
+    fireEvent.click(within(needs).getByRole("button", { name: /^All/ }))
+    expect(within(screen.getByRole("region", { name: "Needs you" })).getAllByRole("button", { name: /Question/ })).toHaveLength(7)
+  })
+
   it("reports a path whose crumbs lead back to their levels", () => {
     const onPathChange = vi.fn()
     renderList({ onPathChange })

@@ -99,6 +99,9 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
   const [crewFilter, setCrewFilter] = useState<string | null>(null)
   const [unreadOnly, setUnreadOnly] = useState(false)
   const [liveOnly, setLiveOnly] = useState(false)
+  // The root's Needs you list shows five; "All ›" shows the rest in place (there is no
+  // Needs-you list level to open), so nothing waiting is hidden.
+  const [needsAll, setNeedsAll] = useState(false)
   // Harbor 4: the panel is a stack. The sidebar opens the remembered place's
   // list (rule 7); "‹ Chat" goes up to the root with the places, what is
   // working now and what needs you.
@@ -382,8 +385,8 @@ function ScopedList({ stateKey, ...props }: V5ConversationListProps & { stateKey
     {workingRows.length > 0 && <PanelShortList label="Working now" count={workingRows.length} onAll={workingRows.length > 4 ? () => { setLiveOnly(true); selectSpace("agents") } : undefined} className="pt-3">
       {workingRows.slice(0, 4).map((r) => rootRow(r.agent as V5ListAgent, r.thread))}
     </PanelShortList>}
-    {needsRows.length > 0 && <PanelShortList label="Needs you" count={needsRows.length} className="pt-3">
-      {needsRows.slice(0, 5).map((r) => rootRow(r.agent as V5ListAgent, r.thread))}
+    {needsRows.length > 0 && <PanelShortList label="Needs you" count={needsRows.length} onAll={needsRows.length > 5 && !needsAll ? () => setNeedsAll(true) : undefined} className="pt-3">
+      {(needsAll ? needsRows : needsRows.slice(0, 5)).map((r) => rootRow(r.agent as V5ListAgent, r.thread))}
     </PanelShortList>}
     {workingRows.length === 0 && needsRows.length === 0 && props.threadsLoaded && <p data-testid="chat-root-quiet" className="px-3 py-3 text-label text-muted-foreground">Nothing is running and nothing waits for you.</p>}
   </>
