@@ -69,6 +69,8 @@ import {
 
 export interface InboxBellViewProps {
   items: InboxItem[]
+  /** The server's exact counts for the badge (the list is a first page). */
+  counts?: { decisionCount?: number | null; unreadCount?: number | null }
   role: WorkspaceRole | null
   /** Deep-link to the row: /inbox?item=<id> opens exactly what was shown. */
   onOpenItem: (id: string) => void
@@ -145,9 +147,13 @@ export function filterInboxByKind(items: InboxItem[], chip: InboxKindChip): Inbo
  * decision", so the badge cannot turn orange over a row the panel files under
  * Recent (a tripped breaker, a missed schedule).
  */
-export function inboxBadge(items: InboxItem[]): { count: number; tone: BarMenuBadgeTone } {
-  const blocking = items.filter(isBlockingInboxItem).length
-  const unread = items.filter((i) => i.state === "unread").length
+export function inboxBadge(
+  items: InboxItem[],
+  /** The server's exact counts; the loaded page only stands in when one is missing (it stops at 100 rows). */
+  server?: { decisionCount?: number | null; unreadCount?: number | null },
+): { count: number; tone: BarMenuBadgeTone } {
+  const blocking = server?.decisionCount ?? items.filter(isBlockingInboxItem).length
+  const unread = server?.unreadCount ?? items.filter((i) => i.state === "unread").length
   return blocking > 0 ? { count: blocking, tone: "urgent" } : { count: unread, tone: "active" }
 }
 
@@ -188,7 +194,7 @@ export function inlineDecisionFor(item: InboxItem, role: WorkspaceRole | null): 
 }
 
 export function InboxBellView({
-  items, role, onOpenItem, onOpenInbox, onMarkAllRead, onDecideWaitpoint, onOpenHref,
+  items, counts, role, onOpenItem, onOpenInbox, onMarkAllRead, onDecideWaitpoint, onOpenHref,
 }: InboxBellViewProps) {
   const [marking, setMarking] = useState(false)
   const [open, setOpen] = useState(false)
@@ -234,7 +240,7 @@ export function InboxBellView({
     }
   }, [items])
 
-  const badge = inboxBadge(items)
+  const badge = inboxBadge(items, counts)
 
   // Chips count what the panel can show — both sections — not the whole
   // active list: "All (n)" disagreeing with the rows beneath it is the first

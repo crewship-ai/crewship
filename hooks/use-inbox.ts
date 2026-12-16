@@ -349,7 +349,16 @@ function useInboxRealtimeInvalidation(workspaceId: string | null | undefined) {
 export function useInbox(
   workspaceId: string | null | undefined,
   stateFilter?: StateFilter,
-  options?: { loadAll?: boolean },
+  options?: {
+    loadAll?: boolean
+    /**
+     * Re-read every 30 s, also in a background tab. The badges ask for it: the
+     * WebSocket can give up for good (use-websocket stops after
+     * MAX_RECONNECT_ATTEMPTS), and then the badge is the only sign that a
+     * decision is waiting.
+     */
+    poll?: boolean
+  },
 ) {
   const qc = useQueryClient()
   // workspace_id is required by RequireWorkspace middleware; the
@@ -465,6 +474,7 @@ export function useInbox(
     // Single-shot like the previous hand-rolled fetch — the error
     // banner shows immediately and the WS invalidation retriggers.
     retry: false,
+    ...(options?.poll ? { refetchInterval: 30_000, refetchIntervalInBackground: true } : {}),
   })
 
   useInboxRealtimeInvalidation(workspaceId)

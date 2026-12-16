@@ -21,8 +21,10 @@ export interface InboxBadge {
  * (`inboxBadge`).
  */
 export function useInboxBadge(workspaceId: string | null | undefined): InboxBadge {
-  const { items } = useInbox(workspaceId, "active")
-  const { count, tone } = inboxBadge(workspaceId ? items : [])
+  // Polls every 30 s as well: when the WebSocket gives up for good the badge is the only sign a decision waits.
+  const { items, decisionCount, unreadCount } = useInbox(workspaceId, "active", { poll: true })
+  // The server's counts, exact past the first page; the page only stands in for a server without them.
+  const { count, tone } = workspaceId ? inboxBadge(items, { decisionCount, unreadCount }) : { count: 0, tone: "active" as const }
   const label = tone === "urgent" ? `${count} awaiting a decision` : `${count} unread`
   return { count, tone, label }
 }
