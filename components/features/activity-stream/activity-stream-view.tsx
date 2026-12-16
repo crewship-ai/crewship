@@ -836,6 +836,10 @@ export function ActivityStreamView({
         setRecord(c.entry)
       },
       onChanged: () => void chainsQ.refresh(),
+      onOpenRun: (id: string) => {
+        setPeekId(null)
+        setPath(selectStop({ kind: "run", id, label: workflowHandle(id) }))
+      },
     }),
     // eslint-disable-next-line react-hooks/exhaustive-deps -- chainsQ.refresh is stable per workspace
     [workspaceId, role, now, routineName, openFull, showRoutine, showIssue],

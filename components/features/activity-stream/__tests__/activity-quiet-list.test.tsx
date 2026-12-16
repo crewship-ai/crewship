@@ -1,5 +1,5 @@
 import * as React from "react"
-import { cleanup, fireEvent, render, screen, within } from "@testing-library/react"
+import { cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 
 import type { ChainSummary } from "@/hooks/use-chains"
@@ -119,6 +119,18 @@ describe("ActivityQuietList (Harbor 4 v76)", () => {
     expect(changeDetail).toHaveTextContent("In review")
     fireEvent.click(within(changeDetail).getByRole("button", { name: "Open full record" }))
     expect(a.onOpenRecord).toHaveBeenCalledWith(change)
+  })
+
+  it("a manager's Run again starts the run with the same input and opens the new run", async () => {
+    const { apiFetch } = await import("@/lib/api-fetch")
+    vi.mocked(apiFetch).mockResolvedValueOnce(new Response(JSON.stringify({ run_id: "run_new" })))
+    const a = actions({ role: "MANAGER", onOpenRun: vi.fn() })
+    render(<Harness a={a} />)
+    fireEvent.click(screen.getAllByRole("button", { expanded: false })[1])
+    fireEvent.click(within(screen.getByTestId("activity-row-detail")).getByRole("button", { name: "Run again" }))
+    fireEvent.click(within(await screen.findByRole("alertdialog")).getByRole("button", { name: "Run again" }))
+    await waitFor(() => expect(a.onOpenRun).toHaveBeenCalledWith("run_new"))
+    expect(vi.mocked(apiFetch).mock.calls.some(([u, o]) => String(u).endsWith("/pipelines/runs/run_bad/replay") && o?.method === "POST")).toBe(true)
   })
 
   it("a viewer gets no Stop or Run again", () => {

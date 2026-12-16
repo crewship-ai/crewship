@@ -64,6 +64,8 @@ export interface QuietDetailActions {
   onOpenRecord: (item: ChangeItem) => void
   /** Something changed on the server (stopped, started again). */
   onChanged: () => void
+  /** A run by id: Run again opens the run it started. */
+  onOpenRun?: (runId: string) => void
 }
 
 function took(w: WorkItem): string {
@@ -290,6 +292,7 @@ export function WorkDetail({
   onShowRoutine,
   onShowIssue,
   onChanged,
+  onOpenRun,
 }: QuietDetailActions & { item: WorkItem }) {
   const c = item.chain
   const rname = item.routineSlug ? (routineName(item.routineSlug) ?? item.routineSlug) : undefined
@@ -316,13 +319,14 @@ export function WorkDetail({
       headers: { "Content-Type": "application/json" },
       body: "{}",
     })
-    const body = (await res.json().catch(() => ({}))) as { error?: string }
+    const body = (await res.json().catch(() => ({}))) as { run_id?: string; error?: string }
     if (!res.ok) {
       toast.error(`Could not start it again: ${body.error || `HTTP ${res.status}`}`)
       return
     }
     toast.success("Started again with the same input")
     onChanged()
+    if (body.run_id) onOpenRun?.(body.run_id)
   }
 
   const steps = [
@@ -390,7 +394,8 @@ export function WorkDetail({
           )}
         </div>
       )}
-      <Actions copy={() => copyLink("run", item.id)}>
+      {/* A bundle of repeated runs has no address of its own: no Copy link on it. */}
+      <Actions copy={item.runs ? undefined : () => copyLink("run", item.id)}>
         {item.runs ? (
           <Button size="sm" onClick={() => onShowRoutine(item.routineSlug!, true)}>
             All runs, one by one
