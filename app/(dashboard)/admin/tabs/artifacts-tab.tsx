@@ -239,8 +239,8 @@ function ApplicationCard({ app, busy, pending, diagnostic, diagnosing, diagnosti
   const status = installing ? { tone: "blue", label: "Installing" } as const : STATUS[app.state]
   const drainUntil = app.state === "draining" && app.drain_until ? new Date(app.drain_until) : null
   const toggle = app.desired === "enabled" ? "Turn off" : "Turn on"
-  // A pinned application is on until an administrator chooses otherwise.
-  const onByDefault = app.id !== "agents" && app.source === "default" && app.desired === "enabled"
+  // A pinned application, and agents in them, are on until an administrator chooses otherwise.
+  const onByDefault = app.source === "default" && app.desired === "enabled"
   const failed = (app.component?.reason ?? app.reason) === "component_install_failed"
   let progress = installing ? `Installing ${app.label}…` : undefined
   if (pending && "desired" in pending && !installing) {

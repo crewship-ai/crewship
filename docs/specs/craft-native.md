@@ -28,7 +28,13 @@ administrator's setting (`craft_application_settings`, Admin › Artifacts ›
 Applications, `crewship admin instance applications`). Every application this
 build trusts a package of starts **on** until an administrator chooses; that
 choice is stored and kept across upgrades, so an application turned off stays
-off. An application without a package (today PDF) and agents start **off**. A
+off. Agents in them start **on** too wherever an application is trusted (owner
+decision, 16 Dec 2026), with the same rules: an administrator's off is kept and
+`CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` locks the switch either way. With it on,
+agents may change a Sheet attached in a person's own private chat in every
+workspace; the workspace flag override, a saved artifact policy and the
+GridCraft MCP pilot rows still narrow that, and the person still consents per
+message. An application without a package (today PDF) starts **off**. A
 failed startup download (offline) never delays the start: Admin shows
 `component_install_failed` with the error and a retry, and the server retries
 on its own with a growing delay (1 minute up to 1 hour). Pins without a
@@ -701,9 +707,10 @@ ends the stream and leaves recovery to the existing draft policy.
 
 ## Native agent tasks
 
-`craft_native.agents_enabled` or `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true`
-separately enables this pilot. Both native documents and agent tasks are off by
-default. Enabling the human editor alone grants no agent access. The operator
+The instance agents switch (Admin › Artifacts › Applications) admits these
+tasks. It starts on wherever an application is trusted, until an administrator
+turns it off; `craft_native.agents_enabled` or
+`CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` fixes it on or off instead. The operator
 must configure the qualified original CLI and the supported private Claude Code
 runtime with its current sidecar. Unsupported or unavailable runtimes refuse
 admission before accepting work.

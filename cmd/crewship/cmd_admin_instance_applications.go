@@ -112,8 +112,8 @@ var adminInstanceApplicationsCmd = &cobra.Command{
 	Long: `The Word and Sheet applications are part of Crewship. An instance
 administrator turns each one on or off for every workspace, and separately
 allows agents to work in them. Every application this release trusts a
-package of starts on and is downloaded at startup; turning it off is kept
-across upgrades. Agents start off.
+package of starts on and is downloaded at startup, and agents in them start
+on too; turning either off is kept across upgrades.
 
 Allowing agents is the one switch an agent needs to change a Sheet that a
 person attached to a message in their own private chat with it, in every
