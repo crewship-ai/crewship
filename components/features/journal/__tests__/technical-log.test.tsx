@@ -1,5 +1,5 @@
 import { describe, it, expect, vi } from "vitest"
-import { fireEvent, render, screen, within } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 
 vi.mock("@/components/features/logs/egress-allowlist-action", () => ({
   EgressAllowlistAction: ({ entry }: { entry: { entry_type: string } }) =>
@@ -98,6 +98,50 @@ describe("TechnicalLog", () => {
     fireEvent.click(rows()[1])
     expect(screen.getAllByTestId("technical-log-detail")).toHaveLength(1)
     expect(within(screen.getByTestId("technical-log-detail")).getByRole("button", { name: "Allow this host" })).toBeTruthy()
+  })
+
+  it("closing the row resumes Live if opening it paused it; Live can be switched while a row is open", () => {
+    const onLive = vi.fn()
+    const { rerender } = render(<TechnicalLog {...props({ onLive })} />)
+    const rows = () => document.querySelectorAll<HTMLButtonElement>("[data-slot=technical-log-row]")
+    fireEvent.click(rows()[0])
+    expect(onLive).toHaveBeenLastCalledWith(false)
+    expect(rows()[0].getAttribute("aria-controls")).toBe(screen.getByTestId("technical-log-detail").id)
+    rerender(<TechnicalLog {...props({ onLive, live: false })} />)
+    fireEvent.click(rows()[0])
+    expect(onLive).toHaveBeenLastCalledWith(true)
+
+    // Paused by hand first: closing a row leaves it paused.
+    onLive.mockClear()
+    fireEvent.click(rows()[1])
+    fireEvent.click(rows()[1])
+    expect(onLive).not.toHaveBeenCalled()
+
+    // A row open, Live turned on by hand stays on.
+    fireEvent.click(rows()[2])
+    rerender(<TechnicalLog {...props({ onLive, live: true })} />)
+    expect(onLive).not.toHaveBeenCalled()
+  })
+
+  it("the search keeps letters typed while the URL catches up with an earlier pause", () => {
+    vi.useFakeTimers()
+    try {
+      const onQuery = vi.fn()
+      const { rerender } = render(<TechnicalLog {...props({ onQuery })} />)
+      const box = screen.getByRole("searchbox", { name: "Search entries" }) as HTMLInputElement
+      fireEvent.change(box, { target: { value: "ab" } })
+      act(() => vi.advanceTimersByTime(400))
+      expect(onQuery).toHaveBeenLastCalledWith("ab")
+      fireEvent.change(box, { target: { value: "abc" } })
+      // The URL lands with what was sent before the last letter.
+      rerender(<TechnicalLog {...props({ onQuery, query: "ab" })} />)
+      expect(box.value).toBe("abc")
+      // A change from elsewhere (a chip, Back) still replaces the draft.
+      rerender(<TechnicalLog {...props({ onQuery, query: "type:llm.call" })} />)
+      expect(box.value).toBe("type:llm.call")
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it("the detail's actions narrow to the run and to the same entries", () => {

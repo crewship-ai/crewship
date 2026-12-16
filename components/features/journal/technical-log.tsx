@@ -8,7 +8,7 @@
 // The data and every filter are JournalLedger's (the URL contract of the old
 // /journal Timeline); this file only draws them.
 
-import { useEffect, useMemo, useState } from "react"
+import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
 import Link from "next/link"
 import { ChevronLeft, ChevronRight, Copy, Download, Filter, Pause, Play, ScrollText, Search, Users, X } from "lucide-react"
 
@@ -244,11 +244,21 @@ export interface TechnicalLogProps {
 export function TechnicalLog(p: TechnicalLogProps) {
   // The search field: the draft follows the keyboard, the URL gets it after a pause.
   const [draft, setDraft] = useState(p.query)
-  useEffect(() => setDraft(p.query), [p.query])
+  // What this field last sent to the URL. The URL catching up with it must not overwrite letters typed since;
+  // only a change from elsewhere (a chip, Back, a link) replaces the draft.
+  const committed = useRef(p.query)
+  useEffect(() => {
+    if (p.query === committed.current) return
+    committed.current = p.query
+    setDraft(p.query)
+  }, [p.query])
   const { onQuery, query } = p
   useEffect(() => {
     if (draft === query) return
-    const id = setTimeout(() => onQuery(draft), 350)
+    const id = setTimeout(() => {
+      committed.current = draft
+      onQuery(draft)
+    }, 350)
     return () => clearTimeout(id)
   }, [draft, query, onQuery])
 
@@ -260,11 +270,25 @@ export function TechnicalLog(p: TechnicalLogProps) {
 
   const [limit, setLimit] = useState(PAGE)
   const [openId, setOpenId] = useState<string | null>(null)
-  // An open row holds the list still: new live entries would move it.
+  // Opening a row holds the list still (new live entries would move it); closing it resumes Live if
+  // opening paused it. Live stays a working switch while a row is open.
   const { onLive, live } = p
-  useEffect(() => {
-    if (openId && live) onLive(false)
-  }, [openId, live, onLive])
+  const pausedByOpen = useRef(false)
+  const toggleRow = useCallback(
+    (id: string) => {
+      const next = openId === id ? null : id
+      if (next && !openId && live) {
+        pausedByOpen.current = true
+        onLive(false)
+      } else if (!next && pausedByOpen.current) {
+        pausedByOpen.current = false
+        onLive(true)
+      }
+      setOpenId(next)
+    },
+    [openId, live, onLive],
+  )
+  const detailIdBase = useId()
 
   const type = typeFilterOf(p.query)
   const agentName = (id?: string) => (id ? p.agents.find((a) => a.id === id)?.name : undefined)
@@ -332,7 +356,10 @@ export function TechnicalLog(p: TechnicalLogProps) {
             value={draft}
             onChange={(e) => setDraft(e.target.value)}
             onKeyDown={(e) => {
-              if (e.key === "Enter") onQuery(draft)
+              if (e.key === "Enter") {
+                committed.current = draft
+                onQuery(draft)
+              }
             }}
             placeholder="Search · try agent:scout or type:network.egress"
             aria-label="Search entries"
@@ -408,10 +435,12 @@ export function TechnicalLog(p: TechnicalLogProps) {
                 agentName={agentName(e.agent_id)}
                 agent={p.agents.find((a) => a.id === e.agent_id)}
                 open={openId === e.id}
-                onToggle={() => setOpenId((cur) => (cur === e.id ? null : e.id))}
+                onToggle={() => toggleRow(e.id)}
+                detailId={`${detailIdBase}-${e.id}`}
               />
               {openId === e.id && (
                 <TechLogDetail
+                  id={`${detailIdBase}-${e.id}`}
                   entry={e}
                   agentName={agentName(e.agent_id)}
                   traceFocused={p.traceId !== "" && p.traceId === e.trace_id}
@@ -449,12 +478,14 @@ function TechLogRow({
   agent,
   open,
   onToggle,
+  detailId,
 }: {
   entry: JournalEntry
   agentName?: string
   agent?: ScopeOption
   open: boolean
   onToggle: () => void
+  detailId: string
 }) {
   const sev = severityOf(entry.severity as string)
   return (
@@ -462,6 +493,7 @@ function TechLogRow({
       type="button"
       onClick={onToggle}
       aria-expanded={open}
+      aria-controls={open ? detailId : undefined}
       data-slot="technical-log-row"
       className={cn(
         "kit-tap grid w-full min-w-0 grid-cols-[0.75rem_3px_5.75rem_minmax(0,1fr)_auto] items-center gap-2.5 px-3 py-1.5 text-left text-body transition-colors hover:bg-foreground/[0.03] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring md:grid-cols-[0.75rem_3px_5.75rem_1.125rem_11rem_minmax(0,1fr)_auto] coarse:min-h-[44px]",
@@ -487,6 +519,7 @@ function TechLogRow({
 }
 
 function TechLogDetail({
+  id,
   entry,
   agentName,
   traceFocused,
@@ -498,6 +531,7 @@ function TechLogDetail({
   traceFocused: boolean
   onTrace: (id: string) => void
   onSameType: () => void
+  id: string
 }) {
   const [copied, setCopied] = useState(false)
   const json = useMemo(() => {
@@ -515,7 +549,7 @@ function TechLogDetail({
     ["At", <span key="a" className="font-mono">{new Date(entry.ts).toLocaleString("en-GB")}.{String(new Date(entry.ts).getMilliseconds()).padStart(3, "0")}</span>],
   ]
   return (
-    <div role="region" aria-label={entry.summary} data-testid="technical-log-detail" className="grid gap-2.5 px-3 pb-3 pl-[1.85rem]">
+    <div id={id} role="region" aria-label={entry.summary} data-testid="technical-log-detail" className="grid gap-2.5 px-3 pb-3 pl-[1.85rem]">
       <dl className="grid grid-cols-[5.5rem_minmax(0,1fr)] gap-x-3 gap-y-1 text-label">
         {facts.map(([k, v]) => (
           <div key={k} className="contents">
