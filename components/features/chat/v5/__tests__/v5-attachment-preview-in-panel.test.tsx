@@ -1,4 +1,5 @@
 import { fireEvent, render, screen, within } from "@testing-library/react"
+import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
@@ -13,35 +14,123 @@ vi.mock("../panel/tabs/artifacts-tab", () => ({ V5ArtifactsTab: () => null }))
 vi.mock("../panel/tabs/work-tab", () => ({ V5WorkTab: () => null }))
 vi.mock("../panel/tabs/memory-tab", () => ({ V5MemoryTab: () => null }))
 vi.mock("@/components/features/chat/artifact/xlsx-preview", () => ({ XlsxPreview: ({ path }: { path: string }) => <div data-testid="xlsx-preview">{path}</div> }))
+vi.mock("@/components/features/artifacts-library/native-editor", () => ({
+  ArtifactNativeEditor: ({ pageId }: { pageId: string }) => <div data-testid="craft-editor" data-page={pageId} />,
+}))
 
 import { V5RightPanel } from "../panel/v5-right-panel"
+import { forgetOpenedChatDocuments } from "@/lib/crew-files/chat-document"
 
 const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
 
-beforeEach(() => {
-  api.fetch.mockReset()
-  api.fetch.mockImplementation((url: string) => {
-    if (/\/chats\/chat1\/attachments\/at1\?/.test(url)) return Promise.resolve(new Response(new Uint8Array([80, 75, 3, 4])))
-    if (url.includes("/chats/chat1/attachments?")) return json([{ id: "at1", filename: "Agent_1_strats.xlsx", size_bytes: 2048, created_at: "2026-12-16T09:14:00Z", storage: "blob", path: "" }])
+type Att = { id: string; filename: string }
+let attachments: Att[]
+let status: Record<string, unknown>
+let made: number
+let refuse: boolean
+
+function serve() {
+  api.fetch.mockImplementation((url: string, init?: RequestInit) => {
+    if (url.startsWith("/api/v1/documents/status")) return json(status)
+    const doc = url.match(/\/chats\/chat1\/attachments\/([^/?]+)\/document\?/)
+    if (doc && init?.method === "POST" && refuse) return json({ code: "chat_owner_only", error: "Only the person who started this chat can open its files in Sheet." }, 403)
+    if (doc && init?.method === "POST") {
+      // The server makes the document once and answers with the same one after.
+      made += 1
+      return made === 1
+        ? json({ session_token: "f".repeat(64), session_id: "s", application_id: "gridcraft", page_id: "page-" + doc[1], generation: "1", version: "1" }, 201)
+        : json({ page_id: "page-" + doc[1], slug: "chat-x", application: "gridcraft", state: "ready", shared: false })
+    }
+    if (url.includes("/craft/lease/release")) return json({})
+    if (/\/chats\/chat1\/attachments\/[^/?]+\?/.test(url)) return Promise.resolve(new Response(new Uint8Array([80, 75, 3, 4])))
+    if (url.includes("/chats/chat1/attachments?")) return json(attachments.map(a => ({ ...a, size_bytes: 2048, created_at: "2026-12-16T09:14:00Z", storage: "blob", path: "" })))
     if (url.startsWith("/api/v1/agents/a1?")) return json({ crew_id: "c1", crew_name: "Operations", slug: "scout", name: "Scout" })
     if (url.includes("/shared-files?")) return json({ files: [] })
-    if (url.includes("/chats?")) return json([])
     return json([])
   })
+}
+
+beforeEach(() => {
+  api.fetch.mockReset()
+  forgetOpenedChatDocuments()
+  attachments = [{ id: "at1", filename: "Agent_1_strats.xlsx" }]
+  status = { enabled: true, gridcraft_native: true, gridcraft_workbook: true, wordcraft_native: true, craft_files: { cadcraft: true } }
+  made = 0
+  refuse = false
+  serve()
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 })
 })
 
+function renderPanel() {
+  const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  return render(<QueryClientProvider client={client}>
+    <V5RightPanel sessionId="chat1" agentId="a1" agentName="Scout" crewName="Operations" executionProfile="trusted" open onOpenChange={vi.fn()} workspaceId="ws"
+      activeTab="files" onTabChange={vi.fn()} openDocument={null} onCloseDocument={vi.fn()} onAddFileToMessage={vi.fn()} runActive={false} />
+  </QueryClientProvider>)
+}
+
+const documentPosts = () => api.fetch.mock.calls.filter(([u, init]) => /\/attachments\/[^/]+\/document\?/.test(String(u)) && (init as RequestInit | undefined)?.method === "POST")
+/** Anything that would put the file into Artifacts: a new Page or the crew's shared document. */
+const artifactWrites = () => api.fetch.mock.calls.filter(([u, init]) => (init as RequestInit | undefined)?.method === "POST" && (/^\/api\/v1\/pages\?/.test(String(u)) || String(u).includes("/shared-files/") || String(u).includes("/document/share")))
+
 describe("a chat attachment clicked in Files", () => {
-  it("opens its preview in the chat's panel and makes no artifact", async () => {
-    render(<V5RightPanel sessionId="chat1" agentId="a1" agentName="Scout" crewName="Operations" executionProfile="trusted" open onOpenChange={vi.fn()} workspaceId="ws"
-      activeTab="files" onTabChange={vi.fn()} openDocument={null} onCloseDocument={vi.fn()} onAddFileToMessage={vi.fn()} runActive={false} />)
+  it("opens in its Craft application as the chat's own document, and nothing reaches Artifacts", async () => {
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ }))
+    const craft = await screen.findByTestId("chat-attachment-craft")
+    expect(craft).toHaveAttribute("data-app", "gridcraft")
+    expect(await within(craft).findByTestId("craft-editor")).toHaveAttribute("data-page", "page-at1")
+    expect(within(craft).getByTestId("chat-attachment-app")).toHaveTextContent("Sheet")
+    expect(within(craft).getByRole("button", { name: /Share as artifact/ })).toBeEnabled()
+    expect(documentPosts()).toHaveLength(1)
+    expect(artifactWrites()).toEqual([])
+    // The initializing session gives its lease back for the editor.
+    expect(api.fetch.mock.calls.some(([u]) => String(u).includes("/pages/%40page-at1/craft/lease/release"))).toBe(true)
+
+    // Back to Files and again: the same document, not a new one.
+    fireEvent.click(within(craft).getByRole("button", { name: "Back to files" }))
+    expect(screen.queryByTestId("chat-attachment-craft")).toBeNull()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ }))
+    expect(await within(await screen.findByTestId("chat-attachment-craft")).findByTestId("craft-editor")).toHaveAttribute("data-page", "page-at1")
+    expect(documentPosts()).toHaveLength(1)
+    expect(artifactWrites()).toEqual([])
+  })
+
+  it("shows the read-only preview and says why when Sheet isn't turned on", async () => {
+    status = { enabled: true, gridcraft_native: false, gridcraft_workbook: false }
+    renderPanel()
     fireEvent.click(await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ }))
     const preview = await screen.findByTestId("chat-attachment-preview")
     expect(await within(preview).findByTestId("xlsx-preview")).toHaveTextContent("Agent_1_strats.xlsx")
-    expect(within(preview).getByRole("button", { name: /Open as Sheet in Artifacts/ })).toBeInTheDocument()
-    const posts = api.fetch.mock.calls.filter(([u, init]) => String(u).includes("/document") || (init as RequestInit | undefined)?.method === "POST")
-    expect(posts).toEqual([])
-    fireEvent.click(within(preview).getByRole("button", { name: "Close preview" }))
-    expect(screen.queryByTestId("chat-attachment-preview")).toBeNull()
+    expect(within(preview).getByTestId("chat-attachment-fallback")).toHaveTextContent("Sheet isn’t turned on — showing a preview")
+    expect(documentPosts()).toEqual([])
+    expect(artifactWrites()).toEqual([])
+  })
+
+  it("says Word can't open a .docx yet and previews it", async () => {
+    attachments = [{ id: "at2", filename: "Brief.docx" }]
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Brief\.docx/ }))
+    const preview = await screen.findByTestId("chat-attachment-preview")
+    expect(within(preview).getByTestId("chat-attachment-fallback")).toHaveTextContent("Word can’t open .docx files yet — showing a preview")
+    expect(documentPosts()).toEqual([])
+  })
+
+  it("falls back to the preview with the server's reason when it refuses", async () => {
+    refuse = true
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ }))
+    const preview = await screen.findByTestId("chat-attachment-preview")
+    expect(await within(preview).findByTestId("chat-attachment-fallback")).toHaveTextContent("Only the person who started this chat can open its files in Sheet — showing a preview")
+  })
+
+  it("keeps the file viewer for a PDF, which has no Craft application", async () => {
+    attachments = [{ id: "at3", filename: "Report.pdf" }]
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Report\.pdf/ }))
+    const preview = await screen.findByTestId("chat-attachment-preview")
+    expect(preview).toHaveAttribute("data-kind", "binary")
+    expect(within(preview).queryByTestId("chat-attachment-fallback")).toBeNull()
+    expect(documentPosts()).toEqual([])
   })
 })

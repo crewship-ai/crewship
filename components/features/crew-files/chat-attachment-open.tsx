@@ -1,0 +1,124 @@
+"use client"
+
+import { useEffect, useState } from "react"
+import { ArrowLeft, Download, Maximize2, Minimize2, Share2 } from "lucide-react"
+
+import { Button } from "@/components/ui/button"
+import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
+import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
+import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
+import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
+import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
+import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
+import { chatCraftApp, chatCraftFallbackReason, openChatDocument, shareChatDocument, type ChatCraftApp } from "@/lib/crew-files/chat-document"
+import { ChatAttachmentPreview } from "./attachment-preview"
+import { fileKindIcon } from "./file-kind"
+
+type Props = {
+  att: ChatAttachment
+  workspaceId: string
+  agentId: string
+  onClose: () => void
+  /** The editor wants the room of the whole row. */
+  expanded?: boolean
+  onExpandedChange?: (expanded: boolean) => void
+  /** Where "Share as artifact" goes once the document is in Artifacts. */
+  navigate?: (href: string) => void
+}
+
+/** Whether this person's Craft application for the file is turned on and ready, as far as the page can tell before asking. */
+function appReady(app: ChatCraftApp, availability: ReturnType<typeof useDocumentsAvailability>): boolean | undefined {
+  if (availability.isLoading) return undefined
+  if (availability.isError) return false
+  if (app.id === "gridcraft") return availability.gridcraftWorkbook
+  if (app.id === "wordcraft") return availability.wordcraftNative
+  return availability.craftFiles[app.id] === true
+}
+
+/**
+ * A chat file clicked in the chat's Files (owner decision 2026-12-16): it opens
+ * in its Craft application, as the chat's own document — Sheet for a workbook,
+ * CAD for a drawing, FigCraft for a design. The document belongs to the chat,
+ * is seen by the chat's audience only and is not in Artifacts until "Share as
+ * artifact". When the application is off, can't open that kind of file yet or
+ * refuses, the read-only preview shows instead and one quiet line says why.
+ * PDF and the rest have no Craft application and keep the file viewer.
+ */
+export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
+  const app = chatCraftApp(att.filename)
+  const availability = useDocumentsAvailability(workspaceId)
+  const ready = app?.opens ? appReady(app, availability) : false
+  const [result, setResult] = useState<{ key: string; pageId?: string; reason?: string } | null>(null)
+  const key = JSON.stringify([workspaceId, att.chatId, att.id])
+  useEffect(() => {
+    if (!app || !app.opens || ready !== true) return
+    const controller = new AbortController()
+    void openChatDocument({ workspaceId, agentId, chatId: att.chatId, attachmentId: att.id, signal: controller.signal })
+      .then(r => { if (!controller.signal.aborted) setResult("pageId" in r ? { key, pageId: r.pageId } : { key, reason: r.reason }) })
+      .catch(() => { if (!controller.signal.aborted) setResult({ key, reason: "The document couldn’t be opened — showing a preview" }) })
+    return () => controller.abort()
+  }, [key, ready]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file and answer
+  const current = result?.key === key ? result : null
+
+  if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
+  const fallback = (reason: string) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} />
+  if (!app.opens) return fallback(chatCraftFallbackReason(app, att.filename))
+  if (ready === false) return fallback(availability.isError ? `${app.label} couldn’t be confirmed — showing a preview` : `${app.label} isn’t turned on — showing a preview`)
+  if (current?.reason) return fallback(current.reason)
+  return <ChatCraftDocument att={att} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
+    expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
+}
+
+function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, expanded, onExpandedChange, navigate }: {
+  att: ChatAttachment; app: ChatCraftApp; workspaceId: string; agentId: string; pageId?: string; onClose: () => void
+  expanded: boolean; onExpandedChange?: (expanded: boolean) => void; navigate: (href: string) => void
+}) {
+  const Icon = fileKindIcon(att.filename)
+  const [status, setStatus] = useState<NativeCraftHostStatus>()
+  const [sharing, setSharing] = useState(false)
+  const [message, setMessage] = useState<string | null>(null)
+  const dirty = Boolean(status?.dirty)
+  const back = async () => {
+    if (dirty && !(await confirmLeaveUnsavedSheet())) return
+    onClose()
+  }
+  const share = async () => {
+    if (!pageId) return
+    setSharing(true); setMessage(null)
+    try {
+      const shared = await shareChatDocument({ workspaceId, agentId, chatId: att.chatId, attachmentId: att.id })
+      if ("pageId" in shared) navigate(artifactsItemHref(workspaceId, shared.pageId))
+      else setMessage(shared.error)
+    } finally { setSharing(false) }
+  }
+  return <section aria-label={`${att.filename} in ${app.label}`} data-testid="chat-attachment-craft" data-app={app.id} data-page={pageId ?? ""}
+    className="flex min-h-0 flex-1 flex-col bg-background">
+    <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">
+      <Button type="button" variant="ghost" size="icon" aria-label="Back to files" onClick={() => void back()} className="size-8 shrink-0 coarse:size-[44px]">
+        <ArrowLeft className="size-4" aria-hidden />
+      </Button>
+      <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
+      <h2 className="min-w-0 flex-1 truncate text-sm font-semibold" title={att.filename}>{att.filename}</h2>
+      <span data-testid="chat-attachment-app" className="shrink-0 rounded-full border px-2 py-0.5 text-xs text-muted-foreground">{app.label}</span>
+      <Button type="button" size="sm" variant="ghost" disabled={!pageId || sharing} onClick={() => void share()} className="coarse:min-h-[44px]"
+        title="Puts this document into Artifacts, where it can be shared with the crew. Until then it stays in this chat.">
+        <Share2 className="size-3.5" aria-hidden />Share as artifact
+      </Button>
+      <Button asChild size="icon" variant="ghost" className="size-8 coarse:size-[44px]">
+        <AuthenticatedDownload href={chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)} download={att.filename} aria-label={`Download ${att.filename}`}>
+          <Download className="size-4" aria-hidden />
+        </AuthenticatedDownload>
+      </Button>
+      {onExpandedChange && <Button type="button" variant="ghost" size="icon" aria-pressed={expanded} aria-label={expanded ? "Show chat alongside" : "Expand"} onClick={() => onExpandedChange(!expanded)} className="size-8 coarse:size-[44px]">
+        {expanded ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
+      </Button>}
+    </header>
+    {message && <p role="alert" className="border-b px-3 py-2 text-xs text-muted-foreground">{message}</p>}
+    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
+      {pageId
+        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} />
+        : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
+    </div>
+  </section>
+}

@@ -107,6 +107,38 @@ test.describe("Harbor 4 Files explorer", () => {
     expect(errors).toEqual([])
   })
 
+  test("a chat attachment opens in its Craft application, in the chat", async ({ page }) => {
+    const errors = watchErrors(page)
+    await seed(page)
+    await page.goto("/chat")
+    const found = await agentWithChat(page)
+    test.skip(!found, "environment prerequisite: an agent in a crew with a chat you can open")
+    const { ws, agent, chat } = found!
+    type Att = { id: string; filename: string }
+    const atts = (await api<Att[]>(page, `/api/v1/agents/${agent.id}/chats/${chat.id}/attachments?workspace_id=${ws}`)) ?? []
+    const workbook = atts.find((a) => /\.(xlsx|xlsm|dxf|figcraft)$/i.test(a.filename))
+    test.skip(!workbook, "environment prerequisite: a workbook, drawing or design attached in that chat")
+
+    await page.goto(`/chat/${encodeURIComponent(agent.slug)}?session=${encodeURIComponent(chat.id)}`)
+    await expect(page.getByTestId("v5-rail")).toBeVisible({ timeout: 20_000 })
+    await page.getByTestId("v5-rail-files").click()
+    await expect(tree(page)).toBeVisible({ timeout: 20_000 })
+    await tree(page).getByRole("treeitem", { name: new RegExp(workbook!.filename.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")) }).first().click()
+
+    // Its application opens beside the chat, or the preview says in one line why it can't.
+    const craft = page.getByTestId("chat-attachment-craft")
+    const fallback = page.getByTestId("chat-attachment-fallback")
+    await expect(craft.or(fallback)).toBeVisible({ timeout: 30_000 })
+    if (await craft.isVisible()) {
+      await expect(craft.locator("iframe, [data-testid=native-editor]").first()).toBeVisible({ timeout: 60_000 })
+      await expect(craft.getByRole("button", { name: /Share as artifact/ })).toBeVisible()
+      // Read only: nothing is shared. Back to the files.
+      await craft.getByRole("button", { name: "Back to files" }).click()
+      await expect(tree(page)).toBeVisible()
+    }
+    expect(errors).toEqual([])
+  })
+
   test("Crews › agent › Files is a section with the same explorer", async ({ page }) => {
     const errors = watchErrors(page)
     await seed(page)

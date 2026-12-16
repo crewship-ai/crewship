@@ -1,7 +1,7 @@
 "use client"
 
 import { FileWorkspace } from "../../files/file-workspace"
-import { ChatAttachmentPreview, openAttachmentAsSheet } from "@/components/features/crew-files/attachment-preview"
+import { ChatAttachmentOpen } from "@/components/features/crew-files/chat-attachment-open"
 import type { ChatAttachment } from "@/lib/crew-files/origins"
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent as ReactKeyboardEvent, type PointerEvent as ReactPointerEvent } from "react"
 import { Activity, Brain, Folder, LayoutGrid, X, type LucideIcon } from "lucide-react"
@@ -56,8 +56,9 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
   const [drag, setDrag] = useState<{ pointerId: number; width: number } | null>(null)
 
   const [filePreview, setFilePreview] = useState<{ file: V5PanelFile; opener: HTMLButtonElement } | null>(null)
-  // A chat attachment's preview: read from the chat's own route, shown in the chat only.
+  // A chat attachment opened in its Craft application as the chat's own document, or previewed: in the chat only.
   const [attPreview, setAttPreview] = useState<{ att: ChatAttachment; crewId: string; opener: HTMLElement } | null>(null)
+  const [attExpanded, setAttExpanded] = useState(false)
   const file = filePreview?.file
   const filesFree = !!workspaceId && activeTab === "files" && (!openDocument || openDocument.visible === false)
   const showsFile = !!file && filesFree
@@ -66,8 +67,10 @@ function V5RightPanelBody({ sessionId, agentId, agentName, crewName, open, onOpe
     id: JSON.stringify(["attachment", attPreview.att.chatId, attPreview.att.id]),
     title: attPreview.att.filename,
     opener: attPreview.opener,
-    content: <ChatAttachmentPreview att={attPreview.att} workspaceId={workspaceId} agentId={agentId} onClose={() => setAttPreview(null)}
-      onOpenAsArtifact={att => openAttachmentAsSheet(workspaceId, attPreview.crewId, att)} />,
+    maximized: attExpanded,
+    onMaximizedChange: setAttExpanded,
+    content: <ChatAttachmentOpen key={attPreview.att.id} att={attPreview.att} workspaceId={workspaceId} agentId={agentId}
+      onClose={() => { setAttExpanded(false); setAttPreview(null) }} expanded={attExpanded} onExpandedChange={setAttExpanded} />,
   } : showsFile && file && workspaceId ? {
     id: JSON.stringify(["file", file.crewId, file.path]),
     title: file.name,

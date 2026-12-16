@@ -1,0 +1,44 @@
+import { beforeEach, describe, expect, it, vi } from "vitest"
+
+const api = vi.hoisted(() => ({ fetch: vi.fn() }))
+vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
+
+import { chatCraftApp, forgetOpenedChatDocuments, openChatDocument, shareChatDocument } from "../chat-document"
+
+const json = (body: unknown, status = 200) => Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }))
+const args = { workspaceId: "ws", agentId: "a1", chatId: "chat1", attachmentId: "at1", retryMs: 0 }
+
+beforeEach(() => { api.fetch.mockReset(); forgetOpenedChatDocuments() })
+
+describe("a chat file's own document", () => {
+  it("names the application each kind of file opens in", () => {
+    expect(chatCraftApp("a.XLSX")).toEqual({ id: "gridcraft", label: "Sheet", opens: true })
+    expect(chatCraftApp("a.csv")).toMatchObject({ id: "gridcraft", opens: false })
+    expect(chatCraftApp("a.docx")).toMatchObject({ id: "wordcraft", opens: false })
+    expect(chatCraftApp("a.dxf")).toMatchObject({ id: "cadcraft", opens: true })
+    expect(chatCraftApp("a.figcraft")).toMatchObject({ id: "figcraft", opens: true })
+    expect(chatCraftApp("a.pdf")).toBeNull()
+  })
+
+  it("asks the chat's route, waits while it is being made, and answers the same document after", async () => {
+    api.fetch
+      .mockImplementationOnce(() => json({ code: "preparing", error: "This document is still being prepared." }, 409))
+      .mockImplementationOnce(() => json({ page_id: "p1", slug: "chat-p1", application: "cadcraft", state: "ready", shared: false }))
+    expect(await openChatDocument(args)).toEqual({ pageId: "p1", application: "cadcraft" })
+    expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/chat1/attachments/at1/document?workspace_id=ws")
+    expect(api.fetch.mock.calls[0][1]).toMatchObject({ method: "POST" })
+    expect(await openChatDocument(args)).toEqual({ pageId: "p1", application: "cadcraft" })
+    expect(api.fetch).toHaveBeenCalledTimes(2)
+  })
+
+  it("turns a refusal into the quiet reason for the preview", async () => {
+    api.fetch.mockImplementationOnce(() => json({ code: "app_off", error: "CAD isn't turned on." }, 409))
+    expect(await openChatDocument(args)).toEqual({ code: "app_off", reason: "CAD isn't turned on — showing a preview" })
+  })
+
+  it("shares it as an artifact only through its own action", async () => {
+    api.fetch.mockImplementationOnce(() => json({ page_id: "p1", slug: "chat-p1", application: "gridcraft", state: "ready", shared: true }))
+    expect(await shareChatDocument(args)).toEqual({ pageId: "p1" })
+    expect(api.fetch.mock.calls[0][0]).toBe("/api/v1/agents/a1/chats/chat1/attachments/at1/document/share?workspace_id=ws")
+  })
+})

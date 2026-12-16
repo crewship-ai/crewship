@@ -56,13 +56,15 @@ function DocxView({ blocks }: { blocks: DocxBlock[] }) {
  * is created by opening it; "Open as Sheet in Artifacts" is the one explicit
  * action that makes the crew's document.
  */
-export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOpenAsArtifact }: {
+export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOpenAsArtifact, notice }: {
   att: ChatAttachment
   workspaceId: string
   agentId: string
   onClose: () => void
   /** The explicit action that makes the crew's Sheet from a workbook; omitted where it can't be offered. */
   onOpenAsArtifact?: (att: ChatAttachment) => Promise<string | null>
+  /** Why the file shows here instead of in its Craft application, in one quiet line. */
+  notice?: string
 }) {
   const href = chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)
   const kind = attachmentPreviewKind(att.filename)
@@ -121,6 +123,7 @@ export function ChatAttachmentPreview({ att, workspaceId, agentId, onClose, onOp
       </Button>
       <Button type="button" size="icon" variant="ghost" aria-label="Close preview" onClick={onClose} className="size-8 coarse:size-[44px]"><X className="size-4" aria-hidden /></Button>
     </header>
+    {notice && <p role="status" data-testid="chat-attachment-fallback" className="border-b px-3 py-1.5 text-xs text-muted-foreground">{notice}</p>}
     {message && <p role="alert" className="border-b px-3 py-2 text-xs text-muted-foreground">{message}</p>}
     <div className="min-h-0 flex-1 overflow-auto">{body}</div>
   </div>
