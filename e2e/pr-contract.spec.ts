@@ -203,7 +203,9 @@ test("PR browser contract subset", async ({ page }) => {
     // the entrance tween.
     await page.emulateMedia({ reducedMotion: "reduce" })
     await page.goto(`/issues/${encodeURIComponent(identifier)}`)
-    await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 15_000 })
+    // The issue's own title (h1, the first card). The top bar's path ends in
+    // the title and the panel level is named by it, as on every Harbor 4 page.
+    await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible({ timeout: 15_000 })
     const activityOnly = page.getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: "Activity", exact: true })
     await activityOnly.click()
     await expect(activityOnly).toHaveAttribute("aria-checked", "true")
