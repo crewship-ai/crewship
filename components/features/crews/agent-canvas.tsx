@@ -360,9 +360,8 @@ export function AgentCanvas({
             <h1 className="sr-only">{agent.name}</h1>
             <p className="flex flex-wrap items-center gap-x-1.5 text-body text-muted-foreground">
               {agent.agent_role === "LEAD" && <LeadMark />}
-              {[agent.role_title, crewName ? `in ${crewName}` : null].filter(Boolean).join(" ")}
-              {agent.cli_adapter && <> · {adapterLabel(agent.cli_adapter)}</>}
-              {agent.llm_model && <> · {getModelLabel(agent.llm_model)}</>}
+              {/* The crew is in the path; the line says what the agent is and runs on. */}
+              {[agent.role_title, agent.cli_adapter ? adapterLabel(agent.cli_adapter) : null, agent.llm_model ? getModelLabel(agent.llm_model) : null].filter(Boolean).join(" · ")}
             </p>
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
               <StatusPill className="font-sans" status={statusKey} live={isRunning} size="md" />

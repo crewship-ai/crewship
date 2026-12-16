@@ -1,5 +1,6 @@
 "use client"
 
+import * as React from "react"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { Bot, Brain, Clock, FileText, FolderOpen, Gauge, Hand, KeyRound, LayoutDashboard, LayoutGrid, Moon, Play, Plus, SearchX, Server, Settings, Users } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
@@ -10,6 +11,7 @@ import { InlineEmpty } from "@/components/ui/inline-empty"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SidebarRow, SidebarSearch, SidebarSection, SidebarToolbar } from "@/components/layout/sidebar-kit"
 import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { SecondaryPanelContext } from "@/components/layout/secondary-panel"
 import { cn } from "@/lib/utils"
 
 import { CrSegment, LeadMark, LeadStar } from "./cr-card"
@@ -112,6 +114,14 @@ export function usePanelUrlState(): [PanelState, (next: PanelState) => void] {
     if (window.location.pathname + window.location.search !== url) window.history.replaceState(null, "", url)
   }, [])
   return [state, write]
+}
+
+/** A level's header that also holds the panel's collapse button (no empty toolbar row above it). */
+function LevelHeader(props: React.ComponentProps<typeof PanelLevelHeader>) {
+  const panel = React.useContext(SecondaryPanelContext)
+  const claim = panel?.claim
+  React.useLayoutEffect(() => (claim ? claim() : undefined), [claim])
+  return <PanelLevelHeader {...props} actions={<>{props.actions}{panel?.toggle}</>} />
 }
 
 function typing(t: EventTarget | null): boolean {
@@ -253,7 +263,7 @@ export function CrewsPanel({
     const live = own.filter((a) => !a.expired_at)
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden" data-crews-level="crew">
-        <PanelLevelHeader
+        <LevelHeader
           parent="Crews"
           onBack={onBack}
           leading={<CrewTile icon={levelCrew.icon} color={levelCrew.color} size={20} />}
@@ -277,7 +287,7 @@ export function CrewsPanel({
     const parent = selectedAgent.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id) ?? null : null
     return (
       <div className="flex h-full min-h-0 flex-col overflow-hidden" data-crews-level="agent">
-        <PanelLevelHeader
+        <LevelHeader
           parent={parent?.name ?? "Crews"}
           onBack={onBack}
           leading={
