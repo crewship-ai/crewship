@@ -1,5 +1,5 @@
 import { describe, it, expect, vi, beforeEach } from "vitest"
-import { render, screen, waitFor } from "@testing-library/react"
+import { cleanup, render, screen, waitFor } from "@testing-library/react"
 
 // =============================================================================
 // The Journal's technical log and fleet runs, inside Activity (F-02). The URL
@@ -134,7 +134,7 @@ vi.mock("@/components/features/journal/fleet-runs", () => ({
 }))
 /* eslint-enable @typescript-eslint/no-explicit-any */
 
-import { JournalLedger } from "../journal-ledger"
+import { JournalLedger, activityToJournalRange, journalToActivityRange } from "../journal-ledger"
 
 /** What ActivityWorkspace does: `?section=` picks the view. */
 function Harness() {
@@ -409,5 +409,38 @@ describe("JournalLedger — queryParams assembly", () => {
       expect(listParams.agent_id).toBe("viktor")
       expect(listParams.q).toBe("boom")
     })
+  })
+})
+
+describe("JournalLedger — the shared time picker's presets", () => {
+  const now = Date.parse("2026-10-14T12:00:00Z")
+  it("keeps every preset a preset: Today and This week stay open-ended, Yesterday keeps its name", () => {
+    expect(activityToJournalRange({ key: "today" }, now)).toEqual({ time: "today", from: null, to: null })
+    expect(activityToJournalRange({ key: "week" }, now)).toEqual({ time: "week", from: null, to: null })
+    expect(activityToJournalRange({ key: "yday" }, now)).toEqual({ time: "yday", from: null, to: null })
+    expect(activityToJournalRange({ key: "24h" }, now)).toEqual({ time: null, from: null, to: null })
+    for (const key of ["5m", "15m", "90d", "all"] as const) {
+      expect(activityToJournalRange({ key }, now)).toEqual({ time: key, from: null, to: null })
+      expect(journalToActivityRange(key, null, now)).toEqual({ key })
+    }
+    expect(journalToActivityRange("today", null, now)).toEqual({ key: "today" })
+    expect(activityToJournalRange({ key: "custom", from: now - 3_600_000, to: now - 60_000 }, now)).toEqual({
+      time: "custom",
+      from: String(now - 3_600_000),
+      to: String(now - 60_000),
+    })
+  })
+
+  it("sends no end for an open preset and no start for All time", async () => {
+    mountAt("section=log&time=today")
+    await screen.findByTestId("logs-panel")
+    await waitFor(() => expect(listParams.since).toBeTruthy())
+    expect(listParams.until).toBeUndefined()
+    cleanup()
+    listParams = {}
+    mountAt("section=log&time=all")
+    await screen.findByTestId("logs-panel")
+    await waitFor(() => expect(Object.keys(listParams).length).toBeGreaterThan(0))
+    expect(listParams.since).toBeUndefined()
   })
 })

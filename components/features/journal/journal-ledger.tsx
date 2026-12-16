@@ -28,7 +28,8 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { rangeBounds, rangeLabel, type TimeRange as ActivityTimeRange } from "@/lib/activity-feed"
 import { JournalSavedViews } from "@/components/features/journal/journal-saved-views"
 import { ResourcesStrip } from "@/components/features/logs/resources-strip"
-import { sinceFromTimeRange, type CustomRange, type TimeRange } from "@/components/features/logs/time-range-picker"
+import type { CustomRange } from "@/components/features/logs/time-range-picker"
+import type { JournalTimeRange } from "@/hooks/use-journal-url-state"
 import { refreshRateMs, type RefreshRate } from "@/components/features/logs/refresh-rate-picker"
 import type { ScopeOption, SeverityFilter } from "@/components/features/logs/logs-toolbar"
 import { journalFiltersFromSearch, useJournalUrlState } from "@/hooks/use-journal-url-state"
@@ -244,10 +245,11 @@ export function JournalLedger({
   const structured = useMemo(() => parseStructuredQuery(serverQuery), [serverQuery])
 
   const queryParams = useMemo<Record<string, string | undefined>>(() => {
-    const since = sinceFromTimeRange(timeRange, customRange)
-    const until = timeRange === "custom" && customRange
-      ? new Date(customRange.toMs).toISOString()
-      : undefined
+    // One reading of the range for the server and the picker: a preset with no end stays open (live
+    // entries keep arriving); only Yesterday and a custom window send an end.
+    const b = rangeBounds(journalToActivityRange(timeRange, customRange, Date.now()), Date.now())
+    const since = b.since > 0 ? new Date(b.since).toISOString() : undefined
+    const until = b.until != null ? new Date(b.until).toISOString() : undefined
     // Server-side severity: skip when "all" so we don't bind a filter.
     const severityParam = severity === "all" ? undefined : severity
     // Server-side mute → exclude_entry_type. "other" can't be expanded
@@ -424,8 +426,10 @@ export function JournalLedger({
   const [zoomFrom, setZoomFrom] = useState<ActivityTimeRange | null>(null)
   const stripWindow = useMemo(() => {
     const b = rangeBounds(activityRange, now)
-    return { fromMs: b.since, toMs: b.until ?? now }
-  }, [activityRange, now])
+    // All time has no start: the strip begins at the oldest loaded entry.
+    const oldest = entries.length > 0 ? Math.min(...entries.map((e) => Date.parse(e.ts)).filter(Number.isFinite)) : now - 7 * 86_400_000
+    return { fromMs: b.since > 0 ? b.since : Math.min(oldest, now - 3_600_000), toMs: b.until ?? now }
+  }, [activityRange, now, entries])
 
   // ── Fleet runs: one fetch for the panel and the page ──
   const fleet = useFleetRuns({
@@ -464,7 +468,7 @@ export function JournalLedger({
             {actions}
             {actions && <span aria-hidden className="mx-1 h-5 w-px bg-border" />}
             {activeTab === "log"
-              ? !isMobile && <ActivityRange value={activityRange} onChange={(r) => { setZoomFrom(null); pickRange(r) }} now={now} />
+              ? !isMobile && <ActivityRange value={activityRange} onChange={(r) => { setZoomFrom(null); pickRange(r) }} now={now} extra={TECH_LOG_EXTRA_RANGES} />
               : !isMobile && <FleetWindow value={url.runWindow} onChange={setRunWindow} />}
           </>
         }
@@ -517,7 +521,7 @@ export function JournalLedger({
           {isMobile && (
             <div className="flex flex-wrap items-center gap-2 px-3 pt-3">
               {activeTab === "log" ? (
-                <ActivityRange value={activityRange} onChange={(r) => { setZoomFrom(null); pickRange(r) }} now={now} compact />
+                <ActivityRange value={activityRange} onChange={(r) => { setZoomFrom(null); pickRange(r) }} now={now} compact extra={TECH_LOG_EXTRA_RANGES} />
               ) : (
                 <FleetWindow value={url.runWindow} onChange={setRunWindow} />
               )}
@@ -530,7 +534,7 @@ export function JournalLedger({
               error={error}
               agents={agents}
               window={stripWindow}
-              endsToday={timeRange !== "custom"}
+              endsToday={rangeBounds(activityRange, now).until == null}
               onZoom={(r) => {
                 setZoomFrom((z) => z ?? activityRange)
                 setCustomRange({ fromMs: Math.round(r.fromMs), toMs: Math.round(Math.min(r.toMs, Date.now())) })
@@ -578,18 +582,23 @@ export function JournalLedger({
   )
 }
 
+/** The Technical log's presets beyond Activity's (it had them before the shared picker). */
+export const TECH_LOG_EXTRA_RANGES = ["5m", "15m", "90d", "all"] as const
+
 /** The Journal's time (`time` + `from`/`to`) as Activity's range, for the shared picker. */
-export function journalToActivityRange(time: TimeRange, custom: CustomRange | null | undefined, now: number): ActivityTimeRange {
-  if (time === "1h" || time === "24h" || time === "7d" || time === "30d") return { key: time }
-  if (time === "custom" && custom) return { key: "custom", from: custom.fromMs, to: custom.toMs }
-  const back: Record<string, number> = { "5m": 5 * 60_000, "15m": 15 * 60_000, "90d": 90 * 86_400_000, all: 365 * 86_400_000 }
-  return { key: "custom", from: now - (back[time] ?? 86_400_000), to: now }
+export function journalToActivityRange(time: JournalTimeRange, custom: CustomRange | null | undefined, now: number): ActivityTimeRange {
+  if (time === "custom") return custom ? { key: "custom", from: custom.fromMs, to: custom.toMs } : { key: "custom", from: now - 86_400_000, to: now }
+  return { key: time }
 }
 
-/** Activity's range as the Journal's URL patch: presets stay presets, the rest a custom window. */
+/**
+ * Activity's range as the Journal's URL patch. Every preset stays a preset, so it keeps its name
+ * and an open-ended one (Today, This week, Last …) keeps following new entries; only a custom
+ * window is written as from/to.
+ */
 export function activityToJournalRange(r: ActivityTimeRange, now: number): { time: string | null; from: string | null; to: string | null } {
   if (r.key === "24h") return { time: null, from: null, to: null }
-  if (r.key === "1h" || r.key === "7d" || r.key === "30d") return { time: r.key, from: null, to: null }
+  if (r.key !== "custom") return { time: r.key, from: null, to: null }
   const b = rangeBounds(r, now)
   return { time: "custom", from: String(Math.round(b.since)), to: String(Math.round(b.until ?? now)) }
 }
