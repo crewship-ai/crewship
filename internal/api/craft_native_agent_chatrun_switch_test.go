@@ -31,11 +31,14 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 		attached, unattached = true, false
 	)
 	for name, tc := range map[string]struct {
-		agents bool
-		flag   string
-		policy string
-		attach bool
-		reason string // "" means the agent may change the Sheet
+		// agents: on by default (no stored choice, as a fresh install since
+		// 16 Dec 2026); stored: an administrator turned them on; adminOff:
+		// on by default but an administrator turned them off.
+		agents, stored, adminOff bool
+		flag                     string
+		policy                   string
+		attach                   bool
+		reason                   string // "" means the agent may change the Sheet
 	}{
 		"agents off, nothing configured":             {flag: flagNoOverride, policy: policyNone, attach: attached, reason: CraftSheetReasonFeatureOff},
 		"agents off, flag on, no saved policy":       {flag: flagWorkspaceOn, policy: policyNone, attach: attached, reason: CraftSheetReasonAgentPolicy},
@@ -48,6 +51,8 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 		"agents on, saved disabled policy":           {agents: true, flag: flagNoOverride, policy: policyDisabled, attach: attached, reason: CraftSheetReasonAgentPolicy},
 		"agents on, saved policy with the crew":      {agents: true, flag: flagNoOverride, policy: policyWithCrew, attach: attached},
 		"agents on, flag override off, saved policy": {agents: true, flag: flagWorkspaceOff, policy: policyWithCrew, attach: attached, reason: CraftSheetReasonFeatureOff},
+		"agents turned on by an administrator":       {stored: true, flag: flagNoOverride, policy: policyNone, attach: attached},
+		"agents on by default, administrator off":    {agents: true, adminOff: true, flag: flagNoOverride, policy: policyNone, attach: attached, reason: CraftSheetReasonFeatureOff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newChatRunScenario(t, tc.flag == flagWorkspaceOn)
@@ -66,7 +71,13 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 			}
 			policy := &craftapps.Policy{}
 			if tc.agents {
-				if _, _, err := policy.Set(t.Context(), db, craftapps.Agents, craftapps.Enabled, "admin", 0); err != nil {
+				policy.DefaultOn = map[string]bool{craftapps.Agents: true}
+			}
+			for desired, set := range map[craftapps.Desired]bool{craftapps.Enabled: tc.stored, craftapps.Disabled: tc.adminOff} {
+				if !set {
+					continue
+				}
+				if _, _, err := policy.Set(t.Context(), db, craftapps.Agents, desired, "admin", 0); err != nil {
 					t.Fatal(err)
 				}
 			}

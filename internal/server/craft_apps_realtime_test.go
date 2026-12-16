@@ -197,3 +197,30 @@ func TestGridCraftMCPPilotFollowsInstanceAgents(t *testing.T) {
 		})
 	}
 }
+
+// Agents on by default (no stored choice) open a missing pilot row like an
+// administrator's on, a present row still narrows, and an administrator's
+// stored off closes it again.
+func TestGridCraftMCPPilotFollowsDefaultOnAgents(t *testing.T) {
+	db := testutil.MigratedDB(t)
+	ctx := t.Context()
+	policy := &craftapps.Policy{DefaultOn: map[string]bool{craftapps.Agents: true}}
+	if !gridCraftMCPPilot(db.DB, policy)(ctx, "agent-1", "crew-1") {
+		t.Fatal("default-on agents did not open a missing pilot row")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO app_settings(key,value) VALUES(?,?)`, gridCraftMCPReadPilotSetting, `{"agent_id":"agent-2"}`); err != nil {
+		t.Fatal(err)
+	}
+	if gridCraftMCPPilot(db.DB, policy)(ctx, "agent-1", "crew-1") {
+		t.Fatal("a pilot row for another agent did not narrow default-on agents")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM app_settings WHERE key=?`, gridCraftMCPReadPilotSetting); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := policy.Set(ctx, db.DB, craftapps.Agents, craftapps.Disabled, "admin", 0); err != nil {
+		t.Fatal(err)
+	}
+	if gridCraftMCPPilot(db.DB, policy)(ctx, "agent-1", "crew-1") {
+		t.Fatal("an administrator's off did not close the pilot")
+	}
+}

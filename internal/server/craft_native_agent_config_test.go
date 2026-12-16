@@ -10,10 +10,11 @@ import (
 	_ "modernc.org/sqlite"
 )
 
-// Agents in Word and Sheet are never on by default (#5315): without a
-// document profile nothing is wired, and with one the agent engine is wired
-// but the administrator's agents setting starts disabled. Only an explicit
-// operator flag fixes it, and then Admin shows it as fixed.
+// Without a trusted package or an operator profile agents in Word and Sheet
+// stay off (#5315): nothing is wired and the agents setting reads disabled.
+// Where an application is trusted they start on (owner decision, 16 Dec 2026;
+// TestCraftApplicationsInstallWithoutRestart). An explicit operator flag
+// fixes the setting either way, and then Admin shows it as fixed.
 func TestNativeCraftAgentsStayOffUntilExplicitlyAllowed(t *testing.T) {
 	db, err := sql.Open("sqlite", ":memory:")
 	if err != nil {

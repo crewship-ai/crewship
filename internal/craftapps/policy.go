@@ -70,8 +70,9 @@ const (
 type Source string
 
 const (
-	// SourceDefault: nobody has chosen. An application this build trusts a
-	// package of is on (Policy.DefaultOn); anything else, agents included, is off.
+	// SourceDefault: nobody has chosen. A subject in Policy.DefaultOn is on (the
+	// server names the applications it trusts a package of, and agents in
+	// them); anything else is off.
 	SourceDefault Source = "default"
 	// SourceAdmin: an instance administrator chose it in Admin or the CLI.
 	SourceAdmin Source = "admin"
@@ -169,10 +170,10 @@ type Execer interface {
 type Policy struct {
 	Locked map[string]bool
 	// DefaultOn names the subjects that are on while nobody has chosen: the
-	// applications this build trusts a package of, so a fresh install works
-	// without a visit to Admin (owner request, 16 Dec 2026). An administrator's
-	// choice, stored as a row, always wins, so an application turned off stays
-	// off across upgrades. Agents are never in it.
+	// applications this build trusts a package of, and agents in them, so a
+	// fresh install works without a visit to Admin (owner decisions, 16 Dec
+	// 2026). An administrator's choice, stored as a row, always wins, so a
+	// subject turned off stays off across upgrades; a Locked entry wins over both.
 	DefaultOn map[string]bool
 	Now       func() time.Time
 }
@@ -206,7 +207,7 @@ func (p *Policy) Get(ctx context.Context, q Querier, subject string) (Setting, e
 	err := q.QueryRowContext(ctx, `SELECT desired, drain_until, updated_by, updated_at FROM craft_application_settings WHERE subject=?`, subject).Scan(&desired, &drain, &updatedBy, &updatedAt)
 	if errors.Is(err, sql.ErrNoRows) {
 		d := Disabled
-		if p != nil && p.DefaultOn[subject] && subject != Agents {
+		if p != nil && p.DefaultOn[subject] {
 			d = Enabled
 		}
 		return Setting{Subject: subject, Desired: d, Source: SourceDefault}, nil
@@ -289,8 +290,11 @@ ON CONFLICT(subject) DO UPDATE SET desired=excluded.desired, drain_until=exclude
 // own transaction. It is the one switch that opens agent editing of a
 // GridCraft Sheet attached in a person's own private chat, and nothing else:
 // on that path the workspace flag override, the GridCraft MCP pilot and a
-// saved creation policy only narrow (owner decision, 7 Dec 2026). A nil
-// policy, a drain, a read failure or the default is off.
+// saved creation policy only narrow (owner decision, 7 Dec 2026). Since 16 Dec
+// 2026 the switch is on by default wherever the server trusts an application
+// (Policy.DefaultOn), so that path is open in every workspace unless an
+// administrator turns agents off; that is intended. A nil policy, a drain, a
+// read failure, a stored or locked off, or a default without DefaultOn is off.
 func AgentsOpen(ctx context.Context, p *Policy, q Querier) bool {
 	return p != nil && q != nil && p.Mode(ctx, q, Agents) == ModeOpen
 }

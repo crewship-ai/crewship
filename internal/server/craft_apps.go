@@ -251,9 +251,15 @@ func (a *craftApps) policy() *craftapps.Policy {
 	}
 	// Every application this build trusts a package of is on until an
 	// administrator chooses otherwise; startup then installs it (autoInstall).
+	// Agents in them are on by default too wherever an application can run
+	// (owner decision, 16 Dec 2026); CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED still
+	// locks them, and a stored administrator choice still wins.
 	on := map[string]bool{}
 	for app := range a.catalog.Pins {
 		on[app] = true
+	}
+	if len(on) > 0 || len(a.operator) > 0 {
+		on[craftapps.Agents] = true
 	}
 	return &craftapps.Policy{Locked: a.locked, DefaultOn: on}
 }
