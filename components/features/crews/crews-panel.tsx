@@ -1,7 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useState } from "react"
-import { CircleDot, Clock, Hand, LayoutGrid, Moon, Play, Plus, SearchX } from "lucide-react"
+import { Bot, Brain, Clock, FileText, FolderOpen, Gauge, Hand, KeyRound, LayoutDashboard, LayoutGrid, Moon, Play, Plus, SearchX, Server, Settings, Users } from "lucide-react"
 import type { LucideIcon } from "lucide-react"
 
 import { usePagedList } from "@/hooks/use-paged-list"
@@ -9,6 +9,7 @@ import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { InlineEmpty } from "@/components/ui/inline-empty"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SidebarRow, SidebarSearch, SidebarSection, SidebarToolbar } from "@/components/layout/sidebar-kit"
+import { PanelLevelHeader } from "@/components/layout/panel-level"
 import { cn } from "@/lib/utils"
 
 import { CrSegment, LeadMark, LeadStar } from "./cr-card"
@@ -18,16 +19,18 @@ import {
   CREW_VIEWS,
   DEFAULT_PANEL_STATE,
   buildPanel,
+  orderAgents,
   panelStateFromParams,
   panelStateToParams,
   tempHireLabel,
   type CrewGrouping,
+  type CrewList,
   type CrewView,
   type PanelAgent,
   type PanelCrew,
-  type PanelCrewRow,
   type PanelState,
 } from "./crews-panel-model"
+import { AGENT_TABS, CREW_TABS, agentTabFromParam, crewTabFromParam } from "./crews-tabs"
 
 export interface CrewsPanelCrew extends PanelCrew {
   description?: string | null
@@ -42,6 +45,18 @@ export interface CrewsPanelAgent extends PanelAgent {
 
 export interface CrewsPanelProps {
   workspaceId?: string
+  /** The list's view, grouping and Crews | Agents switch (lifted: the content list reads them too). */
+  state: PanelState
+  onStateChange: (next: PanelState) => void
+  search: string
+  onSearchChange: (q: string) => void
+  /** Raw ?tab= of the open crew or agent; its row is the selected one in the level. */
+  tab?: string | null
+  onTabChange?: (tab: string) => void
+  /** "‹" of a level: from a crew to the list, from an agent to its crew. */
+  onBack?: () => void
+  /** The agent level's Files row opens the dock on Files. */
+  onOpenFiles?: () => void
   crews: CrewsPanelCrew[]
   agents: CrewsPanelAgent[]
   /** The crew whose agents are listed under it: the open crew, or the open agent's crew. */
@@ -58,6 +73,13 @@ export interface CrewsPanelProps {
   crewsTotal?: number | null
   provisioningByCrew?: ReadonlyMap<string, ProvisioningState>
   gapsByCrew?: ReadonlyMap<string, number>
+}
+
+const CREW_TAB_ICON: Record<string, LucideIcon> = {
+  overview: LayoutDashboard, team: Users, tools: KeyRound, env: Server, memory: Brain, settings: Settings,
+}
+const AGENT_TAB_ICON: Record<string, LucideIcon> = {
+  overview: LayoutDashboard, persona: FileText, model: Gauge, tools: KeyRound, memory: Brain, settings: Settings,
 }
 
 const VIEW_ICON: Record<CrewView, LucideIcon> = {
@@ -97,9 +119,22 @@ function typing(t: EventTarget | null): boolean {
   return !!el && (el.tagName === "INPUT" || el.tagName === "TEXTAREA" || el.tagName === "SELECT" || el.isContentEditable)
 }
 
+/** The label a view has over the list it filters ("All crews" / "All agents"). */
+export function viewLabel(view: CrewView, list: CrewList): string {
+  if (view === "all") return list === "agents" ? "All agents" : "All crews"
+  return CREW_VIEWS.find((v) => v.id === view)?.label ?? "All crews"
+}
+
 /**
- * The /crews secondary panel (Harbor 2): Views, then the crews grouped by
- * status or A–Z, the open crew's agents under it, and "Without a crew".
+ * The /crews secondary panel (Harbor 4): a stack of levels (rule 3).
+ *
+ * - Root "Crews": search, the Crews | Agents switch (v93's default "Crews
+ *   panel" variant 0), the Views with counts and the grouping. It FILTERS the
+ *   list on the right and never repeats it (rule 1).
+ * - A crew: "‹ Crews" + the crew's tile and name; its sections (Overview,
+ *   Team, Tools and access, Environment, Memory, Settings) and its agents,
+ *   lead first.
+ * - An agent: "‹ <crew>" + its avatar and name; its sections and Files.
  */
 export function CrewsPanel({
   workspaceId,
@@ -117,14 +152,25 @@ export function CrewsPanel({
   crewsTotal = null,
   provisioningByCrew,
   gapsByCrew,
+  state,
+  onStateChange,
+  search,
+  onSearchChange,
+  tab = null,
+  onTabChange,
+  onBack,
+  onOpenFiles,
 }: CrewsPanelProps) {
-  const [state, setState] = usePanelUrlState()
-  const [search, setSearch] = useState("")
+  const setState = onStateChange
   const [query, setQuery] = useState("")
   useEffect(() => { const t = setTimeout(() => setQuery(search.trim()), 200); return () => clearTimeout(t) }, [search])
 
+  const selectedAgent = selectedAgentId ? agents.find((a) => a.id === selectedAgentId) ?? null : null
+  const levelCrew = openCrewId ? crews.find((c) => c.id === openCrewId) ?? null : null
+  const level: "root" | "crew" | "agent" = selectedAgentId ? "agent" : selectedCrewId ? "crew" : "root"
+
   // Past the loaded page the server searches; a found row may not be loaded.
-  const remote = Boolean(workspaceId && hasMore && search.trim())
+  const remote = Boolean(level === "root" && workspaceId && hasMore && search.trim())
   const searchQuery = remote && query ? `workspace_id=${encodeURIComponent(workspaceId ?? "")}&q=${encodeURIComponent(query)}` : null
   const foundAgents = usePagedList<CrewsPanelAgent>({ url: searchQuery ? `/api/v1/agents?${searchQuery}` : null })
   const foundCrews = usePagedList<CrewsPanelCrew>({ url: searchQuery ? `/api/v1/crews?${searchQuery}` : null })
@@ -137,8 +183,9 @@ export function CrewsPanel({
     [crews, agents, provisioningByCrew, gapsByCrew, state, search],
   )
 
-  // `/` jumps to the search; 1–5 pick a view (PNL-02).
+  // `/` jumps to the search; 1–5 pick a view (PNL-02) on the root level.
   useEffect(() => {
+    if (level !== "root") return
     const onKey = (e: KeyboardEvent) => {
       if (e.metaKey || e.ctrlKey || e.altKey || typing(e.target)) return
       if (e.key === "/") {
@@ -153,11 +200,11 @@ export function CrewsPanel({
     }
     document.addEventListener("keydown", onKey)
     return () => document.removeEventListener("keydown", onKey)
-  }, [state, setState])
+  }, [state, setState, level])
 
   const crewSlugById = useMemo(() => new Map(crews.map((c) => [c.id, c.slug])), [crews])
 
-  const agentRow = (a: CrewsPanelAgent, opts: { indent?: boolean; onPick?: () => void } = {}) => {
+  const agentRow = (a: CrewsPanelAgent, opts: { onPick?: () => void } = {}) => {
     const temp = tempHireLabel(a, now)
     const lead = a.agent_role === "LEAD"
     const ghost = Boolean(a.expired_at)
@@ -165,7 +212,6 @@ export function CrewsPanel({
       <SidebarRow
         key={a.id}
         as="div"
-        indent={opts.indent}
         selected={selectedAgentId === a.id}
         aria-label={a.name}
         onSelect={opts.onPick ?? (() => onAgentSelect({ slug: a.slug, crewSlug: a.crew_id ? crewSlugById.get(a.crew_id) ?? null : null }))}
@@ -192,45 +238,93 @@ export function CrewsPanel({
     )
   }
 
-  const crewRow = (row: PanelCrewRow<CrewsPanelCrew, CrewsPanelAgent>) => {
-    const { crew, status } = row
-    const open = openCrewId === crew.id
-    // Under a search the matching agents show without opening their crew.
-    const q = search.trim().toLowerCase()
-    const shown = open
-      ? row.agents
-      : q ? row.agents.filter((a) => [a.name, a.slug, a.role_title].some((f) => f?.toLowerCase().includes(q))) : []
+  const sectionRow = (id: string, label: string, Icon: LucideIcon, selected: boolean, onSelect: () => void, count?: number) => (
+    <SidebarRow key={id} as="div" selected={selected} data-testid={`crews-level-${id}`} className="min-h-[30px]" onSelect={onSelect}>
+      <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
+      <span className="min-w-0 flex-1 truncate">{label}</span>
+      {count != null && <span className="text-micro tabular-nums text-muted-foreground-soft">{count}</span>}
+    </SidebarRow>
+  )
+
+  if (level === "crew" && levelCrew) {
+    const crewTab = crewTabFromParam(tab)
+    const own = model.sections.flatMap((s) => s.rows).find((r) => r.crew.id === levelCrew.id)?.agents
+      ?? agents.filter((a) => a.crew_id === levelCrew.id)
+    const live = own.filter((a) => !a.expired_at)
     return (
-      <div key={crew.id} data-crew-row={crew.slug}>
-        <SidebarRow
-          as="div"
-          selected={selectedCrewId === crew.id && !selectedAgentId}
-          aria-label={crew.name}
-          aria-expanded={open}
-          onSelect={() => onCrewSelect(crew.slug)}
-          className="min-h-[30px]"
-        >
-          <CrewTile icon={crew.icon} color={crew.color} size={20} />
-          <span className="min-w-0 flex-1 truncate font-medium">{crew.name}</span>
-          {status.needs > 0 ? (
-            <StatusPill className="font-sans" tone="warn" label={String(status.needs)} aria-label={`${status.needs} need you`} />
-          ) : status.state === "working" ? (
-            <span aria-label="Working" className="size-1.5 shrink-0 animate-pulse rounded-full bg-primary" />
-          ) : null}
-        </SidebarRow>
-        {shown.map((a) => agentRow(a, { indent: true }))}
+      <div className="flex h-full min-h-0 flex-col overflow-hidden" data-crews-level="crew">
+        <PanelLevelHeader
+          parent="Crews"
+          onBack={onBack}
+          leading={<CrewTile icon={levelCrew.icon} color={levelCrew.color} size={20} />}
+          title={levelCrew.name}
+        />
+        <div className="flex-1 overflow-y-auto pb-2">
+          <div role="group" aria-label={`${levelCrew.name} sections`} className="py-1.5">
+            {CREW_TABS.map((t) => sectionRow(t.id, t.label, CREW_TAB_ICON[t.id] ?? LayoutGrid, crewTab === t.id, () => onTabChange?.(t.id), t.id === "team" ? live.length : undefined))}
+          </div>
+          <SidebarSection label="Agents" count={live.length}>
+            {orderAgents(own).map((a) => agentRow(a))}
+            {own.length === 0 && <p className="px-3.5 py-1 text-label text-muted-foreground">No agents yet.</p>}
+          </SidebarSection>
+        </div>
       </div>
     )
   }
 
-  const clear = () => { setSearch(""); setState({ ...state, view: "all" }) }
-  const nothing = model.shown === 0 && model.unassigned.length === 0 && (search.trim() !== "" || state.view !== "all")
+  if (level === "agent" && selectedAgent) {
+    const agentTab = agentTabFromParam(tab)
+    const parent = selectedAgent.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id) ?? null : null
+    return (
+      <div className="flex h-full min-h-0 flex-col overflow-hidden" data-crews-level="agent">
+        <PanelLevelHeader
+          parent={parent?.name ?? "Crews"}
+          onBack={onBack}
+          leading={
+            <span className="relative shrink-0">
+              <AgentAvatar seed={selectedAgent.avatar_seed || selectedAgent.name} style={selectedAgent.avatar_style || selectedAgent.crew?.avatar_style} avatarUrl={selectedAgent.avatar_url} className="size-5 rounded-md" />
+              {selectedAgent.agent_role === "LEAD" && <LeadStar className="-right-1 -top-1 size-2.5" />}
+            </span>
+          }
+          title={selectedAgent.name}
+        />
+        <div className="flex-1 overflow-y-auto pb-2">
+          <div role="group" aria-label={`${selectedAgent.name} sections`} className="py-1.5">
+            {AGENT_TABS.map((t, i) => (
+              <span key={t.id} className="contents">
+                {sectionRow(t.id, t.label, AGENT_TAB_ICON[t.id] ?? LayoutGrid, agentTab === t.id, () => onTabChange?.(t.id))}
+                {i === 0 && selectedAgent.crew_id && onOpenFiles && sectionRow("files", "Files", FolderOpen, false, onOpenFiles)}
+              </span>
+            ))}
+          </div>
+        </div>
+      </div>
+    )
+  }
+
+  const clear = () => { onSearchChange(""); setState({ ...state, view: "all" }) }
+  const counts = state.list === "agents" ? model.agentCounts : model.counts
 
   return (
-    <div className="flex h-full min-h-0 flex-col overflow-hidden">
+    <div className="flex h-full min-h-0 flex-col overflow-hidden" data-crews-level="root">
+      <PanelLevelHeader
+        icon={Users}
+        title="Crews"
+        actions={onNewCrew ? (
+          <button
+            type="button"
+            onClick={onNewCrew}
+            aria-label="New crew"
+            title="New crew"
+            className="kit-tap grid size-7 place-items-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
+          >
+            <Plus className="size-4" aria-hidden />
+          </button>
+        ) : undefined}
+      />
       <SidebarToolbar>
         <div data-crews-search className="min-w-0 flex-1">
-          <SidebarSearch value={search} onValueChange={setSearch} placeholder="Search crews and agents…" />
+          <SidebarSearch value={search} onValueChange={onSearchChange} placeholder="Search crews and agents…" />
         </div>
       </SidebarToolbar>
 
@@ -266,9 +360,24 @@ export function CrewsPanel({
           </div>
         ) : (
           <>
+            <div className="flex items-center gap-1.5 px-3 pb-1 pt-2">
+              <CrSegment<CrewList>
+                label="Show"
+                value={state.list}
+                onChange={(list) => setState({ ...state, list })}
+                options={[{ id: "crews", label: "Crews" }, { id: "agents", label: "Agents" }]}
+              />
+              <span className="flex-1" />
+              <CrSegment<CrewGrouping>
+                label="Group"
+                value={state.group}
+                onChange={(group) => setState({ ...state, group })}
+                options={[{ id: "status", label: "Status" }, { id: "name", label: "A–Z" }]}
+              />
+            </div>
             <SidebarSection label="Views">
               {CREW_VIEWS.map((v, i) => {
-                const Icon = VIEW_ICON[v.id]
+                const Icon = v.id === "all" && state.list === "agents" ? Bot : VIEW_ICON[v.id]
                 return (
                   <SidebarRow
                     key={v.id}
@@ -280,66 +389,12 @@ export function CrewsPanel({
                     onSelect={() => setState({ ...state, view: v.id })}
                   >
                     <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="min-w-0 flex-1 truncate">{v.label}</span>
-                    <span className="text-micro tabular-nums text-muted-foreground-soft">{model.counts[v.id]}</span>
+                    <span className="min-w-0 flex-1 truncate">{viewLabel(v.id, state.list)}</span>
+                    <span className="text-micro tabular-nums text-muted-foreground-soft">{counts[v.id]}</span>
                   </SidebarRow>
                 )
               })}
             </SidebarSection>
-
-            <SidebarSection
-              label="Crews"
-              count={crewsTotal ?? crews.length}
-              actions={
-                <span className="flex items-center gap-1">
-                  <CrSegment<CrewGrouping>
-                    label="Group crews"
-                    value={state.group}
-                    onChange={(group) => setState({ ...state, group })}
-                    options={[{ id: "status", label: "Status" }, { id: "name", label: "A–Z" }]}
-                  />
-                  {onNewCrew && (
-                    <button
-                      type="button"
-                      onClick={onNewCrew}
-                      aria-label="New crew"
-                      title="New crew"
-                      className="kit-tap grid size-6 place-items-center rounded-md text-muted-foreground hover:bg-foreground/[0.06] hover:text-foreground"
-                    >
-                      <Plus className="size-3.5" aria-hidden />
-                    </button>
-                  )}
-                </span>
-              }
-            >
-              {nothing ? (
-                <InlineEmpty
-                  icon={SearchX}
-                  className="mx-2 my-2"
-                  text="No crews or agents match"
-                  action={<button type="button" className="text-primary-hover hover:underline" onClick={clear}>Clear</button>}
-                />
-              ) : (
-                model.sections.map((s) => (
-                  <div key={s.key} data-group={s.key}>
-                    {s.label && (
-                      <div className="flex items-center gap-1.5 px-3.5 pb-0.5 pt-2 text-micro text-muted-foreground-soft">
-                        {s.key === "needs" ? <Hand className="size-3" aria-hidden /> : s.key === "working" ? <Play className="size-3" aria-hidden /> : <CircleDot className="size-3" aria-hidden />}
-                        <span>{s.label}</span>
-                        <span className="tabular-nums">{s.rows.length}</span>
-                      </div>
-                    )}
-                    {s.rows.map(crewRow)}
-                  </div>
-                ))
-              )}
-            </SidebarSection>
-
-            {model.unassigned.length > 0 && (
-              <SidebarSection label="Without a crew" count={model.unassigned.length}>
-                {model.unassigned.map((a) => agentRow(a))}
-              </SidebarSection>
-            )}
 
             {hasMore && onLoadMore && (
               <button

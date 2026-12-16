@@ -9,13 +9,16 @@ import { WAITING_STATUSES, type ProvisioningState } from "./explorer-groups"
 export type CrewView = "all" | "needs" | "working" | "idle" | "temp"
 export type CrewGrouping = "status" | "name"
 export type CrewState = "needs" | "working" | "idle"
+/** What the list shows: crews, or every agent (the Crews | Agents switch). */
+export type CrewList = "crews" | "agents"
 
 export interface PanelState {
   view: CrewView
   group: CrewGrouping
+  list: CrewList
 }
 
-export const DEFAULT_PANEL_STATE: PanelState = { view: "all", group: "status" }
+export const DEFAULT_PANEL_STATE: PanelState = { view: "all", group: "status", list: "crews" }
 
 export const CREW_VIEWS: { id: CrewView; label: string }[] = [
   { id: "all", label: "All crews" },
@@ -26,7 +29,7 @@ export const CREW_VIEWS: { id: CrewView; label: string }[] = [
 ]
 
 /** Params the panel writes, and the ones an older link may still carry. */
-export const PANEL_PARAM_KEYS = ["status", "group"] as const
+export const PANEL_PARAM_KEYS = ["status", "group", "list"] as const
 const LEGACY_PARAM_KEYS = ["role", "model", "runtime", "hire", "activity", "health", "sort", "details"] as const
 
 /**
@@ -41,7 +44,8 @@ export function panelStateFromParams(params: URLSearchParams): PanelState {
     rawView === "expired" ? "temp" : (CREW_VIEWS.some((v) => v.id === rawView) ? (rawView as CrewView) : "all")
   const rawGroup = params.get("group") ?? ""
   const group: CrewGrouping = rawGroup === "name" || rawGroup === "none" ? "name" : "status"
-  return { view, group }
+  const list: CrewList = params.get("list") === "agents" ? "agents" : "crews"
+  return { view, group, list }
 }
 
 /** Defaults are left out of the URL; the facets of the old explorer are dropped. */
@@ -49,6 +53,7 @@ export function panelStateToParams(state: PanelState): Record<string, string | n
   const out: Record<string, string | null> = {
     status: state.view === "all" ? null : state.view,
     group: state.group === "status" ? null : state.group,
+    list: state.list === "agents" ? "agents" : null,
   }
   for (const k of LEGACY_PARAM_KEYS) out[k] = null
   return out
@@ -135,8 +140,19 @@ export interface PanelSection<C extends PanelCrew = PanelCrew, A extends PanelAg
   rows: PanelCrewRow<C, A>[]
 }
 
+export interface PanelAgentSection<A extends PanelAgent = PanelAgent> {
+  key: CrewState | "all"
+  label: string
+  agents: A[]
+}
+
 export interface PanelModel<C extends PanelCrew = PanelCrew, A extends PanelAgent = PanelAgent> {
   counts: Record<CrewView, number>
+  /** The same views counted over agents, for the Agents list. */
+  agentCounts: Record<CrewView, number>
+  /** Every agent after the view and the search, grouped like the crews. */
+  agentSections: PanelAgentSection<A>[]
+  agentsShown: number
   sections: PanelSection<C, A>[]
   /** Crews shown after the view and the search. */
   shown: number
@@ -155,6 +171,22 @@ function matchesView(view: CrewView, row: PanelCrewRow): boolean {
     case "idle": return row.status.state === "idle"
     case "temp": return row.agents.some((agent) => agent.ephemeral)
     default: return false
+  }
+}
+
+/** One agent's state, the way a crew's is read: waiting for a person first. */
+export function agentState(a: PanelAgent): CrewState {
+  if (a.expired_at) return "idle"
+  if (a.status === "ERROR" || WAITING_STATUSES.has(a.status)) return "needs"
+  if (a.status === "RUNNING") return "working"
+  return "idle"
+}
+
+function agentMatchesView(view: CrewView, a: PanelAgent): boolean {
+  switch (view) {
+    case "all": return true
+    case "temp": return Boolean(a.ephemeral)
+    default: return agentState(a) === view
   }
 }
 
@@ -212,7 +244,26 @@ export function buildPanel<C extends PanelCrew, A extends PanelAgent>({
   const unassigned = orderAgents(
     q ? unassignedAll.filter((a) => hit(q, a.name, a.slug, a.role_title)) : unassignedAll,
   )
-  return { counts, sections, shown: visible.length, unassigned: state.view === "all" ? unassigned : [] }
+  const agentCounts = Object.fromEntries(
+    CREW_VIEWS.map((v) => [v.id, agents.filter((a) => agentMatchesView(v.id, a)).length]),
+  ) as Record<CrewView, number>
+  const agentsVisible = agents.filter((a) => agentMatchesView(state.view, a) && (!q || hit(q, a.name, a.slug, a.role_title)))
+  const byAgentName = (a: A, b: A) => a.name.localeCompare(b.name)
+  const agentSections: PanelAgentSection<A>[] =
+    state.group === "name"
+      ? agentsVisible.length ? [{ key: "all", label: "", agents: [...agentsVisible].sort(byAgentName) }] : []
+      : (["needs", "working", "idle"] as const)
+          .map((key) => ({ key, label: SECTION_LABEL[key], agents: orderAgents(agentsVisible.filter((a) => agentState(a) === key)) }))
+          .filter((s) => s.agents.length > 0)
+  return {
+    counts,
+    sections,
+    shown: visible.length,
+    unassigned: state.view === "all" ? unassigned : [],
+    agentCounts,
+    agentSections,
+    agentsShown: agentsVisible.length,
+  }
 }
 
 /** The crew /crews opens without a selection: the first one in the panel. */

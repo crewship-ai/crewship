@@ -67,7 +67,7 @@ export function CrewHeader({
   const pill = STATE_PILL[status.state]
   const auto = autonomy ? AUTONOMY_LABEL[autonomy] : null
   return (
-    <header className="flex items-start gap-4" data-testid="crew-header">
+    <header className="flex items-center gap-4" data-testid="crew-header">
       <button
         type="button"
         onClick={onPickIcon}
@@ -79,9 +79,10 @@ export function CrewHeader({
         <CrewTile icon={crew.icon} color={crew.color} size={48} />
       </button>
       <div className="min-w-0 flex-1">
-        <h1 className="type-title truncate">{crew.name}</h1>
-        {crew.description && <p className="mt-1 max-w-prose text-body text-muted-foreground">{crew.description}</p>}
-        <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+        {/* The path in the top bar names the crew (rule 1): the h1 is for readers only. */}
+        <h1 className="sr-only">{crew.name}</h1>
+        {crew.description && <p className="max-w-prose text-body text-muted-foreground">{crew.description}</p>}
+        <div className={crew.description ? "mt-2.5 flex flex-wrap items-center gap-1.5" : "flex flex-wrap items-center gap-1.5"}>
           <StatusPill className="font-sans" tone={pill.tone} label={pill.label} live={status.state === "working"} size="md" />
           {lead && (
             <HeadChip icon={<AgentAvatar seed={lead.avatar_seed || lead.name} style={lead.avatar_style} avatarUrl={lead.avatar_url} className="size-4 rounded-sm" />}>

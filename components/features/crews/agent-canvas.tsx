@@ -332,13 +332,15 @@ export function AgentCanvas({
       <AgentPageBar
         agent={agent}
         crewName={crewName}
+        onCrew={agent.crew ? () => onSelectCrew(agent.crew!.slug) : undefined}
         running={isRunning}
         onTerminal={agent.crew_id ? onOpenTerminal : undefined}
         onStop={handleStop}
       />
       <CanvasShell loading={false} error={null} notLoadedLabel="">
+        {/* Desktop: the path and the panel's "‹ crew" lead back. A phone has neither in view. */}
         {agent.crew && (
-          <button type="button" onClick={() => onSelectCrew(agent.crew!.slug)} className="-mb-3 inline-flex items-center gap-1 text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px]">
+          <button type="button" onClick={() => onSelectCrew(agent.crew!.slug)} className="-mb-3 inline-flex items-center gap-1 text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px] md:hidden">
             <ChevronLeft className="size-3.5" aria-hidden /> {agent.crew.name}
           </button>
         )}
@@ -354,8 +356,10 @@ export function AgentCanvas({
             />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="type-title flex items-center gap-2">{agent.name}{agent.agent_role === "LEAD" && <LeadMark />}</h1>
-            <p className="mt-1 text-body text-muted-foreground">
+            {/* The path names the agent (rule 1): the h1 is for readers only. */}
+            <h1 className="sr-only">{agent.name}</h1>
+            <p className="flex flex-wrap items-center gap-x-1.5 text-body text-muted-foreground">
+              {agent.agent_role === "LEAD" && <LeadMark />}
               {[agent.role_title, crewName ? `in ${crewName}` : null].filter(Boolean).join(" ")}
               {agent.cli_adapter && <> · {adapterLabel(agent.cli_adapter)}</>}
               {agent.llm_model && <> · {getModelLabel(agent.llm_model)}</>}
@@ -383,7 +387,10 @@ export function AgentCanvas({
           onSave={handleAvatarSave}
         />
 
-        <CanvasTabs<AgentTab> tabs={AGENT_TABS} active={tab} onChange={onTabChange} idPrefix="agent-canvas" label="Agent sections" />
+        {/* The panel's agent level lists the sections on a tablet and desktop. */}
+        <div className="md:hidden">
+          <CanvasTabs<AgentTab> tabs={AGENT_TABS} active={tab} onChange={onTabChange} idPrefix="agent-canvas" label="Agent sections" />
+        </div>
 
         <CanvasTabPanel idPrefix="agent-canvas" active={tab} className="space-y-4 pb-24">
           {tab === "overview" && (

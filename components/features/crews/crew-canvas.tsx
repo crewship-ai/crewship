@@ -302,6 +302,7 @@ export function CrewCanvas({
         onViewYaml={yaml.view}
         onDownloadYaml={() => void yaml.download()}
         onDelete={isAdmin ? () => setConfirmDelete(true) : undefined}
+        onCrew={tab !== "overview" ? () => onTabChange("overview") : undefined}
       />
       {yaml.dialog}
       <CanvasShell loading={false} error={null} notLoadedLabel="">
@@ -315,13 +316,16 @@ export function CrewCanvas({
           onPickIcon={canUpdate ? () => setIconPickerOpen(true) : undefined}
         />
 
-        <CanvasTabs<CrewTab>
-          tabs={CREW_TABS.map((t) => (t.id === "team" ? { ...t, label: `Team ${agents.filter((a) => !a.expired_at).length}` } : t))}
-          active={tab}
-          onChange={onTabChange}
-          idPrefix="crew-canvas"
-          label="Crew sections"
-        />
+        {/* The panel's crew level lists the sections on a tablet and desktop. */}
+        <div className="md:hidden">
+          <CanvasTabs<CrewTab>
+            tabs={CREW_TABS.map((t) => (t.id === "team" ? { ...t, label: `Team ${agents.filter((a) => !a.expired_at).length}` } : t))}
+            active={tab}
+            onChange={onTabChange}
+            idPrefix="crew-canvas"
+            label="Crew sections"
+          />
+        </div>
 
         <CanvasTabPanel idPrefix="crew-canvas" active={tab} className="space-y-4 pb-24">
           {roster.error && (
