@@ -140,6 +140,8 @@ describe("SkillsExplorer levels (Harbor 4)", () => {
       />,
     )
     expect(screen.getByRole("heading", { level: 2, name: "s1" })).toBeInTheDocument()
+    // Rule 5: the source mark is a neutral tile, not the coloured icon tile.
+    expect(document.querySelector("[data-skills-level=skill] [data-source-kind]")).not.toHaveClass("icon-tile")
     expect(screen.queryByRole("navigation", { name: "Skill views" })).not.toBeInTheDocument()
     const sections = screen.getByRole("group", { name: "s1 sections" })
     expect(sections.textContent).toContain("Overview")

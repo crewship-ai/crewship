@@ -805,7 +805,8 @@ export function SkillPage({ workspaceId, skillId, row, agents, crews, tab, onTab
         <div className="grid min-w-0 gap-1.5">
           <h1 className="text-title font-semibold tracking-tight md:sr-only">{skillName(skill)}</h1>
           {skillName(skill) !== skill.slug && <p className="font-mono text-label text-muted-foreground-soft">{skill.slug}</p>}
-          {skill.description && <p className="text-control text-muted-foreground">{skill.description}</p>}
+          {/* Overview quotes the description in "When an agent uses it": say it once. */}
+          {skill.description && tab !== "overview" && <p className="text-control text-muted-foreground">{skill.description}</p>}
           <div className="flex flex-wrap items-center gap-1.5" data-slot="skill-chips">
             {isMadeHere(skill) && skill.version && <span className="rounded-md bg-muted px-2 py-0.5 text-label font-medium tabular-nums">Published v{skill.version}</span>}
             <StatusPill className="font-sans tracking-normal" tone={trust.tone} label={trust.label} />

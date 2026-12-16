@@ -241,7 +241,8 @@ function SkillsRootPanel({ skills, agents, crews, proposedCount, canReview, filt
 
   return (
     <div className="flex h-full flex-col" data-slot="skills-panel" data-skills-level="root">
-      <LevelHeader icon={Library} title="Skills" />
+      {/* The root row holds no toggle: the toolbar below keeps the panel's collapse button. */}
+      <PanelLevelHeader icon={Library} title="Skills" />
       <SidebarToolbar>
         <div data-skills-search className="min-w-0 flex-1">
           <SidebarSearch

@@ -115,3 +115,20 @@ describe("skill overview", () => {
     expect(screen.queryByText(/skills\.sh/)).not.toBeInTheDocument()
   })
 })
+
+// Harbor 4: the path and the panel level name the skill on a tablet and
+// desktop, so the page's name, back link and tabs are for a phone only; and
+// Overview quotes the description once.
+describe("skill page (Harbor 4)", () => {
+  it("keeps the name, back link and tabs for a phone only and says the description once on Overview", () => {
+    renderPage()
+    expect(screen.getByRole("heading", { level: 1, name: "Web search" })).toHaveClass("md:sr-only")
+    expect(document.querySelector("[data-slot=skill-back]")).toHaveClass("md:hidden")
+    expect(screen.getByRole("tablist", { name: "Skill sections" })).toHaveClass("md:hidden")
+    expect(screen.getAllByText(/Search the web when a task needs current facts\./)).toHaveLength(1)
+    cleanup()
+    renderPage({ tab: "security" })
+    expect(screen.getAllByText(/Search the web when a task needs current facts\./)).toHaveLength(1)
+  })
+})
+
