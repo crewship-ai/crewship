@@ -414,16 +414,49 @@ export function ActivityStreamView({
 
   /* ---------------- panel options ---------------- */
 
-  // The panel's What rows: how many of each kind the range holds (changes only
-  // when the journal was asked, i.e. without a work-only view).
-  const whatCounts = React.useMemo(() => {
-    const out: Partial<Record<WhatFilter, number>> = { work: allWork.length }
-    if (changesWanted) {
-      out.changes = allChanges.length
-      for (const c of allChanges) out[c.kind] = (out[c.kind] ?? 0) + 1
+  // The panel's What rows: how many of each kind pass every OTHER filter (agent,
+  // crew, routine, issue, search, source, status), as if no What were picked.
+  // Work is all loaded, so it counts directly. Changes come from the journal,
+  // which the server narrows to the picked kind (and skips for Runs and agent
+  // work), so their counts are taken while no kind narrows the request and kept
+  // for as long as the other filters stay the same; the picked kind's own count
+  // is always the live one. A second unnarrowed request only to count would
+  // double the journal traffic for a number the panel already had.
+  const changeCountsKey = JSON.stringify([range, filters.issue, filters.agent, filters.crew, filters.routine, debouncedQ])
+  const unnarrowedChanges = React.useMemo(() => {
+    if (!changesWanted || changeKind || journal.loading) return null
+    const unWhat = { ...effective, what: null }
+    const out: Partial<Record<WhatFilter, number>> = { changes: 0 }
+    for (const c of allChanges) {
+      if (!changePasses(c, unWhat, filterCtx)) continue
+      out.changes = (out.changes ?? 0) + 1
+      out[c.kind] = (out[c.kind] ?? 0) + 1
     }
     return out
-  }, [allWork, allChanges, changesWanted])
+  }, [changesWanted, changeKind, journal.loading, allChanges, effective, filterCtx])
+  const [keptChangeCounts, setKeptChangeCounts] = React.useState<{ key: string; counts: Partial<Record<WhatFilter, number>> } | null>(null)
+  React.useEffect(() => {
+    if (!unnarrowedChanges) return
+    // Same numbers, same state: a fresh array of the same entries must not re-render the page.
+    setKeptChangeCounts((cur) =>
+      cur && cur.key === changeCountsKey && JSON.stringify(cur.counts) === JSON.stringify(unnarrowedChanges)
+        ? cur
+        : { key: changeCountsKey, counts: unnarrowedChanges },
+    )
+  }, [unnarrowedChanges, changeCountsKey])
+  const whatCounts = React.useMemo(() => {
+    const out: Partial<Record<WhatFilter, number>> = {
+      work: allWork.filter((w) => workPasses(w, effective, filterCtx, ["what"])).length,
+    }
+    // Running, a source or a skill are questions about work; no change passes them.
+    if (filters.status || filters.source || filters.skill) return out
+    const kept = unnarrowedChanges ?? (keptChangeCounts?.key === changeCountsKey ? keptChangeCounts.counts : null)
+    if (kept) Object.assign(out, kept)
+    if (changeKind && changesWanted && !journal.loading) {
+      out[changeKind] = allChanges.filter((c) => changePasses(c, effective, filterCtx)).length
+    }
+    return out
+  }, [allWork, allChanges, effective, filterCtx, filters.status, filters.source, filters.skill, unnarrowedChanges, keptChangeCounts, changeCountsKey, changeKind, changesWanted, journal.loading])
 
   const panelOptions = React.useMemo(() => {
     const routines = new Map<string, number>()
@@ -535,7 +568,14 @@ export function ActivityStreamView({
       if (flat.length === 0) return
       const i = peekIndex < 0 ? (dir === 1 ? -1 : flat.length) : peekIndex
       const next = flat[Math.min(Math.max(i + dir, 0), flat.length - 1)]
-      if (next) setPeekId(next.id)
+      if (!next) return
+      setPeekId(next.id)
+      // The row J / K opened comes into view, as in Fleet runs.
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLElement>(`[data-slot=activity-quiet-list] [data-row-id="${CSS.escape(next.id)}"]`)
+          ?.scrollIntoView?.({ block: "nearest" }),
+      )
     },
     [flat, peekIndex],
   )

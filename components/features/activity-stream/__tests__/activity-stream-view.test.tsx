@@ -183,12 +183,38 @@ describe("ActivityStreamView", () => {
     expect(h1s[0]).toHaveTextContent(/Everything$/)
   })
 
+  it("the What counts follow the other filters and stay while a kind is picked", async () => {
+    const whatRow = (label: string) => within(screen.getByRole("list", { name: "What" })).getByText(label).parentElement!
+    window.history.replaceState(null, "", "/activity?agent=a1")
+    show()
+    await screen.findByTestId("activity-summary")
+    // Only one run has Scout in it; the change has no agent.
+    await waitFor(() => expect(whatRow("Runs and agent work")).toHaveTextContent(/1$/))
+    expect(whatRow("Every change")).toHaveTextContent(/0$/)
+    cleanup()
+
+    window.history.replaceState(null, "", "/activity")
+    show()
+    await screen.findByTestId("activity-summary")
+    await waitFor(() => expect(whatRow("Every change")).toHaveTextContent(/1$/))
+    expect(whatRow("Runs and agent work")).toHaveTextContent(/5$/)
+    // Picking Runs and agent work stops asking the journal; the change count stays.
+    fireEvent.click(whatRow("Runs and agent work"))
+    await waitFor(() => expect(window.location.search).toContain("what=work"))
+    expect(whatRow("Every change")).toHaveTextContent(/1$/)
+    expect(whatRow("Runs and agent work")).toHaveTextContent(/5$/)
+  })
+
   it("j/k opens the next row's detail under the row", async () => {
     show()
     await screen.findByTestId("activity-summary")
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
     fireEvent.keyDown(window, { key: "j" })
     const detail = await screen.findByTestId("activity-row-detail")
     expect(detail).toHaveTextContent("Started")
+    // The opened row is brought into view.
+    await waitFor(() => expect(scrolled).toHaveBeenCalledWith({ block: "nearest" }))
     expect(openRow()).toHaveAttribute("data-row-id", "run_live")
     expect(window.location.search).toBe("?run=run_live")
     // J steps to the next row in the order the list shows: the change 45 min
