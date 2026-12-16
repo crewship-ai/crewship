@@ -90,7 +90,7 @@ test.describe("Harbor 4 Activity › Ledgers", () => {
     // "Same entries" narrows by the entry type; the type shows as a chip.
     await detail.getByRole("button", { name: "Same entries" }).click()
     await expect(page).toHaveURL(/q=type%3A|q=type:/)
-    await expect(page.getByLabel("Filters")).toBeVisible()
+    await expect(page.getByTestId("technical-log-filters")).toBeVisible()
     await shot(page, "tl-04-same-type")
 
     // The area crumb (Activity) leads back to the first list.
@@ -130,7 +130,7 @@ test.describe("Harbor 4 Activity › Ledgers", () => {
     await detail.getByRole("button", { name: "Technical log of this run" }).click()
     await expect(page).toHaveURL(/section=log&trace_id=/)
     await expect(page.getByTestId("technical-log")).toBeVisible()
-    await expect(page.getByLabel("Filters")).toContainText("Run #")
+    await expect(page.getByTestId("technical-log-filters")).toContainText("Run #")
     await shot(page, "fr-03-run-log")
     expect(errors).toEqual([])
   })

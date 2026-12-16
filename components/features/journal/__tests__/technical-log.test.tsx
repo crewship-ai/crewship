@@ -114,7 +114,7 @@ describe("TechnicalLog", () => {
   it("shows the active filters as chips that clear them", () => {
     const p = props({ traceId: "run-00001", query: "type:llm.call" })
     render(<TechnicalLog {...p} />)
-    const chips = screen.getByLabelText("Filters")
+    const chips = screen.getByLabelText("Active filters")
     fireEvent.click(within(chips).getByRole("button", { name: "Clear Run #00001" }))
     expect(p.onTrace).toHaveBeenCalledWith("")
     fireEvent.click(within(chips).getByRole("button", { name: "Clear llm.call" }))

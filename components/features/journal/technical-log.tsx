@@ -376,7 +376,7 @@ export function TechnicalLog(p: TechnicalLogProps) {
       </div>
 
       {chips.length > 0 && (
-        <div className="flex flex-wrap items-center gap-1.5" aria-label="Filters">
+        <div role="group" className="flex flex-wrap items-center gap-1.5" aria-label="Active filters" data-testid="technical-log-filters">
           {chips.map((c) => (
             <span key={c.key} className="inline-flex h-6 items-center gap-1 rounded-full border border-border bg-card pl-2.5 pr-1 text-label">
               <span className="max-w-[16rem] truncate">{c.label}</span>
