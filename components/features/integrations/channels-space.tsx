@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { AlertTriangle, Check, Clock, Pause, RefreshCw, Send, ShieldCheck, Webhook } from "lucide-react"
+import { AlertTriangle, Clock, Send, Webhook } from "lucide-react"
 
 import { PageEmpty, PageError, PageLoading, PageNoAccess, PageNoResults } from "@/components/layout/page-state"
 import { StatusPill } from "@/components/ui/status-pill"
@@ -11,7 +11,10 @@ import { formatRelativeShort } from "@/lib/time"
 import type { StatusTone } from "@/lib/format-status"
 import { ProviderMark } from "./provider-marks"
 import type { ConnectionKind, ConnectionRow } from "./connection-model"
-import { CellMain, HealthStrip, ResponsiveList, SpaceHead, type HealthItem, type ListItem } from "./integrations-ui"
+import { HealthStrip, ResponsiveList, RowActions, RowFacts, SpaceHead, type HealthItem, type ListItem } from "./integrations-ui"
+import { QuietList, QuietRow, useQuietOpen, type QuietTone } from "@/components/layout/quiet-row"
+import { Button } from "@/components/ui/button"
+import { cn } from "@/lib/utils"
 
 /**
  * Channels and Webhooks — two spaces over one backend (notification channels):
@@ -60,9 +63,28 @@ export function ChannelState({ row, size = "sm" }: { row: ConnectionRow; size?: 
   return <StatusPill tone={s.tone} label={s.label} size={size} live={row.status === "delivering"} />
 }
 
-export function ChannelMark({ row, size = 28 }: { row: ConnectionRow; size?: 24 | 28 | 30 | 52 }) {
+export function ChannelMark({ row, size = 28 }: { row: ConnectionRow; size?: 16 | 24 | 28 | 30 | 52 }) {
+  // In a quiet row or a panel level: the bare logo, neutral for built-in kinds (rule 5).
+  if (size === 16)
+    return (
+      <span className="inline-grid size-4 shrink-0 place-items-center text-muted-foreground" aria-hidden>
+        <ProviderMark provider={row.provider} label={row.providerLabel} bare neutral />
+      </span>
+    )
   const cls = size === 52 ? "size-[52px]" : size === 30 ? "size-[30px]" : size === 28 ? "size-7" : "size-6"
   return <ProviderMark provider={row.provider} label={row.providerLabel} className={cls} />
+}
+
+/** The state dot: a failing channel is a problem, a delivering one is fine, the rest are quiet. */
+export function channelTone(r: ConnectionRow): QuietTone {
+  if (r.status === "failing") return "bad"
+  return r.status === "delivering" ? "good" : "neutral"
+}
+
+export function channelReason(r: ConnectionRow): string {
+  if (r.status === "failing") return "Last delivery failed"
+  if (!r.enabled) return "Paused · not sending"
+  return eventsSummary(r.categories)
 }
 
 export function whoseLabel(row: ConnectionRow, currentUserId: string | null): string {
@@ -104,6 +126,9 @@ export function ChannelsList({
   onAdd,
   onView,
   onClearFilters,
+  canManage = false,
+  onTest,
+  onOpenPane,
 }: {
   /** true = the Webhooks space. */
   webhooks: boolean
@@ -125,10 +150,15 @@ export function ChannelsList({
   onAdd: () => void
   onView: (view: ChannelsView) => void
   onClearFilters: () => void
+  /** Workspace admins edit workspace channels; anyone edits their own. */
+  canManage?: boolean
+  onTest?: (row: ConnectionRow) => Promise<void> | void
+  /** Opens the channel on one of its sections (Events, Deliveries). */
+  onOpenPane?: (id: string, pane: "events" | "deliveries") => void
 }) {
+  const quiet = useQuietOpen()
   const ids = React.useMemo(() => new Set(allRows.map((r) => r.id)), [allRows])
   const today = React.useMemo(() => deliveries.filter((d) => ids.has(d.channel_id) && isToday(d.created_at)), [deliveries, ids])
-  const sentToday = today.filter((d) => d.status === "sent").length
   const failedToday = today.filter((d) => d.status === "failed").length
   const lastSent = React.useMemo(() => {
     const m = new Map<string, string>()
@@ -137,36 +167,12 @@ export function ChannelsList({
   }, [deliveries])
 
   const filtered = view !== "all" || kind !== null || whose !== null || search.trim() !== ""
-  const adminOnly = "admins only"
 
-  const health: HealthItem[] = webhooks
-    ? [
-        { key: "n", tone: "ok", icon: Webhook, label: "Webhooks", value: allRows.length, sub: "signed JSON", onClick: () => onView("all") },
-        { key: "sent", tone: "muted", icon: Check, label: "Sent today", value: canSeeDeliveries ? sentToday : "—", sub: canSeeDeliveries ? "events delivered" : adminOnly },
-        { key: "failed", tone: failedToday > 0 ? "bad" : "muted", icon: AlertTriangle, label: "Failed today", value: canSeeDeliveries ? failedToday : "—", sub: canSeeDeliveries ? (failedToday > 0 ? "after 3 tries" : "all delivered") : adminOnly, onClick: () => onView("failing") },
-        { key: "retries", tone: "muted", icon: RefreshCw, label: "Retries", value: "3 tries", sub: "then it stops and logs the failure" },
-        { key: "signed", tone: "muted", icon: ShieldCheck, label: "Signed", value: "HMAC", sub: "X-Crewship-Signature" },
-      ]
-    : [
-        {
-          key: "n",
-          tone: "ok",
-          icon: Send,
-          label: "Channels",
-          value: allRows.length,
-          sub: `${allRows.filter((r) => r.scope === "workspace").length} workspace · ${allRows.filter((r) => r.scope === "personal").length} personal`,
-          onClick: () => onView("all"),
-        },
-        { key: "sent", tone: "muted", icon: Check, label: "Sent today", value: canSeeDeliveries ? sentToday : "—", sub: canSeeDeliveries ? "messages" : adminOnly },
-        { key: "failed", tone: failedToday > 0 ? "bad" : "muted", icon: AlertTriangle, label: "Failed today", value: canSeeDeliveries ? failedToday : "—", sub: canSeeDeliveries ? (failedToday > 0 ? "after 3 tries" : "all delivering") : adminOnly, onClick: () => onView("failing") },
-        { key: "paused", tone: "muted", icon: Pause, label: "Paused", value: allRows.filter((r) => !r.enabled).length, sub: "not sending", onClick: () => onView("paused") },
-      ]
+  const health: HealthItem[] = [
+    { key: "failed", tone: "bad", icon: AlertTriangle, label: "Failed today", value: failedToday, sub: "after 3 tries", onClick: () => onView("failing") },
+  ]
 
   const title = webhooks ? (view === "all" ? "Webhooks" : VIEW_TITLE[view]) : kind ? CHANNEL_KINDS.find((k) => k.key === kind)!.label : VIEW_TITLE[view]
-  const description = webhooks
-    ? "Crewship sends events to your systems as signed JSON: a run finished, an issue moved, an agent needs approval. For people, use Channels."
-    : "Where Crewship reaches people: chat apps, email, phones and incident tools."
-
   let body: React.ReactNode
   if (loading && allRows.length === 0) body = <PageLoading rows={5} />
   else if (error && allRows.length === 0)
@@ -196,77 +202,64 @@ export function ChannelsList({
         onClear={onClearFilters}
       />
     )
-  else {
-    const items: ListItem[] = rows.map((r) => {
-      const last = lastSent.get(r.id)
-      const lastCell = canSeeDeliveries ? (last ? formatRelativeShort(last) : "—") : "—"
-      return webhooks
-        ? {
-            id: r.id,
-            label: `Open ${r.name}`,
-            lead: <ChannelMark row={r} size={30} />,
-            title: r.name,
-            sub: eventsSummary(r.categories),
-            state: <ChannelState row={r} />,
-            cells: [
-              <CellMain key="n" lead={<ChannelMark row={r} />} title={r.name} mono sub={canSeeDeliveries ? `${today.filter((d) => d.channel_id === r.id && d.status === "sent").length} sent today` : undefined} />,
-              <span key="e" className="font-mono text-label text-muted-foreground">{eventsSummary(r.categories)}</span>,
-              <span key="l" className="font-mono text-label text-muted-foreground">{lastCell}</span>,
-              <ChannelState key="s" row={r} />,
-            ],
-          }
-        : {
-            id: r.id,
-            label: `Open ${r.name}`,
-            lead: <ChannelMark row={r} size={30} />,
-            title: r.name,
-            sub: `${r.providerLabel} · ${eventsSummary(r.categories)}`,
-            state: <ChannelState row={r} />,
-            cells: [
-              <CellMain key="n" lead={<ChannelMark row={r} />} title={r.name} sub={r.providerLabel} />,
-              <span key="e" className="font-mono text-label text-muted-foreground">{eventsSummary(r.categories)}</span>,
-              <span key="p" className="text-label text-muted-foreground">{priorityLabel(r.channel?.min_priority)} and up</span>,
-              <span key="w" className="text-label text-muted-foreground">{whoseLabel(r, currentUserId)}</span>,
-              <span key="l" className="font-mono text-label text-muted-foreground">{lastCell}</span>,
-              <ChannelState key="s" row={r} />,
-            ],
-          }
-    })
+  else
     body = (
-      <>
-        <p className="text-label text-muted-foreground">
-          {rows.length} {webhooks ? (rows.length === 1 ? "webhook" : "webhooks") : rows.length === 1 ? "channel" : "channels"}
-        </p>
-        <ResponsiveList
-          caption={webhooks ? "Webhooks" : "Channels"}
-          columns={
-            webhooks
-              ? [
-                  { key: "n", label: "Endpoint" },
-                  { key: "e", label: "Sends" },
-                  { key: "l", label: "Last sent" },
-                  { key: "s", label: "State" },
-                ]
-              : [
-                  { key: "n", label: "Channel" },
-                  { key: "e", label: "What goes there" },
-                  { key: "p", label: "Priority" },
-                  { key: "w", label: "Whose" },
-                  { key: "l", label: "Last sent" },
-                  { key: "s", label: "State" },
-                ]
-          }
-          items={items}
-          onOpen={onOpen}
-        />
-      </>
+      <QuietList label={webhooks ? "Webhooks" : "Channels"}>
+        {rows.map((r) => {
+          const last = lastSent.get(r.id)
+          const canEdit = !r.readOnly && (r.scope === "personal" || canManage)
+          const sentToday = today.filter((d) => d.channel_id === r.id && d.status === "sent").length
+          return (
+            <QuietRow
+              key={r.id}
+              id={r.id}
+              tone={channelTone(r)}
+              title={
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  <ChannelMark row={r} size={16} />
+                  <span className={cn("truncate", webhooks && "font-mono text-label")}>{r.name}</span>
+                </span>
+              }
+              label={r.name}
+              reason={channelReason(r)}
+              who={webhooks ? undefined : whoseLabel(r, currentUserId)}
+              time={canSeeDeliveries && last ? formatRelativeShort(last) : undefined}
+              open={quiet.isOpen(r.id)}
+              onToggle={() => quiet.toggle(r.id)}
+            >
+              <RowFacts
+                facts={[
+                  ...(webhooks ? [] : ([["Service", r.providerLabel]] as [string, React.ReactNode][])),
+                  [webhooks ? "Sends" : "What goes there", eventsSummary(r.categories)],
+                  ["Priority", `${priorityLabel(r.channel?.min_priority)} and up`],
+                  ["Whose", whoseLabel(r, currentUserId)],
+                  ["State", STATE[r.status].label],
+                  ...(canSeeDeliveries ? ([["Sent today", String(sentToday)], ["Last sent", last ? formatRelativeShort(last) : "Never"]] as [string, React.ReactNode][]) : []),
+                ]}
+              />
+              <RowActions>
+                <Button size="sm" onClick={() => onOpen(r.id)}>Open</Button>
+                {canEdit && onTest && (
+                  <Button size="sm" variant="outline" onClick={() => void onTest(r)}><Send className="size-3.5" aria-hidden />Send test</Button>
+                )}
+                {onOpenPane && (
+                  <Button size="sm" variant="outline" onClick={() => onOpenPane(r.id, "events")}>Events</Button>
+                )}
+                {onOpenPane && canSeeDeliveries && (
+                  <Button size="sm" variant="outline" onClick={() => onOpenPane(r.id, "deliveries")}><Clock className="size-3.5" aria-hidden />Deliveries</Button>
+                )}
+              </RowActions>
+            </QuietRow>
+          )
+        })}
+      </QuietList>
     )
-  }
 
   return (
     <div className="grid min-w-0 gap-3.5">
-      <SpaceHead title={title} description={description} />
-      {!filtered && allRows.length > 0 && <HealthStrip items={health} label={webhooks ? "Webhooks at a glance" : "Channels at a glance"} />}
+      <SpaceHead title={title} />
+      {/* Only what is wrong; the counts are on the panel's views (rule 1). */}
+      {!filtered && canSeeDeliveries && failedToday > 0 && <HealthStrip items={health} label={webhooks ? "Webhooks at a glance" : "Channels at a glance"} />}
       {error && allRows.length > 0 && <PageError title="Some channels may be out of date" onRetry={onRetry} detail={error} />}
       {body}
     </div>

@@ -17,6 +17,7 @@ import {
   Mail,
   MessageSquare,
   Pause,
+  Plug,
   Play,
   Send,
   Server,
@@ -37,6 +38,7 @@ import {
   SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
 import { useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
+import { PanelLevelHeader } from "@/components/layout/panel-level"
 import { cn } from "@/lib/utils"
 import type { IncomingKind } from "./incoming-model"
 import type { IntegrationsSpace } from "./spaces"
@@ -105,7 +107,7 @@ export function SpaceSwitcher({ space, counts, onSpace, segmented = false }: { s
             onClick={() => onSpace(s)}
             className={cn("kit-tap flex h-8 items-center gap-2 rounded-md px-2 text-body transition-colors", on ? "bg-card font-semibold text-foreground shadow-[0_0_0_1px_var(--border)]" : "text-muted-foreground hover:text-foreground")}
           >
-            <Icon className={cn("size-[15px] shrink-0", on && "text-primary-hover")} aria-hidden />
+            <Icon className="size-[15px] shrink-0" aria-hidden />
             <span className="min-w-0 flex-1 truncate text-left">{SPACE_META[s].label}</span>
             {counts[s] != null && <span className="text-micro tabular-nums text-muted-foreground">{counts[s]}</span>}
           </button>
@@ -275,6 +277,7 @@ export function IntegrationsPanel(p: IntegrationsPanelProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <PanelLevelHeader icon={Plug} title="Integrations" />
       <SidebarToolbar>
         <SidebarSearch value={p.search} onValueChange={p.onSearch} placeholder={SPACE_META[p.space].search} aria-label={SPACE_META[p.space].search.replace("…", "")} />
       </SidebarToolbar>

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { AlertTriangle, ArrowDownToLine, Circle, Copy, Globe, Link2, Play, Repeat, RotateCw, Shield, Terminal, Trash2 } from "lucide-react"
+import { AlertTriangle, ArrowDownToLine, Copy, Globe, Link2, Play, Repeat, RotateCw, Shield, Terminal, Trash2 } from "lucide-react"
 import { toast } from "@/lib/toast"
 
 import { Button } from "@/components/ui/button"
@@ -21,7 +21,8 @@ import { RecentReceipts } from "./views/incoming-webhooks-view"
 import { absolute, copy, RevealDialog, type Reveal } from "./views/incoming-credentials"
 import { triggerCounts, type TriggerRow, type TriggerView } from "./triggers-model"
 import { MappingEditor, mappingProblem, mappingRows, mappingTemplate, sameMapping, type MappingRow } from "./trigger-mapping"
-import { Banner, CellMain, CliLines, FlowSteps, GlyphTile, HealthStrip, InfoCard, MetaChip, ObjectPage, ResponsiveList, SpaceHead } from "./integrations-ui"
+import { QuietList, QuietRow, useQuietOpen, type QuietTone } from "@/components/layout/quiet-row"
+import { Banner, RowActions, RowFacts, CliLines, FlowSteps, GlyphTile, HealthStrip, InfoCard, MetaChip, ObjectPage, SpaceHead } from "./integrations-ui"
 
 /**
  * Triggers (Harbor 2, I-TRIG / I-EP): what starts work from outside.
@@ -47,6 +48,12 @@ export function TriggerState({ row }: { row: TriggerRow }) {
 
 const VIEW_TITLE: Record<TriggerView, string> = { all: "Triggers", failing: "Failing", off: "Turned off" }
 
+/** The state dot: a failing trigger is a problem, an off one is quiet. */
+export function triggerTone(r: TriggerRow): QuietTone {
+  if (!r.enabled) return "neutral"
+  return r.failing ? "bad" : "good"
+}
+
 export function TriggersList({
   rows,
   allRows,
@@ -62,6 +69,7 @@ export function TriggersList({
   onAdd,
   onView,
   onClearFilters,
+  onOpenPane,
 }: {
   rows: TriggerRow[]
   allRows: TriggerRow[]
@@ -78,7 +86,10 @@ export function TriggersList({
   onAdd: () => void
   onView: (v: TriggerView) => void
   onClearFilters: () => void
+  /** Opens the trigger on one of its sections (Mapping, Calls). */
+  onOpenPane?: (id: string, pane: TriggerPane) => void
 }) {
+  const quiet = useQuietOpen()
   const c = triggerCounts(allRows)
   const title = starts ? `Triggers of ${KIND_LABEL[starts].many.toLowerCase()}` : VIEW_TITLE[view]
   const showPages = (starts === null || starts === "page") && view === "all" && pages.length > 0
@@ -99,79 +110,64 @@ export function TriggersList({
   else if (rows.length === 0 && !showPages) body = <PageNoResults onClear={onClearFilters} />
   else
     body = (
-      <>
-        {(rows.length > 0 || showPages) && (
-          <>
-            <p className="text-label text-muted-foreground">{rows.length + (showPages ? pages.length : 0)} {rows.length + (showPages ? pages.length : 0) === 1 ? "trigger" : "triggers"}</p>
-            <ResponsiveList
-              caption="Triggers"
-              columns={[
-                { key: "t", label: "Trigger" },
-                { key: "s", label: "Starts" },
-                { key: "c", label: "Checks the sender" },
-                { key: "l", label: "Last call" },
-                { key: "x", label: "State" },
+      <QuietList label="Triggers">
+        {rows.map((r) => (
+          <QuietRow
+            key={r.id}
+            id={r.id}
+            tone={triggerTone(r)}
+            title={<span className="font-mono text-label">{r.name}</span>}
+            label={r.name}
+            reason={`→ ${KIND_LABEL[r.kind].one} · ${r.target.name}`}
+            who={r.checks}
+            time={r.last ? formatRelativeShort(r.last) : undefined}
+            open={quiet.isOpen(r.id)}
+            onToggle={() => quiet.toggle(r.id)}
+          >
+            <RowFacts
+              facts={[
+                ["Starts", <span key="s" className="inline-flex items-center gap-1.5"><IncomingTargetAvatar target={r.target} />{r.target.name} <span className="text-muted-foreground">{KIND_LABEL[r.kind].one}</span></span>],
+                ["Checks the sender", r.checks],
+                ["Calls", r.calls !== null ? String(r.calls) : "Not counted"],
+                ["Last call", r.last ? formatRelativeShort(r.last) : "Never"],
+                ["State", !r.enabled ? "Off" : r.failing ? "Last call failed" : "On"],
               ]}
-              items={[
-                ...rows.map((r) => ({
-                  id: r.id,
-                  label: `Open ${r.name}`,
-                  lead: <GlyphTile icon={ArrowDownToLine} size={30} />,
-                  title: r.name,
-                  sub: `→ ${KIND_LABEL[r.kind].one} · ${r.target.name}`,
-                  meta: <><Shield className="size-3" aria-hidden />{r.checks}</>,
-                  state: <TriggerState row={r} />,
-                  cells: [
-                    <CellMain key="t" lead={<GlyphTile icon={ArrowDownToLine} size={28} />} title={r.name} mono sub={r.calls !== null ? `${r.calls} calls` : "calls not counted"} />,
-                    <CellMain key="s" lead={<IncomingTargetAvatar target={r.target} />} title={r.target.name} sub={KIND_LABEL[r.kind].one} />,
-                    <span key="c" className="text-label text-muted-foreground">{r.checks}</span>,
-                    <span key="l" className="text-label tabular-nums text-muted-foreground">{r.last ? formatRelativeShort(r.last) : "—"}</span>,
-                    <TriggerState key="x" row={r} />,
-                  ],
-                })),
-                // An artifact keeps its webhooks per page (the token is read
-                // there), so it is one row that opens them, in the same table
-                // as v67 draws it, not a card of its own.
-                ...(showPages ? pages : []).map((p) => ({
-                  id: `page:${p.id}`,
-                  label: `Open webhooks of ${p.name}`,
-                  lead: <GlyphTile icon={ArrowDownToLine} size={30} />,
-                  title: p.name,
-                  sub: `→ ${KIND_LABEL.page.one} · webhooks kept on the page`,
-                  meta: <><Shield className="size-3" aria-hidden />Token in the URL</>,
-                  state: <span className="text-label text-muted-foreground">Per page</span>,
-                  cells: [
-                    <CellMain key="t" lead={<GlyphTile icon={ArrowDownToLine} size={28} />} title={p.name} sub="webhooks kept on the page" />,
-                    <CellMain key="s" lead={<IncomingTargetAvatar target={p} />} title={p.name} sub={KIND_LABEL.page.one} />,
-                    <span key="c" className="text-label text-muted-foreground">Token in the URL</span>,
-                    <span key="l" className="text-label text-muted-foreground">—</span>,
-                    <span key="x" className="text-label text-muted-foreground">Per page</span>,
-                  ],
-                })),
-              ]}
-              onOpen={(id) => {
-                const page = id.startsWith("page:") ? pages.find((p) => `page:${p.id}` === id) : undefined
-                if (page) onOpenTarget(page)
-                else onOpen(id)
-              }}
             />
-          </>
-        )}
-      </>
+            <RowActions>
+              <Button size="sm" onClick={() => onOpen(r.id)}>Open</Button>
+              {onOpenPane && r.kind === "routine" && <Button size="sm" variant="outline" onClick={() => onOpenPane(r.id, "mapping")}>Mapping</Button>}
+              {onOpenPane && <Button size="sm" variant="outline" onClick={() => onOpenPane(r.id, "calls")}>Calls</Button>}
+            </RowActions>
+          </QuietRow>
+        ))}
+        {/* An artifact keeps its webhooks per page (the token is read there), so it is one row that opens them. */}
+        {(showPages ? pages : []).map((p) => (
+          <QuietRow
+            key={`page:${p.id}`}
+            id={`page-${p.id}`}
+            title={p.name}
+            reason={`→ ${KIND_LABEL.page.one} · webhooks kept on the page`}
+            who="Token in the URL"
+            open={quiet.isOpen(`page:${p.id}`)}
+            onToggle={() => quiet.toggle(`page:${p.id}`)}
+          >
+            <RowFacts facts={[["Starts", p.name], ["Checks the sender", "Token in the URL"], ["Calls", "Not counted"]]} />
+            <RowActions>
+              <Button size="sm" onClick={() => onOpenTarget(p)}>Open webhooks</Button>
+            </RowActions>
+          </QuietRow>
+        ))}
+      </QuietList>
     )
 
   return (
     <div className="grid min-w-0 gap-3.5">
-      <SpaceHead title={title} description="What starts work from outside: a URL another system calls. Each row shows what it starts. Schedules stay on the routine." />
-      {!filtered && allRows.length > 0 && (
+      <SpaceHead title={title} />
+      {/* Only what is wrong; the counts are on the panel's views (rule 1). */}
+      {!filtered && c.failing > 0 && (
         <HealthStrip
           label="Triggers at a glance"
-          items={[
-            { key: "n", tone: "ok", icon: Play, label: "Triggers", value: c.total, sub: `${allRows.filter((r) => r.kind === "routine").length} routine · ${allRows.filter((r) => r.kind === "agent").length} agent`, onClick: () => onView("all") },
-            { key: "calls", tone: "muted", icon: ArrowDownToLine, label: "Calls", value: c.calls, sub: "routine and agent triggers" },
-            { key: "failing", tone: c.failing > 0 ? "bad" : "muted", icon: AlertTriangle, label: "Failing", value: c.failing, sub: "last call failed", onClick: () => onView("failing") },
-            { key: "off", tone: "muted", icon: Circle, label: "Turned off", value: c.off, onClick: () => onView("off") },
-          ]}
+          items={[{ key: "failing", tone: "bad", icon: AlertTriangle, label: "Failing", value: c.failing, sub: "last call failed", onClick: () => onView("failing") }]}
         />
       )}
       {error && allRows.length > 0 && <PageError title="Some triggers may be out of date" onRetry={onRetry} detail={error} />}

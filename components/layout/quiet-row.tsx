@@ -46,9 +46,12 @@ export function QuietRow({
   onToggle,
   children,
   className,
+  label,
 }: {
   /** Stable id; names the detail region. */
   id: string
+  /** The detail region's name when `title` is not plain text (a logo beside the name). */
+  label?: string
   tone?: QuietTone
   title: React.ReactNode
   reason?: React.ReactNode
@@ -104,7 +107,7 @@ export function QuietRow({
         {time != null && <span className="shrink-0 whitespace-nowrap text-label tabular-nums text-muted-foreground-soft">{time}</span>}
       </button>
       {expandable && open && (
-        <div id={detailId} role="region" aria-label={typeof title === "string" ? title : undefined} data-slot="quiet-row-detail" className="px-3 pb-3 pl-[1.85rem]">
+        <div id={detailId} role="region" aria-label={label ?? (typeof title === "string" ? title : undefined)} data-slot="quiet-row-detail" className="px-3 pb-3 pl-[1.85rem]">
           {children}
         </div>
       )}

@@ -15,13 +15,18 @@ import { Tabs, TabsList, TabsTrigger } from "@/components/ui/tabs"
  * the four-step flow on a trigger's or a channel's Overview.
  */
 
-/** List head: the view's name as the page's h1 and one line about it. */
+/**
+ * List head: the view's name as the page's h1, for screen readers only — the
+ * path in the top bar already says where you are (Harbor 4, rule 1). A view
+ * that needs a line about itself (MCP endpoints) passes `description`.
+ */
 export function SpaceHead({ title, description, children }: { title: React.ReactNode; description?: React.ReactNode; children?: React.ReactNode }) {
+  if (!description && !children) return <h1 className="sr-only" data-slot="space-head">{title}</h1>
   return (
     <div className="flex flex-wrap items-center gap-3.5" data-slot="space-head">
       <div className="min-w-0 flex-[1_1_220px]">
-        <h1 className="text-title font-semibold tracking-[-0.015em] text-foreground">{title}</h1>
-        {description && <p className="mt-0.5 text-body text-muted-foreground">{description}</p>}
+        <h1 className="sr-only">{title}</h1>
+        {description && <p className="text-body text-muted-foreground">{description}</p>}
       </div>
       {children}
     </div>
@@ -202,6 +207,11 @@ export interface PageTab {
  * An object's own page: "‹ {space}", a 52 px head (logo or tile, h1, one line,
  * chips), then tabs. The page's h1 is its name, so the top bar's identity is
  * not a heading here.
+ *
+ * Harbor 4 (rules 1–3): on a tablet or desktop the path names the object and
+ * the panel level holds the way back and the sections, so "‹", the big mark,
+ * the visible h1 and the tabs are drawn only on a phone, whose top bar carries
+ * just the area. The line and the chips (facts found nowhere else) stay.
  */
 export function ObjectPage({
   backLabel,
@@ -230,19 +240,19 @@ export function ObjectPage({
 }) {
   return (
     <div className="grid min-w-0 grid-cols-[minmax(0,1fr)] gap-3.5" data-slot="integrations-object">
-      <button type="button" onClick={onBack} className="kit-tap inline-flex items-center gap-1 justify-self-start rounded-md px-1 py-0.5 text-label font-medium text-muted-foreground hover:text-foreground">
+      <button type="button" onClick={onBack} data-slot="object-back" className="kit-tap inline-flex items-center gap-1 justify-self-start rounded-md px-1 py-0.5 text-label font-medium text-muted-foreground hover:text-foreground md:hidden">
         <ChevronLeft className="size-3.5" aria-hidden />
         {backLabel}
       </button>
       <div className="flex items-start gap-4">
-        {lead}
+        <span className="shrink-0 md:hidden" data-slot="object-lead">{lead}</span>
         <div className="grid min-w-0 gap-1.5">
-          <h1 className={cn("break-words text-title font-semibold tracking-[-0.02em] text-foreground", titleMono && "font-mono")}>{title}</h1>
+          <h1 className={cn("break-words text-title font-semibold tracking-[-0.02em] text-foreground md:sr-only", titleMono && "font-mono")}>{title}</h1>
           {description && <p className="text-body text-muted-foreground">{description}</p>}
           {chips && <div className="flex flex-wrap items-center gap-1.5">{chips}</div>}
         </div>
       </div>
-      <Tabs value={tab} onValueChange={onTab}>
+      <Tabs value={tab} onValueChange={onTab} className="md:hidden">
         <TabsList variant="line" aria-label="Sections" className="h-9 w-full justify-start gap-4 overflow-x-auto border-b border-border px-0 [scrollbar-width:none]">
           {tabs.map((t) => (
             <TabsTrigger key={t.id} value={t.id} className="flex-none px-0 text-body">
@@ -340,4 +350,30 @@ export function CliLines({ lines }: { lines: [string, string][] }) {
       ))}
     </ol>
   )
+}
+
+/** "Scout, Writer +1": who holds or uses an integration, for a quiet row's who slot. */
+export function namesShort(names: string[], max = 2): string {
+  if (names.length === 0) return ""
+  const head = names.slice(0, max).join(", ")
+  return names.length > max ? `${head} +${names.length - max}` : head
+}
+
+/** The facts under a quiet row: label · value pairs, one line each on a phone. */
+export function RowFacts({ facts }: { facts: [string, React.ReactNode][] }) {
+  return (
+    <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-1 text-label" data-slot="row-facts">
+      {facts.map(([k, v]) => (
+        <React.Fragment key={k}>
+          <dt className="text-muted-foreground">{k}</dt>
+          <dd className="min-w-0 break-words text-foreground">{v}</dd>
+        </React.Fragment>
+      ))}
+    </dl>
+  )
+}
+
+/** The main actions under a quiet row (rule 6): the first is the primary one. */
+export function RowActions({ children }: { children: React.ReactNode }) {
+  return <div className="mt-2.5 flex flex-wrap items-center gap-1.5" data-slot="row-actions">{children}</div>
 }

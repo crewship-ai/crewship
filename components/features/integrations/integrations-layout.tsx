@@ -4,7 +4,14 @@ import * as React from "react"
 import { Plug, Plus, Terminal } from "lucide-react"
 import { toast } from "@/lib/toast"
 
-import { SpaceCrumb } from "./space-crumb"
+import { IntegrationLevelPanel, type IntegrationLevel } from "./integration-level-panel"
+import { ToolkitIcon, toolkitLabel } from "./composio/shared"
+import { ChannelMark, channelTone, CHANNEL_KINDS } from "./channels-space"
+import { triggerTone, KIND_LABEL } from "./triggers-space"
+import { accountTone } from "./tools-space"
+import { useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
+import { apiFetch } from "@/lib/api-fetch"
+import type { BreadcrumbItem } from "@/lib/store"
 import { SubBar, SubBarIconButton, SubBarPrimary } from "@/components/layout/sub-bar"
 import { SecondaryPanel } from "@/components/layout/secondary-panel"
 import { CreateSurface, CreateSurfaceBody, CreateSurfaceHeader } from "@/components/layout/create-surface"
@@ -32,7 +39,7 @@ import { ChannelPage, CHANNEL_PANES, type ChannelPane } from "./channel-page"
 import { TriggerPage, TriggersList, TRIGGER_PANES, type TriggerPane } from "./triggers-space"
 import { filterTriggers, triggerRows, type TriggerView } from "./triggers-model"
 import { AppAccountPage, APP_PANES, CatalogAppPage, CatalogView, ToolSearchResults, ToolsList, type AppPane } from "./tools-space"
-import { accountRows, filterAccounts, TOOL_SEARCH_MIN, type ToolsListView } from "./tools-model"
+import { accountRows, filterAccounts, TOOL_SEARCH_MIN, type AccountRow, type ToolsListView } from "./tools-model"
 import { EMPTY_PANEL_FILTERS, IntegrationsPanel, SPACE_META, SpaceSwitcher, type PanelFilters } from "./integrations-panel"
 import { CliLines, SpaceHead } from "./integrations-ui"
 import { defaultView, integrationsSearch, parseIntegrationsRoute, SPACES, type IntegrationsRoute, type IntegrationsSpace } from "./spaces"
@@ -46,6 +53,34 @@ import { defaultView, integrationsSearch, parseIntegrationsRoute, SPACES, type I
 
 /** Kept for links and tests that still import it: the old three-tab route, now a space route. */
 export { parseIntegrationsRoute as initialIntegrationsRoute } from "./spaces"
+
+/** Each view's name in the path and on the panel level's back arrow. */
+const VIEW_LABEL: Record<IntegrationsSpace, Record<string, string>> = {
+  tools: { connected: "Connected", attention: "Needs attention", idle: "Not used", catalog: "Catalog", "crew-tools": "Crew MCP servers", mcp: "MCP endpoints" },
+  triggers: { all: "All triggers", failing: "Failing", off: "Turned off" },
+  channels: { all: "All channels", failing: "Failing", paused: "Paused", mine: "Mine", preferences: "My notifications", deliveries: "Deliveries" },
+  webhooks: { all: "All webhooks", failing: "Failing", paused: "Paused" },
+}
+
+const APP_SECTIONS = [
+  { id: "overview", label: "Overview" },
+  { id: "access", label: "Access" },
+  { id: "tools", label: "Tools" },
+  { id: "triggers", label: "Triggers" },
+  { id: "settings", label: "Settings" },
+]
+const CHANNEL_SECTIONS = [
+  { id: "overview", label: "Overview" },
+  { id: "events", label: "Events" },
+  { id: "deliveries", label: "Deliveries" },
+  { id: "settings", label: "Settings" },
+]
+const TRIGGER_SECTIONS = [
+  { id: "overview", label: "Overview" },
+  { id: "mapping", label: "Mapping" },
+  { id: "calls", label: "Calls" },
+  { id: "settings", label: "Settings" },
+]
 
 /** How far back "Sent today" and a channel's state look. */
 const DELIVERY_LIMIT = 200
@@ -87,6 +122,7 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
   const canManageWorkspace = abilities.can("manage", "Workspace")
   const currentUserId = useSession().data?.user.id ?? null
   const isMobile = useIsMobile()
+  const closePanelSheet = useCloseSecondaryPanelSheet()
   const [lastSpace, setLastSpace] = useUserPreference<IntegrationsSpace>("integrations.space", "tools")
 
   // Prerendered page: the first render must not read the URL. It is applied
@@ -257,6 +293,23 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
     back()
   }
 
+  /** A signed-out app's "Sign in again" from its row: the same call as the app's Overview. */
+  const onReconnect = async (row: AccountRow) => {
+    const name = toolkitLabel(row.slug)
+    try {
+      const r = await apiFetch(`/api/v1/integrations/composio/accounts/${encodeURIComponent(row.account.id)}/refresh?workspace_id=${encodeURIComponent(workspaceId)}`, { method: "POST" })
+      if (!r.ok) {
+        const body = await r.json().catch(() => null)
+        throw new Error(body?.detail || body?.error || `Failed (${r.status})`)
+      }
+      toast.success(`${name} account renewed`)
+      setComposioRefresh((n) => n + 1)
+    } catch (e) {
+      toast.error(e instanceof Error ? e.message : "Sign-in could not be renewed")
+    }
+  }
+  const openPane = (id: string, pane: string) => guard(() => setRoute({ ...route, id, pane: pane === "overview" ? null : pane }))
+
   const [addMode, setAddMode] = React.useState<AddChannelMode | null>(null)
   const [incomingCreate, setIncomingCreate] = React.useState<{ target?: IncomingTarget } | null>(null)
   const [cliOpen, setCliOpen] = React.useState(false)
@@ -320,6 +373,9 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
           error={channelsError}
           onRetry={() => void refreshChannels()}
           onOpen={(id) => open(id)}
+          canManage={canManageWorkspace}
+          onTest={onTest}
+          onOpenPane={openPane}
           onAdd={primary}
           onView={goView}
           onClearFilters={() => {
@@ -361,6 +417,7 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
           error={incoming.error}
           onRetry={incoming.refresh}
           onOpen={(id) => open(id)}
+          onOpenPane={openPane}
           onOpenTarget={setPageTarget}
           onAdd={primary}
           onView={goView}
@@ -406,7 +463,7 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
       )
     } else if (route.id) {
       const row = aRows.find((r) => r.account.id === route.id) ?? null
-      objectName = row ? row.slug : null
+      objectName = row ? toolkitLabel(row.slug) : null
       main = (
         <AppAccountPage
           key={route.id}
@@ -433,6 +490,8 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
           filtered={toolsView !== "connected" || search.trim() !== ""}
           canManage={canManageWorkspace}
           onOpen={(id) => open(id)}
+          onOpenPane={openPane}
+          onReconnect={(r) => void onReconnect(r)}
           onConnect={primary}
           onView={goView}
           onAddKey={() => setApiKeyOpen(true)}
@@ -458,17 +517,73 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
   }
   const checksOptions = ["GitHub signature", "Crewship signature"].map((label) => ({ label, count: tRows.filter((r) => r.checks === label).length })).filter((o) => o.count > 0)
 
+  // ── The path (Harbor 4, rule 2): Integrations › space › view › kind › object.
+  // Every crumb before the last is a link to its level; a crumb keeps what is
+  // before it and drops what is after it, and closes an open object.
+  const listCrumbs: { label: string; open: () => void }[] = [{ label: meta.label, open: () => goSpace(route.space) }]
+  const viewLabel = VIEW_LABEL[route.space][route.view]
+  if (route.view !== defaultView(route.space) && viewLabel) listCrumbs.push({ label: viewLabel, open: () => guard(() => { setPageTarget(null); setRoute({ ...route, id: null, pane: null, starts: null, target: null }) }) })
+  if (route.space === "channels" && filters.kind) {
+    const kind = filters.kind
+    listCrumbs.push({ label: CHANNEL_KINDS.find((k) => k.key === kind)?.label ?? kind, open: () => guard(() => setRoute({ ...route, id: null, pane: null })) })
+  }
+  if (route.space === "triggers" && route.starts) {
+    const starts = route.starts
+    listCrumbs.push({ label: KIND_LABEL[starts].many, open: () => guard(() => { setPageTarget(null); setRoute({ ...route, id: null, pane: null, starts, target: null }) }) })
+  }
+  const openName = pageTarget ? pageTarget.name : objectName
+  const path: BreadcrumbItem[] = [
+    ...listCrumbs.map((c, i) => (i === listCrumbs.length - 1 && !openName ? { label: c.label } : { label: c.label, onClick: c.open })),
+    ...(openName ? [{ label: openName }] : []),
+  ]
+  const listLabel = listCrumbs.length > 1 ? listCrumbs[listCrumbs.length - 1].label : (VIEW_LABEL[route.space][route.view] ?? meta.label)
+
+  // ── The open object as a panel level (rule 3).
+  let level: IntegrationLevel | null = null
+  if (route.id && objectName) {
+    const base = { id: route.id, name: objectName, listLabel, onBack: back, onOpen: (id: string) => open(id) }
+    if (route.space === "tools" && route.view === "catalog") {
+      const app = composio.catalog?.find((t) => t.slug === route.id)
+      level = { ...base, mark: <ToolkitIcon toolkit={{ slug: route.id, logo: app?.meta.logo }} size={16} />, sections: [{ id: "overview", label: "Overview" }], section: "overview", onSection: () => {}, siblings: [] }
+    } else if (route.space === "tools") {
+      const row = aRows.find((r) => r.account.id === route.id)
+      level = {
+        ...base,
+        mark: row ? <ToolkitIcon toolkit={{ slug: row.slug, logo: row.account.toolkit.logo }} size={16} /> : undefined,
+        sections: APP_SECTIONS,
+        section: route.pane && (APP_PANES as readonly string[]).includes(route.pane) ? route.pane : "overview",
+        onSection: setPane,
+        siblings: visibleAccounts.map((r) => ({ id: r.account.id, name: toolkitLabel(r.slug), tone: accountTone(r) })),
+      }
+    } else if (route.space === "triggers") {
+      const row = tRows.find((r) => r.id === route.id)
+      level = {
+        ...base,
+        sections: TRIGGER_SECTIONS.filter((x) => x.id !== "mapping" || Boolean(row?.endpoint?.routine)),
+        section: route.pane && (TRIGGER_PANES as readonly string[]).includes(route.pane) ? route.pane : "overview",
+        onSection: setPane,
+        siblings: visibleTriggers.map((r) => ({ id: r.id, name: r.name, tone: triggerTone(r) })),
+      }
+    } else {
+      const row = rows.find((r) => r.id === route.id)
+      level = {
+        ...base,
+        mark: row ? <ChannelMark row={row} size={16} /> : undefined,
+        sections: CHANNEL_SECTIONS,
+        section: route.pane && (CHANNEL_PANES as readonly string[]).includes(route.pane) ? route.pane : "overview",
+        onSection: setPane,
+        siblings: visibleChannels.map((r) => ({ id: r.id, name: r.name, tone: channelTone(r) })),
+      }
+    }
+  }
+
   return (
     <div className="flex h-app-content flex-col bg-background">
       <SubBar
         icon={Plug}
         title="Integrations"
-        section={
-          <>
-            <SpaceCrumb area="Integrations" value={route.space} options={SPACES.map((k) => ({ key: k, label: SPACE_META[k].label }))} onChange={goSpace} />
-            {objectName && <span className="font-semibold"> › {objectName}</span>}
-          </>
-        }
+        section={openName ?? listLabel}
+        path={path}
         heading={false}
         ariaLabel="Integrations"
         actions={
@@ -483,6 +598,9 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
 
       <div className="relative flex flex-1 overflow-hidden">
         <SecondaryPanel id="integrations" label="Integrations">
+          {level ? (
+            <IntegrationLevelPanel key={level.id} level={level} onPicked={closePanelSheet} />
+          ) : (
           <IntegrationsPanel
             space={route.space}
             view={route.view}
@@ -517,6 +635,7 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
             onComposioKey={() => (canManageWorkspace ? setApiKeyOpen(true) : toast.info("Ask an admin to change the Composio key"))}
             composioKeyLabel={composio.keyLabel}
           />
+          )}
         </SecondaryPanel>
 
         <div className="relative flex min-w-0 flex-1 flex-col">
