@@ -117,8 +117,8 @@ describe("Integrations on four spaces", () => {
     view.unmount()
     render(<IntegrationsLayout workspaceId="ws" />)
     expect(await screen.findByRole("heading", { level: 1, name: "team@example.test" })).toBeInTheDocument()
-    // The open channel is a level of the panel: "‹ All channels" goes back to the list.
-    fireEvent.click(screen.getByRole("button", { name: "Back to All channels" }))
+    // The open channel is a level of the panel: "‹ Channels" goes back to the list.
+    fireEvent.click(screen.getByRole("button", { name: "Back to Channels" }))
     expect(await rowOf("team@example.test")).toBeInTheDocument()
     expect(new URL(window.location.href).searchParams.get("id")).toBeNull()
   })
@@ -260,9 +260,9 @@ describe("Integrations on four spaces", () => {
     await waitFor(() => expect(new URL(window.location.href).searchParams.get("pane")).toBe("access"))
     expect(within(level).getByTestId("integrations-level-access")).toHaveAttribute("aria-current", "page")
     // Siblings: the other app is one click away.
-    fireEvent.click(within(within(level).getByRole("navigation", { name: "In Connected" })).getByRole("button", { name: "Slack" }))
+    fireEvent.click(within(within(level).getByRole("navigation", { name: "In Tools" })).getByRole("button", { name: "Slack" }))
     await waitFor(() => expect(new URL(window.location.href).searchParams.get("id")).toBe("ca_2"))
-    fireEvent.click(screen.getByRole("button", { name: "Back to Connected" }))
+    fireEvent.click(screen.getByRole("button", { name: "Back to Tools" }))
     await waitFor(() => expect(new URL(window.location.href).searchParams.get("id")).toBeNull())
     expect(document.querySelector("[data-slot=integrations-level]")).toBeNull()
   })

@@ -536,7 +536,8 @@ function WorkspaceIntegrationsLayout({ workspaceId }: { workspaceId: string }) {
     ...listCrumbs.map((c, i) => (i === listCrumbs.length - 1 && !openName ? { label: c.label } : { label: c.label, onClick: c.open })),
     ...(openName ? [{ label: openName }] : []),
   ]
-  const listLabel = listCrumbs.length > 1 ? listCrumbs[listCrumbs.length - 1].label : (VIEW_LABEL[route.space][route.view] ?? meta.label)
+  // The level's back arrow names the same list the path does.
+  const listLabel = listCrumbs[listCrumbs.length - 1].label
 
   // ── The open object as a panel level (rule 3).
   let level: IntegrationLevel | null = null
