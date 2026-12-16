@@ -1,7 +1,7 @@
 "use client"
 import { AlertCircle, Archive, Clock, Copy, FlaskConical, Folder, FolderOpen, Inbox, Library, Settings2, Star, User } from "lucide-react"
 import { PanelSpaces } from "@/components/layout/panel-spaces"
-import { PanelLevelHeader, PanelShortList } from "@/components/layout/panel-level"
+import { PanelLevelHeader, PanelLevelHeaderWithToggle, PanelShortList } from "@/components/layout/panel-level"
 import {
   SidebarActiveChip, SidebarActiveChips, SidebarFilterButton, SidebarRow, SidebarSearch, SidebarSection, SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
@@ -202,7 +202,7 @@ export function ArtifactLevelPanel({ item, parent, siblings, onBack, onOpen }: {
 }) {
   const at = siblings.findIndex(entry => entry.slug === item.slug)
   return <div className="flex h-full min-h-0 flex-col" data-slot="artifact-level">
-    <PanelLevelHeader parent={parent} onBack={onBack} leading={<KindTile kind={kindOf(item).kind} size="sm" neutral />} title={item.name} />
+    <PanelLevelHeaderWithToggle parent={parent} onBack={onBack} leading={<KindTile kind={kindOf(item).kind} size="sm" neutral />} title={item.name} />
     <div className="min-h-0 flex-1 overflow-y-auto pb-2">
       <PanelShortList label={parent} count={siblings.length}>
         <nav aria-label={parent}>

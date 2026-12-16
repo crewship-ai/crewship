@@ -16,7 +16,7 @@ import {
   SidebarViewButton,
 } from "@/components/layout/sidebar-kit"
 import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/components/layout/sidebar-facets"
-import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelLevelHeader, PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
 import { CONCEPT_ICON } from "@/lib/concept-icons"
 import type { StatusTone } from "@/lib/format-status"
 import {
@@ -178,7 +178,7 @@ export function RoutinesExplorer({
 function RoutineTabsPanel({ name, tabs, tab, onTab, onBack }: NonNullable<RoutinesExplorerProps["routinePage"]>) {
   return (
     <div className="flex h-full flex-col">
-      <PanelLevelHeader parent="Routines" onBack={onBack} icon={Workflow} title={name} />
+      <PanelLevelHeaderWithToggle parent="Routines" onBack={onBack} icon={Workflow} title={name} />
       <div className="min-h-0 flex-1 overflow-y-auto py-1">
         <div role="group" aria-label="Routine" className="flex flex-col">
           {tabs.map((t) => (
@@ -212,7 +212,7 @@ function RoutineRunsPanel({ routineName, runs, current, onOpen, onBack }: NonNul
   }
   return (
     <div className="flex h-full flex-col">
-      <PanelLevelHeader parent={routineName} onBack={onBack} icon={List} title="Runs" count={runs.length} />
+      <PanelLevelHeaderWithToggle parent={routineName} onBack={onBack} icon={List} title="Runs" count={runs.length} />
       <div className="min-h-0 flex-1 overflow-y-auto pb-1">
         {(["Today", "This week", "Earlier"] as const).map((g) => {
           const list = runs.filter((r) => day(r) === g)

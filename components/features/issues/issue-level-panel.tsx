@@ -13,7 +13,7 @@
 import { ChevronDown, ChevronUp, CircleDot, FolderKanban } from "lucide-react"
 
 import { cn } from "@/lib/utils"
-import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
 import { SidebarSection } from "@/components/layout/sidebar-kit"
 import { StatusIcon } from "@/components/features/issues/status-icon"
 import type { IssueRelation, Mission, Project } from "@/lib/types/mission"
@@ -114,7 +114,7 @@ export function IssueLevelPanel({
   const siblingsShown = siblings.slice(0, 6)
   return (
     <div className="flex h-full flex-col" data-slot="issue-level">
-      <PanelLevelHeader
+      <PanelLevelHeaderWithToggle
         parent="Issues"
         onBack={() => navigate(listHref)}
         leading={status ? <StatusIcon status={status} className="size-4" /> : <CircleDot className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
