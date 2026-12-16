@@ -2,10 +2,11 @@ import { test, expect, type Page } from "@playwright/test"
 
 // Harbor 4 acceptance for Issues on a real server (round 79, issvar.js): a
 // row opens the issue's page directly (no side peek); on the page the panel
-// is the issue's own level — "‹ Issues" with the status, id and status, the
-// path, sub-issues with done/total, Blocked by / Blocks / Related, Also in
-// <project> and Move — and the top bar reads Issues › … › ID with every crumb
-// a link. The spec makes its own throwaway issues (a parent, a sub-issue and
+// is the issue's own level — "‹ Issues" with the status mark and the issue's
+// title (round 83: a place is named by its name, never its code), the path of
+// its ancestors, sub-issues with done/total, Blocked by / Blocks / Related,
+// Also in <project> and Move — and the top bar reads Issues › … › title with
+// every crumb a link. The ID is said once, above the title in the content. The spec makes its own throwaway issues (a parent, a sub-issue and
 // a blocker) and deletes them at the end.
 // Run against a dev server:
 //   PLAYWRIGHT_BASE_URL=https://crewship-devN.example E2E_EMAIL=… E2E_PASSWORD=… \
@@ -95,14 +96,16 @@ test.describe("Harbor 4 Issues", () => {
       await expect(page).toHaveURL(new RegExp(`/issues/${parent.identifier}\\?`))
       await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
 
-      // Top bar: Issues › ID. The area crumb is a link to the list.
-      await expect(crumbs(page).last()).toHaveText(parent.identifier)
+      // Top bar: Issues › title. The area crumb is a link to the list.
+      await expect(crumbs(page).last()).toHaveText(`E2E H4 parent ${stamp}`)
 
-      // Panel: the issue's level.
+      // Panel: the issue's level, named by its title (the panel heading is an h2).
       const p = panel(page)
-      await expect(p.getByRole("heading", { name: parent.identifier })).toBeVisible()
+      await expect(p.getByRole("heading", { level: 2, name: `E2E H4 parent ${stamp}` })).toBeVisible()
+      await expect(p.getByRole("heading", { level: 2, name: parent.identifier })).toHaveCount(0)
       await expect(p.getByRole("button", { name: "Back to Issues" })).toBeVisible()
-      await expect(p.getByRole("group", { name: "Path" })).toContainText(`E2E H4 parent ${stamp}`)
+      // The path lists only ancestors: the issue itself is the header.
+      await expect(p.getByRole("group", { name: "Path" })).not.toContainText(`E2E H4 parent ${stamp}`)
       const subs = p.getByRole("group", { name: "Sub-issues" })
       await expect(subs).toContainText(`E2E H4 sub ${stamp}`)
       await expect(p.getByText("0/1")).toBeVisible()
@@ -113,8 +116,8 @@ test.describe("Harbor 4 Issues", () => {
       // A sub-issue opens its own page; its path goes through the parent.
       await subs.getByText(`E2E H4 sub ${stamp}`).click()
       await expect(page).toHaveURL(new RegExp(`/issues/${child.identifier}`))
-      await expect(crumbs(page).last()).toHaveText(child.identifier)
-      const parentCrumb = crumbs(page).filter({ hasText: parent.identifier })
+      await expect(crumbs(page).last()).toHaveText(`E2E H4 sub ${stamp}`)
+      const parentCrumb = crumbs(page).filter({ hasText: `E2E H4 parent ${stamp}` })
       await expect(parentCrumb).toHaveCount(1)
       await expect(panel(page).getByRole("group", { name: "Path" })).toContainText(`E2E H4 parent ${stamp}`)
 

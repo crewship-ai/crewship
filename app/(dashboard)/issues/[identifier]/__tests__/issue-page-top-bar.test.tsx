@@ -93,15 +93,18 @@ async function ready() {
 describe("/issues/<id> — the issue's level in the panel (Harbor 4)", () => {
   const panel = () => document.querySelector("[data-slot=secondary-panel][data-panel-id=issues]") as HTMLElement
 
-  it("names the issue by status and id under ‹ Issues, with the path, and no Issues views", async () => {
+  it("names the issue by its status mark and title under ‹ Issues, with its ancestors as the path, and no Issues views", async () => {
     await ready()
     const p = panel()
     expect(p).not.toBeNull()
     expect(within(p).getByRole("button", { name: "Back to Issues" })).toBeInTheDocument()
-    expect(within(p).getByRole("heading", { name: "OPS-4" })).toBeInTheDocument()
-    expect(within(p).getByText("Backlog")).toBeInTheDocument()
-    expect(within(p).getByRole("group", { name: "Path" })).toHaveTextContent(/All issues.*Fetch current weather/)
+    await waitFor(() => expect(within(p).getByRole("heading", { level: 2, name: "Fetch current weather data from wttr.in" })).toBeInTheDocument())
+    // Round 83: the code is said once, above the title in the content, not in the panel.
+    expect(within(p).queryByText("OPS-4")).toBeNull()
+    expect(within(p).getByRole("group", { name: "Path" })).toHaveTextContent(/^All issues$/)
     expect(within(p).queryByText("Views")).toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "Fetch current weather data from wttr.in" })).toBeInTheDocument()
+    expect(screen.getAllByText("OPS-4").length).toBeGreaterThan(0)
   })
 
   it("‹ Issues goes back to the list the reader came from", async () => {

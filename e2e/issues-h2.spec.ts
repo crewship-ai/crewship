@@ -134,15 +134,17 @@ test.describe("S01 desktop", () => {
     await expect(page.getByRole("dialog")).toBeVisible()
   })
 
-  // Harbor 4: the path is Issues › … › ID; where the reader came from from
-  // outside Issues is the ← before it, named for that place.
+  // Harbor 4: the path is Issues › … › title (round 83: never the ID); where
+  // the reader came from from outside Issues is the ← before it, named for that place.
   test("S08 /issues/<id>?from=/inbox&fromLabel=Inbox: Back to Inbox before the path returns there", async ({ page }) => {
     await seed(page, PINNED)
     await listView(page)
     await page.goto("/issues")
     const id = await firstRow(page).getAttribute("data-issue")
     await page.goto(`/issues/${id}?from=/inbox&fromLabel=Inbox`)
-    await expect(page.locator("[data-slot=sub-bar-crumb]").last()).toHaveText(id!)
+    const levelTitle = panel(page).locator("[data-slot=panel-level] h2")
+    await expect(levelTitle).not.toHaveText(id!)
+    await expect(page.locator("[data-slot=sub-bar-crumb]").last()).toHaveText((await levelTitle.textContent())!)
     await page.getByRole("button", { name: "Back to Inbox" }).click()
     await expect(page).toHaveURL(/\/inbox/)
   })
@@ -312,7 +314,10 @@ test.describe("#3484 finish desktop", () => {
   test("ISS-02 /issues/<id> shows the issue's level; ‹ Issues goes back to the list", async ({ page }) => {
     const id = await firstIssueId(page)
     await page.goto(`/issues/${id}`)
-    await expect(panel(page).getByRole("heading", { name: id })).toBeVisible()
+    // Round 83: the level is named by the issue's title; the ID stays out of the panel.
+    const levelTitle = panel(page).getByRole("heading", { level: 2 })
+    await expect(levelTitle).toBeVisible()
+    await expect(levelTitle).not.toHaveText(id)
     await expect(panel(page).getByRole("group", { name: "Path" })).toBeVisible()
     await panel(page).getByRole("button", { name: "Back to Issues" }).click()
     await expect(page).toHaveURL(/\/issues(\?|$)/)

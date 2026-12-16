@@ -120,12 +120,14 @@ function IssuePage() {
   )
   const byKey = (k: string | null) => (k ? lists.issues.find((i) => (i.identifier ?? i.id) === k) ?? null : null)
 
-  // Issues › project › ID (Harbor 4, rule 2). The area crumb is the top
-  // bar's own; each crumb here goes to its level.
+  // Issues › project › parent › title (Harbor 4, rule 2; round 83: a place is
+  // named by its name, never its code). The area crumb is the top bar's own;
+  // each crumb here goes to its level. The ID is said once, above the title.
+  const name = shown?.title || identifier || "…"
   const path: BreadcrumbItem[] = [
     ...(project ? [{ label: project.name, onClick: () => go(`/issues?project=${encodeURIComponent(project.id)}`) }] : []),
-    ...(parent ? [{ label: parent.identifier ?? parent.title, onClick: () => go(issueHref(parent.identifier ?? parent.id)) }] : []),
-    { label: identifier ?? "…" },
+    ...(parent ? [{ label: parent.title || parent.identifier || "…", onClick: () => go(issueHref(parent.identifier ?? parent.id)) }] : []),
+    { label: name },
   ]
   // Arrived from outside Issues (an agent, a routine): the way back there.
   const outside = origin && !origin.href.startsWith("/issues") ? origin : null
@@ -139,14 +141,13 @@ function IssuePage() {
 
   return (
     <div className="flex h-full flex-col bg-background">
-      {/* The page's chrome is the top bar: where Back goes, the issue's ID as
+      {/* The page's chrome is the top bar: where Back goes, the issue's title as
           the last crumb, ↑/↓, the link to share, ⋯ and ✕. The issue's own
           identity — title, crew, status — is the first card below. */}
       <SubBar
         icon={CircleDot}
         title="Issues"
-        section={<span className="font-mono">{identifier ?? "…"}</span>}
-        sectionText={identifier ?? undefined}
+        section={name}
         path={path}
         ariaLabel="Issue"
         leading={
@@ -208,7 +209,7 @@ function IssuePage() {
                 reloadKey={reloadKey}
                 onLoaded={setLoaded}
                 onLinks={setLinks}
-                identityInPath={{ id: true, project: !isMobile }}
+                identityInPath={{ project: !isMobile }}
               />
             )}
           </div>

@@ -3,7 +3,8 @@
 // The issue's own level in the Issues panel (Harbor 4 round 79, issvar.js):
 // an issue opened on its page turns the secondary panel into that issue's
 // place in the tree. "‹ Issues" goes up; the header names the issue by its
-// status mark, id and status; below it the path (project › parent › issue),
+// status mark and title (round 83: never its code); below it the path, which
+// lists only the ancestors (project › parent), since the issue is the header,
 // its sub-issues, what blocks it, what it blocks, what it relates to, the
 // other issues of its project and the previous / next issue of the list the
 // reader came from. Every row goes to its own page. Icons are neutral; the
@@ -14,7 +15,7 @@ import { ChevronDown, ChevronUp, CircleDot, FolderKanban } from "lucide-react"
 import { cn } from "@/lib/utils"
 import { PanelLevelHeader } from "@/components/layout/panel-level"
 import { SidebarSection } from "@/components/layout/sidebar-kit"
-import { StatusIcon, statusLabel } from "@/components/features/issues/status-icon"
+import { StatusIcon } from "@/components/features/issues/status-icon"
 import type { IssueRelation, Mission, Project } from "@/lib/types/mission"
 
 const DONE = new Set(["DONE", "COMPLETED"])
@@ -117,8 +118,7 @@ export function IssueLevelPanel({
         parent="Issues"
         onBack={() => navigate(listHref)}
         leading={status ? <StatusIcon status={status} className="size-4" /> : <CircleDot className="size-4 shrink-0 text-muted-foreground" aria-hidden />}
-        title={<span className="font-mono">{identifier}</span>}
-        count={status ? statusLabel[status] ?? status : undefined}
+        title={issue?.title ?? identifier}
       />
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
         <SidebarSection label="Path">
@@ -141,13 +141,6 @@ export function IssueLevelPanel({
                 onClick={go(key(parent))}
               />
             )}
-            <Row
-              indent
-              current
-              lead={status ? <StatusIcon status={status} className="size-3.5" /> : null}
-              title={issue?.title ?? identifier}
-              meta={shortId(identifier)}
-            />
           </div>
         </SidebarSection>
 
