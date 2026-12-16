@@ -15,9 +15,9 @@ test("PR browser contract subset", async ({ page }) => {
     await page.goto("/crews")
     await expect(page).toHaveURL(/\/crews/)
     // A cold embedded export hydrates after the workspace request. The CI trace
-    // showed the page just after the former five-second deadline. Harbor 2 has
-    // no "Crews & agents" roster: on a desktop /crews opens the last crew.
-    await expect(page.getByTestId("crew-header")).toBeVisible({ timeout: 20_000 })
+    // showed the page just after the former five-second deadline. Harbor 4:
+    // /crews opens its first list, All crews (no crew opened for you).
+    await expect(page.getByTestId("crews-root-list")).toBeVisible({ timeout: 20_000 })
   })
 
   await test.step("agent create dialog is reachable", async () => {

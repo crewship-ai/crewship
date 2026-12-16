@@ -79,9 +79,10 @@ export function CrewHeader({
         <CrewTile icon={crew.icon} color={crew.color} size={48} />
       </button>
       <div className="min-w-0 flex-1">
-        {/* The path in the top bar names the crew (rule 1): the h1 is for readers only. */}
-        <h1 className="sr-only">{crew.name}</h1>
-        {crew.description && <p className="max-w-prose text-body text-muted-foreground">{crew.description}</p>}
+        {/* The path in the top bar names the crew on a tablet and desktop (rule 1);
+            a phone's top bar names only the area, so the name stays there. */}
+        <h1 className="type-title truncate md:sr-only">{crew.name}</h1>
+        {crew.description && <p className="max-w-prose text-body text-muted-foreground max-md:mt-1">{crew.description}</p>}
         <div className={crew.description ? "mt-2.5 flex flex-wrap items-center gap-1.5" : "flex flex-wrap items-center gap-1.5"}>
           <StatusPill className="font-sans" tone={pill.tone} label={pill.label} live={status.state === "working"} size="md" />
           {lead && (

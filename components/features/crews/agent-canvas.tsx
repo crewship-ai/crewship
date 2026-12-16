@@ -356,8 +356,8 @@ export function AgentCanvas({
             />
           </button>
           <div className="min-w-0 flex-1">
-            {/* The path names the agent (rule 1): the h1 is for readers only. */}
-            <h1 className="sr-only">{agent.name}</h1>
+            {/* The path names the agent on a tablet and desktop (rule 1); a phone's top bar does not. */}
+            <h1 className="type-title md:sr-only">{agent.name}</h1>
             <p className="flex flex-wrap items-center gap-x-1.5 text-body text-muted-foreground">
               {agent.agent_role === "LEAD" && <LeadMark />}
               {/* The crew is in the path; the line says what the agent is and runs on. */}

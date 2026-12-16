@@ -37,6 +37,9 @@ async function shot(page: Page, name: string) {
 const panel = (page: Page) => page.locator("[data-slot=secondary-panel]")
 const crumbs = (page: Page) => page.locator("[data-slot=sub-bar-crumb]")
 const list = (page: Page) => page.getByTestId("crews-root-list")
+/** Headings a person sees in the content (an sr-only one is 1 px wide). */
+const seenH1 = (page: Page) =>
+  page.evaluate(() => Array.from(document.querySelectorAll("main h1")).filter((h) => h.getBoundingClientRect().width > 2).length)
 
 test.describe("Harbor 4 Crews", () => {
   test.use({ viewport: { width: 1440, height: 900 } })
@@ -50,7 +53,7 @@ test.describe("Harbor 4 Crews", () => {
     await expect(list(page)).toBeVisible()
     await expect(page).not.toHaveURL(/crew=/)
     await expect(crumbs(page).last()).toHaveText("All crews")
-    await expect(page.locator("main h1:visible")).toHaveCount(0)
+    await expect.poll(() => seenH1(page)).toBe(0)
     // The panel's root filters the list and does not repeat it (rule 1).
     await expect(panel(page).locator("[data-crews-level=root]")).toBeVisible()
     await expect(panel(page).locator("[data-crew-row]")).toHaveCount(0)
@@ -71,7 +74,7 @@ test.describe("Harbor 4 Crews", () => {
     const crewLevel = panel(page).locator("[data-crews-level=crew]")
     await expect(crewLevel.getByRole("heading", { name: crewName })).toBeVisible()
     await expect(crumbs(page).last()).toHaveText(crewName)
-    await expect(page.locator("main h1:visible")).toHaveCount(0)
+    await expect.poll(() => seenH1(page)).toBe(0)
     await expect(page.getByRole("tablist", { name: "Crew sections" })).toBeHidden()
     await shot(page, "cr-03-crew-level")
 
@@ -90,7 +93,7 @@ test.describe("Harbor 4 Crews", () => {
     const agentLevel = panel(page).locator("[data-crews-level=agent]")
     await expect(agentLevel.getByRole("heading", { name: agentName })).toBeVisible()
     await expect(crumbs(page)).toHaveText([crewName, agentName])
-    await expect(page.locator("main h1:visible")).toHaveCount(0)
+    await expect.poll(() => seenH1(page)).toBe(0)
     await shot(page, "cr-04-agent-level")
 
     // Files from the agent level opens the explorer in the dock.
@@ -141,6 +144,8 @@ test.describe("Harbor 4 Crews", () => {
     await firstRow.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: /^Open / }).click()
     await expect(page).toHaveURL(/crew=/)
     await expect(page.getByRole("tablist", { name: "Crew sections" })).toBeVisible()
+    // A phone's top bar names only the area: the crew's name stays on the page.
+    await expect.poll(() => seenH1(page)).toBe(1)
     expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
     await shot(page, "cr-22-phone-crew")
     expect(errors).toEqual([])

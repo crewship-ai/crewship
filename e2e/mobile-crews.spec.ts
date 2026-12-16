@@ -1,7 +1,7 @@
 import { test, expect, type Page } from "@playwright/test"
 
-// /crews on a phone (Harbor 2, #3398): the panel is the page while nothing is
-// open, a crew or an agent is a full page with its tabs in one scrolling
+// /crews on a phone (Harbor 4): the first list (All crews, quiet rows) is the
+// page while nothing is open, a crew or an agent is a full page with its tabs in one scrolling
 // strip, the only top-bar action is Chat, and nothing scrolls sideways.
 // Uses the session global-setup stores.
 
@@ -21,15 +21,16 @@ async function firstCrew(page: Page): Promise<string | null> {
 
 test("mobile /crews: the list is the page, no horizontal scroll", async ({ page }) => {
   await page.goto("/crews")
-  await expect(page.locator("[data-slot=secondary-panel][data-phone=inline]")).toBeVisible()
-  await expect(page.getByPlaceholder("Search crews and agents…")).toBeVisible()
+  await expect(page.getByTestId("crews-root-list")).toBeVisible()
   await noSideScroll(page)
 })
 
 test("mobile: tapping a crew opens its page with the six tabs in a scrolling strip", async ({ page }) => {
   const crew = await firstCrew(page)
   test.skip(!crew, "no seeded crews")
-  await page.locator(`[data-crew-row="${crew}"] [role=button]`).first().click()
+  // The row opens its detail under it; Open there opens the crew.
+  await page.locator(`[data-crew-row="${crew}"]`).first().click()
+  await page.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: /^Open / }).click()
   await expect(page).toHaveURL(new RegExp(`crew=${crew}`))
   await expect(page.getByTestId("crew-header")).toBeVisible()
   for (const tab of ["Overview", "Team", "Tools and access", "Environment", "Memory", "Settings"]) {
