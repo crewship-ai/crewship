@@ -17,6 +17,7 @@ import {
 } from "@/components/layout/sidebar-kit"
 import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/components/layout/sidebar-facets"
 import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { CONCEPT_ICON } from "@/lib/concept-icons"
 import type { StatusTone } from "@/lib/format-status"
 import {
   matchesRoutineFilters,
@@ -328,6 +329,8 @@ function RoutinesList({
 
   return (
     <div className="flex h-full flex-col">
+      {/* The section's root names itself, as every section does (round 83, variant A). */}
+      <PanelLevelHeader icon={CONCEPT_ICON.routines} title="Routines" />
       <SidebarToolbar>
         {/* data-routines-search keeps the `/` shortcut (routines-layout). */}
         <div data-routines-search className="min-w-0 flex-1">

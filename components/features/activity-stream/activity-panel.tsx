@@ -17,6 +17,8 @@ import {
   SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
 import { useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
+import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { CONCEPT_ICON } from "@/lib/concept-icons"
 import {
   ACTIVITY_VIEWS,
   CHANGE_KIND_LABEL,
@@ -110,6 +112,8 @@ export function ActivityPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {/* The section's root names itself, as every section does (round 83, variant A). */}
+      <PanelLevelHeader icon={CONCEPT_ICON.activity} title="Activity" />
       <SidebarToolbar>
         <SidebarSearch
           value={filters.q}

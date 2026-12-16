@@ -26,6 +26,8 @@ import {
   SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
 import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/components/layout/sidebar-facets"
+import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { CONCEPT_ICON } from "@/lib/concept-icons"
 import { PriorityIcon } from "@/components/features/issues/priority-icon"
 import { StatusIcon } from "@/components/features/issues/status-icon"
 import { PRIORITY_TEXT, QUICK_VIEWS, STATUS_TEXT, normalStatus, type QuickView } from "@/components/features/issues/issues-view-model"
@@ -163,6 +165,8 @@ export function IssuesPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* The section's root names itself, as every section does (round 83, variant A). */}
+      <PanelLevelHeader icon={CONCEPT_ICON.issues} title="Issues" />
       <SidebarToolbar>
         {/* data-issues-search keeps the `/` shortcut's target. */}
         <div data-issues-search className="min-w-0 flex-1">
