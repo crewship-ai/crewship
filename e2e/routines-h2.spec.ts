@@ -7,23 +7,20 @@ import { expectInlineFacets } from "./helpers/inline-facets"
 
 const TIMEOUT = 20_000
 
-test("R01 panel order Views→crews, keys 1-5 switch views and keep ?view=", async ({ page }) => {
+test("R01 panel order views card→crews, keys 1-4 switch views and keep ?view=", async ({ page }) => {
   await page.goto("/routines")
   const panel = page.locator('[data-slot="secondary-panel"][data-panel-id="routines"]')
   await expect(panel).toBeVisible({ timeout: TIMEOUT })
-  const views = panel.getByRole("group", { name: "Views" })
-  await expect(views.getByRole("button")).toHaveText([/^Overview/, /^Needs you/, /^Running now/, /^All runs/, /^Drafts/])
-  // Views come before any crew group.
-  const first = await panel.getByRole("group").first().getAttribute("aria-label")
-  expect(first).toBe("Views")
+  const views = panel.getByRole("tablist", { name: "Routines" })
+  await expect(views.getByRole("tab")).toHaveText([/^All routines/, /^Needs you/, /^Running now/, /^Drafts/])
+  // The views' card comes before any crew group.
+  await expect(panel.locator("[data-slot=panel-spaces], [role=group]").first()).toHaveAttribute("data-slot", "panel-spaces")
 
   await page.locator("body").press("2")
   await expect(page).toHaveURL(/view=needs/)
   await page.locator("body").press("3")
   await expect(page).toHaveURL(/view=live/)
   await page.locator("body").press("4")
-  await expect(page).toHaveURL(/view=runs/)
-  await page.locator("body").press("5")
   await expect(page).toHaveURL(/view=drafts/)
   await page.reload()
   await expect(page.getByRole("heading", { name: "Drafts", level: 2, exact: true })).toBeVisible({ timeout: TIMEOUT })
@@ -86,7 +83,7 @@ test.describe("R01 phone 390", () => {
     await page.getByRole("button", { name: "All routines" }).click()
     const sheet = page.getByRole("dialog", { name: "Routine list" })
     await expect(sheet).toBeVisible()
-    await expect(sheet.getByRole("group", { name: "Views" })).toBeVisible()
+    await expect(sheet.getByRole("tablist", { name: "Routines" })).toBeVisible()
   })
 })
 
@@ -327,7 +324,7 @@ test("RT-07 with a run open the panel lists its runs, and a row opens the peek",
   await expect(page.getByTestId("run-peek")).toBeVisible()
   await page.keyboard.press("Escape")
   await panel.getByRole("button", { name: "All routines" }).click()
-  await expect(panel.getByRole("group", { name: "Views" })).toBeVisible()
+  await expect(panel.getByRole("tablist", { name: "Routines" })).toBeVisible()
 })
 
 test("RT-07 All runs: a row opens the run peek, Open run the run page", async ({ page }) => {
@@ -402,8 +399,10 @@ test("COM-14 the save bar on a routine editor says Save as draft", async ({ page
 
 test("COM-15 the open view in the panel is marked current", async ({ page }) => {
   await page.goto("/routines?view=runs")
-  const views = routinesPanel(page).getByRole("group", { name: "Views" })
-  await expect(views.locator('[aria-current="page"]')).toHaveText(/^All runs/, { timeout: TIMEOUT })
+  const views = routinesPanel(page).getByRole("tablist", { name: "Routines" })
+  // All runs is a record below the card: no view in the card is chosen.
+  await expect(views.locator('[aria-selected="true"]')).toHaveCount(0, { timeout: TIMEOUT })
+  await expect(routinesPanel(page).locator('[aria-current="page"]')).toHaveText(/^All runs/)
 })
 
 test("RT-07 Activity: a routine run row opens the routine run peek with version and cost", async ({ page }) => {

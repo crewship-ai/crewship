@@ -11,6 +11,7 @@ import { InlineEmpty } from "@/components/ui/inline-empty"
 import { StatusPill } from "@/components/ui/status-pill"
 import { SidebarRow, SidebarSearch, SidebarSection, SidebarToolbar } from "@/components/layout/sidebar-kit"
 import { PanelLevelHeader, PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { cn } from "@/lib/utils"
 
 import { CrSegment, LeadMark, LeadStar } from "./cr-card"
@@ -185,7 +186,7 @@ export function CrewsPanel({
     [crews, agents, provisioningByCrew, gapsByCrew, state, search],
   )
 
-  // `/` jumps to the search; 1–5 pick a view (PNL-02) on the root level.
+  // `/` jumps to the search on the root level; 1–5 pick a view there (PanelSpaces' keys).
   useEffect(() => {
     if (level !== "root") return
     const onKey = (e: KeyboardEvent) => {
@@ -193,16 +194,11 @@ export function CrewsPanel({
       if (e.key === "/") {
         const el = document.querySelector<HTMLInputElement>("[data-crews-search] input")
         if (el) { e.preventDefault(); el.focus(); el.select() }
-        return
-      }
-      const i = Number(e.key)
-      if (Number.isInteger(i) && i >= 1 && i <= CREW_VIEWS.length && !document.querySelector("[role=dialog]")) {
-        setState({ ...state, view: CREW_VIEWS[i - 1].id })
       }
     }
     document.addEventListener("keydown", onKey)
     return () => document.removeEventListener("keydown", onKey)
-  }, [state, setState, level])
+  }, [level])
 
   const crewSlugById = useMemo(() => new Map(crews.map((c) => [c.id, c.slug])), [crews])
 
@@ -377,26 +373,20 @@ export function CrewsPanel({
                 options={[{ id: "status", label: "Status" }, { id: "name", label: "A–Z" }]}
               />
             </div>
-            <SidebarSection label="Views">
-              {CREW_VIEWS.map((v, i) => {
-                const Icon = v.id === "all" && state.list === "agents" ? Bot : VIEW_ICON[v.id]
-                return (
-                  <SidebarRow
-                    key={v.id}
-                    as="div"
-                    selected={state.view === v.id}
-                    data-testid={`crews-view-${v.id}`}
-                    aria-keyshortcuts={String(i + 1)}
-                    className="min-h-[30px]"
-                    onSelect={() => setState({ ...state, view: v.id })}
-                  >
-                    <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                    <span className="min-w-0 flex-1 truncate">{viewLabel(v.id, state.list)}</span>
-                    <span className="text-micro tabular-nums text-muted-foreground-soft">{counts[v.id]}</span>
-                  </SidebarRow>
-                )
-              })}
-            </SidebarSection>
+            {/* The section's top choice sits in one card (Harbor 4, as Artifacts). */}
+            <PanelSpaces<CrewView>
+              label="Crews"
+              value={state.view}
+              onChange={(view) => setState({ ...state, view })}
+              className="mt-1"
+              items={CREW_VIEWS.map((v) => ({
+                key: v.id,
+                label: viewLabel(v.id, state.list),
+                icon: v.id === "all" && state.list === "agents" ? Bot : VIEW_ICON[v.id],
+                count: counts[v.id],
+                testId: `crews-view-${v.id}`,
+              }))}
+            />
 
             {hasMore && onLoadMore && (
               <button

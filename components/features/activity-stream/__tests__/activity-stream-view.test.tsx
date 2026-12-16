@@ -170,9 +170,9 @@ describe("ActivityStreamView", () => {
 
     // The views count over the same window.
     // Everything folds repeated runs the way the list does.
-    expect(screen.getByRole("button", { name: /Everything\s*4/ })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /Running\s*1/ })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: /Could not finish\s*1/ })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /Everything\s*4/ })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /Running\s*1/ })).toBeInTheDocument()
+    expect(screen.getByRole("tab", { name: /Could not finish\s*1/ })).toBeInTheDocument()
   })
 
   it("the list keeps one h1: the view title, not the top-bar path", async () => {

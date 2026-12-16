@@ -168,9 +168,10 @@ describe("<RoutinesExplorer> facets inside the panel (RT-01, kit COM-01)", () =>
 describe("<RoutinesExplorer> Harbor 4 views and places", () => {
   it("lists All routines / Needs you / Running now / Drafts with counts, then Records › All runs, with neutral icons and no routine rows", () => {
     const props = renderPanel({ counts: { needs: 4, live: 1, drafts: 2, runs: 37 } })
-    const views = within(screen.getByRole("group", { name: "Views" }))
-    expect(views.getAllByRole("button").map((b) => b.textContent)).toEqual(["All routines5", "Needs you4", "Running now1", "Drafts2"])
-    expect(views.getByRole("button", { name: /All routines/ })).toHaveAttribute("aria-current", "page")
+    // The section's card (Harbor 4, as Artifacts).
+    const views = within(screen.getByRole("tablist", { name: "Routines" }))
+    expect(views.getAllByRole("tab").map((b) => b.textContent)).toEqual(["All routines5", "Needs you4", "Running now1", "Drafts2"])
+    expect(views.getByRole("tab", { name: /All routines/ })).toHaveAttribute("aria-selected", "true")
     fireEvent.click(screen.getByRole("button", { name: /All runs/ }))
     expect(props.onViewChange).toHaveBeenCalledWith("runs")
     // The panel never repeats the list on the right (rule 3): no routine rows.
@@ -188,7 +189,7 @@ describe("<RoutinesExplorer> Harbor 4 views and places", () => {
     cleanup()
     renderPanel({ place: { kind: "crew", id: "crew_res" } })
     expect(within(screen.getByRole("group", { name: "Crews" })).getByRole("button", { name: /Research/ })).toHaveAttribute("aria-current", "page")
-    expect(within(screen.getByRole("group", { name: "Views" })).getByRole("button", { name: /All routines/ })).not.toHaveAttribute("aria-current")
+    expect(within(screen.getByRole("tablist", { name: "Routines" })).getByRole("tab", { name: /All routines/ })).toHaveAttribute("aria-selected", "false")
   })
 
   it("an open routine turns the panel into ‹ Routines + its tabs", () => {

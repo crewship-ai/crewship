@@ -105,8 +105,9 @@ describe("CrewsPanel · root level (Harbor 4)", () => {
 
   it("neutral icons: the view icons are text colour", () => {
     renderPanel(null)
-    const icon = screen.getByTestId("crews-view-needs").querySelector("svg") as SVGElement
-    expect(icon.getAttribute("class")).toMatch(/text-muted-foreground/)
+    // The card's tile (as Artifacts) carries the neutral colour; the svg inherits it.
+    const tile = screen.getByTestId("crews-view-needs").querySelector("[data-slot=row-tile]") as HTMLElement
+    expect(tile.getAttribute("class")).toMatch(/text-muted-foreground/)
   })
 })
 

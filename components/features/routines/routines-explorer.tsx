@@ -17,6 +17,7 @@ import {
 } from "@/components/layout/sidebar-kit"
 import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/components/layout/sidebar-facets"
 import { PanelLevelHeader, PanelLevelHeaderWithToggle } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { CONCEPT_ICON } from "@/lib/concept-icons"
 import type { StatusTone } from "@/lib/format-status"
 import {
@@ -423,20 +424,16 @@ function RoutinesList({
       </SidebarFacetBlock>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-1">
-        <div role="group" aria-label="Views" className="pt-1.5">
-          {views.map((v) => {
-            const Icon = v.icon
+        {/* The section's top choice sits in one card (Harbor 4, as Artifacts). */}
+        <PanelSpaces<RoutinesView>
+          label="Routines"
+          value={!place && view !== "runs" ? view : null}
+          onChange={onViewChange}
+          items={views.map((v) => {
             const n = viewCount(v.id)
-            const on = view === v.id && !place
-            return (
-              <SidebarRow key={v.id} as="div" selected={on} aria-current={on ? "page" : undefined} onSelect={() => onViewChange(v.id)}>
-                <Icon className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                <span className="min-w-0 flex-1 truncate">{v.label}</span>
-                {n != null && n > 0 && <span className="text-micro tabular-nums text-muted-foreground-soft">{n}</span>}
-              </SidebarRow>
-            )
+            return { key: v.id, label: v.label, icon: v.icon, count: n != null && n > 0 ? n : null }
           })}
-        </div>
+        />
 
         <SidebarSection label="Records">
           <SidebarRow as="div" selected={view === "runs"} aria-current={view === "runs" ? "page" : undefined} onSelect={() => onViewChange("runs")}>

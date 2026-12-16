@@ -61,7 +61,7 @@ async function workspaceScope(page: Page) {
   // COM-05: at tablet width the panel starts closed; open it, pick the scope,
   // and let it float away again (Escape inside it closes it).
   const opener = page.getByTestId("secondary-panel-button")
-  const scope = page.getByRole("button", { name: /^Workspace/ }).first()
+  const scope = page.getByRole("tab", { name: /^Workspace/ }).first()
   await expect(opener.or(scope).first()).toBeVisible()
   const floating = await opener.isVisible()
   if (floating) await opener.click()
@@ -92,7 +92,7 @@ test.describe("desktop", () => {
     // The path names the calendar; no h1 over it repeats that (Harbor 4, rule 1).
     await expect(page.locator("main h1")).toHaveCount(0)
     await workspaceScope(page)
-    await page.getByRole("button", { name: /^Mine/ }).first().click()
+    await page.getByRole("tab", { name: /^Mine/ }).first().click()
     await expect(crumbs(page).last()).toHaveText("Mine")
     expect(new URL(page.url()).searchParams.get("view")).toBe("month")
     expect(new URL(page.url()).searchParams.get("date")).toBe("2027-03-10")
@@ -257,7 +257,7 @@ test.describe("phone", () => {
     await fixtures(page)
     await page.goto("/calendar?view=agenda")
     await page.getByTestId("secondary-panel-button").click()
-    await page.locator("[data-slot=secondary-panel-sheet]").getByRole("button", { name: /^Workspace/ }).click()
+    await page.locator("[data-slot=secondary-panel-sheet]").getByRole("tab", { name: /^Workspace/ }).click()
     // Agenda rows are quiet rows: the row's button is the touch target.
     const rows = page.locator("[aria-label=Agenda] [data-slot=quiet-row] > button")
     await expect(rows.first()).toBeVisible()

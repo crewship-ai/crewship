@@ -53,7 +53,7 @@ test.describe("Harbor 4 Routines", () => {
     await expect(crumbs(page).last()).toHaveText("All routines")
 
     // The panel filters the list and does not repeat it.
-    const views = panel(page).getByRole("group", { name: "Views" })
+    const views = panel(page).getByRole("tablist", { name: "Routines" })
     for (const name of ["All routines", "Needs you", "Running now", "Drafts"]) await expect(views.getByText(name)).toBeVisible()
     await expect(panel(page).getByText("All runs")).toBeVisible()
 
@@ -102,7 +102,7 @@ test.describe("Harbor 4 Routines", () => {
     // Records › All runs and Drafts: quiet rows, the crumb names the view.
     await panel(page).getByText("All runs").click()
     await expect(crumbs(page).last()).toHaveText("All runs")
-    await panel(page).getByRole("group", { name: "Views" }).getByText("Drafts").click()
+    await panel(page).getByRole("tablist", { name: "Routines" }).getByText("Drafts").click()
     await expect(crumbs(page).last()).toHaveText("Drafts")
     // The area crumb leads back to the first list.
     await page.locator("[data-slot=area-crumb-link]").click()

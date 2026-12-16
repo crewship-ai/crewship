@@ -45,8 +45,9 @@ test.describe("Harbor 4 Activity", () => {
     await expect(crumbs(page).last()).toHaveText("Everything")
     await expect(page.locator("[data-slot=area-crumb-link]")).toHaveAttribute("href", "/activity")
 
-    // The panel: views, What, Ledgers; icons neutral.
-    for (const name of ["Views", "What", "Ledgers"]) await expect(panel(page).getByRole("list", { name })).toBeVisible()
+    // The panel: the views' card, What, Ledgers; icons neutral.
+    await expect(panel(page).getByRole("tablist", { name: "Activity" })).toBeVisible()
+    for (const name of ["What", "Ledgers"]) await expect(panel(page).getByRole("list", { name })).toBeVisible()
 
     // The time strip and Activity's time picker.
     await expect(page.getByTestId("activity-histogram")).toBeVisible()
@@ -67,7 +68,7 @@ test.describe("Harbor 4 Activity", () => {
     await expect(detail).toHaveCount(0)
 
     // A view in the panel narrows the list and names the last crumb.
-    await panel(page).getByRole("list", { name: "Views" }).getByText("Could not finish").click()
+    await panel(page).getByRole("tablist", { name: "Activity" }).getByText("Could not finish").click()
     await expect(crumbs(page).last()).toHaveText("Could not finish")
     // The area crumb goes back to the first list.
     await page.locator("[data-slot=area-crumb-link]").click()

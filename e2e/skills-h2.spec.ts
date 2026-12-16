@@ -71,7 +71,7 @@ test.describe("Skills desktop", () => {
     await expect(panel(page).getByText("Domain", { exact: true })).toHaveCount(0)
     await panel(page).getByRole("button", { name: /^Filter/ }).click()
     const text = (await panel(page).innerText()).replace(/\s+/g, " ")
-    expect(text.indexOf("Views")).toBeLessThan(text.indexOf("Source"))
+    expect(text.indexOf("Archived")).toBeLessThan(text.indexOf("Source"))
     for (const facet of ["Source", "Domain", "Trust", "Status", "Used by crew"]) expect(text).toContain(facet)
     expect(text).not.toContain("Crews & agents")
   })
@@ -120,14 +120,14 @@ test.describe("Skills desktop", () => {
   test("L02 Views advertise their 1–6 keys and the keys switch views", async ({ page }) => {
     await seed(page)
     await page.goto("/skills")
-    const views = panel(page).getByRole("navigation", { name: "Skill views" })
+    const views = panel(page).getByRole("tablist", { name: "Skills" })
     const labels = ["Library", "On agents", "Not on any agent", "Needs attention"]
     for (const [i, label] of labels.entries()) {
       // The hint is on the row itself (role button, the element that takes
       // focus and the key), not on its label text: 03e287b45.
-      const hint = views.getByRole("button", { name: new RegExp(`^${label}(\\s|$)`) })
+      const hint = views.getByRole("tab", { name: new RegExp(`^${label}(\\s|$)`) })
       await expect(hint).toHaveAttribute("aria-keyshortcuts", String(i + 1))
-      await expect(hint).toHaveAttribute("title", `${label} · press ${i + 1}`)
+      await expect(hint).toHaveAttribute("title", `${label} · ${i + 1}`)
     }
     await page.locator("[data-slot=skills-content]").click({ position: { x: 5, y: 5 } })
     await page.keyboard.press("2")

@@ -99,7 +99,7 @@ test.describe("desktop", () => {
   test("K02 ?status=needs&group=name survives reload and old ?group=crew&details=off still loads", async ({ page }) => {
     await page.goto("/crews?status=needs&group=name")
     await page.reload()
-    await expect(page.getByTestId("crews-view-needs")).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByTestId("crews-view-needs")).toHaveAttribute("aria-selected", "true")
     await expect(page.getByRole("radio", { name: "A–Z" })).toHaveAttribute("aria-checked", "true")
     await page.goto("/crews?group=crew&details=off")
     await expect(page.getByRole("radio", { name: "Status" })).toHaveAttribute("aria-checked", "true")

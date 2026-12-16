@@ -68,7 +68,8 @@ test.describe("S01 desktop", () => {
     await seed(page, PINNED)
     await page.goto("/issues")
     const text = (await panel(page).innerText()).replace(/\s+/g, " ")
-    expect(text.indexOf("Views")).toBeLessThan(text.indexOf("Projects"))
+    // The views sit in the section's card, first (Harbor 4, as Artifacts).
+    expect(text.indexOf("All issues")).toBeLessThan(text.indexOf("Projects"))
     expect(text.indexOf("Projects")).toBeLessThan(text.indexOf("Saved views"))
     await page.locator("body").press("1")
     await expect(page.locator("header h1")).toContainText("My work")

@@ -169,12 +169,12 @@ test.describe("Panel views", () => {
     await page.goto(`/crews?crew=${CREW}`)
     await page.getByTestId("crews-view-needs").click()
     await expect(page).toHaveURL(/[?&]status=needs/)
-    await expect(page.getByTestId("crews-view-needs")).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByTestId("crews-view-needs")).toHaveAttribute("aria-selected", "true")
   })
 
   test("an old Status: Running / Role: Lead link still loads, on All crews", async ({ page }) => {
     await page.goto(`/crews?crew=${CREW}&status=RUNNING&role=LEAD`)
     await expect(page.getByTestId("crew-header")).toBeVisible({ timeout: TIMEOUT })
-    await expect(page.getByTestId("crews-view-all")).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByTestId("crews-view-all")).toHaveAttribute("aria-selected", "true")
   })
 })

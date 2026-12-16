@@ -2,6 +2,7 @@
 
 import { Bot, Building2, CalendarClock, CalendarDays, History, Repeat, User, Users, Workflow } from "lucide-react"
 import { PanelLevelHeader, PanelShortList } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import {
   SidebarActiveChip,
   SidebarActiveChips,
@@ -38,7 +39,7 @@ const KIND_ICON: Record<CalendarKind, typeof User> = { planned: Repeat, pending:
 /**
  * The Calendar's secondary panel (CAL-PANEL, Harbor 4): the panel filters the
  * calendar on the right and never repeats it. Need you soon (a short list:
- * a pick opens the date in place), Views (Mine / Workspace), saved views,
+ * a pick opens the date in place) under the Mine / Workspace card, saved views,
  * Kinds, Routines, Crews and Agents; search over the loaded range and the
  * Status / Agent facets behind Filter. Icons are neutral (rule 5). Every count ignores
  * its own facet, so picking one never zeroes the others; active filters show
@@ -77,21 +78,8 @@ export function CalendarPanel({
   const toggleAgentFacet = (id: AgentFacet) =>
     onChange({ agentFacets: filters.agentFacets.includes(id) ? filters.agentFacets.filter((s) => s !== id) : [...filters.agentFacets, id] })
   const activeFacets = filters.statuses.length + filters.agentFacets.length
-  const scopeRow = (scope: CalendarScope, Icon: typeof User) => (
-    <SidebarRow
-      key={scope}
-      selected={filters.scope === scope && !filters.crewId && !filters.agentId && !filters.routine}
-      onSelect={() => {
-        onChange({ scope, crewId: null, agentId: null, routine: null })
-        onPicked?.()
-      }}
-      as="div"
-    >
-      <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-      <span className="min-w-0 flex-1 truncate">{CALENDAR_SCOPE_LABELS[scope]}</span>
-      <span className="text-micro tabular-nums text-muted-foreground-soft">{scope === "mine" ? counts.mine : counts.workspace}</span>
-    </SidebarRow>
-  )
+  // Mine / Workspace is the scope only while no crew, agent or routine is picked.
+  const scope: CalendarScope | null = !filters.crewId && !filters.agentId && !filters.routine ? filters.scope : null
   /** Crew, agent and routine are places: picking one leaves the others. */
   const place = (patch: Partial<CalendarFilters>) => {
     onChange({ crewId: null, agentId: null, routine: null, ...patch })
@@ -136,6 +124,21 @@ export function CalendarPanel({
           onClear={() => onChange({ agentFacets: [] })}
         />
       </SidebarFacetBlock>
+      {/* The section's top choice sits in one card (Harbor 4, as Artifacts). The
+          page binds 1 / 2 to Mine / Workspace itself. */}
+      <PanelSpaces<CalendarScope>
+        label="Calendar"
+        keys="page"
+        value={scope}
+        onChange={(next) => {
+          onChange({ scope: next, crewId: null, agentId: null, routine: null })
+          onPicked?.()
+        }}
+        items={[
+          { key: "mine", label: CALENDAR_SCOPE_LABELS.mine, icon: User, count: counts.mine },
+          { key: "workspace", label: CALENDAR_SCOPE_LABELS.workspace, icon: Building2, count: counts.workspace },
+        ]}
+      />
       {soon.length > 0 && (
         <PanelShortList label="Need you soon" count={soon.length}>
           {soon.map((i) => (
@@ -155,10 +158,6 @@ export function CalendarPanel({
           ))}
         </PanelShortList>
       )}
-      <SidebarSection label="Views">
-        {scopeRow("mine", User)}
-        {scopeRow("workspace", Building2)}
-      </SidebarSection>
       {workspaceId && onApplyView && (
         <CalendarSavedViews
           workspaceId={workspaceId}

@@ -91,10 +91,12 @@ describe("IssuesPanel", () => {
     expect(parseFloat(fill("p3")?.style.width ?? "0")).toBeGreaterThan(0)
   })
 
-  it("orders the sections Views → Projects → Saved views", () => {
+  it("orders the sections: the views' card → Projects → Saved views", () => {
     setup()
     const text = document.body.textContent ?? ""
-    expect(text.indexOf("Views")).toBeLessThan(text.indexOf("Projects"))
+    expect(screen.getByRole("tablist", { name: "Issues" })).toBeInTheDocument()
+    expect(text.indexOf("All issues")).toBeGreaterThan(-1)
+    expect(text.indexOf("All issues")).toBeLessThan(text.indexOf("Projects"))
     expect(text.indexOf("Projects")).toBeLessThan(text.indexOf("Saved views"))
     expect(screen.getByText("My work")).toBeInTheDocument()
     expect(screen.getByText("All issues")).toBeInTheDocument()

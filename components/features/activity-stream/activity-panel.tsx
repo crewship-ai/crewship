@@ -18,6 +18,7 @@ import {
 } from "@/components/layout/sidebar-kit"
 import { useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
 import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { CONCEPT_ICON } from "@/lib/concept-icons"
 import {
   ACTIVITY_VIEWS,
@@ -198,27 +199,15 @@ export function ActivityPanel({
       </SidebarFacetBlock>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
-        <SidebarSection label="Views">
-          <ul aria-label="Views">
-            {ACTIVITY_VIEWS.map((v) => {
-              const Icon = VIEW_ICON[v.key]
-              return (
-                <SidebarRow
-                  key={v.key}
-                  selected={view === v.key}
-                  onSelect={() => {
-                    set({ status: v.status })
-                    closeSheet()
-                  }}
-                >
-                  <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate">{v.label}</span>
-                  <span className="text-micro tabular-nums text-muted-foreground">{viewCounts[v.key]}</span>
-                </SidebarRow>
-              )
-            })}
-          </ul>
-        </SidebarSection>
+        <PanelSpaces<ActivityView>
+          label="Activity"
+          value={view}
+          onChange={(key) => {
+            set({ status: ACTIVITY_VIEWS.find((v) => v.key === key)?.status ?? null })
+            closeSheet()
+          }}
+          items={ACTIVITY_VIEWS.map((v) => ({ key: v.key, label: v.label, icon: VIEW_ICON[v.key], count: viewCounts[v.key] }))}
+        />
         {/* Harbor 4 v76: What is a section of places, not only a facet. A row
             narrows the list to one kind; the same row again shows everything. */}
         <SidebarSection label="What">

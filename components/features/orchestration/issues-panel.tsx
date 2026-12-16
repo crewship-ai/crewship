@@ -27,6 +27,7 @@ import {
 } from "@/components/layout/sidebar-kit"
 import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/components/layout/sidebar-facets"
 import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { CONCEPT_ICON } from "@/lib/concept-icons"
 import { PriorityIcon } from "@/components/features/issues/priority-icon"
 import { StatusIcon } from "@/components/features/issues/status-icon"
@@ -253,7 +254,16 @@ export function IssuesPanel({
       </SidebarFacetBlock>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {!facets.open && <SidebarActiveChips className="pt-1">
+        {/* The section's top choice sits in one card (Harbor 4, as Artifacts). The
+            page binds 1–9 to the views, projects and saved views itself. */}
+        <PanelSpaces<QuickView>
+          label="Issues"
+          keys="page"
+          value={selection?.kind === "quick" ? selection.id : null}
+          onChange={(id) => onSelect({ kind: "quick", id })}
+          items={QUICK_VIEWS.map((v) => ({ key: v.id, label: v.label, icon: QUICK_ICON[v.id], count: quickCounts[v.id] }))}
+        />
+        {!facets.open && <SidebarActiveChips className="pt-2">
           {filters.statuses.map((s) => (
             <SidebarActiveChip key={s} onRemove={() => toggleStatus(s)}>Status: {STATUS_TEXT[s] ?? s}</SidebarActiveChip>
           ))}
@@ -264,19 +274,6 @@ export function IssuesPanel({
           {filters.label && <SidebarActiveChip onRemove={() => onFilters({ label: null })}>Label: {filters.label}</SidebarActiveChip>}
           {filters.crewId && <SidebarActiveChip onRemove={() => onFilters({ crewId: null })}>Crew: {nameOf.crew(filters.crewId)}</SidebarActiveChip>}
         </SidebarActiveChips>}
-
-        <SidebarSection label="Views" />
-        {QUICK_VIEWS.map((v) => {
-          const s: IssuesPanelSelection = { kind: "quick", id: v.id }
-          const Icon = QUICK_ICON[v.id]
-          return (
-            <SidebarRow key={v.id} selected={isOn(s)} onSelect={() => onSelect(s)} as="div">
-              <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 truncate">{v.label}</span>
-              {meta(quickCounts[v.id])}
-            </SidebarRow>
-          )
-        })}
 
         <SidebarSection
           label="Projects"

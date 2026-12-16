@@ -56,7 +56,7 @@ test.describe("/crews — selection-driven canvas", () => {
     await page.goto(`/crews?crew=${CREW}`)
     await page.getByTestId("crews-view-working").click()
     await expect(page).toHaveURL(/[?&]status=working/)
-    await expect(page.getByTestId("crews-view-working")).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByTestId("crews-view-working")).toHaveAttribute("aria-selected", "true")
   })
 
   test("New ▾ › New crew opens the New crew wizard", async ({ page }) => {

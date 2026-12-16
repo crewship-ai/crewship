@@ -117,7 +117,7 @@ async function evalViewport(browser, vp, scheme) {
     if (panelOn) {
       const width = await panel.first().evaluate((el) => el.clientWidth).catch(() => 0)
       record(width >= 200, `[${tag}] panel width ${width}px (>=200)`)
-      const views = panel.getByRole("navigation", { name: "Skill views" })
+      const views = panel.getByRole("tablist", { name: "Skills" })
       const hints = await views.locator("[aria-keyshortcuts]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-keyshortcuts")))
       record(hints.length >= 5 && hints.every((k, i) => k === String(i + 1)), `[${tag}] Views advertise keys ${hints.join(",")}`)
       await page.locator("body").click({ position: { x: vp.width - 5, y: vp.height - 5 } }).catch(() => {})

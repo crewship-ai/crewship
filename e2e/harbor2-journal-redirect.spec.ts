@@ -127,7 +127,7 @@ test.describe("MEMBER: sent to the Activity list, never to an admin view", () =>
     const page = await ctx.newPage()
     await page.goto("/activity")
     const panel = page.locator("[data-slot=secondary-panel][data-panel-id=activity]")
-    await expect(panel.getByRole("button", { name: /Everything/ })).toBeVisible()
+    await expect(panel.getByRole("tab", { name: /Everything/ })).toBeVisible()
     await expect(panel.getByRole("button", { name: /Technical log/ })).toHaveCount(0)
     await expect(panel.getByRole("button", { name: /Fleet runs/ })).toHaveCount(0)
     await expect(page.getByRole("navigation", { name: "Activity or spend" })).toHaveCount(0)
