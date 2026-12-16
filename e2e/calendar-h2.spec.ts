@@ -4,6 +4,11 @@ import { test, expect, type Page } from "@playwright/test"
 // the routine calendar are answered from fixtures, so the checks do not depend
 // on what a dev environment happens to have scheduled; everything else (shell,
 // session, preferences) is the real app.
+//
+// Harbor 4: the top bar's path names the scope (Calendar › Mine | Workspace ›
+// …) and nothing over the calendar repeats it (no h1); a date opens in place
+// (a popover on its chip in Week, the detail under its row in Agenda), never a
+// side peek; on a phone the top bar's panel button opens views and filters.
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
 
@@ -50,6 +55,8 @@ async function fixtures(page: Page, opts: { failCalendar?: boolean } = {}) {
 // have no author, so under Mine they are all filtered away; a test that needs
 // the grid picks Workspace itself instead of inheriting it. CAL-08 explicitly
 // mocks that preference so both possible starting scopes are exercised.
+const crumbs = (page: Page) => page.locator("[data-slot=sub-bar-crumb]")
+
 async function workspaceScope(page: Page) {
   // COM-05: at tablet width the panel starts closed; open it, pick the scope,
   // and let it float away again (Escape inside it closes it).
@@ -59,7 +66,7 @@ async function workspaceScope(page: Page) {
   const floating = await opener.isVisible()
   if (floating) await opener.click()
   await scope.click()
-  await expect(page.getByTestId("calendar-summary")).toContainText("Workspace")
+  await expect(crumbs(page).last()).toHaveText("Workspace")
   if (floating) {
     await page.keyboard.press("Escape")
     await expect(page.locator("[data-slot=secondary-panel][data-float=true]")).toHaveCount(0)
@@ -81,11 +88,12 @@ test.describe("desktop", () => {
     await seed(page, PINNED)
     await fixtures(page)
     await page.goto("/calendar?view=month&date=2027-03-10")
-    await expect(page.getByRole("heading", { level: 1, name: "Calendar" })).toBeVisible()
+    await expect(page.getByTestId("calendar-summary")).toBeVisible()
+    // The path names the calendar; no h1 over it repeats that (Harbor 4, rule 1).
+    await expect(page.locator("main h1")).toHaveCount(0)
     await workspaceScope(page)
-    await expect(page.getByTestId("calendar-summary")).toContainText("Workspace")
     await page.getByRole("button", { name: /^Mine/ }).first().click()
-    await expect(page.getByTestId("calendar-summary")).toContainText("Mine")
+    await expect(crumbs(page).last()).toHaveText("Mine")
     expect(new URL(page.url()).searchParams.get("view")).toBe("month")
     expect(new URL(page.url()).searchParams.get("date")).toBe("2027-03-10")
   })
@@ -118,22 +126,18 @@ test.describe("desktop", () => {
     }
   })
 
-  test("CAL-06 click opens 480 peek, J/K moves, Esc closes", async ({ page }) => {
+  test("CAL-06 a chip opens its detail in a popover on the chip, not a peek; Esc closes", async ({ page }) => {
     await seed(page, PINNED)
     await fixtures(page)
     await page.goto("/calendar?view=week")
     await workspaceScope(page)
     await page.locator("[data-calendar-item='run:run1']").click()
-    const peek = page.locator("[data-slot=peek]")
-    await expect(peek).toBeVisible()
-    expect(Math.round((await peek.boundingBox())!.width)).toBe(480)
-    await expect(peek).toContainText("At risk")
-    await peek.press("j")
-    await expect(peek).not.toContainText("At risk")
-    await peek.press("k")
-    await expect(peek).toContainText("At risk")
+    const pop = page.getByTestId("calendar-item-popover")
+    await expect(pop).toBeVisible()
+    await expect(pop).toContainText("At risk")
+    await expect(page.locator("[data-slot=peek]")).toHaveCount(0)
     await page.keyboard.press("Escape")
-    await expect(peek).toBeHidden()
+    await expect(pop).toHaveCount(0)
   })
 
   test("CAL-07 click on an empty slot opens Schedule a start prefilled", async ({ page }) => {
@@ -223,7 +227,7 @@ test.describe("desktop", () => {
       await fixtures(page, { failCalendar: true })
       await page.goto("/calendar?view=month")
       await expect(page.getByText("The calendar could not be loaded")).toBeVisible()
-      await expect(page.getByTestId("calendar-summary")).toContainText(initialScope === "mine" ? "Mine" : "Workspace")
+      await expect(crumbs(page).last()).toHaveText(initialScope === "mine" ? "Mine" : "Workspace")
       await workspaceScope(page)
       await page.unroute(/\/api\/v1\/workspaces\/[^/]+\/pipelines\/calendar\?/)
       await fixtures(page)
@@ -232,17 +236,9 @@ test.describe("desktop", () => {
       expect(new URL(page.url()).searchParams.get("view")).toBe("month")
     })
   }
-
-  test("CAL-09 the Routines overview opens the Calendar destination, not a tab (PAR-046)", async ({ page }) => {
-    await seed(page, PINNED)
-    await fixtures(page)
-    await page.goto("/routines")
-    await expect(page.getByRole("navigation", { name: "Routines views" })).toHaveCount(0)
-    await page.getByRole("region", { name: "Next 24 hours" }).getByRole("link", { name: "Calendar", exact: true }).click()
-    await expect(page).toHaveURL(/\/calendar$/)
-    await workspaceScope(page)
-    await expect(page.getByRole("heading", { level: 1, name: "Calendar" })).toBeVisible()
-  })
+  // CAL-09 (the Routines overview's Calendar link) went with the overview:
+  // Routines opens its first list, whose summary links to Calendar's agenda
+  // (covered on a real server by e2e/harbor4-calendar.spec.ts).
 })
 
 test.describe("phone", () => {
@@ -251,17 +247,19 @@ test.describe("phone", () => {
   test("CAL-01 phone 390 defaults to Agenda and opens the panel as a sheet", async ({ page }) => {
     await fixtures(page)
     await page.goto("/calendar")
-    await expect(page.getByLabel("Agenda", { exact: true }).or(page.getByText("Nothing matches these filters"))).toBeVisible()
-    await page.getByRole("button", { name: /· filters$/ }).click()
+    await expect(page.getByRole("button", { name: "Agenda", exact: true })).toHaveAttribute("aria-pressed", "true")
+    // The top bar's panel button opens views and filters; no second one in the content.
+    await page.getByTestId("secondary-panel-button").click()
     await expect(page.locator("[data-slot=secondary-panel-sheet]")).toBeVisible()
   })
 
   test("CAL-03 phone agenda rows are ≥44 tall with pointer:coarse", async ({ page }) => {
     await fixtures(page)
     await page.goto("/calendar?view=agenda")
-    await page.getByRole("button", { name: /· filters$/ }).click()
+    await page.getByTestId("secondary-panel-button").click()
     await page.locator("[data-slot=secondary-panel-sheet]").getByRole("button", { name: /^Workspace/ }).click()
-    const rows = page.locator("[aria-label=Agenda] [data-calendar-item]")
+    // Agenda rows are quiet rows: the row's button is the touch target.
+    const rows = page.locator("[aria-label=Agenda] [data-slot=quiet-row] > button")
     await expect(rows.first()).toBeVisible()
     for (const b of await rows.all()) expect(Math.round((await b.boundingBox())!.height)).toBeGreaterThanOrEqual(44)
   })

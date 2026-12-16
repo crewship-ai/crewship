@@ -3,6 +3,12 @@ import { test, expect, type Page } from "@playwright/test"
 // Harbor 2 Vault (/credentials). The API is stubbed with inert fixtures, so
 // these runs need the built frontend only; no secret value exists anywhere in
 // this file and none is requested.
+//
+// Harbor 4: the secrets are quiet rows in a list named "Secrets" (the detail
+// opens under the row), the top bar's path names the space and the list (the
+// list's h1 is for screen readers only), the space is a row of the panel, and
+// an open secret is a level of the panel ("‹ list", its sections) on a tablet
+// or desktop; a phone keeps the back link, the name and the tabs on the page.
 
 const DAY = 24 * 3600 * 1000
 const now = Date.now()
@@ -89,19 +95,24 @@ async function stub(page: Page, { role = "OWNER", failList = false, seats = [] }
   })
 }
 
-const table = (page: Page) => page.getByRole("table", { name: "Secrets" })
+const list = (page: Page) => page.getByRole("list", { name: "Secrets" })
+const rows = (page: Page) => list(page).locator("[data-slot=quiet-row]")
+const crumbs = (page: Page) => page.locator("[data-slot=sub-bar-crumb]")
+const panel = (page: Page) => page.locator("[data-slot=secondary-panel]")
 
 for (const [width, height, label] of [[1440, 1000, "desktop"], [1024, 800, "tablet"], [390, 844, "phone"]] as const) {
-  test(`Q01 secrets table at ${width}`, async ({ page }) => {
+  test(`Q01 secrets list at ${width}`, async ({ page }) => {
     await page.setViewportSize({ width, height })
     await stub(page)
     await page.goto("/credentials")
-    await expect(page.getByRole("heading", { level: 1, name: "All secrets" })).toBeVisible()
-    // The header row is not drawn on a phone; the rows carry name, type and state.
-    await expect(table(page).getByRole("row")).toHaveCount(width < 768 ? 50 : 51)
+    // The path names the list (a phone's top bar names only the area); the h1 is for screen readers.
+    if (width >= 768) await expect(crumbs(page)).toHaveText(["Secrets"])
+    await expect(page.getByRole("heading", { level: 1, name: "Secrets" })).toBeAttached()
+    await expect(page.getByRole("table", { name: "Secrets" })).toHaveCount(0)
+    await expect(rows(page)).toHaveCount(50)
     await expect(page.getByText("Showing 50 of 64")).toBeVisible()
     // Broken first.
-    await expect(table(page).locator("tbody tr").first()).toContainText("Linear token · Triage")
+    await expect(rows(page).first()).toContainText("Linear token · Triage")
     const health = page.getByRole("group", { name: "Vault health" })
     await expect(health.getByRole("button", { name: /^1 rejected/i })).toBeVisible()
     await expect(health.getByRole("button", { name: /^1 expire within 14 days/i })).toBeVisible()
@@ -115,18 +126,18 @@ test("Q01 /credentials?crew=<id> shows only that crew's secrets", async ({ page 
   await page.setViewportSize({ width: 1440, height: 1000 })
   await stub(page)
   await page.goto("/credentials?crew=code-review")
-  await expect(table(page).getByRole("row")).toHaveCount(2)
-  await expect(table(page)).toContainText("GitHub token · Code review")
+  await expect(rows(page)).toHaveCount(1)
+  await expect(list(page)).toContainText("GitHub token · Code review")
   await page.reload()
-  await expect(table(page).getByRole("row")).toHaveCount(2)
+  await expect(rows(page)).toHaveCount(1)
 })
 
 test("links: ?class= filters", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   await stub(page)
   await page.goto("/credentials?class=SEALED")
-  await expect(table(page).getByRole("row")).toHaveCount(2)
-  await expect(table(page)).toContainText("Stripe secret key")
+  await expect(rows(page)).toHaveCount(1)
+  await expect(list(page)).toContainText("Stripe secret key")
 })
 
 test("Q01 load error never renders the empty vault", async ({ page }) => {
@@ -140,14 +151,15 @@ test("Q01 load error never renders the empty vault", async ({ page }) => {
 test("links: ?tab=providers opens AI providers", async ({ page }) => {
   await stub(page)
   await page.goto("/credentials?tab=providers")
-  await expect(page.getByRole("heading", { level: 1, name: "AI providers" })).toBeVisible()
+  await expect(crumbs(page).first()).toHaveText("AI providers")
+  await expect(page.getByRole("heading", { level: 1, name: "AI providers" })).toBeAttached()
 })
 
 test("Q02 MEMBER deep link ?tab=providers lands on Secrets with note", async ({ page }) => {
   await stub(page, { role: "MEMBER" })
   await page.goto("/credentials?tab=providers")
   await expect(page.getByRole("note")).toHaveText("AI provider accounts are managed by owners and admins.")
-  await expect(table(page)).toBeVisible()
+  await expect(list(page)).toBeVisible()
 })
 
 test("links: ?id= opens the entity page", async ({ page }) => {
@@ -155,8 +167,10 @@ test("links: ?id= opens the entity page", async ({ page }) => {
   await stub(page)
   await page.goto("/credentials?id=gh&tab=access")
   const pageEl = page.locator("[data-slot=secret-page]")
-  await expect(pageEl.getByRole("heading", { level: 1, name: "GitHub token · Code review" })).toBeVisible()
-  await expect(pageEl.getByRole("tab", { name: "Access" })).toHaveAttribute("aria-selected", "true")
+  await expect(pageEl.getByRole("heading", { level: 1, name: "GitHub token · Code review" })).toBeAttached()
+  // The path ends with the secret; its sections are the panel's level.
+  await expect(crumbs(page)).toHaveText(["Secrets", "GitHub token · Code review"])
+  await expect(panel(page).getByTestId("vault-level-access")).toHaveAttribute("aria-current", "page")
   await page.goto("/credentials?id=missing")
   await expect(page.getByText("This secret doesn’t exist")).toBeVisible()
 })
@@ -170,7 +184,7 @@ test("Q03 secret page at 390 is full width with back", async ({ page }) => {
   const box = await pageEl.boundingBox()
   expect(box?.width ?? 0).toBeGreaterThanOrEqual(388)
   await pageEl.getByRole("button", { name: "Secrets", exact: true }).click()
-  await expect(table(page)).toBeVisible()
+  await expect(list(page)).toBeVisible()
   await page.screenshot({ path: "/tmp/vault-h2-secret-phone.png" })
 })
 
@@ -181,7 +195,8 @@ for (const [width, height, label] of [[1440, 1000, "desktop"], [390, 844, "phone
     await page.setViewportSize({ width, height })
     await stub(page, { seats: SEATS })
     await page.goto("/credentials?space=providers")
-    await expect(page.getByRole("heading", { level: 1, name: "AI providers" })).toBeVisible()
+    if (width >= 768) await expect(crumbs(page)).toHaveText(["AI providers"])
+    await expect(page.getByRole("heading", { level: 1, name: "AI providers" })).toBeAttached()
     const health = page.getByRole("group", { name: "AI providers health" })
     await expect(health.getByRole("button", { name: /^1 need a new sign-in/i })).toBeVisible()
     await expect(page.locator("[data-slot=account-card]")).toHaveCount(3)
@@ -254,10 +269,14 @@ test("Q03 account page: Pays for lists fitting agents with switches", async ({ p
   await stub(page, { seats: SEATS })
   await page.goto("/credentials?space=providers&id=seat-max&tab=access")
   const pageEl = page.locator("[data-slot=secret-page]")
-  await expect(pageEl.getByRole("tab", { name: "Pays for" })).toHaveAttribute("aria-selected", "true")
+  // On a desktop the account's sections are the panel's level, "‹ AI providers" its way back.
+  const access = panel(page).getByTestId("vault-level-access")
+  await expect(access).toHaveText("Pays for")
+  await expect(access).toHaveAttribute("aria-current", "page")
   await expect(pageEl.getByRole("switch", { name: "Claude Max · Demo pays for Reviewer" })).toBeVisible()
-  await pageEl.getByRole("button", { name: "AI providers", exact: true }).click()
-  await expect(page.getByRole("heading", { level: 1, name: "AI providers" })).toBeVisible()
+  await panel(page).getByRole("button", { name: "Back to AI providers" }).click()
+  await expect(page).not.toHaveURL(/[?&]id=/)
+  await expect(crumbs(page)).toHaveText(["AI providers"])
 })
 
 test("Q05 Add AI provider dialog lists the backend catalog", async ({ page }) => {
@@ -276,12 +295,12 @@ test("shortcuts: keys 1 and 2 switch the spaces", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   await stub(page, { seats: SEATS })
   await page.goto("/credentials")
-  await expect(page.getByRole("heading", { level: 1, name: "All secrets" })).toBeVisible()
+  await expect(crumbs(page)).toHaveText(["Secrets"])
   await page.keyboard.press("2")
   await expect(page).toHaveURL(/space=providers/)
-  await expect(page.getByRole("heading", { level: 1, name: "AI providers" })).toBeVisible()
+  await expect(crumbs(page)).toHaveText(["AI providers"])
   await page.keyboard.press("1")
-  await expect(page.getByRole("heading", { level: 1, name: "All secrets" })).toBeVisible()
+  await expect(crumbs(page)).toHaveText(["Secrets"])
 })
 
 test("VLT-01 Add AI provider: Test checks an API key before saving and never shows it", async ({ page }) => {
@@ -317,27 +336,20 @@ for (const [space, label] of [["secrets", "Filter secrets"], ["providers", "Filt
   })
 }
 
-// ── v67 parity (PAR-075, 079, 080, 149) ──────────────────────────────────────
-test("PAR-075/079 header: the space is a chooser and the CLI button is >_", async ({ page }) => {
+// ── v67 parity (PAR-075, 079, 149) ───────────────────────────────────────────
+// Harbor 4 retired the space chooser in the crumb (the space is a row of the
+// panel) and the secrets table (PAR-080's state pill and tier chip; the tier
+// is now "Keeper tier" in the detail under the row).
+test("PAR-075/079 header: the space is a crumb and a panel row, the CLI button is >_", async ({ page }) => {
   await page.setViewportSize({ width: 1440, height: 1000 })
   await stub(page)
   await page.goto("/credentials")
-  const crumb = page.getByTestId("vault-space-crumb")
-  await expect(crumb).toHaveText("Secrets")
+  await expect(crumbs(page)).toHaveText(["Secrets"])
+  await expect(page.getByTestId("vault-space-crumb")).toHaveCount(0)
   await expect(page.getByRole("button", { name: "Command line" }).locator("svg.lucide-terminal")).toHaveCount(1)
-  await crumb.click()
-  await expect(page.getByRole("menuitemradio", { name: "AI providers" })).toBeVisible()
-})
-
-test("PAR-080 table: state pill is sans, tier L1/L2 is a grey sans chip, Last used stays mono", async ({ page }) => {
-  await page.setViewportSize({ width: 1440, height: 1000 })
-  await stub(page)
-  await page.goto("/credentials")
-  const row = table(page).locator("tbody tr").first()
-  await expect(row.locator("[data-slot=status-pill]")).not.toHaveCSS("font-family", /mono/i)
-  const tier = table(page).locator("tbody tr").filter({ hasText: "GitHub token" }).getByText("L2", { exact: true })
-  await expect(tier).not.toHaveCSS("font-family", /mono/i)
-  await expect(tier).not.toHaveClass(/text-info/)
+  await panel(page).getByRole("navigation", { name: "Vault spaces" }).getByText("AI providers").click()
+  await expect(page).toHaveURL(/space=providers/)
+  await expect(crumbs(page)).toHaveText(["AI providers"])
 })
 
 test("PAR-149 Add secret step 1: v67 copy, Continue, AI provider hint, recognition banner", async ({ page }) => {

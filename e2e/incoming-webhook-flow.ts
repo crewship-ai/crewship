@@ -1,6 +1,11 @@
 import { expect, type Page } from "@playwright/test"
 import { triggerDetailLoadErrorFlow } from "./trigger-detail-load-error"
 
+const crumbs = (page: Page) => page.locator("[data-slot=sub-bar-crumb]")
+/** Harbor 4: the triggers are quiet rows in a list named Triggers; the detail opens under the row. */
+const triggerRow = (page: Page, name: string) =>
+  page.getByRole("list", { name: "Triggers" }).locator("[data-slot=quiet-row]").filter({ hasText: name })
+
 /** Real HTTP lifecycle; only recovery checks inject failures. No provider execution. */
 export async function incomingWebhookFlow(page: Page) {
   const slug = `e2e-incoming-${Date.now().toString(36)}`
@@ -96,24 +101,28 @@ export async function incomingWebhookFlow(page: Page) {
     await expect(dialog).toBeHidden()
     // Done lands on the triggers of the routine it starts.
     await expect(page).toHaveURL(new RegExp(`starts=routine.*target=${hook.target_pipeline_id}`))
-    // A desktop list is a table; each row opens its trigger.
+    // Harbor 4: a row opens its detail under the row; Open there opens the trigger.
+    await triggerRow(page, `${slug} GitHub`).locator("> button").click()
     await page
-      .getByRole("row", { name: `Open ${slug} GitHub`, exact: true })
+      .getByRole("region", { name: `${slug} GitHub`, exact: true })
+      .getByRole("button", { name: "Open", exact: true })
       .click()
     await expect(page).toHaveURL(new RegExp(`[?&]id=${hook.id}`))
-    // The trigger page survives a reload and names what it starts.
+    // The trigger page survives a reload and names what it starts. On a
+    // desktop the path names the trigger; its h1 is for screen readers.
     await page.reload()
+    await expect(crumbs(page).last()).toHaveText(`${slug} GitHub`)
     await expect(
       page.getByRole("heading", { name: `${slug} GitHub`, exact: true }),
-    ).toBeVisible()
+    ).toBeAttached()
     await expect(page.getByText(`Starts routine ${slug}`, { exact: true })).toBeVisible()
     // After creation the URL is not shown again.
     await expect(
       page.getByText("Shown once, when the trigger was created", { exact: true }),
     ).toBeVisible()
     await expect(page.getByTestId("incoming-receiving-url")).toHaveCount(0)
-    // Turning it off reaches the server.
-    await page.getByRole("tab", { name: "Settings", exact: true }).click()
+    // Turning it off reaches the server. The sections are the panel's level.
+    await page.getByTestId("integrations-level-settings").click()
     await page.getByRole("switch", { name: "On", exact: true }).click()
     await expect
       .poll(async () => {
@@ -136,18 +145,15 @@ export async function incomingWebhookFlow(page: Page) {
     expect(extra.status()).toBe(201)
     const extraHook = await extra.json()
     hooks.push(extraHook.id)
-    await page.getByRole("button", { name: "Triggers", exact: true }).click()
+    // The space's crumb is the way back to the whole list.
+    await crumbs(page).filter({ hasText: /^Triggers$/ }).click()
     await expect(page).not.toHaveURL(/[?&]id=/)
     await page.reload()
-    await expect(
-      page.getByRole("row", { name: `Open ${slug} refreshed`, exact: true }),
-    ).toBeVisible()
+    await expect(triggerRow(page, `${slug} refreshed`)).toBeVisible()
     // The Tools space is a separate place: switching to it leaves the triggers.
     await page.getByRole("tablist", { name: "Spaces" }).getByRole("tab", { name: /^Tools/ }).click()
     await expect(page).toHaveURL(/[?&]space=tools/)
-    await expect(
-      page.getByRole("row", { name: `Open ${slug} refreshed`, exact: true }),
-    ).toHaveCount(0)
+    await expect(triggerRow(page, `${slug} refreshed`)).toHaveCount(0)
     await triggerDetailLoadErrorFlow(page, hook.id, `${slug} GitHub`)
   } finally {
     for (const id of hooks) {

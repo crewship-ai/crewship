@@ -322,11 +322,16 @@ test.describe("PR browser contract subset — phone", () => {
     // (Before Harbor 2 the sheet carried the target list itself and said "No
     // matching targets".) The seed's artifacts are listed under Triggers as
     // webhook targets, so one of them is the row the search has to find.
+    // Harbor 4: the targets are quiet rows; an artifact's row opens its detail
+    // under the row (named by the artifact) with "Open webhooks" there.
     await page.goto("/integrations?tab=incoming")
     await expect(page).toHaveURL(/[?&]space=triggers/)
-    const targets = page.locator("main").getByRole("button", { name: /^Open webhooks of / })
+    const targets = page.locator("main [data-slot=quiet-row]").filter({ hasText: "webhooks kept on the page" })
     await expect(targets.first(), "the seed lists artifacts as webhook targets").toBeVisible()
-    const name = ((await targets.first().getAttribute("aria-label")) ?? "").replace(/^Open webhooks of /, "")
+    await targets.first().locator("> button").click()
+    const detail = targets.first().locator("[data-slot=quiet-row-detail]")
+    await expect(detail.getByRole("button", { name: "Open webhooks" })).toBeVisible()
+    const name = (await detail.getAttribute("aria-label")) ?? ""
     expect(name).not.toBe("")
     const integrationsSheet = page.getByRole("dialog", { name: "Integrations" })
     const searchFor = async (query: string) => {
@@ -338,10 +343,10 @@ test.describe("PR browser contract subset — phone", () => {
       await expect(integrationsSheet).toBeHidden()
     }
     await searchFor(name)
-    await expect(page.locator("main").getByRole("button", { name: `Open webhooks of ${name}`, exact: true })).toBeVisible()
+    await expect(targets.filter({ hasText: name }).first()).toBeVisible()
     await searchFor("no-such-target-e2e")
     await expect(targets).toHaveCount(0)
-    await expect(page.locator("main").getByRole("button", { name: /^Open / })).toHaveCount(0)
+    await expect(page.locator("main [data-slot=quiet-row]")).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(false)
 
   })
