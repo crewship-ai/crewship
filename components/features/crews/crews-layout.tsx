@@ -1,6 +1,7 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
 import { Users } from "lucide-react"
 
 import { CrewsPanel, usePanelUrlState, viewLabel } from "@/components/features/crews/crews-panel"
@@ -135,6 +136,7 @@ export function CrewsLayout({
   }, [readiness.gapsByCredential])
 
   const { selectedAgentSlug, selectedCrewSlug, tab, setTab, update, selectCrew } = useCrewsSelection()
+  const saveGuardRef: PageSaveGuardRef = useRef(null)
   // The list's view, grouping and Crews | Agents switch, read by the panel
   // (which sets them) and by the list on the right (which they filter).
   const [panelState, setPanelState] = usePanelUrlState()
@@ -218,7 +220,9 @@ export function CrewsLayout({
         search={search}
         onSearchChange={setSearch}
         tab={tab}
-        onTabChange={(t) => setTab(tabParam(t))}
+        // The open page's save guard: switching a section from the panel asks
+        // before dropping unsaved edits, like the page's own tabs (KIT-04).
+        onTabChange={(t) => (saveGuardRef.current ?? ((go: () => void) => go()))(() => setTab(tabParam(t)))}
         onBack={() => {
           // From an agent up to its crew; from a crew up to the list.
           if (selectedAgentSlug) {
@@ -311,6 +315,7 @@ export function CrewsLayout({
                 crews={crews}
                 tab={agentTabFromParam(tab)}
                 onTabChange={(t) => setTab(tabParam(t))}
+                saveGuardRef={saveGuardRef}
                 onOpenTerminal={openTerminal}
                 onAgentChanged={(nextSlug) => {
                   if (nextSlug && nextSlug !== selectedAgentSlug) update({ agent: nextSlug, tab })
@@ -327,6 +332,7 @@ export function CrewsLayout({
                 missions={missions}
                 tab={crewTabFromParam(tab)}
                 onTabChange={(t) => setTab(tabParam(t))}
+                saveGuardRef={saveGuardRef}
                 onCrewChanged={onRefresh}
                 onSelectAgent={(slug, agentTab) => {
                   const a = agents.find((x) => x.slug === slug)

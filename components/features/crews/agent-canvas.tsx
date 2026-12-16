@@ -12,7 +12,7 @@ import { adapterLabel } from "@/lib/credentials/provider-logins"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { StatusPill } from "@/components/ui/status-pill"
-import { PageSaveBar, PageSaveProvider } from "@/components/ui/page-save-bar"
+import { PageSaveBar, PageSaveGuardBridge, PageSaveProvider, type PageSaveGuardRef } from "@/components/ui/page-save-bar"
 import { PageError, PageNotFound } from "@/components/layout/page-state"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -66,6 +66,9 @@ export interface AgentCanvasProps {
   /** The open tab (?tab=), already mapped from legacy values. */
   tab: AgentTab
   onTabChange: (tab: AgentTab) => void
+  /** Receives the page's save guard, so a switch from outside the page (the
+   *  side panel's section rows) asks before dropping unsaved edits. */
+  saveGuardRef?: PageSaveGuardRef
   /** Opens the dock on the Terminal tab for this agent. */
   onOpenTerminal: () => void
 }
@@ -84,6 +87,7 @@ export function AgentCanvas({
   onSelectCrew,
   tab,
   onTabChange,
+  saveGuardRef,
   onOpenTerminal,
 }: AgentCanvasProps) {
   const router = useRouter()
@@ -329,6 +333,7 @@ export function AgentCanvas({
 
   return (
     <PageSaveProvider>
+      <PageSaveGuardBridge guardRef={saveGuardRef} />
       <AgentPageBar
         agent={agent}
         crewName={crewName}

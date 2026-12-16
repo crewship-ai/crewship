@@ -355,6 +355,27 @@ export function usePageSaveGuard(): (go: () => void) => void {
   return React.useCallback((go: () => void) => (api ? api.guard(go) : go()), [api])
 }
 
+/** A guard handed to code outside the provider (a side panel that switches
+ *  the page's section): `guard(go)` asks before leaving unsaved edits. */
+export type PageSaveGuardRef = React.MutableRefObject<((go: () => void) => void) | null>
+
+/**
+ * Lends the provider's guard to a ref owned outside it. Crews draws its
+ * section rows in the side panel, beside the page and its provider; with
+ * this bridge a section switch from the panel asks first, like the tabs do.
+ */
+export function PageSaveGuardBridge({ guardRef }: { guardRef?: PageSaveGuardRef }) {
+  const guard = usePageSaveGuard()
+  React.useEffect(() => {
+    if (!guardRef) return
+    guardRef.current = guard
+    return () => {
+      if (guardRef.current === guard) guardRef.current = null
+    }
+  }, [guardRef, guard])
+  return null
+}
+
 /**
  * Register a card's pending edits with the page's bar. Returns whether a bar
  * exists — when it does not (a card rendered on its own), the card keeps its

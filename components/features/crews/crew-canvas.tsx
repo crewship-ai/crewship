@@ -4,7 +4,7 @@ import { useCallback, useEffect, useMemo, useState } from "react"
 import { toast } from "@/lib/toast"
 
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
-import { PageSaveBar, PageSaveProvider } from "@/components/ui/page-save-bar"
+import { PageSaveBar, PageSaveGuardBridge, PageSaveProvider, type PageSaveGuardRef } from "@/components/ui/page-save-bar"
 import { PageError, PageNotFound } from "@/components/layout/page-state"
 import { CrewIconPickerDialog } from "@/components/features/crews/crew-icon-picker-dialog"
 import { useAbilities } from "@/hooks/use-abilities"
@@ -44,6 +44,9 @@ export interface CrewCanvasProps {
   missions?: MissionData[]
   tab: CrewTab
   onTabChange: (tab: CrewTab) => void
+  /** Receives the page's save guard, so a switch from outside the page (the
+   *  side panel's section rows) asks before dropping unsaved edits. */
+  saveGuardRef?: PageSaveGuardRef
   onCrewChanged: () => void
   onLoaded?: (crew: CrewRecord) => void
   /** Opens an agent, on `tab` when given (Memory › Open). */
@@ -69,6 +72,7 @@ export function CrewCanvas({
   agentsForCrew: agentsSnapshot,
   tab,
   onTabChange,
+  saveGuardRef,
   onCrewChanged,
   onLoaded,
   onSelectAgent,
@@ -293,6 +297,7 @@ export function CrewCanvas({
 
   return (
     <PageSaveProvider>
+      <PageSaveGuardBridge guardRef={saveGuardRef} />
       <CrewPageBar
         crew={crew}
         lead={lead}
