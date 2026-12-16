@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { AlertTriangle, Clock, Send, Webhook } from "lucide-react"
+import { AlertTriangle, Clock, Mail, Send, Webhook } from "lucide-react"
 
 import { PageEmpty, PageError, PageLoading, PageNoAccess, PageNoResults } from "@/components/layout/page-state"
 import { StatusPill } from "@/components/ui/status-pill"
@@ -65,12 +65,15 @@ export function ChannelState({ row, size = "sm" }: { row: ConnectionRow; size?: 
 
 export function ChannelMark({ row, size = 28 }: { row: ConnectionRow; size?: 16 | 24 | 28 | 30 | 52 }) {
   // In a quiet row or a panel level: the bare logo, neutral for built-in kinds (rule 5).
-  if (size === 16)
+  if (size === 16) {
+    // Email and webhook are Crewship's own kinds, not a third-party brand: a neutral glyph.
+    const Own = row.provider === "webhook" ? Webhook : row.provider === "email" ? Mail : null
     return (
       <span className="inline-grid size-4 shrink-0 place-items-center text-muted-foreground" aria-hidden>
-        <ProviderMark provider={row.provider} label={row.providerLabel} bare neutral />
+        {Own ? <Own className="size-3.5" /> : <ProviderMark provider={row.provider} label={row.providerLabel} bare neutral />}
       </span>
     )
+  }
   const cls = size === 52 ? "size-[52px]" : size === 30 ? "size-[30px]" : size === 28 ? "size-7" : "size-6"
   return <ProviderMark provider={row.provider} label={row.providerLabel} className={cls} />
 }

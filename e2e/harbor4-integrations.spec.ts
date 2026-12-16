@@ -6,10 +6,12 @@ import { test, expect, type Page } from "@playwright/test"
 // panel level ("‹ <list>", its sections, the list's other rows), every crumb
 // is a working link and no page repeats the path as a visible heading.
 //
-// Throwaway data: one email channel to an example.invalid address and one
-// webhook to example.com, both named "h4-e2e-…", made through the API and
-// removed at the end (leftovers of an interrupted run go first). No test is
-// sent and no secret is shown: a webhook's signing secret is never rendered.
+// Throwaway data: one webhook to https://example.com/h4-e2e-…, made through
+// the API and removed at the end (leftovers of an interrupted run go first).
+// No test is sent and no secret is shown: a webhook's signing secret is never
+// rendered. (An email channel needs the instance's mail settings, and a chat
+// channel's row is named by its service, so the webhook is the one object
+// whose row can be told apart on a shared server.)
 // Run against a dev server:
 //   PLAYWRIGHT_BASE_URL=https://crewship-devN.example E2E_EMAIL=… E2E_PASSWORD=… \
 //     pnpm exec playwright test e2e/harbor4-integrations.spec.ts --project=chromium
@@ -60,7 +62,7 @@ async function shot(page: Page, name: string) {
 
 type Channel = { id: string; to?: string; url?: string }
 
-async function withChannels(page: Page, run: (made: { email: string; hook: string }) => Promise<void>) {
+async function withWebhook(page: Page, run: (hook: string) => Promise<void>) {
   const ws = (await api<{ id: string }[]>(page, "GET", "/api/v1/workspaces")).json[0].id
   const list = async () => (await api<{ channels: Channel[] }>(page, "GET", `/api/v1/notification-channels?workspace_id=${ws}`)).json?.channels ?? []
   for (const c of (await list()).filter((c) => `${c.to ?? ""}${c.url ?? ""}`.includes("h4-e2e-"))) {
@@ -69,19 +71,18 @@ async function withChannels(page: Page, run: (made: { email: string; hook: strin
   const stamp = Date.now().toString(36)
   const made: string[] = []
   const create = async (body: Record<string, unknown>) => {
-    const r = await api<{ id?: string; channel?: { id: string } }>(page, "POST", `/api/v1/notification-channels?workspace_id=${ws}`, body)
-    expect(r.status, JSON.stringify(r.json && { status: r.status })).toBeLessThan(300)
+    const r = await api<{ id?: string; channel?: { id: string }; error?: string; detail?: string }>(page, "POST", `/api/v1/notification-channels?workspace_id=${ws}`, body)
+    // The answer of a refused create names the reason (it never carries a secret).
+    expect(r.status, `${r.status} ${r.json?.error ?? ""} ${r.json?.detail ?? ""}`).toBeLessThan(300)
     const id = r.json.id ?? r.json.channel?.id
     if (id) made.push(id)
   }
   try {
-    const email = `h4-e2e-${stamp}@example.invalid`
     const hook = `https://example.com/h4-e2e-${stamp}`
-    await create({ type: "email", to: email, categories: ["routine.failed"] })
     await create({ type: "webhook", url: hook })
     // Ids from the list too, in case the create answer did not carry one.
     for (const c of (await list()).filter((c) => `${c.to ?? ""}${c.url ?? ""}`.includes(`h4-e2e-${stamp}`))) if (!made.includes(c.id)) made.push(c.id)
-    await run({ email, hook: hook.replace(/^https?:\/\//, "") })
+    await run(hook.replace(/^https?:\/\//, ""))
   } finally {
     for (const id of made) {
       const r = await api(page, "DELETE", `/api/v1/notification-channels/${id}?workspace_id=${ws}`)
@@ -93,7 +94,7 @@ async function withChannels(page: Page, run: (made: { email: string; hook: strin
 test.describe("Harbor 4 Integrations", () => {
   test.setTimeout(120_000)
 
-  test("desktop: first list → detail under the row → channel as a panel level → sections → crumbs and ‹ back", async ({ page }) => {
+  test("desktop: first list → detail under the row → webhook as a panel level → sections → crumbs and ‹ back", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     const errors = watchErrors(page)
     await seed(page)
@@ -106,11 +107,19 @@ test.describe("Harbor 4 Integrations", () => {
     await expect(page.getByRole("columnheader")).toHaveCount(0)
     await shot(page, "in-01-tools")
 
-    await withChannels(page, async ({ email, hook }) => {
-      // Channels: switch space from the panel; the list is quiet rows.
-      await panel(page).getByRole("tab", { name: /Channels/ }).click()
-      await expect(crumbs(page).last()).toHaveText("Channels")
-      const row = rowNamed(page, email)
+    // Channels: switch space from the panel; the path follows, no visible h1.
+    await panel(page).getByRole("tab", { name: /Channels/ }).click()
+    await expect(crumbs(page).last()).toHaveText("Channels")
+    expect(await seenH1(page)).toEqual([])
+    await expect(page.getByRole("columnheader")).toHaveCount(0)
+    await shot(page, "in-02-channels")
+
+    await withWebhook(page, async (hook) => {
+      // The list was read before the webhook existed.
+      await page.reload()
+      await panel(page).getByRole("tab", { name: /Webhooks/ }).click()
+      await expect(crumbs(page).last()).toHaveText("Webhooks")
+      const row = rowNamed(page, hook)
       await expect(row).toBeVisible()
       expect(await seenH1(page)).toEqual([])
 
@@ -121,42 +130,36 @@ test.describe("Harbor 4 Integrations", () => {
       await expect(page.locator("[data-slot=quiet-row-detail]")).toHaveCount(1)
       await expect(detail.getByRole("button", { name: "Open", exact: true })).toBeVisible()
       await expect(detail.getByRole("button", { name: "Events" })).toBeVisible()
-      await shot(page, "in-02-channel-detail-under-row")
+      await shot(page, "in-03-webhook-detail-under-row")
 
-      // Open: the channel is a panel level; the path ends with it; no visible h1, no tabs.
+      // Open: the webhook is a panel level; the path ends with it; no visible h1, no tabs.
       await detail.getByRole("button", { name: "Open", exact: true }).click()
       await expect(page).toHaveURL(/id=/)
       const level = panel(page).locator("[data-slot=integrations-level]")
-      await expect(level.getByRole("heading", { name: email })).toBeVisible()
-      await expect(level.getByRole("button", { name: "Back to Channels" })).toBeVisible()
-      await expect(crumbs(page).last()).toHaveText(email)
-      await expect(crumbs(page).nth(-2)).toHaveText("Channels")
+      await expect(level.getByRole("heading", { name: hook })).toBeVisible()
+      await expect(level.getByRole("button", { name: "Back to Webhooks" })).toBeVisible()
+      await expect(crumbs(page).last()).toHaveText(hook)
+      await expect(crumbs(page).nth(-2)).toHaveText("Webhooks")
       expect(await seenH1(page)).toEqual([])
       await expect(page.locator("[data-slot=integrations-object] [role=tablist]")).toBeHidden()
-      await shot(page, "in-03-channel-level")
+      await shot(page, "in-04-webhook-level")
 
       // A section from the panel level.
       await level.getByTestId("integrations-level-events").click()
       await expect(page).toHaveURL(/pane=events/)
       await expect(level.getByTestId("integrations-level-events")).toHaveAttribute("aria-current", "page")
-      await shot(page, "in-04-channel-events")
+      await shot(page, "in-05-webhook-events")
 
-      // The space crumb closes the channel and goes back to the list.
-      await crumbs(page).filter({ hasText: /^Channels$/ }).click()
+      // The space crumb closes the webhook and goes back to the list.
+      await crumbs(page).filter({ hasText: /^Webhooks$/ }).click()
       await expect(page).not.toHaveURL(/id=/)
       await expect(level).toHaveCount(0)
-      await expect(crumbs(page).last()).toHaveText("Channels")
-
-      // Webhooks: the endpoint row, its detail, Open and ‹ back.
-      await panel(page).getByRole("tab", { name: /Webhooks/ }).click()
       await expect(crumbs(page).last()).toHaveText("Webhooks")
-      const hookRow = rowNamed(page, hook)
-      await expect(hookRow).toBeVisible()
-      await hookRow.getByRole("button", { expanded: false }).click()
-      await shot(page, "in-05-webhook-detail")
-      await hookRow.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: "Open", exact: true }).click()
+
+      // ‹ on the level goes back too.
+      await row.getByRole("button", { expanded: false }).click()
+      await row.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: "Open", exact: true }).click()
       await expect(crumbs(page).last()).toHaveText(hook)
-      await shot(page, "in-06-webhook-level")
       await panel(page).getByRole("button", { name: "Back to Webhooks" }).click()
       await expect(page).not.toHaveURL(/id=/)
       await expect(crumbs(page).last()).toHaveText("Webhooks")
@@ -171,26 +174,26 @@ test.describe("Harbor 4 Integrations", () => {
     expect(errors, errors.join("\n")).toEqual([])
   })
 
-  test("phone: quiet rows, detail under the row, the channel page keeps its name and sections", async ({ page }) => {
+  test("phone: quiet rows, detail under the row, the webhook page keeps its name and sections", async ({ page }) => {
     await page.setViewportSize({ width: 390, height: 844 })
     const errors = watchErrors(page)
     await seed(page)
-    await page.goto("/integrations?space=channels")
-    await withChannels(page, async ({ email }) => {
+    await page.goto("/integrations?space=webhooks")
+    await withWebhook(page, async (hook) => {
       await page.reload()
-      const row = rowNamed(page, email)
+      const row = rowNamed(page, hook)
       await expect(row).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-      await shot(page, "in-20-phone-channels")
+      await shot(page, "in-20-phone-webhooks")
       await row.getByRole("button", { expanded: false }).click()
       const detail = row.locator("[data-slot=quiet-row-detail]")
       await expect(detail).toBeVisible()
       await shot(page, "in-21-phone-detail")
       await detail.getByRole("button", { name: "Open", exact: true }).click()
-      await expect(page.getByRole("heading", { level: 1, name: email })).toBeVisible()
+      await expect(page.getByRole("heading", { level: 1, name: hook })).toBeVisible()
       await expect(page.locator("[data-slot=integrations-object] [role=tablist]")).toBeVisible()
       expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(390)
-      await shot(page, "in-22-phone-channel")
+      await shot(page, "in-22-phone-webhook")
     })
     expect(errors, errors.join("\n")).toEqual([])
   })
