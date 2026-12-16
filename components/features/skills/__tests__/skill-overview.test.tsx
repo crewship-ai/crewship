@@ -131,4 +131,3 @@ describe("skill page (Harbor 4)", () => {
     expect(screen.getAllByText(/Search the web when a task needs current facts\./)).toHaveLength(1)
   })
 })
-

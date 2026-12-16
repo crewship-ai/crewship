@@ -83,5 +83,3 @@ describe("<RoutinesExplorer> live buckets filter the list, not just the counts",
   })
 
 })
-
-

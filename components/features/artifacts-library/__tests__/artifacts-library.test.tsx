@@ -88,7 +88,7 @@ vi.mock("../sharing/bulk-actions", () => ({
 }))
 
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query"
-import { ArtifactsLibrary, looksLikeArtifactId } from "../artifacts-library"
+import { ArtifactsLibrary } from "../artifacts-library"
 let client = new QueryClient()
 beforeEach(() => { client = new QueryClient({ defaultOptions: { queries: { retry: false } } }) })
 const withQuery = (ui: React.ReactElement) => <QueryClientProvider client={client}>{ui}</QueryClientProvider>
