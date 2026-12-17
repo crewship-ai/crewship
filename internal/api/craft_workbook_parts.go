@@ -109,6 +109,9 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 	if err != nil {
 		return packageLoss("unreadable worksheet mapping", "xl/workbook.xml")
 	}
+	// A formula that reads a defined name may take a new cached result only when no name
+	// calls a function the engine does not calculate. A changed workbook part is refused below.
+	edits.namesComputed = craftWorkbookNamesComputed(before["xl/workbook.xml"])
 	counts := map[string]int{}
 	changed := false
 	droppedChain := craftCalcChainDropped(before, after)

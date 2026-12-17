@@ -39,6 +39,7 @@ editor hosts used by Crewship:
 | `engine/src/cmd/file.rs`, `engine/src/io.rs` (Sheet) | `file.open` takes `calculate` and `autoFit`: `false` keeps the file's values and row heights |
 | `calc/src/held.rs` (Sheet) | a formula calling an Excel function the engine lacks keeps the value its file holds |
 | `engine`, `ui-egui` (Sheet) | managed read-only access, document custody and managed-mode UI limits |
+| `xlsx/src/package_edit.rs` (Sheet) | an unchanged formula's stored result may change kind (number, text, empty text, boolean, one of six Excel errors) only when the engine calculates every function the formula and the defined names it reads call; Crewship's server mirrors that list in `internal/api/craft_workbook_computed_functions.txt`, pinned by the same SHA-256 on both sides |
 | `apps/gridcraft-web/src/port_*.rs` (Sheet) | `?host=port`: open, save and access of an xlsx/xlsm over one private `MessagePort` |
 
 ## Build

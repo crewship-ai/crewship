@@ -24,7 +24,7 @@
       "commit": "fc9fd456b70041e7beced6d295085b83349c3ea3",
       "patch": "patches/gridcraft-wasi.patch",
       "document_format": "workbook",
-      "patch_sha256": "eb6f40205998257177e326394954e457180cf0f72604647ec5be14ed248453a5",
+      "patch_sha256": "b70244a7f951615b10bbd14ba3bf0768f1ac301fb7f35a91166f3f43f52ec406",
       "cli_package": "gridcraft-cli",
       "web_package": "gridcraft-web",
       "license": {"name": "GridCraft", "spdx": "MIT OR Apache-2.0"},

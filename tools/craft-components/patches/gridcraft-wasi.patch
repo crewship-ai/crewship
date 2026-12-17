@@ -1,5 +1,5 @@
 diff --git a/Cargo.lock b/Cargo.lock
-index 5984a110..d8d53d58 100644
+index 5984a110..08b1c43b 100644
 --- a/Cargo.lock
 +++ b/Cargo.lock
 @@ -3068,9 +3068,11 @@ dependencies = [
@@ -14,6 +14,14 @@ index 5984a110..d8d53d58 100644
  ]
  
  [[package]]
+@@ -3087,6 +3089,7 @@ dependencies = [
+  "craft-xls",
+  "craft-xlsx",
+  "craft-xml",
++ "gridcraft-calc",
+  "gridcraft-core",
+  "gridcraft-formula",
+  "gridcraft-functions",
 diff --git a/README.md b/README.md
 index 9e624bc0..c94c614a 100644
 --- a/README.md
@@ -11667,6 +11675,18 @@ index 20f251f9..175c43a3 100644
 +        assert!(offered(&mut h, id), "functional palette action remains: {id}");
 +    }
 +}
+diff --git a/crates/xlsx/Cargo.toml b/crates/xlsx/Cargo.toml
+index 8e2f42cb..a3926f6a 100644
+--- a/crates/xlsx/Cargo.toml
++++ b/crates/xlsx/Cargo.toml
+@@ -14,6 +14,7 @@ workspace = true
+ test-support = []
+ 
+ [dependencies]
++gridcraft-calc = { workspace = true }
+ gridcraft-core = { workspace = true }
+ gridcraft-formula = { workspace = true }
+ gridcraft-math = { workspace = true }
 diff --git a/crates/xlsx/src/fidelity.rs b/crates/xlsx/src/fidelity.rs
 new file mode 100644
 index 00000000..c8e7f941
@@ -12031,10 +12051,10 @@ index 561dce41..6dbdc66f 100644
      }
 diff --git a/crates/xlsx/src/package_edit.rs b/crates/xlsx/src/package_edit.rs
 new file mode 100644
-index 00000000..bd9f5e16
+index 00000000..8ec18353
 --- /dev/null
 +++ b/crates/xlsx/src/package_edit.rs
-@@ -0,0 +1,1108 @@
+@@ -0,0 +1,1388 @@
 +//! Write cell edits into the exact OPC package from which they were made.
 +//! Nothing outside the edited cells is serialized from GridCraft's model.
 +
@@ -12154,7 +12174,21 @@ index 00000000..bd9f5e16
 +        if edits.is_empty() {
 +            continue;
 +        }
-+        invalidate_chain |= chain.is_some() && edits.values().any(|(old, new)| {
++        // A new cached result of an unchanged formula is written only when this engine
++        // computed all of it. A held formula is refused below as unsupported_formula_kind.
++        for (old, new) in edits.values() {
++            if let (Some(old), Some(new)) = (old, new)
++                && let (Some(before), Some(formula)) = (old.formula.as_deref(), new.formula.as_deref())
++                && same_formula(Some(before), Some(formula))
++                && !before.document_value
++                && !formula.document_value
++                && old.value != new.value
++                && !engine_computed(formula, &after.names)
++            {
++                return Err(FORMULA_CACHE_TYPE);
++            }
++        }
++        invalidate_chain |=chain.is_some() && edits.values().any(|(old, new)| {
 +            let old = old.and_then(|cell| cell.formula.as_deref());
 +            let new = new.and_then(|cell| cell.formula.as_deref());
 +            !same_formula(old, new) && !same_concat_dependency(old, new)
@@ -12280,6 +12314,50 @@ index 00000000..bd9f5e16
 +        _ => false,
 +    }
 +}
++
++/// Functions this engine registers whose result is not a calculation: they stand in for an
++/// outside service (a web request, an OLAP cube) or describe the machine they run on.
++const NOT_COMPUTED: [&str; 10] = [
++    "CUBEKPIMEMBER", "CUBEMEMBER", "CUBEMEMBERPROPERTY", "CUBERANKEDMEMBER", "CUBESET", "CUBESETCOUNT", "CUBEVALUE",
++    "FILTERXML", "INFO", "WEBSERVICE",
++];
++
++/// Whether this engine calculates the function `name` (upper case, without `_xlfn.`) itself.
++/// Crewship's server mirrors this list (`computed_function_names` below).
++fn computes(name: &str) -> bool {
++    let name = name.to_ascii_uppercase();
++    gridcraft_calc::is_known_function(&name) && !NOT_COMPUTED.contains(&name.as_str())
++}
++
++/// Whether this engine computes all of `formula`'s result: it parsed the formula, every
++/// function it calls is one the engine calculates, it calls no expression result, and when
++/// it reads a name, every defined name of the workbook passes the same test. A formula that
++/// fails it keeps the result its file holds. A cached result is never proof of a calculation.
++fn engine_computed(formula: &Formula, names: &[gridcraft_model::DefinedName]) -> bool {
++    fn computed(expr: &Expr, reads_name: &mut bool) -> bool {
++        let mut known = true;
++        expr.walk(&mut |e| match e {
++            Expr::Call(name, _) => known &= computes(name),
++            Expr::Invoke(..) => known = false,
++            Expr::Name(_) => *reads_name = true,
++            _ => {}
++        });
++        known
++    }
++    let Some(expr) = formula.expr.as_deref() else { return false };
++    let mut reads_name = false;
++    computed(expr, &mut reads_name)
++        && (!reads_name
++            || names.iter().all(|name| {
++                let text = name.formula.strip_prefix('=').unwrap_or(&name.formula);
++                gridcraft_formula::parse(text).is_ok_and(|expr| computed(&expr, &mut false))
++            }))
++}
++
++/// The errors an ordinary formula's cached result may hold. `#NAME?` is left out: an
++/// unchanged formula that turns into it calls something Excel knows and this engine does not.
++/// The others (`#GETTING_DATA`, `#SPILL!`, `#CALC!`) and GridCraft's own errors stay refused.
++const FORMULA_CACHE_ERRORS: [&str; 6] = ["#NULL!", "#DIV/0!", "#VALUE!", "#REF!", "#NUM!", "#N/A"];
 +
 +// Changing the leading text in a concatenation with the same local cell
 +// reference cannot change the calculation chain.
@@ -12676,8 +12754,10 @@ index 00000000..bd9f5e16
 +    match kind {
 +        "n" | "" => value.bytes().all(|b| b.is_ascii_digit() || b".+-Ee".contains(&b))
 +            && value.parse::<f64>().is_ok_and(f64::is_finite),
-+        "str" => !value.is_empty(),
++        // An empty text result (Excel writes `=""` so) is a valid cache.
++        "str" => true,
 +        "b" => matches!(value, "0" | "1"),
++        "e" => FORMULA_CACHE_ERRORS.contains(&value),
 +        _ => false,
 +    }
 +}
@@ -12825,6 +12905,8 @@ index 00000000..bd9f5e16
 +        Value::Empty if new_formula.is_none() => ("", String::new()),
 +        Value::Number(n) if n.is_finite() => ("n", format!("<v>{}</v>", num(*n))),
 +        Value::Text(s) if new_formula.is_some() => ("str", format!("<v>{}</v>", esc(&encode_xstring(s)))),
++        // A formula whose result is empty (a reference to a blank cell) is cached as empty text.
++        Value::Empty if new_formula.is_some() => ("str", "<v></v>".to_string()),
 +        Value::Text(s) => ("inlineStr", format!("<is><t xml:space=\"preserve\">{}</t></is>", esc(&encode_xstring(s)))),
 +        Value::Bool(b) => ("b", format!("<v>{}</v>", u8::from(*b))),
 +        Value::Error(e) => ("e", format!("<v>{}</v>", esc(&e.to_string()))),
@@ -12832,7 +12914,9 @@ index 00000000..bd9f5e16
 +        _ => return Err(EditRefusal::unsupported("worksheet", "value", "unsupported_value_kind")),
 +    };
 +    if unchanged_formula {
-+        if ty == "e" || value_xml == "<v></v>" {
++        if let Value::Error(e) = value
++            && !FORMULA_CACHE_ERRORS.contains(&e.as_str())
++        {
 +            return Err(FORMULA_CACHE_TYPE);
 +        }
 +        let same_kind = ty == if old_type.is_empty() { "n" } else { &old_type };
@@ -12881,6 +12965,7 @@ index 00000000..bd9f5e16
 +#[allow(clippy::unwrap_used)]
 +mod tests {
 +    use super::*;
++    use gridcraft_core::CellError;
 +    use std::io::Read;
 +
 +    fn package(macro_enabled: bool, signed: bool) -> Vec<u8> {
@@ -13054,6 +13139,14 @@ index 00000000..bd9f5e16
 +            ("", "2", Value::text("2"), " t=\"str\"", "2"),
 +            (" t='n'", "1", Value::Bool(true), " t='b'", "1"),
 +            (" t='b'", "1", Value::Number(2.0), " t='n'", "2"),
++            // A result that turns into an error, an empty text or an empty value, and back.
++            ("", "2", Value::Error(gridcraft_core::CellError::Value), " t=\"e\"", "#VALUE!"),
++            (" t='e'", "#VALUE!", Value::Number(2.0), " t='n'", "2"),
++            (" t='e'", "#N/A", Value::text("2"), " t='str'", "2"),
++            ("", "2", Value::text(""), " t=\"str\"", ""),
++            ("", "2", Value::Empty, " t=\"str\"", ""),
++            (" t='str'", "", Value::Number(2.0), " t='n'", "2"),
++            (" t='b'", "0", Value::Error(gridcraft_core::CellError::Div0), " t='e'", "#DIV/0!"),
 +        ] {
 +            let source = format!("<c r='B1' s='0'{old_kind}> <f>Data!C1*3</f> <v>{old_cache}</v> </c>");
 +            let mut edited = old.clone();
@@ -13066,11 +13159,20 @@ index 00000000..bd9f5e16
 +        let mut edited = old.clone();
 +        edited.value = Value::Number(2.0);
 +        for source in [
-+            "<c r='B1' t='e'><f>Data!C1*3</f><v>#VALUE!</v></c>",
 +            "<c r='B1' t='b'><f>Data!C1*3</f><v>2</v></c>",
 +            "<c r='B1' t='str'><f>Data!C1*3</f><v/></c>",
++            // Only Excel's fixed error literals, and not #NAME?, are a valid cache.
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>#FOO</v></c>",
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>#NAME?</v></c>",
++            "<c r='B1' t='e'><f>Data!C1*3</f><v>#CIRC!</v></c>",
++            "<c r='B1' t='e'><f>Data!C1*3</f><v> #VALUE!x</v></c>",
 +        ] {
 +            assert_eq!(render(source, &edited).unwrap_err().code, "formula_cache_type", "{source}");
++        }
++        for error in [CellError::Name, CellError::Circ, CellError::Spill, CellError::Calc, CellError::GettingData, CellError::Python] {
++            let mut edited = old.clone();
++            edited.value = Value::Error(error);
++            assert_eq!(render("<c r='B1'><f>Data!C1*3</f><v>6</v></c>", &edited).unwrap_err().code, "formula_cache_type", "{error:?}");
 +        }
 +        assert_eq!(render("<c r='B1' t='str' cm='1'><f>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
 +        assert_eq!(render("<c r='B1' t='str'><f t='shared' si='0'>Data!C1*3</f><v>2</v></c>", &edited).unwrap_err().code, "package_edit");
@@ -13112,6 +13214,14 @@ index 00000000..bd9f5e16
 +            assert_eq!(edit_sheet(worksheet(&malformed).as_bytes(), edits.clone()).unwrap_err().detail, SHARED_GROUP.detail);
 +        }
 +        assert_eq!(edit_sheet(worksheet(&rows.replacen("<v>2</v>", "<v/>", 1)).as_bytes(), edits).unwrap_err().code, "formula_cache_type");
++        // A member's result may turn into an error and back; the group's bytes stay.
++        let failing = Cell { value: Value::Error(CellError::Div0), ..old_follower.clone() };
++        let to_error = BTreeMap::from([(follower, (Some(&old_follower), Some(&failing)))]);
++        let errored = edit_sheet(worksheet(rows).as_bytes(), to_error).unwrap();
++        let expected = rows.replace("<c r='B2' t='n'><f si='9' t='shared'/><v>2</v>", "<c r='B2' t='e'><f si='9' t='shared'/><v>#DIV/0!</v>");
++        assert_eq!(errored, worksheet(&expected).as_bytes());
++        let back = BTreeMap::from([(follower, (Some(&failing), Some(&old_follower)))]);
++        assert_eq!(edit_sheet(&errored, back).unwrap(), worksheet(rows).as_bytes());
 +        let changed = formula("A1+2");
 +        let direct = BTreeMap::from([(master, (Some(&old_master), Some(&changed)))]);
 +        assert_eq!(
@@ -13130,6 +13240,196 @@ index 00000000..bd9f5e16
 +        assert!(!same_concat_dependency(Some(&old), Some(&other)));
 +        assert!(!same_concat_dependency(Some(&old), Some(&indirect)));
 +    }
++
++    /// The synthetic package with Calc formulas that read Data across sheets, and a defined
++    /// name `Rate`.
++    fn formula_package(rate: &str) -> Vec<u8> {
++        let calc = format!(
++            r#"<worksheet xmlns="{NS_MAIN}"><sheetData><row r="1"><c r="B1"><f>Data!C1*3</f><v>6</v></c><c r="C1" s="0"><f>B1+1</f><v>7</v></c><c r="D1"><f>Data!D1</f><v>0</v></c><c r="E1"><f>_xlfn.WEBSERVICE("https://example.invalid/")</f><v>5</v></c><c r="F1"><f>Rate*2</f><v>4</v></c><c r="G1"><f>IF(Data!C1="","",Data!C1)</f><v>2</v></c></row></sheetData></worksheet>"#
++        );
++        let mut parts = entries(&package(false, false));
++        let book = String::from_utf8(parts["xl/workbook.xml"].clone()).unwrap();
++        let book = book.replace("</definedNames>", &format!(r#"<definedName name="Rate">{rate}</definedName></definedNames>"#));
++        parts.insert("xl/workbook.xml".into(), book.into_bytes());
++        parts.insert("xl/worksheets/sheet2.xml".into(), calc.into_bytes());
++        let mut zip = ZipWriter::new(Cursor::new(Vec::new()));
++        for (name, data) in parts {
++            zip.start_file(name, SimpleFileOptions::default()).unwrap();
++            zip.write_all(&data).unwrap();
++        }
++        zip.finish().unwrap().into_inner()
++    }
++
++    /// Gives a cell the value the calculation produced, keeping its formula and style.
++    fn calculated(book: &mut Workbook, sheet: usize, a1: &str, value: Value) {
++        let at = CellRef::parse(a1).unwrap();
++        let mut cell = book.sheet(sheet).unwrap().cells.get(at).cloned().unwrap_or_default();
++        cell.value = value;
++        book.sheet_mut(sheet).unwrap().set_cell(at, cell);
++    }
++
++    fn calc_xml(bytes: &[u8]) -> String {
++        String::from_utf8(entries(bytes)["xl/worksheets/sheet2.xml"].clone()).unwrap()
++    }
++
++    #[test]
++    fn formula_results_turn_into_errors_or_empty_text_and_back_across_sheets() {
++        let original = formula_package("2");
++        let (v1, _) = crate::read_xlsx(&original).unwrap();
++        let value = |book: &Workbook, sheet: usize, a1: &str| book.sheet(sheet).unwrap().value(CellRef::parse(a1).unwrap());
++
++        // Data!C1 becomes text and Data!D1 stays blank: Calc's results turn into #VALUE!,
++        // an empty text and an empty value.
++        let mut edit = v1.clone();
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("C1").unwrap(), Value::text("x"));
++        calculated(&mut edit, 1, "B1", Value::Error(CellError::Value));
++        calculated(&mut edit, 1, "C1", Value::Error(CellError::Value));
++        calculated(&mut edit, 1, "D1", Value::Empty);
++        calculated(&mut edit, 1, "G1", Value::text("x"));
++        let v2_bytes = write_package_cells(&original, &v1, &edit, "xlsx").unwrap();
++        let calc = calc_xml(&v2_bytes);
++        assert!(calc.contains(r#"<c r="B1" t="e"><f>Data!C1*3</f><v>#VALUE!</v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="C1" s="0" t="e"><f>B1+1</f><v>#VALUE!</v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="D1" t="str"><f>Data!D1</f><v></v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="G1" t="str"><f>IF(Data!C1="","",Data!C1)</f><v>x</v></c>"#), "{calc}");
++        let (v2, _) = crate::read_xlsx(&v2_bytes).unwrap();
++        assert_eq!(value(&v2, 1, "B1"), Value::Error(CellError::Value));
++        assert_eq!(value(&v2, 1, "C1"), Value::Error(CellError::Value));
++        // An empty result reopens as empty text, never as a number.
++        assert_eq!(value(&v2, 1, "D1"), Value::text(""));
++
++        // An empty text result (`=""`), a zero, and back to numbers.
++        let mut edit = v2.clone();
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("C1").unwrap(), Value::Empty);
++        calculated(&mut edit, 1, "B1", Value::Number(0.0));
++        calculated(&mut edit, 1, "C1", Value::Number(1.0));
++        calculated(&mut edit, 1, "G1", Value::text(""));
++        let v3_bytes = write_package_cells(&v2_bytes, &v2, &edit, "xlsx").unwrap();
++        let calc = calc_xml(&v3_bytes);
++        assert!(calc.contains(r#"<c r="B1" t="n"><f>Data!C1*3</f><v>0</v></c>"#), "{calc}");
++        assert!(calc.contains(r#"<c r="G1" t="str"><f>IF(Data!C1="","",Data!C1)</f><v></v></c>"#), "{calc}");
++        let (v3, _) = crate::read_xlsx(&v3_bytes).unwrap();
++        assert_eq!(value(&v3, 1, "B1"), Value::Number(0.0));
++        assert_eq!(value(&v3, 1, "G1"), Value::text(""));
++
++        let mut edit = v3.clone();
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("C1").unwrap(), Value::Number(4.0));
++        edit.sheet_mut(0).unwrap().set_value(CellRef::parse("D1").unwrap(), Value::Number(5.0));
++        calculated(&mut edit, 1, "B1", Value::Number(12.0));
++        calculated(&mut edit, 1, "C1", Value::Number(13.0));
++        calculated(&mut edit, 1, "D1", Value::Number(5.0));
++        calculated(&mut edit, 1, "G1", Value::Number(4.0));
++        let v4_bytes = write_package_cells(&v3_bytes, &v3, &edit, "xlsx").unwrap();
++        let (v4, _) = crate::read_xlsx(&v4_bytes).unwrap();
++        for (a1, number) in [("B1", 12.0), ("C1", 13.0), ("D1", 5.0), ("G1", 4.0)] {
++            assert_eq!(value(&v4, 1, a1), Value::Number(number), "{a1}");
++        }
++
++        // Only cell values changed: every formula keeps its text, every other part its bytes.
++        let before = entries(&original);
++        for bytes in [&v2_bytes, &v3_bytes, &v4_bytes] {
++            let parts = entries(bytes);
++            assert_eq!(parts.len(), before.len());
++            for (name, data) in &before {
++                if !name.starts_with("xl/worksheets/sheet") {
++                    assert_eq!(&parts[name], data, "{name}");
++                }
++            }
++            let calc = calc_xml(bytes);
++            for formula in [
++                "<f>Data!C1*3</f>", "<f>B1+1</f>", "<f>Data!D1</f>", "<f>Rate*2</f>", "<f>IF(Data!C1=\"\",\"\",Data!C1)</f>",
++                "<f>_xlfn.WEBSERVICE(\"https://example.invalid/\")</f><v>5</v>",
++            ] {
++                assert!(calc.contains(formula), "{formula}: {calc}");
++            }
++        }
++        for a1 in ["B1", "C1", "D1", "E1", "F1", "G1"] {
++            let at = CellRef::parse(a1).unwrap();
++            assert_eq!(v4.sheet(1).unwrap().cells.get(at).unwrap().formula, v1.sheet(1).unwrap().cells.get(at).unwrap().formula, "{a1}");
++        }
++    }
++
++    #[test]
++    fn a_result_this_engine_did_not_compute_keeps_its_cache() {
++        let original = formula_package("2");
++        let (book, _) = crate::read_xlsx(&original).unwrap();
++        let refused = |edit: &Workbook| write_package_cells(&original, &book, edit, "xlsx").unwrap_err();
++
++        // WEBSERVICE is a function this engine lacks: its file value is never replaced, by
++        // a number, an error or an empty text, whether or not the engine held it.
++        for result in [Value::Number(6.0), Value::Error(CellError::Name), Value::Error(CellError::Value), Value::text(""), Value::Empty] {
++            let mut edit = book.clone();
++            calculated(&mut edit, 1, "E1", result.clone());
++            assert_eq!(refused(&edit).code, "formula_cache_type", "{result:?}");
++            let mut held = edit.clone();
++            let at = CellRef::parse("E1").unwrap();
++            let mut cell = held.sheet(1).unwrap().cells.get(at).cloned().unwrap();
++            std::sync::Arc::make_mut(cell.formula.as_mut().unwrap()).document_value = true;
++            held.sheet_mut(1).unwrap().set_cell(at, cell);
++            assert_eq!(refused(&held).detail.unwrap().check, "unsupported_formula_kind", "{result:?}");
++        }
++        // #NAME? from an unchanged formula means the engine lacks a name or function Excel has.
++        let mut edit = book.clone();
++        calculated(&mut edit, 1, "B1", Value::Error(CellError::Name));
++        assert_eq!(refused(&edit).code, "formula_cache_type");
++
++        // A formula that reads a name is recalculated only when every defined name is.
++        let mut edit = book.clone();
++        calculated(&mut edit, 1, "F1", Value::Error(CellError::Value));
++        let written = write_package_cells(&original, &book, &edit, "xlsx").unwrap();
++        assert!(calc_xml(&written).contains(r#"<c r="F1" t="e"><f>Rate*2</f><v>#VALUE!</v></c>"#));
++        let untrusted = formula_package("IFERROR(_xlfn.WEBSERVICE(&quot;x&quot;),2)");
++        let (untrusted_book, _) = crate::read_xlsx(&untrusted).unwrap();
++        for result in [Value::Number(6.0), Value::Error(CellError::Value)] {
++            let mut edit = untrusted_book.clone();
++            calculated(&mut edit, 1, "F1", result);
++            assert_eq!(write_package_cells(&untrusted, &untrusted_book, &edit, "xlsx").unwrap_err().code, "formula_cache_type");
++        }
++        // A formula that reads no name does not depend on them.
++        let mut edit = untrusted_book.clone();
++        calculated(&mut edit, 1, "B1", Value::Error(CellError::Div0));
++        assert!(write_package_cells(&untrusted, &untrusted_book, &edit, "xlsx").is_ok());
++    }
++
++    /// The functions whose recalculated result may replace a cached one, one per line.
++    fn computed_function_names() -> String {
++        let mut names: Vec<String> = gridcraft_functions::all().iter().map(|spec| spec.name.to_string())
++            .chain(gridcraft_calc::SPECIAL_FUNCTIONS.iter().map(|name| name.to_string()))
++            .filter(|name| computes(name))
++            .collect();
++        names.sort();
++        names.dedup();
++        names.join("\n") + "\n"
++    }
++
++    /// Crewship's server accepts a new cached result only for formulas that call these
++    /// functions (internal/api/craft_workbook_computed_functions.txt). A change of the list
++    /// changes this digest and has to be mirrored there. Print it with
++    /// `cargo test -p gridcraft-xlsx print_computed_function_names -- --ignored --nocapture`.
++    #[test]
++    fn computed_function_names_match_the_server_mirror() {
++        use sha2::{Digest, Sha256};
++        let digest = Sha256::digest(computed_function_names().as_bytes());
++        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
++        assert_eq!(hex, COMPUTED_FUNCTIONS_SHA256, "update the server mirror, then this digest");
++        // Every stand-in is a registered function, and every registered stand-in for an
++        // outside service is listed.
++        for name in NOT_COMPUTED {
++            assert!(gridcraft_calc::is_known_function(name), "{name}");
++        }
++        for spec in gridcraft_functions::all() {
++            let stand_in = ["not available", "no cube connections"].iter().any(|text| spec.description.contains(text));
++            assert!(!stand_in || NOT_COMPUTED.contains(&spec.name), "{}", spec.name);
++        }
++    }
++
++    #[test]
++    #[ignore = "prints the server mirror"]
++    fn print_computed_function_names() {
++        print!("{}", computed_function_names());
++    }
++
++    const COMPUTED_FUNCTIONS_SHA256: &str = "f3cd9a141d391752b153788663c808bffd04e7b62c5a1f2fea088dc6f512ff94";
 +
 +    #[test]
 +    fn package_edits_refuse_signatures_and_unsupported_operations() {
