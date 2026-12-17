@@ -87,18 +87,21 @@ it("rejects an ACK with another generation or content and preserves the local dr
   await r.controller.close()
 })
 
-it("times out a missing ACK and ignores its later response without replay", async () => {
+it("times out a missing ACK, asks the server at once, and ignores its later response without replay", async () => {
   vi.useFakeTimers()
   const r = rig(), ack = deferred<ReturnType<typeof receipt>>()
   r.transport.save.mockReturnValueOnce(ack.promise)
+  // The server can prove neither a commit nor its absence (e.g. the lease was lost meanwhile).
+  r.transport.reconcile.mockRejectedValueOnce(new NativeSaveError("conflict"))
   const saving = r.controller.save()
   await vi.waitFor(() => expect(r.transport.save).toHaveBeenCalledOnce())
   // A small document's save request has 15 s (publicationDeadlineMs), not the 10 s of a status poll.
   await vi.advanceTimersByTimeAsync(10_000)
   expect(r.state).not.toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain" }))
   await vi.advanceTimersByTimeAsync(5_000)
-  await saving
-  expect(r.state).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain", dirty: true }))
+  await saving.catch(() => {})
+  await vi.waitFor(() => expect(r.state).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain", dirty: true })))
+  expect(r.transport.reconcile).toHaveBeenCalledOnce()
   ack.resolve(receipt(r.transport.save.mock.calls[0][0]))
   await Promise.resolve()
   expect(r.journal.confirm).not.toHaveBeenCalled()
@@ -379,7 +382,7 @@ it("pins immutable scope across an awaited snapshot even when host options are r
   await vi.waitFor(() => expect(r.engine.snapshot).toHaveBeenCalledOnce())
   Object.assign(r.options, { workspaceId: "foreign-workspace", pageId: "foreign-page", generation: "2", sessionId: "foreign-tab", applicationId: "gridcraft", enginePin: "other-pin", baseVersion: "90" })
   snapshot.resolve({ bytes: new Uint8Array([1, 2]), editorRevision: "opaque-original" }); await saving
-  expect(r.transport.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: "w", pageId: "p", generation: "1", sessionId: "tab-a", applicationId: "wordcraft", enginePin: "engine-pin", baseVersion: "1" }), expect.any(AbortSignal))
+  expect(r.transport.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: "w", pageId: "p", generation: "1", sessionId: "tab-a", applicationId: "wordcraft", enginePin: "engine-pin", baseVersion: "1" }), expect.any(AbortSignal), expect.any(Function))
   await r.controller.close()
 })
 

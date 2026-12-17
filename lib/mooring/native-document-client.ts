@@ -5,7 +5,8 @@ import { engineBuildToken } from "./native-editor-port"
 import { apiFetch,tryRefresh,type RefreshResult } from "../api-fetch"
 import {getAuthMode} from "../server-base"
 import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileFormat} from "./native-draft"
-import {NativeSaveError,type NativeSaveRequest} from "./single-editor-save"
+import {NativeSaveError,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
+import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
 import {parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
@@ -14,6 +15,9 @@ export interface NativeDocumentClientOptions {
  workspaceId:string;pageId:string;chatId?:string;fetch?:typeof fetch
  /** Transport fixtures supply their own credential rotation; production uses tryRefresh. */
  refresh?:()=>Promise<RefreshResult>;bearer?:()=>boolean
+ /** How a save is sent when its upload progress is wanted. Default: XMLHttpRequest (fetch reports no upload
+  * progress), unless `fetch` is supplied, which then carries every request. */
+ upload?:NativeUpload
 }
 export interface NativeDocumentSnapshot {
  version:string;bytes:Uint8Array;legacySource?:boolean;applicationId:string;enginePin:string;editorBundle:string;editorURL:string
@@ -71,7 +75,8 @@ export interface NativeDocumentClient {
  exportXlsx(signal:AbortSignal,version?:string):Promise<NativeExport>
  /** The existing fenced restore: holder, generation and base version, like a save. Appends a new version. */
  restore(request:NativeRestoreRequest,signal:AbortSignal):Promise<NativeRestoreReceipt>
- save(request: NativeSaveRequest,signal: AbortSignal): Promise<unknown>
+ /** `progress`: the body's bytes sent so far, when this transport can tell (a slow uplink then gets the time it needs). */
+ save(request: NativeSaveRequest,signal: AbortSignal,progress?:SaveProgress): Promise<unknown>
  reconcile(request: NativeSaveRequest,signal: AbortSignal): Promise<unknown>
  /** Best effort while the editor goes away (unmount, pagehide): a keepalive release of this session's lease at
   * `generation`, never awaited and never retried. The caller sends it only when nothing is unsaved; the lease
@@ -151,6 +156,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
  // A native mutation has one attempt. Redirects and automatic auth replay
  // would cross the private admission boundary or repeat an unknown commit.
  const send:typeof fetch=(input,init)=>transport(input,{...init,redirect:"error"})
+ const upload:NativeUpload|undefined=options.upload??(options.fetch||typeof XMLHttpRequest==="undefined"?undefined:uploadWithProgress)
  const base=`/api/v1/pages/${encodeURIComponent("@"+options.pageId)}/craft/`
  const query=new URLSearchParams({workspace_id:options.workspaceId}).toString()
  let realtime=false
@@ -179,7 +185,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   })
  }
  const ready=()=>{if(!active||!token||!sessionId||!applicationId)throw new Error("native_client_unavailable")}
- async function mutate(operation:"save"|"reconcile",request:NativeSaveRequest,signal:AbortSignal):Promise<unknown>{
+ async function mutate(operation:"save"|"reconcile",request:NativeSaveRequest,signal:AbortSignal,progress?:SaveProgress):Promise<unknown>{
   ready()
   if(!validNativeDraft(request)||request.baseVersion==="0"||request.workspaceId!==options.workspaceId||request.pageId!==options.pageId||request.sessionId!==sessionId||request.applicationId!==applicationId||!/^sha256:[a-f0-9]{64}$/.test(request.contentHash))throw new Error("invalid_native_snapshot_binding")
   const headers:Record<string,string>={"Content-Type":"application/json","X-Craft-Session":token!}
@@ -204,7 +210,9 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   }
   if(trace){trace.trace.encodeMs=Math.round((performance.now()-encodeStarted)*10)/10;trace.trace.gzip=headers["Content-Encoding"]==="gzip";trace.trace.sentBytes=typeof body==="string"?body.length:body instanceof Blob?body.size:(body as Uint8Array).byteLength}
   const requestStarted=performance.now()
-  const response=await send(`${base}document/${operation}?${query}`,{method:"POST",cache:"no-store",signal,headers,body})
+  const url=`${base}document/${operation}?${query}`
+  const uploaded=progress&&trace?(sent:number,total:number)=>{if(total>0&&sent>=total&&trace.trace.uploadMs===undefined)trace.trace.uploadMs=Math.round((performance.now()-requestStarted)*10)/10;progress?.(sent,total)}:progress
+  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
   if(trace)trace.trace.requestMs=Math.round((performance.now()-requestStarted)*10)/10
   ready()
   // Only reconcile answers 410: the server retired that attempt; it never commits (#4899).
@@ -541,7 +549,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(!receipt||BigInt(receipt.version)!==BigInt(request.baseVersion)+1n)throw new Error('native_restore_unconfirmed')
    return receipt
   },
-  save:(request,signal)=>mutate("save",request,signal),
+  save:(request,signal,progress)=>mutate("save",request,signal,progress),
   reconcile:(request,signal)=>mutate("reconcile",request,signal),
   releaseOnExit(generation){
    if(!active||!token||!validNativeVersion(generation)||generation==="0")return false

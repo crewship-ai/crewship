@@ -23,6 +23,8 @@ export interface NativeSaveTrace {
   sentBytes?: number
   /** fetch() until the response headers arrived: upload, server work and download start. */
   requestMs?: number
+  /** From the start of the request until its body was sent (only when upload progress is reported). */
+  uploadMs?: number
   /** From handing the attempt to the transport until its result was settled (encode + request + receipt checks). */
   roundTripMs?: number
   /** From the start of the capture until the result was settled. */

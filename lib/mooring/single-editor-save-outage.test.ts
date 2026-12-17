@@ -220,15 +220,14 @@ it("a save still pending on the server when reconcile answers can never commit a
   const e = await editor(200)
   const release = e.remote.pauseNextSave()
   e.type(" behem vypadku")
-  await vi.waitFor(() => expect(e.last()).toMatchObject({ phase: "uncertain" }))
-  // The person undoes back to the loaded text while the result is unknown.
-  e.undo()
-  await e.controller.reconcile()
+  // The request's deadline passes while the server still holds it: the editor asks at once, the
+  // server retires that attempt, and the same content is saved fresh (D4). Never "not confirmed".
   await vi.waitFor(() => expect(e.last()).toMatchObject({ phase: "saved", dirty: false }))
+  expect(e.states.some(state => state.phase === "uncertain")).toBe(false)
   release()
   await new Promise(resolve => setTimeout(resolve, 50))
-  // The server holds exactly what the editor shows as saved.
-  expect(e.remote.head().text).toBe(e.text())
+  // The server holds exactly what the editor shows as saved; the late original never committed.
+  expect(e.remote.head()).toEqual({ version: 3, text: e.text() })
   expect(store.rows.size).toBe(0)
 })
 

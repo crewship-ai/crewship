@@ -14,12 +14,13 @@ function journal(): NativeDraftJournal {
   return { persist: vi.fn(async () => {}), confirm: vi.fn(async () => {}), async recovery() { return [] }, onRetire() { return () => {} }, async close() {}, async revokeRead() {}, async discardRecovered() {} }
 }
 
-it("the publication deadline is 15 s at least, 256 KB/s for a large document, 60 s at most", () => {
+it("the publication deadline is the upload at 256 KB/s plus the server's 5 µs per byte, 15 s at least, 60 s at most", () => {
   expect(publicationDeadlineMs(0)).toBe(15_000)
   expect(publicationDeadlineMs(1024 * 1024)).toBe(15_000)
-  expect(publicationDeadlineMs(256 * 1024 * 15)).toBe(15_000)
-  expect(publicationDeadlineMs(256 * 1024 * 20)).toBe(20_000)
-  expect(publicationDeadlineMs(256 * 1024 * 40 + 1)).toBe(40_001)
+  // 10 s of upload and 13.1 s of server work.
+  expect(publicationDeadlineMs(256 * 1024 * 10)).toBe(10_000 + 13_108)
+  // The slow-uplink case of D4: 3.4 MB raw gets 30 s, more than its 15.3 s upload at 1 Mbit/s plus ~4 s on the server.
+  expect(publicationDeadlineMs(3_400_000)).toBe(12_970 + 17_000)
   expect(publicationDeadlineMs(32 * 1024 * 1024)).toBe(60_000)
   expect(publicationDeadlineMs(Number.NaN)).toBe(15_000)
 })

@@ -1,0 +1,185 @@
+// @vitest-environment node
+// D4 (2026-12-17 measurement): at a ~1 Mbit/s uplink a 1.9 MB save outlived the client's fixed deadline,
+// the person saw "Save not confirmed" although the server stored it. The deadline now follows upload
+// progress, gives the server time for the size once the body is sent, and a deadline that still runs
+// out asks the server about that exact attempt before saying anything. Never "Saved" unless confirmed.
+import { webcrypto } from "node:crypto"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { createNativeDocumentClient } from "./native-document-client"
+import type { NativeDraftJournal } from "./native-draft"
+import { uploadWithProgress } from "./native-upload"
+import { createSingleEditorSave, NativeSaveError, serverDeadlineMs, UPLOAD_STALL_MS, type NativeSaveRequest, type NativeSaveState, type SaveProgress } from "./single-editor-save"
+
+beforeEach(() => vi.stubGlobal("crypto", webcrypto))
+afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
+const deferred = <T>() => { let resolve!: (value: T) => void, reject!: (cause: unknown) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail }); return { promise, resolve, reject } }
+const receipt = (r: NativeSaveRequest) => ({ ...r, bytes: undefined, attemptId: undefined, version: (BigInt(r.baseVersion) + 1n).toString(), durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: r.contentHash })
+
+function rig(size = 1024) {
+  const journal = { persist: vi.fn().mockResolvedValue(undefined), confirm: vi.fn().mockResolvedValue(undefined), recovery: vi.fn().mockResolvedValue([]), onRetire: vi.fn(() => () => {}), close: vi.fn().mockResolvedValue(undefined), revokeRead: vi.fn().mockResolvedValue(undefined), discardRecovered: vi.fn().mockResolvedValue(undefined) } satisfies NativeDraftJournal
+  const engine = { snapshot: vi.fn(async () => ({ bytes: new Uint8Array(size).fill(7), editorRevision: "doc:1:0" })), validate: vi.fn().mockResolvedValue(undefined) }
+  const transport = { save: vi.fn(async (r: NativeSaveRequest, _signal: AbortSignal, _progress?: SaveProgress): Promise<unknown> => receipt(r)), reconcile: vi.fn(async (r: NativeSaveRequest): Promise<unknown> => receipt(r)) }
+  const states: NativeSaveState[] = []
+  const controller = createSingleEditorSave({ workspaceId: "w", pageId: "p", applicationId: "wordcraft", enginePin: "engine-pin", generation: "1", sessionId: "tab-a", baseVersion: "1", journal, engine, transport, onState: state => { states.push(state) }, idleMs: 20 })
+  return { journal, engine, transport, states, controller, last: () => states.at(-1) }
+}
+
+describe("a save whose transport reports upload progress", () => {
+  it("is not cut off while its bytes keep moving, and the server then gets time for the size", async () => {
+    vi.useFakeTimers()
+    const r = rig(), answer = deferred<unknown>()
+    let progress: SaveProgress | undefined, request: NativeSaveRequest | undefined
+    r.transport.save.mockImplementationOnce((req, _signal, report) => { request = req; progress = report; return answer.promise as Promise<unknown> })
+    const saving = r.controller.save()
+    await vi.waitFor(() => expect(progress).toBeTypeOf("function"))
+    // A slow uplink: one more slice every 10 s for 50 s, far past the 15 s fixed deadline.
+    for (let sent = 1; sent <= 5; sent++) { progress!(sent * 100_000, 600_000); await vi.advanceTimersByTimeAsync(10_000) }
+    progress!(600_000, 600_000)
+    // The server works for a while after the last byte.
+    await vi.advanceTimersByTimeAsync(serverDeadlineMs(1024) - 1_000)
+    expect(r.states.some(state => state.phase === "uncertain")).toBe(false)
+    answer.resolve(receipt(request!))
+    await saving
+    expect(r.last()).toEqual({ phase: "saved", dirty: false })
+    expect(r.transport.reconcile).not.toHaveBeenCalled()
+    await r.controller.close()
+  })
+
+  it("a stalled upload ends after UPLOAD_STALL_MS without a byte, then asks the server before saying anything", async () => {
+    vi.useFakeTimers()
+    const r = rig()
+    let progress: SaveProgress | undefined
+    r.transport.save.mockImplementationOnce((_req, _signal, report) => { progress = report; return new Promise(() => {}) })
+    // The server never got it: the attempt is retired, then sent again and stored.
+    r.transport.reconcile.mockRejectedValueOnce(new NativeSaveError("absent"))
+    const saving = r.controller.save()
+    await vi.waitFor(() => expect(progress).toBeTypeOf("function"))
+    await vi.advanceTimersByTimeAsync(10_000)
+    progress!(10, 600_000)
+    // Past the fixed 15 s: the last byte moved 10 s in, so the save runs until 10 s + UPLOAD_STALL_MS.
+    await vi.advanceTimersByTimeAsync(UPLOAD_STALL_MS - 100)
+    expect(r.transport.reconcile).not.toHaveBeenCalled()
+    await vi.advanceTimersByTimeAsync(200)
+    await saving
+    await vi.waitFor(() => expect(r.transport.reconcile).toHaveBeenCalledOnce())
+    expect(r.transport.reconcile.mock.calls[0][0].attemptId).toBe(r.transport.save.mock.calls[0][0].attemptId)
+    await vi.advanceTimersByTimeAsync(100)
+    await vi.waitFor(() => expect(r.last()).toEqual({ phase: "saved", dirty: false }))
+    expect(r.transport.save).toHaveBeenCalledTimes(2)
+    expect(r.states.some(state => state.phase === "uncertain")).toBe(false)
+    await r.controller.close()
+  })
+})
+
+describe("a save whose deadline runs out", () => {
+  it("shows Saved when the server proves it stored that exact attempt, never Save not confirmed", async () => {
+    vi.useFakeTimers()
+    const r = rig()
+    r.transport.save.mockImplementationOnce(() => new Promise(() => {}))
+    const saving = r.controller.save()
+    await vi.waitFor(() => expect(r.transport.save).toHaveBeenCalledOnce())
+    await vi.advanceTimersByTimeAsync(15_000)
+    await saving
+    await vi.waitFor(() => expect(r.last()).toEqual({ phase: "saved", dirty: false }))
+    expect(r.transport.reconcile).toHaveBeenCalledOnce()
+    expect(r.transport.save).toHaveBeenCalledOnce()
+    expect(r.states.some(state => state.phase === "uncertain")).toBe(false)
+    expect(r.journal.confirm).toHaveBeenCalled()
+    await r.controller.close()
+  })
+
+  it("says not confirmed only when the answer proves neither, and a network failure keeps the old path", async () => {
+    const r = rig()
+    r.transport.save.mockRejectedValueOnce(new TypeError("Failed to fetch"))
+    await r.controller.save()
+    // A failure that is not this save's deadline is not asked about at once.
+    expect(r.last()).toMatchObject({ phase: "uncertain" })
+    expect(r.transport.reconcile).not.toHaveBeenCalled()
+    await r.controller.close()
+  })
+
+  it("leaving waits for a save that is still moving past its first deadline (the wait reads the save again)", async () => {
+    vi.useFakeTimers()
+    const r = rig(), answer = deferred<unknown>()
+    let progress: SaveProgress | undefined, request: NativeSaveRequest | undefined
+    r.transport.save.mockImplementationOnce((req, _signal, report) => { request = req; progress = report; return answer.promise as Promise<unknown> })
+    r.controller.edited()
+    await vi.advanceTimersByTimeAsync(50)
+    await vi.waitFor(() => expect(progress).toBeTypeOf("function"))
+    let left: "saved" | "refused" | undefined
+    void r.controller.flush().then(() => { left = "saved" }, () => { left = "refused" })
+    for (let sent = 1; sent <= 4; sent++) { progress!(sent * 1000, 10_000); await vi.advanceTimersByTimeAsync(10_000) }
+    expect(left).toBeUndefined()
+    answer.resolve(receipt(request!))
+    await vi.waitFor(() => expect(left).toBe("saved"))
+    await r.controller.close()
+  })
+})
+
+describe("the native client sends a save with progress through its upload", () => {
+  it("uses the upload only when progress is wanted", async () => {
+    const send = vi.fn(async () => new Response(JSON.stringify({ session_token: "b".repeat(64), session_id: "tab-a", application_id: "wordcraft", page_id: "page" })))
+    const upload = vi.fn(async (_path: string, init: { body: unknown }, progress: (sent: number, total: number) => void) => {
+      const body = JSON.parse(String(init.body)) as NativeSaveRequest
+      progress(5, 10); progress(10, 10)
+      return new Response(JSON.stringify({ ...body, version: "2" }))
+    })
+    const client = createNativeDocumentClient({ workspaceId: "ws", pageId: "page", fetch: send as unknown as typeof fetch, upload })
+    await client.open(new AbortController().signal)
+    const request: NativeSaveRequest = { workspaceId: "ws", pageId: "page", applicationId: "wordcraft", enginePin: "e".repeat(64), baseVersion: "1", generation: "1", sessionId: "tab-a", editorRevision: "r", contentHash: "sha256:" + "a".repeat(64), bytes: new Uint8Array([1, 2, 3]) }
+    const seen: number[] = []
+    await client.save(request, new AbortController().signal, sent => seen.push(sent))
+    expect(upload).toHaveBeenCalledOnce()
+    expect(upload.mock.calls[0][0]).toBe("/api/v1/pages/%40page/craft/document/save?workspace_id=ws")
+    expect(seen).toEqual([5, 10])
+    await client.save(request, new AbortController().signal)
+    expect(upload).toHaveBeenCalledOnce()
+    expect(send).toHaveBeenCalledTimes(2)
+    client.close()
+  })
+})
+
+describe("uploadWithProgress", () => {
+  class FakeXHR {
+    static last: FakeXHR
+    upload: { onprogress?: (e: { loaded: number; total: number; lengthComputable: boolean }) => void; onload?: () => void } = {}
+    onload?: () => void; onerror?: () => void; ontimeout?: () => void; onabort?: () => void
+    responseType = ""; withCredentials = false; status = 0; statusText = ""; response: ArrayBuffer | null = null; responseURL = ""
+    headers: Record<string, string> = {}; method = ""; url = ""; body: unknown
+    constructor() { FakeXHR.last = this }
+    open(method: string, url: string) { this.method = method; this.url = url }
+    setRequestHeader(name: string, value: string) { this.headers[name] = value }
+    getAllResponseHeaders() { return "content-type: application/json\r\nx-crewship-upload-limit-mib: 8\r\n" }
+    send(body: unknown) { this.body = body }
+    abort() { this.onabort?.() }
+    answer(status: number, text: string, url = this.url) { this.status = status; this.response = new TextEncoder().encode(text).buffer as ArrayBuffer; this.responseURL = url; this.onload?.() }
+  }
+  beforeEach(() => { vi.stubGlobal("XMLHttpRequest", FakeXHR); vi.stubGlobal("location", { href: "https://crewship.example/chat" }) })
+
+  it("reports the body's bytes as they leave and answers with the server's response", async () => {
+    const seen: Array<[number, number]> = []
+    const result = uploadWithProgress("/api/v1/pages/%40p/craft/document/save?workspace_id=w", { method: "POST", headers: { "Content-Type": "application/json", "X-Craft-Session": "t" }, body: "0123456789", signal: new AbortController().signal }, (sent, total) => seen.push([sent, total]))
+    const xhr = FakeXHR.last
+    expect(xhr.method).toBe("POST"); expect(xhr.headers["X-Craft-Session"]).toBe("t"); expect(xhr.body).toBe("0123456789")
+    xhr.upload.onprogress?.({ loaded: 4, total: 10, lengthComputable: true }); xhr.upload.onload?.()
+    xhr.answer(200, '{"version":"2"}', "https://crewship.example/api/v1/pages/%40p/craft/document/save?workspace_id=w")
+    const response = await result
+    expect(seen).toEqual([[4, 10], [10, 10]])
+    expect(response.status).toBe(200)
+    await expect(response.json()).resolves.toEqual({ version: "2" })
+  })
+
+  it("refuses a redirected answer and turns an abort and a network failure into errors", async () => {
+    const redirected = uploadWithProgress("/api/x?workspace_id=w", { method: "POST", headers: {}, body: "a", signal: new AbortController().signal }, () => {})
+    FakeXHR.last.answer(200, "{}", "https://elsewhere.example/api/x")
+    await expect(redirected).rejects.toThrow("native_upload_redirected")
+    const controller = new AbortController()
+    const aborted = uploadWithProgress("/api/x?workspace_id=w", { method: "POST", headers: {}, body: "a", signal: controller.signal }, () => {})
+    controller.abort()
+    await expect(aborted).rejects.toMatchObject({ name: "AbortError" })
+    const failed = uploadWithProgress("/api/x?workspace_id=w", { method: "POST", headers: {}, body: "a", signal: new AbortController().signal }, () => {})
+    FakeXHR.last.onerror?.()
+    await expect(failed).rejects.toBeInstanceOf(TypeError)
+    await expect(uploadWithProgress("https://elsewhere.example/api/x", { method: "POST", headers: {}, body: "a", signal: new AbortController().signal }, () => {})).rejects.toThrow("native_upload_refused")
+  })
+})

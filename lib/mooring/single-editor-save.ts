@@ -65,7 +65,9 @@ export interface SingleEditorSaveOptions {
     validate?(draft: NativeDraft, signal: AbortSignal): Promise<void>
   }
   transport: {
-    save(request: NativeSaveRequest, signal: AbortSignal): Promise<unknown>
+    /** `progress`, when the transport can report it: bytes of the request body sent so far and in all.
+     * A save whose bytes keep moving is given more time; once sent, the server is given time for its size. */
+    save(request: NativeSaveRequest, signal: AbortSignal, progress?: SaveProgress): Promise<unknown>
     reconcile?(request: NativeSaveRequest, signal: AbortSignal): Promise<unknown>
   }
   onState(state: NativeSaveState): void
@@ -86,6 +88,8 @@ export interface SingleEditorSaveOptions {
   /** Waits before asking the server about an unconfirmed save; the last one repeats. */
   reconcileBackoffMs?: number[]
 }
+/** Upload progress of one save request: body bytes sent so far, and the body's size. */
+export type SaveProgress = (sent: number, total: number) => void
 interface Prepared { draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number; /** Phase timings, only while save tracing is turned on. */ trace?: SaveTraceRun }
 
 const REALTIME_PUBLICATION_TIMEOUT_MS = 60_000
@@ -94,12 +98,22 @@ const MAX_PUBLICATION_TIMEOUT_MS = 60_000
 /** The slowest upload a single-editor save is given time for: 256 KB per second. */
 const PUBLICATION_BYTES_PER_SECOND = 256 * 1024
 
-/** How long one single-editor save request may take: at least 15 s, longer for a large document at
- * 256 KB/s, never more than 60 s. A large workbook stays a single-editor save; it is only given time. */
+/** The server's own work on a saved document: 5 µs per byte (measured 1.1–1.4 µs, up to ~4 s for a 2.7 MB sheet). */
+const SERVER_MICROSECONDS_PER_BYTE = 5
+const serverWorkMs = (bytes: number) => Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes * SERVER_MICROSECONDS_PER_BYTE / 1000) : 0
+/** How long one single-editor save request may take when the transport reports no progress: the upload at
+ * 256 KB/s plus the server's work for that size, at least 15 s, never more than 60 s. A large workbook stays
+ * a single-editor save; it is only given time. */
 export function publicationDeadlineMs(bytes: number): number {
   const upload = Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes / PUBLICATION_BYTES_PER_SECOND * 1000) : 0
-  return Math.min(MAX_PUBLICATION_TIMEOUT_MS, Math.max(MIN_PUBLICATION_TIMEOUT_MS, upload))
+  return Math.min(MAX_PUBLICATION_TIMEOUT_MS, Math.max(MIN_PUBLICATION_TIMEOUT_MS, upload + serverWorkMs(bytes)))
 }
+/** With upload progress: how long a save may go without another body byte sent. */
+export const UPLOAD_STALL_MS = 15_000
+/** With upload progress: the server's time once the whole body is sent, 15 s plus its work for the document's size. */
+export function serverDeadlineMs(bytes: number): number { return MIN_PUBLICATION_TIMEOUT_MS + serverWorkMs(bytes) }
+/** With upload progress: moving bytes extend a save, never past this. */
+export const MAX_PROGRESS_DEADLINE_MS = 10 * 60_000
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
 const RECONCILE_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000]
 
@@ -344,16 +358,29 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     blocked = "storage"
     emit("draft", newerThan(attempt) ? "storage" : "unretired")
   }
-  async function bounded(callback: (signal: AbortSignal) => Promise<unknown>, abort: AbortController, deadlineMs = timeoutMs): Promise<unknown> {
+  // `documentBytes`: a save whose transport reports upload progress. The deadline is then no guess:
+  // it follows the bytes (UPLOAD_STALL_MS without one more byte sent ends it) and, once the body is
+  // sent, gives the server time for the document's size. Without progress it stays `deadlineMs`.
+  async function bounded(callback: (signal: AbortSignal, progress?: SaveProgress) => Promise<unknown>, abort: AbortController, deadlineMs = timeoutMs, documentBytes?: number): Promise<unknown> {
     let onAbort!: () => void
     const aborted = new Promise<never>((_, reject) => {
       onAbort = () => reject(new Error("save_unconfirmed"))
       abort.signal.addEventListener("abort", onAbort, { once: true })
       if (abort.signal.aborted) onAbort()
     })
-    const deadline = setTimeout(() => abort.abort(), deadlineMs)
+    let deadline = setTimeout(() => abort.abort(), deadlineMs)
+    const started = Date.now(), cap = Math.max(deadlineMs, MAX_PROGRESS_DEADLINE_MS)
+    let sent = -1, uploaded = false
+    const progress: SaveProgress | undefined = documentBytes === undefined ? undefined : (loaded, total) => {
+      if (abort.signal.aborted || uploaded || !Number.isFinite(loaded) || !Number.isFinite(total) || loaded < 0) return
+      const done = total > 0 && loaded >= total
+      if (!done && loaded <= sent) return
+      sent = loaded; uploaded = done
+      clearTimeout(deadline)
+      deadline = setTimeout(() => abort.abort(), Math.max(0, Math.min(cap - (Date.now() - started), done ? serverDeadlineMs(documentBytes) : UPLOAD_STALL_MS)))
+    }
     try {
-      return await Promise.race([Promise.resolve().then(() => { if (abort.signal.aborted) throw new Error("save_retired"); return callback(abort.signal) }), aborted])
+      return await Promise.race([Promise.resolve().then(() => { if (abort.signal.aborted) throw new Error("save_retired"); return callback(abort.signal, progress) }), aborted])
     } finally { clearTimeout(deadline); abort.signal.removeEventListener("abort", onAbort) }
   }
   // A page frozen past the deadline loses a save it may well have made, and a
@@ -383,6 +410,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   }
   async function transmit(attempt: Prepared, reconcile: boolean) {
     if (!active || !writable || pending) return
+    // This save's own deadline ran out: the server may well have stored it (a slow uplink, #D4).
+    let askAtOnce = false
     if (!reconcile) attempt = { ...attempt, draft: { ...attempt.draft, attemptId: attemptNonce() } }
     let complete!: () => void
     const operation = { attempt, abort: new AbortController(), done: new Promise<void>(resolve => { complete = resolve }), retryingBusy: false, waitingForWorker: false }; pending = operation
@@ -393,7 +422,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         try {
           const trace = reconcile ? undefined : attempt.trace
           traceRequest(attempt.draft, trace)
-          const send = () => bounded(signal => reconcile ? options.transport.reconcile!(attempt.draft, signal) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs(attempt.draft.bytes.byteLength))
+          // A realtime save keeps its fixed deadline: its server work is a merge, not proportional to the size.
+          const send = () => bounded((signal, progress) => reconcile ? options.transport.reconcile!(attempt.draft, signal) : progress ? options.transport.save(attempt.draft, signal, progress) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs(attempt.draft.bytes.byteLength), reconcile || options.adoptMerged ? undefined : attempt.draft.bytes.byteLength)
           result = await (trace ? trace.phase("roundTripMs", send) : send())
         } catch (error) {
           if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
@@ -443,10 +473,16 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         blocked = error.reason
         if (error.reason === "write_revoked") { revokeWrite(); return }
         emit("draft", error.reason === "too_large" ? "document_too_large" : error.reason)
+      } else if (!reconcile && error instanceof Error && error.message === "save_unconfirmed" && options.transport.reconcile) {
+        // Only this save's deadline passed. Ask the server about this exact attempt before saying
+        // anything: a stored save ends Saved, one that never will be is sent again, and only an
+        // answer that proves neither says "not confirmed". Nothing is resent here.
+        unconfirmed = attempt; askAtOnce = true
       } else { unconfirmed = attempt; emit("uncertain", "unconfirmed") }
     } finally {
       if (pending === operation) pending = undefined
       if (reconcile) discardCapture(attempt.captureId)
+      if (askAtOnce && active && writable && unconfirmed === attempt && !pending) void transmit(attempt, true)
       complete()
       scheduleReconcile()
       scheduleIfNeeded()
@@ -706,8 +742,14 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       }
       // Leaving waits for a save on its way as long as that save may take; giving up earlier would leave
       // while the save is still in flight. flush asks about an unconfirmed outcome before this wait.
-      const inFlight = pending?.attempt ?? latest
-      const deadline = setTimeout(() => finish(new Error("native_flush_timeout")), Math.max(timeoutMs, publicationTimeoutMs(inFlight?.draft.bytes.byteLength ?? 0)))
+      // The save in flight is read again whenever the wait runs out: a save still on its way (its bytes
+      // moving, or one that began after this wait) is bounded by its own deadline, so the wait follows it.
+      let deadline: ReturnType<typeof setTimeout>
+      const arm = () => {
+        const inFlight = pending?.attempt ?? latest
+        deadline = setTimeout(() => { if (pending && active) arm(); else finish(new Error("native_flush_timeout")) }, Math.max(timeoutMs, publicationTimeoutMs(inFlight?.draft.bytes.byteLength ?? 0)))
+      }
+      arm()
       stateWaiters.add(check); lifetime.signal.addEventListener("abort", check, { once: true })
       check()
     })
@@ -916,8 +958,13 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     async flush() {
       const pollable = () => active && writable && !blocked && unconfirmed !== undefined && options.transport.reconcile !== undefined
       if (!pending?.retryingBusy) {
-        try { await save(undefined, undefined, true) } catch (error) { if (!pollable()) throw error }
+        // A save whose deadline just passed is being asked about at once: wait for that answer.
+        try { await save(undefined, undefined, true) } catch (error) {
+          const asked = error instanceof Error && (error.message === "unconfirmed" || error.message === "pending")
+          if (!pollable() && !pending && !asked) throw error
+        }
       }
+      if (pending) await pending.done
       if (pollable()) {
         if (pending) await pending.done
         if (pollable() && !pending) await transmit(unconfirmed!, true)

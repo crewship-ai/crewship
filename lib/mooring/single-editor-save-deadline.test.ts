@@ -393,7 +393,9 @@ it("stops asking once the editor is closed", async () => {
   r.send.mockImplementationOnce(never)
   r.edit(2)
   await vi.waitFor(() => expect(last(r)?.phase).toBe("uncertain"), { timeout: 2_000 })
+  // The save's own deadline asked once at once (D4); that question timed out too.
+  expect(reconcile).toHaveBeenCalledOnce()
   await r.controller.close()
   await new Promise(resolve => setTimeout(resolve, 120))
-  expect(reconcile).not.toHaveBeenCalled()
+  expect(reconcile).toHaveBeenCalledOnce()
 })
