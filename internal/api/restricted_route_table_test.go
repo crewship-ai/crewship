@@ -54,6 +54,7 @@ var restrictedAllowedPatterns = []string{
 	"GET /api/v1/crews/{crewId}",
 	"GET /api/v1/crews/{crewId}/access/me",
 	"GET /api/v1/pages/{slug}/application/actions/{pendingId}",
+	"GET /api/v1/pages/{slug}/artifact",
 	"GET /api/v1/pages/{slug}/document",
 	"GET /api/v1/pages/{slug}/document/checkpoints",
 	"GET /api/v1/pages/{slug}/document/checkpoints/{checkpoint}",
@@ -178,6 +179,11 @@ func newRestrictedRouteFixture(t *testing.T) restrictedRouteFixture {
 	}
 
 	execOrFatal(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('rt-private',?,'rt-private','Private','rt-restricted','{}',1)`, workspace)
+	// An artifact shared with the restricted member by name: the only Page the
+	// artifact route admits them to.
+	execOrFatal(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('rt-shared',?,'rt-shared','Shared','`+owner+`','{}',0)`, workspace)
+	execOrFatal(t, db, `INSERT INTO artifact_version_heads(workspace_id,page_id,latest_version,shared_version,content_type) VALUES(?,'rt-shared',1,1,'artifact_project')`, workspace)
+	execOrFatal(t, db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id,granted_at) VALUES('rt-shared','user','rt-restricted','read',?,datetime('now'))`, owner)
 	router, err := NewRouter(db, "restricted-route-table-test-secret-32b", newTestLogger())
 	if err != nil {
 		t.Fatal(err)
@@ -219,6 +225,9 @@ func (f restrictedRouteFixture) restrictedDecision(t *testing.T, user, pattern, 
 		req = req.WithContext(context.WithValue(ctx, ctxAuthKind, AuthKindSession))
 	}
 	req.SetPathValue("slug", "rt-private")
+	if pattern == "GET /api/v1/pages/{slug}/artifact" {
+		req.SetPathValue("slug", "rt-shared")
+	}
 	req.Header.Set("X-Workspace-ID", f.workspace)
 	req.SetPathValue("agentId", agentID)
 	rr := httptest.NewRecorder()
@@ -306,6 +315,7 @@ func TestRestrictedAllowlistPatternsAreRegistered(t *testing.T) {
 	for _, p := range restrictedPrivateCustodyPatterns {
 		checked[p] = true
 	}
+	checked["GET /api/v1/pages/{slug}/artifact"] = true
 	checked["POST /api/v1/auth/cli-token"] = true
 	checked["POST /api/v1/auth/pair/start"] = true
 	checked["GET /api/v1/auth/pair/poll"] = true

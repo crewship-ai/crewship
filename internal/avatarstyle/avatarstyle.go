@@ -12,15 +12,15 @@ import "strings"
 
 const (
 	// Default is what an agent draws with when neither it nor its crew names a
-	// style, and what new agents start on (#3789). DiceBear 10's Voxel Bot.
+	// style, and what new agents start on (#3789). DiceBear 11's Voxel Bot.
 	Default = "voxel-bot"
 	// Legacy is the default before #3789. Every agent that resolved to the old
-	// default was pinned to it by migration, which is what keeps its face.
+	// default was pinned to it by migration.
 	Legacy = "bottts-neutral"
 )
 
-// slugs in the picker's order: the DiceBear 10 voxel styles first, then the
-// 9.4 catalogue.
+// slugs in the picker's order: the DiceBear 11 voxel styles first, then the
+// static catalogue.
 var slugs = []string{
 	"voxel-bot", "voxel-art",
 	"bottts-neutral", "bottts", "adventurer", "adventurer-neutral",

@@ -7,6 +7,8 @@ import (
 	"log/slog"
 	"net/http"
 
+	"github.com/crewship-ai/crewship/internal/auth"
+	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/license"
 	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
@@ -126,6 +128,10 @@ type WorkspaceHandler struct {
 	// presence (#5166) loses a person's Docs presence when their membership
 	// or role changes, and every presence of a deleted workspace.
 	presence *documentPresenceHub
+	// sessions and streams disconnect a Guest whose account ended with the
+	// removal of their last membership (announceGuestAccountEnded).
+	sessions sessions.Store
+	streams  *auth.StreamCredentials
 }
 
 // NewWorkspaceHandler creates a WorkspaceHandler with the given database and logger.

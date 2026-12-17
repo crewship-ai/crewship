@@ -36,6 +36,8 @@ func (r *Router) registerCrewsRoutes() *ProvisioningHandler {
 	ws.policyJournal = r.journal
 	ws.SetStorageRoot(r.storagePath)
 	ws.presence = r.documentPresenceHub
+	ws.sessions = r.sessionsStore
+	ws.streams = r.authMw.streams
 	crews := NewCrewHandler(r.db, r.logger)
 	crews.policyJournal = r.journal
 	crewSocket := r.socketPath
