@@ -216,7 +216,7 @@ func (s *EditLeaseStore) Acquire(ctx context.Context, scope EditLeaseScope, p Ed
 
 // AcquireReplacingGone is Acquire that may also take a live lease held by the
 // SAME actor in ANOTHER session, but only when gone reports that session
-// provably ended (the host knows it has no open editor connection). The same
+// provably ended (the host knows the session's admission is gone). The same
 // person can have two live editors with unsaved work on two machines, so a
 // matching actor alone never grants anything. The takeover installs the next
 // generation, so every later write, renewal or release of the old session is

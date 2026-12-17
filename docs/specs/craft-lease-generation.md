@@ -38,10 +38,16 @@ time; everyone else with access reads.
   Two browser tabs of the same person are two different sessions, so the second
   tab cannot write while the first holds the lease. A matching user alone
   never grants the lease: the same person may have two live editors with
-  unsaved work. Only a holding session that provably ended (no open event
-  stream on this server) is replaced by the same person's acquire, and the
-  next generation fences out its later writes. The lease status then reports
-  `holder.live: false`; `true` means that other session may still be editing.
+  unsaved work. Only a holding session that provably ended (its admission is gone,
+  expired or from an earlier boot) is replaced by the same person's acquire
+  before expiry, and the next generation fences out its later writes. A
+  closed event stream is not such proof: a two-second network drop closes it
+  too, and taking over then would interrupt work on another machine. That
+  lease is not renewed without its stream, so it lapses at `expires_at`
+  (at most fifteen seconds later) and an ordinary acquire takes it then, also
+  at the next generation. The lease status reports `holder.live: false` once
+  the other session's stream closed, `true` while it is open or still
+  opening.
   An agent holder is
   `agent:<agent-id>` with the session `native-agent:<run-id>`.
 - **Generation.** A positive 64-bit integer, sent and returned as a canonical
@@ -63,7 +69,8 @@ time; everyone else with access reads.
 |---|---|---|
 | Acquire when the lease is free or expired | previous + 1 (first acquisition: 1) | caller |
 | Acquire again by the current holder session | unchanged | caller |
-| Acquire by the same person in another session, while the holding session provably ended (it opened its event stream and that stream is closed, or the admission is gone) | previous + 1 | caller |
+| Acquire by the same person in another session, while the holding session's admission ended (gone, expired or from an earlier boot) | previous + 1 | caller |
+| Acquire by the same person while the holding session's stream only closed (ambiguous disconnect) | busy until `expires_at`, then as free or expired | caller after expiry |
 | Renew | unchanged | caller; expiry moves forward |
 | Release | unchanged | none |
 | Handoff to a requester | previous + 1 | requester |

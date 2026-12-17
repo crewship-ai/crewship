@@ -17877,7 +17877,7 @@
             "type": "string"
           },
           "live": {
-            "description": "Only when the holder is the caller in another editor session: false when that session provably ended, so lease acquire takes it over; true while it may still be editing.",
+            "description": "Only when the holder is the caller in another editor session: true while its event stream is open or still opening; false when that stream closed or the session ended. A closed stream is not proof it ended: lease acquire takes it over once expires_at passes, or at once when its admission ended.",
             "type": "boolean"
           },
           "run_id": {

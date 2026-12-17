@@ -45,8 +45,8 @@ type craftNativeHTTP struct {
 	requests       map[string]craftNativeRequest
 	live           map[string]bool
 	// streamed records the sessions that opened their event stream at least
-	// once. Together with live it tells an editor that ended (streamed, no
-	// longer live) from one still connecting (never streamed yet).
+	// once. Together with live it tells an editor whose stream closed
+	// (streamed, no longer live) from one still connecting (never streamed).
 	streamed      map[string]bool
 	sheetPresence craftSheetPresence
 }
@@ -74,17 +74,42 @@ func (m *craftNativeHTTP) reauthorize(w http.ResponseWriter, r *http.Request) {
 }
 
 // sessionGone says whether a lease holder's editor session provably ended on
-// this server: it is no longer registered, or it opened its event stream and
-// that stream is closed now. A session that never connected its stream yet
-// counts as live, so a tab that is still opening is never taken over.
+// this server: its admission is no longer registered, or it expired or belongs
+// to an earlier boot. Only then may the same person take the lease over before
+// it lapses. A closed event stream alone is NOT proof: a short network drop
+// closes it too, and taking over then would interrupt active work on another
+// machine. Such a lease is not renewed without its stream, so it lapses at its
+// expires_at and an ordinary acquire takes it then.
 func (m *craftNativeHTTP) sessionGone(holder mooring.EditLeasePrincipal) bool {
 	m.mu.Lock()
-	defer m.mu.Unlock()
-	if m.live[holder.SessionID] {
+	entry := m.sessionsByID[holder.SessionID]
+	live := m.live[holder.SessionID]
+	m.mu.Unlock()
+	if live {
 		return false
 	}
-	if m.sessionsByID[holder.SessionID] == nil {
+	if entry == nil {
 		return true
 	}
-	return m.streamed[holder.SessionID]
+	if m.clock == nil {
+		return false
+	}
+	boot, now, err := m.clock.Now()
+	if err != nil || boot == "" {
+		return false
+	}
+	return entry.boot != boot || now >= entry.deadline
+}
+
+// sessionConnected says whether a lease holder's editor session has its event
+// stream open, or has not opened it yet (a tab still loading). False means the
+// stream closed: the session may come back after a short drop, or its lease
+// lapses at expires_at.
+func (m *craftNativeHTTP) sessionConnected(holder mooring.EditLeasePrincipal) bool {
+	if m.sessionGone(holder) {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.live[holder.SessionID] || !m.streamed[holder.SessionID]
 }

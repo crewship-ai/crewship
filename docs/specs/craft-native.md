@@ -217,7 +217,7 @@ numbers. Before the first acquisition, the status generation is `null`.
 
 A lease status has `holder: {actor_id, display_name, kind} | null`, `mine`,
 `generation`, `expires_at`, `can_write`, `can_edit`, `acquired_at`,
-`handoff_requested_kind`, `handoff_requested_by`, and `can_stop_agent`. An agent holder also has public `agent_id` and `run_id`; its `kind` is `agent`. When the holder is the caller in another editor session, the holder also has `live`: `false` once that session provably ended (its event stream was open and is closed, or its admission is gone), and lease acquire then takes it over at the next generation; `true` while it may still be editing, which stays a conflict. Requests are an **array**
+`handoff_requested_kind`, `handoff_requested_by`, and `can_stop_agent`. An agent holder also has public `agent_id` and `run_id`; its `kind` is `agent`. When the holder is the caller in another editor session, the holder also has `live`: `true` while that session's event stream is open or still opening, which stays a conflict; `false` once that stream closed or the session ended. A closed stream alone is not proof the session ended (a short network drop closes it too): lease acquire stays a conflict until `expires_at` passes, then takes the lapsed lease at the next generation. Only an ended admission (gone, expired or from an earlier boot) is taken over before expiry. Requests are an **array**
 of `{request_id, actor_id, display_name, kind}`, visible to the holder. Current
 editor admissions are human-only; an agent uses the separate confirmed task binding below. `acquired_at` is presently `null`: the lease does not
 persist acquisition wall time, and renewal time must not impersonate it.
