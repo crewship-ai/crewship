@@ -63,7 +63,7 @@ export function V5Sail({ size = 20, running = false, className }: { size?: numbe
       aria-hidden="true"
       data-testid="v5-sail"
       data-running={animate ? "true" : "false"}
-      className={cn("shrink-0 fill-primary", className)}
+      className={cn("shrink-0 fill-mark", className)}
     >
       {MARK_SAILS.map((d, i) => (
         <g key={i} data-sail={i}>

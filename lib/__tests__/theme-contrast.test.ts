@@ -428,3 +428,12 @@ describe("Sheet identity", () => {
     expect(css).toContain("--color-sheet-soft: var(--sheet-soft);")
   })
 })
+
+describe("Crewship mark colour", () => {
+  // The sail is the logo: always the brand blue, whatever accent is picked.
+  it("pins --mark to the brand blue outside the accent blocks", () => {
+    expect(css).toMatch(/:root \{[^}]*--mark: #0E6BE8;/)
+    expect(css).toMatch(/\.dark \{[^}]*--mark: #3B82F6;/)
+    expect(accentsCss).not.toMatch(/--mark:/)
+  })
+})

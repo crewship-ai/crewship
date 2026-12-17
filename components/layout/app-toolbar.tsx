@@ -69,7 +69,7 @@ function pilotSail(pathname: string): boolean {
 
 function PhoneSail() {
   return (
-    <span data-slot="area-sail" aria-hidden className="grid size-7 shrink-0 place-items-center text-primary">
+    <span data-slot="area-sail" aria-hidden className="grid size-7 shrink-0 place-items-center text-mark">
       <svg viewBox="0 0 1024 1024" className="size-[22px]" fill="currentColor">
         <g transform="translate(194.6 234.9) scale(0.79360 0.79360)"><path d={SAIL_PATH} /></g>
       </svg>

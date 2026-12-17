@@ -1,0 +1,1 @@
+- **The Crewship sail is always the brand blue.** The working mark in chat and the sail on the phone toolbar used the selected accent colour, so with a green or violet accent the logo changed colour. They now use a fixed `--mark` token (#0E6BE8 light, #3B82F6 dark), the same blue as the default accent.
