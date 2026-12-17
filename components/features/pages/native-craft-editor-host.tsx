@@ -58,7 +58,7 @@ function acquireFailure(stage:string,released:boolean):string{
 function leaseView(raw:unknown):Lease {
  if(!object(raw)||typeof raw.mine!=='boolean'||typeof raw.can_write!=='boolean'||!(raw.generation===null||validNativeVersion(raw.generation)&&raw.generation!=='0')||!(raw.acquired_at===null||text(raw.acquired_at))||!(raw.expires_at===null||text(raw.expires_at))||!Array.isArray(raw.handoff_requested_by)||raw.handoff_requested_by.length>128)throw Error('invalid_lease')
  const actor=(v:unknown)=>object(v)&&text(v.actor_id)&&text(v.display_name)&&(v.kind==='human'||v.kind==='agent')
- if(raw.holder!==null&&!actor(raw.holder)||raw.handoff_requested_by.some(v=>!actor(v)||!object(v)||!text(v.request_id)))throw Error('invalid_lease')
+ if(raw.holder!==null&&(!actor(raw.holder)||object(raw.holder)&&raw.holder.live!==undefined&&typeof raw.holder.live!=='boolean')||raw.handoff_requested_by.some(v=>!actor(v)||!object(v)||!text(v.request_id)))throw Error('invalid_lease')
  if(raw.can_edit!==undefined&&typeof raw.can_edit!=='boolean')throw Error('invalid_lease')
  if(raw.can_share!==undefined&&typeof raw.can_share!=='boolean')throw Error('invalid_lease')
  if(raw.can_stop_agent!==undefined&&typeof raw.can_stop_agent!=='boolean')throw Error('invalid_lease')
@@ -234,7 +234,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [view,setView]=React.useState<Lease>(vacant),[busy,setBusy]=React.useState(false),[label,setLabel]=React.useState('Connecting…'),[savedVersion,setSavedVersion]=React.useState<string>(),[error,setError]=React.useState<string>(),[mismatch,setMismatch]=React.useState<{message:string;address:string}>(),[dirty,setDirty]=React.useState(false),[recoveries,setRecoveries]=React.useState<NativeRecovery[]>([]),[comparison,setComparison]=React.useState<Comparison>(),[ownsEditor,setOwnsEditor]=React.useState(false),[connectionRetired,setConnectionRetired]=React.useState(false),[quota,setQuota]=React.useState<NativeDocumentSnapshot['quota']>()
  // An administrator turned this application off or it is draining (#5381): the label, once the server said so.
  const [appOff,setAppOff]=React.useState<string>()
- const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'>()
+ const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'reconnecting'>()
  const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string}>()
  const [handoffRequest,setHandoffRequest]=React.useState<{generation:string;holder:string}>()
  const [legacySource,setLegacySource]=React.useState(false)
@@ -282,6 +282,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Bumped whenever private access stops being confirmed: a server comparison or
   // proposal list started before that may no longer reach the page.
   let privateEpoch=0
+  // The generation this editor already gave back, so leaving never sends that release again.
+  let releasedGeneration:string|undefined
+  // A take-over of the person's own ended session: its refusal is no error, it is retried once the lease lapses.
+  let quietAcquire=false,reconnectTimer:ReturnType<typeof setTimeout>|undefined
   const dropPrivateViews=()=>{privateEpoch++;setComparison(undefined);setProposals([])}
   // Authority invariants: readable gates every content action; authSuspended is
   // terminal for this scope. networkRetired blocks old admission work, while
@@ -880,6 +884,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(!r.coordinator&&!r.retiring)return true
    transition=true
    try{
+    // Leaving inside Crewship finishes the save first: the lease goes back only after the server confirmed it.
+    // A save that fails keeps the lease, the editor and its local draft, and the save state says why.
+    if(!realtimeSheet&&r.writable&&!r.retiring&&owns(viewNow,r.generation)){
+     const saved=await flushBeforeTransfer(r).catch(()=>false)
+     if(!saved){
+      if(live(r)&&r.writable&&owns(viewNow,r.generation)&&r.phase?.phase!=='read-only')resumeViewing(r)
+      return false
+     }
+    }
     if(!await retireWrite(r))return false
     if(!realtimeSheet&&live(r)&&holds(viewNow,r.generation))await releaseUnused(r.generation)
     return live(r)
@@ -1124,6 +1137,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    return r
   }
   let attempted=false
+  /** The lease is held by this person's own other editor session, which the server says ended. */
+  const ownEndedSession=(v:Lease)=>v.holder?.kind==='human'&&!v.mine&&(v.holder.actor_id===`user:${humanId}`||v.holder.actor_id===humanId)&&v.holder.live===false
   const dropHeld=(r:Runtime)=>{r.held=false;if(live(r)&&!r.writable)void r.port.setReadOnly(true,r.abort.signal).catch(()=>{})}
   // The person clicked or typed in the read-only Sheet. Taking over is the same
   // action as the button; the server decides, and nothing unlocks before it did.
@@ -1138,9 +1153,31 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    if(closed){setAttemptState(`ignored:${closed}`);dropHeld(r);return}
    if(viewNow.can_edit!==true){setAttemptState('ignored:viewer');setTakeNotice('viewer');dropHeld(r);return}
    // The person's own lease without this editor writing: the click takes over, as Take over editing does.
-   if(viewNow.holder&&!viewNow.mine){setAttemptState('ignored:held');setTakeNotice('held');dropHeld(r);return}
+   if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){setAttemptState('ignored:held');setTakeNotice('held');dropHeld(r);return}
+   if(viewNow.holder&&!viewNow.mine){reconnect();return}
    setAttemptState('taking');setTakeNotice('taking');attempted=true
    control.current('acquire',{},taken=>{attempted=false;if(dead||taken)return;setTakeNotice(undefined);if(current)dropHeld(current)})
+  }
+  // The lease is still held by this person's own editor that the server knows ended (a closed panel, a
+  // reload). The server hands it over at a new generation; while it cannot yet, this says "Reconnecting…" and
+  // asks once more when that lease lapses. A live other editor of the same person is never taken.
+  function reconnect(retried=false){
+   setAttemptState('taking');setTakeNotice('reconnecting');attempted=true;quietAcquire=true
+   control.current('acquire',{},taken=>{
+    attempted=false;quietAcquire=false
+    if(dead||taken)return
+    const lapse=Date.parse(viewNow.expires_at??'')
+    const stillEnded=!viewNow.mine&&(!viewNow.holder||ownEndedSession(viewNow))
+    if(retried||!stillEnded){setTakeNotice(viewNow.holder&&!viewNow.mine?'held':undefined);if(current)dropHeld(current);return}
+    clearTimeout(reconnectTimer)
+    reconnectTimer=setTimeout(()=>{
+     reconnectTimer=undefined
+     const now=current
+     if(dead||!now||!live(now)||viewNow.mine){if(!dead)setTakeNotice(undefined);return}
+     if(viewNow.holder&&!ownEndedSession(viewNow)){setTakeNotice('held');dropHeld(now);return}
+     reconnect(true)
+    },Math.min(16_000,Math.max(1_000,(Number.isFinite(lapse)?lapse-Date.now():0)+500)))
+   })
   }
   async function acquire(realtimeOpen?:{snapshot:NativeDocumentSnapshot;runtime:Runtime}){
    if(realtimeSheet&&!realtimeOpen)throw Error('realtime_admission_required')
@@ -1273,6 +1310,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   async function releaseUnused(generation:string):Promise<boolean>{
    try{
     await client.leaseAction('release',{generation},lifetime.signal)
+    releasedGeneration=generation
     const proof=await currentLease(client,lifetime.signal)
     return !(proof.mine&&proof.generation===generation)
    }catch{return false}
@@ -1335,6 +1373,17 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     return object(value)?nativeAppOff(value):null
    }catch{return null}
   }
+  // Best effort when the editor goes away without the back arrow (the panel or the route changed, the tab
+  // closed): the lease goes back with a keepalive request, and only while nothing is unsaved. Otherwise the
+  // local draft stays and the lease lapses by itself (15 s once the event stream is gone).
+  function releaseOnExit(){
+   const r=current,generation=r?.generation
+   if(realtimeSheet||dead||!r||!generation||releasedGeneration===generation||!holds(viewNow,generation))return
+   const phase=r.phase?.phase
+   if(r.blocked||r.capture||r.retiring&&!r.retirementFinished||r.phase?.dirty||phase==='dirty'||phase==='saving'||phase==='draft'||phase==='uncertain')return
+   if(client.releaseOnExit?.(generation))releasedGeneration=generation
+  }
+  window.addEventListener('pagehide',releaseOnExit)
   // Passes the access on only from a clean editor: it waits briefly for a save
   // already on its way, never forces one, and answers from the server's proof.
   handBack.current=async()=>{
@@ -1406,6 +1455,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     }
     const off=cause instanceof AcquireFailure?cause.inner:cause
     if(!dead&&off instanceof NativeAppOffError){setAppOff(off.label);setError(viewNow.mine&&current?.writable?appDrainHolderText(off.label):appOffText(off.label));setSavedVersion(undefined);return}
+    if(!dead&&action==='acquire'&&quietAcquire&&!(cause instanceof AcquireFailure&&cause.released!==undefined))return
     if(!dead){setError(cause instanceof AcquireFailure&&cause.released!==undefined?acquireFailure(cause.stage,cause.released):handoffConfirmed?'The request was sent, but the current editing state cannot be loaded. The draft is kept.':'Couldn’t confirm changes.');setSavedVersion(undefined)}
    }).finally(()=>{settled?.(false);transition=false;if(!dead){setBusy(false);catchUpReader()}})
   }
@@ -1488,7 +1538,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }).catch(()=>{if(!dead&&client===own&&metadataOnly){retryMetadata();return}if(!dead&&client===own)void retireConnection('Connection lost. The write is not confirmed.').catch(()=>stop('Editor access was not confirmed.'))})
   }
   motion?.addEventListener('change',paintPresence)
-  return()=>{motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);unsubscribeAgent();unregisterUndo();agentQueue.dispose();closed=true;clearTimeout(metadataRetry);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};stop('Editor closed',true)}
+  return()=>{motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);unsubscribeAgent();unregisterUndo();agentQueue.dispose();closed=true;clearTimeout(metadataRetry);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);window.removeEventListener('pagehide',releaseOnExit);releaseOnExit();stop('Editor closed',true)}
  },[enabled,humanId,workspaceId,pageId,scopeKey,identityKey,realtimeChatId,realtimeSheet])
  function copy(draft:NativeDraft){
   // A workbook file draft is downloaded as the workbook it is (it starts with the zip signature).
@@ -1626,7 +1676,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    {realtimeSheet&&presenceNotice&&<p role="status" data-testid="sheet-agent-presence">{presenceNotice}</p>}
    {!realtimeSheet&&agentWorking&&<p role="status" data-testid="agent-working" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">The agent is changing the Sheet…</p>}
    {!realtimeSheet&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
-    <span>{takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?'You can view this Sheet but not edit it.':takeNotice==='dropped'?'What you typed was not entered. Click the cell and type it again.':view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this Sheet. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?'You are editing this Sheet in another tab or window.':`${view.holder?.display_name.trim()||'Someone'} is editing this Sheet. Use Ask to take over to ask for it.`}</span>
+    <span>{takeNotice==='reconnecting'?'Reconnecting…':takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?'You can view this Sheet but not edit it.':takeNotice==='dropped'?'What you typed was not entered. Click the cell and type it again.':view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this Sheet. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?'You are editing this Sheet in another tab or window.':`${view.holder?.display_name.trim()||'Someone'} is editing this Sheet. Use Ask to take over to ask for it.`}</span>
     <Button size="xs" variant="ghost" className="coarse:min-h-[44px]" onClick={()=>setTakeNotice(undefined)}>Dismiss</Button>
    </div>}</div>}
   </div></div>

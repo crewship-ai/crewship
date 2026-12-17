@@ -12,6 +12,7 @@ import (
 	"errors"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 	"io"
+	"log/slog"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -78,6 +79,9 @@ func craftContentHash(b []byte) string {
 func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.Request, entry *craftNativeSession, s *mooring.NativeStore, lease mooring.EditLease, base int64, snapshot craftNativeSnapshotBody, source string) {
 	ctx := r.Context()
 	body := snapshot.Bytes
+	// One debug line per save with how long each phase took (measurement only).
+	timing := craftWorkbookSaveTiming{started: time.Now(), outcome: "refused"}
+	defer func() { timing.log(ctx, entry, base, len(body)) }()
 	if craftContentHash(body) != snapshot.ContentHash {
 		replyError(w, 400, "the workbook bytes do not match contentHash")
 		return
@@ -89,6 +93,7 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 	}
 	// Read the exact base, even for a retry after the head advanced. The
 	// publication CAS still decides whether a new version can be written.
+	phase := time.Now()
 	manifest, _, err := s.ReadVersion(r.Context(), entry.scope, base)
 	if err != nil {
 		craftWorkbookFidelityRefusal(w, []craftsession.FidelityPart{{Code: "package", Count: 1}})
@@ -100,6 +105,7 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 		return
 	}
 	baseFile := file.Content
+	timing.readPrevious, phase = time.Since(phase), time.Now()
 	// Validate the format and archive before inspecting preserved parts.
 	if _, err := mooring.DetectWorkbook(body); err != nil {
 		craftWorkbookError(w, err)
@@ -111,9 +117,13 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
+	timing.archiveCheck, phase = time.Since(phase), time.Now()
 	// An address on an unrecognized sheet is still logged as unknown for Undo.
 	touched = craftWorkbookTouchedSheets(touched, baseFile, body)
-	if lost := craftWorkbookPartsLost(ctx, baseFile, body, craftWorkbookHumanEdits(touched)); lost != nil {
+	lost := craftWorkbookPartsLost(ctx, baseFile, body, craftWorkbookHumanEdits(touched))
+	timing.partsLost = time.Since(phase)
+	if lost != nil {
+		timing.outcome = "fidelity_loss"
 		craftWorkbookFidelityRefusal(w, lost)
 		return
 	}
@@ -140,8 +150,11 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 		return recordCraftVersionOps(ctx, tx, craftVersionOps{WorkspaceID: entry.scope.WorkspaceID, PageID: entry.scope.ArtifactID, Version: rc.Version, BaseVersion: base,
 			ActorKind: "human", ActorID: entry.source.UserID, OperationID: "touched:" + strconv.FormatInt(rc.Version, 10), EnginePin: s.EnginePin(), Calculate: "saved", Replayable: false, Ops: touched})
 	}
+	phase = time.Now()
 	receipt, err := s.SaveAttemptRecorded(ctx, lease, base, snapshot.EditorRevision, snapshot.ContentHash, body, snapshot.AttemptID, record)
+	timing.store = time.Since(phase)
 	if err != nil {
+		timing.outcome = "store_failed"
 		if errors.Is(err, artifacts.ErrVersionConflict) && d.craftWorkbookMoved(w, r, s, entry, base) {
 			return
 		}
@@ -150,7 +163,34 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 		}
 		return
 	}
+	timing.outcome, timing.version = "saved", receipt.Version
 	writeJSON(w, 200, craftWorkbookSaveReceipt{NativeSaveReceipt: receipt, SignatureInvalidated: signed})
+}
+
+// craftWorkbookSaveTiming measures the phases of one workbook save. A phase a
+// refused save never reached stays 0.
+type craftWorkbookSaveTiming struct {
+	started                                      time.Time
+	readPrevious, archiveCheck, partsLost, store time.Duration
+	outcome, version                             string
+}
+
+func craftMillis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
+
+// log writes the one debug line per save:
+//
+//	msg="sheet save timing" page_id=… session_id=… base=7 version=8 bytes=123456 outcome=saved
+//	read_previous_ms=… archive_check_ms=… parts_lost_ms=… store_ms=… total_ms=…
+//
+// Turn it on with `crewship system log-level debug` (or CREWSHIP_LOG_LEVEL=debug).
+func (t craftWorkbookSaveTiming) log(ctx context.Context, entry *craftNativeSession, base int64, size int) {
+	if !slog.Default().Enabled(ctx, slog.LevelDebug) {
+		return
+	}
+	slog.DebugContext(ctx, "sheet save timing",
+		"page_id", entry.scope.ArtifactID, "session_id", entry.id, "base", base, "version", t.version, "bytes", size, "outcome", t.outcome,
+		"read_previous_ms", craftMillis(t.readPrevious), "archive_check_ms", craftMillis(t.archiveCheck), "parts_lost_ms", craftMillis(t.partsLost),
+		"store_ms", craftMillis(t.store), "total_ms", craftMillis(time.Since(t.started)))
 }
 
 func craftWorkbookFidelityRefusal(w http.ResponseWriter, lost []craftsession.FidelityPart) {

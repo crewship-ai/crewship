@@ -17876,6 +17876,10 @@
             ],
             "type": "string"
           },
+          "live": {
+            "description": "Only when the holder is the caller in another editor session: false when that session provably ended, so lease acquire takes it over; true while it may still be editing.",
+            "type": "boolean"
+          },
           "run_id": {
             "type": "string"
           }

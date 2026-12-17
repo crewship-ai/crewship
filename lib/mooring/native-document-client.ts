@@ -1,4 +1,5 @@
 import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
+import { requestTrace } from "./save-trace"
 import {craftApp,craftFileKind,isCraftApp,isCraftFileApp} from "./craft-apps"
 import { engineBuildToken } from "./native-editor-port"
 import { apiFetch,tryRefresh,type RefreshResult } from "../api-fetch"
@@ -72,6 +73,10 @@ export interface NativeDocumentClient {
  restore(request:NativeRestoreRequest,signal:AbortSignal):Promise<NativeRestoreReceipt>
  save(request: NativeSaveRequest,signal: AbortSignal): Promise<unknown>
  reconcile(request: NativeSaveRequest,signal: AbortSignal): Promise<unknown>
+ /** Best effort while the editor goes away (unmount, pagehide): a keepalive release of this session's lease at
+  * `generation`, never awaited and never retried. The caller sends it only when nothing is unsaved; the lease
+  * expires by itself if it never arrives. False when nothing was sent. */
+ releaseOnExit(generation:string):boolean
  close(): void
 }
 export interface NativeExport {blob:Blob;filename:string;version:string}
@@ -181,6 +186,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   if(operation==="save"&&request.touched!==undefined)headers["X-Craft-Touched"]=touchedHeader(request.touched)
   if(operation==="save"&&request.rebase==="keep-local")headers["X-Craft-Rebase"]="keep-local"
   let body:BodyInit
+  const trace=operation==="save"?requestTrace(request):undefined,encodeStarted=performance.now()
   // Reconcile asks about an attempt by its hash; the server never reads its bytes.
   if(operation==="reconcile")body=JSON.stringify({...request,bytes:undefined,format:undefined,rebase:undefined,touched:undefined})
   else if(request.bytes.byteLength*4/3<=GZIP_THRESHOLD)body=JSON.stringify({...request,bytes:nativeBase64(request.bytes),format:undefined,rebase:undefined,touched:undefined})
@@ -196,7 +202,10 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(packed&&packed.length<plain.size){body=packed as unknown as BodyInit;headers["Content-Encoding"]="gzip";headers["X-Craft-Uncompressed-Length"]=String(plain.size)}
    else body=plain
   }
+  if(trace){trace.trace.encodeMs=Math.round((performance.now()-encodeStarted)*10)/10;trace.trace.gzip=headers["Content-Encoding"]==="gzip";trace.trace.sentBytes=typeof body==="string"?body.length:body instanceof Blob?body.size:(body as Uint8Array).byteLength}
+  const requestStarted=performance.now()
   const response=await send(`${base}document/${operation}?${query}`,{method:"POST",cache:"no-store",signal,headers,body})
+  if(trace)trace.trace.requestMs=Math.round((performance.now()-requestStarted)*10)/10
   ready()
   // Only reconcile answers 410: the server retired that attempt; it never commits (#4899).
   if(operation==="reconcile"&&response.status===410)throw new NativeSaveError("absent")
@@ -534,6 +543,11 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   save:(request,signal)=>mutate("save",request,signal),
   reconcile:(request,signal)=>mutate("reconcile",request,signal),
+  releaseOnExit(generation){
+   if(!active||!token||!validNativeVersion(generation)||generation==="0")return false
+   try{void send(`${base}lease/release?${query}`,{method:"POST",cache:"no-store",keepalive:true,headers:{"Content-Type":"application/json","X-Craft-Session":token},body:JSON.stringify({generation})}).catch(()=>undefined)}catch{return false}
+   return true
+  },
   close(){active=false;const reason=new Error('native_client_unavailable');eventAbort?.abort(reason);reauthorizeAbort?.abort(reason);token=undefined;sessionId=undefined;applicationId=undefined},
  }
  return client

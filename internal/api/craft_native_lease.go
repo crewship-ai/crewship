@@ -40,6 +40,10 @@ type craftNativeHolderResponse struct {
 	Kind        string `json:"kind"`
 	AgentID     string `json:"agent_id,omitempty"`
 	RunID       string `json:"run_id,omitempty"`
+	// Live is set only when the holder is the caller in another editor
+	// session: false when that session provably ended (lease/acquire takes it
+	// over), true while it may still be editing.
+	Live *bool `json:"live,omitempty"`
 }
 type craftNativeRequestResponse struct {
 	RequestID   string `json:"request_id"`
@@ -149,6 +153,10 @@ func (m *craftNativeHTTP) leaseView(r *http.Request, entry *craftNativeSession, 
 		} else {
 			_ = m.pages.db.QueryRowContext(r.Context(), `SELECT COALESCE(NULLIF(full_name,''),'User') FROM users WHERE id=?`, strings.TrimPrefix(l.Holder.ActorID, "user:")).Scan(&name)
 			holder = &craftNativeHolderResponse{ActorID: l.Holder.ActorID, DisplayName: name, Kind: "human"}
+			if l.Holder.ActorID == "user:"+entry.source.UserID && l.Holder.SessionID != entry.id {
+				live := !m.sessionGone(l.Holder)
+				holder.Live = &live
+			}
 		}
 	}
 	mine := l.Holder == craftNativePrincipal(entry)
@@ -281,7 +289,9 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 	}
 	switch operation {
 	case "acquire":
-		l, err = m.leases.Acquire(r.Context(), entry.scope, p)
+		// The same person's earlier editor that provably ended (a closed panel,
+		// a reload) is replaced at the next generation; a live one stays busy.
+		l, err = m.leases.AcquireReplacingGone(r.Context(), entry.scope, p, m.sessionGone)
 	case "renew":
 		l, err = m.leases.Renew(r.Context(), l)
 	case "release":

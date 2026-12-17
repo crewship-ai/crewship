@@ -6,7 +6,9 @@ import { validNativeVersion } from "@/lib/mooring/native-draft"
 import { CraftStatusActionButton, CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
 
 export interface NativeCraftLeaseView {
-  holder: { actor_id: string; display_name: string; kind: "human" | "agent" } | null
+  /** `live` only when the holder is this person in another editor session: false once the server knows that
+   * session ended (acquire then takes it over), true while it may still be editing. */
+  holder: { actor_id: string; display_name: string; kind: "human" | "agent"; live?: boolean } | null
   can_edit?: boolean
   /** Only the Page owner shares a version; Edit alone never offers it. */
   can_share?: boolean
@@ -64,14 +66,17 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   // connected, so a closed tab frees it within the TTL; say so instead of
   // offering to "ask" oneself.
   const otherSession = Boolean(self) && view.holder?.kind === "human" && !view.mine && (view.holder.actor_id === `user:${self}` || view.holder.actor_id === self)
+  // That other session ended (a closed panel, a reload): nothing to ask, editing comes back here.
+  const ended = otherSession && view.holder?.live === false
   const releaseIn = useSecondsUntil(otherSession ? view.expires_at ?? null : null)
   const generation = validNativeVersion(view.generation) && view.generation !== "0" ? view.generation : undefined
   const mine = mayEdit && view.mine && view.can_write && generation !== undefined
   const name = view.holder?.display_name.trim() || (view.holder?.kind === "agent" ? "Agent" : "Someone")
-  const holderText = otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? "You are editing" : `${name} is editing` : null
+  const holderText = ended ? "Reconnecting…" : otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? "You are editing" : `${name} is editing` : null
   const since = view.acquired_at && Number.isFinite(Date.parse(view.acquired_at)) ? new Date(view.acquired_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : null
 
-  const [tone, text]: [CraftStatusTone, string] = otherSession ? ["other", "You are editing in another tab or window"]
+  const [tone, text]: [CraftStatusTone, string] = ended ? ["off", "Reconnecting…"]
+    : otherSession ? ["other", "You are editing in another tab or window"]
     : mayEdit && view.mine && !view.can_write ? ["other", "Read-only · local draft kept"]
       : view.mine && mayEdit ? ["editing", "Editing"]
         : view.holder && !view.mine ? ["other", `${name} is editing · view only`]
@@ -79,7 +84,7 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
 
   const actions: CraftStatusAction[] = []
   if (mayEdit && !view.holder) actions.push({ key: "acquire", label: LEASE_LABELS.acquire, variant: "primary", disabled: pending, hint: TAKE_OVER_HINT, onClick: () => onAction("acquire", {}) })
-  if (mayEdit && view.holder && !view.mine) actions.push({ key: "request", label: requested ? LEASE_LABELS.requested : otherSession ? LEASE_LABELS.requestOtherTab : LEASE_LABELS.request, variant: "primary", disabled: pending || requested, onClick: () => onAction("request-handoff", {}) })
+  if (mayEdit && view.holder && !view.mine && !ended) actions.push({ key: "request", label: requested ? LEASE_LABELS.requested : otherSession ? LEASE_LABELS.requestOtherTab : LEASE_LABELS.request, variant: "primary", disabled: pending || requested, onClick: () => onAction("request-handoff", {}) })
   if (mayEdit && view.holder?.kind === "agent" && view.can_stop_agent === true && onStopAgent) actions.push({ key: "stop-agent", label: LEASE_LABELS.stopAgent(view.holder.display_name.trim() || "agent"), variant: "ghost", disabled: pending, onClick: onStopAgent })
   if (mine) {
     actions.push({ key: "release", label: LEASE_LABELS.release, variant: "outline", disabled: pending, hint: HAND_BACK_HINT, onClick: () => onAction("release", { generation }) })
@@ -87,8 +92,8 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   }
 
   const note = <>
-    {otherSession && <span role="status">{releaseIn !== null && releaseIn > 0 ? `If you closed or reloaded it, editing is released within ${releaseIn} s.` : "Waiting for the other tab to release editing…"}</span>}
-    {mayEdit && view.holder && !view.mine && <span data-slot="handoff-request-status" aria-live="polite" aria-atomic="true" role={requested ? "status" : undefined}>{requested ? view.holder.kind === "agent" ? "Request recorded. An agent does not hand over editing by itself." : "Waiting for the handover." : ""}</span>}
+    {otherSession && !ended && <span role="status">{releaseIn !== null && releaseIn > 0 ? `If you closed or reloaded it, editing is released within ${releaseIn} s.` : "Waiting for the other tab to release editing…"}</span>}
+    {mayEdit && view.holder && !view.mine && !ended && <span data-slot="handoff-request-status" aria-live="polite" aria-atomic="true" role={requested ? "status" : undefined}>{requested ? view.holder.kind === "agent" ? "Request recorded. An agent does not hand over editing by itself." : "Waiting for the handover." : ""}</span>}
   </>
   return { tone, text, note, actions, holderText, since }
 }

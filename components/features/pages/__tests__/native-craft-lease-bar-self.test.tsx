@@ -25,6 +25,22 @@ describe("lease held by the same person in another session",()=>{
   expect(screen.getByRole("button",{name:"Ask the other tab to hand over"})).toBeInTheDocument()
  })
 
+ it("says Reconnecting… and asks no one when the server knows that other session ended",()=>{
+  vi.useFakeTimers({now})
+  const ended:NativeCraftLeaseView={...previousTab,holder:{...previousTab.holder!,live:false}}
+  render(<NativeCraftLeaseBar view={ended} self="me-123" mayEdit onAction={vi.fn()}/>)
+  expect(screen.getByText("Reconnecting…")).toBeInTheDocument()
+  expect(screen.queryByText("You are editing in another tab or window")).not.toBeInTheDocument()
+  expect(screen.queryByRole("button",{name:"Ask the other tab to hand over"})).not.toBeInTheDocument()
+ })
+
+ it("keeps the other-tab wording while the server says that session is live",()=>{
+  vi.useFakeTimers({now})
+  render(<NativeCraftLeaseBar view={{...previousTab,holder:{...previousTab.holder!,live:true}}} self="me-123" mayEdit onAction={vi.fn()}/>)
+  expect(screen.getByText("You are editing in another tab or window")).toBeInTheDocument()
+  expect(screen.getByRole("button",{name:"Ask the other tab to hand over"})).toBeInTheDocument()
+ })
+
  it("keeps the ordinary holder wording for another person",()=>{
   render(<NativeCraftLeaseBar view={{...previousTab,holder:{actor_id:"user:someone-else",display_name:"Alice",kind:"human"}}} self="me-123" mayEdit onAction={vi.fn()}/>)
   expect(screen.getByText(/Alice is editing/)).toBeInTheDocument()

@@ -2211,3 +2211,97 @@ describe('a creation custody left behind',()=>{
   expect(m.apiFetch.mock.calls.some(([url])=>String(url).includes('/lease/release'))).toBe(false)
  })
 })
+
+// A chat-opened document left with the back arrow, closed some other way, or opened again (P0).
+describe('leaving the editor gives the lease back only after a confirmed save',()=>{
+ const mountWithLeave=()=>{const ref:{current:null|(()=>Promise<boolean>)}={current:null};const view=render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled prepareLeaveRef={ref} />);return {ref,view}}
+ const releases=()=>client.leaseAction.mock.calls.filter(c=>c[0]==='release')
+ it('the back arrow saves, waits for the server, then releases at that generation',async()=>{
+  const {ref}=mountWithLeave();await ready();await acquire()
+  const reply=deferred<unknown>()
+  client.save.mockImplementation(async(r:NativeSaveRequest)=>{await reply.promise;return receipt(r)})
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  let left:boolean|undefined
+  act(()=>{void ref.current!().then(v=>{left=v})})
+  await waitFor(()=>expect(client.save).toHaveBeenCalled())
+  // Nothing is given back while the save is on its way.
+  expect(releases()).toHaveLength(0)
+  await act(async()=>reply.resolve(undefined))
+  await waitFor(()=>expect(left).toBe(true))
+  expect(releases()).toEqual([['release',{generation:ownedLease.generation},expect.any(AbortSignal)]])
+  expect(client.save.mock.invocationCallOrder[0]).toBeLessThan(client.leaseAction.mock.invocationCallOrder[client.leaseAction.mock.calls.findIndex(c=>c[0]==='release')])
+ },10000)
+ it('a save that fails keeps the lease, the editor and the draft, and says so',async()=>{
+  const {ref}=mountWithLeave();await ready();await acquire()
+  client.save.mockRejectedValue(new NativeSaveError('conflict'))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  let left:boolean|undefined
+  await act(async()=>{left=await ref.current!()})
+  expect(left).toBe(false)
+  expect(releases()).toHaveLength(0)
+  expect(journal.persist).toHaveBeenCalled()
+  expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('draft')
+ },10000)
+ it('an unmount with nothing unsaved sends a keepalive release of its generation',async()=>{
+  const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
+  const {view}=mountWithLeave();await ready();await acquire()
+  view.unmount()
+  expect(releaseOnExit).toHaveBeenCalledExactlyOnceWith(ownedLease.generation)
+ })
+ it('an unmount with an unsaved change sends nothing: the draft stays and the lease lapses',async()=>{
+  const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
+  const {view}=mountWithLeave();await ready();await acquire()
+  client.save.mockImplementation(()=>new Promise(()=>{}))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  await waitFor(()=>expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toMatch(/dirty|saving/))
+  view.unmount()
+  expect(releaseOnExit).not.toHaveBeenCalled()
+ })
+ it('pagehide with nothing unsaved sends the keepalive release once',async()=>{
+  const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
+  const {view}=mountWithLeave();await ready();await acquire()
+  act(()=>{window.dispatchEvent(new Event('pagehide'))})
+  view.unmount()
+  expect(releaseOnExit).toHaveBeenCalledExactlyOnceWith(ownedLease.generation)
+ })
+})
+
+describe('the lease held by the person\'s own editor that ended',()=>{
+ type Attempts={onEditAttempt?:(kind:'pointer'|'key')=>void}
+ const attempt=()=>act(()=>(portOptions.at(-1) as unknown as Attempts).onEditAttempt!('pointer'))
+ const acquires=()=>client.leaseAction.mock.calls.filter(c=>c[0]==='acquire').length
+ const notice=()=>document.querySelector('[data-take-over-notice]')?.getAttribute('data-take-over-notice')
+ beforeEach(async()=>{
+  client.open.mockResolvedValue({sessionId:'private-session',applicationId:'gridcraft'})
+  const snapshot=await client.read();client.read.mockResolvedValue({...snapshot,applicationId:'gridcraft'})
+ })
+ const ended={...ownedLease,mine:false,can_write:false,holder:{...ownedLease.holder,live:false},expires_at:new Date(Date.now()-1).toISOString()}
+ it('says Reconnecting…, never "another tab", and asks again once that lease lapses',async()=>{
+  client.lease.mockResolvedValue(ended)
+  let first=true
+  client.leaseAction.mockImplementation(async(action:string)=>{
+   if(action!=='acquire')return emptyLease
+   if(first){first=false;throw new NativeSaveError('conflict')}
+   client.lease.mockResolvedValue(ownedLease);return ownedLease
+  })
+  mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  await waitFor(()=>expect(screen.getAllByText('Reconnecting…').length).toBeGreaterThan(0))
+  Object.assign(ports[0],{rebind:vi.fn(()=>true)})
+  attempt()
+  await waitFor(()=>expect(acquires()).toBe(1))
+  await waitFor(()=>expect(notice()).toBe('reconnecting'))
+  expect(screen.queryByText(/another tab/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('alert')).not.toBeInTheDocument()
+  await waitFor(()=>expect(acquires()).toBe(2),{timeout:4000})
+  expect(await screen.findByText('You are editing now.')).toBeInTheDocument()
+ },10000)
+ it('a live other editor of the same person is a real conflict: nothing is asked',async()=>{
+  client.lease.mockResolvedValue({...ended,holder:{...ownedLease.holder,live:true}})
+  mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  await waitFor(()=>expect(screen.getByRole('button',{name:'Ask the other tab to hand over'})).toBeEnabled())
+  attempt()
+  expect(await screen.findByText(/another tab/,{selector:'[data-take-over-notice] *'})).toBeInTheDocument()
+  expect(acquires()).toBe(0)
+ })
+})

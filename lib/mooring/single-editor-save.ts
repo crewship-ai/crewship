@@ -1,5 +1,6 @@
 import { readMergedSheetSave, sheetRecord, type MergedSheetSave } from "./sheet-realtime"
 import { compactNativeJson } from "./native-compact"
+import { SaveTraceRun, saveTraceEnabled, traceRequest } from "./save-trace"
 import { MAX_NATIVE_BYTES, MAX_WORKBOOK_BYTES, type NativeDraft, type NativeRecovery, type NativeDraftJournal, type NativeFileFormat, validNativeDraft, validNativeVersion, validWorkbookFormat } from "./native-draft"
 
 /** `attemptId` is a fresh nonce per transmitted save; reconcile sends the same
@@ -81,7 +82,7 @@ export interface SingleEditorSaveOptions {
   /** Waits before asking the server about an unconfirmed save; the last one repeats. */
   reconcileBackoffMs?: number[]
 }
-interface Prepared { draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number }
+interface Prepared { draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number; /** Phase timings, only while save tracing is turned on. */ trace?: SaveTraceRun }
 
 const REALTIME_PUBLICATION_TIMEOUT_MS = 60_000
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
@@ -373,7 +374,10 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       for (let retry = 0; ; retry++) {
         let result: unknown
         try {
-          result = await bounded(signal => reconcile ? options.transport.reconcile!(attempt.draft, signal) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs)
+          const trace = reconcile ? undefined : attempt.trace
+          traceRequest(attempt.draft, trace)
+          const send = () => bounded(signal => reconcile ? options.transport.reconcile!(attempt.draft, signal) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs)
+          result = await (trace ? trace.phase("roundTripMs", send) : send())
         } catch (error) {
           if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
           if (!active || !writable || pending !== operation) return
@@ -391,9 +395,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         }
         if (!active || !writable || pending !== operation) return
         await settle(result, attempt, !reconcile || Boolean(options.adoptMerged && attempt.draft.attemptId))
+        if (!reconcile) attempt.trace?.finish("saved")
         break
       }
     } catch (error) {
+      if (!reconcile) attempt.trace?.finish(error instanceof NativeSaveError ? "refused" : "uncertain", error instanceof NativeSaveError ? error.reason : error instanceof Error ? error.message.slice(0, 80) : undefined)
       // Read loss wins over the session, write and operation fences: a write
       // retirement that met this reply must not keep the draft as a capture.
       if (error instanceof NativeSaveError && error.reason === "read_revoked") { if (active) await revokeRead().catch(() => {}); return }
@@ -487,7 +493,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       let stage = "engine"
       const rebasesAsked = rebases
       try {
-        const snapshot = await options.engine.snapshot(lifetime.signal, requestId)
+        const trace = saveTraceEnabled() ? new SaveTraceRun(options.adoptMerged ? "realtime" : "single-editor") : undefined
+        const timed = <T,>(key: Parameters<SaveTraceRun["phase"]>[0], step: () => Promise<T>) => trace ? trace.phase(key, step) : step()
+        const snapshot = await timed("exportMs", () => options.engine.snapshot(lifetime.signal, requestId))
         captureId = snapshot.captureId
         if (!active || !beforeHeldInput(snapshot.revision)) return
         // Taken before the other author's change was replayed: neither kept nor sent; a fresh capture follows.
@@ -509,20 +517,21 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         const draft: NativeDraft = { applicationId: options.applicationId, enginePin: options.enginePin, sessionId: options.sessionId, generation: options.generation, baseVersion, editorRevision: snapshot.editorRevision, bytes: exported, ...(workbook ? { format: snapshot.format ?? options.format } : {}) }
         if (!validNativeDraft(draft)) throw new Error("invalid_native_snapshot")
         stage = "storage"
-        await persistDraft(draft, sequence)
+        if (trace) trace.trace.bytes = exported.byteLength
+        await timed("localWriteMs", () => persistDraft(draft, sequence))
         keptEdits = Math.max(keptEdits, proven)
         if (!active) return
         stage = "engine"
         if (!workbook) await options.engine.validate!({ ...draft, bytes: draft.bytes.slice() }, lifetime.signal)
         if (!active) return
-        const digest = await crypto.subtle.digest("SHA-256", new Uint8Array(draft.bytes))
+        const digest = await timed("sha256Ms", () => crypto.subtle.digest("SHA-256", new Uint8Array(draft.bytes)))
         if (!active) return
         const contentHash = `sha256:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")}`
         if (!workbook && latest && draft.editorRevision === latest.draft.editorRevision && contentHash !== latest.draft.contentHash) throw new Error("unstable_editor_revision")
         // Word's engine identity, and a workbook file's editor revision (its file is not the stored one byte for byte).
         const nativeState = (options.applicationId === "wordcraft" || workbook) && typeof snapshot.nativeState === "string" && snapshot.nativeState.length > 0 && snapshot.nativeState.length <= 256 && !snapshot.nativeState.includes("\0") ? snapshot.nativeState : undefined
         if (rebasesAsked !== rebases) { lastFailedPreparation = sequence; scheduleIfNeeded(); return }
-        latest = { nativeState, requestId, captureId: snapshot.captureId, draft: { ...draft, workspaceId: options.workspaceId, pageId: options.pageId, contentHash, ...(snapshot.touched !== undefined ? { touched: snapshot.touched } : {}) }, epoch, sequence, rebases: rebasesAsked }
+        latest = { nativeState, requestId, captureId: snapshot.captureId, draft: { ...draft, workspaceId: options.workspaceId, pageId: options.pageId, contentHash, ...(snapshot.touched !== undefined ? { touched: snapshot.touched } : {}) }, epoch, sequence, rebases: rebasesAsked, ...(trace ? { trace } : {}) }
         return latest
       } catch {
         lastFailedPreparation = sequence
@@ -632,6 +641,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         if (recoverableSaveRefusal(blocked)) blocked = undefined
         dirty = newerThan(attempt) || latest?.nativeState !== attempt.nativeState
         emit(dirty ? "dirty" : "saved")
+        attempt.trace?.finish("unchanged")
         scheduleIfNeeded()
         return
       }

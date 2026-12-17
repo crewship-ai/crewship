@@ -36,7 +36,13 @@ time; everyone else with access reads.
 - **Holder.** A holder is an actor plus a session. A human holder is
   `user:<user-id>` bound to one Craft admission (one `X-Craft-Session` token).
   Two browser tabs of the same person are two different sessions, so the second
-  tab cannot write while the first holds the lease. An agent holder is
+  tab cannot write while the first holds the lease. A matching user alone
+  never grants the lease: the same person may have two live editors with
+  unsaved work. Only a holding session that provably ended (no open event
+  stream on this server) is replaced by the same person's acquire, and the
+  next generation fences out its later writes. The lease status then reports
+  `holder.live: false`; `true` means that other session may still be editing.
+  An agent holder is
   `agent:<agent-id>` with the session `native-agent:<run-id>`.
 - **Generation.** A positive 64-bit integer, sent and returned as a canonical
   decimal **string** (`"1"`, never `1`, `"01"` or `"+1"`). It is the fencing
@@ -57,6 +63,7 @@ time; everyone else with access reads.
 |---|---|---|
 | Acquire when the lease is free or expired | previous + 1 (first acquisition: 1) | caller |
 | Acquire again by the current holder session | unchanged | caller |
+| Acquire by the same person in another session, while the holding session provably ended (it opened its event stream and that stream is closed, or the admission is gone) | previous + 1 | caller |
 | Renew | unchanged | caller; expiry moves forward |
 | Release | unchanged | none |
 | Handoff to a requester | previous + 1 | requester |

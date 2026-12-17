@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useState } from "react"
+import { useEffect, useRef, useState } from "react"
 import { ArrowLeft, Download, Maximize2, Minimize2, Share2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
@@ -81,7 +81,29 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
   const [sharing, setSharing] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const dirty = Boolean(status?.dirty)
+  // The editor's own leave routine (Sheet and Word): it finishes the save, waits for the server to confirm it and
+  // only then gives the lease back. CAD and FigCraft release on unmount themselves and leave this empty.
+  const prepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
+  const [leaving, setLeaving] = useState(false)
+  // The state after the leave routine ran, not the one this render saw.
+  const statusRef = useRef(status)
+  statusRef.current = status
   const back = async () => {
+    if (leaving) return
+    const leave = prepareLeaveRef.current
+    if (leave) {
+      setLeaving(true)
+      let left = false
+      try { left = await leave() } catch { left = false } finally { setLeaving(false) }
+      if (left) { onClose(); return }
+      // Not saved with confirmation: the editor stays, with its local draft and the save state saying why.
+      // Leaving anyway is the person's explicit choice; the draft stays in this browser.
+      const now = statusRef.current
+      const unsaved = Boolean(now?.dirty) || now?.phase === "uncertain" || now?.phase === "draft" || now?.phase === "saving"
+      if (unsaved && !(await confirmLeaveUnsavedSheet())) return
+      onClose()
+      return
+    }
     if (dirty && !(await confirmLeaveUnsavedSheet())) return
     onClose()
   }
@@ -97,7 +119,7 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
   return <section aria-label={`${att.filename} in ${app.label}`} data-testid="chat-attachment-craft" data-app={app.id} data-page={pageId ?? ""}
     className="flex min-h-0 flex-1 flex-col bg-background">
     <header className="flex h-12 shrink-0 items-center gap-1.5 border-b px-2">
-      <Button type="button" variant="ghost" size="icon" aria-label="Back to files" onClick={() => void back()} className="size-8 shrink-0 coarse:size-[44px]">
+      <Button type="button" variant="ghost" size="icon" aria-label="Back to files" aria-busy={leaving} disabled={leaving} onClick={() => void back()} className="size-8 shrink-0 coarse:size-[44px]">
         <ArrowLeft className="size-4" aria-hidden />
       </Button>
       <Icon className="size-4 shrink-0 text-muted-foreground" aria-hidden />
@@ -119,7 +141,7 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     {message && <p role="alert" className="border-b px-3 py-2 text-xs text-muted-foreground">{message}</p>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       {pageId
-        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} />
+        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} prepareLeaveRef={prepareLeaveRef} />
         : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
     </div>
   </section>

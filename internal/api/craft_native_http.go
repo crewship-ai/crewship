@@ -44,11 +44,15 @@ type craftNativeHTTP struct {
 	sessionsByID   map[string]*craftNativeSession
 	requests       map[string]craftNativeRequest
 	live           map[string]bool
-	sheetPresence  craftSheetPresence
+	// streamed records the sessions that opened their event stream at least
+	// once. Together with live it tells an editor that ended (streamed, no
+	// longer live) from one still connecting (never streamed yet).
+	streamed      map[string]bool
+	sheetPresence craftSheetPresence
 }
 
 func newCraftNativeHTTP(pages *PageHandler, enabled bool, clock mooring.OwnerClock) *craftNativeHTTP {
-	m := &craftNativeHTTP{pages: pages, enabled: enabled, clock: clock, sessionsByHash: make(map[[sha256.Size]byte]*craftNativeSession), sessionsByID: make(map[string]*craftNativeSession), requests: make(map[string]craftNativeRequest), live: make(map[string]bool)}
+	m := &craftNativeHTTP{pages: pages, enabled: enabled, clock: clock, sessionsByHash: make(map[[sha256.Size]byte]*craftNativeSession), sessionsByID: make(map[string]*craftNativeSession), requests: make(map[string]craftNativeRequest), live: make(map[string]bool), streamed: make(map[string]bool)}
 	if pages != nil {
 		m.leases = mooring.NewEditLeaseStore(pages.db, mooring.EditLeaseConfig{Enabled: enabled, Clock: clock, TTL: 15 * time.Second, Authority: m.leaseAuthority})
 	}
@@ -67,4 +71,20 @@ func (m *craftNativeHTTP) reauthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, craftNativeRenewalResponse{Renewed: renewed})
+}
+
+// sessionGone says whether a lease holder's editor session provably ended on
+// this server: it is no longer registered, or it opened its event stream and
+// that stream is closed now. A session that never connected its stream yet
+// counts as live, so a tab that is still opening is never taken over.
+func (m *craftNativeHTTP) sessionGone(holder mooring.EditLeasePrincipal) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if m.live[holder.SessionID] {
+		return false
+	}
+	if m.sessionsByID[holder.SessionID] == nil {
+		return true
+	}
+	return m.streamed[holder.SessionID]
 }

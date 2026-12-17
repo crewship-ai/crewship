@@ -85,6 +85,10 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	m.live[entry.id] = true
+	if m.streamed == nil {
+		m.streamed = make(map[string]bool)
+	}
+	m.streamed[entry.id] = true
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); delete(m.live, entry.id); m.mu.Unlock() }()
 	controller := http.NewResponseController(w)
