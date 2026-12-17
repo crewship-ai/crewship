@@ -23,6 +23,7 @@
 // agents, and decided an agent's frozen face by who looked first. Writes now
 // happen only where a person chose to change something.
 
+import { avatarStorageSVG } from "@/lib/avatar-storage-svg"
 import { getAgentAvatarSVG, isAnimatableAvatarStyle, preloadAvatarStyle, resolveAvatarStyle } from "@/lib/agent-avatar"
 import { apiFetch } from "@/lib/api-fetch"
 import { readTotalCount } from "@/hooks/use-paged-list"
@@ -90,12 +91,11 @@ export function avatarInputs(agent: AvatarSubject, crewStyle?: string | null): {
  * a successful save into an error. The outcome says what happened for
  * callers that report it (the explicit backfill does).
  *
- * The voxel styles (#3789) are never stored. DiceBear 10's markup carries an
- * XML comment and `<use href>`, both outside the server's stored-avatar
- * allowlist (validateAgentAvatarSVG), and widening that allowlist for `<use>`
- * is not worth it for a render that would also freeze the animation: a stored
- * render is a static `<img>`. They are drawn live from @dicebear/core-v10 and
- * @dicebear/styles-v10, pinned to exact versions, and the stability test pins
+ * The voxel styles (#3789) are never stored, because a stored render is a
+ * static `<img>` and would freeze their animation. (Their `<use href>` and
+ * XML comment could be converted like the static styles' markup, but that
+ * would not bring the motion back.) They are drawn live from @dicebear/core and
+ * @dicebear/styles, pinned to exact versions, and the stability test pins
  * their bytes, so a dependency bump that would change their faces fails CI.
  */
 export async function storeAgentAvatar(
@@ -121,7 +121,7 @@ export async function storeAgentAvatar(
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ svg }),
+        body: JSON.stringify({ svg: avatarStorageSVG(svg) }),
       },
     )
     if (res.ok) return "stored"
