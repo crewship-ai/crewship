@@ -102,13 +102,9 @@ func TestConversationNotificationsRouteWritesAndUnrouteOnStop(t *testing.T) {
 	store, c := conversationFixture(t, s.db)
 	ctx, cancel := context.WithCancel(t.Context())
 	s.startConversationNotifications(ctx)
-	stopped := false
-	t.Cleanup(func() {
-		if !stopped {
-			cancel()
-			s.bgWg.Wait()
-		}
-	})
+	// bgWg also holds the goroutines New started; StopBackground cancels
+	// those and joins everything, the dispatcher included once ctx is done.
+	t.Cleanup(cancel)
 	if _, _, err := store.Send(t.Context(), "w", "one", c.ID, groupchat.SendInput{ClientID: "m1", Content: "hello"}); err != nil {
 		t.Fatal(err)
 	}
@@ -131,8 +127,7 @@ func TestConversationNotificationsRouteWritesAndUnrouteOnStop(t *testing.T) {
 		time.Sleep(20 * time.Millisecond)
 	}
 	cancel()
-	s.bgWg.Wait()
-	stopped = true
+	s.StopBackground()
 	// The dedicated connection is closed now; a write still routed to it
 	// would fail with "database is closed".
 	if _, _, err := store.Send(t.Context(), "w", "one", c.ID, groupchat.SendInput{ClientID: "m2", Content: "after stop"}); err != nil {
