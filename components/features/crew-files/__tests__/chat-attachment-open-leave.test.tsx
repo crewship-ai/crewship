@@ -9,7 +9,7 @@ const m = vi.hoisted(() => ({
   status: undefined as ((status: NativeCraftHostStatus) => void) | undefined,
   saved: undefined as ((version: string) => void) | undefined,
 }))
-vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: {} }) }))
+vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true } }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
 vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: m.confirm }))
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
@@ -29,8 +29,8 @@ import { CHAT_ATTACHMENTS_CHANGED } from "@/lib/crew-files/live-events"
 const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" }
 const editing: NativeCraftHostStatus = { ready: true, phase: "saved", dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 } as NativeCraftHostStatus
 
-async function opened(onClose = vi.fn()) {
-  render(<ChatAttachmentOpen att={att} workspaceId="w" agentId="a" onClose={onClose} />)
+async function opened(onClose = vi.fn(), file = att) {
+  render(<ChatAttachmentOpen att={file} workspaceId="w" agentId="a" onClose={onClose} />)
   await screen.findByTestId("native-editor")
   return onClose
 }
@@ -112,6 +112,33 @@ describe("the back arrow of a chat-opened Craft document", () => {
     fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
     expect(await screen.findByTestId("chat-attachment-kept")).toHaveTextContent("Still finishing")
     expect(onClose).not.toHaveBeenCalled()
+    expect(m.confirm).not.toHaveBeenCalled()
+  })
+
+  // A Craft file application (CAD, FigCraft, PDF) can't be asked to save: its leave routine keeps changes not saved
+  // in the app, and Back asks before they are lost (owner decision: the same rules for every Craft editor).
+  const drawing = { ...att, id: "att-2", filename: "Plan.dxf", contentType: "image/vnd.dxf" }
+
+  it("keeps a CAD drawing with changes not saved in the app open, saying how to keep them, unless the person leaves anyway", async () => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "not-saved-in-app" })
+    m.confirm.mockResolvedValue(false)
+    const onClose = await opened(vi.fn(), drawing)
+    act(() => m.status?.({ ...editing, dirty: true }))
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(m.confirm).toHaveBeenCalledWith("document"))
+    expect(m.leave).toHaveBeenCalledOnce()
+    expect(onClose).not.toHaveBeenCalled()
+    expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent("Save in CAD to keep them")
+    m.confirm.mockResolvedValue(true)
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+  })
+
+  it("closes a saved CAD drawing once its lease went back, without asking", async () => {
+    m.leave.mockResolvedValue({ state: "released" })
+    const onClose = await opened(vi.fn(), drawing)
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(m.confirm).not.toHaveBeenCalled()
   })
 })

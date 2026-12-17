@@ -82,9 +82,11 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
   const [sharing, setSharing] = useState(false)
   const [message, setMessage] = useState<string | null>(null)
   const dirty = Boolean(status?.dirty)
-  // The editor's own leave routine (Sheet and Word): it finishes the save, waits for the server to confirm it and
-  // only then gives the lease back, and says what it came to. CAD and FigCraft release on unmount themselves and
-  // leave this empty.
+  // What the leave question calls it: "Leave this Sheet?", otherwise "Leave this document?".
+  const what = app.id === "gridcraft" ? "Sheet" : "document"
+  // The editor's own leave routine, the same for every Craft editor: Sheet and Word finish the save, wait for the
+  // server to confirm it and only then give the lease back; PDF, CAD and FigCraft can't be asked to save, so changes
+  // not saved in the app keep them open. Each says what leaving came to.
   const leaveRef = useRef<(() => Promise<NativeLeaveOutcome>) | null>(null)
   const [leaving, setLeaving] = useState(false)
   // Why Back kept the editor open, with Try again; cleared by the next Back.
@@ -94,7 +96,7 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     setKept(null)
     const leave = leaveRef.current
     if (!leave) {
-      if (dirty && !(await confirmLeaveUnsavedSheet())) return
+      if (dirty && !(await confirmLeaveUnsavedSheet(what))) return
       onClose()
       return
     }
@@ -106,8 +108,10 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     if (outcome.state === "busy") { setKept("Still finishing a change. The document stays open."); return }
     // Real unsaved work: the save was not confirmed, or a change exists only in this browser. The editor stays
     // with its local draft and the save state; leaving anyway is the person's explicit choice.
-    setKept(outcome.reason === "save-unconfirmed" ? "Your last changes are not confirmed as saved. The document stays open." : "Some changes are only in this browser. The document stays open.")
-    if (await confirmLeaveUnsavedSheet()) { setKept(null); onClose() }
+    setKept(outcome.reason === "save-unconfirmed" ? "Your last changes are not confirmed as saved. The document stays open."
+      : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
+      : "Some changes are only in this browser. The document stays open.")
+    if (await confirmLeaveUnsavedSheet(what)) { setKept(null); onClose() }
   }
   const share = async () => {
     if (!pageId) return

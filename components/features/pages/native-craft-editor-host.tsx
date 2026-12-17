@@ -165,9 +165,10 @@ const HAND_BACK_SAVE_MS=3000
  * What leaving the editor came to. `left`: nothing was held. `released`: saved (or nothing to save) and the
  * server confirmed the lease went back. `release-unconfirmed`: saved, but the release was not confirmed after a
  * retry; a keepalive release went out and the lease lapses at its expiry otherwise. `busy`: an access change
- * did not finish in time. `unsaved`: the save was not confirmed, or a change exists only in this browser.
+ * did not finish in time. `unsaved`: the save was not confirmed, or a change exists only in this browser, or
+ * (a Craft file application: PDF, CAD, FigCraft) the app holds changes the person has not saved in it yet.
  */
-export type NativeLeaveOutcome={state:'left'}|{state:'released'}|{state:'release-unconfirmed'}|{state:'busy'}|{state:'unsaved';reason:'save-unconfirmed'|'local-only'}
+export type NativeLeaveOutcome={state:'left'}|{state:'released'}|{state:'release-unconfirmed'}|{state:'busy'}|{state:'unsaved';reason:'save-unconfirmed'|'local-only'|'not-saved-in-app'}
 /** Whether the editor may close after this outcome: everything confirmed saved, released or left to lapse. */
 export const nativeLeaveCloses=(outcome:NativeLeaveOutcome)=>outcome.state==='left'||outcome.state==='released'||outcome.state==='release-unconfirmed'
 /** How long leaving waits for an acquire or another access change to finish: a whole save and one status poll. */

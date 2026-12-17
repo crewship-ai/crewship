@@ -106,9 +106,10 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   useEffect(() => { onAvailability?.(reported) }, [reported]) // eslint-disable-line react-hooks/exhaustive-deps -- report each answer once
   if (!scope || !humanId) return <>{fallback}</>
   if (state === "loading") return <p role="status" className="p-4 text-sm text-muted-foreground">Connecting…</p>
-  // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease.
+  // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease. It reports its
+  // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
   const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
-  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} onSaved={onSaved} />
+  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} onSaved={onSaved} onStatus={onStatus} leaveRef={leaveRef} />
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return <div data-testid="native-editor" className={editorHidden ? "flex flex-col" : "flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
     <NativeCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId}
