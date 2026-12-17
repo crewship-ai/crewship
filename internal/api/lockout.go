@@ -287,7 +287,7 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 			 WHERE users.id = d.id AND d.level < ?
 			RETURNING users.failed_login_count`,
 			nowStr, threshold, now.Add(step).UTC().Format(time.RFC3339),
-			nowStr, step.Seconds(), userID, threshold,
+			nowStr, int64(step/time.Second), userID, threshold,
 		).Scan(&level)
 		if errors.Is(err, sql.ErrNoRows) {
 			sources.release(userID, source, cred)
@@ -327,7 +327,7 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 				       last_failed_login_at = ?
 				  FROM (`+drainedLevelSQL+`) AS d
 				 WHERE users.id = d.id`,
-				threshold, nowStr, nowStr, step.Seconds(), userID,
+				threshold, nowStr, nowStr, int64(step/time.Second), userID,
 			); err != nil {
 				sources.release(userID, source, cred)
 				return "", "", fmt.Errorf("lockout: bump: %w", err)
@@ -396,13 +396,16 @@ func accountDrainStep(threshold int, base time.Duration) time.Duration {
 
 // drainedLevelSQL selects (id, level) for one user: the bucket level
 // failed_login_count has drained to at the bound time, dropping any
-// fraction of a step so the bucket drains no faster than its rate. Binds:
-// now (RFC 3339), step in seconds, user id. drainedLevel is the same
+// fraction of a step so the bucket drains no faster than its rate. The
+// elapsed time is rounded to whole seconds first (julianday arithmetic
+// is floating point, and one step could otherwise come out a hair short)
+// and divided as integers. Binds: now (RFC 3339), step in whole seconds
+// (an integer), user id. drainedLevel is the same
 // arithmetic in Go.
 const drainedLevelSQL = `SELECT id,
 	       CASE WHEN last_failed_login_at IS NULL THEN 0
-	            ELSE COALESCE(MAX(0, failed_login_count - CAST(
-	                 MAX(0.0, (julianday(?) - julianday(last_failed_login_at)) * 86400.0) / ? AS INTEGER)),
+	            ELSE COALESCE(MAX(0, failed_login_count -
+	                 CAST(MAX(0.0, ROUND((julianday(?) - julianday(last_failed_login_at)) * 86400.0)) AS INTEGER) / ?),
 	                 failed_login_count)
 	       END AS level
 	  FROM users WHERE id = ?`
