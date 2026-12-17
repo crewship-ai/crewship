@@ -2181,8 +2181,8 @@ Provisioning  provisioning.max_starts_per_min     20     20       starts/min  de
 | `http.auth_per_min` | 10 | req/min | Login / token-refresh / bootstrap, per IP (read-only session polls do **not** count). |
 | `http.api_per_min` | 120 | req/min | Every other `/api/*` route, per IP. |
 | `http.cred_test_per_min` | 60 | req/min | Credential-test endpoints (anti key-validation-oracle). |
-| `login.lockout_threshold` | 10 | attempts | Failed sign-ins from one address before that address is locked out of the account; the same count across all addresses starts a growing delay between attempts on the account. |
-| `login.lockout_duration_sec` | 300 | seconds | How long an address stays locked out after its first lockout (doubles on each repeat, up to a day). |
+| `login.lockout_threshold` | 50 | attempts | Failed sign-ins from one address (or one signed-in-before browser) before it is locked out of the account; also the size of the per-account bucket that slows guessing across all addresses. |
+| `login.lockout_duration_sec` | 300 | seconds | How long an address stays locked out after its first lockout (doubles on each repeat, up to a day); also the time the per-account bucket takes to drain. |
 | `notify.burst` | 5 | tokens | Notification burst per (recipient, channel, category). |
 | `notify.refill_interval_sec` | 30 | seconds/token | Refill rate after a burst. |
 | `provisioning.max_concurrent_per_ws` | 8 | jobs | Concurrent crew provisions per workspace. |

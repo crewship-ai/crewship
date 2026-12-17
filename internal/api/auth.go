@@ -674,6 +674,11 @@ func (h *AuthHandler) notifyExistingAccount(ctx context.Context, email string) {
 	go func() {
 		defer finish()
 		defer h.mailWG.Done()
+		defer func() {
+			if p := recover(); p != nil {
+				h.logger.Error("signup: notify existing account panicked", "panic", p)
+			}
+		}()
 		sendCtx, cancel := context.WithTimeout(sendCtx, 30*time.Second)
 		defer cancel()
 		if err := h.mail.Send(sendCtx, mailer.Message{

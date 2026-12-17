@@ -59,6 +59,7 @@ func (r *Router) registerAuthRoutes() {
 	// returns 200 either way (no enumeration); /reset is the
 	// token-redemption endpoint.
 	recoveryH := NewRecoveryHandler(r.db, r.logger, mail, r.sessionsStore)
+	r.recoveryHandler = recoveryH
 	recoveryH.streams = r.authMw.streams
 	r.mux.HandleFunc("POST /api/v1/auth/forgot", recoveryH.Forgot)
 	r.mux.HandleFunc("POST /api/v1/auth/reset", recoveryH.Reset)
@@ -111,6 +112,7 @@ func (r *Router) registerAuthRoutes() {
 	// the caller's other active sessions.
 	profileH := NewUserProfileHandler(r.db, r.logger, r.sessionsStore)
 	profileH.streams = r.authMw.streams
+	profileH.validator = r.authMw.validator
 	profileH.SetAvatarRoot(r.storagePath)
 	r.authedSelfMut("PATCH", "/api/v1/users/me", profileH.UpdateProfile)
 	r.authedSelfMut("POST", "/api/v1/users/me/password", profileH.ChangePassword)

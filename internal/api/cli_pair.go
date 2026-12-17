@@ -57,8 +57,8 @@ const pairingCodeAlphabet = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
 type CliPairHandler struct {
 	db     *sql.DB
 	logger *slog.Logger
-	// redeemFailures caps wrong codes sent to /redeem, per client and
-	// instance-wide, so the code space cannot be walked.
+	// redeemFailures caps wrong codes sent to /redeem per client, so the
+	// code space cannot be walked.
 	redeemFailures *pairRedeemLimiter
 }
 
@@ -68,15 +68,22 @@ func NewCliPairHandler(db *sql.DB, logger *slog.Logger) *CliPairHandler {
 }
 
 // Failed-redeem limits. A pending code lives pairingCodeTTL; within one
-// window a single client may send pairRedeemMaxFailuresPerIP wrong codes
-// and all clients together pairRedeemMaxFailuresTotal. Against the 30^8
-// code space that leaves a guesser odds of well under one in a billion
-// per live code per window. Past either limit /redeem answers 429 until
-// the window rolls over; a correct code typed by a person costs nothing.
+// window a single client — an IPv4 address or an IPv6 /64, the same
+// grouping the sign-in lockout uses — may send pairRedeemMaxFailuresPerIP
+// wrong codes. Past that, that client is answered 429 until the window
+// rolls over, valid code or not: accepting a valid code from a client that
+// is over its limit would let it keep guessing until one hits. Nobody
+// else is affected, so a guessing client cannot block anyone else's
+// pairing.
+//
+// There is deliberately no instance-wide refusal: it would let a handful
+// of guessing clients stop pairing for everyone. Wrong codes across all
+// clients are only counted, and logged once per window when they pass
+// pairRedeemFailuresAlarm, so an operator sees a distributed guessing run.
 const (
 	pairRedeemWindow            = 10 * time.Minute
 	pairRedeemMaxFailuresPerIP  = 10
-	pairRedeemMaxFailuresTotal  = 300
+	pairRedeemFailuresAlarm     = 300
 	pairRedeemMaxTrackedClients = 10_000
 )
 
@@ -84,11 +91,12 @@ type pairRedeemLimiter struct {
 	mu          sync.Mutex
 	windowStart time.Time
 	total       int
-	perIP       map[string]int
+	alarmed     bool
+	perClient   map[string]int
 }
 
 func newPairRedeemLimiter() *pairRedeemLimiter {
-	return &pairRedeemLimiter{perIP: map[string]int{}}
+	return &pairRedeemLimiter{perClient: map[string]int{}}
 }
 
 // roll starts a new window when the current one has passed. Caller holds mu.
@@ -96,27 +104,34 @@ func (l *pairRedeemLimiter) roll(now time.Time) {
 	if now.Sub(l.windowStart) >= pairRedeemWindow {
 		l.windowStart = now
 		l.total = 0
-		clear(l.perIP)
+		l.alarmed = false
+		clear(l.perClient)
 	}
 }
 
-// allowed reports whether ip may try a code now.
-func (l *pairRedeemLimiter) allowed(ip string, now time.Time) bool {
+// allowed reports whether client may try a code now.
+func (l *pairRedeemLimiter) allowed(client string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roll(now)
-	return l.total < pairRedeemMaxFailuresTotal && l.perIP[ip] < pairRedeemMaxFailuresPerIP
+	return l.perClient[client] < pairRedeemMaxFailuresPerIP
 }
 
-// fail records one wrong code from ip.
-func (l *pairRedeemLimiter) fail(ip string, now time.Time) {
+// fail records one wrong code from client and reports whether the
+// instance-wide count just passed the alarm level.
+func (l *pairRedeemLimiter) fail(client string, now time.Time) (alarm bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roll(now)
 	l.total++
-	if _, ok := l.perIP[ip]; ok || len(l.perIP) < pairRedeemMaxTrackedClients {
-		l.perIP[ip]++
+	if _, ok := l.perClient[client]; ok || len(l.perClient) < pairRedeemMaxTrackedClients {
+		l.perClient[client]++
 	}
+	if l.total >= pairRedeemFailuresAlarm && !l.alarmed {
+		l.alarmed = true
+		return true
+	}
+	return false
 }
 
 // pairingCodeDigest is the stored form of a pairing code. The code is the
@@ -269,8 +284,8 @@ type pairRedeemResponse struct {
 // Redeem exchanges a pairing code for a fresh cli_tokens row. The
 // endpoint is unauthenticated: the code IS the credential. Single-use
 // (CAS to consumed inside a transaction), 10-minute TTL, and wrong codes
-// are capped per client and instance-wide (pairRedeemLimiter) so the
-// 30^8 keyspace cannot be iterated. The router's per-IP auth bucket
+// are capped per client (pairRedeemLimiter) so the 30^8 keyspace cannot
+// be iterated. The router's per-IP auth bucket
 // sits underneath, but at 600 req/min it is no brake on guessing alone.
 //
 // POST /api/v1/cli/pair/redeem
@@ -287,14 +302,17 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 	}
 	hint := sanitizeAdapterHint(req.AdapterHint)
 
-	clientIP := extractIP(r)
-	if !h.redeemFailures.allowed(clientIP, time.Now()) {
+	client := lockoutSourceKey(extractIP(r))
+	if !h.redeemFailures.allowed(client, time.Now()) {
 		replyError(w, http.StatusTooManyRequests, "Too many invalid pairing codes. Wait a few minutes, then start a new pairing.")
 		return
 	}
 	// Every "invalid or expired" answer below counts against the limit.
 	refuse := func() {
-		h.redeemFailures.fail(clientIP, time.Now())
+		if h.redeemFailures.fail(client, time.Now()) {
+			h.logger.Warn("cli pair: many invalid pairing codes across clients in this window",
+				"failures", pairRedeemFailuresAlarm, "window", pairRedeemWindow)
+		}
 		replyError(w, http.StatusBadRequest, "Invalid or expired code")
 	}
 

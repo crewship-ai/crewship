@@ -62,12 +62,16 @@ type RecoveryHandler struct {
 	// would otherwise mail the victim a working reset link that lands
 	// on evil.com's listener).
 	publicBase *url.URL
-	// mailWG tracks reset mails sent after /forgot has answered, so tests
-	// and shutdown have something to join on (WaitForPendingMail).
+	// mailWG tracks the /forgot work that runs after the response, so
+	// tests and shutdown have something to join on (WaitForPendingMail).
 	mailWG sync.WaitGroup
+	// mailTimes holds recent reset-mail times per user id for the
+	// per-account limit (allowResetMail).
+	mailLimitMu sync.Mutex
+	mailTimes   map[string][]time.Time
 }
 
-// WaitForPendingMail blocks until every reset mail started by Forgot has
+// WaitForPendingMail blocks until every reset started by Forgot has
 // finished. Only tests and shutdown need it; request handlers must never
 // call it (that would put the mailer back on the request path).
 func (h *RecoveryHandler) WaitForPendingMail() { h.mailWG.Wait() }
@@ -122,6 +126,11 @@ type forgotRequest struct {
 // response shape is identical in all cases (200 + same JSON) so the
 // endpoint can't be used to enumerate accounts.
 //
+// The response goes out before any of that work. Looking the address
+// up, minting the token and sending the mail all happen afterwards on a
+// tracked background goroutine, so a known and an unknown address do the
+// same work before the reply and take the same time to get it.
+//
 // POST /api/v1/auth/forgot
 func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	var req forgotRequest
@@ -138,46 +147,88 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Look up user. If not found we still return 200; the early-return
-	// here just skips the email send. The lookup tolerates accounts whose
-	// address was stored with the case it was typed in, and from here on
-	// the stored address is what the token and the mail are bound to.
-	var userID, fullName, storedEmail string
-	found, err := lookupUserByEmail(r.Context(), h.db,
-		"SELECT id, COALESCE(full_name, ''), email FROM users", email, &userID, &fullName, &storedEmail)
-	if err == nil && !found {
-		h.logger.Info("forgot password: no user for email", "email_hash", emailHashShort(email))
-		h.writeForgotResponse(w)
-		return
+	h.writeForgotResponse(w)
+	h.runInBackground(r.Context(), func(ctx context.Context) { h.issueReset(ctx, email) })
+}
+
+// Reset mails per account: at least forgotMailGap apart and at most
+// forgotMailsPerHour in any hour, so /forgot cannot be used to flood one
+// person's inbox. Requests over the limit get the same 200 and no mail.
+const (
+	forgotMailGap      = time.Minute
+	forgotMailsPerHour = 5
+)
+
+// allowResetMail records a reset mail for userID at now and reports
+// whether it is within the per-account limits.
+func (h *RecoveryHandler) allowResetMail(userID string, now time.Time) bool {
+	h.mailLimitMu.Lock()
+	defer h.mailLimitMu.Unlock()
+	if h.mailTimes == nil {
+		h.mailTimes = map[string][]time.Time{}
 	}
+	recent := h.mailTimes[userID][:0]
+	for _, t := range h.mailTimes[userID] {
+		if now.Sub(t) < time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= forgotMailsPerHour || (len(recent) > 0 && now.Sub(recent[len(recent)-1]) < forgotMailGap) {
+		h.mailTimes[userID] = recent
+		return false
+	}
+	h.mailTimes[userID] = append(recent, now)
+	// Bound the map: drop accounts with nothing in the last hour.
+	if len(h.mailTimes) > 10_000 {
+		for id, ts := range h.mailTimes {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= time.Hour {
+				delete(h.mailTimes, id)
+			}
+		}
+	}
+	return true
+}
+
+// issueReset is the part of /forgot that runs after the response: look the
+// address up, mint a token and mail the link. Every outcome is only
+// logged; the caller has its answer already.
+func (h *RecoveryHandler) issueReset(ctx context.Context, email string) {
+	// The lookup tolerates accounts whose address was stored with the
+	// case it was typed in, and from here on the stored address is what
+	// the token and the mail are bound to.
+	var userID, fullName, storedEmail string
+	found, err := lookupUserByEmail(ctx, h.db,
+		"SELECT id, COALESCE(full_name, ''), email FROM users", email, &userID, &fullName, &storedEmail)
 	if err != nil {
 		h.logger.Error("forgot password: lookup failed", "error", err)
-		// Still return 200 — operational errors must not leak the
-		// existence of the user via 500 vs 200.
-		h.writeForgotResponse(w)
+		return
+	}
+	if !found {
+		h.logger.Info("forgot password: no user for email", "email_hash", emailHashShort(email))
 		return
 	}
 
-	// If no mailer is wired, log and bail. The user sees the same
-	// 200 + "check your inbox" message — operators see in logs that
-	// they need to either configure RESEND_API_KEY or tell their
-	// users to use CLI recovery.
+	// If no mailer is wired, log and bail. Operators see in logs that
+	// they need to either configure RESEND_API_KEY or tell their users
+	// to use CLI recovery.
 	if !h.mail.Configured() {
 		h.logger.Info("forgot password: mailer disabled, skipping send; admin must use `crewship admin reset-password`",
 			"email_hash", emailHashShort(email))
-		h.writeForgotResponse(w)
 		return
 	}
 
 	// CREWSHIP_PUBLIC_URL must be set + valid to build a trustworthy
 	// reset link. Without it we'd have to fall back to r.Host, which
 	// an attacker can poison with a forged Host header to redirect
-	// the reset link onto their own domain. Same 200 response so the
-	// failure isn't an enumeration side channel.
+	// the reset link onto their own domain.
 	if h.publicBase == nil {
 		h.logger.Error("forgot password: CREWSHIP_PUBLIC_URL unset or malformed, refusing to mint token",
 			"email_hash", emailHashShort(email))
-		h.writeForgotResponse(w)
+		return
+	}
+
+	if !h.allowResetMail(userID, time.Now()) {
+		h.logger.Warn("forgot password: per-account mail limit reached, not sending", "user_id", userID)
 		return
 	}
 
@@ -187,7 +238,6 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	rawToken, err := generateResetToken()
 	if err != nil {
 		h.logger.Error("forgot password: token gen failed", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	tokenHash := hashResetToken(rawToken)
@@ -200,10 +250,9 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	// "newest request invalidates the old one" contract. SQLite
 	// serializes writes inside a single tx so the second caller's
 	// DELETE observes the loser's INSERT and produces a clean handoff.
-	tx, err := h.db.BeginTx(r.Context(), nil)
+	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		h.logger.Error("forgot password: begin tx", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	rollback := true
@@ -212,63 +261,57 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 			_ = tx.Rollback()
 		}
 	}()
-	if _, err := tx.ExecContext(r.Context(),
-		"DELETE FROM verification_tokens WHERE identifier = ? COLLATE NOCASE AND purpose = 'password_reset'", storedEmail); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM verification_tokens WHERE identifier = ? AND purpose = 'password_reset'", storedEmail); err != nil {
 		h.logger.Warn("forgot password: cleanup prior tokens", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
-	if _, err := tx.ExecContext(r.Context(), `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO verification_tokens (identifier, token, expires, purpose)
 		VALUES (?, ?, ?, 'password_reset')`,
 		storedEmail, tokenHash, expires); err != nil {
 		h.logger.Error("forgot password: insert token", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	if err := tx.Commit(); err != nil {
 		h.logger.Error("forgot password: commit token swap", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	rollback = false
 
 	link := h.buildResetURL(rawToken)
-	msg := mailer.Message{
+	sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	defer cancel()
+	if err := h.mail.Send(sendCtx, mailer.Message{
 		To:      storedEmail,
 		Subject: "Reset your Crewship password",
 		HTML:    resetEmailHTML(fullName, link),
 		Text:    resetEmailText(fullName, link),
+	}); err != nil {
+		// The user already saw the generic 200. They can retry or use
+		// the CLI fallback. We deliberately do not roll back the token
+		// insert: if the transport is rate-limited transiently, a retry
+		// within 30 min may still go out.
+		h.logger.Error("forgot password: mailer send failed", "error", err, "email_hash", emailHashShort(storedEmail))
 	}
-
-	// Answer FIRST, then send. The send is an outbound call to a third
-	// party that happens only for an existing account; awaited here it
-	// would make that answer measurably slower than the unknown-email
-	// one, which is an account-existence oracle in the time domain. Same
-	// shape as AuthHandler.notifyExistingAccount.
-	h.writeForgotResponse(w)
-	h.sendResetMail(r.Context(), msg)
 }
 
-// sendResetMail sends msg on a detached goroutine. The context drops the
-// request's cancellation (the request is over by the time the send runs);
-// the explicit timeout is what bounds it.
-func (h *RecoveryHandler) sendResetMail(ctx context.Context, msg mailer.Message) {
-	sendCtx := context.WithoutCancel(ctx)
+// runInBackground runs fn on a detached, tracked goroutine. The context
+// drops the request's cancellation (the request is over by the time fn
+// runs). A panic is logged, never allowed to take the server down.
+func (h *RecoveryHandler) runInBackground(ctx context.Context, fn func(context.Context)) {
+	bg := context.WithoutCancel(ctx)
 	h.mailWG.Add(1)
 	finish := beginBackgroundWork()
 	go func() {
 		defer finish()
 		defer h.mailWG.Done()
-		sendCtx, cancel := context.WithTimeout(sendCtx, 30*time.Second)
-		defer cancel()
-		if err := h.mail.Send(sendCtx, msg); err != nil {
-			// The user already saw the generic 200. They can retry or
-			// use the CLI fallback. We deliberately do not roll back the
-			// token insert: if the transport is rate-limited transiently,
-			// a retry within 30 min may still go out.
-			h.logger.Error("forgot password: mailer send failed", "error", err, "email_hash", emailHashShort(msg.To))
-		}
+		defer func() {
+			if p := recover(); p != nil {
+				h.logger.Error("forgot password: background work panicked", "panic", p)
+			}
+		}()
+		fn(bg)
 	}()
 }
 
@@ -351,11 +394,16 @@ func resetTokenUser(ctx context.Context, q interface {
 // account-setup token of userID. Run whenever the password is set by
 // someone who proved control of the account, so no older link can set it
 // again afterwards.
+//
+// A token belongs to the account whose stored address equals its
+// identifier exactly — the same rule resetTokenUser redeems by — so the
+// match is exact: a case-insensitive one could also take the tokens of a
+// second legacy account whose address differs only in case.
 func invalidateRecoveryTokensTx(ctx context.Context, tx *sql.Tx, userID string) error {
 	_, err := tx.ExecContext(ctx, `
 		DELETE FROM verification_tokens
 		 WHERE purpose IN ('password_reset', 'account_setup')
-		   AND identifier = (SELECT email FROM users WHERE id = ?) COLLATE NOCASE`, userID)
+		   AND identifier = (SELECT email FROM users WHERE id = ?)`, userID)
 	return err
 }
 

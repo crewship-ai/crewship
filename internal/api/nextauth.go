@@ -352,7 +352,8 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	// response is the same generic CredentialsSignin so an attacker
 	// can't use the response to enumerate which emails exist or
 	// which are currently locked.
-	userID, fullName, err := checkAndLockoutOnFailFrom(r.Context(), h.db, email, password, time.Now(), extractIP(r))
+	now := time.Now()
+	userID, fullName, err := checkAndLockoutOnFailFrom(r.Context(), h.db, email, password, now, loginSourceFor(r, h.validator, now))
 	if err == nil && accountSuspended(r.Context(), h.db, userID) {
 		// Same generic answer as a wrong password: the response must not tell
 		// a caller which accounts exist, are locked, or are suspended.
@@ -361,10 +362,10 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	if err != nil {
 		if errors.Is(err, ErrAccountLocked) {
 			h.logger.Warn("login blocked by lockout",
-				"email", email, "ip", clientIP(r))
+				"email", email, "ip", extractIP(r))
 		} else if errors.Is(err, ErrAccountSuspended) {
 			h.logger.Warn("login blocked: account suspended",
-				"email", email, "ip", clientIP(r))
+				"email", email, "ip", extractIP(r))
 		} else if !errors.Is(err, ErrInvalidCredentials) {
 			h.logger.Error("login lockout check", "error", err, "email", email)
 		}
@@ -375,13 +376,24 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	// Mint a fresh user_sessions row + matching access/refresh cookies.
 	// Failures here are 500 — the user authenticated successfully so
 	// "internal error" is the truthful response.
-	sess, accessTok, refreshTok, err := h.issueSession(r, userID, fullName, email)
+	// The session carries the address as stored, not as typed: sign-in
+	// matches case-insensitively, and the token must not disagree with
+	// the account about its own address.
+	var storedEmail string
+	if err := h.db.QueryRowContext(r.Context(), `SELECT email FROM users WHERE id = ?`, userID).Scan(&storedEmail); err != nil {
+		replyInternalError(w, h.logger, "load signed-in user", err)
+		return
+	}
+	sess, accessTok, refreshTok, err := h.issueSession(r, userID, fullName, storedEmail)
 	if err != nil {
 		replyInternalError(w, h.logger, "issue session", err)
 		return
 	}
 	setAuthCookies(w, r, accessTok, refreshTok)
 	_ = sess
+	if err := setLoginDeviceCookie(w, r, h.validator, userID, now); err != nil {
+		h.logger.Warn("login device cookie not issued", "user_id", userID, "error", err)
+	}
 
 	callbackUrl := r.FormValue("callbackUrl")
 	if callbackUrl == "" {

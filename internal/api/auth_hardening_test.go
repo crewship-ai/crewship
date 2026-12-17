@@ -10,6 +10,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strconv"
 	"strings"
 	"testing"
@@ -19,7 +20,24 @@ import (
 	"github.com/crewship-ai/crewship/internal/mailer"
 )
 
-// --- Sign-in lockout: per source, and a throttle instead of a hard lock ---
+// --- Sign-in lockout: per address, per device, and a draining bucket ---
+
+func ipSource(ip string) loginSource { return loginSource{IP: ip} }
+
+func deviceSource(ip, device string) loginSource {
+	return loginSource{IP: ip, Device: func(string) string { return device }}
+}
+
+// fillAccountBucket fails threshold times from distinct addresses at now,
+// so only the account-wide bucket is full.
+func fillAccountBucket(t *testing.T, db *sql.DB, email string, now time.Time) {
+	t.Helper()
+	threshold, _ := lockoutSettings()
+	for i := 0; i < threshold; i++ {
+		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db, email, "wrong", now,
+			ipSource("203.0.113."+strconv.Itoa(i%250)))
+	}
+}
 
 func TestLockout_AttackerSourceCannotLockOutVictimElsewhere(t *testing.T) {
 	db := setupTestDB(t)
@@ -29,89 +47,181 @@ func TestLockout_AttackerSourceCannotLockOutVictimElsewhere(t *testing.T) {
 
 	for i := 0; i < threshold+5; i++ {
 		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db,
-			"owner@example.com", "wrong", now, "198.51.100.7")
+			"owner@example.com", "wrong", now, ipSource("198.51.100.7"))
 	}
 
 	later := now.Add(base / 2)
 	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db,
-		"owner@example.com", "correct horse battery", later, "192.0.2.10"); err != nil {
+		"owner@example.com", "correct horse battery", later, ipSource("192.0.2.10")); err != nil {
 		t.Fatalf("owner signing in from another address was refused after one address failed: %v", err)
 	}
 	// The address that did the guessing stays locked, even with the
 	// right password.
 	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db,
-		"owner@example.com", "correct horse battery", later, "198.51.100.7"); !errors.Is(err, ErrAccountLocked) {
+		"owner@example.com", "correct horse battery", later, ipSource("198.51.100.7")); !errors.Is(err, ErrAccountLocked) {
 		t.Fatalf("guessing address after its lock: err=%v, want ErrAccountLocked", err)
 	}
 }
 
-func TestLockout_SourceThatKeepsHammeringLocksOnlyItself(t *testing.T) {
+// An attacker who keeps the account bucket full (one guess each time it
+// drains) cannot keep the owner out of a browser that signed in before.
+func TestLockout_DeviceCookieBypassesAFullBucket(t *testing.T) {
 	db := setupTestDB(t)
-	seedLockoutUser(t, db, "slot@example.com", "right")
-	threshold, _ := lockoutSettings()
+	seedLockoutUser(t, db, "dev@example.com", "right")
+	threshold, base := lockoutSettings()
+	step := accountDrainStep(threshold, base)
 	now := time.Now()
+	fillAccountBucket(t, db, "dev@example.com", now)
 
-	// Rotating addresses push the account into its throttle.
-	for i := 0; i < threshold; i++ {
-		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db,
-			"slot@example.com", "wrong", now, "203.0.113."+strconv.Itoa(i%250))
+	for i := 1; i <= 20; i++ {
+		at := now.Add(time.Duration(i) * step)
+		// The attacker takes the check that just drained...
+		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db, "dev@example.com", "wrong", at,
+			ipSource("198.51.100."+strconv.Itoa(i)))
+		// ...so an owner without a device cookie is refused right after...
+		if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "dev@example.com", "right", at,
+			ipSource("192.0.2.10")); !errors.Is(err, ErrAccountLocked) {
+			t.Fatalf("round %d: unknown browser with a full bucket: err=%v, want ErrAccountLocked", i, err)
+		}
 	}
-	// One address now hammers the throttled account. Its refusals count
-	// against it, so it cannot keep the evaluation slot to itself.
-	for i := 0; i < threshold+1; i++ {
-		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db,
-			"slot@example.com", "wrong", now, "198.51.100.9")
-	}
-	if !sourceLockoutsFor(db).locked("u_slot@example.com", "198.51.100.9", now) {
-		t.Fatal("an address refused by the throttle threshold times is not locked")
-	}
-	_, base := lockoutSettings()
-	gap := accountThrottleInterval(threshold+1, threshold, base)
-	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db,
-		"slot@example.com", "right", now.Add(gap+2*time.Second), "192.0.2.20"); err != nil {
-		t.Fatalf("owner refused after the throttle interval: %v", err)
+	// ...but the owner's known browser signs in.
+	at := now.Add(20 * step)
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "dev@example.com", "right", at,
+		deviceSource("192.0.2.10", "owner-laptop")); err != nil {
+		t.Fatalf("owner with a device cookie refused while the attacker holds the bucket: %v", err)
 	}
 }
 
-func TestLockout_AccountThrottleEscalatesAndSurvivesExpiry(t *testing.T) {
+func TestLockout_DeviceHasItsOwnFailureLimit(t *testing.T) {
 	db := setupTestDB(t)
-	seedLockoutUser(t, db, "spray@example.com", "right")
-	threshold, base := lockoutSettings()
-
-	// Distinct addresses each time, so only the account-wide counter acts.
-	// Each attempt waits out the current interval, i.e. a patient botnet.
-	at := time.Now()
-	for i := 0; i < 2*threshold; i++ {
-		_, _, err := checkAndLockoutOnFailFrom(context.Background(), db,
-			"spray@example.com", "wrong", at, "2001:db8:"+strconv.Itoa(i)+"::1")
-		if errors.Is(err, ErrAccountLocked) && i < threshold-1 {
-			t.Fatalf("attempt %d refused before the threshold", i)
-		}
-		at = at.Add(accountThrottleInterval(i+1, threshold, base) + 2*time.Second)
+	seedLockoutUser(t, db, "devlimit@example.com", "right")
+	threshold, _ := lockoutSettings()
+	now := time.Now()
+	for i := 0; i < threshold; i++ {
+		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db, "devlimit@example.com", "wrong", now,
+			deviceSource("192.0.2.30", "stolen-laptop"))
 	}
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "devlimit@example.com", "right", now,
+		deviceSource("192.0.2.30", "stolen-laptop")); !errors.Is(err, ErrAccountLocked) {
+		t.Fatalf("device past its failure limit: err=%v, want ErrAccountLocked", err)
+	}
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "devlimit@example.com", "right", now,
+		deviceSource("192.0.2.31", "other-device")); err != nil {
+		t.Fatalf("another device of the owner refused: %v", err)
+	}
+}
+
+// Without a device cookie the owner waits at most one drain step once the
+// guessing stops, and the bucket is empty again after LockoutDuration.
+func TestLockout_BucketDrainsForUnknownBrowsers(t *testing.T) {
+	db := setupTestDB(t)
+	seedLockoutUser(t, db, "drain@example.com", "right")
+	threshold, base := lockoutSettings()
+	step := accountDrainStep(threshold, base)
+	now := time.Now()
+	fillAccountBucket(t, db, "drain@example.com", now)
+
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "drain@example.com", "right", now,
+		ipSource("192.0.2.10")); !errors.Is(err, ErrAccountLocked) {
+		t.Fatalf("full bucket admitted a check: %v", err)
+	}
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "drain@example.com", "right", now.Add(step),
+		ipSource("192.0.2.10")); err != nil {
+		t.Fatalf("owner refused one drain step after the guessing stopped: %v", err)
+	}
+
+	// Refill, then check the bucket is empty after a full drain.
+	fillAccountBucket(t, db, "drain@example.com", now.Add(2*step))
 	var count int
-	var until string
-	if err := db.QueryRow(`SELECT failed_login_count, locked_until FROM users WHERE email = ?`, "spray@example.com").Scan(&count, &until); err != nil {
+	var last sql.NullString
+	if err := db.QueryRow(`SELECT failed_login_count, last_failed_login_at FROM users WHERE email = ?`, "drain@example.com").Scan(&count, &last); err != nil {
 		t.Fatal(err)
 	}
-	if count != 2*threshold {
-		t.Fatalf("failed_login_count=%d, want %d: the counter must not reset when a throttle interval ends", count, 2*threshold)
+	if count != threshold {
+		t.Fatalf("bucket level after %d failures = %d", threshold, count)
 	}
-	first := accountThrottleInterval(threshold, threshold, base)
-	second := accountThrottleInterval(2*threshold, threshold, base)
-	if second <= first {
-		t.Fatalf("interval does not escalate: first %v, second %v", first, second)
+	if got := drainedLevel(count, last, now.Add(2*step+base), step); got != 0 {
+		t.Fatalf("bucket level after a full drain = %d, want 0", got)
 	}
-	// The first stage admits no more guesses per base window than the
-	// old hard lock (threshold per base).
-	if first*time.Duration(threshold) < base {
-		t.Fatalf("first stage admits more than %d guesses per %v (gap %v)", threshold, base, first)
+}
+
+// The bucket admits no more guesses than the old hard lock did: threshold
+// at once, then threshold per LockoutDuration.
+func TestLockout_BucketBoundsADistributedGuesser(t *testing.T) {
+	db := setupTestDB(t)
+	seedLockoutUser(t, db, "botnet@example.com", "right")
+	threshold, base := lockoutSettings()
+
+	orig := bcryptCompareHashAndPassword
+	t.Cleanup(func() { bcryptCompareHashAndPassword = orig })
+	realChecks := 0
+	bcryptCompareHashAndPassword = func(h, p string) error {
+		if h != dummyBcryptHash() {
+			realChecks++
+		}
+		return orig(h, p)
 	}
-	if got := accountThrottleInterval(1000*threshold, threshold, base); got != accountThrottleMaxInterval {
-		t.Fatalf("interval cap = %v, want %v", got, accountThrottleMaxInterval)
+
+	start := time.Now()
+	window := 2 * base
+	for at, i := start, 0; at.Before(start.Add(window)); at, i = at.Add(time.Second), i+1 {
+		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db, "botnet@example.com", "wrong", at,
+			ipSource("2001:db8:"+strconv.FormatInt(int64(i), 16)+"::1"))
 	}
-	if until == "" {
-		t.Fatal("throttled account has no locked_until")
+	limit := threshold + int(window/base)*threshold + 1
+	if realChecks > limit {
+		t.Fatalf("one guess per second from fresh addresses for %v got %d password checks, want at most %d", window, realChecks, limit)
+	}
+	if realChecks <= threshold {
+		t.Fatalf("bucket never drained: %d checks", realChecks)
+	}
+}
+
+// A refusal never checked the password, so it is not a failed guess and
+// must not lock the address that sent it.
+func TestLockout_RefusalsDoNotCountAgainstTheAddress(t *testing.T) {
+	db := setupTestDB(t)
+	seedLockoutUser(t, db, "retry@example.com", "right")
+	threshold, base := lockoutSettings()
+	step := accountDrainStep(threshold, base)
+	now := time.Now()
+	fillAccountBucket(t, db, "retry@example.com", now)
+
+	for i := 0; i < 3*threshold; i++ {
+		if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "retry@example.com", "right", now,
+			ipSource("192.0.2.40")); !errors.Is(err, ErrAccountLocked) {
+			t.Fatalf("retry %d inside a full bucket: %v", i, err)
+		}
+	}
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "retry@example.com", "right", now.Add(step),
+		ipSource("192.0.2.40")); err != nil {
+		t.Fatalf("owner's address locked by its own refused retries: %v", err)
+	}
+}
+
+// `crewship admin reset-password` runs in another process and cannot
+// reach this one's memory. Its new password hash is what lifts the
+// per-address locks.
+func TestLockout_PasswordResetInAnotherProcessLiftsAddressLocks(t *testing.T) {
+	db := setupTestDB(t)
+	seedLockoutUser(t, db, "cli@example.com", "old-pass")
+	threshold, _ := lockoutSettings()
+	now := time.Now()
+	for i := 0; i < threshold; i++ {
+		_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db, "cli@example.com", "wrong", now, ipSource("192.0.2.50"))
+	}
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "cli@example.com", "old-pass", now,
+		ipSource("192.0.2.50")); !errors.Is(err, ErrAccountLocked) {
+		t.Fatalf("setup: address not locked: %v", err)
+	}
+	// What cmd_admin's reset writes.
+	setPasswordForTest(t, db, "cli@example.com", "new-pass")
+	if _, err := db.Exec(`UPDATE users SET failed_login_count = 0, locked_until = NULL, last_failed_login_at = NULL WHERE email = 'cli@example.com'`); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "cli@example.com", "new-pass", now,
+		ipSource("192.0.2.50")); err != nil {
+		t.Fatalf("address still locked after a host-side password reset: %v", err)
 	}
 }
 
@@ -120,7 +230,10 @@ func TestLockout_RefusalsSpendOneDummyCompare(t *testing.T) {
 		name  string
 		setup func(t *testing.T, db *sql.DB, now time.Time)
 	}{
-		{"account throttled", func(t *testing.T, db *sql.DB, now time.Time) {
+		{"account bucket full", func(t *testing.T, db *sql.DB, now time.Time) {
+			fillAccountBucket(t, db, "x@example.com", now)
+		}},
+		{"account locked_until", func(t *testing.T, db *sql.DB, now time.Time) {
 			threshold, _ := lockoutSettings()
 			if _, err := db.Exec(`UPDATE users SET failed_login_count = ?, locked_until = ? WHERE email = 'x@example.com'`,
 				threshold, now.Add(time.Hour).UTC().Format(time.RFC3339)); err != nil {
@@ -128,9 +241,12 @@ func TestLockout_RefusalsSpendOneDummyCompare(t *testing.T) {
 			}
 		}},
 		{"source locked", func(t *testing.T, db *sql.DB, now time.Time) {
-			threshold, base := lockoutSettings()
+			threshold, _ := lockoutSettings()
 			for i := 0; i < threshold; i++ {
-				sourceLockoutsFor(db).recordFailure("u_x@example.com", "192.0.2.77", now, threshold, base)
+				_, _, _ = checkAndLockoutOnFailFrom(context.Background(), db, "x@example.com", "wrong", now, ipSource("192.0.2.77"))
+			}
+			if _, err := db.Exec(`UPDATE users SET failed_login_count = 0, locked_until = NULL WHERE email = 'x@example.com'`); err != nil {
+				t.Fatal(err)
 			}
 		}},
 	} {
@@ -149,7 +265,7 @@ func TestLockout_RefusalsSpendOneDummyCompare(t *testing.T) {
 				gotHash = h
 				return orig(h, p)
 			}
-			_, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "x@example.com", "guess", now, "192.0.2.77")
+			_, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "x@example.com", "guess", now, ipSource("192.0.2.77"))
 			if !errors.Is(err, ErrAccountLocked) {
 				t.Fatalf("err=%v, want ErrAccountLocked", err)
 			}
@@ -178,14 +294,55 @@ func TestLockout_AdminUnlockAndResetClearSourceLocks(t *testing.T) {
 	threshold, base := lockoutSettings()
 	now := time.Now()
 	for i := 0; i < threshold; i++ {
-		sourceLockoutsFor(db).recordFailure("u1", "192.0.2.5", now, threshold, base)
+		sourceLockoutsFor(db).recordFailure("u1", "192.0.2.5", "c", now, threshold, base)
 	}
-	if !sourceLockoutsFor(db).locked("u1", "192.0.2.5", now) {
+	if !sourceLockoutsFor(db).locked("u1", "192.0.2.5", "c", now) {
 		t.Fatal("setup: source not locked")
 	}
 	clearSourceLockouts(db, "u1")
-	if sourceLockoutsFor(db).locked("u1", "192.0.2.5", now) {
+	if sourceLockoutsFor(db).locked("u1", "192.0.2.5", "c", now) {
 		t.Fatal("clearSourceLockouts left the source locked")
+	}
+}
+
+// End to end: a successful sign-in hands out the device cookie, and that
+// cookie gets the owner in while the account bucket is full.
+func TestCallbackCredentials_DeviceCookieSurvivesAFullBucket(t *testing.T) {
+	h, _, _ := covNANewHandler(t)
+	covNASeedUserWithPassword(t, h, "u_dc", "dc@example.com", "rightpassword")
+
+	signIn := func(remote string, cookies ...*http.Cookie) *httptest.ResponseRecorder {
+		body := url.Values{"email": {"dc@example.com"}, "password": {"rightpassword"}, "csrfToken": {"csrf-x"}, "json": {"true"}}.Encode()
+		req := httptest.NewRequest("POST", "/api/auth/callback/credentials", strings.NewReader(body))
+		req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
+		req.RemoteAddr = remote
+		req.AddCookie(&http.Cookie{Name: "authjs.csrf-token", Value: "csrf-x"})
+		for _, c := range cookies {
+			req.AddCookie(c)
+		}
+		rr := httptest.NewRecorder()
+		h.CallbackCredentials(rr, req)
+		return rr
+	}
+
+	first := signIn("192.0.2.60:1000")
+	var device *http.Cookie
+	for _, c := range first.Result().Cookies() {
+		if c.Name == loginDeviceCookie {
+			device = c
+		}
+	}
+	if device == nil || !device.HttpOnly {
+		t.Fatalf("sign-in did not set an HttpOnly device cookie: %v", first.Result().Cookies())
+	}
+
+	fillAccountBucket(t, h.db, "dc@example.com", time.Now())
+
+	if rr := signIn("192.0.2.61:1000"); strings.Contains(rr.Body.String(), `"ok":true`) {
+		t.Fatalf("unknown browser signed in through a full bucket: %s", rr.Body)
+	}
+	if rr := signIn("192.0.2.61:1000", device); !strings.Contains(rr.Body.String(), `"ok":true`) {
+		t.Fatalf("known browser refused with a full bucket: %d %s", rr.Code, rr.Body)
 	}
 }
 
@@ -274,8 +431,10 @@ func TestReset_SetupLinkRefusedForAnAccountClaimedElsewhere(t *testing.T) {
 }
 
 // invalidateRecoveryTokensTx runs in Reset, ChangePassword and host-side
-// recovery. It must take every reset and setup link of the account,
-// whatever case its identifier was stored in, and nothing else.
+// recovery. It must take every reset and setup link of the account and
+// nothing else. A token belongs to the account whose stored address is
+// exactly its identifier (the rule redemption uses), so one filed under
+// a different casing is not this account's and stays.
 func TestInvalidateRecoveryTokensTx_TakesResetAndSetupLinksOnly(t *testing.T) {
 	db := setupTestDB(t)
 	userID := seedLockoutUser(t, db, "eve@corp.test", "old-password")
@@ -307,7 +466,7 @@ func TestInvalidateRecoveryTokensTx_TakesResetAndSetupLinksOnly(t *testing.T) {
 		}
 		left = append(left, id+"/"+purpose)
 	}
-	if strings.Join(left, ",") != "eve@corp.test/email_verify,other@corp.test/password_reset" {
+	if strings.Join(left, ",") != "Eve@Corp.test/account_setup,eve@corp.test/email_verify,other@corp.test/password_reset" {
 		t.Fatalf("tokens left: %v", left)
 	}
 }
@@ -347,6 +506,50 @@ func TestForgot_ExistingAccountDoesNotWaitForMailer(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("/forgot waited for the mail transport before answering")
+	}
+}
+
+func TestForgot_LimitsMailsPerAccount(t *testing.T) {
+	db := setupTestDB(t)
+	seedTestUserWithPassword(t, db, "flood@example.com", "originalpw")
+	mail := &stubMailer{configured: true}
+	h := newRecoveryHandler(t, db, mail, sessions.NewDBStore(db))
+	for i := 0; i < 10; i++ {
+		rr := httptest.NewRecorder()
+		h.Forgot(rr, httptest.NewRequest("POST", "/api/v1/auth/forgot",
+			strings.NewReader(`{"email":"flood@example.com"}`)))
+		h.WaitForPendingMail()
+		if rr.Code != http.StatusOK {
+			t.Fatalf("request %d: %d", i, rr.Code)
+		}
+	}
+	if len(mail.sent) != 1 {
+		t.Fatalf("ten /forgot requests in a row sent %d mails, want 1", len(mail.sent))
+	}
+	// The limit is per minute and per hour, not forever.
+	now := time.Now()
+	if !h.allowResetMail("someone", now) || h.allowResetMail("someone", now.Add(30*time.Second)) {
+		t.Fatal("gap between mails not enforced")
+	}
+	for i := 1; i < forgotMailsPerHour; i++ {
+		if !h.allowResetMail("someone", now.Add(time.Duration(i)*2*time.Minute)) {
+			t.Fatalf("mail %d within the hourly allowance refused", i+1)
+		}
+	}
+	if h.allowResetMail("someone", now.Add(20*time.Minute)) {
+		t.Fatal("hourly allowance not enforced")
+	}
+	if !h.allowResetMail("someone", now.Add(2*time.Hour)) {
+		t.Fatal("allowance did not come back after an hour")
+	}
+}
+
+func TestForgot_BackgroundPanicIsContained(t *testing.T) {
+	db := setupTestDB(t)
+	h := newRecoveryHandler(t, db, &stubMailer{configured: true}, sessions.NewDBStore(db))
+	h.runInBackground(context.Background(), func(context.Context) { panic("boom") })
+	if !waitWithin(5*time.Second, h.WaitForPendingMail) {
+		t.Fatal("background work did not finish after a panic")
 	}
 }
 
@@ -494,17 +697,36 @@ func TestPairRedeem_WrongCodesAreCappedPerClient(t *testing.T) {
 	}
 }
 
-func TestPairRedeemLimiter_InstanceWideCap(t *testing.T) {
-	l := newPairRedeemLimiter()
-	now := time.Now()
-	for i := 0; i < pairRedeemMaxFailuresTotal; i++ {
-		l.fail("10.1."+strconv.Itoa(i/250)+"."+strconv.Itoa(i%250), now)
+// Wrong codes from many clients must not stop anyone else from pairing:
+// there is no instance-wide refusal, only a per-client one.
+func TestPairRedeem_ManyGuessingClientsDoNotBlockOthers(t *testing.T) {
+	db := setupTestDB(t)
+	userID := seedTestUser(t, db)
+	h := NewCliPairHandler(db, newTestLogger())
+	code := covCLIStartCode(t, h, userID, "test@example.com")
+
+	for c := 0; c < pairRedeemFailuresAlarm/pairRedeemMaxFailuresPerIP+5; c++ {
+		for i := 0; i < pairRedeemMaxFailuresPerIP; i++ {
+			pairRedeemFrom(h, "ZZZZ-ZZZZ", "10.9."+strconv.Itoa(c/250)+"."+strconv.Itoa(c%250)+":4000")
+		}
 	}
-	if l.allowed("192.0.2.99", now) {
-		t.Fatal("a fresh client is allowed after the instance-wide failure cap")
+	if rr := pairRedeemFrom(h, code, "192.0.2.44:4000"); rr.Code != http.StatusOK {
+		t.Fatalf("legitimate client after a distributed guessing run: %d %s", rr.Code, rr.Body)
 	}
-	if !l.allowed("192.0.2.99", now.Add(pairRedeemWindow)) {
-		t.Fatal("cap did not lift after the window")
+}
+
+// One IPv6 host owns its whole /64: rotating addresses inside it does not
+// buy more guesses.
+func TestPairRedeem_LimitGroupsIPv6By64(t *testing.T) {
+	db := setupTestDB(t)
+	userID := seedTestUser(t, db)
+	h := NewCliPairHandler(db, newTestLogger())
+	code := covCLIStartCode(t, h, userID, "test@example.com")
+	for i := 0; i < pairRedeemMaxFailuresPerIP; i++ {
+		pairRedeemFrom(h, "ZZZZ-ZZZZ", "[2001:db8:5:6::"+strconv.FormatInt(int64(i+1), 16)+"]:4000")
+	}
+	if rr := pairRedeemFrom(h, code, "[2001:db8:5:6::ffff]:4000"); rr.Code != http.StatusTooManyRequests {
+		t.Fatalf("new address in the same /64 after the cap: %d, want 429", rr.Code)
 	}
 }
 

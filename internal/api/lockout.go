@@ -2,7 +2,9 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -16,10 +18,11 @@ import (
 
 // Brute-force lockout. Layered on TOP of the per-IP rate limiter — that
 // limiter slows down a single IP, but a botnet rotating IPs can still
-// hammer one email at full speed. Two counters watch the account itself:
-// one per (account, source) that hard-locks the source, and one per
-// account that throttles the account without ever refusing the correct
-// password outright to every source (see checkAndLockoutOnFailFrom).
+// hammer one email at full speed. Counters watch the account itself: one
+// per (account, address or login device) that locks that source out, and
+// a draining per-account bucket that slows guessing across all addresses
+// without shutting out a device the owner has signed in from before (see
+// checkAndLockoutOnFailFrom).
 //
 // Counter-only-on-fail with reset-on-success is the simplest pattern
 // that doesn't accidentally lock out legitimate users juggling
@@ -27,9 +30,8 @@ import (
 // per success (we just zero the counter when it was non-zero).
 const (
 	// LockoutThreshold is the number of failed signin attempts from one
-	// source before that source is locked out of the account, and the
-	// account-wide failure count at which the account starts to be
-	// throttled. NIST SP 800-63B suggests
+	// address or device before it is locked out of the account, and the
+	// size of the account-wide bucket. NIST SP 800-63B suggests
 	// "no fewer than 100" for online attacks at 1-per-min throughput.
 	// 50 leaves room for a person who genuinely cannot remember which
 	// password they used, while still ending a single-IP dictionary run
@@ -41,10 +43,9 @@ const (
 	// or a store-less path quietly enforces a different rule.
 	LockoutThreshold = 50
 
-	// LockoutDuration is how long a source stays locked after hitting
-	// the threshold the first time (each repeat doubles it), and the
-	// window over which a throttled account admits LockoutThreshold
-	// evaluations at its first stage. Left at five minutes deliberately while the other
+	// LockoutDuration is how long an address or device stays locked after
+	// hitting the threshold the first time (each repeat doubles it), and
+	// the time the account-wide bucket takes to drain from full. Left at five minutes deliberately while the other
 	// limits were loosened: this one only bites AFTER 50 consecutive wrong
 	// passwords, so an honest user essentially never meets it, whereas
 	// shortening it would hand a dictionary run five times the windows.
@@ -97,42 +98,64 @@ func mustGenerateDummyBcryptHash() string {
 	return string(h)
 }
 
+// loginSource identifies where a sign-in attempt comes from.
+type loginSource struct {
+	// IP is the client address as extractIP resolves it (trusted-proxy
+	// aware, not spoofable by headers). "" groups the caller with every
+	// other caller that has no address.
+	IP string
+	// Device returns the id of a valid login-device cookie the request
+	// carries for userID (auth.JWTValidator.LoginDeviceID), or "". Nil
+	// means the caller has no device cookie to offer.
+	Device func(userID string) string
+}
+
 // checkAndLockoutOnFail is checkAndLockoutOnFailFrom for a caller with no
-// client address. Every such call shares one anonymous source, so the
-// per-source lock still applies to them as a group.
+// client address and no device cookie. Every such call shares one
+// anonymous source, so the per-source lock still applies to them as a
+// group.
 func checkAndLockoutOnFail(ctx context.Context, db *sql.DB, email, password string, now time.Time) (userID, fullName string, err error) {
-	return checkAndLockoutOnFailFrom(ctx, db, email, password, now, "")
+	return checkAndLockoutOnFailFrom(ctx, db, email, password, now, loginSource{})
 }
 
 // checkAndLockoutOnFailFrom consolidates the "look up user, verify
 // password, update lockout counters" flow into one function so signin
 // and password change can call it without spreading those concerns
-// across the handlers. sourceIP is the caller's client address as
-// extractIP resolves it (trusted-proxy aware, not spoofable by headers).
+// across the handlers.
 //
-// Two layers decide whether the password is evaluated at all:
+// Three rules decide whether the password is checked at all:
 //
-//  1. Per (account, source). LockoutThreshold failures from one source
-//     lock that source out of that account for LockoutDuration, doubling
-//     on each repeat (sourceLockouts). Only that source is locked: the
-//     same account from any other address is still evaluated, so one
-//     attacker can no longer lock the owner out everywhere.
-//  2. Per account. failed_login_count counts failures from every source
-//     and is reset only by a successful sign-in, a password reset or an
-//     admin unlock. Past the threshold the account is throttled rather
-//     than frozen: one password evaluation per interval, the interval
-//     doubling with every further threshold's worth of failures (see
-//     accountThrottleInterval). The first stage admits the same
-//     LockoutThreshold guesses per LockoutDuration that the old hard lock
-//     did, and every later stage admits half as many, so a botnet rotating
-//     addresses gets strictly fewer guesses than before.
+//  1. Known device. An attempt carrying a valid login-device cookie for
+//     this account (see auth/device.go) comes from a browser that signed
+//     in to it before. It skips rules 2 and 3 and is limited only by its
+//     own failure count: LockoutThreshold failures lock that device out
+//     of the account, the same way rule 2 locks an address. Someone
+//     guessing passwords has no such cookie, so they cannot lock the owner
+//     out of a device the owner already uses.
+//  2. Per (account, address). LockoutThreshold failures from one address
+//     lock that address out of the account for LockoutDuration, doubling
+//     on each repeat up to a day. Other addresses are unaffected.
+//  3. Per account, a leaky bucket. failed_login_count is the bucket level:
+//     each failed check adds one and it drains by one every
+//     LockoutDuration/LockoutThreshold (6 s by default). While the level
+//     is at LockoutThreshold, checks without a device cookie are refused.
+//     So across all addresses the account admits at most LockoutThreshold
+//     guesses at once and then LockoutThreshold per LockoutDuration — the
+//     same budget as the old hard lock — and the bucket always drains: an
+//     owner without a device cookie is never shut out for longer than one
+//     drain step once the guessing stops, and keeping the bucket full
+//     costs an attacker one request per drain step, as the old lock did.
+//
+// A refusal never counts against the address or device it came from: the
+// password was not checked, so it is not a failed guess, and counting it
+// would let an owner who keeps retrying lock their own address.
 //
 // Returns the userID and full_name on success; on failure returns one of
 // ErrAccountLocked / ErrInvalidCredentials. Every refusal that does not
 // evaluate the real hash still spends one dummy bcrypt compare, so a
 // locked or throttled account costs what an unknown email costs and the
 // lock cannot be used to tell which addresses have accounts.
-func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password string, now time.Time, sourceIP string) (userID, fullName string, err error) {
+func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password string, now time.Time, src loginSource) (userID, fullName string, err error) {
 	var (
 		// hashed_password is nullable, and NULL is the normal state for a
 		// provisioned account that has not been set up yet (and was for
@@ -143,9 +166,10 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 		// "wrong password" or "unknown email", a timing oracle for "this
 		// address exists but has no password". It also logged an ERROR on
 		// what is ordinary traffic.
-		hashedPwNS    sql.NullString
-		failedCount   int
-		lockedUntilNS sql.NullString
+		hashedPwNS     sql.NullString
+		failedCount    int
+		lockedUntilNS  sql.NullString
+		lastFailedAtNS sql.NullString
 		// full_name is nullable and a provisioned account starts with no
 		// name at all. Scanning it into a bare string made every such login
 		// fail with "converting NULL to string", which the caller reports as
@@ -154,8 +178,8 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 		fullNameNS sql.NullString
 	)
 	found, err := lookupUserByEmail(ctx, db,
-		`SELECT id, full_name, hashed_password, failed_login_count, locked_until FROM users`,
-		email, &userID, &fullNameNS, &hashedPwNS, &failedCount, &lockedUntilNS)
+		`SELECT id, full_name, hashed_password, failed_login_count, locked_until, last_failed_login_at FROM users`,
+		email, &userID, &fullNameNS, &hashedPwNS, &failedCount, &lockedUntilNS, &lastFailedAtNS)
 	if err != nil {
 		return "", "", fmt.Errorf("lockout: query user: %w", err)
 	}
@@ -185,58 +209,48 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 	hashedPw := hashedPwNS.String
 
 	threshold, baseDur := lockoutSettings()
-	source := lockoutSourceKey(sourceIP)
+	step := accountDrainStep(threshold, baseDur)
 	sources := sourceLockoutsFor(db)
+	// Per-source locks are tied to the password they were earned
+	// against: once the password changes (web reset, password change, or
+	// `crewship admin reset-password` in another process) they lapse.
+	cred := credentialTag(hashedPw)
 
-	// refuse answers without looking at the real hash. The dummy compare
-	// is what keeps a locked account as slow as an unknown email.
-	refuse := func(countAgainstSource bool) (string, string, error) {
+	device := ""
+	if src.Device != nil {
+		device = src.Device(userID)
+	}
+	source := lockoutSourceKey(src.IP)
+	if device != "" {
+		source = "device:" + device
+	}
+
+	refuse := func() (string, string, error) {
 		_ = bcryptCompareHashAndPassword(dummyBcryptHash(), password)
-		if countAgainstSource {
-			sources.recordFailure(userID, source, now, threshold, baseDur)
-		}
 		return "", "", ErrAccountLocked
 	}
 
-	if sources.locked(userID, source, now) {
-		return refuse(false)
+	if sources.locked(userID, source, cred, now) {
+		return refuse()
 	}
 
-	if lockedUntilNS.Valid && lockedUntilNS.String != "" {
-		lockedUntil, perr := time.Parse(time.RFC3339, lockedUntilNS.String)
-		if perr != nil {
-			// Malformed timestamp in users.locked_until is row corruption,
-			// not a benign zero-time. Failing closed prevents an attacker
-			// who can write garbage into that column (or a buggy migration
-			// that produces it) from turning the lockout into a bypass.
-			return "", "", fmt.Errorf("lockout: parse locked_until %q: %w", lockedUntilNS.String, perr)
+	if device == "" {
+		if lockedUntilNS.Valid && lockedUntilNS.String != "" {
+			lockedUntil, perr := time.Parse(time.RFC3339, lockedUntilNS.String)
+			if perr != nil {
+				// Malformed timestamp in users.locked_until is row
+				// corruption, not a benign zero-time. Failing closed
+				// prevents an attacker who can write garbage into that
+				// column (or a buggy migration that produces it) from
+				// turning the lockout into a bypass.
+				return "", "", fmt.Errorf("lockout: parse locked_until %q: %w", lockedUntilNS.String, perr)
+			}
+			if now.Before(lockedUntil) {
+				return refuse()
+			}
 		}
-		if now.Before(lockedUntil) {
-			// The account is between two evaluations. The refusal counts
-			// against this source, so a single address cannot keep the
-			// account's evaluation slot to itself: it locks itself out
-			// after the same threshold and leaves the slot to others.
-			return refuse(true)
-		}
-	}
-
-	if failedCount >= threshold {
-		// Throttled account with an open slot: claim it before the
-		// compare. The compare-and-set on the old locked_until value
-		// admits exactly one of any number of concurrent attempts; the
-		// losers are refused like any other attempt inside the interval.
-		next := now.Add(accountThrottleInterval(failedCount, threshold, baseDur)).UTC().Format(time.RFC3339)
-		var prev any
-		if lockedUntilNS.Valid {
-			prev = lockedUntilNS.String
-		}
-		res, cerr := db.ExecContext(ctx,
-			`UPDATE users SET locked_until = ? WHERE id = ? AND locked_until IS ?`, next, userID, prev)
-		if cerr != nil {
-			return "", "", fmt.Errorf("lockout: claim slot: %w", cerr)
-		}
-		if n, _ := res.RowsAffected(); n != 1 {
-			return refuse(true)
+		if drainedLevel(failedCount, lastFailedAtNS, now, step) >= threshold {
+			return refuse()
 		}
 	}
 
@@ -251,52 +265,41 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 			return "", "", fmt.Errorf("lockout: bcrypt compare: %w", compareErr)
 		}
 
-		// Wrong password. Update the counter atomically — the previous
-		// read-modify-write was racy: two concurrent bad-password
-		// attempts could both read failedCount=N, both write N+1, and
-		// the lockout would advance by 1 instead of 2. Under the exact
-		// parallel attack pattern this code is meant to stop, that
-		// keeps the threshold artificially out of reach.
-		//
-		// SQLite supports `UPDATE ... RETURNING` since 3.35 (modernc
-		// driver carries it). One round-trip + one row written.
-		//
-		// The throttle interval depends on the new count, which is only
-		// known after the increment. The statement stamps the interval for
-		// the count this request expects (its snapshot + 1); if concurrent
-		// failures moved the count past that, the follow-up below stamps
-		// the interval for the real one. locked_until only ever moves
-		// forward, so concurrent writers never shorten each other's
-		// interval.
-		expected := failedCount + 1
-		expectedUntil := now.Add(accountThrottleInterval(expected, threshold, baseDur)).UTC().Format(time.RFC3339)
-		var newCount int
+		// Wrong password. Drain and fill the bucket in one statement —
+		// a read-modify-write would let concurrent bad-password attempts
+		// collapse into one increment, which under the exact parallel
+		// attack this code is meant to stop keeps the threshold out of
+		// reach. The drain is computed from last_failed_login_at, which
+		// the same statement moves to now; any fraction of a step left
+		// over is dropped, so the bucket drains no faster than its rate.
+		// locked_until records when a full bucket next admits a check
+		// (admin views read it); it only ever moves forward.
+		nowStr := now.UTC().Format(time.RFC3339)
+		var newLevel int
 		if scanErr := db.QueryRowContext(ctx, `
 			UPDATE users
-			   SET failed_login_count = failed_login_count + 1,
+			   SET failed_login_count = d.level + 1,
 			       last_failed_login_at = ?,
 			       locked_until = CASE
-			           WHEN failed_login_count + 1 >= ? THEN max(COALESCE(locked_until, ''), ?)
-			           ELSE locked_until
+			           WHEN d.level + 1 >= ? THEN max(COALESCE(users.locked_until, ''), ?)
+			           ELSE users.locked_until
 			       END
-			 WHERE id = ?
-		 RETURNING failed_login_count`,
-			now.UTC().Format(time.RFC3339), threshold, expectedUntil, userID,
-		).Scan(&newCount); scanErr != nil {
+			  FROM (SELECT id,
+			               CASE WHEN last_failed_login_at IS NULL THEN 0
+			                    ELSE COALESCE(MAX(0, failed_login_count - CAST(
+			                         MAX(0.0, (julianday(?) - julianday(last_failed_login_at)) * 86400.0) / ? AS INTEGER)),
+			                         failed_login_count)
+			               END AS level
+			          FROM users WHERE id = ?) AS d
+			 WHERE users.id = d.id
+			RETURNING users.failed_login_count`,
+			nowStr, threshold, now.Add(step).UTC().Format(time.RFC3339),
+			nowStr, step.Seconds(), userID,
+		).Scan(&newLevel); scanErr != nil {
 			return "", "", fmt.Errorf("lockout: bump: %w", scanErr)
 		}
-		accountThrottled := newCount >= threshold
-		if accountThrottled && accountThrottleInterval(newCount, threshold, baseDur) != accountThrottleInterval(expected, threshold, baseDur) {
-			until := now.Add(accountThrottleInterval(newCount, threshold, baseDur)).UTC().Format(time.RFC3339)
-			if _, ue := db.ExecContext(ctx,
-				`UPDATE users SET locked_until = ?
-				  WHERE id = ? AND (locked_until IS NULL OR locked_until < ?)`,
-				until, userID, until); ue != nil {
-				return "", "", fmt.Errorf("lockout: throttle: %w", ue)
-			}
-		}
-		sourceLocked := sources.recordFailure(userID, source, now, threshold, baseDur)
-		if accountThrottled || sourceLocked {
+		sourceLocked := sources.recordFailure(userID, source, cred, now, threshold, baseDur)
+		if sourceLocked || (device == "" && newLevel >= threshold) {
 			return "", "", ErrAccountLocked
 		}
 		return "", "", ErrInvalidCredentials
@@ -342,36 +345,48 @@ func lockoutSettings() (int, time.Duration) {
 	return threshold, dur
 }
 
-// accountThrottleMaxInterval caps the gap between two evaluations of a
-// throttled account. An hour still bounds a distributed guesser to a
-// couple of dozen guesses a day, and never leaves the owner waiting
-// longer than that for a slot.
-const accountThrottleMaxInterval = time.Hour
+// accountDrainStep is how often the account bucket drains by one:
+// base/threshold, so a full bucket admits threshold checks per base.
+// Whole seconds, because the timestamps it is measured against are.
+func accountDrainStep(threshold int, base time.Duration) time.Duration {
+	if threshold < 1 {
+		threshold = 1
+	}
+	step := (base / time.Duration(threshold)).Truncate(time.Second)
+	if step < time.Second {
+		step = time.Second
+	}
+	return step
+}
 
-// accountThrottleInterval is the minimum gap between two password
-// evaluations on an account with count failures. Below the threshold
-// there is none. At the first stage the gap is base/threshold, so the
-// account admits exactly the threshold-per-base budget the old hard lock
-// did; every further threshold's worth of failures doubles it.
-func accountThrottleInterval(count, threshold int, base time.Duration) time.Duration {
-	if threshold < 1 || count < threshold {
+// drainedLevel is the bucket level count would have drained to by now,
+// the same arithmetic the bump statement runs in SQL. A row with no
+// last-failure time (cleared by recovery, or never failed) is empty.
+func drainedLevel(count int, lastFailedAt sql.NullString, now time.Time, step time.Duration) int {
+	if !lastFailedAt.Valid || lastFailedAt.String == "" {
 		return 0
 	}
-	maxGap := accountThrottleMaxInterval
-	if base > maxGap {
-		maxGap = base
+	last, err := time.Parse(time.RFC3339, lastFailedAt.String)
+	if err != nil {
+		return count
 	}
-	gap := base / time.Duration(threshold)
-	if gap < time.Second {
-		gap = time.Second
+	elapsed := now.Sub(last)
+	if elapsed <= 0 {
+		return count
 	}
-	for stage := count / threshold; stage > 1 && gap < maxGap; stage-- {
-		gap *= 2
+	level := count - int(elapsed/step)
+	if level < 0 {
+		return 0
 	}
-	if gap > maxGap {
-		gap = maxGap
-	}
-	return gap
+	return level
+}
+
+// credentialTag is a short fingerprint of the stored password hash. It
+// never leaves the process; it only tells whether the password changed
+// since a per-source lock was earned.
+func credentialTag(hashedPassword string) string {
+	sum := sha256.Sum256([]byte(hashedPassword))
+	return hex.EncodeToString(sum[:8])
 }
 
 // lookupUserByEmail scans the row for email into dest. Addresses are
@@ -380,6 +395,11 @@ func accountThrottleInterval(count, threshold int, base time.Duration) time.Dura
 // back to a case-insensitive one. The fallback only answers when it is
 // unambiguous: two legacy rows differing only in case resolve to
 // neither, never to whichever sorts first.
+//
+// The fallback cannot use the binary index on users.email and scans the
+// table. It only runs when the exact match missed, and users is small;
+// an index on email COLLATE NOCASE would make it an index lookup if that
+// ever matters.
 func lookupUserByEmail(ctx context.Context, db *sql.DB, selectFrom, email string, dest ...any) (bool, error) {
 	err := db.QueryRowContext(ctx, selectFrom+` WHERE email = ?`, email).Scan(dest...)
 	if err == nil {
@@ -409,18 +429,24 @@ func lookupUserByEmail(ctx context.Context, db *sql.DB, selectFrom, email string
 	return matches == 1, nil
 }
 
-// Per (account, source) lockout state. Kept in memory: it shapes who is
-// refused, while the brute-force bound itself lives in the persistent
-// users.failed_login_count above, so losing this map on restart weakens
-// nothing. Keyed by database handle so independent databases (tests)
-// never share state.
+// Per (account, source) lockout state, where a source is a client address
+// or a login device. Kept in memory: it decides who is refused, while the
+// account-wide bound lives in the persistent users.failed_login_count, so
+// losing this map on restart weakens nothing. An entry records the
+// password it was earned against (credentialTag) and lapses when the
+// password changes, which is how a reset made by another process — the
+// host-side `crewship admin reset-password` — also lifts these locks.
+// Keyed by database handle so independent databases (tests) never share
+// state.
 const (
 	sourceLockoutMaxDuration = 24 * time.Hour
 	sourceLockoutForgetAfter = 24 * time.Hour
 	sourceLockoutMaxEntries  = 100_000
+	sourceLockoutPruneEvery  = time.Minute
 )
 
 type sourceLockoutEntry struct {
+	cred        string
 	fails       int
 	locks       int
 	lockedUntil time.Time
@@ -428,8 +454,9 @@ type sourceLockoutEntry struct {
 }
 
 type sourceLockouts struct {
-	mu      sync.Mutex
-	entries map[string]*sourceLockoutEntry
+	mu        sync.Mutex
+	entries   map[string]*sourceLockoutEntry
+	lastPrune time.Time
 }
 
 var sourceLockoutsByDB sync.Map // *sql.DB -> *sourceLockouts
@@ -443,7 +470,8 @@ func sourceLockoutsFor(db *sql.DB) *sourceLockouts {
 }
 
 // clearSourceLockouts drops every per-source lock on userID. Called after
-// a password reset or an admin unlock, both of which end the lockout.
+// an admin unlock and a web password reset, both of which end the
+// lockout in this process.
 func clearSourceLockouts(db *sql.DB, userID string) {
 	s := sourceLockoutsFor(db)
 	prefix := userID + "\x00"
@@ -458,11 +486,21 @@ func clearSourceLockouts(db *sql.DB, userID string) {
 
 func sourceLockoutKey(userID, source string) string { return userID + "\x00" + source }
 
-func (s *sourceLockouts) locked(userID, source string, now time.Time) bool {
+// locked reports whether source is locked out of userID now. An entry
+// earned against another password is dropped.
+func (s *sourceLockouts) locked(userID, source, cred string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	e := s.entries[sourceLockoutKey(userID, source)]
-	return e != nil && now.Before(e.lockedUntil)
+	key := sourceLockoutKey(userID, source)
+	e := s.entries[key]
+	if e == nil {
+		return false
+	}
+	if e.cred != cred {
+		delete(s.entries, key)
+		return false
+	}
+	return now.Before(e.lockedUntil)
 }
 
 func (s *sourceLockouts) forget(userID, source string) {
@@ -471,29 +509,35 @@ func (s *sourceLockouts) forget(userID, source string) {
 	delete(s.entries, sourceLockoutKey(userID, source))
 }
 
-// recordFailure counts one failure from source against userID and reports
-// whether it locked the source. Each lock doubles the previous one, up to
-// sourceLockoutMaxDuration; a source idle for sourceLockoutForgetAfter
-// starts over.
-func (s *sourceLockouts) recordFailure(userID, source string, now time.Time, threshold int, base time.Duration) bool {
+// recordFailure counts one failed password check from source against
+// userID and reports whether it locked the source. Each lock doubles the
+// previous one, up to sourceLockoutMaxDuration; a source idle for
+// sourceLockoutForgetAfter, or one whose count was earned against an
+// older password, starts over.
+func (s *sourceLockouts) recordFailure(userID, source, cred string, now time.Time, threshold int, base time.Duration) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	key := sourceLockoutKey(userID, source)
 	e := s.entries[key]
-	if e != nil && !now.Before(e.lockedUntil) && now.Sub(e.lastFail) > sourceLockoutForgetAfter {
+	if e != nil && (e.cred != cred || (!now.Before(e.lockedUntil) && now.Sub(e.lastFail) > sourceLockoutForgetAfter)) {
 		e = nil
 	}
 	if e == nil {
 		if len(s.entries) >= sourceLockoutMaxEntries {
-			s.pruneLocked(now)
+			// Sweep at most once a minute: when the map is full of live
+			// entries, sweeping on every insert would make each one O(n).
+			if now.Sub(s.lastPrune) >= sourceLockoutPruneEvery {
+				s.lastPrune = now
+				s.pruneIdle(now)
+			}
 			if len(s.entries) >= sourceLockoutMaxEntries {
 				// Full of live entries: stop tracking new sources rather
-				// than grow without bound. The account-wide throttle
-				// still bounds guessing.
+				// than grow without bound. The account-wide bucket still
+				// bounds guessing.
 				return false
 			}
 		}
-		e = &sourceLockoutEntry{}
+		e = &sourceLockoutEntry{cred: cred}
 		s.entries[key] = e
 	}
 	e.lastFail = now
@@ -514,9 +558,9 @@ func (s *sourceLockouts) recordFailure(userID, source string, now time.Time, thr
 	return true
 }
 
-// pruneLocked drops entries that are neither locked nor recent. Caller
+// pruneIdle drops entries that are neither locked nor recent. Caller
 // holds s.mu.
-func (s *sourceLockouts) pruneLocked(now time.Time) {
+func (s *sourceLockouts) pruneIdle(now time.Time) {
 	for k, e := range s.entries {
 		if !now.Before(e.lockedUntil) && now.Sub(e.lastFail) > sourceLockoutForgetAfter {
 			delete(s.entries, k)

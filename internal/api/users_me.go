@@ -24,6 +24,10 @@ type UserProfileHandler struct {
 	logger   *slog.Logger
 	sessions sessions.Store
 	streams  *auth.StreamCredentials
+	// validator verifies login-device cookies for the current-password
+	// check. Nil in handler-only tests: the check then treats every
+	// browser as unknown.
+	validator *auth.JWTValidator
 	// avatarRoot is the storage base for uploaded avatars (the router's
 	// storagePath). Empty when storage isn't configured — avatar upload/serve
 	// then fail closed rather than writing to an unintended location. Set via
@@ -189,7 +193,8 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 	// a correct one clears them. Sharing the counter with login is
 	// deliberate — an attacker who cannot afford failures on /api/auth
 	// must not get a fresh, free budget of them here.
-	verifiedID, _, verr := checkAndLockoutOnFailFrom(r.Context(), h.db, email, req.CurrentPassword, time.Now(), extractIP(r))
+	checkedAt := time.Now()
+	verifiedID, _, verr := checkAndLockoutOnFailFrom(r.Context(), h.db, email, req.CurrentPassword, checkedAt, loginSourceFor(r, h.validator, checkedAt))
 	switch {
 	case verr == nil && verifiedID == user.ID:
 		// Current password confirmed.
