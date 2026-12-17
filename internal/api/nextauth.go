@@ -479,6 +479,14 @@ func (h *NextAuthHandler) Error(w http.ResponseWriter, r *http.Request) {
 //   - Successful refresh CAS-rotates: old jti → new jti.
 //   - A request carrying an old jti (i.e. one we've already rotated
 //     past) is the theft signal: revoke the entire session and 401.
+//   - One exception, the reuse grace (sessions.RefreshReuseGrace): the
+//     jti the LAST rotation consumed, presented again within a few
+//     seconds by the same client, is two tabs (or a replaced page)
+//     racing on one shared cookie, not theft. It is answered with a
+//     refresh token for the session's current jti — the chain position
+//     the first request got — and nothing is rotated. Older tokens,
+//     later reuse, other clients and revoked/expired sessions still
+//     revoke exactly as before.
 //
 // On any failure both cookies are cleared so the client doesn't keep
 // resending dead tokens.
@@ -593,11 +601,31 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	// previous refresh in this chain and we already rotated past
 	// claims.Jti. Revoke the entire session: the rightful client is
 	// going to find their next request 401'd, which is correct given
-	// we cannot tell rightful from impostor at this point.
-	if err := h.sessions.RotateRefreshJti(r.Context(), claims.Sid, claims.Jti, newClaims.Jti); err != nil {
+	// we cannot tell rightful from impostor at this point. The store's
+	// reuse grace answers the one benign race (see the doc comment)
+	// before it would report a mismatch.
+	client := sessions.RefreshClientFingerprint(r.UserAgent(), clientIP(r))
+	outcome, err := sessions.RotateRefresh(r.Context(), h.sessions, claims.Sid, claims.Jti, newClaims.Jti, client)
+	if err == nil && outcome.GraceJti != "" {
+		// The proposed new jti was not stored. Hand out the current one
+		// so this copy converges with the request that rotated.
+		refresh, err = h.validator.ReissueRefreshToken(claims.ID, claims.Sid, outcome.GraceJti)
+		if err != nil {
+			replyInternalError(w, h.logger, "reissue refresh in reuse grace", err)
+			return
+		}
+		// Distinct, greppable event: the grace path is the only way a
+		// consumed refresh token is honoured, so every use is recorded
+		// here and counted in user_sessions.refresh_grace_uses.
+		h.logger.Warn("refresh token reuse within grace window — reissued current token, session kept",
+			"event", "refresh_reuse_grace",
+			"sid", claims.Sid, "user_id", claims.ID, "ip", clientIP(r),
+			"grace_uses", outcome.GraceUses, "grace_window", sessions.RefreshReuseGrace.String())
+	}
+	if err != nil {
 		h.clearAuthCookies(w, r)
 		if errors.Is(err, sessions.ErrJTIMismatch) {
-			h.logger.Warn("refresh token replay detected — revoking session",
+			h.logger.Warn("refresh token replay detected — revoking session", "event", "refresh_replay_revoke",
 				"sid", claims.Sid, "user_id", claims.ID, "ip", clientIP(r))
 			_ = h.sessions.Revoke(r.Context(), claims.Sid, sessions.ReasonAdminForce)
 			writeAuthError(w, http.StatusUnauthorized, reasonSessionRevoked)
