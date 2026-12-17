@@ -1568,7 +1568,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (sheetCurrent.current && sheetCurrent.current !== pageId && sheetDirty.current) {
       const previous = sheetCurrent.current
       const prepare = prepareSheetLeave.current
-      void (prepare ? prepare() : confirmLeaveUnsavedSheet()).then(ok => {
+      // Saved first when it can be; otherwise the same question as closing it.
+      void (prepare ? prepare().then(saved => saved || confirmLeaveUnsavedSheet()) : confirmLeaveUnsavedSheet()).then(ok => {
         if (ok && sheetCurrent.current === previous && prepareSheetLeave.current === prepare) show()
       })
       return

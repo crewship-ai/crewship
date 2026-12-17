@@ -75,18 +75,30 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   const localPrepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
   const prepareLeaveRef = suppliedPrepareLeaveRef ?? localPrepareLeaveRef
   const prepareLeave = useCallback(() => prepareLeaveRef.current?.() ?? Promise.resolve(!realtimeChatId), [prepareLeaveRef, realtimeChatId])
-  useUnsavedNavigationGuard(Boolean(status?.holderIsMe || status?.dirty), "", prepareLeave)
+  // Leaving the chat with a change not saved yet saves it first and waits for the server; only when it can't
+  // be saved is the person asked (Leave without saving or Keep editing), never left behind as a silent draft.
+  const saveOrAsk = useCallback(async () => (await prepareLeave().catch(() => false)) || confirmLeaveUnsavedSheet(), [prepareLeave])
+  useUnsavedNavigationGuard(Boolean(status?.holderIsMe || status?.dirty), "", realtimeChatId ? saveOrAsk : prepareLeave)
   useEffect(() => { if (dirtyRef) dirtyRef.current = Boolean(status?.dirty) }, [dirtyRef, status?.dirty])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
   const statusSink = useRef(onStatus)
   statusSink.current = onStatus
   useEffect(() => { statusSink.current?.(status) }, [status])
   useEffect(() => () => { statusSink.current?.(undefined) }, [])
+  // Closing with a change not saved yet saves it at once (a realtime Sheet need not wait out its autosave) and
+  // closes once the server confirmed it; a change that can't be saved asks first.
+  const [closing, setClosing] = useState(false)
   const close = useCallback(async () => {
-    if (realtimeChatId && status?.dirty && prepareLeaveRef.current && await prepareLeave()) { onClose(); return }
+    if (closing) return
+    if (realtimeChatId && status?.dirty && prepareLeaveRef.current) {
+      setClosing(true)
+      let saved = false
+      try { saved = await prepareLeave() } catch { saved = false } finally { setClosing(false) }
+      if (saved) { onClose(); return }
+    }
     if (status?.dirty && !(await confirmLeaveUnsavedSheet())) return
     onClose()
-  }, [status?.dirty, onClose, prepareLeave, prepareLeaveRef, realtimeChatId])
+  }, [closing, status?.dirty, onClose, prepareLeave, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)
   const [slow, setSlow] = useState(false)
@@ -113,7 +125,8 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     const active = document.activeElement
     if (!active || active === document.body || (opener && active === opener)) headingRef.current?.focus()
   }, [hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- each time it is shown
-  const title = page?.name || chatFile?.filename || "Sheet"
+  // A chat file is called what it was uploaded as, as Files and the editor inside call it.
+  const title = chatFile?.filename || page?.name || "Sheet"
   // A chat file: Files hears of every save at once (the server's hint follows). The last saved version and the
   // original upload (version 1) download from the bar's menu, as for every Sheet.
   const savedVersion = status?.savedVersion
@@ -137,14 +150,18 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
   // The agent changed cells the person also changed: their values are kept for Compare, never a plain "Saved".
   const agentConflict = Boolean(status?.agentConflicts)
-  const liveState = !ready ? (status?.dirty ? "Not saved" : "Opening…")
+  // "Saving…" only while a save is on its way; an edit waiting for the autosave is "Not saved yet".
+  const liveState = status?.offlineText ? status.offlineText
+    : closing && status?.dirty ? "Saving…"
+    : !ready ? (status?.dirty ? "Not saved" : "Opening…")
     : agentConflict ? "Conflict"
     : status?.conflict || status?.phase === "draft" || status?.phase === "uncertain" ? "Not saved"
-    : status?.dirty || saving ? "Saving…"
+    : saving ? "Saving…"
+    : status?.dirty ? "Not saved yet"
     : status?.editing ? "Saved" : "Read only"
   const state = realtime ? liveState : agentHolds ? "The agent is changing the Sheet…" : agentPending && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const hint = realtime ? undefined : stateHint(status, state)
-  const tone = !ready || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
+  const tone = realtime && status?.offlineText ? "warn" : !ready || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded}
     className="flex h-full min-w-0 flex-col overflow-hidden border-l bg-background"
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
@@ -152,7 +169,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
         colour) and expand; then who edits, the actions and the menu. */}
     <header data-testid="sheet-panel-header" className="flex shrink-0 flex-col gap-1 overflow-x-hidden border-b border-t-2 border-t-sheet px-2 py-1.5">
       <div data-testid="sheet-panel-title-row" className="flex min-w-0 items-center gap-1.5">
-        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
+        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" aria-busy={closing} disabled={closing} onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
         <SheetIcon size="sm" />
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">{title}</h2>
         {(() => {
@@ -179,7 +196,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
         toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} />
     </div>
   </section>

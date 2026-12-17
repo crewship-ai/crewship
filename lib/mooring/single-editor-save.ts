@@ -216,8 +216,9 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // reloaded page still offers it. Only a capture: nothing is sent from here.
   function keepSoon(delay = options.localCaptureMs ?? LOCAL_CAPTURE_MS) {
     clearTimeout(localTimer); localTimer = undefined
-    // A realtime Sheet keeps its own one capture per publication (busy retries included).
-    if (options.adoptMerged || !active || !writable || held || !dirty || keptEdits >= edits) return
+    // A realtime Sheet keeps its own one capture per publication (busy retries included); offline, no
+    // publication goes out, so its edits are kept here like any other Sheet's (D12).
+    if (options.adoptMerged && !offline || !active || !writable || held || !dirty || keptEdits >= edits) return
     if (!offline && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
     localTimer = setTimeout(() => {
       localTimer = undefined
@@ -985,6 +986,20 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
      * top of `version`; any capture asked for before this call is dropped, never relabelled. Refused while
      * a save is in flight or unresolved (the host retries once it settles).
      */
+    /** Saving stopped because the editor could not take a merged version the server already committed
+     * (a cell was being typed in, or the editor refused it): nothing saves until the person resolves it. */
+    mergeBlocked(): boolean { return active && writable && (blocked === "head_range_conflict" || blocked === "merge_adoption") },
+    /** The person resolved that conflict (Compare): the same work is sent again from its own base, so the
+     * server merges once more and the editor takes the head this time. True once the editor is on a newer
+     * base: the next save goes on top of the head. False when the editor refused again (the block stays). */
+    async retryMerge(): Promise<boolean> {
+      if (!options.adoptMerged || !active || !writable || held || pending || unconfirmed || (blocked !== "head_range_conflict" && blocked !== "merge_adoption")) return false
+      const from = baseVersion
+      blocked = undefined
+      dirty = true
+      await save(undefined, undefined, true).catch(() => {})
+      return active && writable && !blocked && BigInt(baseVersion) > BigInt(from)
+    },
     /** A save refused as moved, but nothing newer is logged: lift the refusal and save again on the same base (the server decides again). */
     retryMoved(): boolean {
       if (!active || !writable || blocked !== "moved" || unconfirmed || pending || held) return false
