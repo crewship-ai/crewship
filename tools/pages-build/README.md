@@ -157,7 +157,7 @@ publication fences action execution until the declaration/publication agree.
 v2 YAML/JSON; exports with source use a single `.bundle.yaml`. Import creates an
 inert draft and does not run code or routines.
 
-The supported profile pins React 19.2.8, ReactDOM 19.2.8, TypeScript 7.0.2 and
+The supported profile pins React 19.3.1, ReactDOM 19.3.1, TypeScript 7.0.2 and
 Vite 8.2.4. Keep the supplied dependency maps and lockfile unchanged. Full React,
 TypeScript and custom CSS are supported; arbitrary npm dependencies, build
 plugins, package scripts and custom Vite/PostCSS/Tailwind config are not.
