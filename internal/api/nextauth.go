@@ -771,31 +771,16 @@ func (h *NextAuthHandler) findSessionID(r *http.Request) string {
 	return ""
 }
 
-// clientIP extracts a best-effort caller IP. X-Forwarded-For wins when
-// present (we trust it because the only proxies in the path are our
-// own dev-server and the production Go binary), falling back to the
-// raw RemoteAddr. Used only for the audit column user_sessions.ip.
+// clientIP is the caller IP recorded in audit rows (user_sessions.ip, the
+// credential and instance audit trails, login log lines). It is extractIP:
+// X-Forwarded-For and X-Real-IP count only when the hop that sent them is a
+// trusted proxy (CREWSHIP_TRUSTED_PROXY_CIDRS, loopback by default), read
+// right to left, exactly as the rate limiter reads them. Anyone else's
+// forwarding headers are ignored, so a caller cannot choose the address the
+// audit trail records for them.
 //
-// IPv6 quirk: r.RemoteAddr is "[::1]:8080" and the previous LastIndexByte
-// approach truncated to "[::1" — the audit row would then have a
-// malformed address and a future "show me sessions from this IP" query
-// wouldn't match. net.SplitHostPort handles bracketed IPv6 correctly;
-// when it errors (no port present, malformed input), we return the
-// original string rather than empty so a misformatted address is
-// preserved rather than silently dropped.
+// net.SplitHostPort (inside extractIP) handles bracketed IPv6 ("[::1]:8080"
+// → "::1"); an address it cannot split is kept verbatim rather than dropped.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if r.RemoteAddr == "" {
-		return ""
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return extractIP(r)
 }
