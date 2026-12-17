@@ -206,6 +206,7 @@ describe("mount type follows the source", () => {
           { source: "cache-${devcontainerId}", target: "/mnt/cache", type: "bind", readonly: true },
           { source: "/dev/fuse", target: "/dev/fuse", type: "volume" },
           { source: "data-${devcontainerId}", target: "/mnt/data" },
+          { source: "  pad-${devcontainerId} ", target: "/mnt/pad" },
         ],
       }),
     )
@@ -213,6 +214,7 @@ describe("mount type follows the source", () => {
       { source: "cache-${devcontainerId}", target: "/mnt/cache", type: "volume", readonly: true },
       { source: "/dev/fuse", target: "/dev/fuse", type: "bind" },
       { source: "data-${devcontainerId}", target: "/mnt/data", type: "volume" },
+      { source: "pad-${devcontainerId}", target: "/mnt/pad", type: "volume" },
     ])
   })
 

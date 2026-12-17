@@ -14,31 +14,31 @@ import (
 
 // configuredMounts turns the crew's feature- and config-declared mounts into
 // the mounts its container is created with. Both are user-controlled via
-// devcontainer.json. A host path outside the allowlist (features such as
-// docker-outside-of-docker declare /var/run/docker.sock) is dropped with a
-// warning, as it always was. A named volume must be this crew's own
-// ("<name>-${devcontainerId}") and land on an allowed target; anything else
-// fails the start rather than attaching a volume another crew, workspace or
-// program owns, or silently running without it. The type follows the source
-// (a path is a bind, a name a volume), and read-only is kept.
+// devcontainer.json, and neither is mounted unless it passes the rules: a
+// host path from the allowlist, or the crew's own named volume
+// ("<name>-${devcontainerId}"), on an allowed target. A mount the crew's own
+// config declares fails the start with the reason. A mount a feature declares
+// (docker-outside-of-docker's /var/run/docker.sock, an older docker-in-docker
+// release's bare "dind-var-lib-docker") is dropped with a warning: the crew
+// owner cannot edit feature metadata, so failing would leave nothing to fix.
+// The type follows the source (a path is a bind, a name a volume), and
+// read-only is kept.
 func (p *Provider) configuredMounts(team provider.CrewConfig) ([]mount.Mount, error) {
 	var out []mount.Mount
 	for _, m := range team.ExtraMounts {
-		if strings.HasPrefix(m.Source, "/") && !devcontainer.IsAllowedMountSource(m.Source) {
-			p.logger.Warn("rejecting feature-declared mount with unsafe source",
-				"crew_id", team.ID,
-				"source", m.Source,
-				"target", m.Target,
-			)
+		err := devcontainer.ValidateRuntimeMount(m.Source, m.Target, team.ID)
+		if err == nil && devcontainer.IsReservedVolumeName(m.Source, p.namePrefix()) {
+			// A named volume in Crewship's own namespace belongs to one
+			// crew and is attached by the runtime; configuration may not
+			// name it.
+			err = fmt.Errorf("%w: %q is a volume Crewship manages", devcontainer.ErrMountNotAllowed, m.Source)
+		}
+		if err != nil {
+			if m.Configured {
+				return nil, fmt.Errorf("crew %s mount at %s: %w", team.ID, m.Target, err)
+			}
+			p.warnDroppedMount(team.ID, m, err)
 			continue
-		}
-		if err := devcontainer.ValidateRuntimeMount(m.Source, m.Target, team.ID); err != nil {
-			return nil, fmt.Errorf("crew %s mount at %s: %w", team.ID, m.Target, err)
-		}
-		// A named volume in Crewship's own namespace belongs to one crew and
-		// is attached by the runtime; configuration may not name it.
-		if devcontainer.IsReservedVolumeName(m.Source, p.namePrefix()) {
-			return nil, fmt.Errorf("crew %s mount at %s: %w: %q is a volume Crewship manages", team.ID, m.Target, devcontainer.ErrMountNotAllowed, m.Source)
 		}
 		mt := mount.TypeVolume
 		if devcontainer.MountTypeFor(m.Source) == "bind" {
@@ -47,6 +47,20 @@ func (p *Provider) configuredMounts(team provider.CrewConfig) ([]mount.Mount, er
 		out = append(out, mount.Mount{Type: mt, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly})
 	}
 	return out, nil
+}
+
+// warnDroppedMount logs a dropped feature mount once per crew, source and
+// target: configuredMounts runs on every reuse check, warm hits included.
+func (p *Provider) warnDroppedMount(crewID string, m provider.CrewMount, err error) {
+	if _, seen := p.mountWarnings.LoadOrStore(crewID+"\x00"+m.Source+"\x00"+m.Target, true); seen {
+		return
+	}
+	p.logger.Warn("dropping a feature-declared mount that the runtime does not allow; the crew starts without it",
+		"crew_id", crewID,
+		"source", m.Source,
+		"target", m.Target,
+		"reason", err.Error(),
+	)
 }
 
 // checkConfiguredTargets refuses a configured mount that covers, shadows or
@@ -100,27 +114,32 @@ func (k mountKey) String() string {
 // configuredMountDrift compares the crew's configured mounts with the mounts
 // an existing container actually has: source, target, type and mode. It
 // returns a description of the difference, or "" when they agree or when the
-// caller did not resolve the crew's mounts (it knows only the crew id).
+// crew's mounts are unknown (its config could not be read).
 //
-// Mount points the runtime owns are skipped, and so are anonymous volumes at
-// destinations the image declares as VOLUME, which the engine creates on its
-// own. Everything else on the container must be a configured mount: a volume
-// attached by an older configuration counts as a difference.
-func (p *Provider) configuredMountDrift(inspect *container.InspectResponse, team provider.CrewConfig) (string, error) {
-	if !team.MountsResolved || inspect == nil {
-		return "", nil
+// Mount points the runtime owns are skipped, and so are anonymous volumes
+// (64 hex characters), which the engine creates for an image's VOLUME and
+// which no crew volume can be named like. Podman does not always report the
+// image's VOLUME list, so the name is the test. Everything else on the
+// container must be a configured mount: a volume attached by an older
+// configuration counts as a difference.
+//
+// detach lists the named volumes on the container that no configured mount
+// asks for any more; a recreate may leave them behind (they keep their data).
+func (p *Provider) configuredMountDrift(inspect *container.InspectResponse, team provider.CrewConfig) (drift string, detach []string, err error) {
+	if team.MountsUnknown || inspect == nil {
+		return "", nil, nil
 	}
 	desired, err := p.configuredMounts(team)
 	if err != nil {
-		return "", err
+		return "", nil, err
+	}
+	wanted := map[string]bool{}
+	for _, m := range desired {
+		wanted[m.Source] = true
 	}
 	var want, have []string
 	for _, m := range desired {
 		want = append(want, mountKey{string(m.Type), m.Source, m.Target, m.ReadOnly}.String())
-	}
-	var imageVolumes map[string]struct{}
-	if inspect.Config != nil {
-		imageVolumes = inspect.Config.Volumes
 	}
 	for _, m := range inspect.Mounts {
 		if runtimeMountTargets[m.Destination] || m.Type == mount.TypeTmpfs {
@@ -129,8 +148,11 @@ func (p *Provider) configuredMountDrift(inspect *container.InspectResponse, team
 		source := m.Source
 		if m.Type == mount.TypeVolume {
 			source = m.Name
-			if _, declared := imageVolumes[m.Destination]; declared && anonymousVolumeName(m.Name) {
+			if devcontainer.IsAnonymousVolumeName(m.Name) {
 				continue
+			}
+			if m.Name != "" && !wanted[m.Name] && !devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) {
+				detach = append(detach, m.Name)
 			}
 		}
 		have = append(have, mountKey{string(m.Type), source, m.Destination, !m.RW}.String())
@@ -138,21 +160,7 @@ func (p *Provider) configuredMountDrift(inspect *container.InspectResponse, team
 	slices.Sort(want)
 	slices.Sort(have)
 	if slices.Equal(want, have) {
-		return "", nil
+		return "", nil, nil
 	}
-	return fmt.Sprintf("configured [%s], container has [%s]", strings.Join(want, ", "), strings.Join(have, ", ")), nil
-}
-
-// anonymousVolumeName reports the engine-generated name of an anonymous
-// volume: 64 lowercase hex characters.
-func anonymousVolumeName(name string) bool {
-	if len(name) != 64 {
-		return false
-	}
-	for _, c := range name {
-		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
-			return false
-		}
-	}
-	return true
+	return fmt.Sprintf("configured [%s], container has [%s]", strings.Join(want, ", "), strings.Join(have, ", ")), detach, nil
 }

@@ -115,8 +115,10 @@ func actualVolume(name, target string, rw bool) map[string]any {
 
 func configured(m ...provider.CrewMount) provider.CrewConfig {
 	team := covTeam()
+	for i := range m {
+		m[i].Configured = true
+	}
 	team.ExtraMounts = m
-	team.MountsResolved = true
 	return team
 }
 
@@ -185,13 +187,13 @@ func TestEnsureCrewRuntime_ReuseMountDrift_StoppedRecreates(t *testing.T) {
 	t.Fatal("recreated container lacks the read-only mount")
 }
 
-// A caller that passes only the crew id has no opinion on mounts and must not
-// tear down a container that has them.
+// When the crew's config could not be read, its mounts are unknown and an
+// existing container with the crew's own volumes is not torn down for them.
 func TestEnsureCrewRuntime_ReuseUnresolvedCallerKeepsContainer(t *testing.T) {
 	t.Parallel()
 	f, cfg := reuseFixture(t, "running", actualVolume(ownVolume("c"), "/mnt/c", true))
 	p := f.provider(t, cfg)
-	if id, err := p.EnsureCrewRuntime(context.Background(), covTeam()); err != nil || id != "old-cid" {
+	if id, err := p.EnsureCrewRuntime(context.Background(), unknownMounts()); err != nil || id != "old-cid" {
 		t.Fatalf("EnsureCrewRuntime = %q, %v; want reuse", id, err)
 	}
 }
@@ -218,6 +220,6 @@ func TestEnsureCrewRuntime_WarmHitRechecksMounts(t *testing.T) {
 
 func unknownMounts() provider.CrewConfig {
 	team := covTeam()
-	team.MountsResolved = false
+	team.MountsUnknown = true
 	return team
 }

@@ -355,26 +355,26 @@ func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, cre
 	return nil
 }
 
-// verifyConfiguredVolumeMounts refuses to reuse a crew container that was
-// created with a named volume the crew does not own. Before mounts were
-// restricted to "<name>-${devcontainerId}", a devcontainer config could attach
-// any Docker volume by name; such a container keeps that volume for as long as
-// it is reused, so the restriction has to be checked here as well as at
-// create. Runtime-managed volumes are checked by verifyManagedRuntimeMounts and
-// the crew data mounts are anonymous (no source).
-func (p *Provider) verifyConfiguredVolumeMounts(host *container.HostConfig, crew string) error {
-	if host == nil {
-		return nil
-	}
-	for _, m := range host.Mounts {
-		if m.Type != mount.TypeVolume || m.Source == "" ||
-			devcontainer.IsReservedVolumeName(m.Source, p.namePrefix()) ||
-			devcontainer.IsCrewVolumeName(m.Source, crew) {
+// verifyConfiguredVolumeMounts refuses to reuse a crew container that mounts
+// a named volume the crew does not own, when the crew's mounts are unknown
+// and the drift comparison (configuredMountDrift) therefore cannot decide.
+// Before mounts were restricted to "<name>-${devcontainerId}", a devcontainer
+// config could attach any Docker volume by name, and such a container keeps
+// that volume for as long as it is reused. It reads the reported mount points,
+// which Docker and Podman both fill (Podman leaves HostConfig.Mounts empty).
+// Runtime-managed volumes are checked by verifyManagedRuntimeMounts, and
+// anonymous volumes belong to the engine.
+func (p *Provider) verifyConfiguredVolumeMounts(mounts []container.MountPoint, crew string) error {
+	for _, m := range mounts {
+		if m.Type != mount.TypeVolume || m.Name == "" ||
+			devcontainer.IsAnonymousVolumeName(m.Name) ||
+			devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
+			devcontainer.IsCrewVolumeName(m.Name, crew) {
 			continue
 		}
 		return fmt.Errorf("%w: the crew container mounts it at %s: %s. Then have an administrator remove the crew container "+
 			"(named volumes, this one included, are kept) so the next start recreates it",
-			devcontainer.ErrMountNotAllowed, m.Target, devcontainer.LegacyVolumeRepair(m.Source, crew))
+			devcontainer.ErrMountNotAllowed, m.Destination, devcontainer.LegacyVolumeRepair(m.Name, crew))
 	}
 	return nil
 }
@@ -398,8 +398,11 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 			continue
 		}
 		// A crew's own configured volume is named, survives the container,
-		// and the create path attaches it again by the same name.
-		if devcontainer.IsCrewVolumeName(m.Name, crew) {
+		// and the create path attaches it again by the same name. A named
+		// volume the mount-drift reconcile chose to detach (an older
+		// configuration attached it) also survives: removal deletes
+		// anonymous volumes only.
+		if devcontainer.IsCrewVolumeName(m.Name, crew) || detachedVolume(ctx, m.Name) {
 			continue
 		}
 		device := p.crewDataSource(crew, m.Destination)
@@ -415,6 +418,21 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 		return fmt.Errorf("%w: existing volume at %s has no verified replacement mount", provider.ErrRuntimeStorageUnverified, m.Destination)
 	}
 	return nil
+}
+
+// detachVolumesKey carries the named volumes a mount-drift recreate may detach.
+type detachVolumesKey struct{}
+
+func withDetachedVolumes(ctx context.Context, names []string) context.Context {
+	if len(names) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, detachVolumesKey{}, names)
+}
+
+func detachedVolume(ctx context.Context, name string) bool {
+	names, _ := ctx.Value(detachVolumesKey{}).([]string)
+	return name != "" && slices.Contains(names, name)
 }
 
 func (p *Provider) crewDataSource(crew, target string) string {

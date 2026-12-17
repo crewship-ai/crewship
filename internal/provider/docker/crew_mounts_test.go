@@ -2,7 +2,6 @@ package docker
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"strings"
 	"testing"
@@ -63,7 +62,9 @@ func TestEnsureCrewRuntime_ForeignMountFailsClosed(t *testing.T) {
 			f := &covRT{}
 			p := f.provider(t, covRTConfig(t))
 			team := covTeam()
-			team.ExtraMounts = []provider.CrewMount{tc.mount}
+			m := tc.mount
+			m.Configured = true // from the crew's own config: refused, not dropped
+			team.ExtraMounts = []provider.CrewMount{m}
 			_, err := p.EnsureCrewRuntime(context.Background(), team)
 			if !errors.Is(err, tc.want) {
 				t.Fatalf("EnsureCrewRuntime error = %v, want %v", err, tc.want)
@@ -80,39 +81,38 @@ func TestEnsureCrewRuntime_ForeignMountFailsClosed(t *testing.T) {
 }
 
 // A container created before the rule keeps whatever volume it was created
-// with for as long as it is reused. Reusing it must fail with the reason; a
-// container that mounts only the crew's own volume is reused as before.
+// with for as long as it is reused. A running one is not handed out: with the
+// crew's mounts known it is replaced once idle, without them it is refused
+// with the repair message. One that mounts only the crew's own volume, as
+// configured, is reused.
 func TestEnsureCrewRuntime_ReuseRefusesForeignConfiguredVolume(t *testing.T) {
 	t.Parallel()
-	for _, tc := range []struct {
-		name, source string
-		wantErr      bool
-	}{
-		{"foreign volume", "sec2-shared", true},
-		{"own volume", devcontainer.ExpandVars("cache-${devcontainerId}", covTeam().ID), false},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			t.Parallel()
-			inspect := map[string]any{}
-			_ = json.Unmarshal([]byte(covHealthyInspect(covRuntimeRef)), &inspect)
-			host := inspect["HostConfig"].(map[string]any)
-			host["Mounts"] = []map[string]any{{"Type": "volume", "Source": tc.source, "Target": "/mnt/sec2"}}
-			body, _ := json.Marshal(inspect)
-
-			f := &covRT{listBody: covExistingList("running"), inspectBody: string(body)}
-			p := f.provider(t, covRTConfig(t))
-			id, err := p.EnsureCrewRuntime(context.Background(), covTeam())
-			if tc.wantErr {
-				if !errors.Is(err, devcontainer.ErrMountNotAllowed) || !strings.Contains(err.Error(), "sec2-shared") {
-					t.Fatalf("EnsureCrewRuntime = %q, %v; want ErrMountNotAllowed naming the volume", id, err)
-				}
-				return
-			}
-			if err != nil || id != "old-cid" {
-				t.Fatalf("EnsureCrewRuntime = %q, %v; want reuse of old-cid", id, err)
-			}
-		})
-	}
+	t.Run("known mounts", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := reuseFixture(t, "running", actualVolume("sec2-shared", "/mnt/sec2", true))
+		_, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), configured())
+		var pending *provider.RuntimeImageUpdatePendingError
+		if !errors.As(err, &pending) || !strings.Contains(err.Error(), "sec2-shared") {
+			t.Fatalf("err = %v, want replace-when-idle naming the volume", err)
+		}
+	})
+	t.Run("unknown mounts", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := reuseFixture(t, "running", actualVolume("sec2-shared", "/mnt/sec2", true))
+		_, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), unknownMounts())
+		if !errors.Is(err, devcontainer.ErrMountNotAllowed) || !strings.Contains(err.Error(), "sec2-shared") {
+			t.Fatalf("err = %v, want ErrMountNotAllowed naming the volume", err)
+		}
+	})
+	t.Run("own volume", func(t *testing.T) {
+		t.Parallel()
+		own := devcontainer.ExpandVars("cache-${devcontainerId}", covTeam().ID)
+		f, cfg := reuseFixture(t, "running", actualVolume(own, "/mnt/sec2", true))
+		id, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), configured(provider.CrewMount{Source: own, Target: "/mnt/sec2"}))
+		if err != nil || id != "old-cid" {
+			t.Fatalf("EnsureCrewRuntime = %q, %v; want reuse", id, err)
+		}
+	})
 }
 
 func TestVerifyConfiguredVolumeMounts(t *testing.T) {
@@ -120,22 +120,20 @@ func TestVerifyConfiguredVolumeMounts(t *testing.T) {
 	p := &Provider{}
 	crew := "crew1"
 	own := devcontainer.ExpandVars("cache-${devcontainerId}", crew)
-	ok := &container.HostConfig{Mounts: []mount.Mount{
-		{Type: mount.TypeVolume, Target: "/workspace"}, // anonymous crew data mount
-		{Type: mount.TypeVolume, Source: p.homeVolumeName(crew, "alpha"), Target: "/home/agent"},
-		{Type: mount.TypeVolume, Source: own, Target: "/mnt/cache"},
-		{Type: mount.TypeBind, Source: "/dev/fuse", Target: "/dev/fuse"},
-	}}
+	ok := []container.MountPoint{
+		{Type: mount.TypeBind, Source: "/srv/ws", Destination: "/workspace"},
+		{Type: mount.TypeVolume, Name: p.homeVolumeName(crew, "alpha"), Destination: "/home/agent"},
+		{Type: mount.TypeVolume, Name: own, Destination: "/mnt/cache"},
+		{Type: mount.TypeVolume, Name: strings.Repeat("0f", 32), Destination: "/data"}, // anonymous
+		{Type: mount.TypeBind, Source: "/dev/fuse", Destination: "/dev/fuse"},
+	}
 	if err := p.verifyConfiguredVolumeMounts(ok, crew); err != nil {
 		t.Fatalf("own mounts refused: %v", err)
 	}
-	if err := p.verifyConfiguredVolumeMounts(nil, crew); err != nil {
-		t.Fatalf("nil host config: %v", err)
-	}
-	for _, source := range []string{"docker_crewship-db", devcontainer.ExpandVars("cache-${devcontainerId}", "crew2")} {
-		bad := &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: source, Target: "/x"}}}
+	for _, name := range []string{"docker_crewship-db", devcontainer.ExpandVars("cache-${devcontainerId}", "crew2")} {
+		bad := []container.MountPoint{{Type: mount.TypeVolume, Name: name, Destination: "/x"}}
 		if err := p.verifyConfiguredVolumeMounts(bad, crew); !errors.Is(err, devcontainer.ErrMountNotAllowed) {
-			t.Errorf("source %q: err = %v, want ErrMountNotAllowed", source, err)
+			t.Errorf("volume %q: err = %v, want ErrMountNotAllowed", name, err)
 		}
 	}
 }

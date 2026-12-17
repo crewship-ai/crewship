@@ -142,7 +142,7 @@ func TestCrewMounts_ReadOnlyEndToEndAndTypeAndTmp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("buildCrewRuntimeConfig: %v", err)
 	}
-	if len(cfg.ExtraMounts) != 1 || !cfg.ExtraMounts[0].ReadOnly || !cfg.MountsResolved {
-		t.Fatalf("runtime mounts = %+v resolved=%v, want one read-only mount", cfg.ExtraMounts, cfg.MountsResolved)
+	if len(cfg.ExtraMounts) != 1 || !cfg.ExtraMounts[0].ReadOnly || !cfg.ExtraMounts[0].Configured || cfg.MountsUnknown {
+		t.Fatalf("runtime mounts = %+v unknown=%v, want one read-only configured mount", cfg.ExtraMounts, cfg.MountsUnknown)
 	}
 }

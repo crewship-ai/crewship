@@ -386,7 +386,7 @@ function buildDevcontainerJSON(
     if (extra.mounts && extra.mounts.length > 0) {
       config.mounts = extra.mounts.map((m) => {
         const out: Record<string, unknown> = {
-          source: m.source,
+          source: m.source.trim(),
           target: m.target,
           // Derived, never taken from the row: the server refuses a type
           // that contradicts the source.

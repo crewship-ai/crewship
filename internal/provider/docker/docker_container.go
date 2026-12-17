@@ -580,7 +580,7 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 			// A configuration change inside the warm TTL must not ride the
 			// cache: send the call through the full reconcile, which
 			// recreates or refuses (configuredMountDrift).
-			if drift, err := p.configuredMountDrift(&inspected.Container, team); err != nil || drift != "" {
+			if drift, _, err := p.configuredMountDrift(&inspected.Container, team); err != nil || drift != "" {
 				p.evictWarm(team.ID)
 				if err != nil {
 					return "", err
@@ -904,8 +904,13 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				if err := p.verifyManagedRuntimeMounts(inspect.Mounts, team.ID, team.Slug); err != nil {
 					return "", false, err
 				}
-				if err := p.verifyConfiguredVolumeMounts(inspect.HostConfig, team.ID); err != nil {
-					return "", false, err
+				// With the crew's mounts known, configuredMountDrift below
+				// recreates a stopped container that still holds a foreign
+				// volume; without them, refuse it here.
+				if team.MountsUnknown {
+					if err := p.verifyConfiguredVolumeMounts(inspect.Mounts, team.ID); err != nil {
+						return "", false, err
+					}
 				}
 				imageChanged := callerSpecifiedImage && inspect.Config != nil && desiredImage != "" && inspect.Config.Image != desiredImage && dockerutil.ConfigImageID(inspect.Image) != desiredImage
 				if inspect.State.Paused || c.State == container.StatePaused {
@@ -1111,13 +1116,13 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// data); a running one is not handed out with mounts its
 				// configuration no longer allows: the caller gets the
 				// replace-when-idle error instead of the stale container.
-				if drift, err := p.configuredMountDrift(&inspect, team); err != nil {
+				if drift, detach, err := p.configuredMountDrift(&inspect, team); err != nil {
 					return "", false, err
 				} else if drift != "" {
 					if crewContainerHoldsNoProcesses(c.State) {
 						p.logger.Info("recreating stopped container (crew mounts changed)",
-							"container", containerName, "crew_id", team.ID, "drift", drift)
-						if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+							"container", containerName, "crew_id", team.ID, "drift", drift, "detached_volumes", detach)
+						if err := p.removeForReconcile(withDetachedVolumes(ctx, detach), c.ID, team.ID); err != nil {
 							return "", false, err
 						}
 						break // fall through to create new container

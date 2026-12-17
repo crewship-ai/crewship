@@ -657,7 +657,10 @@ func MergeConfigSecurity(reqs *AggregatedRequirements, devcontainerJSON string) 
 	reqs.Privileged = reqs.Privileged || sec.Privileged
 	reqs.Init = reqs.Init || sec.Init
 	reqs.CapAdd = append(reqs.CapAdd, sec.CapAdd...)
-	reqs.Mounts = append(reqs.Mounts, sec.Mounts...)
+	for _, m := range sec.Mounts {
+		m.Configured = true
+		reqs.Mounts = append(reqs.Mounts, m)
+	}
 	return reqs
 }
 

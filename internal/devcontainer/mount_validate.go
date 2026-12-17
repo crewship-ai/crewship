@@ -98,12 +98,26 @@ func IsCrewVolumeName(source, crewID string) bool {
 	return isCrewVolumeName(source)
 }
 
+// IsAnonymousVolumeName reports the engine-generated name of an anonymous
+// volume: 64 lowercase hex characters. No crew volume has that shape.
+func IsAnonymousVolumeName(name string) bool {
+	if len(name) != 64 {
+		return false
+	}
+	for _, c := range name {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 func isCrewVolumeName(source string) bool {
 	// Non-path sources are only accepted if they are syntactically valid
 	// Docker named volumes — strict charset, bounded length. This blocks
 	// relative-traversal, drive-letter, and home-relative forms that are not
 	// real volume names.
-	if len(source) > maxVolumeNameLen || IsReservedVolumeName(source, "") {
+	if len(source) > maxVolumeNameLen || IsReservedVolumeName(source, "") || IsAnonymousVolumeName(strings.ToLower(source)) {
 		return false
 	}
 	return volumeNameRE.MatchString(source)

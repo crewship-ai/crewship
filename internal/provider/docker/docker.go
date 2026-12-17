@@ -121,6 +121,9 @@ type DetectResult struct {
 // It auto-detects the container runtime (Docker, Podman, Colima, OrbStack, etc.)
 // and manages crew containers with security isolation (non-root, cap-drop ALL).
 type Provider struct {
+	// mountWarnings keeps each dropped-mount warning to one line per crew,
+	// source and target instead of one per reuse check (crew_mounts.go).
+	mountWarnings   sync.Map
 	imageReferences provider.ImageReferenceAcquirer
 	// fenced maps a crew container id to the State.StartedAt at which its
 	// egress fence was installed. A restart recreates the network namespace

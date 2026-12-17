@@ -829,6 +829,8 @@ A bare volume name such as `"cache"` is refused: Docker would attach whatever vo
 
 The type follows the source: a path is a `bind`, a name a `volume`. Leave `type` out or set it to match; a contradicting type is refused. `"readonly": true` mounts the source read-only.
 
+A mount a feature declares that breaks these rules (an older docker-in-docker release's bare `dind-var-lib-docker`, or the Docker socket) is not mounted: the crew starts without it and the server logs a warning once.
+
 The save is refused with `400` when a mount breaks these rules. A crew whose stored config predates them does not start: the error names the mount, the source to write instead and the crew volume it becomes. A crew container that was created with such a mount is not reused either.
 
 A container is created with its mounts. When the configured mounts change (source, target, type or read-only), a stopped crew container is recreated at its next start; a running one keeps serving its current run and is replaced once idle. Named volumes are never removed with the container, so their data is kept.

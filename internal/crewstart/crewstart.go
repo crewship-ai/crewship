@@ -353,6 +353,12 @@ func (s *Starter) complete(ctx context.Context, cfg provider.CrewConfig, notify 
 		return cfg, nil
 	}
 	resolved, err := s.completer.CompleteCrewConfig(ctx, cfg)
+	if err != nil && !errors.Is(err, ErrPartialConfig) {
+		// Nothing about the crew was read, its mounts included: a caller
+		// that knows only the crew id must not have an existing container
+		// judged against an empty mount list.
+		resolved.MountsUnknown = true
+	}
 	if err != nil {
 		if s.logger != nil {
 			s.logger.Warn("crew runtime config partially unresolved; starting with what did resolve",
@@ -433,7 +439,7 @@ func mergeConfig(base, resolved provider.CrewConfig) provider.CrewConfig {
 	if len(out.ExtraMounts) == 0 {
 		out.ExtraMounts = resolved.ExtraMounts
 	}
-	out.MountsResolved = out.MountsResolved || resolved.MountsResolved
+	out.MountsUnknown = out.MountsUnknown || resolved.MountsUnknown
 	if len(out.PostStartCommands) == 0 {
 		out.PostStartCommands = resolved.PostStartCommands
 	}

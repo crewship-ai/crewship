@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -62,5 +63,49 @@ func TestEnsureCrewRuntime_AnonymousVolumeIsNotDrift(t *testing.T) {
 func TestCrewVolumeNeverAnonymousShaped(t *testing.T) {
 	if devcontainer.IsAllowedMountSource(strings.Repeat("a", 48) + "${devcontainerId}") {
 		t.Fatal("a template that expands to 64 hex characters is accepted")
+	}
+}
+
+// A mount a feature declares cannot be edited by the crew owner. One the
+// runtime does not allow (a bare volume, another crew's volume, a managed
+// volume, a protected target) is dropped with one warning per crew and mount,
+// never mounted, and the crew starts.
+func TestEnsureCrewRuntime_InvalidFeatureMountDroppedWithWarning(t *testing.T) {
+	t.Parallel()
+	var logs strings.Builder
+	f := &covRT{}
+	p := f.provider(t, covRTConfig(t))
+	p.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	team := covTeam()
+	team.ExtraMounts = []provider.CrewMount{
+		{Source: "dind-var-lib-docker", Target: "/var/lib/docker", Type: "volume"},
+		{Source: "crewship-home-other", Target: "/x", Type: "volume"},
+		{Source: ownVolume("ok"), Target: "/secrets", Type: "volume"},
+		{Source: ownVolume("ok"), Target: "/mnt/ok", Type: "volume"},
+	}
+	if _, err := p.EnsureCrewRuntime(context.Background(), team); err != nil {
+		t.Fatalf("EnsureCrewRuntime: %v", err)
+	}
+	var targets []string
+	for _, m := range f.realCreate(t).HostConfig.Mounts {
+		targets = append(targets, m.Target)
+	}
+	for _, dropped := range []string{"/var/lib/docker", "/x", "/secrets"} {
+		if slices.Contains(targets, dropped) {
+			t.Errorf("invalid feature mount at %s was mounted", dropped)
+		}
+	}
+	if !slices.Contains(targets, "/mnt/ok") {
+		t.Errorf("valid feature mount missing: %v", targets)
+	}
+	if n := strings.Count(logs.String(), "dropping a feature-declared mount"); n != 3 {
+		t.Errorf("warnings = %d, want 3:\n%s", n, logs.String())
+	}
+	// The reuse check runs the same rules again; the warning is not repeated.
+	if _, err := p.configuredMounts(team); err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(logs.String(), "dropping a feature-declared mount"); n != 3 {
+		t.Errorf("warnings after a second pass = %d, want still 3", n)
 	}
 }

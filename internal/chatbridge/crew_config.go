@@ -67,8 +67,6 @@ func (i *ChatInfo) CrewRuntimeConfig(defaultMemoryMB int, defaultCPUs float64) (
 		AllowedDomains: i.AllowedDomains,
 		TTLHours:       i.TTLHours,
 		ContainerEnv:   mergedEnv,
-		// The resolver read the crew's whole runtime config, mounts included.
-		MountsResolved: true,
 	}
 	if i.CachedRequirements != nil {
 		cfg.LoginPath = i.CachedRequirements.LoginPath
@@ -81,10 +79,11 @@ func (i *ChatInfo) CrewRuntimeConfig(defaultMemoryMB int, defaultCPUs float64) (
 			// before passing source/target to Docker — Docker rejects volume
 			// names containing "$" with a cryptic error otherwise.
 			cfg.ExtraMounts = append(cfg.ExtraMounts, provider.CrewMount{
-				Source:   devcontainer.ExpandVars(m.Source, i.CrewID),
-				Target:   devcontainer.ExpandVars(m.Target, i.CrewID),
-				Type:     m.Type,
-				ReadOnly: m.ReadOnly,
+				Source:     devcontainer.ExpandVars(m.Source, i.CrewID),
+				Target:     devcontainer.ExpandVars(m.Target, i.CrewID),
+				Type:       m.Type,
+				ReadOnly:   m.ReadOnly,
+				Configured: m.Configured,
 			})
 		}
 		cfg.PostStartCommands = append(cfg.PostStartCommands, i.CachedRequirements.PostStartCommands...)
