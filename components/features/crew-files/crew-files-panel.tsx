@@ -783,9 +783,11 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
             className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
             <span className="w-3 shrink-0" aria-hidden />
             <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-            <span className="truncate">{att.filename}</span>
-            {app && <small data-testid="crew-files-app" className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">{app}</small>}
-            <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{[formatWhen(att.createdAt), formatSize(att.size)].filter(Boolean).join(" · ")}</span>
+            <span className="min-w-0 truncate">{att.filename}</span>
+            {/* The name wins the row: when the panel narrows, the time goes first and the size stays. */}
+            <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">
+              {formatWhen(att.createdAt) && <span data-testid="crew-files-when" className="hidden @[24rem]/files:inline">{formatWhen(att.createdAt)} · </span>}{formatSize(att.size)}
+            </span>
           </button>
           {app && <button type="button" onClick={() => void shareAsSheet(att)} aria-label={`Open ${att.filename} as Sheet in Artifacts`} title="Open as Sheet in Artifacts: makes the crew’s Sheet from this file"
             className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><ExternalLink className="size-3.5" aria-hidden /></button>}
@@ -844,9 +846,8 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
           className="flex min-w-0 flex-1 items-center gap-1.5 py-1.5 pr-1 text-left text-sm outline-none focus-visible:ring-2 focus-visible:ring-ring">
           {item.is_dir ? (open ? <ChevronDown className="size-3 shrink-0 text-muted-foreground" aria-hidden /> : <ChevronRight className="size-3 shrink-0 text-muted-foreground" aria-hidden />) : <span className="w-3 shrink-0" aria-hidden />}
           <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-          <span className="truncate">{item.name}</span>
-          {newPaths.has(item.path) && <small className="rounded bg-primary/10 px-1 text-micro text-primary">New</small>}
-          {!item.is_dir && craftAppOf(item.name) && <small data-testid="crew-files-app" title={`Opens in ${craftAppOf(item.name)}`} className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">{craftAppOf(item.name)}</small>}
+          <span className="min-w-0 truncate">{item.name}</span>
+          {newPaths.has(item.path) && <small className="shrink-0 rounded bg-primary/10 px-1 text-micro text-primary">New</small>}
           {item.pending && <small data-testid="crew-files-pending" title="Saved. The crew is idle, so the agent sees this file when the crew next starts." className="shrink-0 rounded bg-muted px-1 text-micro text-muted-foreground">Waiting for agent</small>}
           {entry.hint && <small className="truncate text-micro text-muted-foreground">in {entry.hint}</small>}
           {!item.is_dir && <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">{formatSize(item.size)}</span>}
@@ -865,7 +866,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     if (entry.type === "section" || chunks.length === 0) chunks.push([entry])
     else chunks[chunks.length - 1].push(entry)
   }
-  const tree = <div role="tree" aria-label="Files" onKeyDown={onTreeKey} data-testid="crew-files-list" className="space-y-2 pb-2">
+  const tree = <div role="tree" aria-label="Files" onKeyDown={onTreeKey} data-testid="crew-files-list" className="@container/files space-y-2 pb-2">
     {chunks.map((chunk, i) => {
       const [head, ...rest] = chunk
       const isSection = head.type === "section"

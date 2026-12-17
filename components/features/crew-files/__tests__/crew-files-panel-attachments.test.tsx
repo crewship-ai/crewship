@@ -39,13 +39,15 @@ beforeEach(() => { api.fetch.mockReset() })
 afterEach(() => { vi.restoreAllMocks() })
 
 describe("This chat › Attachments lists the chat's attachment rows", () => {
-  it("lists each stored attachment with its size, time and app, and counts them", async () => {
+  it("lists each stored attachment with its size and time, without an app tag, and counts them", async () => {
     server({ attachments: [att("at1", "Agent_1_strats.xlsx", 2048), att("at2", "notes.pdf", 10)] })
     panel()
     const book = await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ })
     const line = book.closest("[data-attachment]") as HTMLElement
     expect(line.dataset.attachment).toBe("at1")
-    expect(within(line).getByTestId("crew-files-app")).toHaveTextContent("GridCraft")
+    // The row names the file, not the app that opens it; the time can fold away in a narrow panel.
+    expect(within(line).queryByTestId("crew-files-app")).toBeNull()
+    expect(within(line).getByTestId("crew-files-when").className).toMatch(/hidden @\[24rem\]\/files:inline/)
     expect(book).toHaveTextContent(/2(\.0)? KB/)
     expect(screen.getByRole("treeitem", { name: /notes\.pdf/ }).closest("[data-attachment]")).toBeTruthy()
     expect(await attachmentsGroup()).toHaveTextContent("2")

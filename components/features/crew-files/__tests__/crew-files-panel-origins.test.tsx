@@ -79,12 +79,12 @@ describe("chat Files panel by origin (Harbor 4)", () => {
     expect(api.fetch.mock.calls.some(([url]) => String(url).includes("/agents/a1/runs?workspace_id=ws&chat_id=chat1"))).toBe(true)
   })
 
-  it("opens a run onto its files, with the craft app that opens a workbook", async () => {
+  it("opens a run onto its files, naming the file without an app tag", async () => {
     server()
     panel()
     fireEvent.click(await item(/Today 09:14/))
     const sheet = await item(/Overdue loans\.xlsx/)
-    expect(within(sheet).getByTestId("crew-files-app").textContent).toBe("GridCraft")
+    expect(within(sheet).queryByTestId("crew-files-app")).toBeNull()
     expect(sheet.getAttribute("aria-level")).toBe("3")
     expect(await item(/report\.pdf/)).toBeTruthy()
     // A run with no records left says so.
