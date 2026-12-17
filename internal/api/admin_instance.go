@@ -881,7 +881,7 @@ func (h *InstanceAdminHandler) CreateWorkspace(w http.ResponseWriter, r *http.Re
 	}
 	var taken string
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM workspaces WHERE slug = ?`, req.Slug).Scan(&taken); err == nil {
-		replyError(w, http.StatusConflict, "Workspace slug already taken")
+		replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
 		return
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		replyInternalError(w, h.logger, "create workspace: slug", err)
@@ -892,6 +892,10 @@ func (h *InstanceAdminHandler) CreateWorkspace(w http.ResponseWriter, r *http.Re
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO workspaces (id, name, slug, preferred_language, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		wsID, req.Name, req.Slug, req.PreferredLanguage, now, now); err != nil {
+		if isUniqueViolationOn(err, "workspaces.slug") {
+			replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
+			return
+		}
 		replyInternalError(w, h.logger, "create workspace: insert", err)
 		return
 	}
