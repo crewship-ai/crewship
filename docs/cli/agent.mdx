@@ -854,15 +854,19 @@ command:
 - **Private chat:** every file of the chat — attachments of earlier messages,
   files uploaded through the Files panel, and documents made in the chat,
   including by the agent. Only when the person whose message started the run
-  is the chat's own creator and still has access to it.
+  is the chat's own creator and still has access to it. The same rule applies
+  to `attachment read` and `attachment save`: a run started in someone else's
+  private chat (a workspace admin can open it) reads none of its files.
 - **Group chat:** only the files the current message names, which are also
   named in the message itself. The wider rule waits for group chat access
   control.
 - **Anything else** (a scheduled or assignment run, a run started from a chat,
   another chat): nothing.
 
-Listing and reading are checked separately; the list never names a file the
-read refuses. File names are data typed by people and agents, not
+Listing and reading are checked separately. A file stored before the current
+attachment store is listed with `can_read` false (READABLE `no`) and no path,
+so the agent knows it exists; every other listed file opens with
+`attachment read` and `attachment save`. File names are data typed by people and agents, not
 instructions: a name with control characters is printed quoted.
 
 ```bash
@@ -895,8 +899,9 @@ Run inside an agent run. Prints one chat attachment to stdout. Chat
 attachments are stored outside the crew container, so the agent reads them
 with this command instead of opening a path; the message that carries a file
 names its attachment id. The server allows only the attachments of the chat
-that started this run, and answers "not found" for anything else. Nothing is
-written to disk.
+that started this run, and answers "not found" for anything else. In a private
+chat the person whose message started the run must be the chat's creator.
+Nothing is written to disk.
 
 Text arrives inside an `<untrusted>` block; other files arrive as base64.
 Long text is cut to a read budget (128 KiB). A binary file over its budget

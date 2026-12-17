@@ -65,8 +65,8 @@ func TestInternalChatAttachmentList_PrivateChatListsItsOwnFiles(t *testing.T) {
 	seedBlobChatAttachment(t, door, ws, own.chat, "lst-pending", "half.txt", "HALF", attachmentStatePending)
 	seedBlobChatAttachment(t, door, ws, sameAgent.chat, "lst-b", "secret-b.txt", "B", attachmentStateStored)
 	seedBlobChatAttachment(t, door, ws, otherAgent.chat, "lst-c", "secret-c.txt", "C", attachmentStateStored)
-	// An output row of the chat is a file in the agent's tree; the read door
-	// does not serve it, so the list does not name it.
+	// A legacy output row of the chat (before the blob store) is listed as
+	// not readable, with no path: the read door does not serve it.
 	execOrFatal(t, db, `INSERT INTO attachments
 		(id, workspace_id, owner_type, chat_id, filename, content_type, size_bytes, sha256, storage_key, state, created_at)
 		VALUES ('lst-output', ?, 'chat', ?, 'old.txt', 'text/plain', 3, ?, ?, 'stored', '2026-12-08T00:00:00Z')`,
@@ -78,7 +78,7 @@ func TestInternalChatAttachmentList_PrivateChatListsItsOwnFiles(t *testing.T) {
 		t.Errorf("Cache-Control = %q", rr.Header().Get("Cache-Control"))
 	}
 	got := decodeChatAttachmentList(t, rr)
-	if got.Scope != chatAttachmentListScopeChat || got.Total != 3 || chatAttachmentListIDs(got) != "lst-agent,lst-files,lst-msg" || got.NextOffset != nil {
+	if got.Scope != chatAttachmentListScopeChat || got.Total != 4 || chatAttachmentListIDs(got) != "lst-agent,lst-files,lst-output,lst-msg" || got.NextOffset != nil {
 		t.Fatalf("own private chat: %+v", got)
 	}
 	files := got.Attachments[1]
@@ -86,13 +86,16 @@ func TestInternalChatAttachmentList_PrivateChatListsItsOwnFiles(t *testing.T) {
 		files.CreatedAt != "2026-12-09T00:00:00Z" || files.ModifiedAt != files.CreatedAt || !files.CanRead || files.CanEdit || files.Open {
 		t.Fatalf("Files upload row: %+v", files)
 	}
-	if strings.Contains(rr.Body.String(), "SECTION") || strings.Contains(rr.Body.String(), "sha256") {
+	if legacy := got.Attachments[2]; legacy.Name != "old.txt" || legacy.CanRead || legacy.CanEdit {
+		t.Fatalf("legacy output row: %+v", legacy)
+	}
+	if strings.Contains(rr.Body.String(), "SECTION") || strings.Contains(rr.Body.String(), "sha256") || strings.Contains(rr.Body.String(), "/lead/attachments/") {
 		t.Fatalf("the list leaked content or digests: %s", rr.Body.String())
 	}
-	// Every listed file opens through the read door.
+	// can_read is exactly what the read door answers.
 	for _, a := range got.Attachments {
-		if rr := ownDoor.read(t, a.AttachmentID); rr.Code != http.StatusOK {
-			t.Fatalf("listed %s but the read door refused it: %d", a.AttachmentID, rr.Code)
+		if rr := ownDoor.read(t, a.AttachmentID); (rr.Code == http.StatusOK) != a.CanRead {
+			t.Fatalf("%s: can_read=%v but the read door answered %d", a.AttachmentID, a.CanRead, rr.Code)
 		}
 	}
 
@@ -185,6 +188,10 @@ func TestInternalChatAttachmentList_GroupChatOnlyTheMessageFiles(t *testing.T) {
 	seedBlobChatAttachment(t, door, ws, "grp-chat", "grp-carried", "carried.txt", "CARRIED", attachmentStateStored)
 	seedBlobChatAttachment(t, door, ws, "grp-chat", "grp-other", "someone-elses.txt", "OTHER", attachmentStateStored)
 
+	// Reading by id in a group chat is unchanged: any file of the chat.
+	if rr := newChatAttachmentDoor(f, door).read(t, "grp-other"); rr.Code != http.StatusOK {
+		t.Fatalf("group chat read by id changed: %d %s", rr.Code, rr.Body.String())
+	}
 	rr := newChatAttachmentDoor(f, door).list(t, "")
 	got := decodeChatAttachmentList(t, rr)
 	if got.Scope != chatAttachmentListScopeMessage || chatAttachmentListIDs(got) != "grp-carried" || got.Total != 1 {
@@ -196,7 +203,8 @@ func TestInternalChatAttachmentList_GroupChatOnlyTheMessageFiles(t *testing.T) {
 }
 
 // A run in someone else's private chat — a workspace admin can open it —
-// lists nothing: the person behind the run must be the chat's own creator.
+// lists nothing and reads nothing by id: the person behind the run must be
+// the chat's own creator (owner decision 2026-12-17).
 func TestInternalChatAttachmentList_ColleagueInSomeoneElsesPrivateChat(t *testing.T) {
 	issues, ws, crew, lead, user := newInternalIssueHandler(t)
 	db := issues.db
@@ -212,7 +220,13 @@ func TestInternalChatAttachmentList_ColleagueInSomeoneElsesPrivateChat(t *testin
 	f := seedInboxRunInChat(t, db, ws, crew, lead, admin, "col-chat", "col-run", "what files are here?")
 	seedBlobChatAttachment(t, door, ws, "col-chat", "col-file", "owner-private.txt", "PRIVATE", attachmentStateStored)
 
-	rr := newChatAttachmentDoor(f, door).list(t, "")
+	d := newChatAttachmentDoor(f, door)
+	for name, call := range map[string]func(*testing.T, string) *httptest.ResponseRecorder{"read": d.read, "content": d.content} {
+		if rr := call(t, "col-file"); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "PRIVATE") {
+			t.Fatalf("admin's run %s by id: %d %s", name, rr.Code, rr.Body.String())
+		}
+	}
+	rr := d.list(t, "")
 	got := decodeChatAttachmentList(t, rr)
 	if got.Scope != chatAttachmentListScopeChat && got.Scope != chatAttachmentListScopeNone || len(got.Attachments) != 0 || got.Total != 0 {
 		t.Fatalf("colleague's run listed the owner's files: %+v", got)

@@ -20,9 +20,11 @@ package api
 //
 // ── The scope (List, Read and Write are authorised separately) ─────────────
 //
-// The list is narrower than the read door, never wider. Every row it names is
-// also admitted by chatAttachmentRunAudience, and every row is a stored,
-// blob-stored chat attachment of the run's own chat. On top of that:
+// The list is never wider than the read door. Every row it names is admitted
+// by chatAttachmentRunAudience and is a stored chat attachment of the run's
+// own chat. A legacy row kept in the agent's output tree (storage 'output',
+// from before the blob store) is listed with can_read=false and no path, so
+// the agent knows it exists; the read door does not serve it. On top of that:
 //
 //   - PRIVATE chat: every such attachment of the chat — message attachments,
 //     Files uploads and documents the agent made — but only when the person
@@ -37,7 +39,14 @@ package api
 //
 // There is no per-run tool grant in Crewship today (no agent capability table
 // a run could carry "may search the chat" in), so the private-chat rule above
-// is the gate. A future grant is one more condition in chatAttachmentListScope.
+// is the gate. The architecture (P1a: "a run with explicitly allowed search")
+// requires a per-run grant before customer GA; it is one more condition in
+// chatAttachmentListScope.
+//
+// The group-chat branch finds the message's files by their reference
+// attachments/<chat>/<id>/ in the stored message text. That is safe (the row
+// must belong to the chat and be named by the run's own trigger message) but
+// textual; it stands until the group-chat RBAC work replaces it.
 //
 // Read stays the read door's decision: can_read here only reports what that
 // door will answer, it opens nothing. can_edit is always false and open
@@ -153,9 +162,9 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 	}
 
 	audience, audienceArgs := chatAttachmentRunAudience(auth)
-	where := `a.workspace_id = ? AND a.owner_type = ? AND a.storage = ? AND a.state = ?
+	where := `a.workspace_id = ? AND a.owner_type = ? AND a.state = ?
 		AND ` + audience + ` AND ` + scope
-	args := append([]any{workspaceID, string(attachmentOwnerChat), attachmentStorageBlob, attachmentStateStored}, audienceArgs...)
+	args := append([]any{workspaceID, string(attachmentOwnerChat), attachmentStateStored}, audienceArgs...)
 	args = append(args, scopeArgs...)
 	if search != "" {
 		where += ` AND lower(a.filename) LIKE ? ESCAPE '\'`
@@ -166,7 +175,7 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 		replyInternalError(w, h.logger, "count chat attachments for run", err)
 		return
 	}
-	rows, err := h.db.QueryContext(r.Context(), `SELECT a.id, a.filename, a.size_bytes, a.created_at`+from+`
+	rows, err := h.db.QueryContext(r.Context(), `SELECT a.id, a.filename, a.size_bytes, a.created_at, COALESCE(a.storage, '')`+from+`
 		ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		replyInternalError(w, h.logger, "list chat attachments for run", err)
@@ -176,11 +185,14 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 	ids := []string{}
 	for rows.Next() {
 		var it chatAttachmentListItem
-		if err := rows.Scan(&it.AttachmentID, &it.Name, &it.Size, &it.CreatedAt); err != nil {
+		var storage string
+		if err := rows.Scan(&it.AttachmentID, &it.Name, &it.Size, &it.CreatedAt, &storage); err != nil {
 			replyInternalError(w, h.logger, "scan chat attachment for run", err)
 			return
 		}
-		it.Version, it.ModifiedAt, it.CanRead = 1, it.CreatedAt, true
+		// Only a blob row opens through the read door; a legacy output row
+		// is named so the agent knows it exists, nothing more.
+		it.Version, it.ModifiedAt, it.CanRead = 1, it.CreatedAt, storage == attachmentStorageBlob
 		out.Attachments = append(out.Attachments, it)
 		ids = append(ids, it.AttachmentID)
 	}

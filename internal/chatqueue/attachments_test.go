@@ -106,8 +106,8 @@ func TestStoredChatAttachments_OutputAndBlobRows(t *testing.T) {
 	}
 }
 
-// The prompt hint counts what the agent's list would show: the stored blob
-// files of a private chat started by the sender, with this agent — nothing of
+// The prompt hint counts what the agent's list would show: the stored files
+// of a private chat started by the sender, with this agent — nothing of
 // another chat, nothing for someone else's chat, nothing in a group chat.
 func TestPrivateChatFileCount(t *testing.T) {
 	db := queueTestDB(t)
@@ -134,7 +134,7 @@ func TestPrivateChatFileCount(t *testing.T) {
 		name, chat, agent, user string
 		want                    int
 	}{
-		{"own private chat", "chat", "agent", "alice", 2},
+		{"own private chat (the legacy output row counts, the pending one not)", "chat", "agent", "alice", 3},
 		{"another chat", "other", "agent", "alice", 1},
 		{"someone else's private chat", "chat", "agent", "bob", 0},
 		{"another agent", "chat", "agent-x", "alice", 0},

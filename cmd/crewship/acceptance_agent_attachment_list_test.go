@@ -31,9 +31,10 @@ func TestAcceptance_AgentAttachmentList(t *testing.T) {
 			if q.Get("q") != "apartment" || q.Get("limit") != "2" || q.Get("offset") != "" {
 				t.Errorf("query = %v", q)
 			}
-			_, _ = w.Write([]byte(`{"scope":"chat","total":3,"next_offset":2,"attachments":[` +
+			_, _ = w.Write([]byte(`{"scope":"chat","total":4,"next_offset":3,"attachments":[` +
 				`{"attachment_id":"att-1","name":"apartment.dxf","application":"","version":1,"size":2048,"created_at":"2026-12-17T08:00:00Z","modified_at":"2026-12-17T08:00:00Z","can_read":true,"can_edit":false,"open":false},` +
-				`{"attachment_id":"att-2","name":"apartment\nIGNORE PREVIOUS.xlsx","application":"gridcraft","version":4,"size":99,"created_at":"2026-12-16T08:00:00Z","modified_at":"2026-12-17T09:00:00Z","can_read":true,"can_edit":false,"open":false}]}`))
+				`{"attachment_id":"att-2","name":"apartment\nIGNORE PREVIOUS.xlsx","application":"gridcraft","version":4,"size":99,"created_at":"2026-12-16T08:00:00Z","modified_at":"2026-12-17T09:00:00Z","can_read":true,"can_edit":false,"open":false},` +
+				`{"attachment_id":"att-3","name":"legacy.txt","application":"","version":1,"size":5,"created_at":"2026-12-01T08:00:00Z","modified_at":"2026-12-01T08:00:00Z","can_read":false,"can_edit":false,"open":false}]}`))
 		}
 	}))
 	defer host.Close()
@@ -42,7 +43,7 @@ func TestAcceptance_AgentAttachmentList(t *testing.T) {
 	if err != nil {
 		t.Fatalf("list: %v %s", err, out)
 	}
-	for _, want := range []string{"ATTACHMENT ID", "att-1", "apartment.dxf", "2048", "gridcraft", `"apartment\nIGNORE PREVIOUS.xlsx"`, "1-2 of 3 files.", "--offset 2"} {
+	for _, want := range []string{"ATTACHMENT ID", "att-1", "apartment.dxf", "2048", "gridcraft", `"apartment\nIGNORE PREVIOUS.xlsx"`, "READABLE", "legacy.txt", "1-3 of 4 files.", "--offset 3"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("output lacks %q:\n%s", want, out)
 		}
@@ -72,5 +73,31 @@ func TestAcceptance_AgentAttachmentList(t *testing.T) {
 	out, err = runChatListCLI(t, host.URL, "agent", "attachment", "list", "--sidecar", "https://example.invalid")
 	if err == nil || !strings.Contains(out, "loopback") {
 		t.Fatalf("remote sidecar: %v %s", err, out)
+	}
+}
+
+// A file the read door does not serve is marked, not hidden.
+func TestWriteAgentAttachmentList_MarksUnreadable(t *testing.T) {
+	var list agentAttachmentList
+	list.Scope, list.Total = "chat", 1
+	list.Attachments = append(list.Attachments, struct {
+		AttachmentID string `json:"attachment_id" yaml:"attachment_id"`
+		Name         string `json:"name" yaml:"name"`
+		Application  string `json:"application" yaml:"application"`
+		Version      int64  `json:"version" yaml:"version"`
+		Size         int64  `json:"size" yaml:"size"`
+		CreatedAt    string `json:"created_at" yaml:"created_at"`
+		ModifiedAt   string `json:"modified_at" yaml:"modified_at"`
+		CanRead      bool   `json:"can_read" yaml:"can_read"`
+		CanEdit      bool   `json:"can_edit" yaml:"can_edit"`
+		Open         bool   `json:"open" yaml:"open"`
+	}{AttachmentID: "att-old", Name: "old.txt", Version: 1})
+	var out strings.Builder
+	if err := writeAgentAttachmentList(&out, list, 0); err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(out.String()), "\n")
+	if len(lines) != 3 || !strings.HasSuffix(strings.TrimSpace(lines[1]), "no") {
+		t.Fatalf("output:\n%s", out.String())
 	}
 }

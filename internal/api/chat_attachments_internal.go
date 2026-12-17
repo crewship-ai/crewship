@@ -83,11 +83,21 @@ func NewInternalChatAttachmentHandler(db *sql.DB, logger *slog.Logger, internalT
 // not a turn of the chat, and a file kept in the chat is not its to read. A
 // future audience — an attachment the person shared with the crew — is a
 // second OR branch here, and nowhere else.
+//
+// In a PRIVATE chat the person behind the run must also be the chat's own
+// creator: a workspace admin can open someone else's private chat, but a run
+// it starts there reads none of that chat's files (owner decision,
+// 2026-12-17). Group chats keep the rule above until their RBAC work.
 func chatAttachmentRunAudience(auth runauthority.Authority) (string, []any) {
 	if auth.ChatID == "" || auth.AgentID == "" || auth.ChatOriginID != "" {
 		return "0", nil
 	}
-	return "(a.chat_id = ? AND c.agent_id = ?)", []any{auth.ChatID, auth.AgentID}
+	person := ""
+	if auth.HumanAuthority != nil {
+		person = auth.HumanAuthority.UserID
+	}
+	return "(a.chat_id = ? AND c.agent_id = ? AND (c.visibility <> 'private' OR (? <> '' AND c.created_by = ?)))",
+		[]any{auth.ChatID, auth.AgentID, person, person}
 }
 
 // Read answers one attachment's content to the run that asked, fenced and

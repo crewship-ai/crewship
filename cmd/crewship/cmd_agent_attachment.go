@@ -43,7 +43,9 @@ func newAgentAttachmentListCmd() *cobra.Command {
 		Long: `List the files of the chat that started this run, newest first: attachment
 id, name, size, version and the Craft application it was opened in, if any.
 No content is printed; read a file with "crewship agent attachment read <id>"
-or save it whole with "crewship agent attachment save <id> <path>".
+or save it whole with "crewship agent attachment save <id> <path>". A file
+marked READABLE no was stored before the current attachment store and cannot
+be read with these commands; it is listed so you know it exists.
 
 Run inside an agent run: it uses the run's CREWSHIP_AGENT_TOKEN and the local
 sidecar. In a private chat the list holds every file of the chat — attachments
@@ -150,13 +152,17 @@ func writeAgentAttachmentList(out io.Writer, list agentAttachmentList, offset in
 		return err
 	}
 	tw := tabwriter.NewWriter(out, 0, 4, 2, ' ', 0)
-	fmt.Fprintln(tw, "ATTACHMENT ID\tNAME\tSIZE\tVERSION\tAPPLICATION\tMODIFIED")
+	fmt.Fprintln(tw, "ATTACHMENT ID\tNAME\tSIZE\tVERSION\tAPPLICATION\tMODIFIED\tREADABLE")
 	for _, a := range list.Attachments {
 		app := a.Application
 		if app == "" {
 			app = "-"
 		}
-		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%s\n", agentAttachmentListField(a.AttachmentID), agentAttachmentListField(a.Name), a.Size, a.Version, agentAttachmentListField(app), agentAttachmentListField(a.ModifiedAt))
+		readable := "yes"
+		if !a.CanRead {
+			readable = "no"
+		}
+		fmt.Fprintf(tw, "%s\t%s\t%d\t%d\t%s\t%s\t%s\n", agentAttachmentListField(a.AttachmentID), agentAttachmentListField(a.Name), a.Size, a.Version, agentAttachmentListField(app), agentAttachmentListField(a.ModifiedAt), readable)
 	}
 	if err := tw.Flush(); err != nil {
 		return err

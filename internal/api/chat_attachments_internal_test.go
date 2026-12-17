@@ -241,9 +241,15 @@ func TestChatAttachmentRunAudience_EmptyAdmitsNothing(t *testing.T) {
 	if cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent", ChatOriginID: "origin"}); cond != "0" || args != nil {
 		t.Errorf("a run started from the chat: %q %v", cond, args)
 	}
-	cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent"})
-	if cond != "(a.chat_id = ? AND c.agent_id = ?)" || len(args) != 2 || args[0] != "chat" || args[1] != "agent" {
+	cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent", HumanAuthority: &chataudience.Receipt{UserID: "user"}})
+	if cond != "(a.chat_id = ? AND c.agent_id = ? AND (c.visibility <> 'private' OR (? <> '' AND c.created_by = ?)))" ||
+		len(args) != 4 || args[0] != "chat" || args[1] != "agent" || args[2] != "user" || args[3] != "user" {
 		t.Errorf("chat run: %q %v", cond, args)
+	}
+	// Without a person, the private-chat branch binds an empty creator and
+	// admits no private chat.
+	if _, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent"}); len(args) != 4 || args[2] != "" {
+		t.Errorf("no person: %v", args)
 	}
 }
 
