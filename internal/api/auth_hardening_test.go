@@ -306,7 +306,7 @@ func TestLockout_ParallelGuessesCannotOvershootTheSourceLimit(t *testing.T) {
 			threshold, _ := lockoutSettings()
 			checks := parallelWrongGuesses(t, db, "one@example.com", 3*threshold, func(int) signinOrigin { return tc.origin })
 			if checks > threshold {
-				t.Fatalf("%d parallel guesses from one %s got %d password checks, want at most %d", 3*threshold, tc.name, real, threshold)
+				t.Fatalf("%d parallel guesses from one %s got %d password checks, want at most %d", 3*threshold, tc.name, checks, threshold)
 			}
 			if lvl := bucketLevel(t, db, "one@example.com"); lvl > threshold {
 				t.Fatalf("bucket level %d, want at most %d", lvl, threshold)
