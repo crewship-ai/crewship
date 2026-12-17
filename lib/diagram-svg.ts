@@ -9,6 +9,15 @@
  * root), so a style sheet keeps only rules that select inside this SVG.
  */
 
+/**
+ * Mermaid settings a diagram's own `%%{init}%%` directive or front matter
+ * may not override, in Docs and chat alike: its theme and colours, fonts,
+ * layout and limits. Mermaid 13 also never lets diagram text set its
+ * integrator-only options (security level, limits and the like); they are
+ * listed here too.
+ */
+export const DIAGRAM_SECURE_KEYS = ["secure", "securityLevel", "startOnLoad", "limits", "theme", "themeVariables", "darkMode", "fontFamily", "layout", "flowchart"] as const
+
 /** Style text that could load or escape: url(...) to other than `#id`, imports, fonts, CSS escapes. */
 const LOADS = /@import|@font-face|\\|expression\s*\(|image-set|url\s*\(\s*(?!['"]?#)/i
 /** Style text that could reach outside the diagram's own box. */
@@ -36,10 +45,33 @@ const UNWRAP = new Set(["a"])
 const SVG_NS = "http://www.w3.org/2000/svg"
 const FORBID_ATTR = ["src", "srcset", "action", "formaction", "xml:base", "attributename"]
 
-function cleanAttributes(element: Element) {
+/**
+ * Properties that would move or grow the SVG itself over the page (Docs
+ * shows it in a shadow root that does not clip it; chat inserts it into the
+ * page): dropped from the root's style attribute and from rules that select
+ * the root. Mermaid 13 sets none of them on the root.
+ */
+const MOVES_BOX = /^(?:position|transform|translate|scale|rotate|margin(?:-[\w-]+)?|overflow(?:-[\w-]+)?|inset(?:-[\w-]+)?|z-index)$/i
+
+/** A declaration list without the properties that move or grow the box (unchanged when it has none). */
+function withoutBoxMoves(declarations: string): string {
+  const moves = (declaration: string) => MOVES_BOX.test(declaration.slice(0, declaration.indexOf(":")).trim())
+  const parts = declarations.split(";")
+  if (!parts.some(part => part.includes(":") && moves(part))) return declarations
+  return parts.filter(part => part.includes(":") && !moves(part)).map(part => part.trim()).join(";")
+}
+
+function cleanAttributes(element: Element, root: boolean) {
   for (const { name, value } of [...element.attributes]) {
     const lower = name.toLowerCase()
-    if (lower.startsWith("on") || lower.includes("href") || FORBID_ATTR.includes(lower) || unsafeValue(value) || (lower === "style" && (LOADS.test(value) || /position/i.test(value)))) element.removeAttribute(name)
+    if (lower.startsWith("on") || lower.includes("href") || FORBID_ATTR.includes(lower) || unsafeValue(value)) { element.removeAttribute(name); continue }
+    if (lower !== "style") continue
+    if (LOADS.test(value)) element.removeAttribute(name)
+    else if (root) {
+      const kept = withoutBoxMoves(value)
+      if (kept) element.setAttribute(name, kept)
+      else element.removeAttribute(name)
+    } else if (/position/i.test(value)) element.removeAttribute(name)
   }
 }
 
@@ -60,25 +92,39 @@ const MEDIA = /^@media\s*\(\s*prefers-(?:color-scheme|reduced-motion)\s*:\s*[a-z
 const SIMPLE_NAME = /^[A-Za-z_][\w-]*$/
 
 /**
- * True when every selector in the list starts at this SVG (`#id`, or
- * Mermaid's `svg[data-p=scope]`) and goes down into it from there: no
- * sibling combinator (`+`, `~`) that would reach past the SVG into the page.
+ * How a selector list relates to this SVG: "inside" when every selector
+ * starts at the SVG (`#id`, or Mermaid's `svg[data-p=scope]`) and goes down
+ * into it, "root" when at least one of them selects the SVG itself, or null
+ * when any selector could reach the page. A `+` or `~` anywhere (outside an
+ * attribute selector) is refused: Mermaid 13 writes none, and inside a
+ * pseudo-class such as `:not(…)` it cannot be told apart from one that
+ * leaves the SVG.
  */
-function scopedSelectors(list: string, scopes: string[]): boolean {
-  return list.split(",").every(raw => {
+function selectorScope(list: string, scopes: string[]): "inside" | "root" | null {
+  let root = false
+  for (const raw of list.split(",")) {
     const selector = raw.trim()
     const scope = scopes.find(prefix => selector.startsWith(prefix) && /^(?:$|[\s>.:[#])/.test(selector.slice(prefix.length)))
-    if (!scope) return false
-    // The compound that selects the SVG itself, then what follows it: only a descendant or child combinator.
-    const rest = selector.slice(scope.length).replace(/^(?:[.#][\w-]+|\[[^\]]*\]|::?[\w-]+(?:\([^)]*\))?)*/, "")
-    return !/^\s*[+~]/.test(rest) && !/[{}]/.test(selector)
-  })
+    if (!scope) return null
+    const rest = selector.slice(scope.length).replace(/\[[^\]]*\]/g, "[]")
+    if (/[+~{}]/.test(rest)) return null
+    // The SVG itself, unless a descendant or child combinator (outside parentheses) leads into it.
+    let depth = 0, down = false
+    for (const char of rest) {
+      if (char === "(") depth++
+      else if (char === ")") depth--
+      else if (depth === 0 && (char === ">" || /\s/.test(char))) { down = true; break }
+    }
+    if (!down) root = true
+  }
+  return root ? "root" : "inside"
 }
 
 /**
  * The rules of a diagram's style sheet that stay inside the diagram, or ""
  * when none does or the sheet cannot be read. A rule stays when each of its
- * selectors starts at this SVG and it positions nothing; a `@media` block
+ * selectors starts at this SVG and it positions nothing (and, for the SVG
+ * itself, without what would move or grow its box); a `@media` block
  * (colour scheme or reduced motion, which Mermaid 13 writes) stays with the
  * rules inside it that do. Every other at-rule is dropped.
  */
@@ -123,7 +169,11 @@ function scopedSheet(css: string, root: Element): string {
       const body = css.slice(at, close)
       at = close + 1
       if (body.includes("{")) return null
-      if (scopedSelectors(head, scopes) && !/\bposition\s*:/i.test(body)) kept += `${head}{${body}}`
+      const target = selectorScope(head, scopes)
+      if (!target || /\bposition\s*:/i.test(body)) continue
+      // A rule for the SVG itself keeps its other declarations (Mermaid's sheet sets only custom properties there).
+      const declarations = target === "root" ? withoutBoxMoves(body) : body
+      if (declarations) kept += `${head}{${declarations}}`
     }
   }
   return rules(false) ?? ""
@@ -157,7 +207,7 @@ export function sanitizeDiagramSvg(svg: string): SVGSVGElement | null {
           for (const { name: attr, value } of [...node.attributes]) if (!attr.includes(":")) group.setAttribute(attr, value)
           group.append(...[...node.childNodes])
           node.replaceWith(group)
-          clean(group); cleanAttributes(group)
+          clean(group); cleanAttributes(group, false)
           continue
         }
         node.remove(); continue
@@ -171,7 +221,7 @@ export function sanitizeDiagramSvg(svg: string): SVGSVGElement | null {
       if (!kept) { element.remove(); return }
       element.textContent = kept
     }
-    cleanAttributes(element)
+    cleanAttributes(element, element === parsed)
   }
   clean(parsed)
   return document.importNode(parsed, true) as SVGSVGElement

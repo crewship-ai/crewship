@@ -195,10 +195,10 @@ A `chart` block holds exactly this shape; `title` is optional:
   (images, icons, masks, fonts) is loaded, from other sites or from the
   app. Text labels only: `click` callbacks and links do nothing, HTML in
   labels stays text, and a diagram's own `%%{init}%%` directive or front
-  matter cannot change these settings or restyle the page. The drawn SVG is cleaned before it is shown (no scripts,
-  links, embedded HTML, images, `use` references, overlays or styles that
-  load a URL) and is kept in its own isolated subtree, so its styles only
-  affect the diagram.
+  matter cannot change these settings or restyle the page. The drawn SVG is
+  cleaned before it is shown (no scripts, links, embedded HTML, images,
+  `use` references, overlays or styles that load a URL) and is kept in its
+  own isolated subtree, so its styles only affect the diagram.
 - As a second layer, a diagram that names something to load is refused with
   *Cannot show this diagram: it refers to an image, icon, URL or escaped
   text*: image and icon shapes (`A@{ img: … }`, `A@{ icon: … }`, quoted keys

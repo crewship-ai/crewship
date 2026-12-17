@@ -6,7 +6,7 @@ import { code } from "@streamdown/code";
 import { math } from "@streamdown/math";
 import type { DiagramPlugin } from "@streamdown/mermaid";
 import type { MermaidConfig } from "mermaid";
-import { sanitizeDiagramMarkup } from "@/lib/diagram-svg";
+import { DIAGRAM_SECURE_KEYS, sanitizeDiagramMarkup } from "@/lib/diagram-svg";
 
 // Mermaid is by far the heaviest streamdown plugin (it drags the mermaid
 // renderer and its diagram types into the chat bundle) and the overwhelming
@@ -22,13 +22,13 @@ const basePlugins = { cjk, code, math } as any;
  * Settings chat diagrams draw with, on top of the plugin's own (strict
  * security level, monospace font). Mermaid 13 gave the `default` theme the
  * plugin asks for a new palette; `classic` is the one chat diagrams have
- * always used, and a diagram's own directive or front matter cannot change
- * it. The size limits are Mermaid 12's: Mermaid 13 raised its edge limit
+ * always used. A diagram's own directive or front matter cannot change it,
+ * its colours, fonts or layout (the same keys Docs locks). The size limits are Mermaid 12's: Mermaid 13 raised its edge limit
  * tenfold, and over a limit it refuses the diagram instead of drawing it.
  */
 export const CHAT_MERMAID_CONFIG = {
   theme: "classic",
-  secure: ["theme"],
+  secure: [...DIAGRAM_SECURE_KEYS],
   maxTextSize: 50_000,
   maxEdges: 500,
 } satisfies MermaidConfig;

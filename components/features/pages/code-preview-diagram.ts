@@ -1,5 +1,5 @@
 import type { InitializeConfig, Mermaid } from "mermaid"
-import { sanitizeDiagramSvg } from "@/lib/diagram-svg"
+import { DIAGRAM_SECURE_KEYS, sanitizeDiagramSvg } from "@/lib/diagram-svg"
 import type { PreviewResult } from "./document-code-blocks"
 
 /**
@@ -66,12 +66,6 @@ export function refuseDiagram(source: string): string | null {
   return null
 }
 
-/**
- * Settings a diagram's own `%%{init}%%` directive or front matter may not
- * override. Mermaid 13 also never lets diagram text set its integrator-only
- * options (security level, limits and the like); they are listed here too.
- */
-const SECURE_KEYS = ["secure", "securityLevel", "startOnLoad", "limits", "theme", "themeVariables", "darkMode", "fontFamily", "layout", "flowchart"]
 
 export const MERMAID_OPTIONS = {
   startOnLoad: false,
@@ -79,7 +73,7 @@ export const MERMAID_OPTIONS = {
   securityLevel: "stricter",
   // Over a limit Mermaid refuses the diagram (a LIMIT error) before drawing it.
   limits: { maxSourceLength: DIAGRAM_LIMITS.chars, maxEdges: DIAGRAM_LIMITS.edges },
-  secure: SECURE_KEYS,
+  secure: [...DIAGRAM_SECURE_KEYS],
 } satisfies InitializeConfig
 
 let ready: Promise<Mermaid> | undefined

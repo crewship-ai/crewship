@@ -20,6 +20,17 @@ const draw = async (source: string) => (await chatMermaid()).render(`chat-diagra
 /** The same Mermaid and settings without the cleaning: what Streamdown would otherwise have inserted. */
 const drawRaw = (source: string) => createMermaidPlugin({ config: CHAT_MERMAID_CONFIG }).getMermaid().render(`raw-diagram-${++sequence}`, source) as Promise<Rendered>
 
+/** One of each diagram type chat draws, with the labels a reader sees. */
+const DIAGRAMS: [string, string, string[]][] = [
+  ["a flowchart", "flowchart TD\n  A[Start] --> B{Choose}\n  B -->|Yes| C[Done]\n  B -->|No| D((Retry))\n  subgraph S[Group]\n    C\n  end", ["Start", "Choose", "Yes", "No", "Done", "Retry", "Group"]],
+  ["a sequence diagram", "sequenceDiagram\n  participant Alice\n  participant Bob\n  Alice->>Bob: Hello\n  Note over Bob: Thinks\n  Bob-->>Alice: Hi", ["Alice", "Bob", "Hello", "Thinks", "Hi"]],
+  ["a class diagram", "classDiagram\n  class Animal {\n    +String name\n    +speak() void\n  }\n  Animal <|-- Dog", ["Animal", "name", "speak", "Dog"]],
+  ["a state diagram", "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving : push\n  Moving --> [*]", ["Still", "Moving", "push"]],
+  ["a gantt chart", "gantt\n  title Release\n  dateFormat YYYY-MM-DD\n  section Build\n  Code :a1, 2026-01-01, 3d\n  Test :after a1, 2d", ["Release", "Build", "Code", "Test"]],
+  ["a pie chart", 'pie title Pets\n  "Dogs" : 40\n  "Cats" : 35\n  "Fish" : 25', ["Pets", "Dogs", "Cats", "Fish"]],
+  ["an ER diagram", "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER {\n    string id\n  }", ["CUSTOMER", "ORDER", "places", "id"]],
+]
+
 /** Markup parsed as SVG (XML): happy-dom's HTML parser drops everything after an SVG `<style>`, browsers do not. */
 function parseSvg(markup: string) {
   const doc = new DOMParser().parseFromString(markup.replace(/<br\s*>/gi, "<br/>"), "image/svg+xml")
@@ -81,15 +92,7 @@ describe("message mermaid rendering", () => {
     expect(svg.toLowerCase()).toContain(CLASSIC_FILL)
   })
 
-  it.each([
-    ["a flowchart", "flowchart TD\n  A[Start] --> B{Choose}\n  B -->|Yes| C[Done]\n  B -->|No| D((Retry))\n  subgraph S[Group]\n    C\n  end", ["Start", "Choose", "Yes", "No", "Done", "Retry", "Group"]],
-    ["a sequence diagram", "sequenceDiagram\n  participant Alice\n  participant Bob\n  Alice->>Bob: Hello\n  Note over Bob: Thinks\n  Bob-->>Alice: Hi", ["Alice", "Bob", "Hello", "Thinks", "Hi"]],
-    ["a class diagram", "classDiagram\n  class Animal {\n    +String name\n    +speak() void\n  }\n  Animal <|-- Dog", ["Animal", "name", "speak", "Dog"]],
-    ["a state diagram", "stateDiagram-v2\n  [*] --> Still\n  Still --> Moving : push\n  Moving --> [*]", ["Still", "Moving", "push"]],
-    ["a gantt chart", "gantt\n  title Release\n  dateFormat YYYY-MM-DD\n  section Build\n  Code :a1, 2026-01-01, 3d\n  Test :after a1, 2d", ["Release", "Build", "Code", "Test"]],
-    ["a pie chart", 'pie title Pets\n  "Dogs" : 40\n  "Cats" : 35\n  "Fish" : 25', ["Pets", "Dogs", "Cats", "Fish"]],
-    ["an ER diagram", "erDiagram\n  CUSTOMER ||--o{ ORDER : places\n  ORDER {\n    string id\n  }", ["CUSTOMER", "ORDER", "places", "id"]],
-  ])("cleaning keeps everything visible in %s", async (_name, source, labels) => {
+  it.each(DIAGRAMS)("cleaning keeps everything visible in %s", async (_name, source, labels) => {
     const raw = await drawRaw(source)
     const { svg } = await draw(source)
     const before = parseSvg(raw.svg)
@@ -110,11 +113,7 @@ describe("message mermaid rendering", () => {
     expect(after.getAttribute("viewBox")).toBe(before.getAttribute("viewBox"))
   })
 
-  it.each([
-    ["a flowchart", "flowchart LR\n  A[Start] --> B{Choose}\n  B -->|Yes| C[Done]"],
-    ["a sequence diagram", "sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi"],
-    ["a pie chart", 'pie title Pets\n  "Dogs" : 40\n  "Cats" : 60'],
-  ])("keeps the light and dark style sheet of the auto theme in %s", async (_name, source) => {
+  it.each(DIAGRAMS)("keeps the light and dark style sheet of the auto theme in %s", async (_name, source) => {
     // The one style sheet Mermaid 13 writes: `svg[data-p=…]` rules for light and dark (and reduced motion).
     const plugin = createMermaidPlugin({ config: { ...CHAT_MERMAID_CONFIG, theme: "auto" } })
     const raw = await plugin.getMermaid().render(`auto-raw-${++sequence}`, source) as Rendered
@@ -129,6 +128,8 @@ describe("message mermaid rendering", () => {
     const unscoped = (text: string) => text.replaceAll(/data-p=[\w-]+/g, "data-p=*")
     expect(unscoped(after.querySelector("style")!.textContent!)).toBe(unscoped(sheet!.textContent!))
     expect(after.textContent!.replace(after.querySelector("style")!.textContent!, "")).toBe(before.textContent!.replace(sheet!.textContent!, ""))
+    // Nothing on the root moves or grows its box, so its style attribute is kept as Mermaid wrote it.
+    expect(unscoped(after.getAttribute("style")!)).toBe(unscoped(before.getAttribute("style")!))
   })
 
   it("returns inert SVG for hostile diagram text, and the text cannot change chat's settings", async () => {
@@ -228,6 +229,9 @@ describe("message mermaid rendering", () => {
       "@keyframes k{from{opacity:0}to{opacity:1}}",
       "svg[data-p=s1] .e{stroke:#123456}",
       "#scoped .tip{position:fixed;top:0}",
+      "#scoped:not(:not(*)) ~ *{display:none}",
+      "#scoped :is(g + g){opacity:.5}",
+      "#scoped{transform:scale(40);z-index:9;margin:-100px;overflow:visible;inset:0;translate:9px;--k:#fff}",
     ].join("")
     const fake: DiagramPlugin = {
       name: "mermaid", type: "diagram", language: "mermaid",
@@ -235,8 +239,31 @@ describe("message mermaid rendering", () => {
     }
     const { svg } = await withCleanDiagrams(fake).getMermaid().render("scoped", "flowchart LR\n  A --> B")
     expect(parseSvg(svg).querySelector("style")!.textContent).toBe(
-      "#scoped .n{fill:#ececff}@media (prefers-color-scheme:dark){#scoped .n{fill:#333}}svg[data-p=s1] .e{stroke:#123456}",
+      "#scoped .n{fill:#ececff}@media (prefers-color-scheme:dark){#scoped .n{fill:#333}}svg[data-p=s1] .e{stroke:#123456}#scoped{--k:#fff}",
     )
+  })
+
+  it("keeps the root from moving or growing over the page through its style attribute", async () => {
+    const fake: DiagramPlugin = {
+      name: "mermaid", type: "diagram", language: "mermaid",
+      getMermaid: () => ({ initialize: () => {}, render: async () => ({ svg: `<svg xmlns="http://www.w3.org/2000/svg" id="big" viewBox="0 0 10 10" style="max-width:10px;transform:scale(50);z-index:99;margin-top:-500px;overflow:visible;inset:0;scale:9;rotate:1deg;translate:1px;position:fixed;--_mb:var(--mermaid-mainBkg,#ececff)"><rect width="5" height="5"/></svg>` }) }),
+    }
+    const { svg } = await withCleanDiagrams(fake).getMermaid().render("big", "flowchart LR\n  A --> B")
+    expect(parseSvg(svg).getAttribute("style")).toBe("max-width:10px;--_mb:var(--mermaid-mainBkg,#ececff)")
+  })
+
+  it("does not let a diagram's directive change chat's colours or fonts", async () => {
+    const plain = await draw("flowchart LR\n  A --> B")
+    const { svg, warnings = [] } = await draw(`%%{init: {"themeVariables": {"mainBkg": "#ff0000", "primaryColor": "#ff0000", "fontFamily": "Comic Sans MS"}, "darkMode": true, "fontFamily": "Comic Sans MS", "flowchart": {"curve": "step"}}}%%\nflowchart LR\n  A --> B`)
+    expect(svg.toLowerCase()).not.toContain("#ff0000")
+    expect(svg).not.toContain("Comic Sans")
+    expect(svg.toLowerCase()).toContain(CLASSIC_FILL)
+    expect(parseSvg(svg).getAttribute("style")!.replaceAll(/chat-diagram-\d+/g, "")).toBe(parseSvg(plain.svg).getAttribute("style")!.replaceAll(/chat-diagram-\d+/g, ""))
+    expect(warnings).toEqual(expect.arrayContaining([
+      expect.objectContaining({ code: "CONFIG_SECURE_KEY", path: "themeVariables" }),
+      expect.objectContaining({ code: "CONFIG_SECURE_KEY", path: "darkMode" }),
+      expect.objectContaining({ code: "CONFIG_SECURE_KEY", path: "fontFamily" }),
+    ]))
   })
 
   it("refuses markup that is not one SVG, so nothing of it reaches the page", async () => {

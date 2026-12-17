@@ -40,6 +40,8 @@ describe("sanitizeDiagramSvg: style sheets select only inside the diagram", () =
     expect(sheetOf("#d .n,html{display:none}#d ~ div{display:none}#d.x + p{color:red}#d:not(.a)~p{color:red}#d .n{fill:#eee}")).toBe("#d .n{fill:#eee}")
     expect(sheetOf("#dd .n{fill:red}#d-x .n{fill:red}svg[data-p=s2] .n{fill:red}#d .n{fill:#eee}", `id="d" data-p="s1"`)).toBe("#d .n{fill:#eee}")
     expect(sheetOf("* {display:none}")).toBeNull()
+    // A sibling combinator anywhere, also inside nested pseudo-classes, could leave the SVG.
+    expect(sheetOf("#d:not(:not(*)) ~ *{display:none}#d:is(:not(.a)) + p{color:red}#d :nth-child(2n+1){fill:red}#d .n{fill:#eee}")).toBe("#d .n{fill:#eee}")
   })
 
   it("keeps only scoped rules inside @media, and drops other at-rules whole", () => {
@@ -53,6 +55,16 @@ describe("sanitizeDiagramSvg: style sheets select only inside the diagram", () =
     expect(sheetOf("#d .n{fill:#eee")).toBeNull()
     expect(sheetOf("@media (prefers-color-scheme:dark){@media (prefers-reduced-motion:reduce){#d .n{fill:#eee}}}")).toBeNull()
     expect(sheetOf("#d .n{fill:#eee}}body{display:none}")).toBeNull()
+  })
+
+  it("keeps the SVG itself from moving or growing over the page", () => {
+    // Rules for the root keep everything else, rules inside it are untouched.
+    expect(sheetOf("#d{transform:scale(9);z-index:9;margin:-9px;overflow:visible;inset:0;--a:#fff}#d:hover{rotate:9deg}#d .n{transform:translate(1px,1px)}"))
+      .toBe("#d{--a:#fff}#d .n{transform:translate(1px,1px)}")
+    const root = sanitizeDiagramSvg(svgOf("<g/>", `id="d" style="max-width:9px;transform:scale(9);overflow-x:visible;margin-left:-9px;z-index:2;--b:red"`))!
+    expect(root.getAttribute("style")).toBe("max-width:9px;--b:red")
+    expect(sanitizeDiagramSvg(svgOf("<g/>", `id="d" style="max-width:9px;"`))!.getAttribute("style")).toBe("max-width:9px;")
+    expect(sanitizeDiagramSvg(svgOf("<g/>", `id="d" style="position:fixed"`))!.hasAttribute("style")).toBe(false)
   })
 
   it("drops every rule when the SVG has no id or scope to anchor them", () => {
