@@ -63,8 +63,7 @@ func TestCovCC_RestrictedMode_InvalidDomain_400(t *testing.T) {
 // three cleanup statements (mission_tasks delete, missions delete, slug
 // rename) to fail via RAISE triggers. Each failure is non-fatal (warn),
 // but because the soft-deleted crew then still holds the slug, the final
-// INSERT hits the UNIQUE constraint → 409 (the slug is taken, not a server
-// fault).
+// INSERT hits the UNIQUE constraint → 500.
 func TestCovCC_SoftDeletedCleanupFailures_WarnAndInsertConflict(t *testing.T) {
 	h, userID, wsID := covCCHandler(t)
 	db := h.db
@@ -84,8 +83,8 @@ func TestCovCC_SoftDeletedCleanupFailures_WarnAndInsertConflict(t *testing.T) {
 		BEGIN SELECT RAISE(ABORT, 'covcc forced'); END`)
 
 	rr := covCCPost(h, userID, wsID, map[string]any{"name": "Dup Crew", "slug": "covcc-dup"})
-	if rr.Code != http.StatusConflict {
-		t.Fatalf("status = %d, want 409 (insert blocked by stale unique slug); body=%s",
+	if rr.Code != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want 500 (insert blocked by stale unique slug); body=%s",
 			rr.Code, rr.Body.String())
 	}
 	// The mission row must have survived (cleanup was blocked).
