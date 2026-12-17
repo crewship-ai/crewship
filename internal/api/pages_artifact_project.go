@@ -246,8 +246,16 @@ func (h *PageHandler) artifactProjectAuthority(r *http.Request, k artifacts.Vers
 			return "", errArtifactProjectAccess
 		}
 		role, err := h.liveContentHumanRole(ctx, k.WorkspaceID, user.ID)
+		guest := false
 		if err != nil {
-			return "", artifacts.ErrVersionNotFound
+			// A Guest reads only the shared version of an artifact shared
+			// with them by name, and never writes, shares or owns through it.
+			if write || share || rec.OwnerUserID == user.ID {
+				return "", artifacts.ErrVersionNotFound
+			}
+			if guest, err = guestSharedArtifactReader(ctx, tx, k.WorkspaceID, k.PageID, user.ID); err != nil || !guest {
+				return "", artifacts.ErrVersionNotFound
+			}
 		}
 		if (write && !share) || rec.OwnerUserID != user.ID {
 			var epoch string
@@ -259,7 +267,7 @@ func (h *PageHandler) artifactProjectAuthority(r *http.Request, k artifacts.Vers
 			}
 			admittedEpoch = epoch
 		}
-		if rec.OwnerUserID == user.ID {
+		if rec.OwnerUserID == user.ID || guest {
 			return user.ID, nil
 		}
 		viewer, err := h.loadViewer(ctx, k.WorkspaceID, user.ID)
@@ -654,6 +662,7 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 	canWrite := false
 	editor := false
 	adminRead := false
+	guest := false
 	var origin any
 	var name, slug string
 	view, err := h.artifactProjectStore(r.Context()).View(r.Context(), k, func(ctx context.Context, tx *sql.Tx) (string, artifacts.VersionSelection, error) {
@@ -699,6 +708,7 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 		// as the version selection, including the final authorization recheck.
 		origin = nil
 		canWrite = false
+		guest = false
 		rec, loadErr := h.loadPageForRead(context.WithValue(ctx, pageAuthReaderKey{}, tx), k.WorkspaceID, "@"+k.PageID)
 		if loadErr != nil {
 			return "", artifacts.VersionSelection{}, loadErr
@@ -715,6 +725,15 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 		}
 		if viewerErr != nil {
 			return "", artifacts.VersionSelection{}, viewerErr
+		}
+		// A Guest admitted by guestSharedArtifactReader is a reader of the
+		// shared pin only, whatever other grant rows name them.
+		if _, roleErr := h.liveContentHumanRole(context.WithValue(ctx, pageAuthReaderKey{}, tx), k.WorkspaceID, user.ID); roleErr != nil {
+			if !errors.Is(roleErr, sql.ErrNoRows) {
+				return "", artifacts.VersionSelection{}, roleErr
+			}
+			guest = true
+			return actor, artifacts.VersionSelection{Version: selected, SharedOnly: true}, nil
 		}
 		editor = !owner && h.artifactProjectHumanEditor(context.WithValue(ctx, pageAuthReaderKey{}, tx), k, rec, viewer)
 		// The administrator read is independent of any grant: an Edit or Read
@@ -772,9 +791,10 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 	commentsReq := r.WithContext(context.WithValue(r.Context(), artifactAuditProbeKey{}, true))
 	unattended := unattendedRunFrom(r.Context()) != nil
 	comments := []artifactProjectComment{}
-	if !unattended {
+	if !unattended && !guest {
 		// A run without a human gets no comment text: other people's free text
-		// is not offered to a run nobody is watching (#5339).
+		// is not offered to a run nobody is watching (#5339). Neither does a
+		// Guest: the discussion and its authors are internal to the workspace.
 		comments, err = h.artifactProjectComments(commentsReq, k, view.State.Manifest.Version, !owner && !adminRead)
 		if err != nil {
 			artifactProjectError(w, err)
@@ -790,7 +810,14 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 			kind = "slides"
 		}
 	}
-	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: name, Slug: slug, Origin: origin, Enabled: true, CanWrite: canWrite, CanShare: owner && canWrite, CanRestore: owner && canWrite, CanSendToAgent: owner && canWrite && origin != nil, CanComment: !unattended && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: artifactProjectVersionInfos(view.Versions), Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
+	versions := artifactProjectVersionInfos(view.Versions)
+	if guest {
+		// Who published a version is internal to the workspace.
+		for _, v := range versions {
+			delete(v, "actor")
+		}
+	}
+	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: name, Slug: slug, Origin: origin, Enabled: true, CanWrite: canWrite, CanShare: owner && canWrite, CanRestore: owner && canWrite, CanSendToAgent: owner && canWrite && origin != nil, CanComment: !unattended && !guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
 }
 
 func (h *PageHandler) artifactProjectAttached(ctx context.Context, page string) (bool, error) {

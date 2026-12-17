@@ -622,6 +622,13 @@ func (h *CrewHandler) update(w http.ResponseWriter, r *http.Request, decision *n
 	query, args := ub.Build("crews", where, whereArgs...)
 	result, err := tx.ExecContext(r.Context(), query, args...)
 	if err != nil {
+		// The slug pre-check runs before this transaction and skips
+		// soft-deleted crews, which still hold their slug in the UNIQUE
+		// constraint until a create frees it.
+		if isUniqueViolationOn(err, "crews.workspace_id", "crews.slug") {
+			replyError(w, http.StatusConflict, "Crew slug already taken in this workspace")
+			return
+		}
 		replyInternalError(w, h.logger, "update crew", err)
 		return
 	}
