@@ -65,7 +65,10 @@ let leaveRef:React.MutableRefObject<(()=>Promise<NativeLeaveOutcome>)|null>|unde
 // Fake timers, as in native-craft-startup: the host's deadlines and polls advance with the test, and hashes it started settle in between.
 const digest=webcrypto.subtle.digest.bind(webcrypto.subtle)
 let hashes:Promise<ArrayBuffer>[],network:ReturnType<typeof vi.fn>
-async function settle(ms=500){let remaining=ms;do{const step=Math.min(100,remaining);await act(async()=>{await vi.advanceTimersByTimeAsync(step);await Promise.all(hashes)});remaining-=step}while(remaining>0)}
+// A settled hash can start the next one (a capture is hashed, then saved and hashed again): wait until no new hash
+// starts, as a slow runner's WebCrypto thread pool otherwise leaves the later ones running after the step.
+async function hashesDone(){let seen;do{seen=hashes.length;await Promise.all(hashes);await vi.advanceTimersByTimeAsync(0)}while(hashes.length>seen)}
+async function settle(ms=500){let remaining=ms;do{const step=Math.min(100,remaining);await act(async()=>{await vi.advanceTimersByTimeAsync(step);await hashesDone()});remaining-=step}while(remaining>0)}
 // The status bar's More menu: Radix opens it on pointer down; the clock is fake.
 async function openMore(){fireEvent.pointerDown(screen.getByRole('button',{name:'More'}),{button:0,ctrlKey:false});await settle(100)}
 async function moreItem(name:string){await openMore();fireEvent.click(screen.getByRole('menuitem',{name}));await settle(100)}
