@@ -92,20 +92,29 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 		replyError(w, 400, "invalid X-Craft-Touched")
 		return
 	}
+	touchedBase, touchedBaseOK := craftWorkbookTouchedBase(r.Header.Values("X-Craft-Touched-Base"), base)
+	if !touchedBaseOK {
+		replyError(w, 400, "invalid X-Craft-Touched-Base")
+		return
+	}
 	// Read the exact base, even for a retry after the head advanced. The
 	// publication CAS still decides whether a new version can be written.
 	phase := time.Now()
-	manifest, _, err := s.ReadVersion(r.Context(), entry.scope, base)
-	if err != nil {
+	baseFile, ok := craftWorkbookVersionFile(ctx, s, entry, base)
+	if !ok {
 		craftWorkbookFidelityRefusal(w, []craftsession.FidelityPart{{Code: "package", Count: 1}})
 		return
 	}
-	file, err := s.DocumentFile(manifest)
-	if err != nil {
-		craftWorkbookFidelityRefusal(w, []craftsession.FidelityPart{{Code: "package", Count: 1}})
-		return
+	// A draft restored over a newer version (D3): its touched cells are the person's changes since the
+	// version the draft was made on, so the file is checked against that version, as strictly as any
+	// save. The publication itself is still the CAS over base, which the person chose to replace.
+	checkFile := baseFile
+	if touchedBase != base {
+		if checkFile, ok = craftWorkbookVersionFile(ctx, s, entry, touchedBase); !ok {
+			replyCode(w, 409, "touched_base_unavailable", "the version this draft was made on can no longer be read")
+			return
+		}
 	}
-	baseFile := file.Content
 	timing.readPrevious, phase = time.Since(phase), time.Now()
 	// Validate the format and archive before inspecting preserved parts.
 	if _, err := mooring.DetectWorkbook(body); err != nil {
@@ -120,17 +129,22 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 	}
 	timing.archiveCheck, phase = time.Since(phase), time.Now()
 	// An address on an unrecognized sheet is still logged as unknown for Undo.
-	touched = craftWorkbookTouchedSheets(touched, baseFile, body)
+	touched = craftWorkbookTouchedSheets(touched, checkFile, body)
 	timing.touchedSheets = time.Since(phase)
 	// A person's save: a worksheet the save keeps byte for byte is not parsed again, and the
 	// archive check of body just above is not repeated.
-	lost := craftWorkbookPartsLostWith(ctx, baseFile, body, craftWorkbookHumanEdits(touched),
+	lost := craftWorkbookPartsLostWith(ctx, checkFile, body, craftWorkbookHumanEdits(touched),
 		craftWorkbookPartsOptions{skipIdenticalSheetXML: true, candidateValidated: true, timing: &timing.parts})
 	timing.partsLost = time.Since(phase)
 	if lost != nil {
 		timing.outcome = "fidelity_loss"
 		craftWorkbookFidelityRefusal(w, lost)
 		return
+	}
+	// Over a newer version the save also replaces what that version changed, which its list does not
+	// name: for Undo, every cell is touched.
+	if touched != nil && touchedBase != base {
+		touched = craftWorkbookTouchedUnknown()
 	}
 	// An optional marker only: the save is the same CAS over the head with or without it.
 	if source == craftSheetSavedByEditor && r.Header.Get("X-Craft-Rebase") == "keep-local" {
@@ -493,6 +507,36 @@ func craftWorkbookTouched(values []string) (json.RawMessage, bool) {
 	}
 	raw, _ := json.Marshal(out)
 	return raw, true
+}
+
+// craftWorkbookTouchedBase reads X-Craft-Touched-Base: the version X-Craft-Touched counts the
+// person's changes from, when that is older than the save's base (a draft restored over a newer
+// version). It answers base without the header, and false for anything but one version 1..base.
+func craftWorkbookTouchedBase(values []string, base int64) (int64, bool) {
+	if len(values) == 0 {
+		return base, true
+	}
+	if len(values) != 1 || len(values[0]) == 0 || len(values[0]) > 19 || strings.TrimLeft(values[0], "0123456789") != "" || values[0][0] == '0' {
+		return 0, false
+	}
+	v, err := strconv.ParseInt(values[0], 10, 64)
+	if err != nil || v < 1 || v > base {
+		return 0, false
+	}
+	return v, true
+}
+
+// craftWorkbookVersionFile reads the workbook file of one version of the session's page.
+func craftWorkbookVersionFile(ctx context.Context, s *mooring.NativeStore, entry *craftNativeSession, version int64) ([]byte, bool) {
+	manifest, _, err := s.ReadVersion(ctx, entry.scope, version)
+	if err != nil {
+		return nil, false
+	}
+	file, err := s.DocumentFile(manifest)
+	if err != nil {
+		return nil, false
+	}
+	return file.Content, true
 }
 
 // craftWorkbookTouchedSheets keeps touched when every address names a sheet of the saved or the

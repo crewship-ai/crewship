@@ -242,3 +242,64 @@ describe('a lost network',()=>{
   expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/);expect(barText()).not.toContain('Offline')
  })
 })
+// D14 (2026-12-17, round 5): after an outage with nothing unsaved, a tab that was editing edits again,
+// when the document is still on that version and nobody else took it; otherwise it stays plainly view only.
+describe('back after a lost network with nothing unsaved',()=>{
+ // The editor renders exactly the server version and nothing was typed: its capture is that version.
+ beforeEach(()=>{
+  const base=m.port.getMockImplementation()!,server=Uint8Array.from(atob(bytes),c=>c.charCodeAt(0))
+  m.port.mockImplementation((o:NativeEditorPortOptions)=>{const p=base(o) as {bootstrap:Mock;snapshot:Mock};const clean={bytes:server,editorRevision:'initial',documentId:'doc',nativeState:'n1'};p.bootstrap.mockResolvedValue(clean);p.snapshot.mockResolvedValue(clean);return p})
+ })
+ async function offlineClean(){
+  await goOffline()
+  const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
+  for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline · reconnecting when the network is back'));i++)await settle(()=>false,25)
+  expect(barText()).toContain('Offline · reconnecting when the network is back')
+ }
+ it('takes the editing back by itself, without a save',async()=>{
+  await edit()
+  await offlineClean()
+  leaseNow=vacant
+  await comeBack()
+  leaseNow=mineLease
+  await settle(()=>server.count('action')>1&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),600)
+  expect(server.count('action')).toBe(2)
+  expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
+  expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
+  expect(saves()).toBe(0)
+ })
+ it('stays view only when the document moved on meanwhile',async()=>{
+  await edit()
+  await offlineClean()
+  leaseNow=vacant;docVersion='2'
+  await comeBack()
+  await settle(()=>false,200)
+  expect(server.count('action')).toBe(1)
+  expect(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})).toBeNull()
+  expect(barText()).not.toContain('Offline')
+ })
+ it('stays view only when someone else took the editing meanwhile',async()=>{
+  await edit()
+  await offlineClean()
+  leaseNow=jana
+  await comeBack()
+  await settle(()=>false,200)
+  expect(server.count('action')).toBe(1)
+  expect(barText()).toContain('Jana')
+ })
+})
+// D13 (2026-12-17, round 5): a slow save says "saving…" until it is answered, also when the person types on.
+describe('a save still on its way',()=>{
+ it('keeps saying saving… while it runs, through a further edit',async()=>{
+  vi.stubGlobal('XMLHttpRequest',undefined)
+  await edit()
+  server.stall.add('save')
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+  await settle(()=>barText().includes('Editing · saving…'),100)
+  expect(barText()).toContain('Editing · saving…')
+  act(()=>options.at(-1)!.onChanged('typed-more','doc'))
+  await advance(3_000)
+  expect(barText()).toContain('Editing · saving…')
+  expect(barText()).not.toContain('not saved yet')
+ })
+})

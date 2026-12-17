@@ -5,7 +5,7 @@ import { engineBuildToken } from "./native-editor-port"
 import { apiFetch,tryRefresh,type RefreshResult } from "../api-fetch"
 import {getAuthMode} from "../server-base"
 import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileFormat} from "./native-draft"
-import {NativeSaveError,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
+import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
 import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
@@ -141,6 +141,18 @@ export async function releaseInitializedLease(args:{workspaceId:string;pageId:st
  const send=args.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
  await send(`/api/v1/pages/${encodeURIComponent("@"+args.pageId)}/craft/lease/release?${new URLSearchParams({workspace_id:args.workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json","X-Craft-Session":v.session_token},body:JSON.stringify({generation:v.generation})}).catch(()=>undefined)
 }
+/** The parts a fidelity refusal names (codes, counts and checks only), or undefined. */
+function refusedParts(raw:unknown):NativeRefusedPart[]|undefined{
+ if(!Array.isArray(raw)||raw.length<1||raw.length>32)return undefined
+ const word=(v:unknown)=>typeof v==="string"&&/^[a-z][a-z0-9_]{0,63}$/.test(v)
+ const parts:NativeRefusedPart[]=[]
+ for(const p of raw){
+  if(!p||typeof p!=="object"||!word((p as {code?:unknown}).code)||!Number.isSafeInteger((p as {count?:unknown}).count)||((p as {count:number}).count)<1)return undefined
+  const v=p as Record<string,unknown>
+  parts.push({code:v.code as string,count:v.count as number,...(["part","element","check"] as const).reduce((o,k)=>word(v[k])?{...o,[k]:v[k]}:o,{})})
+ }
+ return parts
+}
 /** The server's refusal code (`{code}`), or "". */
 const refusalCode=async(response:Response)=>{try{const v:unknown=await response.clone().json();return v&&typeof v==="object"&&typeof (v as {code?:unknown}).code==="string"?(v as {code:string}).code:""}catch{return ""}}
 const identifier=(value:unknown):value is string=>typeof value==="string"&&value.length>0&&value.length<=256&&!value.includes("\0")
@@ -191,17 +203,19 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   const headers:Record<string,string>={"Content-Type":"application/json","X-Craft-Session":token!}
   if(operation==="save"&&request.touched!==undefined)headers["X-Craft-Touched"]=touchedHeader(request.touched)
   if(operation==="save"&&request.rebase==="keep-local")headers["X-Craft-Rebase"]="keep-local"
+  // A draft restored over a newer version names its cells from the version it was made on (D11).
+  if(operation==="save"&&Array.isArray(request.touched)&&request.touchedBase!==undefined&&request.touchedBase!==request.baseVersion)headers["X-Craft-Touched-Base"]=request.touchedBase
   let body:BodyInit
   const trace=operation==="save"?requestTrace(request):undefined,encodeStarted=performance.now()
   // Reconcile asks about an attempt by its hash; the server never reads its bytes.
-  if(operation==="reconcile")body=JSON.stringify({...request,bytes:undefined,format:undefined,rebase:undefined,touched:undefined})
-  else if(request.bytes.byteLength*4/3<=GZIP_THRESHOLD)body=JSON.stringify({...request,bytes:nativeBase64(request.bytes),format:undefined,rebase:undefined,touched:undefined})
+  if(operation==="reconcile")body=JSON.stringify({...request,bytes:undefined,format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined})
+  else if(request.bytes.byteLength*4/3<=GZIP_THRESHOLD)body=JSON.stringify({...request,bytes:nativeBase64(request.bytes),format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined})
   else{
    // A large document: the JSON is assembled as Blob parts (no 40 MB string), compressed
    // by the browser's own stream (about 15:1 for a spreadsheet) and declared with its
    // inflated length, which the server enforces. A browser without CompressionStream
    // sends the same Blob uncompressed.
-   const marker="\u0000BYTES\u0000",json=JSON.stringify({...request,bytes:marker,format:undefined,rebase:undefined,touched:undefined}),at=json.indexOf(JSON.stringify(marker))
+   const marker="\u0000BYTES\u0000",json=JSON.stringify({...request,bytes:marker,format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined}),at=json.indexOf(JSON.stringify(marker))
    if(at<0)throw new Error("invalid_native_snapshot_binding")
    const plain=new Blob([json.slice(0,at),'"',...base64Parts(request.bytes),'"',json.slice(at+JSON.stringify(marker).length)],{type:"application/json"})
    const packed=await gzipBlob(plain)
@@ -226,7 +240,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const problem:unknown=await response.clone().json().catch(()=>null);ready()
    if(problem&&typeof problem==="object"){
     if("reason" in problem&&problem.reason==="too_many_ranges")throw new NativeSaveError("too_many_ranges")
-    if("code" in problem&&problem.code==="fidelity_loss")throw new NativeSaveError("fidelity_loss")
+    if("code" in problem&&problem.code==="fidelity_loss")throw new NativeSaveError("fidelity_loss",refusedParts((problem as {parts?:unknown}).parts))
    }
   }
   if(response.status===503&&operation==="save"&&applicationId==="gridcraft"&&options.chatId){

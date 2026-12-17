@@ -2183,12 +2183,19 @@ describe('Undo of an agent change from the chat card',()=>{
 
 // A save that would drop macros, signatures or customXml is refused and nothing is stored on the server.
 describe('a save refused for dropping parts of the workbook',()=>{
- it('says so in words, keeps the work in the editor and the local draft, and is not called a conflict',async()=>{
+ // D11: the banner names the reason the server gave, never macros for a workbook without any.
+ it.each([
+  ['no parts named',undefined,"Not saved: this save would change parts of this workbook the editor can't keep. Your work is kept in this browser."],
+  ['cells outside the edits',[{code:'worksheet',count:1,part:'worksheet',element:'worksheet',check:'outside_edit_scope'}],'Not saved: the server could not confirm that this save changes only the cells you edited. Your work is kept in this browser.'],
+  ['macros',[{code:'vba_project',count:1}],'Not saved: this save would drop or break the macros or signatures of this workbook. Your work is kept in this browser.'],
+  ['another part',[{code:'styles',count:1}],"Not saved: this save would change parts of this workbook the editor can't keep (1 × styles). Your work is kept in this browser."],
+ ])('says so in words (%s), keeps the work in the editor and the local draft, and is not called a conflict',async(_name,parts,text)=>{
   mount();await ready();await acquire()
-  client.save.mockRejectedValueOnce(new NativeSaveError('fidelity_loss'))
+  client.save.mockRejectedValueOnce(new NativeSaveError('fidelity_loss',parts))
   act(()=>portOptions.at(-1)!.onChanged('edit-with-macros','doc'))
   act(()=>portOptions.at(-1)!.onSaveRequest({documentId:'doc',editorRevision:'edit-with-macros'}))
-  expect(await screen.findByText('This save would drop macros or signatures, so it was not saved. Your work is kept.')).toBeInTheDocument()
+  expect(await screen.findByText(text)).toBeInTheDocument()
+  expect(screen.queryByText(/macros or signatures/)===null,'macros only when the server named them').toBe(!parts?.some(p=>p.code==='vba_project'))
   expect(journal.persist,'the work is in the local draft').toHaveBeenCalled()
   expect(journal.confirm,'and not retired as saved').not.toHaveBeenCalled()
   expect(screen.queryByText(/fidelity_loss/)).toBeNull()

@@ -16,6 +16,12 @@ export interface NativeDraft {
   /** The file of a save the editor refused for fidelity_loss, lacking these parts. Offered only for
    * download, never compared, copied into an editor or saved). */
   lossy?: Array<{ code: string; count: number }>
+  /** A workbook Sheet: the cells the person changed since `touchedBase` (or `baseVersion`), as the
+   * editor named them, or unknown. Kept with the draft, so a draft opened again in a new editor (which
+   * starts with nothing changed) is still saved as exactly these changes (D11). Addresses only. */
+  touched?: string[] | "unknown"
+  /** The version `touched` counts from, when older than `baseVersion` (a draft restored over a newer version). */
+  touchedBase?: string
 }
 export type NativeFileFormat = "xlsx" | "xlsm"
 export interface NativeRecovery { draft: NativeDraft; actions: readonly ["compare", "copy"] | readonly ["download"]; /** Journal row this recovery was read from; only `discardRecovered` uses it. */ source?: { id: string; snapshot: string }; overlap?: SheetRange[]; /** When this browser kept it (ms since the epoch); absent for rows kept before it was recorded. */ savedAt?: number }
@@ -64,6 +70,22 @@ export function validNativeDraft(d: NativeDraft): boolean {
     && d.bytes instanceof Uint8Array
     && (d.format === undefined ? d.bytes.byteLength <= MAX_NATIVE_BYTES : validDraftFile(d))
     && (d.lossy === undefined || validLossy(d))
+    && (d.touched === undefined || d.format !== undefined && validTouched(d.touched))
+    && (d.touchedBase === undefined || d.touched !== undefined && validNativeVersion(d.touchedBase) && d.touchedBase !== "0" && BigInt(d.touchedBase) < BigInt(d.baseVersion))
+}
+/** The server's bounds of X-Craft-Touched: at most 2000 addresses and 64 KiB. */
+const MAX_TOUCHED = 2000, MAX_TOUCHED_BYTES = 64 * 1024
+function validTouched(touched: unknown): touched is string[] | "unknown" {
+  if (touched === "unknown") return true
+  return Array.isArray(touched) && touched.length <= MAX_TOUCHED && touched.every(a => typeof a === "string" && a.length > 0 && a.length <= 512 && !a.includes("\0"))
+    && JSON.stringify(touched).length <= MAX_TOUCHED_BYTES
+}
+/** Both sets of changed cells: unknown when either is, or when together they pass the server's bounds. */
+export function unionTouched(a: string[] | "unknown" | undefined, b: string[] | "unknown" | undefined): string[] | "unknown" | undefined {
+  if (a === undefined || b === undefined) return a ?? b
+  if (a === "unknown" || b === "unknown") return "unknown"
+  const all = [...new Set([...a, ...b])]
+  return validTouched(all) ? all : "unknown"
 }
 // A file draft as its application's adapter describes it. The empty probe of a session passes.
 function validDraftFile(d: NativeDraft): boolean {
@@ -80,17 +102,26 @@ function encode(draft: NativeDraft, overlap?: SheetRange[]): string {
   if (!validNativeDraft(draft)) throw fail()
   let binary = ""
   for (let i = 0; i < draft.bytes.length; i += 32768) binary += String.fromCharCode(...draft.bytes.subarray(i, i + 32768))
-  return JSON.stringify({ kind: "native-whole-document-v1", applicationId: draft.applicationId, enginePin: draft.enginePin, baseVersion: draft.baseVersion, generation: draft.generation, sessionId: draft.sessionId, editorRevision: draft.editorRevision, ...(draft.format ? { format: draft.format } : {}), ...(draft.lossy ? { lossy: draft.lossy.map(p => ({ code: p.code, count: p.count })) } : {}), ...(overlap ? { overlap } : {}), nativeBase64: btoa(binary) })
+  return JSON.stringify({ kind: "native-whole-document-v1", applicationId: draft.applicationId, enginePin: draft.enginePin, baseVersion: draft.baseVersion, generation: draft.generation, sessionId: draft.sessionId, editorRevision: draft.editorRevision, ...(draft.format ? { format: draft.format } : {}), ...(draft.lossy ? { lossy: draft.lossy.map(p => ({ code: p.code, count: p.count })) } : {}), ...(draft.touched !== undefined ? { touched: draft.touched === "unknown" ? "unknown" : [...draft.touched] } : {}), ...(draft.touchedBase !== undefined ? { touchedBase: draft.touchedBase } : {}), ...(overlap ? { overlap } : {}), nativeBase64: btoa(binary) })
 }
+// A row is retired by its content: which cells a save named (Keep mine names them all) is no part of it.
+const content = (draft: NativeDraft): NativeDraft => { const { touched: _touched, touchedBase: _base, ...rest } = draft; return rest }
 // The time a row was kept, added to its stored form only: `confirm` compares the row without it.
 const stamped = (encoded: string) => `${encoded.slice(0, -1)},"savedAt":${Date.now()}}`
+// A stored list that is no longer valid never costs the draft itself: its changes are then unknown.
+function touchedOf(value: { touched?: unknown; touchedBase?: unknown; baseVersion?: unknown; format?: unknown }): Pick<NativeDraft, "touched" | "touchedBase"> {
+  if (value.touched === undefined || value.format === undefined) return {}
+  if (!validTouched(value.touched)) return { touched: "unknown" }
+  const base = value.touchedBase
+  return { touched: value.touched, ...(base === undefined ? {} : validNativeVersion(base) && base !== "0" && validNativeVersion(value.baseVersion) && BigInt(base) < BigInt(value.baseVersion) ? { touchedBase: base } : { touched: "unknown" }) }
+}
 function decode(snapshot: string): Pick<NativeRecovery, "draft" | "overlap" | "savedAt"> | null {
   try {
     if (snapshot.length > MAX_ENCODED_BYTES) return null
     const value = JSON.parse(snapshot)
     if (value?.kind !== "native-whole-document-v1" || typeof value.nativeBase64 !== "string") return null
     const binary = atob(value.nativeBase64)
-    const draft: NativeDraft = { applicationId: value.applicationId, enginePin: value.enginePin, sessionId: value.sessionId, baseVersion: value.baseVersion, generation: value.generation, editorRevision: value.editorRevision, ...(value.format !== undefined ? { format: value.format } : {}), ...(value.lossy !== undefined ? { lossy: value.lossy } : {}), bytes: Uint8Array.from(binary, c => c.charCodeAt(0)) }
+    const draft: NativeDraft = { applicationId: value.applicationId, enginePin: value.enginePin, sessionId: value.sessionId, baseVersion: value.baseVersion, generation: value.generation, editorRevision: value.editorRevision, ...(value.format !== undefined ? { format: value.format } : {}), ...(value.lossy !== undefined ? { lossy: value.lossy } : {}), ...touchedOf(value), bytes: Uint8Array.from(binary, c => c.charCodeAt(0)) }
     const overlap = value.overlap === undefined ? undefined : sheetRanges(value.overlap, SHEET_MERGE_RANGE_LIMIT)
     if (!validNativeDraft(draft) || (value.overlap !== undefined && (!overlap?.length || draft.applicationId !== "gridcraft" || !draft.format))) return null
     const savedAt = Number.isSafeInteger(value.savedAt) && value.savedAt > 0 ? value.savedAt as number : undefined
@@ -145,7 +176,7 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
   return {
     persist(draft, final) {
       if (!active || draft.applicationId !== scope.applicationId) return Promise.reject(fail())
-      const plain = encode(draft), snapshot = stamped(plain)
+      const snapshot = stamped(encode(draft)), plain = encode(content(draft))
       return enqueue(async () => {
         await journal.put({ id, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot }, { final })
         current = snapshot; currentDraft = plain
@@ -153,7 +184,7 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
     },
     confirm: (draft) => {
       if (!active) return Promise.reject(fail())
-      const snapshot = encode(draft)
+      const snapshot = encode(content(draft))
       return enqueue(async () => { if (current !== undefined && currentDraft === snapshot) { await journal.remove(id); current = undefined; currentDraft = undefined } })
     },
     archiveConflict(draft, ranges) {

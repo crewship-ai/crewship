@@ -1,7 +1,7 @@
 import { readMergedSheetSave, sheetRecord, type MergedSheetSave } from "./sheet-realtime"
 import { compactNativeJson } from "./native-compact"
 import { SaveTraceRun, saveTraceEnabled, traceRequest } from "./save-trace"
-import { MAX_NATIVE_BYTES, MAX_WORKBOOK_BYTES, type NativeDraft, type NativeRecovery, type NativeDraftJournal, type NativeFileFormat, validNativeDraft, validNativeVersion, validWorkbookFormat } from "./native-draft"
+import { MAX_NATIVE_BYTES, MAX_WORKBOOK_BYTES, type NativeDraft, type NativeRecovery, type NativeDraftJournal, type NativeFileFormat, unionTouched, validNativeDraft, validNativeVersion, validWorkbookFormat } from "./native-draft"
 
 /** `attemptId` is a fresh nonce per transmitted save; reconcile sends the same
  * one so the server can retire an attempt that did not commit (#4899). */
@@ -28,14 +28,22 @@ const LARGE_DOCUMENT_IDLE_MS = 3000
 const recoverableSaveRefusal = (reason: string | undefined) => reason === "storage_headroom" || reason === "quota" || reason === "too_large" || reason === "unsupported" || reason === "fidelity_loss" || reason === "busy"
 /** Quiet before an autosave: a native document at most 5 s; a workbook Sheet, whose every save is a whole file, up to 30 s. */
 const MAX_IDLE_MS = 5000, MAX_WORKBOOK_IDLE_MS = 30_000
+/** A part of the workbook a refused save (fidelity_loss) would lose or change, as the server names it. */
+export interface NativeRefusedPart { code: string; count: number; part?: string; element?: string; check?: string }
 export class NativeSaveError extends Error {
-  constructor(readonly reason: NativeSaveFailure) { super(reason) }
+  /** `parts`: with fidelity_loss, what the server said the save would lose or change. */
+  constructor(readonly reason: NativeSaveFailure, readonly parts?: NativeRefusedPart[]) { super(reason) }
 }
+/** After an edit that cannot be saved soon (offline, a save still on its way, a refused save), the
+ * draft is written to this browser this long after the last change, not only when a save is tried. */
+export const LOCAL_CAPTURE_MS = 1000
 export interface NativeSaveState {
   /** `revoked` is terminal: read access was removed and a journal purge was requested (best effort, not awaited). */
   phase: "idle" | "dirty" | "saving" | "saved" | "draft" | "uncertain" | "read-only" | "stopped" | "revoked"
   dirty: boolean
   reason?: string
+  /** With reason fidelity_loss: what the server said the save would lose or change. */
+  parts?: NativeRefusedPart[]
 }
 export interface SingleEditorSaveOptions {
   workspaceId: string
@@ -78,6 +86,14 @@ export interface SingleEditorSaveOptions {
   onRetiredTicket?(requestId: string): void
   onDiscardCapture?(captureId: string): void
   idleMs?: number
+  /** {@link LOCAL_CAPTURE_MS} unless set. */
+  localCaptureMs?: number
+  /** A workbook Sheet opened on a kept draft: the cells that draft changed since `base` (D11). The
+   * editor starts with nothing changed, so every save until the first receipt names these as well. */
+  carried?: { touched: string[] | "unknown"; base: string }
+  /** Whether every edit so far is in this browser's draft journal (or saved): only then is the work kept
+   * here when the page closes. Called when that changes. */
+  onKept?(kept: boolean): void
   /** A workbook Sheet (the file is the document): its format as opened. */
   format?: NativeFileFormat
   /** Local steps (draft journal, write retirement) and each status poll of an unconfirmed save. */
@@ -132,6 +148,12 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   if (!Number.isFinite(idleMs) || idleMs < 1 || idleMs > (workbook ? MAX_WORKBOOK_IDLE_MS : MAX_IDLE_MS) || !Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new Error("invalid_save_deadline")
   if (options.publicationTimeoutMs !== undefined && (!Number.isFinite(options.publicationTimeoutMs) || options.publicationTimeoutMs < 1 || options.publicationTimeoutMs > MAX_PUBLICATION_TIMEOUT_MS)) throw new Error("invalid_save_deadline")
   let active = true, writable = true, dirty = false, edits = 0, baseVersion = options.baseVersion
+  // What a restored draft changed before this editor opened it; gone with the first receipt.
+  let carried = workbook && options.carried && validNativeVersion(options.carried.base) && BigInt(options.carried.base) <= BigInt(options.baseVersion) ? { ...options.carried } : undefined
+  // The browser says it is offline: no save can go out, so the draft is kept at once.
+  let offline = false, localTimer: ReturnType<typeof setTimeout> | undefined, keptReported: boolean | undefined
+  // What the last fidelity refusal named.
+  let refusedParts: NativeRefusedPart[] | undefined
   // While access is being confirmed, input cannot be seen by whoever types it, so it
   // is not work to keep yet. A hold asks for one capture of what came before, sends
   // nothing, and a snapshot reaches the row only if it is proven older than held input.
@@ -178,15 +200,35 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   let largeDocument = false
   const emit = (phase: NativeSaveState["phase"], reason?: string) => {
     if (!active && phase !== "stopped" && phase !== "revoked") return
-    lastState = { phase, dirty, ...(reason ? { reason } : {}) }
+    lastState = { phase, dirty, ...(reason ? { reason } : {}), ...(reason === "fidelity_loss" && refusedParts ? { parts: refusedParts.map(p => ({ ...p })) } : {}) }
     try { options.onState({ ...lastState }) } catch { /* UI observers cannot alter persistence or privacy fences. */ }
     notifyStateWaiters()
+    reportKept()
+  }
+  // Called only when it changes: every edit is saved, or in a durable row of the journal.
+  function reportKept() {
+    const kept = !dirty || keptEdits >= edits
+    if (kept === keptReported || !active) return
+    keptReported = kept
+    try { options.onKept?.(kept) } catch { /* A display observer cannot change persistence. */ }
+  }
+  // D12: an edit no save will carry soon is written to the journal shortly after it, so a closed or
+  // reloaded page still offers it. Only a capture: nothing is sent from here.
+  function keepSoon(delay = options.localCaptureMs ?? LOCAL_CAPTURE_MS) {
+    clearTimeout(localTimer); localTimer = undefined
+    // A realtime Sheet keeps its own one capture per publication (busy retries included).
+    if (options.adoptMerged || !active || !writable || held || !dirty || keptEdits >= edits) return
+    if (!offline && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
+    localTimer = setTimeout(() => {
+      localTimer = undefined
+      if (active && writable && !held && dirty && keptEdits < edits) void save(undefined, undefined, false, true).catch(() => {})
+    }, delay)
   }
   // Set once read access is gone; every later refusal names it (#4721).
   let readRevoked = false
   const stop = (phase: "stopped" | "revoked" = "stopped") => {
     if (!active) return
-    active = false; clearTimeout(timer); clearTimeout(reconcileTimer); lifetime.abort(); pending?.abort.abort()
+    active = false; clearTimeout(timer); clearTimeout(reconcileTimer); clearTimeout(localTimer); lifetime.abort(); pending?.abort.abort()
     latest = undefined; unconfirmed = undefined; confirmed = undefined; owedReceipt = undefined
     if (phase === "revoked") emit("revoked", "read_revoked"); else emit("stopped")
   }
@@ -258,6 +300,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         const adopted = await options.adoptMerged(merged, attempt.captureId)
         if (!active || !writable) return
         baseVersion = merged.receipt.version
+        carried = undefined
         keepLocalFor = undefined
         unconfirmed = undefined
         confirmed = { nativeState: adopted.nativeState, contentHash: merged.contentHash, version: baseVersion }
@@ -295,6 +338,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (!validReceipt(receipt, attempt, unchangedAllowed)) { unconfirmed = attempt; emit("uncertain", "invalid_receipt"); return }
     if (!active || !writable) return
     baseVersion = receipt.version
+    // The editor's own checkpoint is this capture now: what it names next counts from there.
+    carried = undefined
     keepLocalFor = undefined
     unconfirmed = undefined
     try { await confirmRow(attempt.draft) } catch {
@@ -471,6 +516,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         unconfirmed = attempt; emit("uncertain", "unconfirmed")
       } else if (error instanceof NativeSaveError) {
         blocked = error.reason
+        refusedParts = error.reason === "fidelity_loss" ? error.parts : undefined
         if (error.reason === "write_revoked") { revokeWrite(); return }
         emit("draft", error.reason === "too_large" ? "document_too_large" : error.reason)
       } else if (!reconcile && error instanceof Error && error.message === "save_unconfirmed" && options.transport.reconcile) {
@@ -567,12 +613,17 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           emit(writable ? "draft" : "read-only", "document_too_large")
           return
         }
-        const draft: NativeDraft = { applicationId: options.applicationId, enginePin: options.enginePin, sessionId: options.sessionId, generation: options.generation, baseVersion, editorRevision: snapshot.editorRevision, bytes: exported, ...(workbook ? { format: snapshot.format ?? options.format } : {}) }
+        // The cells the person changed: the editor's own list since its checkpoint and, for a restored
+        // draft, what that draft changed before (counted from its own version when that is older).
+        const touched = carried ? unionTouched(carried.touched, snapshot.touched ?? "unknown") : snapshot.touched
+        const touchedBase = carried && touched !== undefined && BigInt(carried.base) < BigInt(baseVersion) ? carried.base : undefined
+        const draft: NativeDraft = { applicationId: options.applicationId, enginePin: options.enginePin, sessionId: options.sessionId, generation: options.generation, baseVersion, editorRevision: snapshot.editorRevision, bytes: exported, ...(workbook ? { format: snapshot.format ?? options.format, ...(touched !== undefined ? { touched } : {}), ...(touchedBase ? { touchedBase } : {}) } : {}) }
         if (!validNativeDraft(draft)) throw new Error("invalid_native_snapshot")
         stage = "storage"
         if (trace) trace.trace.bytes = exported.byteLength
         await timed("localWriteMs", () => persistDraft(draft, sequence))
         keptEdits = Math.max(keptEdits, proven)
+        reportKept()
         if (!active) return
         stage = "engine"
         if (!workbook) await options.engine.validate!({ ...draft, bytes: draft.bytes.slice() }, lifetime.signal)
@@ -584,7 +635,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         // Word's engine identity, and a workbook file's editor revision (its file is not the stored one byte for byte).
         const nativeState = (options.applicationId === "wordcraft" || workbook) && typeof snapshot.nativeState === "string" && snapshot.nativeState.length > 0 && snapshot.nativeState.length <= 256 && !snapshot.nativeState.includes("\0") ? snapshot.nativeState : undefined
         if (rebasesAsked !== rebases) { lastFailedPreparation = sequence; scheduleIfNeeded(); return }
-        latest = { nativeState, requestId, captureId: snapshot.captureId, draft: { ...draft, workspaceId: options.workspaceId, pageId: options.pageId, contentHash, ...(snapshot.touched !== undefined ? { touched: snapshot.touched } : {}) }, epoch, sequence, rebases: rebasesAsked, ...(trace ? { trace } : {}) }
+        latest = { nativeState, requestId, captureId: snapshot.captureId, draft: { ...draft, workspaceId: options.workspaceId, pageId: options.pageId, contentHash, ...(!workbook && snapshot.touched !== undefined ? { touched: snapshot.touched } : {}) }, epoch, sequence, rebases: rebasesAsked, ...(trace ? { trace } : {}) }
         return latest
       } catch {
         lastFailedPreparation = sequence
@@ -633,7 +684,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           continue
         }
         if (unavailable()) {
-          emit(!writable ? "read-only" : unconfirmed ? "uncertain" : "draft", blocked)
+          // D13: a save still on its way stays "saving"; its own result says what comes next.
+          if (unavailable() !== "pending") emit(!writable ? "read-only" : unconfirmed ? "uncertain" : "draft", blocked)
           if (manual) throw refused(unavailable()!)
           return
         }
@@ -862,15 +914,22 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       lastRevision = revision
       edits++; dirty = true
       if (writable && (blocked === "too_many_ranges" || blocked === "head_range_conflict")) emit("draft", blocked)
-      else emit(writable ? "dirty" : "read-only")
+      // D13: while a save's bytes are still on their way it says "saving"; the edit is saved after it.
+      else emit(!writable ? "read-only" : pending && !pending.waitingForWorker ? "saving" : "dirty")
       schedule()
+      keepSoon()
+    },
+    /** The browser is offline (or back): offline, unsaved edits are written to the journal at once. */
+    setOffline(down: boolean) {
+      offline = down
+      if (down) keepSoon(0)
     },
     // A hidden tab takes no keys, so this copy is clean. It is no barrier: a tab can
     // freeze before it finishes, and retirement still asks what reached the journal.
     captureLocal() { return active && writable && dirty && !held ? save(undefined, undefined, false, true).catch(() => {}) : Promise.resolve() },
     hold() {
       if (!writable || held) return
-      clearTimeout(timer)
+      clearTimeout(timer); clearTimeout(localTimer)
       if (!dirty) keptEdits = edits
       // In this turn, ahead of any key: save() refuses once the hold is on.
       preReturn = keptEdits < edits ? save(undefined, ++nextAutosave, false, true).catch(() => {}) : Promise.resolve()
@@ -941,6 +1000,8 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (!active || !writable || blocked && blocked !== "moved" || unconfirmed || pending || held || !validNativeVersion(version) || !/^sha256:[a-f0-9]{64}$/.test(contentHash)) return false
       if (BigInt(version) <= BigInt(baseVersion)) return false
       blocked = undefined
+      // The other author's change is now in the editor too: what the person changed counts from that version.
+      if (carried) carried = { ...carried, base: version }
       keepLocalFor = rebaseOptions.keepLocal ? version : undefined
       rebases++
       baseVersion = version
