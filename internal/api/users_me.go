@@ -194,7 +194,7 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 	// deliberate — an attacker who cannot afford failures on /api/auth
 	// must not get a fresh, free budget of them here.
 	checkedAt := time.Now()
-	verifiedID, _, verr := checkAndLockoutOnFailFrom(r.Context(), h.db, email, req.CurrentPassword, checkedAt, loginSourceFor(r, h.validator, checkedAt))
+	verifiedID, _, verr := checkAndLockoutOnFailFrom(r.Context(), h.db, email, req.CurrentPassword, checkedAt, signinOriginFor(r, h.validator, checkedAt))
 	switch {
 	case verr == nil && verifiedID == user.ID:
 		// Current password confirmed.

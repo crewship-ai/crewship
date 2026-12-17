@@ -42,10 +42,10 @@ func setLoginDeviceCookie(w http.ResponseWriter, r *http.Request, v *auth.JWTVal
 	return nil
 }
 
-// loginSourceFor describes r for the lockout: its client address and, when
+// signinOriginFor describes r for the lockout: its client address and, when
 // v is set, a lookup of the device cookie it carries for an account.
-func loginSourceFor(r *http.Request, v *auth.JWTValidator, now time.Time) loginSource {
-	src := loginSource{IP: extractIP(r)}
+func signinOriginFor(r *http.Request, v *auth.JWTValidator, now time.Time) signinOrigin {
+	src := signinOrigin{IP: extractIP(r)}
 	if v == nil {
 		return src
 	}

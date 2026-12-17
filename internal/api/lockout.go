@@ -98,8 +98,8 @@ func mustGenerateDummyBcryptHash() string {
 	return string(h)
 }
 
-// loginSource identifies where a sign-in attempt comes from.
-type loginSource struct {
+// signinOrigin identifies where a sign-in attempt comes from.
+type signinOrigin struct {
 	// IP is the client address as extractIP resolves it (trusted-proxy
 	// aware, not spoofable by headers). "" groups the caller with every
 	// other caller that has no address.
@@ -115,7 +115,7 @@ type loginSource struct {
 // anonymous source, so the per-source lock still applies to them as a
 // group.
 func checkAndLockoutOnFail(ctx context.Context, db *sql.DB, email, password string, now time.Time) (userID, fullName string, err error) {
-	return checkAndLockoutOnFailFrom(ctx, db, email, password, now, loginSource{})
+	return checkAndLockoutOnFailFrom(ctx, db, email, password, now, signinOrigin{})
 }
 
 // checkAndLockoutOnFailFrom consolidates the "look up user, verify
@@ -155,7 +155,7 @@ func checkAndLockoutOnFail(ctx context.Context, db *sql.DB, email, password stri
 // evaluate the real hash still spends one dummy bcrypt compare, so a
 // locked or throttled account costs what an unknown email costs and the
 // lock cannot be used to tell which addresses have accounts.
-func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password string, now time.Time, src loginSource) (userID, fullName string, err error) {
+func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password string, now time.Time, src signinOrigin) (userID, fullName string, err error) {
 	var (
 		// hashed_password is nullable, and NULL is the normal state for a
 		// provisioned account that has not been set up yet (and was for

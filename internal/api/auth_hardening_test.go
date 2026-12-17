@@ -22,10 +22,10 @@ import (
 
 // --- Sign-in lockout: per address, per device, and a draining bucket ---
 
-func ipSource(ip string) loginSource { return loginSource{IP: ip} }
+func ipSource(ip string) signinOrigin { return signinOrigin{IP: ip} }
 
-func deviceSource(ip, device string) loginSource {
-	return loginSource{IP: ip, Device: func(string) string { return device }}
+func deviceSource(ip, device string) signinOrigin {
+	return signinOrigin{IP: ip, Device: func(string) string { return device }}
 }
 
 // fillAccountBucket fails threshold times from distinct addresses at now,
