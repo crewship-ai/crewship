@@ -1238,19 +1238,20 @@ func (s *Server) mountAPIRouter(
 			apiRouter.PipelinesHandler.SetJournal(s.journalWriter)
 		}
 
-		// Arm the bootstrap setup token (Patch C). When the users
-		// table is empty at process start, generate a one-shot
-		// X-Setup-Token and log it once — the next /api/v1/bootstrap
-		// caller must echo it back. Closes the deploy-race vector
-		// where any LAN-reachable scanner could race the operator
-		// to be the first POST on an empty DB and grab OWNER + CLI
-		// token (demonstrated against dev1 during 2026-05-21 audit).
+		// Arm the bootstrap window. There is NO setup token: the
+		// one-shot X-Setup-Token gate was removed with the first-run
+		// UX rework, and /api/v1/bootstrap checks no secret. While the
+		// users table is empty, whoever reaches the port first and
+		// POSTs /api/v1/bootstrap becomes the first OWNER and gets a
+		// CLI token. The only limits are the empty users table and,
+		// when CREWSHIP_BOOTSTRAP_WINDOW is set, a finite window after
+		// startup. Operators who expose the port before finishing
+		// setup should set that window or keep the port private until
+		// the first admin exists.
 		//
 		// Best-effort: a DB error here is logged but doesn't block
-		// startup. The handler refuses Bootstrap when no token is
-		// armed, so the worst case is "operator can't bootstrap
-		// without fixing the DB" — strictly safer than a silent
-		// open window.
+		// startup. The handler then refuses Bootstrap (fails closed)
+		// until the DB recovers and the server is restarted.
 		if authH := apiRouter.AuthHandler(); authH != nil {
 			// Open the deploy-race bootstrap window. When the users
 			// table is empty at startup the Bootstrap handler stays

@@ -73,6 +73,7 @@ func TestForgot_NoEnumeration_UnknownEmail(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (no enumeration)", rr.Code)
@@ -94,6 +95,7 @@ func TestForgot_SendsEmail_WhenConfigured(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rr.Code)
@@ -130,6 +132,7 @@ func TestForgot_NoSend_WhenMailerDisabled(t *testing.T) {
 	rr := httptest.NewRecorder()
 
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rr.Code)
@@ -162,6 +165,7 @@ func TestReset_HappyPath_BurnsToken(t *testing.T) {
 		req.Header.Set("Content-Type", "application/json")
 		rr := httptest.NewRecorder()
 		h.Forgot(rr, req)
+		h.WaitForPendingMail()
 	}
 	if len(mail.sent) != 1 {
 		t.Fatalf("forgot did not send email")
@@ -299,6 +303,7 @@ func TestForgot_RefusesWhenPublicURLMissing(t *testing.T) {
 	req.Host = "evil.com"
 	rr := httptest.NewRecorder()
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (no enumeration)", rr.Code)

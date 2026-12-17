@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -19,7 +20,8 @@ import (
 //
 //  1. UI calls /pair/start (authed). Server creates a row in
 //     cli_pairings with a fresh 8-char base32 code (human-typeable),
-//     status='pending', 10-min TTL. Returns the code to the UI.
+//     status='pending', 10-min TTL. Only the code's SHA-256 is stored;
+//     the code itself goes back to the UI and nowhere else.
 //
 //  2. UI displays the code in a snippet `crewship login --pair --code=…`
 //     and polls /pair/poll every ~2 seconds, waiting for the row's
@@ -55,11 +57,74 @@ const pairingCodeAlphabet = "ABCDEFGHJKMNPQRSTVWXYZ23456789"
 type CliPairHandler struct {
 	db     *sql.DB
 	logger *slog.Logger
+	// redeemFailures caps wrong codes sent to /redeem, per client and
+	// instance-wide, so the code space cannot be walked.
+	redeemFailures *pairRedeemLimiter
 }
 
 // NewCliPairHandler constructs a CliPairHandler.
 func NewCliPairHandler(db *sql.DB, logger *slog.Logger) *CliPairHandler {
-	return &CliPairHandler{db: db, logger: logger}
+	return &CliPairHandler{db: db, logger: logger, redeemFailures: newPairRedeemLimiter()}
+}
+
+// Failed-redeem limits. A pending code lives pairingCodeTTL; within one
+// window a single client may send pairRedeemMaxFailuresPerIP wrong codes
+// and all clients together pairRedeemMaxFailuresTotal. Against the 30^8
+// code space that leaves a guesser odds of well under one in a billion
+// per live code per window. Past either limit /redeem answers 429 until
+// the window rolls over; a correct code typed by a person costs nothing.
+const (
+	pairRedeemWindow            = 10 * time.Minute
+	pairRedeemMaxFailuresPerIP  = 10
+	pairRedeemMaxFailuresTotal  = 300
+	pairRedeemMaxTrackedClients = 10_000
+)
+
+type pairRedeemLimiter struct {
+	mu          sync.Mutex
+	windowStart time.Time
+	total       int
+	perIP       map[string]int
+}
+
+func newPairRedeemLimiter() *pairRedeemLimiter {
+	return &pairRedeemLimiter{perIP: map[string]int{}}
+}
+
+// roll starts a new window when the current one has passed. Caller holds mu.
+func (l *pairRedeemLimiter) roll(now time.Time) {
+	if now.Sub(l.windowStart) >= pairRedeemWindow {
+		l.windowStart = now
+		l.total = 0
+		clear(l.perIP)
+	}
+}
+
+// allowed reports whether ip may try a code now.
+func (l *pairRedeemLimiter) allowed(ip string, now time.Time) bool {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roll(now)
+	return l.total < pairRedeemMaxFailuresTotal && l.perIP[ip] < pairRedeemMaxFailuresPerIP
+}
+
+// fail records one wrong code from ip.
+func (l *pairRedeemLimiter) fail(ip string, now time.Time) {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	l.roll(now)
+	l.total++
+	if _, ok := l.perIP[ip]; ok || len(l.perIP) < pairRedeemMaxTrackedClients {
+		l.perIP[ip]++
+	}
+}
+
+// pairingCodeDigest is the stored form of a pairing code. The code is the
+// only credential /redeem asks for, so a copy of the database must not
+// contain usable ones.
+func pairingCodeDigest(code string) string {
+	sum := sha256.Sum256([]byte(code))
+	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
 type pairStartRequest struct {
@@ -116,7 +181,7 @@ func (h *CliPairHandler) Start(w http.ResponseWriter, r *http.Request) {
 	if _, err := h.db.ExecContext(r.Context(), `
 		INSERT INTO cli_pairings (id, user_id, code, status, adapter_hint, created_at, expires_at, source_session_id)
 		VALUES (?, ?, ?, 'pending', ?, ?, ?, ?)`,
-		id, user.ID, code, nullableHint(hint), now.Format(time.RFC3339), expires.Format(time.RFC3339), user.SessionID); err != nil {
+		id, user.ID, pairingCodeDigest(code), nullableHint(hint), now.Format(time.RFC3339), expires.Format(time.RFC3339), user.SessionID); err != nil {
 		replyInternalError(w, h.logger, "cli pair: insert", err)
 		return
 	}
@@ -150,11 +215,13 @@ func (h *CliPairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var status, expiresStr string
+	var pairingID, status, expiresStr string
 	var hint sql.NullString
+	// The second candidate is a code stored before codes were hashed; such
+	// rows expire within pairingCodeTTL of an upgrade.
 	err := h.db.QueryRowContext(r.Context(), `
-		SELECT status, COALESCE(adapter_hint, ''), expires_at
-		FROM cli_pairings WHERE code = ? AND user_id = ?`, code, user.ID).Scan(&status, &hint, &expiresStr)
+		SELECT id, status, COALESCE(adapter_hint, ''), expires_at
+		FROM cli_pairings WHERE code IN (?, ?) AND user_id = ?`, pairingCodeDigest(code), code, user.ID).Scan(&pairingID, &status, &hint, &expiresStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		// Don't distinguish "wrong user" from "no such code" — both
 		// look like 'expired' to the caller. Avoids using poll as a
@@ -176,8 +243,8 @@ func (h *CliPairHandler) Poll(w http.ResponseWriter, r *http.Request) {
 			// flip a freshly-consumed row back to 'expired' and
 			// strand the UI in the wrong terminal state.
 			_, _ = h.db.ExecContext(r.Context(),
-				"UPDATE cli_pairings SET status='expired' WHERE code = ? AND user_id = ? AND status = 'pending'",
-				code, user.ID)
+				"UPDATE cli_pairings SET status='expired' WHERE id = ? AND user_id = ? AND status = 'pending'",
+				pairingID, user.ID)
 		}
 	}
 
@@ -201,9 +268,10 @@ type pairRedeemResponse struct {
 
 // Redeem exchanges a pairing code for a fresh cli_tokens row. The
 // endpoint is unauthenticated: the code IS the credential. Single-use
-// (CAS to consumed inside a transaction), 10-minute TTL, and the
-// authRateLimitedMux at the router level caps callers at 10
-// req/min/IP so a bored attacker can't iterate the 30^8 keyspace.
+// (CAS to consumed inside a transaction), 10-minute TTL, and wrong codes
+// are capped per client and instance-wide (pairRedeemLimiter) so the
+// 30^8 keyspace cannot be iterated. The router's per-IP auth bucket
+// sits underneath, but at 600 req/min it is no brake on guessing alone.
 //
 // POST /api/v1/cli/pair/redeem
 func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
@@ -219,6 +287,17 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 	}
 	hint := sanitizeAdapterHint(req.AdapterHint)
 
+	clientIP := extractIP(r)
+	if !h.redeemFailures.allowed(clientIP, time.Now()) {
+		replyError(w, http.StatusTooManyRequests, "Too many invalid pairing codes. Wait a few minutes, then start a new pairing.")
+		return
+	}
+	// Every "invalid or expired" answer below counts against the limit.
+	refuse := func() {
+		h.redeemFailures.fail(clientIP, time.Now())
+		replyError(w, http.StatusBadRequest, "Invalid or expired code")
+	}
+
 	tx, err := h.db.BeginTx(r.Context(), nil)
 	if err != nil {
 		replyInternalError(w, h.logger, "cli pair redeem: begin tx", err)
@@ -229,15 +308,17 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 	// Lock + validate the pairing row in the transaction. SQLite
 	// serializes writers, so the SELECT-then-UPDATE here is safe
 	// against a concurrent second redeem.
-	var userID, status, expiresStr, sessionExpiresStr string
+	// The second candidate is a code stored before codes were hashed; such
+	// rows expire within pairingCodeTTL of an upgrade.
+	var pairingID, userID, status, expiresStr, sessionExpiresStr string
 	err = tx.QueryRowContext(r.Context(), `
-		SELECT p.user_id, p.status, p.expires_at, s.expires_at
+		SELECT p.id, p.user_id, p.status, p.expires_at, s.expires_at
         FROM cli_pairings p
         JOIN users u ON u.id = p.user_id AND u.suspended_at IS NULL
         JOIN user_sessions s ON s.id = p.source_session_id AND s.user_id = p.user_id
-        WHERE p.code = ? AND s.revoked_at IS NULL`, code).Scan(&userID, &status, &expiresStr, &sessionExpiresStr)
+        WHERE p.code IN (?, ?) AND s.revoked_at IS NULL`, pairingCodeDigest(code), code).Scan(&pairingID, &userID, &status, &expiresStr, &sessionExpiresStr)
 	if errors.Is(err, sql.ErrNoRows) {
-		replyError(w, http.StatusBadRequest, "Invalid or expired code")
+		refuse()
 		return
 	}
 	if err != nil {
@@ -245,12 +326,12 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if status != "pending" {
-		replyError(w, http.StatusBadRequest, "Invalid or expired code")
+		refuse()
 		return
 	}
 	expires, err := time.Parse(time.RFC3339, expiresStr)
 	if err != nil || time.Now().UTC().After(expires) {
-		replyError(w, http.StatusBadRequest, "Invalid or expired code")
+		refuse()
 		return
 	}
 
@@ -259,7 +340,7 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 	// expiry must never be exchanged for a new credential.
 	sessionExpires, err := time.Parse(time.RFC3339, sessionExpiresStr)
 	if err != nil || !time.Now().UTC().Before(sessionExpires) {
-		replyError(w, http.StatusBadRequest, "Invalid or expired code")
+		refuse()
 		return
 	}
 
@@ -291,15 +372,15 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 	// pattern as the password-reset flow.
 	updRes, err := tx.ExecContext(r.Context(), `
 		UPDATE cli_pairings SET status='consumed', consumed_at=?, adapter_hint=COALESCE(?, adapter_hint)
-		WHERE code = ? AND status='pending'`,
-		now, nullableHint(hint), code)
+		WHERE id = ? AND status='pending'`,
+		now, nullableHint(hint), pairingID)
 	if err != nil {
 		replyInternalError(w, h.logger, "cli pair redeem: mark consumed", err)
 		return
 	}
 	affected, _ := updRes.RowsAffected()
 	if affected != 1 {
-		replyError(w, http.StatusBadRequest, "Invalid or expired code")
+		refuse()
 		return
 	}
 
@@ -345,17 +426,24 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 // formatted as 4-4). Uses Crockford-ish base32 minus 0/O/1/I/L for
 // fewer typo reports.
 func generatePairingCode(n int) (string, error) {
-	buf := make([]byte, n)
+	buf := make([]byte, 0, n)
+	// Rejection sampling: only bytes below the largest multiple of the
+	// alphabet size map onto it, so every symbol is equally likely.
+	limit := byte(256 / len(pairingCodeAlphabet) * len(pairingCodeAlphabet))
 	rb := make([]byte, n)
-	if _, err := rand.Read(rb); err != nil {
-		return "", err
-	}
-	for i, b := range rb {
-		buf[i] = pairingCodeAlphabet[int(b)%len(pairingCodeAlphabet)]
+	for len(buf) < n {
+		if _, err := rand.Read(rb); err != nil {
+			return "", err
+		}
+		for _, b := range rb {
+			if b < limit && len(buf) < n {
+				buf = append(buf, pairingCodeAlphabet[int(b)%len(pairingCodeAlphabet)])
+			}
+		}
 	}
 	// 4-4 split for legibility. Higher lengths could grow the
 	// pattern (4-4-4) but 8 is plenty: 30^8 ≈ 6.5e11 keyspace, with
-	// a 10-min TTL and rate-limited /redeem.
+	// a 10-min TTL and a hard cap on wrong codes at /redeem.
 	if n == 8 {
 		return string(buf[:4]) + "-" + string(buf[4:]), nil
 	}

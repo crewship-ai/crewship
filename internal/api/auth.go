@@ -300,6 +300,12 @@ type signupRequest struct {
 
 var emailRegex = regexp.MustCompile(`^[a-zA-Z0-9._%+\-]+@[a-zA-Z0-9.\-]+\.[a-zA-Z]{2,}$`)
 
+// normalizeEmail is the one canonical form of an address: trimmed and
+// lowercased. /forgot, provisioning and invitations already used it;
+// bootstrap and signup stored the address as typed, so an owner who
+// typed capitals could never use /forgot.
+func normalizeEmail(raw string) string { return strings.ToLower(strings.TrimSpace(raw)) }
+
 // emailSlugCleanRE replaces characters that aren't valid in workspace slugs
 // with hyphens. Hoisted to package level so Signup / Bootstrap don't
 // recompile the regex on every call.
@@ -353,6 +359,9 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	// Addresses are stored lowercased everywhere, so sign-in, recovery and
+	// the duplicate check below all agree on which account an address is.
+	req.Email = normalizeEmail(req.Email)
 
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
@@ -368,7 +377,9 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var existingID string
-	err := h.db.QueryRowContext(r.Context(), "SELECT id FROM users WHERE email = ?", req.Email).Scan(&existingID)
+	// COLLATE NOCASE also catches accounts stored before addresses were
+	// lowercased, which would otherwise become a second account.
+	err := h.db.QueryRowContext(r.Context(), "SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1", req.Email).Scan(&existingID)
 	if err == nil {
 		// Address is taken. Spend one bcrypt so this path costs what
 		// the create path costs (GenerateFromPassword at the same
@@ -776,6 +787,9 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	// Addresses are stored lowercased everywhere, so sign-in, recovery and
+	// the duplicate check below all agree on which account an address is.
+	req.Email = normalizeEmail(req.Email)
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
 		return

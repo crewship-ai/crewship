@@ -204,6 +204,11 @@ func (h *AdminUsersHandler) mutateSecurity(w http.ResponseWriter, r *http.Reques
 	if notifySessions != nil {
 		notifySessions()
 	}
+	if operation == "unlock" {
+		// The per-source locks live in memory, next to the counter this
+		// transaction just cleared; an unlock ends both.
+		clearSourceLockouts(h.db, target)
+	}
 	if operation == "all" {
 		writeJSON(w, 200, adminRevokeAllResponse{Revoked: revoked})
 		return

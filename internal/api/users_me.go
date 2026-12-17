@@ -183,12 +183,13 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Same verification path as sign-in: consecutive wrong guesses advance
-	// users.failed_login_count and freeze the account once it crosses the
-	// threshold, a correct one clears it. Sharing the counter with login is
+	// Same verification path as sign-in: wrong guesses advance
+	// users.failed_login_count and the per-source counter, lock this
+	// source or throttle the account once they cross the threshold, and
+	// a correct one clears them. Sharing the counter with login is
 	// deliberate — an attacker who cannot afford failures on /api/auth
 	// must not get a fresh, free budget of them here.
-	verifiedID, _, verr := checkAndLockoutOnFail(r.Context(), h.db, email, req.CurrentPassword, time.Now())
+	verifiedID, _, verr := checkAndLockoutOnFailFrom(r.Context(), h.db, email, req.CurrentPassword, time.Now(), extractIP(r))
 	switch {
 	case verr == nil && verifiedID == user.ID:
 		// Current password confirmed.
@@ -242,6 +243,12 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 	}
 	if err := acknowledgePasswordTx(r.Context(), tx, user.ID, string(newHash)); err != nil {
 		replyInternalError(w, h.logger, "acknowledge password", err)
+		return
+	}
+	// A reset or setup link issued before the change must not be able to
+	// set the password again afterwards.
+	if err := invalidateRecoveryTokensTx(r.Context(), tx, user.ID); err != nil {
+		replyInternalError(w, h.logger, "invalidate recovery tokens", err)
 		return
 	}
 

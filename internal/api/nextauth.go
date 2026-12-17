@@ -352,7 +352,7 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	// response is the same generic CredentialsSignin so an attacker
 	// can't use the response to enumerate which emails exist or
 	// which are currently locked.
-	userID, fullName, err := checkAndLockoutOnFail(r.Context(), h.db, email, password, time.Now())
+	userID, fullName, err := checkAndLockoutOnFailFrom(r.Context(), h.db, email, password, time.Now(), extractIP(r))
 	if err == nil && accountSuspended(r.Context(), h.db, userID) {
 		// Same generic answer as a wrong password: the response must not tell
 		// a caller which accounts exist, are locked, or are suspended.

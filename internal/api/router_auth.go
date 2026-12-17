@@ -35,9 +35,10 @@ func (r *Router) registerAuthRoutes() {
 
 	// Auth (no auth required)
 	// Stash the handler on the Router so server.New can arm the bootstrap
-	// setup token (Patch C) against the same instance the mux dispatches
-	// to. /api/v1/bootstrap is the deploy-race vector — the token gate on
-	// that handler is the single point of defence.
+	// window against the same instance the mux dispatches to.
+	// /api/v1/bootstrap is unauthenticated and checks no secret: while no
+	// user exists, the first caller becomes OWNER. The empty users table
+	// and the optional CREWSHIP_BOOTSTRAP_WINDOW are its only gates.
 	// One mailer for both auth surfaces: signup needs it for the
 	// "you already have an account" notice that replaced the 409,
 	// recovery for the reset link.
@@ -129,7 +130,8 @@ func (r *Router) registerAuthRoutes() {
 	r.authedSelfMut("DELETE", "/api/v1/auth/cli-tokens/{tokenId}", cliTokenH.Revoke)
 
 	// CLI pairing — device-code handoff. Mounted under /api/v1/auth/
-	// so it inherits the auth-tier rate limit (10 req/min/IP). /start
+	// so it inherits the per-IP auth-tier rate limit; wrong codes at
+	// /redeem are additionally capped by the handler itself. /start
 	// + /poll are session-authed (user must be logged in to issue a
 	// code); /redeem is intentionally unauthenticated — the code IS
 	// the credential, single-use, 10-min TTL.

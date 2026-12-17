@@ -72,7 +72,7 @@ func TestPairRedeem_SourceLifecycle(t *testing.T) {
 				t.Errorf("minted %d tokens, want %d", gotTokens, tokens)
 			}
 			var gotStatus string
-			if err := db.QueryRow(`SELECT status FROM cli_pairings WHERE code=?`, code.Code).Scan(&gotStatus); err != nil {
+			if err := db.QueryRow(`SELECT status FROM cli_pairings WHERE code=?`, pairingCodeDigest(code.Code)).Scan(&gotStatus); err != nil {
 				t.Fatal(err)
 			}
 			if gotStatus != status {

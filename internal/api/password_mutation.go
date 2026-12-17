@@ -95,6 +95,10 @@ func AuditLocalPasswordResetTx(ctx context.Context, tx *sql.Tx, userID, expected
 	if err := MarkAccessRevokedTx(ctx, tx, userID); err != nil {
 		return err
 	}
+	// No reset or setup link issued before the recovery survives it.
+	if err := invalidateRecoveryTokensTx(ctx, tx, userID); err != nil {
+		return err
+	}
 	metadata, err := json.Marshal(map[string]any{"source": "local_recovery", "sessions_revoked": sessionsRevoked, "cli_tokens_revoked": tokensRevoked, "access_revocation_marked": true})
 	if err != nil {
 		return err

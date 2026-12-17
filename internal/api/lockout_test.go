@@ -117,7 +117,8 @@ func TestLockout_LocksAfterThreshold(t *testing.T) {
 		t.Fatalf("threshold attempt: got %v, want ErrAccountLocked", err)
 	}
 
-	// Even with the CORRECT password, we stay locked for the duration.
+	// Even with the CORRECT password, the same source stays locked for the
+	// duration. (Other sources are not; see auth_hardening_test.go.)
 	// Probe inside the window rather than at a fixed one-minute offset —
 	// that offset silently became "just after expiry" the moment the
 	// configured duration changed.
