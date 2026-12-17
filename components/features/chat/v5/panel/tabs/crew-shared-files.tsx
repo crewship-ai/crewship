@@ -11,8 +11,8 @@ import { formatFileSize } from "./format"
 /**
  * Files people shared with the crew from their chats (owner decision
  * 2026-12-08). Named by attachment id only: nothing here says which chat a
- * file came from. An Excel file opens as the crew's Sheet: the person who
- * shared it opens it first, after which every crew member opens the same
+ * file came from. An Excel file opens as the crew's Sheet and a Word file as
+ * its Word document: the person who shared it opens it first, after which every crew member opens the same
  * document (workspace viewers read it).
  */
 export interface CrewSharedFile {
@@ -32,9 +32,13 @@ const OPEN_REFUSAL: Record<string, string> = {
   preparing: "This document is still being prepared. Try again in a moment.",
   source_changed: "The stored file no longer matches what was shared.",
   unsupported: "This file can't be opened here yet. You can download it.",
+  app_off: "The application for this file isn't turned on. You can download it.",
+  conversion_failed: "Word couldn't read this file. You can download it.",
 }
 
-export const opensAsDocument = (name: string) => /\.(xlsx|xlsm)$/i.test(name)
+export const opensAsDocument = (name: string) => /\.(xlsx|xlsm|docx|doc)$/i.test(name)
+/** The Craft application a shared file opens in. */
+const documentAppLabel = (name: string) => /\.(docx|doc)$/i.test(name) ? "Word" : "Sheet"
 
 /** Opens (making it first when needed) the crew's document for a shared file. */
 export async function openCrewSharedDocument(workspaceId: string, crewId: string, fileId: string): Promise<{ pageId: string } | { error: string }> {
@@ -121,13 +125,13 @@ export function CrewSharedFiles({ workspaceId, crewId, crewName, navigate, exclu
             <small className="shrink-0 text-micro text-muted-foreground">{formatFileSize(file.size_bytes)}</small>
             {opensAsDocument(file.filename) && file.can_open === false && (
               <small className="shrink-0 text-micro text-muted-foreground" data-testid="crew-shared-not-opened"
-                title={`${file.uploaded_by || "The person who shared it"} has not opened it as a Sheet yet. You can download it meanwhile.`}>
+                title={`${file.uploaded_by || "The person who shared it"} has not opened it in ${documentAppLabel(file.filename)} yet. You can download it meanwhile.`}>
                 Download only
               </small>
             )}
             {opensAsDocument(file.filename) && file.can_open !== false && (
               <button type="button" onClick={() => void open(file)} disabled={busy === file.id} data-testid="crew-shared-open"
-                aria-label={`Open ${file.filename}`} title="Open as Sheet in Artifacts"
+                aria-label={`Open ${file.filename}`} title={`Open in ${documentAppLabel(file.filename)} in Artifacts`}
                 className="grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground outline-none hover:bg-background hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring coarse:size-[44px]">
                 {busy === file.id ? <Spinner className="size-3" /> : <ExternalLink className="size-3.5" aria-hidden />}
               </button>

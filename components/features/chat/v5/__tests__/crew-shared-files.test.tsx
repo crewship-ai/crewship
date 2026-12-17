@@ -59,6 +59,27 @@ describe("files shared with the crew", () => {
     await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/artifacts/p1?workspace_id=ws"))
   })
 
+  it("opens a shared Word file as the crew's Word document, and says when Word couldn't read it", async () => {
+    const word = [{ id: "f4", filename: "Brief.docx", content_type: "x", size_bytes: 10, created_at: "2026-12-08T07:00:00Z" },
+      { id: "f5", filename: "Broken.docx", content_type: "x", size_bytes: 10, created_at: "2026-12-08T06:00:00Z" }]
+    apiFetch.mockImplementation((raw: unknown, init?: RequestInit) => {
+      const url = String(raw ?? "")
+      if (url.startsWith("/api/v1/crews/c1/shared-files?")) return json({ files: word })
+      if (url.startsWith("/api/v1/crews/c1/shared-files/f4/document") && init?.method === "POST") return json({ page_id: "p4", application_id: "wordcraft", version: "1" }, 201)
+      if (url.startsWith("/api/v1/crews/c1/shared-files/f5/document") && init?.method === "POST") return json({ code: "conversion_failed", error: "x" }, 422)
+      return json({}, 404)
+    })
+    const navigate = vi.fn()
+    render(<CrewSharedFiles workspaceId="ws" crewId="c1" navigate={navigate} />)
+    const open = await screen.findByRole("button", { name: "Open Brief.docx" })
+    expect(open).toHaveAttribute("title", "Open in Word in Artifacts")
+    await act(async () => { fireEvent.click(open) })
+    await waitFor(() => expect(navigate).toHaveBeenLastCalledWith("/artifacts/p4?workspace_id=ws"))
+    await act(async () => { fireEvent.click(screen.getByRole("button", { name: "Open Broken.docx" })) })
+    expect(await screen.findByRole("alert")).toHaveTextContent("Word couldn't read this file")
+    expect(navigate).toHaveBeenCalledTimes(1)
+  })
+
   it("explains when the person who shared it has not opened it yet", async () => {
     apiFetch.mockImplementation((raw: unknown) => {
       const url = String(raw ?? "")

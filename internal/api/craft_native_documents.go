@@ -41,6 +41,9 @@ type craftNativeDocumentsHTTP struct {
 	trusted func(CraftNativeDocumentProfile, []byte) bool
 	// sharedFiles reads the crew's shared chat files (crew_shared_document_create.go).
 	sharedFiles *ProxyHandler
+	// wordImport replaces the Word engine's conversion of a .docx or .doc in tests
+	// (craft_native_word_import.go).
+	wordImport func(ctx context.Context, data []byte, ext string) ([]byte, error)
 }
 
 func newCraftNativeDocumentsHTTP(h *craftNativeHTTP, applications map[string]craftNativeApplication) *craftNativeDocumentsHTTP {

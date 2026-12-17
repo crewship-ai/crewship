@@ -23,7 +23,7 @@ import (
 // A chat's file opened in its Craft application
 // (POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document).
 //
-// Clicking a file attached in a chat opens it in Sheet, CAD or FigCraft as a
+// Clicking a file attached in a chat opens it in Sheet, Word, CAD or FigCraft as a
 // document that belongs to the chat (owner decision 2026-12-16). The server
 // makes one Page per attachment, owned by the person who started the chat,
 // records it in chat_attachment_documents ("preparing"), reads the stored file
@@ -40,13 +40,13 @@ import (
 // references.
 
 // chatAttachmentApplication names the Craft application that opens a chat
-// file, or "" when none does. Word has no verified .docx conversion yet; the
-// handler refuses it by name so the chat can say so.
+// file, or "" when none does. A Word file is converted by the Word engine
+// first (craft_native_word_import.go).
 func chatAttachmentApplication(filename string) string {
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".xlsx", ".xlsm":
 		return craftapps.Sheet
-	case ".docx":
+	case ".docx", ".doc":
 		return craftapps.Word
 	case ".dxf":
 		return craftapps.CAD
@@ -120,12 +120,8 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 	}
 	f.contentType = ct.String
 	application := chatAttachmentApplication(f.filename)
-	switch application {
-	case "":
+	if application == "" {
 		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "No Craft application opens this kind of file.")
-		return
-	case craftapps.Word:
-		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "Word can't open .docx files yet.")
 		return
 	}
 
@@ -188,6 +184,15 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 		replyCode(w, http.StatusConflict, "source_changed", "The stored file no longer matches what was attached.")
 		return
 	}
+	// Word keeps its native model: the Word engine converts the file before
+	// anything is made, so a file it cannot read leaves no Page behind.
+	native := data
+	if application == craftapps.Word {
+		if native, err = d.convertWordFile(r.Context(), data, f.filename); err != nil {
+			replyWordImportFailed(w)
+			return
+		}
+	}
 
 	pageID, err := d.createChatAttachmentPage(r.Context(), ws, chatID, attachmentID, f.digest, application, f.filename, source.UserID)
 	if errors.Is(err, errCrewSharedCannotCreate) {
@@ -213,7 +218,7 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 	// the chat and kept with its agent, from version 1.
 	init.Header.Set("X-Craft-Chat", chatID)
 	rec := &statusRecorder{ResponseWriter: w}
-	d.initializeFrom(rec, init, &craftNativeImportSource{native: data, application: application, chat: &chatAttachmentPublication{pageID: pageID, workspaceID: ws}})
+	d.initializeFrom(rec, init, &craftNativeImportSource{native: native, application: application, chat: &chatAttachmentPublication{pageID: pageID, workspaceID: ws}})
 	if rec.statusOrDefault() != http.StatusCreated {
 		_, _ = db.ExecContext(context.WithoutCancel(r.Context()), `DELETE FROM pages WHERE id = ? AND workspace_id = ?
 			AND NOT EXISTS(SELECT 1 FROM artifact_versions v WHERE v.page_id = pages.id)`, pageID, ws)

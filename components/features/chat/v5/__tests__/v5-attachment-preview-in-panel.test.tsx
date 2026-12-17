@@ -28,6 +28,7 @@ let attachments: Att[]
 let status: Record<string, unknown>
 let made: number
 let refuse: boolean
+let application: string
 
 function serve() {
   api.fetch.mockImplementation((url: string, init?: RequestInit) => {
@@ -38,8 +39,8 @@ function serve() {
       // The server makes the document once and answers with the same one after.
       made += 1
       return made === 1
-        ? json({ session_token: "f".repeat(64), session_id: "s", application_id: "gridcraft", page_id: "page-" + doc[1], generation: "1", version: "1" }, 201)
-        : json({ page_id: "page-" + doc[1], slug: "chat-x", application: "gridcraft", state: "ready", shared: false })
+        ? json({ session_token: "f".repeat(64), session_id: "s", application_id: application, page_id: "page-" + doc[1], generation: "1", version: "1" }, 201)
+        : json({ page_id: "page-" + doc[1], slug: "chat-x", application, state: "ready", shared: false })
     }
     if (url.includes("/craft/lease/release")) return json({})
     if (/\/chats\/chat1\/attachments\/[^/?]+\?/.test(url)) return Promise.resolve(new Response(new Uint8Array([80, 75, 3, 4])))
@@ -57,6 +58,7 @@ beforeEach(() => {
   status = { enabled: true, gridcraft_native: true, gridcraft_workbook: true, wordcraft_native: true, craft_files: { cadcraft: true } }
   made = 0
   refuse = false
+  application = "gridcraft"
   serve()
   Object.defineProperty(window, "innerWidth", { configurable: true, value: 1440 })
 })
@@ -107,12 +109,27 @@ describe("a chat attachment clicked in Files", () => {
     expect(artifactWrites()).toEqual([])
   })
 
-  it("says Word can't open a .docx yet and previews it", async () => {
+  it("opens a .docx in Word as the chat's own document", async () => {
     attachments = [{ id: "at2", filename: "Brief.docx" }]
+    application = "wordcraft"
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Brief\.docx/ }))
+    const craft = await screen.findByTestId("chat-attachment-craft")
+    expect(craft).toHaveAttribute("data-app", "wordcraft")
+    expect(within(craft).getByTestId("chat-attachment-app")).toHaveTextContent("Word")
+    expect(await within(craft).findByTestId("craft-editor")).toHaveAttribute("data-page", "page-at2")
+    expect(screen.queryByTestId("chat-attachment-preview")).toBeNull()
+    expect(documentPosts()).toHaveLength(1)
+    expect(artifactWrites()).toEqual([])
+  })
+
+  it("previews a .docx and says why only when Word isn't turned on", async () => {
+    attachments = [{ id: "at2", filename: "Brief.docx" }]
+    status = { ...status, wordcraft_native: false }
     renderPanel()
     fireEvent.click(await screen.findByRole("treeitem", { name: /Brief\.docx/ }))
     const preview = await screen.findByTestId("chat-attachment-preview")
-    expect(within(preview).getByTestId("chat-attachment-fallback")).toHaveTextContent("Word can’t open .docx files yet — showing a preview")
+    expect(within(preview).getByTestId("chat-attachment-fallback")).toHaveTextContent("Word isn’t turned on — showing a preview")
     expect(documentPosts()).toEqual([])
   })
 

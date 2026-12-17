@@ -9,8 +9,8 @@ export function chatCraftApp(name: string): ChatCraftApp | null {
   if (ext === "xlsx" || ext === "xlsm") return { id: "gridcraft", label: "Sheet", opens: true }
   // Sheet keeps workbook files; a CSV has no workbook to open yet.
   if (ext === "csv") return { id: "gridcraft", label: "Sheet", opens: false }
-  // Word has no verified .docx conversion yet.
-  if (ext === "docx") return { id: "wordcraft", label: "Word", opens: false }
+  // Word's own engine converts a .docx or .doc into the Word document on the server.
+  if (ext === "docx" || ext === "doc") return { id: "wordcraft", label: "Word", opens: true }
   if (ext === "dxf") return { id: "cadcraft", label: "CAD", opens: true }
   if (ext === "figcraft") return { id: "figcraft", label: "FigCraft", opens: true }
   return null

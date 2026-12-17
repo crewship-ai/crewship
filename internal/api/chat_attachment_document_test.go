@@ -155,8 +155,8 @@ func TestChatAttachmentDocumentStaysWithTheChatsAudience(t *testing.T) {
 	}
 }
 
-// Files no Craft application opens, Word (no verified .docx conversion yet)
-// and an application that isn't running say why, and nothing is made.
+// Files no Craft application opens and an application that isn't running
+// (Word, CAD) say why, and nothing is made.
 func TestChatAttachmentDocumentRefusesWhatCannotOpen(t *testing.T) {
 	g := newCrewDocRig(t)
 	g.chatAttachment(t, "att-docx", "Notes.docx", []byte("PK\x03\x04docx"))
@@ -167,7 +167,7 @@ func TestChatAttachmentDocumentRefusesWhatCannotOpen(t *testing.T) {
 		status   int
 		says     string
 	}{
-		{"att-docx", "unsupported", http.StatusUnprocessableEntity, "Word can't open .docx files yet."},
+		{"att-docx", "app_off", http.StatusConflict, "Word isn't turned on."},
 		{"att-pdf", "unsupported", http.StatusUnprocessableEntity, "No Craft application"},
 		{"att-dxf", "app_off", http.StatusConflict, "CAD isn't turned on."},
 	} {

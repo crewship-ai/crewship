@@ -14,7 +14,8 @@ describe("a chat file's own document", () => {
   it("names the application each kind of file opens in", () => {
     expect(chatCraftApp("a.XLSX")).toEqual({ id: "gridcraft", label: "Sheet", opens: true })
     expect(chatCraftApp("a.csv")).toMatchObject({ id: "gridcraft", opens: false })
-    expect(chatCraftApp("a.docx")).toMatchObject({ id: "wordcraft", opens: false })
+    expect(chatCraftApp("a.docx")).toEqual({ id: "wordcraft", label: "Word", opens: true })
+    expect(chatCraftApp("a.DOC")).toMatchObject({ id: "wordcraft", opens: true })
     expect(chatCraftApp("a.dxf")).toMatchObject({ id: "cadcraft", opens: true })
     expect(chatCraftApp("a.figcraft")).toMatchObject({ id: "figcraft", opens: true })
     expect(chatCraftApp("a.pdf")).toBeNull()

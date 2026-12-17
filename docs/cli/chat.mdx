@@ -210,7 +210,7 @@ Idempotent: deleting an attachment that is already gone succeeds, because what y
 | `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
 | `--yes` | `false` | Confirm. The first open creates a document, so the command refuses without it. |
 
-Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document`. A workbook (`.xlsx`, `.xlsm`) opens in Sheet, a drawing (`.dxf`) in CAD and a `.figcraft` file in FigCraft; any other file is refused with `unsupported`. The first open makes one document per attachment, owned by the person who started the chat and kept with the chat. Later opens return the same document. Only the person who started the chat can make it (`chat_owner_only`). A `409 preparing` means another open is still making it; try again in a moment.
+Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document`. A workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`, `.doc`) in Word, a drawing (`.dxf`) in CAD and a `.figcraft` file in FigCraft; any other file is refused with `unsupported`. The first open makes one document per attachment, owned by the person who started the chat and kept with the chat. Later opens return the same document. Only the person who started the chat can make it (`chat_owner_only`). A `409 preparing` means another open is still making it; try again in a moment.
 
 Prints `Opened <slug> (<application>, <state>).`; with `--format json` it prints `{page_id, slug, application, state, shared}`. The editor session the first open returns is never printed. The document stays out of the Artifacts library until `share-document`.
 
