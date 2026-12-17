@@ -1135,7 +1135,7 @@ func promptPasswordTwice() (string, error) {
 // the server's rule (emailidentity.Lookup) and scans selectFrom's columns
 // into dest. An address held by several older accounts in different letter
 // case, with none spelled exactly as given, is refused rather than guessed.
-func lookupLocalUser(ctx context.Context, db *sql.DB, selectFrom, email string, dest ...any) error {
+func lookupLocalUser(ctx context.Context, db emailidentity.Querier, selectFrom, email string, dest ...any) error {
 	res, err := emailidentity.Lookup(ctx, db, selectFrom, email, dest...)
 	if err != nil {
 		return fmt.Errorf("look up user: %w", err)
