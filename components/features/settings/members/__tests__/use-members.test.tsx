@@ -8,6 +8,8 @@ import { useMemberCapabilities } from "@/components/admin/member-capabilities"
 
 const api = vi.hoisted(() => vi.fn())
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: (...args: unknown[]) => api(...args) }))
+const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }))
+vi.mock("sonner", () => ({ toast }))
 
 let client: QueryClient
 function Wrapper({ children }: { children: ReactNode }) {
@@ -80,8 +82,6 @@ describe("workspace roster isolation", () => {
 // the artifacts and who may take each over; anyone else's carries the
 // sentence only. Handing one over is POST …/page-ownership/{pageID}.
 describe("removing a member", () => {
-  const toast = vi.hoisted(() => ({ success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() }))
-  vi.mock("sonner", () => ({ toast }))
   const person = member("u-ada") as ReturnType<typeof member>
   const conflict = (extra: Record<string, unknown> = {}) => response({ code: "page_ownership_transfer_required", error: "cannot remove this member: private artifacts", ...extra }, 409)
 
