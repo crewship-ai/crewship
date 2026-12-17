@@ -7,7 +7,7 @@ import { writeFile } from 'node:fs/promises'
 
 const [config, output] = process.argv.slice(2)
 if (!config || !output) throw new Error('Usage: vitest-coverage-inventory.mjs CONFIG OUTPUT')
-const context = await createVitest({ config, watch: false, coverage: { enabled: true } })
+const context = await createVitest('test', { config, watch: false, coverage: { enabled: true } })
 try {
   const provider = await context.initCoverageProvider()
   if (!provider || provider.name !== 'v8' || typeof provider.getUntestedFiles !== 'function') {
