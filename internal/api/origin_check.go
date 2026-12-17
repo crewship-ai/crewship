@@ -4,6 +4,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path"
 	"strings"
 )
 
@@ -127,7 +128,7 @@ func RequestScheme(r *http.Request) string {
 // state-changing requests, so the realistic CSRF surface is covered.
 func EnforceOrigin(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if !methodIsStateChanging(r.Method) {
+		if !methodIsStateChanging(r.Method) || isExposedAppPath(r.URL.Path) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -152,6 +153,18 @@ func EnforceOrigin(next http.Handler) http.Handler {
 			"error": "request origin not allowed",
 		})
 	})
+}
+
+// isExposedAppPath reports whether p is a port-exposed app under
+// /exposed/{token}/. Those responses run in a CSP sandbox, so a form or
+// fetch from the app itself arrives with Origin: null and would fail the
+// check above. The check protects requests that carry the Studio session,
+// and these do not: ServeExposed strips Cookie and Authorization before
+// proxying, and the URL token is the only capability. The path is compared
+// after cleaning so "/exposed/../api/..." cannot use the exemption.
+func isExposedAppPath(p string) bool {
+	const prefix = "/exposed/"
+	return strings.HasPrefix(p, prefix) && strings.HasPrefix(path.Clean(p)+"/", prefix)
 }
 
 func originAllowed(got, self string) bool {

@@ -202,6 +202,11 @@ func (h *PortExposeHandler) Revoke(w http.ResponseWriter, r *http.Request) {
 // inspect per request (~1ms locally) than silently forward to whoever
 // inherited the old IP.
 func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request) {
+	// Every response on this path, including the 404/410/502 written here,
+	// runs under the sandbox policy. The proxy adds the upstream's own CSP
+	// headers next to this one, and the browser enforces all of them.
+	w.Header().Set("Content-Security-Policy", ExposedContentSecurityPolicy)
+
 	token := r.PathValue("token")
 	if token == "" {
 		http.Error(w, "not found", http.StatusNotFound)
@@ -222,6 +227,14 @@ func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request)
 	// silently downgrading to HTTP.
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
 		http.Error(w, "websocket not supported", http.StatusUpgradeRequired)
+		return
+	}
+
+	// Browsers send Service-Worker: script when they fetch a service worker
+	// script. A worker registered from this path would run on the Studio
+	// origin, so refuse the fetch outright.
+	if r.Header.Get("Service-Worker") != "" {
+		http.Error(w, "service workers are not allowed", http.StatusForbidden)
 		return
 	}
 
@@ -272,6 +285,7 @@ func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request)
 	r.Header.Del("Authorization")
 
 	proxy := httputil.NewSingleHostReverseProxy(target)
+	proxy.ModifyResponse = sanitizeExposedResponse
 	proxy.ErrorLog = slog.NewLogLogger(h.logger.Handler(), slog.LevelWarn)
 	proxy.ErrorHandler = func(rw http.ResponseWriter, rq *http.Request, err error) {
 		h.logger.Warn("port_expose proxy error",
@@ -280,6 +294,46 @@ func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request)
 		http.Error(rw, portExposeProxyError(target, err), http.StatusBadGateway)
 	}
 	proxy.ServeHTTP(w, r)
+}
+
+// ExposedContentSecurityPolicy is the policy every /exposed/ response
+// carries. The exposed app is served from the Studio host, so without a
+// sandbox its scripts would run on the Studio origin: they could call the
+// API with the viewer's session cookie and register a service worker over
+// the whole site. The sandbox gives the document an opaque origin instead.
+// allow-same-origin is deliberately absent, since adding it would undo all of
+// that. Scripts, forms, popups, modals and downloads stay allowed so ordinary
+// apps keep working. The real fix is a separate origin for exposed apps.
+const ExposedContentSecurityPolicy = "sandbox allow-scripts allow-forms allow-popups " +
+	"allow-popups-to-escape-sandbox allow-modals allow-downloads"
+
+// exposedStrippedResponseHeaders are upstream response headers that act on
+// the Studio origin as a whole rather than on the exposed document, so the
+// container must not be able to send them:
+//   - Set-Cookie could overwrite or shadow the Studio session cookies;
+//   - Service-Worker-Allowed could widen a worker's scope to the whole site;
+//   - Clear-Site-Data could wipe the viewer's Studio cookies and storage.
+var exposedStrippedResponseHeaders = []string{
+	"Set-Cookie",
+	"Service-Worker-Allowed",
+	"Clear-Site-Data",
+}
+
+// sanitizeExposedResponse is the reverse proxy's ModifyResponse hook for
+// /exposed/. It removes the origin-wide headers above. Because the sandbox
+// gives the document an opaque origin, the app's own subresource loads that
+// use CORS (module scripts, fetch) count as cross-origin; when the upstream
+// does not choose a CORS policy itself, allow any origin to read the response
+// without credentials. The URL token is the capability, so this exposes
+// nothing that a direct request with the URL cannot already read.
+func sanitizeExposedResponse(resp *http.Response) error {
+	for _, name := range exposedStrippedResponseHeaders {
+		resp.Header.Del(name)
+	}
+	if resp.Header.Get("Access-Control-Allow-Origin") == "" {
+		resp.Header.Set("Access-Control-Allow-Origin", "*")
+	}
+	return nil
 }
 
 // proxyFailureKind is a coarse read of why the reverse proxy could not talk

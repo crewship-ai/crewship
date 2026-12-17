@@ -251,3 +251,130 @@ func TestServeExposed_BlocksWebSocketUpgrade(t *testing.T) {
 		t.Errorf("ws upgrade should yield 426, got %d", rec.Result().StatusCode)
 	}
 }
+
+// exposedSandboxed reports whether one of the CSP header values is a
+// sandbox directive that does not grant allow-same-origin.
+func exposedSandboxed(values []string) bool {
+	for _, csp := range values {
+		for _, d := range strings.Split(csp, ";") {
+			f := strings.Fields(d)
+			if len(f) > 0 && f[0] == "sandbox" && !strings.Contains(d, "allow-same-origin") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// An exposed app is served from the Studio host. Its response must run in
+// a sandbox with an opaque origin, and the upstream must not be able to set
+// cookies, widen a service worker's scope or clear site data on the Studio
+// origin. The upstream's own CSP still applies next to the sandbox.
+func TestServeExposed_UpstreamCannotActAsStudioOrigin(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "__Secure-authjs.session-token", Value: "attacker", Path: "/", Secure: true, HttpOnly: true})
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
+		w.Header().Set("Content-Security-Policy", "img-src 'self'")
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<script>fetch("/api/v1/me",{credentials:"include"})</script>`))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-iso", u, time.Now().Add(time.Hour))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-iso/", nil))
+	res := rec.Result()
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", res.StatusCode)
+	}
+	csp := res.Header.Values("Content-Security-Policy")
+	if !exposedSandboxed(csp) {
+		t.Fatalf("exposed response must carry CSP sandbox without allow-same-origin, got %q", csp)
+	}
+	upstreamKept := false
+	for _, v := range csp {
+		if v == "img-src 'self'" {
+			upstreamKept = true
+		}
+	}
+	if !upstreamKept {
+		t.Errorf("upstream CSP must still be sent next to the sandbox, got %q", csp)
+	}
+	for _, name := range []string{"Set-Cookie", "Service-Worker-Allowed", "Clear-Site-Data"} {
+		if v := res.Header.Values(name); len(v) != 0 {
+			t.Errorf("%s from upstream must be stripped, got %q", name, v)
+		}
+	}
+	if got := res.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("sandboxed app's own CORS loads need Access-Control-Allow-Origin *, got %q", got)
+	}
+}
+
+// An upstream that chooses its own CORS policy keeps it.
+func TestServeExposed_KeepsUpstreamCORSOrigin(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "null")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-cors", u, time.Now().Add(time.Hour))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-cors/", nil))
+	if got := rec.Result().Header.Values("Access-Control-Allow-Origin"); len(got) != 1 || got[0] != "null" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want the upstream's single value", got)
+	}
+}
+
+// Responses the handler writes itself (unknown token, expired) are
+// sandboxed too.
+func TestServeExposed_ErrorResponsesSandboxed(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-err", u, time.Now().Add(-time.Minute))
+
+	for _, p := range []string{"/exposed/tok-err/", "/exposed/unknown/"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code == http.StatusOK {
+			t.Fatalf("%s: status 200, want an error", p)
+		}
+		if !exposedSandboxed(rec.Result().Header.Values("Content-Security-Policy")) {
+			t.Errorf("%s: error response must carry the sandbox CSP, got %q", p, rec.Result().Header.Values("Content-Security-Policy"))
+		}
+	}
+}
+
+// Browsers send Service-Worker: script when fetching a worker script. A
+// worker registered from /exposed/ would run on the Studio origin, so the
+// fetch is refused before it reaches the upstream.
+func TestServeExposed_RejectsServiceWorkerScriptFetch(t *testing.T) {
+	hit := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hit = true
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte("self.addEventListener('fetch', () => {})"))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-sw", u, time.Now().Add(time.Hour))
+
+	req := httptest.NewRequest(http.MethodGet, "/exposed/tok-sw/sw.js", nil)
+	req.Header.Set("Service-Worker", "script")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("service worker script fetch status = %d, want 403", rec.Code)
+	}
+	if hit {
+		t.Error("service worker script fetch must not reach the upstream")
+	}
+}

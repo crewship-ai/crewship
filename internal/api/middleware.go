@@ -190,7 +190,12 @@ func SecurityHeaders(next http.Handler) http.Handler {
 		h.Set("X-XSS-Protection", "0")
 		h.Set("Referrer-Policy", "strict-origin-when-cross-origin")
 		h.Set("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
-		if !strings.HasPrefix(r.URL.Path, "/exposed/") {
+		if strings.HasPrefix(r.URL.Path, "/exposed/") {
+			// Port-exposed apps need a policy that lets their HTML run,
+			// but only inside a sandbox with an opaque origin (see
+			// ExposedContentSecurityPolicy).
+			h.Set("Content-Security-Policy", ExposedContentSecurityPolicy)
+		} else {
 			h.Set("Content-Security-Policy",
 				"default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
 		}

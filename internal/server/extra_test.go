@@ -16,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/logging"
 	"github.com/crewship-ai/crewship/internal/provider"
@@ -214,11 +215,11 @@ func TestSecurityHeadersMiddleware_SPAScriptsCannotEval(t *testing.T) {
 	}
 }
 
-// /exposed/* is the reverse-proxy path for port-exposed user apps —
-// the upstream owns its own policy. CSP was already carved out; the
-// HSTS/COEP/CORP headers added in PR #551 follow the same rule so we
+// /exposed/* is the reverse-proxy path for port-exposed user apps. The
+// HSTS/COEP/CORP headers added in PR #551 are not stamped there, so we
 // don't credentialless-strip the upstream's no-cors fetches or clamp
-// resources it expects to be cross-origin embeddable.
+// resources it expects to be cross-origin embeddable. The only CSP is the
+// sandbox policy, which keeps the app off the Studio origin.
 func TestSecurityHeadersMiddleware_ExposedSkipsIsolationHeaders(t *testing.T) {
 	t.Parallel()
 	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -232,11 +233,41 @@ func TestSecurityHeadersMiddleware_ExposedSkipsIsolationHeaders(t *testing.T) {
 		"Strict-Transport-Security",
 		"Cross-Origin-Embedder-Policy",
 		"Cross-Origin-Resource-Policy",
-		"Content-Security-Policy",
 	} {
 		if got := rec.Header().Get(h); got != "" {
 			t.Errorf("/exposed/* must not stamp %s, got %q", h, got)
 		}
+	}
+	if got := rec.Header().Values("Content-Security-Policy"); len(got) != 1 || got[0] != goapi.ExposedContentSecurityPolicy {
+		t.Errorf("/exposed/* CSP = %q, want only the sandbox policy", got)
+	}
+}
+
+// The sandbox policy must survive both header layers on its way out: the
+// outer server middleware and the API router's SecurityHeaders each have an
+// /exposed/ branch, and neither may drop or replace it. An upstream CSP set
+// by the proxied app is added next to it.
+func TestSecurityHeaders_ExposedSandboxSurvivesBothLayers(t *testing.T) {
+	t.Parallel()
+	inner := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Add("Content-Security-Policy", "img-src 'self'")
+		w.WriteHeader(http.StatusOK)
+	})
+	wrapped := securityHeadersMiddleware(goapi.SecurityHeaders(inner))
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, httptest.NewRequest("GET", "/exposed/x/", nil))
+
+	got := rec.Header().Values("Content-Security-Policy")
+	if !slices.Contains(got, goapi.ExposedContentSecurityPolicy) {
+		t.Fatalf("final /exposed/ response lost the sandbox CSP: %q", got)
+	}
+	for _, v := range got {
+		if strings.Contains(v, "allow-same-origin") {
+			t.Errorf("/exposed/ CSP must never allow same-origin: %q", v)
+		}
+	}
+	if !slices.Contains(got, "img-src 'self'") {
+		t.Errorf("upstream CSP must be kept next to the sandbox: %q", got)
 	}
 }
 

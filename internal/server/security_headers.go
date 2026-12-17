@@ -5,6 +5,7 @@ import (
 	"path"
 	"strings"
 
+	goapi "github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/editororigin"
 	"github.com/crewship-ai/crewship/internal/pagebuild"
 	"github.com/crewship-ai/crewship/internal/pages"
@@ -21,10 +22,12 @@ import (
 //     reapplied by api.SecurityHeaders inside the API router so the policy
 //     survives if any future surface is reached without going through this
 //     wrapper.
-//   - /exposed/: NO CSP header. That route is the reverse proxy for port-
-//     exposed user apps — the upstream owns its own policy. api.SecurityHeaders
-//     also matches this path and skips CSP so the API router doesn't re-stamp
-//     the lockdown after this middleware bowed out.
+//   - /exposed/: the sandbox policy api.ExposedContentSecurityPolicy, and
+//     nothing else. That route is the reverse proxy for port-exposed user
+//     apps, which serve their own HTML and scripts from the Studio host; the
+//     sandbox (without allow-same-origin) keeps them off the Studio origin.
+//     The upstream's own CSP is added next to it, and api.SecurityHeaders and
+//     the proxy handler set the same value, so no layer can drop it.
 //
 // Permissions-Policy: the app's own pages may ask for the camera and the
 // microphone (chat dictation, camera capture), so those two are allowed for
@@ -105,7 +108,9 @@ func securityHeadersMiddlewareWith(next http.Handler, o securityHeaderOptions) h
 		//
 		// /exposed/ is the reverse-proxy path for port-exposed apps —
 		// the upstream may serve arbitrary HTML/JS that needs its own
-		// policy. We DON'T set CSP, HSTS, COEP, or CORP on those
+		// policy. The only CSP stamped there is the sandbox policy
+		// (api.ExposedContentSecurityPolicy); the upstream's own CSP is
+		// added next to it. We DON'T set HSTS, COEP, or CORP on those
 		// responses; if the upstream returns these headers they
 		// propagate as-is, and if not the browser default applies.
 		// Stamping them would credentialless-strip the upstream's own
@@ -152,7 +157,9 @@ func securityHeadersMiddlewareWith(next http.Handler, o securityHeaderOptions) h
 
 		switch {
 		case isExposed:
-			// Upstream owns its own policy; do not stamp.
+			// Sandbox only: the app's scripts run, but on an opaque
+			// origin, never on the Studio origin.
+			w.Header().Set("Content-Security-Policy", goapi.ExposedContentSecurityPolicy)
 		case isOpenAPIDocsPath(path):
 			// The browsable OpenAPI rendering (#1846) is HTML served by the
 			// mux, so it needs its own stylesheet and its filter script —
