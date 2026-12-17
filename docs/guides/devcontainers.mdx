@@ -825,9 +825,24 @@ A crew's `mounts` (and those a feature declares) accept two kinds of source:
 - `/dev/fuse`, at the target `/dev/fuse`. Other host paths, including the Docker socket, are refused.
 - A crew volume: a Docker named volume whose source ends with `${devcontainerId}`, for example `{"source": "cache-${devcontainerId}", "target": "/mnt/cache", "type": "volume"}`. The variable makes the volume the crew's own, so two crews never share one, even in the same workspace, and a crew cannot attach a volume that another program on the host created.
 
-A bare volume name such as `"cache"` is refused: Docker would attach whatever volume of that name exists on the host. The target must be a clean absolute path that does not cover, shadow or sit inside a path the runtime manages: `/`, `/workspace`, `/output`, `/crew`, `/secrets`, `/home/agent`, `/opt/crew-tools`, `/opt/crewship`, `/opt/mise`, `/root`, the system directories (`/bin`, `/sbin`, `/lib*`, `/usr`, `/etc`, `/boot`) and `/proc`, `/sys`, `/dev`, `/run` and `/var/run`. `/var/lib/docker` and `/mnt/...` are fine.
+A bare volume name such as `"cache"` is refused: Docker would attach whatever volume of that name exists on the host. The target must be a clean absolute path that does not cover, shadow or sit inside a path the runtime manages: `/`, `/workspace`, `/output`, `/crew`, `/secrets`, `/home/agent`, `/opt/crew-tools`, `/opt/crewship`, `/opt/mise`, `/tmp`, `/root`, the system directories (`/bin`, `/sbin`, `/lib*`, `/usr`, `/etc`, `/boot`) and `/proc`, `/sys`, `/dev`, `/run` and `/var/run`. `/var/lib/docker` and `/mnt/...` are fine.
 
-The save is refused with `400` when a mount breaks these rules. A crew whose stored config predates them does not start: the error names the mount and how to fix it. A crew container that was created with such a mount is not reused either; after the config is fixed, an administrator removes that container (the crew's own volumes are kept) and the next start recreates it.
+The type follows the source: a path is a `bind`, a name a `volume`. Leave `type` out or set it to match; a contradicting type is refused. `"readonly": true` mounts the source read-only.
+
+The save is refused with `400` when a mount breaks these rules. A crew whose stored config predates them does not start: the error names the mount, the source to write instead and the crew volume it becomes. A crew container that was created with such a mount is not reused either.
+
+A container is created with its mounts. When the configured mounts change (source, target, type or read-only), a stopped crew container is recreated at its next start; a running one keeps serving its current run and is replaced once idle. Named volumes are never removed with the container, so their data is kept.
+
+#### Moving data from an older volume mount
+
+Nothing is deleted when an older mount is refused: the old volume stays as it was. To keep its data, an administrator copies it into the crew's volume (the name is in the error message) before changing the config:
+
+```bash
+docker volume create <crew-volume>
+docker run --rm -v <old-volume>:/from:ro -v <crew-volume>:/to debian:bookworm-slim cp -a /from/. /to/
+```
+
+(`podman` takes the same arguments.) Then change the mount source to `<name>-${devcontainerId}`. If the crew container still mounts the old volume, the administrator removes that container (`docker rm <container>`; named volumes stay) and the next start recreates it. Remove the old volume only once nothing needs it.
 
 ## Runtime bind-mount semantics
 

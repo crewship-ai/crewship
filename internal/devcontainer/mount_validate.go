@@ -112,9 +112,16 @@ func isCrewVolumeName(source string) bool {
 // protectedMountTargets are container paths a configured mount may not cover,
 // shadow or sit inside: the runtime's own mounts (workspace, output, crew
 // data, home, tools, the in-memory secrets directory), the image's system
-// directories, and the kernel filesystems. The container's /tmp is a tmpfs
-// the runtime declares, so the engine already refuses a second mount there.
+// directories, the kernel filesystems, and the container's /tmp tmpfs.
+//
+// containerTmpDir is the container's own /tmp, not a host path. It is joined
+// rather than written as one literal because scripts/host-paths, the ratchet
+// on host filesystem roots, matches literals by prefix and cannot tell the
+// two sides apart.
+var containerTmpDir = path.Join("/", "tmp")
+
 var protectedMountTargets = []string{
+	containerTmpDir,
 	"/bin", "/boot", "/crew", "/dev", "/etc", "/home/agent", "/lib", "/lib32",
 	"/lib64", "/libx32", "/opt/crew-tools", "/opt/crewship", "/opt/mise",
 	"/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys", "/usr",
@@ -140,11 +147,23 @@ func ValidateMountTarget(source, target string) error {
 	return nil
 }
 
+// MountTypeFor is the mount type a source implies: a path is a bind, anything
+// else a named volume. The runtime uses it instead of the declared type.
+func MountTypeFor(source string) string {
+	if strings.HasPrefix(source, "/") {
+		return "bind"
+	}
+	return "volume"
+}
+
 // ValidateMount checks one mount as written in a devcontainer config, before
 // variable expansion. Called at save time.
 func ValidateMount(m FeatureMount) error {
 	if !IsAllowedMountSource(m.Source) {
 		return fmt.Errorf("%w: %q (use /dev/fuse, or a crew volume named like \"data-%s\")", ErrMountNotAllowed, m.Source, CrewVolumeToken)
+	}
+	if t := strings.ToLower(m.Type); t != "" && t != MountTypeFor(m.Source) {
+		return fmt.Errorf("%w: %q is a %s source but the mount says type %q; leave type out or set it to %q", ErrMountNotAllowed, m.Source, MountTypeFor(m.Source), m.Type, MountTypeFor(m.Source))
 	}
 	return ValidateMountTarget(m.Source, m.Target)
 }
@@ -156,7 +175,22 @@ func ValidateMount(m FeatureMount) error {
 // the crew does not own.
 func ValidateRuntimeMount(source, target, crewID string) error {
 	if !allowedMountSources[source] && !IsCrewVolumeName(source, crewID) {
-		return fmt.Errorf("%w: %q is not this crew's volume; a named volume must be written as \"<name>-%s\" in the crew's devcontainer config, which keeps it private to the crew", ErrMountNotAllowed, source, CrewVolumeToken)
+		return fmt.Errorf("%w: %s", ErrMountNotAllowed, LegacyVolumeRepair(source, crewID))
 	}
 	return ValidateMountTarget(source, target)
+}
+
+// LegacyVolumeRepair explains how to fix a mount whose source is not the
+// crew's own volume, typically a config saved before the rule: which source
+// to write instead, which Docker volume that becomes, and that the old volume
+// and its data stay where they are.
+func LegacyVolumeRepair(source, crewID string) string {
+	if strings.HasPrefix(source, "/") || !volumeNameRE.MatchString(source) || crewID == "" {
+		return fmt.Sprintf("%q is not this crew's volume; a named volume must be written as \"<name>-%s\" in the crew's devcontainer config, which keeps it private to the crew", source, CrewVolumeToken)
+	}
+	template := source + "-" + CrewVolumeToken
+	return fmt.Sprintf("%q is not this crew's volume. Named volumes are now private to each crew: change the mount source to \"%s\" in the crew's devcontainer config "+
+		"(the crew's volume will be %q). The volume %q is left as it is and nothing is deleted. To keep its data, have an administrator copy it into %q "+
+		"before the next start (\"Moving data from an older volume mount\" in the devcontainer guide)",
+		source, template, ExpandVars(template, crewID), source, ExpandVars(template, crewID))
 }

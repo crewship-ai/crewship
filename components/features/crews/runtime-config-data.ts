@@ -218,7 +218,7 @@ const DEVCONTAINER_ID_LEN = 16
 const PROTECTED_MOUNT_TARGETS = [
   "/bin", "/boot", "/crew", "/dev", "/etc", "/home/agent", "/lib", "/lib32",
   "/lib64", "/libx32", "/opt/crew-tools", "/opt/crewship", "/opt/mise",
-  "/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys",
+  "/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys", "/tmp",
   "/usr", "/var/run", "/workspace",
 ]
 
@@ -235,6 +235,12 @@ export function isAllowedMountSource(source: string): boolean {
   if (expanded.length > MAX_VOLUME_NAME_LEN) return false
   if (expanded.toLowerCase().startsWith("crewship-")) return false
   return VOLUME_NAME_RE.test(expanded)
+}
+
+/** The mount type a source implies, mirroring devcontainer.MountTypeFor: a
+ *  path is a bind, anything else a named volume. */
+export function mountTypeFor(source: string): "bind" | "volume" {
+  return source.trim().startsWith("/") ? "bind" : "volume"
 }
 
 /** True if `target` is a clean absolute path that does not cover, shadow or
@@ -275,7 +281,7 @@ function normalizeMounts(raw: unknown): MountEntry[] {
     out.push({
       source: src,
       target: tgt,
-      type: typeof type === "string" ? type : "bind",
+      type: typeof type === "string" ? type : mountTypeFor(src),
       readonly: Boolean((m as Record<string, unknown>).readonly),
     })
   }
@@ -382,7 +388,9 @@ function buildDevcontainerJSON(
         const out: Record<string, unknown> = {
           source: m.source,
           target: m.target,
-          type: m.type || "bind",
+          // Derived, never taken from the row: the server refuses a type
+          // that contradicts the source.
+          type: mountTypeFor(m.source),
         }
         if (m.readonly) out.readonly = true
         return out

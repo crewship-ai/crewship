@@ -372,10 +372,9 @@ func (p *Provider) verifyConfiguredVolumeMounts(host *container.HostConfig, crew
 			devcontainer.IsCrewVolumeName(m.Source, crew) {
 			continue
 		}
-		return fmt.Errorf("%w: the crew container mounts volume %q at %s, which is not this crew's own volume. "+
-			"Named volumes must now be written as \"<name>-%s\" in the crew's devcontainer config. "+
-			"Change the mount, then have an administrator remove the crew container (its own volumes are kept) so it is recreated",
-			devcontainer.ErrMountNotAllowed, m.Source, m.Target, devcontainer.CrewVolumeToken)
+		return fmt.Errorf("%w: the crew container mounts it at %s: %s. Then have an administrator remove the crew container "+
+			"(named volumes, this one included, are kept) so the next start recreates it",
+			devcontainer.ErrMountNotAllowed, m.Target, devcontainer.LegacyVolumeRepair(m.Source, crew))
 	}
 	return nil
 }

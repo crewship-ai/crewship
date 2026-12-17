@@ -22,6 +22,7 @@ import {
   KNOWN_CAPS,
   isAllowedMountSource,
   isAllowedMountTarget,
+  mountTypeFor,
   CREW_VOLUME_TOKEN,
   isServerGrantableCap,
   type MountEntry,
@@ -91,7 +92,9 @@ export function RuntimeSecurityConfig({
   }
 
   function updateMount(i: number, m: Partial<MountEntry>) {
-    const mounts = value.mounts.map((row, idx) => (idx === i ? { ...row, ...m } : row))
+    // The type follows the source (a path binds, a name is a volume).
+    const typed = m.source === undefined ? m : { ...m, type: mountTypeFor(m.source) }
+    const mounts = value.mounts.map((row, idx) => (idx === i ? { ...row, ...typed } : row))
     patch({ mounts })
   }
 

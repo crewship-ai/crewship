@@ -577,6 +577,16 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 				p.evictWarm(team.ID)
 				return "", err
 			}
+			// A configuration change inside the warm TTL must not ride the
+			// cache: send the call through the full reconcile, which
+			// recreates or refuses (configuredMountDrift).
+			if drift, err := p.configuredMountDrift(&inspected.Container, team); err != nil || drift != "" {
+				p.evictWarm(team.ID)
+				if err != nil {
+					return "", err
+				}
+				break // leave the switch: the cold path below reconciles
+			}
 			state := inspected.Container.State
 			if state == nil || state.Status == "" {
 				p.evictWarm(team.ID)
@@ -1093,6 +1103,27 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 						"container_contract", runtimeContractOf(inspect.Config),
 						"build_contract", wantContract,
 					)
+				}
+				// Configured-mount drift. Mounts are fixed at create, so a
+				// changed source, target, type or mode, or a volume an older
+				// configuration attached, needs a new container. A stopped
+				// container is rebuilt (its volumes are named and keep their
+				// data); a running one is not handed out with mounts its
+				// configuration no longer allows: the caller gets the
+				// replace-when-idle error instead of the stale container.
+				if drift, err := p.configuredMountDrift(&inspect, team); err != nil {
+					return "", false, err
+				} else if drift != "" {
+					if crewContainerHoldsNoProcesses(c.State) {
+						p.logger.Info("recreating stopped container (crew mounts changed)",
+							"container", containerName, "crew_id", team.ID, "drift", drift)
+						if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+							return "", false, err
+						}
+						break // fall through to create new container
+					}
+					return "", false, fmt.Errorf("crew %s mounts changed since its container was created (%s); it is replaced once idle: %w",
+						team.ID, drift, &provider.RuntimeImageUpdatePendingError{ContainerID: c.ID, CurrentImageID: inspect.Image, DesiredImage: desiredImage})
 				}
 				// Per-crew resource drift (#1681). The check above asks whether
 				// this container is OLD; this asks whether it is THIS CREW'S.
@@ -1787,40 +1818,13 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 	if err != nil {
 		return nil, nil, err
 	}
-	// Apply feature- and config-declared mounts. Both are user-controlled
-	// via devcontainer.json. A host path outside the allowlist (features
-	// such as docker-outside-of-docker declare /var/run/docker.sock) is
-	// dropped with a warning, as it always was. A named volume must be this
-	// crew's own ("<name>-${devcontainerId}") and land on an allowed target;
-	// anything else fails the start rather than attaching a volume another
-	// crew, workspace or program owns, or silently running without it.
-	for _, m := range team.ExtraMounts {
-		if strings.HasPrefix(m.Source, "/") && !devcontainer.IsAllowedMountSource(m.Source) {
-			p.logger.Warn("rejecting feature-declared mount with unsafe source",
-				"crew_id", team.ID,
-				"source", m.Source,
-				"target", m.Target,
-			)
-			continue
-		}
-		if err := devcontainer.ValidateRuntimeMount(m.Source, m.Target, team.ID); err != nil {
-			return nil, nil, fmt.Errorf("crew %s mount at %s: %w", team.ID, m.Target, err)
-		}
-		mt := mount.TypeBind
-		if strings.EqualFold(m.Type, "volume") {
-			mt = mount.TypeVolume
-		}
-		// A named volume in Crewship's own namespace belongs to one crew and
-		// is attached by the runtime; configuration may not name it.
-		if devcontainer.IsReservedVolumeName(m.Source, p.namePrefix()) {
-			return nil, nil, fmt.Errorf("crew %s mount at %s: %w: %q is a volume Crewship manages", team.ID, m.Target, devcontainer.ErrMountNotAllowed, m.Source)
-		}
-		crewMounts = append(crewMounts, mount.Mount{
-			Type:   mt,
-			Source: m.Source,
-			Target: m.Target,
-		})
+	// Feature- and config-declared mounts (configuredMounts).
+	runtimeMounts := append([]mount.Mount(nil), crewMounts...)
+	extraMounts, err := p.configuredMounts(team)
+	if err != nil {
+		return nil, nil, err
 	}
+	crewMounts = append(crewMounts, extraMounts...)
 
 	// Build base HostConfig. Privileged features (DinD etc.) require
 	// dropping the default no-new-privileges and relaxing capability drops.
@@ -1942,6 +1946,9 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 			"/secrets": secretsTmpfsSpecFor(p.detected.Runtime),
 		},
 		NetworkMode: container.NetworkMode(p.crewNetworkFor(team.ID, team.Slug)),
+	}
+	if err := checkConfiguredTargets(extraMounts, runtimeMounts, binds, hostConfig.Tmpfs); err != nil {
+		return nil, nil, fmt.Errorf("crew %s: %w", team.ID, err)
 	}
 	return containerCfg, hostConfig, nil
 }

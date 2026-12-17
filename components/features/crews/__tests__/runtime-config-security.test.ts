@@ -6,6 +6,7 @@ import {
   isKnownCap,
   isAllowedMountSource,
   isAllowedMountTarget,
+  mountTypeFor,
   KNOWN_CAPS,
 } from "../runtime-config-data"
 
@@ -225,5 +226,14 @@ describe("mount type follows the source", () => {
   it("rejects /tmp as a target", () => {
     expect(isAllowedMountTarget("v-${devcontainerId}", "/tmp")).toBe(false)
     expect(isAllowedMountTarget("v-${devcontainerId}", "/tmp/x")).toBe(false)
+  })
+})
+
+describe("mountTypeFor", () => {
+  it("is bind for a path and volume for a name", () => {
+    expect(mountTypeFor("/dev/fuse")).toBe("bind")
+    expect(mountTypeFor(" /dev/fuse")).toBe("bind")
+    expect(mountTypeFor("cache-${devcontainerId}")).toBe("volume")
+    expect(mountTypeFor("")).toBe("volume")
   })
 })

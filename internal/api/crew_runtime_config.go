@@ -190,6 +190,7 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 	// and privilege its owner configured, and a chat later found a container
 	// built to a different spec.
 	reqs = devcontainer.MergeConfigSecurity(reqs, effectiveDevcontainerCfg)
+	cfg.MountsResolved = true
 
 	if reqs != nil {
 		cfg.LoginPath = reqs.LoginPath
@@ -210,9 +211,10 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 		cfg.SecurityOpt = append(cfg.SecurityOpt, reqs.SecurityOpt...)
 		for _, m := range reqs.Mounts {
 			cfg.ExtraMounts = append(cfg.ExtraMounts, provider.CrewMount{
-				Source: devcontainer.ExpandVars(m.Source, crewID),
-				Target: devcontainer.ExpandVars(m.Target, crewID),
-				Type:   m.Type,
+				Source:   devcontainer.ExpandVars(m.Source, crewID),
+				Target:   devcontainer.ExpandVars(m.Target, crewID),
+				Type:     m.Type,
+				ReadOnly: m.ReadOnly,
 			})
 		}
 		cfg.PostStartCommands = append(cfg.PostStartCommands, reqs.PostStartCommands...)

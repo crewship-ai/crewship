@@ -88,6 +88,11 @@ type CrewConfig struct {
 	CapAdd      []string
 	SecurityOpt []string
 	ExtraMounts []CrewMount
+	// MountsResolved reports that ExtraMounts is the crew's complete mount
+	// configuration (possibly empty), not merely unset by a caller that knows
+	// only the crew id. Only then does reuse compare it with an existing
+	// container's mounts.
+	MountsResolved bool
 
 	// PostStartCommands are shell commands that run in the container on every
 	// start / restart, not only first create. Concatenation of feature-level
@@ -172,9 +177,10 @@ type CrewServiceHealthcheck struct {
 // CrewMount declares an additional bind or volume mount to apply to the crew
 // runtime, typically sourced from a devcontainer feature's metadata.
 type CrewMount struct {
-	Source string // host path (bind) or volume name (volume)
-	Target string // path inside the container
-	Type   string // "bind" (default) or "volume"
+	Source   string // host path (bind) or volume name (volume)
+	Target   string // path inside the container
+	Type     string // declared type; the docker provider derives it from Source
+	ReadOnly bool   // mount read-only
 }
 
 // ExecConfig describes a non-interactive command to execute inside a container.

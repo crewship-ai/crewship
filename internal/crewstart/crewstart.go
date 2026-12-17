@@ -433,6 +433,7 @@ func mergeConfig(base, resolved provider.CrewConfig) provider.CrewConfig {
 	if len(out.ExtraMounts) == 0 {
 		out.ExtraMounts = resolved.ExtraMounts
 	}
+	out.MountsResolved = out.MountsResolved || resolved.MountsResolved
 	if len(out.PostStartCommands) == 0 {
 		out.PostStartCommands = resolved.PostStartCommands
 	}
