@@ -243,7 +243,8 @@ func TestArtifactPolicyAuthenticatedRoutesRejectPathShadow(t *testing.T) {
 	for _, method := range []string{"GET", "PUT"} {
 		t.Run(method, func(t *testing.T) {
 			response := f.do(f.wsAdmin, method, "/api/v1/workspaces/foreign-workspace/artifact-creation-policy?workspace_id=ws-old", `{"enabled":true,"crew_ids":[],"base_version":0}`)
-			artifactPolicyExpect(t, response, 404)
+			// RequireWorkspace refuses a path that disagrees with the query.
+			artifactPolicyExpect(t, response, 400)
 		})
 	}
 	var after int

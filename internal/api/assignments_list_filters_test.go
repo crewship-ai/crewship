@@ -129,7 +129,10 @@ func TestAssignmentList_Filters(t *testing.T) {
 		{name: "unknown agent is an empty page, not a 404", crew: "crew1", query: url.Values{"assigned_to": {"nobody"}}, total: 0, page: 0},
 		{name: "agent from another crew matches only the work this crew gave it", crew: "crew1", query: url.Values{"assigned_to": {"other"}}, total: 1, page: 1, to: "other"},
 		{name: "foreign workspace agent id matches nothing", crew: "crew1", query: url.Values{"assigned_to": {"ag-foreign"}}, total: 0, page: 0},
-		{name: "foreign workspace crew is not readable", crew: "crew3", query: url.Values{"assigned_to": {"worker"}}, total: 0, page: 0},
+	}
+	// A crew of another workspace is "not found", not an empty page.
+	if rr := listCrewAssignments(t, h, "crew3", url.Values{"assigned_to": {"worker"}}.Encode()); rr.Code != http.StatusNotFound {
+		t.Fatalf("foreign workspace crew: status = %d, want 404; body = %s", rr.Code, rr.Body.String())
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -104,12 +104,13 @@ func TestPresetReadRoutesAuthenticatedContract(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(after, p) {
 		t.Fatalf("HTTP preview wrote policy: %v", err)
 	}
-	for _, foreign := range []string{
-		base + "/members/foreign-member/access/presets/preview",
-		"/api/v1/workspaces/foreign/members/preset-member/access/presets/preview?workspace_id=" + ws,
+	for foreign, want := range map[string]int{
+		base + "/members/foreign-member/access/presets/preview": 404,
+		// RequireWorkspace refuses a path that disagrees with the query.
+		"/api/v1/workspaces/foreign/members/preset-member/access/presets/preview?workspace_id=" + ws: 400,
 	} {
-		if w := do(token, "POST", foreign, string(body)); w.Code != 404 {
-			t.Fatalf("foreign target got%d", w.Code)
+		if w := do(token, "POST", foreign, string(body)); w.Code != want {
+			t.Fatalf("foreign target %s got %d, want %d", foreign, w.Code, want)
 		}
 	}
 	execOrFatal(t, db, `INSERT INTO workspaces(id,name,slug) VALUES('preset-foreign','Foreign','preset-foreign')`)

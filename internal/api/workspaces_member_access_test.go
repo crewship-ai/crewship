@@ -182,10 +182,10 @@ func TestMemberAccessPolicyAuthenticatedRoutes(t *testing.T) {
 		t.Fatal("empty policy did not revoke grant")
 	}
 	request(owner, "GET", "/api/v1/workspaces/foreign/members/policy-member/access", "", 403)
-	// The query can validate our own tenant, but the path must not disagree.
-	// The handler uses the path only to reject, never to scope a DB query.
+	// The query can validate our own tenant, but the path must not disagree:
+	// RequireWorkspace refuses the disagreement before the handler runs.
 	for _, method := range []string{"GET", "PUT"} {
-		request(owner, method, "/api/v1/workspaces/foreign/members/policy-member/access?workspace_id="+workspace, string(body), 404)
+		request(owner, method, "/api/v1/workspaces/foreign/members/policy-member/access?workspace_id="+workspace, string(body), 400)
 	}
 }
 
