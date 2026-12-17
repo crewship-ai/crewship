@@ -9,6 +9,7 @@ import { NativeSaveError } from "@/lib/mooring/single-editor-save"
 import { createEditorFrame } from "./workbook-editor-host"
 import { nativeCraftFrameURL, type NativeCraftHostStatus, type NativeLeaveOutcome } from "./native-craft-editor-host"
 import { useLeaveGuard } from "@/lib/editor-lifecycle/use-leave-guard"
+import { confirmStopEditingUnsaved } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
 
 /**
@@ -87,6 +88,8 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   const [canEdit, setCanEdit] = React.useState(false)
   const [version, setVersion] = React.useState<string>()
   const [savedVersion, setSavedVersion] = React.useState<string>()
+  // Stop editing is on its way: waiting for a save, asking, or releasing.
+  const [stopping, setStopping] = React.useState(false)
   const control = React.useRef<{ take: () => void; release: () => void; download: () => void } | null>(null)
   const leave = React.useRef<() => Promise<NativeLeaveOutcome>>(async () => ({ state: "left" }))
   React.useEffect(() => {
@@ -109,6 +112,13 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
     // `edits` counts the app's dirty reports, so a confirmed save clears only what it carried.
     let unsaved = false, edits = 0, saving = false, taking = false, releasedGeneration: string | null = null
     const markDirty = (value: boolean) => { unsaved = value; setDirty(value) }
+    // A save or a take-over already on its way finishes before leaving or stopping decides; false when it did not in time.
+    const settled = async () => {
+      const settleBy = Date.now() + LEAVE_SETTLE_MS
+      while (!dead && (saving || taking) && Date.now() < settleBy) await new Promise(resolve => setTimeout(resolve, 100))
+      return !saving && !taking
+    }
+    let stoppingNow = false
     const stop = (message: string) => { if (dead) return; dead = true; setFatal(message); lifetime.abort() }
     const post = (message: Record<string, unknown>, transfer: Transferable[] = []) => port?.postMessage({ ...message, protocol: 1 }, transfer)
     const writable = () => Boolean(lease && lease.mine && lease.canWrite && lease.generation)
@@ -210,7 +220,24 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
         void client.leaseAction("acquire", {}, signal).then(async raw => { const view = leaseView(raw); snapshot = await client.read(signal); setVersion(snapshot.version); lease = view; markDirty(false); sendOpen(); showLease(view) })
           .catch(() => setError("Taking over editing did not finish.")).finally(() => { taking = false })
       },
-      release: () => { if (lease?.generation && lease.mine) void client.leaseAction("release", { generation: lease.generation }, signal).then(raw => showLease(leaseView(raw))).catch(() => {}) },
+      // Stop editing follows the rules of Back: a save on its way finishes first, and changes not saved in the app
+      // are given up only after the person said so. The editor then shows the saved version again.
+      release: () => {
+        if (stoppingNow) return
+        stoppingNow = true; setStopping(true)
+        void (async () => {
+          if (!await settled()) { if (!dead) setError("Still finishing a save. Try Stop editing again."); return }
+          if (dead) return
+          if (unsaved && !await confirmStopEditingUnsaved()) return
+          const generation = lease?.mine ? lease.generation : null
+          if (dead || !generation) return
+          const discarded = unsaved
+          const view = leaseView(await client.leaseAction("release", { generation }, signal))
+          if (dead) return
+          if (discarded) { markDirty(false); lease = view; sendOpen() }
+          showLease(view)
+        })().catch(() => { if (!dead) setError("Stopping editing did not finish.") }).finally(() => { stoppingNow = false; if (!dead) setStopping(false) })
+      },
       download: () => {
         if (!snapshot) return
         const kind = craftFileKind(app, snapshot.bytes)
@@ -223,10 +250,9 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
     // since the app can't be asked to save from here; leaving anyway is the person's choice, and the lease then
     // goes back as the editor unmounts. A clean editor gives the lease back and closes once the server confirmed it.
     leave.current = async () => {
-      const settleBy = Date.now() + LEAVE_SETTLE_MS
-      while (!dead && (saving || taking) && Date.now() < settleBy) await new Promise(resolve => setTimeout(resolve, 100))
+      const done = await settled()
       if (dead) return { state: "left" }
-      if (saving || taking) return { state: "busy" }
+      if (!done) return { state: "busy" }
       if (unsaved) return { state: "unsaved", reason: "not-saved-in-app" }
       const generation = lease?.mine ? lease.generation : null
       if (!generation) return { state: "left" }
@@ -270,7 +296,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
 
   const actions: CraftStatusAction[] = []
   if (canTake) actions.push({ key: "take", label: holder ? "Take over" : "Edit", variant: "primary", onClick: () => control.current?.take() })
-  if (phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", onClick: () => control.current?.release() })
+  if (phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", disabled: stopping, onClick: () => control.current?.release() })
   if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
   if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
   return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor">

@@ -1,11 +1,12 @@
-import { act, cleanup, render, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { MutableRefObject } from "react"
 import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-editor-host"
 
 // A Craft file application (CAD here) reports its save and lock state and answers Back the way Sheet and Word
 // do: nothing unsaved in the app leaves the editor without the person's choice.
-const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>> }))
+const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>() }))
+vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop }))
 vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client }))
 vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
 vi.mock("@/lib/mooring/craft-apps", () => ({
@@ -41,6 +42,7 @@ beforeEach(() => {
     close: vi.fn(),
     releaseOnExit: vi.fn(() => true),
   }
+  m.confirmStop.mockReset()
   port = { onmessage: null, postMessage: vi.fn(), start: () => {}, close: () => {} }
   vi.stubGlobal("MessageChannel", class { port1 = port; port2 = {} })
   const add = window.addEventListener.bind(window)
@@ -113,5 +115,53 @@ describe("the editor of a Craft file application", () => {
     m.client.leaseAction.mockRejectedValue(Error("offline"))
     await expect(leaveRef.current!()).resolves.toEqual({ state: "release-unconfirmed" })
     expect(m.client.releaseOnExit).toHaveBeenCalledWith("5")
+  })
+
+  const released = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "release")
+  const opens = () => port.postMessage.mock.calls.filter(c => (c[0] as { type: string }).type === "open").length
+
+  it("Stop editing with changes not saved in the app asks first and keeps editing on No", async () => {
+    const { statuses, send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    m.confirmStop.mockResolvedValue(false)
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await waitFor(() => expect(m.confirmStop).toHaveBeenCalledOnce())
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop editing" })).toBeEnabled())
+    expect(released()).toHaveLength(0)
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, holderIsMe: true })
+  })
+
+  it("Stop editing without saving, once confirmed, gives the lease back and shows the saved version again", async () => {
+    const { statuses, send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    const before = opens()
+    m.confirmStop.mockResolvedValue(true)
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await waitFor(() => expect(released()).toEqual([["release", { generation: "5" }, expect.anything()]]))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, holderIsMe: false, editing: false }))
+    expect(opens()).toBe(before + 1)
+    expect(leaveWarns()).toBe(false)
+  })
+
+  it("Stop editing waits for a save on its way and then releases without asking", async () => {
+    const { send } = await mounted()
+    let finish!: (value: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([48]).buffer })
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(released()).toHaveLength(0)
+    await act(async () => finish({ version: "2" }))
+    await waitFor(() => expect(released()).toHaveLength(1))
+    expect(m.confirmStop).not.toHaveBeenCalled()
+  })
+
+  it("Stop editing of a clean editor releases without asking", async () => {
+    await mounted()
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await waitFor(() => expect(released()).toHaveLength(1))
+    expect(m.confirmStop).not.toHaveBeenCalled()
   })
 })
