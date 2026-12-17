@@ -2,17 +2,11 @@
 
 ## Supported versions
 
-Crewship is pre-1.0; we patch security issues on the most recent tagged
-release and on `main`. Older tags are not backported. If you are
-self-hosting and not tracking `main`, plan to upgrade to the latest tag
-when an advisory lands.
-
-| Version           | Security fixes |
-|-------------------|----------------|
-| `main` (HEAD)     | Yes — patched directly |
-| Latest tag        | Yes — patched + new tag cut |
-| Older tags        | No — please upgrade |
-| `release` branch  | Yes — fast-forwarded from main after fix lands |
+During open beta we support `main` and the most recent published versioned
+release, including a beta or release candidate. We publish fixes in a **new
+version** and identify affected versions and upgrade steps in the advisory.
+Older releases receive no backports. Nightlies are test builds outside this
+support window. For a nightly finding, include the exact build and commit.
 
 We use [GitHub Security Advisories](https://github.com/crewship-ai/crewship/security/advisories)
 to coordinate disclosure. Subscribe to the repository's "Security alerts"
@@ -26,15 +20,8 @@ Preferred channel: open a private vulnerability report via
 [GitHub Security Advisories](https://github.com/crewship-ai/crewship/security/advisories/new).
 This gives both sides a private discussion thread tied to the repo.
 
-Alternative: email **info@unify.cz**. For sensitive reports you may
-encrypt the message with our PGP key:
-
-```
-PGP fingerprint: TBD — placeholder until the key is published.
-```
-
-(If the fingerprint above still reads `TBD` when you find this, please
-email us first and we will provide the current key out-of-band.)
+You can also contact **info@unify.cz** to arrange a private exchange.
+Keep credentials, personal data and unredacted logs out of the report.
 
 Either way, include:
 
@@ -43,28 +30,27 @@ Either way, include:
 - The affected version / commit SHA.
 - Any suggested fix or mitigation.
 
-You will get an acknowledgement within **3 business days**. We aim to
-provide an initial assessment within **7 days** and a fix or coordinated
-disclosure plan within **30 days** for confirmed issues. If we cannot
-hit those windows we will say so explicitly and propose a revised
-timeline rather than going silent.
+We aim to acknowledge reports within **3 business days**, give an initial
+assessment within **7 days** and propose a fix or coordinated disclosure
+plan for confirmed issues within **30 days**. If we expect a delay, we
+will share a revised timeline privately.
 
 ## Scope
 
 In scope:
 
-- The `crewshipd` server (`cmd/crewship/`)
+- The `crewship start` server (`cmd/crewship/`)
 - The crew-side sidecar (`cmd/crewship-sidecar/`)
 - The web UI shipped from this repo (`app/`, `components/`)
 - The credential vault and Keeper gatekeeper (`internal/keeper/`,
   encryption code in `internal/encryption/`)
-- The IPC layer (`/tmp/crewship.sock`, X-Internal-Token auth)
+- The IPC layer (Crewship Unix socket, X-Internal-Token auth)
 
 Out of scope:
 
 - Vulnerabilities in third-party LLM providers we connect to.
 - Issues that require physical access or root on the host running
-  `crewshipd`.
+  Crewship.
 - Findings in user-supplied skills / tool definitions — those are the
   responsibility of the skill author. (Sandboxing concerns at the
   Crewship layer are in scope.)

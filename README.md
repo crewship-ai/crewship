@@ -5,8 +5,8 @@
 <h1 align="center">Crewship</h1>
 
 <p align="center">
-  <strong>Run AI coding agents on your own hardware — each in a real, isolated container,<br/>
-  with a company-grade control plane around the whole fleet.</strong>
+  <strong>Run agents on your own hardware. Each crew shares a Linux container,<br/>
+  work files and tools for the tasks people hand off to it.</strong>
 </p>
 
 <p align="center">
@@ -16,9 +16,10 @@
   <a href="https://golang.org/doc/devel/release.html"><img src="https://img.shields.io/badge/go-1.26-00ADD8.svg?logo=go" alt="Go 1.26" /></a>
 </p>
 
-> **Status: open beta.** APIs and data models are still moving — pin a tag
-> or commit SHA if you ship to production. [What's ready vs. WIP](#whats-ready-vs-wip)
-> spells out the exact state of every piece.
+> **Open beta.** All official software features are free for commercial and
+> personal use through the release candidates, until the first stable 1.0.
+> Self-hosted Community will stay free after 1.0.
+> [License and editions](#license) · [What's ready vs. WIP](#whats-ready-vs-wip)
 
 <!-- DEMO: replace with an animated GIF (VHS) or a YouTube thumbnail once recorded, e.g.
 <p align="center"><a href="https://youtube.com/@crewshipai"><img src="docs/assets/demo.gif" alt="Crewship demo" width="760" /></a></p>
@@ -28,43 +29,25 @@
 
 ## What is Crewship?
 
-Crewship gives every crew of agents its own **real Linux container** — a fully
-sandboxed machine where the agent runs and can install *literally anything*:
-system packages, databases, build tools, whole workspaces. You choose what
-drives it — **Claude Code**, **OpenCode**, or OpenCode running a **local model
-via Ollama** — so you are never locked to one vendor or forced to push your
-code into someone else's cloud.
+Crewship is a self-hosted platform where people and agents work together.
+A lead can break a mission into tasks, hand them to specialists and report
+back in chat. Agents in a crew share a Linux container where they can edit
+files, install tools and run services. Teams can schedule routines, review
+work and manage access by role.
 
-Around that runtime, Crewship is the control plane a team actually needs to run
-agents for real: **missions** where a lead plans a task breakdown and agents
-work it, scheduled **routines**, human-filed **issues**, **role-based access
-control** for a whole company, complete **audit logs** of every action, and a
-governance layer (**Keeper**) that watches what agents do. Everything — code,
-data, conversations, memory, the audit trail — stays on your hardware and packs
-into **encrypted backups** that capture not just memory but the agents' whole
-working state, so nothing an agent builds is ever lost.
-
-Crewship models a crew like a small company, so the structure is obvious to
-anyone: a **Lead** agent directs the work and can **hire** specialists on demand,
-while member **Agents** do the tasks. Every participant — human and agent — has
-their own **chat**, their own **inbox**, and a place in the org.
-
-You bring the keys — or run fully local. Crewship keeps them encrypted at
-rest and, for proxied API-key auth (Claude Code, Codex, Gemini, and any
-OpenCode provider actually routed through the sidecar), out of the agent
-process too; OAuth tokens and other non-proxied auth modes or adapters put
-the real key in the container's environment (see [what's ready vs.
-WIP](#whats-ready-vs-wip)).
+Choose **Claude Code**, **OpenCode** or **Codex CLI** per agent. The first-run
+web wizard requires Claude Code and a CLI token from `claude setup-token`.
+OpenCode can also use a local model via Ollama.
+See [adapter status](#whats-ready-vs-wip) before choosing a runtime.
 
 ---
 
 ## The idea behind it
 
-This is how I think AI should plug into a company or a project: **the tools are
-rented, the work is owned.**
-
-**Everything it produces is yours.** Memory, files, conversations, the audit
-trail — on your disk, in your backups. Not with a model vendor, not in a cloud.
+**You host the work.** You control the database, workspace files and backups.
+Models and tools can receive prompts, code and results. A local model alone
+does not keep other tools offline. Review [data flows and access](PRIVACY.md)
+before connecting an account.
 
 **Memory outlives the model.** An agent learns your codebase and your decisions.
 Normally that dies the day you switch assistants. Here it does not — move the
@@ -109,11 +92,16 @@ instead of leaving you to find out.
 
 ## Quickstart
 
+Before first start, review [crash reporting](docs/guides/telemetry.mdx).
+Prereleases default to enabled. With the full binary and default local
+storage, run `crewship telemetry off` before `crewship start` to opt out.
+
 ```bash
-brew install crewship-ai/tap/crewship   # macOS / Linux (other installs below)
+# macOS / Linux. Replace the example tag with the release you want.
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 bash
 crewship doctor                         # checks container runtime, ports, deps
 crewship start                          # boots the daemon on :8080
-open http://localhost:8080              # 3-step wizard: workspace → crew → key → launch
+open http://localhost:8080              # first-run wizard (Claude Code)
 ```
 
 You need a container runtime (Docker, Podman, Colima, OrbStack, or Apple
@@ -124,7 +112,7 @@ nowhere near the cause. Want demo data to poke at? `crewship seed`.
 
 > Prefer to wire everything from the terminal instead of the wizard? Jump to
 > [First crew — CLI walkthrough](#first-crew--cli-walkthrough). Full install
-> options (signed installer, Docker Compose, air-gapped) are under
+> options (installer, Docker Compose, air-gapped) are under
 > [Install](#install).
 
 ### Install a crew in one click
@@ -151,18 +139,14 @@ Labels: ✅ **stable** · 🟡 **early** (works, contract may still shift) ·
   cap-drop ALL. Network is not isolated per crew — every crew's container
   joins one shared Docker bridge network on the host. Install, build, and run
   anything Linux supports. [→ devcontainers](docs/guides/devcontainers.mdx)
-- ✅ **Pick your engine** — drive a crew with **Claude Code**, **OpenCode**, or
-  OpenCode running a **local model via Ollama** (no API key required). Ollama
-  is a model provider you pair with the OpenCode adapter, not a standalone
-  engine — Claude Code itself always calls the Anthropic API.
+- 🟡 **CLI adapters** — Claude Code, OpenCode and Codex CLI. OpenCode can
+  connect to a local Ollama endpoint.
   [→ CLI adapters](docs/guides/cli-adapters.mdx)
 - 🟡 **Bring your own provider** — an embedded catalogue of models and their
   prices, two configurable wire codecs, and `crewship model price` to see what a
-  call will cost before you make it. A provider is a **credential**, not a
-  compiled-in arm of a switch: point a crew at OpenRouter or any
-  OpenAI-compatible endpoint and the key stays in the crew's sidecar — each
-  agent presents a derived route token, so the key never enters the agent
-  container and cost still lands on the agent that spent it.
+  call will cost before you make it. Configure a provider as a **credential**.
+  On sidecar-routed requests the agent uses a route token and the sidecar
+  supplies the provider key. Check direct routes separately before granting access.
   [→ multi-provider](docs/guides/multi-provider-llm.mdx) · [model discovery](docs/guides/model-discovery.mdx)
   · [`crewship provider`](docs/cli/provider.mdx)
 - ✅ **Skills** — author or import a `SKILL.md` playbook and attach it to one
@@ -279,13 +263,10 @@ Labels: ✅ **stable** · 🟡 **early** (works, contract may still shift) ·
 
 **4 · Your data, your keys**
 
-- 🟡 **Encrypted credential vault** — AES-256-GCM at rest. Bare API keys for
-  Claude Code, Codex, and Gemini are proxied per-request over a loopback TCP
-  sidecar (`127.0.0.1:9119`) and never reach the agent process; OAuth tokens
-  (any adapter, including Claude Code), Cursor CLI, Factory Droid, and
-  non-proxied OpenCode providers land in the container's environment instead
-  — and so does any `SECRET`-type credential, since Keeper, which gates
-  `SECRET` behind a request/execute flow, is off by default.
+- 🟡 **Encrypted credential vault** — AES-256-GCM at rest. For proxied API
+  keys the sidecar adds the key to provider requests. OAuth access tokens,
+  CLI logins and other direct credentials can reach the agent and its tools
+  through environment variables or files. See the [delivery table](docs/specs/credentials-vault.md#supported-credential-types).
   [→ credentials](docs/guides/credentials.mdx) · [encryption at rest](docs/guides/encryption-at-rest.mdx)
 - 🟡 **Outbound scrubber** — the assistant's chat-facing response stream is
   redacted for credential patterns before it's journaled or shown. Raw
@@ -394,11 +375,11 @@ Full detail, including what each layer does **not** cover:
 This is an **open beta**. The pieces marked ✅ above have been used by the
 maintainer in production-shaped workloads; 🟡 and 🚧 are still being shaped.
 
-- **Claude Code is the production-tested adapter.** Ollama and OpenCode run
-  today; Codex / Gemini / Cursor / Factory Droid are wired end to end — command
-  line, prompt handling, output parsing — but do not yet have the integration
-  tests and tuning to call production-ready. Built-in tool curation is per
-  adapter and not every CLI exposes the lever.
+- **Claude Code** is the production-tested adapter and the only one that
+  completes the web wizard. **OpenCode** and **Codex CLI** work with
+  `crewship agent create --cli-adapter OPENCODE` or `--cli-adapter CODEX_CLI`
+  respectively. The UI labels both experimental. Tool controls and login
+  methods vary by adapter.
   [→ CLI adapters](docs/guides/cli-adapters.mdx)
 - **SQLite for now.** Runs on `modernc.org/sqlite` (single binary, WAL, no extra
   services). PostgreSQL is on the roadmap.
@@ -411,9 +392,9 @@ maintainer in production-shaped workloads; 🟡 and 🚧 are still being shaped.
   a single Crewship instance as one network trust domain until this lands.
 - **APIs may break across minor bumps.** Patch bumps inside a minor are
   backwards-compatible. Pin a tag for production.
-- **Telemetry is opt-in on stable builds.** Prerelease/dev builds send anonymous
-  crash reports to help a small team fix bugs; the onboarding wizard asks
-  explicitly and your answer sticks (`crewship telemetry on|off`).
+- **Crash reporting** defaults on for prerelease and development builds
+  and off for fresh stable installs. A saved setting carries across upgrades.
+  Reports need a configured destination and can start before onboarding.
   [→ telemetry](docs/guides/telemetry.mdx)
 
 Found a beta-blocker? [Open an issue][issues] — the `beta-blocker` label gets
@@ -425,14 +406,16 @@ priority triage.
 
 ## Install
 
-Three supported paths — full details in [docs/guides/install](docs/guides/install.mdx).
+Check the [release tag](https://github.com/crewship-ai/crewship/releases)
+you want. Homebrew can point to an older build and omit runtime companions. The
+unpinned installer requires a stable release and can fail while only
+prereleases exist.
+For a beta or RC, pass its exact tag to Bash as in the [quickstart](#quickstart).
+See the [installation guide](docs/guides/install.mdx).
 
 ```bash
-# macOS / Linux — Homebrew
+# macOS / Linux — Homebrew alternative to the pinned quickstart
 brew install crewship-ai/tap/crewship
-
-# Any Unix — signed installer (fetch the script direct from the repo)
-curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | bash
 
 # Self-hosted — Docker Compose (builds from source; brokers all Docker API
 # access through a docker-socket-proxy sidecar)
@@ -450,8 +433,8 @@ Platform gotchas (macOS Gatekeeper, Linux linger, Windows SmartScreen) are in
 
 ## First crew — CLI walkthrough
 
-The web wizard is the easy path. To wire the same setup from your terminal — to
-script it, dotfile it, or run headless — every step has a subcommand:
+The web wizard uses a Claude Code CLI token. This manual example creates
+an agent with an Anthropic API key instead.
 
 ```bash
 crewship init --email you@example.com --name "You"   # first admin on an empty DB; returns a CLI token
@@ -524,7 +507,7 @@ developer tools and generated output.
 | Auth | NextAuth.js v5 (Auth.js), JWT + refresh tokens |
 | Database | SQLite via `modernc.org/sqlite`, Go-side migrations (no Prisma at runtime) |
 | Backend | Go (`crewship`) — REST + WebSocket, Docker orchestration; toolchain pinned in [go.mod](go.mod) |
-| Agent runtime | Docker containers; Claude Code / OpenCode adapters, Ollama as a local-model provider under OpenCode (plus scaffolds) |
+| Agent runtime | Linux containers with Claude Code, OpenCode or Codex CLI. OpenCode can use Ollama. |
 | IPC | HTTP-over-Unix-socket, `<data dir>/crewship.sock` — `/tmp/crewship.sock` only for the packaged `/var/lib/crewship` install (X-Internal-Token auth) |
 
 > **Prisma is TypeScript-types only.** All schema changes go through
@@ -562,11 +545,22 @@ Covenant 2.1).
 
 ## License
 
-[Apache License 2.0](LICENSE) — free to use, modify, distribute.
+The [Apache-2.0 core](LICENSE) permits commercial use, modification and
+redistribution under its terms. Third-party components retain their
+[own licenses](THIRD-PARTY-NOTICES.md). Future [enterprise modules](ee/README.md)
+will have separate terms.
 
-The current self-hosted pre-release is free to use; infrastructure and AI-provider
-costs remain yours. Paid editions are planned as the product matures, with no
-pricing or launch date set. See [commercial direction](GOVERNANCE.md#commercial-direction).
+Until the first stable 1.0 release, including all release candidates, all
+official Crewship software features are free to use, including commercially.
+There will be no new commercial quotas during beta and no retroactive fees
+for beta use. You pay for your infrastructure and third-party services.
+Feedback is voluntary.
+
+Self-hosted **Community will remain free under Apache-2.0 after 1.0**,
+including for commercial work. Starting with stable 1.0, we may offer
+optional paid Team and Enterprise editions. We have set no prices, quotas
+or launch date. We will [publish terms and explain upgrade impacts](GOVERNANCE.md#commercial-direction)
+before they take effect. Existing Apache-2.0 grants remain in effect.
 
 Copyright 2025-2026 Unify Technology, s.r.o.
 

@@ -29,7 +29,7 @@ Requires an authenticated session (`crewship login`). Errors with `not logged in
 | `--model <model>` | (catalog default) | LLM model. Defaults to the adapter's default in the model catalog (`config/models.json`) — the same model the web wizard starts on. At the time of writing: `claude-sonnet-5` for Claude Code and OpenCode, `gpt-5.5` for Codex, `gemini-2.5-pro` for Gemini, `composer` for Cursor. See [Model discovery](/guides/model-discovery). |
 | `--token <token>` | (prompted, hidden input) | The **CLI token** for the chosen adapter — output of `claude setup-token`, `gemini auth print-token`, etc. **Not** the vendor's account-level API key. |
 | `--api-key <token>` | `""` | Deprecated alias for `--token`. Will be removed. |
-| `--telemetry` | (server default) | Enable anonymous crash reporting; `--telemetry=false` opts out. Omitted, the server's version-based default is kept (prerelease on, stable off); interactive runs always ask. |
+| `--telemetry` | (server default) | Set crash reporting for future starts. `--telemetry=false` opts out. If omitted, interactive runs ask and scripted runs keep the current setting. See [pre-start opt-out](/guides/telemetry#opting-out). |
 | `--yes` | `false` | Skip interactive prompts; every required value must be supplied via flags. |
 
 When `--token` is not passed, the command falls back to the adapter's conventional env var (`ANTHROPIC_API_KEY` for `CLAUDE_CODE`/`OPENCODE`, `GOOGLE_API_KEY` for `GEMINI_CLI`, `OPENAI_API_KEY` for `CODEX_CLI`, `CURSOR_API_KEY`, `FACTORY_API_KEY`). Only when that's empty does it prompt.

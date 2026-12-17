@@ -1,6 +1,6 @@
 ---
 title: "CLI Adapters"
-description: "How Crewship invokes vendor coding CLIs (Claude Code, Codex, Gemini, OpenCode, Cursor, Factory Droid) and the reasoning behind which ones are supported."
+description: "Set up Claude Code, OpenCode or Codex CLI and compare adapter commands, login modes and tool controls."
 icon: "terminal"
 stability: stable
 tag: Stable
@@ -13,7 +13,12 @@ tag: Stable
 
 Crewship runs each agent as a subprocess of a vendor coding CLI inside the crew container. The agent record's `cli_adapter` column picks which binary and which command line; the orchestrator's `BuildCLICommand` (`internal/orchestrator/exec.go`) is the one place that knows the per-vendor flag conventions. Everything else in the orchestrator — prompt assembly, memory injection, journal writing, tool routing — is adapter-agnostic; the adapter layer is only responsible for translating Crewship's uniform internal representation into whatever flags / files / stdio shape a given vendor CLI expects.
 
-The adapter pattern exists because no two coding-CLI vendors agree on anything. Claude Code reads its system prompt from a `--system-prompt` flag; every other adapter has no equivalent flag, so Crewship prepends the preamble inline with `[SYSTEM]/[USER]` delimiters on turn 1 and lets the CLI's own file-discovery path (`AGENTS.md`, `CLAUDE.md`, `GEMINI.md`, `.cursor/rules/`, `.factory/AGENTS.md`) carry the same content into turn 2+. Factory Droid additionally expresses autonomy as a tier (`--auto low|medium|high`) instead of a tool list. Rather than picking a winner, Crewship supports all of them — six adapters as of 2026-04 — and lets the operator choose per agent. The selection lives on the agent row, so a `backend` crew can run Claude Code while a `data` crew uses Gemini, with no orchestrator-wide config change.
+The first-run web wizard requires **Claude Code** to finish setup. You can
+also configure **OpenCode** or **Codex CLI** per agent with
+`crewship agent create` and `--cli-adapter OPENCODE` or `--cli-adapter CODEX_CLI`.
+The [adapter registry](https://github.com/crewship-ai/crewship/blob/main/lib/cli-adapters.ts)
+marks both as experimental. The tables below also document other adapters
+for compatibility, including differences in credential access and tool limits.
 
 Adding another vendor is intentionally small: one new `case` in `BuildCLICommand` for the command-line translation, plus a normalisation rule in `agents_create.go` for the default tool profile and any vendor-specific defaults. The `adapter_hint` field on the [CLI pairing](/guides/cli-pairing) request is *telemetry only* — the backend never routes on it, and the frontend list of adapters lives in `lib/cli-adapters.ts` rather than in Go, so a new adapter is a TypeScript file plus a Go switch arm, not a schema migration.
 
@@ -30,7 +35,7 @@ itself: saved state still requires the document service's confirmed response.
 | `CLAUDE_CODE` | `claude --print --output-format stream-json --include-partial-messages --dangerously-skip-permissions --verbose` | `--system-prompt` flag | `AGENTS.md` + canonical memory file set written to CWD | stream-JSON on stdout | Supports `--model`, `--mcp-config <path>`. `--tools` is **always** passed with the per-profile built-in allowlist (see below). Default. |
 | `CODEX_CLI` | `codex exec --json --sandbox <mode>` | `[SYSTEM]/[USER]` prepend in the prompt body (Codex has no system-prompt flag) | `AGENTS.md` written into CWD before exec | NDJSON | `--sandbox` is always passed: `read-only` for `tool_profile=MINIMAL`, `workspace-write` otherwise. |
 | `GEMINI_CLI` | `gemini -p <message> --output-format stream-json` | `[SYSTEM]/[USER]` prepend (no documented `--system-instruction` flag in headless mode) | `GEMINI.md` + canonical memory file set | NDJSON | Uses `-p` for the user message. `tool_profile=MINIMAL` adds `--approval-mode plan` (read-only); `--allowed-tools` is deprecated upstream. |
-| `OPENCODE` | `opencode run --format json` | `[SYSTEM]/[USER]` prepend | `AGENTS.md` written into CWD before exec | JSONL (one event per line: `step_start`, `text`, `tool_use`, `step_finish`, `error`) | BYOK CLI (now maintained under `anomalyco/opencode`); works with any provider. Run cost + tokens are read from `step_finish` and the resolved model is surfaced to run records. |
+| `OPENCODE` | `opencode run --format json` | `[SYSTEM]/[USER]` prepend | `AGENTS.md` written into CWD before exec | JSONL (one event per line: `step_start`, `text`, `tool_use`, `step_finish`, `error`) | BYOK CLI (now maintained under `anomalyco/opencode`); select a compatible provider. Run cost + tokens are read from `step_finish` and the resolved model is surfaced to run records. |
 | `CURSOR_CLI` | `cursor-agent -p --output-format stream-json` | `[SYSTEM]/[USER]` prepend (no `--system-prompt` flag in headless mode) | `.cursor/rules/`, `AGENTS.md`, `CLAUDE.md` written into CWD | stream-JSON on stdout (same shape as Claude Code) | Added 2026-04. `-m <model>` for model override. |
 | `FACTORY_DROID` | `droid exec --auto {low\|medium\|high} -o stream-json` | `[SYSTEM]/[USER]` prepend | `AGENTS.md` + `.factory/AGENTS.md` written into CWD | stream-JSON (NDJSON) | Added 2026-04. Tiered autonomy — see below. |
 
@@ -118,7 +123,7 @@ In **restricted** network mode the sidecar's default allowlist covers every prov
 
 ### Local models — no API key (Ollama)
 
-OpenCode can route to a local, OpenAI-compatible model server instead of a cloud provider. This is the zero-subscription path: no API key, no per-token cost, data never leaves your network.
+OpenCode can route to a local, OpenAI-compatible model server instead of a cloud provider. An unauthenticated local endpoint needs no provider key. Tools, integrations and crash reporting can still contact external services.
 
 1. **Run a model server the containers can reach.** With [Ollama](https://ollama.com) on the same host as `crewship`: `ollama pull qwen3-coder:30b && ollama serve`.
 2. **Store the endpoint as a credential** — configured the same way as any API key, so it scopes per workspace (default) and per agent (override):
@@ -153,7 +158,7 @@ OpenCode can route to a local, OpenAI-compatible model server instead of a cloud
    </Note>
 
    The URL is resolved **from inside crew containers** — `host.docker.internal` reaches the Docker host (Crewship maps it via `host-gateway` on Linux too). Don't use `localhost`; that's the container itself.
-3. **Pick a local model** on an OpenCode agent: `ollama/qwen2.5-coder:7b` (macOS-friendly), `ollama/qwen3-coder:30b`, or `ollama/devstral:24b`. The onboarding wizard and agent form make the API key optional for these. At run time the orchestrator resolves the endpoint (per-agent `ENDPOINT_URL` credential → workspace default) and injects the generated provider block via `OPENCODE_CONFIG_CONTENT`; in restricted network mode the endpoint's host is auto-allowlisted for that run only.
+3. **Pick a local model** on an OpenCode agent: `ollama/qwen2.5-coder:7b` (macOS-friendly), `ollama/qwen3-coder:30b`, or `ollama/devstral:24b`. Use the agent form or CLI for OpenCode. The web wizard requires Claude Code. At run time the orchestrator resolves the endpoint (per-agent `ENDPOINT_URL` credential → workspace default) and injects the generated provider block via `OPENCODE_CONFIG_CONTENT`; in restricted network mode the endpoint's host is auto-allowlisted for that run only.
 
 **Verify it before you run.** `crewship credential test-stored ollama-local` actually probes the endpoint (`/v1/models`, falling back to Ollama's `/api/tags`) and reports how many models it advertises — a real reachability check, not a stub. `crewship doctor` also probes the workspace's `ENDPOINT_URL` credential and warns if it's unreachable, so a stopped server surfaces up front instead of as an opaque mid-run failure. Set-time model validation (`crewship agent update <slug> --llm-model ollama/…`) lists against that same endpoint, so a typo'd model name is caught where the endpoint is reachable. Local runs record their token counts (at $0 cost) to the ledger, so `crewship paymaster by-agent` shows local usage too.
 
@@ -208,7 +213,10 @@ crewship credential create --name ollama-prod --provider OLLAMA --type ENDPOINT_
     --header "X-Tenant=acme"
 ```
 
-The token and headers are **encrypted and never displayed** — `crewship credential list/get` shows only the base URL. They travel to OpenCode inside the generated `OPENCODE_CONFIG_CONTENT` (`options.apiKey` / `options.headers`), never as an agent environment variable. Existing bare-URL credentials keep working unchanged (no auth).
+For a sidecar-routed endpoint, the generated configuration uses a dummy key
+and omits the provider headers. A direct route can include the token or
+headers in `OPENCODE_CONFIG_CONTENT`, an environment variable that processes
+in the crew may read. Check the actual route before granting access.
 
 A token or custom headers require an `https://` base URL, including for a loopback or LAN address: a create, update or rotate that pairs them with `http://` is refused with `400`, and the sidecar refuses (`502`) to send a stored credential of that shape to a plaintext upstream. An endpoint without a token or headers may still use `http://`.
 

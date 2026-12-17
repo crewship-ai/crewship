@@ -2,6 +2,11 @@ name: Bug Report
 description: Report a bug in Crewship
 labels: ["bug"]
 body:
+  - type: markdown
+    attributes:
+      value: |
+        For vulnerabilities, use [private reporting](https://github.com/crewship-ai/crewship/security/advisories/new).
+        Remove credentials, private prompts and personal data from logs and screenshots.
   - type: textarea
     id: description
     attributes:

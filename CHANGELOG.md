@@ -9,6 +9,8 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 ## [Unreleased]
 
+- **Open beta and privacy guidance.** All official software features remain free through release candidates until stable 1.0. Self-hosted Community stays free for commercial use after 1.0. The [privacy policy](PRIVACY.md) explains what providers and tools can receive. Prerelease crash reporting defaults on before onboarding, and saved settings persist across upgrades. See [how to opt out before first start](docs/guides/telemetry.mdx#opting-out) and check both server and browser destinations. These clarifications do not change runtime behavior.
+
 - **Demo seeding keeps the admin password out of terminal output.** The seed command still prints the demo account and uses the configured or default password for bootstrap.
 
 - **Workflow, activity and routine graphs use React Flow 13.** The graph styles follow the selected light or dark theme, and fit-to-view keeps the existing proportional margins.
@@ -980,7 +982,7 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 - ⚠️ **Behaviour change: CLI pairing follows its source browser session.** Suspended accounts and missing, logged-out, revoked or expired source sessions cannot redeem codes. Request a fresh browser code for older pairings without session provenance; CLI-token authentication cannot start pairing.
 - **Dependency updates now build and package together.** Refresh the frontend, Go and CI dependencies, explicitly declare lockfile version changes, and retain the version-scoped license inventory.
-- ⚠️ **Behaviour change: crash reporting uses Sentry v11.** Self-hosted Sentry must be 26.4.2 or newer. Browser, Node and Edge initialization disable collection of user identifiers, request metadata, AI content and other payload data. Browser release-health sessions stay off and telemetry consent remains required.
+- ⚠️ **Behaviour change: crash reporting uses Sentry v11.** Self-hosted Sentry must be 26.4.2 or newer. Browser, Node and Edge initialization disable collection of user identifiers, request metadata, AI content and other payload data. Browser release-health sessions stay off. Browser initialization checks the stored reporting setting, which defaults on for prereleases.
 
 ### Fixed
 

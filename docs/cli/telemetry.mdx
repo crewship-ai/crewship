@@ -1,6 +1,6 @@
 ---
 title: "crewship telemetry"
-description: "Manage anonymous crash reporting consent — opt in, opt out, show current state and endpoint."
+description: "Manage the local crash reporting setting and check the database path and Go endpoint before server startup."
 icon: "shield-check"
 stability: stable
 tag: Stable
@@ -8,7 +8,7 @@ tag: Stable
 
 # crewship telemetry
 
-Manages the crash-reporting consent state stored in the local
+Manages the crash-reporting setting stored in the local
 `app_settings` table. The running server picks up changes on the
 next start.
 
@@ -19,10 +19,10 @@ crewship telemetry status    # show current state, endpoint, install ID
 ```
 
 <Note>
-**Default for v0.1 beta: ENABLED.** First `crewship start` on a fresh
-DB writes opt-in=true and starts the Sentry client. Documented in full
-in [Telemetry — Default by build flavour](/guides/telemetry#default-by-build-flavour).
-The default-on stance reverts to opt-in for v1.0 GA.
+Fresh prerelease and development installs default to **enabled** before
+onboarding. Stable builds default to disabled. Saved values, including the
+prerelease default, persist across upgrades. Check [build defaults](/guides/telemetry#default-by-build-flavour)
+and the [target database](/guides/telemetry#opting-out) before startup.
 </Note>
 
 ## `crewship telemetry on`
@@ -33,13 +33,13 @@ a live server cannot be bypassed by a local consent change. Read-only status
 inspection remains available while the server runs.
 
 Writes `telemetry_opt_in = "1"` to `app_settings` and generates an
-anonymous install ID (random 32-hex) if one doesn't exist yet.
+installation ID (random 32-hex) if one doesn't exist yet.
 
 ```
 $ crewship telemetry on
 ✓ Telemetry enabled. Crash reports will be sent on the next server start.
   install_id: c0be498f4cbe63e52ab4a5dfd8fa7a8b
-  endpoint:   o4511387688108032.ingest.de.sentry.io
+  endpoint:   sentry.example.org
 ```
 
 The install ID is **stable** across opt-in/opt-out cycles — re-rolling
@@ -56,7 +56,7 @@ $ crewship telemetry off
 ✓ Telemetry disabled. No crash reports will be sent.
 ```
 
-The install ID is preserved (just not used). Opt back in later and
+The install ID is preserved. Opt back in later and
 you'll keep the same ID — past crashes still group with future ones.
 
 ## `crewship telemetry status`
@@ -67,24 +67,15 @@ Shows the resolved state without changing anything.
 $ crewship telemetry status
 Telemetry: ENABLED
   install_id: c0be498f4cbe63e52ab4a5dfd8fa7a8b
-  endpoint:   o4511387688108032.ingest.de.sentry.io (vendor default (compiled in))
+  endpoint:   sentry.example.org (vendor default (compiled in))
   to disable: crewship telemetry off
   database:   /Users/you/.crewship/crewship.db (the default data directory)
 ```
 
-Consent is a row in a database, so the answer is only as meaningful as the file
-it came from. The `database` line names that file and how it was resolved —
-`DATABASE_URL` → `CREWSHIP_DATA_DIR` → `~/.crewship`, the same order the server
-uses. It prints on every branch, including "not yet configured", where *which*
-file is missing is the useful half of the answer.
-
-<Note>
-Until [#2109](https://github.com/crewship-ai/crewship/pull/2109) this command
-ignored `DATABASE_URL` and always read `~/.crewship/crewship.db`, so on a host
-whose `crewshipd` runs with its own database — every development clone uses
-`file:./crewship.db` — it reported a consent row the running server had never
-seen.
-</Note>
+The `database` line identifies the file read by `status`, which prefers
+`DATABASE_URL` over the default data root. The write commands open
+`crewship.db` under the data root. Verify that both target the service
+database when using custom paths.
 
 Or when off:
 
@@ -104,59 +95,32 @@ $ crewship telemetry status
 Telemetry: not yet configured. This prerelease/dev build defaults to ENABLED on the next `crewship start` — opt out now with `crewship telemetry off`.
 ```
 
-The `endpoint` line shows **where** events would route plus **why**:
+The `endpoint` line describes the **Go** destination resolved in this
+process. A nonempty `CREWSHIP_SENTRY_DSN` overrides the compiled default.
+The browser has a separate build-time destination. See [routing and
+report contents](/guides/telemetry#routing-to-your-own-sentry).
 
-- `vendor default (compiled in)` — DSN baked into the binary at
-  release time via `-X .../crashreport.DSN=...` ldflag. Routes to the
-  maintainer's Sentry project (`crewship-backend`).
-- `CREWSHIP_SENTRY_DSN env override` — operator set the env var to
-  redirect events to their own Sentry instance. See
-  [Telemetry — Routing override](/guides/telemetry).
+## Routing override
 
-## Routing override (don't ship to maintainer)
-
-For enterprise self-hosters, regulated environments, or anyone who'd
-rather pay their own Sentry quota:
-
-```bash
-export CREWSHIP_SENTRY_DSN=https://<key>@self-hosted-sentry.example/123
-crewship start
-```
-
-`crashreport.ResolveDSN()` prefers the env value over the ldflag-baked
-default. `crewship telemetry status` will reflect the override in the
-`endpoint` line.
+Set `CREWSHIP_SENTRY_DSN` in the server environment and restart it to
+change its destination. Setting it to an empty value restores the build
+default. Review the browser build separately before enabling reports.
 
 ## What gets sent (recap)
 
-| Sent | Never sent |
-|------|-----------|
-| Go stack traces + exception messages (subject to server-side regex scrub) | Workspace, user, or credential data |
-| Crewship version + commit + OS/arch | HTTP request bodies |
-| Anonymous install ID (32-hex, generated locally) | `Authorization` / `Cookie` / `X-API-Key` headers |
-| Sentry environment (`beta` / `production` / `development`) | Query-string secrets (`?token=...`, `?api_key=...`) |
-| `os` context (GOOS name) | Hostname (replaced with install ID) |
-| | Environment variables |
-| | Go module list |
-
-Full details and the implementation reference in
-[Telemetry — What gets sent](/guides/telemetry) and the
-client-side filter in `internal/crashreport/sentry_adapter.go::scrubEvent`.
+Reports can contain messages, stack traces and version information.
+Go adds a persistent installation identifier. Scrubbing can miss sensitive
+text in errors. See [filtering and residual risk](/guides/telemetry#filtering-and-residual-risk).
 
 ## Programmatic opt-out (CI / scripts)
 
-To pre-set the consent before the first `crewship start` — useful when
-provisioning Crewship from a config-management tool that doesn't want
-the beta default-on:
+With the full binary, a fresh default database and the service account,
+set the preference before first start.
 
 ```bash
 crewship telemetry off    # writes "0" to app_settings
 crewship start            # respects the explicit "0"
 ```
-
-`crewship telemetry` opens the DB at the same path `crewship start`
-would and applies the v88 migration (`app_settings`) on first run, so
-the consent setting works even on a never-started fresh install.
 
 ## Related
 
@@ -165,4 +129,4 @@ the consent setting works even on a never-started fresh install.
 - [`crewship doctor`](/cli/doctor) — shows the same telemetry state
   alongside other system checks.
 - [`crewship start`](/cli/start) — boot flow that initializes the
-  Sentry client based on consent.
+  Sentry client when enabled and configured.
