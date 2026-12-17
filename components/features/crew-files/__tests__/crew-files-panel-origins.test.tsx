@@ -24,6 +24,11 @@ const CHATS = {
   issue: [{ id: "m1", title: "RES-42", kind: "issue", origin: null, started_at: today(5, 0), last_activity_at: today(5, 0), source: { kind: "issue", id: "m1", name: "Check credit policy", slug: "RES-42" } }],
 }
 
+const PLATFORM = (run: string) => [
+  ...["AGENTS.md", "CLAUDE.md", "GEMINI.md"].map(name => row(`c1/scout/runs/${run}/${name}`, { place: "runs" })),
+  row(`c1/scout/runs/${run}/.claude`, { place: "runs", is_dir: true }),
+]
+
 function server(opts: { runs?: unknown[]; chatsFail?: boolean } = {}) {
   api.fetch.mockImplementation((url: string) => {
     if (url.includes("/files/activity")) return json([])
@@ -41,7 +46,9 @@ function server(opts: { runs?: unknown[]; chatsFail?: boolean } = {}) {
     if (url.includes("/runs?")) return json([{ id: "run_step", chat_id: "step1", status: "FAILED", started_at: today(7, 0) }])
     if (url.includes("subdir=scout%2Fattachments%2Fchat1")) return json([row("c1/scout/attachments/chat1/a1/Loan book.xlsx", { place: "chat" })])
     if (url.includes("subdir=scout%2Fattachments")) return json([], 404)
-    if (url.includes("subdir=scout%2Fruns%2Frun_done")) return json([row("c1/scout/runs/run_done/Overdue loans.xlsx", { place: "runs" }), row("c1/scout/runs/run_done/report.pdf", { place: "runs" })])
+    // Every run's folder also holds the instruction files the platform wrote before the agent started.
+    if (url.includes("subdir=scout%2Fruns%2Frun_done")) return json([row("c1/scout/runs/run_done/Overdue loans.xlsx", { place: "runs" }), row("c1/scout/runs/run_done/report.pdf", { place: "runs" }), ...PLATFORM("run_done")])
+    if (url.includes("subdir=scout%2Fruns%2Frun_prompt")) return json(PLATFORM("run_prompt"))
     if (url.includes("subdir=scout%2Fruns%2Frun_live")) return json([], 404)
     if (url.includes("subdir=scout%2Fruns%2Frun_fx")) return json([row("c1/scout/runs/run_fx/rates.csv", { place: "runs" })])
     if (url.includes("subdir=scout")) return json([row("c1/scout/notes.md"), row("c1/scout/attachments", { is_dir: true }), row("c1/scout/runs", { is_dir: true })], 200, { "X-Crewship-Folder-Actions": "read,write" })
@@ -90,6 +97,25 @@ describe("chat Files panel by origin (Harbor 4)", () => {
     // A run with no records left says so.
     fireEvent.click(await item(/Today 09:31/))
     expect(await screen.findByText("This run left no files.")).toBeTruthy()
+  })
+
+  it("leaves the platform's instruction files out of a run and its count until Show hidden files", async () => {
+    server({ runs: [{ id: "run_prompt", chat_id: "chat1", status: "COMPLETED", started_at: today(9, 40) }] })
+    panel()
+    const run = await item(/Today 09:40/)
+    await waitFor(() => expect(run.textContent).toContain("0 files"))
+    fireEvent.click(run)
+    expect(await screen.findByText("This run left no files.")).toBeTruthy()
+    expect(screen.queryByText("AGENTS.md")).toBeNull()
+    expect(screen.queryByText("CLAUDE.md")).toBeNull()
+    expect(screen.queryByText("GEMINI.md")).toBeNull()
+    // Still there for whoever needs them.
+    fireEvent.click(screen.getByRole("button", { name: "More file actions" }))
+    fireEvent.click(screen.getByRole("menuitem", { name: "Show hidden files" }))
+    expect(await item(/AGENTS\.md/)).toBeTruthy()
+    expect(await item(/GEMINI\.md/)).toBeTruthy()
+    await waitFor(() => expect(run.textContent).toContain("3 files"))
+    expect(screen.queryByText("This run left no files.")).toBeNull()
   })
 
   it("opens another chat, a routine with its Failing state, and an issue", async () => {

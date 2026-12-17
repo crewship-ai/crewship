@@ -27,7 +27,7 @@ import {
 } from "./crew-files"
 import { fileKindIcon } from "./file-kind"
 import { PlaceFace } from "./place-face"
-import { buildPlaces, placeOf, type Place } from "./places"
+import { buildPlaces, isRunPlatformFile, placeOf, type Place } from "./places"
 import { uploadStatus } from "./status"
 
 type FolderState = { items: CrewFileItem[] | null; actions: FileAction[] | null; error: string | null }
@@ -314,7 +314,9 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
     return () => { clearTimeout(timer); controller.abort() }
   }, [query, sections, workspaceId, crewId, nonce, agentSlug, currentRuns])
 
-  const visible = useCallback((item: CrewFileItem) => showHidden || !item.name.startsWith("."), [showHidden])
+  // Dotfiles and the instruction files the platform writes into every run stay out of sight until Show hidden files.
+  const runsRoot = runsPlace?.root
+  const visible = useCallback((item: CrewFileItem) => showHidden || (!item.name.startsWith(".") && !isRunPlatformFile(runsRoot, item.path)), [showHidden, runsRoot])
   const sorted = (items: CrewFileItem[]) => [...items].filter(visible)
     .sort((a, b) => a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" }))
 
