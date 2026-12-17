@@ -3,6 +3,11 @@
  *  and `/login` itself (which would just bounce back here). */
 export function safeRedirectPath(raw: string | null): string {
   if (!raw) return "/"
+  // Reject ASCII control characters (incl. tab, CR, LF) and DEL anywhere.
+  // The URL parser drops tab and newline silently, so "/\t/evil.com"
+  // passes the "//" check below yet resolves to "//evil.com", a
+  // different host. Same rule as conversation-link.tsx.
+  if (/[\u0000-\u001f\u007f]/.test(raw)) return "/"
   if (!raw.startsWith("/") || raw.startsWith("//")) return "/"
   // Mirror the server-side isSafeRedirect (internal/api/helpers.go):
   // reject the protocol-relative `/\` bypass and any backslash anywhere.
@@ -19,6 +24,14 @@ export function safeRedirectPath(raw: string | null): string {
     raw.startsWith("/login/") ||
     raw.startsWith("/login#")
   ) {
+    return "/"
+  }
+  // Last line of defence: whatever the checks above missed, the target
+  // must resolve on the current origin.
+  const base = "https://same-origin.invalid"
+  try {
+    if (new URL(raw, base).origin !== base) return "/"
+  } catch {
     return "/"
   }
   return raw
