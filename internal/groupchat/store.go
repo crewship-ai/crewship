@@ -380,6 +380,9 @@ func (s *Store) Send(ctx context.Context, w, u, id string, in SendInput) (Messag
 		_, err = q.ExecContext(ctx, `INSERT INTO workspace_conversation_outbox(id,conversation_id,message_id,created_at) VALUES(?,?,?,?)`, newID(), id, m.ID, m.CreatedAt)
 		return err
 	})
+	if err == nil && !duplicate {
+		signalOutbox(s.db)
+	}
 	return m, duplicate, err
 }
 func (s *Store) MarkRead(ctx context.Context, w, u, id string, sequence int64) error {
@@ -424,7 +427,42 @@ func (s *Store) Members(ctx context.Context, w, u, id string) ([]Member, error) 
 // PendingEvents is for a trusted server consumer only. Delivery is at-least-once;
 // consumers must deduplicate by event ID and recheck current recipient access.
 func (s *Store) PendingEvents(ctx context.Context, limit int) ([]Event, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT id,conversation_id,message_id,created_at FROM workspace_conversation_outbox WHERE delivered_at IS NULL ORDER BY created_at,id LIMIT ?`, boundedLimit(limit))
+	return pendingEvents(ctx, s.db, limit)
+}
+
+// PendingEventsIn is PendingEvents inside the caller's write transaction, so
+// the batch it returns and the acknowledgement of the previous one share a
+// snapshot. Same ordering and bound.
+func PendingEventsIn(ctx context.Context, conn *sql.Conn, limit int) ([]Event, error) {
+	return pendingEvents(ctx, conn, limit)
+}
+
+// AcknowledgeEventsIn marks ids delivered inside the caller's transaction.
+// Repeating it keeps the first delivery time, like AcknowledgeEvent.
+func AcknowledgeEventsIn(ctx context.Context, conn *sql.Conn, ids []string) error {
+	stamp := now()
+	// Chunked well below SQLite's bound-parameter limit.
+	for len(ids) > 0 {
+		chunk := ids[:min(len(ids), 200)]
+		ids = ids[len(chunk):]
+		args := make([]any, 0, len(chunk)+1)
+		args = append(args, stamp)
+		for _, id := range chunk {
+			if id == "" {
+				return fmt.Errorf("%w: event ID", ErrInvalid)
+			}
+			args = append(args, id)
+		}
+		placeholders := strings.Repeat(",?", len(chunk))[1:]
+		if _, err := conn.ExecContext(ctx, `UPDATE workspace_conversation_outbox SET delivered_at=COALESCE(delivered_at,?) WHERE id IN (`+placeholders+`)`, args...); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func pendingEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
+	rows, err := q.QueryContext(ctx, `SELECT id,conversation_id,message_id,created_at FROM workspace_conversation_outbox WHERE delivered_at IS NULL ORDER BY created_at,id LIMIT ?`, boundedLimit(limit))
 	if err != nil {
 		return nil, err
 	}
