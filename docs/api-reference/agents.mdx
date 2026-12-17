@@ -1415,9 +1415,8 @@ and by the CLI before it sends anything:
   `@media (prefers-reduced-motion: no-preference)`.
   Motion never stands for anything: an agent's state always has its own
   label or badge.
-- **Voxel avatars are never stored.** DiceBear 11's markup uses `<use href>`
-  and an XML comment, which the stored-avatar allowlist refuses, and a stored
-  render would freeze the motion. They are always drawn live (`avatar_url`
+- **Voxel avatars are never stored.** A stored avatar is a static image, so a
+  stored render would freeze the motion. They are always drawn live (`avatar_url`
   stays `null`), and the backfill counts them as drawn live rather than
   missing. Their faces are pinned by the exact package versions and by golden
   hashes in the test suite.
