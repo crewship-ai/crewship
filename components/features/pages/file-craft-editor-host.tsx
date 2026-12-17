@@ -300,7 +300,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
   if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
   return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor">
-    <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"}
+    <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"} statusRole
       menu={[{ key: "download", label: extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() }]} />
     <div ref={host} className="relative flex-1" />
   </div>
