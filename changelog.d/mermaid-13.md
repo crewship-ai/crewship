@@ -1,0 +1,1 @@
+- **Diagrams in chat and Docs are drawn by Mermaid 13.** Docs previews now draw gitGraph diagrams, which failed before, and mindmaps lay out left to right. Chat diagrams keep their colours. A diagram Mermaid cannot read names the line and column of the problem, and the app loads much less code to draw them.

@@ -22,7 +22,9 @@ function loadMermaid(): Promise<void> {
   if (!mermaidLoading) {
     mermaidLoading = import("@streamdown/mermaid")
       .then((m) => {
-        mermaidPlugin = m.mermaid;
+        // Mermaid 13 gave the `default` theme the plugin asks for a new
+        // palette; `classic` is the one chat diagrams have always used.
+        mermaidPlugin = m.createMermaidPlugin({ config: { theme: "classic" } });
       })
       .catch(() => {
         // Chunk fetch failed (offline, deploy skew) — allow a retry on

@@ -23,19 +23,14 @@ import * as diagramPreview from "@/components/features/pages/code-preview-diagra
 
 const env = vi.hoisted(() => ({ canWrite: true, canComment: true, comments: "ok" as "ok" | "missing" | "conflict" }))
 const request = vi.hoisted(() => vi.fn())
-// happy-dom cannot lay out SVG, so mermaid's renderer is replaced by one that returns hostile output; the
-// real renderer is exercised in a browser harness. What reaches the page must still be safe.
-const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), mermaidAPI: { getSiteConfig: () => ({}) }, render: vi.fn(async (id: string, text: string, container: HTMLElement) => {
+// Mermaid's renderer is replaced by one that returns hostile output (the real renderer is covered in
+// code-preview-diagram.test.ts). What reaches the page must still be safe.
+const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn(async (id: string, text: string) => {
   // A diagram mentioning "Slow" takes longer than the slow-render threshold.
   if (text.includes("Slow")) await new Promise(done => setTimeout(done, 600))
-  // Like mermaid's sandbox mode: draw in a frame inside the given container and return that frame as markup.
-  // insertBefore: happy-dom gives a frame no document until it loads one (the lock on attach is covered in the browser probe).
-  const frame = container.ownerDocument.createElement("iframe"); frame.id = `i${id}`; container.insertBefore(frame, null)
-  const svg = `<svg xmlns="http://www.w3.org/2000/svg" id="${id}"><g onclick="window.__ran = true"><a href="javascript:window.__ran = true"><text>Start</text></a></g><foreignObject><img src="x" onerror="window.__ran = true"/></foreignObject><script>window.__ran = true</script></svg>`
-  const bytes = new TextEncoder().encode(`<body style="margin:0">${svg}</body>`)
-  return { svg: `<iframe src="data:text/html;charset=UTF-8;base64,${btoa(Array.from(bytes, byte => String.fromCodePoint(byte)).join(""))}" sandbox=""></iframe>` }
+  return { svg: `<svg xmlns="http://www.w3.org/2000/svg" id="${id}"><g onclick="window.__ran = true"><a href="javascript:window.__ran = true"><text>Start</text></a></g><foreignObject><img src="x" onerror="window.__ran = true"/></foreignObject><script>window.__ran = true</script></svg>` }
 }) }))
-vi.mock("mermaid", () => ({ default: mermaid }))
+vi.mock("mermaid", () => ({ createMermaid: () => mermaid }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ data: true, isPending: false }) }))
 vi.mock("@/lib/document-queue", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/document-queue")>(), openDocumentDrafts: async () => ({ load: async () => [], put: async () => {}, remove: async () => {}, close: () => {}, exclusive: true }) }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: request, broadcastSessionExpired: vi.fn() }))
@@ -402,7 +397,7 @@ describe("Docs diagram and chart blocks", () => {
     const flow = blockDom(editor, "flow")
     await waitFor(() => expect(flow.querySelector<HTMLElement>("[data-diagram-preview]")?.shadowRoot?.querySelector("svg")).toBeTruthy())
     const root = flow.querySelector<HTMLElement>("[data-diagram-preview]")!.shadowRoot!
-    expect(mermaid.render).toHaveBeenCalledWith(expect.stringMatching(/^docs-diagram-/), FLOW, expect.anything())
+    expect(mermaid.render).toHaveBeenCalledWith(expect.stringMatching(/^docs-diagram-/), FLOW)
     expect(root.querySelector("svg")!.getAttribute("role")).toBe("img")
     expect(root.querySelector("text")!.textContent).toBe("Start")
     expect(root.querySelector("a, script, foreignObject, img, [onclick], [href]")).toBeNull()

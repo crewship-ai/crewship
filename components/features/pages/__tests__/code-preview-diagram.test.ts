@@ -1,39 +1,19 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
 
-const mermaid = vi.hoisted(() => {
-  // Like mermaid: initialize merges into the site configuration that every later render uses.
-  let site: Record<string, unknown> = { securityLevel: "strict", theme: "default" }
-  return {
-    initialize: vi.fn((config: Record<string, unknown>) => { site = { ...site, ...config } }),
-    render: vi.fn(),
-    mermaidAPI: { getSiteConfig: () => site },
-    reset: (config: Record<string, unknown>) => { site = config },
-  }
-})
-vi.mock("mermaid", () => ({ default: mermaid }))
+// Docs' own Mermaid object. The shared default object is there only to show Docs never touches it.
+const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }))
+const shared = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }))
+const createMermaid = vi.hoisted(() => vi.fn(() => mermaid))
+vi.mock("mermaid", () => ({ default: shared, createMermaid }))
 
-import { DIAGRAM_LIMITS, MERMAID_OPTIONS, SURFACE_CSP, renderDiagram, sanitizeDiagramSvg, svgFromSandboxed } from "../code-preview-diagram"
+import { DIAGRAM_LIMITS, MERMAID_OPTIONS, renderDiagram, sanitizeDiagramSvg } from "../code-preview-diagram"
 
-afterEach(() => { mermaid.render.mockReset(); mermaid.initialize.mockClear(); vi.restoreAllMocks(); delete (window as unknown as { __ran?: boolean }).__ran })
+afterEach(() => { mermaid.render.mockReset(); vi.restoreAllMocks(); delete (window as unknown as { __ran?: boolean }).__ran })
 
 const svgOf = (inner: string, id = "d") => `<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" id="${id}" viewBox="0 0 100 50">${inner}</svg>`
 const shadow = (node: HTMLElement) => node.shadowRoot ?? node
-/** What mermaid's sandbox mode returns: a frame holding the SVG as a base64 data: document. */
-const sandboxed = (svg: string) => {
-  const bytes = new TextEncoder().encode(`<body style="margin:0">${svg}</body>`)
-  return `<iframe style="width:100%;height:100px;" src="data:text/html;charset=UTF-8;base64,${btoa(Array.from(bytes, byte => String.fromCodePoint(byte)).join(""))}" sandbox="allow-top-navigation-by-user-activation allow-popups">
-  The "iframe" tag is not supported by your browser.
-</iframe>`
-}
-/** A mermaid render that, like the real one, draws in its sandbox frame and returns that frame. */
-const drawing = (inner: string) => async (id: string, _text: string, container: HTMLElement) => {
-  const frame = container.ownerDocument.createElement("iframe")
-  frame.id = `i${id}`; frame.setAttribute("sandbox", "")
-  // Attached without the surface's appendChild lock: happy-dom gives a frame no document until it loads one, and the
-  // lock refuses a frame without a document. The lock on attach is exercised in the Chromium probe.
-  container.insertBefore(frame, null)
-  return { svg: sandboxed(svgOf(inner, id)) }
-}
+/** A mermaid render that, like the real one, returns the SVG as markup. */
+const drawing = (inner: string) => async (id: string) => ({ svg: svgOf(inner, id) })
 
 describe("sanitizeDiagramSvg", () => {
   it("keeps shapes, text, markers and plain styles", () => {
@@ -112,15 +92,18 @@ describe("sanitizeDiagramSvg", () => {
 })
 
 describe("renderDiagram", () => {
-  it("configures mermaid strictly and renders each diagram with its own id", async () => {
+  it("configures its own mermaid object strictly, once, and renders each diagram with its own id", async () => {
     mermaid.render.mockImplementation(drawing(`<g><text>A</text></g>`))
     const first = await renderDiagram("flowchart LR\n  A --> B")
     const second = await renderDiagram("flowchart LR\n  B --> C")
     expect(first.ok && second.ok).toBe(true)
-    // Mermaid's settings are global and shared with chat's renderer: they are set again before every diagram.
-    expect(mermaid.initialize.mock.calls.filter(([config]) => config === MERMAID_OPTIONS)).toHaveLength(2)
-    expect(mermaid.initialize).toHaveBeenCalledWith(expect.objectContaining(MERMAID_OPTIONS))
-    expect(MERMAID_OPTIONS).toMatchObject({ startOnLoad: false, securityLevel: "sandbox", htmlLabels: false, flowchart: { htmlLabels: false }, maxTextSize: 5_000, maxEdges: 150, suppressErrorRendering: true })
+    // Docs draws with a Mermaid object of its own: the one chat's renderer shares is never configured or used.
+    expect(createMermaid).toHaveBeenCalledTimes(1)
+    expect(mermaid.initialize).toHaveBeenCalledTimes(1)
+    expect(mermaid.initialize).toHaveBeenCalledWith(MERMAID_OPTIONS)
+    expect(shared.initialize).not.toHaveBeenCalled()
+    expect(shared.render).not.toHaveBeenCalled()
+    expect(MERMAID_OPTIONS).toMatchObject({ startOnLoad: false, securityLevel: "stricter", limits: { maxSourceLength: 5_000, maxEdges: 150 } })
     // Directives in a diagram cannot loosen these settings or restyle the page.
     expect(MERMAID_OPTIONS.secure).toEqual(expect.arrayContaining(["securityLevel", "htmlLabels", "flowchart", "maxTextSize", "maxEdges", "themeCSS", "fontFamily"]))
     const [[idA, textA], [idB]] = mermaid.render.mock.calls
@@ -148,16 +131,15 @@ describe("renderDiagram", () => {
   })
 
   it("explains a diagram mermaid cannot read, in that block only", async () => {
-    mermaid.render.mockRejectedValue(new Error("Parse error on line 2:\n...A -->\n-----^\nExpecting 'NODE_STRING', got 'EOF'"))
+    mermaid.render.mockRejectedValue(new Error("Error at line 2, column 8: Expected a node id, got the end of the text.\n2 |   A -->\n  |        ^\nExpected: a node id"))
     const result = await renderDiagram("flowchart LR\n  A -->")
-    expect(result).toEqual({ ok: false, error: "Cannot show this diagram: Parse error on line 2: ...A --> -----^ Expecting 'NODE_STRING', got 'EOF'", ms: expect.any(Number) })
+    expect(result).toEqual({ ok: false, error: "Cannot show this diagram: Error at line 2, column 8: Expected a node id, got the end of the text. 2 | A --> | ^ Expected: a node id", ms: expect.any(Number) })
   })
 
   it("refuses output that sanitizes to nothing", async () => {
-    mermaid.render.mockResolvedValue({ svg: sandboxed("<div>not svg</div>") })
+    mermaid.render.mockResolvedValue({ svg: "<div>not svg</div>" })
     expect(await renderDiagram("flowchart LR\n A")).toMatchObject({ ok: false, error: "Cannot show this diagram: it could not be drawn safely." })
-    // Only mermaid's sandbox frame is accepted: a bare SVG means it did not render in isolation.
-    mermaid.render.mockResolvedValue({ svg: svgOf("<g/>") })
+    mermaid.render.mockResolvedValue({ svg: "" })
     expect(await renderDiagram("flowchart LR\n A")).toMatchObject({ ok: false, error: "Cannot show this diagram: it could not be drawn safely." })
   })
 
@@ -167,7 +149,7 @@ describe("renderDiagram", () => {
     expect(mermaid.render).not.toHaveBeenCalled()
   })
 
-  // Mermaid draws in a network-free frame; sources that would load anything are also refused before it runs.
+  // Sources that would load anything are refused before Mermaid runs.
   it.each([
     ["an image shape", 'flowchart LR\n  A@{ img: "https://evil.test/shape.png", label: "x" }\n  A-->B'],
     ["a quoted image key", 'flowchart LR\n  A@{ "img": "/api/v1/me" }'],
@@ -219,65 +201,10 @@ describe("renderDiagram", () => {
     expect((await renderDiagram("erDiagram\n" + Array.from({ length: 20 }, (_, i) => `E${i} ||--o{ E${i + 1} : r`).join("\n"))).ok).toBe(true)
   })
 
-  it("refuses to draw when mermaid's frame has no document to lock", async () => {
-    mermaid.render.mockImplementation(async (id: string, _text: string, container: HTMLElement) => {
-      const frame = container.ownerDocument.createElement("iframe"); frame.id = `i${id}`
-      container.appendChild(frame)
-      return { svg: sandboxed(svgOf("<g/>", id)) }
-    })
-    expect(await renderDiagram("flowchart LR\n A-->B")).toMatchObject({ ok: false, error: "Cannot show this diagram: this browser cannot draw it in isolation." })
-  })
-
-  it("draws inside a frame whose policy allows no requests, and locks mermaid's own frame too", async () => {
-    let seen: { policy: string | null | undefined; sandbox: string | null; inPage: boolean; inner: string | null | undefined } | undefined
-    mermaid.render.mockImplementation(async (id: string, text: string, container: HTMLElement) => {
-      const doc = container.ownerDocument
-      const frame = [...document.querySelectorAll("iframe")].find(candidate => candidate.contentDocument === doc)
-      const inner = doc.createElement("iframe"); inner.id = `i${id}`; inner.setAttribute("sandbox", "")
-      // happy-dom gives a frame a document only once it loads one.
-      const loaded = new Promise(done => inner.addEventListener("load", done, { once: true }))
-      inner.srcdoc = "<!doctype html><html><head></head><body></body></html>"
-      container.insertBefore(inner, null)
-      await loaded
-      // Mermaid looks its frame up by id in the page and draws in its document.
-      const found = document.querySelector(`#i${id}`) as HTMLIFrameElement
-      seen = {
-        policy: doc.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content"),
-        sandbox: frame?.getAttribute("sandbox") ?? null, inPage: doc === document,
-        inner: found.contentDocument?.querySelector('meta[http-equiv="Content-Security-Policy"]')?.getAttribute("content"),
-      }
-      return drawing("<g/>")(id, text, container)
-    })
-    expect((await renderDiagram("flowchart LR\n A-->B")).ok).toBe(true)
-    expect(seen).toEqual({ policy: SURFACE_CSP, sandbox: "allow-same-origin", inPage: false, inner: SURFACE_CSP })
-    expect(SURFACE_CSP).toBe("default-src 'none'; style-src 'unsafe-inline'")
-    // Nothing is left behind in the page.
-    expect(document.querySelector("iframe, [id^=idocs-diagram-]")).toBeNull()
-  })
-
-  it("reads only the SVG out of mermaid's sandbox frame", () => {
-    expect(svgFromSandboxed(sandboxed(svgOf("<g><text>é ✓</text></g>")))).toBe(svgOf("<g><text>é ✓</text></g>"))
-    expect(svgFromSandboxed(svgOf("<g/>"))).toBeNull()
-    expect(svgFromSandboxed('<iframe src="data:text/html;charset=UTF-8;base64,@@@"></iframe>')).toBeNull()
-  })
-
-  it("leaves mermaid's settings as it found them, so chat's diagrams are not drawn in Docs' sandbox mode", async () => {
-    const chat = { securityLevel: "strict", theme: "dark", htmlLabels: true, startOnLoad: false }
-    mermaid.reset({ ...chat })
-    mermaid.render.mockImplementation(drawing("<g/>"))
-    expect((await renderDiagram("flowchart LR\n A-->B")).ok).toBe(true)
-    expect(mermaid.mermaidAPI.getSiteConfig()).toMatchObject(chat)
-    mermaid.render.mockRejectedValue(new Error("Parse error"))
-    expect((await renderDiagram("flowchart LR\n A-->")).ok).toBe(false)
-    expect(mermaid.mermaidAPI.getSiteConfig()).toMatchObject(chat)
-    // Docs' settings were in force while it drew.
-    expect(mermaid.initialize).toHaveBeenCalledWith(MERMAID_OPTIONS)
-  })
-
   it("reports how long the render took", async () => {
-    mermaid.render.mockImplementation(async (id: string, text: string, container: HTMLElement) => {
+    mermaid.render.mockImplementation(async (id: string) => {
       await new Promise(done => setTimeout(done, 60))
-      return drawing("<g/>")(id, text, container)
+      return drawing("<g/>")(id)
     })
     const result = await renderDiagram("flowchart LR\n A-->B")
     expect(result.ms).toBeGreaterThanOrEqual(50)

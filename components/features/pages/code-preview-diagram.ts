@@ -1,25 +1,25 @@
-import type { MermaidConfig } from "mermaid"
+import type { InitializeConfig, Mermaid } from "mermaid"
 import type { PreviewResult } from "./document-code-blocks"
 
 /**
  * Diagram preview for Docs code blocks whose language is `mermaid`.
  *
  * Mermaid is pinned (package.json) and loaded only when a diagram is first
- * shown. It never draws in the page itself: it runs in its `sandbox` mode,
- * and the document it draws in sits inside a hidden frame whose own Content
- * Security Policy allows no requests at all (`default-src 'none'`, inline
- * styles only) and which runs no script of its own. Whatever a diagram's
- * styles or shapes name (images, icons, masks, fonts), the browser refuses to
- * fetch it. Sources that name images, icons, URLs or CSS escapes are also
- * refused before Mermaid runs, as a second layer.
+ * shown. Docs draws with its own Mermaid object, so its settings never mix
+ * with chat's renderer. Mermaid 13 draws without the page: it returns SVG
+ * markup and inserts nothing into any document, fetches nothing and runs no
+ * script while it draws. Its output holds only SVG text labels (no HTML
+ * labels), and directives inside a diagram cannot change its settings.
+ * Sources that name images, icons, URLs or CSS escapes are refused before
+ * Mermaid runs.
  *
- * Mermaid runs with SVG text labels (no HTML labels) and directives inside a
- * diagram cannot change its settings. The SVG it returns is cleaned again: no
- * scripts, links, foreign (HTML) content, images, `use` references, event
- * handlers, or styles and attributes that could load a URL. It is shown in
- * its own shadow root so its style sheet can only style the diagram. A
- * diagram Mermaid cannot read shows the reason in that block, above its
- * source; the source is never changed.
+ * The SVG it returns is not trusted: it is parsed where nothing runs or loads
+ * and cleaned before it reaches the page (no scripts, links, foreign (HTML)
+ * content, images, `use` references, event handlers, or styles and
+ * attributes that could load a URL). It is shown in its own shadow root so
+ * its style sheet can only style the diagram. A diagram Mermaid cannot read
+ * shows the reason in that block, above its source; the source is never
+ * changed.
  */
 
 /**
@@ -69,15 +69,12 @@ const SECURE_KEYS = ["secure", "securityLevel", "startOnLoad", "maxTextSize", "m
 
 export const MERMAID_OPTIONS = {
   startOnLoad: false,
-  // Mermaid draws in a frame it creates inside the network-free surface below; it returns that frame as markup.
-  securityLevel: "sandbox",
-  htmlLabels: false,
-  flowchart: { htmlLabels: false },
-  maxTextSize: DIAGRAM_LIMITS.chars,
-  maxEdges: DIAGRAM_LIMITS.edges,
-  suppressErrorRendering: true,
+  // Relative links only, and no external image sources (the cleaned SVG keeps no links or images either).
+  securityLevel: "stricter",
+  // Over a limit Mermaid refuses the diagram (a LIMIT error) before drawing it.
+  limits: { maxSourceLength: DIAGRAM_LIMITS.chars, maxEdges: DIAGRAM_LIMITS.edges },
   secure: SECURE_KEYS,
-} satisfies MermaidConfig
+} satisfies InitializeConfig
 
 /** Style text that could load or escape: url(...) to other than `#id`, imports, fonts, CSS escapes. */
 const LOADS = /@import|@font-face|\\|expression\s*\(|image-set|url\s*\(\s*(?!['"]?#)/i
@@ -165,98 +162,18 @@ export function sanitizeDiagramSvg(svg: string): SVGSVGElement | null {
   return document.importNode(parsed, true) as SVGSVGElement
 }
 
-type Mermaid = typeof import("mermaid").default
 let ready: Promise<Mermaid> | undefined
-const load = () => ready ??= import("mermaid").then(module => module.default)
+/** Docs' own Mermaid object, set up once: its settings are separate from the instance chat's renderer uses. */
+const load = () => ready ??= import("mermaid").then(module => {
+  const mermaid = module.createMermaid()
+  mermaid.initialize(MERMAID_OPTIONS)
+  return mermaid
+})
 
 let sequence = 0
 const nextId = () => `docs-diagram-${++sequence}-${Math.random().toString(36).slice(2, 8)}`
 
-/** The policy of the document Mermaid draws in: no request of any kind, inline styles only, no script. */
-export const SURFACE_CSP = "default-src 'none'; style-src 'unsafe-inline'"
-
-class Unavailable extends Error {}
-
-/**
- * A hidden frame whose document allows no requests (its own CSP) and runs no
- * script (sandboxed without `allow-scripts`). It shares this page's origin
- * only so this page can lay the diagram out inside it. Mermaid's own sandbox
- * frame is created inside it and inherits its policy; the policy is also set
- * on that frame's document before anything is drawn.
- */
-async function openSurface() {
-  const frame = document.createElement("iframe")
-  frame.setAttribute("sandbox", "allow-same-origin")
-  frame.setAttribute("aria-hidden", "true")
-  frame.tabIndex = -1
-  frame.style.cssText = "position:fixed;left:-20000px;top:0;width:1600px;height:1200px;border:0;visibility:hidden;pointer-events:none"
-  frame.srcdoc = `<!doctype html><html><head><meta http-equiv="Content-Security-Policy" content="${SURFACE_CSP}"></head><body></body></html>`
-  const loaded = new Promise<void>((resolve, reject) => {
-    frame.addEventListener("load", () => resolve(), { once: true })
-    setTimeout(() => reject(new Unavailable()), 5_000)
-  })
-  document.body.append(frame)
-  try { await loaded } catch (cause) { frame.remove(); throw cause }
-  const doc = frame.contentDocument
-  if (!doc?.body || !locked(doc)) { frame.remove(); throw new Unavailable() }
-  const container = doc.createElement("div")
-  // Mermaid appends its sandbox frame here and draws in that frame's document at once: lock that document
-  // as it is attached, before anything is drawn in it.
-  const append = container.appendChild.bind(container)
-  container.appendChild = <T extends Node>(child: T): T => {
-    const added = append(child)
-    if ((child as unknown as Element).localName === "iframe") {
-      const inner = (child as unknown as HTMLIFrameElement).contentDocument
-      if (!inner) throw new Unavailable()
-      lock(inner)
-    }
-    return added
-  }
-  doc.body.append(container)
-  return { doc, container, close: () => frame.remove() }
-}
-
-const locked = (doc: Document) => [...doc.querySelectorAll('head > meta[http-equiv="Content-Security-Policy"]')].some(meta => meta.getAttribute("content") === SURFACE_CSP)
-
-function lock(doc: Document) {
-  if (locked(doc)) return
-  const meta = doc.createElement("meta")
-  meta.httpEquiv = "Content-Security-Policy"; meta.content = SURFACE_CSP
-  ;(doc.head ?? doc.documentElement).prepend(meta)
-}
-
-/**
- * Mermaid finds its sandbox frame by id in the page's document. The frame
- * lives inside the surface instead, so the page gets a hidden stand-in with
- * that id that hands Mermaid the frame's (locked) document.
- */
-function standIn(id: string, surface: Document) {
-  const node = document.createElement("div")
-  node.id = `i${id}`; node.hidden = true
-  Object.defineProperty(node, "contentDocument", {
-    get: () => {
-      const doc = (surface.getElementById(`i${id}`) as HTMLIFrameElement | null)?.contentDocument ?? null
-      if (doc) lock(doc)
-      return doc
-    },
-  })
-  document.body.append(node)
-  return node
-}
-
-/** The SVG markup inside Mermaid's sandbox result (a frame with a base64 data: document), or null. */
-export function svgFromSandboxed(markup: string): string | null {
-  const match = /src="data:text\/html;charset=UTF-8;base64,([A-Za-z0-9+/=]+)"/.exec(markup)
-  if (!match) return null
-  let html: string
-  try { html = new TextDecoder().decode(Uint8Array.from(atob(match[1]), char => char.charCodeAt(0))) } catch { return null }
-  const body = /^<body[^>]*>([\s\S]*)<\/body>$/.exec(html.trim())
-  return body ? body[1] : null
-}
-
-const PageImage = typeof window === "undefined" ? undefined as unknown as typeof Image : window.Image
-
-// One diagram at a time: Mermaid's settings are global (shared with chat's renderer) and set for each render.
+// One diagram at a time, so the time each preview reports is its own render's (see the page's preview budget).
 let queue: Promise<unknown> = Promise.resolve()
 
 export function renderDiagram(source: string): Promise<PreviewResult> {
@@ -275,32 +192,13 @@ async function draw(source: string): Promise<PreviewResult> {
   const started = performance.now()
   const ms = () => performance.now() - started
   let markup: string
-  let surface: Awaited<ReturnType<typeof openSurface>> | undefined
-  let stand: HTMLElement | undefined
-  // Mermaid's settings are global and chat's renderer initializes them only once: put back what was there,
-  // whatever happens, so chat never draws with Docs' sandbox settings.
-  let previous: MermaidConfig | undefined
-  try { previous = structuredClone(mermaid.mermaidAPI.getSiteConfig()) } catch { previous = undefined }
   try {
-    surface = await openSurface()
-    const id = nextId()
-    stand = standIn(id, surface.doc)
-    mermaid.initialize(MERMAID_OPTIONS)
-    // Image shapes measure their picture with `new Image()`, which belongs to this page. While Mermaid draws,
-    // such images are created in the locked surface instead, so the browser refuses to fetch them there too.
-    const surfaceDoc = surface.doc
-    window.Image = function Image() { return surfaceDoc.createElement("img") } as unknown as typeof window.Image
-    try { markup = (await mermaid.render(id, source, surface.container)).svg } finally { window.Image = PageImage }
+    markup = (await mermaid.render(nextId(), source)).svg
   } catch (cause) {
-    if (cause instanceof Unavailable) return { ok: false, error: "Cannot show this diagram: this browser cannot draw it in isolation.", ms: ms() }
     const message = cause instanceof Error && cause.message ? cause.message.replace(/\s+/g, " ").trim() : "it could not be read"
     return { ok: false, error: `Cannot show this diagram: ${message.slice(0, 300)}`, ms: ms() }
-  } finally {
-    stand?.remove(); surface?.close()
-    if (previous) mermaid.initialize(previous)
   }
-  const inner = svgFromSandboxed(markup)
-  const svg = inner === null ? null : sanitizeDiagramSvg(inner)
+  const svg = sanitizeDiagramSvg(markup)
   if (!svg) return { ok: false, error: "Cannot show this diagram: it could not be drawn safely.", ms: ms() }
   svg.setAttribute("role", "img")
   if (!svg.getAttribute("aria-label")) svg.setAttribute("aria-label", "Diagram")
