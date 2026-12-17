@@ -580,7 +580,7 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 			// A configuration change inside the warm TTL must not ride the
 			// cache: send the call through the full reconcile, which
 			// recreates or refuses (configuredMountDrift).
-			if drift, _, err := p.configuredMountDrift(&inspected.Container, team); err != nil || drift != "" {
+			if drift, _, err := p.configuredMountDrift(ctx, &inspected.Container, team); err != nil || drift != "" {
 				p.evictWarm(team.ID)
 				if err != nil {
 					return "", err
@@ -908,7 +908,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// recreates a stopped container that still holds a foreign
 				// volume; without them, refuse it here.
 				if team.MountsUnknown {
-					if err := p.verifyConfiguredVolumeMounts(inspect.Mounts, team.ID); err != nil {
+					if err := p.verifyConfiguredVolumeMounts(ctx, inspect.Mounts, team.ID); err != nil {
 						return "", false, err
 					}
 				}
@@ -1116,7 +1116,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// data); a running one is not handed out with mounts its
 				// configuration no longer allows: the caller gets the
 				// replace-when-idle error instead of the stale container.
-				if drift, detach, err := p.configuredMountDrift(&inspect, team); err != nil {
+				if drift, detach, err := p.configuredMountDrift(ctx, &inspect, team); err != nil {
 					return "", false, err
 				} else if drift != "" {
 					if crewContainerHoldsNoProcesses(c.State) {

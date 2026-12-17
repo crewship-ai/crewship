@@ -98,6 +98,22 @@ func IsCrewVolumeName(source, crewID string) bool {
 	return isCrewVolumeName(source)
 }
 
+// LooksLikeCrewVolumeName reports whether an expanded named-volume source has
+// the shape of some crew's volume ("<name>-" plus a 16-hex devcontainer id),
+// without saying which crew. Used to name the owner in error messages only.
+func LooksLikeCrewVolumeName(source string) bool {
+	i := len(source) - devcontainerIDLen
+	if i < 2 || source[i-1] != '-' || !isCrewVolumeName(source) {
+		return false
+	}
+	for _, c := range source[i:] {
+		if (c < '0' || c > '9') && (c < 'a' || c > 'f') {
+			return false
+		}
+	}
+	return true
+}
+
 // IsAnonymousVolumeName reports the engine-generated name of an anonymous
 // volume: 64 lowercase hex characters. No crew volume has that shape.
 func IsAnonymousVolumeName(name string) bool {

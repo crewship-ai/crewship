@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"context"
 	"fmt"
 	"slices"
 	"strings"
@@ -116,16 +117,17 @@ func (k mountKey) String() string {
 // returns a description of the difference, or "" when they agree or when the
 // crew's mounts are unknown (its config could not be read).
 //
-// Mount points the runtime owns are skipped, and so are anonymous volumes
-// (64 hex characters), which the engine creates for an image's VOLUME and
-// which no crew volume can be named like. Podman does not always report the
-// image's VOLUME list, so the name is the test. Everything else on the
+// Mount points the runtime owns are skipped, and so are anonymous volumes,
+// which the engine creates for an image's VOLUME. The engine's own volume
+// record decides what is anonymous (isAnonymousVolume), not the 64-hex name
+// alone; Podman does not always report the image's VOLUME list, so that list
+// is not used. Everything else on the
 // container must be a configured mount: a volume attached by an older
 // configuration counts as a difference.
 //
 // detach lists the named volumes on the container that no configured mount
 // asks for any more; a recreate may leave them behind (they keep their data).
-func (p *Provider) configuredMountDrift(inspect *container.InspectResponse, team provider.CrewConfig) (drift string, detach []string, err error) {
+func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.InspectResponse, team provider.CrewConfig) (drift string, detach []string, err error) {
 	if team.MountsUnknown || inspect == nil {
 		return "", nil, nil
 	}
@@ -148,7 +150,7 @@ func (p *Provider) configuredMountDrift(inspect *container.InspectResponse, team
 		source := m.Source
 		if m.Type == mount.TypeVolume {
 			source = m.Name
-			if devcontainer.IsAnonymousVolumeName(m.Name) {
+			if p.isAnonymousVolume(ctx, m.Name) {
 				continue
 			}
 			if m.Name != "" && !wanted[m.Name] && !devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) {

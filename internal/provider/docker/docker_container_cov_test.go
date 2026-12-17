@@ -59,6 +59,8 @@ type covRT struct {
 	execIDs            []string                                    // successive exec-create ids (last repeats)
 	execStartStatus    int                                         // 0 => 200
 	execInspectFn      func(execID string, call int) (string, int) // nil => not running, exit 0
+	volumeBodies       map[string]string                           // GET /volumes/{name} bodies (missing => 404)
+	libpodVolumeBodies map[string]string                           // GET /v*/libpod/volumes/{name}/json bodies (missing => 404)
 
 	// recordings
 	creates         []container.CreateRequest
@@ -229,7 +231,21 @@ func (f *covRT) handler() http.HandlerFunc {
 			jsonHdr()
 			_ = json.NewEncoder(w).Encode(map[string]any{"Volumes": []any{}, "Warnings": nil})
 
+		case r.Method == http.MethodGet && strings.Contains(path, "/libpod/volumes/"):
+			name := strings.TrimSuffix(path[strings.LastIndex(path, "/volumes/")+len("/volumes/"):], "/json")
+			if body, ok := f.libpodVolumeBodies[name]; ok {
+				jsonHdr()
+				_, _ = w.Write([]byte(body))
+				return
+			}
+			http.Error(w, `{"message":"no such volume"}`, http.StatusNotFound)
+
 		case r.Method == http.MethodGet && strings.Contains(path, "/volumes/"):
+			if body, ok := f.volumeBodies[path[strings.LastIndex(path, "/")+1:]]; ok {
+				jsonHdr()
+				_, _ = w.Write([]byte(body))
+				return
+			}
 			http.Error(w, `{"message":"no such volume"}`, http.StatusNotFound)
 
 		case strings.HasSuffix(path, "/volumes/create"):

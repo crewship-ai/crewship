@@ -148,3 +148,22 @@ func TestValidateRuntimeMount(t *testing.T) {
 		t.Errorf("target /secrets = %v, want ErrMountTargetNotAllowed", err)
 	}
 }
+
+func TestLooksLikeCrewVolumeName(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		want bool
+	}{
+		{ExpandVars("cache-${devcontainerId}", "crew2"), true},
+		{"cache-0123456789abcdef", true},
+		{"cache-0123456789ABCDEF", false},
+		{"cache0123456789abcdef", false},
+		{"-0123456789abcdef", false},
+		{"pgdata", false},
+		{"crewship-home-0123456789abcdef", false},
+	} {
+		if got := LooksLikeCrewVolumeName(tc.name); got != tc.want {
+			t.Errorf("LooksLikeCrewVolumeName(%q) = %v, want %v", tc.name, got, tc.want)
+		}
+	}
+}

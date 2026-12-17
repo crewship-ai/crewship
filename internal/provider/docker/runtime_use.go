@@ -355,26 +355,33 @@ func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, cre
 	return nil
 }
 
-// verifyConfiguredVolumeMounts refuses to reuse a crew container that mounts
-// a named volume the crew does not own, when the crew's mounts are unknown
-// and the drift comparison (configuredMountDrift) therefore cannot decide.
-// Before mounts were restricted to "<name>-${devcontainerId}", a devcontainer
-// config could attach any Docker volume by name, and such a container keeps
-// that volume for as long as it is reused. It reads the reported mount points,
-// which Docker and Podman both fill (Podman leaves HostConfig.Mounts empty).
-// Runtime-managed volumes are checked by verifyManagedRuntimeMounts, and
-// anonymous volumes belong to the engine.
-func (p *Provider) verifyConfiguredVolumeMounts(mounts []container.MountPoint, crew string) error {
+// verifyConfiguredVolumeMounts refuses to reuse a crew container whose
+// configured mounts the current rules no longer allow, when the crew's mounts
+// are unknown and the drift comparison (configuredMountDrift) therefore cannot
+// decide. Before mounts were restricted, a devcontainer config could attach
+// any Docker volume by name, anywhere in the container, and such a container
+// keeps that mount for as long as it is reused. Refused are a named volume the
+// crew does not own, and any volume (the crew's own included) on a target that
+// is now protected: a system or runtime directory, or /tmp. It reads the
+// reported mount points, which Docker and Podman both fill (Podman leaves
+// HostConfig.Mounts empty). Runtime-managed volumes are checked by
+// verifyManagedRuntimeMounts, and anonymous volumes belong to the engine.
+func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, mounts []container.MountPoint, crew string) error {
+	const repair = "Then have an administrator remove the crew container (named volumes, this one included, are kept) so the next start recreates it"
 	for _, m := range mounts {
 		if m.Type != mount.TypeVolume || m.Name == "" ||
-			devcontainer.IsAnonymousVolumeName(m.Name) ||
 			devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
-			devcontainer.IsCrewVolumeName(m.Name, crew) {
+			p.isAnonymousVolume(ctx, m.Name) {
 			continue
 		}
-		return fmt.Errorf("%w: the crew container mounts it at %s: %s. Then have an administrator remove the crew container "+
-			"(named volumes, this one included, are kept) so the next start recreates it",
-			devcontainer.ErrMountNotAllowed, m.Destination, devcontainer.LegacyVolumeRepair(m.Name, crew))
+		if !devcontainer.IsCrewVolumeName(m.Name, crew) {
+			return fmt.Errorf("%w: the crew container mounts it at %s: %s. %s",
+				devcontainer.ErrMountNotAllowed, m.Destination, devcontainer.LegacyVolumeRepair(m.Name, crew), repair)
+		}
+		if err := devcontainer.ValidateMountTarget(m.Name, m.Destination); err != nil {
+			return fmt.Errorf("the crew container mounts its volume %q at a path a mount may no longer use: %w. "+
+				"Move the mount to another target (such as /mnt/data) in the crew's devcontainer config. %s", m.Name, err, repair)
+		}
 	}
 	return nil
 }
@@ -414,6 +421,11 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 			if v.Volume.Name == m.Name && v.Volume.Driver == "local" && v.Volume.Options["type"] == "none" && v.Volume.Options["device"] == device && v.Volume.Options["o"] == noexecBindMountOpts {
 				continue
 			}
+		}
+		if devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) || devcontainer.LooksLikeCrewVolumeName(m.Name) {
+			return fmt.Errorf("%w: the container mounts %q at %s, a volume Crewship manages for another crew. An older configuration attached it; "+
+				"change the mount in this crew's devcontainer config, then have an administrator remove this crew's container (volumes are kept, the other crew's included) so the next start recreates it",
+				provider.ErrRuntimeStorageUnverified, m.Name, m.Destination)
 		}
 		return fmt.Errorf("%w: existing volume at %s has no verified replacement mount", provider.ErrRuntimeStorageUnverified, m.Destination)
 	}
