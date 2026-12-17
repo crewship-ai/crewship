@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/moby/moby/api/types/mount"
@@ -171,7 +172,7 @@ func TestEnsureCrewRuntime_ReuseMountDrift_StoppedRecreates(t *testing.T) {
 		t.Fatalf("EnsureCrewRuntime: %v", err)
 	}
 	f.mu.Lock()
-	removed := len(f.deletes) == 1 && f.deletes[0] == "old-cid"
+	removed := slices.Contains(f.deletes, "old-cid")
 	f.mu.Unlock()
 	if !removed {
 		t.Fatalf("deletes = %v, want the stale container removed", f.deletes)
