@@ -908,7 +908,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// recreates a stopped container that still holds a foreign
 				// volume; without them, refuse it here.
 				if team.MountsUnknown {
-					if err := p.verifyConfiguredVolumeMounts(ctx, inspect.Mounts, team.ID); err != nil {
+					if err := p.verifyConfiguredVolumeMounts(ctx, inspect.Mounts, imageVolumesOf(inspect.Config), team.ID); err != nil {
 						return "", false, err
 					}
 				}

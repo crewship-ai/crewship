@@ -118,9 +118,9 @@ func (k mountKey) String() string {
 // crew's mounts are unknown (its config could not be read).
 //
 // Mount points the runtime owns are skipped, and so are anonymous volumes,
-// which the engine creates for an image's VOLUME. The engine's own volume
-// record decides what is anonymous (isAnonymousVolume), not the 64-hex name
-// alone; Podman does not always report the image's VOLUME list, so that list
+// which the engine creates for an image's VOLUME. The engine decides what is
+// anonymous (its volume record, or the image's VOLUME list; isAnonymousVolume),
+// not the 64-hex name alone; Podman does not always report the image's VOLUME list, so that list
 // is not used. Everything else on the
 // container must be a configured mount: a volume attached by an older
 // configuration counts as a difference.
@@ -139,6 +139,7 @@ func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.
 	for _, m := range desired {
 		wanted[m.Source] = true
 	}
+	imageVolumes := imageVolumesOf(inspect.Config)
 	var want, have []string
 	for _, m := range desired {
 		want = append(want, mountKey{string(m.Type), m.Source, m.Target, m.ReadOnly}.String())
@@ -150,7 +151,7 @@ func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.
 		source := m.Source
 		if m.Type == mount.TypeVolume {
 			source = m.Name
-			if p.isAnonymousVolume(ctx, m.Name) {
+			if p.isAnonymousVolume(ctx, m.Name, m.Destination, imageVolumes) {
 				continue
 			}
 			if m.Name != "" && !wanted[m.Name] && !devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) {
@@ -165,4 +166,12 @@ func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.
 		return "", nil, nil
 	}
 	return fmt.Sprintf("configured [%s], container has [%s]", strings.Join(want, ", "), strings.Join(have, ", ")), detach, nil
+}
+
+// imageVolumesOf is the container's VOLUME list, or nil.
+func imageVolumesOf(cfg *container.Config) map[string]struct{} {
+	if cfg == nil {
+		return nil
+	}
+	return cfg.Volumes
 }

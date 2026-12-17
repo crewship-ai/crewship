@@ -57,7 +57,7 @@ func TestIsAnonymousVolume_EngineShapes(t *testing.T) {
 			}
 			p := f.provider(t, covRTConfig(t))
 			p.detected = DetectResult{Runtime: tc.runtime, Version: "5.4.2"}
-			if got := p.isAnonymousVolume(context.Background(), tc.volume); got != tc.want {
+			if got := p.isAnonymousVolume(context.Background(), tc.volume, "/data", nil); got != tc.want {
 				t.Fatalf("isAnonymousVolume(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
@@ -133,13 +133,100 @@ func TestVerifyReplacementVolumes_OtherCrewVolumeNamed(t *testing.T) {
 		p.homeVolumeName("crew2", "beta"),
 	} {
 		err := p.verifyReplacementVolumes(context.Background(), []container.MountPoint{{Type: mount.TypeVolume, Name: name, Destination: "/mnt/cache"}}, "crew1", "alpha")
-		if !errors.Is(err, provider.ErrRuntimeStorageUnverified) || !strings.Contains(err.Error(), "another crew") || !strings.Contains(err.Error(), name) {
+		if !errors.Is(err, provider.ErrRuntimeStorageUnverified) || !strings.Contains(err.Error(), "appears to be a Crewship-managed volume") || !strings.Contains(err.Error(), name) {
 			t.Errorf("volume %q: err = %v, want a message naming another crew's volume", name, err)
 		}
 	}
 	// An unrelated volume keeps the generic refusal.
 	err := p.verifyReplacementVolumes(context.Background(), []container.MountPoint{{Type: mount.TypeVolume, Name: "pgdata", Destination: "/mnt/cache"}}, "crew1", "alpha")
-	if !errors.Is(err, provider.ErrRuntimeStorageUnverified) || strings.Contains(err.Error(), "another crew") {
+	if !errors.Is(err, provider.ErrRuntimeStorageUnverified) || strings.Contains(err.Error(), "Crewship-managed") {
 		t.Errorf("unrelated volume: err = %v", err)
+	}
+}
+
+// withImageVolumes adds the image's VOLUME list to the fixture's inspect.
+func withImageVolumes(t *testing.T, f *covRT, targets ...string) {
+	t.Helper()
+	inspect := map[string]any{}
+	if err := json.Unmarshal([]byte(f.inspectBody), &inspect); err != nil {
+		t.Fatal(err)
+	}
+	vols := map[string]any{}
+	for _, target := range targets {
+		vols[target] = map[string]any{}
+	}
+	inspect["Config"].(map[string]any)["Volumes"] = vols
+	body, _ := json.Marshal(inspect)
+	f.inspectBody = string(body)
+}
+
+// Volumes an older Docker daemon created carry no anonymous label, even for
+// an image's VOLUME. An unlabelled 64-hex volume at a destination the image
+// declares as a VOLUME is the engine's; elsewhere it is a named volume and
+// counts as drift. A name that is not 64-hex is never accepted this way.
+func TestEnsureCrewRuntime_UnlabelledVolumeAtImageVolume(t *testing.T) {
+	t.Parallel()
+	hex := strings.Repeat("e5", 32)
+	for _, tc := range []struct {
+		name, volume, target string
+		drift                bool
+	}{
+		{"64-hex at image VOLUME", hex, "/data", false},
+		{"64-hex elsewhere", hex, "/srv/other", true},
+		{"named at image VOLUME", "sec2-shared", "/data", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f, cfg := reuseFixture(t, "running", actualVolume(tc.volume, tc.target, true))
+			withImageVolumes(t, f, "/data")
+			f.volumeBodies = map[string]string{tc.volume: volumeBody(tc.volume, nil, nil)}
+			id, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), configured())
+			if !tc.drift {
+				if err != nil || id != "old-cid" {
+					t.Fatalf("EnsureCrewRuntime = %q, %v; want reuse", id, err)
+				}
+				return
+			}
+			var pending *provider.RuntimeImageUpdatePendingError
+			if !errors.As(err, &pending) {
+				t.Fatalf("err = %v, want RuntimeImageUpdatePendingError", err)
+			}
+		})
+	}
+	t.Run("legacy check accepts the image VOLUME", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := reuseFixture(t, "running", actualVolume(hex, "/data", true))
+		withImageVolumes(t, f, "/data")
+		f.volumeBodies = map[string]string{hex: volumeBody(hex, nil, nil)}
+		if id, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), unknownMounts()); err != nil || id != "old-cid" {
+			t.Fatalf("EnsureCrewRuntime = %q, %v; want reuse", id, err)
+		}
+	})
+}
+
+// The engine's verdict is cached per volume name; a failed inspect is not.
+func TestIsAnonymousVolume_CachesEngineVerdict(t *testing.T) {
+	t.Parallel()
+	hex := strings.Repeat("f6", 32)
+	f := &covRT{volumeBodies: map[string]string{hex: volumeBody(hex, nil, nil)}}
+	p := f.provider(t, covRTConfig(t))
+	if p.isAnonymousVolume(context.Background(), hex, "/x", nil) {
+		t.Fatal("unlabelled named volume judged anonymous")
+	}
+	f.mu.Lock()
+	f.volumeBodies[hex] = volumeBody(hex, map[string]string{dockerAnonymousVolumeLabel: ""}, nil)
+	f.mu.Unlock()
+	if p.isAnonymousVolume(context.Background(), hex, "/x", nil) {
+		t.Fatal("verdict not cached")
+	}
+	other := strings.Repeat("a7", 32)
+	if !p.isAnonymousVolume(context.Background(), other, "/x", nil) {
+		t.Fatal("inspect failure must fall back to the name")
+	}
+	f.mu.Lock()
+	f.volumeBodies[other] = volumeBody(other, nil, nil)
+	f.mu.Unlock()
+	if p.isAnonymousVolume(context.Background(), other, "/x", nil) {
+		t.Fatal("a failed inspect was cached")
 	}
 }

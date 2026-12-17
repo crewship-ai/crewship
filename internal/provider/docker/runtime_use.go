@@ -366,12 +366,12 @@ func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, cre
 // reported mount points, which Docker and Podman both fill (Podman leaves
 // HostConfig.Mounts empty). Runtime-managed volumes are checked by
 // verifyManagedRuntimeMounts, and anonymous volumes belong to the engine.
-func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, mounts []container.MountPoint, crew string) error {
+func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, mounts []container.MountPoint, imageVolumes map[string]struct{}, crew string) error {
 	const repair = "Then have an administrator remove the crew container (named volumes, this one included, are kept) so the next start recreates it"
 	for _, m := range mounts {
 		if m.Type != mount.TypeVolume || m.Name == "" ||
 			devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
-			p.isAnonymousVolume(ctx, m.Name) {
+			p.isAnonymousVolume(ctx, m.Name, m.Destination, imageVolumes) {
 			continue
 		}
 		if !devcontainer.IsCrewVolumeName(m.Name, crew) {
@@ -423,7 +423,7 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 			}
 		}
 		if devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) || devcontainer.LooksLikeCrewVolumeName(m.Name) {
-			return fmt.Errorf("%w: the container mounts %q at %s, a volume Crewship manages for another crew. An older configuration attached it; "+
+			return fmt.Errorf("%w: the container mounts %q at %s, which appears to be a Crewship-managed volume of another crew. An older configuration attached it; "+
 				"change the mount in this crew's devcontainer config, then have an administrator remove this crew's container (volumes are kept, the other crew's included) so the next start recreates it",
 				provider.ErrRuntimeStorageUnverified, m.Name, m.Destination)
 		}

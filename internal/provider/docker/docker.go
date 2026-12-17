@@ -123,8 +123,13 @@ type DetectResult struct {
 type Provider struct {
 	// mountWarnings keeps each dropped-mount warning to one line per crew,
 	// source and target instead of one per reuse check (crew_mounts.go).
-	mountWarnings   sync.Map
-	imageReferences provider.ImageReferenceAcquirer
+	mountWarnings sync.Map
+	// anonymousVolumes caches the engine's anonymous verdict per 64-hex
+	// volume name, and libpodAnonWarn keeps the libpod fallback warning to
+	// one line (volume_anonymous.go).
+	anonymousVolumes sync.Map
+	libpodAnonWarn   sync.Once
+	imageReferences  provider.ImageReferenceAcquirer
 	// fenced maps a crew container id to the State.StartedAt at which its
 	// egress fence was installed. A restart recreates the network namespace
 	// and drops the fence, so a different StartedAt means "install again".
