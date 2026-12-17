@@ -359,6 +359,11 @@ func sanitizeExposedResponse(resp *http.Response) error {
 // informational responses (except 101, which the handler refuses anyway),
 // and when the final status is written it restores any header value that
 // was set before proxying and has gone missing.
+//
+// Write is deliberately not overridden. The only writers are the reverse
+// proxy and its ErrorHandler (http.Error), and both call WriteHeader with
+// the final status before writing a body, so the restore always runs; a
+// 1xx, the only thing that clears the map, can only come from the proxy.
 type exposedResponseWriter struct {
 	http.ResponseWriter
 	preset      http.Header
@@ -390,13 +395,6 @@ func (w *exposedResponseWriter) WriteHeader(code int) {
 		}
 	}
 	w.ResponseWriter.WriteHeader(code)
-}
-
-func (w *exposedResponseWriter) Write(b []byte) (int, error) {
-	if !w.wroteHeader {
-		w.WriteHeader(http.StatusOK)
-	}
-	return w.ResponseWriter.Write(b)
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer, which the
