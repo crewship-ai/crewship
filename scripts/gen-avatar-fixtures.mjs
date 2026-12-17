@@ -62,17 +62,17 @@ console.log(`wrote ${Object.keys(fixtures).length} fixtures to ${OUT}`)
 // #3789: DiceBear 10's voxel styles, still and animated. These are NOT
 // storable — the Go test over them pins that the allowlist refuses them (an
 // XML comment, <use href>, <style>), which is why lib/agent-avatar-persist.ts
-// never sends them. If DiceBear 10 ever emits only allowlisted markup, that
+// never sends them. If DiceBear ever emits only allowlisted markup, that
 // test goes red and the decision can be revisited.
 const VOXEL_OUT = join(repoRoot, "internal", "api", "testdata", "dicebear10_voxel_avatars.json")
-const v10 = await import("@dicebear/core-v10")
+const core = await import("@dicebear/core-v11")
 const voxel = {}
 for (const style of ["voxel-bot", "voxel-art"]) {
   const { default: definition } = await import(`@dicebear/styles-v10/${style}.json`, { with: { type: "json" } })
-  const s = new v10.Style(definition)
+  const s = new core.Style(definition)
   for (const seed of SEEDS) {
-    voxel[`${style}:${seed}`] = new v10.Avatar(s, { seed, size: 128, animationVariant: "none" }).toString()
-    voxel[`${style}:${seed}:animated`] = new v10.Avatar(s, { seed, size: 128, animationVariant: "slow" }).toString()
+    voxel[`${style}:${seed}`] = new core.Avatar(s, { seed, size: 128, animationVariant: "none" }).toString()
+    voxel[`${style}:${seed}:animated`] = new core.Avatar(s, { seed, size: 128, animationVariant: "slow" }).toString()
   }
 }
 writeFileSync(VOXEL_OUT, JSON.stringify(voxel, null, 1))

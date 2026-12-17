@@ -58,7 +58,7 @@
     "@dicebear/bottts": "9.4.3",
     "@dicebear/bottts-neutral": "9.4.3",
     "@dicebear/core": "9.4.3",
-    "@dicebear/core-v10": "npm:@dicebear/core@10.7.0",
+    "@dicebear/core-v11": "npm:@dicebear/core@11.2.0",
     "@dicebear/croodles": "9.4.3",
     "@dicebear/croodles-neutral": "9.4.3",
     "@dicebear/dylan": "9.4.3",

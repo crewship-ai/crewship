@@ -55,14 +55,23 @@ function renderer9(style: Style<object>): AvatarRenderer {
 }
 
 /**
- * DiceBear 10 for the two voxel styles only (#3789). Loaded beside 9.4 under
- * npm aliases (@dicebear/core-v10, @dicebear/styles-v10) and pinned exactly,
- * because 10.x draws a different face than 9.4 for the same seed: the other
- * styles stay on 9.4 so no existing agent changes. Core and definition load
- * together, in the voxel chunk, the first time a voxel avatar is drawn.
+ * The two voxel styles only (#3789): DiceBear 10 definitions drawn by DiceBear
+ * 11's core. Loaded beside 9.4 under npm aliases (@dicebear/core-v11,
+ * @dicebear/styles-v10) and pinned exactly, because 10.x and later draw a
+ * different face than 9.4 for the same seed: the other styles stay on 9.4 so
+ * no existing agent changes.
+ *
+ * Core 11 draws the 10.x definitions exactly as core 10 did; its only markup
+ * change is a `data-dicebear-component` attribute on each `<use>`. The
+ * definitions stay on Styles 10, because Styles 11 changes some Voxel Art
+ * hair colours and replaces `animationVariant` with keyframes in the
+ * definition. The `lite` entry skips the definition and option validators,
+ * which only re-check the pinned definitions shipped with the package, at
+ * about half the size. Core and definition load together, in the voxel chunk,
+ * the first time a voxel avatar is drawn.
  */
 async function loadVoxel(definition: () => Promise<{ default: unknown }>): Promise<AvatarRenderer> {
-  const [core, def] = await Promise.all([import("@dicebear/core-v10"), definition()])
+  const [core, def] = await Promise.all([import("@dicebear/core-v11/lite"), definition()])
   const style = new core.Style(def.default as ConstructorParameters<typeof core.Style>[0])
   return {
     animatable: true,

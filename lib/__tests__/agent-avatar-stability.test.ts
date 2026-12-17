@@ -135,6 +135,12 @@ const GOLDEN_AVATAR_HASHES: Record<string, string> = {
   // every style above stays on 9.4 and keeps its hash. Voxel agents never
   // store a render (lib/agent-avatar-persist.ts), so these hashes are the
   // ONLY thing that keeps their faces across a dependency bump.
+  //
+  // The core moved to 11 (@dicebear/core-v11) with the definitions still from
+  // @dicebear/styles-v10. These hashes were NOT refreshed for it: core 11 adds
+  // a `data-dicebear-component` attribute to each `<use>` and changes nothing
+  // else, so the voxel renders are hashed without that one attribute (see
+  // voxelHashOf) and still match what core 10 drew.
   "voxel-bot__alice": "2419dfa7ab5a073c",
   "voxel-bot__bob-the-builder": "e358ec7fd9417170",
   "voxel-bot__42": "4ad22aa2b8b70a21",
@@ -156,6 +162,20 @@ const GOLDEN_ANIMATED_HASHES: Record<string, string> = {
 const SEEDS = ["alice", "bob-the-builder", "42"]
 
 const hashOf = (uri: string) => createHash("sha256").update(uri).digest("hex").slice(0, 16)
+
+/**
+ * The URI-encoded ` data-dicebear-component="<name>"` that core 11 writes on
+ * each `<use>`. It names the component and draws nothing.
+ */
+const COMPONENT_NAME_ATTR = /%20data-dicebear-component%3D%22[A-Za-z0-9-]+%22/
+
+/**
+ * Hash of a voxel render as core 10 wrote it: only the component-name
+ * attribute is removed, every other byte still counts.
+ */
+const voxelHashOf = (uri: string) => hashOf(uri.replace(new RegExp(COMPONENT_NAME_ATTR, "g"), ""))
+
+const VOXEL_STYLES = new Set(Object.keys(GOLDEN_ANIMATED_HASHES).map((k) => k.split("__")[0]))
 
 describe("avatar rendering stability", () => {
   beforeAll(async () => {
@@ -186,7 +206,8 @@ describe("avatar rendering stability", () => {
       expect(uri, `${key} rendered a placeholder — style failed to load`).toMatch(
         /^data:image\/svg\+xml/,
       )
-      expect(hashOf(uri), `avatar rendering changed for ${key} — see this file's header`).toBe(
+      const hash = VOXEL_STYLES.has(style) ? voxelHashOf(uri) : hashOf(uri)
+      expect(hash, `avatar rendering changed for ${key} — see this file's header`).toBe(
         GOLDEN_AVATAR_HASHES[key],
       )
     }
@@ -195,10 +216,19 @@ describe("avatar rendering stability", () => {
   it.each(["voxel-bot", "voxel-art"])("animates %s identically to the pinned output", (style) => {
     for (const seed of SEEDS) {
       const key = `${style}__${seed}`
-      expect(hashOf(getAgentAvatarUrl(seed, style, { animated: true })), `animated rendering changed for ${key}`).toBe(
+      expect(voxelHashOf(getAgentAvatarUrl(seed, style, { animated: true })), `animated rendering changed for ${key}`).toBe(
         GOLDEN_ANIMATED_HASHES[key],
       )
     }
+  })
+
+  it("removes only the component-name attribute before hashing a voxel render", () => {
+    // voxelHashOf must have something to remove, or a core that stops writing
+    // the attribute would pass for the wrong reason; and the 9.4 styles must
+    // not carry it, or their strict hashes would hide the same drift.
+    expect(getAgentAvatarUrl("alice", "voxel-bot")).toMatch(COMPONENT_NAME_ATTR)
+    expect(getAgentAvatarUrl("alice", "voxel-art", { animated: true })).toMatch(COMPONENT_NAME_ATTR)
+    expect(getAgentAvatarUrl("alice", "bottts-neutral")).not.toMatch(COMPONENT_NAME_ATTR)
   })
 
   it("is deterministic across repeated renders of the same seed", () => {

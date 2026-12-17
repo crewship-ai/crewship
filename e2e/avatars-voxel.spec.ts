@@ -2,7 +2,7 @@ import { test, expect, type Page, type Locator } from "@playwright/test"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { Avatar, Style } from "@dicebear/core-v10"
+import { Avatar, Style } from "@dicebear/core-v11"
 
 // #3789 — animated Voxel avatars.
 //

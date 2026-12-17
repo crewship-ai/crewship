@@ -120,8 +120,8 @@ CC-BY-4.0, Unlicense. All compatible with Apache-2.0 redistribution.
 ### Agent avatar artwork — DiceBear
 
 Agent avatars are drawn in the browser by [DiceBear](https://www.dicebear.com).
-The library code is MIT (`@dicebear/core` 9.4.3, and 10.7.0 under the npm alias
-`@dicebear/core-v10`). Each avatar **style** carries its own artwork licence,
+The library code is MIT (`@dicebear/core` 9.4.3, and 11.2.0 under the npm alias
+`@dicebear/core-v11`). Each avatar **style** carries its own artwork licence,
 and every generated SVG repeats it in its `<metadata>` block (creator, source
 and licence), so a saved avatar keeps its attribution.
 

@@ -90,11 +90,11 @@ export function avatarInputs(agent: AvatarSubject, crewStyle?: string | null): {
  * a successful save into an error. The outcome says what happened for
  * callers that report it (the explicit backfill does).
  *
- * The voxel styles (#3789) are never stored. DiceBear 10's markup carries an
+ * The voxel styles (#3789) are never stored. Their markup carries an
  * XML comment and `<use href>`, both outside the server's stored-avatar
  * allowlist (validateAgentAvatarSVG), and widening that allowlist for `<use>`
  * is not worth it for a render that would also freeze the animation: a stored
- * render is a static `<img>`. They are drawn live from @dicebear/core-v10 and
+ * render is a static `<img>`. They are drawn live from @dicebear/core-v11 and
  * @dicebear/styles-v10, pinned to exact versions, and the stability test pins
  * their bytes, so a dependency bump that would change their faces fails CI.
  */
