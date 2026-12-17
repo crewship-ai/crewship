@@ -22,6 +22,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
+	"github.com/google/uuid"
 )
 
 // craftWorkbookLimits bound the archive of a stored workbook. They protect the server from an
@@ -80,7 +81,7 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 	ctx := r.Context()
 	body := snapshot.Bytes
 	// One debug line per save with how long each phase took (measurement only).
-	timing := craftWorkbookSaveTiming{started: time.Now(), outcome: "refused"}
+	timing := craftWorkbookSaveTiming{started: time.Now(), outcome: "refused", opID: craftWorkbookSaveOpID(snapshot.AttemptID)}
 	defer func() { timing.log(ctx, entry, base, len(body)) }()
 	if craftContentHash(body) != snapshot.ContentHash {
 		replyError(w, 400, "the workbook bytes do not match contentHash")
@@ -120,7 +121,11 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 	timing.archiveCheck, phase = time.Since(phase), time.Now()
 	// An address on an unrecognized sheet is still logged as unknown for Undo.
 	touched = craftWorkbookTouchedSheets(touched, baseFile, body)
-	lost := craftWorkbookPartsLost(ctx, baseFile, body, craftWorkbookHumanEdits(touched))
+	timing.touchedSheets = time.Since(phase)
+	// A person's save: a worksheet the save keeps byte for byte is not parsed again, and the
+	// archive check of body just above is not repeated.
+	lost := craftWorkbookPartsLostWith(ctx, baseFile, body, craftWorkbookHumanEdits(touched),
+		craftWorkbookPartsOptions{skipIdenticalSheetXML: true, candidateValidated: true, timing: &timing.parts})
 	timing.partsLost = time.Since(phase)
 	if lost != nil {
 		timing.outcome = "fidelity_loss"
@@ -172,15 +177,31 @@ func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.R
 type craftWorkbookSaveTiming struct {
 	started                                      time.Time
 	readPrevious, archiveCheck, partsLost, store time.Duration
-	outcome, version                             string
+	touchedSheets                                time.Duration // part of partsLost
+	parts                                        craftWorkbookPartsTiming
+	outcome, version, opID                       string
+}
+
+// craftWorkbookSaveOpID names one save in the timing line: the client's attempt id
+// (the body's attemptId, also kept with the stored version) when it sent a valid one,
+// otherwise a generated id prefixed "srv-".
+func craftWorkbookSaveOpID(attempt string) string {
+	if mooring.ValidNativeAttemptID(attempt) {
+		return attempt
+	}
+	return "srv-" + uuid.NewString()
 }
 
 func craftMillis(d time.Duration) float64 { return float64(d.Microseconds()) / 1000 }
 
 // log writes the one debug line per save:
 //
-//	msg="sheet save timing" page_id=… session_id=… base=7 version=8 bytes=123456 outcome=saved
+//	msg="sheet save timing" op_id=… page_id=… session_id=… base=7 version=8 bytes=123456 outcome=saved
 //	read_previous_ms=… archive_check_ms=… parts_lost_ms=… store_ms=… total_ms=…
+//	touched_sheets_ms=… package_check_ms=… zip_hash_ms=… base_xml_ms=… candidate_xml_ms=… formula_check_ms=…
+//	scalar_cache_ms=… changed_sheets=… unchanged_sheets=…
+//
+// touched_sheets_ms and the fidelity phases after it are parts of parts_lost_ms.
 //
 // Turn it on with `crewship system log-level debug` (or CREWSHIP_LOG_LEVEL=debug).
 func (t craftWorkbookSaveTiming) log(ctx context.Context, entry *craftNativeSession, base int64, size int) {
@@ -188,9 +209,13 @@ func (t craftWorkbookSaveTiming) log(ctx context.Context, entry *craftNativeSess
 		return
 	}
 	slog.DebugContext(ctx, "sheet save timing",
-		"page_id", entry.scope.ArtifactID, "session_id", entry.id, "base", base, "version", t.version, "bytes", size, "outcome", t.outcome,
+		"op_id", t.opID, "page_id", entry.scope.ArtifactID, "session_id", entry.id, "base", base, "version", t.version, "bytes", size, "outcome", t.outcome,
 		"read_previous_ms", craftMillis(t.readPrevious), "archive_check_ms", craftMillis(t.archiveCheck), "parts_lost_ms", craftMillis(t.partsLost),
-		"store_ms", craftMillis(t.store), "total_ms", craftMillis(time.Since(t.started)))
+		"store_ms", craftMillis(t.store), "total_ms", craftMillis(time.Since(t.started)),
+		"touched_sheets_ms", craftMillis(t.touchedSheets), "package_check_ms", craftMillis(t.parts.packageCheck), "zip_hash_ms", craftMillis(t.parts.zipHash),
+		"base_xml_ms", craftMillis(t.parts.baseXML), "candidate_xml_ms", craftMillis(t.parts.candidateXML),
+		"formula_check_ms", craftMillis(t.parts.formulaCheck), "scalar_cache_ms", craftMillis(t.parts.scalarCache),
+		"changed_sheets", t.parts.changedSheets, "unchanged_sheets", t.parts.unchangedSheets)
 }
 
 func craftWorkbookFidelityRefusal(w http.ResponseWriter, lost []craftsession.FidelityPart) {

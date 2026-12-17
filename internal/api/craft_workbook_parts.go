@@ -44,7 +44,13 @@ func craftWorkbookPartCode(name string) string {
 }
 
 func craftWorkbookPartFiles(file []byte) (*zip.Reader, map[string]*zip.File, bool) {
-	if craftWorkbookValidate(context.Background(), file) != nil {
+	return craftWorkbookPartFilesChecked(file, false)
+}
+
+// craftWorkbookPartFilesChecked: validated says the caller has just run craftWorkbookValidate
+// over these exact bytes, so the archive check (which inflates every worksheet) is not repeated.
+func craftWorkbookPartFilesChecked(file []byte, validated bool) (*zip.Reader, map[string]*zip.File, bool) {
+	if !validated && craftWorkbookValidate(context.Background(), file) != nil {
 		return nil, nil, false
 	}
 	zr, err := zip.NewReader(bytes.NewReader(file), int64(len(file)))
@@ -79,9 +85,49 @@ func craftWorkbookPartSum(part *zip.File) ([32]byte, error) {
 	return sum, err
 }
 
+// craftWorkbookPartsOptions tunes one fidelity check. The zero value is the full check.
+type craftWorkbookPartsOptions struct {
+	// skipIdenticalSheetXML leaves out the XML projection of a base worksheet whose
+	// bytes the candidate keeps (equal SHA-256), when no observer of edits has to see
+	// that sheet. Its result is unused for such a sheet; only the readability of the
+	// stored base sheet goes unchecked. Only a person's workbook save sets it: the
+	// diagnosis of an unreadable workbook (same bytes on both sides), agent writes and
+	// the realtime merge keep the full check.
+	skipIdenticalSheetXML bool
+	// candidateValidated says the caller ran craftWorkbookValidate over the candidate's exact
+	// bytes just before, so it is not run a second time. The base is always checked.
+	candidateValidated bool
+	// timing, when set, collects how long the phases took (measurement only).
+	timing *craftWorkbookPartsTiming
+}
+
+// craftWorkbookPartsTiming splits one fidelity check into its phases.
+type craftWorkbookPartsTiming struct {
+	packageCheck                   time.Duration // archive checks and the worksheet mapping
+	zipHash                        time.Duration // decompress and SHA-256 of the package parts, both sides
+	baseXML                        time.Duration // worksheet projections of the base
+	candidateXML                   time.Duration // worksheet projections of the candidate
+	formulaCheck                   time.Duration // the formula proof's observers
+	scalarCache                    time.Duration // the scalar-cache retry of a mismatched worksheet
+	changedSheets, unchangedSheets int
+}
+
 // Only a mapped worksheet may change. All other parts, including those the editor does
 // not understand, must keep their original bytes, content type and relationships.
 func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits craftWorkbookEdits) []craftsession.FidelityPart {
+	return craftWorkbookPartsLostWith(ctx, base, candidate, edits, craftWorkbookPartsOptions{})
+}
+
+func craftWorkbookPartsLostWith(ctx context.Context, base, candidate []byte, edits craftWorkbookEdits, opts craftWorkbookPartsOptions) []craftsession.FidelityPart {
+	timing := opts.timing
+	if timing == nil {
+		timing = &craftWorkbookPartsTiming{}
+	}
+	partSum := func(part *zip.File) ([32]byte, error) {
+		started := time.Now()
+		defer func() { timing.zipHash += time.Since(started) }()
+		return craftWorkbookPartSum(part)
+	}
 	var differences []string
 	note := func(delta, part string) {
 		if len(differences) < 16 {
@@ -97,15 +143,17 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 		note(delta, part)
 		return []craftsession.FidelityPart{{Code: "package", Count: 1}}
 	}
+	started := time.Now()
 	beforeZip, before, ok := craftWorkbookPartFiles(base)
 	if !ok {
 		return packageLoss("unreadable base", "package")
 	}
-	_, after, ok := craftWorkbookPartFiles(candidate)
+	_, after, ok := craftWorkbookPartFilesChecked(candidate, opts.candidateValidated)
 	if !ok {
 		return packageLoss("unreadable candidate", "package")
 	}
 	sheets, err := craftsession.WorkbookWorksheetParts(beforeZip)
+	timing.packageCheck += time.Since(started)
 	if err != nil {
 		return packageLoss("unreadable worksheet mapping", "xl/workbook.xml")
 	}
@@ -117,7 +165,7 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 	formulaProjected := false
 	formulaSheets := 0
 	for name, part := range before {
-		sum, err := craftWorkbookPartSum(part)
+		sum, err := partSum(part)
 		if err != nil {
 			return packageLoss("unreadable base part", name)
 		}
@@ -131,38 +179,60 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 			counts[craftWorkbookPartCode(name)]++
 			continue
 		}
-		nextSum, err := craftWorkbookPartSum(next)
+		nextSum, err := partSum(next)
 		if err != nil {
 			return packageLoss("unreadable candidate part", name)
 		}
 		if sheet, ok := sheets[name]; ok {
-			old, err := craftWorksheetProjection(part, sheet, edits, droppedChain)
-			if err != nil {
-				return packageLoss("unreadable base worksheet", name)
+			identical := sum == nextSum
+			// The base projection is only compared with a changed candidate. Its observers
+			// (edits.observe, edits.observeFormula) must still see every sheet, so it is
+			// left out only without them.
+			var old craftWorksheetState
+			if !identical || !opts.skipIdenticalSheetXML || edits.observe != nil || edits.observeFormula != nil {
+				started := time.Now()
+				old, err = craftWorksheetProjection(part, sheet, edits, droppedChain)
+				timing.baseXML += time.Since(started)
+				if err != nil {
+					return packageLoss("unreadable base worksheet", name)
+				}
 			}
+			started := time.Now()
 			observe, complete := proof.observer(edits, sheet, droppedChain)
+			timing.formulaCheck += time.Since(started)
 			if observe != nil {
 				formulaSheets++
 			}
-			if sum == nextSum {
+			if identical {
+				timing.unchangedSheets++
 				continue
 			}
+			timing.changedSheets++
 			changed = true
 			candidateEdits := edits
 			if observe != nil {
 				candidateEdits.observeFormula = observe
 			}
+			started = time.Now()
 			new, err := craftWorksheetProjection(next, sheet, candidateEdits, droppedChain)
+			timing.candidateXML += time.Since(started)
 			if err != nil {
 				return packageLoss("unreadable candidate worksheet", name)
 			}
 			if complete != nil {
+				started = time.Now()
 				formulaProjected = complete()
+				timing.formulaCheck += time.Since(started)
 			}
 			formulaChanged = formulaChanged || old.formulas != new.formulas
-			if !old.preservedBy(new) && !craftWorksheetKeepsScalarCaches(part, next, sheet, edits) {
-				note("worksheet changed outside allowed edits", name)
-				counts["worksheet"]++
+			if !old.preservedBy(new) {
+				started = time.Now()
+				kept := craftWorksheetKeepsScalarCaches(part, next, sheet, edits)
+				timing.scalarCache += time.Since(started)
+				if !kept {
+					note("worksheet changed outside allowed edits", name)
+					counts["worksheet"]++
+				}
 			}
 			continue
 		}
@@ -175,7 +245,7 @@ func craftWorkbookPartsLost(ctx context.Context, base, candidate []byte, edits c
 	}
 	for name, part := range after {
 		if before[name] == nil {
-			if _, err := craftWorkbookPartSum(part); err != nil {
+			if _, err := partSum(part); err != nil {
 				return packageLoss("unreadable candidate part", name)
 			}
 			note("part added", name)
