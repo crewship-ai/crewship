@@ -1,0 +1,5 @@
+- **Failed sign-ins from one address no longer lock the account for everyone.** Repeated wrong passwords now lock out only the address that sent them. Across all addresses, the account gets a growing delay between attempts instead of a hard lock, so the owner can still sign in from elsewhere. ⚠️ **Behaviour change:** the failure count no longer resets when a lock ends. Only a successful sign-in, a password reset or an admin unlock resets it.
+- **Old setup and reset links stop working once a password is set.** A setup link for an account that is already in use is refused. Setting a password by reset, password change or server-side recovery invalidates every other pending link for that account.
+- **Password reset works for addresses typed with capital letters.** New accounts store their email address in lowercase. Sign-in and password reset also find existing accounts whose address has different casing, and signup no longer creates a second account for the same address in different casing.
+- **`/forgot` answers without waiting for the email to be sent.**
+- **CLI pairing codes are stored hashed.** Repeated wrong codes are refused with 429 for a few minutes.
