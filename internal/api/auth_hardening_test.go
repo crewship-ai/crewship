@@ -392,6 +392,20 @@ func TestLockout_RefusalsSpendOneDummyCompare(t *testing.T) {
 	}
 }
 
+func TestCredentialTag_ChangesWithEveryNewPassword(t *testing.T) {
+	a, _ := bcrypt.GenerateFromPassword([]byte("same"), bcrypt.MinCost)
+	b, _ := bcrypt.GenerateFromPassword([]byte("same"), bcrypt.MinCost)
+	if credentialTag(string(a)) != credentialTag(string(a)) {
+		t.Fatal("tag of one hash is not stable")
+	}
+	if credentialTag(string(a)) == credentialTag(string(b)) {
+		t.Fatal("setting the same password again kept the tag")
+	}
+	if got := credentialTag(string(a)); len(got) != 22 || strings.Contains(string(a)[29:], got) {
+		t.Fatalf("tag %q is not the 22-character salt", got)
+	}
+}
+
 func TestLockoutSourceKey_GroupsIPv6By64(t *testing.T) {
 	if a, b := lockoutSourceKey("2001:db8:1:2::1"), lockoutSourceKey("2001:db8:1:2:ffff::9"); a != b {
 		t.Errorf("same /64 gave different keys %q %q", a, b)

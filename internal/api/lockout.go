@@ -2,9 +2,7 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/hex"
 	"errors"
 	"fmt"
 	"net"
@@ -432,12 +430,18 @@ func drainedLevel(count int, lastFailedAt sql.NullString, now time.Time, step ti
 	return level
 }
 
-// credentialTag is a short fingerprint of the stored password hash. It
-// never leaves the process; it only tells whether the password changed
-// since a per-source lock was earned.
+// credentialTag identifies the password version an account has: the
+// salt of its bcrypt hash, which GenerateFromPassword draws at random for
+// every new password. It is not secret and is never hashed again; it only
+// tells whether the password changed since a per-source lock or a device
+// cookie was issued. A hash that is not in the bcrypt format stands for
+// itself.
 func credentialTag(hashedPassword string) string {
-	sum := sha256.Sum256([]byte(hashedPassword))
-	return hex.EncodeToString(sum[:8])
+	const saltStart, saltEnd = 7, 29 // "$2a$10$" + 22 salt characters
+	if len(hashedPassword) >= saltEnd && strings.HasPrefix(hashedPassword, "$2") && hashedPassword[saltStart-1] == '$' {
+		return hashedPassword[saltStart:saltEnd]
+	}
+	return hashedPassword
 }
 
 // lookupUserByEmail scans the row for email into dest. Addresses are
