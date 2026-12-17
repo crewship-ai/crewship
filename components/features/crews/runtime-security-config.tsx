@@ -389,16 +389,20 @@ export function RuntimeSecurityConfig({
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
-                  {invalid && (
+                  {(invalid || invalidTarget) && (
                     <p className="text-[10px] text-destructive">
-                      Source <code>{m.source}</code> is not allowed — use{" "}
-                      <code>/dev/fuse</code> or a crew volume such as <code>data-{CREW_VOLUME_TOKEN}</code>.
-                    </p>
-                  )}
-                  {invalidTarget && (
-                    <p className="text-[10px] text-destructive">
-                      Target <code>{m.target}</code> is not allowed — it overlaps a path the runtime
-                      manages. Use a path such as <code>/mnt/data</code>.
+                      {invalid && (
+                        <>
+                          Source <code>{m.source}</code> is not allowed — use{" "}
+                          <code>/dev/fuse</code> or a crew volume such as <code>data-{CREW_VOLUME_TOKEN}</code>.{" "}
+                        </>
+                      )}
+                      {invalidTarget && (
+                        <>
+                          Target <code>{m.target}</code> is not allowed — it overlaps a path the runtime
+                          manages. Use a path such as <code>/mnt/data</code>.
+                        </>
+                      )}
                     </p>
                   )}
                 </div>
