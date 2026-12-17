@@ -494,20 +494,17 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only the name this request would be issued is read. Over HTTPS that
+	// is the __Secure- cookie; an unprefixed refresh cookie there was not
+	// set by this server, so it must not choose the session. (The legacy
+	// unprefixed fallback for HTTPS has been retired.)
 	cookie, err := r.Cookie(refreshCookieName(r))
 	if err != nil || cookie.Value == "" {
-		// Accept the legacy cookie name for one release cycle so users
-		// don't get bounced mid-session by the deploy. Migration to
-		// the new path-scoped cookie happens on next signIn.
-		if alt, altErr := r.Cookie("authjs.refresh-token"); altErr == nil && alt.Value != "" {
-			cookie = alt
-		} else {
-			// No refresh cookie at all: a visitor who never signed in (or
-			// cleared the cookies) — nothing expired, so the frontend must
-			// not say it did.
-			writeAuthError(w, http.StatusUnauthorized, reasonNoCredentials)
-			return
-		}
+		// No refresh cookie at all: a visitor who never signed in (or
+		// cleared the cookies) — nothing expired, so the frontend must
+		// not say it did.
+		writeAuthError(w, http.StatusUnauthorized, reasonNoCredentials)
+		return
 	}
 
 	claims, err := h.validator.ValidateRefresh(cookie.Value)

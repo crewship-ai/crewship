@@ -685,7 +685,16 @@ func extractToken(r *http.Request) string {
 		return strings.TrimPrefix(h, "Bearer ")
 	}
 
-	for _, name := range []string{"authjs.session-token", "__Secure-authjs.session-token"} {
+	// Over HTTPS the server only ever issues the __Secure- cookie, and the
+	// browser accepts that name only from a secure origin. An unprefixed
+	// session cookie on an HTTPS request was set by someone else (a sibling
+	// subdomain, or a plain-HTTP response on the path), so it must not pick
+	// the session. Plain HTTP keeps the old order.
+	names := []string{"authjs.session-token", "__Secure-authjs.session-token"}
+	if isHTTPS(r) {
+		names = []string{"__Secure-authjs.session-token"}
+	}
+	for _, name := range names {
 		if c, err := r.Cookie(name); err == nil && c.Value != "" {
 			return c.Value
 		}

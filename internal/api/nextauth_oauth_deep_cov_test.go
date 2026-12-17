@@ -189,15 +189,14 @@ func TestCovNAO_Refresh_SessionRowGone(t *testing.T) {
 	}
 }
 
-// covNAO: legacy non-path-scoped cookie name is accepted for one release
-// cycle. With the new refreshCookieName absent but "authjs.refresh-token"
-// present, the handler falls back to it and rotates successfully.
+// covNAO: over HTTPS only __Secure-authjs.refresh-token is read. An
+// unprefixed refresh cookie there was not set by this server (it could come
+// from a sibling subdomain), so it must not choose the session: the request
+// is answered as having no credentials and nothing is rotated.
 //
-// Note: under HTTP the new and legacy names are identical
-// ("authjs.refresh-token"), so to exercise the fallback arm we run over
-// HTTPS where refreshCookieName == "__Secure-authjs.refresh-token" and
-// only the legacy name is supplied.
-func TestCovNAO_Refresh_LegacyCookieFallback(t *testing.T) {
+// Note: under HTTP the issued and unprefixed names are identical
+// ("authjs.refresh-token"), so the case only exists over HTTPS.
+func TestCovNAO_Refresh_HTTPSIgnoresUnprefixedCookie(t *testing.T) {
 	t.Parallel()
 	h, v, store, db := covNAONextAuth(t)
 	_, _, _, refresh := covNAOseedSession(t, v, store, db)
@@ -206,13 +205,21 @@ func TestCovNAO_Refresh_LegacyCookieFallback(t *testing.T) {
 	req.Host = "crewship.test"
 	req.Header.Set("Origin", "https://crewship.test")
 	req.Header.Set("X-Forwarded-Proto", "https")
-	// Only the legacy name — the new __Secure- name is absent.
+	// Only the unprefixed name — the __Secure- name is absent.
 	req.AddCookie(&http.Cookie{Name: "authjs.refresh-token", Value: refresh})
 	rr := httptest.NewRecorder()
 	h.RefreshToken(rr, req)
 
-	if rr.Code != http.StatusOK {
-		t.Fatalf("legacy-cookie fallback status = %d (body %s), want 200", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusUnauthorized {
+		t.Fatalf("unprefixed refresh cookie over HTTPS: status = %d (body %s), want 401", rr.Code, rr.Body.String())
+	}
+	if !strings.Contains(rr.Body.String(), reasonNoCredentials) {
+		t.Errorf("body should signal %s, got %q", reasonNoCredentials, rr.Body.String())
+	}
+	for _, c := range rr.Result().Cookies() {
+		if strings.Contains(c.Name, "session-token") && c.Value != "" {
+			t.Errorf("no session cookie may be issued, got %s", c.Name)
+		}
 	}
 }
 
