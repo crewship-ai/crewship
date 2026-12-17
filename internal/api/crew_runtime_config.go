@@ -183,6 +183,14 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 		cfg.ContainerEnv = merged
 	}
 
+	// The top-level privilege controls (privileged, capAdd, mounts) live in
+	// devcontainer_config, not in cached_requirements. The chat resolver has
+	// always folded them in; without the same step here, a routine script
+	// step or `crew start` created the crew's container without the mounts
+	// and privilege its owner configured, and a chat later found a container
+	// built to a different spec.
+	reqs = devcontainer.MergeConfigSecurity(reqs, effectiveDevcontainerCfg)
+
 	if reqs != nil {
 		cfg.LoginPath = reqs.LoginPath
 		cfg.Privileged = reqs.Privileged

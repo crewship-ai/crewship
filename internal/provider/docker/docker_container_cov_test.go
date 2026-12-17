@@ -26,6 +26,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/dockerutil"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/moby/moby/api/types/container"
@@ -931,12 +932,13 @@ func TestEnsureCrewRuntime_ExtraMountsAllowlist(t *testing.T) {
 
 	team := covTeam()
 	team.ExtraMounts = []provider.CrewMount{
-		{Source: "/", Target: "/host"},                                                 // must be rejected
-		{Source: "/var/run/docker.sock", Target: "/var/run/docker.sock"},               // F3: must be rejected (no longer allowlisted — host-root escape)
-		{Source: "covvol", Target: "/data", Type: "volume"},                            // named volume OK
-		{Source: "crewship-home-other-crew-id", Target: "/other-home", Type: "volume"}, // managed volume of another crew: rejected
-		{Source: "/etc/shadow", Target: "/secrets-steal", Type: "bind"},                // must be rejected
+		{Source: "/", Target: "/host"},                                                                          // must be rejected
+		{Source: "/var/run/docker.sock", Target: "/var/run/docker.sock"},                                        // F3: must be rejected (no longer allowlisted — host-root escape)
+		{Source: devcontainer.ExpandVars("covvol-${devcontainerId}", team.ID), Target: "/data", Type: "volume"}, // the crew's own volume OK
+		{Source: "/etc/shadow", Target: "/secrets-steal", Type: "bind"},                                         // must be rejected
 	}
+	// Named volumes the crew does not own fail the start instead of being
+	// dropped: TestEnsureCrewRuntime_ForeignMountFailsClosed.
 	if _, err := p.EnsureCrewRuntime(context.Background(), team); err != nil {
 		t.Fatalf("EnsureCrewRuntime: %v", err)
 	}
@@ -960,10 +962,7 @@ func TestEnsureCrewRuntime_ExtraMountsAllowlist(t *testing.T) {
 	if _, ok := byTarget["/var/run/docker.sock"]; ok {
 		t.Errorf("docker.sock mount must be rejected (F3), got: %v", byTarget)
 	}
-	if _, ok := byTarget["/other-home"]; ok {
-		t.Errorf("a managed volume must not be mountable from configuration, got: %v", byTarget)
-	}
-	if byTarget["/data"] != "covvol" || byType["/data"] != "volume" {
+	if byTarget["/data"] != devcontainer.ExpandVars("covvol-${devcontainerId}", team.ID) || byType["/data"] != "volume" {
 		t.Errorf("named volume mount wrong: source=%q type=%q", byTarget["/data"], byType["/data"])
 	}
 }

@@ -894,6 +894,9 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				if err := p.verifyManagedRuntimeMounts(inspect.Mounts, team.ID, team.Slug); err != nil {
 					return "", false, err
 				}
+				if err := p.verifyConfiguredVolumeMounts(inspect.HostConfig, team.ID); err != nil {
+					return "", false, err
+				}
 				imageChanged := callerSpecifiedImage && inspect.Config != nil && desiredImage != "" && inspect.Config.Image != desiredImage && dockerutil.ConfigImageID(inspect.Image) != desiredImage
 				if inspect.State.Paused || c.State == container.StatePaused {
 					if imageChanged {
@@ -1784,18 +1787,24 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 	if err != nil {
 		return nil, nil, err
 	}
-	// Apply feature-declared mounts (e.g. DinD needs /var/run/docker.sock).
-	// Feature metadata is user-controlled via devcontainer.json, so each
-	// mount source is validated against an allowlist to prevent malicious
-	// features from exposing arbitrary host paths (e.g. "/").
+	// Apply feature- and config-declared mounts. Both are user-controlled
+	// via devcontainer.json. A host path outside the allowlist (features
+	// such as docker-outside-of-docker declare /var/run/docker.sock) is
+	// dropped with a warning, as it always was. A named volume must be this
+	// crew's own ("<name>-${devcontainerId}") and land on an allowed target;
+	// anything else fails the start rather than attaching a volume another
+	// crew, workspace or program owns, or silently running without it.
 	for _, m := range team.ExtraMounts {
-		if !devcontainer.IsAllowedMountSource(m.Source) {
+		if strings.HasPrefix(m.Source, "/") && !devcontainer.IsAllowedMountSource(m.Source) {
 			p.logger.Warn("rejecting feature-declared mount with unsafe source",
 				"crew_id", team.ID,
 				"source", m.Source,
 				"target", m.Target,
 			)
 			continue
+		}
+		if err := devcontainer.ValidateRuntimeMount(m.Source, m.Target, team.ID); err != nil {
+			return nil, nil, fmt.Errorf("crew %s mount at %s: %w", team.ID, m.Target, err)
 		}
 		mt := mount.TypeBind
 		if strings.EqualFold(m.Type, "volume") {
@@ -1804,11 +1813,7 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 		// A named volume in Crewship's own namespace belongs to one crew and
 		// is attached by the runtime; configuration may not name it.
 		if devcontainer.IsReservedVolumeName(m.Source, p.namePrefix()) {
-			p.logger.Warn("rejecting feature-declared mount of a managed volume",
-				"crew_id", team.ID,
-				"target", m.Target,
-			)
-			continue
+			return nil, nil, fmt.Errorf("crew %s mount at %s: %w: %q is a volume Crewship manages", team.ID, m.Target, devcontainer.ErrMountNotAllowed, m.Source)
 		}
 		crewMounts = append(crewMounts, mount.Mount{
 			Type:   mt,

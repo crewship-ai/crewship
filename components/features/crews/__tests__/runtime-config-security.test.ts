@@ -5,6 +5,7 @@ import {
   normalizeCap,
   isKnownCap,
   isAllowedMountSource,
+  isAllowedMountTarget,
   KNOWN_CAPS,
 } from "../runtime-config-data"
 
@@ -165,9 +166,26 @@ describe("capability helpers", () => {
 })
 
 describe("mount source allowlist (mirrors internal/devcontainer/mount_validate.go)", () => {
-  it("allows /dev/fuse and valid named volumes", () => {
+  it("allows /dev/fuse and crew volumes", () => {
     expect(isAllowedMountSource("/dev/fuse")).toBe(true)
-    expect(isAllowedMountSource("my-vol.1")).toBe(true)
+    expect(isAllowedMountSource("my-vol.1-${devcontainerId}")).toBe(true)
+    expect(isAllowedMountSource("${devcontainerId}")).toBe(true)
+  })
+
+  it("rejects volumes the crew does not own", () => {
+    expect(isAllowedMountSource("my-vol.1")).toBe(false)
+    expect(isAllowedMountSource("docker_crewship-db")).toBe(false)
+    expect(isAllowedMountSource("${devcontainerId}-x")).toBe(false)
+    expect(isAllowedMountSource("crewship-home-${devcontainerId}")).toBe(false)
+  })
+
+  it("rejects targets over paths the runtime manages", () => {
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/mnt/data")).toBe(true)
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/var/lib/docker")).toBe(true)
+    expect(isAllowedMountTarget("/dev/fuse", "/dev/fuse")).toBe(true)
+    for (const target of ["/", "mnt", "/mnt/", "/mnt/../secrets", "/secrets", "/workspace/x", "/home", "/usr/local/bin", "/var/run"]) {
+      expect(isAllowedMountTarget("v-${devcontainerId}", target)).toBe(false)
+    }
   })
 
   it("rejects the docker socket and arbitrary host paths", () => {

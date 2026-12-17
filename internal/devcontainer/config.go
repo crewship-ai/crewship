@@ -24,10 +24,11 @@ var (
 	// create/update) maps ErrPrivilegedNotAllowed to 403 and the cap/mount
 	// errors to 400 so a client learns *why* a privileged/cap/mount config
 	// was refused rather than seeing it silently accepted-and-discarded.
-	ErrPrivilegedNotAllowed = errors.New("devcontainer: privileged mode requires the workspace allow_privileged_credentials flag")
-	ErrCapabilityNotAllowed = errors.New("devcontainer: capability not allowed")
-	ErrMountNotAllowed      = errors.New("devcontainer: mount source not allowed")
-	ErrLoaderEnvNotAllowed  = errors.New("devcontainer: containerEnv may not set a presence-only loader variable")
+	ErrPrivilegedNotAllowed  = errors.New("devcontainer: privileged mode requires the workspace allow_privileged_credentials flag")
+	ErrCapabilityNotAllowed  = errors.New("devcontainer: capability not allowed")
+	ErrMountNotAllowed       = errors.New("devcontainer: mount source not allowed")
+	ErrMountTargetNotAllowed = errors.New("devcontainer: mount target not allowed")
+	ErrLoaderEnvNotAllowed   = errors.New("devcontainer: containerEnv may not set a presence-only loader variable")
 )
 
 // Config represents the subset of devcontainer.json that Crewship supports.
@@ -587,8 +588,8 @@ func (c *Config) ValidateSecurity(allowPrivileged bool) error {
 		}
 	}
 	for _, m := range c.Mounts {
-		if !IsAllowedMountSource(m.Source) {
-			return fmt.Errorf("%w: %q", ErrMountNotAllowed, m.Source)
+		if err := ValidateMount(m); err != nil {
+			return err
 		}
 	}
 	// A presence-only loader variable in the crew's environment acts in the
@@ -610,13 +611,16 @@ func (c *Config) ValidateSecurity(allowPrivileged bool) error {
 }
 
 // SecurityRequirements returns the operator-declared top-level privilege
-// controls as an AggregatedRequirements fragment, with caps/mounts filtered
-// through the runtime allowlists (defense in depth: even a tampered stored
-// config can't smuggle an unlisted cap/mount into the HostConfig). Privileged
-// and Init pass through as declared — the save path is responsible for gating
-// privileged on the workspace flag. The runtime merges this fragment into the
-// feature-derived cached_requirements so the Security-tab toggles actually
-// reach the container.
+// controls as an AggregatedRequirements fragment, with caps and host-path
+// mounts filtered through the runtime allowlists (defense in depth: even a
+// tampered stored config can't smuggle an unlisted cap or host path into the
+// HostConfig). Named-volume mounts pass through unfiltered so the provider
+// can refuse one the crew does not own (ValidateRuntimeMount): dropping it
+// here would start the crew without a mount its owner relies on and without
+// saying why. Privileged and Init pass through as declared — the save path is
+// responsible for gating privileged on the workspace flag. The runtime merges
+// this fragment into the feature-derived cached_requirements so the
+// Security-tab toggles actually reach the container.
 func (c *Config) SecurityRequirements() AggregatedRequirements {
 	if c == nil {
 		return AggregatedRequirements{}
@@ -631,11 +635,30 @@ func (c *Config) SecurityRequirements() AggregatedRequirements {
 		}
 	}
 	for _, m := range c.Mounts {
-		if IsAllowedMountSource(m.Source) {
+		if m.Source == "" || m.Source[0] != '/' || allowedMountSources[m.Source] {
 			req.Mounts = append(req.Mounts, m)
 		}
 	}
 	return req
+}
+
+// MergeConfigSecurity folds the top-level privilege controls of a stored
+// devcontainer_config into the feature-derived requirements, the same way for
+// every path that starts a crew container (chat, routine script steps,
+// `crew start`). reqs may be nil; the result is nil only when both are empty.
+func MergeConfigSecurity(reqs *AggregatedRequirements, devcontainerJSON string) *AggregatedRequirements {
+	sec := ParseConfigSecurity(devcontainerJSON)
+	if !sec.Privileged && !sec.Init && len(sec.CapAdd) == 0 && len(sec.Mounts) == 0 {
+		return reqs
+	}
+	if reqs == nil {
+		reqs = &AggregatedRequirements{}
+	}
+	reqs.Privileged = reqs.Privileged || sec.Privileged
+	reqs.Init = reqs.Init || sec.Init
+	reqs.CapAdd = append(reqs.CapAdd, sec.CapAdd...)
+	reqs.Mounts = append(reqs.Mounts, sec.Mounts...)
+	return reqs
 }
 
 // ParseConfigSecurity decodes ONLY the top-level privilege controls

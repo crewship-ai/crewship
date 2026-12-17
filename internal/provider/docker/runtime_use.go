@@ -355,6 +355,31 @@ func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, cre
 	return nil
 }
 
+// verifyConfiguredVolumeMounts refuses to reuse a crew container that was
+// created with a named volume the crew does not own. Before mounts were
+// restricted to "<name>-${devcontainerId}", a devcontainer config could attach
+// any Docker volume by name; such a container keeps that volume for as long as
+// it is reused, so the restriction has to be checked here as well as at
+// create. Runtime-managed volumes are checked by verifyManagedRuntimeMounts and
+// the crew data mounts are anonymous (no source).
+func (p *Provider) verifyConfiguredVolumeMounts(host *container.HostConfig, crew string) error {
+	if host == nil {
+		return nil
+	}
+	for _, m := range host.Mounts {
+		if m.Type != mount.TypeVolume || m.Source == "" ||
+			devcontainer.IsReservedVolumeName(m.Source, p.namePrefix()) ||
+			devcontainer.IsCrewVolumeName(m.Source, crew) {
+			continue
+		}
+		return fmt.Errorf("%w: the crew container mounts volume %q at %s, which is not this crew's own volume. "+
+			"Named volumes must now be written as \"<name>-%s\" in the crew's devcontainer config. "+
+			"Change the mount, then have an administrator remove the crew container (its own volumes are kept) so it is recreated",
+			devcontainer.ErrMountNotAllowed, m.Source, m.Target, devcontainer.CrewVolumeToken)
+	}
+	return nil
+}
+
 // Refuse replacement when an image or an operator attached a volume that
 // the crew create path cannot reattach. Anonymous volumes can hold user data.
 func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []container.MountPoint, crew, slug string) error {
@@ -371,6 +396,11 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 			continue
 		}
 		if slug != "" && (m.Destination == "/home/agent" && m.Name == p.homeVolumeName(crew, slug) || m.Destination == "/opt/crew-tools" && m.Name == p.toolsVolumeName(crew, slug)) {
+			continue
+		}
+		// A crew's own configured volume is named, survives the container,
+		// and the create path attaches it again by the same name.
+		if devcontainer.IsCrewVolumeName(m.Name, crew) {
 			continue
 		}
 		device := p.crewDataSource(crew, m.Destination)
