@@ -1,9 +1,14 @@
-import { webcrypto } from "node:crypto"
+import { createHash, webcrypto } from "node:crypto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createSingleEditorSave, NativeSaveError, type NativeSaveRequest } from "./single-editor-save"
 import type { NativeDraft, NativeDraftJournal } from "./native-draft"
 
-beforeEach(() => vi.stubGlobal("crypto", webcrypto))
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could let
+// advanceTimersByTimeAsync return before a capture was hashed. The same SHA-256, answered in a
+// microtask, keeps every step on the fake clock (as in single-editor-save-restored.test.ts).
+const digest = async (_algorithm: string, data: Uint8Array) => { const hash = createHash("sha256").update(data).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) }
+const testCrypto = () => ({ getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto), subtle: { digest } })
+beforeEach(() => vi.stubGlobal("crypto", testCrypto()))
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
 const receipt = (r: NativeSaveRequest) => ({ durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: r.contentHash, workspaceId: r.workspaceId, pageId: r.pageId, applicationId: r.applicationId, enginePin: r.enginePin, generation: r.generation, sessionId: r.sessionId, baseVersion: r.baseVersion, editorRevision: r.editorRevision, contentHash: r.contentHash, version: (BigInt(r.baseVersion) + 1n).toString() })

@@ -3,14 +3,19 @@
 // the person saw "Save not confirmed" although the server stored it. The deadline now follows upload
 // progress, gives the server time for the size once the body is sent, and a deadline that still runs
 // out asks the server about that exact attempt before saying anything. Never "Saved" unless confirmed.
-import { webcrypto } from "node:crypto"
+import { createHash, webcrypto } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createNativeDocumentClient } from "./native-document-client"
 import type { NativeDraftJournal } from "./native-draft"
 import { uploadWithProgress } from "./native-upload"
 import { createSingleEditorSave, NativeSaveError, serverDeadlineMs, UPLOAD_STALL_MS, type NativeSaveRequest, type NativeSaveState, type SaveProgress } from "./single-editor-save"
 
-beforeEach(() => vi.stubGlobal("crypto", webcrypto))
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could let
+// advanceTimersByTimeAsync return before a capture was hashed. The same SHA-256, answered in a
+// microtask, keeps every step on the fake clock (as in single-editor-save-restored.test.ts).
+const digest = async (_algorithm: string, data: Uint8Array) => { const hash = createHash("sha256").update(data).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) }
+const testCrypto = () => ({ getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto), subtle: { digest } })
+beforeEach(() => vi.stubGlobal("crypto", testCrypto()))
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 const deferred = <T>() => { let resolve!: (value: T) => void, reject!: (cause: unknown) => void; const promise = new Promise<T>((done, fail) => { resolve = done; reject = fail }); return { promise, resolve, reject } }
 const receipt = (r: NativeSaveRequest) => ({ ...r, bytes: undefined, attemptId: undefined, version: (BigInt(r.baseVersion) + 1n).toString(), durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: r.contentHash })
