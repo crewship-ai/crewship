@@ -2248,6 +2248,7 @@ body {
     --popover: oklch(1.0000 0 0);
     --popover-foreground: oklch(0.1994 0.0470 270.6494);
     --primary: #0E6BE8;
+    --mark: #0E6BE8;
     --primary-foreground: oklch(1.0000 0 0);
     --primary-hover: #1E7BFE;
     --secondary: oklch(0.1994 0.0470 270.6494);

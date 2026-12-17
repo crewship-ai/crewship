@@ -430,10 +430,14 @@ describe("Sheet identity", () => {
 })
 
 describe("Crewship mark colour", () => {
-  // The sail is the logo: always the brand blue, whatever accent is picked.
-  it("pins --mark to the brand blue outside the accent blocks", () => {
-    expect(css).toMatch(/:root \{[^}]*--mark: #0E6BE8;/)
-    expect(css).toMatch(/\.dark \{[^}]*--mark: #3B82F6;/)
+  // The sail is the logo: always the default blue accent, whatever accent is picked.
+  // In file order: the light :root block, the .dark block, then the print reset.
+  const marks = [...css.matchAll(/--mark:\s*(#[0-9A-Fa-f]{6});/g)].map((m) => m[1])
+  it("matches the blue accent in light and dark", () => {
+    const light = accentBlock(accentsCss, "blue", "light").get("brand")
+    expect(marks).toEqual([light, accentBlock(accentsCss, "blue", "dark").get("brand"), light])
+  })
+  it("is never set by an accent block", () => {
     expect(accentsCss).not.toMatch(/--mark:/)
   })
 })

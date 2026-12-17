@@ -16,7 +16,7 @@ const AMP = { bob: 0.05, swell: 0.07, heel: 6 }
  * enough to sit in front of one status line.
  *
  * SVG, not canvas: at 20 px a canvas needs its own DPR handling for three
- * paths, and an SVG inherits `currentColor` from the theme. With reduced
+ * paths. The fill is the fixed brand blue (`--mark`), never the accent. With reduced
  * motion (the app's setting or the OS) the sails hold still.
  */
 export function V5Sail({ size = 20, running = false, className }: { size?: number; running?: boolean; className?: string }) {
