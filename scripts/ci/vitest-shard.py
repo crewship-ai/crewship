@@ -132,8 +132,8 @@ def validate(directory, count, expected, sha, coverage_expected, merge_root=None
         missing_sources = set(coverage_expected) - set(coverage)
         if missing_sources:
             raise ValueError(f'Partition lost configured coverage source baseline: {sorted(missing_sources)}')
-        # Native Vitest adds matching nested modules when imported, beyond its
-        # rooted uncovered-file glob. Keep every such source from every shard.
+        # Keep every source any shard reports, not only the uncovered-file
+        # baseline, so the merged report is checked against the full union.
         coverage_inventory.update(coverage)
         seen.update(files)
         blobs.append(blob)
