@@ -6,7 +6,10 @@ package api
 //	GET /api/v1/internal/agent-attachments/{attachmentId}/content?workspace_id=&agent_id=&run_id=
 //
 // The first answers budgeted JSON for a model to read; the second streams the
-// exact bytes for `crewship agent attachment save`. Both apply one rule.
+// exact bytes for `crewship agent attachment save`. Both apply one rule. A
+// file saved in its Craft application is answered as its latest saved version
+// (source "document", chat_attachment_current.go); ?version=original answers
+// the upload.
 //
 // Reached only through the sidecar (internal token) with the calling run's
 // own run token as proof (X-Crewship-Run-Token). The sidecar route is
@@ -44,7 +47,9 @@ package api
 // where the run itself chooses to save one.
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -65,6 +70,10 @@ type InternalChatAttachmentHandler struct {
 	// storagePath is the storage root of the blob tree. Empty: every read is
 	// a 404 (there is nothing this instance could have stored).
 	storagePath string
+	// chatDocumentExport writes a saved native document (Word) as its file
+	// (chat_attachment_current.go). Nil: such a version is refused, not
+	// replaced by the upload.
+	chatDocumentExport chatDocumentExporter
 }
 
 // NewInternalChatAttachmentHandler wires the door.
@@ -90,11 +99,64 @@ func chatAttachmentRunAudience(auth runauthority.Authority) (string, []any) {
 	return "(a.chat_id = ? AND c.agent_id = ?)", []any{auth.ChatID, auth.AgentID}
 }
 
+// chatAgentAttachmentContent is the chat read's answer: the shared read
+// response plus where the content comes from — the upload, or the latest
+// saved version of the file's Craft document — and that version.
+type chatAgentAttachmentContent struct {
+	agentAttachmentContent
+	Source  string `json:"source"`
+	Version int64  `json:"version,omitempty"`
+}
+
+// currentForRun is the latest saved version of the attachment the run was
+// admitted to, unless the run asked for the upload (?version=original). On a
+// failure it has written the answer and returns ok=false.
+func (h *InternalChatAttachmentHandler) currentForRun(w http.ResponseWriter, r *http.Request, att attachmentResponse, workspaceID string) (*chatAttachmentCurrent, bool) {
+	original, ok := chatAttachmentWantsOriginal(w, r)
+	if !ok {
+		return nil, false
+	}
+	if original {
+		return nil, true
+	}
+	current, err := loadChatAttachmentCurrent(r.Context(), h.db, workspaceID, att.OwnerID, att.ID, h.chatDocumentExport)
+	if errors.Is(err, errChatAttachmentExport) {
+		h.logger.Warn("export chat attachment document for run", "attachment_id", att.ID, "error", err)
+		replyChatAttachmentExportFailed(w)
+		return nil, false
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "load chat attachment document for run", err)
+		return nil, false
+	}
+	return current, true
+}
+
+// describe makes att describe the saved version instead of the upload: its size
+// and digest are those of the bytes handed out.
+func (c *chatAttachmentCurrent) describe(att attachmentResponse) attachmentResponse {
+	sum := sha256.Sum256(c.content)
+	att.SizeBytes = int64(len(c.content))
+	att.SHA256 = hex.EncodeToString(sum[:])
+	return att
+}
+
 // Read answers one attachment's content to the run that asked, fenced and
-// budgeted exactly like the issue attachment read.
+// budgeted exactly like the issue attachment read. A file saved in its Craft
+// application answers its latest saved version (source "document");
+// ?version=original answers the upload.
 func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Request) {
 	att, workspaceID, ok := h.authorizeRunRead(w, r)
 	if !ok {
+		return
+	}
+	current, ok := h.currentForRun(w, r, att, workspaceID)
+	if !ok {
+		return
+	}
+	if current != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(current.describe(att), current.content), chatAttachmentSourceDocument, current.version})
 		return
 	}
 	data, err := readAttachmentBlob(h.storagePath, workspaceID, att.SHA256)
@@ -106,7 +168,7 @@ func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, http.StatusOK, agentAttachmentContentFor(att, data))
+	writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(att, data), chatAttachmentSourceUpload, 0})
 }
 
 // Content streams one attachment's exact bytes to the run that asked, under
@@ -123,6 +185,24 @@ func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Requ
 func (h *InternalChatAttachmentHandler) Content(w http.ResponseWriter, r *http.Request) {
 	att, workspaceID, ok := h.authorizeRunRead(w, r)
 	if !ok {
+		return
+	}
+	current, ok := h.currentForRun(w, r, att, workspaceID)
+	if !ok {
+		return
+	}
+	if current != nil {
+		described := current.describe(att)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(current.content)))
+		w.Header().Set(agentAttachmentSizeHeader, strconv.FormatInt(described.SizeBytes, 10))
+		w.Header().Set(agentAttachmentSHA256Header, described.SHA256)
+		w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceDocument)
+		w.Header().Set(chatAttachmentVersionHeader, strconv.FormatInt(current.version, 10))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(current.content)
 		return
 	}
 	notFound := func() { replyError(w, http.StatusNotFound, "Attachment not found") }
@@ -157,6 +237,7 @@ func (h *InternalChatAttachmentHandler) Content(w http.ResponseWriter, r *http.R
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.Header().Set(agentAttachmentSizeHeader, strconv.FormatInt(att.SizeBytes, 10))
 	w.Header().Set(agentAttachmentSHA256Header, att.SHA256)
+	w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceUpload)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)

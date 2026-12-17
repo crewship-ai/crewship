@@ -44,6 +44,9 @@ type craftNativeDocumentsHTTP struct {
 	// wordImport replaces the Word engine's conversion of a .docx or .doc in tests
 	// (craft_native_word_import.go).
 	wordImport func(ctx context.Context, data []byte, ext string) ([]byte, error)
+	// wordExport replaces the Word engine's .docx export in tests
+	// (craft_native_word_import.go).
+	wordExport func(ctx context.Context, native []byte) ([]byte, error)
 }
 
 func newCraftNativeDocumentsHTTP(h *craftNativeHTTP, applications map[string]craftNativeApplication) *craftNativeDocumentsHTTP {

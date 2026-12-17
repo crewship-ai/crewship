@@ -56,3 +56,12 @@ func (d *craftNativeDocumentsHTTP) convertWordFile(ctx context.Context, data []b
 func replyWordImportFailed(w http.ResponseWriter) {
 	replyCode(w, http.StatusUnprocessableEntity, "conversion_failed", "Word couldn't read this file. It may be damaged, protected by a password or not a Word document.")
 }
+
+// exportWordFile writes a Word document's native model as a .docx with the
+// Word engine new documents are created with, the one that imported it.
+func (d *craftNativeDocumentsHTTP) exportWordFile(ctx context.Context, native []byte) ([]byte, error) {
+	if d.wordExport != nil {
+		return d.wordExport(ctx, native)
+	}
+	return mooring.ExportWordDocument(ctx, d.wordCreationEngine(), native)
+}

@@ -114,3 +114,41 @@ func TestImportWordDocumentRefusesWhatItCannotVerify(t *testing.T) {
 		t.Fatalf("no engine: %v", err)
 	}
 }
+
+// The export runs the same convert the other way: the native model in, a
+// .docx out, confirmed by the one success line; anything else is refused.
+func TestExportWordDocumentRunsTheEnginesConvert(t *testing.T) {
+	native := []byte(`{"body":[{"kind":"para","text":"Quarterly notes"}]}`)
+	docx := "PK\x03\x04 exported"
+	e := &wordImportEngine{app: "wordcraft", output: docx}
+	got, err := ExportWordDocument(t.Context(), e, native)
+	if err != nil || string(got) != docx {
+		t.Fatalf("export: %v %q", err, got)
+	}
+	if cmd := strings.Join(e.args, " "); cmd != "convert /work/document.json /work/document.docx" {
+		t.Fatalf("command %q", cmd)
+	}
+	if !bytes.Equal(e.input, native) {
+		t.Fatal("the engine did not get the model as it was")
+	}
+	for name, c := range map[string]struct {
+		engine *wordImportEngine
+		native []byte
+		ran    bool
+	}{
+		"engine fails":        {&wordImportEngine{app: "wordcraft", fail: true}, native, true},
+		"warning":             {&wordImportEngine{app: "wordcraft", output: docx, stderr: "wordcraft-cli: warning\n"}, native, true},
+		"no output":           {&wordImportEngine{app: "wordcraft"}, native, true},
+		"not a zip":           {&wordImportEngine{app: "wordcraft", output: "plain"}, native, true},
+		"not a model":         {&wordImportEngine{app: "wordcraft", output: docx}, []byte("[1]"), false},
+		"another application": {&wordImportEngine{app: "gridcraft", output: docx}, native, false},
+	} {
+		out, err := ExportWordDocument(t.Context(), c.engine, c.native)
+		if !errors.Is(err, ErrWordExport) || out != nil {
+			t.Errorf("%s: %v %q", name, err, out)
+		}
+		if ran := c.engine.args != nil; ran != c.ran {
+			t.Errorf("%s: engine ran=%v", name, ran)
+		}
+	}
+}

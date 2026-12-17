@@ -446,7 +446,12 @@ var chatAttachmentInlineTypes = map[string]bool{
 
 // DownloadAgentChatAttachment serves one attachment's bytes (V15 preview).
 //
-// GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}
+// GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}[?version=latest|original]
+//
+// A file saved in its Craft application is served as its latest saved version
+// (chat_attachment_current.go); ?version=original serves the upload. The
+// X-Crewship-Attachment-Source header says which (upload or document), and
+// X-Crewship-Attachment-Version the document's version.
 //
 // The same audience check as list and delete, before and again after the
 // storage read: a reader who cannot see this chat gets 404, as for a chat
@@ -462,6 +467,10 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 	}
 	if !canRole(RoleFromContext(r.Context()), "read") {
 		replyError(w, http.StatusForbidden, "Forbidden")
+		return
+	}
+	original, ok := chatAttachmentWantsOriginal(w, r)
+	if !ok {
 		return
 	}
 	scope, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID)
@@ -481,6 +490,38 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 		replyInternalError(w, h.logger, "load chat attachment", err)
 		return
 	}
+	// The file as last saved in its Craft application, unless the upload is
+	// asked for: the same row, the same audience, the bytes of the document's
+	// latest version in the file's own format and name.
+	if !original {
+		current, err := loadChatAttachmentCurrent(r.Context(), h.db, workspaceID, chatID, attachmentID, h.chatDocumentExport)
+		if errors.Is(err, errChatAttachmentExport) {
+			h.logger.Warn("export chat attachment document", "error", err, "chat_id", chatID, "attachment_id", attachmentID)
+			replyChatAttachmentExportFailed(w)
+			return
+		}
+		if err != nil {
+			replyInternalError(w, h.logger, "load chat attachment document", err)
+			return
+		}
+		if current != nil {
+			if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
+				return
+			}
+			ct, disposition := chatAttachmentDownloadFraming(contentType.String)
+			w.Header().Set("Content-Type", ct)
+			w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
+			setChatAttachmentDownloadHeaders(w)
+			w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceDocument)
+			w.Header().Set(chatAttachmentVersionHeader, strconv.FormatInt(current.version, 10))
+			w.Header().Set("Content-Length", strconv.Itoa(len(current.content)))
+			if _, err := w.Write(current.content); err != nil {
+				h.logger.Debug("chat attachment download stream error", "error", err, "chat_id", chatID)
+			}
+			return
+		}
+	}
+	w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceUpload)
 	if storage == attachmentStorageBlob {
 		f, size, ok := h.openChatAttachmentBlob(w, chatID, workspaceID, digest)
 		if !ok {

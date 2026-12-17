@@ -88,3 +88,59 @@ func ImportWordDocument(ctx context.Context, engine craftengine.Engine, source [
 	}
 	return native, nil
 }
+
+// ErrWordExport means the Word engine did not write the document as a .docx.
+// It never carries the engine's own output.
+var ErrWordExport = errors.New("the Word document could not be exported")
+
+// MaxWordExportBytes bounds the .docx ExportWordDocument hands back.
+const MaxWordExportBytes = 64 << 20
+
+// ExportWordDocument writes WordCraft's native document as a .docx with the
+// pinned engine's own `convert <document.json> <out.docx>`, the command the
+// import uses in the other direction. It succeeds only when the engine
+// confirms the write with its one success line and nothing else, and the
+// result is a zip within MaxWordExportBytes. Nothing here reads or writes a
+// version.
+func ExportWordDocument(ctx context.Context, engine craftengine.Engine, native []byte) ([]byte, error) {
+	trimmed := bytes.TrimSpace(native)
+	if engine == nil || engine.Application() != "wordcraft" || len(trimmed) == 0 || len(native) > 32<<20 || trimmed[0] != '{' {
+		return nil, ErrWordExport
+	}
+	ctx, cancel := context.WithTimeout(ctx, ValidationTimeout(len(native)))
+	defer cancel()
+	select {
+	case validationSlots <- struct{}{}:
+		defer func() { <-validationSlots }()
+	case <-ctx.Done():
+		return nil, ErrWordExport
+	}
+	dir, err := os.MkdirTemp("", "craft-word-export-")
+	if err != nil {
+		return nil, err
+	}
+	defer os.RemoveAll(dir)
+	if err = os.WriteFile(filepath.Join(dir, "document.json"), native, 0o600); err != nil {
+		return nil, err
+	}
+	root := engine.Root(dir)
+	target := root + "/document.docx"
+	stdout := &nativeEngineOutput{limit: 64 << 10}
+	stderr := &nativeEngineOutput{limit: 64 << 10}
+	if err = engine.Run(ctx, dir, []string{"convert", root + "/document.json", target}, stdout, stderr); err != nil {
+		return nil, ErrWordExport
+	}
+	if !EngineWroteOnly(stdout.String(), stderr.String(), "wrote "+target+"\n") {
+		return nil, ErrWordExport
+	}
+	output := filepath.Join(dir, "document.docx")
+	info, err := os.Lstat(output)
+	if err != nil || !info.Mode().IsRegular() || info.Size() == 0 || info.Size() > MaxWordExportBytes {
+		return nil, ErrWordExport
+	}
+	out, err := os.ReadFile(output)
+	if err != nil || !bytes.HasPrefix(out, []byte(wordImportMagic["docx"])) {
+		return nil, ErrWordExport
+	}
+	return out, nil
+}

@@ -177,6 +177,7 @@ func (r *Router) registerCraftNativeRoutes() {
 		socketPath = config.DefaultSocketPath()
 	}
 	d.sharedFiles = r.crewSharedFilesReader(socketPath)
+	d.sharedFiles.chatDocumentExport = d.chatDocumentExport
 	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
 	r.authedMut("POST", "/api/v1/crews/{crewId}/shared-files/{attachmentId}/document", roleSelf, d.crewSharedDocument)
 	// A chat's file opened in its Craft application: the chat's own document,

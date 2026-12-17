@@ -1,7 +1,7 @@
 "use client"
 
 import { useEffect, useRef, useState } from "react"
-import { ArrowLeft, Download, Maximize2, Minimize2, Share2 } from "lucide-react"
+import { ArrowLeft, Download, History, Maximize2, Minimize2, Share2 } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
 import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
@@ -135,8 +135,15 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
         title="Puts this document into Artifacts, where it can be shared with the crew. Until then it stays in this chat.">
         <Share2 className="size-3.5" aria-hidden />Share as artifact
       </Button>
+      {att.modifiedAt && <Button asChild size="icon" variant="ghost" className="size-8 coarse:size-[44px]">
+        <AuthenticatedDownload href={chatAttachmentHref(workspaceId, agentId, att.chatId, att.id, "original")} download={att.filename}
+          aria-label={`Download the original upload of ${att.filename}`} title="Download the original upload">
+          <History className="size-4" aria-hidden />
+        </AuthenticatedDownload>
+      </Button>}
+      {/* The last saved version in the file's own format (a Word document exported as .docx); the upload until a save. */}
       <Button asChild size="icon" variant="ghost" className="size-8 coarse:size-[44px]">
-        <AuthenticatedDownload href={chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)} download={att.filename} aria-label={`Download ${att.filename}`}>
+        <AuthenticatedDownload href={chatAttachmentHref(workspaceId, agentId, att.chatId, att.id)} download={att.filename} aria-label={`Download ${att.filename}`} title="Download the last saved version">
           <Download className="size-4" aria-hidden />
         </AuthenticatedDownload>
       </Button>

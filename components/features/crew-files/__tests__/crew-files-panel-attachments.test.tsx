@@ -66,6 +66,11 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
     expect(book).toHaveTextContent(/2\.7 MB/)
     expect(book).not.toHaveTextContent(/2(\.0)? KB/)
     expect(book.getAttribute("title")).toContain("edited by Ann Owner")
+    // The download is the last saved version; the upload stays one explicit click away.
+    expect(screen.getByRole("link", { name: "Download Agent_1_strats.xlsx" })).toHaveAttribute("href",
+      "/api/v1/agents/a1/chats/chat1/attachments/at1?workspace_id=ws")
+    expect(screen.getByRole("link", { name: "Download the original upload of Agent_1_strats.xlsx" })).toHaveAttribute("href",
+      "/api/v1/agents/a1/chats/chat1/attachments/at1?workspace_id=ws&version=original")
   })
 
   it("keeps the upload's time and size for a file nobody edited", async () => {
@@ -75,6 +80,7 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
     expect(within(file.closest("[data-attachment]") as HTMLElement).getByTestId("crew-files-when")).toHaveTextContent("40 min ago")
     expect(file).toHaveTextContent(/2(\.0)? KB/)
     expect(file.getAttribute("title")).not.toContain("edited")
+    expect(screen.queryByRole("link", { name: /original upload/ })).toBeNull()
   })
 
   it("keeps files from the attachments folder that no row names, listing a file once", async () => {

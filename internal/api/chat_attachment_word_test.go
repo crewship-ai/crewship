@@ -21,12 +21,14 @@ import (
 
 // wordConvertEngine stands in for the pinned wordcraft-cli: `convert x.docx
 // out.json` writes the document it was given for that file, and `convert
-// x.json out.json` (the validation of every Word save) writes the model back.
+// x.json out.json` (the validation of every Word save) writes the model back
+// and `convert x.json out.docx` (the export) writes a .docx made from it.
 type wordConvertEngine struct {
 	mu       sync.Mutex
 	model    string
 	imports  int
 	validate int
+	exports  int
 }
 
 func (*wordConvertEngine) Application() string { return "wordcraft" }
@@ -53,6 +55,11 @@ func (e *wordConvertEngine) Run(_ context.Context, dir string, args []string, st
 		}
 		out = []byte(e.model)
 	case ".json":
+		if filepath.Ext(args[2]) == ".docx" {
+			e.exports++
+			out = append([]byte("PK\x03\x04docx:"), in...)
+			break
+		}
 		e.validate++
 	}
 	e.mu.Unlock()

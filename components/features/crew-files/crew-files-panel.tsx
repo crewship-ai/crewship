@@ -798,8 +798,11 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
             className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><ExternalLink className="size-3.5" aria-hidden /></button>}
           {ref && props.onAddToChat && <button type="button" onClick={() => props.onAddToChat?.(ref)} aria-label={`Add ${att.filename} to chat`} title="Add to your message"
             className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><Plus className="size-3.5" aria-hidden /></button>}
+          {att.modifiedAt && <AuthenticatedDownload href={chatAttachmentHref(workspaceId, props.agentId ?? "", att.chatId, att.id, "original")} download={att.filename}
+            aria-label={`Download the original upload of ${att.filename}`} title="Download the original upload"
+            className="hidden size-7 shrink-0 place-items-center rounded-md text-muted-foreground coarse:grid hover:bg-background hover:text-foreground group-focus-within:grid group-hover:grid"><History className="size-3.5" aria-hidden /></AuthenticatedDownload>}
           <AuthenticatedDownload href={href} download={att.filename} ref={el => { if (el) attLinks.current.set(att.id, el); else attLinks.current.delete(att.id) }}
-            aria-label={`Download ${att.filename}`} title="Download"
+            aria-label={`Download ${att.filename}`} title={att.modifiedAt ? "Download the last saved version" : "Download"}
             className="mr-0.5 grid size-7 shrink-0 place-items-center rounded-md text-muted-foreground opacity-0 coarse:opacity-100 hover:bg-background focus-visible:opacity-100 group-focus-within:opacity-100 group-hover:opacity-100"><Download className="size-3.5" aria-hidden /></AuthenticatedDownload>
         </div>
       }

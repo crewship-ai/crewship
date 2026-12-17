@@ -250,9 +250,9 @@ export async function listChatAttachments(args: { workspaceId: string; agentId: 
   return (Array.isArray(body) ? body : []).map(row => toChatAttachment(row as Record<string, unknown>, args.chatId)).filter(a => a.id)
 }
 
-/** Where one attachment downloads from. */
-export const chatAttachmentHref = (workspaceId: string, agentId: string, chatId: string, attachmentId: string) =>
-  `/api/v1/agents/${encodeURIComponent(agentId)}/chats/${encodeURIComponent(chatId)}/attachments/${encodeURIComponent(attachmentId)}?workspace_id=${encodeURIComponent(workspaceId)}`
+/** Where one attachment downloads from: its latest version saved in its Craft application, or the upload itself with `original`. */
+export const chatAttachmentHref = (workspaceId: string, agentId: string, chatId: string, attachmentId: string, version?: "original") =>
+  `/api/v1/agents/${encodeURIComponent(agentId)}/chats/${encodeURIComponent(chatId)}/attachments/${encodeURIComponent(attachmentId)}?workspace_id=${encodeURIComponent(workspaceId)}${version ? `&version=${version}` : ""}`
 
 /** Files in an older chat's attachments folder that no attachment row names (same name and size), so nothing is listed twice. */
 export function looseAttachmentFiles<T extends { name: string; size: number; is_dir?: boolean }>(rows: ChatAttachment[], folder: T[] | null | undefined): T[] {
