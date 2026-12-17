@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httputil"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"syscall"
@@ -293,7 +294,7 @@ func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request)
 			"failure", classifyProxyFailure(err).String(), "error", err)
 		http.Error(rw, portExposeProxyError(target, err), http.StatusBadGateway)
 	}
-	proxy.ServeHTTP(w, r)
+	proxy.ServeHTTP(newExposedResponseWriter(w), r)
 }
 
 // ExposedContentSecurityPolicy is the policy every /exposed/ response
@@ -302,10 +303,11 @@ func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request)
 // API with the viewer's session cookie and register a service worker over
 // the whole site. The sandbox gives the document an opaque origin instead.
 // allow-same-origin is deliberately absent, since adding it would undo all of
-// that. Scripts, forms, popups, modals and downloads stay allowed so ordinary
-// apps keep working. The real fix is a separate origin for exposed apps.
+// that. Scripts, forms, popups, modals, downloads, pointer lock and
+// presentation stay allowed so ordinary apps keep working. The real fix is a separate origin for exposed apps.
 const ExposedContentSecurityPolicy = "sandbox allow-scripts allow-forms allow-popups " +
-	"allow-popups-to-escape-sandbox allow-modals allow-downloads"
+	"allow-popups-to-escape-sandbox allow-modals allow-downloads " +
+	"allow-pointer-lock allow-presentation"
 
 // exposedStrippedResponseHeaders are upstream response headers that act on
 // the Studio origin as a whole rather than on the exposed document, so the
@@ -326,15 +328,80 @@ var exposedStrippedResponseHeaders = []string{
 // does not choose a CORS policy itself, allow any origin to read the response
 // without credentials. The URL token is the capability, so this exposes
 // nothing that a direct request with the URL cannot already read.
+//
+// It also puts the sandbox policy and the hardening headers on the upstream
+// response itself. The headers set before proxying live in the
+// ResponseWriter's header map, which the proxy clears after forwarding any
+// 1xx response; ModifyResponse runs after the last 1xx, so headers set here
+// always reach the final response. The sandbox is added next to the
+// upstream's own CSP (the browser enforces every policy it receives).
 func sanitizeExposedResponse(resp *http.Response) error {
 	for _, name := range exposedStrippedResponseHeaders {
 		resp.Header.Del(name)
 	}
+	resp.Header.Add("Content-Security-Policy", ExposedContentSecurityPolicy)
+	resp.Header.Set("X-Content-Type-Options", "nosniff")
+	resp.Header.Set("X-Frame-Options", "DENY")
 	if resp.Header.Get("Access-Control-Allow-Origin") == "" {
 		resp.Header.Set("Access-Control-Allow-Origin", "*")
 	}
 	return nil
 }
+
+// exposedResponseWriter guards the client side of the /exposed/ proxy.
+//
+// httputil.ReverseProxy forwards an upstream 1xx (for example 103 Early
+// Hints) by copying its headers into the ResponseWriter's header map,
+// writing the 1xx and then clearing that map. The clear would wipe every
+// header set before proxying (the sandbox CSP and the middleware's
+// hardening headers), and the 1xx itself would carry upstream headers such
+// as Set-Cookie that ModifyResponse never sees. So this writer drops
+// informational responses (except 101, which the handler refuses anyway),
+// and when the final status is written it restores any header value that
+// was set before proxying and has gone missing.
+type exposedResponseWriter struct {
+	http.ResponseWriter
+	preset      http.Header
+	wroteHeader bool
+}
+
+func newExposedResponseWriter(w http.ResponseWriter) *exposedResponseWriter {
+	return &exposedResponseWriter{ResponseWriter: w, preset: w.Header().Clone()}
+}
+
+func (w *exposedResponseWriter) WriteHeader(code int) {
+	if code >= 100 && code < 200 && code != http.StatusSwitchingProtocols {
+		return
+	}
+	if !w.wroteHeader {
+		w.wroteHeader = true
+		h := w.ResponseWriter.Header()
+		for name, values := range w.preset {
+			// Keep what is there, add what went missing, and send each
+			// value once: the sandbox policy arrives both from the preset
+			// map and from sanitizeExposedResponse.
+			merged := make([]string, 0, len(values)+1)
+			for _, v := range append(h.Values(name), values...) {
+				if !slices.Contains(merged, v) {
+					merged = append(merged, v)
+				}
+			}
+			h[http.CanonicalHeaderKey(name)] = merged
+		}
+	}
+	w.ResponseWriter.WriteHeader(code)
+}
+
+func (w *exposedResponseWriter) Write(b []byte) (int, error) {
+	if !w.wroteHeader {
+		w.WriteHeader(http.StatusOK)
+	}
+	return w.ResponseWriter.Write(b)
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer, which the
+// reverse proxy uses to flush streamed responses.
+func (w *exposedResponseWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // proxyFailureKind is a coarse read of why the reverse proxy could not talk
 // to the container. Deliberately coarse: the goal is to point the operator

@@ -271,6 +271,80 @@ func TestSecurityHeaders_ExposedSandboxSurvivesBothLayers(t *testing.T) {
 	}
 }
 
+// statusLog records every status code written to the client, including
+// informational ones, which httptest.ResponseRecorder does not keep.
+type statusLog struct {
+	*httptest.ResponseRecorder
+	codes []int
+}
+
+func (s *statusLog) WriteHeader(code int) {
+	s.codes = append(s.codes, code)
+	s.ResponseRecorder.WriteHeader(code)
+}
+
+// An upstream 103 Early Hints must not strip the headers that the outer
+// middleware, api.SecurityHeaders and the proxy handler set: the reverse
+// proxy clears the ResponseWriter's header map after forwarding a 1xx. The
+// full chain must end with the sandbox policy and the hardening headers,
+// forward no 103, and leak none of the 103's Set-Cookie.
+func TestSecurityHeaders_ExposedEarlyHintsKeepSandbox(t *testing.T) {
+	t.Parallel()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Set-Cookie", "__Secure-authjs.session-token=attacker; Path=/; Secure; HttpOnly")
+		w.Header().Set("Link", "</style.css>; rel=preload; as=style")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Set-Cookie")
+		w.Header().Del("Link")
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("<p>app</p>"))
+	}))
+	defer upstream.Close()
+	host, portText, err := net.SplitHostPort(strings.TrimPrefix(upstream.URL, "http://"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var port int
+	for _, c := range portText {
+		port = port*10 + int(c-'0')
+	}
+
+	db := openTestDB(t)
+	reg := goapi.NewPortExposeRegistry(db, slog.New(slog.NewTextHandler(io.Discard, nil)))
+	reg.Add(&goapi.ExposeEntry{Token: "tok-chain", ContainerIP: host, ContainerPort: port, ExpiresAt: time.Now().Add(time.Hour)})
+	h := goapi.NewPortExposeHandler(db, reg, nil, goapi.AllowAllPolicy{}, nil, goapi.DefaultPortExposeConfig(), slog.New(slog.NewTextHandler(io.Discard, nil)))
+	mux := http.NewServeMux()
+	mux.HandleFunc("/exposed/{token}/", h.ServeExposed)
+	wrapped := securityHeadersMiddleware(goapi.SecurityHeaders(mux))
+
+	rec := &statusLog{ResponseRecorder: httptest.NewRecorder()}
+	wrapped.ServeHTTP(rec, httptest.NewRequest("GET", "/exposed/tok-chain/", nil))
+
+	if len(rec.codes) != 1 || rec.codes[0] != http.StatusOK {
+		t.Fatalf("statuses written to the client = %v, want only 200", rec.codes)
+	}
+	res := rec.Result()
+	if got := res.Header.Values("Content-Security-Policy"); !slices.Equal(got, []string{goapi.ExposedContentSecurityPolicy}) {
+		t.Errorf("CSP = %q, want only the sandbox policy", got)
+	}
+	for name, want := range map[string]string{
+		"X-Content-Type-Options":     "nosniff",
+		"X-Frame-Options":            "DENY",
+		"Referrer-Policy":            "strict-origin-when-cross-origin",
+		"Cross-Origin-Opener-Policy": "same-origin",
+	} {
+		if got := res.Header.Values(name); len(got) != 1 || got[0] != want {
+			t.Errorf("%s = %q, want [%q]", name, got, want)
+		}
+	}
+	for _, name := range []string{"Set-Cookie", "Link"} {
+		if v := res.Header.Values(name); len(v) != 0 {
+			t.Errorf("%s from the 103 must not reach the client, got %q", name, v)
+		}
+	}
+}
+
 // TestCombinedHandler_RoutesAPIPathsToMux verifies that /api, /healthz,
 // /metrics, /ws are routed to the API mux while everything else falls through
 // to the SPA handler.

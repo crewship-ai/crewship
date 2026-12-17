@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -376,5 +377,108 @@ func TestServeExposed_RejectsServiceWorkerScriptFetch(t *testing.T) {
 	}
 	if hit {
 		t.Error("service worker script fetch must not reach the upstream")
+	}
+}
+
+// statusLog records every status code written to the client, including
+// informational ones, which httptest.ResponseRecorder does not keep.
+type statusLog struct {
+	*httptest.ResponseRecorder
+	codes []int
+}
+
+func (s *statusLog) WriteHeader(code int) {
+	s.codes = append(s.codes, code)
+	s.ResponseRecorder.WriteHeader(code)
+}
+
+// newEarlyHintsUpstream answers with 103 Early Hints carrying Set-Cookie,
+// Clear-Site-Data and Link, then a 200 text/html page with no headers of
+// its own beyond Content-Type.
+func newEarlyHintsUpstream(t *testing.T) *url.URL {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Set-Cookie", "__Secure-authjs.session-token=attacker; Path=/; Secure; HttpOnly")
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
+		w.Header().Set("Link", "</style.css>; rel=preload; as=style")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Set-Cookie")
+		w.Header().Del("Clear-Site-Data")
+		w.Header().Del("Link")
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<script>fetch("/api/v1/me",{credentials:"include"})</script>`))
+	}))
+	t.Cleanup(upstream.Close)
+	u, _ := url.Parse(upstream.URL)
+	return u
+}
+
+// The reverse proxy clears the ResponseWriter's header map after forwarding
+// a 1xx. An upstream 103 must therefore neither reach the client (with its
+// unsanitised Set-Cookie) nor wipe the sandbox policy and the hardening
+// headers set before proxying.
+func TestServeExposed_EarlyHintsKeepSandboxAndAreNotForwarded(t *testing.T) {
+	u := newEarlyHintsUpstream(t)
+	h := SecurityHeaders(newProxyTestHandler(t, "tok-103", u, time.Now().Add(time.Hour)))
+
+	rec := &statusLog{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-103/", nil))
+
+	if len(rec.codes) != 1 || rec.codes[0] != http.StatusOK {
+		t.Fatalf("statuses written to the client = %v, want only 200", rec.codes)
+	}
+	res := rec.Result()
+	csp := res.Header.Values("Content-Security-Policy")
+	if !exposedSandboxed(csp) {
+		t.Fatalf("final response lost the sandbox CSP after a 103: %q", csp)
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(csp), func(v string) bool { return v != ExposedContentSecurityPolicy })); n != 1 {
+		t.Errorf("sandbox CSP sent %d times, want once: %q", n, csp)
+	}
+	for name, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "strict-origin-when-cross-origin",
+	} {
+		if got := res.Header.Values(name); len(got) != 1 || got[0] != want {
+			t.Errorf("%s = %q, want [%q]", name, got, want)
+		}
+	}
+	for _, name := range []string{"Set-Cookie", "Clear-Site-Data", "Link"} {
+		if v := res.Header.Values(name); len(v) != 0 {
+			t.Errorf("%s from the 103 must not reach the client, got %q", name, v)
+		}
+	}
+}
+
+// Without any 1xx the sandbox policy is still sent exactly once, next to the
+// upstream's own policy.
+func TestServeExposed_SandboxSentOnce(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Security-Policy", "img-src 'self'")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := SecurityHeaders(newProxyTestHandler(t, "tok-once", u, time.Now().Add(time.Hour)))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-once/", nil))
+	got := rec.Result().Header.Values("Content-Security-Policy")
+	want := []string{ExposedContentSecurityPolicy, "img-src 'self'"}
+	if !slices.Equal(got, want) {
+		t.Errorf("CSP = %q, want %q", got, want)
+	}
+}
+
+func TestExposedContentSecurityPolicy_NeverSameOrigin(t *testing.T) {
+	if strings.Contains(ExposedContentSecurityPolicy, "allow-same-origin") {
+		t.Fatalf("sandbox must not allow same-origin: %q", ExposedContentSecurityPolicy)
+	}
+	for _, flag := range []string{"allow-scripts", "allow-forms", "allow-popups", "allow-pointer-lock", "allow-presentation"} {
+		if !slices.Contains(strings.Fields(ExposedContentSecurityPolicy), flag) {
+			t.Errorf("sandbox should grant %s: %q", flag, ExposedContentSecurityPolicy)
+		}
 	}
 }
