@@ -99,3 +99,50 @@ func TestBuildCrewRuntimeConfig_IncludesConfigMounts(t *testing.T) {
 		t.Errorf("capAdd = %v, want [NET_BIND_SERVICE]", cfg.CapAdd)
 	}
 }
+
+// Read-only is carried from the request through the stored config into the
+// container config every start path uses. A type that contradicts the source
+// and a target over /tmp are refused at save.
+func TestCrewMounts_ReadOnlyEndToEndAndTypeAndTmp(t *testing.T) {
+	h, userID, wsID := covCCHandler(t)
+	for i, m := range []string{
+		`{"source":"data-${devcontainerId}","target":"/mnt/data","type":"bind"}`,
+		`{"source":"data-${devcontainerId}","target":"/tmp","type":"volume"}`,
+	} {
+		rr := covCCPost(h, userID, wsID, map[string]any{
+			"name": "Mount Crew", "slug": "mount-review-" + string(rune('a'+i)),
+			"devcontainer_config": `{"image":"debian:bookworm-slim","mounts":[` + m + `]}`,
+		})
+		if rr.Code != http.StatusBadRequest {
+			t.Fatalf("create with %s: %d %s, want 400", m, rr.Code, rr.Body.String())
+		}
+	}
+
+	rr := covCCPost(h, userID, wsID, map[string]any{
+		"name": "Mount Crew", "slug": "mount-ro",
+		"devcontainer_config": `{"image":"debian:bookworm-slim","mounts":[{"source":"data-${devcontainerId}","target":"/mnt/data","type":"volume","readonly":true}]}`,
+	})
+	if rr.Code != http.StatusCreated {
+		t.Fatalf("create: %d %s", rr.Code, rr.Body.String())
+	}
+	var created struct {
+		ID string `json:"id"`
+	}
+	if err := json.Unmarshal(rr.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	var stored string
+	if err := h.db.QueryRow(`SELECT devcontainer_config FROM crews WHERE id = ?`, created.ID).Scan(&stored); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(stored, `"readonly":true`) {
+		t.Fatalf("stored config lost readonly: %s", stored)
+	}
+	cfg, err := buildCrewRuntimeConfig(context.Background(), h.db, created.ID, wsID)
+	if err != nil {
+		t.Fatalf("buildCrewRuntimeConfig: %v", err)
+	}
+	if len(cfg.ExtraMounts) != 1 || !cfg.ExtraMounts[0].ReadOnly || !cfg.MountsResolved {
+		t.Fatalf("runtime mounts = %+v resolved=%v, want one read-only mount", cfg.ExtraMounts, cfg.MountsResolved)
+	}
+}

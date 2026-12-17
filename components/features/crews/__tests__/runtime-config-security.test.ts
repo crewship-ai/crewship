@@ -196,3 +196,34 @@ describe("mount source allowlist (mirrors internal/devcontainer/mount_validate.g
     expect(isAllowedMountSource("")).toBe(false)
   })
 })
+
+describe("mount type follows the source", () => {
+  it("sends a named volume as a volume and a path as a bind, whatever the row says", () => {
+    const out = JSON.parse(
+      buildDevcontainerJSON("img:1", {}, {
+        mounts: [
+          { source: "cache-${devcontainerId}", target: "/mnt/cache", type: "bind", readonly: true },
+          { source: "/dev/fuse", target: "/dev/fuse", type: "volume" },
+          { source: "data-${devcontainerId}", target: "/mnt/data" },
+        ],
+      }),
+    )
+    expect(out.mounts).toEqual([
+      { source: "cache-${devcontainerId}", target: "/mnt/cache", type: "volume", readonly: true },
+      { source: "/dev/fuse", target: "/dev/fuse", type: "bind" },
+      { source: "data-${devcontainerId}", target: "/mnt/data", type: "volume" },
+    ])
+  })
+
+  it("keeps read-only through parse -> build", () => {
+    const cfg = JSON.stringify({ image: "img:1", mounts: [{ source: "c-${devcontainerId}", target: "/mnt/c", type: "volume", readonly: true }] })
+    const parsed = parseDevcontainerFull(cfg)
+    expect(parsed.mounts[0].readonly).toBe(true)
+    expect(JSON.parse(buildDevcontainerJSON("img:1", {}, { mounts: parsed.mounts })).mounts[0].readonly).toBe(true)
+  })
+
+  it("rejects /tmp as a target", () => {
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/tmp")).toBe(false)
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/tmp/x")).toBe(false)
+  })
+})
