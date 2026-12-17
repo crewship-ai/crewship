@@ -1,7 +1,7 @@
 "use client"
 
 import { createNativeAgentPresence } from "@/lib/mooring/native-agent-presence"
-import { readSheetPresence, readSheetRealtimeAuthority, SHEET_PRESENCE_OPERATION_LIMIT, SHEET_REALTIME_CAPABILITIES, type SheetRealtimeCapability } from "@/lib/mooring/sheet-realtime"
+import { readSheetPresence, readSheetRealtimeAuthority, SHEET_PRESENCE_OPERATION_LIMIT, SHEET_PRESENCE_WRITE_LINGER_MS, SHEET_REALTIME_CAPABILITIES, type SheetRealtimeCapability } from "@/lib/mooring/sheet-realtime"
 import {agentVersionHref} from '@/lib/mooring/version-href'
 import * as React from "react"
 import {createPortal,flushSync} from "react-dom"
@@ -173,7 +173,9 @@ export interface NativeCraftHostStatus {ready:boolean;phase?:string;savedVersion
  /** A realtime Sheet: kept copies of cells the agent also changed (A2), not yet resolved in Compare. Never "Saved" while there are. */
  agentConflicts?:number
  /** The network is gone: what became of the unsaved changes, in words ("Offline · not saved yet", "… kept in this browser"). */
- offlineText?:string}
+ offlineText?:string
+ /** A realtime Sheet the person may edit is read, and its editing is still being started: not yet "Read only". */
+ starting?:boolean}
 /** What became of the person's edit access when a message asked to pass it on. */
 export type NativeCraftHandBack={state:'returned'}|{state:'not_held'}|{state:'kept';reason:'unsaved'|'busy'|'unconfirmed'}
 /** How long a save already on its way may still finish before the access is kept instead. */
@@ -201,6 +203,8 @@ interface Props {workspaceId:string;pageId:string;humanId:string;enabled?:boolea
  fileName?:string
  /** The chat's agent, as a realtime Sheet's conflict notice names it. */
  agentName?:string
+ /** A realtime Sheet: the chat's agent is running a turn that was given this Sheet, so it may change it now. */
+ agentActive?:boolean
  /** Where the version history renders; inline by default. The Artifacts frame moves it into its History drawer. */
  placeHistory?:(history:React.ReactNode)=>React.ReactNode
  /** Where the agent task form renders, once the server admits agents; inline by default. */
@@ -251,7 +255,7 @@ interface Runtime {/** The bytes this editor was opened with, and their workbook
 /** One authenticated client/session owns both lease controls and the isolated full Craft editor. */
 const READ_ONLY_REFUSED='Edit access was removed. Unsaved changes stay as a local draft. Reload the page to see the shared version.'
 const METADATA_RETRY_MS=5000,METADATA_RETRY_MAX_MS=60000
-export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,placeHistory,placeAgentStart,onStatus,placeLease,editorHidden=false,handBackRef,prepareLeaveRef,leaveRef,toolbar,historyHref,realtimeChatId,agentName,fileName}:Props){
+export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,placeHistory,placeAgentStart,onStatus,placeLease,editorHidden=false,handBackRef,prepareLeaveRef,leaveRef,toolbar,historyHref,realtimeChatId,agentName,agentActive=false,fileName}:Props){
  const fileNameRef=React.useRef(fileName);fileNameRef.current=fileName
  const compact=Boolean(toolbar)
  const realtimeSheet=Boolean(realtimeChatId)
@@ -282,6 +286,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // D3: the network went away. `offline`: the editor stays on screen, read-only, while the connection is retried
  // ('kept': there are changes kept in this browser). `networkDown`: the browser says it is offline.
  const [offline,setOffline]=React.useState<'kept'|'clean'>(),[networkDown,setNetworkDown]=React.useState(false)
+ // H: offline past the detection bound the content goes (docs/specs/pages.md, revocation stages); the panel then
+ // says why instead of standing empty. It ends with the offline hold.
+ const [offlineHidden,setOfflineHidden]=React.useState(false)
+ React.useEffect(()=>{if(!offline)setOfflineHidden(false)},[offline])
  // D12: every edit so far is saved or written to this browser's draft journal; only then is it "kept in this browser".
  const [localKept,setLocalKept]=React.useState(true)
  // A kept draft to open in the editor at the next take-over; restoreDraft asks for one.
@@ -335,7 +343,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
  const offlineText=offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
  const conflictShown=saveTrace?.phase==='draft'&&(saveTrace.reason==='conflict'||saveTrace.reason==='merge_adoption'||saveTrace.reason==='head_range_conflict'||saveTrace.reason==='too_many_ranges'||saveTrace.reason==='moved'&&movedGaveUp&&rebaseNote?.kind!=='layout')&&!connectionRetired
- React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:saveTrace?.phase,savedVersion,dirty,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{})})},[readVerified,connectionRetired,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText])
+ const starting=realtimeSheet&&readVerified&&!connectionRetired&&!ownsEditor&&view.can_edit===true&&realtimeDetail===undefined&&error===undefined&&!offlineText&&!hostBlocked
+ React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:saveTrace?.phase,savedVersion,dirty,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(starting?{starting}:{})})},[readVerified,connectionRetired,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,starting])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);fidelity.current={warnings:0,accepted:false}
@@ -346,7 +355,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // Replaced only by a fresh read admission after the server retires write (#4348).
   let client=createNativeDocumentClient({workspaceId,pageId,...(realtimeChatId?{chatId:realtimeChatId}:{})})
   let realtimeGeneration:string|undefined
-  const presence=createNativeAgentPresence(SHEET_PRESENCE_OPERATION_LIMIT,readSheetPresence)
+  const presence=createNativeAgentPresence(SHEET_PRESENCE_OPERATION_LIMIT,readSheetPresence,SHEET_PRESENCE_WRITE_LINGER_MS)
   let presenceTimer:ReturnType<typeof setTimeout>|undefined
   const paintedPresence=new WeakMap<Runtime,string>()
   const motion=typeof matchMedia==='function'?matchMedia('(prefers-reduced-motion: reduce)'):undefined
@@ -418,8 +427,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    const r=current
    const canPaint=Boolean(r?.ready&&live(r)&&r.capabilities?.includes('presence-v1'))
    let notice:string|undefined
+   // A write is said in words as well as marked in the grid ("Riley is editing…"), and wins over a read.
    for(const item of entries){
     if(canPaint&&item.kind==='write'&&item.actor.ranges.length)writes.push(item)
+    if(item.kind==='write')notice=`${item.actor.label} is editing…`
     else notice??=item.kind==='read'?`${item.actor.label} is reading…`:`${item.actor.label} is working…`
    }
    if(r&&canPaint){
@@ -927,7 +938,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   }
   // D12: offline, nothing can be saved: what is unsaved is written to this browser at once.
   // D14: whether this tab was editing is noted now, before a lapsed lease can end the writing first.
-  const wentOffline=()=>{setNetworkDown(true);clearTimeout(resumeTimer);resumeTimer=undefined;setResuming(false);const r=current;editingAtLoss=r?.writable?r.receiptVersion??r.version:undefined;r?.coordinator?.setOffline(true)}
+  // G: a realtime Sheet goes read only at the browser's offline event, not only once the stream or the next
+  // reauthorization notices (an open stream can stay silent for a minute): what is typed offline is never taken.
+  const wentOffline=()=>{setNetworkDown(true);clearTimeout(resumeTimer);resumeTimer=undefined;setResuming(false);const r=current;editingAtLoss=r?.writable?r.receiptVersion??r.version:undefined;r?.coordinator?.setOffline(true)
+   if(realtimeSheet&&r?.ready&&readable&&!dead&&!networkRetired&&!initializing&&!authSuspended)void retireConnection('Connection lost. The write is not confirmed.',true).catch(()=>stop('Editor access was not confirmed.'))}
   window.addEventListener('online',backOnline)
   window.addEventListener('offline',wentOffline)
   // A frozen tab's timers stopped with it, so its return cannot wait for one.
@@ -1090,9 +1104,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     // The editor stays, read-only and inert; its draft (if any) is in the journal. The connection is
     // retried, and at once when the browser is online again.
     lostDraft=current.capture?{...current.capture}:undefined
-    setOffline(lostDraft?'kept':'clean')
+    // The capture is in the journal: everything typed is kept in this browser, one sentence until the network is back.
+    setOffline(lostDraft?'kept':'clean');if(lostDraft)setLocalKept(true)
     const shown=current
-    clearTimeout(offlineHide);offlineHide=setTimeout(()=>{if(offlineHold&&current===shown&&!dead){unseen(shown);shown.frame.style.visibility='hidden'}},Math.max(0,lastReadAt+NATIVE_DETECTION_BOUND_MS-Date.now()))
+    clearTimeout(offlineHide);offlineHide=setTimeout(()=>{if(offlineHold&&current===shown&&!dead){unseen(shown);shown.frame.style.visibility='hidden';setOfflineHidden(true)}},Math.max(0,lastReadAt+NATIVE_DETECTION_BOUND_MS-Date.now()))
     metadataOnly=true;connectionLost=true;setOwnsEditor(false);setUncertain(false);setSavedVersion(undefined);setBusy(false);setLabel(lostDraft?'Offline · your changes are kept in this browser':'Offline')
     retryMetadata();return
    }
@@ -1960,9 +1975,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
   actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
   info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={menu} busy={busy} label={placeLease?'Document status':undefined}/>
+ // Who works on the Sheet now: the agent's current operation, else its run that was given this Sheet.
+ const shownPresence=realtimeSheet?presenceNotice??(agentActive&&readVerified&&!connectionRetired?`${agentName?.trim()||'The agent'} is editing…`:undefined):undefined
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
   {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
+  {shownPresence&&<span role="status" data-testid="sheet-agent-presence" className="flex min-w-0 items-center gap-1 truncate text-xs text-muted-foreground"><Bot aria-hidden className="size-3.5 shrink-0"/>{shownPresence}</span>}
   {/* No badges in the bar; the note about saved values is in the menu, and only until the Sheet is recalculated. */}
   <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="ml-auto shrink-0" aria-label="More for this Sheet"><MoreHorizontal className="size-4" aria-hidden/></Button></DropdownMenuTrigger>
    <DropdownMenuContent align="end" className="max-w-xs">
@@ -1987,7 +2005,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {publishedVersion&&<p className="px-3 py-2">Shared preview · version {publishedVersion}</p>}
   {largeOpen&&!connectionRetired&&<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">Opening a large {largeOpen}… this can take a few minutes.</p>}
   {exportNote&&(exportNote.alert?<p role="alert" className="px-3 py-2">{exportNote.text}</p>:<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">{exportNote.text}</p>)}
-  <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
+  <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}>{realtimeSheet&&offlineText?<span>{offlineText}</span>:<><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}</>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
   {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&fidelityAsk&&<div role="alertdialog" aria-labelledby="sheet-fidelity-title" aria-describedby="sheet-fidelity-body" className="space-y-2 border-y px-3 py-3">
    <p id="sheet-fidelity-title" className="font-medium">Before you edit this workbook</p>
    <div id="sheet-fidelity-body" className="space-y-2 text-sm">
@@ -2021,7 +2039,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   {saveTrace?.phase==='draft'&&saveTrace.reason==='fidelity_loss'&&!connectionRetired&&<p role="alert" data-craft-banner="save-refused" className="border-y px-3 py-2 text-sm">{refusedSaveText(saveTrace.parts)}</p>}
   {quotaFull&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>Storage is full, so nothing more can be saved. Your changes are not saved on the server yet.</b> The editor keeps them and the draft stays in this browser. All earlier versions stay.</p><p className="text-sm text-muted-foreground">Do not close the editor. As soon as space is free, choose Save again (or Ctrl+S). To be safe, download your work as a file.</p><div className="flex flex-wrap gap-2"><Button onClick={()=>retrySave.current()}>Save again</Button><Button variant="outline" onClick={()=>downloadDraft.current()}>Download draft</Button></div></div>}
   {retainedBuffer&&<div role="group" aria-label="Local copy recovery" className="space-y-2 border-y px-3 py-2"><p>The last changes were not captured with confirmation. The original editor stays locked; its content is not overwritten by a new document.</p>{readVerified&&!offerWithdrawn?<Button disabled={busy} variant="outline" onClick={()=>downloadDraft.current()}>Download the local copy</Button>:<Button disabled={busy||authEnded} variant="outline" onClick={()=>retryRead.current()}>Check access again</Button>}</div>}
-  {uncertain&&<Button variant="outline" onClick={()=>reconcile.current(true)}>{realtimeSheet?'Check save':'Check the result'}</Button>}
+  {uncertain&&!offlineText&&<Button variant="outline" onClick={()=>reconcile.current(true)}>{realtimeSheet?'Check save':'Check the result'}</Button>}
   {legacySource&&<Button type="button" variant="outline" className="mx-3 self-start" onClick={()=>downloadOriginalWorkbook.current()}>Download original Sheet</Button>}
   {!realtimeSheet&&agentNotice&&<p role="status" data-testid="agent-changed-notice" className="px-3 py-2">{agentNotice}</p>}
   {rebaseNote&&<RebaseNote key={`${rebaseNote.kind}:${rebaseNote.kind==='layout'?rebaseNote.head:rebaseNote.kind==='rebased'?rebaseNote.version:''}`} note={rebaseNote} historyHref={historyHref} onDismiss={()=>setRebaseNote(undefined)} onKeepMine={layout=>{const c=keepMine.current;return Boolean(c&&keepLocalOver(layout,c))}}/>}
@@ -2042,9 +2060,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   </div>}
   {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2"><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?' Download the draft to open it next to the server version.':' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}
   {accessCheck&&<p className="px-3 py-2 text-sm text-muted-foreground">Checking access…</p>}
+  {offline&&offlineHidden&&<p role="status" data-testid="sheet-offline-hidden" className="px-3 py-6 text-sm text-muted-foreground">{offline==='kept'?'Offline for over a minute, so the Sheet is hidden until the connection is back. Your changes are kept in this browser and are saved once it is.':'Offline for over a minute, so the Sheet is hidden until the connection is back. It opens again by itself.'}</p>}
   {/* Over the top edge of the editor, so nothing below moves when a line comes or goes. */}
   <div className="pointer-events-none relative z-10 h-0"><div className="absolute inset-x-2 top-2 flex flex-col items-center gap-1 text-sm">
-   {realtimeSheet&&presenceNotice&&<p role="status" data-testid="sheet-agent-presence">{presenceNotice}</p>}
+   {!bar&&shownPresence&&<p role="status" data-testid="sheet-agent-presence" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">{shownPresence}</p>}
    {!realtimeSheet&&agentWorking&&<p role="status" data-testid="agent-working" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">The agent is changing the Sheet…</p>}
    {!realtimeSheet&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
     <span>{takeNotice==='reconnecting'?'Your earlier session ends in a moment. Editing starts then.':takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?'You can view this Sheet but not edit it.':takeNotice==='dropped'?'What you typed was not entered. Click the cell and type it again.':view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this Sheet. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?'You are editing this Sheet in another tab or window.':`${view.holder?.display_name.trim()||'Someone'} is editing this Sheet. Use Ask to take over to ask for it.`}</span>

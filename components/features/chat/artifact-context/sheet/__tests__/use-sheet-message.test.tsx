@@ -45,6 +45,15 @@ describe("the choice to let the agent change a Sheet", () => {
     const other = setup({ defaultAllowed: true, pageId: "pg_2" })
     expect(other.result.current.allowed, "another Sheet starts from the server's default").toBe(true)
   })
+  it("still says it is chosen while no version is known (offline), and sends nothing then", () => {
+    sessionStorage.clear()
+    const { result } = setup({ defaultAllowed: true, version: undefined })
+    expect(result.current.allowed).toBe(false)
+    expect(result.current.chosen).toBe(true)
+    expect(result.current.metadata()).toBeUndefined()
+    act(() => result.current.setAllowed(false))
+    expect(result.current.chosen).toBe(false)
+  })
   it("still sends nothing while blocked or without a version, whatever the default", () => {
     expect(setup({ defaultAllowed: true, blocked: "checking" }).result.current.metadata()).toBeUndefined()
     expect(setup({ defaultAllowed: true, version: undefined }).result.current.allowed).toBe(false)

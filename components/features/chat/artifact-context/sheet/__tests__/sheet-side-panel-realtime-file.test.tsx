@@ -71,6 +71,29 @@ describe("a realtime Sheet opened from the chat's Files (P2a)", () => {
     expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saving…$/)
   })
 
+  it("says Opening… while it is read but its editing is still starting, never a passing Read only (J)", () => {
+    vi.useFakeTimers()
+    try {
+      renderPanel()
+      act(() => m.report(status({ editing: false, phase: undefined, savedVersion: undefined, starting: true })))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Opening…$/)
+      act(() => m.report(status()))
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Saved$/)
+      // A start that never finishes says what the Sheet is after a while.
+      act(() => m.report(status({ editing: false, phase: undefined, savedVersion: undefined, starting: true })))
+      act(() => { vi.advanceTimersByTime(5000) })
+      expect(screen.getByTestId("sheet-panel-state")).toHaveTextContent(/^Read only$/)
+    } finally { vi.useRealTimers() }
+  })
+
+  it("tells the editor while the agent runs a turn that was given this Sheet", () => {
+    cleanup()
+    render(<SheetSidePanel workspaceId="ws1" pageId="pg_1" hidden={false} expanded={false} onExpandedChange={() => {}} onClose={() => {}}
+      realtimeChatId="chat-1" chatFile={file} agentName="Riley" agentRunning />)
+    expect(m.props.agentActive).toBe(true)
+    expect(screen.getByTestId("sheet-panel-progress")).toHaveAttribute("data-active", "true")
+  })
+
   it("says what a lost network means for the change, as the host words it", () => {
     renderPanel()
     act(() => m.report(status({ ready: false, editing: false, dirty: true, offlineText: "Offline · your changes are kept in this browser" })))

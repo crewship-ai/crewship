@@ -20,6 +20,8 @@ interface NativePresenceEntry<Location> {
   expires: number
   kind?: NativePresenceKind
   truncated?: boolean
+  /** A write the server ended, still shown for the linger: the cells it wrote stay marked a moment after they changed. */
+  ended?: boolean
 }
 
 const record = (value: unknown): value is Record<string, unknown> => value !== null && typeof value === "object" && !Array.isArray(value)
@@ -42,10 +44,15 @@ export function readNativeAgentPresence<Location>(value: unknown, readLocations:
   }
 }
 
-/** One bounded projection per editor admission. Malformed snapshots leave the current projection intact. */
+/**
+ * One bounded projection per editor admission. Malformed snapshots leave the current projection intact.
+ * `writeLingerMs`: a write operation ends on the server the moment it commits, before the editor shows the new
+ * values, so its cells stay marked that much longer (an ended write with ranges, until then; a snapshot keeps it).
+ */
 export function createNativeAgentPresence<Location>(
   limit: number,
   readUpdate: (value: unknown) => NativePresenceUpdate<Location> | undefined,
+  writeLingerMs = 0,
 ) {
   const entries = new Map<string, NativePresenceEntry<Location>>()
   return {
@@ -54,12 +61,16 @@ export function createNativeAgentPresence<Location>(
       if (!Array.isArray(values) || values.length > limit) return false
       const updates = values.map(readUpdate)
       if (updates.some(update => !update)) return false
-      if (snapshot) entries.clear()
+      if (snapshot) for (const [id, item] of entries) if (!item.ended) entries.delete(id)
       for (const update of updates) {
         if (!update) continue
         const { phase, presence: actor, kind, truncated } = update
-        if (phase === "ended" || actor.ttlMs === 0) entries.delete(actor.activityId)
-        else if (entries.size < limit || entries.has(actor.activityId)) {
+        const known = entries.get(actor.activityId)
+        if (phase === "ended" || actor.ttlMs === 0) {
+          if (writeLingerMs > 0 && known && !known.ended && (known.kind ?? kind) === "write" && known.actor.ranges.length > 0) {
+            entries.set(actor.activityId, { ...known, ended: true, expires: now + writeLingerMs })
+          } else entries.delete(actor.activityId)
+        } else if (entries.size < limit || entries.has(actor.activityId)) {
           entries.set(actor.activityId, { actor, expires: now + actor.ttlMs, kind, truncated })
         }
       }

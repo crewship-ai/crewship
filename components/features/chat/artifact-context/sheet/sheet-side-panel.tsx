@@ -16,6 +16,8 @@ import { shareChatDocument } from "@/lib/crew-files/chat-document"
 
 /** After this long without the editor being ready, say that a large Sheet takes a while. */
 const SLOW_MS = 5000
+/** A realtime Sheet read but still starting its editing says "Opening…" at most this long, then what it is. */
+const STARTING_MS = 5000
 /** From this many seconds a save says that a large workbook takes a while (a large one can take about half a minute). */
 const SLOW_SAVE_S = 10
 
@@ -45,12 +47,14 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, chatFile, agentName, navigate = href => window.location.assign(href) }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
   realtimeChatId?: string
   /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
   chatFile?: SheetChatFile
   /** The agent of the chat, as the conflict notice names it. */
   agentName?: string
+  /** A realtime Sheet: the agent runs a turn that was given this Sheet ("Riley is editing…" until it ends). */
+  agentRunning?: boolean
   /** Where "Share as artifact" goes once the document is in Artifacts. */
   navigate?: (href: string) => void
   workspaceId: string
@@ -150,6 +154,15 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
   // The agent changed cells the person also changed: their values are kept for Compare, never a plain "Saved".
   const agentConflict = Boolean(status?.agentConflicts)
+  // J: read, but whether this person edits is not known yet: "Opening…", never a passing "Read only".
+  const starting = Boolean(status?.starting)
+  const [startingTooLong, setStartingTooLong] = useState(false)
+  useEffect(() => {
+    setStartingTooLong(false)
+    if (!starting) return
+    const timer = setTimeout(() => setStartingTooLong(true), STARTING_MS)
+    return () => clearTimeout(timer)
+  }, [starting])
   // "Saving…" only while a save is on its way; an edit waiting for the autosave is "Not saved yet".
   const liveState = status?.offlineText ? status.offlineText
     : closing && status?.dirty ? "Saving…"
@@ -158,10 +171,10 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     : status?.conflict || status?.phase === "draft" || status?.phase === "uncertain" ? "Not saved"
     : saving ? "Saving…"
     : status?.dirty ? "Not saved yet"
-    : status?.editing ? "Saved" : "Read only"
+    : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
   const state = realtime ? liveState : agentHolds ? "The agent is changing the Sheet…" : agentPending && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const hint = realtime ? undefined : stateHint(status, state)
-  const tone = realtime && status?.offlineText ? "warn" : !ready || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
+  const tone = realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded}
     className="flex h-full min-w-0 flex-col overflow-hidden border-l bg-background"
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
@@ -191,12 +204,12 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
       <div ref={setBar} data-testid="sheet-panel-bar" className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" />
     </header>
     {/* Always there and always the same height: only its look changes while something is in progress. */}
-    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready || saving || agentHolds || Boolean(agentPending)}
+    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready || saving || agentHolds || Boolean(agentPending) || realtime && agentRunning}
       className="h-0.5 shrink-0 overflow-hidden bg-transparent data-[active=true]:bg-primary/15">
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} agentActive={realtime && agentRunning} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
         toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} />
     </div>
   </section>

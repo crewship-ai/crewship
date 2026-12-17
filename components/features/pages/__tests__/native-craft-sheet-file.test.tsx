@@ -69,7 +69,7 @@ async function settle(ms=500){let remaining=ms;do{const step=Math.min(100,remain
 // The status bar's More menu: Radix opens it on pointer down; the clock is fake.
 async function openMore(){fireEvent.pointerDown(screen.getByRole('button',{name:'More'}),{button:0,ctrlKey:false});await settle(100)}
 async function moreItem(name:string){await openMore();fireEvent.click(screen.getByRole('menuitem',{name}));await settle(100)}
-async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList){
+async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList,extra:{agentActive?:boolean;agentName?:string}={}){
  client=makeClient(format);mock.client.mockReturnValue(client)
  if(versions)client.versions.mockResolvedValue(versions)
  if(generation){
@@ -77,7 +77,7 @@ async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeCh
   client.lease.mockResolvedValue({realtime_sheet:true,can_edit:true,can_write:true,holder:null,generation})
  }
  const warn=vi.spyOn(console,'warn')
- const view=render(<NativeCraftEditorHost workspaceId="diagnostic-workspace" pageId="diagnostic-page" humanId="diagnostic-human" enabled realtimeChatId={realtimeChatId} {...(leaveRef?{leaveRef}:{})} {...(toolbar?{toolbar,historyHref:'/artifacts/diagnostic-page'}:{})} />)
+ const view=render(<NativeCraftEditorHost workspaceId="diagnostic-workspace" pageId="diagnostic-page" humanId="diagnostic-human" enabled realtimeChatId={realtimeChatId} {...extra} {...(leaveRef?{leaveRef}:{})} {...(toolbar?{toolbar,historyHref:'/artifacts/diagnostic-page'}:{})} />)
  await settle()
  // A start that failed says which step refused, as codes only: show them instead of a missing button.
  expect(warn.mock.calls.flat().map(String).filter(line=>line.startsWith('native_')),'native start codes').toEqual([])
@@ -138,7 +138,8 @@ describe('agent presence in a chat workbook',()=>{
   const write=presenceEvent('write-1','B8','write')
   const read=presenceEvent('read-1','B1:B50','read')
   act(()=>receive('sheet_agent_presence_snapshot',{operations:[write,read]}))
-  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is reading…')
+  // A write is said as well as marked, and wins over a read.
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is editing…')
   expect(presenceFrames().at(-1)).toMatchObject({
    actors:[{activityId:'write-1',ranges:[{sheet:'Data',a1:'B8'}]}],
   })
@@ -147,14 +148,21 @@ describe('agent presence in a chat workbook',()=>{
   act(()=>receive('sheet_agent_presence',{...read,phase:'updated',ranges:[{sheet:'Data',a1:'B8'}]}))
   act(()=>receive('sheet_agent_presence',{...read,phase:'ended',ranges:[],ttl_ms:0}))
   expect(presenceFrames()).toHaveLength(paintCount)
-  expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is editing…')
   expect(frame).toHaveFocus()
 
   act(()=>receive('sheet_agent_presence',presenceEvent('write-2','D5','write')))
+  // An ended write keeps its cells marked a few seconds: the new values reach the editor only after the commit.
   act(()=>receive('sheet_agent_presence',{...write,phase:'ended',ranges:[],ttl_ms:0}))
-  expect(presenceFrames().at(-1)).toMatchObject({actors:[{activityId:'write-2'}]})
+  expect(presenceFrames().at(-1)?.actors).toEqual([expect.objectContaining({activityId:'write-1',ranges:[{sheet:'Data',a1:'B8'}]}),expect.objectContaining({activityId:'write-2'})])
+  // The committed version's snapshot does not take the lingering mark away.
+  act(()=>receive('sheet_agent_presence_snapshot',{operations:[presenceEvent('write-2','D5','write')],committed_version:'2'}))
+  expect(presenceFrames().at(-1)?.actors).toEqual([expect.objectContaining({activityId:'write-1'}),expect.objectContaining({activityId:'write-2'})])
   await settle(1500)
+  expect(presenceFrames().at(-1)?.actors).toEqual([expect.objectContaining({activityId:'write-1'})])
+  await settle(2600)
   expect(presenceFrames().at(-1)).toMatchObject({actors:[]})
+  expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
  })
 
  it('uses text for legacy presence and clears it and active highlights on read revocation',async()=>{
@@ -174,11 +182,23 @@ describe('agent presence in a chat workbook',()=>{
   expect(document.querySelector('iframe')).toBeNull()
  })
 
+ it('says the agent is editing for the whole run that was given this Sheet, between its writes too',async()=>{
+  realtimeCapabilities=true
+  const bar=document.createElement('div');document.body.append(bar)
+  const view=await mount('xlsx',bar,'chat-1','1',undefined,{agentActive:true,agentName:'Riley'})
+  // No operation on its way: the run itself is said, in the panel's bar.
+  expect(bar.querySelector('[data-testid="sheet-agent-presence"]')).toHaveTextContent('Riley is editing…')
+  view.rerender(<NativeCraftEditorHost workspaceId="diagnostic-workspace" pageId="diagnostic-page" humanId="diagnostic-human" enabled realtimeChatId="chat-1" toolbar={bar} historyHref="/artifacts/diagnostic-page" agentName="Riley" agentActive={false}/>)
+  await settle(100)
+  expect(screen.queryByTestId('sheet-agent-presence')).toBeNull()
+  bar.remove()
+ })
+
  it('keeps write presence visible as text if the editor cannot paint ranges',async()=>{
   await mount('xlsx',undefined,'chat-1')
   const receive=client.events.mock.calls[0][1]
   act(()=>receive('sheet_agent_presence',presenceEvent('write-1','B8','write')))
-  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is working…')
+  expect(screen.getByTestId('sheet-agent-presence')).toHaveTextContent('Morgan is editing…')
   expect(presenceFrames()).toEqual([])
  })
 })

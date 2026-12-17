@@ -188,6 +188,48 @@ describe('the realtime Sheet beside a chat through a lost network',()=>{
   expect(screen.queryByText(/The document is read-only/)).toBeNull()
   expect(writing()).toBe(true)
  })
+ it('goes read only at the offline event even while its stream stays silent, with one bar text, and saves the change back online (G)',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"]
+  act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  // The browser says offline; the open stream does not break (as in a real outage, or an emulated one).
+  online=false;server.reachable=false
+  act(()=>{window.dispatchEvent(new Event('offline'))})
+  const readOnly=()=>port().setReadOnly.mock.calls.at(-1)?.[0]===true
+  // At once, not after the stream or the 30 s reauthorization notices.
+  await settle(()=>readOnly()&&barText().includes('Offline · your changes are kept in this browser'),100)
+  expect(readOnly()).toBe(true)
+  expect(journal.persist).toHaveBeenCalled()
+  expect(frame()!.style.visibility).not.toBe('hidden')
+  // One sentence while offline: no "not saved yet" or "Check save" in between.
+  const seen=new Set<string|undefined>()
+  for(let i=0;i<20;i++){await advance(1000);seen.add(statuses.at(-1)?.offlineText)}
+  expect([...seen]).toEqual(['Offline · your changes are kept in this browser'])
+  expect(screen.queryByRole('button',{name:/Check/})).toBeNull()
+  expect(saves()).toBe(0)
+  editorTouched=[]
+  await comeBack()
+  await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600)
+  expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
+  expect(writing()).toBe(true)
+  expect(statuses.at(-1)?.offlineText).toBeUndefined()
+ })
+ it('offline past the detection bound says why the Sheet is hidden instead of an empty panel (H)',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"]
+  act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  await goOffline()
+  await untilKept()
+  expect(screen.queryByTestId('sheet-offline-hidden')).toBeNull()
+  await advance(61_000)
+  expect(screen.getByTestId('sheet-offline-hidden')).toHaveTextContent(/hidden until the connection is back. Your changes are kept in this browser/)
+  expect(barText()).toContain('Offline · your changes are kept in this browser')
+  await comeBack()
+  await settle(()=>sent.length>0&&statuses.at(-1)?.phase==='saved',600)
+  expect(screen.queryByTestId('sheet-offline-hidden')).toBeNull()
+ })
  it('back online after the agent saved meanwhile: writes again and offers the kept change to restore, never saving it over',async()=>{
   await edit()
   journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
