@@ -36,6 +36,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/auth"
 )
 
@@ -65,6 +66,12 @@ const (
 	// caller didn't specify expires_at on creation. 24h matches a
 	// typical operator on-call rotation.
 	adminTokenDefaultLifetime = 24 * time.Hour
+
+	// guestTokenMaxLifetime caps every CLI token a Guest (an account with a
+	// restricted membership) issues, including one that asked for no expiry.
+	// A Guest token must not outlive the access it was issued for by more
+	// than a day, whatever happens to the membership behind it.
+	guestTokenMaxLifetime = 24 * time.Hour
 
 	// adminTokenHMACKeyEnv names the env var the operator must set
 	// before any ADMIN-tier token can be issued or validated. The
@@ -368,9 +375,18 @@ func (h *CLITokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 	case "STANDARD":
 		token = cliTokenStandardPrefix + hex.EncodeToString(buf)
 		tokenHash = hashStandard(token)
-		if body.ExpiresInSeconds > 0 {
+		ttl := time.Duration(body.ExpiresInSeconds) * time.Second
+		guest, err := (access.Store{DB: h.db}).HasRestrictedMembership(r.Context(), user.ID)
+		if err != nil {
+			replyInternalError(w, h.logger, "cli_token: resolve guest ceiling", err)
+			return
+		}
+		if guest && (ttl <= 0 || ttl > guestTokenMaxLifetime) {
+			ttl = guestTokenMaxLifetime
+		}
+		if ttl > 0 {
 			expiresAt = sql.NullString{
-				String: now.Add(time.Duration(body.ExpiresInSeconds) * time.Second).Format(time.RFC3339),
+				String: now.Add(ttl).Format(time.RFC3339),
 				Valid:  true,
 			}
 		}

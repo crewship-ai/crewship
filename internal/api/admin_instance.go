@@ -718,7 +718,8 @@ func (h *InstanceAdminHandler) RemoveMembership(w http.ResponseWriter, r *http.R
 	audit := func(tx *sql.Tx) error {
 		return auditInstance(ctx, r, tx, "instance.member_removed", "workspace_member", userID, wsID, map[string]any{"role": role})
 	}
-	if err := departWorkspaceAuthorized(ctx, h.db, h.journal, actorID, wsID, userID, authorize, audit); err != nil {
+	guestEnded, err := departWorkspaceAuthorized(ctx, h.db, h.journal, actorID, wsID, userID, authorize, audit)
+	if err != nil {
 		switch {
 		case errors.Is(err, errDenied):
 			replyError(w, http.StatusForbidden, errDenied.Error())
@@ -743,6 +744,9 @@ func (h *InstanceAdminHandler) RemoveMembership(w http.ResponseWriter, r *http.R
 		return
 	}
 	h.presence.memberAccessChanged(wsID, userID)
+	if guestEnded {
+		announceGuestAccountEnded(h.sessions, h.streams, userID)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
