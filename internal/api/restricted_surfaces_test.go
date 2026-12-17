@@ -45,6 +45,9 @@ var restrictedSharedPatterns = map[string]bool{
 	"POST /api/v1/workspaces/{workspaceId}/issues/{issueId}/private-preflight":             true,
 	"GET /api/v1/workspaces/{workspaceId}/restricted-routine-runs":                         true,
 	"GET /api/v1/pages/{slug}/application/actions/{pendingId}":                             true,
+	// The shared version of an artifact shared with the Guest by name, read
+	// from a link; no shell surface lists these artifacts yet.
+	"GET /api/v1/pages/{slug}/artifact": true,
 }
 
 // TestRestrictedSurfacesAreDerivedFromTheAllowlist holds the shell's surfaces

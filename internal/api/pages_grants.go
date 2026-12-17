@@ -301,6 +301,19 @@ func (h *PageHandler) PutGrant(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	// A Guest only ever views: any other level would be stored, listed and
+	// believed while reaching nothing, so it is refused in a sentence.
+	if req.SubjectType == pageSubjectUser && req.Level != pageGrantRead {
+		var guest bool
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND access_mode='restricted')`, subjectID).Scan(&guest); err != nil {
+			replyInternalError(w, h.logger, "resolve guest grant subject", err)
+			return
+		}
+		if guest {
+			replyError(w, http.StatusConflict, "a Guest can be given Read access only; Guests view what is shared with them and cannot comment or edit")
+			return
+		}
+	}
 
 	var panelJSON any
 	if len(panels) > 0 {
