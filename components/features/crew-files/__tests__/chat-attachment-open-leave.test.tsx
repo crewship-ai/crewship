@@ -12,7 +12,7 @@ const m = vi.hoisted(() => ({
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true } }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
 vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmLeaveUnsavedSheet: m.confirm }))
-vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
+vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode; "aria-label"?: string }) => <a aria-label={p["aria-label"]}>{p.children}</a> }))
 // The editor stands in for the host: it fills the leave routine as NativeCraftEditorHost does.
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
   ArtifactNativeEditor: (p: { leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void; onSaved?: (version: string) => void }) => {
@@ -87,6 +87,39 @@ describe("the back arrow of a chat-opened Craft document", () => {
     expect(m.confirm).toHaveBeenCalledOnce()
   })
 
+  it("drops the kept notice once a later save is confirmed with nothing unsaved", async () => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "save-unconfirmed" })
+    m.confirm.mockResolvedValue(false)
+    await opened()
+    act(() => m.status?.({ ...editing, phase: "uncertain", dirty: true, savedVersion: "2" }))
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    expect(await screen.findByTestId("chat-attachment-kept")).toHaveTextContent("not confirmed as saved")
+    // Still dirty: the notice stays.
+    act(() => m.status?.({ ...editing, phase: "saving", dirty: true, savedVersion: "2" }))
+    expect(screen.getByTestId("chat-attachment-kept")).toBeInTheDocument()
+    act(() => m.status?.({ ...editing, phase: "saved", dirty: false, savedVersion: "3" }))
+    expect(screen.queryByTestId("chat-attachment-kept")).toBeNull()
+  })
+
+  it("says Not saved when the editor refused the change, not that it is unconfirmed", async () => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "save-refused" })
+    m.confirm.mockResolvedValue(false)
+    const onClose = await opened()
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(m.confirm).toHaveBeenCalledOnce())
+    const kept = screen.getByTestId("chat-attachment-kept")
+    expect(kept).toHaveTextContent(/^Not saved: /)
+    expect(kept).not.toHaveTextContent("not confirmed")
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("offers the original upload as soon as a first save is confirmed, without reopening", async () => {
+    await opened()
+    expect(screen.queryByLabelText(/Download the original upload/)).toBeNull()
+    act(() => m.saved?.("2"))
+    expect(screen.getByLabelText("Download the original upload of Budget.xlsx")).toBeInTheDocument()
+  })
+
   it("leaves a change that is only in this browser only after an explicit yes", async () => {
     m.leave.mockResolvedValue({ state: "unsaved", reason: "local-only" })
     m.confirm.mockResolvedValue(true)
@@ -129,8 +162,11 @@ describe("the back arrow of a chat-opened Craft document", () => {
     expect(m.leave).toHaveBeenCalledOnce()
     expect(onClose).not.toHaveBeenCalled()
     expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent("Save in CAD to keep them")
+    // Saved in the app afterwards: the notice no longer contradicts the bar's Saved.
+    act(() => m.status?.({ ...editing, phase: "saved", dirty: false, savedVersion: "2" }))
+    expect(screen.queryByTestId("chat-attachment-kept")).toBeNull()
     m.confirm.mockResolvedValue(true)
-    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
   })
 

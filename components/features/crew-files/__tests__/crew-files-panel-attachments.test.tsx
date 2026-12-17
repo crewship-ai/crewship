@@ -73,6 +73,17 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
       "/api/v1/agents/a1/chats/chat1/attachments/at1?workspace_id=ws&version=original")
   })
 
+  it("shows only the save's time for an edited Word document, never the upload's size", async () => {
+    const twoMinutesAgo = new Date(Date.now() - 2 * 60_000).toISOString()
+    server({ attachments: [att("at1", "Report.docx", 1024, { modified_at: twoMinutesAgo, modified_by_name: "Ann Owner" })] })
+    panel()
+    const doc = await screen.findByRole("treeitem", { name: /Report\.docx/ })
+    const when = within(doc.closest("[data-attachment]") as HTMLElement).getByTestId("crew-files-when")
+    expect(when).toHaveTextContent("2 min ago")
+    expect(when.className).not.toMatch(/hidden/)
+    expect(doc).not.toHaveTextContent(/KB|·/)
+  })
+
   it("keeps the upload's time and size for a file nobody edited", async () => {
     server({ attachments: [att("at1", "notes.pdf", 2048, { created_at: new Date(Date.now() - 40 * 60_000).toISOString() })] })
     panel()

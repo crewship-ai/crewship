@@ -779,8 +779,10 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
         const href = chatAttachmentHref(workspaceId, props.agentId ?? "", att.chatId, att.id)
         // Add to chat needs a file in the crew's tree; one stored by content address has none.
         const ref: CrewFileRef | null = att.storage === "output" && att.path && agentSlug ? { path: `${crewId}/${agentSlug}/${att.path}`, name: att.filename, size: att.size, crewId, where: "Attachments" } : null
-        // Saved in its Craft application: the row shows that save's time and size, not the upload's.
+        // Saved in its Craft application: the row shows that save's time and size, not the upload's. A Word document is
+        // saved as its own model, whose size is not the .docx a download exports: the row then shows only the time.
         const when = formatWhen(att.modifiedAt ?? att.createdAt)
+        const size = att.modifiedAt ? att.currentSize : att.size
         const edited = att.modifiedAt ? (att.modifiedBy ? `edited by ${att.modifiedBy}` : "edited") : null
         return <div key={`att:${att.id}`} data-attachment={att.id} className="group flex items-center rounded-md hover:bg-accent">
           <button type="button" role="treeitem" aria-level={entry.depth + 1} aria-selected={false} style={indent(entry.depth)} onClick={event => openAttachment(att, event.currentTarget)}
@@ -791,7 +793,9 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
             <span className="min-w-0 truncate">{att.filename}</span>
             {/* The name wins the row: when the panel narrows, the time goes first and the size stays. */}
             <span className="ml-auto shrink-0 pl-2 text-micro tabular-nums text-muted-foreground">
-              {when && <span data-testid="crew-files-when" className="hidden @[24rem]/files:inline">{when} · </span>}{formatSize(att.currentSize ?? att.size)}
+              {size === undefined
+                ? when && <span data-testid="crew-files-when">{when}</span>
+                : <>{when && <span data-testid="crew-files-when" className="hidden @[24rem]/files:inline">{when} · </span>}{formatSize(size)}</>}
             </span>
           </button>
           {app && <button type="button" onClick={() => void shareAsSheet(att)} aria-label={`Open ${att.filename} as Sheet in Artifacts`} title="Open as Sheet in Artifacts: makes the crew’s Sheet from this file"

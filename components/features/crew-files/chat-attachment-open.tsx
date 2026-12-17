@@ -89,8 +89,15 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
   // not saved in the app keep them open. Each says what leaving came to.
   const leaveRef = useRef<(() => Promise<NativeLeaveOutcome>) | null>(null)
   const [leaving, setLeaving] = useState(false)
-  // Why Back kept the editor open, with Try again; cleared by the next Back.
+  // Why Back kept the editor open, with Try again; cleared by the next Back, or once the editor reports a newly
+  // confirmed save with nothing unsaved (the notice would otherwise contradict the bar's "Saved").
   const [kept, setKept] = useState<string | null>(null)
+  const savedVersion = status?.savedVersion
+  const clean = Boolean(status && !status.dirty && status.phase === "saved")
+  useEffect(() => { if (savedVersion && clean) setKept(null) }, [savedVersion, clean])
+  // A version saved here, before the attachment list caught up: the original upload is then a separate download.
+  const [savedHere, setSavedHere] = useState(false)
+  const edited = Boolean(att.modifiedAt) || savedHere
   const back = async () => {
     if (leaving) return
     setKept(null)
@@ -109,6 +116,7 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     // Real unsaved work: the save was not confirmed, or a change exists only in this browser. The editor stays
     // with its local draft and the save state; leaving anyway is the person's explicit choice.
     setKept(outcome.reason === "save-unconfirmed" ? "Your last changes are not confirmed as saved. The document stays open."
+      : outcome.reason === "save-refused" ? "Not saved: the editor can’t save your last change, as its notice says. Leaving loses it. The document stays open."
       : outcome.reason === "not-saved-in-app" ? `Your changes are not saved yet. Save in ${app.label} to keep them, or leave without saving. The document stays open.`
       : "Some changes are only in this browser. The document stays open.")
     if (await confirmLeaveUnsavedSheet(what)) { setKept(null); onClose() }
@@ -135,7 +143,7 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
         title="Puts this document into Artifacts, where it can be shared with the crew. Until then it stays in this chat.">
         <Share2 className="size-3.5" aria-hidden />Share as artifact
       </Button>
-      {att.modifiedAt && <Button asChild size="icon" variant="ghost" className="size-8 coarse:size-[44px]">
+      {edited && <Button asChild size="icon" variant="ghost" className="size-8 coarse:size-[44px]">
         <AuthenticatedDownload href={chatAttachmentHref(workspaceId, agentId, att.chatId, att.id, "original")} download={att.filename}
           aria-label={`Download the original upload of ${att.filename}`} title="Download the original upload">
           <History className="size-4" aria-hidden />
@@ -159,7 +167,7 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       {pageId
         ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
-            onSaved={() => announceChatAttachments(att.chatId)} />
+            onSaved={version => { if (version !== "1") setSavedHere(true); announceChatAttachments(att.chatId) }} />
         : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
     </div>
   </section>

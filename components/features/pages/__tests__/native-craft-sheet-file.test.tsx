@@ -564,7 +564,7 @@ describe('saving a workbook file',()=>{
   let outcome:NativeLeaveOutcome|undefined
   void leaveRef.current!().then(value=>{outcome=value})
   await settle(2000)
-  expect(outcome).toEqual({state:'unsaved',reason:'save-unconfirmed'})
+  expect(outcome,'refused by the editor, not merely unconfirmed').toEqual({state:'unsaved',reason:'save-refused'})
   expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(false)
   expect(document.querySelector('iframe'),'the editor stays open with the change').not.toBeNull()
  })

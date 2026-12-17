@@ -45,11 +45,11 @@ async function contentHash(bytes: Uint8Array): Promise<string> {
 const LEAVE_SETTLE_MS = 70_000
 const requestId = () => Array.from(crypto.getRandomValues(new Uint8Array(12)), b => b.toString(16).padStart(2, "0")).join("")
 
-export function statusText(phase: Phase, holder: Holder | null, error?: string): string {
+export function statusText(phase: Phase, holder: Holder | null, error?: string, dirty = false): string {
   switch (phase) {
     case "connecting": return "Connecting…"
     case "viewing": return holder ? `${holder.display_name} is editing · view only` : "View only"
-    case "editing": return "Editing · save in the app to keep a version"
+    case "editing": return dirty ? "Unsaved changes · save in the app" : "Editing · save in the app to keep a version"
     case "saving": return "Saving…"
     case "saved": return "Saved"
     case "failed": return error ?? "Not saved"
@@ -300,7 +300,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
   if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
   if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
   return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor">
-    <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error)} actions={actions} busy={phase === "saving"}
+    <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error, dirty)} actions={actions} busy={phase === "saving"}
       menu={[{ key: "download", label: extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() }]} />
     <div ref={host} className="relative flex-1" />
   </div>
