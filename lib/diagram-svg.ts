@@ -3,8 +3,10 @@
  * diagram: Docs' code previews and chat messages. Mermaid's output is not
  * trusted. It is parsed where nothing runs or loads and only what is listed
  * below reaches the page: no scripts, links, foreign (HTML) content, images,
- * `use` references, event handlers, or styles and attributes that could load
- * a URL or reach outside the diagram's own box.
+ * `use` references, event handlers, comments or processing instructions, or
+ * styles and attributes that could load a URL or reach outside the diagram's
+ * own box. Chat inserts the SVG into the page itself (Docs uses a shadow
+ * root), so a style sheet keeps only rules that select inside this SVG.
  */
 
 /** Style text that could load or escape: url(...) to other than `#id`, imports, fonts, CSS escapes. */
@@ -53,39 +55,121 @@ function parseInert(markup: string): Element | null {
   return inert.body.childElementCount === 1 ? inert.body.firstElementChild : null
 }
 
+/** The `@media` conditions Mermaid 13 writes around its rules: colour scheme and reduced motion. */
+const MEDIA = /^@media\s*\(\s*prefers-(?:color-scheme|reduced-motion)\s*:\s*[a-z-]+\s*\)$/i
+const SIMPLE_NAME = /^[A-Za-z_][\w-]*$/
+
+/**
+ * True when every selector in the list starts at this SVG (`#id`, or
+ * Mermaid's `svg[data-p=scope]`) and goes down into it from there: no
+ * sibling combinator (`+`, `~`) that would reach past the SVG into the page.
+ */
+function scopedSelectors(list: string, scopes: string[]): boolean {
+  return list.split(",").every(raw => {
+    const selector = raw.trim()
+    const scope = scopes.find(prefix => selector.startsWith(prefix) && /^(?:$|[\s>.:[#])/.test(selector.slice(prefix.length)))
+    if (!scope) return false
+    // The compound that selects the SVG itself, then what follows it: only a descendant or child combinator.
+    const rest = selector.slice(scope.length).replace(/^(?:[.#][\w-]+|\[[^\]]*\]|::?[\w-]+(?:\([^)]*\))?)*/, "")
+    return !/^\s*[+~]/.test(rest) && !/[{}]/.test(selector)
+  })
+}
+
+/**
+ * The rules of a diagram's style sheet that stay inside the diagram, or ""
+ * when none does or the sheet cannot be read. A rule stays when each of its
+ * selectors starts at this SVG and it positions nothing; a `@media` block
+ * (colour scheme or reduced motion, which Mermaid 13 writes) stays with the
+ * rules inside it that do. Every other at-rule is dropped.
+ */
+function scopedSheet(css: string, root: Element): string {
+  const scopes: string[] = []
+  const id = root.getAttribute("id")
+  if (id && SIMPLE_NAME.test(id)) scopes.push(`#${id}`)
+  const scope = root.getAttribute("data-p")
+  if (scope && SIMPLE_NAME.test(scope)) scopes.push(`svg[data-p=${scope}]`)
+  if (!scopes.length || /\/\*|["']/.test(css)) return ""
+  let at = 0
+  /** Rules up to the closing brace of the enclosing block (or the end); null when the text is not a plain sheet. */
+  const rules = (nested: boolean): string | null => {
+    let kept = ""
+    for (;;) {
+      while (at < css.length && /\s/.test(css[at])) at++
+      if (at >= css.length) return nested ? null : kept
+      if (css[at] === "}") { if (!nested) return null; at++; return kept }
+      const open = css.indexOf("{", at)
+      if (open === -1) return null
+      const head = css.slice(at, open).trim()
+      at = open + 1
+      if (head.includes(";")) return null
+      if (head.startsWith("@")) {
+        if (nested) return null
+        if (!MEDIA.test(head)) {
+          // Any other at-rule (keyframes, font faces, layers, ...) is dropped with its whole block.
+          for (let depth = 1; depth > 0; at++) {
+            if (at >= css.length) return null
+            if (css[at] === "{") depth++
+            else if (css[at] === "}") depth--
+          }
+          continue
+        }
+        const inner = rules(true)
+        if (inner === null) return null
+        if (inner) kept += `${head}{${inner}}`
+        continue
+      }
+      const close = css.indexOf("}", at)
+      if (close === -1) return null
+      const body = css.slice(at, close)
+      at = close + 1
+      if (body.includes("{")) return null
+      if (scopedSelectors(head, scopes) && !/\bposition\s*:/i.test(body)) kept += `${head}{${body}}`
+    }
+  }
+  return rules(false) ?? ""
+}
+
 /**
  * Mermaid's SVG with everything that could run or load removed, or null when
  * it is not one SVG element. The markup is parsed in an inert document
  * (XML, or a detached HTML document; nothing in it runs or loads), walked
- * against an element allowlist and cleaned of event handlers, link attributes and styles or values that
- * reference a URL, and only then adopted into the page.
+ * against an element allowlist and cleaned of event handlers, link
+ * attributes and styles or values that reference a URL, and only then
+ * adopted into the page. Only elements and text are kept: comments,
+ * processing instructions and the like are removed, and CDATA becomes plain
+ * text, so the markup reads the same when it is parsed again as HTML.
  */
 export function sanitizeDiagramSvg(svg: string): SVGSVGElement | null {
   if (!svg) return null
   const parsed = parseInert(svg)
   if (!parsed || parsed.namespaceURI !== SVG_NS || parsed.localName !== "svg") return null
   const clean = (element: Element) => {
-    for (const child of [...element.children]) {
-      const name = child.localName.toLowerCase()
-      if (child.namespaceURI !== SVG_NS || !ALLOWED.has(name)) {
-        if (UNWRAP.has(name) && child.namespaceURI === SVG_NS) {
+    for (const child of [...element.childNodes]) {
+      if (child.nodeType === Node.TEXT_NODE) continue
+      if (child.nodeType === Node.CDATA_SECTION_NODE) { child.replaceWith(element.ownerDocument.createTextNode((child as CharacterData).data)); continue }
+      if (child.nodeType !== Node.ELEMENT_NODE) { child.remove(); continue }
+      const node = child as Element
+      const name = node.localName.toLowerCase()
+      if (node.namespaceURI !== SVG_NS || !ALLOWED.has(name)) {
+        if (UNWRAP.has(name) && node.namespaceURI === SVG_NS) {
           // Mermaid wraps a node with a link in `a` and positions the `a`: keep it as a plain group, without the link.
-          const group = child.ownerDocument.createElementNS(SVG_NS, "g")
-          for (const { name: attr, value } of [...child.attributes]) if (!attr.includes(":")) group.setAttribute(attr, value)
-          group.append(...[...child.childNodes])
-          child.replaceWith(group)
+          const group = node.ownerDocument.createElementNS(SVG_NS, "g")
+          for (const { name: attr, value } of [...node.attributes]) if (!attr.includes(":")) group.setAttribute(attr, value)
+          group.append(...[...node.childNodes])
+          node.replaceWith(group)
           clean(group); cleanAttributes(group)
           continue
         }
-        child.remove(); continue
+        node.remove(); continue
       }
-      clean(child)
+      clean(node)
     }
     if (element.localName.toLowerCase() === "style") {
-      // A style sheet holds text only, and only text that loads nothing.
-      if (element.childElementCount || LOADS.test(element.textContent ?? "") || ESCAPES_BOX.test(element.textContent ?? "")) { element.remove(); return }
-      // Nothing in a diagram may be positioned out of its box (an overlay over the page): drop such rules.
-      element.textContent = (element.textContent ?? "").replace(/[^{}]*\{[^{}]*\bposition\s*:[^{}]*\}/gi, "")
+      // A style sheet holds text only, only text that loads nothing, and only rules that select inside this SVG.
+      const css = element.textContent ?? ""
+      const kept = element.childElementCount || LOADS.test(css) || ESCAPES_BOX.test(css) ? "" : scopedSheet(css, parsed)
+      if (!kept) { element.remove(); return }
+      element.textContent = kept
     }
     cleanAttributes(element)
   }

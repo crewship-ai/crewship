@@ -101,10 +101,34 @@ describe("message mermaid rendering", () => {
     const shapes = "path, rect, circle, ellipse, line, polygon, polyline, text, tspan, marker"
     expect(after.querySelectorAll(shapes).length).toBe(before.querySelectorAll(shapes).length)
     expect(after.querySelectorAll(shapes).length).toBeGreaterThan(0)
-    // Its style sheet stays, and so does the size Streamdown fits the diagram by.
-    expect(after.querySelector("style")?.textContent).toBe(before.querySelector("style")?.textContent)
-    expect(after.getAttribute("viewBox")).toBe(before.getAttribute("viewBox"))
+    // With the classic theme Mermaid 13 writes no style sheet: its colours are the root's style attribute,
+    // which stays, and so does the size Streamdown fits the diagram by.
+    expect(before.querySelectorAll("style")).toHaveLength(0)
+    expect(after.querySelectorAll("style")).toHaveLength(0)
     expect(after.getAttribute("style")).toBe(before.getAttribute("style"))
+    expect(after.getAttribute("style")!.toLowerCase()).toContain(CLASSIC_FILL)
+    expect(after.getAttribute("viewBox")).toBe(before.getAttribute("viewBox"))
+  })
+
+  it.each([
+    ["a flowchart", "flowchart LR\n  A[Start] --> B{Choose}\n  B -->|Yes| C[Done]"],
+    ["a sequence diagram", "sequenceDiagram\n  Alice->>Bob: Hello\n  Bob-->>Alice: Hi"],
+    ["a pie chart", 'pie title Pets\n  "Dogs" : 40\n  "Cats" : 60'],
+  ])("keeps the light and dark style sheet of the auto theme in %s", async (_name, source) => {
+    // The one style sheet Mermaid 13 writes: `svg[data-p=…]` rules for light and dark (and reduced motion).
+    const plugin = createMermaidPlugin({ config: { ...CHAT_MERMAID_CONFIG, theme: "auto" } })
+    const raw = await plugin.getMermaid().render(`auto-raw-${++sequence}`, source) as Rendered
+    const { svg } = await withCleanDiagrams(plugin).getMermaid().render(`auto-clean-${++sequence}`, source)
+    const before = parseSvg(raw.svg)
+    const after = parseSvg(svg)
+    const sheet = before.querySelector("style")
+    expect(sheet).not.toBeNull()
+    expect(sheet!.textContent).toMatch(/^svg\[data-p=[\w-]+\]\{.*@media \(prefers-color-scheme:dark\)\{svg\[data-p=[\w-]+\]\{/)
+    expect(after.querySelector("style")).not.toBeNull()
+    // Only the scope differs between two renders.
+    const unscoped = (text: string) => text.replaceAll(/data-p=[\w-]+/g, "data-p=*")
+    expect(unscoped(after.querySelector("style")!.textContent!)).toBe(unscoped(sheet!.textContent!))
+    expect(after.textContent!.replace(after.querySelector("style")!.textContent!, "")).toBe(before.textContent!.replace(sheet!.textContent!, ""))
   })
 
   it("returns inert SVG for hostile diagram text, and the text cannot change chat's settings", async () => {
@@ -165,6 +189,54 @@ describe("message mermaid rendering", () => {
     expect(svg.querySelector("rect.n")!.getAttribute("style")).toBeNull()
     expect(svg.querySelectorAll("style")).toHaveLength(1)
     expectInert(svg.parentElement!)
+  })
+
+  it("drops comments, processing instructions and CDATA that would turn into markup when parsed again as HTML", async () => {
+    // As HTML, `<?x >` is a comment that ends at the first `>`: what follows it would become a real <img>.
+    const run = "window.__ran=true"
+    const hostile = [
+      `<svg xmlns="http://www.w3.org/2000/svg" id="mx" viewBox="0 0 200 100">`,
+      `<?x ><img src=x onerror=${run}>?>`,
+      `<!-- --><img src=x onerror=${run}> -->`,
+      `<text x="5" y="20"><?y ><img src=x onerror=${run}>?>Label</text>`,
+      `<text x="5" y="60"><![CDATA[</text><img src=x onerror=${run}>]]></text>`,
+      `</svg>`,
+    ].join("")
+    const fake: DiagramPlugin = {
+      name: "mermaid", type: "diagram", language: "mermaid",
+      getMermaid: () => ({ initialize: () => {}, render: async () => ({ svg: hostile }) }),
+    }
+    const { svg: markup } = await withCleanDiagrams(fake).getMermaid().render("mx", "flowchart LR\n  A --> B")
+    expect(markup).not.toMatch(/<\?|<!--|<!\[CDATA\[|<img/i)
+    const { container } = render(<Streamdown plugins={{ mermaid: withCleanDiagrams(fake) }}>{"```mermaid\nflowchart LR\n  A --> B\n```\n"}</Streamdown>)
+    const svg = await insertedSvg(container)
+    expect(svg.textContent).toContain("Label")
+    expect(container.querySelector("img")).toBeNull()
+    expectInert(svg.parentElement!)
+    await new Promise(resolve => setTimeout(resolve, 50))
+    expect((window as unknown as { __ran?: boolean }).__ran).toBeUndefined()
+  })
+
+  it("keeps only the style rules that select inside the diagram, which chat puts into the page itself", async () => {
+    const sheet = [
+      "body{visibility:hidden}",
+      "#scoped .n{fill:#ececff}",
+      "#scoped ~ div,#scoped + p{display:none}",
+      "#scoped .n,main{color:red}",
+      "#scopedother .n{fill:red}",
+      "@media (prefers-color-scheme:dark){#scoped .n{fill:#333}html{display:none}}",
+      "@keyframes k{from{opacity:0}to{opacity:1}}",
+      "svg[data-p=s1] .e{stroke:#123456}",
+      "#scoped .tip{position:fixed;top:0}",
+    ].join("")
+    const fake: DiagramPlugin = {
+      name: "mermaid", type: "diagram", language: "mermaid",
+      getMermaid: () => ({ initialize: () => {}, render: async () => ({ svg: `<svg xmlns="http://www.w3.org/2000/svg" id="scoped" data-p="s1" viewBox="0 0 10 10"><rect class="n" width="5" height="5"/><style>${sheet}</style></svg>` }) }),
+    }
+    const { svg } = await withCleanDiagrams(fake).getMermaid().render("scoped", "flowchart LR\n  A --> B")
+    expect(parseSvg(svg).querySelector("style")!.textContent).toBe(
+      "#scoped .n{fill:#ececff}@media (prefers-color-scheme:dark){#scoped .n{fill:#333}}svg[data-p=s1] .e{stroke:#123456}",
+    )
   })
 
   it("refuses markup that is not one SVG, so nothing of it reaches the page", async () => {
