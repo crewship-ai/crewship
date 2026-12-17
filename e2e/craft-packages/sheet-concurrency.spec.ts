@@ -491,9 +491,11 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         expect((await workbookCell(page, reopened.bytes, "Data", "C2")).value).toBe("agent")
       }
       if (overlaps) {
-        await expect(panel.getByText("Agent edited Data!B2. Your copy is saved in this browser.")).toBeVisible()
+        // The overlap is a Conflict with Compare (P2a): the person's values are kept, never shown as Saved.
+        const conflict = panel.getByTestId("sheet-agent-conflict")
+        await expect(conflict).toHaveText(/changed cells you also edited \(Data!B2\)\. Your changes are kept\./)
         const download = page.waitForEvent("download")
-        await panel.getByRole("button", { name: "Download my copy" }).click()
+        await conflict.getByRole("button", { name: "Download my copy" }).click()
         const stream = await (await download).createReadStream()
         const copy = Buffer.concat(await stream.toArray())
         expect((await workbookCell(page, copy, "Data", "B2")).value).toBe("human")
@@ -531,21 +533,17 @@ for (const transition of ["switch chat", "narrow window"] as const) {
         await page.setViewportSize(native.VIEWPORT)
       }
 
+      // The edit made inside the autosave wait is saved, not left behind as a local draft (P2a): leaving the
+      // realtime Sheet saves it at once, and a kept draft still on its version is saved when the Sheet is back.
+      const savedVersion = String(Number(ref.initVersion) + 1)
+      await expect.poll(async () => (await readWorkbook(context.request, craft)).version, { timeout: 30_000 }).toBe(savedVersion)
       const stored = await readWorkbook(context.request, craft)
-      expect(stored.version).toBe(ref.initVersion)
       expect(hasValue(stored.bytes, "saved base")).toBe(true)
-      expect(hasValue(stored.bytes, marker)).toBe(false)
+      expect(hasValue(stored.bytes, marker), "the edit made before autosave is on the server").toBe(true)
       await expect(panel.filter({ visible: true }).or(open.filter({ visible: true })).first()).toBeVisible({ timeout: 30_000 })
       if (await open.isVisible()) await open.click({ timeout: 30_000 })
       await openEditor(page)
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", ref.initVersion)
-      const copy = panel.getByRole("button", { name: "Keep a copy", exact: true })
-      await expect(copy, "the edit before autosave is available as a local draft").toBeVisible()
-      const downloading = page.waitForEvent("download")
-      await copy.click()
-      const download = await downloading
-      const stream = await download.createReadStream()
-      expect(hasValue(Buffer.concat(await stream.toArray()), marker)).toBe(true)
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion)
     } finally {
       await context.close()
     }
