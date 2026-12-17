@@ -325,6 +325,13 @@ func parseAssignmentStatuses(raw string) (statuses []string, ok bool) {
 func (h *AssignmentHandler) List(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("crewId")
 	workspaceID := WorkspaceIDFromContext(r.Context())
+	if found, err := listParentInWorkspace(r.Context(), h.db, "crew", crewID, workspaceID); err != nil {
+		replyInternalError(w, h.logger, "look up crew", err)
+		return
+	} else if !found {
+		replyError(w, http.StatusNotFound, "crew not found")
+		return
+	}
 
 	limit, offset := parsePagination(r, 50, 100)
 

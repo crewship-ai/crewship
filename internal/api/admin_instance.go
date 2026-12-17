@@ -809,6 +809,9 @@ func (h *InstanceAdminHandler) CreateWorkspace(w http.ResponseWriter, r *http.Re
 		}
 		return
 	}
+	if replyWorkspaceSlugError(w, h.logger, checkWorkspaceSlugNotID(ctx, tx, req.Slug)) {
+		return
+	}
 	var taken string
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM workspaces WHERE slug = ?`, req.Slug).Scan(&taken); err == nil {
 		replyError(w, http.StatusConflict, "Workspace slug already taken")

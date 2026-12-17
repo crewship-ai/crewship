@@ -509,7 +509,10 @@ func fenceKinds() []fenceKind {
 				{method: "GET", path: "/api/v1/crews/{crewId}/persona", mode: probeDeny},
 				{method: "PUT", path: "/api/v1/crews/{crewId}/policy", body: `{"autonomy_level":"open"}`, mode: probeDeny},
 				{method: "GET", path: "/api/v1/crews/{crewId}/members", mode: probeDeny},
-				{method: "GET", path: "/api/v1/crews/{crewId}/missions", mode: probeNoLeak, markerKind: "missions"},
+				// A child listing under a foreign parent is "not found", not an
+				// empty page that confirms nothing.
+				{method: "GET", path: "/api/v1/crews/{crewId}/missions", mode: probeDeny},
+				{method: "GET", path: "/api/v1/crews/{crewId}/assignments", mode: probeDeny},
 				{method: "GET", path: "/api/v1/crews/{crewId}/escalations", mode: probeNoLeak, markerKind: "escalations"},
 				{method: "GET", path: "/api/v1/crews", mode: probeNoLeak},
 			},
@@ -537,8 +540,9 @@ func fenceKinds() []fenceKind {
 				{method: "DELETE", path: "/api/v1/agents/{agentId}/webhook-secret/previous", mode: probeDeny},
 				{method: "GET", path: "/api/v1/agents/{agentId}/skills", mode: probeDeny},
 				{method: "GET", path: "/api/v1/agents/{agentId}/credentials", mode: probeDeny},
-				{method: "GET", path: "/api/v1/agents/{agentId}/chats", mode: probeNoLeak, markerKind: "chats"},
-				{method: "GET", path: "/api/v1/agents/{agentId}/runs", mode: probeNoLeak, markerKind: "runs"},
+				{method: "GET", path: "/api/v1/agents/{agentId}/chats", mode: probeDeny},
+				{method: "GET", path: "/api/v1/agents/{agentId}/runs", mode: probeDeny},
+				{method: "GET", path: "/api/v1/agents/{agentId}/notification-channels", mode: probeDeny},
 				{method: "GET", path: "/api/v1/agents", mode: probeNoLeak},
 			},
 		},

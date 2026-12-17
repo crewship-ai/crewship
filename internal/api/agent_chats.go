@@ -45,6 +45,13 @@ func chatReplyInboxSourceID(chatID, userID string) string {
 func (h *AgentHandler) ListChats(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
 	workspaceID := WorkspaceIDFromContext(r.Context())
+	if found, err := listParentInWorkspace(r.Context(), h.db, "agent", agentID, workspaceID); err != nil {
+		replyInternalError(w, h.logger, "look up agent", err)
+		return
+	} else if !found {
+		replyError(w, http.StatusNotFound, "agent not found")
+		return
+	}
 	var userID string
 	if u := UserFromContext(r.Context()); u != nil {
 		userID = u.ID
@@ -739,6 +746,13 @@ func removeChatAttachmentDir(storagePath string, logger *slog.Logger, crewID, sl
 func (h *AgentHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 	agentID := r.PathValue("agentId")
 	workspaceID := WorkspaceIDFromContext(r.Context())
+	if found, err := listParentInWorkspace(r.Context(), h.db, "agent", agentID, workspaceID); err != nil {
+		replyInternalError(w, h.logger, "look up agent", err)
+		return
+	} else if !found {
+		replyError(w, http.StatusNotFound, "agent not found")
+		return
+	}
 
 	aggregated, _, err := journal.ListRuns(r.Context(), h.db, journal.RunsQuery{
 		WorkspaceID: workspaceID,

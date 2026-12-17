@@ -253,6 +253,27 @@ func crewExists(ctx context.Context, db *sql.DB, crewID, workspaceID string) (bo
 	return true, nil
 }
 
+// listParentQueries name the parent rows a child listing hangs off. Soft
+// deleted parents still count: their history stays listable.
+var listParentQueries = map[string]string{
+	"agent": `SELECT 1 FROM agents WHERE id = ? AND workspace_id = ?`,
+	"crew":  `SELECT 1 FROM crews WHERE id = ? AND workspace_id = ?`,
+}
+
+// listParentInWorkspace reports whether the parent a child listing names (an
+// "agent" or a "crew") belongs to the workspace. The listing queries filter
+// by workspace anyway, so answering 404 on false hides nothing new; it makes
+// a foreign or unknown parent read as "not found" rather than as an empty
+// list.
+func listParentInWorkspace(ctx context.Context, db *sql.DB, kind, id, workspaceID string) (bool, error) {
+	var one int
+	err := db.QueryRowContext(ctx, listParentQueries[kind], id, workspaceID).Scan(&one)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	return err == nil, err
+}
+
 // projectExists checks that a project with the given ID belongs to the workspace.
 // Returns (true, nil) if the project exists, (false, nil) if it does not exist,
 // or (false, err) on a real DB failure. See agentExists for the 404-vs-500 contract.

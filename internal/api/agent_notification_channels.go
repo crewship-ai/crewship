@@ -23,12 +23,13 @@ import (
 // because the response says THAT a channel exists and of what kind, never
 // where it points: ListForAgent deliberately leaves config_json unparsed.
 type AgentNotifyChannelsHandler struct {
+	db       *sql.DB
 	pairings *notify.PairingStore
 	logger   *slog.Logger
 }
 
 func NewAgentNotifyChannelsHandler(db *sql.DB, logger *slog.Logger) *AgentNotifyChannelsHandler {
-	return &AgentNotifyChannelsHandler{pairings: notify.NewPairingStore(db), logger: logger}
+	return &AgentNotifyChannelsHandler{db: db, pairings: notify.NewPairingStore(db), logger: logger}
 }
 
 // agentChannelResponse is the trimmed channel shape this route returns.
@@ -53,6 +54,13 @@ func (h *AgentNotifyChannelsHandler) List(w http.ResponseWriter, r *http.Request
 	agentID := r.PathValue("agentId")
 	if agentID == "" {
 		replyError(w, http.StatusBadRequest, "agent id required")
+		return
+	}
+	if found, err := listParentInWorkspace(r.Context(), h.db, "agent", agentID, workspaceID); err != nil {
+		replyInternalError(w, h.logger, "look up agent", err)
+		return
+	} else if !found {
+		replyError(w, http.StatusNotFound, "agent not found")
 		return
 	}
 
