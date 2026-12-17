@@ -82983,15 +82983,6 @@
             "schema": {
               "type": "string"
             }
-          },
-          {
-            "in": "query",
-            "name": "workspace_id",
-            "required": true,
-            "schema": {
-              "minLength": 1,
-              "type": "string"
-            }
           }
         ],
         "requestBody": {

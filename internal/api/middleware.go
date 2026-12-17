@@ -493,7 +493,7 @@ const workspaceRefSubquery = `SELECT w.id FROM workspaces w
 // {workspaceId} path segment name different workspaces. The query wins the
 // membership check, so without this the URL would name one workspace while
 // the handler answered for another. Both may name the same workspace in
-// different spellings (id and slug). It writes the 400 itself and reports
+// different spellings (id and slug). It writes the 404 itself and reports
 // false when the request must stop.
 func (m *AuthMiddleware) pathAndQueryWorkspaceAgree(w http.ResponseWriter, r *http.Request) bool {
 	query, path := r.URL.Query().Get("workspace_id"), r.PathValue("workspaceId")
@@ -519,7 +519,10 @@ func (m *AuthMiddleware) pathAndQueryWorkspaceAgree(w http.ResponseWriter, r *ht
 		replyInternalError(w, m.logger, "resolve workspace reference", err)
 		return false
 	}
-	replyError(w, http.StatusBadRequest, "workspace_id does not match the workspace in the path")
+	// Same answer as a workspace the caller is not a member of: the request
+	// names no single workspace it may use, and the reply says nothing about
+	// which of the two exists.
+	replyError(w, http.StatusNotFound, "Workspace not found")
 	return false
 }
 

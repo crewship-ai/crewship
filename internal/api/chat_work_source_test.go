@@ -48,8 +48,14 @@ func TestChatRoutineSourceAndSearch(t *testing.T) {
 	if len(rows) != 1 || rows[0].Source == nil || rows[0].Source.Slug != "weekly" {
 		t.Fatalf("renamed source=%+v", rows)
 	}
-	if rows = list("foreign-workspace", "source=1"); len(rows) != 0 {
-		t.Fatal("foreign sources leaked")
+	// Another workspace cannot list this agent's chats at all.
+	foreign := httptest.NewRequest("GET", "/api/v1/agents/ck-ag/chats?source=1", nil)
+	foreign.SetPathValue("agentId", "ck-ag")
+	foreign = withWorkspaceUser(foreign, "test-user-id", "foreign-workspace", "OWNER")
+	frr := httptest.NewRecorder()
+	NewAgentHandler(db, newTestLogger()).ListChats(frr, foreign)
+	if frr.Code != http.StatusNotFound || strings.Contains(frr.Body.String(), "source-chat") {
+		t.Fatalf("foreign sources leaked: %d %s", frr.Code, frr.Body.String())
 	}
 	execOrFatal(t, db, `UPDATE pipelines SET deleted_at='2026-09-25' WHERE id='source-pipeline'`)
 	rows = list(ws, "chat_id=source-chat&source=1")

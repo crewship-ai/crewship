@@ -103,8 +103,8 @@ func TestRequireWorkspace_PathAndQueryMustAgree(t *testing.T) {
 		name, path, query string
 		want              int
 	}{
-		{"different workspaces, both member", "ws-other", wsA, http.StatusBadRequest},
-		{"path names a workspace that does not exist", "ws-missing", wsA, http.StatusBadRequest},
+		{"different workspaces, both member", "ws-other", wsA, http.StatusNotFound},
+		{"path names a workspace that does not exist", "ws-missing", wsA, http.StatusNotFound},
 		{"same workspace, id and slug", "test", wsA, http.StatusOK},
 		{"same workspace, same id", wsA, wsA, http.StatusOK},
 		{"path only", wsA, "", http.StatusOK},

@@ -129,10 +129,14 @@ func TestAgentNotificationChannels_RequiresAnAgentID(t *testing.T) {
 // client that renders `channels.length` should show "none", not crash.
 func TestAgentNotificationChannels_EmptyIsAList(t *testing.T) {
 	db := setupTestDB(t)
+	userID := seedTestUser(t, db)
+	wsID := seedTestWorkspace(t, db, userID)
+	seedCrewRow(t, db, "crew-nobody", wsID, "Crew", "crew-nobody")
+	seedAgentRow(t, db, "agent_nobody", wsID, "crew-nobody", "Nobody", "nobody", "AGENT")
 	h := NewAgentNotifyChannelsHandler(db, newTestLogger())
 	req := withWorkspaceUser(
 		httptest.NewRequest("GET", "/api/v1/agents/agent_nobody/notification-channels", nil),
-		"u1", "ws1", "MEMBER",
+		userID, wsID, "MEMBER",
 	)
 	req.SetPathValue("agentId", "agent_nobody")
 	rr := httptest.NewRecorder()

@@ -53,7 +53,7 @@ func TestPresetCatalogAuthenticatedContract(t *testing.T) {
 					t.Fatal("definition hash differs")
 				}
 			}
-			if w := do("/api/v1/workspaces/foreign/access/presets?workspace_id=" + ws); w.Code != 400 {
+			if w := do("/api/v1/workspaces/foreign/access/presets?workspace_id=" + ws); w.Code != 404 {
 				t.Fatalf("foreign path accepted:%d", w.Code)
 			}
 		}

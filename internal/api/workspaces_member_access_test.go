@@ -141,9 +141,7 @@ func TestMemberAccessPolicyAuthenticatedRoutes(t *testing.T) {
 	if err = json.Unmarshal(ownerAccess.Body.Bytes(), &ownEffective); err != nil || ownEffective.ID == "policy-member" || len(ownEffective.Decisions) != 0 {
 		t.Fatalf("owner received guest policy: %+v %v", ownEffective, err)
 	}
-	// A path naming another workspace than the query is refused before the
-	// handler runs.
-	request("policy-user", "GET", "/api/v1/workspaces/foreign/access/me?workspace_id="+workspace, "", 400)
+	request("policy-user", "GET", "/api/v1/workspaces/foreign/access/me?workspace_id="+workspace, "", 404)
 	for _, bad := range []string{
 		`{"membership_id":"policy-member","revision":2,"mode":"restricted"}`,
 		`{"membership_id":"policy-member","revision":2,"mode":"restricted","rights":null}`,
@@ -182,10 +180,10 @@ func TestMemberAccessPolicyAuthenticatedRoutes(t *testing.T) {
 		t.Fatal("empty policy did not revoke grant")
 	}
 	request(owner, "GET", "/api/v1/workspaces/foreign/members/policy-member/access", "", 403)
-	// The query can validate our own tenant, but the path must not disagree:
-	// RequireWorkspace refuses the disagreement before the handler runs.
+	// The query can validate our own tenant, but the path must not disagree.
+	// The handler uses the path only to reject, never to scope a DB query.
 	for _, method := range []string{"GET", "PUT"} {
-		request(owner, method, "/api/v1/workspaces/foreign/members/policy-member/access?workspace_id="+workspace, string(body), 400)
+		request(owner, method, "/api/v1/workspaces/foreign/members/policy-member/access?workspace_id="+workspace, string(body), 404)
 	}
 }
 

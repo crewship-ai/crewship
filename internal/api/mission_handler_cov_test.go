@@ -84,8 +84,9 @@ func TestCovMHList_EmptyAndStatusFilter(t *testing.T) {
 	})
 
 	t.Run("empty list serializes as []", func(t *testing.T) {
+		seedCrewRow(t, r.db, "crew-no-missions", r.wsID, "Quiet", "crew-no-missions")
 		rec := httptest.NewRecorder()
-		r.h.List(rec, r.get("/x", "no-such-crew", ""))
+		r.h.List(rec, r.get("/x", "crew-no-missions", ""))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("status = %d", rec.Code)
 		}

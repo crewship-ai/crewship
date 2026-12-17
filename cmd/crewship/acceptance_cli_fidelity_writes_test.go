@@ -320,7 +320,7 @@ func TestCLIFidelity_InboxSendsLocalDayEnd(t *testing.T) {
 
 func TestAcceptance_CLIFidelity_MutationsHonourFormat(t *testing.T) {
 	rig, db := startFidelityServer(t, "fid-ws", "fid-owner", append(append([]string{}, fidelityBaseSeed...),
-		`INSERT INTO skills(id,name,slug,display_name,source,lifecycle_state) VALUES('sk-x','x','x-skill','X','CUSTOM','active')`,
+		`INSERT INTO skills(id,name,slug,display_name,source,lifecycle_state,workspace_id) VALUES('sk-x','x','x-skill','X','CUSTOM','active','fid-ws')`,
 	))
 	folder := decodeDoc(t, rig.stdout("routine", "folders", "create", "Old", "-f", "json"))
 	folderID, _ := folder["id"].(string)
