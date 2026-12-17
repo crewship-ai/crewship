@@ -9,8 +9,6 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 ## [Unreleased]
 
-- **Generated agent avatars use DiceBear 11.2.0.** The same seed and style can now produce a different face or colour. Previously stored portraits stay unchanged. Voxel Bot and Voxel Art remain live and use the new animation timing.
-
 - **Demo seeding keeps the admin password out of terminal output.** The seed command still prints the demo account and uses the configured or default password for bootstrap.
 
 - **Workflow, activity and routine graphs use React Flow 13.** The graph styles follow the selected light or dark theme, and fit-to-view keeps the existing proportional margins.

@@ -22,6 +22,7 @@
 // static styles here; the DiceBear 11 voxel styles below).
 
 import { writeFileSync, mkdirSync } from "node:fs"
+import { gzipSync } from "node:zlib"
 import { dirname, join } from "node:path"
 import { fileURLToPath } from "node:url"
 
@@ -74,18 +75,42 @@ async function loadStyle(name) {
   return new Style(definition)
 }
 
+// The stored copy, as lib/agent-avatar-persist.ts uploads it.
+const stored = (s, seed) => avatarStorageSVG(new Avatar(s, { seed, size: 128 }).toString())
+
 const fixtures = {}
 for (const style of STYLES) {
   const s = await loadStyle(style)
-  for (const seed of SEEDS) {
-    const avatar = new Avatar(s, { seed, size: 128, animation: false })
-    fixtures[`${style}:${seed}`] = avatarStorageSVG(avatar.toString())
-  }
+  for (const seed of SEEDS) fixtures[`${style}:${seed}`] = stored(s, seed)
+}
+
+// Bottts draws the glow of its glowing-bulb tops with a <filter>, which the
+// allowlist refuses; the stored copy drops it. Pin seeds that draw one.
+const GLOW_SEEDS = 3
+const bottts = await loadStyle("bottts")
+for (let i = 0, found = 0; found < GLOW_SEEDS; i++) {
+  if (i > 1000) throw new Error("no Bottts seed draws a glowing bulb")
+  const seed = `glow-${i}`
+  if (!new Avatar(bottts, { seed, size: 128 }).toString().includes("<filter")) continue
+  fixtures[`bottts:${seed}`] = stored(bottts, seed)
+  found++
 }
 
 mkdirSync(dirname(OUT), { recursive: true })
 writeFileSync(OUT, JSON.stringify(fixtures, null, 1))
 console.log(`wrote ${Object.keys(fixtures).length} fixtures to ${OUT}`)
+
+// A wider sweep of the same contract: every static style over SWEEP_SEEDS
+// seeds, gzipped because only the Go test reads it.
+const SWEEP_OUT = join(repoRoot, "internal", "api", "testdata", "dicebear_avatars_sweep.json.gz")
+const SWEEP_SEEDS = 20
+const sweep = {}
+for (const style of STYLES) {
+  const s = await loadStyle(style)
+  for (let i = 0; i < SWEEP_SEEDS; i++) sweep[`${style}:sweep-${i}`] = stored(s, `sweep-${i}`)
+}
+writeFileSync(SWEEP_OUT, gzipSync(JSON.stringify(sweep), { level: 9 }))
+console.log(`wrote ${Object.keys(sweep).length} fixtures to ${SWEEP_OUT}`)
 
 // #3789: DiceBear 11's voxel styles, still and animated. These are NOT
 // storable — the Go test over them pins that the allowlist refuses them (an
@@ -98,7 +123,7 @@ for (const style of ["voxel-bot", "voxel-art"]) {
   const s = await loadStyle(style)
   for (const seed of SEEDS) {
     voxel[`${style}:${seed}`] = new Avatar(s, { seed, size: 128, animation: false }).toString()
-    voxel[`${style}:${seed}:animated`] = new Avatar(s, { seed, size: 128, animation: true }).toString()
+    voxel[`${style}:${seed}:animated`] = new Avatar(s, { seed, size: 128, animation: true, animationSpeed: 0.75 }).toString()
   }
 }
 writeFileSync(VOXEL_OUT, JSON.stringify(voxel, null, 1))

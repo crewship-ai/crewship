@@ -1,13 +1,20 @@
-import { describe, it, expect, beforeEach } from "vitest"
+import { describe, it, expect, beforeAll, beforeEach } from "vitest"
 import {
   DEFAULT_AVATAR_STYLE,
   getAgentAvatarUrl,
+  preloadAvatarStyle,
   seedColor,
   _resetAvatarCacheForTest,
   _avatarCacheSizeForTest,
 } from "@/lib/agent-avatar"
 
 describe("getAgentAvatarUrl LRU cache", () => {
+  // Every style loads on demand. Load the one these tests draw first, so a
+  // load finishing mid-test cannot purge its cached entries.
+  beforeAll(async () => {
+    await preloadAvatarStyle("bottts-neutral")
+  })
+
   beforeEach(() => {
     _resetAvatarCacheForTest()
   })

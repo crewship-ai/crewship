@@ -45,7 +45,8 @@ import {
  * A version bump also has to regenerate the Go-side fixtures that pin the
  * generator/validator contract: `node scripts/gen-avatar-fixtures.mjs`.
  */
-// DiceBear 11.2.0 intentionally refreshes live avatars. Stored SVGs are unchanged.
+// Regenerated for DiceBear 11.2.0 (#5912), a decided visual refresh: every
+// live face changes, stored renders keep theirs, and the changelog says so.
 const GOLDEN_AVATAR_HASHES: Record<string, string> = {
   "bottts-neutral__alice": "5d0406e8b1838d45",
   "bottts-neutral__bob-the-builder": "220d52b27256db5c",
@@ -134,12 +135,12 @@ const GOLDEN_AVATAR_HASHES: Record<string, string> = {
 
 // The moving renders of the same faces.
 const GOLDEN_ANIMATED_HASHES: Record<string, string> = {
-  "voxel-bot__alice": "f596a1ed42bc0592",
-  "voxel-bot__bob-the-builder": "1890f99a22ea37f8",
-  "voxel-bot__42": "5103d8cae5991120",
-  "voxel-art__alice": "3f9dec5ef0f4e578",
-  "voxel-art__bob-the-builder": "13694a4d5dbe09ee",
-  "voxel-art__42": "53f79d12b9b4fbeb",
+  "voxel-bot__alice": "315be2dc04f6602f",
+  "voxel-bot__bob-the-builder": "3306fd8aa72ef725",
+  "voxel-bot__42": "b7c2d17a83cfc16c",
+  "voxel-art__alice": "1c2cd8603d1f055e",
+  "voxel-art__bob-the-builder": "46ed51360bf2c637",
+  "voxel-art__42": "f0de275526eaae94",
 }
 
 const SEEDS = ["alice", "bob-the-builder", "42"]

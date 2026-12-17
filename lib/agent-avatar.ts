@@ -1,7 +1,9 @@
 "use client"
 
+// The lite entry leaves out the schema validators. Every definition below is
+// the pinned @dicebear/styles JSON and every option is set here, so there is
+// nothing for them to check.
 import { Avatar, Style } from "@dicebear/core/lite"
-import botttsNeutral from "@dicebear/styles/bottts-neutral.json"
 
 /**
  * The style an agent draws with when neither it nor its crew names one, and
@@ -23,13 +25,27 @@ export const LEGACY_DEFAULT_AVATAR_STYLE = "bottts-neutral"
 /** Below this rendered width (CSS px) an animatable avatar stays still. */
 export const AVATAR_ANIMATION_MIN_PX = 32
 
-// Keep the legacy default resident. Load all other definitions on demand.
+/**
+ * Playback speed of the voxel animations. DiceBear 11's default blinks every
+ * 4.5 s and stretches every 7 s; 0.75 slows that to every 6 s and 9.3 s, the
+ * cadence #3789 picked with DiceBear 10's "slow" variant: enough to read as
+ * alive, not enough to pull the eye off the work.
+ */
+export const VOXEL_ANIMATION_SPEED = 0.75
+
+// Every definition loads on demand, in its own chunk. A style definition is
+// 10–60 KB of JSON, so even the most common one stays out of the app shell.
 function renderer(definition: unknown, animatable = false) {
   const style = new Style(definition as ConstructorParameters<typeof Style>[0])
   return {
     animatable,
     render: (seed: string, animated: boolean) =>
-      new Avatar(style, { seed, size: 128, animation: animatable && animated }),
+      new Avatar(
+        style,
+        animatable && animated
+          ? { seed, size: 128, animation: true, animationSpeed: VOXEL_ANIMATION_SPEED }
+          : { seed, size: 128 },
+      ),
   }
 }
 
@@ -38,6 +54,7 @@ type AvatarRenderer = ReturnType<typeof renderer>
 const STYLE_LOADERS: Record<string, () => Promise<AvatarRenderer>> = {
   "voxel-bot": async () => renderer((await import("@dicebear/styles/voxel-bot.json")).default, true),
   "voxel-art": async () => renderer((await import("@dicebear/styles/voxel-art.json")).default, true),
+  "bottts-neutral": async () => renderer((await import("@dicebear/styles/bottts-neutral.json")).default),
   "bottts": async () => renderer((await import("@dicebear/styles/bottts.json")).default),
   "adventurer": async () => renderer((await import("@dicebear/styles/adventurer.json")).default),
   "adventurer-neutral": async () => renderer((await import("@dicebear/styles/adventurer-neutral.json")).default),
@@ -64,7 +81,7 @@ const STYLE_LOADERS: Record<string, () => Promise<AvatarRenderer>> = {
   "toon-head": async () => renderer((await import("@dicebear/styles/toon-head.json")).default),
 }
 
-/** Slugs that have a lazy loader. The resident style has none. */
+/** Slugs that have a lazy loader: every style. */
 export function loadableStyleSlugs(): string[] {
   return Object.keys(STYLE_LOADERS)
 }
@@ -118,11 +135,8 @@ export const AVATAR_STYLES: Record<string, AvatarStyleMeta> = {
   "toon-head": { label: "Toon Head" },
 }
 
-// Styles whose implementation is resident. bottts-neutral is loaded from
-// the start; lazies join as their imports resolve.
-const _loadedStyles = new Map<string, AvatarRenderer>([
-  [LEGACY_DEFAULT_AVATAR_STYLE, renderer(botttsNeutral)],
-])
+// Styles whose implementation is resident. They join as their imports resolve.
+const _loadedStyles = new Map<string, AvatarRenderer>()
 const _pendingStyles = new Set<string>()
 
 // ─── change notification ──────────────────────────────────────────────
@@ -275,8 +289,8 @@ export function shouldAnimateAvatar(input: {
  * in a bounded LRU keyed by (style, still/animated, seed); see
  * AVATAR_CACHE_MAX_ENTRIES.
  *
- * Synchronous by design: the resident style renders immediately; a
- * not-yet-loaded lazy style returns a deterministic placeholder, starts
+ * Synchronous by design: a resident style renders immediately; a
+ * not-yet-loaded style returns a deterministic placeholder, starts
  * the dynamic import, and bumps avatarStylesVersion() when the real
  * collection arrives (subscribe via useAvatarStylesVersion /
  * subscribeAvatarStyles to re-render).

@@ -27,7 +27,7 @@ const require_ = createRequire(import.meta.url)
 
 function voxelDataUri(animated: boolean): string {
   const definition = JSON.parse(readFileSync(require_.resolve("@dicebear/styles/voxel-bot.json"), "utf8"))
-  return new Avatar(new Style(definition), { seed: "e2e-voxel", size: 128, animation: animated }).toDataUri()
+  return new Avatar(new Style(definition), animated ? { seed: "e2e-voxel", size: 128, animation: true, animationSpeed: 0.75 } : { seed: "e2e-voxel", size: 128 }).toDataUri()
 }
 
 /** Distinct frames of one element over `ms`, sampled every 100 ms. */

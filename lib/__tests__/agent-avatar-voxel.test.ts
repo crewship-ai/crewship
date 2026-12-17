@@ -21,7 +21,7 @@ function svgOf(uri: string): string {
 }
 
 beforeAll(async () => {
-  await Promise.all([preloadAvatarStyle("voxel-bot"), preloadAvatarStyle("voxel-art")])
+  await Promise.all(["voxel-bot", "voxel-art", "bottts-neutral"].map((s) => preloadAvatarStyle(s)))
 })
 
 beforeEach(() => {
@@ -81,6 +81,12 @@ describe("voxel rendering", () => {
     const components = (svg: string) => svg.match(/<use [^>]+>/g)
     expect(components(still)?.length).toBeGreaterThan(0)
     expect(components(moving)).toEqual(components(still))
+  })
+
+  it.each(["voxel-art", "voxel-bot"])("plays %s at the #3789 cadence: a blink every 6 s, a stretch every 9.3 s", (style) => {
+    const moving = svgOf(getAgentAvatarUrl("filip", style, { animated: true }))
+    const durations = [...moving.matchAll(/animation:([0-9.]+)s /g)].map((m) => Number(m[1]))
+    expect(new Set(durations)).toEqual(new Set([6, 9.33333]))
   })
 
   it("ignores the animation flag for styles that cannot move", () => {

@@ -9,14 +9,15 @@ import (
 )
 
 // #3789 — DiceBear 11's voxel styles are never stored. The client skips them
-// (lib/agent-avatar-persist.ts) because the allowlist below refuses their
-// markup, and the allowlist is not widened for them: `<use href>` is one of
-// the elements it exists to keep out, and a stored <img> render would freeze
-// the animation anyway. This pins the premise of that decision against real
+// (lib/agent-avatar-persist.ts): a stored <img> render would freeze the
+// animation, and their raw markup is refused by the allowlist below, which
+// is not widened for them: `<use href>` is one of the elements it exists to
+// keep out. (Static styles are stored through lib/avatar-storage-svg.ts,
+// which inlines every <use> on the client.) This pins the premise of that decision against real
 // generator output (testdata from scripts/gen-avatar-fixtures.mjs). If it goes
 // red, DiceBear 11 started emitting storable markup and the choice can be
 // revisited — do not "fix" it by widening the allowlist without that review.
-func TestValidateAgentAvatarSVG_RefusesDiceBear10Voxel(t *testing.T) {
+func TestValidateAgentAvatarSVG_RefusesDiceBear11Voxel(t *testing.T) {
 	raw, err := os.ReadFile(filepath.Join("testdata", "dicebear_voxel_avatars.json"))
 	if err != nil {
 		t.Fatalf("read fixtures: %v", err)
