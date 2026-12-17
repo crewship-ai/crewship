@@ -6,8 +6,9 @@ import { validNativeVersion } from "@/lib/mooring/native-draft"
 import { CraftStatusActionButton, CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
 
 export interface NativeCraftLeaseView {
-  /** `live` only when the holder is this person in another editor session: false once the server knows that
-   * session ended (acquire then takes it over), true while it may still be editing. */
+  /** `live` only when the holder is this person in another editor session: true while that editor is
+   * connected, false once its connection closed. A closed connection may come back after a short drop; if
+   * it does not, its lease lapses at `expires_at` and Edit takes it then. */
   holder: { actor_id: string; display_name: string; kind: "human" | "agent"; live?: boolean } | null
   can_edit?: boolean
   /** Only the Page owner shares a version; Edit alone never offers it. */
@@ -34,6 +35,8 @@ export const LEASE_LABELS = {
   handoff: (name: string) => `Hand over to ${name}`,
   stopAgent: (name: string) => `Stop ${name}`,
 } as const
+/** The person's own earlier editor session lost its connection; its lease lapses within seconds. */
+export const EARLIER_SESSION_ENDING = "Your earlier session ends in a moment"
 export type NativeCraftLeaseAction = "acquire" | "release" | "request-handoff" | "handoff"
 type ActionBody = { generation?: string; request_id?: string }
 
@@ -66,16 +69,17 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   // connected, so a closed tab frees it within the TTL; say so instead of
   // offering to "ask" oneself.
   const otherSession = Boolean(self) && view.holder?.kind === "human" && !view.mine && (view.holder.actor_id === `user:${self}` || view.holder.actor_id === self)
-  // That other session ended (a closed panel, a reload): nothing to ask, editing comes back here.
+  // That other session's connection closed (a closed panel, a reload, a dropped network): nothing to ask.
+  // It is not taken over before its lease lapses, in case it was only a short drop; Edit comes back then.
   const ended = otherSession && view.holder?.live === false
   const releaseIn = useSecondsUntil(otherSession ? view.expires_at ?? null : null)
   const generation = validNativeVersion(view.generation) && view.generation !== "0" ? view.generation : undefined
   const mine = mayEdit && view.mine && view.can_write && generation !== undefined
   const name = view.holder?.display_name.trim() || (view.holder?.kind === "agent" ? "Agent" : "Someone")
-  const holderText = ended ? "Reconnecting…" : otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? "You are editing" : `${name} is editing` : null
+  const holderText = ended ? EARLIER_SESSION_ENDING : otherSession ? "You are editing in another tab or window" : view.holder ? view.mine ? "You are editing" : `${name} is editing` : null
   const since = view.acquired_at && Number.isFinite(Date.parse(view.acquired_at)) ? new Date(view.acquired_at).toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" }) : null
 
-  const [tone, text]: [CraftStatusTone, string] = ended ? ["off", "Reconnecting…"]
+  const [tone, text]: [CraftStatusTone, string] = ended ? ["off", `View only · ${EARLIER_SESSION_ENDING.toLowerCase()}`]
     : otherSession ? ["other", "You are editing in another tab or window"]
     : mayEdit && view.mine && !view.can_write ? ["other", "Read-only · local draft kept"]
       : view.mine && mayEdit ? ["editing", "Editing"]

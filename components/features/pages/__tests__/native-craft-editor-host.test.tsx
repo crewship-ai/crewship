@@ -3,7 +3,7 @@ import {render,screen,fireEvent,waitFor,act,within,cleanup} from "@testing-libra
 import {beforeEach,afterEach,describe,it,expect,vi} from "vitest"
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
-import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack} from "../native-craft-editor-host"
+import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeaveOutcome} from "../native-craft-editor-host"
 import {publishAgentVersion} from "@/lib/mooring/native-agent-version"
 
 const m=vi.hoisted(()=>({apiFetch:vi.fn(),createClient:vi.fn(),openJournal:vi.fn(),createPort:vi.fn(),registerPrivacy:vi.fn(),purge:vi.fn()}))
@@ -2243,6 +2243,54 @@ describe('leaving the editor gives the lease back only after a confirmed save',(
   expect(journal.persist).toHaveBeenCalled()
   expect(document.querySelector('[data-save-phase]')?.getAttribute('data-save-phase')).toBe('draft')
  },10000)
+ const mountWithOutcome=()=>{const ref:{current:null|(()=>Promise<NativeLeaveOutcome>)}={current:null};const view=render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled leaveRef={ref} />);return {ref,view}}
+ it('S5: a confirmed save whose release fails is retried once, then left to a keepalive release and the lease expiry',async()=>{
+  const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
+  const {ref,view}=mountWithOutcome();await ready();await acquire()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release')throw new Error('network');return ownedLease})
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(client.save).toHaveBeenCalled()
+  // Never claimed released: the release was asked twice, then sent as keepalive once.
+  expect(outcome).toEqual({state:'release-unconfirmed'})
+  expect(releases()).toHaveLength(2)
+  expect(releaseOnExit).toHaveBeenCalledExactlyOnceWith(ownedLease.generation)
+  view.unmount()
+  expect(releaseOnExit).toHaveBeenCalledOnce()
+ },10000)
+ it('a release whose answer was lost but landed is confirmed by reading the lease, not sent again',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='release'){client.lease.mockResolvedValue(emptyLease);throw new Error('reply lost')}return ownedLease})
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'released'})
+  expect(releases()).toHaveLength(1)
+ },10000)
+ it('a save that is not confirmed keeps the editor and says so, releasing nothing',async()=>{
+  const {ref}=mountWithOutcome();await ready();await acquire()
+  client.save.mockRejectedValue(new NativeSaveError('conflict'))
+  act(()=>portOptions.at(-1)!.onChanged('typing','doc'))
+  let outcome:NativeLeaveOutcome|undefined
+  await act(async()=>{outcome=await ref.current!()})
+  expect(outcome).toEqual({state:'unsaved',reason:'save-unconfirmed'})
+  expect(releases()).toHaveLength(0)
+ },10000)
+ it('leaving during an acquire waits for it, then saves and releases',async()=>{
+  const {ref}=mountWithOutcome();await ready()
+  const granted=deferred<unknown>()
+  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire'){await granted.promise;return ownedLease}if(action==='release')client.lease.mockResolvedValue(emptyLease);return emptyLease})
+  fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+  await waitFor(()=>expect(client.leaseAction).toHaveBeenCalledWith('acquire',{},expect.any(AbortSignal)))
+  let outcome:NativeLeaveOutcome|undefined
+  act(()=>{void ref.current!().then(v=>{outcome=v})})
+  await new Promise(resolve=>setTimeout(resolve,250))
+  expect(outcome).toBeUndefined()
+  client.lease.mockResolvedValue(ownedLease)
+  await act(async()=>granted.resolve(undefined))
+  await waitFor(()=>expect(outcome).toEqual({state:'released'}),{timeout:5000})
+  expect(releases()).toHaveLength(1)
+ },10000)
  it('an unmount with nothing unsaved sends a keepalive release of its generation',async()=>{
   const releaseOnExit=vi.fn(()=>true);Object.assign(client,{releaseOnExit})
   const {view}=mountWithLeave();await ready();await acquire()
@@ -2277,7 +2325,7 @@ describe('the lease held by the person\'s own editor that ended',()=>{
   const snapshot=await client.read();client.read.mockResolvedValue({...snapshot,applicationId:'gridcraft'})
  })
  const ended={...ownedLease,mine:false,can_write:false,holder:{...ownedLease.holder,live:false},expires_at:new Date(Date.now()-1).toISOString()}
- it('says Reconnecting…, never "another tab", and asks again once that lease lapses',async()=>{
+ it('says view only until the earlier session ends, never "another tab", and a click takes it once that lease lapses',async()=>{
   client.lease.mockResolvedValue(ended)
   let first=true
   client.leaseAction.mockImplementation(async(action:string)=>{
@@ -2286,7 +2334,8 @@ describe('the lease held by the person\'s own editor that ended',()=>{
    client.lease.mockResolvedValue(ownedLease);return ownedLease
   })
   mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
-  await waitFor(()=>expect(screen.getAllByText('Reconnecting…').length).toBeGreaterThan(0))
+  await waitFor(()=>expect(screen.getAllByText(/your earlier session ends in a moment/i).length).toBeGreaterThan(0))
+  expect(screen.queryByText('Reconnecting…')).not.toBeInTheDocument()
   Object.assign(ports[0],{rebind:vi.fn(()=>true)})
   attempt()
   await waitFor(()=>expect(acquires()).toBe(1))
@@ -2295,6 +2344,16 @@ describe('the lease held by the person\'s own editor that ended',()=>{
   expect(screen.queryByRole('alert')).not.toBeInTheDocument()
   await waitFor(()=>expect(acquires()).toBe(2),{timeout:4000})
   expect(await screen.findByText('You are editing now.')).toBeInTheDocument()
+ },10000)
+ it('offers Edit by itself once the earlier session\'s lease lapses, without a click',async()=>{
+  client.lease.mockResolvedValue({...ended,expires_at:new Date(Date.now()+1200).toISOString()})
+  mount();await waitFor(()=>expect(ports[0]?.bootstrap).toHaveBeenCalledOnce())
+  await waitFor(()=>expect(screen.getAllByText(/your earlier session ends in a moment/i).length).toBeGreaterThan(0))
+  expect(screen.queryByRole('button',{name:/^(Take over editing|Edit)$/})).not.toBeInTheDocument()
+  // The lease lapses on the server; nothing is streamed and nobody clicks.
+  client.lease.mockResolvedValue(emptyLease)
+  await waitFor(()=>expect(screen.getByRole('button',{name:/^(Take over editing|Edit)$/})).toBeEnabled(),{timeout:4000})
+  expect(acquires()).toBe(0)
  },10000)
  it('a live other editor of the same person is a real conflict: nothing is asked',async()=>{
   client.lease.mockResolvedValue({...ended,holder:{...ownedLease.holder,live:true}})

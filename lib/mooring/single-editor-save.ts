@@ -78,13 +78,28 @@ export interface SingleEditorSaveOptions {
   idleMs?: number
   /** A workbook Sheet (the file is the document): its format as opened. */
   format?: NativeFileFormat
+  /** Local steps (draft journal, write retirement) and each status poll of an unconfirmed save. */
   timeoutMs?: number
+  /** The deadline of one save request. Unset: `timeoutMs` when that is set, a realtime save's 60 s, or
+   * {@link publicationDeadlineMs} of the document's size. */
+  publicationTimeoutMs?: number
   /** Waits before asking the server about an unconfirmed save; the last one repeats. */
   reconcileBackoffMs?: number[]
 }
 interface Prepared { draft: NativeSaveRequest; epoch: number; sequence: number; nativeState?: string; captureId?: string; requestId?: string; /** rebaseBase calls seen when the snapshot was asked for. */ rebases?: number; /** Phase timings, only while save tracing is turned on. */ trace?: SaveTraceRun }
 
 const REALTIME_PUBLICATION_TIMEOUT_MS = 60_000
+const MIN_PUBLICATION_TIMEOUT_MS = 15_000
+const MAX_PUBLICATION_TIMEOUT_MS = 60_000
+/** The slowest upload a single-editor save is given time for: 256 KB per second. */
+const PUBLICATION_BYTES_PER_SECOND = 256 * 1024
+
+/** How long one single-editor save request may take: at least 15 s, longer for a large document at
+ * 256 KB/s, never more than 60 s. A large workbook stays a single-editor save; it is only given time. */
+export function publicationDeadlineMs(bytes: number): number {
+  const upload = Number.isFinite(bytes) && bytes > 0 ? Math.ceil(bytes / PUBLICATION_BYTES_PER_SECOND * 1000) : 0
+  return Math.min(MAX_PUBLICATION_TIMEOUT_MS, Math.max(MIN_PUBLICATION_TIMEOUT_MS, upload))
+}
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
 const RECONCILE_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000]
 
@@ -96,10 +111,12 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   const workbook = options.format !== undefined
   if (workbook ? options.applicationId !== "gridcraft" || !validWorkbookFormat(options.format) : typeof options.engine.validate !== "function") throw new Error("invalid_native_session")
   const idleMs = options.idleMs ?? 300, timeoutMs = options.timeoutMs ?? 10_000
-  // A realtime save can import several workbooks to prove and apply a merge.
-  // Give the publication time to finish while keeping local journal and reconciliation deadlines short.
-  const publicationTimeoutMs = options.timeoutMs ?? (options.adoptMerged ? REALTIME_PUBLICATION_TIMEOUT_MS : timeoutMs)
+  // A realtime save can import several workbooks to prove and apply a merge, and a large single-editor
+  // document takes time to upload. Give the publication that time while keeping local journal and
+  // status-poll deadlines short.
+  const publicationTimeoutMs = (bytes: number) => options.publicationTimeoutMs ?? options.timeoutMs ?? (options.adoptMerged ? REALTIME_PUBLICATION_TIMEOUT_MS : publicationDeadlineMs(bytes))
   if (!Number.isFinite(idleMs) || idleMs < 1 || idleMs > (workbook ? MAX_WORKBOOK_IDLE_MS : MAX_IDLE_MS) || !Number.isFinite(timeoutMs) || timeoutMs < 1 || timeoutMs > 60_000) throw new Error("invalid_save_deadline")
+  if (options.publicationTimeoutMs !== undefined && (!Number.isFinite(options.publicationTimeoutMs) || options.publicationTimeoutMs < 1 || options.publicationTimeoutMs > MAX_PUBLICATION_TIMEOUT_MS)) throw new Error("invalid_save_deadline")
   let active = true, writable = true, dirty = false, edits = 0, baseVersion = options.baseVersion
   // While access is being confirmed, input cannot be seen by whoever types it, so it
   // is not work to keep yet. A hold asks for one capture of what came before, sends
@@ -376,7 +393,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         try {
           const trace = reconcile ? undefined : attempt.trace
           traceRequest(attempt.draft, trace)
-          const send = () => bounded(signal => reconcile ? options.transport.reconcile!(attempt.draft, signal) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs)
+          const send = () => bounded(signal => reconcile ? options.transport.reconcile!(attempt.draft, signal) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs(attempt.draft.bytes.byteLength))
           result = await (trace ? trace.phase("roundTripMs", send) : send())
         } catch (error) {
           if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
@@ -687,7 +704,10 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         }
         if (lastState.phase === "saved" && !lastState.dirty && !dirty && !pending && preparingCount === 0 && manualCount === 0) finish()
       }
-      const deadline = setTimeout(() => finish(new Error("native_flush_timeout")), timeoutMs)
+      // Leaving waits for a save on its way as long as that save may take; giving up earlier would leave
+      // while the save is still in flight. flush asks about an unconfirmed outcome before this wait.
+      const inFlight = pending?.attempt ?? latest
+      const deadline = setTimeout(() => finish(new Error("native_flush_timeout")), Math.max(timeoutMs, publicationTimeoutMs(inFlight?.draft.bytes.byteLength ?? 0)))
       stateWaiters.add(check); lifetime.signal.addEventListener("abort", check, { once: true })
       check()
     })
@@ -891,7 +911,19 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       return true
     },
     // Host transfer flush waits for pending transport without claiming a native Ctrl+S ticket.
-    async flush() { if (!pending?.retryingBusy) await save(undefined, undefined, true); await waitForCleanSaved() },
+    // An unconfirmed outcome (the reply was lost or its deadline passed) is asked about once, without
+    // sending the save again: a save the server stored ends saved, one it never will ends dirty and fails.
+    async flush() {
+      const pollable = () => active && writable && !blocked && unconfirmed !== undefined && options.transport.reconcile !== undefined
+      if (!pending?.retryingBusy) {
+        try { await save(undefined, undefined, true) } catch (error) { if (!pollable()) throw error }
+      }
+      if (pollable()) {
+        if (pending) await pending.done
+        if (pollable() && !pending) await transmit(unconfirmed!, true)
+      }
+      await waitForCleanSaved()
+    },
     // The server version the editor's clean, saved content is confirmed at: the
     // last receipt, or the loaded version when nothing has changed since opening.
     confirmedVersion(): string | undefined {

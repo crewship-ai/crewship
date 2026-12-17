@@ -93,7 +93,10 @@ it("times out a missing ACK and ignores its later response without replay", asyn
   r.transport.save.mockReturnValueOnce(ack.promise)
   const saving = r.controller.save()
   await vi.waitFor(() => expect(r.transport.save).toHaveBeenCalledOnce())
+  // A small document's save request has 15 s (publicationDeadlineMs), not the 10 s of a status poll.
   await vi.advanceTimersByTimeAsync(10_000)
+  expect(r.state).not.toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain" }))
+  await vi.advanceTimersByTimeAsync(5_000)
   await saving
   expect(r.state).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain", dirty: true }))
   ack.resolve(receipt(r.transport.save.mock.calls[0][0]))

@@ -1,10 +1,10 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { MutableRefObject } from "react"
-import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+import type { NativeCraftHostStatus, NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
 
 const m = vi.hoisted(() => ({
-  leave: vi.fn<() => Promise<boolean>>(),
+  leave: vi.fn<() => Promise<NativeLeaveOutcome>>(),
   confirm: vi.fn<() => Promise<boolean>>(),
   status: undefined as ((status: NativeCraftHostStatus) => void) | undefined,
 }))
@@ -14,8 +14,8 @@ vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
 // The editor stands in for the host: it fills the leave routine as NativeCraftEditorHost does.
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
-  ArtifactNativeEditor: (p: { prepareLeaveRef?: MutableRefObject<(() => Promise<boolean>) | null>; onStatus?: (status: NativeCraftHostStatus) => void }) => {
-    if (p.prepareLeaveRef) p.prepareLeaveRef.current = m.leave
+  ArtifactNativeEditor: (p: { leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void }) => {
+    if (p.leaveRef) p.leaveRef.current = m.leave
     m.status = p.onStatus
     return <div data-testid="native-editor" />
   },
@@ -36,7 +36,7 @@ describe("the back arrow of a chat-opened Craft document", () => {
   beforeEach(() => { m.leave.mockReset(); m.confirm.mockReset(); m.status = undefined })
 
   it("runs the editor's leave routine (save, confirm, release) and closes only after it finished", async () => {
-    let finish!: (left: boolean) => void
+    let finish!: (outcome: NativeLeaveOutcome) => void
     m.leave.mockImplementation(() => new Promise(resolve => { finish = resolve }))
     const onClose = await opened()
     const back = screen.getByRole("button", { name: "Back to files" })
@@ -44,30 +44,59 @@ describe("the back arrow of a chat-opened Craft document", () => {
     await waitFor(() => expect(m.leave).toHaveBeenCalledOnce())
     expect(onClose).not.toHaveBeenCalled()
     expect(back).toBeDisabled()
-    await act(async () => finish(true))
+    await act(async () => finish({ state: "released" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(m.confirm).not.toHaveBeenCalled()
   })
 
-  it("stays when the save was not confirmed, unless the person chooses to leave anyway", async () => {
-    m.leave.mockResolvedValue(false)
+  it("S5: closes after a confirmed save whose release was not confirmed, without asking", async () => {
+    m.leave.mockResolvedValue({ state: "release-unconfirmed" })
+    const onClose = await opened()
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(m.confirm).not.toHaveBeenCalled()
+  })
+
+  it("stays with Try again when the save was not confirmed, unless the person chooses to leave anyway", async () => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "save-unconfirmed" })
     m.confirm.mockResolvedValue(false)
     const onClose = await opened()
-    act(() => m.status?.({ ...editing, phase: "draft", dirty: true }))
     fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
     await waitFor(() => expect(m.confirm).toHaveBeenCalledOnce())
     expect(onClose).not.toHaveBeenCalled()
-    m.confirm.mockResolvedValue(true)
-    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    expect(screen.getByTestId("chat-attachment-kept")).toHaveTextContent("not confirmed as saved")
+    // Try again runs the leave routine again; this time it saves and releases.
+    m.leave.mockResolvedValue({ state: "released" })
+    fireEvent.click(screen.getByRole("button", { name: "Try again" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(m.confirm).toHaveBeenCalledOnce()
   })
 
-  it("closes without asking when the leave failed with nothing unsaved", async () => {
-    m.leave.mockResolvedValue(false)
+  it("leaves a change that is only in this browser only after an explicit yes", async () => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "local-only" })
+    m.confirm.mockResolvedValue(true)
+    const onClose = await opened()
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    expect(m.confirm).toHaveBeenCalledOnce()
+  })
+
+  it("never closes on a failed leave because the last status looked clean", async () => {
+    m.leave.mockResolvedValue({ state: "unsaved", reason: "save-unconfirmed" })
+    m.confirm.mockResolvedValue(false)
     const onClose = await opened()
     act(() => m.status?.(editing))
     fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
-    await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
+    await waitFor(() => expect(m.confirm).toHaveBeenCalledOnce())
+    expect(onClose).not.toHaveBeenCalled()
+  })
+
+  it("stays without asking while an access change could not finish", async () => {
+    m.leave.mockResolvedValue({ state: "busy" })
+    const onClose = await opened()
+    fireEvent.click(screen.getByRole("button", { name: "Back to files" }))
+    expect(await screen.findByTestId("chat-attachment-kept")).toHaveTextContent("Still finishing")
+    expect(onClose).not.toHaveBeenCalled()
     expect(m.confirm).not.toHaveBeenCalled()
   })
 })

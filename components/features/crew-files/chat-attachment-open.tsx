@@ -6,7 +6,7 @@ import { ArrowLeft, Download, Maximize2, Minimize2, Share2 } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useDocumentsAvailability } from "@/hooks/use-documents-availability"
 import { ArtifactNativeEditor } from "@/components/features/artifacts-library/native-editor"
-import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
@@ -82,30 +82,31 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
   const [message, setMessage] = useState<string | null>(null)
   const dirty = Boolean(status?.dirty)
   // The editor's own leave routine (Sheet and Word): it finishes the save, waits for the server to confirm it and
-  // only then gives the lease back. CAD and FigCraft release on unmount themselves and leave this empty.
-  const prepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
+  // only then gives the lease back, and says what it came to. CAD and FigCraft release on unmount themselves and
+  // leave this empty.
+  const leaveRef = useRef<(() => Promise<NativeLeaveOutcome>) | null>(null)
   const [leaving, setLeaving] = useState(false)
-  // The state after the leave routine ran, not the one this render saw.
-  const statusRef = useRef(status)
-  statusRef.current = status
+  // Why Back kept the editor open, with Try again; cleared by the next Back.
+  const [kept, setKept] = useState<string | null>(null)
   const back = async () => {
     if (leaving) return
-    const leave = prepareLeaveRef.current
-    if (leave) {
-      setLeaving(true)
-      let left = false
-      try { left = await leave() } catch { left = false } finally { setLeaving(false) }
-      if (left) { onClose(); return }
-      // Not saved with confirmation: the editor stays, with its local draft and the save state saying why.
-      // Leaving anyway is the person's explicit choice; the draft stays in this browser.
-      const now = statusRef.current
-      const unsaved = Boolean(now?.dirty) || now?.phase === "uncertain" || now?.phase === "draft" || now?.phase === "saving"
-      if (unsaved && !(await confirmLeaveUnsavedSheet())) return
+    setKept(null)
+    const leave = leaveRef.current
+    if (!leave) {
+      if (dirty && !(await confirmLeaveUnsavedSheet())) return
       onClose()
       return
     }
-    if (dirty && !(await confirmLeaveUnsavedSheet())) return
-    onClose()
+    setLeaving(true)
+    let outcome: NativeLeaveOutcome
+    try { outcome = await leave() } catch { outcome = { state: "unsaved", reason: "local-only" } } finally { setLeaving(false) }
+    // Saved and released, or saved with the release left to a keepalive and the lease's expiry: close.
+    if (nativeLeaveCloses(outcome)) { onClose(); return }
+    if (outcome.state === "busy") { setKept("Still finishing a change. The document stays open."); return }
+    // Real unsaved work: the save was not confirmed, or a change exists only in this browser. The editor stays
+    // with its local draft and the save state; leaving anyway is the person's explicit choice.
+    setKept(outcome.reason === "save-unconfirmed" ? "Your last changes are not confirmed as saved. The document stays open." : "Some changes are only in this browser. The document stays open.")
+    if (await confirmLeaveUnsavedSheet()) { setKept(null); onClose() }
   }
   const share = async () => {
     if (!pageId) return
@@ -139,9 +140,13 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
       </Button>}
     </header>
     {message && <p role="alert" className="border-b px-3 py-2 text-xs text-muted-foreground">{message}</p>}
+    {kept && <div role="status" data-testid="chat-attachment-kept" className="flex flex-wrap items-center gap-2 border-b px-3 py-1.5 text-xs text-muted-foreground">
+      <span className="min-w-0 flex-1">{kept}</span>
+      <Button type="button" size="xs" variant="outline" disabled={leaving} onClick={() => void back()} className="coarse:min-h-[44px]">Try again</Button>
+    </div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       {pageId
-        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} prepareLeaveRef={prepareLeaveRef} />
+        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} leaveRef={leaveRef} />
         : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
     </div>
   </section>

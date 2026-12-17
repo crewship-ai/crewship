@@ -25,11 +25,13 @@ describe("lease held by the same person in another session",()=>{
   expect(screen.getByRole("button",{name:"Ask the other tab to hand over"})).toBeInTheDocument()
  })
 
- it("says Reconnecting… and asks no one when the server knows that other session ended",()=>{
+ it("says view only until that session's lease lapses, and asks no one, when its connection closed",()=>{
   vi.useFakeTimers({now})
   const ended:NativeCraftLeaseView={...previousTab,holder:{...previousTab.holder!,live:false}}
   render(<NativeCraftLeaseBar view={ended} self="me-123" mayEdit onAction={vi.fn()}/>)
-  expect(screen.getByText("Reconnecting…")).toBeInTheDocument()
+  expect(screen.getByText("View only · your earlier session ends in a moment")).toBeInTheDocument()
+  expect(screen.queryByText("Reconnecting…")).not.toBeInTheDocument()
+  expect(screen.queryByRole("button",{name:"Edit"})).not.toBeInTheDocument()
   expect(screen.queryByText("You are editing in another tab or window")).not.toBeInTheDocument()
   expect(screen.queryByRole("button",{name:"Ask the other tab to hand over"})).not.toBeInTheDocument()
  })

@@ -166,6 +166,36 @@ it("a save that landed while its reply was lost is proven by reconcile, not save
   await e.controller.close()
 })
 
+// S6: leaving (the host's flush) meets a save the server stored whose reply never came. One status poll proves
+// it: the flush ends saved, nothing is sent twice, and no failure is claimed.
+it("S6: a flush whose save landed without a reply is resolved by one status poll, not saved again", async () => {
+  const e = await editor(300)
+  const original = e.remote.fetch.getMockImplementation()!
+  e.remote.fetch.mockImplementationOnce(async (input, init) => { await original(input, init); throw new TypeError("Failed to fetch") })
+  e.type(" pred odchodem")
+  await e.controller.flush()
+  expect(e.last()).toMatchObject({ phase: "saved", dirty: false })
+  expect(e.remote.head()).toEqual({ version: 3, text: "Pred vypadkem pred odchodem" })
+  expect(e.remote.calls).toEqual(["save", "reconcile"])
+  await e.controller.close()
+})
+
+it("a flush whose save is still on the server past its deadline retires it and saves once, never twice", async () => {
+  const e = await editor(300)
+  const release = e.remote.pauseNextSave()
+  e.type(" pomalu")
+  // The request passes its deadline while the server still validates it. The status poll retires that
+  // attempt, the same content is saved fresh, and the late original can never commit afterwards.
+  await e.controller.flush()
+  expect(e.last()).toMatchObject({ phase: "saved", dirty: false })
+  expect(e.remote.head()).toEqual({ version: 3, text: "Pred vypadkem pomalu" })
+  release()
+  await vi.waitFor(() => expect(e.remote.calls.filter(call => call === "save")).toHaveLength(2))
+  await new Promise(resolve => setTimeout(resolve, 20))
+  expect(e.remote.head().version).toBe(3)
+  await e.controller.close()
+})
+
 it("a head that moved on is still a visible conflict after reconcile, with the draft kept", async () => {
   const e = await editor()
   e.remote.setOffline(true)
