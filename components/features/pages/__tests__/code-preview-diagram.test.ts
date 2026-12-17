@@ -6,7 +6,8 @@ const shared = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn() }))
 const createMermaid = vi.hoisted(() => vi.fn(() => mermaid))
 vi.mock("mermaid", () => ({ default: shared, createMermaid }))
 
-import { DIAGRAM_LIMITS, MERMAID_OPTIONS, renderDiagram, sanitizeDiagramSvg } from "../code-preview-diagram"
+import { sanitizeDiagramSvg } from "@/lib/diagram-svg"
+import { DIAGRAM_LIMITS, MERMAID_OPTIONS, renderDiagram } from "../code-preview-diagram"
 
 afterEach(() => { mermaid.render.mockReset(); vi.restoreAllMocks(); delete (window as unknown as { __ran?: boolean }).__ran })
 

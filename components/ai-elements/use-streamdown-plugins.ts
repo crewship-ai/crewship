@@ -4,7 +4,9 @@ import { useEffect, useMemo, useReducer } from "react";
 import { cjk } from "@streamdown/cjk";
 import { code } from "@streamdown/code";
 import { math } from "@streamdown/math";
+import type { DiagramPlugin } from "@streamdown/mermaid";
 import type { MermaidConfig } from "mermaid";
+import { sanitizeDiagramMarkup } from "@/lib/diagram-svg";
 
 // Mermaid is by far the heaviest streamdown plugin (it drags the mermaid
 // renderer and its diagram types into the chat bundle) and the overwhelming
@@ -31,6 +33,33 @@ export const CHAT_MERMAID_CONFIG = {
   maxEdges: 500,
 } satisfies MermaidConfig;
 
+/**
+ * The plugin with every SVG it draws cleaned before Streamdown sees it.
+ * Streamdown sets a diagram's SVG as markup (`dangerouslySetInnerHTML`) and
+ * offers it for download, without a sanitizer of its own, so its markup is
+ * cleaned here by the same function Docs' previews use: no scripts, links,
+ * foreign (HTML) content, images, event handlers or styles that load a URL.
+ * SVG that cannot be cleaned is refused, and the message shows Streamdown's
+ * error for that diagram instead.
+ */
+export function withCleanDiagrams(plugin: DiagramPlugin): DiagramPlugin {
+  return {
+    ...plugin,
+    getMermaid(config) {
+      const mermaid = plugin.getMermaid(config);
+      return {
+        initialize: (settings) => mermaid.initialize(settings),
+        async render(id, source) {
+          const drawn = await mermaid.render(id, source);
+          const svg = sanitizeDiagramMarkup(drawn.svg);
+          if (svg === null) throw new Error("This diagram could not be drawn safely.");
+          return { ...drawn, svg };
+        },
+      };
+    },
+  };
+}
+
 let mermaidPlugin: unknown | null = null;
 let mermaidLoading: Promise<void> | null = null;
 
@@ -38,7 +67,9 @@ function loadMermaid(): Promise<void> {
   if (!mermaidLoading) {
     mermaidLoading = import("@streamdown/mermaid")
       .then((m) => {
-        mermaidPlugin = m.createMermaidPlugin({ config: CHAT_MERMAID_CONFIG });
+        mermaidPlugin = withCleanDiagrams(
+          m.createMermaidPlugin({ config: CHAT_MERMAID_CONFIG })
+        );
       })
       .catch(() => {
         // Chunk fetch failed (offline, deploy skew) — allow a retry on
