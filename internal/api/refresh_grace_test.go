@@ -255,3 +255,24 @@ func TestRefreshGrace_StoreRefusesExpiredSession(t *testing.T) {
 		t.Fatal("reuse on an expired session must fail")
 	}
 }
+
+// Production wraps the store in notifyingSessionStore (router.go). The grace
+// must survive that decoration, or every deployment with live sockets would
+// silently fall back to the strict rotation.
+func TestRefreshGrace_ThroughNotifyingStore(t *testing.T) {
+	rig := newRefreshRig(t)
+	notifier := &recordingNotifier{}
+	rig.h.sessions = newNotifyingSessionStore(rig.store, notifier)
+	if _, ok := rig.h.sessions.(sessions.RefreshGraceRotator); !ok {
+		t.Fatal("notifyingSessionStore must forward the refresh reuse grace")
+	}
+
+	_, jti := issuedRefresh(t, rig, graceRefresh(rig, rig.refresh, graceUA))
+	_, again := issuedRefresh(t, rig, graceRefresh(rig, rig.refresh, graceUA))
+	if again != jti {
+		t.Fatalf("grace through the decorator gave jti %q, want %q", again, jti)
+	}
+	if len(notifier.sessions) != 0 {
+		t.Fatalf("a grace reuse must not revoke: notified %v", notifier.sessions)
+	}
+}
