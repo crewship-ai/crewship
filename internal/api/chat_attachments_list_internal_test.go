@@ -281,7 +281,7 @@ func TestInternalChatAttachmentList_CraftDocumentVersion(t *testing.T) {
 	seedBlobChatAttachment(t, door, ws, own.chat, "doc-sheet", "budget.xlsx", "PK", attachmentStateStored)
 	seedBlobChatAttachment(t, door, ws, own.chat, "doc-plain", "notes.txt", "N", attachmentStateStored)
 	seedBlobChatAttachment(t, door, ws, own.chat, "doc-prep", "draft.docx", "PK", attachmentStateStored)
-	execOrFatal(t, db, `CREATE TABLE chat_attachment_documents (
+	execOrFatal(t, db, `CREATE TABLE IF NOT EXISTS chat_attachment_documents (
 		page_id TEXT NOT NULL PRIMARY KEY, workspace_id TEXT NOT NULL, chat_id TEXT NOT NULL,
 		attachment_id TEXT UNIQUE, source_sha256 TEXT NOT NULL, application TEXT NOT NULL,
 		state TEXT NOT NULL DEFAULT 'preparing', created_by TEXT, created_at TEXT, ready_at TEXT, shared_at TEXT)`)
