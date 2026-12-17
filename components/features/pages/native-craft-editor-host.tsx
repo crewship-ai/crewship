@@ -41,7 +41,7 @@ import {NativeCraftVersionHistory} from "./native-craft-version-history"
 import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
 import type {NativeVersionDocument,NativeVersionList} from "@/lib/mooring/native-versions"
-import {conflictCells,readConflictValues,cellKey,type ConflictRow} from "./sheet-conflict-cells"
+import {conflictCells,readConflictValues,cellKey,UNKNOWN,type ConflictRow} from "./sheet-conflict-cells"
 import {SheetConflictCompare,SheetConflictNotice,type ConflictComparison} from "./sheet-conflict-compare"
 import type {NativeExecuteCommand} from "@/lib/mooring/native-editor-port"
 
@@ -1584,7 +1584,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      const head=await client.read(signal)
      const before=await client.version(recovery.draft.baseVersion,signal).catch(()=>undefined)
      const mine=readConflictValues(recovery.draft.bytes,cells),agent=readConflictValues(head.bytes,cells),was=before?readConflictValues(before.bytes,cells):undefined
-     const rows:ConflictRow[]=cells.map(cell=>({...cell,mine:mine.get(cellKey(cell))??null,agent:agent.get(cellKey(cell))??null,...(was?{before:was.get(cellKey(cell))}:{})}))
+     const rows:ConflictRow[]=cells.map(cell=>({...cell,mine:mine.get(cellKey(cell))??UNKNOWN,agent:agent.get(cellKey(cell))??UNKNOWN,...(was?{before:was.get(cellKey(cell))}:{})}))
      return {rows}
     }catch(error){if(signal.aborted)throw error;return {error:'The values could not be read here.'}}
    },

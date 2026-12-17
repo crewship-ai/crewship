@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { Button } from "@/components/ui/button"
-import { cellKey, conflictCommands, restorable, sameValue, type ConflictChoice, type ConflictRow, type ConflictValue } from "./sheet-conflict-cells"
+import { cellKey, conflictCommands, restorable, sameValue, unread, UNKNOWN, type ConflictChoice, type ConflictRow, type ConflictValue } from "./sheet-conflict-cells"
 import type { NativeExecuteCommand } from "@/lib/mooring/native-editor-port"
 
 /** What Compare shows: the cells read in this page, or why they could not be. */
@@ -21,7 +21,7 @@ export function SheetConflictNotice({ agentName, cells, onCompare, onDownload }:
   </div>
 }
 
-const shown = (value: ConflictValue | undefined) => value === undefined ? "—" : value === null ? "(empty)" : value.text
+const shown = (value: ConflictValue | undefined) => value === undefined ? "—" : value === UNKNOWN ? "Couldn’t read this cell" : value === null ? "(empty)" : value.text
 
 export function SheetConflictCompare({ agentName, comparison, editing, onApply, onLater, onDownload }: {
   agentName: string
@@ -45,7 +45,8 @@ export function SheetConflictCompare({ agentName, comparison, editing, onApply, 
     finally { setBusy(false) }
   }
   const all = (choice: ConflictChoice) => new Map(rows.map(row => [cellKey(row), choice]))
-  const unrestorable = rows.filter(row => !restorable(row) && !sameValue(row.mine, row.agent))
+  const unreadable = rows.filter(unread)
+  const unrestorable = rows.filter(row => !unread(row) && !restorable(row) && !sameValue(row.mine, row.agent))
   const owner = `${agentName}’s`
   return <section role="region" aria-label="Compare changes" data-testid="sheet-conflict-compare" className="mx-2 my-1.5 grid gap-2 rounded-lg border p-2 text-sm">
     <p className="font-medium">Cells you and {agentName} both changed</p>
@@ -70,7 +71,8 @@ export function SheetConflictCompare({ agentName, comparison, editing, onApply, 
         })}</tbody>
       </table>
     </div>}
-    {unrestorable.length > 0 && <p className="text-xs text-muted-foreground">{unrestorable.length === 1 ? "One of your values" : `${unrestorable.length} of your values`} can’t be put back here exactly (a shared formula, or text that would be read as a number). Download your copy to take {unrestorable.length === 1 ? "it" : "them"} over by hand.</p>}
+    {unreadable.length > 0 && <p data-testid="sheet-conflict-unread" className="text-xs text-muted-foreground">{unreadable.length === 1 ? "One cell" : `${unreadable.length} cells`} couldn’t be read here, so {unreadable.length === 1 ? "it stays" : "they stay"} as in the Sheet now. Download my copy to check {unreadable.length === 1 ? "it" : "them"} in Excel.</p>}
+    {unrestorable.length > 0 && <p className="text-xs text-muted-foreground">{unrestorable.length === 1 ? "One of your values" : `${unrestorable.length} of your values`} can’t be put back here exactly (text that would be read as a number, or an error value). Download your copy to take {unrestorable.length === 1 ? "it" : "them"} over by hand.</p>}
     {!editing && rows.length > 0 && <p className="text-xs text-muted-foreground">Start editing the Sheet to put your values back.</p>}
     {problem && <p role="alert" className="text-xs">{problem}</p>}
     <div className="flex flex-wrap gap-2">
