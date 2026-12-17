@@ -102,6 +102,7 @@ import { useSheetAgentAccess } from "./artifact-context/sheet/use-sheet-agent-ac
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { SheetIntakeProvider, sheetReplacesAttachment, splitForSheets, withdrawSheetAttachment, type SheetOffer } from "./artifact-context/sheet/sheet-intake"
 import { SheetSidePanel } from "./artifact-context/sheet/sheet-side-panel"
+import { withOpenDocument } from "./artifact-context/open-document"
 import { confirmLeaveUnsavedSheet } from "./artifact-context/sheet/confirm-unsaved-sheet"
 import { artifactCommentMessage, type ArtifactAgentRequest } from "./artifact-context/viewer/agent-dispatch"
 import { ArtifactViewerPanel } from "./artifact-context/viewer"
@@ -658,6 +659,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => { setProjectInputSelection({ scope: projectInputScope, ids: [] }) }, [projectInputScope])
   const sendMessageWithPage = useCallback((text: string, metadata?: Record<string, unknown>) => {
     if (!canChat || waitingForSignIn) return false
+    // P1b: the document open beside this chat goes with the message (checked by the server, never a write grant).
+    metadata = withOpenDocument(sessionId, metadata)
     if (executionProfileRef.current === "restricted" && selectedProjectInputs.length) { metadata = { ...metadata, project_file_versions: [...selectedProjectInputs] } }
     if (pageContextSlug && !pageContextRemoved && !pageContextError) {
       const withPage = { ...metadata, page_context: { slug: pageContextSlug } }

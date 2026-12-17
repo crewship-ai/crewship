@@ -10,6 +10,7 @@ import { ArtifactNativeEditor } from "@/components/features/artifacts-library/na
 import type { NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { artifactsItemHref } from "../artifacts-href"
 import { confirmLeaveUnsavedSheet } from "./confirm-unsaved-sheet"
+import { useReportOpenDocument, versionNumber } from "../open-document"
 
 /** After this long without the editor being ready, say that a large Sheet takes a while. */
 const SLOW_MS = 5000
@@ -69,6 +70,9 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   useUnsavedNavigationGuard(Boolean(status?.holderIsMe || status?.dirty), "", prepareLeave)
   useEffect(() => { if (dirtyRef) dirtyRef.current = Boolean(status?.dirty) }, [dirtyRef, status?.dirty])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
+  // P1b: while shown and open, this Sheet is the document beside the chat a message tells the agent about.
+  useReportOpenDocument(realtimeChatId, hidden || !status?.ready ? null
+    : { page_id: pageId, version: versionNumber(status.version), format: "xlsx", view: status.editing ? "editing" : "viewing" })
   const statusSink = useRef(onStatus)
   statusSink.current = onStatus
   useEffect(() => { statusSink.current?.(status) }, [status])

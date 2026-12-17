@@ -271,7 +271,18 @@ func (e *queueRefusal) QueueRefusal() string { return e.text }
 // artifact intents, Sheet references, "Send again") is checked against live
 // state when it runs and keeps today's refusal instead.
 func queueable(opt ws.ChatMessageOption, resend bool) bool {
-	return !resend && !opt.HumanResume && opt.QueuedItemID == "" && opt.Rerun == nil && len(opt.Metadata) == 0
+	return !resend && !opt.HumanResume && opt.QueuedItemID == "" && opt.Rerun == nil && !hasMetadataBeyondOpenDocument(opt.Metadata)
+}
+
+// hasMetadataBeyondOpenDocument reports send metadata other than the
+// open_document hint. That hint alone keeps a send queueable; a queued item
+// keeps no metadata, so the message then runs without it.
+func hasMetadataBeyondOpenDocument(metadata map[string]any) bool {
+	_, open := metadata[OpenDocumentMetadataKey]
+	if open {
+		return len(metadata) > 1
+	}
+	return len(metadata) > 0
 }
 
 // EnqueueIfBusy implements ws.ChatQueuer for send_message.queue_if_busy.

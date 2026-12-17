@@ -1776,6 +1776,12 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 		}
 		volatile.WriteString(line)
 	}
+	if line := strings.TrimSpace(req.OpenDocumentLine); line != "" {
+		if volatile.Len() > 0 {
+			volatile.WriteString("\n")
+		}
+		volatile.WriteString(line)
+	}
 
 	// Prepend the volatile context to the USER message, framed so the model
 	// reads it as background rather than as the operator's instruction. Keeping

@@ -678,6 +678,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// Resolved again below with a new send's access checks.
 			msgOpt.Metadata = map[string]any{"page_context": map[string]any{"slug": rerun.pageSlug}}
 		}
+		// The document the message was sent beside stays its document,
+		// verified again like a new send's.
+		if meta, ok := rerun.user.Metadata.(map[string]any); ok {
+			if claim, ok := savedOpenDocumentClaim(meta[OpenDocumentMetadataKey]); ok {
+				if msgOpt.Metadata == nil {
+					msgOpt.Metadata = map[string]any{}
+				}
+				msgOpt.Metadata[OpenDocumentMetadataKey] = claim
+			}
+		}
 	}
 	// "Send again" of a message saved as not run (agent busy elsewhere): the saved turn runs, with
 	// only its Sheet references from the client, which are checked again below.
@@ -859,6 +869,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		content += block
 	}
+	// P1b: the document the person has open beside the chat, verified and
+	// pinned to this message and its run. Read-only context: it never grants
+	// a write, and an invalid claim is dropped, never failing the send.
+	openDocument := b.openDocumentFor(ctx, info, userID, chatID, msgOpt.Metadata)
 
 	// PR-D F5: refuse to start an agent whose hire is still awaiting
 	// operator approval (guided autonomy lands the row with
@@ -885,6 +899,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			userMsgMetadata = map[string]any{}
 		}
 		userMsgMetadata.(map[string]any)["page_context"] = pageContext
+	}
+
+	if openDocument != nil {
+		if userMsgMetadata == nil {
+			userMsgMetadata = map[string]any{}
+		}
+		userMsgMetadata.(map[string]any)[OpenDocumentMetadataKey] = *openDocument
 	}
 
 	if documentCreation != nil {
@@ -1940,6 +1961,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// P1a: a private chat's turn is told how many files the chat has and the
 	// command that lists them — a count, never names or content.
 	req.ChatFileCount = b.privateChatFileCount(ctx, info, userID, chatID)
+	// P1b: one line naming the document open beside the chat when this
+	// message was sent. Built from the pinned copy, so opening another
+	// document during the run does not change it.
+	req.OpenDocumentLine = openDocumentLine(openDocument)
 	// B8: the files this turn names, verified against the chat's stored
 	// uploads, for adapters that take them as native arguments.
 	if msgOpt.NativeAttachments {

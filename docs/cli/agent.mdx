@@ -863,6 +863,13 @@ command:
 - **Anything else** (a scheduled or assignment run, a run started from a chat,
   another chat): nothing.
 
+When the person had a chat file open beside the chat as they sent the message
+(the Files document view or the Sheet side panel), the turn also gets one
+line naming that file, its version and whether they were viewing or editing
+it, with the `attachment read` command for it. The server verified it first.
+It is no permission to change the file: that still needs **Allow agent edits**
+for that document.
+
 Listing and reading are checked separately. A file stored before the current
 attachment store is listed with `can_read` false (READABLE `no`) and no path,
 so the agent knows it exists; every other listed file opens with

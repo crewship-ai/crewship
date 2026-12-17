@@ -255,6 +255,11 @@ type AgentRunRequest struct {
 	// one line naming the count and the command to the session context; no
 	// name or content of any file. Host-only.
 	ChatFileCount int `json:"-"`
+	// OpenDocumentLine is the one line chatbridge builds about the chat
+	// document the person had open beside the chat when they sent the
+	// message (P1b): verified, pinned to the message, read-only. Added to the
+	// session context, never to the cached system prompt. Host-only.
+	OpenDocumentLine string `json:"-"`
 
 	// Creator attribution ([4], #810). Captured on missions (v129:
 	// author_agent_id / created_by_user_id) but never threaded into the

@@ -179,6 +179,31 @@ answered with an `error` (`reason: memory_review_unavailable`) and nothing runs.
             "metadata":{"memory_review":{"scope":"all"}}}}
 ```
 
+#### The document open beside the chat
+
+`metadata.open_document` names the chat document the person has open beside
+the chat when they send (the Files document view or the Sheet side panel):
+`{"attachment_id": "<id>", "page_id": "<id>", "version": 7, "format": "xlsx",
+"view": "editing"}`. `attachment_id` or `page_id` is required; the rest is
+optional and `format` is only a hint. The server checks it: a private chat the
+sender started with this agent, a stored file of *this* chat that the agent's
+`attachment read` serves, a page that is this chat's ready Craft document of
+that file, and a version that exists. A claim that fails any check is dropped
+and logged; the send itself is never refused for it. The verified document
+(id, name, format, version, latest saved version, view) is saved on the
+message and the agent's turn gets one line naming it and the command that
+reads it, so a document opened later during the run does not change it. It is
+read-only context: it never lets the agent change the document, which still
+needs **Allow agent edits** for that document. A send whose only metadata is
+`open_document` can still be queued (`queue_if_busy`); a queued message keeps
+no metadata, so it runs without it.
+
+```json
+{"type":"send_message","channel":"session:chat_abc123",
+ "payload":{"session_id":"chat_abc123","content":"What is the total in row 12?",
+            "metadata":{"open_document":{"page_id":"pg_7","version":7,"format":"xlsx","view":"editing"}}}}
+```
+
 A queued send is answered privately:
 
 ```json
