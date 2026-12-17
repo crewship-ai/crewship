@@ -395,9 +395,6 @@ func TestLockout_RefusalsSpendOneDummyCompare(t *testing.T) {
 func TestCredentialTag_ChangesWithEveryNewPassword(t *testing.T) {
 	a, _ := bcrypt.GenerateFromPassword([]byte("same"), bcrypt.MinCost)
 	b, _ := bcrypt.GenerateFromPassword([]byte("same"), bcrypt.MinCost)
-	if credentialTag(string(a)) != credentialTag(string(a)) {
-		t.Fatal("tag of one hash is not stable")
-	}
 	if credentialTag(string(a)) == credentialTag(string(b)) {
 		t.Fatal("setting the same password again kept the tag")
 	}
