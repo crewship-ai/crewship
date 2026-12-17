@@ -4,6 +4,8 @@ import (
 	"net/http"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/backup"
 )
 
 // Guest accounts at the real API boundary (NewRouter, real session and
@@ -56,6 +58,10 @@ func TestRemovingLastGuestMembershipEndsTheAccount(t *testing.T) {
 		(SELECT count(*) FROM cli_tokens WHERE user_id='visitor' AND revoked_at IS NULL),
 		(SELECT count(*) FROM workspaces WHERE slug LIKE 'guest-mine%')`).Scan(&liveSessions, &liveTokens, &workspaces); err != nil {
 		t.Fatal(err)
+	}
+	var guestReason int
+	if err := f.db.QueryRow(`SELECT count(*) FROM user_sessions WHERE user_id='visitor' AND revoked_reason=?`, reasonGuestAccessEnded).Scan(&guestReason); err != nil || guestReason != 1 {
+		t.Errorf("ended session carries the guest reason %d times (%v), want 1", guestReason, err)
 	}
 	if liveSessions != 0 || liveTokens != 0 || workspaces != 0 {
 		t.Fatalf("after removal: %d live sessions (refresh tokens), %d live CLI tokens, %d workspaces created", liveSessions, liveTokens, workspaces)
@@ -122,4 +128,93 @@ func TestGuestCLITokenAlwaysExpiresWithinADay(t *testing.T) {
 	if seen != 2 {
 		t.Fatalf("issued %d guest tokens, want 2", seen)
 	}
+}
+
+// Deleting a workspace removes its memberships without a departure; a Guest
+// who belonged only there loses the account just as on removal.
+func TestDeletingWorkspaceEndsItsGuestAccounts(t *testing.T) {
+	for _, route := range []string{"workspace", "instance"} {
+		t.Run(route, func(t *testing.T) {
+			f := newInstanceFixture(t)
+			g := seedGuest(t, f, "visitor")
+			seedInstanceUser(t, f.db, "twofold", "twofold@ex.com", "ws-old", "VIEWER")
+			mustExec(t, f.db, `UPDATE workspace_members SET access_mode='restricted' WHERE user_id='twofold'`)
+			mustExec(t, f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode) VALUES('m-twofold-ws-new','ws-new','twofold','VIEWER','restricted')`)
+			if route == "workspace" {
+				// The workspace route refuses deleting the owner's only workspace.
+				mustExec(t, f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('m-boss-ws-new','ws-new','boss','OWNER')`)
+				wantCode(t, f.do(f.boss, "DELETE", "/api/v1/workspaces/ws-old", `{"confirm_slug":"ws-old"}`), 200, "delete workspace")
+			} else {
+				wantCode(t, f.do(f.boss, "DELETE", "/api/v1/admin/instance/workspaces/ws-old", `{"confirm_slug":"ws-old"}`), 204, "instance delete workspace")
+			}
+			wantCode(t, f.do(g.session, "GET", "/api/v1/workspaces", ""), 401, "guest session after workspace delete")
+			wantCode(t, f.do(g.cli, "GET", "/api/v1/workspaces", ""), 401, "guest CLI token after workspace delete")
+			var visitor, twofold bool
+			if err := f.db.QueryRow(`SELECT (SELECT suspended_at IS NOT NULL FROM users WHERE id='visitor'),(SELECT suspended_at IS NOT NULL FROM users WHERE id='twofold')`).Scan(&visitor, &twofold); err != nil {
+				t.Fatal(err)
+			}
+			if !visitor || twofold {
+				t.Fatalf("after workspace delete: only-here guest suspended=%v, guest with another workspace suspended=%v", visitor, twofold)
+			}
+		})
+	}
+}
+
+// The floor Suspend keeps: the instance owner and the last active instance
+// administrator are never suspended by a departure. The membership still
+// goes, and the skipped end is audited.
+func TestGuestAccountEndSparesInstanceOwnerAndLastAdmin(t *testing.T) {
+	for _, guard := range []string{"instance_owner", "last_instance_admin"} {
+		t.Run(guard, func(t *testing.T) {
+			f := newInstanceFixture(t)
+			seedGuest(t, f, "visitor")
+			if guard == "instance_owner" {
+				t.Setenv(backup.InstanceOwnerEmailEnv, "visitor@ex.com")
+			} else {
+				mustExec(t, f.db, `UPDATE users SET instance_role=CASE id WHEN 'visitor' THEN 'ADMIN' ELSE NULL END`)
+			}
+			wantCode(t, f.do(f.boss, "DELETE", "/api/v1/workspaces/ws-old/members/m-visitor-ws-old", ""), 200, "remove guest")
+			var suspended bool
+			var members, skipped int
+			if err := f.db.QueryRow(`SELECT (SELECT suspended_at IS NOT NULL FROM users WHERE id='visitor'),
+				(SELECT count(*) FROM workspace_members WHERE user_id='visitor'),
+				(SELECT count(*) FROM instance_audit_logs WHERE action='instance.guest_account_end_skipped' AND entity_id='visitor')`).Scan(&suspended, &members, &skipped); err != nil {
+				t.Fatal(err)
+			}
+			if suspended || members != 0 || skipped != 1 {
+				t.Fatalf("%s: suspended=%v memberships=%d skipped audits=%d", guard, suspended, members, skipped)
+			}
+		})
+	}
+}
+
+// The 24 hour cap holds at validation, for tokens issued before the cap or
+// before the account became a Guest, and a Guest never holds the ADMIN tier.
+func TestGuestCLITokenLifetimeIsEnforcedAtValidation(t *testing.T) {
+	f := newInstanceFixture(t)
+	g := seedGuest(t, f, "visitor")
+	wantCode(t, f.do(g.cli, "GET", "/api/v1/workspaces", ""), 200, "fresh guest token")
+	mustExec(t, f.db, `UPDATE cli_tokens SET created_at=datetime('now','-25 hours'), expires_at=NULL WHERE user_id IN ('visitor','wsadmin')`)
+	wantCode(t, f.do(g.cli, "GET", "/api/v1/workspaces", ""), 401, "guest token older than a day")
+	wantCode(t, f.do(f.wsAdmin, "GET", "/api/v1/workspaces", ""), 200, "control: an old token of a trusted member")
+	mustExec(t, f.db, `UPDATE cli_tokens SET created_at=? WHERE user_id='visitor'`, time.Now().UTC().Add(-2*time.Hour).Format(time.RFC3339))
+	wantCode(t, f.do(g.cli, "GET", "/api/v1/workspaces", ""), 200, "guest token within a day (RFC 3339 created_at)")
+
+	wantCode(t, f.do(g.session, "POST", "/api/v1/auth/cli-token", `{"name":"admin","tier":"ADMIN"}`), 403, "guest ADMIN tier")
+	for _, seconds := range []string{"-1", "1000000000000"} {
+		wantCode(t, f.do(g.session, "POST", "/api/v1/auth/cli-token", `{"name":"bad","expires_in_seconds":`+seconds+`}`), 400, "expires_in_seconds "+seconds)
+	}
+}
+
+// Folder access never reaches a Guest, so it is refused like a non-Read grant.
+func TestFolderACLRefusesGuests(t *testing.T) {
+	f := newInstanceFixture(t)
+	seedGuest(t, f, "visitor")
+	mustExec(t, f.db, `INSERT INTO crews(id,workspace_id,name,slug) VALUES('guest-folder-crew','ws-old','Crew','guest-folder-crew')`)
+	mustExec(t, f.db, `INSERT INTO page_folders(id,workspace_id,slug,name,owner_crew_id,created_at,updated_at) VALUES('guest-folder','ws-old','guest-folder','Folder','guest-folder-crew',datetime('now'),datetime('now'))`)
+	rr := f.do(f.boss, "PUT", "/api/v1/page-folders/guest-folder/acl?workspace_id=ws-old", `{"subject_type":"user","subject_id":"visitor","can_write":false}`)
+	if rr.Code != http.StatusConflict {
+		t.Fatalf("folder ACL for a guest: HTTP %d %s, want 409", rr.Code, rr.Body)
+	}
+	wantCode(t, f.do(f.boss, "PUT", "/api/v1/page-folders/guest-folder/acl?workspace_id=ws-old", `{"subject_type":"user","subject_id":"wsadmin","can_write":false}`), 200, "control: folder ACL for a member")
 }

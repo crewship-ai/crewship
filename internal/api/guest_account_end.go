@@ -3,10 +3,12 @@ package api
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
+	"github.com/crewship-ai/crewship/internal/backup"
 )
 
 // guestAccountEndedReason is the suspension reason a Guest account carries
@@ -14,6 +16,10 @@ import (
 // (Reactivate), which is the explicit step that turns a former Guest into an
 // ordinary account.
 const guestAccountEndedReason = "Guest access ended: the last workspace membership was removed"
+
+// reasonGuestAccessEnded is the revoked_reason of the sessions it ends, so a
+// forced logout of a former Guest is told apart from an administrator's.
+const reasonGuestAccessEnded = "guest_access_ended"
 
 // endGuestAccountTx runs inside a departure that removed a restricted (Guest)
 // membership. A Guest is an outsider let into named resources and nothing
@@ -34,6 +40,31 @@ func endGuestAccountTx(ctx context.Context, tx *sql.Tx, actorID, user string) (b
 	if remaining {
 		return false, nil
 	}
+	// The same floor as Suspend: the instance owner and the last active
+	// instance administrator are never suspended. The membership still goes;
+	// the skipped end is recorded so an administrator can act on it.
+	var email string
+	var instanceRole sql.NullString
+	if err := tx.QueryRowContext(ctx, `SELECT email, instance_role FROM users WHERE id=?`, user).Scan(&email, &instanceRole); err != nil {
+		return false, err
+	}
+	protected := ""
+	if backup.IsInstanceOwner(email) {
+		protected = "instance_owner"
+	} else if instanceRole.String == "ADMIN" {
+		last, err := lastActiveInstanceAdminTx(ctx, tx, user)
+		if err != nil {
+			return false, err
+		}
+		if last {
+			protected = "last_instance_admin"
+		}
+	}
+	if protected != "" {
+		return false, auditInstance(withSecurityAuditFallback(ctx), nil, tx, "instance.guest_account_end_skipped", "user", user, "", map[string]any{
+			"reason": guestAccountEndedReason, "protected": protected,
+		})
+	}
 	now := time.Now().UTC().Format(time.RFC3339)
 	if _, err := tx.ExecContext(ctx, `UPDATE users SET suspended_at=?, suspended_reason=? WHERE id=? AND suspended_at IS NULL`, now, guestAccountEndedReason, user); err != nil {
 		return false, err
@@ -41,7 +72,7 @@ func endGuestAccountTx(ctx context.Context, tx *sql.Tx, actorID, user string) (b
 	if err := MarkAccessRevokedTx(ctx, tx, user); err != nil {
 		return false, err
 	}
-	sessionsRevoked, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at=?, revoked_reason=? WHERE user_id=? AND revoked_at IS NULL`, now, reasonAdminRevoke, user)
+	sessionsRevoked, err := tx.ExecContext(ctx, `UPDATE user_sessions SET revoked_at=?, revoked_reason=? WHERE user_id=? AND revoked_at IS NULL`, now, reasonGuestAccessEnded, user)
 	if err != nil {
 		return false, err
 	}
@@ -64,6 +95,42 @@ func endGuestAccountTx(ctx context.Context, tx *sql.Tx, actorID, user string) (b
 		return false, err
 	}
 	return true, nil
+}
+
+// workspaceGuestsTx lists the Guests of a workspace, read before a delete
+// cascade removes their membership rows.
+func workspaceGuestsTx(ctx context.Context, tx *sql.Tx, workspaceID string) ([]string, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT user_id FROM workspace_members WHERE workspace_id=? AND access_mode='restricted' ORDER BY user_id`, workspaceID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			return nil, err
+		}
+		out = append(out, id)
+	}
+	return out, rows.Err()
+}
+
+// endWorkspaceGuestsTx runs endGuestAccountTx, after a workspace delete
+// cascade, for each Guest the workspace had, and returns the accounts it
+// ended so the caller can disconnect them after the commit.
+func endWorkspaceGuestsTx(ctx context.Context, tx *sql.Tx, actorID string, guests []string) ([]string, error) {
+	var ended []string
+	for _, user := range guests {
+		done, err := endGuestAccountTx(ctx, tx, actorID, user)
+		if err != nil {
+			return nil, fmt.Errorf("end guest account: %w", err)
+		}
+		if done {
+			ended = append(ended, user)
+		}
+	}
+	return ended, nil
 }
 
 // announceGuestAccountEnded disconnects, after the commit, every live

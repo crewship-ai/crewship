@@ -810,7 +810,14 @@ func (h *PageHandler) GetArtifactProject(w http.ResponseWriter, r *http.Request)
 			kind = "slides"
 		}
 	}
-	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: name, Slug: slug, Origin: origin, Enabled: true, CanWrite: canWrite, CanShare: owner && canWrite, CanRestore: owner && canWrite, CanSendToAgent: owner && canWrite && origin != nil, CanComment: !unattended && !guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: artifactProjectVersionInfos(view.Versions), Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
+	versions := artifactProjectVersionInfos(view.Versions)
+	if guest {
+		// Who published a version is internal to the workspace.
+		for _, v := range versions {
+			delete(v, "actor")
+		}
+	}
+	writeJSON(w, 200, artifactProjectSnapshotResponse{ArtifactKind: kind, Interactive: h.artifactInteractiveFor(r, view.State.Manifest.Files), PageID: k.PageID, Name: name, Slug: slug, Origin: origin, Enabled: true, CanWrite: canWrite, CanShare: owner && canWrite, CanRestore: owner && canWrite, CanSendToAgent: owner && canWrite && origin != nil, CanComment: !unattended && !guest && h.artifactProjectCanComment(r, k, view.State.Manifest.Version), LatestVersion: view.State.LatestVersion, SharedVersion: view.State.SharedVersion, Manifest: artifactProjectManifest(view.State.Manifest), Versions: versions, Quota: view.State.Quota, RetentionPreview: view.Retention, Comments: comments})
 }
 
 func (h *PageHandler) artifactProjectAttached(ctx context.Context, page string) (bool, error) {

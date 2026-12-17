@@ -1068,9 +1068,23 @@ func (h *InstanceAdminHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
+	guests, err := workspaceGuestsTx(ctx, tx, wsID)
+	if err != nil {
+		replyInternalError(w, h.logger, "delete workspace: snapshot guests", err)
+		return
+	}
 	crewIDs, err := softDeleteWorkspaceTx(ctx, tx, wsID, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		replyInternalError(w, h.logger, "delete workspace", err)
+		return
+	}
+	actorID := ""
+	if a := UserFromContext(ctx); a != nil {
+		actorID = a.ID
+	}
+	endedGuests, err := endWorkspaceGuestsTx(ctx, tx, actorID, guests)
+	if err != nil {
+		replyInternalError(w, h.logger, "delete workspace: end guests", err)
 		return
 	}
 	if err := auditInstance(ctx, r, tx, "instance.workspace_deleted", "workspace", wsID, wsID, map[string]any{
@@ -1088,6 +1102,9 @@ func (h *InstanceAdminHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Re
 	}
 	broadcastWorkspaceEvent(h.hub, wsID, "workspace.deleted", map[string]string{"id": wsID, "slug": slug})
 	h.presence.workspaceGone(wsID)
+	for _, guest := range endedGuests {
+		announceGuestAccountEnded(h.sessions, h.streams, guest)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

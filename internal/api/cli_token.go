@@ -73,6 +73,9 @@ const (
 	// than a day, whatever happens to the membership behind it.
 	guestTokenMaxLifetime = 24 * time.Hour
 
+	// cliTokenMaxExpiresInSeconds bounds expires_in_seconds (ten years).
+	cliTokenMaxExpiresInSeconds = 10 * 365 * 24 * 60 * 60
+
 	// adminTokenHMACKeyEnv names the env var the operator must set
 	// before any ADMIN-tier token can be issued or validated. The
 	// key is loaded once at process start; rotation requires a
@@ -285,6 +288,21 @@ func (h *CLITokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "tier must be STANDARD or ADMIN")
 		return
 	}
+	// Bounded so the duration below can neither overflow into a negative
+	// (never-expiring or already-expired) value nor be absurdly long.
+	if body.ExpiresInSeconds < 0 || body.ExpiresInSeconds > cliTokenMaxExpiresInSeconds {
+		replyError(w, http.StatusBadRequest, "expires_in_seconds must be between 0 and 315360000 (ten years)")
+		return
+	}
+	guest, err := (access.Store{DB: h.db}).HasRestrictedMembership(r.Context(), user.ID)
+	if err != nil {
+		replyInternalError(w, h.logger, "cli_token: resolve guest ceiling", err)
+		return
+	}
+	if guest && tier == "ADMIN" {
+		replyError(w, http.StatusForbidden, "Guest accounts cannot hold ADMIN-tier tokens")
+		return
+	}
 
 	// Normalise + validate the scope list. Unknown scopes get a clean
 	// 400 with the offending value; over-privileged scopes get a 403
@@ -376,11 +394,6 @@ func (h *CLITokenHandler) Create(w http.ResponseWriter, r *http.Request) {
 		token = cliTokenStandardPrefix + hex.EncodeToString(buf)
 		tokenHash = hashStandard(token)
 		ttl := time.Duration(body.ExpiresInSeconds) * time.Second
-		guest, err := (access.Store{DB: h.db}).HasRestrictedMembership(r.Context(), user.ID)
-		if err != nil {
-			replyInternalError(w, h.logger, "cli_token: resolve guest ceiling", err)
-			return
-		}
 		if guest && (ttl <= 0 || ttl > guestTokenMaxLifetime) {
 			ttl = guestTokenMaxLifetime
 		}
@@ -695,7 +708,8 @@ func lookupCLIToken(ctx context.Context, db *sql.DB, token string, expiryOut ...
 
 	var (
 		expiresAt, revokedAt sql.NullString
-		scopesRaw            sql.NullString
+		scopesRaw, createdAt sql.NullString
+		guest                bool
 	)
 	// u.full_name is nullable (migrate_consts_v01_init.go) and
 	// `workspace member invite` creates the user row without one — an
@@ -705,11 +719,12 @@ func lookupCLIToken(ctx context.Context, db *sql.DB, token string, expiryOut ...
 	// fail with "converting NULL to string is unsupported" and turn
 	// every such user's CLI calls into a 401 (#2259).
 	dbErr := db.QueryRowContext(ctx, `
-		SELECT ct.id, ct.user_id, u.email, COALESCE(u.full_name, ''), ct.tier, ct.expires_at, ct.revoked_at, ct.scopes
+		SELECT ct.id, ct.user_id, u.email, COALESCE(u.full_name, ''), ct.tier, ct.expires_at, ct.revoked_at, ct.scopes,
+		       ct.created_at, EXISTS(SELECT 1 FROM workspace_members g WHERE g.user_id = u.id AND g.access_mode = 'restricted')
 		FROM cli_tokens ct
 		JOIN users u ON u.id = ct.user_id
 		WHERE ct.token_hash = ? AND u.suspended_at IS NULL
-	`, tokenHash).Scan(&tokenID, &userID, &email, &name, &tier, &expiresAt, &revokedAt, &scopesRaw)
+	`, tokenHash).Scan(&tokenID, &userID, &email, &name, &tier, &expiresAt, &revokedAt, &scopesRaw, &createdAt, &guest)
 	if dbErr != nil {
 		if dbErr == sql.ErrNoRows {
 			return "", "", "", "", "", nil, errInvalidCLIToken
@@ -729,15 +744,32 @@ func lookupCLIToken(ctx context.Context, db *sql.DB, token string, expiryOut ...
 	if revokedAt.Valid {
 		return "", "", "", "", "", nil, errInvalidCLIToken
 	}
+	var expiry time.Time
 	if expiresAt.Valid {
 		t, perr := time.Parse(time.RFC3339, expiresAt.String)
 		if perr != nil {
 			return "", "", "", "", "", nil, errInvalidCLIToken
 		}
-		if len(expiryOut) > 0 {
-			*expiryOut[0] = t
+		expiry = t
+	}
+	if guest {
+		// A Guest's token lives at most guestTokenMaxLifetime from its
+		// creation, whenever and however it was issued: before the cap,
+		// before the account became a Guest, or with no expiry at all. A
+		// Guest never holds the ADMIN tier.
+		created, ok := parseCLITokenCreatedAt(createdAt)
+		if !ok || tier != "STANDARD" {
+			return "", "", "", "", "", nil, errInvalidCLIToken
 		}
-		if !time.Now().UTC().Before(t) {
+		if capped := created.Add(guestTokenMaxLifetime); expiry.IsZero() || capped.Before(expiry) {
+			expiry = capped
+		}
+	}
+	if !expiry.IsZero() {
+		if len(expiryOut) > 0 {
+			*expiryOut[0] = expiry
+		}
+		if !time.Now().UTC().Before(expiry) {
 			return "", "", "", "", "", nil, errInvalidCLIToken
 		}
 	}
@@ -747,6 +779,20 @@ func lookupCLIToken(ctx context.Context, db *sql.DB, token string, expiryOut ...
 	}
 
 	return tokenID, userID, email, name, tier, scopes, nil
+}
+
+// parseCLITokenCreatedAt reads cli_tokens.created_at, written as RFC 3339 by
+// the issuer and as SQLite datetime() text by older paths.
+func parseCLITokenCreatedAt(v sql.NullString) (time.Time, bool) {
+	if !v.Valid {
+		return time.Time{}, false
+	}
+	for _, layout := range []string{time.RFC3339Nano, "2006-01-02 15:04:05", "2006-01-02T15:04:05"} {
+		if t, err := time.Parse(layout, v.String); err == nil {
+			return t.UTC(), true
+		}
+	}
+	return time.Time{}, false
 }
 
 // IsValidCLIToken reports whether token is a currently-valid (correctly
