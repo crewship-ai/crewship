@@ -330,6 +330,10 @@ func (h *InternalHandler) CreateCrew(w http.ResponseWriter, r *http.Request) {
 		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		crewID, wsID, body.Name, body.Slug, body.Description, icon, color, database.DefaultCrewNetworkMode, newLevel, now, now)
 	if err != nil {
+		if isUniqueViolationOn(err, "crews.workspace_id", "crews.slug") {
+			replyError(w, http.StatusConflict, fmt.Sprintf("crew with slug '%s' already exists", body.Slug))
+			return
+		}
 		h.logger.Error("internal create crew", "error", err)
 		replyError(w, http.StatusInternalServerError, "failed to create crew")
 		return

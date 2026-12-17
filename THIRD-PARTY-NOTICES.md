@@ -120,20 +120,13 @@ CC-BY-4.0, Unlicense. All compatible with Apache-2.0 redistribution.
 ### Agent avatar artwork — DiceBear
 
 Agent avatars are drawn in the browser by [DiceBear](https://www.dicebear.com).
-The library code is MIT (`@dicebear/core` 9.4.3, and 10.7.0 under the npm alias
-`@dicebear/core-v10`). Each avatar **style** carries its own artwork licence,
-and every generated SVG repeats it in its `<metadata>` block (creator, source
-and licence), so a saved avatar keeps its attribution.
+Crewship uses `@dicebear/core` and `@dicebear/styles` 11.2.0. The library code
+is MIT licensed. Each of the 27 styles has its own artwork licence, listed
+in the styles package's `LICENSE.md`. Generated and stored SVGs retain the
+creator, source and licence in their `<metadata>` block.
 
-- **Voxel Bot** and **Voxel Art** (`voxel-bot`, `voxel-art`), the default since
-  #3789, come from `@dicebear/styles` 10.6.0 (npm alias `@dicebear/styles-v10`).
-  Both are by DiceBear and dedicated to the public domain under
-  [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). No attribution
-  is required; it is given here anyway. That package's `LICENSE.md` lists the
-  licence of every style it contains; only these two are used.
-- The other 25 styles come from the per-style `@dicebear/*` 9.4.2 packages,
-  each under the licence its own package declares: MIT (8 styles),
-  MIT AND CC-BY-4.0 (13), or the terms in the package's own LICENSE file (4).
+Voxel Bot (the default) and Voxel Art are by DiceBear and dedicated to the
+public domain under [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/).
 
 ### LGPL-3.0 exception note — `@img/sharp-libvips-*`
 
