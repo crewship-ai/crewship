@@ -82,11 +82,14 @@ describe("the editor of a Craft file application", () => {
   it("says in the bar that changes are not saved yet, and Saved once a save holds them", async () => {
     const { send } = await mounted()
     expect(screen.getByTestId("craft-status-bar")).toHaveTextContent("Editing · save in the app to keep a version")
+    // The state text is the editor's one status region (the package gate reads it by role).
+    expect(screen.getByRole("status")).toHaveTextContent(/^Editing · save in the app to keep a version$/)
     send({ type: "dirty", dirty: true })
     await waitFor(() => expect(screen.getByTestId("craft-status-bar")).toHaveTextContent("Unsaved changes · save in the app"))
     expect(screen.getByTestId("craft-status-bar")).toHaveAttribute("data-tone", "editing")
     send({ type: "save", bytes: new Uint8Array([48, 49]).buffer, id: "s1" })
     await waitFor(() => expect(screen.getByTestId("craft-status-bar")).toHaveTextContent("Saved"))
+    expect(screen.getByRole("status")).toHaveTextContent(/^Saved$/)
     expect(screen.getByTestId("craft-status-bar")).not.toHaveTextContent("Unsaved")
   })
 
