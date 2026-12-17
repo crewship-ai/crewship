@@ -15,12 +15,14 @@ import {publishAgentVersion} from '@/lib/mooring/native-agent-version'
 import {requestSheetUndo} from '@/lib/mooring/native-undo'
 import {suspendOtherDocumentDrafts} from '@/lib/document-queue'
 import {PendingSheetDraftCapture} from '@/lib/local-draft-seal'
-import {NativeCraftEditorHost,fidelityPartsText,nativeOpenBudget,sheetWarningText,workbookFile} from '../native-craft-editor-host'
+import type * as React from 'react'
+import {NativeCraftEditorHost,type NativeLeaveOutcome,fidelityPartsText,nativeOpenBudget,sheetWarningText,workbookFile} from '../native-craft-editor-host'
 // The editor and the server run the same engine build unless a test says otherwise.
 const ENGINE_BUILD='0.19.1+59f6b6c14a37 patch '+'d'.repeat(64)
 let serverBuild:string|undefined=ENGINE_BUILD
 
-const mock=vi.hoisted(()=>({client:vi.fn(),gridcraft:vi.fn(),legacy:vi.fn(),journal:vi.fn()}))
+const mock=vi.hoisted(()=>({client:vi.fn(),gridcraft:vi.fn(),legacy:vi.fn(),journal:vi.fn(),confirmStop:vi.fn<()=>Promise<boolean>>()}))
+vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',()=>({confirmStopEditingUnsaved:mock.confirmStop}))
 vi.mock('@/lib/mooring/native-document-client',()=>({createNativeDocumentClient:mock.client}))
 vi.mock('@/lib/mooring/native-editor-port',async()=>({...await vi.importActual('@/lib/mooring/native-editor-port'),createNativeEditorPort:mock.legacy}))
 vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:mock.gridcraft}))
@@ -52,6 +54,8 @@ let adoptRefusal: "head_range_conflict" | undefined
 let adoptDelay=0
 let executed:Record<string,unknown>|null=null
 let client:ReturnType<typeof makeClient>
+// The chat's Back asks the host's leave routine through this ref.
+let leaveRef:React.MutableRefObject<(()=>Promise<NativeLeaveOutcome>)|null>|undefined
 // Fake timers, as in native-craft-startup: the host's deadlines and polls advance with the test, and hashes it started settle in between.
 const digest=webcrypto.subtle.digest.bind(webcrypto.subtle)
 let hashes:Promise<ArrayBuffer>[],network:ReturnType<typeof vi.fn>
@@ -67,7 +71,7 @@ async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeCh
   client.lease.mockResolvedValue({realtime_sheet:true,can_edit:true,can_write:true,holder:null,generation})
  }
  const warn=vi.spyOn(console,'warn')
- const view=render(<NativeCraftEditorHost workspaceId="diagnostic-workspace" pageId="diagnostic-page" humanId="diagnostic-human" enabled realtimeChatId={realtimeChatId} {...(toolbar?{toolbar,historyHref:'/artifacts/diagnostic-page'}:{})} />)
+ const view=render(<NativeCraftEditorHost workspaceId="diagnostic-workspace" pageId="diagnostic-page" humanId="diagnostic-human" enabled realtimeChatId={realtimeChatId} {...(leaveRef?{leaveRef}:{})} {...(toolbar?{toolbar,historyHref:'/artifacts/diagnostic-page'}:{})} />)
  await settle()
  // A start that failed says which step refused, as codes only: show them instead of a missing button.
  expect(warn.mock.calls.flat().map(String).filter(line=>line.startsWith('native_')),'native start codes').toEqual([])
@@ -81,7 +85,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- refuse=null;refuseFile=false;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -507,6 +511,71 @@ describe('saving a workbook file',()=>{
   expect(row).toHaveTextContent('Unsaved changes on version 3, not saved: this copy lacks 583 pivot table formats, 2 charts')
   expect(row).toHaveTextContent('The stored version keeps every part.')
   expect(within(row).getAllByRole('button').map(b=>b.textContent)).toEqual(['Download incomplete copy'])
+ })
+ // A dependent formula turned into #VALUE! (or an empty value): the engine refuses to write that result yet.
+ const FORMULA_RESULT={code:'formula_cache_type',count:1,part:'worksheet',element:'formula_cache',check:'cache_kind_compatible'}
+ it('says in plain words that a formula result it cannot write kept the change unsaved, and saves the next change that it can',async()=>{
+  await editing()
+  refuse=[FORMULA_RESULT]
+  await change();await settle(11000)
+  const banner=screen.getByRole('alert')
+  expect(banner).toHaveTextContent("Not saved: a formula result changed to an error (such as #VALUE! or #N/A) or to an empty value, and this editor can't save that yet.")
+  expect(banner).toHaveTextContent('Your changes are only in this editor, not on the server and not in this browser: leaving or reloading this page loses them.')
+  expect(banner).toHaveTextContent('To save again, undo the change (Ctrl+Z) or enter a value the formula can use.')
+  expect(banner).not.toHaveTextContent(/formula_cache_type|would drop parts/)
+  expect(screen.getByText('Not saved'),'the bar never says saved while the change is refused').toBeInTheDocument()
+  expect(screen.queryByText(/^Editing · saved/)).toBeNull()
+  expect(client.save).not.toHaveBeenCalled()
+  const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
+  expect(leave.defaultPrevented,'the browser asks before the page is left').toBe(true)
+  // Undo (a newer revision the engine can write): the session is not stuck and saves it.
+  refuse=null
+  await change();await settle(11000)
+  expect(client.save).toHaveBeenCalledTimes(1)
+  expect(screen.queryByText(/Not saved: a formula result/)).toBeNull()
+  expect(screen.queryByText('Not saved')).toBeNull()
+ })
+ it('asks before Stop editing gives up a change the editor refused to save, and keeps editing unless the person says so',async()=>{
+  await editing()
+  refuse=[FORMULA_RESULT]
+  await change();await settle(11000)
+  mock.confirmStop.mockResolvedValue(false)
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  await settle(2000)
+  expect(mock.confirmStop).toHaveBeenCalledTimes(1)
+  expect(client.leaseAction.mock.calls.some(c=>c[0]==='release'),'declined: the lease stays').toBe(false)
+  expect(screen.getByRole('button',{name:'Stop editing'})).toBeInTheDocument()
+  expect(screen.queryByText("Couldn’t confirm changes.")).toBeNull()
+  expect(screen.getByText(/Not saved: a formula result/)).toBeInTheDocument()
+  const opens=client.read.mock.calls.length
+  mock.confirmStop.mockResolvedValue(true)
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  await settle(2000)
+  expect(mock.confirmStop).toHaveBeenCalledTimes(2)
+  expect(client.leaseAction).toHaveBeenCalledWith('release',{generation:'1'},expect.any(AbortSignal))
+  expect(client.save).not.toHaveBeenCalled()
+  expect(client.read.mock.calls.length,'the editor reopens on the saved version').toBeGreaterThan(opens)
+ })
+ it('answers Back with unsaved work while a formula result is refused, so the chat asks before closing',async()=>{
+  leaveRef={current:null}
+  await editing()
+  refuse=[FORMULA_RESULT]
+  await change();await settle(11000)
+  let outcome:NativeLeaveOutcome|undefined
+  void leaveRef.current!().then(value=>{outcome=value})
+  await settle(2000)
+  expect(outcome).toEqual({state:'unsaved',reason:'save-unconfirmed'})
+  expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(false)
+  expect(document.querySelector('iframe'),'the editor stays open with the change').not.toBeNull()
+ })
+ it('saves before Stop editing without asking when nothing was refused',async()=>{
+  await editing()
+  await change()
+  fireEvent.click(screen.getByRole('button',{name:'Stop editing'}))
+  await settle(2000)
+  expect(mock.confirmStop).not.toHaveBeenCalled()
+  expect(client.save).toHaveBeenCalled()
+  expect(client.leaseAction.mock.calls.some(c=>c[0]==='release')).toBe(true)
  })
  it('saves nothing when the workbook was taken over and left unedited',async()=>{
   await editing()
