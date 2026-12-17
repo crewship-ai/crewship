@@ -141,7 +141,9 @@ func TestMemberAccessPolicyAuthenticatedRoutes(t *testing.T) {
 	if err = json.Unmarshal(ownerAccess.Body.Bytes(), &ownEffective); err != nil || ownEffective.ID == "policy-member" || len(ownEffective.Decisions) != 0 {
 		t.Fatalf("owner received guest policy: %+v %v", ownEffective, err)
 	}
-	request("policy-user", "GET", "/api/v1/workspaces/foreign/access/me?workspace_id="+workspace, "", 404)
+	// A path naming another workspace than the query is refused before the
+	// handler runs.
+	request("policy-user", "GET", "/api/v1/workspaces/foreign/access/me?workspace_id="+workspace, "", 400)
 	for _, bad := range []string{
 		`{"membership_id":"policy-member","revision":2,"mode":"restricted"}`,
 		`{"membership_id":"policy-member","revision":2,"mode":"restricted","rights":null}`,
