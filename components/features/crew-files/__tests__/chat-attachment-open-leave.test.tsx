@@ -23,7 +23,7 @@ vi.mock("@/components/features/artifacts-library/native-editor", () => ({
 
 import { ChatAttachmentOpen } from "../chat-attachment-open"
 
-const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z" }
+const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" }
 const editing: NativeCraftHostStatus = { ready: true, phase: "saved", dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 } as NativeCraftHostStatus
 
 async function opened(onClose = vi.fn()) {

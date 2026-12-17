@@ -78,7 +78,7 @@ export function CraftStatusActionButton({ action }: { action: CraftStatusAction 
 export function CraftStatusBar({ tone, text, info, infoLabel = "About this state", note, actions = [], menu = [], menuLabel = "More", label = "Document editing", busy = false, className }: CraftStatusBarProps) {
   const items = menu.filter((item, index) => !item.separator || (index > 0 && index < menu.length - 1 && !menu[index - 1]?.separator))
   return <div role="toolbar" aria-label={label} aria-busy={busy} data-testid="craft-status-bar" data-tone={tone}
-    className={cn("flex min-h-10 shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm", className)}>
+    className={cn("flex min-h-[40px] shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-b px-3 py-1 text-sm", className)}>
     <span aria-hidden data-slot="craft-status-dot" className={cn("size-2 shrink-0 rounded-full", DOT[tone])} />
     <span data-slot="craft-status-text" aria-live="polite" className="min-w-0 truncate">{text}</span>
     {info && <Popover>
