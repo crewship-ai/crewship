@@ -51,7 +51,7 @@ func TestReleaseCraftPackagesInstallAndRun(t *testing.T) {
 		t.Fatalf("native config: %v", err)
 	}
 	// Every application the catalog pins installs and runs; one the catalog
-	// leaves out (PdfCraft until it builds reproducibly) has no package here.
+	// leaves out has no package here.
 	pinned := map[string]bool{}
 	for _, pin := range strings.Split(strings.TrimSpace(string(pins)), ",") {
 		pinned[strings.SplitN(pin, "=", 2)[0]] = true

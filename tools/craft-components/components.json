@@ -55,6 +55,18 @@
       "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
       "web_profile": "web-release",
       "patch_sha256": "81808e2f42f43a4417af49c948148b2b205a7e522e28c89adc36301214adddb4"
+    },
+    {
+      "application": "pdfcraft",
+      "repository": "https://github.com/storytold/pdfcraft.git",
+      "commit": "1955e5635f37405e001a086eb00f06762d3296a7",
+      "patch": "patches/pdfcraft-wasi.patch",
+      "document_format": "file",
+      "cli_package": "pdfcraft-cli",
+      "web_package": "pdfcraft-web",
+      "license": {"name": "PdfCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
+      "patch_sha256": "71f748cfba7ae921a6968c47efb7e4b5ed97a35a661d4184c0d9d6c7b2e3c5e9"
     }
   ]
 }
