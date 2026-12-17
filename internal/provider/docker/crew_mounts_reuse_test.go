@@ -82,7 +82,7 @@ func TestEnsureCrewRuntime_TmpTargetRefused(t *testing.T) {
 	f := &covRT{}
 	p := f.provider(t, covRTConfig(t))
 	team := covTeam()
-	team.ExtraMounts = []provider.CrewMount{{Source: ownVolume("t"), Target: "/tmp", Type: "volume"}}
+	team.ExtraMounts = []provider.CrewMount{{Source: ownVolume("t"), Target: "/tmp", Type: "volume", Configured: true}}
 	if _, err := p.EnsureCrewRuntime(context.Background(), team); !errors.Is(err, devcontainer.ErrMountTargetNotAllowed) {
 		t.Fatalf("err = %v, want ErrMountTargetNotAllowed", err)
 	}
