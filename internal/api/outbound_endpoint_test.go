@@ -35,9 +35,9 @@ func outboundGuardTransports(t *testing.T) map[string]*http.Transport {
 	return out
 }
 
-// dialErr dials with an already-cancelled context: IP literals skip DNS, so
+// guardDialErr dials with an already-cancelled context: IP literals skip DNS, so
 // the guard decides before any packet could be sent.
-func dialErr(tr *http.Transport, lit string) error {
+func guardDialErr(tr *http.Transport, lit string) error {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
 	_, err := tr.DialContext(ctx, "tcp", net.JoinHostPort(lit, "80"))
@@ -51,7 +51,7 @@ func TestOutboundEndpointGuard_RefusesEveryHttpsafeRange(t *testing.T) {
 			t.Errorf("%s honours an ambient proxy; the dial guard would check the proxy, not the target", name)
 		}
 		for _, lit := range append([]string{"127.0.0.1", "10.0.0.1", "169.254.169.254", "::1"}, strictOnlyLiterals...) {
-			if err := dialErr(tr, lit); !errors.Is(err, httpsafe.ErrBlocked) {
+			if err := guardDialErr(tr, lit); !errors.Is(err, httpsafe.ErrBlocked) {
 				t.Errorf("%s: dial %s: err = %v, want httpsafe.ErrBlocked", name, lit, err)
 			}
 		}
@@ -62,12 +62,12 @@ func TestOutboundEndpointGuard_PrivateEndpointsCapOpensOnlyTheSoftTier(t *testin
 	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1")
 	for name, tr := range outboundGuardTransports(t) {
 		for _, lit := range []string{"10.0.0.1", "100.64.0.1", "fc00::1"} {
-			if err := dialErr(tr, lit); errors.Is(err, httpsafe.ErrBlocked) {
+			if err := guardDialErr(tr, lit); errors.Is(err, httpsafe.ErrBlocked) {
 				t.Errorf("%s: dial %s refused with the private-endpoint cap on: %v", name, lit, err)
 			}
 		}
 		for _, lit := range []string{"169.254.169.254", "fd00:ec2::254", "64:ff9b::a9fe:a9fe"} {
-			if err := dialErr(tr, lit); !errors.Is(err, httpsafe.ErrBlocked) {
+			if err := guardDialErr(tr, lit); !errors.Is(err, httpsafe.ErrBlocked) {
 				t.Errorf("%s: dial %s: err = %v, want httpsafe.ErrBlocked even with the cap on", name, lit, err)
 			}
 		}
