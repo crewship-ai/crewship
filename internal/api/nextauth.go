@@ -263,7 +263,7 @@ func (h *NextAuthHandler) Session(w http.ResponseWriter, r *http.Request) {
 	// Whether the Admin console is theirs: instance administration, not any
 	// workspace role (instance_admin.go). A lookup failure answers false —
 	// the console hides, the API still decides every call on its own.
-	instanceAdmin, _, _ := instanceAdminStatus(r.Context(), h.db, claims.ID, email)
+	instanceAdmin, _, _ := instanceAdminStatus(r.Context(), h.db, claims.ID)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"user": map[string]interface{}{

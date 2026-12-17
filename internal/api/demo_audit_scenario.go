@@ -75,12 +75,16 @@ func demoInstanceRecipient(ctx context.Context, tx *sql.Tx, workspace, owner str
 	if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE workspace_id=? AND user_id=? AND role='OWNER')`, workspace, owner).Scan(&callerOwns); err != nil || !callerOwns {
 		return "", err
 	}
-	var id, email, instanceRole string
-	err := tx.QueryRowContext(ctx, `SELECT u.id,u.email,COALESCE(u.instance_role,'') FROM users u JOIN workspace_members m ON m.user_id=u.id AND m.workspace_id=? AND m.role='OWNER' WHERE u.suspended_at IS NULL AND lower(u.email)='demo@crewship.ai'`, workspace).Scan(&id, &email, &instanceRole)
+	var id, instanceRole string
+	err := tx.QueryRowContext(ctx, `SELECT u.id,COALESCE(u.instance_role,'') FROM users u JOIN workspace_members m ON m.user_id=u.id AND m.workspace_id=? AND m.role='OWNER' WHERE u.suspended_at IS NULL AND lower(u.email)='demo@crewship.ai'`, workspace).Scan(&id, &instanceRole)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}
-	if err != nil || instanceAdminSourceFor(email, instanceRole, false) == "" {
+	if err != nil {
+		return "", err
+	}
+	ownerID, err := instanceOwnerID(ctx, tx)
+	if err != nil || instanceAdminSourceFor(ownerID, id, instanceRole, false) == "" {
 		return "", err
 	}
 	return id, nil

@@ -89,7 +89,7 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email := canonicalEmail(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		replyError(w, http.StatusBadRequest, "a valid email is required")
 		return
@@ -157,7 +157,7 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 	var userID string
 	createdUser := false
 	err = tx.QueryRowContext(r.Context(),
-		`SELECT id FROM users WHERE email = ?`, email).Scan(&userID)
+		`SELECT id FROM users WHERE lower(email) = ?`, email).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		userID = uuid.NewString()

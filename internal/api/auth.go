@@ -353,6 +353,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	req.Email = canonicalEmail(req.Email)
 
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
@@ -368,7 +369,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var existingID string
-	err := h.db.QueryRowContext(r.Context(), "SELECT id FROM users WHERE email = ?", req.Email).Scan(&existingID)
+	err := h.db.QueryRowContext(r.Context(), "SELECT id FROM users WHERE lower(email) = ?", req.Email).Scan(&existingID)
 	if err == nil {
 		// Address is taken. Spend one bcrypt so this path costs what
 		// the create path costs (GenerateFromPassword at the same
@@ -629,7 +630,8 @@ func isDuplicateEmailErr(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique") && strings.Contains(msg, "users.email")
+	return strings.Contains(msg, "unique") &&
+		(strings.Contains(msg, "users.email") || strings.Contains(msg, "idx_users_email_nocase"))
 }
 
 // notifyExistingAccount is the out-of-band half of the de-enumerated
@@ -776,6 +778,7 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	req.Email = canonicalEmail(req.Email)
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
 		return

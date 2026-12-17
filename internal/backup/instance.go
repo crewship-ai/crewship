@@ -14,24 +14,22 @@ import (
 // workspace, so the gate is separate and deliberately simple.
 const InstanceOwnerEmailEnv = "CREWSHIP_OWNER_EMAIL"
 
-// IsInstanceOwner returns true when userEmail matches the env value
-// (case-insensitive, trimmed) AND the env var is non-empty. An
-// unconfigured env blocks every caller — the feature is locked until
-// the operator opts in. Returns false silently on any ambiguity so
-// handlers can map to 403 without leaking the env's presence.
-func IsInstanceOwner(userEmail string) bool {
-	target := strings.TrimSpace(os.Getenv(InstanceOwnerEmailEnv))
-	if target == "" {
-		return false
-	}
-	return strings.EqualFold(strings.TrimSpace(userEmail), target)
+// InstanceOwnerEmail is the trimmed CREWSHIP_OWNER_EMAIL, "" when unset.
+//
+// It names the owner's account; it is not a test to run against an email
+// address. Who the owner is gets decided by account id: internal/api
+// resolves this address to the single account that holds it
+// (instanceOwnerID) and compares ids, so an address that merely resembles
+// this one — another letter case, a session's stale claim — never counts.
+func InstanceOwnerEmail() string {
+	return strings.TrimSpace(os.Getenv(InstanceOwnerEmailEnv))
 }
 
 // InstanceOwnerConfigured reports whether CREWSHIP_OWNER_EMAIL is set. While
 // it is, the env owner is the instance's break-glass administrator and the
 // "oldest workspace owner" fallback (internal/api/instance_admin.go) is off.
 func InstanceOwnerConfigured() bool {
-	return strings.TrimSpace(os.Getenv(InstanceOwnerEmailEnv)) != ""
+	return InstanceOwnerEmail() != ""
 }
 
 // EnsureInstanceHostname populates instance_config.hostname on first

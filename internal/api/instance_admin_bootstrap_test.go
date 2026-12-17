@@ -41,7 +41,7 @@ func TestBootstrapNamesTheOldestWorkspacesOwnersOnce(t *testing.T) {
 	seedInstanceUser(t, db, "first", "first@ex.com", "old", "OWNER")
 	seedInstanceUser(t, db, "later", "later@ex.com", "new", "OWNER")
 
-	ok, source, err := instanceAdminStatus(context.Background(), db, "first", "first@ex.com")
+	ok, source, err := instanceAdminStatus(context.Background(), db, "first")
 	if err != nil || !ok || source != instanceAdminSourceRole {
 		t.Fatalf("first = %v %q %v, want named by the bootstrap", ok, source, err)
 	}
@@ -60,7 +60,7 @@ func TestBootstrapNamesTheOldestWorkspacesOwnersOnce(t *testing.T) {
 	// With every admin gone the old rule would hand the instance back to the
 	// oldest workspace's owners. The bootstrap does not run twice.
 	mustExec(t, db, `UPDATE users SET instance_role = NULL`)
-	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); ok {
+	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); ok {
 		t.Fatal("owning the oldest workspace made someone an instance admin again after the bootstrap")
 	}
 }
@@ -81,7 +81,7 @@ func TestBootstrapKeepsAnInstanceThatAlreadyNamesSomeone(t *testing.T) {
 			seedInstanceUser(t, db, "first", "first@ex.com", "old", "OWNER")
 			seedInstanceUser(t, db, "ann", "ann@ex.com", "", "")
 			tc.setup(db)
-			if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); ok {
+			if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); ok {
 				t.Fatal("the oldest workspace's owner became an admin on an instance that already names one")
 			}
 			if role(t, db, "first") != "" || !bootstrapped(t, db) {
@@ -96,12 +96,12 @@ func TestBootstrapWaitsForTheFirstWorkspace(t *testing.T) {
 	db := setupTestDB(t)
 	mustExec(t, db, `DELETE FROM workspaces`)
 	seedInstanceUser(t, db, "first", "first@ex.com", "", "")
-	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); ok || bootstrapped(t, db) {
+	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); ok || bootstrapped(t, db) {
 		t.Fatal("an install with no workspace named someone, or marked the bootstrap done")
 	}
 	seedInstanceWorkspace(t, db, "old", "2026-01-01 00:00:00")
 	mustExec(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m-first', 'old', 'first', 'OWNER')`)
-	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); !ok {
+	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); !ok {
 		t.Fatal("the first workspace's owner was not named once there was one")
 	}
 }

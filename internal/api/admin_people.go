@@ -278,6 +278,11 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	}
 	q += ` ORDER BY u.created_at DESC`
 
+	ownerID, err := instanceOwnerID(ctx, h.db)
+	if err != nil {
+		replyInternalError(w, h.logger, "list users: instance owner", err)
+		return
+	}
 	rows, err := h.db.QueryContext(ctx, q, args...)
 	if err != nil {
 		replyInternalError(w, h.logger, "list users", err)
@@ -361,7 +366,7 @@ func (h *AdminHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 		if setupExp.Valid && setupExp.String != "" {
 			u.SetupLinkExpiresAt = &setupExp.String
 		}
-		if src := instanceAdminSourceFor(u.Email, instRole.String, u.SuspendedAt != nil); src != "" {
+		if src := instanceAdminSourceFor(ownerID, u.ID, instRole.String, u.SuspendedAt != nil); src != "" {
 			u.InstanceAdmin = true
 			u.InstanceAdminSource = &src
 		}
@@ -465,6 +470,9 @@ func NewAdminUsersHandler(db *sql.DB, logger *slog.Logger, store sessions.Store)
 // the route cannot be used to probe which accounts exist. An ADMIN may not
 // act on an OWNER of the workspace (403): signing the owner out, or lifting
 // a lock someone put on the owner's account by guessing, is the owner's call.
+// Nor may anyone but an instance admin act on an instance administrator who
+// happens to be a member here (403): their sessions, devices and lockout are
+// the instance's business, not one workspace's.
 func (h *AdminUsersHandler) target(w http.ResponseWriter, r *http.Request) (actor *AuthUser, wsID, targetID string, ok bool) {
 	actor = UserFromContext(r.Context())
 	if actor == nil || actor.ID == "" {
@@ -510,6 +518,15 @@ func (h *AdminUsersHandler) target(w http.ResponseWriter, r *http.Request) (acto
 	}
 	if strings.EqualFold(targetRole, "OWNER") && !strings.EqualFold(callerRole, "OWNER") {
 		replyError(w, http.StatusForbidden, "Forbidden: only an OWNER can act on an OWNER")
+		return nil, "", "", false
+	}
+	targetAdmin, err := administersInstance(r.Context(), h.db, targetID)
+	if err != nil {
+		replyInternalError(w, h.logger, "admin user instance role lookup", err)
+		return nil, "", "", false
+	}
+	if targetAdmin {
+		replyError(w, http.StatusForbidden, "Forbidden: only an instance administrator can act on an instance administrator")
 		return nil, "", "", false
 	}
 	return actor, wsID, targetID, true

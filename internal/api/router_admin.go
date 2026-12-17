@@ -253,7 +253,10 @@ func (r *Router) registerAdminRoutes() {
 	// openapi: responses 200,400,401,403,404,500
 	r.authedInstance("POST", "/api/v1/admin/instance/holds/resume", ib.ResumeHold)
 
-	// Admin observability: runtime log-level toggle + disk/health read.
+	// Admin observability: runtime log-level toggle + disk/health read. Both
+	// describe the server itself (data directory, key source, DB state), so
+	// reads and writes sit behind the instance gate: a workspace role, OWNER
+	// included, does not open them.
 	var obs *AdminObservabilityHandler
 	if provider, ok := r.journal.(interface {
 		SigningKeySnapshot() (*journal.SigningKeys, error)
@@ -266,9 +269,9 @@ func (r *Router) registerAdminRoutes() {
 	} else {
 		obs = NewAdminObservabilityHandler(r.db, r.logger)
 	}
-	r.authedAdminAny("GET", "/api/v1/admin/log-level", obs.GetLogLevel)
+	r.authedInstanceMut("GET", "/api/v1/admin/log-level", obs.GetLogLevel)
 	r.authedInstanceMut("PUT", "/api/v1/admin/log-level", obs.SetLogLevel)
-	r.authedAdminAny("GET", "/api/v1/admin/health", obs.Health)
+	r.authedInstanceMut("GET", "/api/v1/admin/health", obs.Health)
 
 	// Master-key re-encryption (E1). Instance-wide walk of every stored
 	// AES-256-GCM envelope, re-encrypted to the current key version — the
@@ -295,25 +298,27 @@ func (r *Router) registerAdminRoutes() {
 	journalIntegrity := NewJournalIntegrityHandler(r.db, r.logger)
 	r.authedAdmin("GET", "/api/v1/admin/journal/verify", journalIntegrity.Verify)
 
-	// Instance security posture (issue #1379). Read-only, ADMIN+. The
+	// Instance security posture (issue #1379). Read-only, instance admins
+	// only — it maps the instance's weak spots for whoever reads it. The
 	// env-driven instance flags stay env-driven — this only makes their STATE
 	// visible, so an admin can answer "are we storing secrets in plaintext? is
 	// signup open? is the limiter off?" without shell access to the box.
 	// Booleans only; no secret value is ever serialized.
 	posture := NewSecurityPostureHandler(r.allowSignup, r.googleClientID != "" && r.googleSecret != "", r.db, r.logger)
-	r.authedAdminAny("GET", "/api/v1/admin/security-posture", posture.Get)
+	r.authedInstanceMut("GET", "/api/v1/admin/security-posture", posture.Get)
 
-	// Runtime rate-limiter tuning (#1505 follow-up). Read ADMIN+, write
-	// OWNER/ADMIN. Lists every tunable limiter with its current value; an
+	// Runtime rate-limiter tuning (#1505 follow-up). Read and write: instance
+	// admins only. Lists every tunable limiter with its current value; an
 	// override applies instance-wide and takes effect immediately (per-IP HTTP
 	// buckets retune live, the rest read their value on next use). Replaces
 	// the removed "Rate Limits" placeholder tab with a real backend.
 	rateLimits := NewAdminRateLimitsHandler(r.ratelimitStore, r.logger)
-	r.authedAdminAny("GET", "/api/v1/admin/rate-limits", rateLimits.List)
+	r.authedInstanceMut("GET", "/api/v1/admin/rate-limits", rateLimits.List)
 	r.authedInstanceMut("PUT", "/api/v1/admin/rate-limits/{key}", rateLimits.Set)
 	r.authedInstanceMut("DELETE", "/api/v1/admin/rate-limits/{key}", rateLimits.Reset)
 
-	// Keeper instance judge configuration. Read ADMIN+, write OWNER/ADMIN. This
+	// Keeper instance judge configuration. Read and write: instance admins
+	// only. This
 	// is the INSTANCE layer (keeper_runtime_settings) that the per-workspace
 	// governance model below overrides: whether Keeper runs, and what the
 	// credential-access judge is wired to. Before it, all three values were
@@ -322,18 +327,18 @@ func (r *Router) registerAdminRoutes() {
 	// A change takes effect on the next credential request; no restart.
 	keeperCfg := NewAdminKeeperConfigHandler(r.keeperSettings, r.Journal(), r.logger)
 	r.authedAdmin("GET", "/api/v1/admin/keeper/health", NewAdminKeeperHealthHandler(r.logger).Get)
-	r.authedAdminAny("GET", "/api/v1/admin/keeper/config", keeperCfg.Get)
+	r.authedInstanceMut("GET", "/api/v1/admin/keeper/config", keeperCfg.Get)
 	r.authedInstanceMut("PUT", "/api/v1/admin/keeper/config", keeperCfg.Put)
 	r.authedInstanceMut("DELETE", "/api/v1/admin/keeper/config", keeperCfg.Reset)
 
 	// Judge verification + model discovery. The pair that makes configuring a
 	// local judge a one-minute job: paste an address, see what it serves, prove
-	// it can actually return a verdict. OWNER/ADMIN on both — they dial an
-	// address the caller can supply, which is a write-class capability even
-	// though one of them only returns a model list.
+	// it can actually return a verdict. Instance admins only on both — they
+	// dial an address the caller can supply, which is a write-class capability
+	// even though one of them only returns a model list.
 	keeperJudge := NewAdminKeeperJudgeHandler(r.keeperSettings, r.logger).WithGovJudge(r.govModelJudge)
 	r.authedInstanceMut("POST", "/api/v1/admin/keeper/judge/test", keeperJudge.Test)
-	r.authedAdminAny("GET", "/api/v1/admin/keeper/judge/models", keeperJudge.Models)
+	r.authedInstanceMut("GET", "/api/v1/admin/keeper/judge/models", keeperJudge.Models)
 	// The same check for a HOSTED judge (Anthropic / OpenAI-compatible built from
 	// a vault key). Separate route rather than a mode flag on /test: the stages
 	// differ because the failure modes do — there is no endpoint to reach and no
@@ -350,7 +355,7 @@ func (r *Router) registerAdminRoutes() {
 		// Which vault key each evaluator spends (#1554), validated against the
 		// caller's own workspace before it is stored.
 		WithCredentials(newAuxCredentialCheck(r.db))
-	r.authedAdminAny("GET", "/api/v1/admin/keeper/aux", keeperAux.Get)
+	r.authedInstanceMut("GET", "/api/v1/admin/keeper/aux", keeperAux.Get)
 	r.authedInstanceMut("PUT", "/api/v1/admin/keeper/aux/{slot}", keeperAux.Put)
 	r.authedInstanceMut("DELETE", "/api/v1/admin/keeper/aux/{slot}", keeperAux.Reset)
 	// The collection-scoped DELETE is "reset every slot"; {slot} is empty there,
@@ -608,9 +613,8 @@ func (r *Router) registerAdminRoutes() {
 	r.authedAdminWrite("POST", "/api/v1/admin/backups", backupH.Create)
 	r.authedAdmin("GET", "/api/v1/admin/backups", backupH.List)
 	r.authedAdmin("GET", "/api/v1/admin/backups/status", backupH.Status)
-	// Instance-wide counters: no workspace needed; the handler admits only
-	// an instance admin.
-	r.authedAdminAny("GET", "/api/v1/admin/backups/metrics", backupH.Metrics)
+	// Instance-wide counters: no workspace needed; instance admins only.
+	r.authedInstanceMut("GET", "/api/v1/admin/backups/metrics", backupH.Metrics)
 	r.authedAdminWrite("DELETE", "/api/v1/admin/backups/status", backupH.Unlock)
 	r.authedAdmin("GET", "/api/v1/admin/backups/inspect", backupH.Inspect)
 	r.authedAdmin("GET", "/api/v1/admin/backups/verify", backupH.Verify)
@@ -634,7 +638,7 @@ func (r *Router) registerAdminRoutes() {
 		}
 	}
 	legacyH := NewLegacyResourceHandler(r.db, r.logger, legacyPruner, legacyDetector)
-	r.authedAdminAny("GET", "/api/v1/admin/legacy-resources", legacyH.Detect)
+	r.authedInstanceMut("GET", "/api/v1/admin/legacy-resources", legacyH.Detect)
 	r.authedInstanceMut("POST", "/api/v1/admin/prune-legacy-resources", legacyH.Prune)
 
 	// Crew runtime teardown (admin-only). Removes the LIVE id-scoped docker

@@ -1188,7 +1188,7 @@ func (h *BackupHandler) restoreCallerIsInstanceAdmin(ctx context.Context, user *
 	if user == nil || h.db == nil || !canScope(ctx, scopeInstanceAdmin) {
 		return false, nil
 	}
-	ok, _, err := instanceAdminStatus(ctx, h.db, user.ID, user.Email)
+	ok, _, err := instanceAdminStatus(ctx, h.db, user.ID)
 	if err != nil {
 		return false, fmt.Errorf("look up instance administrator: %w", err)
 	}

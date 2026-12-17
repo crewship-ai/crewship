@@ -132,7 +132,7 @@ func TestInstanceAdminStatus(t *testing.T) {
 			if err := db.QueryRow(`SELECT email FROM users WHERE id = ?`, tc.user).Scan(&email); err != nil {
 				t.Fatalf("user: %v", err)
 			}
-			got, source, err := instanceAdminStatus(t.Context(), db, tc.user, email)
+			got, source, err := instanceAdminStatus(t.Context(), db, tc.user)
 			if err != nil {
 				t.Fatalf("instanceAdminStatus: %v", err)
 			}

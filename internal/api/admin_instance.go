@@ -17,7 +17,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
-	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/retention"
 	wshub "github.com/crewship-ai/crewship/internal/ws"
@@ -141,7 +140,7 @@ func (h *InstanceAdminHandler) CreatePerson(w http.ResponseWriter, r *http.Reque
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email := canonicalEmail(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		replyError(w, http.StatusBadRequest, "a valid email is required")
 		return
@@ -174,7 +173,7 @@ func (h *InstanceAdminHandler) CreatePerson(w http.ResponseWriter, r *http.Reque
 	defer tx.Rollback() //nolint:errcheck
 
 	var existing string
-	switch err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, email).Scan(&existing); {
+	switch err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE lower(email) = ?`, email).Scan(&existing); {
 	case err == nil:
 		// Adding someone who already has an account is a membership change,
 		// made from their profile — never a second account or a setup link
@@ -276,7 +275,7 @@ func (h *InstanceAdminHandler) Suspend(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	id, email, ok := h.person(w, r)
+	id, _, ok := h.person(w, r)
 	if !ok {
 		return
 	}
@@ -291,7 +290,10 @@ func (h *InstanceAdminHandler) Suspend(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusConflict, "you cannot suspend your own account")
 		return
 	}
-	if backup.IsInstanceOwner(email) {
+	if owner, err := isInstanceOwner(r.Context(), h.db, id); err != nil {
+		replyInternalError(w, h.logger, "instance admin: owner lookup", err)
+		return
+	} else if owner {
 		replyError(w, http.StatusConflict, "this account is the instance owner (CREWSHIP_OWNER_EMAIL) and cannot be suspended")
 		return
 	}
@@ -512,7 +514,7 @@ func (h *InstanceAdminHandler) GrantAdmin(w http.ResponseWriter, r *http.Request
 // the env owner is not in this list to remove.
 // DELETE /api/v1/admin/instance/admins/{userId}
 func (h *InstanceAdminHandler) RevokeAdmin(w http.ResponseWriter, r *http.Request) {
-	id, email, ok := h.person(w, r)
+	id, _, ok := h.person(w, r)
 	if !ok {
 		return
 	}
@@ -520,7 +522,10 @@ func (h *InstanceAdminHandler) RevokeAdmin(w http.ResponseWriter, r *http.Reques
 		replyError(w, http.StatusConflict, "another instance admin has to remove you")
 		return
 	}
-	if backup.IsInstanceOwner(email) {
+	if owner, err := isInstanceOwner(r.Context(), h.db, id); err != nil {
+		replyInternalError(w, h.logger, "instance admin: owner lookup", err)
+		return
+	} else if owner {
 		replyError(w, http.StatusConflict, "this account is the instance owner (CREWSHIP_OWNER_EMAIL); change the server's environment instead")
 		return
 	}
@@ -683,18 +688,21 @@ func (h *InstanceAdminHandler) RemoveMembership(w http.ResponseWriter, r *http.R
 		if actorID == "" || !canScope(ctx, scopeInstanceAdmin) {
 			return errDenied
 		}
-		var email string
 		var instanceRole sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT email, instance_role FROM users
+		err := tx.QueryRowContext(ctx, `SELECT instance_role FROM users
 			WHERE id=? AND suspended_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')`, actorID).Scan(&email, &instanceRole)
+			AND NOT EXISTS (SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')`, actorID).Scan(&instanceRole)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errDenied
 		}
 		if err != nil {
 			return err
 		}
-		if !backup.IsInstanceOwner(email) && instanceRole.String != "ADMIN" {
+		owner, err := isInstanceOwner(ctx, tx, actorID)
+		if err != nil {
+			return err
+		}
+		if !owner && instanceRole.String != "ADMIN" {
 			return errDenied
 		}
 		if err := tx.QueryRowContext(ctx,

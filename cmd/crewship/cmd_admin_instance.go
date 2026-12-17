@@ -484,13 +484,37 @@ func addInstanceAdminLocal(cmd *cobra.Command, email string) error {
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := db.ExecContext(ctx,
-		`UPDATE users SET instance_role = 'ADMIN' WHERE lower(email) = lower(?)`, strings.TrimSpace(email))
+	// The address must name exactly one account. Older installs can hold
+	// accounts whose addresses differ only in letter case; granting all of
+	// them would hand instance power to whichever one the operator did not
+	// mean, so the grant waits until the operator resolves them.
+	rows, err := db.QueryContext(ctx,
+		`SELECT id FROM users WHERE lower(email) = lower(?) LIMIT 3`, strings.TrimSpace(email))
 	if err != nil {
 		return fmt.Errorf("grant instance admin: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	var ids []string
+	for rows.Next() {
+		var id string
+		if err := rows.Scan(&id); err != nil {
+			_ = rows.Close()
+			return fmt.Errorf("grant instance admin: %w", err)
+		}
+		ids = append(ids, id)
+	}
+	_ = rows.Close()
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("grant instance admin: %w", err)
+	}
+	switch len(ids) {
+	case 0:
 		return cli.WithExitCode(fmt.Errorf("no user with email %q", email), cli.ExitNotFound)
+	case 1:
+	default:
+		return fmt.Errorf("more than one account has the address %q in different letter case (ids %s); merge or rename them first", email, strings.Join(ids, ", "))
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, ids[0]); err != nil {
+		return fmt.Errorf("grant instance admin: %w", err)
 	}
 	cli.PrintSuccess(fmt.Sprintf("%s is now an instance administrator (written to the local database).", email))
 	return nil

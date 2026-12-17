@@ -2225,6 +2225,9 @@ END;
 	{version: 20261205210000, name: "credential_value_shape_all_types", sql: migrationCredentialValueShapeAllTypes},
 	// The Craft document tables admit the file applications. See migrate_craft_file_apps.go.
 	{version: 20261208010000, name: "craft_file_apps", fn: migrationCraftFileApps},
+	// Account addresses unique without regard to letter case. See
+	// migrate_users_email_nocase.go.
+	{version: 20261217182900, name: "users_email_nocase", fn: migrationUsersEmailNocase},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

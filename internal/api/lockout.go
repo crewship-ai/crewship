@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"strings"
 	"sync"
 	"time"
 
@@ -120,10 +121,15 @@ func checkAndLockoutOnFail(ctx context.Context, db *sql.DB, email, password stri
 		// wrong password, on accounts that had only just been created.
 		fullNameNS sql.NullString
 	)
+	// Addresses compare without regard to case (canonicalEmail). On an
+	// install whose older accounts still collide by case (the
+	// users_email_nocase migration reports them), the exact spelling wins.
 	row := db.QueryRowContext(ctx,
 		`SELECT id, full_name, hashed_password, failed_login_count, locked_until
 		   FROM users
-		  WHERE email = ?`, email,
+		  WHERE lower(email) = lower(?)
+		  ORDER BY email = ? DESC
+		  LIMIT 1`, strings.TrimSpace(email), strings.TrimSpace(email),
 	)
 	if err := row.Scan(&userID, &fullNameNS, &hashedPwNS, &failedCount, &lockedUntilNS); err != nil {
 		if errors.Is(err, sql.ErrNoRows) {

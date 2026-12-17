@@ -133,7 +133,7 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	// here just skips the email send.
 	var userID, fullName string
 	err := h.db.QueryRowContext(r.Context(),
-		"SELECT id, COALESCE(full_name, '') FROM users WHERE email = ?", email).Scan(&userID, &fullName)
+		"SELECT id, COALESCE(full_name, '') FROM users WHERE lower(email) = ?", email).Scan(&userID, &fullName)
 	if errors.Is(err, sql.ErrNoRows) {
 		h.logger.Info("forgot password: no user for email", "email_hash", emailHashShort(email))
 		h.writeForgotResponse(w)
@@ -292,7 +292,7 @@ func resetTokenUser(ctx context.Context, q interface {
 		return "", errResetTokenExpired
 	}
 	var userID string
-	if err := q.QueryRowContext(ctx, "SELECT id FROM users WHERE email = ?", email).Scan(&userID); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT id FROM users WHERE lower(email) = lower(?)", email).Scan(&userID); err != nil {
 		return "", errResetTokenInvalid
 	}
 	return userID, nil

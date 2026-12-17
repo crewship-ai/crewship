@@ -105,8 +105,9 @@ func (r *Router) registerSystemRoutes() {
 			return r.keeperSettings.Effective().EndpointURL.Value
 		})
 	}
-	// ADMIN+ floor (#868): aux-status enumerates provider + model id for every
-	// slot (incl. Keeper) — the same operational-metadata leak class #893
-	// closed for /system/keeper, so it sits behind the same admin floor.
-	r.authedAdminAny("GET", "/api/v1/system/aux-status", auxStatus.Status)
+	// aux-status enumerates provider + model id for every slot (incl. Keeper):
+	// the instance's model configuration, the same data as GET
+	// /admin/keeper/aux, so it sits behind the instance gate (#868 put it
+	// behind the workspace admin floor; a workspace role no longer opens it).
+	r.authedInstanceMut("GET", "/api/v1/system/aux-status", auxStatus.Status)
 }

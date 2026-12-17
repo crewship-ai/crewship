@@ -227,7 +227,8 @@ func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInf
 
 	// Check if user with same email exists
 	var userID string
-	err = h.db.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, info.Email).Scan(&userID)
+	email := canonicalEmail(info.Email)
+	err = h.db.QueryRowContext(ctx, `SELECT id FROM users WHERE lower(email) = ?`, email).Scan(&userID)
 	if err == sql.ErrNoRows {
 		// Create new user. rand.Read failure here would produce a
 		// zero-filled hex ID and collide with any prior user that
@@ -239,7 +240,7 @@ func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInf
 		userID = hex.EncodeToString(b)
 		_, err = h.db.ExecContext(ctx,
 			`INSERT INTO users (id, email, full_name, avatar_url, email_verified, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-			userID, info.Email, info.Name, info.Picture, now, now, now)
+			userID, email, info.Name, info.Picture, now, now, now)
 		if err != nil {
 			return "", fmt.Errorf("create user: %w", err)
 		}

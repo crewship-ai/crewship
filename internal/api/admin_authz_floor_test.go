@@ -75,12 +75,12 @@ func TestAdminFloor_MemberDeniedAdminSurface(t *testing.T) {
 		"/api/v1/admin/stats",
 		"/api/v1/admin/users",
 		"/api/v1/admin/workspaces",
-		"/api/v1/admin/health",
 		"/api/v1/admin/memory/stats",
 		"/api/v1/admin/backups",
 		"/api/v1/admin/keeper/requests",
 		"/api/v1/system/keeper",
-		"/api/v1/system/aux-status",
+		// /admin/health and /system/aux-status describe the instance and
+		// sit behind the instance gate instead (instance_routes_authz_test.go).
 	}
 	for _, p := range floored {
 		if code := adminFloorGet(r, memberTok, p).Code; code != http.StatusForbidden {

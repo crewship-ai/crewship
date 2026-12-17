@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -29,14 +28,14 @@ var errResealGuest = errors.New("audit reseal unavailable")
 
 func auditResealAuthority(r *http.Request, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
+	QueryContext(context.Context, string, ...any) (*sql.Rows, error)
 }, scope, workspace string) error {
 	actor := UserFromContext(r.Context())
 	if actor == nil {
 		return errResealDenied
 	}
-	var email string
 	var restricted bool
-	err := q.QueryRowContext(r.Context(), `SELECT email,EXISTS(SELECT 1 FROM workspace_members WHERE user_id=u.id AND access_mode='restricted') FROM users u WHERE id=? AND suspended_at IS NULL`, actor.ID).Scan(&email, &restricted)
+	err := q.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=u.id AND access_mode='restricted') FROM users u WHERE id=? AND suspended_at IS NULL`, actor.ID).Scan(&restricted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return errResealDenied
 	}
@@ -47,7 +46,11 @@ func auditResealAuthority(r *http.Request, q interface {
 		return errResealGuest
 	}
 	if scope == "instance" {
-		if !backup.IsInstanceOwner(email) || !canScope(r.Context(), scopeInstanceAdmin) {
+		owner, err := isInstanceOwner(r.Context(), q, actor.ID)
+		if err != nil {
+			return err
+		}
+		if !owner || !canScope(r.Context(), scopeInstanceAdmin) {
 			return errResealDenied
 		}
 		return nil
