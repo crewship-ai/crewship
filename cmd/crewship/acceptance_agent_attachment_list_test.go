@@ -59,9 +59,9 @@ func TestAcceptance_AgentAttachmentList(t *testing.T) {
 	if err != nil || !strings.Contains(out, "group chat") {
 		t.Fatalf("group: %v %s", err, out)
 	}
-	out, err = runChatListCLI(t, host.URL, "agent", "attachment", "list", "--json", "--search", "empty", "--sidecar", host.URL)
-	if err != nil || !strings.Contains(out, `"scope": "chat"`) {
-		t.Fatalf("json: %v %s", err, out)
+	out, err = runChatListCLI(t, host.URL, "agent", "attachment", "list", "-f", "json", "--search", "apartment", "--limit", "2", "--sidecar", host.URL)
+	if err != nil || !strings.Contains(out, `"attachment_id": "att-2"`) || strings.Contains(out, "ATTACHMENT ID") {
+		t.Fatalf("-f json: %v %s", err, out)
 	}
 	for _, bad := range [][]string{{"--limit", "0"}, {"--limit", "201"}, {"--offset", "-1"}} {
 		args := append([]string{"agent", "attachment", "list", "--sidecar", host.URL}, bad...)

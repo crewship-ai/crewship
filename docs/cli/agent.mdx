@@ -869,7 +869,7 @@ instructions: a name with control characters is printed quoted.
 crewship agent attachment list
 crewship agent attachment list --search apartment
 crewship agent attachment list --limit 20 --offset 20
-crewship agent attachment list --json
+crewship agent attachment list -f json
 ```
 
 | Flag | Type | Default | Description |
@@ -878,7 +878,12 @@ crewship agent attachment list --json
 | `--search` | string | | Only files whose name contains this text, case-insensitive. |
 | `--limit` | int | `50` | Files per page, 1–200. |
 | `--offset` | int | `0` | Skip this many files. The output ends with the next page's offset when there is one. |
-| `--json` | bool | `false` | Print the server's response unchanged as JSON: `scope` (`chat`, `message` or `none`), `total`, `next_offset` and `attachments` with `attachment_id`, `name`, `application`, `version`, `size`, `created_at`, `modified_at`, `can_read`, `can_edit` (always `false`) and `open` (always `false`). |
+
+With `-f json` (or `yaml`) the whole answer is printed: `scope` (`chat`,
+`message` or `none`), `total`, `next_offset` and `attachments` with
+`attachment_id`, `name`, `application`, `version`, `size`, `created_at`,
+`modified_at`, `can_read`, `can_edit` (always `false`) and `open` (always
+`false`).
 
 Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachments`.
 
