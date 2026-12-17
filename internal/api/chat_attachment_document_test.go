@@ -156,19 +156,21 @@ func TestChatAttachmentDocumentStaysWithTheChatsAudience(t *testing.T) {
 }
 
 // Files no Craft application opens and an application that isn't running
-// (Word, CAD) say why, and nothing is made.
+// (Word, PDF, CAD) say why, and nothing is made.
 func TestChatAttachmentDocumentRefusesWhatCannotOpen(t *testing.T) {
 	g := newCrewDocRig(t)
 	g.chatAttachment(t, "att-docx", "Notes.docx", []byte("PK\x03\x04docx"))
 	g.chatAttachment(t, "att-dxf", "Plan.dxf", []byte("0\nSECTION\n"))
 	g.chatAttachment(t, "att-pdf", "Report.pdf", []byte("%PDF-1.7"))
+	g.chatAttachment(t, "att-txt", "Notes.txt", []byte("plain notes"))
 	for _, c := range []struct {
 		id, code string
 		status   int
 		says     string
 	}{
 		{"att-docx", "app_off", http.StatusConflict, "Word isn't turned on."},
-		{"att-pdf", "unsupported", http.StatusUnprocessableEntity, "No Craft application"},
+		{"att-txt", "unsupported", http.StatusUnprocessableEntity, "No Craft application"},
+		{"att-pdf", "app_off", http.StatusConflict, "PDF isn't turned on."},
 		{"att-dxf", "app_off", http.StatusConflict, "CAD isn't turned on."},
 	} {
 		w := g.openInChat(g.upload, c.id)

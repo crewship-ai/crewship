@@ -2,7 +2,7 @@ import { apiFetch } from "@/lib/api-fetch"
 import { releaseInitializedLease } from "@/lib/mooring/native-document-client"
 
 /** The Craft application a chat file opens in, and whether the server can open that kind of file in it yet. */
-export type ChatCraftApp = { id: "gridcraft" | "wordcraft" | "cadcraft" | "figcraft"; label: string; opens: boolean }
+export type ChatCraftApp = { id: "gridcraft" | "wordcraft" | "pdfcraft" | "cadcraft" | "figcraft"; label: string; opens: boolean }
 
 export function chatCraftApp(name: string): ChatCraftApp | null {
   const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : ""
@@ -11,6 +11,7 @@ export function chatCraftApp(name: string): ChatCraftApp | null {
   if (ext === "csv") return { id: "gridcraft", label: "Sheet", opens: false }
   // Word's own engine converts a .docx or .doc into the Word document on the server.
   if (ext === "docx" || ext === "doc") return { id: "wordcraft", label: "Word", opens: true }
+  if (ext === "pdf") return { id: "pdfcraft", label: "PDF", opens: true }
   if (ext === "dxf") return { id: "cadcraft", label: "CAD", opens: true }
   if (ext === "figcraft") return { id: "figcraft", label: "FigCraft", opens: true }
   return null

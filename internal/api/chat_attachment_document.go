@@ -23,7 +23,7 @@ import (
 // A chat's file opened in its Craft application
 // (POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document).
 //
-// Clicking a file attached in a chat opens it in Sheet, Word, CAD or FigCraft as a
+// Clicking a file attached in a chat opens it in Sheet, Word, PDF, CAD or FigCraft as a
 // document that belongs to the chat (owner decision 2026-12-16). The server
 // makes one Page per attachment, owned by the person who started the chat,
 // records it in chat_attachment_documents ("preparing"), reads the stored file
@@ -48,6 +48,8 @@ func chatAttachmentApplication(filename string) string {
 		return craftapps.Sheet
 	case ".docx", ".doc":
 		return craftapps.Word
+	case ".pdf":
+		return craftapps.PDF
 	case ".dxf":
 		return craftapps.CAD
 	case ".figcraft":

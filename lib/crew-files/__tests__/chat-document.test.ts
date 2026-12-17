@@ -18,7 +18,8 @@ describe("a chat file's own document", () => {
     expect(chatCraftApp("a.DOC")).toMatchObject({ id: "wordcraft", opens: true })
     expect(chatCraftApp("a.dxf")).toMatchObject({ id: "cadcraft", opens: true })
     expect(chatCraftApp("a.figcraft")).toMatchObject({ id: "figcraft", opens: true })
-    expect(chatCraftApp("a.pdf")).toBeNull()
+    expect(chatCraftApp("a.PDF")).toEqual({ id: "pdfcraft", label: "PDF", opens: true })
+    expect(chatCraftApp("a.png")).toBeNull()
   })
 
   it("asks the chat's route, waits while it is being made, and answers the same document after", async () => {

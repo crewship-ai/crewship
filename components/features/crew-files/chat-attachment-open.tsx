@@ -39,11 +39,12 @@ function appReady(app: ChatCraftApp, availability: ReturnType<typeof useDocument
 /**
  * A chat file clicked in the chat's Files (owner decision 2026-12-16): it opens
  * in its Craft application, as the chat's own document — Sheet for a workbook,
- * CAD for a drawing, FigCraft for a design. The document belongs to the chat,
+ * Word for a .docx, PDF for a PDF, CAD for a drawing, FigCraft for a design. The document belongs to the chat,
  * is seen by the chat's audience only and is not in Artifacts until "Share as
  * artifact". When the application is off, can't open that kind of file yet or
  * refuses, the read-only preview shows instead and one quiet line says why.
- * PDF and the rest have no Craft application and keep the file viewer.
+ * A PDF keeps the file viewer without that line while PdfCraft isn't turned
+ * on: the viewer shows it fully. The rest have no Craft application.
  */
 export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expanded = false, onExpandedChange, navigate = href => window.location.assign(href) }: Props) {
   const app = chatCraftApp(att.filename)
@@ -64,6 +65,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
   if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
   const fallback = (reason: string) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} />
   if (!app.opens) return fallback(chatCraftFallbackReason(app, att.filename))
+  if (ready === false && app.id === "pdfcraft") return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
   if (ready === false) return fallback(availability.isError ? `${app.label} couldn’t be confirmed — showing a preview` : `${app.label} isn’t turned on — showing a preview`)
   if (current?.reason) return fallback(current.reason)
   return <ChatCraftDocument att={att} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}

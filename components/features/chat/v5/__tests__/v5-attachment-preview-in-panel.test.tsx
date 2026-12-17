@@ -141,7 +141,7 @@ describe("a chat attachment clicked in Files", () => {
     expect(await within(preview).findByTestId("chat-attachment-fallback")).toHaveTextContent("Only the person who started this chat can open its files in Sheet — showing a preview")
   })
 
-  it("keeps the file viewer for a PDF, which has no Craft application", async () => {
+  it("keeps the file viewer for a PDF, without a reason line, while PdfCraft isn't turned on", async () => {
     attachments = [{ id: "at3", filename: "Report.pdf" }]
     renderPanel()
     fireEvent.click(await screen.findByRole("treeitem", { name: /Report\.pdf/ }))
@@ -149,5 +149,20 @@ describe("a chat attachment clicked in Files", () => {
     expect(preview).toHaveAttribute("data-kind", "binary")
     expect(within(preview).queryByTestId("chat-attachment-fallback")).toBeNull()
     expect(documentPosts()).toEqual([])
+  })
+
+  it("opens a PDF in PdfCraft as the chat's own document once PdfCraft is turned on", async () => {
+    attachments = [{ id: "at3", filename: "Report.pdf" }]
+    status = { ...status, craft_files: { cadcraft: true, pdfcraft: true } }
+    application = "pdfcraft"
+    renderPanel()
+    fireEvent.click(await screen.findByRole("treeitem", { name: /Report\.pdf/ }))
+    const craft = await screen.findByTestId("chat-attachment-craft")
+    expect(craft).toHaveAttribute("data-app", "pdfcraft")
+    expect(within(craft).getByTestId("chat-attachment-app")).toHaveTextContent("PDF")
+    expect(await within(craft).findByTestId("craft-editor")).toHaveAttribute("data-page", "page-at3")
+    expect(screen.queryByTestId("chat-attachment-preview")).toBeNull()
+    expect(documentPosts()).toHaveLength(1)
+    expect(artifactWrites()).toEqual([])
   })
 })
