@@ -154,6 +154,12 @@ func parseBoolEnv(name string) bool {
 	return b
 }
 
+// isHTTPS decides which cookie names and flags this request uses: the
+// __Secure- names and Secure over HTTPS. It is a naming choice, not a trust
+// decision. X-Forwarded-Proto is honoured from any peer here, because a
+// wrong answer only selects the other cookie name, never grants access.
+// Security decisions that depend on the scheme use RequestScheme, which
+// trusts X-Forwarded-Proto only from a trusted proxy.
 func isHTTPS(r *http.Request) bool {
 	if forceSecureCookies {
 		return true
@@ -756,9 +762,15 @@ func (h *NextAuthHandler) findSessionID(r *http.Request) string {
 			return claims.Sid
 		}
 	}
-	// Try both the secure and non-secure name; we may get either at
-	// signout time (HTTPS upgrade, proxy quirks, downgrade attacks).
-	for _, name := range []string{refreshCookieName(r), "authjs.refresh-token", "__Secure-authjs.refresh-token"} {
+	// Over HTTPS read only the __Secure- refresh cookie, the one this
+	// server issues there; an unprefixed one was set by someone else and
+	// must not choose the session. Plain HTTP also accepts the __Secure-
+	// name, which a browser may still hold from an HTTPS visit.
+	names := []string{"__Secure-authjs.refresh-token"}
+	if !isHTTPS(r) {
+		names = []string{"authjs.refresh-token", "__Secure-authjs.refresh-token"}
+	}
+	for _, name := range names {
 		if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
 			if claims, err := h.validator.ValidateRefresh(cookie.Value); err == nil && claims.Sid != "" {
 				return claims.Sid

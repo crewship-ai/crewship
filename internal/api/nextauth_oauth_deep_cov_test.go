@@ -379,6 +379,37 @@ func TestCovNAO_SignOut_HTTPSClearsSecureCookies(t *testing.T) {
 	}
 }
 
+// covNAO: over HTTPS, sign-out finds the session only through the
+// __Secure- refresh cookie. An unprefixed refresh cookie there was not set
+// by this server, so sign-out must not revoke the session it names.
+func TestCovNAO_SignOut_HTTPSIgnoresUnprefixedRefreshCookie(t *testing.T) {
+	t.Parallel()
+	h, v, store, db := covNAONextAuth(t)
+	_, tossedSid, _, tossed := covNAOseedSession(t, v, store, db)
+	_, realSid, _, real := covNAOseedSession(t, v, store, db)
+
+	signOut := func(name, value string) {
+		t.Helper()
+		req := httptest.NewRequest("POST", "https://crewship.test/api/auth/signout", nil)
+		req.Header.Set("X-Forwarded-Proto", "https")
+		req.AddCookie(&http.Cookie{Name: name, Value: value})
+		rr := httptest.NewRecorder()
+		h.SignOut(rr, req)
+		if rr.Code != http.StatusOK {
+			t.Fatalf("%s: status = %d, want 200", name, rr.Code)
+		}
+	}
+
+	signOut("authjs.refresh-token", tossed)
+	if sess, err := store.Get(context.Background(), tossedSid); err != nil || sess.RevokedAt != nil {
+		t.Errorf("sign-out over HTTPS must ignore the unprefixed refresh cookie (err %v)", err)
+	}
+	signOut("__Secure-authjs.refresh-token", real)
+	if sess, err := store.Get(context.Background(), realSid); err != nil || sess.RevokedAt == nil {
+		t.Errorf("sign-out over HTTPS must revoke the __Secure- cookie's session (err %v)", err)
+	}
+}
+
 // --- oauth_token.go: request-building arms ---------------------------------
 
 // covNAO: exchangeOAuthCode sets client_secret + code_verifier in the form
