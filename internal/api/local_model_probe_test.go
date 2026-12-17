@@ -10,6 +10,7 @@ import (
 )
 
 func TestProbeLocalModelEndpoint_OpenAICompat(t *testing.T) {
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1") // httptest listens on loopback
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == "/v1/models" {
 			w.Header().Set("Content-Type", "application/json")
@@ -30,6 +31,7 @@ func TestProbeLocalModelEndpoint_OpenAICompat(t *testing.T) {
 }
 
 func TestProbeLocalModelEndpoint_OllamaNativeFallback(t *testing.T) {
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1") // httptest listens on loopback
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/v1/models":
@@ -49,6 +51,7 @@ func TestProbeLocalModelEndpoint_OllamaNativeFallback(t *testing.T) {
 }
 
 func TestProbeLocalModelEndpoint_Unreachable(t *testing.T) {
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1") // httptest listens on loopback
 	// A port that nothing listens on → connection refused, reported not-valid.
 	res := probeLocalModelEndpoint(context.Background(), "http://127.0.0.1:1/v1")
 	if res.Valid {
@@ -60,7 +63,8 @@ func TestProbeLocalModelEndpoint_Unreachable(t *testing.T) {
 }
 
 func TestEndpointDialControl_BlocksMetadata(t *testing.T) {
-	blocked := []string{"169.254.169.254:80", "169.254.0.1:443", "[fe80::1]:80", "224.0.0.1:80", "0.0.0.0:80"}
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1")
+	blocked := []string{"169.254.169.254:80", "169.254.0.1:443", "[fe80::1]:80", "224.0.0.1:80", "0.0.0.0:80", "[fd00:ec2::254]:80", "[fe80::1%eth0]:80"}
 	for _, addr := range blocked {
 		if err := endpointDialControl("tcp", addr, nil); err == nil {
 			t.Errorf("expected %s to be refused by endpointDialControl", addr)
@@ -69,8 +73,48 @@ func TestEndpointDialControl_BlocksMetadata(t *testing.T) {
 	allowed := []string{"192.168.1.10:11434", "10.0.0.5:11434", "127.0.0.1:11434", "8.8.8.8:443"}
 	for _, addr := range allowed {
 		if err := endpointDialControl("tcp", addr, nil); err != nil {
-			t.Errorf("expected %s to be allowed (private/loopback/public are fine here), got %v", addr, err)
+			t.Errorf("expected %s to be allowed with private endpoints enabled, got %v", addr, err)
 		}
+	}
+}
+
+func TestEndpointDialControl_RefusesAWSIPv6Metadata(t *testing.T) {
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1")
+	if err := endpointDialControl("tcp6", "[fd00:ec2::254]:80", nil); err == nil {
+		t.Fatal("AWS metadata over IPv6 must be refused even with private endpoints enabled")
+	}
+}
+
+func TestEndpointDialControl_PrivateNeedsInstanceOptIn(t *testing.T) {
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "")
+	for _, addr := range []string{"10.0.0.1:11434", "127.0.0.1:11434", "100.64.0.1:80", "[fc00::1]:80", "[::1]:80"} {
+		if err := endpointDialControl("tcp", addr, nil); err == nil {
+			t.Errorf("%s allowed without CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", addr)
+		}
+	}
+	if err := endpointDialControl("tcp", "8.8.8.8:443", nil); err != nil {
+		t.Errorf("public address refused: %v", err)
+	}
+}
+
+func TestProbeLocalModelEndpoint_ErrorsAreGeneric(t *testing.T) {
+	// Without the opt-in a loopback endpoint is refused by policy, and the
+	// answer names the policy, not the dial.
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "")
+	res := probeLocalModelEndpoint(context.Background(), "http://127.0.0.1:1/v1")
+	if res.Valid || !strings.Contains(res.Error, "refused by policy") {
+		t.Fatalf("loopback without opt-in: %+v, want a policy refusal", res)
+	}
+
+	// With the opt-in a closed port gives the same fixed text a timeout or a
+	// TLS failure would, never the raw "connection refused" from the kernel.
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1")
+	res = probeLocalModelEndpoint(context.Background(), "http://127.0.0.1:1/v1")
+	if res.Valid {
+		t.Fatal("closed port probed valid")
+	}
+	if res.Error != "connection failed: could not reach the endpoint" {
+		t.Fatalf("error = %q, want the fixed connection-failed message", res.Error)
 	}
 }
 
@@ -79,6 +123,7 @@ func TestEndpointDialControl_BlocksMetadata(t *testing.T) {
 // ENDPOINT_URL host. It syntax-validates only; a live server at the URL must
 // receive no request. The role-gated stored path (dialEndpoint=true) does dial.
 func TestProbeProvider_BodyPathDoesNotDialEndpoint(t *testing.T) {
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1") // httptest listens on loopback
 	var hit int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hit, 1)
@@ -116,6 +161,7 @@ func TestProbeProvider_BodyPathDoesNotDialEndpoint(t *testing.T) {
 // Bare base (no /v1) must still find models via the Ollama-native /api/tags
 // fallback instead of being reported unreachable after only /models 404s.
 func TestProbeLocalModelEndpoint_BareBaseUsesTags(t *testing.T) {
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1") // httptest listens on loopback
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case "/models":

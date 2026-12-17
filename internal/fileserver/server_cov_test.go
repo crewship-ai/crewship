@@ -234,15 +234,24 @@ func TestHandleFileDownload_HeaderInjectionSanitized(t *testing.T) {
 // table skips.
 func TestDetectMIME_RemainingTypes(t *testing.T) {
 	cases := map[string]string{
-		"notes.txt":   "text/plain",
-		"page.HTML":   "text/html",
-		"pic.jpg":     "image/jpeg",
-		"pic.JPEG":    "image/jpeg",
-		"diagram.svg": "image/svg+xml",
+		"notes.txt": "text/plain",
+		"pic.jpg":   "image/jpeg",
+		"pic.JPEG":  "image/jpeg",
 	}
 	for name, want := range cases {
 		if got := detectMIME(name); got != want {
 			t.Errorf("detectMIME(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+// TestDetectMIME_NeverReturnsActiveTypes pins that a file an agent wrote is
+// never labelled as a document the browser would render or run.
+func TestDetectMIME_NeverReturnsActiveTypes(t *testing.T) {
+	for _, name := range []string{"page.html", "page.HTM", "pic.svg", "pic.SVG", "doc.xhtml", "feed.xml", "x.svgz"} {
+		got := detectMIME(name)
+		if got != "application/octet-stream" && got != "text/plain" {
+			t.Errorf("detectMIME(%q) = %q, want application/octet-stream or text/plain", name, got)
 		}
 	}
 }

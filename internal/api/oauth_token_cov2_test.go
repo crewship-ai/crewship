@@ -4,7 +4,7 @@ package api
 // branches (control character in the token URL) and the
 // refreshExpiringTokens query-error fork. refreshOAuthToken's HTTP-response
 // branches stay uncovered on purpose: its client is a local var and
-// ssrfSafeTransport blocks loopback addresses, so an httptest server cannot
+// outboundEndpointTransport blocks loopback addresses, so an httptest server cannot
 // stand in for the token endpoint without production changes.
 // exchangeOAuthCode's HTTP-response branches (including the RFC 8707
 // `resource` parameter) are covered in oauth_resource_iss_test.go via the

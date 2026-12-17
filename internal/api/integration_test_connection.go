@@ -7,7 +7,6 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
-	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -131,52 +130,6 @@ func validateStdioServer(command, argsJSON string) testConnectionResponse {
 	}
 }
 
-// isPrivateIP returns true if the given IP belongs to a private, loopback,
-// link-local, or otherwise non-routable address range.
-func isPrivateIP(ip net.IP) bool {
-	privateRanges := []net.IPNet{
-		{IP: net.ParseIP("10.0.0.0"), Mask: net.CIDRMask(8, 32)},
-		{IP: net.ParseIP("172.16.0.0"), Mask: net.CIDRMask(12, 32)},
-		{IP: net.ParseIP("192.168.0.0"), Mask: net.CIDRMask(16, 32)},
-		{IP: net.ParseIP("127.0.0.0"), Mask: net.CIDRMask(8, 32)},
-		{IP: net.ParseIP("169.254.0.0"), Mask: net.CIDRMask(16, 32)},
-		{IP: net.ParseIP("::1"), Mask: net.CIDRMask(128, 128)},
-		{IP: net.ParseIP("fe80::"), Mask: net.CIDRMask(10, 128)},
-	}
-	for _, cidr := range privateRanges {
-		if cidr.Contains(ip) {
-			return true
-		}
-	}
-	return ip.IsLoopback() || ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified()
-}
-
-// ssrfSafeTransport returns an http.Transport with a custom DialContext that
-// validates the resolved IP at connection time, preventing both SSRF and DNS
-// rebinding (TOCTOU) attacks.
-func ssrfSafeTransport() *http.Transport {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	return &http.Transport{
-		DialContext: func(ctx context.Context, network, addr string) (net.Conn, error) {
-			host, port, err := net.SplitHostPort(addr)
-			if err != nil {
-				return nil, fmt.Errorf("invalid address %q: %w", addr, err)
-			}
-			ips, err := net.DefaultResolver.LookupIPAddr(ctx, host)
-			if err != nil {
-				return nil, fmt.Errorf("DNS resolution failed for %s: %w", host, err)
-			}
-			for _, ipAddr := range ips {
-				if isPrivateIP(ipAddr.IP) {
-					return nil, fmt.Errorf("blocked connection to private/internal IP %s", ipAddr.IP)
-				}
-			}
-			// Connect to the first resolved IP directly to prevent re-resolution.
-			return dialer.DialContext(ctx, network, net.JoinHostPort(ips[0].IP.String(), port))
-		},
-	}
-}
-
 // looksLikeSSE checks whether the response body contains SSE framing (event: or data: lines).
 func looksLikeSSE(body []byte) bool {
 	limit := 4096
@@ -201,6 +154,12 @@ func testStreamableHTTPConnection(ctx context.Context, endpoint string) testConn
 		return testConnectionResponse{
 			Status:  "error",
 			Message: fmt.Sprintf("Invalid endpoint URL: %s", err.Error()),
+		}
+	}
+	if _, err := validateOutboundEndpointURL(endpoint); err != nil {
+		return testConnectionResponse{
+			Status:  "error",
+			Message: "Invalid endpoint URL: " + outboundEndpointErrorMessage(err),
 		}
 	}
 
@@ -240,14 +199,19 @@ func testStreamableHTTPConnection(ctx context.Context, endpoint string) testConn
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 
-	// Use SSRF-safe transport that validates resolved IPs at connection time,
-	// preventing DNS rebinding (TOCTOU) attacks.
-	client := &http.Client{Timeout: 10 * time.Second, Transport: ssrfSafeTransport()}
+	// The shared outbound guard checks every resolved address and dials the
+	// one it checked, so a DNS rebind cannot swap the target. A redirect is
+	// reported as the server's answer, never followed: the probe posts a body.
+	client := &http.Client{
+		Timeout:       10 * time.Second,
+		Transport:     outboundEndpointTransport(),
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
 	resp, err := client.Do(req)
 	if err != nil {
 		return testConnectionResponse{
 			Status:  "error",
-			Message: fmt.Sprintf("Connection failed: %s", err.Error()),
+			Message: "Connection failed: " + outboundEndpointErrorMessage(err),
 		}
 	}
 	defer resp.Body.Close()

@@ -355,7 +355,7 @@ func TestOAuth_Callback_TokenExchangeFails(t *testing.T) {
 	wsID := seedTestWorkspace(t, db, userID)
 	// Token URL points to unroutable address — exchange must fail gracefully
 	// (state still consumed). This validates the handler's error-handling path
-	// without requiring a working token endpoint (ssrfSafeTransport blocks loopback).
+	// without requiring a working token endpoint (outboundEndpointTransport blocks loopback).
 	seedOAuthCredential(t, db, wsID, "cred-cb", "client-1", "secret-1", "https://p/auth", "http://192.0.2.1:1/token")
 
 	state := "valid-state-fail"
@@ -588,7 +588,7 @@ func TestOAuth_StoreStateWithPKCE_RoundTrip(t *testing.T) {
 
 // ---- exchangeOAuthCode / refreshOAuthToken / discovery / DCR ----
 //
-// These functions use ssrfSafeTransport which BLOCKS connections to private/loopback
+// These functions use outboundEndpointTransport which BLOCKS connections to private/loopback
 // IPs (127.0.0.1). httptest.NewServer always binds loopback so we can't drive the
 // real transport against them. We test:
 //   * the connection-error path with an unroutable address (RFC 5737 192.0.2.x)

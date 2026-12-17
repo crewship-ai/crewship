@@ -87,7 +87,9 @@ func TestProbeProvider_OpenAICompatIsProbeable(t *testing.T) {
 // so the probe asks the endpoint what models it serves and offers no credential
 // at all.
 func TestProbeProvider_OpenAICompatNeverSendsTheSecret(t *testing.T) {
-	t.Parallel()
+	// httptest listens on loopback, which the probe reaches only under the
+	// operator's private-endpoint opt-in. t.Setenv rules out t.Parallel.
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1")
 
 	rec, url := newRecordingEndpoint(t)
 	const apiKey = "sk-compat-must-never-leave"
@@ -177,7 +179,9 @@ func TestProbeProvider_OpenAICompatMalformedValue(t *testing.T) {
 // to be reported as a failure — this is exactly the case the old default branch
 // dressed up as a green tick.
 func TestProbeProvider_OpenAICompatEndpointWithoutModelList(t *testing.T) {
-	t.Parallel()
+	// httptest listens on loopback, which the probe reaches only under the
+	// operator's private-endpoint opt-in. t.Setenv rules out t.Parallel.
+	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1")
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)

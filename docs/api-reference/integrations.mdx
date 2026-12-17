@@ -1423,7 +1423,12 @@ POST /api/v1/oauth/discover
 
 Discovers OAuth endpoints from an OpenID Connect discovery document or well-known URL.
 
-**Auth:** Session or CLI token (no workspace context needed)
+**Auth:** `OWNER`, `ADMIN`, or `MANAGER` role in the workspace.
+
+The server fetches the discovery documents itself. Every request and every
+redirect is refused when it would reach a private or loopback address, unless
+the operator set `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS`. Link-local and cloud
+metadata addresses are refused always.
 
 **Request Body:** `{ "mcp_url": "https://mcp.example.com" }`.
 
@@ -1433,6 +1438,7 @@ Discovers OAuth endpoints from an OpenID Connect discovery document or well-know
 | Status | Condition |
 |---|---|
 | `400` | Missing/invalid `mcp_url` |
+| `403` | Caller is below `MANAGER` in the workspace |
 | `404` | Discovery failed and the URL does not match a known provider |
 
 ### Auto-Connect Integration
