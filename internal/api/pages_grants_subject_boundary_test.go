@@ -21,6 +21,9 @@ func TestPageGrantRejectsAmbiguousLiveSubjects(t *testing.T) {
 					seedAgentRow(t, f.h.db, "amb-reference", f.ws, "crew-engine", "One", "amb-one", "AGENT")
 					seedAgentRow(t, f.h.db, "amb-second", f.ws, "crew-engine", "Two", "amb-reference", "AGENT")
 				case "user":
+					// An install upgraded with existing case collisions keeps
+					// running without the case-insensitive email index.
+					execOrFatal(t, f.h.db, `DROP INDEX IF EXISTS idx_users_email_nocase`)
 					execOrFatal(t, f.h.db, `INSERT INTO users(id,email) VALUES('amb-one','collision@example.test'),('amb-second','COLLISION@example.test')`)
 					execOrFatal(t, f.h.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('amb-member-one',?,'amb-one','MEMBER'),('amb-member-two',?,'amb-second','MEMBER')`, f.ws, f.ws)
 					ambiguous = "collision@example.test"
