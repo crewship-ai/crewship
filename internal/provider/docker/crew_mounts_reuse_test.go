@@ -215,3 +215,9 @@ func TestEnsureCrewRuntime_WarmHitRechecksMounts(t *testing.T) {
 		t.Fatal("warm hit returned without the full reconcile")
 	}
 }
+
+func unknownMounts() provider.CrewConfig {
+	team := covTeam()
+	team.MountsResolved = false
+	return team
+}
