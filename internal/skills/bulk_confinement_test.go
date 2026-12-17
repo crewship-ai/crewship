@@ -40,7 +40,7 @@ func TestBulkImportConfinementOwnedFixtures(t *testing.T) {
 				t.Fatal(err)
 			}
 			imp := newCovImporter(t)
-			result, err := imp.BulkImport(context.Background(), BulkImportRequest{LocalPath: root})
+			result, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", LocalPath: root})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -68,7 +68,7 @@ func TestBulkImportConfinementSizeBoundary(t *testing.T) {
 			if err := os.WriteFile(filepath.Join(root, "SKILL.md"), []byte(body), 0600); err != nil {
 				t.Fatal(err)
 			}
-			result, err := newCovImporter(t).BulkImport(context.Background(), BulkImportRequest{LocalPath: root})
+			result, err := newCovImporter(t).BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", LocalPath: root})
 			if err != nil {
 				t.Fatal(err)
 			}

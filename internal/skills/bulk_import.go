@@ -36,6 +36,8 @@ const (
 // path imports. The CLI can override this if the upstream repo has a
 // canonical vendor name (e.g. "anthropic" for the official skills repo).
 type BulkImportRequest struct {
+	// WorkspaceID owns every skill the import creates; see Importer.Import.
+	WorkspaceID        string
 	GitURL             string
 	GitRef             string // branch/tag/sha; defaults to repo's default branch
 	LocalPath          string
@@ -227,7 +229,7 @@ func (imp *Importer) BulkImport(ctx context.Context, req BulkImportRequest) (*Bu
 			vendor = defaultVendor
 		}
 
-		res, importErr := imp.upsertEnriched(ctx, parsed, vendor, spdx, scan, source, "")
+		res, importErr := imp.upsertEnriched(ctx, req.WorkspaceID, parsed, vendor, spdx, scan, source, "")
 		if importErr != nil {
 			out.Skipped = append(out.Skipped, SkippedSkill{
 				Path: p, Slug: parsed.Meta.Name,

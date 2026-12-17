@@ -169,8 +169,9 @@ func (h *SkillHandler) List(w http.ResponseWriter, r *http.Request) {
 		tags, featured, pricing_tier, tool_count, vendor, homepage, spdx_license,
 		runtime, maturity, scan_status, description_quality, created_at, updated_at,
 		lifecycle_state, COALESCE(credential_requirements, '[]'), locked, locked_at
-		FROM skills WHERE 1=1`
-	var args []interface{}
+		FROM skills s WHERE ` + skills.VisibleSQL
+	// Bundled skills plus this workspace's own; never another workspace's.
+	args := skills.VisibleArgs(workspaceID)
 
 	// The catalog is global; assignments are not. Both installed filters
 	// only count agents of the caller's workspace (#3032).
@@ -440,6 +441,10 @@ func (h *SkillHandler) populateInstalledOn(r *http.Request, rows []skillResponse
 	return nil
 }
 
+// unownedSkillDetail answers a change to a skill this workspace can see but
+// does not own: one an upgrade could not attribute to a single workspace.
+const unownedSkillDetail = "this skill is shared by more than one workspace and has no owning workspace, so no workspace can change it"
+
 // Get handles GET /api/v1/skills/{skillId}
 func (h *SkillHandler) Get(w http.ResponseWriter, r *http.Request) {
 	skillID := r.PathValue("skillId")
@@ -458,7 +463,8 @@ func (h *SkillHandler) Get(w http.ResponseWriter, r *http.Request) {
 		       (SELECT COUNT(*) FROM agent_skills as2 JOIN agents a ON a.id = as2.agent_id
 		         WHERE as2.skill_id = s.id AND as2.enabled = 1 AND a.workspace_id = ?) as agent_count,
 		       s.security_score, s.allowed_domains, s.changelog
-		FROM skills s WHERE s.id = ?`, WorkspaceIDFromContext(r.Context()), skillID).Scan(
+		FROM skills s WHERE s.id = ? AND `+skills.VisibleSQL,
+		append([]any{WorkspaceIDFromContext(r.Context()), skillID}, skills.VisibleArgs(WorkspaceIDFromContext(r.Context()))...)...).Scan(
 		&s.ID, &s.Name, &s.Slug, &s.DisplayName, &s.Description, &s.Version, &s.Author,
 		&s.Category, &s.Source, &s.Icon, &s.Verification, &s.Downloads, &s.RatingAvg, &s.RatingCount,
 		&s.Tags, &featured, &s.PricingTier, &s.ToolCount,
@@ -582,6 +588,10 @@ func (h *SkillHandler) Import(w http.ResponseWriter, r *http.Request) {
 		if refuseLockedSkill(w, r, h.journal, wsID, "", journal.ActorUser, user.ID, "import", err) {
 			return
 		}
+		if errors.Is(err, skills.ErrSkillOwnedElsewhere) {
+			writeProblem(http.StatusConflict, err.Error())
+			return
+		}
 		// Full error captured for ops; sanitised reason returned to the
 		// caller so the response can't double as an internal-network
 		// mapper. Anything net/http reports — resolved IPs, TLS cert SAN
@@ -701,11 +711,9 @@ func srcOfImport(req struct {
 // operator briefly create a window where the official skill row
 // vanishes. Refuse the operation and tell the caller why.
 //
-// Authorisation: OWNER/ADMIN (canRole "manage"). Skills are global,
-// so a delete from one workspace removes the row for every workspace
-// that had it visible — destructive operations on shared registry
-// state get the higher tier. Mirrors `credentials.Delete` which uses
-// the same level for the same reason.
+// Authorisation: OWNER/ADMIN (canRole "manage"), and only for a skill this
+// workspace owns. Another workspace's skill is not found; a bundled or
+// unowned one is refused. Mirrors `credentials.Delete` for the role level.
 func (h *SkillHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	writeProblem := func(status int, detail string) {
 		writeJSON(w, status, map[string]interface{}{
@@ -726,10 +734,13 @@ func (h *SkillHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	wsID := WorkspaceIDFromContext(r.Context())
 	var source, slug string
 	var locked int
+	var owner sql.NullString
 	err := h.db.QueryRowContext(r.Context(),
-		"SELECT source, slug, locked FROM skills WHERE id = ?", skillID).Scan(&source, &slug, &locked)
+		"SELECT s.source, s.slug, s.locked, s.workspace_id FROM skills s WHERE s.id = ? AND "+skills.VisibleSQL,
+		append([]any{skillID}, skills.VisibleArgs(wsID)...)...).Scan(&source, &slug, &locked, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		writeProblem(http.StatusNotFound, "skill not found")
 		return
@@ -745,17 +756,21 @@ func (h *SkillHandler) Delete(w http.ResponseWriter, r *http.Request) {
 				"If you need to suppress one for a workspace, unassign it from every agent instead.")
 		return
 	}
+	if owner.String != wsID {
+		writeProblem(http.StatusForbidden, unownedSkillDetail)
+		return
+	}
 
 	// A content lock also covers removal: delete followed by a re-import
 	// would otherwise rewrite a locked skill.
 	if locked == 1 {
 		actor, actorID := skillWriteActor(r)
-		emitSkillWriteBlocked(r.Context(), h.journal, WorkspaceIDFromContext(r.Context()), "", actor, actorID, slug, "delete")
+		emitSkillWriteBlocked(r.Context(), h.journal, wsID, "", actor, actorID, slug, "delete")
 		writeProblem(http.StatusLocked, (&skills.LockedError{Slug: slug}).Error())
 		return
 	}
 
-	res, err := h.db.ExecContext(r.Context(), "DELETE FROM skills WHERE id = ? AND locked = 0", skillID)
+	res, err := h.db.ExecContext(r.Context(), "DELETE FROM skills WHERE id = ? AND workspace_id = ? AND locked = 0", skillID, wsID)
 	if err != nil {
 		h.logger.Error("delete skill", "error", err, "skill_id", skillID)
 		writeProblem(http.StatusInternalServerError, "Internal server error")
@@ -767,7 +782,6 @@ func (h *SkillHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	wsID := WorkspaceIDFromContext(r.Context())
 	user := UserFromContext(r.Context())
 	var actorID string
 	if user != nil {
@@ -820,9 +834,12 @@ func (h *SkillHandler) setLifecycle(w http.ResponseWriter, r *http.Request, next
 		return
 	}
 	skillID := r.PathValue("skillId")
+	wsID := WorkspaceIDFromContext(r.Context())
 	var current, source string
+	var owner sql.NullString
 	err := h.db.QueryRowContext(r.Context(),
-		"SELECT lifecycle_state, source FROM skills WHERE id = ?", skillID).Scan(&current, &source)
+		"SELECT s.lifecycle_state, s.source, s.workspace_id FROM skills s WHERE s.id = ? AND "+skills.VisibleSQL,
+		append([]any{skillID}, skills.VisibleArgs(wsID)...)...).Scan(&current, &source, &owner)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(http.StatusNotFound, "skill not found")
 		return
@@ -835,10 +852,14 @@ func (h *SkillHandler) setLifecycle(w http.ResponseWriter, r *http.Request, next
 		problem(http.StatusConflict, "a deprecated skill cannot be archived or restored")
 		return
 	}
-	// The catalog row is shared by every workspace, and the keeper
-	// re-seeds BUNDLED skills: one workspace may not hide them for the rest.
+	// The keeper re-seeds BUNDLED skills and every workspace sees them: one
+	// workspace may not hide them for the rest.
 	if next == skills.LifecycleArchived && source == "BUNDLED" {
 		problem(http.StatusForbidden, "BUNDLED skills are shared by every workspace; refusing to archive. Unassign it from the agents instead.")
+		return
+	}
+	if source != "BUNDLED" && owner.String != wsID {
+		problem(http.StatusForbidden, unownedSkillDetail)
 		return
 	}
 	// Restore only moves an archived skill; archiving leaves an archived one
@@ -847,8 +868,8 @@ func (h *SkillHandler) setLifecycle(w http.ResponseWriter, r *http.Request, next
 		(next == skills.LifecycleActive && skills.LifecycleState(current) == skills.LifecycleArchived)
 	if moves {
 		if _, err := h.db.ExecContext(r.Context(),
-			`UPDATE skills SET lifecycle_state = ?, updated_at = ? WHERE id = ?`,
-			string(next), time.Now().UTC().Format(time.RFC3339), skillID); err != nil {
+			`UPDATE skills SET lifecycle_state = ?, updated_at = ? WHERE id = ? AND workspace_id IS ?`,
+			string(next), time.Now().UTC().Format(time.RFC3339), skillID, owner); err != nil {
 			replyInternalError(w, h.logger, "skill lifecycle update", err)
 			return
 		}
@@ -861,7 +882,7 @@ func (h *SkillHandler) setLifecycle(w http.ResponseWriter, r *http.Request, next
 			actorID = user.ID
 		}
 		if _, jerr := h.journal.Emit(r.Context(), journal.Entry{
-			WorkspaceID: WorkspaceIDFromContext(r.Context()),
+			WorkspaceID: wsID,
 			Type:        entryType,
 			Severity:    journal.SeverityNotice,
 			ActorType:   journal.ActorUser,

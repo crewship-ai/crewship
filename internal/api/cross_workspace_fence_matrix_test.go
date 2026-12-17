@@ -518,6 +518,31 @@ func fenceKinds() []fenceKind {
 			},
 		},
 		{
+			// A workspace's own skill (migration 20261217183356). Bundled
+			// skills are the only ones every workspace shares.
+			name:                "skills",
+			positiveGet:         "/api/v1/skills/{skillId}",
+			positiveShowsMarker: true,
+			table:               "skills",
+			idKey:               "skillId",
+			seed: func(t *testing.T, db *sql.DB, ten *fenceTenant) {
+				id := "sk-fence-" + ten.tag
+				if _, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, content, source, workspace_id)
+					VALUES (?, ?, ?, ?, ?, 'CUSTOM', ?)`,
+					id, "fence-skill-"+ten.tag, "fence-skill-"+ten.tag, ten.marker("skills"), "# "+ten.marker("skills"), ten.wsID); err != nil {
+					t.Fatalf("seed skill: %v", err)
+				}
+				ten.ids["skillId"] = id
+			},
+			probes: []fenceProbe{
+				{method: "GET", path: "/api/v1/skills/{skillId}", mode: probeDeny},
+				{method: "DELETE", path: "/api/v1/workspaces/{wsSelf}/skills/{skillId}", mode: probeDeny},
+				{method: "POST", path: "/api/v1/workspaces/{wsSelf}/skills/{skillId}/archive", mode: probeDeny},
+				{method: "POST", path: "/api/v1/workspaces/{wsSelf}/skills/{skillId}/restore", mode: probeDeny},
+				{method: "GET", path: "/api/v1/skills", mode: probeNoLeak},
+			},
+		},
+		{
 			name:                "agents",
 			positiveGet:         "/api/v1/agents/{agentId}",
 			positiveShowsMarker: true,

@@ -61,6 +61,7 @@ var restoreReplays = map[int]RestoreReplayFunc{
 	20261211090301: replayStampUnprojectableAssignments,
 	20261211090401: replayPipelineRunsInterruptedTSFormat,
 	20261211100200: replayDeletedCredentialBindings,
+	20261217183356: replaySkillWorkspaceOwner,
 }
 
 // RestoreReplayFor returns the scoped restore replay registered for the given
@@ -401,5 +402,33 @@ func replayStampUnprojectableAssignments(ctx context.Context, tx *sql.Tx, worksp
 		     SELECT 1 FROM work_items w
 		      WHERE w.source = 'assignment' AND w.domain_kind = 'assignment'
 		        AND w.domain_id = assignments.id AND w.workspace_id = assignments.workspace_id)`,
+	)
+}
+
+// replaySkillWorkspaceOwner restates step 1 of
+// 20261217183356_skill_workspace_owner on restored skills: a bundle from
+// before it carries its custom skills with no owner, and restored as-is they
+// would stay unowned (visible to the restored workspace's agents, but
+// changeable by no one) where an in-place upgrade gave them to the workspace
+// whose agents hold them.
+//
+// Scope: a skill whose holders all belong to one restored workspace. Steps 2
+// and 3 of the migration read the journal and the instance's workspace count,
+// which a restore into a live instance does not speak for, so they are not
+// replayed. Idempotent: an owned row no longer matches `workspace_id IS NULL`.
+func replaySkillWorkspaceOwner(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
+	return runScopedReplay(ctx, tx, 20261217183356, workspaceIDs,
+		`UPDATE skills
+		    SET workspace_id = (SELECT MIN(a.workspace_id)
+		                          FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+		                         WHERE h.skill_id = skills.id)
+		  WHERE workspace_id IS NULL
+		    AND source != 'BUNDLED'
+		    AND (SELECT COUNT(DISTINCT a.workspace_id)
+		           FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+		          WHERE h.skill_id = skills.id) = 1
+		    AND (SELECT MIN(a.workspace_id)
+		           FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+		          WHERE h.skill_id = skills.id) IN (SELECT value FROM json_each(?1))`,
 	)
 }

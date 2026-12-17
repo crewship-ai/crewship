@@ -114,11 +114,11 @@ func TestBulkImport_RequestShapeErrors(t *testing.T) {
 	imp := newCovImporter(t)
 	ctx := context.Background()
 
-	if _, err := imp.BulkImport(ctx, BulkImportRequest{}); err == nil ||
+	if _, err := imp.BulkImport(ctx, BulkImportRequest{WorkspaceID: "ws"}); err == nil ||
 		!strings.Contains(err.Error(), "requires git_url or local_path") {
 		t.Fatalf("empty request: got %v, want 'requires git_url or local_path'", err)
 	}
-	_, err := imp.BulkImport(ctx, BulkImportRequest{GitURL: "https://github.com/o/r", LocalPath: "/tmp/x"})
+	_, err := imp.BulkImport(ctx, BulkImportRequest{WorkspaceID: "ws", GitURL: "https://github.com/o/r", LocalPath: "/tmp/x"})
 	if err == nil || !strings.Contains(err.Error(), "not both") {
 		t.Fatalf("both sources: got %v, want 'not both'", err)
 	}
@@ -139,7 +139,7 @@ func TestBulkImport_LocalWalk_MixedTree(t *testing.T) {
 	// Non-SKILL.md files are ignored.
 	writeSkill(t, root, "good/README.md", "# readme")
 
-	res, err := imp.BulkImport(context.Background(), BulkImportRequest{LocalPath: root})
+	res, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", LocalPath: root})
 	if err != nil {
 		t.Fatalf("BulkImport: %v", err)
 	}
@@ -194,6 +194,7 @@ func TestBulkImport_AllowUnsafeLicense(t *testing.T) {
 	writeSkill(t, root, "gpl/SKILL.md", skillMD("bulk-unsafe-skill", "GPL-3.0"))
 
 	res, err := imp.BulkImport(context.Background(), BulkImportRequest{
+		WorkspaceID:        "ws",
 		LocalPath:          root,
 		AllowUnsafeLicense: true,
 	})
@@ -211,8 +212,9 @@ func TestBulkImport_VendorOverride(t *testing.T) {
 	writeSkill(t, root, "a/SKILL.md", skillMD("bulk-vendored-skill", "MIT"))
 
 	res, err := imp.BulkImport(context.Background(), BulkImportRequest{
-		LocalPath: root,
-		Vendor:    "acme",
+		WorkspaceID: "ws",
+		LocalPath:   root,
+		Vendor:      "acme",
 	})
 	if err != nil || res.TotalImported != 1 {
 		t.Fatalf("BulkImport: imported=%d err=%v", res.TotalImported, err)
@@ -231,7 +233,7 @@ func TestBulkImport_DryRun(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, root, "a/SKILL.md", skillMD("bulk-dry-skill", "MIT"))
 
-	res, err := imp.BulkImport(context.Background(), BulkImportRequest{LocalPath: root, DryRun: true})
+	res, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", LocalPath: root, DryRun: true})
 	if err != nil {
 		t.Fatalf("BulkImport: %v", err)
 	}
@@ -260,8 +262,9 @@ func TestBulkImport_PathsFilter(t *testing.T) {
 	writeSkill(t, root, "b/SKILL.md", skillMD("bulk-filter-b", "MIT"))
 
 	res, err := imp.BulkImport(context.Background(), BulkImportRequest{
-		LocalPath: root,
-		Paths:     []string{"a/*"},
+		WorkspaceID: "ws",
+		LocalPath:   root,
+		Paths:       []string{"a/*"},
 	})
 	if err != nil {
 		t.Fatalf("BulkImport: %v", err)
@@ -284,7 +287,7 @@ func TestBulkImport_Truncated(t *testing.T) {
 	for i := 0; i <= maxBulkSkills; i++ {
 		writeSkill(t, root, filepath.Join("d", fmt.Sprintf("s%03d", i), "SKILL.md"), "")
 	}
-	res, err := imp.BulkImport(context.Background(), BulkImportRequest{LocalPath: root})
+	res, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", LocalPath: root})
 	if err != nil {
 		t.Fatalf("BulkImport: %v", err)
 	}
@@ -310,7 +313,7 @@ func TestBulkImport_UpsertErrorIsSkipped(t *testing.T) {
 	root := t.TempDir()
 	writeSkill(t, root, "a/SKILL.md", skillMD("bulk-bundled-skill", "MIT"))
 
-	res, err := imp.BulkImport(context.Background(), BulkImportRequest{LocalPath: root})
+	res, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", LocalPath: root})
 	if err != nil {
 		t.Fatalf("BulkImport: %v", err)
 	}
@@ -326,7 +329,7 @@ func TestBulkImport_GitRequiresGitInPath(t *testing.T) {
 	imp := newCovImporter(t)
 	t.Setenv("PATH", t.TempDir()) // empty dir — no git binary
 
-	_, err := imp.BulkImport(context.Background(), BulkImportRequest{GitURL: "https://github.com/o/r.git"})
+	_, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", GitURL: "https://github.com/o/r.git"})
 	if err == nil || !strings.Contains(err.Error(), "requires `git` in PATH") {
 		t.Fatalf("got %v, want 'requires `git` in PATH'", err)
 	}
@@ -349,7 +352,7 @@ func TestBulkImport_GitURLValidationError(t *testing.T) {
 	imp := newCovImporter(t)
 	installFakeGit(t, "exit 0")
 
-	_, err := imp.BulkImport(context.Background(), BulkImportRequest{GitURL: "http://github.com/o/r.git"})
+	_, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", GitURL: "http://github.com/o/r.git"})
 	if err == nil || !strings.Contains(err.Error(), "https") {
 		t.Fatalf("got %v, want https-only error", err)
 	}
@@ -360,8 +363,9 @@ func TestBulkImport_GitRefValidationError(t *testing.T) {
 	installFakeGit(t, "exit 0")
 
 	_, err := imp.BulkImport(context.Background(), BulkImportRequest{
-		GitURL: "https://github.com/o/r.git",
-		GitRef: "--upload-pack=evil",
+		WorkspaceID: "ws",
+		GitURL:      "https://github.com/o/r.git",
+		GitRef:      "--upload-pack=evil",
 	})
 	if err == nil || !strings.Contains(err.Error(), "must not start with '-'") {
 		t.Fatalf("got %v, want ref validation error", err)
@@ -371,7 +375,7 @@ func TestBulkImport_GitRefValidationError(t *testing.T) {
 func TestBulkImport_GitRejectsUnqualifiedExecutable(t *testing.T) {
 	imp := newCovImporter(t)
 	installFakeGit(t, "echo not-a-qualified-git; exit 0")
-	_, err := imp.BulkImport(context.Background(), BulkImportRequest{GitURL: "https://8.8.8.8/o/r.git"})
+	_, err := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", GitURL: "https://8.8.8.8/o/r.git"})
 	if err == nil || !strings.Contains(err.Error(), "requires a recognized Git") {
 		t.Fatalf("unqualified executable accepted: %v", err)
 	}

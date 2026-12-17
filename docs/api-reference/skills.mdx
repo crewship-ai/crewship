@@ -92,9 +92,15 @@ GET /api/v1/skills?workspace_id={workspaceId}
 | `installed` | string | Set to `"1"` to return only skills assigned to at least one agent of the caller's workspace |
 | `installed_for_agent_id` | string | Narrow the list to skills assigned to a specific agent; an agent of another workspace matches nothing |
 
-The skills catalog is shared by every workspace on the instance, but every
-agent-derived field (`installed_on`, `agent_count`, `usage`, the `installed`
-filters) only sees the caller's workspace.
+A skill belongs to the workspace that imported, generated or approved it, and
+only that workspace lists, reads and changes it. Bundled skills (`source:
+"BUNDLED"`) ship with Crewship and are listed in every workspace; no workspace
+can change them. A skill created before workspace ownership existed and still
+used by agents of several workspaces has no owning workspace: the workspaces
+whose agents hold it list and read it, and none can change it. A skill of
+another workspace answers `404`. Every agent-derived field (`installed_on`,
+`agent_count`, `usage`, the `installed` filters) only sees the caller's
+workspace.
 
 **Response:** `200 OK`
 
@@ -240,7 +246,10 @@ URLs are validated against SSRF attacks (private IP ranges are blocked).
 |---|---|
 | `400` | Invalid JSON, no url/content, both provided, invalid URL, parse error |
 | `403` | Neither creation role nor explicit `skill.create`, or insufficient CLI scope |
+| `409` | Another skill already uses this name and this workspace does not own it (skill names are unique across the instance) |
 | `500` | Capability lookup or import storage failure |
+
+Importing a name this workspace already owns updates that skill.
 
 ---
 
@@ -380,8 +389,8 @@ This is a permanent delete, not a soft delete. `BUNDLED` skills cannot be remove
 
 | Status | Condition |
 |---|---|
-| `403` | Insufficient role, or attempt to delete a `BUNDLED` skill (re-seeded on server start) |
-| `404` | Skill not found |
+| `403` | Insufficient role, attempt to delete a `BUNDLED` skill (re-seeded on server start), or a skill with no owning workspace |
+| `404` | Skill not found, or owned by another workspace |
 
 ---
 
@@ -406,8 +415,8 @@ A restored skill is still judged by the sweep: when no agent holds it and nobody
 
 | Status | Condition |
 |---|---|
-| `403` | Insufficient role |
-| `404` | Skill not found |
+| `403` | Insufficient role, or a skill with no owning workspace |
+| `404` | Skill not found, or owned by another workspace |
 | `409` | The skill is `deprecated` (terminal) |
 
 ---
@@ -427,8 +436,7 @@ The lifecycle sweep never moves a locked skill to `stale` or `archived`.
 Repeating a lock or unlock you are allowed to make changes nothing. A change emits
 `skill.locked` / `skill.unlocked`.
 
-Skills are one catalog shared by the whole instance, and a lock applies to every
-workspace that uses the skill. The caller must be an instance administrator, hold
+A lock applies wherever the skill is used. The caller must be an instance administrator, hold
 the `OWNER` or `ADMIN` role in the workspace in the path, and use a person's
 credential (a session or a full-access CLI token). Scoped CLI tokens, even with
 `instance:admin`, run tokens, sidecar tokens and agent identities get `403`.

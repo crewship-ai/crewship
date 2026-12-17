@@ -1,11 +1,14 @@
 package api
 
 import (
+	"database/sql"
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/skills"
 )
 
 type agentSkillSkillData struct {
@@ -142,6 +145,21 @@ func (h *AgentHandler) AddSkill(w http.ResponseWriter, r *http.Request) {
 	var req addAgentSkillRequest
 	if err := readJSON(r, &req); err != nil || req.SkillID == "" {
 		replyError(w, http.StatusBadRequest, "skill_id is required")
+		return
+	}
+	// Only a skill this workspace can see may be given to its agent: the
+	// agent would otherwise read another workspace's skill content at run
+	// start.
+	var visible int
+	err = h.db.QueryRowContext(r.Context(),
+		"SELECT 1 FROM skills s WHERE s.id = ? AND "+skills.VisibleSQL,
+		append([]any{req.SkillID}, skills.VisibleArgs(workspaceID)...)...).Scan(&visible)
+	if errors.Is(err, sql.ErrNoRows) {
+		replyError(w, http.StatusNotFound, "Skill not found")
+		return
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "check skill visible", err)
 		return
 	}
 

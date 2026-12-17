@@ -167,6 +167,13 @@ func Install(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		}
 	}
 	logger.Info("bundled skills installed", "count", installed)
+	if n, err := skills.CountUnowned(ctx, db); err != nil {
+		logger.Warn("count skills without an owning workspace", "error", err)
+	} else if n > 0 {
+		logger.Warn("skills without an owning workspace: only workspaces whose agents hold them can see them, and none can change them",
+			"count", n,
+			"find", "SELECT id, slug FROM skills WHERE workspace_id IS NULL AND source != 'BUNDLED'")
+	}
 	return nil
 }
 
@@ -207,7 +214,7 @@ func upsert(
 
 	var existingID string
 	err := db.QueryRowContext(ctx,
-		`SELECT id FROM skills WHERE vendor = ? AND slug = ?`,
+		`SELECT id FROM skills WHERE vendor = ? AND slug = ? AND workspace_id IS NULL`,
 		vendor, slug,
 	).Scan(&existingID)
 

@@ -123,10 +123,10 @@ func (imp *Importer) rebuildClient() {
 	}
 }
 
-// Import imports a skill from the given request and upserts it into the database.
-// The workspaceID and userID parameters are accepted for API handler compatibility
-// but currently unused — skills are global platform-wide resources (no workspace_id
-// column in the skills table). They may be used for audit logging in the future.
+// Import imports a skill from the given request and upserts it into the database
+// as a skill owned by workspaceID. It creates the skill or updates the one this
+// workspace already owns under the same slug; a slug that is bundled or owned
+// by anyone else is refused (see scope.go). userID is unused.
 //
 // Both the single-skill paths (URL and pasted content) run through the
 // same prompt-injection scanner + SPDX detection that BulkImport uses.
@@ -135,7 +135,7 @@ func (imp *Importer) rebuildClient() {
 // even on bodies the bulk path would have flagged. The single-skill API
 // keeps the SPDX gate optional via AllowUnsafeLicense — the UI surfaces
 // the same checkbox as the bulk-repo tab.
-func (imp *Importer) Import(ctx context.Context, _, _ string, req ImportRequest) (*ImportResult, error) {
+func (imp *Importer) Import(ctx context.Context, workspaceID, _ string, req ImportRequest) (*ImportResult, error) {
 	var content string
 	source := ""
 
@@ -180,7 +180,7 @@ func (imp *Importer) Import(ctx context.Context, _, _ string, req ImportRequest)
 		vendor = "community"
 	}
 
-	return imp.upsertEnriched(ctx, parsed, vendor, spdx, scan, source, req.SourceType)
+	return imp.upsertEnriched(ctx, workspaceID, parsed, vendor, spdx, scan, source, req.SourceType)
 }
 
 func (imp *Importer) fetchURL(ctx context.Context, rawURL string) (string, error) {
@@ -243,6 +243,7 @@ func (imp *Importer) fetchURL(ctx context.Context, rawURL string) (string, error
 // shadowed skills.
 func (imp *Importer) upsertEnriched(
 	ctx context.Context,
+	workspaceID string,
 	parsed *ParsedSkill,
 	vendor string,
 	spdx string,
@@ -258,6 +259,9 @@ func (imp *Importer) upsertEnriched(
 	// existing skill preserves its original source.
 	if sourceType == "" {
 		sourceType = "CUSTOM"
+	}
+	if workspaceID == "" {
+		return nil, fmt.Errorf("import skill: a workspace is required")
 	}
 	// Row values come from deriveImportFields, the same function `crewship
 	// apply` uses to plan an unchanged skill as unchanged (#5334).
@@ -276,8 +280,9 @@ func (imp *Importer) upsertEnriched(
 	now := time.Now().UTC().Format(time.RFC3339)
 
 	var existingID, existingSource string
+	var existingWorkspace sql.NullString
 	err = imp.db.QueryRowContext(ctx,
-		"SELECT id, source FROM skills WHERE slug = ?", slug).Scan(&existingID, &existingSource)
+		"SELECT id, source, workspace_id FROM skills WHERE slug = ?", slug).Scan(&existingID, &existingSource, &existingWorkspace)
 
 	// BUNDLED skills are the curated set we ship in the binary
 	// (anthropic/* under Apache-2.0). Letting an arbitrary import
@@ -292,6 +297,11 @@ func (imp *Importer) upsertEnriched(
 				"refusing to overwrite. Pick a different slug, or delete the bundled "+
 				"row first if this is intentional.", slug)
 	}
+	// Slugs are unique across the instance, but a skill belongs to one
+	// workspace: an import never rewrites a skill this workspace does not own.
+	if err == nil && existingWorkspace.String != workspaceID {
+		return nil, &OwnedElsewhereError{Slug: slug}
+	}
 
 	if errors.Is(err, sql.ErrNoRows) {
 		newID := generateSkillID()
@@ -301,13 +311,13 @@ func (imp *Importer) upsertEnriched(
 				category, source, icon, credential_requirements, tags, content,
 				vendor, homepage, spdx_license, runtime, maturity, scan_status,
 				description_quality, license,
-				created_at, updated_at
+				created_at, updated_at, workspace_id
 			) VALUES (
 				?, ?, ?, ?, ?, ?, ?,
 				?, ?, ?, ?, ?, ?,
 				?, ?, ?, 'INSTRUCTIONS', 'COMMUNITY', ?,
 				?, ?,
-				?, ?
+				?, ?, ?
 			)`,
 			// name MUST match displayName for both INSERT and UPDATE
 			// branches — the bare upsert at line 182 uses displayName,
@@ -321,7 +331,7 @@ func (imp *Importer) upsertEnriched(
 			credReqJSON, tagsJSON, fields.Content,
 			nullableStr(fields.Vendor), nullableStr(homepage), nullableStr(fields.SPDXLicense), scanStatus,
 			nullableStr(descQuality), nullableStr(fields.License),
-			now, now,
+			now, now, workspaceID,
 		)
 		if insertErr != nil {
 			if strings.Contains(insertErr.Error(), "UNIQUE constraint failed: skills.name") {
@@ -358,14 +368,14 @@ func (imp *Importer) upsertEnriched(
 			description_quality = ?,
 			license = COALESCE(?, license),
 			updated_at = ?
-		WHERE id = ? AND locked = 0`,
+		WHERE id = ? AND workspace_id = ? AND locked = 0`,
 		displayName, displayName,
 		nullableStr(fields.Description), version, nullableStr(fields.Author),
 		category, nullableStr(fields.Icon),
 		credReqJSON, tagsJSON, fields.Content,
 		nullableStr(fields.Vendor), nullableStr(homepage), nullableStr(fields.SPDXLicense), scanStatus,
 		nullableStr(descQuality), nullableStr(fields.License),
-		now, existingID,
+		now, existingID, workspaceID,
 	)
 	if updateErr != nil {
 		if strings.Contains(updateErr.Error(), "UNIQUE constraint failed: skills.name") {

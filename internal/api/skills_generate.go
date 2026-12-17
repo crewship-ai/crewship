@@ -218,13 +218,13 @@ func (h *SkillGenerateHandler) Generate(w http.ResponseWriter, r *http.Request) 
 			category, source, content, tags, credential_requirements,
 			vendor, spdx_license, runtime, maturity, scan_status,
 			description_quality, license,
-			created_at, updated_at
+			created_at, updated_at, workspace_id
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?,
 			?, 'GENERATED', ?, ?, ?,
 			'workspace', NULL, 'INSTRUCTIONS', 'EXPERIMENTAL', ?,
 			?, ?,
-			?, ?
+			?, ?, ?
 		)`,
 		skillID, body.Slug, body.Slug, displayName,
 		nullableStrIfc(parsed.Meta.Description), firstNonEmpty(parsed.Meta.Version, "0.1.0"),
@@ -232,7 +232,7 @@ func (h *SkillGenerateHandler) Generate(w http.ResponseWriter, r *http.Request) 
 		firstNonEmpty(parsed.Meta.Category, "CUSTOM"), parsed.Content, tagsJSON, credReqJSON,
 		scan.Status,
 		nullableStrIfc(descQuality), nullableStrIfc(parsed.Meta.License),
-		now, now,
+		now, now, wsID,
 	)
 	if insertErr != nil {
 		h.logger.Error("insert generated skill", "error", insertErr, "slug", body.Slug)

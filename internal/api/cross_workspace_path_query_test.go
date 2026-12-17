@@ -97,7 +97,7 @@ var pathWorkspaceAllowlist = map[string]string{
 	// below and only then written to the context.
 	"middleware.go": "the middleware that resolves and validates the workspace",
 	// Presence check only: the value is never used to scope anything (skills
-	// are instance-wide), it just rejects a malformed route match.
+	// are owned per workspace through the context), it just rejects a malformed route match.
 	"skills_bulk_import.go": "emptiness check only; the value is not used to scope any query",
 	// Equality rejection only: every query uses WorkspaceIDFromContext. The
 	// path can only deny a mismatch, never choose or widen the tenant. Covered
