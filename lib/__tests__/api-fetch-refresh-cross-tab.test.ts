@@ -126,8 +126,9 @@ describe("one refresh shared across tabs", () => {
     installLocks(undefined)
     const [a, b] = await tabs(2)
     // b's channel exists before a starts, as in a tab that has been open a while.
-    await b.tryRefresh().then(() => undefined, () => undefined)
+    const warm = b.tryRefresh()
     await vi.advanceTimersByTimeAsync(100)
+    await expect(warm).resolves.toBe("ok")
     server.sent = []
 
     const first = a.tryRefresh()
@@ -173,8 +174,9 @@ describe("one refresh shared across tabs", () => {
   it("a tab that announced a refresh and vanished holds the others back only until the refresh timeout", async () => {
     installLocks(undefined)
     const [b] = await tabs(1)
-    await b.tryRefresh().then(() => undefined, () => undefined)
+    const warm = b.tryRefresh()
     await vi.advanceTimersByTimeAsync(100)
+    await expect(warm).resolves.toBe("ok")
     server.sent = []
 
     // A page replaced mid-refresh never says it finished.
