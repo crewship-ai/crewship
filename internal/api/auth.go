@@ -368,9 +368,14 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var existingID string
-	err := h.db.QueryRowContext(r.Context(), "SELECT id FROM users WHERE lower(email) = ?", req.Email).Scan(&existingID)
-	if err == nil {
+	// Taken means any account answers to the address, or several older
+	// accounts share it in different case (emailidentity.Ambiguous).
+	_, found, ambiguous, err := lookupUserIDByEmail(r.Context(), h.db, req.Email)
+	if err != nil {
+		replyInternalError(w, h.logger, "check existing email", err)
+		return
+	}
+	if found || ambiguous {
 		// Address is taken. Spend one bcrypt so this path costs what
 		// the create path costs (GenerateFromPassword at the same
 		// bcryptCost below), then answer exactly as if we had created
@@ -383,10 +388,6 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		// which is the same oracle in the time domain.
 		writeSignupResponse(w)
 		h.notifyExistingAccount(r.Context(), req.Email)
-		return
-	}
-	if err != sql.ErrNoRows {
-		replyInternalError(w, h.logger, "check existing email", err)
 		return
 	}
 

@@ -78,9 +78,9 @@ func TestAdminFloor_MemberDeniedAdminSurface(t *testing.T) {
 		"/api/v1/admin/memory/stats",
 		"/api/v1/admin/backups",
 		"/api/v1/admin/keeper/requests",
-		"/api/v1/system/keeper",
-		// /admin/health and /system/aux-status describe the instance and
-		// sit behind the instance gate instead (instance_routes_authz_test.go).
+		// /admin/health, /system/aux-status and /system/keeper describe the
+		// instance and sit behind the instance gate instead
+		// (instance_routes_authz_test.go).
 	}
 	for _, p := range floored {
 		if code := adminFloorGet(r, memberTok, p).Code; code != http.StatusForbidden {
@@ -138,6 +138,9 @@ func TestKeeperStatus_WorkspaceScopedCounts(t *testing.T) {
 	db := setupTestDB(t)
 	ownerID := seedTestUser(t, db)
 	seedTestWorkspace(t, db, ownerID) // OWNER of test-workspace-id (workspace A)
+	// Keeper status is for instance admins; one who names a workspace still
+	// gets that workspace's counts only.
+	mustExec(t, db, `UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, ownerID)
 	ownerTok := mintTokenFor(t, db, ownerID, "ownerkeeper00000000000000")
 
 	// Workspace B with its own agent + a keeper request that must NOT be counted.

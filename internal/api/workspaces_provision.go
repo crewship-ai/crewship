@@ -13,6 +13,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/crewship-ai/crewship/internal/access"
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 // Provisioning a workspace member.
@@ -154,12 +155,24 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var userID string
 	createdUser := false
-	err = tx.QueryRowContext(r.Context(),
-		`SELECT id FROM users WHERE lower(email) = ?`, email).Scan(&userID)
+	// The shared address rule. An older account stored in other letters is
+	// this person; the setup link below is then bound to its stored address,
+	// which is what redeeming the token matches.
+	var userID, storedEmail string
+	res, err := resolveUserByEmail(r.Context(), tx, `SELECT id, email FROM users`, req.Email, &userID, &storedEmail)
+	found, ambiguous := res == emailidentity.Found, res == emailidentity.Ambiguous
+	if found {
+		email = storedEmail
+	}
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
+	case err != nil:
+		replyInternalError(w, h.logger, "provision: lookup user", err)
+		return
+	case ambiguous:
+		replyError(w, http.StatusConflict, "this email matches more than one existing account; an instance administrator must resolve them first")
+		return
+	case !found:
 		userID = uuid.NewString()
 		createdAt := time.Now().UTC().Format(time.RFC3339)
 		// hashed_password stays NULL: the invitee sets it via the setup
@@ -180,9 +193,6 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		createdUser = true
-	case err != nil:
-		replyInternalError(w, h.logger, "provision: lookup user", err)
-		return
 	}
 
 	if err := administratorAccountEligible(r.Context(), tx, userID, role); err != nil {

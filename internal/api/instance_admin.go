@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -61,17 +62,16 @@ func accountSuspended(ctx context.Context, db *sql.DB, userID string) bool {
 }
 
 // instanceOwnerQuerier is a *sql.DB, or the *sql.Tx a change runs in.
-type instanceOwnerQuerier interface {
-	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
-}
+type instanceOwnerQuerier = emailidentity.Querier
 
-// instanceOwnerID is the id of the account CREWSHIP_OWNER_EMAIL names: the
-// one user whose address is that one, compared without regard to letter case
-// as every address is. It is "" when the env is unset, when no account holds
-// the address yet, and when more than one does — accounts created before
-// addresses were unique regardless of case can collide, and an ambiguous
-// owner is no owner until an operator resolves it (the users_email_nocase
-// migration names the collisions at boot).
+// instanceOwnerID is the id of the account CREWSHIP_OWNER_EMAIL names,
+// resolved by the shared address rule (emailidentity.Lookup): the account
+// stored with exactly that address wins; otherwise the one account whose
+// address matches without regard to ASCII case. It is "" when the env is
+// unset, when no account holds the address yet, and when there is no exact
+// match and several older accounts differ only in case. An ambiguous owner
+// is no owner until an operator resolves it; the server names the
+// collisions at every start while they remain.
 //
 // Callers compare the id with the caller's user id. Matching the text of an
 // email — from a session claim or a row — is what let an address that
@@ -81,26 +81,11 @@ func instanceOwnerID(ctx context.Context, q instanceOwnerQuerier) (string, error
 	if addr == "" {
 		return "", nil
 	}
-	rows, err := q.QueryContext(ctx, `SELECT id FROM users WHERE lower(email) = lower(?) LIMIT 2`, addr)
-	if err != nil {
+	id, ok, _, err := lookupUserIDByEmail(ctx, q, addr)
+	if err != nil || !ok {
 		return "", err
 	}
-	defer rows.Close()
-	var ids []string
-	for rows.Next() {
-		var id string
-		if err := rows.Scan(&id); err != nil {
-			return "", err
-		}
-		ids = append(ids, id)
-	}
-	if err := rows.Err(); err != nil {
-		return "", err
-	}
-	if len(ids) != 1 {
-		return "", nil
-	}
-	return ids[0], nil
+	return id, nil
 }
 
 // isInstanceOwner reports whether userID is the account instanceOwnerID

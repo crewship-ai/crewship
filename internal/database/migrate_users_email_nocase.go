@@ -19,50 +19,80 @@ const usersEmailNocaseIndex = "idx_users_email_nocase"
 // address without regard to case (the instance owner from
 // CREWSHIP_OWNER_EMAIL, invitations, the break-glass add-admin). Two accounts
 // whose addresses differed only in case could exist, and those matches could
-// pick the wrong one. From this migration on the API stores addresses
-// trimmed and lower-cased and looks them up by lower(email); this index makes
-// the database refuse a second spelling of an address already taken.
+// pick the wrong one. New addresses are now stored trimmed with ASCII letters
+// lower-cased, every lookup follows one rule (internal/emailidentity), and
+// this index makes the database refuse a second spelling of an address
+// already taken. SQLite's lower() folds ASCII only, as the Go side does.
 //
 // Existing rows are not rewritten: an address keeps the spelling it was
-// stored with, and every lookup compares lower(email).
+// stored with.
 //
 // An install that already holds accounts colliding by case cannot take the
 // index. The migration does not pick a winner or fail the boot — either would
 // be a decision about someone's account that only the operator can make. It
-// logs every colliding group by account id and leaves the index off; the API
-// still refuses new collisions (it checks lower(email) before creating an
-// account) and treats an ambiguous CREWSHIP_OWNER_EMAIL as naming nobody.
-// Once the operator has merged or renamed the accounts, the index can be
-// created by hand with the statement in usersEmailNocaseIndexSQL.
+// records itself as applied and leaves the index off; EnsureUsersEmailNocaseIndex,
+// which Migrate runs on every start, warns with the colliding account ids
+// for as long as the index is missing and creates it on the first start
+// after the operator has merged or renamed the accounts.
 func migrationUsersEmailNocase(ctx context.Context, tx *sql.Tx, logger *slog.Logger) error {
-	collisions, err := usersEmailCaseCollisions(ctx, tx)
+	_, err := ensureUsersEmailNocaseIndex(ctx, tx, logger)
+	return err
+}
+
+// EnsureUsersEmailNocaseIndex creates idx_users_email_nocase when it is
+// missing and no two accounts share an address in different case, and logs
+// a warning naming the colliding account ids when they do. Migrate calls it
+// on every start, so an index skipped at upgrade is created as soon as the
+// collisions are gone, and the operator is reminded until then. It reports
+// whether the index exists afterwards. A database without a users table is
+// left alone.
+func EnsureUsersEmailNocaseIndex(ctx context.Context, db *sql.DB, logger *slog.Logger) (bool, error) {
+	return ensureUsersEmailNocaseIndex(ctx, db, logger)
+}
+
+type emailIndexExecer interface {
+	ExecContext(ctx context.Context, query string, args ...any) (sql.Result, error)
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}
+
+func ensureUsersEmailNocaseIndex(ctx context.Context, q emailIndexExecer, logger *slog.Logger) (bool, error) {
+	var hasUsers, hasIndex bool
+	if err := q.QueryRowContext(ctx, `SELECT
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'),
+		EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = ?)`, usersEmailNocaseIndex).Scan(&hasUsers, &hasIndex); err != nil {
+		return false, fmt.Errorf("probe %s: %w", usersEmailNocaseIndex, err)
+	}
+	if hasIndex || !hasUsers {
+		return hasIndex, nil
+	}
+	collisions, err := usersEmailCaseCollisions(ctx, q)
 	if err != nil {
-		return err
+		return false, err
 	}
 	if len(collisions) > 0 {
 		if logger != nil {
 			logger.Warn("users: some accounts share an email address that differs only in letter case; "+
-				"the case-insensitive unique index was NOT created. Merge or rename these accounts, then run: "+
-				usersEmailNocaseIndexSQL,
+				"the case-insensitive unique index is missing and sign-in to those addresses only works with the exact stored spelling. "+
+				"Merge or rename these accounts; the index is created on the next start",
 				"groups", len(collisions), "account_ids", strings.Join(collisions, " | "))
 		}
-		return nil
+		return false, nil
 	}
-	if _, err := tx.ExecContext(ctx, usersEmailNocaseIndexSQL); err != nil {
-		return fmt.Errorf("create %s: %w", usersEmailNocaseIndex, err)
+	if _, err := q.ExecContext(ctx, usersEmailNocaseIndexSQL); err != nil {
+		return false, fmt.Errorf("create %s: %w", usersEmailNocaseIndex, err)
 	}
-	return nil
+	return true, nil
 }
 
-// usersEmailNocaseIndexSQL creates the index; shared with the warning above
-// so the operator's remedy is the exact statement the migration runs.
+// usersEmailNocaseIndexSQL creates the index.
 const usersEmailNocaseIndexSQL = `CREATE UNIQUE INDEX IF NOT EXISTS ` + usersEmailNocaseIndex + ` ON users(lower(email))`
 
 // usersEmailCaseCollisions returns one entry per address held by more than
 // one account when compared by lower(email): the colliding account ids,
 // comma-separated. Ids, not addresses, so the log names no one's mailbox.
-func usersEmailCaseCollisions(ctx context.Context, tx *sql.Tx) ([]string, error) {
-	rows, err := tx.QueryContext(ctx, `
+func usersEmailCaseCollisions(ctx context.Context, q emailIndexExecer) ([]string, error) {
+	rows, err := q.QueryContext(ctx, `
 		SELECT group_concat(id, ',') FROM users
 		GROUP BY lower(email) HAVING COUNT(*) > 1
 		ORDER BY lower(email)`)

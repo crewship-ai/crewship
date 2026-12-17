@@ -196,3 +196,67 @@ func TestReconcileUsersByEmail_CountDistinctExistingAccounts(t *testing.T) {
 		t.Fatalf("matched=%d remapped=%d", matched, len(remap))
 	}
 }
+
+// Restoring "Alice@x" onto a target that holds "alice@x" is the same
+// account: the bundle row is remapped onto the target's id rather than
+// inserted as a second spelling the case-insensitive index refuses. Two
+// target accounts sharing the address in other letters are not guessed at.
+func TestReconcileUsersByEmail_MatchesTheTargetWithoutRegardToCase(t *testing.T) {
+	ctx := context.Background()
+	db := newReconcileTestDB(t)
+	if _, err := db.Exec(`CREATE UNIQUE INDEX idx_users_email_nocase ON users(lower(email))`); err != nil {
+		t.Fatalf("index: %v", err)
+	}
+	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ('u_target', 'alice@x.test')`); err != nil {
+		t.Fatalf("seed target: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer tx.Rollback()
+	dump := &DBDump{Tables: map[string][]map[string]any{
+		"users":        {{"id": "u_bundle", "email": "Alice@X.test"}},
+		"crew_members": {{"id": "cm_1", "crew_id": "c_1", "user_id": "u_bundle"}},
+	}}
+	remap, err := ReconcileUsersByEmail(ctx, tx, dump)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if remap["u_bundle"] != "u_target" || dump.Tables["users"][0]["id"] != "u_target" || dump.Tables["crew_members"][0]["user_id"] != "u_target" {
+		t.Fatalf("case variant not remapped: remap=%v dump=%v", remap, dump.Tables)
+	}
+	if _, err := tx.Exec(`INSERT OR IGNORE INTO users (id, email) VALUES (?, ?)`, dump.Tables["users"][0]["id"], dump.Tables["users"][0]["email"]); err != nil {
+		t.Fatalf("restored user row: %v", err)
+	}
+	var n int
+	if err := tx.QueryRow(`SELECT COUNT(*) FROM users`).Scan(&n); err != nil || n != 1 {
+		t.Fatalf("accounts after restore = %d (err %v), want 1", n, err)
+	}
+}
+
+func TestReconcileUsersByEmail_AmbiguousTargetIsNotGuessed(t *testing.T) {
+	ctx := context.Background()
+	db := newReconcileTestDB(t)
+	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ('t_a', 'bob@x.test'), ('t_b', 'Bob@X.test')`); err != nil {
+		t.Fatalf("seed target: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer tx.Rollback()
+	dump := &DBDump{Tables: map[string][]map[string]any{
+		"users": {{"id": "u_bundle", "email": "BOB@X.TEST"}, {"id": "u_exact", "email": "Bob@X.test"}},
+	}}
+	remap, err := ReconcileUsersByEmail(ctx, tx, dump)
+	if err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	if _, ok := remap["u_bundle"]; ok {
+		t.Errorf("an ambiguous address was remapped: %v", remap)
+	}
+	if remap["u_exact"] != "t_b" {
+		t.Errorf("exact spelling = %q, want t_b", remap["u_exact"])
+	}
+}

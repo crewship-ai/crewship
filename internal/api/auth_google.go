@@ -226,10 +226,18 @@ func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInf
 	}
 
 	// Check if user with same email exists
-	var userID string
 	email := canonicalEmail(info.Email)
-	err = h.db.QueryRowContext(ctx, `SELECT id FROM users WHERE lower(email) = ?`, email).Scan(&userID)
-	if err == sql.ErrNoRows {
+	userID, found, ambiguous, err := lookupUserIDByEmail(ctx, h.db, info.Email)
+	if err != nil {
+		return "", fmt.Errorf("check user: %w", err)
+	}
+	if ambiguous {
+		// Several older accounts hold this address in different case.
+		// Signing in to any of them would be a guess; creating another
+		// would add a third. An operator has to resolve them first.
+		return "", fmt.Errorf("check user: email matches more than one account")
+	}
+	if !found {
 		// Create new user. rand.Read failure here would produce a
 		// zero-filled hex ID and collide with any prior user that
 		// hit the same failure -- fail-closed instead.
@@ -244,8 +252,6 @@ func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInf
 		if err != nil {
 			return "", fmt.Errorf("create user: %w", err)
 		}
-	} else if err != nil {
-		return "", fmt.Errorf("check user: %w", err)
 	}
 
 	// Link Google account. Same fail-closed contract as the user-id

@@ -36,6 +36,7 @@ func TestAnInstanceAdminWithNoWorkspaceReadsTheInstanceWideAdminPages(t *testing
 		"/api/v1/system/keeper",
 		"/api/v1/system/aux-status",
 		"/api/v1/notification-providers",
+		"/api/v1/instance/settings",
 	} {
 		rr := f.do(f.boss, "GET", path, "")
 		if rr.Code != http.StatusOK && rr.Code != http.StatusServiceUnavailable {

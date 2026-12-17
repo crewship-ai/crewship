@@ -281,14 +281,10 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.authedMut("DELETE", "/api/v1/feature-flags/{key}/override", roleManage, ff.DeleteOverride)
 	// Instance Settings (instance-wide key/value config). Reads and writes are
 	// for instance admins only: a workspace role, OWNER included, opens
-	// neither. The reads keep their workspace-scoped request shape and add
-	// the instance gate after it.
+	// neither, and an instance admin needs no workspace for either.
 	inst := NewInstanceSettingsHandler(r.db, r.hub, r.logger)
-	r.instanceRoutes = append(r.instanceRoutes,
-		instanceRoute{Method: http.MethodGet, Pattern: "/api/v1/instance/settings"},
-		instanceRoute{Method: http.MethodGet, Pattern: "/api/v1/instance/settings/{key}"})
-	r.mux.Handle("GET /api/v1/instance/settings", authed(wsCtx(r.requireInstanceAdminMW(inst.List))))
-	r.mux.Handle("GET /api/v1/instance/settings/{key}", authed(wsCtx(r.requireInstanceAdminMW(inst.Get))))
+	r.authedInstanceMut("GET", "/api/v1/instance/settings", inst.List)
+	r.authedInstanceMut("GET", "/api/v1/instance/settings/{key}", inst.Get)
 	r.authedInstanceMut("PUT", "/api/v1/instance/settings/{key}", inst.Put)
 	r.authedInstanceMut("DELETE", "/api/v1/instance/settings/{key}", inst.Delete)
 	// Runtime capacity: what host admission control is holding, and why

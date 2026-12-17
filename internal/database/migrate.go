@@ -53,6 +53,14 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		return err
 	}
 
+	// Re-checked on every start, not only when its migration first ran: an
+	// install that upgraded with accounts colliding by email case has no
+	// index until the operator resolves them, and gets it on the first
+	// start after that (migrate_users_email_nocase.go).
+	if _, err := EnsureUsersEmailNocaseIndex(ctx, db, logger); err != nil {
+		return err
+	}
+
 	// A freshly created index (e.g. v153/v154's pipeline_runs/journal_entries
 	// indexes) has no sqlite_stat1 row until something analyzes it — without
 	// one, SQLite's query planner has no row-count evidence to prefer a new

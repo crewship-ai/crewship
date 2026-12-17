@@ -131,14 +131,12 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 
 	// Look up user. If not found we still return 200; the early-return
 	// here just skips the email send.
-	var userID, fullName string
-	err := h.db.QueryRowContext(r.Context(),
-		"SELECT id, COALESCE(full_name, '') FROM users WHERE lower(email) = ?", email).Scan(&userID, &fullName)
-	if errors.Is(err, sql.ErrNoRows) {
-		h.logger.Info("forgot password: no user for email", "email_hash", emailHashShort(email))
-		h.writeForgotResponse(w)
-		return
-	}
+	// The shared address rule (lookupUserByEmail) finds an account stored
+	// with the case it was typed in; from here on the token and the mail
+	// are bound to the stored address, which is what resetTokenUser redeems.
+	var userID, fullName, storedEmail string
+	found, err := lookupUserByEmail(r.Context(), h.db,
+		"SELECT id, COALESCE(full_name, ''), email FROM users", strings.TrimSpace(req.Email), &userID, &fullName, &storedEmail)
 	if err != nil {
 		h.logger.Error("forgot password: lookup failed", "error", err)
 		// Still return 200 — operational errors must not leak the
@@ -146,6 +144,12 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		h.writeForgotResponse(w)
 		return
 	}
+	if !found {
+		h.logger.Info("forgot password: no user for email", "email_hash", emailHashShort(email))
+		h.writeForgotResponse(w)
+		return
+	}
+	email = storedEmail
 
 	// If no mailer is wired, log and bail. The user sees the same
 	// 200 + "check your inbox" message — operators see in logs that
@@ -292,7 +296,7 @@ func resetTokenUser(ctx context.Context, q interface {
 		return "", errResetTokenExpired
 	}
 	var userID string
-	if err := q.QueryRowContext(ctx, "SELECT id FROM users WHERE lower(email) = lower(?)", email).Scan(&userID); err != nil {
+	if err := q.QueryRowContext(ctx, "SELECT id FROM users WHERE email = ?", email).Scan(&userID); err != nil {
 		return "", errResetTokenInvalid
 	}
 	return userID, nil

@@ -172,16 +172,15 @@ func (h *InstanceAdminHandler) CreatePerson(w http.ResponseWriter, r *http.Reque
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	var existing string
-	switch err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE lower(email) = ?`, email).Scan(&existing); {
-	case err == nil:
+	switch _, found, ambiguous, err := lookupUserIDByEmail(ctx, tx, req.Email); {
+	case err != nil:
+		replyInternalError(w, h.logger, "create person: lookup", err)
+		return
+	case found || ambiguous:
 		// Adding someone who already has an account is a membership change,
 		// made from their profile — never a second account or a setup link
 		// for an account somebody may already control.
 		replyError(w, http.StatusConflict, "an account with this email already exists; add it to a workspace instead")
-		return
-	case !errors.Is(err, sql.ErrNoRows):
-		replyInternalError(w, h.logger, "create person: lookup", err)
 		return
 	}
 	for _, m := range req.Memberships {

@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 // reconcile.go — pre-INSERT alignment of bundle identities with
@@ -72,15 +74,22 @@ func reconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 		if email == "" || bundleID == "" {
 			continue
 		}
-		var targetID string
-		err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, email).Scan(&targetID)
-		if err == sql.ErrNoRows {
-			// Target has no user with this email — bundle row will
-			// land cleanly with its original id. No remap needed.
-			continue
-		}
+		// The server's address rule (emailidentity.Lookup): the exact
+		// spelling first, otherwise the one account that matches without
+		// regard to ASCII case. Restoring "Alice@x" onto a target that
+		// holds "alice@x" must remap to that account — inserting it would
+		// violate idx_users_email_nocase, or, where the index is missing,
+		// create a second account for the same address.
+		targetID, res, err := emailidentity.LookupID(ctx, tx, email)
 		if err != nil {
 			return nil, 0, fmt.Errorf("backup: lookup target user by email: %w", err)
+		}
+		if res != emailidentity.Found {
+			// Target has no user with this email — bundle row will
+			// land cleanly with its original id. No remap needed. An
+			// ambiguous address (older target accounts colliding by
+			// case, so the index is missing) is not guessed at either.
+			continue
 		}
 		matched[targetID] = struct{}{}
 		if targetID == bundleID {

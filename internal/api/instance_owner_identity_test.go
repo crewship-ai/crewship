@@ -35,7 +35,8 @@ func TestInstanceOwner_IsTheAccountNotTheAddress(t *testing.T) {
 }
 
 func TestInstanceOwner_AnAddressHeldByTwoAccountsNamesNobody(t *testing.T) {
-	t.Setenv(backup.InstanceOwnerEmailEnv, "boss@ex.com")
+	// Neither account is stored with exactly this spelling.
+	t.Setenv(backup.InstanceOwnerEmailEnv, "BOSS@EX.COM")
 	db := setupTestDB(t)
 	// An install upgraded with a collision the index could not cover.
 	mustExec(t, db, `DROP INDEX IF EXISTS idx_users_email_nocase`)

@@ -30,6 +30,7 @@ var instanceOnlyReads = []string{
 	"/api/v1/admin/legacy-resources",
 	"/api/v1/admin/backups/metrics",
 	"/api/v1/system/aux-status",
+	"/api/v1/system/keeper",
 	"/api/v1/instance/settings",
 	"/api/v1/instance/settings/{key}",
 }
