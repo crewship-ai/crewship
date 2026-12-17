@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -10,6 +11,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -241,14 +243,15 @@ func TestChatAttachmentRunAudience_EmptyAdmitsNothing(t *testing.T) {
 	if cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent", ChatOriginID: "origin"}); cond != "0" || args != nil {
 		t.Errorf("a run started from the chat: %q %v", cond, args)
 	}
+	// The door applies the shared rule, mapped from the run's authority.
 	cond, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent", HumanAuthority: &chataudience.Receipt{UserID: "user"}})
-	if cond != "(a.chat_id = ? AND c.agent_id = ? AND (c.visibility <> 'private' OR (? <> '' AND c.created_by = ?)))" ||
-		len(args) != 4 || args[0] != "chat" || args[1] != "agent" || args[2] != "user" || args[3] != "user" {
+	wantCond, wantArgs := chatqueue.RunFileAudience(chatqueue.RunFileReader{ChatID: "chat", AgentID: "agent", PersonID: "user"})
+	if cond != wantCond || fmt.Sprint(args) != fmt.Sprint(wantArgs) {
 		t.Errorf("chat run: %q %v", cond, args)
 	}
-	// Without a person, the private-chat branch binds an empty creator and
-	// admits no private chat.
-	if _, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent"}); len(args) != 4 || args[2] != "" {
+	// Without a person, the private-chat branches bind an empty person and
+	// admit nothing of a private chat someone created.
+	if _, args := chatAttachmentRunAudience(runauthority.Authority{ChatID: "chat", AgentID: "agent"}); len(args) != 5 || args[2] != "" || args[4] != "" {
 		t.Errorf("no person: %v", args)
 	}
 }

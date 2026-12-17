@@ -1925,8 +1925,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 
 	// The files this turn names, resolved against the chat's stored uploads:
 	// the agent text needs it to tell blob attachments by id, and B8 to pass
-	// them natively.
-	turnStored := b.storedTurnAttachments(ctx, info, chatID, originalContent)
+	// them natively. A file the run may not read (chatqueue.RunFileAudience,
+	// the server doors' rule) is named only as unavailable and never read.
+	turnStored := b.withholdUnreadable(ctx, info, userID, chatID, b.storedTurnAttachments(ctx, info, chatID, originalContent))
 	req := info.ToAgentRunRequest(AgentRunOverrides{
 		ChatID:      chatID,
 		ContainerID: containerID,

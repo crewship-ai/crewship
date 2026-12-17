@@ -32,7 +32,8 @@ package api
 //     comes from the server-recorded run.started entry (runauthority.Resolve),
 //     never from anything the agent or the sidecar sent;
 //   - the attachment is a stored, blob-stored chat attachment in the token's
-//     workspace, and chatAttachmentRunAudience admits it for that run.
+//     workspace, and chatAttachmentRunAudience (chatqueue.RunFileAudience)
+//     admits it for that run.
 //
 // A run without a chat (scheduled, routine, webhook, assignment) reads
 // nothing here. Output attachments (uploaded before the blob store) are not
@@ -53,6 +54,7 @@ import (
 	"strconv"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -72,32 +74,24 @@ func NewInternalChatAttachmentHandler(db *sql.DB, logger *slog.Logger, internalT
 	return &InternalChatAttachmentHandler{db: db, logger: logger, internalToken: internalToken, storagePath: storagePath}
 }
 
-// chatAttachmentRunAudience is the ONE place that decides which chat
-// attachments a run may read, as a SQL condition over `a` (attachments) and
-// `c` (the attachment's chat).
+// chatAttachmentRunAudience applies chatqueue.RunFileAudience — the one rule
+// of which chat attachments a run may read, shared with the chat bridge's
+// per-turn instructions, its native attachment bytes and the prompt's file
+// count — to a run's recorded authority, as a SQL condition over `a`
+// (attachments) and `c` (the attachment's chat). The rule is documented
+// there; this only maps the run.
 //
-// Today a run reads the attachments of its own chat, and only when it is a
-// turn of that chat itself, with the chat's own agent. A run that only
-// inherits the chat as its origin — an assignment, a mission or a pipeline
-// started from the chat, by this agent or another, possibly much later — is
-// not a turn of the chat, and a file kept in the chat is not its to read. A
-// future audience — an attachment the person shared with the crew — is a
-// second OR branch here, and nowhere else.
-//
-// In a PRIVATE chat the person behind the run must also be the chat's own
-// creator: a workspace admin can open someone else's private chat, but a run
-// it starts there reads none of that chat's files (owner decision,
-// 2026-12-17). Group chats keep the rule above until their RBAC work.
+// Only a turn of the chat itself reads its files: a run that inherits the chat
+// as its origin (ChatOriginID) reads none. The person is the one whose live
+// authority the run carries.
 func chatAttachmentRunAudience(auth runauthority.Authority) (string, []any) {
-	if auth.ChatID == "" || auth.AgentID == "" || auth.ChatOriginID != "" {
-		return "0", nil
-	}
 	person := ""
 	if auth.HumanAuthority != nil {
 		person = auth.HumanAuthority.UserID
 	}
-	return "(a.chat_id = ? AND c.agent_id = ? AND (c.visibility <> 'private' OR (? <> '' AND c.created_by = ?)))",
-		[]any{auth.ChatID, auth.AgentID, person, person}
+	return chatqueue.RunFileAudience(chatqueue.RunFileReader{
+		ChatID: auth.ChatID, AgentID: auth.AgentID, PersonID: person, Derived: auth.ChatOriginID != "",
+	})
 }
 
 // Read answers one attachment's content to the run that asked, fenced and

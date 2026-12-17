@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
@@ -33,6 +34,12 @@ func decodeChatAttachmentList(t *testing.T, rr *httptest.ResponseRecorder) chatA
 		t.Fatal(err)
 	}
 	return out
+}
+
+// fencedName reports whether a listed name is the given file name inside the
+// untrusted fence.
+func fencedName(got, want string) bool {
+	return strings.HasPrefix(got, "<untrusted") && strings.Contains(got, `source="attachment_filename"`) && strings.Contains(got, "\n"+want+"\n")
 }
 
 func chatAttachmentListIDs(l chatAttachmentListResponse) string {
@@ -82,11 +89,11 @@ func TestInternalChatAttachmentList_PrivateChatListsItsOwnFiles(t *testing.T) {
 		t.Fatalf("own private chat: %+v", got)
 	}
 	files := got.Attachments[1]
-	if files.Name != "apartment.dxf" || files.Size != int64(len("0\nSECTION")) || files.Version != 1 || files.Application != "" ||
+	if !fencedName(files.Name, "apartment.dxf") || files.Size == nil || *files.Size != int64(len("0\nSECTION")) || files.Version != 1 || files.Application != "" ||
 		files.CreatedAt != "2026-12-09T00:00:00Z" || files.ModifiedAt != files.CreatedAt || !files.CanRead || files.CanEdit || files.Open {
 		t.Fatalf("Files upload row: %+v", files)
 	}
-	if legacy := got.Attachments[2]; legacy.Name != "old.txt" || legacy.CanRead || legacy.CanEdit {
+	if legacy := got.Attachments[2]; !fencedName(legacy.Name, "old.txt") || legacy.CanRead || legacy.CanEdit {
 		t.Fatalf("legacy output row: %+v", legacy)
 	}
 	if strings.Contains(rr.Body.String(), "SECTION") || strings.Contains(rr.Body.String(), "sha256") || strings.Contains(rr.Body.String(), "/lead/attachments/") {
@@ -130,12 +137,27 @@ func TestInternalChatAttachmentList_PagesAndSearch(t *testing.T) {
 	execOrFatal(t, db, `UPDATE workspace_members SET role='MANAGER' WHERE user_id=?`, user)
 	door := NewInternalChatAttachmentHandler(db, newTestLogger(), inboxTestMaster, t.TempDir())
 	own := seedInboxPrivateRun(t, db, ws, crew, lead, user, "pg-chat", "pg-run", "files")
-	for i, name := range []string{"Plan-A.dxf", "plan_b.dxf", "budget.xlsx", "100%.txt", "notes.md"} {
+	for i, name := range []string{"Plan-A.dxf", "plan_b.dxf", "budget.xlsx", "100%.txt", "notes.md", "PLÁN.dxf", "pla\u0301n-nfd.dxf"} {
 		id := "pg-" + string(rune('1'+i))
 		seedBlobChatAttachment(t, door, ws, own.chat, id, name, "content "+name, attachmentStateStored)
 		execOrFatal(t, db, `UPDATE attachments SET created_at=? WHERE id=?`, "2026-12-0"+string(rune('1'+i))+"T00:00:00Z", id)
 	}
 	d := newChatAttachmentDoor(own, door)
+
+	// Czech names: a non-ASCII query matches in any case, and a name
+	// uploaded decomposed (NFD) matches its composed query.
+	for _, q := range []string{"plán", "PLÁN", "Plá"} {
+		if got := decodeChatAttachmentList(t, d.list(t, "&q="+url.QueryEscape(q))); got.Total != 2 || chatAttachmentListIDs(got) != "pg-7,pg-6" {
+			t.Fatalf("search %q: %+v", q, got)
+		}
+	}
+	if got := decodeChatAttachmentList(t, d.list(t, "&q="+url.QueryEscape("plán")+"&limit=1&offset=1")); got.Total != 2 || chatAttachmentListIDs(got) != "pg-6" || got.NextOffset != nil {
+		t.Fatalf("paged non-ASCII search: %+v", got)
+	}
+	if got := decodeChatAttachmentList(t, d.list(t, "&q="+url.QueryEscape("žluťoučký"))); got.Total != 0 || got.Attachments == nil {
+		t.Fatalf("non-ASCII miss: %+v", got)
+	}
+	execOrFatal(t, db, `DELETE FROM attachments WHERE id IN ('pg-6','pg-7')`)
 
 	first := decodeChatAttachmentList(t, d.list(t, "&limit=2"))
 	if first.Total != 5 || chatAttachmentListIDs(first) != "pg-5,pg-4" || first.NextOffset == nil || *first.NextOffset != 2 {
@@ -200,11 +222,19 @@ func TestInternalChatAttachmentList_GroupChatOnlyTheMessageFiles(t *testing.T) {
 	if strings.Contains(rr.Body.String(), "someone-elses") {
 		t.Fatalf("a group chat file the message does not name leaked: %s", rr.Body.String())
 	}
+	// can_read is exactly what the read door answers, in a group chat too.
+	for _, a := range got.Attachments {
+		if rr := newChatAttachmentDoor(f, door).read(t, a.AttachmentID); (rr.Code == http.StatusOK) != a.CanRead {
+			t.Fatalf("%s: can_read=%v but the read door answered %d", a.AttachmentID, a.CanRead, rr.Code)
+		}
+	}
 }
 
-// A run in someone else's private chat — a workspace admin can open it —
-// lists nothing and reads nothing by id: the person behind the run must be
-// the chat's own creator (owner decision 2026-12-17).
+// A run in someone else's private chat — a workspace admin can open it and
+// write there — reads and lists only the files the admin uploaded there,
+// including the one attached to the trigger message itself; the owner's files
+// and the documents the agent made stay out (owner decision 2026-12-17).
+// Typing another file's reference into the message admits nothing.
 func TestInternalChatAttachmentList_ColleagueInSomeoneElsesPrivateChat(t *testing.T) {
 	issues, ws, crew, lead, user := newInternalIssueHandler(t)
 	db := issues.db
@@ -217,22 +247,63 @@ func TestInternalChatAttachmentList_ColleagueInSomeoneElsesPrivateChat(t *testin
 	if ok, err := chataudience.CanRead(t.Context(), db, "col-chat", admin); err != nil || !ok {
 		t.Fatalf("the admin must see the chat for this to test anything: %v %v", ok, err)
 	}
-	f := seedInboxRunInChat(t, db, ws, crew, lead, admin, "col-chat", "col-run", "what files are here?")
+	f := seedInboxRunInChat(t, db, ws, crew, lead, admin, "col-chat", "col-run",
+		"what about this one?\n\nI've attached 2 files to this message. The paths are relative to your working directory:\n\n"+
+			"- attachments/col-chat/col-mine/admin-upload.txt\n- attachments/col-chat/col-file/owner-private.txt")
 	seedBlobChatAttachment(t, door, ws, "col-chat", "col-file", "owner-private.txt", "PRIVATE", attachmentStateStored)
+	execOrFatal(t, db, `UPDATE attachments SET uploaded_by_user_id=? WHERE id='col-file'`, user)
+	seedBlobChatAttachment(t, door, ws, "col-chat", "col-agent", "agent-made.md", "AGENT DOC", attachmentStateStored)
+	execOrFatal(t, db, `UPDATE attachments SET uploaded_by_agent_id=? WHERE id='col-agent'`, lead)
+	seedBlobChatAttachment(t, door, ws, "col-chat", "col-mine", "admin-upload.txt", "MINE", attachmentStateStored)
+	execOrFatal(t, db, `UPDATE attachments SET uploaded_by_user_id=? WHERE id='col-mine'`, admin)
 
 	d := newChatAttachmentDoor(f, door)
 	for name, call := range map[string]func(*testing.T, string) *httptest.ResponseRecorder{"read": d.read, "content": d.content} {
-		if rr := call(t, "col-file"); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "PRIVATE") {
-			t.Fatalf("admin's run %s by id: %d %s", name, rr.Code, rr.Body.String())
+		for _, id := range []string{"col-file", "col-agent"} {
+			if rr := call(t, id); rr.Code != http.StatusNotFound || strings.Contains(rr.Body.String(), "PRIVATE") || strings.Contains(rr.Body.String(), "AGENT DOC") {
+				t.Fatalf("admin's run %s %s: %d %s", name, id, rr.Code, rr.Body.String())
+			}
+		}
+		if rr := call(t, "col-mine"); rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), "MINE") {
+			t.Fatalf("admin's run %s of the admin's own upload: %d %s", name, rr.Code, rr.Body.String())
 		}
 	}
 	rr := d.list(t, "")
 	got := decodeChatAttachmentList(t, rr)
-	if got.Scope != chatAttachmentListScopeChat && got.Scope != chatAttachmentListScopeNone || len(got.Attachments) != 0 || got.Total != 0 {
-		t.Fatalf("colleague's run listed the owner's files: %+v", got)
+	if got.Scope != chatAttachmentListScopeSender || chatAttachmentListIDs(got) != "col-mine" || got.Total != 1 || !got.Attachments[0].CanRead {
+		t.Fatalf("colleague's run list: %+v", got)
 	}
-	if strings.Contains(rr.Body.String(), "owner-private") {
+	if strings.Contains(rr.Body.String(), "owner-private") || strings.Contains(rr.Body.String(), "agent-made") {
 		t.Fatalf("name leaked: %s", rr.Body.String())
+	}
+}
+
+// A private chat no person created (a mission chat; only trusted workspace
+// admins see it) is shared: any run whose person can write there reads the
+// chat's files, like a group chat, and lists the files its message names.
+func TestInternalChatAttachmentList_SharedChatWithoutCreator(t *testing.T) {
+	issues, ws, crew, lead, user := newInternalIssueHandler(t)
+	db := issues.db
+	execOrFatal(t, db, `UPDATE workspace_members SET role='ADMIN', access_mode='trusted' WHERE user_id=?`, user)
+	door := NewInternalChatAttachmentHandler(db, newTestLogger(), inboxTestMaster, t.TempDir())
+	execOrFatal(t, db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility,mode) VALUES('msn-chat',?,?,NULL,'private','MISSION')`, ws, lead)
+	if ok, err := chataudience.CanRead(t.Context(), db, "msn-chat", user); err != nil || !ok {
+		t.Fatalf("the admin must see the mission chat for this to test anything: %v %v", ok, err)
+	}
+	f := seedInboxRunInChat(t, db, ws, crew, lead, user, "msn-chat", "msn-run",
+		"see this\n\nI've attached a file to this message. Its full path:\n\n- attachments/msn-chat/msn-carried/carried.txt")
+	seedBlobChatAttachment(t, door, ws, "msn-chat", "msn-carried", "carried.txt", "CARRIED", attachmentStateStored)
+	seedBlobChatAttachment(t, door, ws, "msn-chat", "msn-other", "brief.txt", "BRIEF", attachmentStateStored)
+
+	d := newChatAttachmentDoor(f, door)
+	for _, id := range []string{"msn-carried", "msn-other"} {
+		if rr := d.read(t, id); rr.Code != http.StatusOK {
+			t.Fatalf("shared chat read %s: %d %s", id, rr.Code, rr.Body.String())
+		}
+	}
+	got := decodeChatAttachmentList(t, d.list(t, ""))
+	if got.Scope != chatAttachmentListScopeMessage || chatAttachmentListIDs(got) != "msn-carried" {
+		t.Fatalf("shared chat list: %+v", got)
 	}
 }
 
@@ -277,8 +348,19 @@ func TestChatAttachmentListScope_FailsClosed(t *testing.T) {
 	if cond, args := chatAttachmentListScope(runauthority.Authority{ChatID: "chat", AgentID: "agent", ChatOriginID: "o", HumanAuthority: person}); cond != "0" || args != nil {
 		t.Errorf("derived run: %q %v", cond, args)
 	}
-	if cond, args := chatAttachmentListScope(runauthority.Authority{ChatID: "chat", AgentID: "agent", HumanAuthority: person, TriggerMessageID: "m"}); cond == "0" || len(args) != 3 || args[0] != "user" {
+	if cond, args := chatAttachmentListScope(runauthority.Authority{ChatID: "chat", AgentID: "agent", HumanAuthority: person, TriggerMessageID: "m"}); cond == "0" || len(args) != 2 || args[0] != "m" {
 		t.Errorf("chat turn: %q %v", cond, args)
+	}
+	for _, tc := range []struct{ visibility, createdBy, want string }{
+		{"private", "user", chatAttachmentListScopeChat},
+		{"private", "someone", chatAttachmentListScopeSender},
+		{"private", "", chatAttachmentListScopeMessage},
+		{"group", "someone", chatAttachmentListScopeMessage},
+		{"", "user", chatAttachmentListScopeNone},
+	} {
+		if got := chatAttachmentListScopeName(runauthority.Authority{HumanAuthority: person}, tc.visibility, tc.createdBy); got != tc.want {
+			t.Errorf("%s/%s: %s, want %s", tc.visibility, tc.createdBy, got, tc.want)
+		}
 	}
 }
 
@@ -305,17 +387,19 @@ func TestInternalChatAttachmentList_CraftDocumentVersion(t *testing.T) {
 	execOrFatal(t, db, `INSERT INTO chat_attachment_documents(page_id,workspace_id,chat_id,attachment_id,source_sha256,application,state) VALUES('doc-page-sheet',?,?,'doc-sheet',?,'gridcraft','ready')`, ws, own.chat, strings.Repeat("a", 64))
 	execOrFatal(t, db, `INSERT INTO chat_attachment_documents(page_id,workspace_id,chat_id,attachment_id,source_sha256,application,state) VALUES('doc-page-prep',?,?,'doc-prep',?,'wordcraft','preparing')`, ws, own.chat, strings.Repeat("b", 64))
 	execOrFatal(t, db, `INSERT INTO artifact_version_heads(workspace_id,page_id,content_type,latest_version) VALUES(?,'doc-page-sheet','gridcraft',3)`, ws)
-	execOrFatal(t, db, `INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,actor,created_at) VALUES(?,'doc-page-sheet',3,'{}','user','2026-12-15T10:00:00Z')`, ws)
+	execOrFatal(t, db, `INSERT INTO artifact_version_blobs(workspace_id,page_id,hash,content) VALUES(?,'doc-page-sheet','h-sheet',?)`, ws, []byte("PK saved version 3"))
+	execOrFatal(t, db, `INSERT INTO artifact_versions(workspace_id,page_id,version,manifest_json,actor,created_at) VALUES(?,'doc-page-sheet',3,'{"entry_point":"budget.xlsx","files":{"budget.xlsx":{"hash":"h-sheet"}}}','user','2026-12-15T10:00:00Z')`, ws)
 
 	got := decodeChatAttachmentList(t, newChatAttachmentDoor(own, door).list(t, ""))
 	byID := map[string]chatAttachmentListItem{}
 	for _, a := range got.Attachments {
 		byID[a.AttachmentID] = a
 	}
-	if s := byID["doc-sheet"]; s.Application != "gridcraft" || s.Version != 3 || s.ModifiedAt != "2026-12-15T10:00:00Z" || s.CanEdit {
+	if s := byID["doc-sheet"]; s.Application != "gridcraft" || s.Version != 3 || s.ModifiedAt != "2026-12-15T10:00:00Z" || s.CanEdit ||
+		s.Size == nil || *s.Size != int64(len("PK saved version 3")) {
 		t.Fatalf("saved sheet: %+v", s)
 	}
-	if p := byID["doc-plain"]; p.Application != "" || p.Version != 1 || p.ModifiedAt != p.CreatedAt {
+	if p := byID["doc-plain"]; p.Application != "" || p.Version != 1 || p.ModifiedAt != p.CreatedAt || p.Size == nil || *p.Size != 1 {
 		t.Fatalf("plain upload: %+v", p)
 	}
 	if p := byID["doc-prep"]; p.Application != "" || p.Version != 1 {

@@ -34,6 +34,10 @@ type StoredAttachment struct {
 	// WorkspaceID and SHA256 address the blob of a StorageBlob row.
 	WorkspaceID string
 	SHA256      string
+	// Withheld marks a file the turn names that RunFileAudience does not
+	// admit for the run: it is named to the agent as unavailable, never by
+	// id or path, and its bytes are not read.
+	Withheld bool
 }
 
 // AttachmentLookup answers which of the attachment paths named in a turn are
@@ -99,21 +103,25 @@ func (l *AttachmentLookup) StoredChatAttachments(ctx context.Context, workspaceI
 }
 
 // PrivateChatFileCount is how many files `crewship agent attachment list`
-// shows a turn of this private chat: the stored attachments of the chat (a
-// legacy output row is listed too, as not readable), when the chat is private, is with agentID and was started by
-// userID (internal/api/chat_attachments_list_internal.go applies the same rule
-// with the run's live authority). Any other chat counts 0. It is a hint for
-// the prompt, never an authorization.
-func (l *AttachmentLookup) PrivateChatFileCount(ctx context.Context, workspaceID, chatID, agentID, userID string) (int, error) {
-	if l == nil || l.db == nil || workspaceID == "" || chatID == "" || agentID == "" || userID == "" {
+// shows this turn of a private chat a person started: the stored attachments
+// of the chat that RunFileAudience admits for the run (a legacy output row is
+// listed too, as not readable). In the person's own chat that is every file;
+// in someone else's private chat only the files the person uploaded there.
+// A group or shared chat, or an instance without a blob store (where the list
+// answers scope none), counts 0. internal/api/chat_attachments_list_internal.go
+// applies the same rule with the run's live authority. It is a hint for the
+// prompt, never an authorization.
+func (l *AttachmentLookup) PrivateChatFileCount(ctx context.Context, workspaceID string, r RunFileReader) (int, error) {
+	if l == nil || l.db == nil || l.blobRoot == "" || workspaceID == "" || r.PersonID == "" {
 		return 0, nil
 	}
+	audience, audienceArgs := RunFileAudience(r)
 	var n int
 	err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM attachments a
 		JOIN chats c ON c.id = a.chat_id AND c.workspace_id = a.workspace_id
-		WHERE a.chat_id = ? AND a.workspace_id = ? AND a.owner_type = 'chat' AND a.state = 'stored'
-		  AND c.visibility = 'private' AND c.agent_id = ? AND c.created_by = ?`,
-		chatID, workspaceID, agentID, userID).Scan(&n)
+		WHERE a.workspace_id = ? AND a.owner_type = 'chat' AND a.state = 'stored'
+		  AND c.visibility = 'private' AND COALESCE(c.created_by, '') <> ''
+		  AND `+audience, append([]any{workspaceID}, audienceArgs...)...).Scan(&n)
 	if err != nil {
 		return 0, fmt.Errorf("count chat files: %w", err)
 	}
