@@ -18,6 +18,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/tsformat"
+	"github.com/crewship-ai/crewship/internal/ws"
 )
 
 // A chat's file opened in its Craft application
@@ -368,4 +369,38 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocumentShare(w http.ResponseWr
 	}
 	out.Shared = true
 	writeJSON(w, http.StatusOK, out)
+}
+
+// chatAttachmentsChangedEvent tells a chat's viewers to read its attachments
+// list again: a chat file's document has a new saved version, so its row's
+// modified time and size changed. Like the other chat hints it carries no
+// identity or content (EntityInvalidation).
+const chatAttachmentsChangedEvent = "chat.attachments_changed"
+
+// chatAttachmentVersionPublished is the Craft stores' Published hook: after a
+// version of a chat file's document commits — a person's save, an agent's
+// edit, a restore — the chat it belongs to gets a chatAttachmentsChangedEvent
+// on its session and chat-hints channels. Both channels admit exactly the
+// chat's audience at subscribe time and again for every delivered frame
+// (ws.DBChannelAuthorizer), so a private chat's hint reaches only its person.
+// Version 1 is the server's own publication of the uploaded file and changes
+// nothing the list shows. A document no chat file owns publishes nothing.
+func chatAttachmentVersionPublished(db *sql.DB, hub *ws.Hub) func(context.Context, artifacts.VersionKey, artifacts.VersionReceipt) {
+	if db == nil || hub == nil {
+		return nil
+	}
+	return func(ctx context.Context, k artifacts.VersionKey, r artifacts.VersionReceipt) {
+		if r.Version <= 1 {
+			return
+		}
+		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), time.Second)
+		defer cancel()
+		var chatID string
+		err := db.QueryRowContext(ctx, `SELECT chat_id FROM chat_attachment_documents
+			WHERE page_id = ? AND workspace_id = ? AND state = 'ready' AND attachment_id IS NOT NULL`, k.PageID, k.WorkspaceID).Scan(&chatID)
+		if err != nil || chatID == "" {
+			return
+		}
+		_ = broadcastChatHint(ctx, hub, chatID, chatAttachmentsChangedEvent)
+	}
 }

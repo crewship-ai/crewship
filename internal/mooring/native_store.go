@@ -43,6 +43,8 @@ type NativeStoreConfig struct {
 	MaxHistoryBytes          int64
 	MaxProposalBytes         int64 // trusted per-Page retained proposal budget, separate from human history
 	MaxWorkspaceHistoryBytes int64 // aggregate workspace ceiling shared by every artifact family
+	// Published runs after every committed version (artifacts.VersionOptions.Published).
+	Published func(context.Context, artifacts.VersionKey, artifacts.VersionReceipt)
 }
 
 // NativeStore wraps the existing manifest VersionStore. It owns no parallel
@@ -71,7 +73,7 @@ func NewNativeStore(db *sql.DB, c NativeStoreConfig) *NativeStore {
 	if c.MaxHistoryBytes <= 0 {
 		c.MaxHistoryBytes = DefaultNativeHistoryBytes
 	}
-	return &NativeStore{db: db, config: c, versions: artifacts.NewVersionStore(db, artifacts.VersionOptions{Enabled: c.Enabled, ContentType: c.Application, MaxHistoryBytes: c.MaxHistoryBytes, MaxVersionBytes: maxVersionBytes(c), MaxWorkspaceHistoryBytes: c.MaxWorkspaceHistoryBytes})}
+	return &NativeStore{db: db, config: c, versions: artifacts.NewVersionStore(db, artifacts.VersionOptions{Enabled: c.Enabled, ContentType: c.Application, MaxHistoryBytes: c.MaxHistoryBytes, MaxVersionBytes: maxVersionBytes(c), MaxWorkspaceHistoryBytes: c.MaxWorkspaceHistoryBytes, Published: c.Published})}
 }
 func nativeHex(value string, n int) bool {
 	if len(value) != n {

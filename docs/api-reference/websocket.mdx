@@ -698,6 +698,7 @@ scoped to the originating chat session.
 |---|---|---|
 | `chat.entity_refs_changed` | A durable issue-reference write may require a fresh authorized replacement snapshot. Best-effort, trusted session viewers only. | `{ contract_version: 1 }` |
 | `issue.revision_changed` | A referenced issue may need its current revisions/detail refreshed. Best-effort; polling is still required. | `{ contract_version: 1 }` |
+| `chat.attachments_changed` | A chat file was saved in its Craft application (a person's or an agent's save, or a restore); read the chat's attachments list again for its modified time and size. Sent on `session:{chatId}` and `chat-hints:{chatId}`, so only the chat's audience receives it. Best-effort. | `{ contract_version: 1 }` |
 | `assignment_created` | Assignment created in this session | `{ id, target, task }` |
 | `assignment_running` | Assignment started running | `{ ... }` |
 | `assignment_completed` | Assignment completed | `{ ... }` |

@@ -952,6 +952,15 @@ type chatAttachmentResponse struct {
 	// (outside every container; agent_path is empty and an agent reads it by
 	// id through `crewship agent attachment read`).
 	Storage string `json:"storage"`
+
+	// The file as last saved in its Craft application, when its document has
+	// a version newer than the uploaded one: when, by whom (a person's or an
+	// agent's name) and, when the saved file is the file itself rather than
+	// the application's own model (Word), its size. created_at and size_bytes
+	// keep describing the upload.
+	ModifiedAt       *string `json:"modified_at,omitempty"`
+	ModifiedByName   *string `json:"modified_by_name,omitempty"`
+	CurrentSizeBytes *int64  `json:"current_size_bytes,omitempty"`
 }
 
 // chatAttachmentSelect is attachmentSelect plus storage_key. It is spelled out
@@ -959,6 +968,12 @@ type chatAttachmentResponse struct {
 // and a column cannot be appended after it; the uploader CASE is identical on
 // purpose, so a chat attachment and an issue attachment answer the "who
 // attached this" question the same way.
+//
+// The last three columns are the latest version of the file's Craft document
+// (chat_attachment_documents), only when it is newer than version 1, the
+// server's publication of the upload. The size is the stored length of the
+// entry file's blob: SQLite answers length() of a BLOB from its record header
+// without reading the content, so the list never reads a document's bytes.
 const chatAttachmentSelect = `
 	SELECT a.id, a.workspace_id, a.owner_type, a.chat_id,
 	       a.filename, a.content_type, a.size_bytes, a.sha256,
@@ -967,18 +982,46 @@ const chatAttachmentSelect = `
 	         WHEN a.uploaded_by_user_id  IS NOT NULL THEN (SELECT full_name FROM users  WHERE id = a.uploaded_by_user_id)
 	         WHEN a.uploaded_by_agent_id IS NOT NULL THEN (SELECT name      FROM agents WHERE id = a.uploaded_by_agent_id)
 	       END,
-	       a.created_at, a.storage_key, a.storage
-	FROM attachments a`
+	       a.created_at, a.storage_key, a.storage,
+	       v.created_at,
+	       CASE
+	         WHEN v.actor LIKE 'agent:%' THEN (SELECT name FROM agents WHERE id = substr(v.actor, 7))
+	         WHEN v.actor IS NOT NULL THEN (SELECT full_name FROM users WHERE id = CASE WHEN v.actor LIKE 'user:%' THEN substr(v.actor, 6) ELSE v.actor END)
+	       END,
+	       CASE WHEN json_extract(v.manifest_json, '$.entry_point') <> 'document.json' THEN
+	         (SELECT length(b.content) FROM artifact_version_blobs b
+	           WHERE b.workspace_id = v.workspace_id AND b.page_id = v.page_id
+	             AND b.hash = json_extract(v.manifest_json, '$.files."' || json_extract(v.manifest_json, '$.entry_point') || '".hash'))
+	       END
+	FROM attachments a
+	LEFT JOIN chat_attachment_documents d
+	       ON d.attachment_id = a.id AND d.workspace_id = a.workspace_id AND d.chat_id = a.chat_id AND d.state = 'ready'
+	LEFT JOIN artifact_version_heads h
+	       ON h.workspace_id = d.workspace_id AND h.page_id = d.page_id AND h.latest_version > 1
+	LEFT JOIN artifact_versions v
+	       ON v.workspace_id = h.workspace_id AND v.page_id = h.page_id AND v.version = h.latest_version`
 
 func scanChatAttachment(s interface{ Scan(...interface{}) error }, scope chatAttachmentScope) (chatAttachmentResponse, error) {
 	var out chatAttachmentResponse
 	var storageKey string
+	var modifiedAt, modifiedBy sql.NullString
+	var currentSize sql.NullInt64
 	err := s.Scan(&out.ID, &out.WorkspaceID, &out.OwnerType, &out.OwnerID,
 		&out.Filename, &out.ContentType, &out.SizeBytes, &out.SHA256,
 		&out.UploadedByUserID, &out.UploadedByAgentID, &out.UploadedByName,
-		&out.CreatedAt, &storageKey, &out.Storage)
+		&out.CreatedAt, &storageKey, &out.Storage,
+		&modifiedAt, &modifiedBy, &currentSize)
 	if err != nil {
 		return chatAttachmentResponse{}, err
+	}
+	if modifiedAt.Valid {
+		out.ModifiedAt = &modifiedAt.String
+		if modifiedBy.Valid && modifiedBy.String != "" {
+			out.ModifiedByName = &modifiedBy.String
+		}
+		if currentSize.Valid {
+			out.CurrentSizeBytes = &currentSize.Int64
+		}
 	}
 	if out.Storage == attachmentStorageBlob {
 		// The reference the message names; there is no file behind it in

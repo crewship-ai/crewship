@@ -2,18 +2,18 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { act, render, screen, waitFor } from "@testing-library/react"
 
 const api = vi.hoisted(() => ({ fetch: vi.fn() }))
-const rt = vi.hoisted(() => ({ listeners: new Map<string, Set<(e: { payload: Record<string, unknown> }) => void>>(), channels: [] as (string | null)[] }))
+const rt = vi.hoisted(() => ({ listeners: new Map<string, Set<(e: { payload: Record<string, unknown>; channel?: string }) => void>>(), channels: [] as (string | null)[] }))
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: api.fetch }))
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ role: "OWNER" }) }))
 vi.mock("@/hooks/use-realtime", async () => {
   const { useEffect, useRef } = await import("react")
   return {
     useRealtimeChannelSafe: (channel: string | null) => { rt.channels.push(channel) },
-    useRealtimeEventSafe: (type: string, cb: (e: { payload: Record<string, unknown> }) => void) => {
+    useRealtimeEventSafe: (type: string, cb: (e: { payload: Record<string, unknown>; channel?: string }) => void) => {
       const ref = useRef(cb)
       ref.current = cb
       useEffect(() => {
-        const fn = (e: { payload: Record<string, unknown> }) => ref.current(e)
+        const fn = (e: { payload: Record<string, unknown>; channel?: string }) => ref.current(e)
         const set = rt.listeners.get(type) ?? new Set()
         set.add(fn); rt.listeners.set(type, set)
         return () => { set.delete(fn) }
@@ -28,7 +28,7 @@ import { announceChatAttachments } from "@/hooks/use-files-live"
 
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   Promise.resolve(new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json", ...headers } }))
-const emit = (type: string, payload: Record<string, unknown>) => act(() => { for (const fn of rt.listeners.get(type) ?? []) fn({ payload }) })
+const emit = (type: string, payload: Record<string, unknown>, channel?: string) => act(() => { for (const fn of rt.listeners.get(type) ?? []) fn({ payload, channel }) })
 const calls = (part: string) => api.fetch.mock.calls.filter(([u]) => String(u).includes(part)).length
 const later = { timeout: 2500 }
 
@@ -85,6 +85,17 @@ describe("the chat Files panel stays current", () => {
     await new Promise(r => setTimeout(r, 700))
     expect(calls("/chats/chat1/attachments?")).toBe(1)
     act(() => announceChatAttachments("chat1"))
+    await waitFor(() => expect(calls("/chats/chat1/attachments?")).toBe(2), later)
+  })
+
+  it("refetches attachments when a file of this chat is saved in its Craft application, not another chat's", async () => {
+    panel()
+    await waitFor(() => expect(rt.channels).toContain("chat-hints:chat1"))
+    await waitFor(() => expect(calls("/chats/chat1/attachments?")).toBe(1))
+    emit("chat.attachments_changed", { contract_version: 1 }, "chat-hints:chat-other")
+    await new Promise(r => setTimeout(r, 700))
+    expect(calls("/chats/chat1/attachments?")).toBe(1)
+    emit("chat.attachments_changed", { contract_version: 1 }, "chat-hints:chat1")
     await waitFor(() => expect(calls("/chats/chat1/attachments?")).toBe(2), later)
   })
 

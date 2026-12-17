@@ -54,8 +54,12 @@ export function statusTone(phase: Phase, holder: Holder | null): CraftStatusTone
   return "editing"
 }
 
-export function FileCraftEditorHost({ workspaceId, pageId, applicationId }: { workspaceId: string; pageId: string; applicationId: string }) {
+export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSaved }: { workspaceId: string; pageId: string; applicationId: string
+  /** Runs once the server confirmed a save, with the new version. */
+  onSaved?: (version: string) => void }) {
   const app = craftApp(applicationId)
+  const savedSink = React.useRef(onSaved)
+  React.useEffect(() => { savedSink.current = onSaved }, [onSaved])
   const host = React.useRef<HTMLDivElement>(null)
   const [phase, setPhase] = React.useState<Phase>("connecting")
   const [holder, setHolder] = React.useState<Holder | null>(null)
@@ -101,6 +105,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId }: { wo
         snapshot = { ...snapshot, version: value.version, bytes }
         if (id) post({ type: "saved", id })
         setPhase("saved")
+        savedSink.current?.(value.version)
       } catch (cause) {
         if (dead) return
         const reason = cause instanceof NativeSaveError ? cause.message : ""

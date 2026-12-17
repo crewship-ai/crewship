@@ -226,6 +226,12 @@ export interface ChatAttachment {
   /** "output": also a file in the agent's tree at `path` (relative to the agent); "blob": stored outside every container. */
   storage: "output" | "blob" | string
   path: string
+  /** When the file was last saved in its Craft application; absent until it is edited there. `createdAt`/`size` stay the upload's. */
+  modifiedAt?: string
+  /** Who saved it last (a person's or an agent's name). */
+  modifiedBy?: string
+  /** The saved file's size in bytes, when the saved form is the file itself. */
+  currentSize?: number
 }
 
 export function toChatAttachment(row: Record<string, unknown>, chatId: string): ChatAttachment {
@@ -233,6 +239,8 @@ export function toChatAttachment(row: Record<string, unknown>, chatId: string): 
     id: str(row.id), chatId, filename: str(row.filename) || "file", size: typeof row.size_bytes === "number" ? row.size_bytes : 0,
     contentType: str(row.content_type), createdAt: str(row.created_at), uploadedBy: str(row.uploaded_by_name) || undefined,
     storage: str(row.storage) || "output", path: str(row.path),
+    modifiedAt: str(row.modified_at) || undefined, modifiedBy: str(row.modified_by_name) || undefined,
+    currentSize: typeof row.current_size_bytes === "number" ? row.current_size_bytes : undefined,
   }
 }
 

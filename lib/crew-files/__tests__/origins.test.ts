@@ -85,6 +85,19 @@ describe("chat attachments", () => {
     expect(looseAttachmentFiles([a], null)).toEqual([])
     expect(chatAttachmentHref("w s", "a1", "c", "at1")).toBe("/api/v1/agents/a1/chats/c/attachments/at1?workspace_id=w%20s")
   })
+
+  it("reads the last Craft save next to the upload, and leaves it out for a file nobody edited", () => {
+    const edited = toChatAttachment({ id: "at1", filename: "Book.xlsx", size_bytes: 20, created_at: "2026-12-16T09:00:00Z",
+      modified_at: "2026-12-17T10:00:00Z", modified_by_name: "Scout", current_size_bytes: 2_831_155 }, "c")
+    expect(edited).toMatchObject({ size: 20, createdAt: "2026-12-16T09:00:00Z", modifiedAt: "2026-12-17T10:00:00Z", modifiedBy: "Scout", currentSize: 2_831_155 })
+    // A Word document kept as its own model reports when and by whom, but no file size.
+    expect(toChatAttachment({ id: "at2", filename: "Memo.docx", size_bytes: 5, modified_at: "2026-12-17T10:00:00Z" }, "c"))
+      .toMatchObject({ modifiedAt: "2026-12-17T10:00:00Z", modifiedBy: undefined, currentSize: undefined })
+    const plain = toChatAttachment({ id: "at3", filename: "a.pdf", size_bytes: 5, created_at: "2026-12-16T09:00:00Z" }, "c")
+    expect(plain.modifiedAt).toBeUndefined()
+    expect(plain.modifiedBy).toBeUndefined()
+    expect(plain.currentSize).toBeUndefined()
+  })
 })
 
 describe("Word preview text", () => {

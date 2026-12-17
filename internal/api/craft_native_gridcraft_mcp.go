@@ -137,6 +137,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	}
 	cfg := qualified.application.Store
 	cfg.Enabled, cfg.Leases, cfg.Authorize = m.human.enabled, m.human.leases, m.human.authorizeNative
+	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	writePilot := m.gridCraftMCPWriteAllowed(ctx, nil, a)
 	var proof gridCraftMCPReadProof

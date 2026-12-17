@@ -11,6 +11,7 @@ import { AuthenticatedDownload } from "@/components/features/chat/files/authenti
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
+import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { chatCraftApp, chatCraftFallbackReason, openChatDocument, shareChatDocument, type ChatCraftApp } from "@/lib/crew-files/chat-document"
 import { ChatAttachmentPreview } from "./attachment-preview"
 import { fileKindIcon } from "./file-kind"
@@ -146,7 +147,8 @@ function ChatCraftDocument({ att, app, workspaceId, agentId, pageId, onClose, ex
     </div>}
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
       {pageId
-        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} leaveRef={leaveRef} />
+        ? <ArtifactNativeEditor workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} leaveRef={leaveRef}
+            onSaved={() => announceChatAttachments(att.chatId)} />
         : <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>}
     </div>
   </section>

@@ -43,6 +43,11 @@ type VersionOptions struct {
 	MaxWorkspaceHistoryBytes         int64
 	MaxFiles                         int
 	WarningPercent                   int
+	// Published, when set, runs after a transaction that appended a version
+	// has committed (Apply, ApplyChanged, Restore). It never runs for a
+	// refused, rolled back or unchanged request. It must not block: it runs
+	// on the saving request.
+	Published func(ctx context.Context, k VersionKey, r VersionReceipt)
 }
 type VersionFile struct {
 	Content   []byte `json:"content"`
@@ -353,7 +358,15 @@ func (s *VersionStore) Apply(ctx context.Context, k VersionKey, r VersionRequest
 	if err != nil {
 		return VersionReceipt{}, err
 	}
+	s.published(ctx, k, out)
 	return
+}
+
+// published reports a committed version to VersionOptions.Published.
+func (s *VersionStore) published(ctx context.Context, k VersionKey, r VersionReceipt) {
+	if s.opts.Published != nil {
+		s.opts.Published(ctx, k, r)
+	}
 }
 
 type versionTransactionTimingKey struct{}
@@ -390,6 +403,9 @@ func (s *VersionStore) ApplyChanged(ctx context.Context, k VersionKey, r Version
 	}
 	if err != nil {
 		return VersionReceipt{}, false, err
+	}
+	if !unchanged {
+		s.published(ctx, k, out)
 	}
 	return
 }
@@ -513,6 +529,7 @@ func (s *VersionStore) RestoreRecorded(ctx context.Context, k VersionKey, base, 
 	if err != nil {
 		return VersionReceipt{}, err
 	}
+	s.published(ctx, k, out)
 	return
 }
 func (s *VersionStore) Share(ctx context.Context, k VersionKey, base, target int64, a VersionAuthorize) error {

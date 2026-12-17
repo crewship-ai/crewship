@@ -55,6 +55,28 @@ describe("This chat › Attachments lists the chat's attachment rows", () => {
       "/api/v1/agents/a1/chats/chat1/attachments/at1?workspace_id=ws")
   })
 
+  it("shows the last Craft save's time and size, and who saved it, once the file was edited", async () => {
+    const twoMinutesAgo = new Date(Date.now() - 2 * 60_000).toISOString()
+    server({ attachments: [att("at1", "Agent_1_strats.xlsx", 2048, { created_at: "2026-12-01T09:14:00Z", modified_at: twoMinutesAgo, modified_by_name: "Ann Owner", current_size_bytes: 2_831_155 })] })
+    panel()
+    const book = await screen.findByRole("treeitem", { name: /Agent_1_strats\.xlsx/ })
+    const when = within(book.closest("[data-attachment]") as HTMLElement).getByTestId("crew-files-when")
+    expect(when).toHaveTextContent("2 min ago")
+    expect(when.className).toMatch(/hidden @\[24rem\]\/files:inline/)
+    expect(book).toHaveTextContent(/2\.7 MB/)
+    expect(book).not.toHaveTextContent(/2(\.0)? KB/)
+    expect(book.getAttribute("title")).toContain("edited by Ann Owner")
+  })
+
+  it("keeps the upload's time and size for a file nobody edited", async () => {
+    server({ attachments: [att("at1", "notes.pdf", 2048, { created_at: new Date(Date.now() - 40 * 60_000).toISOString() })] })
+    panel()
+    const file = await screen.findByRole("treeitem", { name: /notes\.pdf/ })
+    expect(within(file.closest("[data-attachment]") as HTMLElement).getByTestId("crew-files-when")).toHaveTextContent("40 min ago")
+    expect(file).toHaveTextContent(/2(\.0)? KB/)
+    expect(file.getAttribute("title")).not.toContain("edited")
+  })
+
   it("keeps files from the attachments folder that no row names, listing a file once", async () => {
     server({
       attachments: [att("at1", "Agent_1_strats.xlsx", 2048, { storage: "output", path: "attachments/chat1/at1/Agent_1_strats.xlsx" })],

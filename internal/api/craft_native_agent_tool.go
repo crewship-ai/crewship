@@ -264,6 +264,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 	cfg.Enabled = m.human.enabled
 	cfg.Leases = m.human.leases
 	cfg.Authorize = m.human.authorizeNative
+	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	switch input.Operation {
 	case "acquire":

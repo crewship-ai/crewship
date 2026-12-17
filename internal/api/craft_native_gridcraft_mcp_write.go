@@ -54,6 +54,7 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 	}
 	cfg := qualified.application.Store
 	cfg.Enabled, cfg.Leases, cfg.Authorize = m.human.enabled, m.human.leases, m.human.authorizeNative
+	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	callJSON, err := json.Marshal(call)
 	if err != nil {

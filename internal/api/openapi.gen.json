@@ -21099,10 +21099,19 @@
             "created_at": {
               "type": "string"
             },
+            "current_size_bytes": {
+              "type": "integer"
+            },
             "filename": {
               "type": "string"
             },
             "id": {
+              "type": "string"
+            },
+            "modified_at": {
+              "type": "string"
+            },
+            "modified_by_name": {
               "type": "string"
             },
             "owner_id": {

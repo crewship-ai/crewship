@@ -282,6 +282,10 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 	// own identity and checksum, which is what the delete takes.
 	// audience was added for crew sharing: audience.kind is "chat" (the chat's
 	// audience) or "crew" (with crew_id), as stored.
+	// modified_at, modified_by_name and current_size_bytes appear only once the
+	// file was saved in its Craft application (a version after the upload);
+	// current_size_bytes is left out when the saved form is the application's
+	// own model rather than the file.
 	attachmentStorage := map[string]any{"type": "string", "enum": []string{"output", "blob"}}
 	add("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentV1", object(map[string]any{"id": str(), "filename": str(), "size": integer(), "path": str(), "agent_path": str(), "storage": attachmentStorage, "audience": object(map[string]any{"kind": str(), "crew_id": str()})}))
 	add("GET", "/api/v1/agents/{agentId}/chats/{chatId}/attachments", "RemainingAgentAttachmentListV1", array(object(map[string]any{
@@ -289,6 +293,7 @@ func remainingCrewAgentSchemaCatalogV1() (map[string]DomainSchema, map[string]an
 		"filename": str(), "content_type": str(), "size_bytes": integer(), "sha256": str(),
 		"uploaded_by_user_id": str(), "uploaded_by_agent_id": str(), "uploaded_by_name": str(),
 		"created_at": str(), "path": str(), "agent_path": str(), "storage": attachmentStorage,
+		"modified_at": str(), "modified_by_name": str(), "current_size_bytes": integer(),
 	})))
 	addNoContent("DELETE", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}")
 	add("PUT", "/api/v1/agents/{agentId}/files/save", "RemainingAgentFileSavedV1", object(map[string]any{"path": str(), "saved": boolean(), "message": str()}))

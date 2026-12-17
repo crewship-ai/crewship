@@ -297,6 +297,23 @@ describe("RealtimeProvider — subscribeChannel", () => {
     )
     expect(unsubCalls).toHaveLength(0)
   })
+
+  it("keeps a channel two components hold until the last one lets go", () => {
+    wsStatus = "connected"
+    const { result } = renderHook(() => useRealtime(), { wrapper })
+    let first: () => void, second: () => void
+    act(() => {
+      first = result.current.subscribeChannel("chat-hints:c1")
+      second = result.current.subscribeChannel("chat-hints:c1")
+    })
+    const unsubscribes = () => sendMock.mock.calls.filter(
+      (c) => c[0].type === "unsubscribe" && c[0].channel === "chat-hints:c1",
+    ).length
+    act(() => { first(); first() })
+    expect(unsubscribes()).toBe(0)
+    act(() => { second() })
+    expect(unsubscribes()).toBe(1)
+  })
 })
 
 describe("useRealtime — guard", () => {

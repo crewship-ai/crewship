@@ -7,6 +7,7 @@ const m = vi.hoisted(() => ({
   leave: vi.fn<() => Promise<NativeLeaveOutcome>>(),
   confirm: vi.fn<() => Promise<boolean>>(),
   status: undefined as ((status: NativeCraftHostStatus) => void) | undefined,
+  saved: undefined as ((version: string) => void) | undefined,
 }))
 vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: {} }) }))
 vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
@@ -14,14 +15,16 @@ vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet
 vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
 // The editor stands in for the host: it fills the leave routine as NativeCraftEditorHost does.
 vi.mock("@/components/features/artifacts-library/native-editor", () => ({
-  ArtifactNativeEditor: (p: { leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void }) => {
+  ArtifactNativeEditor: (p: { leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>; onStatus?: (status: NativeCraftHostStatus) => void; onSaved?: (version: string) => void }) => {
     if (p.leaveRef) p.leaveRef.current = m.leave
     m.status = p.onStatus
+    m.saved = p.onSaved
     return <div data-testid="native-editor" />
   },
 }))
 
 import { ChatAttachmentOpen } from "../chat-attachment-open"
+import { CHAT_ATTACHMENTS_CHANGED } from "@/lib/crew-files/live-events"
 
 const att = { id: "att-1", chatId: "chat-1", filename: "Budget.xlsx", size: 10, contentType: "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" }
 const editing: NativeCraftHostStatus = { ready: true, phase: "saved", dirty: false, canEdit: true, editing: true, holder: null, holderIsMe: true, openProposals: 0, recoveredDrafts: 0 } as NativeCraftHostStatus
@@ -47,6 +50,18 @@ describe("the back arrow of a chat-opened Craft document", () => {
     await act(async () => finish({ state: "released" }))
     await waitFor(() => expect(onClose).toHaveBeenCalledOnce())
     expect(m.confirm).not.toHaveBeenCalled()
+  })
+
+  it("tells this chat's Files panel at once when a save is confirmed", async () => {
+    const heard = vi.fn()
+    const listen = (e: Event) => heard((e as CustomEvent<{ chatId?: string }>).detail?.chatId)
+    window.addEventListener(CHAT_ATTACHMENTS_CHANGED, listen)
+    try {
+      await opened()
+      expect(heard).not.toHaveBeenCalled()
+      act(() => m.saved?.("2"))
+      expect(heard).toHaveBeenCalledWith("chat-1")
+    } finally { window.removeEventListener(CHAT_ATTACHMENTS_CHANGED, listen) }
   })
 
   it("S5: closes after a confirmed save whose release was not confirmed, without asking", async () => {

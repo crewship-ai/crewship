@@ -9,8 +9,11 @@ import { useRealtimeChannelSafe, useRealtimeEventSafe, type RealtimeEvent } from
  * run.started / run.completed / run.failed for the agent (workspace channel),
  * file.event for the agent's tree (crew channel), and a window event the
  * composer fires once an attachment is stored, which no push announces for a
- * file kept outside every container. Window focus is the fallback for what
- * nothing pushes (someone else attaching to a shared chat); nothing polls.
+ * file kept outside every container. A chat file saved in its Craft
+ * application announces chat.attachments_changed on chat-hints:{chatId}, which
+ * reaches exactly the chat's audience; the saver's own editor also fires the
+ * window event at once. Window focus is the fallback for what nothing pushes
+ * (someone else attaching to a shared chat); nothing polls.
  */
 export function useFilesLive({ crewId, agentId, agentSlug, chatId, onChange }: {
   crewId?: string | null
@@ -38,6 +41,9 @@ export function useFilesLive({ crewId, agentId, agentSlug, chatId, onChange }: {
   useRealtimeEventSafe("run.completed", onRun)
   useRealtimeEventSafe("run.failed", onRun)
   useRealtimeEventSafe("realtime.reconnected", soon)
+  useRealtimeChannelSafe(chatId ? `chat-hints:${chatId}` : null)
+  const onSaved = useCallback((event: RealtimeEvent) => { if (chatId && event.channel === `chat-hints:${chatId}`) soon() }, [chatId, soon])
+  useRealtimeEventSafe("chat.attachments_changed", onSaved)
 
   useEffect(() => {
     const onAttach = (event: Event) => {

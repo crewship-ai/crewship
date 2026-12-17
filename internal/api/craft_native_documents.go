@@ -203,6 +203,7 @@ func (d *craftNativeDocumentsHTTP) bind(r *http.Request) (*http.Request, *craftN
 	cfg.Enabled = d.human.enabled
 	cfg.Leases = d.human.leases
 	cfg.Authorize = d.human.authorizeNative
+	cfg.Published = d.human.versionPublished()
 	return bound, entry, mooring.NewNativeStore(d.human.pages.db, cfg), profile, nil
 }
 
