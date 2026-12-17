@@ -385,8 +385,18 @@ func TestCovNAO_SignOut_HTTPSClearsSecureCookies(t *testing.T) {
 func TestCovNAO_SignOut_HTTPSIgnoresUnprefixedRefreshCookie(t *testing.T) {
 	t.Parallel()
 	h, v, store, db := covNAONextAuth(t)
-	_, tossedSid, _, tossed := covNAOseedSession(t, v, store, db)
-	_, realSid, _, real := covNAOseedSession(t, v, store, db)
+	uid, realSid, _, real := covNAOseedSession(t, v, store, db)
+	// A second session for the same user stands in for the one the
+	// unprefixed cookie names.
+	tossedSess, err := store.Create(context.Background(), uid, "ua", "1.2.3.4", auth.RefreshTokenTTL)
+	if err != nil {
+		t.Fatalf("create session: %v", err)
+	}
+	tossedSid := tossedSess.ID
+	tossed, err := v.IssueRefreshToken(uid, tossedSid)
+	if err != nil {
+		t.Fatalf("issue refresh: %v", err)
+	}
 
 	signOut := func(name, value string) {
 		t.Helper()
