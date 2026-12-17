@@ -171,8 +171,6 @@ jobs:
             VERSION=${{ needs.verified.outputs.version }}
             COMMIT=${{ needs.verified.outputs.sha }}
             DATE=${{ steps.meta.outputs.date }}
-            SENTRY_DSN=${{ secrets.SENTRY_DSN }}
-            NEXT_PUBLIC_SENTRY_DSN=${{ secrets.SENTRY_DSN_FRONTEND }}
             CRAFT_COMPONENT_PINS=${{ steps.catalog.outputs.pins }}
             CRAFT_COMPONENT_URL=https://github.com/${{ github.repository }}/releases/download/${{ needs.verified.outputs.version }}
           cache-from: type=gha,scope=server-image
@@ -258,7 +256,6 @@ jobs:
         run: pnpm build
         env:
           NEXTAUTH_SECRET: build-time-placeholder
-          NEXT_PUBLIC_SENTRY_DSN: ${{ secrets.SENTRY_DSN_FRONTEND }}
           NEXT_PUBLIC_CREWSHIP_VERSION: ${{ needs.verified.outputs.version }}
       - name: Copy static export for embedding
         run: ./scripts/embed-web-out.sh sync
@@ -330,7 +327,6 @@ jobs:
           version: v2.6.1
           args: release --parallelism 2 --snapshot --clean --skip=publish,homebrew
         env:
-          SENTRY_DSN: ${{ secrets.SENTRY_DSN }}
           GORELEASER_CURRENT_TAG: v0.0.0-nightly
           NFPM_PACKAGES_PASSPHRASE: ${{ secrets.GPG_SIGNING_PASSPHRASE }}
           CREWSHIP_NIGHTLY_VERSION: ${{ needs.verified.outputs.version }}

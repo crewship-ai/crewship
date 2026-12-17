@@ -8,7 +8,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/cli/clitest"
-	"github.com/crewship-ai/crewship/internal/crashreport"
 )
 
 // saveSetupFlagsCov snapshots the setup command's flag-bound globals and
@@ -154,45 +153,6 @@ func TestPromptAdapter(t *testing.T) {
 	}
 }
 
-func TestPromptYesNo(t *testing.T) {
-	t.Run("explicit yes", func(t *testing.T) {
-		withStdinCov(t, "y\n")
-		_, err := captureStdoutCov(t, func() error {
-			v, perr := promptYesNo("Enable?", false)
-			if perr != nil {
-				return perr
-			}
-			if !v {
-				t.Error("want true")
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-	})
-
-	t.Run("garbage re-asks then accepts no", func(t *testing.T) {
-		withStdinCov(t, "maybe\nn\n")
-		out, err := captureStdoutCov(t, func() error {
-			v, perr := promptYesNo("Enable?", true)
-			if perr != nil {
-				return perr
-			}
-			if v {
-				t.Error("want false")
-			}
-			return nil
-		})
-		if err != nil {
-			t.Fatal(err)
-		}
-		if !strings.Contains(out, "Please answer y or n.") {
-			t.Errorf("re-ask message missing: %q", out)
-		}
-	})
-}
-
 func TestPromptOptional(t *testing.T) {
 	withStdinCov(t, "\n")
 	_, err := captureStdoutCov(t, func() error {
@@ -223,38 +183,6 @@ func TestPromptOptional(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-}
-
-func TestServerTelemetryEnabled(t *testing.T) {
-	t.Run("server says enabled", func(t *testing.T) {
-		stub := clitest.NewStubServer()
-		defer stub.Close()
-		setupStubCLICov(t, stub)
-		stub.OnGet("/api/v1/system/telemetry", clitest.JSONResponse(200, map[string]bool{"enabled": true}))
-		if !serverTelemetryEnabled() {
-			t.Error("want true")
-		}
-	})
-
-	t.Run("server says disabled", func(t *testing.T) {
-		stub := clitest.NewStubServer()
-		defer stub.Close()
-		setupStubCLICov(t, stub)
-		stub.OnGet("/api/v1/system/telemetry", clitest.JSONResponse(200, map[string]bool{"enabled": false}))
-		if serverTelemetryEnabled() {
-			t.Error("want false")
-		}
-	})
-
-	t.Run("server error falls back to build default", func(t *testing.T) {
-		stub := clitest.NewStubServer()
-		defer stub.Close()
-		setupStubCLICov(t, stub)
-		stub.OnGet("/api/v1/system/telemetry", clitest.ErrorResponse(500, "down"))
-		if got, want := serverTelemetryEnabled(), crashreport.DefaultOptIn(version); got != want {
-			t.Errorf("fallback: got %v want DefaultOptIn(%q)=%v", got, version, want)
-		}
-	})
 }
 
 func TestRunSetup_NotLoggedIn(t *testing.T) {
@@ -406,7 +334,7 @@ func TestRunSetup_BlankCrewAndTelemetryFlag(t *testing.T) {
 	setupCrewFlag = "blank"
 	setupAdapterFlag = "GEMINI_CLI"
 	setupAPIKeyFlag = "gemini-cli-token-12345"
-	setFlagCov(t, setupCmd, "telemetry", "true") // marks Changed → explicit consent
+	setFlagCov(t, setupCmd, "telemetry", "true")
 
 	out, err := captureStdoutCov(t, func() error {
 		return runSetup(setupCmd, nil)
@@ -414,8 +342,8 @@ func TestRunSetup_BlankCrewAndTelemetryFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runSetup: %v", err)
 	}
-	if !strings.Contains(out, "Telemetry: enabled") {
-		t.Errorf("telemetry confirmation missing:\n%s", out)
+	if strings.Contains(out, "Telemetry:") {
+		t.Errorf("unexpected telemetry confirmation:\n%s", out)
 	}
 
 	calls := stub.CallsFor("POST", "/api/v1/onboarding/setup")
@@ -430,7 +358,7 @@ func TestRunSetup_BlankCrewAndTelemetryFlag(t *testing.T) {
 	if name, _ := body["agent_name"].(string); !strings.Contains(name, "Gemini CLI") {
 		t.Errorf("agent_name should derive from adapter label; got %v", body["agent_name"])
 	}
-	if body["telemetry_opt_in"] != true {
+	if body["telemetry_opt_in"] != nil {
 		t.Errorf("telemetry_opt_in: %v", body["telemetry_opt_in"])
 	}
 	if body["llm_provider"] != "GOOGLE" || body["credential_name"] != "GOOGLE_API_KEY" {
@@ -562,16 +490,6 @@ func TestPrompts_ReadErrorPropagates(t *testing.T) {
 			t.Fatal("want error")
 		}
 	})
-	t.Run("promptYesNo", func(t *testing.T) {
-		withBrokenStdinCov(t)
-		_, err := captureStdoutCov(t, func() error {
-			_, perr := promptYesNo("ok?", true)
-			return perr
-		})
-		if err == nil {
-			t.Fatal("want error")
-		}
-	})
 	t.Run("promptOptional", func(t *testing.T) {
 		withBrokenStdinCov(t)
 		_, err := captureStdoutCov(t, func() error {
@@ -591,27 +509,6 @@ func TestPromptAPIKey_NonTTY(t *testing.T) {
 	if _, err := promptAPIKey("Claude Code"); err == nil || !strings.Contains(err.Error(), "read token") {
 		t.Skipf("stdin unexpectedly behaves like a TTY here (err=%v)", err)
 	}
-}
-
-func TestServerTelemetryEnabled_TransportAndDecodeFallback(t *testing.T) {
-	want := crashreport.DefaultOptIn(version)
-
-	t.Run("connection refused", func(t *testing.T) {
-		setupDeadCLICov(t)
-		if got := serverTelemetryEnabled(); got != want {
-			t.Errorf("got %v want build default %v", got, want)
-		}
-	})
-
-	t.Run("malformed body", func(t *testing.T) {
-		stub := clitest.NewStubServer()
-		defer stub.Close()
-		setupStubCLICov(t, stub)
-		stub.OnGet("/api/v1/system/telemetry", clitest.TextResponse(200, "not json"))
-		if got := serverTelemetryEnabled(); got != want {
-			t.Errorf("got %v want build default %v", got, want)
-		}
-	})
 }
 
 func TestRunSetup_PreflightBlocksBadScheme(t *testing.T) {
@@ -742,7 +639,7 @@ func TestRunSetup_TelemetryDisabledFlag(t *testing.T) {
 	if err != nil {
 		t.Fatalf("runSetup: %v", err)
 	}
-	if !strings.Contains(out, "Telemetry: disabled") {
+	if strings.Contains(out, "Telemetry:") {
 		t.Errorf("disabled confirmation missing:\n%s", out)
 	}
 	var body map[string]any
@@ -751,7 +648,7 @@ func TestRunSetup_TelemetryDisabledFlag(t *testing.T) {
 		t.Fatalf("expected one setup POST, got %d", len(calls))
 	}
 	clitest.MustDecodeJSONBody(calls[0].Body, &body)
-	if body["telemetry_opt_in"] != false {
+	if body["telemetry_opt_in"] != nil {
 		t.Errorf("telemetry_opt_in: %v", body["telemetry_opt_in"])
 	}
 }

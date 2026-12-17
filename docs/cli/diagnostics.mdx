@@ -1,0 +1,37 @@
+---
+title: "crewship diagnostics"
+description: "Review local support data and control optional server panic reporting on a running instance."
+icon: "stethoscope"
+stability: stable
+tag: Stable
+---
+
+# crewship diagnostics
+
+Use an authenticated instance administrator account on the selected server.
+Scoped CLI tokens need `instance:admin`. No workspace selection is needed.
+All builds default to local diagnostics, including before onboarding.
+
+```bash
+crewship diagnostics status
+crewship diagnostics preview
+crewship diagnostics export support.json
+```
+
+`status` (also the default command) shows customer destination configuration,
+consent and live reporting separately. `preview` writes JSON to standard
+output. `export` prints a fresh preview and waits for you to type `yes`.
+Only then does it create a new local file with mode `0600` on Unix. Existing
+files are never overwritten. Choose a private directory and check access on
+your operating system. There is no upload step.
+
+```bash
+crewship diagnostics on
+crewship diagnostics off
+```
+
+`on` approves the current server-side `CREWSHIP_SENTRY_DSN` for future
+HTTP panic codes, release, time, event reference and area. `off` immediately
+revokes that choice. Verify the server target and project before enabling.
+See [diagnostics and data fields](/guides/telemetry) and
+[offline configuration](/cli/telemetry).

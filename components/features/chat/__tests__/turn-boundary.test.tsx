@@ -24,8 +24,6 @@ import { render, screen, fireEvent } from "@testing-library/react"
 import type { ReactNode } from "react"
 import type { ChatTurn, TurnPart } from "@/hooks/use-chat"
 
-const { captureException } = vi.hoisted(() => ({ captureException: vi.fn() }))
-vi.mock("@sentry/nextjs", () => ({ captureException }))
 
 // A poisoned token stands in for any assistant payload this build cannot
 // render. The real one is whatever the next adapter change ships; what the test
@@ -135,7 +133,6 @@ function ChatHarness({ turns }: { turns: ChatTurn[] }) {
 }
 
 beforeEach(() => {
-  captureException.mockClear()
 })
 
 describe("one unrenderable turn costs its own slot", () => {
@@ -165,15 +162,6 @@ describe("one unrenderable turn costs its own slot", () => {
     expect((screen.getByTestId("composer") as HTMLInputElement).value).toBe("half-typed reply")
     expect(screen.getByText("first message")).toBeTruthy()
     expect(screen.getByText("second message")).toBeTruthy()
-  })
-
-  it("reports the throw to Sentry tagged with the boundary and the turn", () => {
-    render(<ChatHarness turns={[hostileInitTurn("sys-42")]} />)
-
-    expect(captureException).toHaveBeenCalledTimes(1)
-    const [error, context] = captureException.mock.calls[0]
-    expect(error).toBeInstanceOf(TypeError)
-    expect(context.tags).toMatchObject({ boundary: "chat-turn", turnId: "sys-42" })
   })
 
   it("retries the turn on demand without touching the rest of the session", () => {
@@ -223,7 +211,6 @@ describe("the resetKeys trap — a turn that threw must recover on new content",
     rerender(<ChatHarness turns={[bad]} />)
     expect(screen.getByTestId("turn-error")).toBeTruthy()
     // One error, not one per render.
-    expect(captureException).toHaveBeenCalledTimes(1)
   })
 
   it("moves the content key when a streaming turn grows under a constant id", () => {
@@ -290,24 +277,6 @@ describe("the resetKeys trap — a turn that threw must recover on new content",
       metadata: { ask_form: "deploy" },
     }
     expect(turnContentKey(withEnvelope)).not.toBe(before)
-  })
-
-  it("still contains the turn when the crash REPORTER throws", () => {
-    // `onError` runs in the boundary's own componentDidCatch, outside what the
-    // boundary catches — so an unguarded throw there escapes to the route
-    // boundary and replaces the page, which is the whole failure this change
-    // exists to prevent. Verified by execution: without the guard this render
-    // rejects with "sentry is down" and the card never appears.
-    captureException.mockImplementationOnce(() => {
-      throw new Error("sentry is down")
-    })
-
-    expect(() =>
-      render(<ChatHarness turns={[userTurn("u1", "first message"), hostileInitTurn()]} />),
-    ).not.toThrow()
-
-    expect(screen.getByTestId("turn-error")).toBeTruthy()
-    expect(screen.getByText("first message")).toBeTruthy()
   })
 
   it("never throws on the payload that made the turn throw", () => {

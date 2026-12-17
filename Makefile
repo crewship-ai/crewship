@@ -20,15 +20,6 @@ LICENSE_PUBKEY ?=
 COVER_PKGS   ?= ./...
 # coverage/ is already gitignored, so the profile never lands in a commit.
 COVERPROFILE ?= coverage/go-cover.out
-# SENTRY_DSN is the Go-side crash-report endpoint, baked in at link time
-# via -X internal/crashreport.DSN. Empty default keeps local `make build`
-# fully telemetry-silent; CI/release paths export the real value from the
-# SENTRY_DSN GitHub Actions secret. Mirrors .goreleaser.yml + Dockerfile so
-# all three build paths agree on the contract. The frontend equivalent
-# (NEXT_PUBLIC_SENTRY_DSN, routed to the SENTRY_DSN_FRONTEND secret in CI)
-# is consumed directly by `pnpm build` from process env — no wiring needed
-# here as long as it's exported when `make build` is invoked.
-SENTRY_DSN ?=
 # SIDECAR_BUILD_HASH — content hash (sha256, first 12 hex chars — same shape
 # as internal/sidecar.selfExeHash) of the freshly built ./crewship-sidecar,
 # baked into the crewship binary so the server knows which sidecar it was
@@ -42,7 +33,7 @@ SENTRY_DSN ?=
 # The pipeline shape is locked by TestSidecarHashShellContract
 # (internal/provider/docker/sidecar_binhash_test.go).
 SIDECAR_BUILD_HASH = $(shell (sha256sum crewship-sidecar 2>/dev/null || shasum -a 256 crewship-sidecar 2>/dev/null) | cut -c1-12)
-LDFLAGS    = -ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE) -X github.com/crewship-ai/crewship/internal/buildinfo.buildDirty=$(DIRTY) -X github.com/crewship-ai/crewship/internal/license.publicKey=$(LICENSE_PUBKEY) -X github.com/crewship-ai/crewship/internal/crashreport.DSN=$(SENTRY_DSN) -X github.com/crewship-ai/crewship/internal/provider/docker.buildExpectedSidecarHash=$(SIDECAR_BUILD_HASH)"
+LDFLAGS    = -ldflags "-s -w -X main.version=$(VERSION) -X main.commit=$(COMMIT) -X main.date=$(DATE) -X github.com/crewship-ai/crewship/internal/buildinfo.buildDirty=$(DIRTY) -X github.com/crewship-ai/crewship/internal/license.publicKey=$(LICENSE_PUBKEY) -X github.com/crewship-ai/crewship/internal/provider/docker.buildExpectedSidecarHash=$(SIDECAR_BUILD_HASH)"
 # -trimpath strips workspace paths (/Users/.../crewship_2/...) from the
 # binary, giving reproducible builds across machines and shaving a few KB
 # off the embedded debug info. Adds nothing measurable to compile time.

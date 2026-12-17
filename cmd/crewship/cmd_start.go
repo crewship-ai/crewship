@@ -373,17 +373,10 @@ var startCmd = &cobra.Command{
 		// migration log, not silently retried here.
 		printFirstRunWelcome(db.DB, logger)
 
-		// Telemetry: default decided by build flavour (see
-		// crashreport.DefaultOptIn). Prerelease/dev builds default to
-		// ENABLED — Init persists "1" on first start. Stable release
-		// versions stay OFF until the operator consents via the
-		// onboarding step (web wizard / `crewship setup`) or
-		// `crewship telemetry on`. An explicit on/off choice is sticky
-		// and always wins over the default.
-		if err := crashreport.Init(context.Background(), db.DB, version, logger); err != nil {
+		if err := crashreport.Init(context.Background(), db.DB, version); err != nil {
 			logger.Warn("crashreport init failed", "error", err)
 		}
-		defer crashreport.Flush(2 * time.Second)
+		defer crashreport.Stop()
 
 		lic := license.New()
 		if cfg.License.FilePath != "" {

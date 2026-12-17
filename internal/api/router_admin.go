@@ -146,6 +146,13 @@ func (r *Router) registerAdminRoutes() {
 	r.authedInstance("GET", "/api/v1/admin/instance/keeper/requests", ik.ListRequests)
 	// openapi: responses 200,401,403,500
 	r.authedInstance("GET", "/api/v1/admin/instance/keeper/health", ik.Health)
+
+	// openapi: responses 200,401,403,500
+	r.authedInstance("GET", "/api/v1/admin/instance/diagnostics", r.diagnosticsStatus)
+	// openapi: responses 200,400,401,403,500
+	r.authedInstance("PUT", "/api/v1/admin/instance/diagnostics", r.configureDiagnostics)
+	// openapi: responses 200,401,403,500
+	r.authedInstance("GET", "/api/v1/admin/instance/diagnostics/preview", r.diagnosticsPreview)
 	// The embedded workbook editor: its mode and, in same-host mode, the
 	// proxy self-check of each public Studio origin with its cause. The
 	// public /healthz carries only the coarse state.

@@ -15,13 +15,6 @@ export default defineConfig({
     execArgv: ['--no-experimental-webstorage'],
     testTimeout: 30000,
     hookTimeout: 30000,
-    server: {
-      // The client build aliased below is browser code: it imports
-      // `next/router` extensionless, which Node's ESM resolver rejects.
-      // Inlining routes it through Vite's resolver, the same one the Next
-      // bundler stands in for at runtime.
-      deps: { inline: [/@sentry\/nextjs/] },
-    },
     coverage: {
       provider: 'v8',
       reporter: ['text', 'json', 'html', 'lcov'],
@@ -83,21 +76,6 @@ export default defineConfig({
   resolve: {
     alias: {
       '@': path.resolve(__dirname, ''),
-      // The suite runs under happy-dom, so a component importing
-      // `@sentry/nextjs` must get the same client build the browser bundle
-      // gets; the package.json "browser" condition names this exact entry.
-      // Node resolution would hand it `index.server.js` instead. In 10.72
-      // and 10.73 that entry could not even load under happy-dom: its vendored
-      // webpack plugin branched on `typeof document`, resolved its loader
-      // against `document.baseURI` and fed the http: URL to `fileURLToPath`
-      // ("The URL must be of scheme file"), killing twelve suites at import
-      // (#2444, #2235). Upstream fixed that in 10.74.0
-      // (getsentry/sentry-javascript#23789); the alias stays because the
-      // browser build is the right one here regardless.
-      '@sentry/nextjs': path.resolve(
-        __dirname,
-        'node_modules/@sentry/nextjs/build/esm/index.client.js',
-      ),
     },
   },
 })

@@ -22,7 +22,6 @@ async function mockSetup(page: Page, f: Fixture = {}) {
 
   await page.route("**/api/v1/onboarding/status", (r) => json(r, { completed: false }))
   await page.route("**/api/v1/system/runtime", (r) => json(r, f.runtime ?? { available: true, in_use: true }))
-  await page.route("**/api/v1/system/telemetry", (r) => json(r, { enabled: false }))
   await page.route("**/api/v1/workspaces", (r) =>
     r.request().method() === "GET"
       ? json(r, [{ ...WS, preferred_language: f.preferredLanguage ?? null }])

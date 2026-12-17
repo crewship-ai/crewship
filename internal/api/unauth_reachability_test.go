@@ -10,7 +10,7 @@ import (
 // (.claude/context/SECURITY-AUDIT-2026-06.md, Tier 0 invariant sweep):
 //
 //	"Unauthenticated reachability sweep — every non-allowlisted /api/v1/*
-//	 route → 401 without creds. Allowlist = health, setup-status, telemetry,
+//	 route → 401 without creds. Allowlist = health, setup-status,
 //	 bootstrap, auth/*, oauth/callback, webhooks/*, /exposed/*."
 //
 // The auth posture is currently SOUND here (every sensitive surface is
@@ -163,7 +163,7 @@ func TestUnauthenticatedReachability_SensitiveRoutesReturn401(t *testing.T) {
 
 // allowlistedRoutes are the intentionally-unauthenticated surfaces named in
 // T0.2's allowlist. Probing them anonymously must NOT yield 401 — they are
-// reachable by design (health, the pre-auth setup/telemetry probes, the
+// reachable by design (health, the pre-auth setup probe, the
 // bootstrap/signup bootstrap flow, the NextAuth handshake, and the OAuth
 // callback which authenticates via a state token rather than a session). We
 // assert "not 401" rather than a specific success code because several of
@@ -172,7 +172,6 @@ func TestUnauthenticatedReachability_SensitiveRoutesReturn401(t *testing.T) {
 var allowlistedRoutes = []route{
 	{"GET", "/api/health"},
 	{"GET", "/api/v1/system/setup-status"},
-	{"GET", "/api/v1/system/telemetry"},
 	{"POST", "/api/v1/bootstrap"},
 	{"POST", "/api/v1/auth/signup"},
 	{"POST", "/api/v1/auth/forgot"},

@@ -9,6 +9,8 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 ## [Unreleased]
 
+- **Diagnostics stay local by default on all builds.** Instance administrators can preview and save a support file from Admin → Runtime or `crewship diagnostics`. The browser reporter and public telemetry endpoint are removed. Optional server reports require a customer DSN and fresh approval after a legacy enabled setting. Offline `telemetry on` and `off` now honor `DATABASE_URL`.
+
 - **Demo seeding keeps the admin password out of terminal output.** The seed command still prints the demo account and uses the configured or default password for bootstrap.
 
 - **Workflow, activity and routine graphs use React Flow 13.** The graph styles follow the selected light or dark theme, and fit-to-view keeps the existing proportional margins.

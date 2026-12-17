@@ -27,13 +27,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
-import { Checkbox } from "@/components/ui/checkbox"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { StatusPill } from "@/components/ui/status-pill"
 import { WizardSteps } from "@/components/ui/wizard-steps"
 import { PageError } from "@/components/layout/page-state"
-import { CreateSurfaceField, CreateSurfaceToggleRow } from "@/components/layout/create-surface"
+import { CreateSurfaceField } from "@/components/layout/create-surface"
 import { CLI_ADAPTERS, CLI_ADAPTER_KEYS, getModelLabel, getModelsForAdapter, isLocalModel } from "@/lib/cli-adapters"
 import { ToolchainPicker } from "@/components/features/onboarding/toolchain-picker"
 import { CommandSnippet, copyText } from "@/components/features/onboarding/command-snippet"
@@ -210,12 +209,6 @@ export default function OnboardingPage() {
     apiKey: string | null
   } | null>(null)
   const [persistingCredential, setPersistingCredential] = useState(false)
-  // Crash-reporting consent. Seeded from the server's current state (see
-  // the /api/v1/system/telemetry effect below) so the checkbox reflects
-  // the build's default — prerelease/dev servers boot default-on, stable
-  // servers default-off. The user's explicit answer rides the setup
-  // submission as `telemetry_opt_in` and is sticky server-side.
-  const [telemetryOptIn, setTelemetryOptIn] = useState(false)
   const [pairRemainingSec, setPairRemainingSec] = useState<number | null>(null)
 
   const [pairCode, setPairCode] = useState<string | null>(null)
@@ -347,18 +340,6 @@ export default function OnboardingPage() {
   useEffect(() => {
     void checkRuntime()
   }, [checkRuntime])
-
-  // Seed the telemetry consent checkbox from the server's current state:
-  // prerelease/dev builds boot with crash reporting defaulted on, stable
-  // builds default off (internal/crashreport.DefaultOptIn). On any fetch
-  // failure the checkbox stays unticked — the privacy-preserving default.
-  useEffect(() => {
-     
-    serverFetch("/api/v1/system/telemetry")
-      .then((r) => (r.ok ? r.json() : { enabled: false }))
-      .then((d) => setTelemetryOptIn(Boolean(d.enabled)))
-      .catch(() => undefined)
-  }, [])
 
   useEffect(() => {
     const cfg = CLI_ADAPTERS[adapter]
@@ -805,7 +786,7 @@ export default function OnboardingPage() {
       //
       // When a proposal was applied, send its id via applied_proposal_id and
       // nothing else crew-shaped — the server's applied_proposal_id branch
-      // persists prefs/telemetry/completion and returns the crew the
+      // persists prefs/completion and returns the crew the
       // proposal already created, WITHOUT deploying a second one. This
       // replaces the "blank" signal that used to be sent here, which made
       // POST /onboarding/setup run the single-agent deploy path a second
@@ -840,7 +821,6 @@ export default function OnboardingPage() {
             ? ""
             : apiKey,
         pairingMode: mode === "cli",
-        telemetryOptIn,
       })
 
       const res = await apiFetch("/api/v1/onboarding/setup", {
@@ -1353,27 +1333,6 @@ export default function OnboardingPage() {
               </Note>
             )}
 
-            {/* TELEMETRY CONSENT — explicit choice, pre-ticked to the build's
-                default (seeded from /api/v1/system/telemetry). Sticky
-                server-side, same as `crewship telemetry on|off`. */}
-            <CreateSurfaceToggleRow
-              label="Send anonymous crash reports"
-              hint={
-                <>
-                  Helps the maintainer fix bugs. Stack traces and version info only — never your workspace data,
-                  credentials, or prompts. Change anytime with{" "}
-                  <code className="font-mono">crewship telemetry on|off</code>.
-                </>
-              }
-              control={
-                <Checkbox
-                  id="telemetry_opt_in"
-                  aria-label="Send anonymous crash reports"
-                  checked={telemetryOptIn}
-                  onCheckedChange={(v) => setTelemetryOptIn(v === true)}
-                />
-              }
-            />
           </SetupCardBody>
         )}
 

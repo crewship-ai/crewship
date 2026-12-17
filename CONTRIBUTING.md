@@ -31,8 +31,7 @@ Other `./dev.sh` subcommands: `stop`, `restart`, `status`, `seed`,
 The long-form explanations that used to live in this file moved to
 [docs/development/](docs/development/README.md): the [`web/out` embed](docs/development/web-out-embed.md),
 [build identity in a worktree](docs/development/build-identity-in-worktrees.md),
-[Go toolchain pinning](docs/development/go-toolchain-pinning.md),
-[the Sentry vitest alias](docs/development/sentry-vitest-alias.md) and
+[Go toolchain pinning](docs/development/go-toolchain-pinning.md) and
 [dependency drift](docs/development/dependency-drift.md).
 
 ## CI and release verification

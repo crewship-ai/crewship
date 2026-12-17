@@ -297,7 +297,7 @@ These are off by default and intended for operators debugging performance.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CREWSHIP_SENTRY_DSN` | (vendor default, baked-in at build time) | Operator override for the crash-reporting DSN. Empty string disables crash reporting at startup even when telemetry consent is on. Read by `internal/crashreport/crashreport.go`. |
+| `CREWSHIP_SENTRY_DSN` | unset | Optional customer HTTPS DSN on the server. Requires [explicit approval](/guides/telemetry) for that destination. No built-in fallback. |
 
 ## Email (password recovery)
 

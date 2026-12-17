@@ -33,7 +33,6 @@ function renderTab(over: Record<string, unknown> = {}) {
       runtimeInfo={{ runtime: "docker", version: "29.3.0", socket: "/var/run/docker.sock" }}
       health={HEALTH}
       license={LICENSE}
-      telemetry={{ enabled: true }}
       version={{ current: "v0.9.2", latest: "v0.9.4", newer: true, url: "https://example.test/rel" }}
       posture={{
         environment: "",

@@ -269,121 +269,25 @@ production data and a bad one is hard to undo. Guardrails:
    bundle into a newer schema, every migration between source and
    target gets a chance to populate any new columns.
 
-## Telemetry (crash reporting) — Sentry setup
+## Verify local diagnostics
 
-Crewship ships with Sentry-backed crash reporting on both sides of the
-stack:
+The release operator checks the same policy for development, nightly,
+prerelease and stable outputs. Never supply a reporting endpoint as a build
+argument, linker flag, browser variable or release secret. There is no
+maintainer project to provision or browser source map upload.
 
-- **Backend (Go):** wired through `internal/crashreport`, baked into
-  the binary at build time via `-ldflags="-X ...DSN=$SENTRY_DSN"`.
-- **Frontend (Next.js):** wired through `sentry.client.config.ts` (+
-  `.server.ts` / `.edge.ts`), baked into the static export via the
-  `NEXT_PUBLIC_SENTRY_DSN` env var that `pnpm build` consumes.
-
-Both streams route to the **same Sentry project** (`your-sentry-org/crewship-backend`)
-with a shared DSN secret. The Go events tag `ServerName` with the
-anonymous install ID; the JS events read that same install ID from
-`GET /api/v1/system/telemetry` so a backend error and a browser error
-from the same install group together in the Sentry UI.
-
-The frontend gates `Sentry.init` on the same `app_settings.telemetry_opt_in`
-row the Go side reads — when the operator runs `crewship telemetry off`,
-the next browser page load fetches `enabled: false` and skips init
-entirely. No client-side persistence, no separate browser-side consent
-prompt; the CLI is the single control surface. Any fetch failure on
-the consent endpoint defaults to NOT initialising (privacy bias).
-
-The runtime default is decided by build flavour
-(`crashreport.DefaultOptIn`, keyed on the version stamped at build
-time):
-
-- **Pre-release (-beta/-rc) and dev builds: default ENABLED.** There is
-  no first-run prompt on `crewship start` — a deterministic default-on
-  means a non-interactive deployment (Docker, systemd, CI) doesn't end
-  up silently telemetry-less while a release is still baking. On first
-  start, if no consent row exists in `app_settings`,
-  `crashreport.Init` writes `"1"` and brings the Sentry client up.
-- **Stable release versions: default DISABLED, strictly opt-in.** Init
-  writes nothing; telemetry stays off until the operator consents via
-  the onboarding step (web wizard checkbox / `crewship setup` prompt /
-  `--telemetry` flag) or `crewship telemetry on`.
-- **Explicit choices are sticky in both directions.** Once a consent
-  row exists in `app_settings.telemetry_opt_in` ("1" or "0"), Init
-  treats it as the operator's decision and no version default ever
-  flips it, including across upgrades.
-- **Status visible any time** via `crewship telemetry status` — shows
-  enabled/disabled, install ID, and the resolved DSN endpoint host.
-
-### Routing override
-
-Operators who want to route crash data to their own Sentry (or a
-self-hosted instance) set the `CREWSHIP_SENTRY_DSN` env var:
-
-```bash
-CREWSHIP_SENTRY_DSN=https://<key>@<org>.ingest.sentry.io/<project> crewship start
+```sh
+pnpm exec vitest run lib/__tests__/sentry-config-privacy.test.ts
+go test ./internal/crashreport -count=1
+go test ./internal/api -run '^TestDiagnosticsInstanceGateAndPreview$' -count=1
 ```
 
-`crashreport.ResolveDSN()` prefers the env value over the ldflag-baked
-default. `crewship telemetry status` shows the resolved endpoint host
-+ which source the DSN came from. Empty/unset env = vendor default.
-
-### One-time project setup
-
-1. Create a Sentry project (Platform: Go, or "Multi-stack" — the same
-   project ingests both the Go SDK and the @sentry/nextjs browser SDK).
-   Note its DSN.
-2. Add `SENTRY_DSN` to the repo's GitHub Actions secrets. The
-   `release.yml` and `nightly.yml` workflows pass it BOTH as a build-arg
-   to goreleaser / the Docker image build (Go side) AND as the
-   `NEXT_PUBLIC_SENTRY_DSN` env in `pnpm build` (frontend side). Local
-   `go build` and PRs from forks leave the DSN empty, so they ship
-   telemetry-disabled — same defense-in-depth applies to the JS bundle.
-3. **Configure server-side data-scrubbing rules in the Sentry UI.**
-   The client-side BeforeSend hook in `sentry_adapter.go` scrubs
-   request headers, query strings, request bodies, the User field,
-   and several context maps. It cannot reliably scrub free-form
-   strings that *we* generate, e.g.
-   `fmt.Errorf("auth failed for %s", userEmail)`. The only sound
-   defense for that class of leak is regex-based scrubbing at the
-   Sentry server.
-
-   Project Settings → Security & Privacy → Data Scrubbing → add:
-   - `@email-pattern`     — emails in messages, breadcrumbs, exception values
-   - `@password-pattern`  — Sentry built-in
-   - `@creditcard-pattern` — Sentry built-in
-   - Custom rule: `[Mask] [Message] [^Bearer\s+\S+]` — bearer tokens
-   - Custom rule: `[Mask] [Message] [^sk-[A-Za-z0-9]{20,}]` — OpenAI/Anthropic-style keys
-
-   These rules run inside Sentry before the event is persisted; if
-   the regex matches, the matched substring is replaced with
-   `[Filtered]`. Verify by raising a test error containing the
-   pattern and checking the resulting event in the UI.
-
-### What gets sent
-
-Stack traces, exception messages (subject to server-side scrubbing
-above), Crewship version + commit, OS name, an anonymous install ID
-(random 32-hex, generated on first opt-in, stable across
-opt-out/opt-in cycles).
-
-### What is never sent
-
-Workspace data, credential values, request bodies, Authorization
-or Cookie headers, query-string secrets, environment variables, the
-user's hostname (`ServerName` is overridden with the anonymous
-install ID), the Go module list, or any of the runtime/device/culture
-contexts that sentry-go's default integrations would normally attach.
-See `internal/crashreport/sentry_adapter.go::scrubEvent` for the
-backend filter and `crashreport_test.go::TestScrubEvent_DropsLeakyContexts`
-for the pinning test.
-
-The **frontend mirrors the same scrubbing posture** in
-`sentry.client.config.ts::scrubEvent`: device/runtime/culture contexts
-dropped, User cleared, Breadcrumbs.data cleared, Modules cleared. The
-pinning test lives in `lib/__tests__/sentry-scrub.test.ts` and runs in
-the standard `pnpm test` flow — a future @sentry/nextjs upgrade that
-silently un-scrubs one of these fields fails CI rather than leaking
-quietly into production events.
+The tests check build inputs, fresh and upgraded settings, the exact event
+sent to a local TLS receiver, and access to previews. For a release smoke
+test follow [Verify the boundary](docs/guides/telemetry.mdx#verify-the-boundary).
+Check a fresh instance and an upgrade from a legacy enabled setting before
+approving a release. Neither should have an active destination. The same
+guide lists excluded headers and optional customer-side scrubbing patterns.
 
 ## Branch protection
 

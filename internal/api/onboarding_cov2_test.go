@@ -2,7 +2,7 @@ package api
 
 // onboarding.go coverage top-up #2 — the failure-injection branches the
 // first cov file left out: Status flag-persist warn, Setup's DB-error
-// forks (find workspace, preferred_language, telemetry consent), the
+// forks (find workspace, preferred_language), the
 // service error mapping (ErrWorkspaceNotFound / generic 500), and
 // setupFromTemplate's lock/rename/credential/rollback failure paths.
 //
@@ -135,15 +135,7 @@ func TestCov2OnbSetup_PreferredLanguageWriteFailureIsSoft(t *testing.T) {
 	}
 }
 
-// --- Setup: telemetry consent persist failure is soft ---
-
-func TestCov2OnbSetup_TelemetryPersistFailureIsSoft(t *testing.T) {
-	// #1203: preferred_language / telemetry_opt_in are now persisted only
-	// AFTER onboarding is genuinely claimed (service guard succeeds), not
-	// unconditionally up front — so this needs a fully valid setup that
-	// actually reaches persistOnboardingPrefs, to prove a SetOptIn failure
-	// there (missing app_settings table) is soft and doesn't turn an
-	// otherwise-successful onboarding into a 500.
+func TestCov2OnbSetup_LegacyConsentDoesNotNeedSettings(t *testing.T) {
 	withTokenProbeSkipped(t)
 	setTestEncryptionKeyParallelSafe(t)
 	db := setupTestDB(t)
@@ -158,7 +150,7 @@ func TestCov2OnbSetup_TelemetryPersistFailureIsSoft(t *testing.T) {
 	w := httptest.NewRecorder()
 	h.Setup(w, cov2OnbSetupReq(userID, body))
 	if w.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201 (telemetry write is soft-fail), body=%s", w.Code, w.Body.String())
+		t.Fatalf("status = %d, want 201 (legacy consent ignored), body=%s", w.Code, w.Body.String())
 	}
 }
 

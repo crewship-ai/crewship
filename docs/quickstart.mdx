@@ -173,14 +173,10 @@ For pinned versions, custom install directories, and air-gapped install paths se
     Verifies Docker is running and all runtime dependencies are met. The `crewship-sidecar` binary and `entrypoint.sh` ship **alongside** `crewship` in the release archive (at the archive root) and in the Homebrew formula (under `libexec`), and `crewship start` autodetects them from either layout — so no separate build step is required.
   </Step>
 
-  <Step title="(Optional) Opt out of crash reporting">
-    Prerelease builds (beta/rc) enable anonymous crash reporting by default; stable releases (v1.0.0 and later) keep it **off** until you opt in. To opt out on a prerelease before any data leaves your machine:
-
-    ```bash
-    crewship telemetry off
-    ```
-
-    Full details — what is and isn't sent, routing to your own Sentry, defense-in-depth scrubbing — in the [Telemetry guide](/guides/telemetry).
+  <Step title="Review local diagnostics">
+    Server reporting starts off on every build. Instance administrators can
+    preview a support file in **Admin → Runtime → Diagnostics**.
+    See [what is included](/guides/telemetry).
   </Step>
 </Steps>
 

@@ -31,9 +31,8 @@ import (
 // markedDBAt installs a fully-migrated database at path and stamps a marker
 // row into app_settings, so a command's OUTPUT says which file answered it.
 //
-// The marker is carried in app_settings rather than a table of its own
-// because that is where `telemetry status` already reads from: the install
-// id it prints is the marker, with no test-only plumbing in production code.
+// The identifier is a sentinel for unwanted exposure. Only direct test
+// reads should see it, and status should report that consent needs review.
 func markedDBAt(t *testing.T, path, installID string) {
 	t.Helper()
 	m := migratedFixture()
@@ -120,8 +119,8 @@ func TestAcceptance_TelemetryStatus_ReadsTheDatabaseDATABASEURLNames(t *testing.
 	if strings.Contains(out, "decoy-install-id") {
 		t.Errorf("read the default data dir's database while DATABASE_URL named another:\n%s", out)
 	}
-	if !strings.Contains(out, "real-install-id") {
-		t.Errorf("did not read the database DATABASE_URL names:\n%s", out)
+	if strings.Contains(out, "real-install-id") || !strings.Contains(out, "reconfirm") {
+		t.Errorf("expected reconfirmation without an installation identifier:\n%s", out)
 	}
 	if !strings.Contains(out, realDB) {
 		t.Errorf("did not name the database file it read — the omission is how the wrong one goes unnoticed:\n%s", out)

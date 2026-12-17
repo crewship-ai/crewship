@@ -1,226 +1,103 @@
 ---
-title: "Telemetry"
-description: "Anonymous crash reporting — defaults by build flavour, the onboarding consent step, the Sentry DSN override, and exactly what does and does not leave your machine."
-icon: "shield-check"
+title: "Local diagnostics and optional Sentry"
+description: "Preview a support file, decide what to share and manage server panic reports."
+icon: "stethoscope"
 stability: stable
 tag: Stable
 ---
 
-# Telemetry
+# Local diagnostics
 
-Crewship can send anonymous crash reports to help the maintainer
-diagnose bugs. This page covers the default for your build, the
-onboarding consent step, what is sent, how to opt in/out, and how to
-redirect crash data to your own Sentry project.
+Crewship sends no usage analytics or crash reports to the maintainer. On **every**
+build, including development, nightly, beta, RC and stable, reporting starts
+off. Neither wizard nor CLI setup can enable it. Instance administrators can
+use **Admin → Runtime → Diagnostics** or [crewship diagnostics](/cli/diagnostics).
+A workspace administrator alone cannot access these controls.
 
-<Note>
-This guide is about **crash reporting** (the `crewship telemetry`
-command). For distributed-tracing setup (OpenTelemetry spans into a
-collector) see [Tracing](/guides/tracing). Different package, different
-concern — same English word.
-</Note>
+## Get help with a product problem
 
-## Default by build flavour
+1. Reproduce the problem with synthetic data if possible. Note the expected
+   result, the steps and the actual behavior. Avoid restarting before the
+   preview because restarting clears the in-memory counters.
+2. Select **Preview JSON**, or run `crewship diagnostics preview`. Read the
+   entire file. Even coarse details such as platform and version may reveal
+   something about your deployment.
+3. Choose **Download preview** to save those exact bytes. Alternatively,
+   `crewship diagnostics export support.json` displays a fresh snapshot and
+   asks you to confirm that snapshot before writing. Neither workflow stores
+   an archive on the server or uploads it.
+4. Send just the reviewed file and reproduction steps through a private
+   channel you trust. Avoid sharing raw logs, database backups or the output
+   of `crewship doctor`. Delete the file when no longer needed.
 
-The default is decided by the version your binary was built from:
+The schema 1 JSON records the server build version (unrecognized labels become
+`custom`), OS and architecture, HTTP response and database ping status, active
+container provider, diagnostic codes, recovered HTTP panic counts by product
+area since startup, and a list of exclusions. `NO_ACTIVE_RUNTIME` can be normal
+on a server started without containers. `DATABASE_PING_FAILED` is a failed
+connection check. `HTTP_HANDLER_PANIC` means the HTTP recovery middleware
+caught a panic. Counts do not cover every application error, browser failure
+or process exit. The preview needs a working sign-in and instance gate.
 
-| Build flavour | Version string | Default |
-|---|---|---|
-| Prerelease | contains `-beta` / `-rc` (e.g. `v0.1.0-beta.4`) | **Enabled** |
-| Dev / unversioned | `dev`, empty, bare commit SHA | **Enabled** |
-| Stable release | `vX.Y.Z` with no prerelease suffix (e.g. `v1.0.0`) | **Disabled** |
+## Optional reports to your own Sentry
 
-On a **prerelease or dev build**, the first `crewship start` enables
-telemetry automatically and writes a consent row to the local database
-— non-interactive deployments (Docker, systemd, CI) would otherwise end
-up silently telemetry-less, and a solo maintainer needs the crash
-signal while a release is still baking. (Dev builds ship with an empty
-compiled-in DSN, so nothing is actually sent unless you set
-`CREWSHIP_SENTRY_DSN`.)
+Configure `CREWSHIP_SENTRY_DSN` in the **server** environment with your
+project's HTTPS DSN. Use a public project key, host and numeric project ID
+(`https://PUBLIC_KEY@sentry.example.org/42`). Passwords, query strings and
+fragments are unsupported. Verify the destination with your host operator.
+Restart the service after changing the environment.
 
-On a **stable release**, telemetry is strictly **opt-in**: nothing is
-enabled and nothing is written until you explicitly consent — in the
-onboarding wizard, or with `crewship telemetry on`.
+Check `crewship diagnostics status`. `configured` means the server recognizes
+the DSN syntax. `consent` can be `off`, `reconfirm` or `confirmed`. `active`
+means the running process can attempt delivery. It does not confirm network
+reachability or acceptance by Sentry. Credentials and destination URLs are
+never returned by the diagnostics API.
 
-Your explicit choice is sticky in both directions. Once you've answered
-— via onboarding or the CLI — no version default ever overrides it,
-including across upgrades.
+Choose **Enable server reports** or run `crewship diagnostics on` to approve
+that destination. **Disable server reports** or `crewship diagnostics off`
+stops new reports immediately and cancels an outstanding request. A request
+already received cannot be recalled. The server allows one request at a time,
+drops overlapping events, refuses redirects and keeps no retry queue.
 
-## Onboarding asks explicitly
+| Surface | Included | Excluded |
+| --- | --- | --- |
+| Local file, only on request | The schema 1 fields above | Log lines, exception text, stacks, prompts, chats, secrets, names, IDs, IP addresses, paths, environment, files and database contents |
+| Optional server event | Fixed `HTTP_HANDLER_PANIC` code, coarse area, sanitized release, level, Go platform, time and a new random event reference | Support file, counts, HTTP request, panic value, stack, user, workspace, installation ID and host name |
+| Browser | No Sentry client or outbound crash events | All browser exceptions and interaction history |
 
-Both onboarding surfaces include a consent step, so even on a
-prerelease build you get an explicit choice the first time you set up
-a workspace:
+The Sentry endpoint receives its project authentication header and can see the
+server's source IP and request timing. No incoming headers are copied, including
+`Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `X-Auth-Token`,
+`X-CSRF-Token`, `X-Amz-Security-Token`, `Proxy-Authorization` and
+`X-Crewship-Internal-Token`. Review retention, access and IP handling with
+your Sentry operator. As an additional safeguard for projects receiving
+other events, test scrubbing rules for strings matching `Bearer\s+\S+`
+and `sk-[A-Za-z0-9]{20,}` using synthetic examples.
 
-- the **web wizard** shows a "Send anonymous crash reports" checkbox in
-  the final step, pre-ticked to your build's default;
-- **`crewship setup`** asks the same question interactively, or takes
-  `--telemetry=true|false` for scripted runs (omit the flag with
-  `--yes` to keep the server's default).
+## Upgrading from older builds
 
-The answer is stored exactly as if you had run
-`crewship telemetry on|off` yourself.
+A historical `telemetry_opt_in=1` could have been written automatically.
+It cannot activate reporting. A missing choice or explicit off remains off.
+A new approval stores a versioned digest of the destination in local settings.
+A different destination needs its own approval. An absent or invalid DSN
+disables reporting. Use **Disable** to forget a previous approval even while
+its destination is unavailable. An old installation identifier may remain in
+an upgraded database or backup. Diagnostics neither reads it nor sends it.
+There is no replay of earlier failures.
 
-## Opting out
+## Verify the boundary
 
-```bash
-crewship telemetry off
-```
+- In a test instance, leave the destination unset. Refresh the browser from
+  sign-in through onboarding and inspect Network in developer tools. Expect
+  no Sentry requests. Confirm reporting is inactive in the admin panel.
+- Compare the preview with the downloaded JSON. Check the exclusions and
+  verify no known synthetic names, tokens or paths appear.
+- From the source tree run `go test ./internal/crashreport -count=1`.
+  The wire test uses a local TLS receiver and inspects the actual
+  [Sentry envelope](https://develop.sentry.dev/sdk/foundations/envelopes/).
+  It needs no external project. Also run
+  `go test ./internal/api -run '^TestDiagnosticsInstanceGateAndPreview$'`
+  to exercise authorization and export filtering.
 
-Output:
-
-```
-Telemetry disabled. No crash reports will be sent.
-```
-
-The setting is stored in `app_settings.telemetry_opt_in` in the local
-SQLite database and survives binary upgrades. To opt back in:
-
-```bash
-crewship telemetry on
-```
-
-## Checking current state
-
-```bash
-crewship telemetry status
-```
-
-Sample output when enabled:
-
-```
-Telemetry: ENABLED
-  install_id: 7c4a9f1e2b...
-  endpoint:   o12345.ingest.sentry.io (vendor default (compiled in))
-  to disable: crewship telemetry off
-```
-
-- `install_id` — anonymous random identifier (32 hex chars) generated
-  on first opt-in, stable across opt-out/opt-in cycles. The backend
-  uses it only to group crashes by install; it carries no PII.
-- `endpoint` — the host portion of the resolved Sentry DSN, so you can
-  see _where_ events route without the full secret-shaped URL ending
-  up in terminal scrollback.
-
-## Routing to your own Sentry
-
-If you self-host or have a regulated environment that can't share
-crash data with the vendor, point Crewship at your own Sentry project
-with the `CREWSHIP_SENTRY_DSN` env var:
-
-```bash
-CREWSHIP_SENTRY_DSN=https://<key>@<org>.ingest.sentry.io/<project> crewship start
-```
-
-Resolution order (most specific wins):
-
-1. `CREWSHIP_SENTRY_DSN` environment variable
-2. The vendor DSN compiled into the release binary
-3. Empty — telemetry stays off regardless of consent
-
-`crewship telemetry status` will show `CREWSHIP_SENTRY_DSN env override`
-as the source when your value is in use. Local development builds ship
-with an empty compiled-in DSN, so they are off by default unless you
-provide one.
-
-## What is sent
-
-When telemetry is enabled:
-
-- Go **stack traces** and **error messages** (subject to scrubbing —
-  see below). Recovered HTTP panics identify the registered route pattern
-  (or `unmatched`) and panic type, without the raw URL path or panic value;
-  the local panic log uses the same safe fields.
-- Crewship **version**, commit SHA, OS, and architecture
-- The anonymous **install ID** (random 32-hex)
-- A **Sentry "environment"** tag derived from the version (`beta`,
-  `production`, `development`)
-
-## What is never sent
-
-The browser also removes request metadata in `beforeSend`, because the SDK's
-HTTP context integration can attach the page URL despite the query parameter
-collection setting. This prevents page URL tokens from reaching error reports.
-Automatic browser release-health sessions are disabled as well; this avoids
-sending session counts and browser user-agent data alongside crash reports.
-
-The JavaScript SDK uses an explicit crash-only `dataCollection` policy in
-the browser, Node and Edge configurations. Sentry 11's broader defaults are
-disabled: user identifiers, cookies, HTTP headers and bodies, URL query
-parameters, AI inputs and outputs, GraphQL documents and variables, database
-payloads, queue arguments, local stack variables and source context lines.
-`lib/__tests__/sentry-config-privacy.test.ts` verifies the actual initialization
-options and the browser's consent gate. Tracing and session replay stay off.
-This does not redact arbitrary text embedded in an error message; the
-free-form-string limitation below still applies.
-
-Sentry 11 supports Safari 15 and newer and requires Sentry self-hosted
-26.4.2 or newer. The Go SDK has its own compatibility requirements.
-
-The client-side `BeforeSend` hook in `internal/crashreport/sentry_adapter.go`
-strips the following before the event leaves the process:
-
-- Workspace, user, or credential data
-- HTTP request bodies
-- `Authorization`, `Cookie`, `Set-Cookie`, `X-API-Key`, `X-Auth-Token`,
-  `X-CSRF-Token`, `X-Amz-Security-Token`, `Proxy-Authorization`, and
-  `X-Crewship-Internal-Token` headers
-- Query-string keys whose name contains `token`, `secret`, `password`,
-  `auth`, `session`, `code`, or `key`
-- Environment variables
-- The machine hostname — Sentry's `ServerName` field is overridden
-  with the anonymous install ID
-- The Go module list, runtime/device/culture contexts that `sentry-go`
-  normally attaches
-
-The pinning test `TestScrubEvent_DropsLeakyContexts` in
-`internal/crashreport/crashreport_test.go` enforces this list — adding
-a new context to the Sentry event requires updating the scrub hook _or_
-the test fails.
-
-### Server-side scrubbing as a defense in depth
-
-The client scrub catches everything in structured fields. It cannot
-reliably catch free-form strings _we_ generate, e.g.
-`fmt.Errorf("auth failed for %s", userEmail)`. The maintainer's Sentry
-project has server-side regex scrubbing rules enabled (`@email-pattern`,
-`@password-pattern`, `@creditcard-pattern`, bearer-token and API-key
-regexes) to mask anything that slips through.
-
-If you've routed Crewship to your **own** Sentry project via
-`CREWSHIP_SENTRY_DSN`, configure the same rules under **Project
-Settings → Security & Privacy → Data Scrubbing**. The full rule list
-is documented in [RELEASING.md](https://github.com/crewship-ai/crewship/blob/main/RELEASING.md#telemetry-crash-reporting--sentry-setup).
-
-## Verifying nothing leaks
-
-The cheapest end-to-end check is to opt in temporarily, raise a test
-error in your own Crewship instance, and inspect the event in the
-Sentry UI:
-
-1. `crewship telemetry on`
-2. Trigger a known-safe error (e.g. `crewship retry <run-with-nonexistent-id>`)
-3. Open the resulting Sentry event
-4. Confirm headers/query/env contexts are absent and `ServerName`
-   matches your install ID
-
-If anything looks wrong, **file an issue** (security label) at
-[github.com/crewship-ai/crewship/issues](https://github.com/crewship-ai/crewship/issues)
-and opt out (`crewship telemetry off`) while it's investigated.
-
-## Related
-
-- [Tracing (OpenTelemetry)](/guides/tracing) — distributed tracing
-  pipeline, different package, different opt-in surface.
-- [Threat model](/security/threat-model) — broader security posture.
-- [`PRIVACY.md`](https://github.com/crewship-ai/crewship/blob/main/PRIVACY.md)
-  in the repo (PR #441) — first-pass privacy policy: data controller
-  (Unify Technology, s.r.o.), GDPR rights, supervisory authority (ÚOOÚ),
-  and the two real outbound surfaces (the `crewship doctor` update
-  check + the optional background update notifier on `crewship start`,
-  both GitHub-Releases-API only).
-- [`NOTICE`](https://github.com/crewship-ai/crewship/blob/main/NOTICE)
-  + [`THIRD-PARTY-NOTICES.md`](https://github.com/crewship-ai/crewship/blob/main/THIRD-PARTY-NOTICES.md) —
-  Apache-2.0 §4.4 attribution + auto-generated dependency NOTICE
-  aggregate (Next.js, Prisma, Docker Go SDK, cosign).
-- `RELEASING.md` in the repo — maintainer-side Sentry project setup.
+[Local chat events](/guides/chat-telemetry), [tracing](/guides/tracing),
+audit records and provider integrations have separate settings and purposes.

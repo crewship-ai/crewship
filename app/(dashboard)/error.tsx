@@ -2,7 +2,6 @@
 
 import { useEffect } from "react"
 import Link from "next/link"
-import * as Sentry from "@sentry/nextjs"
 
 import { PageError } from "@/components/layout/page-state"
 import { CopyErrorDetails } from "@/components/layout/copy-error-details"
@@ -21,9 +20,6 @@ export default function DashboardError({
   reset: () => void
 }) {
   useEffect(() => {
-    Sentry.captureException(error, {
-      tags: { boundary: "dashboard", digest: error.digest ?? "" },
-    })
     console.error("Dashboard error boundary caught:", error)
   }, [error])
 

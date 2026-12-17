@@ -411,10 +411,10 @@ maintainer in production-shaped workloads; 🟡 and 🚧 are still being shaped.
   a single Crewship instance as one network trust domain until this lands.
 - **APIs may break across minor bumps.** Patch bumps inside a minor are
   backwards-compatible. Pin a tag for production.
-- **Telemetry is opt-in on stable builds.** Prerelease/dev builds send anonymous
-  crash reports to help a small team fix bugs; the onboarding wizard asks
-  explicitly and your answer sticks (`crewship telemetry on|off`).
-  [→ telemetry](docs/guides/telemetry.mdx)
+- **Diagnostics stay local by default on every build.** Instance administrators
+  can preview a support file in Admin → Runtime or with `crewship diagnostics`.
+  Only a customer-configured Sentry project can receive optional server panic
+  reports after approval. [Privacy](PRIVACY.md) · [Diagnostics](docs/guides/telemetry.mdx)
 
 Found a beta-blocker? [Open an issue][issues] — the `beta-blocker` label gets
 priority triage.

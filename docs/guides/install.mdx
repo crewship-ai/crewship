@@ -51,6 +51,7 @@ brew install crewship-ai/tap/crewship-cli
 | `crewship start` (run the daemon) | ✅ | ❌ |
 | `crewship doctor` (local Docker / Apple Container detection) | ✅ | ❌ |
 | `crewship admin` (direct SQLite recovery) | ✅ | ❌ |
+| `crewship diagnostics` | ✅ | ✅ |
 | `crewship telemetry` | ✅ | ❌ |
 | `crewship memory log/show/restore` (local audit chain) | ✅ | ❌ |
 
@@ -283,10 +284,8 @@ The root `Dockerfile` is three stages: `frontend` (Node, builds the
 Next.js export), `backend` (Go, embeds that export into the `crewship`
 binary) and `runtime` (Alpine, the binary plus the `ENV` defaults in the
 table above). Both the compose file and the published images build the
-same file; the only inputs are five build-args — `VERSION`, `COMMIT` and
-`DATE` (what `crewship version` reports), and `SENTRY_DSN` /
-`NEXT_PUBLIC_SENTRY_DSN` (crash reporting, empty by default so a local
-build ships telemetry-disabled). A local build therefore reports
+same file. `VERSION`, `COMMIT` and `DATE` set the build identity.
+No reporting target is compiled in. A local build reports
 `version: dev`, and `crewship self-update` refuses such a build.
 
 ### Published images and how to verify one
@@ -436,8 +435,7 @@ crewship doctor            # runtime + data-dir + DB sanity check
 
 `--fix` enables safe auto-repairs (currently: create the data
 directory if missing). To check whether crash-reporting telemetry is
-opted in, use `crewship telemetry status` instead — that's a separate
-command.
+active, use `crewship diagnostics status` on the running instance.
 
 Next stop: [quickstart](/quickstart) for the first run and admin user
 bootstrap. For development work (running the Go server + Next.js dev
@@ -464,4 +462,4 @@ required.)
 - [Quickstart](/quickstart) — first run, admin bootstrap, seeding demo data.
 - [Developer installation](/guides/installation) — building from source, `dev.sh`, multi-instance layout.
 - [Environment variables](/configuration/environment) — full reference of `CREWSHIP_*` knobs.
-- [Telemetry](/guides/telemetry) — opt-out before the first start if you prefer.
+- [Telemetry](/guides/telemetry) — local by default on all builds.

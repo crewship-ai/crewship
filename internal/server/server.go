@@ -482,9 +482,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	mainHandler = nativeCraftCredentialGate(cfg, s.craft, editor, editororigin.Gate(editor, mainHandler))
 	// Panic recovery is the OUTERMOST wrapper so it also catches panics
 	// inside securityHeadersMiddleware itself (rare but possible if a
-	// future header derivation path-traverses a nil request). Forwards
-	// the panic to crashreport so the maintainer gets a Sentry signal
-	// without depending on users to ship logs.
+	// future header derivation path-traverses a nil request).
 	mainHandler = panicRecoveryMiddleware(logger, mainHandler)
 
 	s.httpServer = &http.Server{

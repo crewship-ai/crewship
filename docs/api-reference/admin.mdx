@@ -131,7 +131,9 @@ The operational surface for OWNER and ADMIN roles: workspace stats, user managem
 | `POST` | [/api/v1/internal/keeper/memory-health](#post-api-v1-internal-keeper-memory-health) | F4.3 — periodic memory consolidation review |
 | `POST` | [/api/v1/internal/keeper/negative-learning](#post-api-v1-internal-keeper-negative-learning) | F4.4 — failure-event lesson capture |
 | `GET` | [/api/v1/system/setup-status](#get-api-v1-system-setup-status) | First-run bootstrap + signup gate |
-| `GET` | [/api/v1/system/telemetry](#get-api-v1-system-telemetry) | Read-only Sentry consent gate |
+| `GET` | [/api/v1/admin/instance/diagnostics](#get-api-v1-admin-instance-diagnostics) | Live reporting state |
+| `PUT` | [/api/v1/admin/instance/diagnostics](#put-api-v1-admin-instance-diagnostics) | Approve or revoke customer reporting |
+| `GET` | [/api/v1/admin/instance/diagnostics/preview](#get-api-v1-admin-instance-diagnostics-preview) | Local support preview |
 | `GET` | [/api/v1/system/version](#get-api-v1-system-version) | Running binary's build identity + latest release |
 | `GET` | [/api/v1/metrics/timeseries](#get-api-v1-metrics-timeseries) | Bucketed time-series metrics for dashboard charts |
 
@@ -4547,33 +4549,38 @@ First-run gate. Returns whether the install needs to be bootstrapped (empty `use
 | `needs_bootstrap` | boolean | `true` when `COUNT(*) FROM users = 0`. DB errors fail closed as `false` -- a transient blip won't ship the user into the bootstrap flow on a healthy install. |
 | `allow_signup` | boolean | Mirrors the `CREWSHIP_ALLOW_SIGNUP` server flag. When `false`, the login page hides the "Sign up" link. |
 
-### GET /api/v1/system/telemetry
+### GET /api/v1/admin/instance/diagnostics
 
-Read-only consent gate for the frontend's Sentry client. The Next.js `sentry.client.config.ts` fetches this before calling `Sentry.init` and bails out if `enabled=false`. Consent is flipped via the CLI (`crewship telemetry on/off`), never over HTTP -- making this endpoint mutating would create a CSRF vector that flips the bit on every cross-site navigation.
-
-**Auth:** none -- the login page must boot crash reporting before any session exists.
-
-**Request:** no body. **Response:** `{enabled, install_id}`.
-
-| Status | Condition |
-|--------|-----------|
-| `200` | Consent state returned; transient failures fall back to disabled. |
-
-#### Response
+All three diagnostics endpoints require an authenticated instance administrator
+and no workspace. Scoped tokens need `instance:admin`. Unauthenticated callers
+receive 401 and insufficient permissions return 403. Responses use `no-store`.
+The former public telemetry endpoint has been removed.
 
 ```json
-{
-  "enabled": true,
-  "install_id": "a3f9c2e1b8d74f5a"
-}
+{"configured":true,"consent":"reconfirm","active":false}
 ```
 
-| Field | Type | Description |
-|---|---|---|
-| `enabled` | boolean | `true` only when the operator has opted in, a DSN is wired, AND the backend Sentry init succeeded. |
-| `install_id` | string | Anonymous identifier the backend already ships as Sentry's `ServerName`. Exposed so frontend events group with backend events for the same install. |
+`configured` indicates a valid customer destination. `consent` is `off`,
+`reconfirm` or `confirmed`. `active` reports the live process state, independent
+of network reachability. No destination string or installation ID is returned.
 
-Errors fall back to `{enabled: false, install_id: ""}` rather than 5xx -- a transient DB blip defaults to the privacy-preserving outcome.
+### PUT /api/v1/admin/instance/diagnostics
+
+An authenticated instance administrator sends a request body of
+`{"enabled":true}` to approve the server-configured destination or
+`{"enabled":false}` to stop live reports. The 200 response contains the same
+status object. Missing, duplicate or extra fields and enabling without a valid
+target return 400. Authentication and authorization failures return 401 and
+403 respectively. A settings failure returns 500.
+
+### GET /api/v1/admin/instance/diagnostics/preview
+
+Authenticated instance administrators receive a 200 response with a
+`preview` string containing the complete, formatted schema 1 JSON. No request
+body is needed. A missing session or token returns 401, insufficient access
+returns 403 and an encoding failure returns 500.
+Display the string and offer to save those exact bytes locally. See
+[fields and exclusions](/guides/telemetry). No upload or file URL is created.
 
 ### GET /api/v1/system/version
 

@@ -210,8 +210,7 @@ func TestFrontendStagePreservesTypecheckAndBuildInputs(t *testing.T) {
 	// offline PDF assets and the locked-tree legal inventory.
 	for _, file := range []string{
 		"package.json", "pnpm-lock.yaml", "pnpm-workspace.yaml", ".npmrc", "next.config.ts", "tsconfig.json",
-		"postcss.config.mjs", "prisma.config.ts", "prisma/schema.prisma", "sentry.client.config.ts",
-		"sentry.server.config.ts", "sentry.edge.config.ts", "public/logo.svg",
+		"postcss.config.mjs", "prisma.config.ts", "prisma/schema.prisma", "public/logo.svg",
 		"scripts/prepare-pdf-assets.mjs", "scripts/gen-frontend-licenses.mjs",
 	} {
 		if _, err := os.Stat(filepath.Join(root, filepath.FromSlash(file))); err != nil {

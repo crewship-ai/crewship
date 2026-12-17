@@ -4,9 +4,7 @@
  *
  * ## This is NOT crash reporting
  *
- * `crewship telemetry on|off`, `docs/guides/telemetry` and
- * `sentry.client.config.ts` are about anonymous **crash reports**, which
- * leave the machine (consent-gated, off by default on stable builds).
+ * Optional customer crash reporting is server-only and off by default.
  * Same English word, different concern — see `docs/guides/chat-telemetry`.
  *
  * This module has **no network transport of its own**. It records into a

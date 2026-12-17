@@ -74,7 +74,6 @@ COPY playwright.wordcraft-ce.config.ts ./
 # Copy only the closed schema modules, without the separate Docs service runtime.
 COPY tools/docs-service/schema-core.mjs tools/docs-service/position-migrations.mjs tools/docs-service/surface-core.mjs ./tools/docs-service/
 ARG VERSION=dev
-ARG NEXT_PUBLIC_SENTRY_DSN=""
 ENV NEXT_PUBLIC_CREWSHIP_VERSION=$VERSION
 RUN pnpm build
 
@@ -157,12 +156,6 @@ RUN test -f ./web/out/index.html && test -d ./web/out/_next \
 ARG VERSION=dev
 ARG COMMIT=none
 ARG DATE=unknown
-# SENTRY_DSN is intentionally a build-arg with empty default. The release
-# workflow passes --build-arg SENTRY_DSN=$SENTRY_DSN from the GH secret;
-# local `docker build` produces a binary with telemetry hard-off (the
-# crashreport package treats empty DSN as "stay disabled regardless of
-# opt-in" so dev images never phone home).
-ARG SENTRY_DSN=""
 # The Word and Sheet packages the release trusts and where they are published
 # (#5315); empty in local builds, which then trust no package.
 ARG CRAFT_COMPONENT_PINS=""
@@ -182,7 +175,7 @@ RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
 RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
     --mount=type=cache,id=go-build,target=/root/.cache/go-build \
     CGO_ENABLED=0 GOOS=$TARGETOS GOARCH=$TARGETARCH go build -trimpath \
-    -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -X github.com/crewship-ai/crewship/internal/crashreport.DSN=${SENTRY_DSN} -X github.com/crewship-ai/crewship/internal/craftassets.releaseCatalog=${CRAFT_COMPONENT_PINS} -X github.com/crewship-ai/crewship/internal/craftassets.releaseBase=${CRAFT_COMPONENT_URL}" \
+    -ldflags="-s -w -X main.version=${VERSION} -X main.commit=${COMMIT} -X main.date=${DATE} -X github.com/crewship-ai/crewship/internal/craftassets.releaseCatalog=${CRAFT_COMPONENT_PINS} -X github.com/crewship-ai/crewship/internal/craftassets.releaseBase=${CRAFT_COMPONENT_URL}" \
     -o /crewship ./cmd/crewship
 # Version-matched static Linux client, delivered read-only to crew runtimes.
 RUN --mount=type=cache,id=go-mod,target=/go/pkg/mod \
