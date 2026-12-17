@@ -10,9 +10,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/encryption"
 )
 
-// #3032: the skills catalog is global, assignments are per workspace. Every
-// agent-derived field the skills endpoints return must only see the caller's
-// workspace, and usage/credential readiness come from the same scope.
+// #3032: assignments are per workspace. Every agent-derived field the skills
+// endpoints return must only see the caller's workspace, and usage/credential
+// readiness come from the same scope. The fixture skills are bundled, the
+// kind every workspace sees, so both workspaces read the same rows.
 
 type skillScopeFixture struct {
 	db           *sql.DB
@@ -41,11 +42,11 @@ func newSkillScopeFixture(t *testing.T) skillScopeFixture {
 
 	execOrFatal(t, db, `INSERT INTO skills (id, name, slug, display_name, version, category, source, verification,
 		downloads, rating_count, pricing_tier, featured, tags, content, credential_requirements)
-		VALUES ('sk-scope', 'scope', 'scope', 'Scope', '1.0.0', 'CODING', 'CUSTOM', 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '# s',
+		VALUES ('sk-scope', 'scope', 'scope', 'Scope', '1.0.0', 'CODING', 'BUNDLED', 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '# s',
 		'["GH_TOKEN","OTHER_TOKEN"]')`)
 	execOrFatal(t, db, `INSERT INTO skills (id, name, slug, display_name, version, category, source, verification,
 		downloads, rating_count, pricing_tier, featured, tags, content)
-		VALUES ('sk-other', 'other', 'other', 'Other', '1.0.0', 'CODING', 'CUSTOM', 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '# o')`)
+		VALUES ('sk-other', 'other', 'other', 'Other', '1.0.0', 'CODING', 'BUNDLED', 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '# o')`)
 	// sk-scope is held only by workspace A's agent; sk-other only by B's.
 	execOrFatal(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id, enabled) VALUES ('as-a', ?, 'sk-scope', 1)`, agentA)
 	execOrFatal(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id, enabled) VALUES ('as-b', ?, 'sk-other', 1)`, agentB)
