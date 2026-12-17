@@ -141,7 +141,7 @@ for (const { application, label } of APPLICATIONS) {
           await page.goto(doc.editorPath)
           await expect(page.getByRole("status").filter({ hasText: `Shared preview · version ${version}` }).first()).toBeVisible({ timeout: 90_000 })
           await expect(page.locator("iframe"), "the read-only editor with the content is shown").toHaveCount(1, { timeout: 90_000 })
-          expect(await (await lockButton(page, "Take over editing", 10_000)).count(), "a reader cannot take the editor").toBe(0)
+          expect(await (await lockButton(page, "Edit", 10_000)).count(), "a reader cannot take the editor").toBe(0)
           expect(trail.some((c) => c.path === "craft/sessions"), "a reader opens no editor admission").toBe(false)
           const shots: Record<string, Buffer> = { "reader-open.png": await page.screenshot({ fullPage: true }) }
           const revokedAt = Date.now()

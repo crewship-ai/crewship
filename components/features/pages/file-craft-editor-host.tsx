@@ -1,8 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { Download } from "lucide-react"
-import { Button } from "@/components/ui/button"
 import { createNativeDocumentClient, type NativeDocumentClient, type NativeDocumentSnapshot } from "@/lib/mooring/native-document-client"
 import { verifyEditorHello } from "@/lib/mooring/channel"
 import { craftApp, craftFileKind } from "@/lib/mooring/craft-apps"
@@ -10,6 +8,7 @@ import { NATIVE_REAUTHORIZE_INTERVAL_MS } from "@/lib/mooring/native-revocation-
 import { NativeSaveError } from "@/lib/mooring/single-editor-save"
 import { createEditorFrame } from "./workbook-editor-host"
 import { nativeCraftFrameURL } from "./native-craft-editor-host"
+import { CraftStatusBar, type CraftStatusAction, type CraftStatusTone } from "./craft-status-bar"
 
 /**
  * The editor of a Craft file application (PDF, CAD, FigCraft). Each version is the application's
@@ -48,6 +47,13 @@ export function statusText(phase: Phase, holder: Holder | null, error?: string):
   }
 }
 
+/** The dot of the Craft status bar for a phase: who edits and whether the last save held. */
+export function statusTone(phase: Phase, holder: Holder | null): CraftStatusTone {
+  if (phase === "failed") return "error"
+  if (phase === "viewing" || phase === "connecting") return holder ? "other" : "off"
+  return "editing"
+}
+
 export function FileCraftEditorHost({ workspaceId, pageId, applicationId }: { workspaceId: string; pageId: string; applicationId: string }) {
   const app = craftApp(applicationId)
   const host = React.useRef<HTMLDivElement>(null)
@@ -56,6 +62,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId }: { wo
   const [error, setError] = React.useState<string>()
   const [fatal, setFatal] = React.useState<string>()
   const [canTake, setCanTake] = React.useState(false)
+  const [extension, setExtension] = React.useState<string>()
   const control = React.useRef<{ take: () => void; release: () => void; download: () => void } | null>(null)
 
   React.useEffect(() => {
@@ -129,6 +136,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId }: { wo
         if (admission.applicationId !== applicationId) throw Error("application_mismatch")
         sessionId = admission.sessionId
         snapshot = await client.read(signal)
+        setExtension(snapshot.fileFormat ?? craftFileKind(app, snapshot.bytes)?.extension)
         let view = leaseView(await client.lease(signal))
         if (view.canEdit && !view.holder) view = leaseView(await client.leaseAction("acquire", {}, signal).catch(() => client.lease(signal)))
         lease = view
@@ -174,14 +182,14 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId }: { wo
     }
   }, [workspaceId, pageId, applicationId]) // eslint-disable-line react-hooks/exhaustive-deps -- app derives from applicationId
 
+  const actions: CraftStatusAction[] = []
+  if (canTake) actions.push({ key: "take", label: holder ? "Take over" : "Edit", variant: "primary", onClick: () => control.current?.take() })
+  if (phase !== "viewing" && phase !== "connecting") actions.push({ key: "release", label: "Stop editing", variant: "outline", onClick: () => control.current?.release() })
+  if (phase === "failed" && /Reload/.test(error ?? "")) actions.push({ key: "reload", label: "Reload", variant: "outline", onClick: () => window.location.reload() })
   if (fatal) return <p role="alert" className="p-4 text-sm text-muted-foreground">{fatal}</p>
   return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden" data-testid="file-craft-editor">
-    <div className="flex items-center gap-2 border-b px-3 py-1.5 text-sm">
-      <span role="status" className="flex-1 truncate text-muted-foreground">{statusText(phase, holder, error)}</span>
-      {canTake && <Button type="button" size="sm" variant="outline" onClick={() => control.current?.take()}>{holder ? "Take over editing" : "Edit"}</Button>}
-      {phase !== "viewing" && phase !== "connecting" && <Button type="button" size="sm" variant="ghost" onClick={() => control.current?.release()}>Stop editing</Button>}
-      <Button type="button" size="sm" variant="ghost" aria-label="Download the saved file" onClick={() => control.current?.download()}><Download className="size-4" /></Button>
-    </div>
+    <CraftStatusBar tone={statusTone(phase, holder)} text={statusText(phase, holder, error)} actions={actions} busy={phase === "saving"}
+      menu={[{ key: "download", label: extension ? `Download as .${extension}` : "Download the saved file", onSelect: () => control.current?.download() }]} />
     <div ref={host} className="relative flex-1" />
   </div>
 }

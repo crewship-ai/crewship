@@ -56,6 +56,9 @@ let client:ReturnType<typeof makeClient>
 const digest=webcrypto.subtle.digest.bind(webcrypto.subtle)
 let hashes:Promise<ArrayBuffer>[],network:ReturnType<typeof vi.fn>
 async function settle(ms=500){let remaining=ms;do{const step=Math.min(100,remaining);await act(async()=>{await vi.advanceTimersByTimeAsync(step);await Promise.all(hashes)});remaining-=step}while(remaining>0)}
+// The status bar's More menu: Radix opens it on pointer down; the clock is fake.
+async function openMore(){fireEvent.pointerDown(screen.getByRole('button',{name:'More'}),{button:0,ctrlKey:false});await settle(100)}
+async function moreItem(name:string){await openMore();fireEvent.click(screen.getByRole('menuitem',{name}));await settle(100)}
 async function mount(format:'xlsx'|'xlsm'='xlsx',toolbar?:HTMLElement,realtimeChatId?:string, generation?:string, versions?:NativeVersionList){
  client=makeClient(format);mock.client.mockReturnValue(client)
  if(versions)client.versions.mockResolvedValue(versions)
@@ -183,19 +186,22 @@ describe('a Sheet stored as its workbook file',()=>{
  })
  it('says the values are the ones saved in the file, and promises no recalculation',async()=>{
   await mount()
-  expect(screen.getByText('Values saved in the file (not recalculated)')).toBeInTheDocument()
+  // The status bar's info button carries the note; its facts open on a click.
+  expect(screen.getByRole('button',{name:'Values saved in the file (not recalculated)'})).toBeInTheDocument()
   // "recalculated" is said only of a real calculation: the open did none.
   expect(document.body.textContent?.replace('(not recalculated)','')).not.toMatch(/recalculat/i)
  })
  // The saved values say in one sentence what they mean, on hover and on keyboard focus.
- it('explains the saved values in one sentence, on keyboard focus',async()=>{
+ it('explains the saved values in one sentence behind the info button',async()=>{
   await mount()
-  act(()=>screen.getByText('Values saved in the file (not recalculated)').focus())
-  expect(screen.getByRole('tooltip')).toHaveTextContent('Values come from the saved file and are recalculated after your first change.')
+  fireEvent.click(screen.getByRole('button',{name:'Values saved in the file (not recalculated)'}))
+  await settle(100)
+  expect(screen.getByRole('dialog')).toHaveTextContent('Values come from the saved file and are recalculated after your first change.')
  })
  it('does not say so when the editor calculated the workbook',async()=>{
   opened.calculated=true;await mount()
   expect(screen.queryByText(/Values saved in the file/)).not.toBeInTheDocument()
+  expect(screen.queryByRole('button',{name:/Values saved in the file/})).not.toBeInTheDocument()
  })
  it('opens a chat workbook without taking custody and keeps the old editor read only',async()=>{
   const toolbar=document.createElement('div')
@@ -206,7 +212,7 @@ describe('a Sheet stored as its workbook file',()=>{
    act(()=>wires[0].onmessage?.({data:{type:'gridcraft:edit-attempt',document:'doc',kind:'key'}}))
    await settle()
    expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
-   expect(within(toolbar).queryByText('Take over editing')).not.toBeInTheDocument()
+   expect(within(toolbar).queryByRole('button',{name:'Edit'})).not.toBeInTheDocument()
    expect(client.leaseAction).not.toHaveBeenCalled()
    expect(sent.some(message=>message.type==='gridcraft:set-access'&&message.readOnly===false)).toBe(false)
   }finally{toolbar.remove()}
@@ -316,7 +322,7 @@ describe('a Sheet stored as its workbook file',()=>{
  })
  it('asks before the first edit what saving here would change, and takes over only when the person says so',async()=>{
   opened.warnings=[{code:'vba_preserved',count:1},{code:'unsupported_function_held',count:12}];await mount('xlsm')
-  fireEvent.click(screen.getByRole('button',{name:'Take over editing'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
   const dialog=screen.getByRole('alertdialog',{name:'Before you edit this workbook'})
   expect(dialog).toHaveTextContent('Macros (VBA) are kept exactly as they are. They never run here.')
   expect(dialog).toHaveTextContent('12 cells use Excel functions this editor does not calculate. They keep the value Excel calculated.')
@@ -324,30 +330,31 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(client.leaseAction).not.toHaveBeenCalled()
   fireEvent.click(screen.getByRole('button',{name:'Keep reading'}))
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument();expect(client.leaseAction).not.toHaveBeenCalled()
-  fireEvent.click(screen.getByRole('button',{name:'Take over editing'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
   fireEvent.click(screen.getByRole('button',{name:'Edit anyway'}))
   await settle()
   expect(client.leaseAction.mock.calls.some(call=>call[0]==='acquire')).toBe(true)
  })
  it('takes over at once when the workbook holds nothing the editor would change',async()=>{
   await mount()
-  fireEvent.click(screen.getByRole('button',{name:'Take over editing'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
   await settle()
   expect(screen.queryByRole('alertdialog')).not.toBeInTheDocument()
   expect(client.leaseAction).toHaveBeenCalled()
  })
  it('lists what the editor keeps as it is while reading',async()=>{
   opened.warnings=[{code:'external_links',count:2}];await mount()
-  expect(screen.getByText('What this editor keeps as it is in this workbook')).toBeInTheDocument()
-  expect(screen.getByText('Links to other workbooks are kept, but their values are not updated here.')).toBeInTheDocument()
+  await moreItem('What this editor keeps')
+  expect(screen.getByRole('dialog',{name:'What this editor keeps as it is in this workbook'})).toHaveTextContent('Links to other workbooks are kept, but their values are not updated here.')
  })
  it('downloads the original file, version 1, and names the format of an .xlsm',async()=>{
   const objectURL={create:URL.createObjectURL,revoke:URL.revokeObjectURL},click=Object.getOwnPropertyDescriptor(HTMLAnchorElement.prototype,'click')
   URL.createObjectURL=()=>'blob:diagnostic';URL.revokeObjectURL=()=>{};Object.defineProperty(HTMLAnchorElement.prototype,'click',{configurable:true,value(){}})
   try{
    await mount('xlsm')
-   expect(screen.getByRole('button',{name:'Download .xlsm'})).toBeInTheDocument()
-   fireEvent.click(screen.getByRole('button',{name:'Download original'}))
+   await openMore()
+   expect(screen.getByRole('menuitem',{name:/^Download as \.xlsm/})).toBeInTheDocument()
+   fireEvent.click(screen.getByRole('menuitem',{name:/^Download the original/}))
    await settle()
    expect(client.exportXlsx).toHaveBeenCalledWith(expect.any(AbortSignal),'1')
    expect(screen.getByText('Downloaded the original file (version 1) as .xlsm.')).toBeInTheDocument()
@@ -386,7 +393,7 @@ describe('saving a workbook file',()=>{
   await mount()
   client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})
   client.save.mockImplementation(async(r:Record<string,unknown>)=>({...r,bytes:undefined,version:(BigInt(r.baseVersion as string)+1n).toString(),candidateHash:r.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}))
-  fireEvent.click(screen.getByRole('button',{name:'Take over editing'}))
+  fireEvent.click(screen.getByRole('button',{name:'Edit'}))
   await settle()
   expect(sent.some(m=>m.type==='gridcraft:set-access'&&m.readOnly===false),'the editor was made writable').toBe(true)
  }
@@ -526,7 +533,7 @@ describe('a Sheet beside the chat, with one bar above the grid',()=>{
   expect(toolbar,'nobody editing needs no words').not.toHaveTextContent('Free')
   expect(within(bar).queryByText('Saved values'),'no badge in the bar').toBeNull()
   const section=screen.getByRole('region',{name:'GridCraft workbook'})
-  for(const name of [/^Download/,'Publish preview','Take over editing'])expect(within(section).queryByRole('button',{name}),String(name)).toBeNull()
+  for(const name of [/^Download/,'Publish preview','Edit'])expect(within(section).queryByRole('button',{name}),String(name)).toBeNull()
   expect(within(section).queryByText(NOTE)).toBeNull()
   await openMenu()
   const items=screen.getAllByRole('menuitem').map(i=>i.textContent)
@@ -549,14 +556,14 @@ describe('a Sheet beside the chat, with one bar above the grid',()=>{
    const dialog=screen.getByRole('dialog',{name:'Version history'})
    expect(within(dialog).getByText('Editing must be ready before you can restore a version.')).toBeVisible()
    expect(within(dialog).getByRole('button',{name:'Restore'})).toBeDisabled()
-   expect(dialog).not.toHaveTextContent(/Take over editing|Hand back|Edit anyway|Keep reading/i)
+   expect(dialog).not.toHaveTextContent(/Take over editing|Stop editing|Hand back|Edit anyway|Keep reading/i)
    expect(client.leaseAction).not.toHaveBeenCalled()
    view.unmount()
   }
  })
- it('explains Take over editing in the bar in one sentence, on keyboard focus',async()=>{
+ it('explains Edit in the bar in one sentence, on keyboard focus',async()=>{
   await mount('xlsx',bar)
-  act(()=>within(bar).getByRole('button',{name:'Take over editing'}).focus())
+  act(()=>within(bar).getByRole('button',{name:'Edit'}).focus())
   expect(screen.getByRole('tooltip')).toHaveTextContent('You start editing the workbook; the agent does not write to it meanwhile.')
  })
  it('explains the saved-values note in the menu in one sentence, on hover',async()=>{
@@ -570,9 +577,9 @@ describe('a Sheet beside the chat, with one bar above the grid',()=>{
  it('takes over from the bar, and says in the menu that a download leaves out unsaved changes',async()=>{
   await mount('xlsx',bar)
   client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})
-  fireEvent.click(within(bar).getByRole('button',{name:'Take over editing'}))
+  fireEvent.click(within(bar).getByRole('button',{name:'Edit'}))
   await settle()
-  expect(within(bar).getByRole('button',{name:'Hand back'})).toBeInTheDocument()
+  expect(within(bar).getByRole('button',{name:'Stop editing'})).toBeInTheDocument()
   await change();await settle(200)
   await openMenu()
   expect(screen.getByRole('menuitem',{name:/^Download \.xlsx/})).toHaveTextContent('Last saved version, without unsaved changes')
@@ -599,7 +606,7 @@ describe('a Sheet beside the chat, with one bar above the grid',()=>{
   expect(within(bar).getByRole('toolbar',{name:'Document editing'})).toHaveTextContent('Morgan is editing')
   // A name cut to "Fr…" said nothing; the bar shows who as an icon, named for every reader.
   expect(within(bar).getByTitle('Morgan is editing'),'the full name on hover').toBeInTheDocument()
-  expect(within(bar).queryByRole('button',{name:'Take over editing'}),'nothing the person may not do').toBeNull()
+  expect(within(bar).queryByRole('button',{name:'Edit'}),'nothing the person may not do').toBeNull()
   const opens=()=>sent.filter(m=>m.type==='gridcraft:open').length
   const before=opens()
   const read=await client.read.mock.results[0].value as Record<string,unknown>

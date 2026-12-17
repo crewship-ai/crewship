@@ -34,7 +34,9 @@ import {keepLocalOver,rebaseOverLocal,sameEngineBuild,type RebaseOutcome} from "
 import {GRIDCRAFT_REPLAY} from "@/lib/mooring/gridcraft-replay"
 import {registerSheetUndo} from "@/lib/mooring/native-undo"
 import {takeUnreleasedCreation} from "@/lib/mooring/creation-custody"
-import {NativeCraftLeaseBar,TAKE_OVER_HINT,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
+import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
+import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
+import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from "@/components/ui/dialog"
 import {NativeCraftVersionHistory} from "./native-craft-version-history"
 import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
@@ -52,7 +54,7 @@ class AcquireFailure extends Error {
 /** What a person reads after a take-over that never became writable. */
 function acquireFailure(stage:string,released:boolean):string{
  const what=stage==='journal'||stage==='recovery'?'The draft storage in this browser could not be opened, so editing did not start.':'Taking over editing did not finish.'
- return released?`${what} The document is free again; try Take over editing again.`:`${what} Editing could not be released with confirmation; use Hand back, or reload the page.`
+ return released?`${what} The document is free again; try Edit again.`:`${what} Editing could not be released with confirmation; use Stop editing, or reload the page.`
 }
 function leaseView(raw:unknown):Lease {
  if(!object(raw)||typeof raw.mine!=='boolean'||typeof raw.can_write!=='boolean'||!(raw.generation===null||validNativeVersion(raw.generation)&&raw.generation!=='0')||!(raw.acquired_at===null||text(raw.acquired_at))||!(raw.expires_at===null||text(raw.expires_at))||!Array.isArray(raw.handoff_requested_by)||raw.handoff_requested_by.length>128)throw Error('invalid_lease')
@@ -1505,15 +1507,45 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const historyReady=readVerified&&historyKey>0&&!connectionRetired
  const restoreHint=realtimeSheet
   ? view.can_edit===true?'Editing must be ready before you can restore a version.':'You need permission to edit this Sheet to restore a version.'
-  : view.can_edit===true?'Take over editing to restore a version.':'Only the person editing the document now can restore a version.'
+  : view.can_edit===true?'Choose Edit to restore a version.':'Only the person editing the document now can restore a version.'
  const versionHistory=historyReady?<NativeCraftVersionHistory embedded={historyInSheetPanel||Boolean(placeHistory)}
   load={signal=>history.current.load(signal)} loadVersion={(version,signal)=>history.current.loadVersion(version,signal)}
   scope={{humanId,workspaceId,pageId}} refreshKey={`${historyKey}:${savedVersion??''}`}
   canRestore={view.can_edit===true&&ownsEditor} restoreHint={restoreHint} pending={busy}
   onRestore={version=>history.current.restore(version)}/>:null
+ const mayEditLease=readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!(appOff&&!view.mine)
+ const leaseRequested=Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)
+ // The lease is this person's, but this editor does not write yet (a reload, a reconnect): Edit binds it here.
+ const reacquire=readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff
+ const lease=useNativeLeaseStatus({view,self:humanId,mayEdit:mayEditLease,pending:busy,requested:leaseRequested,onAction:(action,body)=>control.current(action,body),onStopAgent:()=>stopAgent.current()})
+ const [savedAt,setSavedAt]=React.useState<string>()
+ React.useEffect(()=>{if(label==='Saved')setSavedAt(new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}))},[label,savedVersion])
+ const [keepsOpen,setKeepsOpen]=React.useState(false)
+ const keeps=!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&!fidelityAsk&&openedFile.warnings.length>0?openedFile.warnings:null
+ // One dot and one sentence: what fails wins over what is proposed or recovered, and that over who edits.
+ const barProposals=shownProposals.filter(p=>p.state==='open')
+ const status:{tone:CraftStatusTone;text:string}=
+  conflictShown||quotaFull||saveTrace?.reason==='document_too_large'||saveTrace?.reason==='storage_headroom'||label==='Result not confirmed'?{tone:'error',text:label==='Result not confirmed'?'Save not confirmed':'Not saved'}
+  :connectionRetired?{tone:'error',text:'Not connected'}:retainedBuffer?{tone:'error',text:'Last changes not confirmed'}
+  :barProposals.length>0?{tone:'proposal',text:barProposals.length===1?`${barProposals[0].authorName} proposed changes`:`${barProposals.length} proposals to review`}
+  :shownRecoveries.length>0?{tone:'other',text:'Unsaved changes from your last session'}
+  :lease.tone==='editing'&&ownsEditor?{tone:'editing',text:label==='Saving…'?'Editing · saving…':label==='Saved'&&savedAt?`Editing · saved ${savedAt}`:label.startsWith('Unsaved draft')?'Editing · not saved yet':'Editing'}
+  :{tone:lease.tone,text:lease.text}
+ const quotaNote=quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)?quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit':null
+ const menu:CraftStatusMenuItem[]=[
+  ...(mayDownload?[{key:'download',label:`Download as .${openedFile?.format??'xlsx'}`,detail:dirty?'Last saved version, without unsaved changes':undefined,disabled:downloadBlocked,onSelect:()=>downloadXlsx.current()}]:[]),
+  ...(mayDownload&&openedFile?[{key:'original',label:'Download the original',detail:'Version 1, as it was uploaded',disabled:exporting,onSelect:()=>downloadXlsx.current('1')}]:[]),
+  ...(historyHref?[{key:'history',label:'Version history',href:historyHref}]:[]),
+  {key:'sep',separator:true},
+  ...(mayPublish?[{key:'publish',label:'Publish preview',disabled:busy,onSelect:()=>publishPreview.current()}]:[]),
+  ...(keeps?[{key:'keeps',label:'What this editor keeps',onSelect:()=>setKeepsOpen(true)}]:[]),
+ ]
+ const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
+  actions={placeLease?[]:[...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
+  info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={menu} busy={busy} label={placeLease?'Document status':undefined}/>
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
-  {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!(appOff&&!view.mine)} pending={busy} requested={Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
-  {!realtimeSheet&&readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>Take over editing</Button></HintTooltip>}
+  {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}
+  {!realtimeSheet&&reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button size="sm" disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}
   {/* No badges in the bar; the note about saved values is in the menu, and only until the Sheet is recalculated. */}
   <DropdownMenu><DropdownMenuTrigger asChild><Button variant="ghost" size="icon" className="ml-auto shrink-0" aria-label="More for this Sheet"><MoreHorizontal className="size-4" aria-hidden/></Button></DropdownMenuTrigger>
    <DropdownMenuContent align="end" className="max-w-xs">
@@ -1530,20 +1562,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  if(!enabled)return <p className="p-6">The native editor is not turned on.</p>
  return <section className={editorHidden?'flex flex-col':'flex h-full min-h-[600px] flex-col'} aria-label={applicationId==='gridcraft'?'GridCraft workbook':'WordCraft document'}>
   {bar}
-  {(()=>{const controls=<><NativeCraftLeaseBar concise={applicationId==='wordcraft'} variant={placeLease?'popover':'bar'} view={view} self={humanId} mayEdit={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&!(appOff&&!view.mine)} pending={busy} requested={Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{applicationId==='wordcraft'?'Edit':'Take over editing'}</Button></HintTooltip>}</>;return compact||realtimeSheet?null:placeLease?placeLease(controls):controls})()}
+  {/* The frame keeps the lock controls in its status popover; the route and the chat's Files get them in the one status bar. */}
+  {placeLease&&!compact&&!realtimeSheet&&placeLease(<><NativeCraftLeaseBar variant="popover" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>{reacquire&&<HintTooltip hint={TAKE_OVER_HINT}><Button disabled={busy} onClick={()=>control.current('acquire',{})}>{LEASE_LABELS.acquire}</Button></HintTooltip>}</>)}
+  {!compact&&!realtimeSheet&&statusBar}
   <NativeCraftAgentTaskStatus workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired} workId={agentWork}/>
   <NativeCraftAgentStart workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled={readVerified&&!retainedBuffer&&view.can_edit===true&&!connectionRetired&&applicationId!==undefined&&!hostBlocked&&!hostRetiring} holder={view.holder?.kind??null} onStarted={agentStarted} place={placeAgentStart}/>
-  {!compact&&mayPublish&&<Button variant="outline" disabled={busy} onClick={()=>publishPreview.current()}>Publish preview</Button>}
   {publishedVersion&&<p className="px-3 py-2">Shared preview · version {publishedVersion}</p>}
-  {!compact&&mayDownload&&<div className="flex flex-wrap items-center gap-2 px-3 py-2">
-   <Button variant="outline" disabled={downloadBlocked} onClick={()=>downloadXlsx.current()}>Download .{openedFile?.format??'xlsx'}</Button>
-   {openedFile&&<Button variant="ghost" disabled={exporting} onClick={()=>downloadXlsx.current('1')}>Download original</Button>}
-   {dirty&&<span className="text-sm text-muted-foreground">The download is the last saved version; your unsaved changes are not in it.</span>}
-  </div>}
   {largeOpen&&!connectionRetired&&<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">Opening a large {largeOpen}… this can take a few minutes.</p>}
   {exportNote&&(exportNote.alert?<p role="alert" className="px-3 py-2">{exportNote.text}</p>:<p aria-live="polite" className="px-3 py-2 text-sm text-muted-foreground">{exportNote.text}</p>)}
-  <div role="status" className={placeLease||compact?'sr-only':'px-3 py-2'} data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}{quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
-  {!compact&&savedValues&&<HintTooltip hint={SAVED_VALUES_HINT}><p tabIndex={0} className="w-fit px-3 pb-1 text-xs text-muted-foreground">{SAVED_VALUES}</p></HintTooltip>}
+  <div role="status" className="sr-only" data-save-phase={saveTrace?.phase} data-save-reason={saveTrace?.reason} data-quota-used={quota?.usedBytes} data-quota-limit={quota?.limitBytes} data-quota-level={quota?.level}><span>{label}</span>{savedVersion&&<span> · version {savedVersion}</span>}{(compact||realtimeSheet)&&quota&&(quota.level==='full'||quota.level==='critical'||quota.warning)&&<span className="ml-3 text-muted-foreground">{quota.level==='full'?'Version history is full':quota.level==='critical'?'Version history is almost full':'Version history is nearing its limit'}</span>}</div>
   {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&fidelityAsk&&<div role="alertdialog" aria-labelledby="sheet-fidelity-title" aria-describedby="sheet-fidelity-body" className="space-y-2 border-y px-3 py-3">
    <p id="sheet-fidelity-title" className="font-medium">Before you edit this workbook</p>
    <div id="sheet-fidelity-body" className="space-y-2 text-sm">
@@ -1552,10 +1579,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    </div>
    <div className="flex flex-wrap gap-2"><Button onClick={()=>{fidelity.current.accepted=true;setFidelityAsk(false);control.current('acquire',{})}}>Edit anyway</Button><Button variant="outline" onClick={()=>setFidelityAsk(false)}>Keep reading</Button></div>
   </div>}
-  {!realtimeSheet&&openedFile&&readVerified&&!connectionRetired&&!fidelityAsk&&openedFile.warnings.length>0&&<details className="px-3 pb-2 text-sm">
-   <summary className="cursor-pointer text-muted-foreground">What this editor keeps as it is in this workbook</summary>
-   <ul className="mt-1 list-disc space-y-1 pl-5">{openedFile.warnings.map(w=><li key={w.code}>{sheetWarningText(w.code,w.count)}</li>)}</ul>
-  </details>}
+  {keeps&&<Dialog open={keepsOpen} onOpenChange={setKeepsOpen}><DialogContent>
+   <DialogHeader><DialogTitle>What this editor keeps as it is in this workbook</DialogTitle><DialogDescription>Saving stores a new version; the file as it was uploaded stays as version 1.</DialogDescription></DialogHeader>
+   <ul className="list-disc space-y-1 pl-5 text-sm">{keeps.map(w=><li key={w.code}>{sheetWarningText(w.code,w.count)}</li>)}</ul>
+  </DialogContent></Dialog>}
   {versionHistory&&(historyInSheetPanel
    ? <CreateSurface open={sheetHistoryOpen} onOpenChange={setSheetHistoryOpen}
      restoreOpenerFocus restoreFocusTo={toolbar?.querySelector<HTMLButtonElement>('button[aria-label="More for this Sheet"]')}>
@@ -1600,7 +1627,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    {realtimeSheet&&presenceNotice&&<p role="status" data-testid="sheet-agent-presence">{presenceNotice}</p>}
    {!realtimeSheet&&agentWorking&&<p role="status" data-testid="agent-working" className="max-w-full rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">The agent is changing the Sheet…</p>}
    {!realtimeSheet&&<div aria-live="polite" data-take-over-notice={takeNotice??''} data-edit-attempt={attemptState} className="max-w-full">{takeNotice&&!connectionRetired&&<div className="pointer-events-auto flex max-w-full flex-wrap items-center gap-2 rounded-md border bg-popover px-3 py-1.5 text-popover-foreground shadow-sm">
-    <span>{takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?'You can view this Sheet but not edit it.':takeNotice==='dropped'?'What you typed was not entered. Click the cell and type it again.':view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this Sheet. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?'You are editing this Sheet in another tab or window.':`${view.holder?.display_name.trim()||'Someone'} is editing this Sheet. Use Request edit to ask for it.`}</span>
+    <span>{takeNotice==='taking'?'Taking over editing…':takeNotice==='taken'?'You are editing now.':takeNotice==='viewer'?'You can view this Sheet but not edit it.':takeNotice==='dropped'?'What you typed was not entered. Click the cell and type it again.':view.holder?.kind==='agent'?`${view.holder.display_name.trim()||'The agent'} is changing this Sheet. You can edit when it is done.`:view.holder&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId)?'You are editing this Sheet in another tab or window.':`${view.holder?.display_name.trim()||'Someone'} is editing this Sheet. Use Ask to take over to ask for it.`}</span>
     <Button size="xs" variant="ghost" className="coarse:min-h-[44px]" onClick={()=>setTakeNotice(undefined)}>Dismiss</Button>
    </div>}</div>}
   </div></div>

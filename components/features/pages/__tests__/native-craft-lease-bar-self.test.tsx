@@ -28,7 +28,7 @@ describe("lease held by the same person in another session",()=>{
  it("keeps the ordinary holder wording for another person",()=>{
   render(<NativeCraftLeaseBar view={{...previousTab,holder:{actor_id:"user:someone-else",display_name:"Alice",kind:"human"}}} self="me-123" mayEdit onAction={vi.fn()}/>)
   expect(screen.getByText(/Alice is editing/)).toBeInTheDocument()
-  expect(screen.getByRole("button",{name:"Request edit"})).toBeInTheDocument()
+  expect(screen.getByRole("button",{name:"Ask to take over"})).toBeInTheDocument()
   expect(screen.queryByRole("status")).not.toBeInTheDocument()
  })
 })

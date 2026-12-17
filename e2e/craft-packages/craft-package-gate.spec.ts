@@ -148,7 +148,9 @@ test("WordCraft upgrade: old editor stays on its profile across live default act
       const frame = await N.acquire(page, "wordcraft")
       expect(frame.url()).toContain(`/b/${oldBundle}/index.html`)
       const previewURL = `/api/v1/pages/${encodeURIComponent("@" + ref.pageId)}/craft/preview?workspace_id=${encodeURIComponent(WORKSPACE)}`
-      await page.getByRole("button", { name: "Publish preview" }).click()
+      // Publish preview is an item of the Craft status bar's More menu.
+      await page.getByTestId("craft-status-bar").getByRole("button", { name: "More", exact: true }).click()
+      await page.getByRole("menuitem", { name: "Publish preview" }).click()
       await expect.poll(async () => (await api.get(previewURL)).status(), { timeout: 30_000 }).toBe(200)
       return { heading, table, media, image, original, ref, page, frame, previewURL }
     }, async () => {

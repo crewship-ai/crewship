@@ -20,10 +20,11 @@
 // host shows "Unsaved draft" whenever the editor holds unsaved work, also
 // after its write custody is gone (native-craft-editor-host.tsx: dirty wins
 // over writable). The custody toolbar ("Document editing") says it explicitly:
-// "Request edit" (someone else holds the editor) or "Read-only".
+// "Ask to take over" or "<name> is editing · view only" (someone else holds the
+// editor), "View only" without an Edit action, or "Read-only".
 const STATUS_NOT_EDITABLE = /Read-only|disconnected/
 // In the Artifacts frame the chip stands in for the toolbar: "chip:held …", "chip:agent …" or "chip:readonly …".
-const CUSTODY_NOT_EDITABLE = /Request edit|Read-only|^chip:(held|agent|readonly)\b/
+const CUSTODY_NOT_EDITABLE = /Ask to take over|Ask the other tab|is editing · view only|Read-only|^View only$|^chip:(held|agent|readonly)\b/
 
 /**
  * Does the editor take input, judged from its status line and the text of its
