@@ -7,6 +7,16 @@ import { createContext, useContext, type ReactNode } from "react"
  * is no side pane for a Sheet, for instance on a phone: the card then links to
  * the whole page instead.
  */
+/** The chat file a Sheet in the panel was opened from (the chat's Files): its own downloads and Share as artifact. */
+export interface SheetChatFile {
+  chatId: string
+  attachmentId: string
+  filename: string
+  agentId: string
+  /** A version was saved after the upload: the original upload is then a separate download. */
+  edited?: boolean
+}
+
 export interface SheetPanelValue {
   /** Opens this Sheet in the side pane, replacing what was shown there. */
   open(pageId: string): void
@@ -18,6 +28,15 @@ export interface SheetPanelValue {
   editingPageId?: string | null
   /** The chat beside the panel, once it is on the server: a Sheet made here belongs to it. */
   chatId?: string | null
+  /** The Sheet mounted in the side pane, shown or not: the one editor of that Sheet in this tab. */
+  mountedPageId?: string | null
+  /**
+   * P2a: a workbook opened from this chat's Files opens here, as the realtime Sheet the composer uses (the
+   * person's own private chat, behind its flag). Elsewhere Files keeps its own single-editor document.
+   */
+  realtimeFiles?: boolean
+  /** Opens the Sheet of a chat file in the side pane (or shows it, when it is there already). */
+  openFile?(pageId: string, file: SheetChatFile): void
   /** Hands editing of that Sheet back, so the agent may change it. */
   handBack?(): Promise<NativeCraftHandBack | undefined>
 }

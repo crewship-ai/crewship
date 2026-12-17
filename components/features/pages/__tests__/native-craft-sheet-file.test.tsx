@@ -27,6 +27,12 @@ vi.mock('@/lib/mooring/native-document-client',()=>({createNativeDocumentClient:
 vi.mock('@/lib/mooring/native-editor-port',async()=>({...await vi.importActual('@/lib/mooring/native-editor-port'),createNativeEditorPort:mock.legacy}))
 vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:mock.gridcraft}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
+// Compare reads cells of real workbook files; these tests carry stand-in bytes, so the values are given here.
+const cellValues=vi.hoisted(()=>({mine:new Map<string,unknown>(),agent:new Map<string,unknown>()}))
+vi.mock('../sheet-conflict-cells',async()=>{
+ const actual=await vi.importActual<typeof import('../sheet-conflict-cells')>('../sheet-conflict-cells')
+ return {...actual,readConflictValues:(bytes:Uint8Array)=>bytes[0]===0x50?cellValues.mine:cellValues.agent}
+})
 // The host's own requests go to the stubbed fetch, as the network of this test.
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:RequestInfo|URL,init?:RequestInit)=>fetch(input,init)}))
 vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:mock.journal}))
@@ -262,8 +268,61 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(archiveConflict).toHaveBeenCalledWith(expect.objectContaining({bytes:Uint8Array.of(80,75,3,4,2)}),ranges)
   expect(sent.some(message=>message.type==='gridcraft:adopt-merged')).toBe(true)
   expect(sent.some(message=>message.type==='gridcraft:execute')).toBe(false)
-  expect(screen.getByText('Agent edited Data!B2:B258. Your copy is saved in this browser.')).toBeVisible()
+  expect(screen.getByTestId('sheet-agent-conflict')).toHaveTextContent('The agent changed cells you also edited (Data!B2:B258). Your changes are kept.')
   expect(screen.getByRole('button',{name:'Download my copy'})).toBeEnabled()
+  expect(screen.getByRole('button',{name:'Compare'})).toBeEnabled()
+ })
+ it('A2: names the agent, never says Saved, and puts the person\'s chosen values back as an unsaved change',async()=>{
+  realtimeCapabilities=true
+  const ranges=[{sheet:'Data',a1:'B2:B3'}]
+  const discardRecovered=vi.fn(async()=>{})
+  const archiveConflict=vi.fn(async(draft:NativeDraft)=>({draft,overlap:ranges,actions:['compare','copy'] as const,source:{id:'row-1',snapshot:'s'}}))
+  mock.journal.mockResolvedValueOnce({persist:vi.fn(),confirm:vi.fn(),archiveConflict,discardRecovered,recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn()})
+  const statuses:Array<{agentConflicts?:number}>=[]
+  client=makeClient('xlsx');mock.client.mockReturnValue(client)
+  client.open.mockResolvedValue({sessionId:'diagnostic-session',applicationId:'gridcraft',realtime:{canWrite:true,generation:'1'}})
+  client.lease.mockResolvedValue({realtime_sheet:true,can_edit:true,can_write:true,holder:null,generation:'1'})
+  Object.assign(client,{version:vi.fn().mockRejectedValue(Error('not found'))})
+  render(<NativeCraftEditorHost workspaceId="diagnostic-workspace" pageId="diagnostic-page" humanId="diagnostic-human" enabled realtimeChatId="chat-1" agentName="Riley" onStatus={status=>statuses.push(status)}/>)
+  await settle()
+  const canonical=Buffer.from([80,75,3,4,99])
+  const hash='sha256:'+createHash('sha256').update(canonical).digest('hex')
+  client.save.mockImplementation(async(request:NativeSaveRequest)=>{
+   const {bytes: _bytes,attemptId,...scope}=request
+   return {kind:'merged',submitted:{attempt_id:attemptId,base_version:'3',editor_revision:request.editorRevision,content_hash:request.contentHash},
+    receipt:{...scope,baseVersion:'4',version:'4',unchanged:true,contentHash:hash,candidateHash:hash,durability:'node',phase:'committed',issuedBy:'crewship'},
+    head_content_hash:hash,bytes:canonical.toString('base64'),overlap:ranges,agent_ranges:ranges,head_ranges:[]}
+  })
+  revision='2'
+  act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  const receive=client.events.mock.calls[0][1]
+  act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version:'4'}))
+  await settle(1500)
+  act(()=>receive('sheet_agent_presence_snapshot',{operations:[],committed_version:'4'}))
+  await settle(1500)
+  expect(screen.getByTestId('sheet-agent-conflict')).toHaveTextContent('Riley changed cells you also edited (Data!B2:B3). Your changes are kept.')
+  expect(statuses.at(-1)?.agentConflicts).toBe(1)
+  // The person's values (their kept copy) and the agent's (the Sheet now): the editor's bytes start with PK.
+  cellValues.mine=new Map([['Data\u0000B2',{text:'5',input:'5'}],['Data\u0000B3',{text:'a',input:'a'}]])
+  cellValues.agent=new Map([['Data\u0000B2',{text:'9',input:'9'}],['Data\u0000B3',{text:'b',input:'b'}]])
+  client.read.mockResolvedValueOnce({...await client.read(),bytes:Uint8Array.of(1,2,3)})
+  fireEvent.click(screen.getByRole('button',{name:'Compare'}))
+  await settle(100)
+  const compare=screen.getByRole('region',{name:'Compare changes'})
+  expect(within(compare).getByRole('columnheader',{name:'Riley’s'})).toBeInTheDocument()
+  expect(compare.querySelector('[data-cell="Data!B2"]')).toHaveTextContent('—59')
+  fireEvent.click(within(compare).getAllByRole('radio',{name:'Riley’s'})[1])
+  executed={document:'doc',revision:'5',applied:1}
+  fireEvent.click(within(compare).getByRole('button',{name:'Apply choices'}))
+  await settle(100)
+  const put=sent.filter(m=>m.type==='gridcraft:execute')
+  expect(put).toHaveLength(1)
+  expect(put[0]).toMatchObject({saved:false})
+  expect(put[0]).not.toHaveProperty('keep')
+  expect(JSON.parse(put[0].commands as string)).toEqual([{command:'cell.set',params:{cell:"'Data'!B2",input:'5'}}])
+  expect(discardRecovered).toHaveBeenCalledOnce()
+  expect(screen.queryByTestId('sheet-agent-conflict')).toBeNull()
+  expect(statuses.at(-1)?.agentConflicts).toBeUndefined()
  })
  it('keeps a slow Undo adoption open for the next edit and save',async()=>{
   realtimeCapabilities=true

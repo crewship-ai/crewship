@@ -90,7 +90,7 @@ import { ArtifactContextCards, type OpenLinked } from "./artifact-context/artifa
 import { ArtifactLibraryHost } from "./artifact-context/artifact-library-host"
 import { LinkedArtifactPanel, type LinkedActive } from "./artifact-context/linked-artifact-panel"
 import { ArtifactViewerProvider, type ArtifactViewerTarget } from "./artifact-context/projects/artifact-viewer-context"
-import { SheetPanelProvider } from "./artifact-context/sheet/sheet-panel-context"
+import { SheetPanelProvider, type SheetChatFile } from "./artifact-context/sheet/sheet-panel-context"
 import { SheetMessageChip } from "./artifact-context/sheet/sheet-message-chip"
 import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
 import { SHEET_CONSENT_STALE_NOTICE, useSheetMessage } from "./artifact-context/sheet/use-sheet-message"
@@ -105,7 +105,7 @@ import { SheetSidePanel } from "./artifact-context/sheet/sheet-side-panel"
 import { confirmLeaveUnsavedSheet } from "./artifact-context/sheet/confirm-unsaved-sheet"
 import { artifactCommentMessage, type ArtifactAgentRequest } from "./artifact-context/viewer/agent-dispatch"
 import { ArtifactViewerPanel } from "./artifact-context/viewer"
-import { chatArtifactProjects } from "@/lib/feature-flags"
+import { chatArtifactProjects, chatFilesRealtimeSheet } from "@/lib/feature-flags"
 import { chatColumnClass, viewerAsideClass } from "./artifact-context/viewer/viewer-placement"
 import { PanelResizer, useSplitWidth } from "./split/panel-resizer"
 import { ComposerArtifactContextStrip } from "./artifact-context/composer/composer-artifact-context"
@@ -1461,7 +1461,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   useEffect(() => { if (documentPreview || linked) setProject(null) }, [documentPreview, linked])
   // A native Sheet beside the chat. It stays mounted (opening a large one is slow)
   // while another viewer takes the pane, and is unmounted only when closed.
-  const [sheet, setSheet] = useState<{ pageId: string; scope: string; shown: boolean } | null>(null)
+  // `file`: the chat file it was opened from in Files (P2a), for that file's downloads and Share as artifact.
+  const [sheet, setSheet] = useState<{ pageId: string; scope: string; shown: boolean; file?: SheetChatFile } | null>(null)
   const sheetKnown = useRef(new Set<string>())
   // What the person pressed to open the Sheet: the panel takes the keyboard from it, and gives it back on close.
   const sheetOpener = useRef<Element | null>(null)
@@ -1546,7 +1547,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   const prepareSheetLeave = useRef<(() => Promise<boolean>) | null>(null)
   const sheetCurrent = useRef<string | null>(null)
   sheetCurrent.current = sheetTarget?.pageId ?? null
-  const openSheet = useCallback((pageId: string, byPerson = true) => {
+  const openSheet = useCallback((pageId: string, byPerson = true, file?: SheetChatFile) => {
     if (!sheetSession) {
       if (!phoneSheetSession) return
       setPhonePick({ pageId, scope: artifactScope }); setSheetDetached(null)
@@ -1558,7 +1559,8 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
       sheetOpener.current = byPerson ? document.activeElement : null
       sheetKnown.current.add(pageId)
       setDocumentPreview(null); setLinked(null); setProject(null)
-      setSheet({ pageId, scope: artifactScope, shown: true })
+      // The same Sheet opened again (from a card, from Files) keeps its one editor and what it knows of its chat file.
+      setSheet(previous => ({ pageId, scope: artifactScope, shown: true, file: file ?? (previous?.pageId === pageId && previous.scope === artifactScope ? previous.file : undefined) }))
       if (currentUserId && workspaceId && sessionId) rememberConversationSheet({ userId: currentUserId, workspaceId, chatId: sessionId }, pageId)
       setSheetDetached(null)
     }
@@ -1623,8 +1625,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // The provider stays mounted under the build flag: toggling it with access
   // would change the root element and remount the whole chat (composer, scroll).
   const sheetPickValue = useMemo(() => phoneSheetSession ? { choose: openSheet, chosenPageId: phoneSheet } : null, [phoneSheetSession, openSheet, phoneSheet])
+  // P2a: a workbook from this chat's Files opens beside the chat as the realtime Sheet, in the person's own private chat only.
+  const realtimeFiles = chatFilesRealtimeSheet() && sessionKind === "direct" && chatPrivacy === "private" && canChat && Boolean(sheetChat)
+  const openSheetFile = useCallback((pageId: string, file: SheetChatFile) => openSheet(pageId, true, file), [openSheet])
   const sheetPanelValue = sheetSession ? { open: openSheet, noteChanged: noteSheetChanged, activePageId: sheetTarget?.shown ? sheetTarget.pageId : null,
-    editingPageId: sheetTarget && sheetStatus?.editing ? sheetTarget.pageId : null, chatId: sheetChat ?? null } : null
+    editingPageId: sheetTarget && sheetStatus?.editing ? sheetTarget.pageId : null, chatId: sheetChat ?? null,
+    mountedPageId: sheetTarget?.pageId ?? null, realtimeFiles, openFile: openSheetFile } : null
   const withProjects = (node: ReactNode) => <SheetPanelProvider value={sheetPanelValue} pick={sheetPickValue} workspaceId={verifiedChatReadScope && workspaceId ? workspaceId : null}><SheetIntakeProvider value={sheetIntakeOn || sheetIntakeDraft ? takeSheetFiles : null}>{chatArtifactProjects()
     ? <ArtifactViewerProvider workspaceId={workspaceId ?? ""} enabled={artifactProjectsOn} target={projectTarget} onTargetChange={changeProject} sendToAgent={sendCommentToAgent}>{node}</ArtifactViewerProvider>
     : node}</SheetIntakeProvider></SheetPanelProvider>
@@ -2082,7 +2088,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
 
   // Chat v5 (P4): one panel for the tabs and the opened document. The same viewers as today, hosted by V5RightPanel,
   // which keeps them mounted while hidden (P14) and returns focus to the opener without moving the thread (P15).
-  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
+  const v5SheetPanel = design === "v5" && sheetTarget && workspaceId ? <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined}
     expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => setSheet(null)} opener={sheetOpener.current} /> : null
   // Opening a document, Sheet or artifact from the thread replaces the attachment on top.
   useEffect(() => { setV5Attachment(null) }, [documentTarget, linkedTarget, projectTarget, sheetTarget?.pageId, artifactOpen])
@@ -2538,7 +2544,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         style={{ "--chat-panel-width": `${panelWidth}%` } as CSSProperties}
         className={viewerAsideClass({ expanded: documentExpanded, overlay: chatArtifactProjects(), beside: sheetBeside })}>
         {sheetShown ? null : viewerPanel}
-        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)}
+        {sheetTarget && workspaceId && <SheetSidePanel key={`${artifactScope}:${sheetTarget.pageId}`} workspaceId={workspaceId} pageId={sheetTarget.pageId} hidden={!sheetShown} dirtyRef={sheetDirty} prepareLeaveRef={prepareSheetLeave} realtimeChatId={sheetChat ?? sessionId ?? undefined} onStatus={status => setSheetEditor(status ? { pageId: sheetTarget.pageId, scope: artifactScope, status } : undefined)} chatFile={sheetTarget.file} agentName={chatAgent?.name || agentName || undefined}
           expanded={documentExpanded} onExpandedChange={setDocumentExpanded} onClose={() => { setSheet(null); const opener = sheetOpener.current; requestAnimationFrame(() => { if (opener instanceof HTMLElement && opener.isConnected) opener.focus(); else focusComposer() }) }} opener={sheetOpener.current} />}
       </aside>
       <div style={{ display: viewerOpen ? "none" : "contents" }} inert={viewerOpen}>

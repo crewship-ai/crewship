@@ -1,7 +1,7 @@
 "use client"
 import { SheetIcon } from "./sheet-icon"
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react"
-import { Maximize2, Minimize2, X } from "lucide-react"
+import { Maximize2, Minimize2, Share2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { HintTooltip } from "@/components/ui/hint-tooltip"
 import { usePage } from "@/hooks/use-pages"
@@ -10,6 +10,9 @@ import { ArtifactNativeEditor } from "@/components/features/artifacts-library/na
 import type { NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { artifactsItemHref } from "../artifacts-href"
 import { confirmLeaveUnsavedSheet } from "./confirm-unsaved-sheet"
+import type { SheetChatFile } from "./sheet-panel-context"
+import { announceChatAttachments } from "@/lib/crew-files/live-events"
+import { shareChatDocument } from "@/lib/crew-files/chat-document"
 
 /** After this long without the editor being ready, say that a large Sheet takes a while. */
 const SLOW_MS = 5000
@@ -42,8 +45,14 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, chatFile, agentName, navigate = href => window.location.assign(href) }: {
   realtimeChatId?: string
+  /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
+  chatFile?: SheetChatFile
+  /** The agent of the chat, as the conflict notice names it. */
+  agentName?: string
+  /** Where "Share as artifact" goes once the document is in Artifacts. */
+  navigate?: (href: string) => void
   workspaceId: string
   pageId: string
   hidden: boolean
@@ -104,18 +113,38 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     const active = document.activeElement
     if (!active || active === document.body || (opener && active === opener)) headingRef.current?.focus()
   }, [hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- each time it is shown
-  const title = page?.name || "Sheet"
+  const title = page?.name || chatFile?.filename || "Sheet"
+  // A chat file: Files hears of every save at once (the server's hint follows). The last saved version and the
+  // original upload (version 1) download from the bar's menu, as for every Sheet.
+  const savedVersion = status?.savedVersion
+  useEffect(() => {
+    if (chatFile && savedVersion) announceChatAttachments(chatFile.chatId)
+  }, [chatFile?.chatId, savedVersion]) // eslint-disable-line react-hooks/exhaustive-deps -- once per confirmed save
+  const [sharing, setSharing] = useState(false)
+  const [shareError, setShareError] = useState<string | null>(null)
+  const share = async () => {
+    if (!chatFile || sharing) return
+    setSharing(true); setShareError(null)
+    try {
+      const shared = await shareChatDocument({ workspaceId, agentId: chatFile.agentId, chatId: chatFile.chatId, attachmentId: chatFile.attachmentId })
+      if ("pageId" in shared) navigate(artifactsItemHref(workspaceId, shared.pageId))
+      else setShareError(shared.error)
+    } finally { setSharing(false) }
+  }
   const realtime=Boolean(realtimeChatId)
   const agentHolds = !realtime && status?.holder?.kind === "agent" && !status.holderIsMe
   // The host's bar (who edits, the saved-values badge, the menu) renders into this element.
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
+  // The agent changed cells the person also changed: their values are kept for Compare, never a plain "Saved".
+  const agentConflict = Boolean(status?.agentConflicts)
   const liveState = !ready ? (status?.dirty ? "Not saved" : "Opening…")
+    : agentConflict ? "Conflict"
     : status?.conflict || status?.phase === "draft" || status?.phase === "uncertain" ? "Not saved"
     : status?.dirty || saving ? "Saving…"
     : status?.editing ? "Saved" : "Read only"
   const state = realtime ? liveState : agentHolds ? "The agent is changing the Sheet…" : agentPending && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const hint = realtime ? undefined : stateHint(status, state)
-  const tone = !ready || saving || agentHolds || agentPending ? "busy" : status?.conflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
+  const tone = !ready || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
   return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded}
     className="flex h-full min-w-0 flex-col overflow-hidden border-l bg-background"
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
@@ -135,6 +164,13 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
           {expanded ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
         </Button>
       </div>
+      {chatFile && <div data-testid="sheet-panel-file" className="flex min-w-0 flex-wrap items-center gap-1">
+        <Button type="button" size="sm" variant="ghost" disabled={sharing} onClick={() => void share()} className="coarse:min-h-[44px]"
+          title="Puts this document into Artifacts, where it can be shared with the crew. Until then it stays in this chat.">
+          <Share2 className="size-3.5" aria-hidden />Share as artifact
+        </Button>
+      </div>}
+      {shareError && <p role="alert" className="text-xs text-muted-foreground">{shareError}</p>}
       <div ref={setBar} data-testid="sheet-panel-bar" className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" />
     </header>
     {/* Always there and always the same height: only its look changes while something is in progress. */}
@@ -143,7 +179,7 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <ArtifactNativeEditor realtimeChatId={realtimeChatId} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
         toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} />
     </div>
   </section>

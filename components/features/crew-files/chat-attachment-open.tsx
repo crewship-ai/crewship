@@ -10,6 +10,7 @@ import { nativeLeaveCloses, type NativeCraftHostStatus, type NativeLeaveOutcome 
 import { AuthenticatedDownload } from "@/components/features/chat/files/authenticated-download"
 import { artifactsItemHref } from "@/components/features/chat/artifact-context/artifacts-href"
 import { confirmLeaveUnsavedSheet } from "@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet"
+import { useSheetPanel, type SheetPanelValue } from "@/components/features/chat/artifact-context/sheet/sheet-panel-context"
 import { chatAttachmentHref, type ChatAttachment } from "@/lib/crew-files/origins"
 import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import { chatCraftApp, chatCraftFallbackReason, openChatDocument, shareChatDocument, type ChatCraftApp } from "@/lib/crew-files/chat-document"
@@ -38,6 +39,18 @@ function appReady(app: ChatCraftApp, availability: ReturnType<typeof useDocument
 }
 
 /**
+ * Where a workbook of this chat goes instead of an editor of its own (P2a). The person's own private chat with
+ * the realtime Sheet on (`realtimeFiles`): the Sheet panel beside the chat, the realtime Sheet the composer uses,
+ * so the agent can change it live. And in any chat, when that panel already holds this very Sheet: the panel
+ * shows it, so a tab never runs two editors of one document. Null: Files keeps its own single-editor document.
+ */
+export function sheetPanelFor(panel: SheetPanelValue | null, app: ChatCraftApp | null, chatId: string, pageId: string | undefined): SheetPanelValue | null {
+  if (!panel?.openFile || !pageId || app?.id !== "gridcraft") return null
+  if (panel.mountedPageId === pageId) return panel
+  return panel.realtimeFiles === true && panel.chatId === chatId ? panel : null
+}
+
+/**
  * A chat file clicked in the chat's Files (owner decision 2026-12-16): it opens
  * in its Craft application, as the chat's own document — Sheet for a workbook,
  * Word for a .docx, PDF for a PDF, CAD for a drawing, FigCraft for a design. The document belongs to the chat,
@@ -62,6 +75,16 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
     return () => controller.abort()
   }, [key, ready]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file and answer
   const current = result?.key === key ? result : null
+  // P2a: the workbook goes to the Sheet panel beside the chat (one editor per document in this tab); Files closes.
+  const panel = useSheetPanel()
+  const handTo = sheetPanelFor(panel, app, att.chatId, current?.pageId)
+  const handed = useRef<string | null>(null)
+  useEffect(() => {
+    if (!handTo?.openFile || !current?.pageId || handed.current === key) return
+    handed.current = key
+    handTo.openFile(current.pageId, { chatId: att.chatId, attachmentId: att.id, filename: att.filename, agentId, edited: Boolean(att.modifiedAt) })
+    onClose()
+  }, [handTo, current?.pageId, key]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
 
   if (!app) return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
   const fallback = (reason: string) => <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} notice={reason} />
@@ -69,6 +92,7 @@ export function ChatAttachmentOpen({ att, workspaceId, agentId, onClose, expande
   if (ready === false && app.id === "pdfcraft") return <ChatAttachmentPreview att={att} workspaceId={workspaceId} agentId={agentId} onClose={onClose} />
   if (ready === false) return fallback(availability.isError ? `${app.label} couldn’t be confirmed — showing a preview` : `${app.label} isn’t turned on — showing a preview`)
   if (current?.reason) return fallback(current.reason)
+  if (handTo) return <p role="status" data-testid="chat-attachment-opening" className="p-4 text-sm text-muted-foreground">Opening in {app.label}…</p>
   return <ChatCraftDocument att={att} app={app} workspaceId={workspaceId} agentId={agentId} pageId={current?.pageId} onClose={onClose}
     expanded={expanded} onExpandedChange={onExpandedChange} navigate={navigate} />
 }

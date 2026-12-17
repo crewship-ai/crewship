@@ -21,6 +21,8 @@ export const UNACCEPTED_FLAGS = [
   "NEXT_PUBLIC_ARTIFACT_DASHBOARDS",
   "NEXT_PUBLIC_ARTIFACT_SLIDES",
   "NEXT_PUBLIC_ARTIFACT_DESIGN_SYSTEM",
+  // P2a, private chats only, until the agent co-editing acceptance (A1–A10) passes.
+  "NEXT_PUBLIC_CHAT_FILES_REALTIME_SHEET",
 ] as const
 
 export type BuildProfile = { name: "main" | "release" | "preview"; preview?: string; env: Record<string, string | undefined> }

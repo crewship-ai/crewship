@@ -402,8 +402,10 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
       const keep = executeOptions?.keep, label = executeOptions?.label
       // keep:"human" is always based on a saved version the editor confirmed.
       // A saved version's own revision (saved-<n>) is a base only for keep; the editor takes nothing else.
-      if (keep === undefined && base !== undefined && !u64(base) || keep !== undefined && ((keep !== "human" && (keep !== "agent" || !capabilities.includes("agent-wins-v1"))) || !validExecuteLabel(label) || base === undefined) || keep === undefined && label !== undefined) throw new Error("native_execute_invalid")
-      return await rpc("execute", { type: "gridcraft:execute", commands: json, saved: true, ...(base !== undefined ? { baseRevision: base } : {}), ...(keep ? { keep, label } : {}) }, signal, timeoutMs) as NativeExecuteResult
+      // asEdit: the person's own change, left unsaved for the next save; never a replay of another author's log.
+      const asEdit = executeOptions?.asEdit === true
+      if (keep === undefined && base !== undefined && !u64(base) || keep !== undefined && ((keep !== "human" && (keep !== "agent" || !capabilities.includes("agent-wins-v1"))) || !validExecuteLabel(label) || base === undefined) || keep === undefined && label !== undefined || asEdit && keep !== undefined) throw new Error("native_execute_invalid")
+      return await rpc("execute", { type: "gridcraft:execute", commands: json, saved: !asEdit, ...(base !== undefined ? { baseRevision: base } : {}), ...(keep ? { keep, label } : {}) }, signal, timeoutMs) as NativeExecuteResult
     },
     close() { close() },
   }
