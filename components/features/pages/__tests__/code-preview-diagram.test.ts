@@ -97,7 +97,11 @@ describe("renderDiagram", () => {
     const first = await renderDiagram("flowchart LR\n  A --> B")
     const second = await renderDiagram("flowchart LR\n  B --> C")
     expect(first.ok && second.ok).toBe(true)
-    // Docs draws with a Mermaid object of its own: the one chat's renderer shares is never configured or used.
+    // Docs draws with a Mermaid object of its own, made and configured once for the module (whichever test
+    // draws first): the object chat's renderer shares is never configured or used.
+    expect(createMermaid).toHaveBeenCalledTimes(1)
+    expect(mermaid.initialize).toHaveBeenCalledTimes(1)
+    expect((await renderDiagram("flowchart LR\n  C --> D")).ok).toBe(true)
     expect(createMermaid).toHaveBeenCalledTimes(1)
     expect(mermaid.initialize).toHaveBeenCalledTimes(1)
     expect(mermaid.initialize).toHaveBeenCalledWith(MERMAID_OPTIONS)
@@ -105,7 +109,7 @@ describe("renderDiagram", () => {
     expect(shared.render).not.toHaveBeenCalled()
     expect(MERMAID_OPTIONS).toMatchObject({ startOnLoad: false, securityLevel: "stricter", limits: { maxSourceLength: 5_000, maxEdges: 150 } })
     // Directives in a diagram cannot loosen these settings or restyle the page.
-    expect(MERMAID_OPTIONS.secure).toEqual(expect.arrayContaining(["securityLevel", "htmlLabels", "flowchart", "maxTextSize", "maxEdges", "themeCSS", "fontFamily"]))
+    expect(MERMAID_OPTIONS.secure).toEqual(expect.arrayContaining(["securityLevel", "limits", "theme", "themeVariables", "fontFamily", "flowchart"]))
     const [[idA, textA], [idB]] = mermaid.render.mock.calls
     expect(textA).toBe("flowchart LR\n  A --> B")
     expect(idA).toMatch(/^docs-diagram-/)

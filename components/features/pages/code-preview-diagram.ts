@@ -30,7 +30,7 @@ import type { PreviewResult } from "./document-code-blocks"
 export const DIAGRAM_LIMITS = { chars: 5_000, edges: 150, subgraphs: 50, depth: 6, statements: 300 }
 
 /**
- * A second layer behind the network-free render surface: sources that name an
+ * A first layer, before Mermaid and the SVG cleaning: sources that name an
  * image, an icon, a URL or use escapes are refused before Mermaid sees them.
  * Image and icon shapes (any key quoting), sequence `properties` (participant
  * icons), `url(` (also entity-encoded as `url#40;`), `image-set`,
@@ -64,8 +64,12 @@ export function refuseDiagram(source: string): string | null {
   return null
 }
 
-/** Settings a diagram's own `%%{init}%%` directive may not override. */
-const SECURE_KEYS = ["secure", "securityLevel", "startOnLoad", "maxTextSize", "maxEdges", "suppressErrorRendering", "htmlLabels", "flowchart", "themeCSS", "themeVariables", "fontFamily", "altFontFamily", "dompurifyConfig", "theme", "darkMode", "look", "layout", "elk", "icons"]
+/**
+ * Settings a diagram's own `%%{init}%%` directive or front matter may not
+ * override. Mermaid 13 also never lets diagram text set its integrator-only
+ * options (security level, limits and the like); they are listed here too.
+ */
+const SECURE_KEYS = ["secure", "securityLevel", "startOnLoad", "limits", "theme", "themeVariables", "darkMode", "fontFamily", "layout", "flowchart"]
 
 export const MERMAID_OPTIONS = {
   startOnLoad: false,

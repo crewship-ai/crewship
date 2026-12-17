@@ -190,12 +190,12 @@ A `chart` block holds exactly this shape; `title` is optional:
 
 - Mermaid is bundled with the app at a fixed version and loads only when the
   first diagram is shown. It draws without touching the page: it returns the
-  diagram as SVG markup and fetches nothing while it draws, so whatever a
-  diagram's styles or shapes name (images, icons, masks, fonts) is not
-  loaded, from other sites or from the app. Text labels only: `click`
-  callbacks and links do nothing, HTML in labels stays text, and a diagram's
-  own `%%{init}%%` directive or front matter cannot change these settings or
-  restyle the page. The drawn SVG is cleaned before it is shown (no scripts,
+  diagram as SVG markup and only measures its text, which may load a font
+  the app itself declares. Nothing a diagram's styles or shapes name
+  (images, icons, masks, fonts) is loaded, from other sites or from the
+  app. Text labels only: `click` callbacks and links do nothing, HTML in
+  labels stays text, and a diagram's own `%%{init}%%` directive or front
+  matter cannot change these settings or restyle the page. The drawn SVG is cleaned before it is shown (no scripts,
   links, embedded HTML, images, `use` references, overlays or styles that
   load a URL) and is kept in its own isolated subtree, so its styles only
   affect the diagram.

@@ -24,7 +24,7 @@ import * as diagramPreview from "@/components/features/pages/code-preview-diagra
 const env = vi.hoisted(() => ({ canWrite: true, canComment: true, comments: "ok" as "ok" | "missing" | "conflict" }))
 const request = vi.hoisted(() => vi.fn())
 // Mermaid's renderer is replaced by one that returns hostile output (the real renderer is covered in
-// code-preview-diagram.test.ts). What reaches the page must still be safe.
+// code-preview-diagram-render.test.ts). What reaches the page must still be safe.
 const mermaid = vi.hoisted(() => ({ initialize: vi.fn(), render: vi.fn(async (id: string, text: string) => {
   // A diagram mentioning "Slow" takes longer than the slow-render threshold.
   if (text.includes("Slow")) await new Promise(done => setTimeout(done, 600))
