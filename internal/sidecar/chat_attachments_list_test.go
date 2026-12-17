@@ -3,6 +3,7 @@ package sidecar
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -56,7 +57,8 @@ func TestChatAttachmentListForwardsRunProofAndPage(t *testing.T) {
 	if rec := list("", ""); rec.Code != http.StatusForbidden {
 		t.Fatalf("no token: %d", rec.Code)
 	}
-	for _, bad := range []string{"?limit=x", "?offset=-1", "?limit=1e3"} {
+	// A search over 200 bytes or not valid UTF-8 is refused here too.
+	for _, bad := range []string{"?limit=x", "?offset=-1", "?limit=1e3", "?q=" + strings.Repeat("a", 201), "?q=%FF%FEplan"} {
 		if rec := list(bad, token); rec.Code != http.StatusBadRequest {
 			t.Fatalf("%s: %d", bad, rec.Code)
 		}

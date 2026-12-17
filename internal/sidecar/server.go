@@ -816,13 +816,13 @@ func (s *Server) buildHandler(proxy *Proxy) http.Handler {
 				s.handleProposalEdit(w, r)
 			case r.Method == http.MethodPost && r.URL.Path == "/chat/proposal/create":
 				s.handleProposalCreate(w, r)
-			// A run reads one chat attachment stored outside the container
-			// (chat_attachments.go); the server authorizes run and attachment.
-			// The run lists the files of its own chat it may read
+			// A run lists the files of its own chat it may read
 			// (chat_attachments_list.go); the server decides the scope.
 			case r.Method == http.MethodGet && r.URL.Path == "/attachments":
 				s.handleChatAttachmentList(w, r)
 				return
+			// A run reads one chat attachment stored outside the container
+			// (chat_attachments.go); the server authorizes run and attachment.
 			case r.Method == http.MethodGet && strings.HasPrefix(r.URL.Path, "/attachment/") && strings.HasSuffix(r.URL.Path, "/content"):
 				s.handleChatAttachmentContent(w, r)
 				return

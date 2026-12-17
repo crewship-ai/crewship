@@ -19,7 +19,7 @@ import (
 // (internal/api/chat_attachments_list_internal.go). Of the caller's query only
 // q, limit and offset are forwarded, checked for shape here.
 func (s *Server) handleChatAttachmentList(w http.ResponseWriter, r *http.Request) {
-	_, q, proof, ok := s.chatAttachmentRunRequest(w, r, "list")
+	q, proof, ok := s.chatAttachmentRunIdentity(w, r)
 	if !ok {
 		return
 	}
