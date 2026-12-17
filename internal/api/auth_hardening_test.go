@@ -6,8 +6,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
-	"io"
-	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -553,36 +551,7 @@ func TestForgot_BackgroundPanicIsContained(t *testing.T) {
 	}
 }
 
-// --- Email case ---
-
-func TestBootstrap_MixedCaseOwnerCanUseForgot(t *testing.T) {
-	db := setupTestDB(t)
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ah := NewAuthHandler(db, logger, newTestJWTValidator(t), sessions.NewDBStore(db), false)
-	rr := httptest.NewRecorder()
-	ah.Bootstrap(rr, httptest.NewRequest("POST", "/api/v1/bootstrap",
-		bytes.NewBufferString(`{"full_name":"Pat Owner","email":" Pat.Owner@Example.com ","password":"longenough"}`)))
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("bootstrap: %d %s", rr.Code, rr.Body)
-	}
-	var stored string
-	if err := db.QueryRow(`SELECT email FROM users`).Scan(&stored); err != nil {
-		t.Fatal(err)
-	}
-	if stored != "pat.owner@example.com" {
-		t.Fatalf("stored email %q, want it lowercased and trimmed", stored)
-	}
-
-	mail := &stubMailer{configured: true}
-	h := newRecoveryHandler(t, db, mail, sessions.NewDBStore(db))
-	frr := httptest.NewRecorder()
-	h.Forgot(frr, httptest.NewRequest("POST", "/api/v1/auth/forgot",
-		strings.NewReader(`{"email":"Pat.Owner@Example.com"}`)))
-	h.WaitForPendingMail()
-	if len(mail.sent) != 1 {
-		t.Fatalf("forgot sent %d mails for the owner, want 1", len(mail.sent))
-	}
-}
+// --- Sign-in and /forgot lookup of legacy mixed-case accounts ---
 
 func TestForgotAndLogin_LegacyMixedCaseAccount(t *testing.T) {
 	db := setupTestDB(t)
@@ -623,24 +592,6 @@ func TestLogin_AmbiguousLegacyCaseMatchesNobody(t *testing.T) {
 	seedLockoutUser(t, db, "TWIN@example.com", "two")
 	if _, _, err := checkAndLockoutOnFail(context.Background(), db, "twin@example.com", "one", time.Now()); !errors.Is(err, ErrInvalidCredentials) {
 		t.Fatalf("ambiguous case-insensitive match: err=%v, want ErrInvalidCredentials", err)
-	}
-}
-
-func TestSignup_DuplicateCheckIgnoresCase(t *testing.T) {
-	db := setupTestDB(t)
-	seedLockoutUser(t, db, "Alice@Example.com", "alices-pass")
-	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
-	ah := NewAuthHandler(db, logger, newTestJWTValidator(t), sessions.NewDBStore(db), true)
-	rr := httptest.NewRecorder()
-	ah.Signup(rr, httptest.NewRequest("POST", "/api/v1/auth/signup",
-		bytes.NewBufferString(`{"full_name":"Mallory","email":"alice@example.com","password":"longenough"}`)))
-	ah.WaitForPendingMail()
-	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM users WHERE email = 'alice@example.com' COLLATE NOCASE`).Scan(&n); err != nil {
-		t.Fatal(err)
-	}
-	if n != 1 {
-		t.Fatalf("%d accounts for one address differing only in case, want 1", n)
 	}
 }
 

@@ -154,17 +154,10 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	var userID, storedEmail string
+	var userID string
 	createdUser := false
-	// Case-insensitive, so an account stored before addresses were
-	// lowercased is found instead of getting a second account; an exact
-	// match wins when legacy rows differ only in case. From here on the
-	// stored address is the one the setup link is bound to.
 	err = tx.QueryRowContext(r.Context(),
-		`SELECT id, email FROM users WHERE email = ? COLLATE NOCASE ORDER BY email = ? DESC LIMIT 1`, email, email).Scan(&userID, &storedEmail)
-	if err == nil {
-		email = storedEmail
-	}
+		`SELECT id FROM users WHERE email = ?`, email).Scan(&userID)
 	switch {
 	case errors.Is(err, sql.ErrNoRows):
 		userID = uuid.NewString()

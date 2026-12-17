@@ -174,9 +174,7 @@ func (h *InstanceAdminHandler) CreatePerson(w http.ResponseWriter, r *http.Reque
 	defer tx.Rollback() //nolint:errcheck
 
 	var existing string
-	// COLLATE NOCASE: an account stored before addresses were lowercased
-	// is the same person, not room for a second account.
-	switch err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ? COLLATE NOCASE LIMIT 1`, email).Scan(&existing); {
+	switch err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, email).Scan(&existing); {
 	case err == nil:
 		// Adding someone who already has an account is a membership change,
 		// made from their profile — never a second account or a setup link
