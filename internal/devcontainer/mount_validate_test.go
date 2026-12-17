@@ -115,7 +115,6 @@ func TestValidateMountTarget(t *testing.T) {
 		{"v-${devcontainerId}", "/proc/self", false},
 		{"v-${devcontainerId}", "/var/run", false},
 		{"v-${devcontainerId}", "/var", false},
-		{"v-${devcontainerId}", "/tmp", false},
 	} {
 		err := ValidateMountTarget(tt.source, tt.target)
 		if (err == nil) != tt.ok {

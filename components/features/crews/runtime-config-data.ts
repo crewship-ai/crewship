@@ -218,7 +218,7 @@ const DEVCONTAINER_ID_LEN = 16
 const PROTECTED_MOUNT_TARGETS = [
   "/bin", "/boot", "/crew", "/dev", "/etc", "/home/agent", "/lib", "/lib32",
   "/lib64", "/libx32", "/opt/crew-tools", "/opt/crewship", "/opt/mise",
-  "/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys", "/tmp",
+  "/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys",
   "/usr", "/var/run", "/workspace",
 ]
 

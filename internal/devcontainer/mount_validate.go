@@ -112,12 +112,13 @@ func isCrewVolumeName(source string) bool {
 // protectedMountTargets are container paths a configured mount may not cover,
 // shadow or sit inside: the runtime's own mounts (workspace, output, crew
 // data, home, tools, the in-memory secrets directory), the image's system
-// directories, and the kernel filesystems.
+// directories, and the kernel filesystems. The container's /tmp is a tmpfs
+// the runtime declares, so the engine already refuses a second mount there.
 var protectedMountTargets = []string{
 	"/bin", "/boot", "/crew", "/dev", "/etc", "/home/agent", "/lib", "/lib32",
 	"/lib64", "/libx32", "/opt/crew-tools", "/opt/crewship", "/opt/mise",
-	"/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys", "/tmp",
-	"/usr", "/var/run", "/workspace",
+	"/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys", "/usr",
+	"/var/run", "/workspace",
 }
 
 // ValidateMountTarget checks where a configured mount lands in the container.
