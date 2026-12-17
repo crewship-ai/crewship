@@ -19,9 +19,9 @@ import { AVATAR_STYLES, LEGACY_DEFAULT_AVATAR_STYLE, loadableStyleSlugs } from "
 
 describe("avatar catalogue", () => {
   it("can load every style it offers", () => {
-    // bottts-neutral is resident (most existing agents are pinned to it,
-    // #3789), so it is the one style without a lazy loader.
-    const loadable = new Set([...loadableStyleSlugs(), LEGACY_DEFAULT_AVATAR_STYLE])
+    // Every style loads on demand, the legacy default included.
+    const loadable = new Set(loadableStyleSlugs())
+    expect(loadable.has(LEGACY_DEFAULT_AVATAR_STYLE)).toBe(true)
     for (const slug of Object.keys(AVATAR_STYLES)) {
       expect(loadable.has(slug), `"${slug}" is offered but has no loader`).toBe(true)
     }

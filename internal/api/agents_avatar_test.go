@@ -1,6 +1,7 @@
 package api
 
 import (
+	"compress/gzip"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -354,6 +355,15 @@ func TestValidateAgentAvatarSVG_AcceptsRealDiceBearOutput(t *testing.T) {
 	if len(fixtures) == 0 {
 		t.Fatal("no fixtures — the generator contract is unpinned")
 	}
+	glowing := 0
+	for name := range fixtures {
+		if strings.HasPrefix(name, "bottts:glow-") {
+			glowing++
+		}
+	}
+	if glowing == 0 {
+		t.Error("no Bottts glowing-bulb fixture: the one style that draws a <filter> is unpinned")
+	}
 	for name, svg := range fixtures {
 		t.Run(name, func(t *testing.T) {
 			if err := validateAgentAvatarSVG(svg); err != nil {
@@ -365,6 +375,38 @@ func TestValidateAgentAvatarSVG_AcceptsRealDiceBearOutput(t *testing.T) {
 				t.Errorf("hash length = %d, want 16", len(h))
 			}
 		})
+	}
+}
+
+// The same contract over a wider sample: every static style over 20 seeds,
+// converted exactly as the client uploads it (lib/avatar-storage-svg.ts).
+// The fixtures above cover three seeds a style; this catches variants that
+// only some seeds draw, such as the glowing-bulb tops of Bottts, whose
+// filter the conversion drops.
+func TestValidateAgentAvatarSVG_AcceptsStoredCopySweep(t *testing.T) {
+	f, err := os.Open(filepath.Join("testdata", "dicebear_avatars_sweep.json.gz"))
+	if err != nil {
+		t.Fatalf("open sweep fixtures: %v", err)
+	}
+	defer f.Close()
+	gz, err := gzip.NewReader(f)
+	if err != nil {
+		t.Fatalf("gunzip sweep fixtures: %v", err)
+	}
+	var fixtures map[string]string
+	if err := json.NewDecoder(gz).Decode(&fixtures); err != nil {
+		t.Fatalf("decode sweep fixtures: %v", err)
+	}
+	if len(fixtures) < 25*20 {
+		t.Fatalf("got %d sweep fixtures, want 25 styles x 20 seeds", len(fixtures))
+	}
+	for name, svg := range fixtures {
+		if err := validateAgentAvatarSVG(svg); err != nil {
+			t.Errorf("%s: validator rejected the stored copy: %v", name, err)
+		}
+		if len(svg) > maxAgentAvatarBytes/2 {
+			t.Errorf("%s is %d bytes, over half the %d-byte cap", name, len(svg), maxAgentAvatarBytes)
+		}
 	}
 }
 

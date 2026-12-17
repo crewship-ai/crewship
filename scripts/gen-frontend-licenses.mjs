@@ -32,6 +32,12 @@ const pnpmDir = "node_modules/.pnpm";
 // Adding an entry requires citing where the declaration is observable and a
 // review note; versions not listed here fail hard.
 const EXCEPTIONS = {
+  // Minor and patch dependency batch (2026-12-17): exact registry tarballs
+  // fetched, SHA-512 matched to pnpm-lock.yaml. provider-utils ships a nested
+  // third-party license only; the rolldown bindings ship none.
+  "@ai-sdk/provider-utils@5.0.94": "package.json declares Apache-2.0; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@ai-sdk/provider-utils/-/provider-utils-5.0.94.tgz",
+  "@rolldown/binding-linux-x64-gnu@1.5.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-x64-gnu/-/binding-linux-x64-gnu-1.5.1.tgz",
+  "@rolldown/binding-linux-x64-musl@1.5.1": "package.json declares MIT; exact locked tarball inspected, SHA-512 verified against pnpm-lock.yaml: https://registry.npmjs.org/@rolldown/binding-linux-x64-musl/-/binding-linux-x64-musl-1.5.1.tgz",
   // Fourth December dependency batch (2026-12-15): exact registry tarball
   // fetched, SHA-512 matched to pnpm-lock.yaml. It ships a nested
   // third-party license only.
