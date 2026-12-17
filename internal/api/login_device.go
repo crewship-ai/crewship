@@ -15,13 +15,15 @@ const (
 	loginDeviceCookieSecure = "__Host-crewship-device"
 )
 
-// setLoginDeviceCookie hands the browser that just signed in as userID a
-// device cookie: HttpOnly, SameSite=Lax, Secure (with the __Host- prefix)
-// over HTTPS, Path=/ so password change sees it too. A failure only means
-// the browser is treated as unknown next time, so it is logged, not
-// returned.
-func setLoginDeviceCookie(w http.ResponseWriter, r *http.Request, v *auth.JWTValidator, userID string, now time.Time) error {
-	value, err := v.IssueLoginDevice(userID, now)
+// setLoginDeviceCookie hands the browser that just proved the password of
+// userID a device cookie: HttpOnly, SameSite=Lax, Secure (with the
+// __Host- prefix) over HTTPS, Path=/ so password change sees it too. The
+// cookie is bound to hashedPassword, the account's stored hash, so it
+// stops counting once the password changes; sign-in, password change and
+// reset therefore each issue a fresh one. A failure only means the
+// browser is treated as unknown next time, so callers log it.
+func setLoginDeviceCookie(w http.ResponseWriter, r *http.Request, v *auth.JWTValidator, userID, hashedPassword string, now time.Time) error {
+	value, err := v.IssueLoginDevice(userID, credentialTag(hashedPassword), now)
 	if err != nil {
 		return err
 	}
@@ -49,10 +51,10 @@ func signinOriginFor(r *http.Request, v *auth.JWTValidator, now time.Time) signi
 	if v == nil {
 		return src
 	}
-	src.Device = func(userID string) string {
+	src.Device = func(userID, credential string) string {
 		for _, name := range []string{loginDeviceCookieSecure, loginDeviceCookie} {
 			if c, err := r.Cookie(name); err == nil {
-				if id := v.LoginDeviceID(c.Value, userID, now); id != "" {
+				if id := v.LoginDeviceID(c.Value, userID, credential, now); id != "" {
 					return id
 				}
 			}

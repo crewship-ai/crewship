@@ -379,8 +379,8 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	// The session carries the address as stored, not as typed: sign-in
 	// matches case-insensitively, and the token must not disagree with
 	// the account about its own address.
-	var storedEmail string
-	if err := h.db.QueryRowContext(r.Context(), `SELECT email FROM users WHERE id = ?`, userID).Scan(&storedEmail); err != nil {
+	var storedEmail, storedHash string
+	if err := h.db.QueryRowContext(r.Context(), `SELECT email, COALESCE(hashed_password, '') FROM users WHERE id = ?`, userID).Scan(&storedEmail, &storedHash); err != nil {
 		replyInternalError(w, h.logger, "load signed-in user", err)
 		return
 	}
@@ -391,7 +391,7 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	}
 	setAuthCookies(w, r, accessTok, refreshTok)
 	_ = sess
-	if err := setLoginDeviceCookie(w, r, h.validator, userID, now); err != nil {
+	if err := setLoginDeviceCookie(w, r, h.validator, userID, storedHash, now); err != nil {
 		h.logger.Warn("login device cookie not issued", "user_id", userID, "error", err)
 	}
 

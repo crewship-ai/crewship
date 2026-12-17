@@ -11,9 +11,14 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
+	"golang.org/x/crypto/bcrypt"
+
+	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/mailer"
 )
@@ -23,7 +28,7 @@ import (
 func ipSource(ip string) signinOrigin { return signinOrigin{IP: ip} }
 
 func deviceSource(ip, device string) signinOrigin {
-	return signinOrigin{IP: ip, Device: func(string) string { return device }}
+	return signinOrigin{IP: ip, Device: func(string, string) string { return device }}
 }
 
 // fillAccountBucket fails threshold times from distinct addresses at now,
@@ -223,6 +228,118 @@ func TestLockout_PasswordResetInAnotherProcessLiftsAddressLocks(t *testing.T) {
 	}
 }
 
+// parallelWrongGuesses fires n wrong passwords at email at once, each
+// from origin(i), with a slow bcrypt so they all overlap, and returns how
+// many real (non-dummy) compares ran.
+func parallelWrongGuesses(t *testing.T, db *sql.DB, email string, n int, origin func(i int) signinOrigin) int {
+	t.Helper()
+	orig := bcryptCompareHashAndPassword
+	t.Cleanup(func() { bcryptCompareHashAndPassword = orig })
+	var checks atomic.Int64
+	bcryptCompareHashAndPassword = func(h, p string) error {
+		if h != dummyBcryptHash() {
+			checks.Add(1)
+			time.Sleep(50 * time.Millisecond)
+		}
+		return orig(h, p)
+	}
+	now := time.Now()
+	start := make(chan struct{})
+	var wg sync.WaitGroup
+	for i := 0; i < n; i++ {
+		wg.Add(1)
+		go func(i int) {
+			defer wg.Done()
+			<-start
+			_, _, err := checkAndLockoutOnFailFrom(context.Background(), db, email, "wrong", now, origin(i))
+			if err != nil && !errors.Is(err, ErrAccountLocked) && !errors.Is(err, ErrInvalidCredentials) &&
+				!strings.Contains(err.Error(), "database is locked") {
+				t.Errorf("attempt %d: %v", i, err)
+			}
+		}(i)
+	}
+	close(start)
+	wg.Wait()
+	return int(checks.Load())
+}
+
+func bucketLevel(t *testing.T, db *sql.DB, email string) int {
+	t.Helper()
+	var n int
+	if err := db.QueryRow(`SELECT failed_login_count FROM users WHERE email = ?`, email).Scan(&n); err != nil {
+		t.Fatal(err)
+	}
+	return n
+}
+
+// A burst of parallel guesses must not all get a real check because none
+// of them has been counted yet: the bucket slot is taken before bcrypt.
+func TestLockout_ParallelGuessesCannotOvershootTheBucket(t *testing.T) {
+	db := concurrentTestDB(t)
+	seedLockoutUser(t, db, "burst@example.com", "right")
+	threshold, _ := lockoutSettings()
+	checks := parallelWrongGuesses(t, db, "burst@example.com", 3*threshold, func(i int) signinOrigin {
+		return ipSource("2001:db8:" + strconv.FormatInt(int64(i+1), 16) + "::1")
+	})
+	if checks > threshold {
+		t.Fatalf("%d parallel guesses from fresh addresses got %d password checks, want at most %d", 3*threshold, checks, threshold)
+	}
+	if lvl := bucketLevel(t, db, "burst@example.com"); lvl > threshold {
+		t.Fatalf("bucket level %d after a burst, want at most %d", lvl, threshold)
+	}
+}
+
+// The same for one address, and for one device, whose failures skip the
+// bucket: their own count is reserved before bcrypt too, and a device
+// cannot push the account level past a full bucket.
+func TestLockout_ParallelGuessesCannotOvershootTheSourceLimit(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		origin signinOrigin
+	}{
+		{"address", ipSource("198.51.100.30")},
+		{"device", deviceSource("198.51.100.31", "stolen-laptop")},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			db := concurrentTestDB(t)
+			seedLockoutUser(t, db, "one@example.com", "right")
+			threshold, _ := lockoutSettings()
+			checks := parallelWrongGuesses(t, db, "one@example.com", 3*threshold, func(int) signinOrigin { return tc.origin })
+			if checks > threshold {
+				t.Fatalf("%d parallel guesses from one %s got %d password checks, want at most %d", 3*threshold, tc.name, real, threshold)
+			}
+			if lvl := bucketLevel(t, db, "one@example.com"); lvl > threshold {
+				t.Fatalf("bucket level %d, want at most %d", lvl, threshold)
+			}
+		})
+	}
+}
+
+// A check that reaches no verdict (a corrupt stored hash) gives its slots
+// back instead of counting as a guess.
+func TestLockout_CompareErrorGivesTheSlotsBack(t *testing.T) {
+	db := setupTestDB(t)
+	seedLockoutUser(t, db, "corrupt@example.com", "right")
+	orig := bcryptCompareHashAndPassword
+	t.Cleanup(func() { bcryptCompareHashAndPassword = orig })
+	bcryptCompareHashAndPassword = func(h, p string) error {
+		if h != dummyBcryptHash() {
+			return bcrypt.ErrHashTooShort
+		}
+		return orig(h, p)
+	}
+	threshold, _ := lockoutSettings()
+	now := time.Now()
+	for i := 0; i < 2*threshold; i++ {
+		if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "corrupt@example.com", "x", now, ipSource("192.0.2.80")); errors.Is(err, ErrAccountLocked) {
+			t.Fatalf("attempt %d locked out by checks that never compared", i)
+		}
+	}
+	if lvl := bucketLevel(t, db, "corrupt@example.com"); lvl != 0 {
+		t.Fatalf("bucket level %d after compare errors only, want 0", lvl)
+	}
+}
+
 func TestLockout_RefusalsSpendOneDummyCompare(t *testing.T) {
 	for _, tc := range []struct {
 		name  string
@@ -341,6 +458,110 @@ func TestCallbackCredentials_DeviceCookieSurvivesAFullBucket(t *testing.T) {
 	}
 	if rr := signIn("192.0.2.61:1000", device); !strings.Contains(rr.Body.String(), `"ok":true`) {
 		t.Fatalf("known browser refused with a full bucket: %d %s", rr.Code, rr.Body)
+	}
+}
+
+func deviceCookieFrom(rr *httptest.ResponseRecorder) *http.Cookie {
+	for _, c := range rr.Result().Cookies() {
+		if c.Name == loginDeviceCookie || c.Name == loginDeviceCookieSecure {
+			return c
+		}
+	}
+	return nil
+}
+
+// A device cookie is bound to the password it was issued under: after a
+// password change or reset made anywhere, it no longer skips the bucket.
+func TestLockout_DeviceCookieRetiredByPasswordChange(t *testing.T) {
+	v, err := auth.NewJWTValidator("test-secret-for-jwt-signing-32chars!!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	db := setupTestDB(t)
+	userID := seedLockoutUser(t, db, "rot@example.com", "old-pass")
+	var hash string
+	if err := db.QueryRow(`SELECT hashed_password FROM users WHERE id = ?`, userID).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	now := time.Now()
+	value, err := v.IssueLoginDevice(userID, credentialTag(hash), now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req := httptest.NewRequest("POST", "/api/auth/callback/credentials", nil)
+	req.RemoteAddr = "192.0.2.90:1000"
+	req.AddCookie(&http.Cookie{Name: loginDeviceCookie, Value: value})
+
+	fillAccountBucket(t, db, "rot@example.com", now)
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "rot@example.com", "old-pass", now, signinOriginFor(req, v, now)); err != nil {
+		t.Fatalf("setup: device cookie did not skip a full bucket: %v", err)
+	}
+
+	setPasswordForTest(t, db, "rot@example.com", "new-pass")
+	fillAccountBucket(t, db, "rot@example.com", now)
+	if _, _, err := checkAndLockoutOnFailFrom(context.Background(), db, "rot@example.com", "new-pass", now, signinOriginFor(req, v, now)); !errors.Is(err, ErrAccountLocked) {
+		t.Fatalf("device cookie from before the password change still skips the bucket: %v", err)
+	}
+}
+
+// The browser that changes the password gets a cookie for the new one.
+func TestChangePassword_IssuesAFreshDeviceCookie(t *testing.T) {
+	h, store, userID := newProfileRig(t)
+	v, err := auth.NewJWTValidator("test-secret-for-jwt-signing-32chars!!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.validator = v
+	current, err := store.Create(t.Context(), userID, "ua", "1.1.1.1", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rr := httptest.NewRecorder()
+	h.ChangePassword(rr, selfReq(t, "POST", "/api/v1/users/me/password",
+		map[string]string{"current_password": "oldpassword1", "new_password": "brandnew123"}, userID, current.ID))
+	if rr.Code != http.StatusOK {
+		t.Fatalf("change password: %d %s", rr.Code, rr.Body)
+	}
+	c := deviceCookieFrom(rr)
+	if c == nil {
+		t.Fatal("password change set no device cookie")
+	}
+	var hash string
+	if err := h.db.QueryRow(`SELECT hashed_password FROM users WHERE id = ?`, userID).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if v.LoginDeviceID(c.Value, userID, credentialTag(hash), time.Now()) == "" {
+		t.Fatal("device cookie from a password change is not valid for the new password")
+	}
+}
+
+// So does the browser that completes a reset.
+func TestReset_IssuesAFreshDeviceCookie(t *testing.T) {
+	db := setupTestDB(t)
+	if _, err := db.Exec(`INSERT INTO users (id, email, full_name) VALUES ('u_dee', 'dee@corp.test', 'Dee')`); err != nil {
+		t.Fatal(err)
+	}
+	insertRecoveryToken(t, db, "dee@corp.test", "dee-reset", "password_reset")
+	h := newRecoveryHandler(t, db, &stubMailer{configured: true}, sessions.NewDBStore(db))
+	v, err := auth.NewJWTValidator("test-secret-for-jwt-signing-32chars!!")
+	if err != nil {
+		t.Fatal(err)
+	}
+	h.validator = v
+	rr := postReset(h, "dee-reset", "dees-new-pass")
+	if rr.Code != http.StatusOK {
+		t.Fatalf("reset: %d %s", rr.Code, rr.Body)
+	}
+	c := deviceCookieFrom(rr)
+	if c == nil {
+		t.Fatal("reset set no device cookie")
+	}
+	var hash string
+	if err := db.QueryRow(`SELECT hashed_password FROM users WHERE id = 'u_dee'`).Scan(&hash); err != nil {
+		t.Fatal(err)
+	}
+	if v.LoginDeviceID(c.Value, "u_dee", credentialTag(hash), time.Now()) == "" {
+		t.Fatal("device cookie from a reset is not valid for the new password")
 	}
 }
 
@@ -551,6 +772,20 @@ func TestForgot_BackgroundPanicIsContained(t *testing.T) {
 	}
 }
 
+// Once shutdown has started waiting on the mail group, new work runs on
+// the request instead of being added to the group.
+func TestForgot_WorkRunsInlineOnceShutdownStarted(t *testing.T) {
+	db := setupTestDB(t)
+	h := newRecoveryHandler(t, db, &stubMailer{configured: true}, sessions.NewDBStore(db))
+	h.StopBackground()
+	ran := false
+	h.runInBackground(context.Background(), func(context.Context) { ran = true })
+	if !ran {
+		t.Fatal("work after StopBackground did not run before runInBackground returned")
+	}
+	h.runInBackground(context.Background(), func(context.Context) { panic("boom") })
+}
+
 // --- Sign-in and /forgot lookup of legacy mixed-case accounts ---
 
 func TestForgotAndLogin_LegacyMixedCaseAccount(t *testing.T) {
@@ -678,6 +913,26 @@ func TestPairRedeem_LimitGroupsIPv6By64(t *testing.T) {
 	}
 	if rr := pairRedeemFrom(h, code, "[2001:db8:5:6::ffff]:4000"); rr.Code != http.StatusTooManyRequests {
 		t.Fatalf("new address in the same /64 after the cap: %d, want 429", rr.Code)
+	}
+}
+
+// When the limiter cannot track one more client, an untracked client is
+// refused rather than let through uncounted; tracked clients keep their
+// own allowance, and the next window starts over.
+func TestPairRedeemLimiter_RefusesUntrackedClientsWhenFull(t *testing.T) {
+	l := newPairRedeemLimiter()
+	now := time.Now()
+	for i := 0; i < pairRedeemMaxTrackedClients; i++ {
+		l.fail("client-"+strconv.Itoa(i), now)
+	}
+	if l.allowed("newcomer", now) {
+		t.Fatal("untracked client allowed while the limiter is full")
+	}
+	if !l.allowed("client-0", now) {
+		t.Fatal("tracked client under its cap refused")
+	}
+	if !l.allowed("newcomer", now.Add(pairRedeemWindow)) {
+		t.Fatal("untracked client still refused in the next window")
 	}
 }
 

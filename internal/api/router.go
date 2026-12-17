@@ -1138,6 +1138,9 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 func (r *Router) Shutdown() {
 	// Reset links and signup notices are sent after their request has
 	// answered. Give the in-flight ones a bounded chance to go out.
+	if r.recoveryHandler != nil {
+		r.recoveryHandler.StopBackground()
+	}
 	if !waitWithin(pendingMailShutdownTimeout, func() {
 		if r.authHandler != nil {
 			r.authHandler.WaitForPendingMail()
@@ -1367,9 +1370,14 @@ func (r *Router) refreshAgentInboxFlags(ctx context.Context) {
 	}
 }
 
-// pendingMailShutdownTimeout bounds how long Shutdown waits for account
-// mails already in flight.
-const pendingMailShutdownTimeout = 10 * time.Second
+// accountMailSendTimeout bounds one reset-mail send, and
+// pendingMailShutdownTimeout how long Shutdown waits for account mails
+// already in flight: long enough for a send that has just started, plus
+// the lookup and token write before it.
+const (
+	accountMailSendTimeout     = 10 * time.Second
+	pendingMailShutdownTimeout = accountMailSendTimeout + 5*time.Second
+)
 
 // waitWithin runs wait and reports whether it returned within d. When it
 // does not, wait keeps running in the background and is abandoned.

@@ -61,6 +61,7 @@ func (r *Router) registerAuthRoutes() {
 	recoveryH := NewRecoveryHandler(r.db, r.logger, mail, r.sessionsStore)
 	r.recoveryHandler = recoveryH
 	recoveryH.streams = r.authMw.streams
+	recoveryH.validator = r.authMw.validator
 	r.mux.HandleFunc("POST /api/v1/auth/forgot", recoveryH.Forgot)
 	r.mux.HandleFunc("POST /api/v1/auth/reset", recoveryH.Reset)
 

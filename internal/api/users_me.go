@@ -312,6 +312,13 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 	if req.RevokeCLITokens && tokensRevoked > 0 && h.streams != nil {
 		h.streams.NotifyTokensRevoked(user.ID)
 	}
+	// The new password retired every device cookie of the account; this
+	// browser just proved the old one, so it gets a cookie for the new.
+	if h.validator != nil {
+		if err := setLoginDeviceCookie(w, r, h.validator, user.ID, string(newHash), time.Now()); err != nil {
+			h.logger.Warn("login device cookie not issued", "user_id", user.ID, "error", err)
+		}
+	}
 
 	writeJSON(w, http.StatusOK, map[string]any{
 		"success":            true,

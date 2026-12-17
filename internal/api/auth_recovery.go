@@ -62,9 +62,16 @@ type RecoveryHandler struct {
 	// would otherwise mail the victim a working reset link that lands
 	// on evil.com's listener).
 	publicBase *url.URL
+	// validator signs the login-device cookie a successful reset hands
+	// out. Nil (handler-only tests) skips the cookie.
+	validator *auth.JWTValidator
 	// mailWG tracks the /forgot work that runs after the response, so
 	// tests and shutdown have something to join on (WaitForPendingMail).
-	mailWG sync.WaitGroup
+	// bgMu and closing keep mailWG.Add from racing the shutdown Wait:
+	// once StopBackground ran, work runs inline instead.
+	mailWG  sync.WaitGroup
+	bgMu    sync.Mutex
+	closing bool
 	// mailTimes holds recent reset-mail times per user id for the
 	// per-account limit (allowResetMail).
 	mailLimitMu sync.Mutex
@@ -75,6 +82,15 @@ type RecoveryHandler struct {
 // finished. Only tests and shutdown need it; request handlers must never
 // call it (that would put the mailer back on the request path).
 func (h *RecoveryHandler) WaitForPendingMail() { h.mailWG.Wait() }
+
+// StopBackground makes later /forgot work run on the request instead of a
+// tracked goroutine, so nothing is added to mailWG once shutdown has
+// started waiting on it.
+func (h *RecoveryHandler) StopBackground() {
+	h.bgMu.Lock()
+	h.closing = true
+	h.bgMu.Unlock()
+}
 
 // NewRecoveryHandler constructs a RecoveryHandler. The mailer may be
 // mailer.Disabled{} — in that case /forgot still returns 200 (no
@@ -280,7 +296,7 @@ func (h *RecoveryHandler) issueReset(ctx context.Context, email string) {
 	rollback = false
 
 	link := h.buildResetURL(rawToken)
-	sendCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	sendCtx, cancel := context.WithTimeout(ctx, accountMailSendTimeout)
 	defer cancel()
 	if err := h.mail.Send(sendCtx, mailer.Message{
 		To:      storedEmail,
@@ -300,19 +316,32 @@ func (h *RecoveryHandler) issueReset(ctx context.Context, email string) {
 // drops the request's cancellation (the request is over by the time fn
 // runs). A panic is logged, never allowed to take the server down.
 func (h *RecoveryHandler) runInBackground(ctx context.Context, fn func(context.Context)) {
-	bg := context.WithoutCancel(ctx)
+	h.bgMu.Lock()
+	if h.closing {
+		h.bgMu.Unlock()
+		h.runGuarded(ctx, fn)
+		return
+	}
 	h.mailWG.Add(1)
+	h.bgMu.Unlock()
+	bg := context.WithoutCancel(ctx)
 	finish := beginBackgroundWork()
 	go func() {
 		defer finish()
 		defer h.mailWG.Done()
-		defer func() {
-			if p := recover(); p != nil {
-				h.logger.Error("forgot password: background work panicked", "panic", p)
-			}
-		}()
-		fn(bg)
+		h.runGuarded(bg, fn)
 	}()
+}
+
+// runGuarded runs fn and logs a panic instead of letting it take the
+// server down.
+func (h *RecoveryHandler) runGuarded(ctx context.Context, fn func(context.Context)) {
+	defer func() {
+		if p := recover(); p != nil {
+			h.logger.Error("forgot password: background work panicked", "panic", p)
+		}
+	}()
+	fn(ctx)
 }
 
 // writeForgotResponse writes the no-enumeration response. Single helper
@@ -581,6 +610,13 @@ func (h *RecoveryHandler) Reset(w http.ResponseWriter, r *http.Request) {
 	// The reset cleared the account-wide counter in the transaction; the
 	// per-source locks that sit beside it go too.
 	clearSourceLockouts(h.db, userID)
+	// The reset retired every device cookie of the account; the browser
+	// that holds the reset link gets one for the new password.
+	if h.validator != nil {
+		if err := setLoginDeviceCookie(w, r, h.validator, userID, string(hashed), time.Now()); err != nil {
+			h.logger.Warn("login device cookie not issued", "user_id", userID, "error", err)
+		}
+	}
 	if notify != nil {
 		notify()
 	}

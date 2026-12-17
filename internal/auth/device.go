@@ -23,7 +23,10 @@ import (
 // the owner already used.
 //
 // The cookie is not a credential: it never authenticates anything on its
-// own, and the password is still checked on every attempt.
+// own, and the password is still checked on every attempt. It is also
+// bound to the password the account had when it was issued (an opaque
+// credential version the caller supplies), so changing or resetting the
+// password retires every device cookie of the account at once.
 
 // saltLoginDevice is the HKDF salt for the device cookie key.
 const saltLoginDevice = "crewship.login-device"
@@ -32,9 +35,9 @@ const saltLoginDevice = "crewship.login-device"
 // sign-in that issued it.
 const LoginDeviceTTL = 90 * 24 * time.Hour
 
-// IssueLoginDevice returns a fresh device cookie value for userID, valid
-// until now+LoginDeviceTTL.
-func (v *JWTValidator) IssueLoginDevice(userID string, now time.Time) (string, error) {
+// IssueLoginDevice returns a fresh device cookie value for userID at
+// credential version credential, valid until now+LoginDeviceTTL.
+func (v *JWTValidator) IssueLoginDevice(userID, credential string, now time.Time) (string, error) {
 	if v == nil || len(v.deviceKey) == 0 {
 		return "", errors.New("login device key not configured")
 	}
@@ -44,13 +47,14 @@ func (v *JWTValidator) IssueLoginDevice(userID string, now time.Time) (string, e
 	}
 	id := base64.RawURLEncoding.EncodeToString(raw)
 	exp := strconv.FormatInt(now.Add(LoginDeviceTTL).Unix(), 10)
-	return id + "." + exp + "." + v.loginDeviceMAC(userID, id, exp), nil
+	return id + "." + exp + "." + v.loginDeviceMAC(userID, credential, id, exp), nil
 }
 
 // LoginDeviceID returns the device id of value when it is a well-formed,
-// unexpired device cookie issued for userID, and "" otherwise.
-func (v *JWTValidator) LoginDeviceID(value, userID string, now time.Time) string {
-	if v == nil || len(v.deviceKey) == 0 || value == "" || userID == "" {
+// unexpired device cookie issued for userID at credential version
+// credential, and "" otherwise.
+func (v *JWTValidator) LoginDeviceID(value, userID, credential string, now time.Time) string {
+	if v == nil || len(v.deviceKey) == 0 || value == "" || userID == "" || credential == "" {
 		return ""
 	}
 	parts := strings.Split(value, ".")
@@ -61,15 +65,15 @@ func (v *JWTValidator) LoginDeviceID(value, userID string, now time.Time) string
 	if err != nil || !now.Before(time.Unix(exp, 0)) {
 		return ""
 	}
-	want := v.loginDeviceMAC(userID, parts[0], parts[1])
+	want := v.loginDeviceMAC(userID, credential, parts[0], parts[1])
 	if !hmac.Equal([]byte(want), []byte(parts[2])) {
 		return ""
 	}
 	return parts[0]
 }
 
-func (v *JWTValidator) loginDeviceMAC(userID, id, exp string) string {
+func (v *JWTValidator) loginDeviceMAC(userID, credential, id, exp string) string {
 	m := hmac.New(sha256.New, v.deviceKey)
-	m.Write([]byte("v1\x00" + userID + "\x00" + id + "\x00" + exp))
+	m.Write([]byte("v2\x00" + userID + "\x00" + credential + "\x00" + id + "\x00" + exp))
 	return base64.RawURLEncoding.EncodeToString(m.Sum(nil))
 }

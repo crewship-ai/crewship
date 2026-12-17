@@ -74,7 +74,9 @@ func NewCliPairHandler(db *sql.DB, logger *slog.Logger) *CliPairHandler {
 // rolls over, valid code or not: accepting a valid code from a client that
 // is over its limit would let it keep guessing until one hits. Nobody
 // else is affected, so a guessing client cannot block anyone else's
-// pairing.
+// pairing. The one exception is a window in which
+// pairRedeemMaxTrackedClients distinct clients have already sent wrong
+// codes: then clients not yet tracked are refused as well (see allowed).
 //
 // There is deliberately no instance-wide refusal: it would let a handful
 // of guessing clients stop pairing for everyone. Wrong codes across all
@@ -109,12 +111,21 @@ func (l *pairRedeemLimiter) roll(now time.Time) {
 	}
 }
 
-// allowed reports whether client may try a code now.
+// allowed reports whether client may try a code now. When the window
+// already tracks pairRedeemMaxTrackedClients clients, a client it does
+// not track is refused too: its wrong codes could not be counted, so
+// letting it through would leave a client spread over enough addresses
+// uncapped. That state needs that many distinct clients to send a wrong
+// code within one window, and ends when the window rolls over.
 func (l *pairRedeemLimiter) allowed(client string, now time.Time) bool {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roll(now)
-	return l.perClient[client] < pairRedeemMaxFailuresPerIP
+	n, tracked := l.perClient[client]
+	if !tracked {
+		return len(l.perClient) < pairRedeemMaxTrackedClients
+	}
+	return n < pairRedeemMaxFailuresPerIP
 }
 
 // fail records one wrong code from client and reports whether the
