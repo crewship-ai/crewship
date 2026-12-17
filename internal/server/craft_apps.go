@@ -333,6 +333,10 @@ const hostedGridCraftPreserveLayoutEngineSHA256 = "ccca994f0afb0d791b71791cbb987
 // carried over from 0.19.1.
 const hostedGridCraft020EngineSHA256 = "6f5ef422f156de49982900a75bd6a5e5072e85ddbf0796eb7cccd0685a8c7a85"
 
+// GridCraft 0.20.0 with the patch that lets an unchanged formula's stored
+// result change kind when the engine calculates every function it calls.
+const hostedGridCraft020FormulaCacheEngineSHA256 = "fa81b49466430e8e9ebd0b2764ca3370c186b0345a0eec8fe7b39189c18377d4"
+
 // Only the editor and engine built with head-ranges-v1 may enable
 // its write path. Another workbook package can still serve a preview.
 func craftRealtimeChatSheetPin(c craftassets.Component) bool {
@@ -350,6 +354,8 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 		return c.Editor.Digest == "aa85051db36c4d775f599b90d3555ff1e476f5b66c09666019accdb751fe96ea"
 	case hostedGridCraft020EngineSHA256:
 		return c.Editor.Digest == "d08b9a501895811c0d8e77a29d0989e5aa1ae0b00792d87a05bfb50d1481048d"
+	case hostedGridCraft020FormulaCacheEngineSHA256:
+		return c.Editor.Digest == "beaaf1db06691eb4d01c136bd2f7c20866694874f630576af42b29ddbd719b78"
 	default:
 		return false
 	}
