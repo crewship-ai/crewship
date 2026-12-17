@@ -148,6 +148,14 @@ func (h *GoogleAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 
 	// Find or create user
 	userID, err := h.findOrCreateUser(r, userInfo, token)
+	if errors.Is(err, errGoogleEmailAmbiguous) {
+		// Not a server fault: the person's address is held by several
+		// older accounts. Same refusal as any other, which tells them to
+		// ask their administrator.
+		h.logger.Warn("google sign-in refused: email matches more than one account", "ip", clientIP(r))
+		http.Redirect(w, r, "/login?error=signin", http.StatusSeeOther)
+		return
+	}
 	if err != nil {
 		replyInternalError(w, h.logger, "find or create user", err)
 		return
@@ -208,6 +216,10 @@ func (h *GoogleAuthHandler) Callback(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, target, http.StatusTemporaryRedirect)
 }
 
+// errGoogleEmailAmbiguous is findOrCreateUser's refusal when the Google
+// address is held by several older accounts in different letter case.
+var errGoogleEmailAmbiguous = errors.New("google sign-in: email matches more than one account")
+
 func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInfo, token *oauth2.Token) (string, error) {
 	ctx := r.Context()
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -235,7 +247,7 @@ func (h *GoogleAuthHandler) findOrCreateUser(r *http.Request, info googleUserInf
 		// Several older accounts hold this address in different case.
 		// Signing in to any of them would be a guess; creating another
 		// would add a third. An operator has to resolve them first.
-		return "", fmt.Errorf("check user: email matches more than one account")
+		return "", errGoogleEmailAmbiguous
 	}
 	if !found {
 		// Create new user. rand.Read failure here would produce a

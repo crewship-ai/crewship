@@ -3,6 +3,7 @@ package backup
 import (
 	"context"
 	"database/sql"
+	"strings"
 	"testing"
 
 	_ "modernc.org/sqlite"
@@ -258,5 +259,32 @@ func TestReconcileUsersByEmail_AmbiguousTargetIsNotGuessed(t *testing.T) {
 	}
 	if remap["u_exact"] != "t_b" {
 		t.Errorf("exact spelling = %q, want t_b", remap["u_exact"])
+	}
+}
+
+// Two bundle accounts that differ only in case must not both land on the
+// one target account that matches them: the restore stops and names both.
+func TestReconcileUsersByEmail_RefusesToMergeTwoBundleAccounts(t *testing.T) {
+	ctx := context.Background()
+	db := newReconcileTestDB(t)
+	if _, err := db.Exec(`INSERT INTO users (id, email) VALUES ('u_target', 'alice@x.test')`); err != nil {
+		t.Fatalf("seed target: %v", err)
+	}
+	tx, err := db.Begin()
+	if err != nil {
+		t.Fatalf("begin tx: %v", err)
+	}
+	defer tx.Rollback()
+	dump := &DBDump{Tables: map[string][]map[string]any{
+		"users": {{"id": "u_one", "email": "Alice@X.test"}, {"id": "u_two", "email": "alice@x.test"}},
+	}}
+	_, err = ReconcileUsersByEmail(ctx, tx, dump)
+	if err == nil {
+		t.Fatal("two bundle accounts were merged into one target account")
+	}
+	for _, addr := range []string{"Alice@X.test", "alice@x.test"} {
+		if !strings.Contains(err.Error(), addr) {
+			t.Errorf("error %q does not name %s", err, addr)
+		}
 	}
 }

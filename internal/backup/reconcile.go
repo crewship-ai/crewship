@@ -68,6 +68,10 @@ func reconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 
 	remap := map[string]string{}
 	matched := map[string]struct{}{}
+	// claimedBy records which bundle account each target account was
+	// matched to, so two bundle people never fold into one target account.
+	type claim struct{ bundleID, email string }
+	claimedBy := map[string]claim{}
 	for _, u := range users {
 		email, _ := u["email"].(string)
 		bundleID, _ := u["id"].(string)
@@ -91,6 +95,14 @@ func reconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 			// case, so the index is missing) is not guessed at either.
 			continue
 		}
+		// Two bundle accounts whose addresses differ only in case (the
+		// source predates the case-insensitive index) can both resolve to
+		// one target account. Merging two people into one account is not a
+		// restore's decision: refuse and name both addresses.
+		if prev, ok := claimedBy[targetID]; ok && prev.bundleID != bundleID {
+			return nil, 0, fmt.Errorf("backup: bundle accounts %q and %q both match one existing account by email; merge or rename one of them in the source, then restore again", prev.email, email)
+		}
+		claimedBy[targetID] = claim{bundleID: bundleID, email: email}
 		matched[targetID] = struct{}{}
 		if targetID == bundleID {
 			// Same id, same email — bundle and target already aligned

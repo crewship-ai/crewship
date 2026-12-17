@@ -11,6 +11,7 @@ import (
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
+	"golang.org/x/oauth2"
 
 	"github.com/crewship-ai/crewship/internal/backup"
 )
@@ -140,5 +141,28 @@ func TestProvision_FollowsTheSharedAddressRule(t *testing.T) {
 	wantCode(t, provisionReq(t, h, userID, wsID, "OWNER", `{"email":"DUP@EX.COM","role":"MEMBER"}`), http.StatusConflict, "provision an ambiguous address")
 	if err := h.db.QueryRow(`SELECT COUNT(*) FROM users WHERE lower(email) = 'dup@ex.com'`).Scan(&n); err != nil || n != 2 {
 		t.Fatalf("accounts for the ambiguous address = %d (err %v), want 2", n, err)
+	}
+}
+
+// Google sign-in for an address several older accounts share in other
+// letters neither picks one nor creates another: it is a named refusal the
+// callback turns into the ordinary "ask your administrator" login error.
+func TestGoogleSignIn_RefusesAnAmbiguousAddress(t *testing.T) {
+	h := newGoogleHandlerExtra(t, "fake-id", "fake-secret")
+	mustExec(t, h.db, `DROP INDEX IF EXISTS idx_users_email_nocase`)
+	mustExec(t, h.db, `INSERT INTO users (id, email) VALUES ('g-a', 'gee@ex.com'), ('g-b', 'Gee@Ex.com')`)
+	req := httptest.NewRequest("GET", "/api/v1/auth/google/callback", nil)
+	_, err := h.findOrCreateUser(req, googleUserInfo{Sub: "sub-gee", Email: "GEE@EX.COM", Name: "Gee"}, &oauth2.Token{AccessToken: "at", Expiry: time.Now().Add(time.Hour)})
+	if !errors.Is(err, errGoogleEmailAmbiguous) {
+		t.Fatalf("findOrCreateUser = %v, want the ambiguous-address refusal", err)
+	}
+	var n int
+	if err := h.db.QueryRow(`SELECT COUNT(*) FROM users WHERE lower(email) = 'gee@ex.com'`).Scan(&n); err != nil || n != 2 {
+		t.Fatalf("accounts for the address = %d (err %v), want the 2 older ones", n, err)
+	}
+	// A legacy mixed-case account alone is that person.
+	mustExec(t, h.db, `INSERT INTO users (id, email) VALUES ('g-legacy', 'Legacy.G@Ex.com')`)
+	if id, err := h.findOrCreateUser(req, googleUserInfo{Sub: "sub-legacy", Email: "legacy.g@ex.com"}, &oauth2.Token{AccessToken: "at", Expiry: time.Now().Add(time.Hour)}); err != nil || id != "g-legacy" {
+		t.Fatalf("legacy account = %q (err %v), want g-legacy", id, err)
 	}
 }

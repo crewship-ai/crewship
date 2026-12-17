@@ -38,3 +38,24 @@ func TestLookupLocalUser_FollowsTheSharedAddressRule(t *testing.T) {
 		t.Errorf("missing lookup err = %v", err)
 	}
 }
+
+// crewship admin user (sessions, revoke-session, sign-out, unlock) picks the
+// account from the server's list by the same rule.
+func TestPickAdminUser_FollowsTheSharedAddressRule(t *testing.T) {
+	users := []adminAPIUser{
+		{ID: "legacy", Email: "Legacy@Ex.com"},
+		{ID: "a", Email: "pair@ex.com"},
+		{ID: "b", Email: "Pair@Ex.com"},
+	}
+	for email, want := range map[string]string{"legacy@ex.com": "legacy", " Pair@Ex.com ": "b", "pair@ex.com": "a"} {
+		if id, err := pickAdminUser(users, email); err != nil || id != want {
+			t.Errorf("pick %q = %q (err %v), want %q", email, id, err, want)
+		}
+	}
+	if _, err := pickAdminUser(users, "PAIR@EX.COM"); err == nil || !strings.Contains(err.Error(), "more than one account") {
+		t.Errorf("ambiguous pick err = %v", err)
+	}
+	if _, err := pickAdminUser(users, "nobody@ex.com"); err == nil || !strings.Contains(err.Error(), "no account") {
+		t.Errorf("missing pick err = %v", err)
+	}
+}
