@@ -26,7 +26,9 @@ import (
 //     history, one audit row per request, never write/share/restore;
 //   - private output (never shared) admits only its custodian and the
 //     audited OWNER/ADMIN read; grants never widen it;
-//   - a restricted (Guest) membership never reaches these routes.
+//   - a restricted (Guest) membership reads only the shared pin of a Project
+//     whose Read grant names it, without comments, and reaches no other
+//     route here.
 
 const (
 	rbacWS = "ws-old"
@@ -310,6 +312,14 @@ func TestArtifactRBACMatrixSharedProject(t *testing.T) {
 	for _, s := range append(append([]rbacSurface{}, rbacReadSurfaces...), rbacActionSurfaces(latest, pin)...) {
 		notMember[s.name] = none
 	}
+	// A Guest whose Read grant names them views the shared pin, and only the
+	// pin: no history, comments, data, export or any mutation.
+	guest := map[string]rbacWant{}
+	for name, want := range notMember {
+		guest[name] = want
+	}
+	guest["current"] = withHistory(w(200, "2", 0), 1)
+	guest["pin-v2"] = w(200, "2", 0)
 	rows := map[string]map[string]rbacWant{
 		"author": {
 			"current": withHistory(w(200, "3", 0), 3), "pin-v2": w(200, "2", 0), "older-v1": w(200, "1", 0), "newer-v3": w(200, "3", 0),
@@ -330,8 +340,8 @@ func TestArtifactRBACMatrixSharedProject(t *testing.T) {
 			"comment-create": w(409, "", 0), "comment-latest": w(201, "", 0), "grant-put": w(403, "", 0),
 			"share": w(403, "", 0), "restore": w(403, "", 0), "publish": w(200, "", 0),
 		},
-		"guest":      notMember,
-		"guestadmin": notMember,
+		"guest":      guest,
+		"guestadmin": guest,
 	}
 	for user, want := range rows {
 		t.Run(user, func(t *testing.T) {
