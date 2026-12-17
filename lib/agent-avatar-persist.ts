@@ -23,6 +23,7 @@
 // agents, and decided an agent's frozen face by who looked first. Writes now
 // happen only where a person chose to change something.
 
+import { avatarStorageSVG } from "@/lib/avatar-storage-svg"
 import { getAgentAvatarSVG, isAnimatableAvatarStyle, preloadAvatarStyle, resolveAvatarStyle } from "@/lib/agent-avatar"
 import { apiFetch } from "@/lib/api-fetch"
 import { readTotalCount } from "@/hooks/use-paged-list"
@@ -94,8 +95,8 @@ export function avatarInputs(agent: AvatarSubject, crewStyle?: string | null): {
  * XML comment and `<use href>`, both outside the server's stored-avatar
  * allowlist (validateAgentAvatarSVG), and widening that allowlist for `<use>`
  * is not worth it for a render that would also freeze the animation: a stored
- * render is a static `<img>`. They are drawn live from @dicebear/core-v11 and
- * @dicebear/styles-v10, pinned to exact versions, and the stability test pins
+ * render is a static `<img>`. They are drawn live from @dicebear/core and
+ * @dicebear/styles, pinned to exact versions, and the stability test pins
  * their bytes, so a dependency bump that would change their faces fails CI.
  */
 export async function storeAgentAvatar(
@@ -121,7 +122,7 @@ export async function storeAgentAvatar(
       {
         method: "PUT",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ svg }),
+        body: JSON.stringify({ svg: avatarStorageSVG(svg) }),
       },
     )
     if (res.ok) return "stored"

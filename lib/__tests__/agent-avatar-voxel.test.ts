@@ -13,8 +13,7 @@ import {
   _resetAvatarCacheForTest,
 } from "@/lib/agent-avatar"
 
-// #3789 — DiceBear 10's Voxel Bot and Voxel Art, loaded beside 9.4 for these
-// two styles only, and the animation rules that go with them.
+// #3789 — DiceBear 11's Voxel Bot and Voxel Art and the animation rules that go with them.
 
 function svgOf(uri: string): string {
   const comma = uri.indexOf(",")
@@ -59,7 +58,7 @@ describe("defaults", () => {
 })
 
 describe("voxel rendering", () => {
-  it("renders a real DiceBear 10 avatar, not the loading placeholder", () => {
+  it("renders a real DiceBear 11 avatar, not the loading placeholder", () => {
     const svg = svgOf(getAgentAvatarUrl("alice", "voxel-bot"))
     expect(svg).toContain("Voxel Bot")
     expect(svg).toContain("CC0 1.0")
@@ -71,23 +70,17 @@ describe("voxel rendering", () => {
     const moving = svgOf(getAgentAvatarUrl("alice", "voxel-bot", { animated: true }))
     expect(moving).toContain("@keyframes")
     // The OS setting is honoured inside the SVG itself.
-    expect(moving).toContain("@media (prefers-reduced-motion: no-preference)")
+    expect(moving).toContain("@media (prefers-reduced-motion:no-preference)")
   })
 
-  it("animates with the slow variant", () => {
-    const moving = svgOf(getAgentAvatarUrl("filip", "voxel-art", { animated: true }))
-    expect(moving).toContain("animation-slow")
-  })
-
-  it("draws the same face animated and still: the animation only adds a layer", () => {
-    const still = svgOf(getAgentAvatarUrl("filip", "voxel-bot"))
-    const moving = svgOf(getAgentAvatarUrl("filip", "voxel-bot", { animated: true }))
-    const strip = (s: string) =>
-      s
-        .replace(/<style>[\s\S]*?<\/style>/g, "")
-        .replace(/<g id="animation-[a-z]+-[0-9a-f]+">[\s\S]*?<\/g>/g, "")
-        .replace(/animation-[a-z]+-/g, "animation-")
-    expect(strip(moving)).toBe(strip(still))
+  it.each(["voxel-art", "voxel-bot"])("animates the same components in %s", (style) => {
+    const still = svgOf(getAgentAvatarUrl("filip", style))
+    const moving = svgOf(getAgentAvatarUrl("filip", style, { animated: true }))
+    expect(moving).toContain("@keyframes")
+    expect(still).not.toContain("@keyframes")
+    const components = (svg: string) => svg.match(/<use [^>]+>/g)
+    expect(components(still)?.length).toBeGreaterThan(0)
+    expect(components(moving)).toEqual(components(still))
   })
 
   it("ignores the animation flag for styles that cannot move", () => {

@@ -45,137 +45,106 @@ import {
  * A version bump also has to regenerate the Go-side fixtures that pin the
  * generator/validator contract: `node scripts/gen-avatar-fixtures.mjs`.
  */
+// DiceBear 11.2.0 intentionally refreshes live avatars. Stored SVGs are unchanged.
 const GOLDEN_AVATAR_HASHES: Record<string, string> = {
-  "bottts-neutral__alice": "4bba430f9df07414",
-  "bottts-neutral__bob-the-builder": "92edb18e04e8cde5",
-  "bottts-neutral__42": "ae09fbc9e84c92cd",
-  "adventurer__alice": "1e128daabe4d48d8",
-  "adventurer__bob-the-builder": "494079c0bdded4d0",
-  "adventurer__42": "2e6e1495dc516719",
-  "fun-emoji__alice": "e003dfb8bdb053f1",
-  "fun-emoji__bob-the-builder": "32ca87580ced17e4",
-  "fun-emoji__42": "c651603338d18035",
-  "pixel-art__alice": "fd95500c990e5c49",
-  "pixel-art__bob-the-builder": "2479f90248abcdda",
-  "pixel-art__42": "756e6feb91e51bfa",
-  "micah__alice": "2a37186e4bfa3189",
-  "micah__bob-the-builder": "18fe32e1ed8051fd",
-  "micah__42": "4f4bd221afa72ffb",
-  "notionists__alice": "2a7b161a761e226a",
-  "notionists__bob-the-builder": "ed36c15de44db983",
-  "notionists__42": "1b20e13a21a01b46",
-  "thumbs__alice": "1763b4a2c01193ec",
-  "thumbs__bob-the-builder": "3ebeffb86e30fe1f",
-  "thumbs__42": "2357291af12a888c",
-  "lorelei__alice": "e7cafffb31822008",
-  "lorelei__bob-the-builder": "25caed1697415e11",
-  "lorelei__42": "ee4c4a3c07bc1a5d",
-  "big-smile__alice": "0c41e1ac9193204e",
-  "big-smile__bob-the-builder": "d0c90f01411cbbae",
-  "big-smile__42": "5d5e884068c701bf",
-  "avataaars__alice": "489f421f0ee84c1a",
-  "avataaars__bob-the-builder": "a5465172e3c94cbe",
-  "avataaars__42": "ecef057d5cc87751",
+  "bottts-neutral__alice": "5d0406e8b1838d45",
+  "bottts-neutral__bob-the-builder": "220d52b27256db5c",
+  "bottts-neutral__42": "f2dccb4ba6ee9c8b",
+  "adventurer__alice": "1a8c298c698d2976",
+  "adventurer__bob-the-builder": "ebed490b001680f9",
+  "adventurer__42": "5cf3be1eadb894ea",
+  "fun-emoji__alice": "2adb8df0bf0b635a",
+  "fun-emoji__bob-the-builder": "8c262fdbd28855b9",
+  "fun-emoji__42": "c4efd3bfaf9f3f82",
+  "pixel-art__alice": "87a95d55ea9de58d",
+  "pixel-art__bob-the-builder": "91582f753a85a6dd",
+  "pixel-art__42": "1677442e2bef5cf2",
+  "micah__alice": "b108cc805430cdcd",
+  "micah__bob-the-builder": "9e0ff2dff87de4dc",
+  "micah__42": "695d9619ffec74ab",
+  "notionists__alice": "0358fc16cb031201",
+  "notionists__bob-the-builder": "c014ccd37cdafe06",
+  "notionists__42": "5d94ac7d1fd3dc33",
+  "thumbs__alice": "f0de892fbd6d5660",
+  "thumbs__bob-the-builder": "0e979f2e1070ebf1",
+  "thumbs__42": "4cb42185851414c9",
+  "lorelei__alice": "5ec26fd6fcd8c148",
+  "lorelei__bob-the-builder": "63767faa9466ac84",
+  "lorelei__42": "68d150b538f9598b",
+  "big-smile__alice": "3d612482be4b05aa",
+  "big-smile__bob-the-builder": "9e1107bbcef8a61d",
+  "big-smile__42": "f0b37da36fd139a3",
+  "avataaars__alice": "8cd1651414491857",
+  "avataaars__bob-the-builder": "ddfa87b48f2571a5",
+  "avataaars__42": "a61011c615ab5528",
 
-  // ── the 2026-07-29 catalogue expansion ──────────────────────────────────
-  // These 15 collections were ADDED, not re-rendered. Every hash above is
-  // untouched, which is the load-bearing fact: this run of the tripwire said
-  // "you offered styles nobody had pinned", not "your dependency bump changed
-  // what existing agents look like". Pinning new styles is routine; refreshing
-  // an existing one is a product decision, and the two must never be done in
-  // the same edit.
-  "bottts__alice": "48d73880c5b9f680",
-  "bottts__bob-the-builder": "874344e1a90c188a",
-  "bottts__42": "be1e659eec229ff8",
-  "adventurer-neutral__alice": "c789a34836f2083f",
-  "adventurer-neutral__bob-the-builder": "10b0bccce25f2383",
-  "adventurer-neutral__42": "7dc3223c6036cf0e",
-  "avataaars-neutral__alice": "69a394d49b17bfd2",
-  "avataaars-neutral__bob-the-builder": "7ca405cbe440b6f7",
-  "avataaars-neutral__42": "b25bbb651566a988",
-  "big-ears__alice": "064327f5312446e8",
-  "big-ears__bob-the-builder": "d1cea7e3bd4574e2",
-  "big-ears__42": "4e03329b5abb969b",
-  "big-ears-neutral__alice": "acb93508ba38e2b2",
-  "big-ears-neutral__bob-the-builder": "57b3595d16552961",
-  "big-ears-neutral__42": "7fc8cbc64a6f515a",
-  "croodles__alice": "5fa3c3d66eea5a50",
-  "croodles__bob-the-builder": "88474966c2729051",
-  "croodles__42": "0a32bbec1b4c9de8",
-  "croodles-neutral__alice": "a3e2d187f0b74042",
-  "croodles-neutral__bob-the-builder": "fb7a263fad329325",
-  "croodles-neutral__42": "efba4cefa92d25c4",
-  "dylan__alice": "eeb78b107f03b949",
-  "dylan__bob-the-builder": "003cc6f2df282d39",
-  "dylan__42": "fd2639de4cda805e",
-  "lorelei-neutral__alice": "713719a18d9a22e8",
-  "lorelei-neutral__bob-the-builder": "e9d631d4735e93e9",
-  "lorelei-neutral__42": "7cf708f121f842af",
-  "miniavs__alice": "762f16bbeb2d64d0",
-  "miniavs__bob-the-builder": "eb4a195fc08b670d",
-  "miniavs__42": "db6c4717d1ed864a",
-  "notionists-neutral__alice": "677f3498183bcefe",
-  "notionists-neutral__bob-the-builder": "9d017d7bbed8e3e6",
-  "notionists-neutral__42": "832a7c9e1c025a81",
-  "open-peeps__alice": "dddf22738f2099b5",
-  "open-peeps__bob-the-builder": "9c382a689fd8b5af",
-  "open-peeps__42": "163196bce15e6f1f",
-  "personas__alice": "717a3b76a7e3a7a5",
-  "personas__bob-the-builder": "b80ecb0edc537335",
-  "personas__42": "a885f868954a7bb7",
-  "pixel-art-neutral__alice": "987ffdd2569be6b9",
-  "pixel-art-neutral__bob-the-builder": "292c18ceaa525762",
-  "pixel-art-neutral__42": "9d8148eb665db37e",
-  "toon-head__alice": "b3c64fbada3d8559",
-  "toon-head__bob-the-builder": "b647f9d3d3d26635",
-  "toon-head__42": "f2c4084f47cc7cf1",
+  "bottts__alice": "80a5234e1b267420",
+  "bottts__bob-the-builder": "65fe1066866f0d8d",
+  "bottts__42": "32169278cf47af31",
+  "adventurer-neutral__alice": "f219e51e0b6ed671",
+  "adventurer-neutral__bob-the-builder": "a58837629e520aa3",
+  "adventurer-neutral__42": "db2f9bc95fd4d946",
+  "avataaars-neutral__alice": "b21cd24002c275c7",
+  "avataaars-neutral__bob-the-builder": "22be72b9c4b6a47b",
+  "avataaars-neutral__42": "5005cec3ae373ca0",
+  "big-ears__alice": "945fc7c65346ecf1",
+  "big-ears__bob-the-builder": "92e172febd1c7d2a",
+  "big-ears__42": "d37cc3c278f9a762",
+  "big-ears-neutral__alice": "11193364b9dd612c",
+  "big-ears-neutral__bob-the-builder": "39578b7f3f5d7f73",
+  "big-ears-neutral__42": "ba61800e9a424071",
+  "croodles__alice": "9b9b4ba658fd69a9",
+  "croodles__bob-the-builder": "02a2960f2c094e0f",
+  "croodles__42": "fb9c31b3d740b119",
+  "croodles-neutral__alice": "4324f7727e8bc362",
+  "croodles-neutral__bob-the-builder": "2bc0ce974ea0d06b",
+  "croodles-neutral__42": "616ac149742ad895",
+  "dylan__alice": "e910ef52fc2e5d6b",
+  "dylan__bob-the-builder": "ab7abeb33038eabc",
+  "dylan__42": "022402a785410aeb",
+  "lorelei-neutral__alice": "8840aeef1c30d3fb",
+  "lorelei-neutral__bob-the-builder": "a3bb68662a4b1bde",
+  "lorelei-neutral__42": "2dfc110e133c99a5",
+  "miniavs__alice": "9a54539e3df5c506",
+  "miniavs__bob-the-builder": "fac18fd014a327cf",
+  "miniavs__42": "64227afc63d5c6ee",
+  "notionists-neutral__alice": "f0788ed7219f71f9",
+  "notionists-neutral__bob-the-builder": "e14af70ae8fcabd6",
+  "notionists-neutral__42": "c92422460b199faf",
+  "open-peeps__alice": "0ea1a2c2a053f83e",
+  "open-peeps__bob-the-builder": "5f419dfd6fafba5e",
+  "open-peeps__42": "81f4aa27fad7905b",
+  "personas__alice": "c07c3fa3b021eef0",
+  "personas__bob-the-builder": "0d3d7a38daf59369",
+  "personas__42": "bd39ce3b1d37e025",
+  "pixel-art-neutral__alice": "1049b76390bcb804",
+  "pixel-art-neutral__bob-the-builder": "e039f46e5b84102f",
+  "pixel-art-neutral__42": "801004a3b5c335d7",
+  "toon-head__alice": "a860eaa152f081fc",
+  "toon-head__bob-the-builder": "981263698e9c3a66",
+  "toon-head__42": "e7b56d1d962a97b5",
 
-  // ── #3789: DiceBear 10's voxel styles ───────────────────────────────────
-  // ADDED, from @dicebear/core-v10 + @dicebear/styles-v10 (exact pins), while
-  // every style above stays on 9.4 and keeps its hash. Voxel agents never
-  // store a render (lib/agent-avatar-persist.ts), so these hashes are the
-  // ONLY thing that keeps their faces across a dependency bump.
-  //
-  // The core moved to 11 (@dicebear/core-v11) with the definitions still from
-  // @dicebear/styles-v10. These hashes were NOT refreshed for it: core 11 adds
-  // a `data-dicebear-component` attribute to each `<use>` and changes nothing
-  // else, so the voxel renders are hashed without that one attribute (see
-  // voxelHashOf) and still match what core 10 drew.
-  "voxel-bot__alice": "2419dfa7ab5a073c",
-  "voxel-bot__bob-the-builder": "e358ec7fd9417170",
-  "voxel-bot__42": "4ad22aa2b8b70a21",
-  "voxel-art__alice": "78f1f2d192a1ffaa",
-  "voxel-art__bob-the-builder": "a5cd96c6f1e0bf9c",
-  "voxel-art__42": "f60c4f13a978bbab",
+  "voxel-bot__alice": "3bb17b66bf32feb8",
+  "voxel-bot__bob-the-builder": "0430eed3d8696ba5",
+  "voxel-bot__42": "e453a39b16b8ae6e",
+  "voxel-art__alice": "e6669845449f9678",
+  "voxel-art__bob-the-builder": "6bc0142dbacfffcf",
+  "voxel-art__42": "1dc459fdccdc82ae",
 }
 
-// The moving renders of the same faces (animationVariant "slow").
+// The moving renders of the same faces.
 const GOLDEN_ANIMATED_HASHES: Record<string, string> = {
-  "voxel-bot__alice": "c9686fba48a9ba02",
-  "voxel-bot__bob-the-builder": "9044c7c8b27985aa",
-  "voxel-bot__42": "c94ca7b7f7169eb8",
-  "voxel-art__alice": "c8d68c56ed1947f0",
-  "voxel-art__bob-the-builder": "9e95468203b822d7",
-  "voxel-art__42": "50c08561b5eab997",
+  "voxel-bot__alice": "f596a1ed42bc0592",
+  "voxel-bot__bob-the-builder": "1890f99a22ea37f8",
+  "voxel-bot__42": "5103d8cae5991120",
+  "voxel-art__alice": "3f9dec5ef0f4e578",
+  "voxel-art__bob-the-builder": "13694a4d5dbe09ee",
+  "voxel-art__42": "53f79d12b9b4fbeb",
 }
 
 const SEEDS = ["alice", "bob-the-builder", "42"]
 
 const hashOf = (uri: string) => createHash("sha256").update(uri).digest("hex").slice(0, 16)
-
-/**
- * The URI-encoded ` data-dicebear-component="<name>"` that core 11 writes on
- * each `<use>`. It names the component and draws nothing.
- */
-const COMPONENT_NAME_ATTR = /%20data-dicebear-component%3D%22[A-Za-z0-9-]+%22/
-
-/**
- * Hash of a voxel render as core 10 wrote it: only the component-name
- * attribute is removed, every other byte still counts.
- */
-const voxelHashOf = (uri: string) => hashOf(uri.replace(new RegExp(COMPONENT_NAME_ATTR, "g"), ""))
-
-const VOXEL_STYLES = new Set(Object.keys(GOLDEN_ANIMATED_HASHES).map((k) => k.split("__")[0]))
 
 describe("avatar rendering stability", () => {
   beforeAll(async () => {
@@ -206,7 +175,7 @@ describe("avatar rendering stability", () => {
       expect(uri, `${key} rendered a placeholder — style failed to load`).toMatch(
         /^data:image\/svg\+xml/,
       )
-      const hash = VOXEL_STYLES.has(style) ? voxelHashOf(uri) : hashOf(uri)
+      const hash = hashOf(uri)
       expect(hash, `avatar rendering changed for ${key} — see this file's header`).toBe(
         GOLDEN_AVATAR_HASHES[key],
       )
@@ -216,19 +185,10 @@ describe("avatar rendering stability", () => {
   it.each(["voxel-bot", "voxel-art"])("animates %s identically to the pinned output", (style) => {
     for (const seed of SEEDS) {
       const key = `${style}__${seed}`
-      expect(voxelHashOf(getAgentAvatarUrl(seed, style, { animated: true })), `animated rendering changed for ${key}`).toBe(
+      expect(hashOf(getAgentAvatarUrl(seed, style, { animated: true })), `animated rendering changed for ${key}`).toBe(
         GOLDEN_ANIMATED_HASHES[key],
       )
     }
-  })
-
-  it("removes only the component-name attribute before hashing a voxel render", () => {
-    // voxelHashOf must have something to remove, or a core that stops writing
-    // the attribute would pass for the wrong reason; and the 9.4 styles must
-    // not carry it, or their strict hashes would hide the same drift.
-    expect(getAgentAvatarUrl("alice", "voxel-bot")).toMatch(COMPONENT_NAME_ATTR)
-    expect(getAgentAvatarUrl("alice", "voxel-art", { animated: true })).toMatch(COMPONENT_NAME_ATTR)
-    expect(getAgentAvatarUrl("alice", "bottts-neutral")).not.toMatch(COMPONENT_NAME_ATTR)
   })
 
   it("is deterministic across repeated renders of the same seed", () => {

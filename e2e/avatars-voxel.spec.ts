@@ -2,7 +2,7 @@ import { test, expect, type Page, type Locator } from "@playwright/test"
 import { createHash } from "node:crypto"
 import { readFileSync } from "node:fs"
 import { createRequire } from "node:module"
-import { Avatar, Style } from "@dicebear/core-v11"
+import { Avatar, Style } from "@dicebear/core/lite"
 
 // #3789 — animated Voxel avatars.
 //
@@ -26,8 +26,8 @@ import { Avatar, Style } from "@dicebear/core-v11"
 const require_ = createRequire(import.meta.url)
 
 function voxelDataUri(animated: boolean): string {
-  const definition = JSON.parse(readFileSync(require_.resolve("@dicebear/styles-v10/voxel-bot.json"), "utf8"))
-  return new Avatar(new Style(definition), { seed: "e2e-voxel", size: 128, animationVariant: animated ? "slow" : "none" }).toDataUri()
+  const definition = JSON.parse(readFileSync(require_.resolve("@dicebear/styles/voxel-bot.json"), "utf8"))
+  return new Avatar(new Style(definition), { seed: "e2e-voxel", size: 128, animation: animated }).toDataUri()
 }
 
 /** Distinct frames of one element over `ms`, sampled every 100 ms. */
@@ -49,7 +49,7 @@ async function showImg(page: Page, src: string): Promise<Locator> {
 }
 
 test.describe("Chromium and animated SVG avatars", () => {
-  // The slow variant blinks once every 6 s and stretches once every 9 s.
+  // Sample a full blink and stretch cycle.
   test.setTimeout(60_000)
 
   test("animates CSS inside an SVG <img> data URI", async ({ page }) => {

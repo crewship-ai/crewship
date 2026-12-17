@@ -19,7 +19,7 @@
 // elements are inert, and think hard if they are not.
 //
 // Keep the style list in sync with AVATAR_STYLES in lib/agent-avatar.ts (the
-// 9.4 styles here; the DiceBear 10 voxel styles below).
+// static styles here; the DiceBear 11 voxel styles below).
 
 import { writeFileSync, mkdirSync } from "node:fs"
 import { dirname, join } from "node:path"
@@ -28,30 +28,58 @@ import { fileURLToPath } from "node:url"
 const repoRoot = join(dirname(fileURLToPath(import.meta.url)), "..")
 const OUT = join(repoRoot, "internal", "api", "testdata", "dicebear_avatars.json")
 
+import { Avatar, Style } from "@dicebear/core/lite"
+import { Window } from "happy-dom"
+import { tsImport } from "tsx/esm/api"
+
+const { avatarStorageSVG } = await tsImport("../lib/avatar-storage-svg.ts", import.meta.url)
+const window = new Window()
+globalThis.DOMParser = window.DOMParser
+globalThis.XMLSerializer = window.XMLSerializer
+
 const STYLES = [
   "bottts-neutral",
+  "bottts",
   "adventurer",
-  "fun-emoji",
-  "pixel-art",
-  "micah",
-  "notionists",
-  "thumbs",
-  "lorelei",
-  "big-smile",
+  "adventurer-neutral",
   "avataaars",
+  "avataaars-neutral",
+  "big-ears",
+  "big-ears-neutral",
+  "big-smile",
+  "croodles",
+  "croodles-neutral",
+  "dylan",
+  "fun-emoji",
+  "lorelei",
+  "lorelei-neutral",
+  "micah",
+  "miniavs",
+  "notionists",
+  "notionists-neutral",
+  "open-peeps",
+  "personas",
+  "pixel-art",
+  "pixel-art-neutral",
+  "thumbs",
+  "toon-head",
 ]
 
 // Same seeds as lib/__tests__/agent-avatar-stability.test.ts, so the two
 // tripwires describe the same sample of the generator's output space.
 const SEEDS = ["alice", "bob-the-builder", "42"]
 
-const { createAvatar } = await import("@dicebear/core")
+async function loadStyle(name) {
+  const { default: definition } = await import(`@dicebear/styles/${name}.json`, { with: { type: "json" } })
+  return new Style(definition)
+}
 
 const fixtures = {}
 for (const style of STYLES) {
-  const collection = await import(`@dicebear/${style}`)
+  const s = await loadStyle(style)
   for (const seed of SEEDS) {
-    fixtures[`${style}:${seed}`] = createAvatar(collection, { seed, size: 128 }).toString()
+    const avatar = new Avatar(s, { seed, size: 128, animation: false })
+    fixtures[`${style}:${seed}`] = avatarStorageSVG(avatar.toString())
   }
 }
 
@@ -59,20 +87,18 @@ mkdirSync(dirname(OUT), { recursive: true })
 writeFileSync(OUT, JSON.stringify(fixtures, null, 1))
 console.log(`wrote ${Object.keys(fixtures).length} fixtures to ${OUT}`)
 
-// #3789: DiceBear 10's voxel styles, still and animated. These are NOT
+// #3789: DiceBear 11's voxel styles, still and animated. These are NOT
 // storable — the Go test over them pins that the allowlist refuses them (an
 // XML comment, <use href>, <style>), which is why lib/agent-avatar-persist.ts
 // never sends them. If DiceBear ever emits only allowlisted markup, that
 // test goes red and the decision can be revisited.
-const VOXEL_OUT = join(repoRoot, "internal", "api", "testdata", "dicebear10_voxel_avatars.json")
-const core = await import("@dicebear/core-v11")
+const VOXEL_OUT = join(repoRoot, "internal", "api", "testdata", "dicebear_voxel_avatars.json")
 const voxel = {}
 for (const style of ["voxel-bot", "voxel-art"]) {
-  const { default: definition } = await import(`@dicebear/styles-v10/${style}.json`, { with: { type: "json" } })
-  const s = new core.Style(definition)
+  const s = await loadStyle(style)
   for (const seed of SEEDS) {
-    voxel[`${style}:${seed}`] = new core.Avatar(s, { seed, size: 128, animationVariant: "none" }).toString()
-    voxel[`${style}:${seed}:animated`] = new core.Avatar(s, { seed, size: 128, animationVariant: "slow" }).toString()
+    voxel[`${style}:${seed}`] = new Avatar(s, { seed, size: 128, animation: false }).toString()
+    voxel[`${style}:${seed}:animated`] = new Avatar(s, { seed, size: 128, animation: true }).toString()
   }
 }
 writeFileSync(VOXEL_OUT, JSON.stringify(voxel, null, 1))

@@ -1,21 +1,11 @@
 "use client"
 
-import { createAvatar, type Style } from "@dicebear/core"
-// Only the most common style is imported eagerly. The other DiceBear
-// collections used to be static imports here, which pulled every
-// collection (~30–100 KB each, multi-hundred-KB total) into the shared
-// app-shell chunk even though any given avatar renders exactly one
-// style. They now load on demand via dynamic import (see STYLE_LOADERS
-// below).
-//
-// The resident style is bottts-neutral, not the default: every agent that
-// existed before #3789 was pinned to it (the default moved to Voxel Bot), so
-// it is still what most rosters draw.
-import * as botttsNeutral from "@dicebear/bottts-neutral"
+import { Avatar, Style } from "@dicebear/core/lite"
+import botttsNeutral from "@dicebear/styles/bottts-neutral.json"
 
 /**
  * The style an agent draws with when neither it nor its crew names one, and
- * the one new agents start on (#3789). Voxel Bot, from DiceBear 10.
+ * the one new agents start on (#3789). Voxel Bot, from DiceBear 11.
  *
  * Moving this would repaint every agent that resolves to it, so the change to
  * Voxel Bot came with a migration that pinned every existing agent which
@@ -26,100 +16,52 @@ export const DEFAULT_AVATAR_STYLE = "voxel-bot"
 
 /**
  * The default before #3789. Existing agents that had no style were pinned to
- * it, which is what keeps their faces.
+ * it by migration.
  */
 export const LEGACY_DEFAULT_AVATAR_STYLE = "bottts-neutral"
 
 /** Below this rendered width (CSS px) an animatable avatar stays still. */
 export const AVATAR_ANIMATION_MIN_PX = 32
 
-/**
- * DiceBear 10's animation variant for the voxel styles. "slow" blinks every
- * 6 s and stretches every 9 s: enough to read as alive, not enough to pull
- * the eye off the work. "slowest" was too rare to notice in a list.
- */
-const VOXEL_ANIMATION_VARIANT = "slow"
-
-/**
- * What a resident style can draw. 9.4 collections and DiceBear 10 style
- * definitions have different APIs; this is the one the rest of the module
- * uses. `animated` is ignored by styles that cannot move.
- */
-interface AvatarRenderer {
-  animatable: boolean
-  render(seed: string, animated: boolean): { toString(): string; toDataUri(): string }
-}
-
-function renderer9(style: Style<object>): AvatarRenderer {
-  return { animatable: false, render: (seed) => createAvatar(style, { seed, size: 128 }) }
-}
-
-/**
- * The two voxel styles only (#3789): DiceBear 10 definitions drawn by DiceBear
- * 11's core. Loaded beside 9.4 under npm aliases (@dicebear/core-v11,
- * @dicebear/styles-v10) and pinned exactly, because 10.x and later draw a
- * different face than 9.4 for the same seed: the other styles stay on 9.4 so
- * no existing agent changes.
- *
- * Core 11 draws the 10.x definitions exactly as core 10 did; its only markup
- * change is a `data-dicebear-component` attribute on each `<use>`. The
- * definitions stay on Styles 10, because Styles 11 changes some Voxel Art
- * hair colours and replaces `animationVariant` with keyframes in the
- * definition. The `lite` entry skips the definition and option validators,
- * which only re-check the pinned definitions shipped with the package, at
- * about half the size. Core and definition load together, in the voxel chunk,
- * the first time a voxel avatar is drawn.
- */
-async function loadVoxel(definition: () => Promise<{ default: unknown }>): Promise<AvatarRenderer> {
-  const [core, def] = await Promise.all([import("@dicebear/core-v11/lite"), definition()])
-  const style = new core.Style(def.default as ConstructorParameters<typeof core.Style>[0])
+// Keep the legacy default resident. Load all other definitions on demand.
+function renderer(definition: unknown, animatable = false) {
+  const style = new Style(definition as ConstructorParameters<typeof Style>[0])
   return {
-    animatable: true,
-    render: (seed, animated) =>
-      new core.Avatar(style, {
-        seed,
-        size: 128,
-        animationVariant: animated ? VOXEL_ANIMATION_VARIANT : "none",
-      }),
+    animatable,
+    render: (seed: string, animated: boolean) =>
+      new Avatar(style, { seed, size: 128, animation: animatable && animated }),
   }
 }
 
-/** A 9.4 collection module as its renderer. */
-const v9 = (load: () => Promise<object>) => () => load().then((mod) => renderer9(mod as unknown as Style<object>))
+type AvatarRenderer = ReturnType<typeof renderer>
 
-/**
- * Lazy loaders for every non-resident DiceBear style, keyed by style slug.
- * Each fires a code-split dynamic import the first time the style is
- * actually rendered (an agent configured with it scrolls into view, or the
- * avatar picker opens).
- */
 const STYLE_LOADERS: Record<string, () => Promise<AvatarRenderer>> = {
-  "voxel-bot": () => loadVoxel(() => import("@dicebear/styles-v10/voxel-bot.json")),
-  "voxel-art": () => loadVoxel(() => import("@dicebear/styles-v10/voxel-art.json")),
-  adventurer: v9(() => import("@dicebear/adventurer")),
-  "adventurer-neutral": v9(() => import("@dicebear/adventurer-neutral")),
-  avataaars: v9(() => import("@dicebear/avataaars")),
-  "avataaars-neutral": v9(() => import("@dicebear/avataaars-neutral")),
-  "big-ears": v9(() => import("@dicebear/big-ears")),
-  "big-ears-neutral": v9(() => import("@dicebear/big-ears-neutral")),
-  "big-smile": v9(() => import("@dicebear/big-smile")),
-  bottts: v9(() => import("@dicebear/bottts")),
-  croodles: v9(() => import("@dicebear/croodles")),
-  "croodles-neutral": v9(() => import("@dicebear/croodles-neutral")),
-  dylan: v9(() => import("@dicebear/dylan")),
-  "fun-emoji": v9(() => import("@dicebear/fun-emoji")),
-  lorelei: v9(() => import("@dicebear/lorelei")),
-  "lorelei-neutral": v9(() => import("@dicebear/lorelei-neutral")),
-  micah: v9(() => import("@dicebear/micah")),
-  miniavs: v9(() => import("@dicebear/miniavs")),
-  notionists: v9(() => import("@dicebear/notionists")),
-  "notionists-neutral": v9(() => import("@dicebear/notionists-neutral")),
-  "open-peeps": v9(() => import("@dicebear/open-peeps")),
-  personas: v9(() => import("@dicebear/personas")),
-  "pixel-art": v9(() => import("@dicebear/pixel-art")),
-  "pixel-art-neutral": v9(() => import("@dicebear/pixel-art-neutral")),
-  thumbs: v9(() => import("@dicebear/thumbs")),
-  "toon-head": v9(() => import("@dicebear/toon-head")),
+  "voxel-bot": async () => renderer((await import("@dicebear/styles/voxel-bot.json")).default, true),
+  "voxel-art": async () => renderer((await import("@dicebear/styles/voxel-art.json")).default, true),
+  "bottts": async () => renderer((await import("@dicebear/styles/bottts.json")).default),
+  "adventurer": async () => renderer((await import("@dicebear/styles/adventurer.json")).default),
+  "adventurer-neutral": async () => renderer((await import("@dicebear/styles/adventurer-neutral.json")).default),
+  "avataaars": async () => renderer((await import("@dicebear/styles/avataaars.json")).default),
+  "avataaars-neutral": async () => renderer((await import("@dicebear/styles/avataaars-neutral.json")).default),
+  "big-ears": async () => renderer((await import("@dicebear/styles/big-ears.json")).default),
+  "big-ears-neutral": async () => renderer((await import("@dicebear/styles/big-ears-neutral.json")).default),
+  "big-smile": async () => renderer((await import("@dicebear/styles/big-smile.json")).default),
+  "croodles": async () => renderer((await import("@dicebear/styles/croodles.json")).default),
+  "croodles-neutral": async () => renderer((await import("@dicebear/styles/croodles-neutral.json")).default),
+  "dylan": async () => renderer((await import("@dicebear/styles/dylan.json")).default),
+  "fun-emoji": async () => renderer((await import("@dicebear/styles/fun-emoji.json")).default),
+  "lorelei": async () => renderer((await import("@dicebear/styles/lorelei.json")).default),
+  "lorelei-neutral": async () => renderer((await import("@dicebear/styles/lorelei-neutral.json")).default),
+  "micah": async () => renderer((await import("@dicebear/styles/micah.json")).default),
+  "miniavs": async () => renderer((await import("@dicebear/styles/miniavs.json")).default),
+  "notionists": async () => renderer((await import("@dicebear/styles/notionists.json")).default),
+  "notionists-neutral": async () => renderer((await import("@dicebear/styles/notionists-neutral.json")).default),
+  "open-peeps": async () => renderer((await import("@dicebear/styles/open-peeps.json")).default),
+  "personas": async () => renderer((await import("@dicebear/styles/personas.json")).default),
+  "pixel-art": async () => renderer((await import("@dicebear/styles/pixel-art.json")).default),
+  "pixel-art-neutral": async () => renderer((await import("@dicebear/styles/pixel-art-neutral.json")).default),
+  "thumbs": async () => renderer((await import("@dicebear/styles/thumbs.json")).default),
+  "toon-head": async () => renderer((await import("@dicebear/styles/toon-head.json")).default),
 }
 
 /** Slugs that have a lazy loader. The resident style has none. */
@@ -137,12 +79,12 @@ export interface AvatarStyleMeta {
   label: string
   /** Shown with a "New" mark in the picker. */
   isNew?: boolean
-  /** Can animate (DiceBear 10's voxel styles). */
+  /** Can animate (DiceBear 11's voxel styles). */
   animated?: boolean
 }
 
 export const AVATAR_STYLES: Record<string, AvatarStyleMeta> = {
-  // DiceBear 10 (#3789). First because Voxel Bot is the default.
+  // DiceBear 11 (#3789). First because Voxel Bot is the default.
   "voxel-bot": { label: "Voxel Bot", isNew: true, animated: true },
   "voxel-art": { label: "Voxel Art", isNew: true, animated: true },
   // Labels are DiceBear's own names, not ours. "Robots" for bottts-neutral was
@@ -179,7 +121,7 @@ export const AVATAR_STYLES: Record<string, AvatarStyleMeta> = {
 // Styles whose implementation is resident. bottts-neutral is loaded from
 // the start; lazies join as their imports resolve.
 const _loadedStyles = new Map<string, AvatarRenderer>([
-  [LEGACY_DEFAULT_AVATAR_STYLE, renderer9(botttsNeutral as unknown as Style<object>)],
+  [LEGACY_DEFAULT_AVATAR_STYLE, renderer(botttsNeutral)],
 ])
 const _pendingStyles = new Set<string>()
 
