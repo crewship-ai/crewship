@@ -36,7 +36,6 @@ import {registerSheetUndo} from "@/lib/mooring/native-undo"
 import {takeUnreleasedCreation} from "@/lib/mooring/creation-custody"
 import {LEASE_LABELS,NativeCraftLeaseBar,TAKE_OVER_HINT,useNativeLeaseStatus,type NativeCraftLeaseAction,type NativeCraftLeaseView} from "./native-craft-lease-bar"
 import {CraftStatusBar,type CraftStatusMenuItem,type CraftStatusTone} from "./craft-status-bar"
-import {Dialog,DialogContent,DialogDescription,DialogHeader,DialogTitle} from "@/components/ui/dialog"
 import {NativeCraftVersionHistory} from "./native-craft-version-history"
 import {isCraftApp} from "@/lib/mooring/craft-apps"
 import {NativeAppOffError,appDrainHolderText,appOffText,nativeAppOff} from "@/lib/mooring/native-app-off"
@@ -1579,10 +1578,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    </div>
    <div className="flex flex-wrap gap-2"><Button onClick={()=>{fidelity.current.accepted=true;setFidelityAsk(false);control.current('acquire',{})}}>Edit anyway</Button><Button variant="outline" onClick={()=>setFidelityAsk(false)}>Keep reading</Button></div>
   </div>}
-  {keeps&&<Dialog open={keepsOpen} onOpenChange={setKeepsOpen}><DialogContent>
-   <DialogHeader><DialogTitle>What this editor keeps as it is in this workbook</DialogTitle><DialogDescription>Saving stores a new version; the file as it was uploaded stays as version 1.</DialogDescription></DialogHeader>
-   <ul className="list-disc space-y-1 pl-5 text-sm">{keeps.map(w=><li key={w.code}>{sheetWarningText(w.code,w.count)}</li>)}</ul>
-  </DialogContent></Dialog>}
+  {keeps&&<CreateSurface open={keepsOpen} onOpenChange={setKeepsOpen} size="sm" ariaLabel="What this editor keeps as it is in this workbook">
+   <CreateSurfaceHeader title="What this editor keeps as it is in this workbook" description="Saving stores a new version; the file as it was uploaded stays as version 1." onClose={()=>setKeepsOpen(false)}/>
+   <CreateSurfaceBody><ul className="list-disc space-y-1 pl-5 text-sm">{keeps.map(w=><li key={w.code}>{sheetWarningText(w.code,w.count)}</li>)}</ul></CreateSurfaceBody>
+  </CreateSurface>}
   {versionHistory&&(historyInSheetPanel
    ? <CreateSurface open={sheetHistoryOpen} onOpenChange={setSheetHistoryOpen}
      restoreOpenerFocus restoreFocusTo={toolbar?.querySelector<HTMLButtonElement>('button[aria-label="More for this Sheet"]')}>
