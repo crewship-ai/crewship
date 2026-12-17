@@ -184,10 +184,11 @@ func TestSkillsImport_ErrorCases(t *testing.T) {
 	}
 }
 
+// seedSkillForTest seeds a custom skill owned by seedTestWorkspace's workspace.
 func seedSkillForTest(t *testing.T, db *sql.DB, id, name, category string) {
 	t.Helper()
-	_, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, version, category, source, verification, downloads, rating_count, pricing_tier, featured, tags, content)
-		VALUES (?, ?, ?, ?, '1.0.0', ?, 'CUSTOM', 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '# Test')`,
+	_, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, version, category, source, verification, downloads, rating_count, pricing_tier, featured, tags, content, workspace_id)
+		VALUES (?, ?, ?, ?, '1.0.0', ?, 'CUSTOM', 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '# Test', 'test-workspace-id')`,
 		id, name, name, "Display "+name, category)
 	if err != nil {
 		t.Fatalf("seedSkillForTest failed to insert skill %s: %v", id, err)

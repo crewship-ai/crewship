@@ -2051,8 +2051,8 @@ func TestAgentSkills_AddListRemove(t *testing.T) {
 	seedCrewRow(t, db, "crew-sk", wsID, "S", "s")
 	seedAgentRow(t, db, "agent-sk", wsID, "crew-sk", "S", "s", "AGENT")
 
-	_, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, category, source, content)
-		VALUES ('sk-1', 'Skill One', 'skill-one', 'Skill One', 'CODING', 'CUSTOM', '# Skill')`)
+	_, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, category, source, content, workspace_id)
+		VALUES ('sk-1', 'Skill One', 'skill-one', 'Skill One', 'CODING', 'CUSTOM', '# Skill', ?)`, wsID)
 	if err != nil {
 		t.Fatalf("seed skill: %v", err)
 	}
