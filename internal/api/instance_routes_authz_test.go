@@ -1,7 +1,9 @@
 package api
 
 import (
+	"context"
 	"net/http"
+	"net/http/httptest"
 	"regexp"
 	"strings"
 	"testing"
@@ -177,5 +179,28 @@ func TestAdminPeople_WorkspaceAdminCannotActOnAnInstanceAdmin(t *testing.T) {
 		if rr := f.do(f.boss, a.method, path, ""); rr.Code < 200 || rr.Code > 299 {
 			t.Errorf("instance admin %s %s = %d, want 2xx: %s", a.method, path, rr.Code, rr.Body.String())
 		}
+	}
+}
+
+// Granting instance power re-reads both sides in the grant's transaction: a
+// guest cannot be named, and an actor who no longer administers the instance
+// (removed after the gate let the request in) cannot name anyone.
+func TestInstanceGrantAdmin_RechecksActorAndRefusesGuests(t *testing.T) {
+	f := newInstanceFixture(t)
+	seedInstanceUser(t, f.db, "guest", "guest@ex.com", "", "")
+	mustExec(t, f.db, `INSERT INTO workspace_members (id, workspace_id, user_id, role, access_mode) VALUES ('m-guest', 'ws-old', 'guest', 'MEMBER', 'restricted')`)
+	wantCode(t, f.do(f.boss, "PUT", "/api/v1/admin/instance/admins/guest", ""), http.StatusConflict, "name a guest")
+
+	// carol passed the gate a moment ago; her instance role is gone now.
+	h := NewInstanceAdminHandler(f.db, newTestLogger(), nil, nil, nil)
+	req := httptest.NewRequest("PUT", "/api/v1/admin/instance/admins/wsadmin", nil)
+	req.SetPathValue("userId", "wsadmin")
+	req = req.WithContext(context.WithValue(withUser(req.Context(), &AuthUser{ID: "carol", Email: "carol@ex.com"}), ctxInstanceAdmin, true))
+	rr := httptest.NewRecorder()
+	h.GrantAdmin(rr, req)
+	wantCode(t, rr, http.StatusForbidden, "a stale instance admin names someone")
+	var role string
+	if err := f.db.QueryRow(`SELECT COALESCE(instance_role, '') FROM users WHERE id = 'wsadmin'`).Scan(&role); err != nil || role != "" {
+		t.Fatalf("wsadmin instance_role = %q (err %v), want none", role, err)
 	}
 }

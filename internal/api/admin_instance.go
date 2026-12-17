@@ -483,30 +483,93 @@ func (h *InstanceAdminHandler) RevokeSetupLink(w http.ResponseWriter, r *http.Re
 // ── Instance admins ─────────────────────────────────────────────────────────
 
 // GrantAdmin names a person an instance administrator.
+//
+// Both sides are read again in the transaction that makes the grant: the
+// actor must still administer the instance (another admin may have removed
+// or suspended them since the gate let the request in), and the person must
+// be an active account that is nobody's guest — a guest membership is the
+// narrowest access there is, and instance power would sit over all of it.
 // PUT /api/v1/admin/instance/admins/{userId}
 func (h *InstanceAdminHandler) GrantAdmin(w http.ResponseWriter, r *http.Request) {
 	id, _, ok := h.person(w, r)
 	if !ok {
 		return
 	}
-	var suspended sql.NullString
-	if err := h.db.QueryRowContext(r.Context(), `SELECT suspended_at FROM users WHERE id = ?`, id).Scan(&suspended); err != nil {
-		replyInternalError(w, h.logger, "grant admin: lookup", err)
-		return
+	ctx := r.Context()
+	actorID := ""
+	if actor := UserFromContext(ctx); actor != nil {
+		actorID = actor.ID
 	}
-	if suspended.Valid {
-		replyError(w, http.StatusConflict, "reactivate this account before making it an instance admin")
-		return
-	}
-	if !h.inTx(w, r, "grant admin", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(r.Context(), `UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, id); err != nil {
+	errDenied := errors.New("active instance administrator required")
+	errSuspended := errors.New("reactivate this account before making it an instance admin")
+	errGuest := errors.New("this account is a guest in a workspace; a guest cannot be an instance admin")
+	err := func() error {
+		tx, err := h.db.BeginTx(ctx, nil)
+		if err != nil {
 			return err
 		}
-		return auditInstance(r.Context(), r, tx, "instance.admin_granted", "user", id, "", nil)
-	}) {
-		return
+		defer tx.Rollback() //nolint:errcheck
+		if ok, err := activeInstanceAdminTx(ctx, tx, actorID); err != nil {
+			return err
+		} else if !ok || !canScope(ctx, scopeInstanceAdmin) {
+			return errDenied
+		}
+		var suspended sql.NullString
+		var guest bool
+		if err := tx.QueryRowContext(ctx, `SELECT suspended_at,
+			EXISTS(SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')
+			FROM users WHERE id = ?`, id).Scan(&suspended, &guest); err != nil {
+			return err
+		}
+		if suspended.Valid {
+			return errSuspended
+		}
+		if guest {
+			return errGuest
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if err := auditInstance(ctx, r, tx, "instance.admin_granted", "user", id, "", nil); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, errDenied):
+		replyError(w, http.StatusForbidden, "Only an instance administrator can do this")
+	case errors.Is(err, errSuspended), errors.Is(err, errGuest):
+		replyError(w, http.StatusConflict, err.Error())
+	default:
+		replyInternalError(w, h.logger, "grant admin", err)
 	}
-	w.WriteHeader(http.StatusNoContent)
+}
+
+// activeInstanceAdminTx re-reads, in the change's transaction, whether
+// actorID still administers the instance: an active account that is nobody's
+// guest and is either the env owner or a named admin. It never runs the
+// one-time bootstrap; the gate that admitted the request already did.
+func activeInstanceAdminTx(ctx context.Context, tx *sql.Tx, actorID string) (bool, error) {
+	if actorID == "" {
+		return false, nil
+	}
+	var instanceRole sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT instance_role FROM users
+		WHERE id=? AND suspended_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')`, actorID).Scan(&instanceRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	owner, err := isInstanceOwner(ctx, tx, actorID)
+	if err != nil {
+		return false, err
+	}
+	return owner || instanceRole.String == "ADMIN", nil
 }
 
 // RevokeAdmin removes a named instance administrator. Nobody removes
