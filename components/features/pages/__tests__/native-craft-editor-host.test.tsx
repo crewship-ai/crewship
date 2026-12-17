@@ -2200,6 +2200,10 @@ describe('a save refused for dropping parts of the workbook',()=>{
   expect(journal.confirm,'and not retired as saved').not.toHaveBeenCalled()
   expect(screen.queryByText(/fidelity_loss/)).toBeNull()
   expect(screen.queryByText(/Reload the page/)).toBeNull()
+  // D16: the bar says the same as the banner, in the error tone, not "not saved yet".
+  const bar=document.querySelector('[data-slot="craft-status-text"]')!
+  expect(bar).toHaveTextContent(/^Not saved$/)
+  expect(screen.getByTestId('craft-status-bar')).toHaveAttribute('data-tone','error')
  })
 })
 // A creation custody whose release did not go is released by the editor that opens the

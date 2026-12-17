@@ -283,6 +283,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const [appOff,setAppOff]=React.useState<string>()
  const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'reconnecting'>()
  const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[]}>()
+ // D15: back after a lost network, this tab is taking its editing back by itself (resumeAfterOutage).
+ const [resuming,setResuming]=React.useState(false)
  const [handoffRequest,setHandoffRequest]=React.useState<{generation:string;holder:string}>()
  const [legacySource,setLegacySource]=React.useState(false)
  const downloadOriginalWorkbook=React.useRef<()=>void>(()=>{})
@@ -302,6 +304,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  React.useEffect(()=>{if(!handBackRef)return;const ask=()=>handBack.current();handBackRef.current=ask;return()=>{if(handBackRef.current===ask)handBackRef.current=null}},[handBackRef])
  React.useEffect(()=>{if(!prepareLeaveRef)return;const ask=()=>prepareLeave.current().then(nativeLeaveCloses);prepareLeaveRef.current=ask;return()=>{if(prepareLeaveRef.current===ask)prepareLeaveRef.current=null}},[prepareLeaveRef])
  React.useEffect(()=>{if(!leaveRef)return;const ask=()=>prepareLeave.current();leaveRef.current=ask;return()=>{if(leaveRef.current===ask)leaveRef.current=null}},[leaveRef])
+ React.useEffect(()=>{if(ownsEditor)setResuming(false)},[ownsEditor])
  React.useEffect(()=>{if(takeNotice!=='taken'&&takeNotice!=='viewer'&&takeNotice!=='dropped')return;const timer=setTimeout(()=>setTakeNotice(undefined),takeNotice==='taken'?4000:8000);return()=>clearTimeout(timer)},[takeNotice])
  // Who holds it is said from the current lock; once it is free there is nothing to say.
  React.useEffect(()=>{if(!view.holder||view.mine)setTakeNotice(notice=>notice==='held'?undefined:notice)},[view.holder,view.mine])
@@ -313,7 +316,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   if(!enabled||!humanId||!workspaceId||!pageId)return
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);fidelity.current={warnings:0,accepted:false}
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setReadVerified(false);setRetainedBuffer(false);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
-  setRealtimeDetail(undefined);setPresenceNotice(undefined);setOffline(undefined);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
+  setRealtimeDetail(undefined);setPresenceNotice(undefined);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
   setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false)
   const lifetime=new AbortController()
   // Replaced only by a fresh read admission after the server retires write (#4348).
@@ -334,7 +337,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   let releasedGeneration:string|undefined
   // A take-over of the person's own earlier session whose connection closed: its refusal is no error, it is
   // retried once that lease lapses. lapseTimer reads the lease again at that expiry, so Edit comes back then.
-  let quietAcquire=false,reconnectTimer:ReturnType<typeof setTimeout>|undefined,lapseTimer:ReturnType<typeof setTimeout>|undefined
+  let quietAcquire=false,reconnectTimer:ReturnType<typeof setTimeout>|undefined,lapseTimer:ReturnType<typeof setTimeout>|undefined,resumeTimer:ReturnType<typeof setTimeout>|undefined
   // D3: a lost network keeps the read-only editor on screen (offlineHold) while the connection is retried;
   // lostDraft is what writing left in this browser, put back and saved once the connection is back.
   // The content stays on screen no longer than the detection bound after read was last confirmed: offline,
@@ -898,7 +901,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   }
   // D12: offline, nothing can be saved: what is unsaved is written to this browser at once.
   // D14: whether this tab was editing is noted now, before a lapsed lease can end the writing first.
-  const wentOffline=()=>{setNetworkDown(true);const r=current;editingAtLoss=r?.writable?r.receiptVersion??r.version:undefined;r?.coordinator?.setOffline(true)}
+  const wentOffline=()=>{setNetworkDown(true);clearTimeout(resumeTimer);resumeTimer=undefined;setResuming(false);const r=current;editingAtLoss=r?.writable?r.receiptVersion??r.version:undefined;r?.coordinator?.setOffline(true)}
   window.addEventListener('online',backOnline)
   window.addEventListener('offline',wentOffline)
   // A frozen tab's timers stopped with it, so its return cannot wait for one.
@@ -1280,21 +1283,22 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // reload, a dropped network). The server hands it over at a new generation once it lapses, or at once if that
   // admission ended; until then this says editing starts when it ends, and asks once more at the lapse. An editor
   // of the same person that is connected again is never taken.
-  function reconnect(retried=false){
-   setAttemptState('taking');setTakeNotice('reconnecting');attempted=true;quietAcquire=true
+  // resumed: the editor taking its editing back by itself after a lost network; the bar says so (D15).
+  function reconnect(retried=false,resumed=false){
+   setAttemptState('taking');if(!resumed)setTakeNotice('reconnecting');attempted=true;quietAcquire=true
    control.current('acquire',{},taken=>{
     attempted=false;quietAcquire=false
     if(dead||taken)return
     const lapse=Date.parse(viewNow.expires_at??'')
     const stillEnded=!viewNow.mine&&(!viewNow.holder||ownEndedSession(viewNow))
-    if(retried||!stillEnded){setTakeNotice(viewNow.holder&&!viewNow.mine?'held':undefined);if(current)dropHeld(current);return}
+    if(retried||!stillEnded){setResuming(false);setTakeNotice(viewNow.holder&&!viewNow.mine?'held':undefined);if(current)dropHeld(current);return}
     clearTimeout(reconnectTimer)
     reconnectTimer=setTimeout(()=>{
      reconnectTimer=undefined
      const now=current
-     if(dead||!now||!live(now)||viewNow.mine){if(!dead)setTakeNotice(undefined);return}
-     if(viewNow.holder&&!ownEndedSession(viewNow)){setTakeNotice('held');dropHeld(now);return}
-     reconnect(true)
+     if(dead||!now||!live(now)||viewNow.mine){if(!dead){setResuming(false);setTakeNotice(undefined)}return}
+     if(viewNow.holder&&!ownEndedSession(viewNow)){setResuming(false);setTakeNotice('held');dropHeld(now);return}
+     reconnect(true,resumed)
     },Math.min(16_000,Math.max(1_000,(Number.isFinite(lapse)?lapse-Date.now():0)+500)))
    })
   }
@@ -1307,13 +1311,35 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // on that version and nobody else took it meanwhile. Otherwise the bar says it is view only.
    if(!draft&&editing!==undefined&&!realtimeSheet&&!dead&&!networkRetired&&!transition&&!acquiring&&r&&r.ready&&!r.writable&&!r.blocked&&viewNow.can_edit===true&&r.version===editing){
     if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow))return
-    if(viewNow.holder&&!viewNow.mine)reconnect();else control.current('acquire',{})
+    resumeEditing()
     return
    }
    if(!draft||realtimeSheet||dead||networkRetired||transition||acquiring||!r||!r.ready||r.writable||r.blocked||viewNow.can_edit!==true||draft.applicationId!==sessionApplication||draft.baseVersion!==r.version)return
    if(viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow))return
    restoreRequest.current={sessionId:draft.sessionId,editorRevision:draft.editorRevision,baseVersion:draft.baseVersion}
-   if(viewNow.holder&&!viewNow.mine)reconnect();else control.current('acquire',{})
+   resumeEditing()
+  }
+  // D15: the lease is still this tab's earlier session's until it lapses (its stream only closed with the
+  // network), and the server refuses a take-over before then. Ask once it has lapsed instead of being refused
+  // first, and say meanwhile that editing is being resumed rather than "View only".
+  function resumeEditing(){
+   clearTimeout(resumeTimer);resumeTimer=undefined
+   setResuming(true)
+   const take=()=>{
+    if(viewNow.holder&&!viewNow.mine)reconnect(false,true)
+    else control.current('acquire',{},taken=>{if(!dead&&!taken)setResuming(false)})
+   }
+   const lapse=Date.parse(viewNow.expires_at??'')
+   if(!ownEndedSession(viewNow)||!Number.isFinite(lapse)||lapse<=Date.now()){take();return}
+   const own=client
+   resumeTimer=setTimeout(()=>{
+    resumeTimer=undefined
+    const r=current
+    if(dead||client!==own)return
+    // Someone else took it meanwhile, or this editor is no longer the one to resume: the bar says who edits.
+    if(!r||!live(r)||r.writable||transition||acquiring||viewNow.holder&&!viewNow.mine&&!ownEndedSession(viewNow)){restoreRequest.current=undefined;setResuming(false);return}
+    take()
+   },Math.min(16_000,lapse-Date.now()+500))
   }
   // A reader that opened (a reload, a fresh page) says right away that this browser keeps unsaved changes of
   // this document, without Edit first. Read only: the journal is opened, read and closed; nothing is erased.
@@ -1738,7 +1764,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    }).catch(()=>{if(!dead&&client===own&&metadataOnly){retryMetadata();return}if(!dead&&client===own)void retireConnection('Connection lost. The write is not confirmed.',networkLoss()).catch(()=>stop('Editor access was not confirmed.'))})
   }
   motion?.addEventListener('change',paintPresence)
-  return()=>{motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);unsubscribeAgent();unregisterUndo();agentQueue.dispose();closed=true;clearTimeout(metadataRetry);clearTimeout(offlineHide);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',releaseOnExit);releaseOnExit();stop('Editor closed',true)}
+  return()=>{motion?.removeEventListener('change',paintPresence);clearTimeout(presenceTimer);unsubscribeAgent();unregisterUndo();agentQueue.dispose();closed=true;clearTimeout(metadataRetry);clearTimeout(offlineHide);clearTimeout(resumeTimer);clearTimeout(accessNotice);clearInterval(keptDraftWatch);readLossAbort.abort();unregisterPrivacy();window.removeEventListener('message',windowMessage);window.removeEventListener('online',backOnline);window.removeEventListener('offline',wentOffline);document.removeEventListener('visibilitychange',backVisible);window.removeEventListener('pageshow',checkOnReturn);control.current=()=>{};retryRead.current=()=>{};copyRecovery.current=()=>{};publishPreview.current=()=>{};history.current={load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}};stopAgent.current=()=>{};reconcile.current=()=>{};compare.current=()=>{};decide.current=()=>{};compareProposal.current=()=>{};downloadDraft.current=()=>{};retrySave.current=()=>{};downloadXlsx.current=()=>{};downloadOriginalWorkbook.current=()=>{};clearTimeout(reconnectTimer);clearTimeout(lapseTimer);window.removeEventListener('pagehide',releaseOnExit);releaseOnExit();stop('Editor closed',true)}
  },[enabled,humanId,workspaceId,pageId,scopeKey,identityKey,realtimeChatId,realtimeSheet])
  function copy(draft:NativeDraft){
   // A workbook file draft is downloaded as the workbook it is (it starts with the zip signature).
@@ -1766,7 +1792,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const leaseRequested=Boolean(handoffRequest&&!connectionRetired&&!view.mine&&view.generation===handoffRequest.generation&&view.holder?.actor_id===handoffRequest.holder)
  // The lease is this person's, but this editor does not write yet (a reload, a reconnect): Edit binds it here.
  const reacquire=readVerified&&!retainedBuffer&&!connectionRetired&&view.can_edit===true&&view.mine&&view.can_write&&!ownsEditor&&!appOff
- const lease=useNativeLeaseStatus({view,self:humanId,mayEdit:mayEditLease,pending:busy,requested:leaseRequested,onAction:(action,body)=>control.current(action,body),onStopAgent:()=>stopAgent.current()})
+ const lease=useNativeLeaseStatus({view,self:humanId,mayEdit:mayEditLease,pending:busy||resuming,requested:leaseRequested,onAction:(action,body)=>control.current(action,body),onStopAgent:()=>stopAgent.current()})
  const [savedAt,setSavedAt]=React.useState<string>()
  React.useEffect(()=>{if(label==='Saved')setSavedAt(new Date().toLocaleTimeString(undefined,{hour:'2-digit',minute:'2-digit'}))},[label,savedVersion])
  const [keepsOpen,setKeepsOpen]=React.useState(false)
@@ -1778,15 +1804,17 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const ownOtherSession=Boolean(view.holder&&!view.mine&&view.holder.kind==='human'&&(view.holder.actor_id===`user:${humanId}`||view.holder.actor_id===humanId))
  const restorable=!ownsEditor&&!realtimeSheet&&applicationId?shownRecoveries.filter(row=>restorableDraft(row,{applicationId,format:openedFile?.format})):[]
  const newestDraft=restorable.reduce<NativeRecovery|undefined>((newest,row)=>!newest||(row.savedAt??0)>=(newest.savedAt??0)?row:newest,undefined)
- const mayRestore=mayEditLease&&!busy&&(!view.holder||view.mine||ownOtherSession&&view.holder.live===false)
+ const mayRestore=mayEditLease&&!busy&&!resuming&&(!view.holder||view.mine||ownOtherSession&&view.holder.live===false)
  const draftText=newestDraft?.savedAt?`You have unsaved changes from ${new Date(newestDraft.savedAt).toLocaleString(undefined,{hour:'2-digit',minute:'2-digit',...(Date.now()-newestDraft.savedAt>20*3600_000?{day:'numeric',month:'short'}:{})})}`:'You have unsaved changes from your last session'
  // D12: "kept in this browser" only once the draft journal holds every edit; until then it is not saved anywhere.
  const offlineText=offline||networkDown&&(ownsEditor||connectionRetired)?(dirty&&!localKept?'Offline · not saved yet':offline==='kept'||dirty||uncertain||shownRecoveries.length>0?'Offline · your changes are kept in this browser':'Offline · reconnecting when the network is back'):undefined
  const status:{tone:CraftStatusTone;text:string}=
-  conflictShown||quotaFull||fidelityLoss&&!connectionRetired||saveTrace?.reason==='document_too_large'||saveTrace?.reason==='storage_headroom'?{tone:'error',text:'Not saved'}
+  // D16: a save the server refused as fidelity_loss (outside_edit_scope included) is "Not saved", as its banner says.
+  conflictShown||quotaFull||fidelityLoss&&!connectionRetired||saveTrace?.phase==='draft'&&saveTrace.reason==='fidelity_loss'&&!connectionRetired||saveTrace?.reason==='document_too_large'||saveTrace?.reason==='storage_headroom'?{tone:'error',text:'Not saved'}
   :offlineText?{tone:'other',text:offlineText}
   :label==='Result not confirmed'?{tone:'error',text:'Save not confirmed'}
   :connectionRetired?{tone:'error',text:'Not connected'}:retainedBuffer?{tone:'error',text:'Last changes not confirmed'}
+  :resuming&&!ownsEditor?{tone:'other',text:'Reconnecting · resuming editing…'}
   :barProposals.length>0?{tone:'proposal',text:barProposals.length===1?`${barProposals[0].authorName} proposed changes`:`${barProposals.length} proposals to review`}
   :shownRecoveries.length>0&&!ownsEditor&&view.holder&&!view.mine?{tone:'other',text:ownOtherSession?`${lease.text} · your changes are kept`:`${holderName} is editing now · your changes are kept`}
   :newestDraft?{tone:'other',text:draftText}
@@ -1803,7 +1831,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   ...(keeps?[{key:'keeps',label:'What this editor keeps',onSelect:()=>setKeepsOpen(true)}]:[]),
  ]
  const statusBar=<CraftStatusBar tone={status.tone} text={status.text} note={<>{!placeLease&&lease.note}{quotaNote&&<span>{quotaNote}</span>}</>}
-  actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
+  actions={placeLease?[]:[...(newestDraft&&mayRestore?[{key:'restore',label:'Restore',variant:'outline' as const,hint:'Opens your unsaved changes in the editor and saves them.',onClick:()=>restoreDraft.current(newestDraft)}]:[]),...(reacquire?[{key:'reacquire',label:LEASE_LABELS.acquire,variant:'primary' as const,disabled:busy||resuming,hint:TAKE_OVER_HINT,onClick:()=>control.current('acquire',{})}]:[]),...lease.actions]}
   info={savedValues?<p>{SAVED_VALUES_HINT}</p>:undefined} infoLabel={SAVED_VALUES} menu={menu} busy={busy} label={placeLease?'Document status':undefined}/>
  const bar=toolbar&&stateScope===identityKey&&enabled?createPortal(<TooltipProvider><div className="flex w-full min-w-0 flex-wrap items-center gap-1.5">
   {!realtimeSheet&&<NativeCraftLeaseBar variant="inline" view={view} self={humanId} mayEdit={mayEditLease} pending={busy} requested={leaseRequested} onAction={(action,body)=>control.current(action,body)} onStopAgent={()=>stopAgent.current()}/>}

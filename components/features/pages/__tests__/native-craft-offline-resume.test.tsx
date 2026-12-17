@@ -31,7 +31,8 @@ const vacant=()=>({can_edit:true,holder:null,mine:false,generation:null,can_writ
 const jana=()=>({can_edit:true,holder:{actor_id:'user:jana',display_name:'Jana',kind:'human',live:true},mine:false,generation:'9',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+15_000).toISOString(),handoff_requested_by:[]})
 /** What the lease route answers; a take-over always answers ours. */
 let leaseNow:()=>unknown=mineLease
-const lease=mineLease
+/** What a take-over answers; by default it is granted. */
+let actionNow:()=>Response=()=>json(mineLease())
 const bundle='b'.repeat(64)
 const bytes=btoa('{"body":[]}')
 const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
@@ -86,7 +87,7 @@ function scriptedServer(){
    case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'wordcraft',page_id:'p'},201)
    case 'reauthorize':return json({renewed:false})
    case 'lease':return json(leaseNow())
-   case 'action':return json(lease())
+   case 'action':return actionNow()
    case 'save':{const request=JSON.parse(String(init.body));return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
    case 'proposals':return json({proposals:[]})
    case 'document':return json({version:docVersion,bytes,applicationId:'wordcraft',enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
@@ -135,7 +136,7 @@ async function comeBack(){
 const saves=()=>server.count('save')
 
 beforeEach(()=>{
- leaseDurationMs=15_000;docVersion='1';leaseNow=mineLease;online=true
+ leaseDurationMs=15_000;docVersion='1';leaseNow=mineLease;actionNow=()=>json(mineLease());online=true
  vi.useFakeTimers({shouldAdvanceTime:false})
  vi.stubGlobal('crypto',webcrypto)
  Object.defineProperty(window.navigator,'onLine',{configurable:true,get:()=>online})
@@ -266,6 +267,31 @@ describe('back after a lost network with nothing unsaved',()=>{
   expect(server.count('action')).toBe(2)
   expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
   expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
+  expect(saves()).toBe(0)
+ })
+ // D15: the lease is still this tab's earlier session's (its stream closed with the network) until it lapses,
+ // and the server refuses a take-over before then. The bar says editing is being resumed, and nothing is
+ // asked before the lapse, so nothing is refused.
+ it('while the earlier session lapses says it is resuming, and takes it back at the lapse without a refusal',async()=>{
+  await edit()
+  await offlineClean()
+  const lapse=Date.now()+10_000
+  const ended=()=>({can_edit:true,holder:{...holder,live:false},mine:false,generation:'7',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(lapse).toISOString(),handoff_requested_by:[]})
+  let refused=0,taken=false
+  leaseNow=()=>taken?mineLease():Date.now()<lapse?ended():vacant()
+  actionNow=()=>{if(Date.now()<lapse){refused++;return json({error:'native editor lease changed'},409)}taken=true;return json(mineLease())}
+  const actions=server.count('action')
+  await comeBack()
+  await settle(()=>barText().includes('Reconnecting · resuming editing…'),300)
+  expect(barText()).toContain('Reconnecting · resuming editing…')
+  expect(barText()).not.toContain('View only')
+  expect(screen.queryByText(/Your earlier session ends in a moment/)).toBeNull()
+  expect(screen.queryByRole('button',{name:/^(Take over editing|Edit)$/})??{disabled:true}).toHaveProperty('disabled',true)
+  await settle(()=>Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),1_200)
+  expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
+  expect(refused,'nothing is asked before the earlier session lapsed').toBe(0)
+  expect(server.count('action')-actions).toBe(1)
+  expect(barText()).not.toContain('Reconnecting')
   expect(saves()).toBe(0)
  })
  it('stays view only when the document moved on meanwhile',async()=>{

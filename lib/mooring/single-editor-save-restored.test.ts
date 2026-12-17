@@ -5,12 +5,17 @@
 // the first receipt (over a newer version, counted from the version the draft was made on). D12: offline,
 // or while a save is still on its way, the draft is written to the journal shortly after an edit, and the
 // host is told when every edit is kept. D13: a save still on its way stays "saving".
-import { webcrypto } from "node:crypto"
+import { createHash, webcrypto } from "node:crypto"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import type { NativeDraft, NativeDraftJournal } from "./native-draft"
 import { createSingleEditorSave, LOCAL_CAPTURE_MS, NativeSaveError, type NativeSaveRequest, type NativeSaveState, type SingleEditorSaveOptions } from "./single-editor-save"
 
-beforeEach(() => vi.stubGlobal("crypto", webcrypto))
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock: a slow runner could
+// let advanceTimersByTimeAsync return before a capture was hashed, and the autosave it then arms
+// would come due after the test stopped advancing. The same SHA-256, answered in a microtask,
+// keeps every step on the fake clock.
+const digest = async (_algorithm: string, data: Uint8Array) => { const hash = createHash("sha256").update(data).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) }
+beforeEach(() => vi.stubGlobal("crypto", { getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto), subtle: { digest } }))
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
 const receipt = (r: NativeSaveRequest) => ({ ...r, bytes: undefined, attemptId: undefined, touched: undefined, touchedBase: undefined, version: (BigInt(r.baseVersion) + 1n).toString(), durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: r.contentHash })
