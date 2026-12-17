@@ -41,6 +41,10 @@ describe("lease held by the same person in another session",()=>{
   render(<NativeCraftLeaseBar view={{...previousTab,holder:{...previousTab.holder!,live:true}}} self="me-123" mayEdit onAction={vi.fn()}/>)
   expect(screen.getByText("You are editing in another tab or window")).toBeInTheDocument()
   expect(screen.getByRole("button",{name:"Ask the other tab to hand over"})).toBeInTheDocument()
+  // D5: a connected tab renews its lease, so no "released within N s" countdown that would stand still.
+  expect(screen.queryByText(/released within/)).not.toBeInTheDocument()
+  act(()=>{vi.advanceTimersByTime(5_000)})
+  expect(screen.queryByText(/released within/)).not.toBeInTheDocument()
  })
 
  it("keeps the ordinary holder wording for another person",()=>{

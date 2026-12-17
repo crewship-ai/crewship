@@ -18,7 +18,7 @@ export interface NativeDraft {
   lossy?: Array<{ code: string; count: number }>
 }
 export type NativeFileFormat = "xlsx" | "xlsm"
-export interface NativeRecovery { draft: NativeDraft; actions: readonly ["compare", "copy"] | readonly ["download"]; /** Journal row this recovery was read from; only `discardRecovered` uses it. */ source?: { id: string; snapshot: string }; overlap?: SheetRange[] }
+export interface NativeRecovery { draft: NativeDraft; actions: readonly ["compare", "copy"] | readonly ["download"]; /** Journal row this recovery was read from; only `discardRecovered` uses it. */ source?: { id: string; snapshot: string }; overlap?: SheetRange[]; /** When this browser kept it (ms since the epoch); absent for rows kept before it was recorded. */ savedAt?: number }
 export interface NativeDraftJournal {
   /** `final`: the capture of a retiring editor. It may repeat what is stored. */
   persist(draft: NativeDraft, final?: boolean): Promise<void>
@@ -82,7 +82,9 @@ function encode(draft: NativeDraft, overlap?: SheetRange[]): string {
   for (let i = 0; i < draft.bytes.length; i += 32768) binary += String.fromCharCode(...draft.bytes.subarray(i, i + 32768))
   return JSON.stringify({ kind: "native-whole-document-v1", applicationId: draft.applicationId, enginePin: draft.enginePin, baseVersion: draft.baseVersion, generation: draft.generation, sessionId: draft.sessionId, editorRevision: draft.editorRevision, ...(draft.format ? { format: draft.format } : {}), ...(draft.lossy ? { lossy: draft.lossy.map(p => ({ code: p.code, count: p.count })) } : {}), ...(overlap ? { overlap } : {}), nativeBase64: btoa(binary) })
 }
-function decode(snapshot: string): Pick<NativeRecovery, "draft" | "overlap"> | null {
+// The time a row was kept, added to its stored form only: `confirm` compares the row without it.
+const stamped = (encoded: string) => `${encoded.slice(0, -1)},"savedAt":${Date.now()}}`
+function decode(snapshot: string): Pick<NativeRecovery, "draft" | "overlap" | "savedAt"> | null {
   try {
     if (snapshot.length > MAX_ENCODED_BYTES) return null
     const value = JSON.parse(snapshot)
@@ -91,7 +93,8 @@ function decode(snapshot: string): Pick<NativeRecovery, "draft" | "overlap"> | n
     const draft: NativeDraft = { applicationId: value.applicationId, enginePin: value.enginePin, sessionId: value.sessionId, baseVersion: value.baseVersion, generation: value.generation, editorRevision: value.editorRevision, ...(value.format !== undefined ? { format: value.format } : {}), ...(value.lossy !== undefined ? { lossy: value.lossy } : {}), bytes: Uint8Array.from(binary, c => c.charCodeAt(0)) }
     const overlap = value.overlap === undefined ? undefined : sheetRanges(value.overlap, SHEET_MERGE_RANGE_LIMIT)
     if (!validNativeDraft(draft) || (value.overlap !== undefined && (!overlap?.length || draft.applicationId !== "gridcraft" || !draft.format))) return null
-    return { draft, ...(overlap ? { overlap } : {}) }
+    const savedAt = Number.isSafeInteger(value.savedAt) && value.savedAt > 0 ? value.savedAt as number : undefined
+    return { draft, ...(overlap ? { overlap } : {}), ...(savedAt ? { savedAt } : {}) }
   } catch { return null }
 }
 
@@ -102,7 +105,8 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
   if (![scope.human, scope.workspace, scope.page, scope.applicationId].every(identifier)) throw fail()
   const id = `native:${crypto.randomUUID()}`
   let active = true, closed = false, closing = false, revoking = false
-  let current: string | undefined
+  // `current`: this mount's row as stored (with its time); `currentDraft`: the same row without it, as `confirm` encodes it.
+  let current: string | undefined, currentDraft: string | undefined
   const archives = new Set<string>()
   let store: Awaited<ReturnType<typeof openDocumentDrafts>> | undefined
   let opening: Promise<Awaited<ReturnType<typeof openDocumentDrafts>>> | undefined
@@ -141,22 +145,22 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
   return {
     persist(draft, final) {
       if (!active || draft.applicationId !== scope.applicationId) return Promise.reject(fail())
-      const snapshot = encode(draft)
+      const plain = encode(draft), snapshot = stamped(plain)
       return enqueue(async () => {
         await journal.put({ id, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot }, { final })
-        current = snapshot
+        current = snapshot; currentDraft = plain
       })
     },
     confirm: (draft) => {
       if (!active) return Promise.reject(fail())
       const snapshot = encode(draft)
-      return enqueue(async () => { if (current === snapshot) { await journal.remove(id); current = undefined } })
+      return enqueue(async () => { if (current !== undefined && currentDraft === snapshot) { await journal.remove(id); current = undefined; currentDraft = undefined } })
     },
     archiveConflict(draft, ranges) {
       const overlap = sheetRanges(ranges, SHEET_MERGE_RANGE_LIMIT)
       if (!active || draft.applicationId !== scope.applicationId || draft.applicationId !== "gridcraft" || !draft.format || !overlap?.length) return Promise.reject(fail())
       const archiveId = `native:conflict:${crypto.randomUUID()}`
-      const snapshot = encode(draft, overlap)
+      const snapshot = stamped(encode(draft, overlap))
       return enqueue(async () => {
         await journal.put({ id: archiveId, schema: 1, epoch: "native-v1", update: "", attempted: true, snapshot })
         archives.add(archiveId)
@@ -194,7 +198,7 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
       // Writes already queued finish first; a retired handle accepts no more.
       return retire().then(async () => {
         await Promise.all([id, ...archives].map(rowId => removeDocumentDraftRow(scope.human, scope.workspace, scope.page, { schema: 1, epoch: "native-v1", id: rowId })))
-        current = undefined; archives.clear()
+        current = undefined; currentDraft = undefined; archives.clear()
       }).finally(closeStore)
     },
     revokeRead() {
@@ -213,4 +217,13 @@ export async function openNativeDraftJournal(scope: { human: string; workspace: 
       return purged
     },
   }
+}
+
+/** The drafts an earlier editor of this page left in this browser, read without editing: the journal is
+ * opened (exclusively, so no live tab's row is read), read and closed again. Nothing is written or erased.
+ * Empty where this browser cannot lock its draft storage, or another tab of it holds the page. */
+export async function peekNativeRecovery(scope: { human: string; workspace: string; page: string; applicationId: string }, options?: { signal?: AbortSignal }): Promise<NativeRecovery[]> {
+  if (typeof navigator === "undefined" || !navigator.locks) return []
+  const journal = await openNativeDraftJournal(scope, options)
+  try { return await journal.recovery() } finally { await journal.close().catch(() => {}) }
 }

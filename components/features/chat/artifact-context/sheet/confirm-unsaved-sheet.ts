@@ -39,3 +39,25 @@ export function confirmStopEditingUnsaved(): Promise<boolean> {
   }
   return Promise.resolve(false)
 }
+
+/**
+ * Asks, in the app's own dialog, whether to put changes kept in this browser back into the editor
+ * although someone saved the document since they were made (they were made on `draftVersion`, the
+ * document is now at `currentVersion`). Yes saves them as a new version on top; the other changes stay
+ * in the version history. Without the shell's confirmation host nothing is restored.
+ */
+export function confirmRestoreOverNewer(draftVersion: string, currentVersion: string): Promise<boolean> {
+  if (confirmHostMounted()) {
+    return askConfirm({
+      title: "Restore your changes over a newer version?",
+      description: `Your changes were made on version ${draftVersion}. Someone saved version ${currentVersion} since.`,
+      consequences: [
+        { tone: "kept", text: "Your changes are saved as a new version on top." },
+        { tone: "warn", text: `What changed in version ${currentVersion} is not in that new version; it stays in the version history.` },
+      ],
+      confirmLabel: "Restore my changes",
+      cancelLabel: "Keep the current version",
+    })
+  }
+  return Promise.resolve(false)
+}

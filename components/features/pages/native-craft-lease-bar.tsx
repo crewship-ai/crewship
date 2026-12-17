@@ -72,7 +72,9 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   // That other session's connection closed (a closed panel, a reload, a dropped network): nothing to ask.
   // It is not taken over before its lease lapses, in case it was only a short drop; Edit comes back then.
   const ended = otherSession && view.holder?.live === false
-  const releaseIn = useSecondsUntil(otherSession ? view.expires_at ?? null : null)
+  // That editor is connected and renews its lease: nothing is released by a countdown, so none is shown (D5).
+  const connected = otherSession && view.holder?.live === true
+  const releaseIn = useSecondsUntil(otherSession && !connected ? view.expires_at ?? null : null)
   const generation = validNativeVersion(view.generation) && view.generation !== "0" ? view.generation : undefined
   const mine = mayEdit && view.mine && view.can_write && generation !== undefined
   const name = view.holder?.display_name.trim() || (view.holder?.kind === "agent" ? "Agent" : "Someone")
@@ -96,7 +98,7 @@ export function useNativeLeaseStatus({ view, mayEdit, pending = false, requested
   }
 
   const note = <>
-    {otherSession && !ended && <span role="status">{releaseIn !== null && releaseIn > 0 ? `If you closed or reloaded it, editing is released within ${releaseIn} s.` : "Waiting for the other tab to release editing…"}</span>}
+    {otherSession && !ended && !connected && <span role="status">{releaseIn !== null && releaseIn > 0 ? `If you closed or reloaded it, editing is released within ${releaseIn} s.` : "Waiting for the other tab to release editing…"}</span>}
     {mayEdit && view.holder && !view.mine && !ended && <span data-slot="handoff-request-status" aria-live="polite" aria-atomic="true" role={requested ? "status" : undefined}>{requested ? view.holder.kind === "agent" ? "Request recorded. An agent does not hand over editing by itself." : "Waiting for the handover." : ""}</span>}
   </>
   return { tone, text, note, actions, holderText, since }

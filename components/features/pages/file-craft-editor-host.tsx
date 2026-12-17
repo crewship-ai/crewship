@@ -201,7 +201,7 @@ export function FileCraftEditorHost({ workspaceId, pageId, applicationId, onSave
           if (dead) return
           if (event === "lease") void client.lease(signal).then(raw => showLease(leaseView(raw))).catch(() => {})
           if (event === "session_retired") stop("The editing session ended. Reload the page to continue.")
-        }).catch(() => { if (!dead) stop("The connection was closed. Reload the page to continue.") })
+        }).catch(() => { if (!dead) stop(typeof navigator !== "undefined" && navigator.onLine === false ? "Offline · the connection was lost. Reload the page when the network is back." : "The connection was closed. Reload the page to continue.") })
         reauthorize = setInterval(() => { void client.reauthorize(signal).catch(() => stop("Editor access was not confirmed.")) }, NATIVE_REAUTHORIZE_INTERVAL_MS)
         const src = nativeCraftFrameURL(snapshot, window.location.origin)
         if (!src || !host.current) throw Error("editor_url")
