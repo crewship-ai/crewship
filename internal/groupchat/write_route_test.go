@@ -3,6 +3,7 @@ package groupchat
 import (
 	"context"
 	"database/sql"
+	"fmt"
 	"strings"
 	"testing"
 	"time"
@@ -177,5 +178,36 @@ func TestAcknowledgeEventsInKeepsFirstDeliveryAndChunks(t *testing.T) {
 	}
 	if err := WithWriteTransaction(ctx, db, func(conn *sql.Conn) error { return AcknowledgeEventsIn(ctx, conn, []string{""}) }); err == nil {
 		t.Fatal("empty event ID accepted")
+	}
+}
+
+// Messages committed in the same millisecond share created_at; the outbox must
+// still return them in commit order, not in the order of their random ids.
+func TestPendingEventsBreakCreatedAtTiesByCommitOrder(t *testing.T) {
+	s, db, _ := fixture(t)
+	c := create(t, s, "group", "u1")
+	ctx := context.Background()
+	var want []string
+	for i := range 20 {
+		m, _, err := s.Send(ctx, "w", "u0", c.ID, SendInput{ClientID: fmt.Sprintf("m%02d", i), Content: "x"})
+		if err != nil {
+			t.Fatal(err)
+		}
+		want = append(want, m.ID)
+	}
+	if _, err := db.Exec(`UPDATE workspace_conversation_outbox SET created_at='2026-12-17T00:00:00.000Z'`); err != nil {
+		t.Fatal(err)
+	}
+	events, err := s.PendingEvents(ctx, 50)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(events) != len(want) {
+		t.Fatalf("pending = %d, want %d", len(events), len(want))
+	}
+	for i, e := range events {
+		if e.MessageID != want[i] {
+			t.Fatalf("event %d is message %s, want %s (commit order)", i, e.MessageID, want[i])
+		}
 	}
 }

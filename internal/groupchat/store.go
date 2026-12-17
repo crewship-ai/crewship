@@ -461,8 +461,14 @@ func AcknowledgeEventsIn(ctx context.Context, conn *sql.Conn, ids []string) erro
 	return nil
 }
 
+// pendingEvents returns the outbox in commit order. created_at has millisecond
+// resolution and the id after its timestamp prefix is random, so two messages
+// committed in the same millisecond used to come back in random order. rowid
+// breaks the tie: rows are never updated into a new rowid and the single
+// writer assigns them in commit order. The partial pending index still serves
+// created_at; only ties are sorted.
 func pendingEvents(ctx context.Context, q querier, limit int) ([]Event, error) {
-	rows, err := q.QueryContext(ctx, `SELECT id,conversation_id,message_id,created_at FROM workspace_conversation_outbox WHERE delivered_at IS NULL ORDER BY created_at,id LIMIT ?`, boundedLimit(limit))
+	rows, err := q.QueryContext(ctx, `SELECT id,conversation_id,message_id,created_at FROM workspace_conversation_outbox WHERE delivered_at IS NULL ORDER BY created_at,rowid LIMIT ?`, boundedLimit(limit))
 	if err != nil {
 		return nil, err
 	}

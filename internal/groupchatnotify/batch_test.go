@@ -82,6 +82,11 @@ func TestPassBoundsKeepOrderAndReportBacklog(t *testing.T) {
 			d := New(db, nil, nil)
 			d.maxEvents, d.maxRecipients = tc.maxEvents, tc.maxRecipient
 			sendN(t, store, c, "m", 5)
+			// Messages committed within one millisecond share created_at.
+			// Make that tie certain so the batch cut is tested on it every run.
+			if _, err := db.Exec(`UPDATE workspace_conversation_outbox SET created_at='2026-12-17T00:00:00.000Z'`); err != nil {
+				t.Fatal(err)
+			}
 			more, err := d.pass(t.Context())
 			if err != nil || !more {
 				t.Fatalf("first pass: more=%v err=%v, want a reported backlog", more, err)
