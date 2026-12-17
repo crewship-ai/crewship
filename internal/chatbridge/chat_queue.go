@@ -1381,6 +1381,21 @@ func (b *Bridge) storedTurnAttachments(ctx context.Context, info *ChatInfo, chat
 	return stored
 }
 
+// privateChatFileCount is the number of files `crewship agent attachment list`
+// shows this turn: only in a private chat started by the sender. A failure
+// only leaves the hint out.
+func (b *Bridge) privateChatFileCount(ctx context.Context, info *ChatInfo, userID, chatID string) int {
+	if b.attachmentLookup == nil || info == nil || info.Visibility == "group" {
+		return 0
+	}
+	n, err := b.attachmentLookup.PrivateChatFileCount(ctx, info.WorkspaceID, chatID, info.AgentID, userID)
+	if err != nil {
+		b.logger.Warn("cannot count chat files", "chat_id", chatID, "error", err)
+		return 0
+	}
+	return n
+}
+
 // claudeBlobReadLimit bounds the host read of a blob attachment for a native
 // Claude Code block. It matches the adapter's per-block ceiling; anything
 // larger stays on the attachment tool path.

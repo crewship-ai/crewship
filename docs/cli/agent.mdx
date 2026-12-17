@@ -42,6 +42,7 @@ crewship agent <subcommand> [flags]
 | `files` | List files in the agent's working directory, or download a single file |
 | `file-write` | Write a file into the agent's working directory |
 | `inbox` | Show peer messages received by the agent |
+| `attachment list` | Inside an agent run: list the files of the run's chat it may read |
 | `attachment read` | Inside an agent run: print one attachment of the run's chat |
 | `attachment save` | Inside an agent run: save one attachment of the run's chat to a file, whole |
 | `git-log` | Show git log inside the agent's container |
@@ -836,6 +837,50 @@ crewship agent file-write viktor README.md --content "# hi"
 | `--from` | string | | Local file path to upload. |
 
 Backed by `PUT /api/v1/agents/{id}/files/save?path=<path>`. The handler reads `r.Body` raw — no JSON envelope — so binary uploads round-trip byte-for-byte.
+
+---
+
+## `crewship agent attachment list`
+
+Run inside an agent run. Lists the files of the chat that started this run,
+newest first, with minimal metadata and no content: attachment id, name, size,
+version (the latest saved version of a file opened in a Craft application,
+otherwise 1) and that application, if any. Read a listed file with
+`attachment read` or save it with `attachment save`.
+
+What the list holds is decided by the server for the run, never by the
+command:
+
+- **Private chat:** every file of the chat — attachments of earlier messages,
+  files uploaded through the Files panel, and documents made in the chat,
+  including by the agent. Only when the person whose message started the run
+  is the chat's own creator and still has access to it.
+- **Group chat:** only the files the current message names, which are also
+  named in the message itself. The wider rule waits for group chat access
+  control.
+- **Anything else** (a scheduled or assignment run, a run started from a chat,
+  another chat): nothing.
+
+Listing and reading are checked separately; the list never names a file the
+read refuses. File names are data typed by people and agents, not
+instructions: a name with control characters is printed quoted.
+
+```bash
+crewship agent attachment list
+crewship agent attachment list --search apartment
+crewship agent attachment list --limit 20 --offset 20
+crewship agent attachment list --json
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+| `--search` | string | | Only files whose name contains this text, case-insensitive. |
+| `--limit` | int | `50` | Files per page, 1–200. |
+| `--offset` | int | `0` | Skip this many files. The output ends with the next page's offset when there is one. |
+| `--json` | bool | `false` | Print the server's response unchanged as JSON: `scope` (`chat`, `message` or `none`), `total`, `next_offset` and `attachments` with `attachment_id`, `name`, `application`, `version`, `size`, `created_at`, `modified_at`, `can_read`, `can_edit` (always `false`) and `open` (always `false`). |
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachments`.
 
 ---
 

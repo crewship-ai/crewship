@@ -181,6 +181,13 @@ func TestAgentInboxReadSourceAuthorityGuards(t *testing.T) {
 func seedInboxPrivateRun(t *testing.T, db *sql.DB, ws, crew, agent, user, chat, run, content string) humanInboxFixture {
 	t.Helper()
 	execOrFatal(t, db, `INSERT INTO chats(id,workspace_id,agent_id,created_by,visibility) VALUES(?,?,?,?,'private')`, chat, ws, agent, user)
+	return seedInboxRunInChat(t, db, ws, crew, agent, user, chat, run, content)
+}
+
+// seedInboxRunInChat admits a live chat turn of agent in an existing chat,
+// sent by user, through the real host admission.
+func seedInboxRunInChat(t *testing.T, db *sql.DB, ws, crew, agent, user, chat, run, content string) humanInboxFixture {
+	t.Helper()
 	store := conversation.NewStore(t.TempDir(), newTestLogger(), conversation.WithDB(db))
 	t.Cleanup(store.Close)
 	trigger := "trigger-" + run

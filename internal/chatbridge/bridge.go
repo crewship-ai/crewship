@@ -1937,6 +1937,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		CPUs:        cpuVal,
 		MaxTurns:    msgOpt.MaxTurns,
 	})
+	// P1a: a private chat's turn is told how many files the chat has and the
+	// command that lists them — a count, never names or content.
+	req.ChatFileCount = b.privateChatFileCount(ctx, info, userID, chatID)
 	// B8: the files this turn names, verified against the chat's stored
 	// uploads, for adapters that take them as native arguments.
 	if msgOpt.NativeAttachments {

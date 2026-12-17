@@ -1770,6 +1770,13 @@ func (o *Orchestrator) assembleSystemPrompt(ctx context.Context, req *AgentRunRe
 		volatile.WriteString(cost)
 	}
 
+	if line := chatFilesLine(req.ChatFileCount); line != "" {
+		if volatile.Len() > 0 {
+			volatile.WriteString("\n")
+		}
+		volatile.WriteString(line)
+	}
+
 	// Prepend the volatile context to the USER message, framed so the model
 	// reads it as background rather than as the operator's instruction. Keeping
 	// it out of SystemPrompt is the whole point — see the volatile declaration.

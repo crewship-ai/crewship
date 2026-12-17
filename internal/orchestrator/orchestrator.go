@@ -250,6 +250,11 @@ type AgentRunRequest struct {
 	RoleTitle      string
 	OpenedByUserID string
 	ChatVisibility string // group conversations never receive a personal opener profile
+	// ChatFileCount is how many files of this private chat the run can list
+	// with `crewship agent attachment list` (chatbridge counts them). >0 adds
+	// one line naming the count and the command to the session context; no
+	// name or content of any file. Host-only.
+	ChatFileCount int `json:"-"`
 
 	// Creator attribution ([4], #810). Captured on missions (v129:
 	// author_agent_id / created_by_user_id) but never threaded into the

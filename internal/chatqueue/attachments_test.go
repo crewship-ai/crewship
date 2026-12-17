@@ -105,3 +105,45 @@ func TestStoredChatAttachments_OutputAndBlobRows(t *testing.T) {
 		t.Errorf("no root: %v", err)
 	}
 }
+
+// The prompt hint counts what the agent's list would show: the stored blob
+// files of a private chat started by the sender, with this agent — nothing of
+// another chat, nothing for someone else's chat, nothing in a group chat.
+func TestPrivateChatFileCount(t *testing.T) {
+	db := queueTestDB(t)
+	sha := blobDigest([]byte("x"))
+	for _, s := range []string{
+		`INSERT INTO chats(id,workspace_id,agent_id,created_by,mode,origin,visibility) VALUES ('group','ws','agent','alice','CHAT','UI','group')`,
+	} {
+		if _, err := db.Exec(s); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	for _, row := range []struct{ id, chat, state, storage string }{
+		{"c1", "chat", "stored", "blob"}, {"c2", "chat", "stored", "blob"},
+		{"c-pend", "chat", "pending", "blob"}, {"c-out", "chat", "stored", "output"},
+		{"o1", "other", "stored", "blob"}, {"g1", "group", "stored", "blob"},
+	} {
+		if _, err := db.Exec(`INSERT INTO attachments (id, workspace_id, owner_type, chat_id, filename, content_type, size_bytes, sha256, storage_key, state, storage, created_at)
+			VALUES (?,'ws','chat',?,?,'text/plain',1,?,?,?,?,datetime('now'))`, row.id, row.chat, row.id+".txt", sha, "k/"+row.id, row.state, row.storage); err != nil {
+			t.Fatalf("seed %s: %v", row.id, err)
+		}
+	}
+	l := NewAttachmentLookup(db)
+	for _, tc := range []struct {
+		name, chat, agent, user string
+		want                    int
+	}{
+		{"own private chat", "chat", "agent", "alice", 2},
+		{"another chat", "other", "agent", "alice", 1},
+		{"someone else's private chat", "chat", "agent", "bob", 0},
+		{"another agent", "chat", "agent-x", "alice", 0},
+		{"group chat", "group", "agent", "alice", 0},
+		{"no user", "chat", "agent", "", 0},
+	} {
+		got, err := l.PrivateChatFileCount(context.Background(), "ws", tc.chat, tc.agent, tc.user)
+		if err != nil || got != tc.want {
+			t.Errorf("%s: %d %v, want %d", tc.name, got, err, tc.want)
+		}
+	}
+}

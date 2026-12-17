@@ -98,6 +98,28 @@ func (l *AttachmentLookup) StoredChatAttachments(ctx context.Context, workspaceI
 	return out, nil
 }
 
+// PrivateChatFileCount is how many files `crewship agent attachment list`
+// shows a turn of this private chat: the stored, blob-stored attachments of
+// the chat, when the chat is private, is with agentID and was started by
+// userID (internal/api/chat_attachments_list_internal.go applies the same rule
+// with the run's live authority). Any other chat counts 0. It is a hint for
+// the prompt, never an authorization.
+func (l *AttachmentLookup) PrivateChatFileCount(ctx context.Context, workspaceID, chatID, agentID, userID string) (int, error) {
+	if l == nil || l.db == nil || workspaceID == "" || chatID == "" || agentID == "" || userID == "" {
+		return 0, nil
+	}
+	var n int
+	err := l.db.QueryRowContext(ctx, `SELECT COUNT(*) FROM attachments a
+		JOIN chats c ON c.id = a.chat_id AND c.workspace_id = a.workspace_id
+		WHERE a.chat_id = ? AND a.workspace_id = ? AND a.owner_type = 'chat' AND a.storage = 'blob' AND a.state = 'stored'
+		  AND c.visibility = 'private' AND c.agent_id = ? AND c.created_by = ?`,
+		chatID, workspaceID, agentID, userID).Scan(&n)
+	if err != nil {
+		return 0, fmt.Errorf("count chat files: %w", err)
+	}
+	return n, nil
+}
+
 func (l *AttachmentLookup) lookupOutput(ctx context.Context, workspaceID, chatID, key string) (StoredAttachment, bool, error) {
 	a := StoredAttachment{Storage: StorageOutput}
 	var contentType sql.NullString

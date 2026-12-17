@@ -176,52 +176,13 @@ const (
 // Content. On any refusal it has written the answer and returns ok=false.
 func (h *InternalChatAttachmentHandler) authorizeRunRead(w http.ResponseWriter, r *http.Request) (attachmentResponse, string, bool) {
 	notFound := func() { replyError(w, http.StatusNotFound, "Attachment not found") }
-	q := r.URL.Query()
-	workspaceID, agentID, runID := q.Get("workspace_id"), q.Get("agent_id"), q.Get("run_id")
 	attachmentID := r.PathValue("attachmentId")
-	if workspaceID == "" || agentID == "" || runID == "" || attachmentID == "" {
+	if attachmentID == "" {
 		replyError(w, http.StatusBadRequest, "workspace_id, agent_id, run_id and attachment id are required")
 		return attachmentResponse{}, "", false
 	}
-	// requireInternal already pins a query workspace to the token's binding;
-	// this keeps the answer a 404 rather than a 403 that confirms anything.
-	if bound := InternalTokenWorkspaceFromContext(r.Context()); bound != "" && bound != workspaceID {
-		notFound()
-		return attachmentResponse{}, "", false
-	}
-
-	// The agent's crew, live, and the crew the internal token is bound to.
-	boundCrew := InternalTokenCrewFromContext(r.Context())
-	var crewID string
-	err := h.db.QueryRowContext(r.Context(), `SELECT a.crew_id FROM agents a
-		JOIN crews c ON c.id = a.crew_id AND c.workspace_id = a.workspace_id AND c.deleted_at IS NULL
-		WHERE a.id = ? AND a.workspace_id = ? AND a.deleted_at IS NULL AND (? = '' OR c.id = ?)`,
-		agentID, workspaceID, boundCrew, boundCrew).Scan(&crewID)
-	if errors.Is(err, sql.ErrNoRows) {
-		notFound()
-		return attachmentResponse{}, "", false
-	}
-	if err != nil {
-		replyInternalError(w, h.logger, "look up attachment run agent", err)
-		return attachmentResponse{}, "", false
-	}
-
-	// The run proves itself with its own token, minted under the crew's run
-	// key. The sidecar can mint one for any run of its crew, which is why the
-	// chat is never taken from the request: it comes from the run's start.
-	tw, ta, tr, valid := internaltoken.ValidateAgentRunToken(
-		internaltoken.DeriveAgentRunKey(h.internalToken, workspaceID, crewID), r.Header.Get("X-Crewship-Run-Token"))
-	if !valid || tw != workspaceID || ta != agentID || tr != runID {
-		notFound()
-		return attachmentResponse{}, "", false
-	}
-	auth, err := runauthority.Resolve(r.Context(), h.db, runID, agentID, workspaceID)
-	if err != nil || auth.ChatID == "" || auth.HumanAuthority == nil {
-		if err != nil && !errors.Is(err, runauthority.ErrUnavailable) &&
-			!errors.Is(err, runauthority.ErrIdentityMismatch) && !errors.Is(err, runauthority.ErrRequesterStale) {
-			h.logger.Warn("resolve attachment run authority", "run_id", runID, "error", err)
-		}
-		notFound()
+	auth, workspaceID, ok := h.authorizeRun(w, r)
+	if !ok {
 		return attachmentResponse{}, "", false
 	}
 
@@ -249,4 +210,59 @@ func (h *InternalChatAttachmentHandler) authorizeRunRead(w http.ResponseWriter, 
 		return attachmentResponse{}, "", false
 	}
 	return att, workspaceID, true
+}
+
+// authorizeRun proves the calling run — its tokens, its crew and its live chat
+// authority — for every door here. On any refusal it has written the answer
+// (the same 404 the read door gives) and returns ok=false.
+func (h *InternalChatAttachmentHandler) authorizeRun(w http.ResponseWriter, r *http.Request) (runauthority.Authority, string, bool) {
+	notFound := func() { replyError(w, http.StatusNotFound, "Attachment not found") }
+	q := r.URL.Query()
+	workspaceID, agentID, runID := q.Get("workspace_id"), q.Get("agent_id"), q.Get("run_id")
+	if workspaceID == "" || agentID == "" || runID == "" {
+		replyError(w, http.StatusBadRequest, "workspace_id, agent_id and run_id are required")
+		return runauthority.Authority{}, "", false
+	}
+	// requireInternal already pins a query workspace to the token's binding;
+	// this keeps the answer a 404 rather than a 403 that confirms anything.
+	if bound := InternalTokenWorkspaceFromContext(r.Context()); bound != "" && bound != workspaceID {
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+
+	// The agent's crew, live, and the crew the internal token is bound to.
+	boundCrew := InternalTokenCrewFromContext(r.Context())
+	var crewID string
+	err := h.db.QueryRowContext(r.Context(), `SELECT a.crew_id FROM agents a
+		JOIN crews c ON c.id = a.crew_id AND c.workspace_id = a.workspace_id AND c.deleted_at IS NULL
+		WHERE a.id = ? AND a.workspace_id = ? AND a.deleted_at IS NULL AND (? = '' OR c.id = ?)`,
+		agentID, workspaceID, boundCrew, boundCrew).Scan(&crewID)
+	if errors.Is(err, sql.ErrNoRows) {
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "look up attachment run agent", err)
+		return runauthority.Authority{}, "", false
+	}
+
+	// The run proves itself with its own token, minted under the crew's run
+	// key. The sidecar can mint one for any run of its crew, which is why the
+	// chat is never taken from the request: it comes from the run's start.
+	tw, ta, tr, valid := internaltoken.ValidateAgentRunToken(
+		internaltoken.DeriveAgentRunKey(h.internalToken, workspaceID, crewID), r.Header.Get("X-Crewship-Run-Token"))
+	if !valid || tw != workspaceID || ta != agentID || tr != runID {
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+	auth, err := runauthority.Resolve(r.Context(), h.db, runID, agentID, workspaceID)
+	if err != nil || auth.ChatID == "" || auth.HumanAuthority == nil {
+		if err != nil && !errors.Is(err, runauthority.ErrUnavailable) &&
+			!errors.Is(err, runauthority.ErrIdentityMismatch) && !errors.Is(err, runauthority.ErrRequesterStale) {
+			h.logger.Warn("resolve attachment run authority", "run_id", runID, "error", err)
+		}
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+	return auth, workspaceID, true
 }
