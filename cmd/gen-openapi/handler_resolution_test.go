@@ -348,7 +348,6 @@ var requiredQueryParametersInSpec = []string{
 	// cron_expr OR phrase since ODCH-RT-15, so neither is required on its own.
 	"GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/diff ?from",
 	"GET /api/v1/workspaces/{workspaceId}/pipelines/{slug}/diff ?to",
-	"POST /api/v1/connectors/{connectorId}/install ?workspace_id",
 	"PUT /api/v1/agents/{agentId}/files/save ?path",
 	"PUT /api/v1/crews/{crewId}/files/save ?path",
 }
