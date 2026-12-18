@@ -60,8 +60,29 @@ func (f *replayFixture) replay(version int, workspaceIDs ...string) {
 	if err != nil {
 		f.t.Fatal(err)
 	}
-	if err := fn(ctx, tx, workspaceIDs); err != nil {
-		_ = tx.Rollback()
+	defer tx.Rollback()
+	scope := NewRestoreReplayScope(workspaceIDs, []int{version})
+	// Treat all fixture rows as newly inserted to exercise the workspace
+	// filter independently of the insertion filter.
+	for table := range scope.Inserted {
+		rows, err := tx.QueryContext(ctx, "SELECT rowid FROM "+table)
+		if err != nil {
+			f.t.Fatal(err)
+		}
+		for rows.Next() {
+			var id int64
+			if err := rows.Scan(&id); err != nil {
+				rows.Close()
+				f.t.Fatal(err)
+			}
+			scope.Inserted[table] = append(scope.Inserted[table], id)
+		}
+		if err := rows.Err(); err != nil {
+			f.t.Fatal(err)
+		}
+		rows.Close()
+	}
+	if err := fn(ctx, tx, scope); err != nil {
 		f.t.Fatalf("replay v%d: %v", version, err)
 	}
 	if err := tx.Commit(); err != nil {
@@ -585,5 +606,38 @@ func TestRestoreReplay_MissionEscalationAssignmentRepairsInRestoredWorkspaceOnly
 				t.Errorf("pass %d: %s (got %d)", pass, c.what, n)
 			}
 		}
+	}
+}
+
+// A partial restore may insert rows in other tables but none in these three.
+// The workspace alone must never authorize a repair of live data.
+func TestRestoreReplay_NoInsertedRowsLeavesLocalStateAlone(t *testing.T) {
+	f := newReplayFixture(t)
+	f.exec(`INSERT INTO workspaces(id,name,slug) VALUES('w','local','local')`)
+	f.exec(`INSERT INTO escalations(id, workspace_id, crew_id, chat_id, from_agent_id, reason, created_at)
+        VALUES('e','w','c','ch','a','local','2026-12-10 08:00:00')`)
+	f.exec(`INSERT INTO assignments(id, workspace_id, chat_id, assigned_by_id, assigned_to_id, task, status)
+        VALUES('a','w','ch','a','a','local','COMPLETED')`)
+	f.exec(`INSERT INTO pipeline_runs(id,workspace_id,pipeline_id,pipeline_slug,status,started_at,ended_at,created_at,updated_at)
+        VALUES('run','w','p','rt','interrupted',?1,?1,?1,?1)`, "2026-12-10 08:00:00.123")
+	versions := []int{20261211090200, 20261211090301, 20261211090401}
+	scope := NewRestoreReplayScope([]string{"w"}, versions)
+	tx, err := f.conn.BeginTx(t.Context(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer tx.Rollback()
+	for _, v := range versions {
+		if err := RestoreReplayFor(v)(t.Context(), tx, scope); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if f.count(`SELECT count(*) FROM escalations WHERE id='e' AND created_at='2026-12-10 08:00:00'`) != 1 ||
+		f.count(`SELECT count(*) FROM assignments WHERE id='a' AND work_projected_at IS NULL`) != 1 ||
+		f.count(`SELECT count(*) FROM pipeline_runs WHERE id='run' AND ended_at=?1 AND updated_at=?1`, "2026-12-10 08:00:00.123") != 1 {
+		t.Fatal("a replay without inserted rows changed local data")
 	}
 }

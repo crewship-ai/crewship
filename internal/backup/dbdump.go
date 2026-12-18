@@ -1264,6 +1264,7 @@ func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legac
 // well-defined points inside RestoreDumpTxHooks's transaction. nil
 // closures or a nil RestoreDumpHooks are equivalent to no-ops.
 type RestoreDumpHooks struct {
+	replayRows          map[string][]int64
 	credentialRelations []credentialRelationBatch
 	// Bundle source versions only strengthen unsupported-transport refusals.
 	legacySourceVersions []int
@@ -1769,7 +1770,22 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			// inserted: over-reporting a clamp is a redundant warning,
 			// under-reporting one is a security control that stayed quiet.
 			landed := true
-			if n, err := res.RowsAffected(); err == nil {
+			n, affectedErr := res.RowsAffected()
+			if _, track := hooks.replayRows[table]; track {
+				// INSERT OR IGNORE leaves the previous last_insert_rowid in
+				// place on a conflict. Read it only after a confirmed insert.
+				if affectedErr != nil {
+					return stats, fmt.Errorf("backup: count inserts into %s: %w", table, affectedErr)
+				}
+				if n > 0 {
+					id, err := res.LastInsertId()
+					if err != nil {
+						return stats, fmt.Errorf("backup: inserted rowid for %s: %w", table, err)
+					}
+					hooks.replayRows[table] = append(hooks.replayRows[table], id)
+				}
+			}
+			if affectedErr == nil {
 				stats.RowsInserted += int(n)
 				tableInserted += int(n)
 				landed = n > 0
