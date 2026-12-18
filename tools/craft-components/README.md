@@ -63,11 +63,19 @@ browser editor. Its inventory uses the artifacts built for those two targets.
 
 ## Release
 
-The release workflow builds both packages after the tag is verified. Then
+The release workflow builds every package in the recipe after the tag is verified. Then
 `scripts/check-craft-packages.sh` requires exactly one package per pin, every
 pin a known application once and every manifest the pinned one, before
 goreleaser builds the binaries with those pins. `checksums.txt`, which cosign
-signs, lists the packages, and they are published next to the archives.
+signs, lists the packages and the accompanying `qualification.json` catalog.
+Both are published next to the archives.
+
+The build derives `qualification.json` and `catalog.txt` from the exact same
+manifest bytes. Each qualification entry identifies the source commit, patch,
+CLI package, engine and editor for one application. The top-level protocol
+and engine ABI identify the host interface. Verify the signed checksums
+before using the report. The report alone does not change a running host's
+pins or grant access to new tools.
 
 A release cannot ship without the packages. If the packages cannot be built
 (an unreachable source commit, a font repository or toolchain outage), no

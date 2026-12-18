@@ -255,6 +255,86 @@ class ExpectedCatalog(unittest.TestCase):
         self.assertEqual(sorted(apps), sorted(recipe))
 
 
+class Qualification(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name)
+        self.recipe = build.load_recipe()
+        self.manifests = []
+        # The same package writer as a real build, without fetching or compiling Rust.
+        for r in self.recipe['components']:
+            app = r['application']
+            def staged(name, raw):
+                path = self.out / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+                return {'path': name, 'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}
+
+            engine = staged(f'{app}/engine.wasm.zst', app.encode())
+            editor_data = f'{app} editor'.encode()
+            digest = hashlib.sha256(editor_data).hexdigest()
+            editor = staged(f'{app}/editor/{digest}/manifest.json.zst', editor_data)
+            component = {
+                'application': app, 'version': '1.0+' + r['commit'][:12], 'engine_revision': r['commit'],
+                'source': {'repository': r['repository'].removesuffix('.git'), 'commit': r['commit'],
+                           'patch_sha256': r['patch_sha256']},
+                'engine': engine, 'editor': {'digest': digest, 'files': [editor]}, 'notices': []}
+            self.manifests.append(build.write_package(self.out, component, 'test', self.out))
+
+    def test_exact_package_bytes_stable_order_and_mismatch(self):
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as log:
+            catalog = build.write_catalog(self.out, self.recipe, self.manifests)
+        data = (self.out / 'qualification.json').read_bytes()
+        self.assertIn(hashlib.sha256(data).hexdigest(), log.getvalue())
+        report = json.loads(data)
+        rows = report.pop('components')
+        self.assertEqual(report, {'schema_version': 1, 'protocol': 1, 'engine_abi': 1})
+        self.assertEqual([r['application'] for r in rows], sorted(c['application'] for c in self.recipe['components']))
+        for row in rows:
+            app = row['application']
+            with tarfile.open(self.out / build.asset_name(app)) as package:
+                raw = package.extractfile('manifest.json').read()
+            c = json.loads(raw)['component']
+            self.assertEqual(row, {
+                'application': app, 'version': c['version'], 'manifest_sha256': hashlib.sha256(raw).hexdigest(),
+                'source_commit': c['source']['commit'], 'patch_sha256': c['source']['patch_sha256'],
+                'cli_package': app + '-cli', 'engine_sha256': c['engine']['sha256'],
+                'editor_sha256': c['editor']['digest']})
+            self.assertIn('='.join([app, row['version'], row['manifest_sha256']]), catalog.strip().split(','))
+        self.assertEqual(build.write_catalog(self.out, self.recipe, reversed(self.manifests)), catalog)
+        with self.assertRaises(SystemExit):
+            build.check_expected(catalog, expected=self.out / 'missing.txt')
+        self.assertEqual(data, (self.out / 'qualification.json').read_bytes())
+
+    def test_rejects_invalid_recipes_and_editor_or_engine_mismatch(self):
+        components = self.recipe['components']
+        for invalid in [[], components + components[:1], [{'application': 'unknown'}]]:
+            with self.assertRaises(ValueError):
+                build.write_catalog(self.out, {'components': invalid}, self.manifests)
+        for key in ['editor', 'engine']:
+            manifest = json.loads(self.manifests[0])
+            c = manifest['component']
+            if key == 'editor':
+                c['editor']['files'][0]['sha256'] = '0' * 64
+            else:
+                c['engine']['sha256'] = 'invalid'
+            with self.assertRaisesRegex(ValueError, 'invalid engine or editor digest'):
+                build.write_catalog(self.out, self.recipe, [json.dumps(manifest).encode()] + self.manifests[1:])
+        self.assertFalse((self.out / 'qualification.json').exists())
+
+    def test_rejects_missing_duplicate_or_mixed_builds(self):
+        for manifests in [self.manifests[:-1], self.manifests + self.manifests[:1]]:
+            with self.assertRaises(ValueError):
+                build.write_catalog(self.out, self.recipe, manifests)
+        for key in ['patch_sha256', 'commit']:
+            manifest = json.loads(self.manifests[0])
+            manifest['component']['source'][key] = 'wrong'
+            with self.assertRaises(ValueError):
+                build.write_catalog(self.out, self.recipe, [json.dumps(manifest).encode()] + self.manifests[1:])
+        self.assertFalse((self.out / 'qualification.json').exists())
+
+
 class PackageGate(unittest.TestCase):
     """scripts/check-craft-packages.sh, the release's pin-to-package gate."""
     script = Path(__file__).with_name('check-craft-packages.sh')

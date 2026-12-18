@@ -7,6 +7,8 @@ browser editor bundle and license notices, every file zstd-compressed and
 pinned by the SHA-256 of its decompressed bytes in manifest.json. It also
 writes catalog.txt, the pins the release binary is built with
 ("<application>=<version>=<sha256 of manifest.json>", comma separated).
+Qualification metadata in qualification.json describes this exact set of packages,
+including when a pin mismatch stops the build. Its digest is printed for review.
 Crewship downloads a package when an administrator turns the application on
 and accepts it only if its manifest matches that pin. Nothing outside the
 build directory and the output directory is touched.
@@ -533,7 +535,7 @@ def asset_name(app):
 
 
 def write_package(stage, component, toolchain, out):
-    """Writes one application's package deterministically; returns its pin."""
+    """Writes one application's package deterministically and returns the exact manifest bytes."""
     manifest = (json.dumps({'schema_version': SCHEMA_VERSION, 'toolchain': toolchain, 'component': component},
                            indent=2) + '\n').encode()
     files = [component['engine']] + component['editor']['files'] + component['notices']
@@ -547,7 +549,51 @@ def write_package(stage, component, toolchain, out):
         add('manifest.json', manifest)
         for f in sorted(files, key=lambda f: f['path']):
             add(f['path'], (stage / f['path']).read_bytes())
-    return f'{component["application"]}={component["version"]}={sha256_bytes(manifest)}'
+    return manifest
+
+
+def write_catalog(out, recipe, manifests):
+    """Derive both catalogs from the same package manifest bytes before checking expected pins."""
+    recipes = {c['application']: c for c in recipe['components']}
+    if not recipes or len(recipes) != len(recipe['components']) or not recipes.keys() <= set(APPLICATIONS):
+        raise ValueError('qualification requires unique recipes for known Craft applications')
+    entries = {}
+    for raw in manifests:
+        manifest = json.loads(raw)
+        c = manifest['component']
+        app = c['application']
+        if manifest['schema_version'] != SCHEMA_VERSION or app not in recipes or app in entries:
+            raise ValueError('invalid or duplicate Craft manifest')
+        r = recipes[app]
+        source = c['source']
+        if (source['commit'] != r['commit'] or c['engine_revision'] != r['commit']
+                or source['patch_sha256'] != r['patch_sha256']
+                or source['repository'] != r['repository'].removesuffix('.git')
+                or r['cli_package'] != app + '-cli'):
+            raise ValueError(app + ': manifest and recipe disagree')
+        editor = c['editor']
+        digest = editor['digest']
+        path = f'{app}/editor/{digest}/manifest.json.zst'
+        if (not HEX64.fullmatch(c['engine']['sha256']) or not HEX64.fullmatch(digest)
+                or [f['sha256'] for f in editor['files'] if f['path'] == path] != [digest]):
+            raise ValueError(app + ': invalid engine or editor digest')
+        entries[app] = {
+            'application': app, 'version': c['version'], 'manifest_sha256': sha256_bytes(raw),
+            'engine_sha256': c['engine']['sha256'], 'editor_sha256': digest,
+            'patch_sha256': source['patch_sha256'], 'source_commit': source['commit'],
+            'cli_package': r['cli_package'],
+        }
+    if entries.keys() != recipes.keys():
+        raise ValueError('qualification requires all Craft packages')
+    ordered = [entries[app] for app in sorted(entries)]
+    # Host compatibility levels are explicit, independent of package and manifest versions.
+    report = {'schema_version': 1, 'protocol': 1, 'engine_abi': 1, 'components': ordered}
+    data = (json.dumps(report, sort_keys=True, indent=2) + '\n').encode()
+    catalog = ','.join(f'{c["application"]}={c["version"]}={c["manifest_sha256"]}' for c in ordered) + '\n'
+    (out / 'catalog.txt').write_text(catalog)
+    (out / 'qualification.json').write_bytes(data)
+    print('qualification.json sha256: ' + sha256_bytes(data), flush=True)
+    return catalog
 
 
 def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
@@ -598,9 +644,8 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
         toolchain = f'{rustc_version}; wasm-bindgen {config["tools"]["wasm-bindgen"]["version"]}; binaryen {config["tools"]["binaryen"]["version"]}'
         if out.exists():
             shutil.rmtree(out)
-        pins = [write_package(stage, c, toolchain, out) for c in components]
-        catalog = ','.join(sorted(pins)) + '\n'
-        (out / 'catalog.txt').write_text(catalog)
+        manifests = [write_package(stage, c, toolchain, out) for c in components]
+        catalog = write_catalog(out, recipe, manifests)
         if keep:
             shutil.copytree(temp, Path(keep), dirs_exist_ok=False)
     print('Craft packages written to ' + str(out))
