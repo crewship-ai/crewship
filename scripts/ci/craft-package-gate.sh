@@ -21,6 +21,12 @@ origin="http://127.0.0.1:$port"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 
 [ -x "$binary" ] || { echo "no server binary at $binary" >&2; exit 2; }
+# Bind the later reopen to the exact metadata checked against the archives.
+catalog_sha=""
+if ! cmp -s "$packages/catalog.txt" "$root/tools/craft-components/catalog.txt"; then
+  catalog_sha="$(shasum -a 256 "$packages/qualification.json" | cut -d ' ' -f1)"
+  [[ "$catalog_sha" =~ ^[0-9a-f]{64}$ ]] || exit 2
+fi
 python3 "$root/scripts/build-craft-components.py" --verify-packages "$packages"
 pins="$(tr -d '\n' < "$packages/catalog.txt")"
 [[ "$pins" =~ ^[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64}(,[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64})*$ ]] || { echo "bad catalog: $pins" >&2; exit 2; }
@@ -81,29 +87,35 @@ while IFS= read -r name; do clean+=(-u "$name"); done < <(compgen -e | grep -E '
 run_crewship() { env "${clean[@]}" HOME="$state/home" CREWSHIP_HOME="$state/data" CREWSHIP_DATA_DIR="$state/data" "${cli_extra[@]}" "$binary" "$@"; }
 cli_extra=()
 
-env "${clean[@]}" \
-HOME="$state/home" \
-CREWSHIP_HOME="$state/data" \
-CREWSHIP_DATA_DIR="$state/data" \
-CREWSHIP_STORAGE_BASE_PATH="$state/data" \
-CREWSHIP_LOG_PATH="$state/logs" \
-CREWSHIP_BOLT_PATH="$state/data/state.db" \
-DATABASE_URL="file:$state/data/crewship.db" \
-CREWSHIP_PORT="$port" \
-CREWSHIP_NEXTJS_URL="$origin" \
-CREWSHIP_SKIP_SIDECAR=1 \
-NEXTAUTH_SECRET="$(openssl rand -hex 32)" \
-ENCRYPTION_KEY="$(openssl rand -hex 32)" \
-CREWSHIP_CRAFT_COMPONENT_PINS="$pins" \
-CREWSHIP_CRAFT_COMPONENTS_DIR="$state/data/craft-components" \
-  "${word_profile[@]}" "$binary" start >"$state/server.log" 2>&1 &
-server_pid=$!
-for _ in $(seq 1 120); do
-  curl -sf -o /dev/null "$origin/healthz" && break
-  kill -0 "$server_pid" 2>/dev/null || { tail -100 "$state/server.log" >&2; exit 1; }
-  sleep 1
-done
-curl -sf -o /dev/null "$origin/healthz" || { tail -100 "$state/server.log" >&2; exit 1; }
+# Reopen the same isolated store and CLI session when qualifying a candidate.
+auth_secret="$(openssl rand -hex 32)"
+encryption_key="$(openssl rand -hex 32)"
+start_server() {
+  env "${clean[@]}" \
+    HOME="$state/home" \
+    CREWSHIP_HOME="$state/data" \
+    CREWSHIP_DATA_DIR="$state/data" \
+    CREWSHIP_STORAGE_BASE_PATH="$state/data" \
+    CREWSHIP_LOG_PATH="$state/logs" \
+    CREWSHIP_BOLT_PATH="$state/data/state.db" \
+    DATABASE_URL="file:$state/data/crewship.db" \
+    CREWSHIP_PORT="$port" \
+    CREWSHIP_NEXTJS_URL="$origin" \
+    CREWSHIP_SKIP_SIDECAR=1 \
+    NEXTAUTH_SECRET="$auth_secret" \
+    ENCRYPTION_KEY="$encryption_key" \
+    CREWSHIP_CRAFT_COMPONENT_PINS="$pins" \
+    CREWSHIP_CRAFT_COMPONENTS_DIR="$state/data/craft-components" \
+    "${word_profile[@]}" "$@" "$binary" start >>"$state/server.log" 2>&1 &
+  server_pid=$!
+  for _ in $(seq 1 120); do
+    curl -sf -o /dev/null "$origin/healthz" && break
+    kill -0 "$server_pid" 2>/dev/null || { tail -100 "$state/server.log" >&2; exit 1; }
+    sleep 1
+  done
+  curl -sf -o /dev/null "$origin/healthz" || { tail -100 "$state/server.log" >&2; exit 1; }
+}
+start_server
 
 for attempt in 1 2 3; do
   run_crewship seed --offline-demo --server "$origin" >"$output/seed.log" 2>&1 && break
@@ -125,6 +137,17 @@ for app in "${apps[@]}"; do
   fi
 done
 run_crewship admin instance applications --server "$origin" | tee "$output/applications.txt"
+
+# Operator pins alone allow only a preview for a new workbook pair. Reopen
+# the CLI-installed Sheet against the verified candidate manifest. Staging
+# every app would also install Word before its retained-profile scenario.
+if [ -n "$catalog_sha" ]; then
+  kill "$server_pid"
+  wait "$server_pid" || [[ $? == 143 ]]
+  server_pid=""
+  start_server CREWSHIP_CRAFT_CATALOG_DIR="$packages" \
+    CREWSHIP_CRAFT_CATALOG_SHA256="$catalog_sha" CREWSHIP_CRAFT_CATALOG_APPS=gridcraft
+fi
 
 cd "$root"
 CRAFT_GATE_CATALOG="$packages/catalog.txt" CRAFT_GATE_ORIGIN="$origin" CRAFT_GATE_WORKSPACE="$workspace" CRAFT_GATE_LEGACY_DB="$state/data/crewship.db" \

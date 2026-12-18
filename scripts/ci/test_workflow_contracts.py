@@ -1073,6 +1073,21 @@ class WorkflowContracts(unittest.TestCase):
         self.assertTrue(selected)
         self.assertFalse(selected.difference(paths))
 
+    def test_candidate_browser_gate_reopens_only_the_verified_sheet_after_cli_install(self):
+        gate = (ROOT / 'scripts/ci/craft-package-gate.sh').read_text()
+        # A plain operator pin leaves new workbook pairs preview-only. Staging
+        # the whole catalog would preinstall Word before the upgrade scenario.
+        check = gate.index('--verify-packages "$packages"')
+        install = gate.index('admin instance applications install')
+        reopen = gate.index('start_server CREWSHIP_CRAFT_CATALOG_DIR="$packages"')
+        browser = gate.index('pnpm exec playwright test')
+        self.assertIn('cmp -s "$packages/catalog.txt" "$root/tools/craft-components/catalog.txt"', gate[:check])
+        self.assertIn('shasum -a 256 "$packages/qualification.json"', gate[:check])
+        self.assertIn('if [ -n "$catalog_sha" ]; then', gate[install:reopen])
+        self.assertIn('CREWSHIP_CRAFT_CATALOG_SHA256="$catalog_sha"', gate[reopen:browser])
+        self.assertRegex(gate[reopen:browser], r'CREWSHIP_CRAFT_CATALOG_APPS=gridcraft\s')
+        self.assertIn('"${word_profile[@]}" "$@" "$binary" start', gate[check:install])
+
     def test_candidate_runs_real_engine_suites(self):
         import shlex
         import yaml
