@@ -68,7 +68,7 @@ func replyWorkspaceSlugError(w http.ResponseWriter, logger *slog.Logger, err err
 	case errors.Is(err, errWorkspaceSlugIsID):
 		replyError(w, http.StatusBadRequest, err.Error())
 	case errors.Is(err, errWorkspaceSlugNamesWorkspace):
-		replyError(w, http.StatusConflict, "Workspace slug already taken")
+		replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
 	default:
 		replyInternalError(w, logger, "check workspace slug", err)
 	}
@@ -111,16 +111,6 @@ func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 	if replyWorkspaceSlugError(w, h.logger, checkWorkspaceSlugNotID(r.Context(), h.db, req.Slug)) {
 		return
 	}
-	var existingID string
-	err := h.db.QueryRowContext(r.Context(), "SELECT id FROM workspaces WHERE slug = ?", req.Slug).Scan(&existingID)
-	if err == nil {
-		replyError(w, http.StatusConflict, "Workspace slug already taken")
-		return
-	}
-	if err != sql.ErrNoRows {
-		replyInternalError(w, h.logger, "check workspace slug", err)
-		return
-	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
 	wsID := generateCUID()
@@ -132,6 +122,22 @@ func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer tx.Rollback()
+
+	// The slug check runs inside the write transaction (the DSN opens every
+	// transaction IMMEDIATE), so two concurrent creates with one slug
+	// serialize here and the second sees the first's committed row. The
+	// INSERT below still maps the UNIQUE violation to the same 409 in case
+	// a writer outside this handler wins the race.
+	var existingID string
+	err = tx.QueryRowContext(r.Context(), "SELECT id FROM workspaces WHERE slug = ?", req.Slug).Scan(&existingID)
+	if err == nil {
+		replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
+		return
+	}
+	if err != sql.ErrNoRows {
+		replyInternalError(w, h.logger, "check workspace slug", err)
+		return
+	}
 
 	// Creating one's own workspace keeps its existing route contract, but
 	// stale authenticated context cannot bypass current account restrictions.
@@ -150,6 +156,10 @@ func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 		"INSERT INTO workspaces (id, name, slug, preferred_language, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
 		wsID, req.Name, req.Slug, req.PreferredLanguage, now, now)
 	if err != nil {
+		if isUniqueViolationOn(err, "workspaces.slug") {
+			replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
+			return
+		}
 		replyInternalError(w, h.logger, "insert workspace", err)
 		return
 	}
@@ -337,7 +347,7 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 		err := h.db.QueryRowContext(r.Context(),
 			"SELECT id FROM workspaces WHERE slug = ? AND id != ?", *req.Slug, workspaceID).Scan(&existingID)
 		if err == nil {
-			replyError(w, http.StatusConflict, "Workspace slug already taken")
+			replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
 			return
 		}
 		if err != sql.ErrNoRows {
@@ -449,6 +459,12 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 		query, args := ub.Build("workspaces", "id = ? AND deleted_at IS NULL", workspaceID)
 		result, err := tx.ExecContext(r.Context(), query, args...)
 		if err != nil {
+			// The early slug check above is advisory; a rename racing another
+			// rename or create to the same slug loses here instead.
+			if isUniqueViolationOn(err, "workspaces.slug") {
+				replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
+				return
+			}
 			replyInternalError(w, h.logger, "update workspace", err)
 			return
 		}

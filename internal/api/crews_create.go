@@ -362,6 +362,12 @@ func (h *CrewHandler) Create(w http.ResponseWriter, r *http.Request) {
 		 VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		crewID, workspaceID, req.Name, req.Slug, req.Description, req.Color, req.Icon, memoryMB, cpus, ttlHours, networkMode, allowedDomainsDB, allowPrivateEndpoints, req.RuntimeImage, req.DevcontainerConfig, req.MiseConfig, storedServices, now, now)
 	if err != nil {
+		// The slug pre-check runs before this transaction; a concurrent
+		// create with the same slug loses here.
+		if isUniqueViolationOn(err, "crews.workspace_id", "crews.slug") {
+			replyError(w, http.StatusConflict, "Crew slug already taken in this workspace")
+			return
+		}
 		replyInternalError(w, h.logger, "insert crew", err)
 		return
 	}

@@ -17,13 +17,13 @@ func TestValid(t *testing.T) {
 		{"voxel bot", "voxel-bot", true},
 		{"voxel art", "voxel-art", true},
 		{"the pre-#3789 default", "bottts-neutral", true},
-		{"a 9.4 style", "adventurer", true},
-		{"last of the 9.4 catalogue", "toon-head", true},
+		{"a static style", "adventurer", true},
+		{"last of the static catalogue", "toon-head", true},
 		{"a phantom label from the old picker", "robots", false},
 		{"case matters: slugs are lower-case", "Voxel-Bot", false},
 		{"the label is not the slug", "Voxel Bot", false},
 		{"surrounding space is not trimmed", " voxel-bot", false},
-		{"a DiceBear 10 style this app does not offer", "blobs", false},
+		{"a DiceBear 11 style this app does not offer", "blobs", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

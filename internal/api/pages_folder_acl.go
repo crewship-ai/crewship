@@ -500,6 +500,19 @@ func (h *PageHandler) PutFolderACL(w http.ResponseWriter, r *http.Request) {
 		replyInternalError(w, h.logger, "authorize folder permission mutation", err)
 		return
 	}
+	// A folder entry never reaches a Guest: they are given Read on a single
+	// artifact by name. Refuse the entry rather than store one that does nothing.
+	if req.SubjectType == pageSubjectUser {
+		var guest bool
+		if err := tx.QueryRowContext(r.Context(), `SELECT EXISTS(SELECT 1 FROM workspace_members WHERE user_id=? AND access_mode='restricted')`, subjectID).Scan(&guest); err != nil {
+			replyInternalError(w, h.logger, "resolve guest folder subject", err)
+			return
+		}
+		if guest {
+			replyError(w, http.StatusConflict, "folder access cannot be given to a Guest; share an artifact with them by name with Read access instead")
+			return
+		}
+	}
 
 	if _, err := tx.ExecContext(r.Context(), `
 		INSERT INTO page_folder_acl (folder_id, subject_type, subject_id, can_read, can_write, set_by_user_id, set_at)

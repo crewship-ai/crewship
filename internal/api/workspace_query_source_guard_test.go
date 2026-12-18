@@ -29,6 +29,7 @@ const internalTokenBound = "internal-token route: requireInternal refuses a ?wor
 var rawWorkspaceReadAllowlist = map[string]string{
 	"middleware.go":                      "the middleware that resolves the value and checks membership before writing the context",
 	"restricted_private_custody.go":      "admission pre-check only; the store re-checks against the validated context",
+	"restricted_shared_artifact.go":      "Guest admission pre-check only, joined to the caller's membership; the handler re-checks under its writer fence",
 	"pages_draft_key.go":                 "draft-key recovery resolves membership itself under the writer fence",
 	"pages_artifact_slides.go":           "rejects disagreement with the key's own workspace; never chooses the tenant",
 	"mooring_collab_agent_paged_read.go": "rejects any query other than the already-bound workspace",

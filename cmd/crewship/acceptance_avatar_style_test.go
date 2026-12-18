@@ -1,6 +1,6 @@
 package main
 
-// #3789 acceptance — the avatar-style flags accept DiceBear 10's Voxel Bot and
+// #3789 acceptance — the avatar-style flags accept DiceBear 11's Voxel Bot and
 // Voxel Art, driven through the BUILT BINARY against the REAL api router over
 // a migrated database, and refuse a slug the web app cannot draw before any
 // request is sent.
