@@ -127,7 +127,7 @@ func (k mountKey) String() string {
 //
 // detach lists the named volumes on the container that no configured mount
 // asks for any more; a recreate may leave them behind (they keep their data).
-func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.InspectResponse, team provider.CrewConfig) (drift string, detach []string, err error) {
+func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.InspectResponse, team provider.CrewConfig, rec carryRecord) (drift string, detach []string, err error) {
 	if team.MountsUnknown || inspect == nil {
 		return "", nil, nil
 	}
@@ -150,7 +150,7 @@ func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.
 		source := m.Source
 		if m.Type == mount.TypeVolume {
 			source = m.Name
-			class := p.classifyVolume(ctx, team.ID, inspect, m)
+			class := p.classifyVolume(ctx, rec, inspect, m)
 			if class != classNamed {
 				// The container's own anonymous volume; an unknown one is not
 				// counted either (a replacement refuses it instead).

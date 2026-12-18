@@ -52,7 +52,7 @@ const (
 // the server-side record (carriedInto).
 const crewCarriedVolumesLabel = "crewship.carried-volumes"
 
-// classifyVolume decides whether a volume mount of crewID's container is
+// classifyVolume decides whether a volume mount of the inspected container is
 // the container's own anonymous volume. The container's own spec, the
 // server-side carry record and the engine decide, never the 64-hex name
 // alone, and never anything the crew owner controls (labels, which an image
@@ -69,11 +69,11 @@ const crewCarriedVolumesLabel = "crewship.carried-volumes"
 //   - otherwise the engine created it for this container: own when the
 //     image declares a VOLUME at that path (older daemons do not label it);
 //     merely engine-anonymous when the engine marks it so elsewhere.
-func (p *Provider) classifyVolume(ctx context.Context, crewID string, inspect *container.InspectResponse, m container.MountPoint) volumeClass {
+func (p *Provider) classifyVolume(ctx context.Context, rec carryRecord, inspect *container.InspectResponse, m container.MountPoint) volumeClass {
 	if m.Type != mount.TypeVolume || !devcontainer.IsAnonymousVolumeName(m.Name) || inspect == nil {
 		return classNamed
 	}
-	if p.carriedInto(crewID, inspect.ID, m.Name) {
+	if rec.carriedInto(inspect.ID, m.Name) {
 		return classOwnAnonymous
 	}
 	if host := inspect.HostConfig; host != nil {

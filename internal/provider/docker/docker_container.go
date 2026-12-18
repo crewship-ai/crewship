@@ -577,10 +577,15 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 				p.evictWarm(team.ID)
 				return "", err
 			}
+			rec, err := p.confirmCarry(team.ID, &inspected.Container)
+			if err != nil {
+				p.evictWarm(team.ID)
+				return "", err
+			}
 			// A configuration change inside the warm TTL must not ride the
 			// cache: send the call through the full reconcile, which
 			// recreates or refuses (configuredMountDrift).
-			if drift, _, err := p.configuredMountDrift(ctx, &inspected.Container, team); err != nil || drift != "" {
+			if drift, _, err := p.configuredMountDrift(ctx, &inspected.Container, team, rec); err != nil || drift != "" {
 				p.evictWarm(team.ID)
 				if err != nil {
 					return "", err
@@ -784,9 +789,11 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 		// which VM share is missing and how to add it (#1706).
 		return "", fmt.Errorf("container create: %w", p.explainBindFailure(err))
 	}
-	// The server-side record, not a label, says which volumes this
-	// container was given (classifyVolume).
-	p.recordCarried(team.ID, resp.ID, carriedIn(hostConfig))
+	// Leave a failed confirmation pending and the container stopped.
+	// On retry confirmCarry checks its actual mounts before starting it.
+	if _, err := p.recordCarried(team.ID, resp.ID, carriedIn(hostConfig)); err != nil {
+		return "", err
+	}
 	emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepContainerCreate, Status: devcontainer.ProvStatusCompleted, Detail: resp.ID, Tag: runtimeImage, Digest: runtimeDigest})
 	spans.Mark("create")
 
@@ -907,23 +914,6 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				if err := p.verifyManagedRuntimeMounts(inspect.Mounts, team.ID, team.Slug); err != nil {
 					return "", false, err
 				}
-				// With the crew's mounts known, configuredMountDrift below
-				// recreates a stopped container that still holds a foreign
-				// volume; without them, refuse it here.
-				if team.MountsUnknown {
-					if err := p.verifyConfiguredVolumeMounts(ctx, &inspect, team.ID); err != nil {
-						return "", false, err
-					}
-				}
-				// Every removal below replaces the container. Decide once, the
-				// same way for all of them, which volumes the replacement
-				// detaches and which anonymous volumes it mounts again
-				// (replacementContext). It also validates the configured
-				// mounts, so a legacy mount fails with its repair message.
-				planCtx, planDrift, err := p.replacementContext(ctx, team.ID, &inspect, &team)
-				if err != nil {
-					return "", false, err
-				}
 				imageChanged := callerSpecifiedImage && inspect.Config != nil && desiredImage != "" && inspect.Config.Image != desiredImage && dockerutil.ConfigImageID(inspect.Image) != desiredImage
 				if inspect.State.Paused || c.State == container.StatePaused {
 					if imageChanged {
@@ -939,6 +929,13 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					if id := inspect.Config.Labels[resourcelifecycle.InstanceLabel]; id != "" && id != p.cfg.InstanceID {
 						return "", false, fmt.Errorf("existing runtime %s is labelled for another installation; if this installation's identity was reset, remove that container by hand (volumes are kept) so it can be recreated", containerName)
 					}
+				}
+				// After checking installation ownership, recover any pending
+				// transfer, validate the crew's mounts and decide once which
+				// volumes every replacement path keeps.
+				planCtx, planDrift, err := p.replacementContext(ctx, team.ID, &inspect, &team)
+				if err != nil {
+					return "", false, err
 				}
 				// The reused container may still be running a previously
 				// provisioned cached image, while desiredImage falls back to the
@@ -1700,6 +1697,21 @@ func (p *Provider) buildCrewContainerConfig(ctx context.Context, team provider.C
 	}
 	if hostCfg != nil {
 		hostCfg.ExtraHosts = append(hostCfg.ExtraHosts, svcHosts...)
+		// Crew-specific carry state must stay out of the canonical contract.
+		carried, err := p.carriedMountsFor(team.ID, hostCfg.Mounts, hostCfg.Binds, hostCfg.Tmpfs)
+		if err != nil {
+			return nil, nil, err
+		}
+		if len(carried) != 0 {
+			hostCfg.Mounts = append(hostCfg.Mounts, carried...)
+			names := make([]string, 0, len(carried))
+			for _, m := range carried {
+				names = append(names, m.Source)
+			}
+			// For operators inspecting the container. Only the server-side
+			// record is used to classify its volumes.
+			cfg.Labels[crewCarriedVolumesLabel] = strings.Join(names, ",")
+		}
 	}
 	// Stamp what this build asked for, so a container created by an older
 	// build can be recognised as such later — the whole of #1642. Written
@@ -1972,22 +1984,6 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 	}
 	if err := checkConfiguredTargets(extraMounts, runtimeMounts, binds, hostConfig.Tmpfs); err != nil {
 		return nil, nil, fmt.Errorf("crew %s: %w", team.ID, err)
-	}
-	// Anonymous volumes an earlier container of this crew had (an image's
-	// VOLUME), mounted again by name so their data survives the replacement
-	// (replacement_volumes.go).
-	// The label is for people reading `docker inspect`; decisions use the
-	// server-side record (recordCarried after the create).
-	if carried := p.carriedMountsFor(team.ID, hostConfig.Mounts, binds, hostConfig.Tmpfs); len(carried) > 0 {
-		hostConfig.Mounts = append(hostConfig.Mounts, carried...)
-		names := make([]string, 0, len(carried))
-		for _, m := range carried {
-			names = append(names, m.Source)
-		}
-		if containerCfg.Labels == nil {
-			containerCfg.Labels = map[string]string{}
-		}
-		containerCfg.Labels[crewCarriedVolumesLabel] = strings.Join(names, ",")
 	}
 	return containerCfg, hostConfig, nil
 }

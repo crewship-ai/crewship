@@ -26,9 +26,15 @@ func volumeBody(name string, labels map[string]string, extra map[string]any) str
 
 // classifyAt classifies one volume mount at /data of a container whose
 // HostConfig and Config are given.
-func classifyAt(p *Provider, name string, host *container.HostConfig, cfg *container.Config) volumeClass {
+func classifyAt(t *testing.T, p *Provider, name string, host *container.HostConfig, cfg *container.Config) volumeClass {
+	t.Helper()
 	m := container.MountPoint{Type: mount.TypeVolume, Name: name, Destination: "/data", RW: true}
-	return p.classifyVolume(context.Background(), "crew1", &container.InspectResponse{ID: "cid", HostConfig: host, Config: cfg, Mounts: []container.MountPoint{m}}, m)
+	inspect := &container.InspectResponse{ID: "cid", HostConfig: host, Config: cfg, Mounts: []container.MountPoint{m}}
+	rec, err := p.confirmCarry("crew1", inspect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return p.classifyVolume(context.Background(), rec, inspect, m)
 }
 
 // Whether a volume is the container's own anonymous volume is decided by
@@ -66,7 +72,7 @@ func TestClassifyVolume_EngineShapes(t *testing.T) {
 			}
 			p := f.provider(t, covRTConfig(t))
 			p.detected = DetectResult{Runtime: tc.runtime, Version: "5.4.2"}
-			if got := classifyAt(p, tc.volume, nil, nil); got != tc.want {
+			if got := classifyAt(t, p, tc.volume, nil, nil); got != tc.want {
 				t.Fatalf("classifyVolume(%s) = %v, want %v", tc.name, got, tc.want)
 			}
 		})
@@ -105,7 +111,7 @@ func TestClassifyVolume_SpecAndImage(t *testing.T) {
 			t.Parallel()
 			f := &covRT{volumeBodies: map[string]string{hex: labelled}}
 			p := f.provider(t, covRTConfig(t))
-			if got := classifyAt(p, hex, tc.host, tc.cfg); got != tc.want {
+			if got := classifyAt(t, p, hex, tc.host, tc.cfg); got != tc.want {
 				t.Fatalf("classifyVolume = %v, want %v", got, tc.want)
 			}
 		})
@@ -293,25 +299,28 @@ func TestClassifyVolume_ServerRecord(t *testing.T) {
 	f := &covRT{}
 	p := f.provider(t, covRTConfig(t))
 	spec := &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}}}
-	if classifyAt(p, hex, spec, nil) != classNamed {
+	if classifyAt(t, p, hex, spec, nil) != classNamed {
 		t.Fatal("spec-named volume without a record must be named")
 	}
-	p.recordCarried("crew1", "cid", []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}})
-	if classifyAt(p, hex, spec, nil) != classOwnAnonymous {
+	if _, err := p.recordCarried("crew1", "cid", spec.Mounts); err != nil {
+		t.Fatal(err)
+	}
+	if classifyAt(t, p, hex, spec, nil) != classOwnAnonymous {
 		t.Fatal("recorded carry not recognised")
 	}
-	p.recordCarried("crew1", "another-container", []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}})
-	if classifyAt(p, hex, spec, nil) != classNamed {
+	if _, err := p.recordCarried("crew1", "another-container", spec.Mounts); err != nil {
+		t.Fatal(err)
+	}
+	if classifyAt(t, p, hex, spec, nil) != classNamed {
 		t.Fatal("record for another container trusted")
 	}
 }
 
-// No crewship.* label an image defines reaches a crew container: every key
-// Crewship reads is set, and any other key in the namespace is emptied.
+// The image may supply its own flush hook, but no identity labels.
 func TestOverrideImageLabels(t *testing.T) {
 	t.Parallel()
 	f := &covRT{imgInspectFn: func(int) (string, int) {
-		return `{"Id":"sha256:img","Config":{"Labels":{"crewship.carried-volumes":"` + strings.Repeat("ab", 32) + `","crewship.future":"x","org.example":"kept"}}}`, 200
+		return `{"Id":"sha256:img","Config":{"Labels":{"crewship.carried-volumes":"` + strings.Repeat("ab", 32) + `","crewship.future":"x","crewship.backup.flush":"sync","org.example":"kept"}}}`, 200
 	}}
 	p := f.provider(t, covRTConfig(t))
 	cfg := &container.Config{Labels: map[string]string{crewCrewIDLabel: "crew1"}}
@@ -326,6 +335,9 @@ func TestOverrideImageLabels(t *testing.T) {
 	}
 	if _, ok := cfg.Labels["org.example"]; ok {
 		t.Error("label outside the namespace touched")
+	}
+	if _, ok := cfg.Labels["crewship.backup.flush"]; ok {
+		t.Error("create must let the engine inherit the image's pre-backup flush hook")
 	}
 }
 

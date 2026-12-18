@@ -370,7 +370,7 @@ func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, cre
 // reported mount points, which Docker and Podman both fill (Podman leaves
 // HostConfig.Mounts empty). Runtime-managed volumes are checked by
 // verifyManagedRuntimeMounts, and anonymous volumes belong to the engine.
-func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, inspect *container.InspectResponse, crew string) error {
+func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, inspect *container.InspectResponse, crew string, rec carryRecord) error {
 	if inspect == nil {
 		return nil
 	}
@@ -379,7 +379,7 @@ func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, inspect *co
 	for _, m := range mounts {
 		if m.Type != mount.TypeVolume || m.Name == "" ||
 			devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
-			p.classifyVolume(ctx, crew, inspect, m) != classNamed {
+			p.classifyVolume(ctx, rec, inspect, m) != classNamed {
 			continue
 		}
 		if !devcontainer.IsCrewVolumeName(m.Name, crew) {

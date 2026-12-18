@@ -174,16 +174,16 @@ func TestReplacementContext_RestartAgents(t *testing.T) {
 	}
 	// A new provider (a restarted server) reads the same record.
 	restarted := &Provider{cfg: p.cfg}
-	got := restarted.carriedMountsFor("crew1", nil, nil, nil)
-	if len(got) != 1 || got[0].Source != hex || got[0].Target != "/data" {
-		t.Fatalf("carried = %+v", got)
+	got, err := restarted.carriedMountsFor("crew1", nil, nil, nil)
+	if err != nil || len(got) != 1 || got[0].Source != hex || got[0].Target != "/data" {
+		t.Fatalf("carried = %+v, %v", got, err)
 	}
-	if got := restarted.carriedMountsFor("crew1", []mount.Mount{{Target: "/data"}}, nil, nil); len(got) != 0 {
-		t.Fatalf("carried volume overlapping an existing mount: %+v", got)
+	if got, err := restarted.carriedMountsFor("crew1", []mount.Mount{{Target: "/data"}}, nil, nil); len(got) != 0 || !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
+		t.Fatalf("carried volume overlapping an existing mount: %+v, %v", got, err)
 	}
 	restarted.clearCarry("crew1")
-	if got := restarted.carriedMountsFor("crew1", nil, nil, nil); len(got) != 0 {
-		t.Fatalf("record not cleared: %+v", got)
+	if got, err := restarted.carriedMountsFor("crew1", nil, nil, nil); err != nil || len(got) != 0 {
+		t.Fatalf("record not cleared: %+v, %v", got, err)
 	}
 }
 
@@ -305,11 +305,8 @@ func TestReplacement_CarriedRecord(t *testing.T) {
 		t.Fatalf("EnsureCrewRuntime: %v", err)
 	}
 	create := f.realCreate(t)
-	if got := p.loadCarry(covTeam().ID); len(got) != 0 {
-		t.Fatalf("pending carry left after create: %+v", got)
-	}
 	rec, err := p.readCarry(covTeam().ID)
-	if err != nil || rec.ContainerID == "" || !slices.Equal(rec.Carried, []string{hex}) {
+	if err != nil || len(rec.Pending) != 0 || rec.ContainerID == "" || !slices.Equal(rec.Carried, []string{hex}) {
 		t.Fatalf("record = %+v, %v", rec, err)
 	}
 	next := &container.InspectResponse{
@@ -318,7 +315,7 @@ func TestReplacement_CarriedRecord(t *testing.T) {
 		HostConfig: create.HostConfig,
 		Mounts:     []container.MountPoint{{Type: mount.TypeVolume, Name: hex, Destination: "/data", RW: true}},
 	}
-	if p.classifyVolume(context.Background(), covTeam().ID, next, next.Mounts[0]) != classOwnAnonymous {
+	if p.classifyVolume(context.Background(), rec, next, next.Mounts[0]) != classOwnAnonymous {
 		t.Fatal("carried volume not recognised on the next replacement")
 	}
 }
@@ -341,7 +338,7 @@ func TestReplacement_ForgedCarriedLabel(t *testing.T) {
 		body, _ := json.Marshal(inspect)
 		f.inspectBody = string(body)
 		f.imgInspectFn = func(int) (string, int) {
-			return `{"Id":"sha256:cov","RepoDigests":[],"Config":{"Env":["PATH=/usr/bin:/bin"],"Labels":{"crewship.carried-volumes":"` + foreign + `"}}}`, 200
+			return `{"Id":"sha256:cov","RepoDigests":[],"Config":{"Env":["PATH=/usr/bin:/bin"],"Labels":{"crewship.carried-volumes":"` + foreign + `","crewship.backup.flush":"sync"}}}`, 200
 		}
 		f.volumeBodies = map[string]string{foreign: volumeBody(foreign, map[string]string{dockerAnonymousVolumeLabel: ""}, nil)}
 		return f, cfg
@@ -360,6 +357,9 @@ func TestReplacement_ForgedCarriedLabel(t *testing.T) {
 		}
 		if v, ok := create.Config.Labels[crewCarriedVolumesLabel]; !ok || v != "" {
 			t.Fatalf("carried label = %q, %v; want Crewship's empty value over the image's", v, ok)
+		}
+		if _, ok := create.Config.Labels["crewship.backup.flush"]; ok {
+			t.Fatal("the create request must let the engine inherit the image's flush hook")
 		}
 	})
 	t.Run("config unknown: refused", func(t *testing.T) {

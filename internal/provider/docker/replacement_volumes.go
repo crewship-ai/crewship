@@ -52,6 +52,12 @@ func (p *Provider) replacementContext(ctx context.Context, crewID string, inspec
 	if inspect == nil {
 		return ctx, "", nil
 	}
+	// Use one verified snapshot for both decisions. An unreadable record
+	// must never turn a previously carried volume into a named one to detach.
+	rec, err := p.confirmCarry(crewID, inspect)
+	if err != nil {
+		return ctx, "", err
+	}
 	var detach []string
 	var drift string
 	switch {
@@ -59,21 +65,25 @@ func (p *Provider) replacementContext(ctx context.Context, crewID string, inspec
 		for _, m := range inspect.Mounts {
 			if m.Type != mount.TypeVolume || m.Name == "" || underRuntimeTarget(m.Destination) ||
 				devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
-				p.classifyVolume(ctx, crewID, inspect, m) != classNamed {
+				p.classifyVolume(ctx, rec, inspect, m) != classNamed {
 				continue
 			}
 			detach = append(detach, m.Name)
 		}
-	case !team.MountsUnknown:
+	case team.MountsUnknown:
+		if err := p.verifyConfiguredVolumeMounts(ctx, inspect, crewID, rec); err != nil {
+			return ctx, "", err
+		}
+	default:
 		// Validates the configuration first: an invalid legacy mount fails
 		// here with its repair message, not later as unverified storage.
-		dr, d, err := p.configuredMountDrift(ctx, inspect, *team)
+		dr, d, err := p.configuredMountDrift(ctx, inspect, *team, rec)
 		if err != nil {
 			return ctx, "", err
 		}
 		drift, detach = dr, d
 	}
-	carry := p.anonymousVolumesToCarry(ctx, crewID, inspect, team)
+	carry := p.anonymousVolumesToCarry(ctx, rec, inspect, team)
 	return withCarriedVolumes(withDetachedVolumes(ctx, detach), carry), drift, nil
 }
 
@@ -81,7 +91,7 @@ func (p *Provider) replacementContext(ctx context.Context, crewID string, inspec
 // replacement mounts again. One on a runtime path, or on a path a configured
 // mount now uses, is not carried; verifyReplacementVolumes then still refuses
 // the replacement, as before.
-func (p *Provider) anonymousVolumesToCarry(ctx context.Context, crewID string, inspect *container.InspectResponse, team *provider.CrewConfig) []mount.Mount {
+func (p *Provider) anonymousVolumesToCarry(ctx context.Context, rec carryRecord, inspect *container.InspectResponse, team *provider.CrewConfig) []mount.Mount {
 	var configured []string
 	if team != nil && !team.MountsUnknown {
 		if ms, err := p.configuredMounts(*team); err == nil {
@@ -94,7 +104,7 @@ func (p *Provider) anonymousVolumesToCarry(ctx context.Context, crewID string, i
 	for _, m := range inspect.Mounts {
 		if m.Type != mount.TypeVolume || m.Name == "" || underRuntimeTarget(m.Destination) ||
 			slices.ContainsFunc(configured, func(t string) bool { return pathsOverlap(t, m.Destination) }) ||
-			p.classifyVolume(ctx, crewID, inspect, m) != classOwnAnonymous {
+			p.classifyVolume(ctx, rec, inspect, m) != classOwnAnonymous {
 			continue
 		}
 		carry = append(carry, mount.Mount{Type: mount.TypeVolume, Source: m.Name, Target: m.Destination, ReadOnly: !m.RW})
@@ -184,9 +194,35 @@ func (p *Provider) readCarry(crewID string) (carryRecord, error) {
 		return rec, nil
 	}
 	if err != nil {
-		return rec, err
+		return rec, fmt.Errorf("%w: read the carried-volume record: %w", provider.ErrRuntimeStorageUnverified, err)
 	}
-	return rec, json.Unmarshal(data, &rec)
+	if err := json.Unmarshal(data, &rec); err != nil {
+		return carryRecord{}, fmt.Errorf("%w: decode the carried-volume record: %w", provider.ErrRuntimeStorageUnverified, err)
+	}
+	if !rec.valid() {
+		return carryRecord{}, fmt.Errorf("%w: invalid carried-volume record for crew %s", provider.ErrRuntimeStorageUnverified, crewID)
+	}
+	return rec, nil
+}
+
+// An empty record is represented by an absent file. Never silently discard
+// a broken entry and give the crew a new, empty volume in its place.
+func (rec carryRecord) valid() bool {
+	if len(rec.Pending) == 0 && len(rec.Carried) == 0 || len(rec.Carried) > 0 && rec.ContainerID == "" {
+		return false
+	}
+	for _, name := range rec.Carried {
+		if !devcontainer.IsAnonymousVolumeName(name) {
+			return false
+		}
+	}
+	for _, m := range rec.Pending {
+		if m.Type != mount.TypeVolume || !devcontainer.IsAnonymousVolumeName(m.Source) ||
+			!strings.HasPrefix(m.Target, "/") || path.Clean(m.Target) != m.Target || m.Target == "/" {
+			return false
+		}
+	}
+	return true
 }
 
 func (p *Provider) writeCarry(crewID string, rec carryRecord) error {
@@ -201,6 +237,9 @@ func (p *Provider) writeCarry(crewID string, rec carryRecord) error {
 	}
 	if file == "" {
 		return errors.New("no place to record carried volumes")
+	}
+	if !rec.valid() {
+		return errors.New("invalid carried-volume record")
 	}
 	data, err := json.Marshal(rec)
 	if err != nil {
@@ -222,7 +261,10 @@ func (p *Provider) writeCarry(crewID string, rec carryRecord) error {
 func (p *Provider) saveCarry(ctx context.Context, crewID string) error {
 	rec, err := p.readCarry(crewID)
 	if err != nil {
-		rec = carryRecord{}
+		return err
+	}
+	if len(rec.Pending) != 0 {
+		return fmt.Errorf("%w: the previous volume transfer is still pending", provider.ErrRuntimeStorageUnverified)
 	}
 	rec.Pending = carriedVolumes(ctx)
 	if err := p.writeCarry(crewID, rec); err != nil {
@@ -234,45 +276,42 @@ func (p *Provider) saveCarry(ctx context.Context, crewID string) error {
 	return nil
 }
 
-// loadCarry reads the crew's pending carry. Entries that are not a 64-hex
-// volume at a clean absolute path are ignored.
-func (p *Provider) loadCarry(crewID string) []mount.Mount {
+// confirmCarry recovers an interruption between saving the old container's
+// volumes and recording the new container ID. Either container may exist.
+// Only confirm a transfer if the engine shows every pending volume mounted
+// exactly as saved. A mismatch or failed write leaves Pending for retry.
+func (p *Provider) confirmCarry(crewID string, inspect *container.InspectResponse) (carryRecord, error) {
 	rec, err := p.readCarry(crewID)
-	if err != nil {
-		if p.logger != nil {
-			p.logger.Warn("cannot read the carried-volume record; the earlier container's image volumes are kept but not mounted", "crew_id", crewID, "error", err)
-		}
-		return nil
+	if err != nil || len(rec.Pending) == 0 {
+		return rec, err
 	}
-	var out []mount.Mount
-	for _, m := range rec.Pending {
-		if devcontainer.IsAnonymousVolumeName(m.Source) && strings.HasPrefix(m.Target, "/") && path.Clean(m.Target) == m.Target && m.Target != "/" {
-			out = append(out, mount.Mount{Type: mount.TypeVolume, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly})
+	for _, want := range rec.Pending {
+		if !slices.ContainsFunc(inspect.Mounts, func(m container.MountPoint) bool {
+			return m.Type == mount.TypeVolume && m.Name == want.Source && m.Destination == want.Target && m.RW == !want.ReadOnly
+		}) {
+			return carryRecord{}, fmt.Errorf("%w: cannot confirm the pending volume at %s on container %s", provider.ErrRuntimeStorageUnverified, want.Target, inspect.ID)
 		}
 	}
-	return out
+	return p.recordCarried(crewID, inspect.ID, rec.Pending)
 }
 
 // recordCarried replaces the pending carry, once the new container exists,
 // with the record of what it was given.
-func (p *Provider) recordCarried(crewID, containerID string, carried []mount.Mount) {
+func (p *Provider) recordCarried(crewID, containerID string, carried []mount.Mount) (carryRecord, error) {
 	rec := carryRecord{ContainerID: containerID}
 	for _, m := range carried {
 		rec.Carried = append(rec.Carried, m.Source)
 	}
-	if err := p.writeCarry(crewID, rec); err != nil && p.logger != nil {
-		p.logger.Warn("cannot record the carried volumes; the next replacement of this container will not carry them again (detached when the crew's config is known, refused otherwise; the volumes are kept)", "crew_id", crewID, "container", containerID, "error", err)
+	if err := p.writeCarry(crewID, rec); err != nil {
+		return carryRecord{}, fmt.Errorf("%w: confirm the carried volumes on container %s: %w", provider.ErrRuntimeStorageUnverified, containerID, err)
 	}
+	return rec, nil
 }
 
 // carriedInto reports whether the server recorded name as carried into the
 // crew's container containerID.
-func (p *Provider) carriedInto(crewID, containerID, name string) bool {
-	if containerID == "" {
-		return false
-	}
-	rec, err := p.readCarry(crewID)
-	return err == nil && rec.ContainerID == containerID && slices.Contains(rec.Carried, name)
+func (rec carryRecord) carriedInto(containerID, name string) bool {
+	return containerID != "" && rec.ContainerID == containerID && slices.Contains(rec.Carried, name)
 }
 
 // clearCarry drops the crew's record (crew deleted).
@@ -282,12 +321,12 @@ func (p *Provider) clearCarry(crewID string) {
 	}
 }
 
-// carriedMountsFor returns the carried volumes for the crew's next container,
-// minus any that would overlap a mount the create spec already has.
-func (p *Provider) carriedMountsFor(crewID string, existing []mount.Mount, binds []string, tmpfs map[string]string) []mount.Mount {
-	stored := p.loadCarry(crewID)
-	if len(stored) == 0 {
-		return nil
+// carriedMountsFor restores the whole transfer or refuses the create.
+// A configuration change during an interruption cannot silently discard it.
+func (p *Provider) carriedMountsFor(crewID string, existing []mount.Mount, binds []string, tmpfs map[string]string) ([]mount.Mount, error) {
+	rec, err := p.readCarry(crewID)
+	if err != nil || len(rec.Pending) == 0 {
+		return nil, err
 	}
 	var taken []string
 	for _, m := range existing {
@@ -302,17 +341,13 @@ func (p *Provider) carriedMountsFor(crewID string, existing []mount.Mount, binds
 		taken = append(taken, t)
 	}
 	var out []mount.Mount
-	for _, m := range stored {
+	for _, m := range rec.Pending {
 		if slices.ContainsFunc(taken, func(t string) bool { return pathsOverlap(t, m.Target) }) {
-			if p.logger != nil {
-				p.logger.Warn("not mounting an earlier container's anonymous volume again: its path is now used by another mount; the volume is kept",
-					"crew_id", crewID, "volume", m.Source, "target", m.Target)
-			}
-			continue
+			return nil, fmt.Errorf("%w: pending volume at %s overlaps another mount", provider.ErrRuntimeStorageUnverified, m.Target)
 		}
-		out = append(out, m)
+		out = append(out, mount.Mount{Type: mount.TypeVolume, Source: m.Source, Target: m.Target, ReadOnly: m.ReadOnly})
 	}
-	return out
+	return out, nil
 }
 
 // removeReplacedContainer removes a crew container that is being replaced.
@@ -379,11 +414,8 @@ var crewshipLabelsRead = []string{
 	sidecarSvcLabel, devcontainer.TempContainerLabelKey,
 }
 
-// overrideImageLabels makes sure no label the image defines in Crewship's
-// namespace reaches the crew container: every key Crewship reads is set
-// (empty when it has no value), and every other crewship.* key the image
-// defines is set empty too. When the image cannot be inspected, the keys
-// Crewship reads are still set, which is what decisions depend on.
+// overrideImageLabels reserves Crewship's container identity labels. The
+// image may declare its own pre-backup flush hook (backup.FlushHookLabel).
 func (p *Provider) overrideImageLabels(ctx context.Context, image string, cfg *container.Config) {
 	if cfg == nil {
 		return
@@ -404,6 +436,9 @@ func (p *Provider) overrideImageLabels(ctx context.Context, image string, cfg *c
 		return
 	}
 	for k := range img.Config.Labels {
+		if k == "crewship.backup.flush" {
+			continue
+		}
 		if _, ok := cfg.Labels[k]; !ok && strings.HasPrefix(k, "crewship.") {
 			cfg.Labels[k] = ""
 		}
