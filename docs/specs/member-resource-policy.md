@@ -278,8 +278,12 @@ selected workspace membership may open, narrowed within the server route allowli
 (`internal/api/restricted_surfaces.go`). A surface is listed only when **every**
 route it needs is allowlisted. Chat navigation requires a discover grant on a live
 agent; only a chat grant offers the composer. Issues navigation requires list
-on a local project. Routines and Pages require an authorized recipe or declared action, using
-the same graph, provider and Page policies as their catalogs. Runtime installation
+on a local project. Authorized recipes and declared actions enable Routines and
+Artifacts under the same graph, provider and Page policies as their catalogs.
+A Guest also gets Artifacts when a project has a shared version and a live
+grant naming their account in this workspace. The [Guest catalog](pages.md)
+checks the same grant as the version read, independently of routine access.
+Runtime installation
 is independent: an unavailable executor does not revoke otherwise authorized
 navigation. Account security remains available without resource grants. A trusted
 account's rows carry neither field.

@@ -23297,6 +23297,10 @@
             "minimum": 1,
             "type": "integer"
           },
+          "shared_version": {
+            "minimum": 1,
+            "type": "integer"
+          },
           "slug": {
             "type": "string"
           }
@@ -225610,6 +225614,14 @@
             }
           },
           {
+            "in": "query",
+            "name": "include_shared",
+            "required": false,
+            "schema": {
+              "type": "boolean"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -225633,8 +225645,17 @@
             },
             "description": "OK",
             "headers": {
+              "X-Crewship-Action-Status": {
+                "description": "Present when named shares are available but authorized actions require a missing runtime",
+                "schema": {
+                  "enum": [
+                    "restricted_runtime_unavailable"
+                  ],
+                  "type": "string"
+                }
+              },
               "X-Total-Count": {
-                "description": "Number of Pages with currently authorized executable actions",
+                "description": "Number of distinct Pages with authorized actions or requested named shares",
                 "schema": {
                   "minimum": 0,
                   "type": "integer"

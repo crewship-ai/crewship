@@ -84,11 +84,22 @@ matches only the artifacts the person's own catalog lists; anything else gets
 the server's single answer for a page that is missing or not theirs, so the
 screen reads "This artifact doesn’t exist" in both cases.
 
-A restricted member is never redirected, and sees exactly what they saw
-before: every `/pages` address shows their catalog of declared Page actions,
-and `/artifacts` stays outside their access. The library reads
-(`GET /api/v1/pages` and `GET /api/v1/pages/{slug}`) are not on the restricted
-allowlist.
+## Opening a project as a Guest
+
+Sign in with the account that received the share and select the workspace.
+Open **Artifacts** and choose a project under **Shared with me**. Each row
+shows the version the owner shared. You can preview HTML screens and switch
+between them. Projects that require the interactive runtime or the Slides
+viewer show a notice when a Guest preview is unavailable.
+
+The project is read-only. Comments, draft versions and history stay private.
+Any actions you can run appear separately. Sharing with the whole workspace
+does not add a project to your list. A link also requires your signed-in
+account to have access.
+
+Use **Check again** to refresh the list after someone changes a share.
+When your last share ends, **Artifacts** disappears from navigation unless
+you still have access to an action.
 
 ## Versions
 

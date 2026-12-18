@@ -180,12 +180,20 @@ func TestMemberNavigationFollowsGrantsAndWorkspace(t *testing.T) {
 	if got := surfaces("nav-a"); !reflect.DeepEqual(got, []any{"routines", "pages", "account_security"}) {
 		t.Fatalf("authorized Page navigation disappeared with absent runtime: %v", got)
 	}
-	req = httptest.NewRequest("GET", "/api/v1/workspaces/"+ws+"/restricted-pages?workspace_id="+ws, nil)
-	req.Header.Set("Authorization", "Bearer "+tokens["nav-a"])
-	rr = httptest.NewRecorder()
-	router.ServeHTTP(rr, req)
-	if rr.Code != 503 {
-		t.Fatalf("missing Page runtime=%d %s", rr.Code, rr.Body.String())
+	pageCatalog := func(query string) *httptest.ResponseRecorder {
+		t.Helper()
+		req := httptest.NewRequest("GET", "/api/v1/workspaces/"+ws+"/restricted-pages?workspace_id="+ws+query, nil)
+		req.Header.Set("Authorization", "Bearer "+tokens["nav-a"])
+		rr := httptest.NewRecorder()
+		router.ServeHTTP(rr, req)
+		return rr
+	}
+	const withShares = "&include_shared=true"
+	for _, q := range []string{"", withShares} {
+		got := pageCatalog(q)
+		if got.Code != 503 || !strings.Contains(got.Body.String(), `"code":"restricted_runtime_unavailable"`) {
+			t.Fatalf("missing Page runtime (%s)=%d %s", q, got.Code, got.Body)
+		}
 	}
 
 	checkNavigationProfiles(t, db, router, agent, func() []any { return surfaces("nav-a") })
@@ -234,7 +242,32 @@ func TestMemberNavigationFollowsGrantsAndWorkspace(t *testing.T) {
 			t.Fatalf("navigation became scoped execution authority: %s=%d %s", path, rec.Code, rec.Body.String())
 		}
 	}
+	// One independent read-only pin must survive both an absent execution
+	// runtime and the subsequent withdrawal of the action grant.
+	t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
+	execOrFatal(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json) VALUES('nav-pin',?,'nav-pin','Shared',?,'{}')`, ws, owner)
+	execOrFatal(t, db, `INSERT INTO artifact_version_heads(workspace_id,page_id,latest_version,shared_version,content_type) VALUES(?,'nav-pin',3,2,'artifact_project')`, ws)
+	execOrFatal(t, db, `INSERT INTO page_grants(page_id,subject_type,subject_id,level,granted_by_user_id,granted_at) VALUES('nav-pin','user','nav-a','read',?,datetime('now'))`, owner)
+	checkPin := func(status string) {
+		t.Helper()
+		got := pageCatalog(withShares)
+		var rows []restrictedPage
+		want := []restrictedPage{{ID: "nav-pin", Slug: "nav-pin", Name: "Shared", SharedVersion: 2, Actions: []restrictedPageAction{}}}
+		if got.Code != 200 || got.Header().Get("X-Crewship-Action-Status") != status || got.Header().Get("X-Total-Count") != "1" ||
+			json.Unmarshal(got.Body.Bytes(), &rows) != nil || !reflect.DeepEqual(rows, want) {
+			t.Fatalf("pin with action status %q: %d %v %s", status, got.Code, got.Header(), got.Body)
+		}
+	}
+	checkPin("restricted_runtime_unavailable")
+	if got := pageCatalog(""); got.Code != 503 || strings.Contains(got.Body.String(), "nav-pin") {
+		t.Fatalf("action-only client received shared content: %d %s", got.Code, got.Body)
+	}
 	replace(nil)
+	checkPin("")
+	execOrFatal(t, db, `DELETE FROM page_grants WHERE page_id='nav-pin'`)
+	if got := pageCatalog(withShares); got.Code != 200 || strings.TrimSpace(got.Body.String()) != "[]" || got.Header().Get("X-Crewship-Action-Status") != "" {
+		t.Fatalf("revoked runtime-offline catalog=%d %s", got.Code, got.Body)
+	}
 	if got := surfaces("nav-a"); !reflect.DeepEqual(got, []any{"account_security"}) {
 		t.Fatalf("revoked runtime-offline navigation=%v", got)
 	}

@@ -14,7 +14,7 @@ import { serverAllowsRestricted } from "@/lib/__tests__/restricted-route-oracle"
 // gate (with no title) at anything the catalog does not grant, and never one
 // request more.
 const BEFORE = {
-  requests: ["GET /api/v1/workspaces/ws1/restricted-pages"],
+  requests: ["GET /api/v1/workspaces/ws1/restricted-pages?include_shared=true"],
   items: ["Brief — Publish", "Brief — Archive", "Launch plan — Notify"],
 }
 const CATALOG = [
@@ -39,7 +39,7 @@ vi.mock("@/lib/api-fetch", () => ({
   broadcastSessionExpired: vi.fn(),
   apiFetch: vi.fn(async (input: string, init?: RequestInit) => {
     requests.push(`${(init?.method ?? "GET").toUpperCase()} ${input}`)
-    if (input === "/api/v1/workspaces/ws1/restricted-pages") return new Response(JSON.stringify(CATALOG), { status: 200 })
+    if (input === "/api/v1/workspaces/ws1/restricted-pages?include_shared=true") return new Response(JSON.stringify(CATALOG), { status: 200 })
     return new Response(JSON.stringify({ error: "Resource not found" }), { status: 404 })
   }),
 }))

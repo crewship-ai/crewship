@@ -48,7 +48,7 @@ const SURFACES: Record<RestrictedSurface, { label: string; detail: string; icon:
   chat: { label: "Chat", detail: "Discover agents shared with you", icon: MessageSquare },
   routines: { label: "Routines", detail: "View or run routines shared with you", icon: Workflow },
   // The server's `pages` surface is the member's Artifacts screen (#5132).
-  pages: { label: "Artifacts", detail: "Open artifacts shared with you and run their actions", icon: Library },
+  pages: { label: "Artifacts", detail: "View shared versions or run actions available to you", icon: Library },
   account_security: { label: "Settings", detail: "Your account and sign-in security", icon: Settings },
 }
 

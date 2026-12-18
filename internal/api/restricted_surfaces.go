@@ -45,6 +45,7 @@ var restrictedSurfaces = []restrictedSurface{
 		"GET /api/v1/workspaces/{workspaceId}/restricted-routine-runs/{runId}",
 	}},
 	{Name: "pages", Patterns: []string{
+		"GET /api/v1/pages/{slug}/artifact",
 		"GET /api/v1/pages/{slug}/versions",
 		"GET /api/v1/pages/{slug}/export",
 		"GET /api/v1/pages/{slug}/document",

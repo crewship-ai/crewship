@@ -84,12 +84,9 @@ export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?:
 }
 
 /**
- * /artifacts for a restricted member (#5132). `?item=<slug>` and
- * `/artifacts/<id>` (#5135) open one granted artifact's actions. Both are
- * matched against the restricted catalog, the one read the home makes too,
- * which names each granted artifact by slug and ID; the address itself is
- * never sent, so any ID outside the catalog gets the same response and the
- * same gate (the server stays authoritative for every action either way).
+ * A restricted member opens a shared version or granted actions through the
+ * same directory as the home. Only a listed pin can trigger a project read.
+ * Any address outside the directory gets the same gate (#5135).
  */
 function RestrictedEntry({ workspaceId, item, bySlug, workspaceQuery }: { workspaceId: string; item: string | null; bySlug?: boolean; workspaceQuery: URLSearchParams }) {
   const access = useAccessContext()
