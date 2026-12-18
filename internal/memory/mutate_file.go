@@ -25,7 +25,8 @@ type mutationFile struct {
 	// access to the memory tree, and deniedLock is the host-owned sentinel
 	// that serialises writers in that case. Both are set only when the
 	// caller supplied MutateRequest.DeniedWrite.
-	deniedWrite func([]byte) error
+	deniedWrite func(string, []byte) error
+	delegated   bool
 	deniedLock  string
 }
 
@@ -164,8 +165,8 @@ func readRegularRootNoFollow(root *os.Root, name string) ([]byte, error) {
 	return io.ReadAll(file)
 }
 
-func (f *mutationFile) write(content []byte) error {
-	prepared, err := f.prepare(content)
+func (f *mutationFile) write(expectedSHA string, content []byte) error {
+	prepared, err := f.prepare(expectedSHA, content)
 	if err != nil {
 		return err
 	}
@@ -176,8 +177,9 @@ func (f *mutationFile) write(content []byte) error {
 // except the step that makes it visible. publish is that step and nothing
 // else; discard abandons it and leaves no trace.
 type preparedPublication struct {
-	file    *mutationFile
-	content []byte
+	file        *mutationFile
+	expectedSHA string
+	content     []byte
 	// temp is the durable tempfile beside the canonical file. nil means the
 	// publication goes through deniedWrite (the host may not write the tree),
 	// which has no local prepare step.
@@ -187,10 +189,10 @@ type preparedPublication struct {
 // prepare does the durable half of the write: tempfile created beside the
 // canonical file, written, fsynced and closed. On error nothing is left on
 // disk.
-func (f *mutationFile) prepare(content []byte) (*preparedPublication, error) {
-	if f.missing && f.deniedWrite != nil {
-		// The parent directory could not be created from the host.
-		return &preparedPublication{file: f, content: content}, nil
+func (f *mutationFile) prepare(expectedSHA string, content []byte) (*preparedPublication, error) {
+	if f.delegated {
+		// The sidecar will acquire the canonical lock and verify the base.
+		return &preparedPublication{file: f, expectedSHA: expectedSHA, content: content}, nil
 	}
 	var (
 		temp *durableTemp
@@ -202,9 +204,6 @@ func (f *mutationFile) prepare(content []byte) (*preparedPublication, error) {
 		temp, err = prepareFileDurableRoot(f.root, f.name, content, 0o644, false)
 	}
 	if err != nil {
-		if f.deniedWrite != nil && HostAccessDenied(err) {
-			return &preparedPublication{file: f, content: content}, nil
-		}
 		return nil, err
 	}
 	return &preparedPublication{file: f, content: content, temp: temp}, nil
@@ -215,13 +214,9 @@ func (f *mutationFile) prepare(content []byte) (*preparedPublication, error) {
 // refused access.
 func (p *preparedPublication) publish() error {
 	if p.temp == nil {
-		return p.file.deniedWrite(p.content)
+		return p.file.deniedWrite(p.expectedSHA, p.content)
 	}
-	err := p.temp.publish()
-	if err != nil && p.file.deniedWrite != nil && HostAccessDenied(err) {
-		return p.file.deniedWrite(p.content)
-	}
-	return err
+	return p.temp.publish()
 }
 
 // discard removes the prepared tempfile. No-op after publish.
@@ -292,8 +287,9 @@ type deniedFallbackLock struct {
 		Lock() error
 		Unlock() error
 	}
-	fallback string
-	active   interface {
+	fallback  string
+	delegated bool
+	active    interface {
 		Unlock() error
 	}
 }
@@ -317,6 +313,7 @@ func (l *deniedFallbackLock) Lock() error {
 		return err
 	}
 	l.active = lk
+	l.delegated = true
 	return nil
 }
 

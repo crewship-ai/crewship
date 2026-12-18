@@ -38,6 +38,18 @@ func (s *Server) handleInboxGrant(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) readHumanInbox(r *http.Request) (int, []byte) {
+	return s.requestHumanInbox(r, "/api/v1/internal/agent-inbox/read")
+}
+
+func (s *Server) humanInboxAvailable(r *http.Request) bool {
+	if !s.humanInboxDiscovered(r) {
+		return false
+	}
+	status, _ := s.requestHumanInbox(r, "/api/v1/internal/agent-inbox/available")
+	return status == http.StatusNoContent
+}
+
+func (s *Server) requestHumanInbox(r *http.Request, endpoint string) (int, []byte) {
 	if s.ipc == nil {
 		return 503, mustJSON(map[string]string{"error": "IPC not configured"})
 	}
@@ -50,7 +62,7 @@ func (s *Server) readHumanInbox(r *http.Request) (int, []byte) {
 	// Reuse the existing proof transport header without acquiring any routine
 	// or issue mutation authority.
 	ctx := context.WithValue(r.Context(), routineSourceTokenKey{}, proof)
-	res, err := s.ipcRequestJSONWithRun(ctx, http.MethodPost, "/api/v1/internal/agent-inbox/read", raw, proof)
+	res, err := s.ipcRequestJSONWithRun(ctx, http.MethodPost, endpoint, raw, proof)
 	if err != nil {
 		return 502, mustJSON(map[string]string{"error": "inbox source unavailable"})
 	}

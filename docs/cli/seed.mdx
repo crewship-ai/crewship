@@ -96,6 +96,7 @@ The backup incident checks the first recovery point of a dedicated, manually run
 | Flag | Default | Purpose |
 | --- | --- | --- |
 | `--offline-demo` | `false` | Create a control-plane fixture without model credentials or execution. Incompatible with execution smoke tests, backup self-tests and Codex login. Supports `--with-memory` through the server API. |
+| `--offline-codex` | `false` | With `--offline-demo`, create Codex agents and Codex routine definitions in a fresh workspace without a model login or execution. |
 | `--ui-tour` | `false` | Add the [UI tour](#ui-tour-for-visual-acceptance) on top of an already seeded demo workspace. Additive and idempotent; needs no provider credentials. Refused together with `--nuke` and the other phase flags. |
 | `--nuke` | `false` | Delete all workspace contents before seeding. Runs *after* auth, so a missing/invalid token won't wipe the wrong workspace. **Prompts for confirmation** — see below. |
 | `--yes` | `false` | Skip the `--nuke` confirmation prompt (for CI/scripts). Without it, an interactive nuke requires typing the workspace slug; a non-interactive session refuses to nuke unless `--yes` is set. |
@@ -103,6 +104,7 @@ The backup incident checks the first recovery point of a dedicated, manually run
 | `--skip-showcase` | `false` | Skip the [showcase](#showcase-documents-and-artifacts): native Word and Sheet documents, a Slides deck, a dashboard, interactive artifacts and a Design. Refused together with `--ui-tour`. |
 | `--with-evals` | `false` | Also install the synthetic model-regression routine catalogue. Intended for eval development, not the normal product demo. |
 | `--password <pw>` | `password123` | Admin password used by bootstrap. The default is the dev convention `password123` — override in any non-local environment. |
+| `--password-stdin` | `false` | Read the initial admin password from standard input. Removes one trailing newline and rejects blank input. Conflicts with `--password`, `--dataset full`, `--ui-tour` and interactive `--nuke`. Does not reset an existing account. |
 | `--smoke-test` | `false` | After seeding, send a test prompt to each agent to verify end-to-end execution. Implies `--wait-provision`. |
 | `--smoke-timeout <s>` | `60` | Per-agent timeout (seconds) for the smoke test. |
 | `--provision-timeout <s>` | `900` | Per-crew provisioning timeout (seconds). |
@@ -146,6 +148,14 @@ login requirement and Codex model override in the model-backed routines.
 Crewship renders a per-agent `auth.json` with a placeholder refresh token at
 run time; the original refresh token stays in the server's credential store.
 Without `SEED_CODEX_AUTH_FILE`, the original Anthropic seed behavior applies.
+
+For a fresh fixture intended for a later full Codex seed, use
+`--offline-demo --offline-codex` on the first seed. Leave the Codex login
+unset. This selects the Codex adapter and routine requirements, including
+optional evals. Existing agent or routine conflicts stop this mode without
+converting those records. Earlier creations can remain after a conflict.
+For the subsequent full seed, omit both offline flags and provide the
+dedicated Codex login. All normal workspace and model identity checks apply.
 
 An existing routine with the same slug is retained on re-seed, so use a fresh
 demo workspace when changing its provider. An existing seeded agent is updated
@@ -254,7 +264,7 @@ Blocks until every crew is provisioned, then sends one prompt to each agent. Non
 ### Skip the issue phase for a faster crew-only seed
 
 ```bash
-crewship seed --skip-issues --password "$(op read op://Dev/crewship/admin)"
+op read op://Dev/crewship/admin | crewship seed --server http://localhost:8081 --skip-issues --password-stdin
 ```
 
 The issue/project/label phase is the slowest because it inserts dozens of rows and creates realistic issue backlogs; `--skip-issues` halves wall-clock time for crew-development work.

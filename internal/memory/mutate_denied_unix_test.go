@@ -46,7 +46,10 @@ func TestMutateRootedPublishesThroughDeniedWriteWhenHostIsRefused(t *testing.T) 
 	var published []string
 	req := f.req("denied", OpAppend, "next\n")
 	req.StorageRoot = f.dir
-	req.DeniedWrite = func(_ context.Context, content []byte) error {
+	req.DeniedWrite = func(_ context.Context, expectedSHA string, content []byte) error {
+		if expectedSHA != sha256Hex([]byte("inside\n")) {
+			t.Fatalf("fallback base hash = %q", expectedSHA)
+		}
 		published = append(published, string(content))
 		// Stand in for the container: it may write where the host may not.
 		_ = os.Chmod(parent, 0o755)
@@ -83,7 +86,7 @@ func TestMutateRootedCreatesADeniedParentThroughDeniedWrite(t *testing.T) {
 	var published []string
 	req := f.req("daily", OpAppend, "shipped\n")
 	req.StorageRoot = f.dir
-	req.DeniedWrite = func(_ context.Context, content []byte) error {
+	req.DeniedWrite = func(_ context.Context, _ string, content []byte) error {
 		published = append(published, string(content))
 		return nil
 	}
@@ -131,7 +134,7 @@ func TestRecoverPendingLeavesADeniedIntentForInlineRecovery(t *testing.T) {
 	// The container publication is interrupted after the intent.
 	req := f.req("interrupted", OpAppend, "next\n")
 	req.StorageRoot = f.dir
-	req.DeniedWrite = func(context.Context, []byte) error { return errors.New("exec interrupted") }
+	req.DeniedWrite = func(context.Context, string, []byte) error { return errors.New("exec interrupted") }
 	if _, err := MutateRooted(context.Background(), f.db, req); err == nil {
 		t.Fatal("interrupted publication reported success")
 	}
@@ -154,7 +157,7 @@ func TestRecoverPendingLeavesADeniedIntentForInlineRecovery(t *testing.T) {
 	next := f.req("after-boot", OpAppend, "later\n")
 	next.StorageRoot = f.dir
 	next.RecoverAuthorize = func(context.Context, IntentAuthority) error { return nil }
-	next.DeniedWrite = func(_ context.Context, content []byte) error {
+	next.DeniedWrite = func(_ context.Context, _ string, content []byte) error {
 		published = append(published, string(content))
 		_ = os.Chmod(parent, 0o755)
 		defer func() { _ = os.Chmod(parent, 0o555) }()
@@ -165,5 +168,50 @@ func TestRecoverPendingLeavesADeniedIntentForInlineRecovery(t *testing.T) {
 	}
 	if len(published) != 2 || published[0] != "inside\nnext\n" || published[1] != "inside\nnext\nlater\n" {
 		t.Fatalf("publications = %q", published)
+	}
+}
+
+func TestMutateRootedRejectsStaleDelegatedWrite(t *testing.T) {
+	f := newMutateFixture(t)
+	parent := filepath.Join(f.dir, "agent")
+	if err := os.Mkdir(parent, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	f.path = filepath.Join(parent, "AGENT.md")
+	seed := f.req("seed", OpReplace, "base\n")
+	seed.StorageRoot = f.dir
+	if _, err := MutateRooted(t.Context(), f.db, seed); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(f.path + ".lock"); err != nil {
+		t.Fatal(err)
+	}
+	denyHostWrites(t, parent)
+
+	req := f.req("stale", OpAppend, "UI update\n")
+	req.StorageRoot = f.dir
+	req.ExpectedSHA256 = sha256Hex([]byte("base\n"))
+	local := []byte("base\nlocal update\n")
+	req.DeniedWrite = func(ctx context.Context, expectedSHA string, content []byte) error {
+		if err := os.Chmod(parent, 0o755); err != nil {
+			return err
+		}
+		defer func() { _ = os.Chmod(parent, 0o555) }()
+		// The local writer commits between the host's read and publication.
+		if err := PublishRootedCAS(ctx, f.dir, f.path, req.ExpectedSHA256, local); err != nil {
+			return err
+		}
+		return PublishRootedCAS(ctx, f.dir, f.path, expectedSHA, content)
+	}
+	res, err := MutateRooted(t.Context(), f.db, req)
+	if !errors.Is(err, ErrMemoryConflict) || res.MutationID == "" || res.ContentSHA256 != "" {
+		t.Fatalf("stale write receipt %+v, error %v", res, err)
+	}
+	if got, err := os.ReadFile(f.path); err != nil || string(got) != string(local) {
+		t.Fatalf("local update lost: %q, %v", got, err)
+	}
+	var state string
+	if err := f.db.QueryRow("SELECT state FROM memory_mutations WHERE id = ?", res.MutationID).Scan(&state); err != nil || state != mutationStateConflicted {
+		t.Fatalf("stale intent state %q, error %v", state, err)
 	}
 }

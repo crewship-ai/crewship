@@ -122,7 +122,7 @@ func TestSharedTreeWritersAreGroupWritable(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				if err := f.write([]byte("x")); err != nil {
+				if err := f.write("", []byte("x")); err != nil {
 					t.Fatal(err)
 				}
 			},
@@ -136,7 +136,7 @@ func TestSharedTreeWritersAreGroupWritable(t *testing.T) {
 					t.Fatal(err)
 				}
 				defer f.close()
-				if err := f.write([]byte("x")); err != nil {
+				if err := f.write("", []byte("x")); err != nil {
 					t.Fatal(err)
 				}
 			},

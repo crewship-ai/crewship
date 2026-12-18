@@ -1,0 +1,1 @@
+- **A memory edit can no longer overwrite a newer note during a container write.** Crewship checks the original content under the write lock. If the crew sidecar needs an update, the edit stops and existing notes are preserved. Agents without the required memory tool no longer fall back to writing files directly.

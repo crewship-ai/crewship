@@ -47,6 +47,9 @@ type sidecarInput struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--memory-publish-v1" {
+		os.Exit(runMemoryPublish(os.Args[2:]))
+	}
 	if len(os.Args) > 1 && (os.Args[1] == "--crew-file-read" || os.Args[1] == "--crew-file-read-v2") {
 		os.Exit(runCrewFileRead(os.Args[2:], os.Stdout))
 	}

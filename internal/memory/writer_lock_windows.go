@@ -57,6 +57,11 @@ func (l *writeLock) LockContext(ctx context.Context) error {
 
 // Lock acquires an exclusive lock beneath the opened root.
 func (l *RootFileLock) Lock() error {
+	return l.LockContext(context.Background())
+}
+
+// LockContext waits for the rooted sentinel while the context is active.
+func (l *RootFileLock) LockContext(ctx context.Context) error {
 	if l.root == nil {
 		return fmt.Errorf("open lockfile: root is nil")
 	}
@@ -65,11 +70,19 @@ func (l *RootFileLock) Lock() error {
 		return fmt.Errorf("open lockfile: %w", err)
 	}
 	var ol windows.Overlapped
-	if err := windows.LockFileEx(
-		windows.Handle(f.Fd()),
-		windows.LOCKFILE_EXCLUSIVE_LOCK,
-		0, 0xFFFFFFFF, 0xFFFFFFFF, &ol,
-	); err != nil {
+	handle := windows.Handle(f.Fd())
+	if ctx.Done() == nil {
+		err = windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ol)
+	} else {
+		err = retryFileLock(ctx, func() (bool, error) {
+			err := windows.LockFileEx(handle, windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 0xFFFFFFFF, 0xFFFFFFFF, &ol)
+			if errors.Is(err, windows.ERROR_LOCK_VIOLATION) {
+				return false, nil
+			}
+			return err == nil, err
+		})
+	}
+	if err != nil {
 		_ = f.Close()
 		return fmt.Errorf("LockFileEx: %w", err)
 	}

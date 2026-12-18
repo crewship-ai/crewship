@@ -73,6 +73,7 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	internalAuth := func(next http.Handler) http.Handler { return internal.requireInternal(withHostChatOrigin(next)) }
 	r.registerMooringAgentTaskRoutes(internalAuth)
 	r.mux.Handle("POST /api/v1/internal/agent-inbox/read", internalAuth(http.HandlerFunc(internal.AgentInboxRead)))
+	r.mux.Handle("POST /api/v1/internal/agent-inbox/available", internalAuth(http.HandlerFunc(internal.AgentInboxAvailable)))
 	// A run reads one chat attachment from the blob store, authorized for that
 	// run and that attachment (chat_attachments_internal.go).
 	chatAttach := NewInternalChatAttachmentHandler(r.db, r.logger, r.internalToken, r.storagePath)

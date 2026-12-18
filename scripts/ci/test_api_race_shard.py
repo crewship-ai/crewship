@@ -18,6 +18,13 @@ spec = importlib.util.spec_from_file_location('api_race_shard', SCRIPT)
 shard = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(shard)
 
+BINARY_BUILDERS = (
+    'TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary',
+    'TestPrivateArtifactConversationAudienceThroughBinary',
+    'TestDashboardDataEditShareThroughBinary',
+    'TestRunScopeDocumentReach_DraftViewBinaryThroughSidecar',
+)
+
 
 def load_for(package):
     with patch.dict(os.environ, {'RACE_SHARD_PACKAGE': package}):
@@ -94,10 +101,7 @@ class APIRaceShards(unittest.TestCase):
                          (names, [names[i::4] for i in range(4)]))
 
     def test_every_api_binary_builder_joins_the_anchor_shard(self):
-        anchor = 'TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary'
-        peers = ['TestPrivateArtifactConversationAudienceThroughBinary',
-                 'TestDashboardDataEditShareThroughBinary',
-                 'TestRunScopeDocumentReach_DraftViewBinaryThroughSidecar']
+        anchor, *peers = BINARY_BUILDERS
         names = sorted([anchor] + peers + [f'TestGroup{letter}{i}' for letter in 'ABCDEFGHRSTU' for i in range(9)])
         for adjacent in [False, True]:
             for count in [2, 3, 4, 6]:
@@ -114,6 +118,18 @@ class APIRaceShards(unittest.TestCase):
                         self.assertEqual([n for n in parts[index] if n not in peers],
                                          [n for n in original if n not in peers])
                         self.assertEqual(parts[index], sorted(parts[index]))
+
+    def test_measured_six_shards_cover_each_root_once_and_share_binary_builds(self):
+        starts = json.loads(SCRIPT.with_name('api-race-cost-boundaries.json').read_text())['upper_starts']
+        names = ['TestBodyCap', *starts, *BINARY_BUILDERS, 'TestSlugify']
+        inventory, parts = shard.partition('\n'.join(names), 6, adjacent=True, boundaries=starts)
+        self.assertEqual(len(parts), 6)
+        self.assertCountEqual([name for part in parts for name in part], names)
+        self.assertEqual([part[0] for part in parts[1:]], starts)
+        self.assertTrue(any(set(BINARY_BUILDERS).issubset(part) for part in parts))
+        for part in parts:
+            pattern = shard.selection_pattern(part, inventory)
+            self.assertEqual([name for name in inventory if re.fullmatch(pattern, name)], part)
 
     def test_binary_affinity_cannot_silently_empty_a_shard(self):
         names = ['TestDocumentCreationSubmissionReplayThroughWebSocketAndBinary',

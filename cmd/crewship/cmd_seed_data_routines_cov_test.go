@@ -117,7 +117,7 @@ func TestSeedRoutineSlice_TransportErrorCountsFailed(t *testing.T) {
 
 func TestSeedRoutines_RequiresWorkspaceID(t *testing.T) {
 	client := cli.NewClient("http://127.0.0.1:0", "tok", "")
-	err := seedRoutines(context.Background(), client, map[string]string{}, true)
+	err := seedRoutines(context.Background(), client, map[string]string{}, true, false)
 	if err == nil || !strings.Contains(err.Error(), "workspace_id not set") {
 		t.Errorf("expected workspace guard, got %v", err)
 	}
@@ -145,7 +145,7 @@ func TestSeedRoutines_SeedsBothBatches(t *testing.T) {
 	}
 
 	stderr, err := captureStderrCov(t, func() error {
-		return seedRoutines(context.Background(), client, crewIDs, true)
+		return seedRoutines(context.Background(), client, crewIDs, true, false)
 	})
 	if err != nil {
 		t.Fatalf("seedRoutines: %v", err)
@@ -176,7 +176,7 @@ func TestSeedRoutines_DefaultSkipsEvalFixtures(t *testing.T) {
 	}
 
 	stderr, err := captureStderrCov(t, func() error {
-		return seedRoutines(context.Background(), client, crewIDs, false)
+		return seedRoutines(context.Background(), client, crewIDs, false, false)
 	})
 	if err != nil {
 		t.Fatalf("seedRoutines: %v", err)

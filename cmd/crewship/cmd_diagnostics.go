@@ -5,7 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/spf13/cobra"
@@ -80,20 +80,7 @@ func diagnosticsPreview(cmd *cobra.Command, args []string) error {
 }
 
 func saveDiagnostics(path, preview string) error {
-	f, err := os.OpenFile(path, os.O_CREATE|os.O_WRONLY|os.O_EXCL, 0600)
-	if err != nil {
-		return err
-	}
-	_, writeErr := f.WriteString(preview)
-	if writeErr == nil {
-		writeErr = f.Sync()
-	}
-	closeErr := f.Close()
-	if err := errors.Join(writeErr, closeErr); err != nil {
-		_ = os.Remove(path)
-		return err
-	}
-	return nil
+	return writePrivateFileNoClobber(filepath.Dir(path), path, preview)
 }
 
 func init() {

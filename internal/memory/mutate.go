@@ -451,10 +451,11 @@ type MutateRequest struct {
 	// DeniedWrite publishes the target content atomically when the host is
 	// refused write access to the memory tree (EACCES/EPERM), as on a
 	// rootless Podman installation where the tree belongs to the crew
-	// container's mapped uid. The mutation lock then moves to a host-owned
-	// sentinel under StorageRoot; ledger, intent and confirmation are
-	// unchanged. Nil keeps a denied write an error. Requires StorageRoot.
-	DeniedWrite func(ctx context.Context, content []byte) error
+	// container's mapped uid. It is called only when this mutation holds
+	// the host-owned sentinel instead of the canonical lock. The fallback
+	// must take the canonical lock and verify expectedSHA before publishing.
+	// Nil keeps a denied write an error. Requires StorageRoot.
+	DeniedWrite func(ctx context.Context, expectedSHA string, content []byte) error
 
 	// StorageRoot confines canonical reads, locks, writes and inline recovery
 	// beneath the host storage directory. HTTP callers must set this; empty is
@@ -671,7 +672,7 @@ func prepareMutation(ctx context.Context, db *sql.DB, req MutateRequest) (contex
 func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normContent []byte, file *mutationFile) (MutateResult, error) {
 	defer file.close()
 	if req.DeniedWrite != nil && req.StorageRoot != "" {
-		file.deniedWrite = func(content []byte) error { return req.DeniedWrite(ctx, content) }
+		file.deniedWrite = func(expectedSHA string, content []byte) error { return req.DeniedWrite(ctx, expectedSHA, content) }
 		file.deniedLock = deniedLockPath(req.StorageRoot, req.Path)
 	}
 
@@ -681,6 +682,9 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 		return MutateResult{}, fmt.Errorf("acquire mutation lock: %w", err)
 	}
 	defer func() { _ = lk.Unlock() }()
+	if fallback, ok := lk.(*deniedFallbackLock); ok {
+		file.delegated = fallback.delegated
+	}
 
 	if err := ctx.Err(); err != nil {
 		return MutateResult{}, fmt.Errorf("post-lock context check: %w", err)
@@ -849,7 +853,7 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 	// 8. Prepare the publication: the tempfile beside the canonical file is
 	// created, written, fsynced and closed. Nothing is visible yet, and every
 	// path below that does not reach the rename removes the tempfile.
-	prepared, err := file.prepare(effective)
+	prepared, err := file.prepare(baseSHA, effective)
 	if err != nil {
 		return res, fmt.Errorf("durable write: %w", err)
 	}
@@ -907,6 +911,9 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 
 	// 8b. Publish: atomic rename, fsync parent dir.
 	if err := prepared.publish(); err != nil {
+		if db != nil && errors.Is(err, ErrMemoryConflict) {
+			err = errors.Join(err, markConflicted(ctx, db, mutationID))
+		}
 		return res, fmt.Errorf("durable write: %w", err)
 	}
 	if req.testHook != nil {

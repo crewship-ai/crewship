@@ -47,6 +47,7 @@ All data is created through the REST API, ensuring business logic
 func init() {
 	seedCmd.Flags().Bool("operator-attests-demo-scenarios", false, "Confirm that demo scenarios are enabled on the server for this exact workspace")
 	seedCmd.Flags().String("dataset", "", "Seed the full demo dataset in an explicit development workspace")
+	seedCmd.Flags().Bool("offline-codex", false, "Use Codex agents and routines in a fresh --offline-demo workspace without a model login")
 	seedCmd.Flags().Bool("offline-demo", false, "Create UI/control-plane fixtures without provider credentials or automatic model execution")
 	seedCmd.Flags().Bool("nuke", false, "Delete all workspace contents before seeding")
 	seedCmd.Flags().Bool("ui-tour", false, "Add the UI tour on top of an already seeded demo workspace: scheduled routines in folders with run history (completed, waiting for a person, failed), a longer issue board and the inbox items they produce. Additive and idempotent; needs no provider credentials")
@@ -55,6 +56,7 @@ func init() {
 	seedCmd.Flags().Bool("skip-showcase", false, "Skip the showcase: native Word and Sheet documents, a Slides deck, a dashboard, interactive artifacts and a Design")
 	seedCmd.Flags().Bool("with-evals", false, "Also seed model-regression routines (kept out of the normal product demo)")
 	seedCmd.Flags().String("setup-token-file", "", setupTokenUsage)
+	seedCmd.Flags().Bool("password-stdin", false, "Read the initial admin password from standard input instead of the command line")
 	seedCmd.Flags().String("password", "", "Admin password for bootstrap (defaults to devDefaultPassword)")
 	seedCmd.Flags().Bool("smoke-test", false, "After seeding, send a test prompt to each agent to verify end-to-end")
 	seedCmd.Flags().Int("smoke-timeout", 60, "Per-agent timeout (seconds) for smoke test")
@@ -163,11 +165,33 @@ func runSeed(cmd *cobra.Command, args []string) error {
 	if err := seedPreflight(cmd); err != nil {
 		return err
 	}
-	if dataset, _ := cmd.Flags().GetString("dataset"); dataset == "full" {
+	dataset, _ := cmd.Flags().GetString("dataset")
+	fromStdin, _ := cmd.Flags().GetBool("password-stdin")
+	if fromStdin {
+		if cmd.Flags().Changed("password") {
+			return fmt.Errorf("--password and --password-stdin are mutually exclusive")
+		}
+		tour, _ := cmd.Flags().GetBool("ui-tour")
+		nuke, _ := cmd.Flags().GetBool("nuke")
+		yes, _ := cmd.Flags().GetBool("yes")
+		if dataset == "full" || tour || (nuke && !yes) {
+			return fmt.Errorf("--password-stdin cannot be combined with --dataset full, --ui-tour or interactive --nuke")
+		}
+	}
+	if dataset == "full" {
 		return runSeedDatasetFull(cmd)
 	}
 	password, _ := cmd.Flags().GetString("password")
-	if password == "" {
+	if fromStdin {
+		value, err := readPasswordFromStdin(cmd.InOrStdin())
+		if err != nil {
+			return err
+		}
+		if strings.TrimSpace(value) == "" {
+			return fmt.Errorf("blank bootstrap password from stdin")
+		}
+		password = value
+	} else if password == "" {
 		password = devDefaultPassword
 		fmt.Fprintln(os.Stderr, "  Using dev default admin password")
 		fmt.Fprintln(os.Stderr, "  (override with --password for production)")
@@ -332,7 +356,8 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID string, full boo
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	agentIDs, createdAgents, err := seedAgents(ctx, client, crewIDs, offlineDemo)
+	offlineCodex, _ := cmd.Flags().GetBool("offline-codex")
+	agentIDs, createdAgents, err := seedAgents(ctx, client, crewIDs, seedAgentMode{offline: offlineDemo, offlineCodex: offlineCodex})
 	if err != nil {
 		return err
 	}
@@ -397,7 +422,7 @@ func runSeedBase(cmd *cobra.Command, client *cli.Client, userID string, full boo
 	if err := ctx.Err(); err != nil {
 		return err
 	}
-	if err := seedRoutines(ctx, client, crewIDs, withEvals); err != nil {
+	if err := seedRoutines(ctx, client, crewIDs, withEvals, offlineCodex); err != nil {
 		return fmt.Errorf("demo routines: %w", err)
 	}
 
@@ -715,7 +740,7 @@ func seedBootstrap(ctx context.Context, password, setupFile string) (*cli.Client
 		// a successful initial bootstrap dies on this exact message.
 		lower := strings.ToLower(bodyStr)
 		if !strings.Contains(lower, "already initialized") && !strings.Contains(lower, "bootstrap closed") {
-			return nil, "", fmt.Errorf("bootstrap failed: HTTP %d: %s", resp.StatusCode, bodyStr)
+			return nil, "", fmt.Errorf("bootstrap failed: HTTP %d", resp.StatusCode)
 		}
 	} else {
 		resp.Body.Close()

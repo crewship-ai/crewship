@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 )
 
@@ -27,6 +28,7 @@ func TestAcceptance_AgentHumanInboxReadsThroughCLI(t *testing.T) {
 
 func TestAcceptance_AgentInboxReadUsesAuthenticatedSidecar(t *testing.T) {
 	t.Setenv("CREWSHIP_AGENT_TOKEN", "synthetic-live-run-proof")
+	var revoked atomic.Bool
 	sidecar := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req struct {
 			Method string
@@ -43,11 +45,27 @@ func TestAcceptance_AgentInboxReadUsesAuthenticatedSidecar(t *testing.T) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
+		if revoked.Load() {
+			_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"isError":true,"content":[{"type":"text","text":"{\"error\":\"no human inbox source is available for this run\"}"}]}}`))
+			return
+		}
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"{\"id\":\"fixture\",\"state\":\"read\"}"}]}}`))
 	}))
 	defer sidecar.Close()
 	out, err := runFleetCLI(t, fleetStubConfig(t, sidecar.URL), "--format", "json", "agent", "inbox", "read", "--sidecar", sidecar.URL)
 	if err != nil || !strings.Contains(out, "fixture") {
 		t.Fatalf("run inbox CLI: %v\n%s", err, out)
+	}
+	revoked.Store(true)
+	out, err = runFleetCLI(t, fleetStubConfig(t, sidecar.URL), "--format", "json", "agent", "inbox", "read", "--sidecar", sidecar.URL)
+	var refused struct {
+		Error struct {
+			Message string `json:"message"`
+		} `json:"error"`
+	}
+	if err == nil || json.Unmarshal([]byte(out), &refused) != nil ||
+		refused.Error.Message != "inbox read: no human inbox source is available for this run" ||
+		strings.Contains(out, "fixture") {
+		t.Fatalf("revoked run inbox CLI: %v\n%s", err, out)
 	}
 }

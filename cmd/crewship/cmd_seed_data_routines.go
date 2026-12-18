@@ -28,7 +28,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/llm"
 )
 
-func seedRoutines(ctx context.Context, client *cli.Client, crewIDs map[string]string, includeEvals bool) error {
+func seedRoutines(ctx context.Context, client *cli.Client, crewIDs map[string]string, includeEvals, offlineCodex bool) error {
 	if err := ctx.Err(); err != nil {
 		return err
 	}
@@ -44,7 +44,7 @@ func seedRoutines(ctx context.Context, client *cli.Client, crewIDs map[string]st
 	// environment, before the definitions are POSTed. See #1485.
 	seeddata.ReresolveAnthropicRequirements(seeddata.Routines, seeddata.EvalScenarios)
 	starterDefs, evalDefs := seeddata.Routines, seeddata.EvalScenarios
-	if seedCodexEnabled() {
+	if offlineCodex || seedCodexEnabled() {
 		var err error
 		starterDefs, err = codexRoutineDefs(starterDefs)
 		if err != nil {
@@ -62,6 +62,9 @@ func seedRoutines(ctx context.Context, client *cli.Client, crewIDs map[string]st
 		return err
 	}
 
+	if offlineCodex && starterStats.conflict > 0 {
+		return fmt.Errorf("offline Codex cannot verify existing starter routines")
+	}
 	if starterStats.failed > 0 {
 		return fmt.Errorf("demo seed incomplete: %d starter routines failed", starterStats.failed)
 	}
@@ -83,8 +86,9 @@ func seedRoutines(ctx context.Context, client *cli.Client, crewIDs map[string]st
 		return err
 	}
 
-	_ = starterStats
-	_ = evalStats
+	if offlineCodex && (evalStats.conflict > 0 || evalStats.failed > 0) {
+		return fmt.Errorf("offline Codex requires newly created eval routines")
+	}
 	return nil
 }
 

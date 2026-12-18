@@ -1041,6 +1041,7 @@ export function chatMemorySaveMessage(status: number, body: { error?: string; co
   if (status === 422) return body?.kind === "scrubber" ? "This looks like a password or key. Keep secrets in the Vault." : body?.kind === "cap" ? "That memory is full. Remove something in Manage memory first." : "Memory refused this line."
   if (status === 403) return "You don't have permission to save there. Choose About you instead."
   if (status === 404) return "This chat is no longer available."
+  if (status === 503 && body?.code === "memory_sidecar_upgrade_required" && body.error) return body.error
   if (status === 400) return body?.error || "This can't be saved."
   return "Memory couldn't be saved. Try again."
 }

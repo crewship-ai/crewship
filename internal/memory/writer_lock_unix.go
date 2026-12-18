@@ -37,7 +37,7 @@ func (l *writeLock) LockContext(ctx context.Context) error {
 		}
 		defer root.Close()
 		rl := &RootFileLock{root: root, name: rel}
-		if err := rl.lockContext(ctx); err != nil {
+		if err := rl.LockContext(ctx); err != nil {
 			return err
 		}
 		l.f = rl.f
@@ -54,10 +54,11 @@ func (l *writeLock) LockContext(ctx context.Context) error {
 
 // Lock acquires an exclusive advisory lock beneath the opened root.
 func (l *RootFileLock) Lock() error {
-	return l.lockContext(context.Background())
+	return l.LockContext(context.Background())
 }
 
-func (l *RootFileLock) lockContext(ctx context.Context) error {
+// LockContext waits for the rooted sentinel while the context is active.
+func (l *RootFileLock) LockContext(ctx context.Context) error {
 	if l.root == nil {
 		return fmt.Errorf("open lockfile: root is nil")
 	}

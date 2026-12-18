@@ -73,18 +73,26 @@ func inboxChannelFixture(t *testing.T) humanInboxFixture {
 	return f
 }
 func (f humanInboxFixture) call(t *testing.T, proof string, extra map[string]any) *httptest.ResponseRecorder {
+	return f.callInbox(t, proof, extra, false)
+}
+
+func (f humanInboxFixture) callInbox(t *testing.T, proof string, extra map[string]any, probe bool) *httptest.ResponseRecorder {
 	t.Helper()
 	body := map[string]any{"workspace_id": f.ws, "agent_id": f.agent, "run_id": f.run}
 	for k, v := range extra {
 		body[k] = v
 	}
 	raw, _ := json.Marshal(body)
-	req := httptest.NewRequest(http.MethodPost, "/api/v1/internal/agent-inbox/read", strings.NewReader(string(raw)))
+	endpoint, handler := "/api/v1/internal/agent-inbox/read", f.h.AgentInboxRead
+	if probe {
+		endpoint, handler = "/api/v1/internal/agent-inbox/available", f.h.AgentInboxAvailable
+	}
+	req := httptest.NewRequest(http.MethodPost, endpoint, strings.NewReader(string(raw)))
 	req.RemoteAddr = "127.0.0.1:1234"
 	req.Header.Set("X-Internal-Token", internaltoken.DeriveCrewToken(inboxTestMaster, f.ws, f.crew))
 	req.Header.Set("X-Crewship-Run-Token", proof)
 	rr := httptest.NewRecorder()
-	f.h.requireInternal(withHostChatOrigin(http.HandlerFunc(f.h.AgentInboxRead))).ServeHTTP(rr, req)
+	f.h.requireInternal(withHostChatOrigin(http.HandlerFunc(handler))).ServeHTTP(rr, req)
 	return rr
 }
 func (f humanInboxFixture) proof() string {
@@ -110,6 +118,11 @@ func TestAgentInboxReadExplicitCurrentSourceAndIdempotence(t *testing.T) {
 	f.r.agentHumanInbox(rr, req)
 	if rr.Code != 200 || !strings.Contains(rr.Body.String(), "Only the actual source body") || !strings.Contains(rr.Body.String(), `"read_at":null`) {
 		t.Fatalf("operator projection=%d %s", rr.Code, rr.Body.String())
+	}
+	f.count(t, 0)
+	probe := f.callInbox(t, f.proof(), nil, true)
+	if probe.Code != http.StatusNoContent || probe.Body.Len() != 0 {
+		t.Fatalf("discovery exposed source or refused an admitted run: %d %s", probe.Code, probe.Body.String())
 	}
 	f.count(t, 0)
 	first := f.call(t, f.proof(), nil)
@@ -176,6 +189,16 @@ func TestAgentInboxReadSourceAuthorityGuards(t *testing.T) {
 			f.count(t, 0)
 		})
 	}
+}
+
+func TestAgentInboxDiscoveryRejectsRevokedRun(t *testing.T) {
+	f := inboxChannelFixture(t)
+	execOrFatal(t, f.h.db, "UPDATE users SET authority_revision=authority_revision+1 WHERE id=?", f.user)
+	probe := f.callInbox(t, f.proof(), nil, true)
+	if probe.Code != http.StatusNotFound || strings.Contains(probe.Body.String(), f.job) {
+		t.Fatalf("discovery retained revoked authority or exposed source: %d %s", probe.Code, probe.Body.String())
+	}
+	f.count(t, 0)
 }
 
 func seedInboxPrivateRun(t *testing.T, db *sql.DB, ws, crew, agent, user, chat, run, content string) humanInboxFixture {

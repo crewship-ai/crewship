@@ -380,7 +380,7 @@ var agentInboxMCPTool = memoryMCPToolDescriptor{Name: "inbox_read", Description:
 
 func (s *Server) respondRoutinesMCPToolsList(w http.ResponseWriter, r *http.Request, req memoryMCPRequest) {
 	tools := routineMCPTools
-	if s.humanInboxDiscovered(r) {
+	if s.humanInboxAvailable(r) {
 		tools = append(append([]memoryMCPToolDescriptor(nil), tools...), agentInboxMCPTool)
 	}
 	if s.ipc != nil && s.ipc.GridCraftEnabled {

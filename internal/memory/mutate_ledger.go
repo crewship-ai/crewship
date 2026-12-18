@@ -560,7 +560,7 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 				return recovered, fenced, fmt.Errorf("recovery blob for mutation %s hashes to %s, expected %s",
 					p.id, short(got), short(p.targetSHA))
 			}
-			prepared, perr := file.prepare(blob)
+			prepared, perr := file.prepare(p.baseSHA, blob)
 			if perr != nil {
 				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, perr)
 			}
@@ -572,6 +572,9 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 				continue
 			}
 			if err := prepared.publish(); err != nil {
+				if errors.Is(err, ErrMemoryConflict) {
+					err = errors.Join(err, markConflicted(ctx, db, p.id))
+				}
 				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, err)
 			}
 			if err := markRenamed(ctx, db, p.id); err != nil {
