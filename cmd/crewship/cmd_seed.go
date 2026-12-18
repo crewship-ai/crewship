@@ -637,7 +637,7 @@ func seedBootstrap(ctx context.Context, password, setupFile string) (*cli.Client
 		return nil, "", err
 	}
 	var status struct {
-		NeedsBootstrap *bool `json:"needs_bootstrap"`
+		NeedsBootstrap *bool `json:"needs_bootstrap" yaml:"needs_bootstrap"`
 	}
 	if err := cli.ReadJSON(statusResp, &status); err != nil {
 		return nil, "", err
