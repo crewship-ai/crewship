@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"slices"
 	"strings"
 	"testing"
 
@@ -325,5 +326,25 @@ func TestOverrideImageLabels(t *testing.T) {
 	}
 	if _, ok := cfg.Labels["org.example"]; ok {
 		t.Error("label outside the namespace touched")
+	}
+}
+
+// When the image cannot be inspected, every crewship.* label the server
+// reads is still set, so no image value can survive for them.
+func TestOverrideImageLabels_InspectFails(t *testing.T) {
+	t.Parallel()
+	f := &covRT{imgInspectFn: func(int) (string, int) { return `{"message":"boom"}`, 500 }}
+	p := f.provider(t, covRTConfig(t))
+	cfg := &container.Config{}
+	p.overrideImageLabels(context.Background(), "img", cfg)
+	for _, k := range crewshipLabelsRead {
+		if v, ok := cfg.Labels[k]; !ok || v != "" {
+			t.Errorf("label %s = %q, %v; want set empty", k, v, ok)
+		}
+	}
+	for _, k := range []string{sidecarSvcLabel, devcontainer.TempContainerLabelKey} {
+		if !slices.Contains(crewshipLabelsRead, k) {
+			t.Errorf("%s is not overridden", k)
+		}
 	}
 }

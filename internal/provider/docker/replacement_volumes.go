@@ -261,7 +261,7 @@ func (p *Provider) recordCarried(crewID, containerID string, carried []mount.Mou
 		rec.Carried = append(rec.Carried, m.Source)
 	}
 	if err := p.writeCarry(crewID, rec); err != nil && p.logger != nil {
-		p.logger.Warn("cannot record the carried volumes; the next replacement of this container will refuse them", "crew_id", crewID, "container", containerID, "error", err)
+		p.logger.Warn("cannot record the carried volumes; the next replacement of this container will not carry them again (detached when the crew's config is known, refused otherwise; the volumes are kept)", "crew_id", crewID, "container", containerID, "error", err)
 	}
 }
 
@@ -376,12 +376,14 @@ var crewshipLabelsRead = []string{
 	crewCarriedVolumesLabel, crewRuntimeContractLabel, crewSidecarHashLabel,
 	"crewship.agent-cli-sha256", resourcelifecycle.InstanceLabel,
 	crewKindLabel, crewCrewLabel, crewCrewIDLabel, "managed-by",
+	sidecarSvcLabel, devcontainer.TempContainerLabelKey,
 }
 
 // overrideImageLabels makes sure no label the image defines in Crewship's
 // namespace reaches the crew container: every key Crewship reads is set
 // (empty when it has no value), and every other crewship.* key the image
-// defines is set empty too.
+// defines is set empty too. When the image cannot be inspected, the keys
+// Crewship reads are still set, which is what decisions depend on.
 func (p *Provider) overrideImageLabels(ctx context.Context, image string, cfg *container.Config) {
 	if cfg == nil {
 		return

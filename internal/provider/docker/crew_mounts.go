@@ -118,10 +118,10 @@ func (k mountKey) String() string {
 // crew's mounts are unknown (its config could not be read).
 //
 // Mount points the runtime owns are skipped, and so are anonymous volumes,
-// which the engine creates for an image's VOLUME. The container's spec and
-// the engine decide what is the container's own anonymous volume
-// (classifyVolume), not the 64-hex name alone; Podman does not always report the image's VOLUME list, so that list
-// is not used. Everything else on the
+// which the engine creates for an image's VOLUME. The container's own spec,
+// the server's carry record, the image's VOLUME list and the engine decide
+// what is the container's own anonymous volume (classifyVolume), not the
+// 64-hex name alone. Everything else on the
 // container must be a configured mount: a volume attached by an older
 // configuration counts as a difference.
 //
