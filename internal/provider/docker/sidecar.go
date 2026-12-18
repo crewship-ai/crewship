@@ -344,30 +344,11 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 			"with the same crew slug never share one")
 	}
 
-	// All sidecars share the agent's bridge network so DNS resolves
-	// service names without exposing host ports. ensureNetwork is
-	// the same call EnsureCrewRuntime already makes.
-	// Services join the network the crew's runtime container is ACTUALLY on
-	// (#2240): a crew listed for its own network while its runtime still
-	// runs on the shared one keeps its services there until the runtime is
-	// recreated, so the crew and its database are never split.
-	svcNet, err := p.serviceNetworkFor(ctx, team.ID, team.Slug)
+	// Resolve the bridge and service addresses together, including while
+	// an existing runtime is waiting for its network change (#2240).
+	svcNet, fixedAddrs, err := p.serviceAttachmentFor(ctx, team)
 	if err != nil {
 		return nil, fmt.Errorf("ensure network for services: %w", err)
-	}
-	// On the crew's own network every service has a fixed address
-	// (serviceAddrs); elsewhere Docker assigns one.
-	var fixedAddrs map[string]netip.Addr
-	if svcNet == p.crewNetworkName(team.ID) {
-		subnet, ok, err := p.crewSubnet(ctx, team.ID, team.Slug)
-		if err != nil {
-			return nil, fmt.Errorf("crew network for services: %w", err)
-		}
-		if ok {
-			if fixedAddrs, err = serviceAddrs(subnet, serviceNames(team)); err != nil {
-				return nil, err
-			}
-		}
 	}
 
 	// Registry IO is preparation, not a service mutation. Keep it outside the

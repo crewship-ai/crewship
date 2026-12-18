@@ -1850,6 +1850,7 @@ func dockerProviderConfig(cfg *config.Config, gate provider.AdmissionGate) docke
 		RuntimeImage:             cfg.Container.RuntimeImage,
 		DefaultRuntime:           cfg.Container.DefaultRuntime,
 		EgressFenceCrews:         cfg.Container.EgressFenceCrews,
+		CrewNetworkAll:           cfg.Container.CrewNetworkAll,
 		CrewNetworkCrews:         cfg.Container.CrewNetworkCrews,
 		CrewNetworkPool:          cfg.Container.CrewNetworkPool,
 		Network:                  cfg.Container.Network,

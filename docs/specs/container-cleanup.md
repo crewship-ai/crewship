@@ -356,8 +356,8 @@ code when relevant. The immediate response is `pending`, not proof of physical
 removal. The crew delete CLI prints the returned cleanup scope and state. Without a configured controller it is `disabled`.
 
 `observed_clear` means no eligible container in the complete final scan for that
-owner and, for a crew that had its own network (`container.crew_network_crews`,
-#2240), no such network either. The network is removed only after every
+owner and, for a crew that had its own network (`container.crew_network_crews`
+or `container.crew_network_all`, #2240), no such network either. The network is removed only after every
 container of the crew is gone; one with containers still attached stays
 `pending` and is never forced. Only networks labelled
 `crewship.kind=crew-network` with this installation's instance id and the

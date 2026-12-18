@@ -39,8 +39,15 @@ func admissionTestConfig() *config.Config {
 
 func TestDockerProviderConfig_CarriesTheAdmissionGateAndEveryField(t *testing.T) {
 	gate := noopGate{}
-	got := dockerProviderConfig(admissionTestConfig(), gate)
+	cfg := admissionTestConfig()
+	cfg.Container.CrewNetworkAll = true
+	cfg.Container.CrewNetworkCrews = []string{"pilot"}
+	cfg.Container.CrewNetworkPool = "10.231.0.0/20"
+	got := dockerProviderConfig(cfg, gate)
 
+	if !got.CrewNetworkAll || len(got.CrewNetworkCrews) != 1 || got.CrewNetworkCrews[0] != "pilot" {
+		t.Error("docker provider lost the network rollout or pilot selection")
+	}
 	if !got.RequireAgentCLI {
 		t.Error("product Docker runtime must require the native SDK")
 	}
@@ -56,6 +63,7 @@ func TestDockerProviderConfig_CarriesTheAdmissionGateAndEveryField(t *testing.T)
 	for _, tc := range []struct{ field, got, want string }{
 		{"RuntimeImage", got.RuntimeImage, "img:test"},
 		{"DefaultRuntime", got.DefaultRuntime, "runc"},
+		{"CrewNetworkPool", got.CrewNetworkPool, "10.231.0.0/20"},
 		{"Network", got.Network, "netz"},
 		{"OutputBasePath", got.OutputBasePath, "/host/base"},
 		{"ContainerPrefix", got.ContainerPrefix, "pfx"},

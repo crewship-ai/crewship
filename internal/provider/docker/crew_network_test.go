@@ -10,6 +10,8 @@ import (
 	"testing"
 
 	"github.com/moby/moby/api/types/network"
+
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 func TestCrewNetworkFor(t *testing.T) {
@@ -25,6 +27,48 @@ func TestCrewNetworkFor(t *testing.T) {
 	}
 	if got := (&Provider{cfg: Config{Network: "n"}}).crewNetworkFor("a", "b"); got != "n" {
 		t.Fatalf("empty list must keep the instance network, got %q", got)
+	}
+}
+
+func TestCrewNetworkAllSelection(t *testing.T) {
+	p := &Provider{cfg: Config{Network: "instance", CrewNetworkCrews: []string{"pilot", "id-c"}}}
+	for _, all := range []bool{false, true, false} {
+		p.cfg.CrewNetworkAll = all
+		for _, tc := range []struct {
+			id, slug string
+			pilot    bool
+		}{
+			{"id-a", "same", false}, {"id-b", "same", false},
+			{"id-c", "renamed", true}, {"id-d", "pilot", true},
+		} {
+			want := "instance"
+			if all || tc.pilot {
+				want += "-crew-" + tc.id
+			}
+			if got := p.crewNetworkFor(tc.id, tc.slug); got != want {
+				t.Errorf("all=%t id=%s: network %q, want %q", all, tc.id, got, want)
+			}
+		}
+	}
+}
+
+func TestCrewNetworkAllRuntimeContract(t *testing.T) {
+	cfg := covRTConfig(t)
+	cfg.Network = "instance"
+	before := (&covRT{}).provider(t, cfg).crewRuntimeContractDigest()
+	cfg.CrewNetworkAll = true
+	p := (&covRT{}).provider(t, cfg)
+	if after := p.crewRuntimeContractDigest(); before == "" || after != before {
+		t.Fatalf("rollout changed the instance runtime contract: %q -> %q", before, after)
+	}
+	team := provider.CrewConfig{ID: "id", Slug: "crew"}
+	dirs := crewDirs{output: "/output", workspace: "/workspace", crew: "/crew"}
+	_, host, err := p.assembleCrewSpec(team, "image", "runc", 256, 1, dirs, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if host.NetworkMode != "instance-crew-id" {
+		t.Fatalf("crew runtime uses %q, want a dedicated bridge", host.NetworkMode)
 	}
 }
 
@@ -186,6 +230,13 @@ func TestCrewNetworkTopologySupported(t *testing.T) {
 		if err != nil && !errors.Is(err, errCrewNetworkUnsupported) {
 			t.Fatalf("%s: error must wrap errCrewNetworkUnsupported: %v", tc.name, err)
 		}
+		if !tc.ok {
+			p.cfg.Network = "instance"
+			p.cfg.CrewNetworkAll = true
+			if name, err := p.ensureCrewNetwork(t.Context(), "id", "crew"); name != "" || !errors.Is(err, errCrewNetworkUnsupported) {
+				t.Fatalf("%s: rollout should refuse unsupported topology, got %q, %v", tc.name, name, err)
+			}
+		}
 	}
 }
 
@@ -211,6 +262,104 @@ func TestInstanceNetworkInternal(t *testing.T) {
 	}
 }
 
+func serviceNetworkTestProvider(t *testing.T, networks, mode string, attached ...string) *Provider {
+	t.Helper()
+	var containerName string
+	p, done := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			if mode == "" {
+				_, _ = w.Write([]byte("[]"))
+			} else {
+				_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "runtime", "Names": []string{"/" + containerName}, "State": "running"}})
+			}
+		case strings.HasSuffix(r.URL.Path, "/containers/runtime/json"):
+			endpoints := map[string]any{}
+			for _, name := range attached {
+				endpoints[name] = map[string]any{}
+			}
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"HostConfig":      map[string]string{"NetworkMode": mode},
+				"NetworkSettings": map[string]any{"Networks": endpoints},
+			})
+		case strings.HasSuffix(r.URL.Path, "/networks"):
+			if networks == "" {
+				http.Error(w, "unavailable", 503)
+				return
+			}
+			_, _ = w.Write([]byte(networks))
+		default:
+			t.Errorf("unexpected network operation %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+		}
+	})
+	t.Cleanup(done)
+	p.cfg.Network = "instance"
+	containerName = p.CrewContainerName("id", "crew")
+	return p
+}
+
+func TestCrewNetworkAllServiceAttachment(t *testing.T) {
+	orig := runningInContainer
+	t.Cleanup(func() { runningInContainer = orig })
+	runningInContainer = func() bool { return false }
+	const networks = `[{"Name":"instance"},{"Name":"instance-crew-id",
+		"Labels":{"crewship.kind":"crew-network","crewship.crew-id":"id"},
+		"IPAM":{"Config":[{"Subnet":"10.231.0.0/27","IPRange":"10.231.0.16/28"}]}}]`
+	team := provider.CrewConfig{ID: "id", Slug: "crew", Services: []provider.CrewService{{Name: "postgres"}}}
+	for _, tc := range []struct {
+		name       string
+		all        bool
+		mode, want string
+		attached   []string
+	}{
+		{"new crew", true, "", "instance-crew-id", nil},
+		{"pending rollout", true, "instance", "instance", nil},
+		{"rollout complete", true, "instance-crew-id", "instance-crew-id", nil},
+		{"pending rollback", false, "instance-crew-id", "instance-crew-id", nil},
+		{"rollback complete", false, "", "instance", nil},
+		{"generic mode during rollout", true, "bridge", "instance", []string{"instance"}},
+		{"generic mode during rollback", false, "bridge", "instance-crew-id", []string{"instance-crew-id"}},
+		{"unconfirmed bridge", true, "bridge", "", nil},
+		{"ambiguous bridge", true, "instance", "", []string{"instance", "instance-crew-id"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			p := serviceNetworkTestProvider(t, networks, tc.mode, tc.attached...)
+			p.cfg.CrewNetworkAll = tc.all
+			name, fixed, err := p.serviceAttachmentFor(t.Context(), team)
+			if tc.want == "" {
+				if err == nil || name != "" || len(fixed) != 0 {
+					t.Errorf("unconfirmed attachment: got %q, %v, %v", name, fixed, err)
+				}
+				return
+			}
+			if err != nil || name != tc.want {
+				t.Fatalf("attachment = %q, %v, want %q", name, err, tc.want)
+			}
+			if tc.want == "instance" {
+				if len(fixed) != 0 {
+					t.Errorf("shared bridge received fixed addresses %v", fixed)
+				}
+			} else if fixed["postgres"] != netip.MustParseAddr("10.231.0.4") {
+				t.Errorf("dedicated bridge lost the runtime's fixed service address: %v", fixed)
+			}
+		})
+	}
+}
+
+func TestCrewNetworkAllRequiresNamedBridge(t *testing.T) {
+	orig := runningInContainer
+	t.Cleanup(func() { runningInContainer = orig })
+	runningInContainer = func() bool { return false }
+	for _, name := range []string{"", "bridge", "host", "none"} {
+		p := &Provider{cfg: Config{Network: name, CrewNetworkAll: true}}
+		if err := p.crewNetworkTopologySupported(); !errors.Is(err, errCrewNetworkUnsupported) {
+			t.Errorf("expected unsupported instance network %q, got %v", name, err)
+		}
+	}
+}
+
 func TestServiceNetworkInternal(t *testing.T) {
 	for _, tc := range []struct {
 		name, networks, liveNetwork string
@@ -226,37 +375,19 @@ func TestServiceNetworkInternal(t *testing.T) {
 		{"dedicated internal", `[{"Name":"instance","Internal":false},{"Name":"instance-crew-id","Internal":true}]`, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			var containerName string
-			p, done := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch {
-				case strings.HasSuffix(r.URL.Path, "/containers/json"):
-					if tc.liveNetwork == "" {
-						_, _ = w.Write([]byte("[]"))
-					} else {
-						_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "runtime", "Names": []string{"/" + containerName}, "State": "running"}})
-					}
-				case strings.HasSuffix(r.URL.Path, "/containers/runtime/json"):
-					_ = json.NewEncoder(w).Encode(map[string]any{"HostConfig": map[string]string{"NetworkMode": tc.liveNetwork}})
-				case strings.HasSuffix(r.URL.Path, "/networks"):
-					if tc.networks == "" {
-						http.Error(w, "unavailable", 503)
-						return
-					}
-					_, _ = w.Write([]byte(tc.networks))
-				default:
-					t.Errorf("unexpected network operation %s %s", r.Method, r.URL.Path)
-					w.WriteHeader(404)
-				}
-			})
-			defer done()
-			p.cfg.Network = "instance"
+			p := serviceNetworkTestProvider(t, tc.networks, tc.liveNetwork)
 			if tc.dedicated {
 				p.cfg.CrewNetworkCrews = []string{"id"}
 			}
-			containerName = p.CrewContainerName("id", "crew")
 			if got := p.ServiceNetworkInternal(t.Context(), "id", "crew"); got != tc.want {
 				t.Errorf("internal=%t, want %t", got, tc.want)
+			}
+			if tc.dedicated {
+				p.cfg.CrewNetworkCrews = nil
+				p.cfg.CrewNetworkAll = true
+				if got := p.ServiceNetworkInternal(t.Context(), "id", "crew"); got != tc.want {
+					t.Errorf("all crews: internal=%t, want %t", got, tc.want)
+				}
 			}
 		})
 	}

@@ -7,13 +7,13 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
-	"github.com/moby/moby/api/types/container"
 	"net/netip"
 	"os"
 	"sort"
 	"strings"
 	"sync"
 
+	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
 
@@ -21,12 +21,12 @@ import (
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
 )
 
-// Per-crew networks (#2240, first stage).
+// Per-crew networks (#2240).
 //
 // Every crew container used to join one instance-wide bridge, so crews could
 // reach each other by IP and two crews' `postgres` service aliases collided.
-// A crew listed in Config.CrewNetworkCrews gets its own bridge instead; its
-// services join it under their bare names. Crews not listed are unchanged.
+// CrewNetworkCrews selects individual crews and CrewNetworkAll selects every
+// crew. Each selected crew gets a bridge with its services under bare names.
 //
 // Addressing: Docker's DEFAULT address pools (not a hard Docker limit) hold
 // roughly 31 bridges per daemon and every crewship instance already takes a
@@ -57,8 +57,11 @@ var errCrewNetworkPool = errors.New("crew network pool unusable")
 // errCrewNetworkUnsupported: this deployment cannot run crew networks yet.
 var errCrewNetworkUnsupported = errors.New("crew networks unsupported here")
 
-// crewNetworkWanted reports whether the crew is on the per-crew network list.
+// crewNetworkWanted reports whether the crew should use a dedicated bridge.
 func (p *Provider) crewNetworkWanted(id, slug string) bool {
+	if p.cfg.CrewNetworkAll && id != "" {
+		return true
+	}
 	for _, c := range p.cfg.CrewNetworkCrews {
 		if c != "" && (c == id || c == slug) {
 			return true
@@ -75,7 +78,7 @@ func (p *Provider) crewNetworkName(id string) string {
 }
 
 // crewNetworkFor is THE network a crew's runtime and service containers join:
-// its own when listed, the instance network otherwise. Every crew-scoped
+// its own when selected, the instance network otherwise. Every crew-scoped
 // network decision goes through here.
 func (p *Provider) crewNetworkFor(id, slug string) string {
 	if p.crewNetworkWanted(id, slug) {
@@ -301,21 +304,51 @@ func parseProcNetRoute(sc *bufio.Scanner) ([]netip.Prefix, error) {
 	return out, sc.Err()
 }
 
-// serviceNetworkFor is the network a crew's services must be on: the one its
-// runtime container actually uses when that container exists, otherwise the
-// one crewNetworkFor names. It makes sure that network exists.
-func (p *Provider) serviceNetworkFor(ctx context.Context, id, slug string) (string, error) {
-	name, err := p.serviceNetworkName(ctx, id, slug)
+// serviceAttachmentFor keeps services on the runtime's actual bridge until
+// the runtime is replaced. During rollback a runtime on its dedicated bridge
+// still needs the fixed addresses in its /etc/hosts.
+func (p *Provider) serviceAttachmentFor(ctx context.Context, team provider.CrewConfig) (string, map[string]netip.Addr, error) {
+	name, err := p.serviceNetworkName(ctx, team.ID, team.Slug)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
-	if name == p.crewNetworkName(id) {
-		return p.ensureCrewNetworkNamed(ctx, id, slug)
+	if name == p.crewNetworkName(team.ID) {
+		if _, err := p.ensureCrewNetworkNamed(ctx, team.ID, team.Slug); err != nil {
+			return "", nil, err
+		}
+		subnet, err := p.crewSubnetByName(ctx, name)
+		if err != nil {
+			return "", nil, err
+		}
+		addrs, err := serviceAddrs(subnet, serviceNames(team))
+		return name, addrs, err
 	}
 	if name == "" {
-		return "", nil
+		return "", nil, nil
 	}
-	return name, p.ensureNetwork(ctx, name)
+	return name, nil, p.ensureNetwork(ctx, name)
+}
+
+// inspectedCrewNetwork returns the actual bridge for both drift detection
+// and service attachment. Podman may report a generic "bridge" mode even
+// when the runtime is attached to one specific named network.
+func (p *Provider) inspectedCrewNetwork(insp container.InspectResponse, id string) string {
+	if ns := insp.NetworkSettings; ns != nil && len(ns.Networks) > 0 {
+		if len(ns.Networks) == 1 {
+			for name := range ns.Networks {
+				if name == p.cfg.Network || name == p.crewNetworkName(id) {
+					return name
+				}
+			}
+		}
+		if p.cfg.CrewNetworkAll {
+			return ""
+		}
+	}
+	if insp.HostConfig != nil {
+		return string(insp.HostConfig.NetworkMode)
+	}
+	return ""
 }
 
 // serviceNetworkName resolves the same attachment for provisioning and RBAC,
@@ -330,14 +363,12 @@ func (p *Provider) serviceNetworkName(ctx context.Context, id, slug string) (str
 		if err != nil {
 			return "", fmt.Errorf("inspect crew runtime network: %w", err)
 		}
-		if hc := insp.Container.HostConfig; hc != nil && hc.NetworkMode != "" && hc.NetworkMode.IsUserDefined() {
-			name := string(hc.NetworkMode)
-			if name == p.cfg.Network {
-				return name, nil
-			}
-			if name == p.crewNetworkName(id) {
-				return name, nil
-			}
+		name := p.inspectedCrewNetwork(insp.Container, id)
+		if name != "" && container.NetworkMode(name).IsUserDefined() && (name == p.cfg.Network || name == p.crewNetworkName(id)) {
+			return name, nil
+		}
+		if p.cfg.CrewNetworkAll {
+			return "", fmt.Errorf("cannot determine the current bridge for crew %s during network rollout", id)
 		}
 	}
 	return p.crewNetworkFor(id, slug), nil
@@ -518,7 +549,7 @@ var runningInContainer = func() bool {
 }
 
 // crewNetworkTopologySupported refuses crew networks unless crewshipd runs on
-// the Docker host itself (first stage). A containerised crewshipd (the
+// the Docker host itself. A containerised crewshipd (the
 // production compose file: its own container on the internal instance
 // network, the daemon behind a socket proxy) is not attached to crew
 // networks, so a listed crew could not reach it; a remote daemon puts the
@@ -531,6 +562,10 @@ func (p *Provider) crewNetworkTopologySupported() error {
 	}
 	if runningInContainer() {
 		return fmt.Errorf("%w: crewshipd runs in a container and is not attached to crew networks; crew networks need crewshipd on the Docker host", errCrewNetworkUnsupported)
+	}
+	// Both attachment and rollback need a distinct instance bridge name.
+	if p.cfg.CrewNetworkAll && (p.cfg.Network == "" || !container.NetworkMode(p.cfg.Network).IsUserDefined()) {
+		return fmt.Errorf("%w: container.crew_network_all requires a named bridge in container.network", errCrewNetworkUnsupported)
 	}
 	return nil
 }
@@ -587,18 +622,21 @@ func serviceAddrs(subnet netip.Prefix, names []string) (map[string]netip.Addr, e
 	return out, nil
 }
 
-// crewSubnet returns the subnet of crew id's own network, or false when the
-// crew is not on one (or the network does not exist yet).
+// crewSubnet returns the configured crew subnet for a new runtime and its fence.
 func (p *Provider) crewSubnet(ctx context.Context, id, slug string) (netip.Prefix, bool, error) {
 	if !p.crewNetworkWanted(id, slug) {
 		return netip.Prefix{}, false, nil
 	}
+	subnet, err := p.crewSubnetByName(ctx, p.crewNetworkName(id))
+	return subnet, err == nil, err
+}
+
+func (p *Provider) crewSubnetByName(ctx context.Context, name string) (netip.Prefix, error) {
 	// NetworkList rather than NetworkInspect: it is already on the socket
 	// proxy allowlist and carries the IPAM config.
-	name := p.crewNetworkName(id)
 	nets, err := p.client.NetworkList(ctx, client.NetworkListOptions{Filters: make(client.Filters).Add("name", name)})
 	if err != nil {
-		return netip.Prefix{}, false, err
+		return netip.Prefix{}, err
 	}
 	var cfgs []network.IPAMConfig
 	found := false
@@ -608,17 +646,17 @@ func (p *Provider) crewSubnet(ctx context.Context, id, slug string) (netip.Prefi
 		}
 	}
 	if !found {
-		return netip.Prefix{}, false, fmt.Errorf("crew network %s does not exist", name)
+		return netip.Prefix{}, fmt.Errorf("crew network %s does not exist", name)
 	}
 	for _, c := range cfgs {
 		if c.Subnet.IsValid() && c.Subnet.Addr().Is4() {
 			if !c.IPRange.IsValid() {
-				return netip.Prefix{}, false, fmt.Errorf("crew network %s has no dynamic range; remove it so it can be recreated with fixed service addresses", p.crewNetworkName(id))
+				return netip.Prefix{}, fmt.Errorf("crew network %s has no dynamic range; remove it so it can be recreated with fixed service addresses", name)
 			}
-			return c.Subnet, true, nil
+			return c.Subnet, nil
 		}
 	}
-	return netip.Prefix{}, false, fmt.Errorf("crew network %s has no IPv4 subnet", p.crewNetworkName(id))
+	return netip.Prefix{}, fmt.Errorf("crew network %s has no IPv4 subnet", name)
 }
 
 func serviceNames(team provider.CrewConfig) []string {
