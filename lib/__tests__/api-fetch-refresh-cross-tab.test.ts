@@ -171,7 +171,7 @@ describe("one refresh shared across tabs", () => {
     expect(server.revoked).toBe(false)
   })
 
-  it("a tab that announced a refresh and vanished holds the others back only until the refresh timeout", async () => {
+  it("without Web Locks, later starts cannot extend the wait for a vanished tab", async () => {
     installLocks(undefined)
     const [b] = await tabs(1)
     const warm = b.tryRefresh()
@@ -180,13 +180,34 @@ describe("one refresh shared across tabs", () => {
     server.sent = []
 
     // A page replaced mid-refresh never says it finished.
-    new FakeBroadcastChannel(b.REFRESH_CHANNEL).postMessage({ type: "refresh-start", from: "gone-tab" })
+    const channel = new FakeBroadcastChannel(b.REFRESH_CHANNEL)
+    channel.postMessage({ type: "refresh-start", from: "gone-tab" })
     await vi.advanceTimersByTimeAsync(1)
     const result = b.tryRefresh()
     await vi.advanceTimersByTimeAsync(9_000)
     expect(server.sent).toEqual([])
-    await vi.advanceTimersByTimeAsync(1_500)
-    await expect(result).resolves.toBe("ok")
+    channel.postMessage({ type: "refresh-start", from: "another-tab" })
+    channel.postMessage({ type: "refresh-start", from: "gone-tab" })
+    await vi.advanceTimersByTimeAsync(1_100)
     expect(server.sent).toEqual(["t1"])
+    await expect(result).resolves.toBe("ok")
+  })
+
+  it("without Web Locks, one successful peer releases the wait even if another tab vanished", async () => {
+    installLocks(undefined)
+    const [a, b] = await tabs(2)
+    const warm = b.tryRefresh()
+    await vi.advanceTimersByTimeAsync(100)
+    await expect(warm).resolves.toBe("ok")
+    server.sent = []
+
+    const first = a.tryRefresh()
+    new FakeBroadcastChannel(b.REFRESH_CHANNEL).postMessage({ type: "refresh-start", from: "gone-tab" })
+    await vi.advanceTimersByTimeAsync(1)
+    const second = b.tryRefresh()
+    await vi.advanceTimersByTimeAsync(100)
+    await expect(Promise.all([first, second])).resolves.toEqual(["ok", "ok"])
+    expect(server.sent).toEqual(["t1"])
+    expect(server.revoked).toBe(false)
   })
 })

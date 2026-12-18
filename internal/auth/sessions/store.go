@@ -84,9 +84,10 @@ type Store interface {
 	// token-reuse detection (OWASP ASVS 3.7.4). The caller passes the
 	// JTI it received in the inbound refresh token; we update only if
 	// it matches the row's current_refresh_jti (or the row has none
-	// yet, allowing the very first rotation). Returns ErrJTIMismatch
-	// if the inbound JTI doesn't match — that's the theft signal and
-	// the caller MUST revoke the entire session.
+	// yet, allowing the very first rotation). Missing, revoked and
+	// expired sessions return ErrNotFound. An active session with
+	// a mismatched JTI returns ErrJTIMismatch and the caller MUST
+	// revoke the entire session.
 	RotateRefreshJti(ctx context.Context, sessionID, expectedJti, newJti string) error
 
 	// SetClock overrides the time source. Production code never calls
@@ -383,9 +384,9 @@ func RotateRefresh(ctx context.Context, store Store, sessionID, expectedJti, new
 	return RotateOutcome{}, store.RotateRefreshJti(ctx, sessionID, expectedJti, newJti)
 }
 
-// RefreshClientFingerprint binds a rotation to the client that made it, so
-// the reuse grace only answers a request from the same browser. It is
-// defence in depth, not authentication: both inputs are client-supplied.
+// RefreshClientFingerprint narrows grace to a matching user agent and client
+// address. The caller must resolve ip using the server's trusted proxy policy.
+// Browsers can share both attributes, so this is only an additional check.
 func RefreshClientFingerprint(userAgent, ip string) string {
 	sum := sha256.Sum256([]byte(userAgent + "\x00" + ip))
 	return hex.EncodeToString(sum[:])
@@ -444,6 +445,7 @@ func (s *DBStore) rotate(ctx context.Context, sessionID, expectedJti, newJti, cl
 	// Read the clock after the lock is held, so a request that lost the race
 	// never sees a rotation stamped later than its own "now".
 	now := s.clock().UTC()
+	nowText := now.Format(time.RFC3339)
 	var rotatedBy any
 	if client != "" {
 		rotatedBy = client
@@ -456,8 +458,9 @@ func (s *DBStore) rotate(ctx context.Context, sessionID, expectedJti, newJti, cl
 		    refresh_grace_uses = 0
 		WHERE id = ?
 		  AND revoked_at IS NULL
+		  AND expires_at > ?
 		  AND (current_refresh_jti IS NULL OR current_refresh_jti = ?)`
-	res, err := tx.ExecContext(ctx, q, newJti, expectedJti, now.UnixMilli(), rotatedBy, sessionID, expectedJti)
+	res, err := tx.ExecContext(ctx, q, newJti, expectedJti, now.UnixMilli(), rotatedBy, sessionID, nowText, expectedJti)
 	if err != nil {
 		return RotateOutcome{}, fmt.Errorf("rotate jti: %w", err)
 	}
@@ -470,6 +473,8 @@ func (s *DBStore) rotate(ctx context.Context, sessionID, expectedJti, newJti, cl
 	}
 
 	if grace && client != "" {
+		// A clock correction can put the last rotation in the future.
+		// Only elapsed times in [0, RefreshReuseGrace) qualify.
 		var current string
 		var uses int
 		err := tx.QueryRowContext(ctx, `UPDATE user_sessions
@@ -481,10 +486,11 @@ func (s *DBStore) rotate(ctx context.Context, sessionID, expectedJti, newJti, cl
 			  AND previous_refresh_jti = ?
 			  AND refresh_rotated_client = ?
 			  AND refresh_rotated_at_ms > ?
+			  AND refresh_rotated_at_ms <= ?
 			  AND refresh_grace_uses < ?
 			RETURNING current_refresh_jti, refresh_grace_uses`,
-			sessionID, now.Format(time.RFC3339), expectedJti, client,
-			now.Add(-RefreshReuseGrace).UnixMilli(), RefreshReuseGraceMaxUses,
+			sessionID, nowText, expectedJti, client,
+			now.Add(-RefreshReuseGrace).UnixMilli(), now.UnixMilli(), RefreshReuseGraceMaxUses,
 		).Scan(&current, &uses)
 		switch {
 		case err == nil:
@@ -497,24 +503,17 @@ func (s *DBStore) rotate(ctx context.Context, sessionID, expectedJti, newJti, cl
 		}
 	}
 
-	// Disambiguate: maybe the row exists but jti didn't match
-	// (theft), maybe the row is gone or revoked (legitimate
-	// expiry / explicit signOut). Theft is the more dangerous
-	// signal so we raise ErrJTIMismatch — the caller decides
-	// whether to revoke (we don't auto-revoke from inside the
-	// store so its responsibilities stay narrow).
-	var revokedAt sql.NullString
+	// Expiry or sign-out can happen while waiting for the write lock.
+	// Only a mismatch on a still-active session should trigger revocation.
+	var active int
 	err = tx.QueryRowContext(ctx,
-		`SELECT revoked_at FROM user_sessions WHERE id = ?`, sessionID,
-	).Scan(&revokedAt)
+		`SELECT 1 FROM user_sessions WHERE id = ? AND revoked_at IS NULL AND expires_at > ?`, sessionID, nowText,
+	).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return RotateOutcome{}, ErrNotFound
 	}
 	if err != nil {
 		return RotateOutcome{}, fmt.Errorf("rotate jti diagnose: %w", err)
-	}
-	if revokedAt.Valid {
-		return RotateOutcome{}, ErrNotFound
 	}
 	return RotateOutcome{}, ErrJTIMismatch
 }

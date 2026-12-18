@@ -485,8 +485,8 @@ func (h *NextAuthHandler) Error(w http.ResponseWriter, r *http.Request) {
 //     racing on one shared cookie, not theft. It is answered with a
 //     refresh token for the session's current jti — the chain position
 //     the first request got — and nothing is rotated. Older tokens,
-//     later reuse, other clients and revoked/expired sessions still
-//     revoke exactly as before.
+//     later reuse and other clients still trigger revocation on an
+//     active session. Revoked and expired sessions stay inactive.
 //
 // On any failure both cookies are cleared so the client doesn't keep
 // resending dead tokens.
@@ -604,7 +604,9 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	// we cannot tell rightful from impostor at this point. The store's
 	// reuse grace answers the one benign race (see the doc comment)
 	// before it would report a mismatch.
-	client := sessions.RefreshClientFingerprint(r.UserAgent(), clientIP(r))
+	// Use the same trusted-proxy policy for the decision and its audit events.
+	ip := extractIP(r)
+	client := sessions.RefreshClientFingerprint(r.UserAgent(), ip)
 	outcome, err := sessions.RotateRefresh(r.Context(), h.sessions, claims.Sid, claims.Jti, newClaims.Jti, client)
 	if err == nil && outcome.GraceJti != "" {
 		// The proposed new jti was not stored. Hand out the current one
@@ -619,14 +621,14 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		// here and counted in user_sessions.refresh_grace_uses.
 		h.logger.Warn("refresh token reuse within grace window — reissued current token, session kept",
 			"event", "refresh_reuse_grace",
-			"sid", claims.Sid, "user_id", claims.ID, "ip", clientIP(r),
+			"sid", claims.Sid, "user_id", claims.ID, "ip", ip,
 			"grace_uses", outcome.GraceUses, "grace_window", sessions.RefreshReuseGrace.String())
 	}
 	if err != nil {
 		h.clearAuthCookies(w, r)
 		if errors.Is(err, sessions.ErrJTIMismatch) {
 			h.logger.Warn("refresh token replay detected — revoking session", "event", "refresh_replay_revoke",
-				"sid", claims.Sid, "user_id", claims.ID, "ip", clientIP(r))
+				"sid", claims.Sid, "user_id", claims.ID, "ip", ip)
 			_ = h.sessions.Revoke(r.Context(), claims.Sid, sessions.ReasonAdminForce)
 			writeAuthError(w, http.StatusUnauthorized, reasonSessionRevoked)
 			return

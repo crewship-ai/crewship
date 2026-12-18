@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"log/slog"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -197,6 +198,41 @@ func TestRefreshGrace_OtherClientRevokes(t *testing.T) {
 	requireSessionRevoked(t, rig)
 }
 
+// A direct connection and the same browser arriving through the configured
+// proxy chain must resolve to the same address for both grace and logging.
+func TestRefreshGrace_TrustedClientAddress(t *testing.T) {
+	rig := newRefreshRig(t)
+	withTrustedProxyCIDRs(t, parseTrustedProxies("10.0.0.5"))
+	now := time.Now()
+	rig.store.SetClock(func() time.Time { return now })
+	var logs strings.Builder
+	rig.h.logger = slog.New(slog.NewTextHandler(&logs, nil))
+	refresh := func(remote, forwarded string) *httptest.ResponseRecorder {
+		req, rr := rig.post(t)
+		req.RemoteAddr = remote
+		req.Header.Set("User-Agent", graceUA)
+		req.Header.Set("X-Forwarded-For", forwarded)
+		rig.h.RefreshToken(rr, req)
+		return rr
+	}
+
+	_, current := issuedRefresh(t, rig, refresh("192.0.2.1:1234", "198.51.100.1"))
+	_, again := issuedRefresh(t, rig, refresh("127.0.0.1:4321", "198.51.100.2, 192.0.2.1, 10.0.0.5"))
+	if current != again || graceUses(t, rig) != 1 {
+		t.Fatal("the same client should receive the current refresh token")
+	}
+	if !strings.Contains(logs.String(), "event=refresh_reuse_grace") || !strings.Contains(logs.String(), "ip=192.0.2.1") {
+		t.Fatalf("unexpected grace event: %s", logs.String())
+	}
+
+	logs.Reset()
+	requireRevokedResponse(t, refresh("192.0.2.2:5678", "192.0.2.1"))
+	requireSessionRevoked(t, rig)
+	if !strings.Contains(logs.String(), "event=refresh_replay_revoke") || !strings.Contains(logs.String(), "ip=192.0.2.2") {
+		t.Fatalf("unexpected revocation event: %s", logs.String())
+	}
+}
+
 // One rotation answers at most RefreshReuseGraceMaxUses reuses; a stream of
 // replays beyond that is not a tab race.
 func TestRefreshGrace_UsesAreCapped(t *testing.T) {
@@ -234,25 +270,34 @@ func TestRefreshGrace_ExpiredSessionNotExtended(t *testing.T) {
 	}
 }
 
-// The store's grace query also refuses an expired session on its own, so the
-// handler's earlier Active check is not the only guard.
+// The session is active at the handler's initial check but expires by the
+// time the transaction acquires the write lock. Neither the current nor
+// the just-consumed token should issue cookies or trigger a replay event.
 func TestRefreshGrace_StoreRefusesExpiredSession(t *testing.T) {
 	rig := newRefreshRig(t)
-	ctx := context.Background()
-	client := sessions.RefreshClientFingerprint(graceUA, "192.0.2.1")
-	if _, err := sessions.RotateRefresh(ctx, rig.store, rig.sessID, "jti-0", "jti-1", client); err != nil {
-		t.Fatalf("rotate: %v", err)
+	sess, err := rig.store.Get(t.Context(), rig.sessID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	past := time.Now().Add(-time.Minute).UTC().Format(time.RFC3339)
-	if _, err := rig.h.db.Exec(`UPDATE user_sessions SET expires_at = ? WHERE id = ?`, past, rig.sessID); err != nil {
-		t.Fatalf("expire session: %v", err)
+	rig.store.SetClock(func() time.Time { return sess.ExpiresAt.Add(-time.Millisecond) })
+	rotated, current := issuedRefresh(t, rig, graceRefresh(rig, rig.refresh, graceUA))
+	rig.store.SetClock(func() time.Time { return sess.ExpiresAt })
+	for _, token := range []string{rotated, rig.refresh} {
+		rr := graceRefresh(rig, token, graceUA)
+		if rr.Code != http.StatusUnauthorized || !strings.Contains(rr.Body.String(), "session_expired") {
+			t.Fatalf("status = %d (%s), want 401 session_expired", rr.Code, rr.Body.String())
+		}
+		cookies := parseSetCookies(rr.Result().Cookies())
+		if cookies["authjs.refresh-token"] != "" || cookies["authjs.session-token"] != "" {
+			t.Fatal("issued cookies after expiry")
+		}
 	}
-	out, err := sessions.RotateRefresh(ctx, rig.store, rig.sessID, "jti-0", "jti-2", client)
-	if out.GraceJti != "" {
-		t.Fatalf("grace answered an expired session with %q", out.GraceJti)
+	after, err := rig.store.Get(t.Context(), rig.sessID)
+	if err != nil {
+		t.Fatal(err)
 	}
-	if err == nil {
-		t.Fatal("reuse on an expired session must fail")
+	if after.CurrentRefreshJti != current || after.RevokedAt != nil || graceUses(t, rig) != 0 {
+		t.Fatal("expiry changed the session's rotation or revocation state")
 	}
 }
 

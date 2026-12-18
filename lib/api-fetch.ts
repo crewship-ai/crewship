@@ -399,23 +399,21 @@ function peerRefreshDeadline(): number {
   return until
 }
 
-/** Without Web Locks: wait until no other tab reports a refresh in flight,
- *  or until the longest of those could still be running. */
-async function waitForPeerRefreshes(): Promise<void> {
-  for (;;) {
-    const until = peerRefreshDeadline()
-    if (until === 0) return
-    const now = Date.now()
-    await new Promise<void>((resolve) => {
-      const done = () => {
-        clearTimeout(timer)
-        peerDoneWaiters.delete(done)
-        resolve()
-      }
-      const timer = setTimeout(done, until - now)
-      peerDoneWaiters.add(done)
-    })
-  }
+/** Without Web Locks, take one deadline from the peers already in flight.
+ *  Later starts cannot extend it. Any success is enough for our shared jar. */
+function waitForPeerRefreshes(until: number, peerOkAtStart: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      peerDoneWaiters.delete(onPeerDone)
+      resolve()
+    }
+    const onPeerDone = () => {
+      if (peerOkCount > peerOkAtStart || peerRefreshDeadline() === 0) done()
+    }
+    const timer = setTimeout(done, Math.min(REFRESH_TIMEOUT_MS, Math.max(0, until - Date.now())))
+    peerDoneWaiters.add(onPeerDone)
+  })
 }
 
 export async function tryRefresh(): Promise<RefreshResult> {
@@ -471,6 +469,7 @@ function refreshShared(): Promise<RefreshOutcome> {
     }
   }
   const locks = refreshLocks()
+  const peerDeadline = locks ? 0 : peerRefreshDeadline()
   const promise: Promise<RefreshOutcome> = locks
     ? (async () => {
         // The wait for another tab is bounded separately; the round trip's
@@ -490,11 +489,11 @@ function refreshShared(): Promise<RefreshOutcome> {
           clearTimeout(timer)
         }
       })()
-    : peerRefreshDeadline() === 0
+    : peerDeadline === 0
       ? // Nobody else is refreshing: send now, synchronously, as before.
         sharedRoundTrip()
       : (async () => {
-          await waitForPeerRefreshes()
+          await waitForPeerRefreshes(peerDeadline, peerOkAtStart)
           return sharedRoundTrip()
         })()
   refreshInflight = promise
