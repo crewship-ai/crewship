@@ -359,11 +359,17 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	// can't use the response to enumerate which emails exist or
 	// which are currently locked.
 	now := time.Now()
-	userID, fullName, err := checkAndLockoutOnFailFrom(r.Context(), h.db, email, password, now, signinOriginFor(r, h.validator, now))
-	if err == nil && accountSuspended(r.Context(), h.db, userID) {
-		// Same generic answer as a wrong password: the response must not tell
-		// a caller which accounts exist, are locked, or are suspended.
-		err = ErrAccountSuspended
+	var accessTok, refreshTok, credential string
+	var issueErr error
+	userID, _, err := verifySignin(r.Context(), h.db, email, password, now, signinOriginFor(r, h.validator, now),
+		func(tx *sql.Tx, identity signinIdentity) error {
+			credential = identity.credential
+			accessTok, refreshTok, issueErr = h.issueSessionTx(r, tx, identity)
+			return issueErr
+		})
+	if issueErr != nil {
+		replyInternalError(w, h.logger, "issue session", issueErr)
+		return
 	}
 	if err != nil {
 		if errors.Is(err, ErrAccountLocked) {
@@ -379,25 +385,10 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Mint a fresh user_sessions row + matching access/refresh cookies.
-	// Failures here are 500 — the user authenticated successfully so
-	// "internal error" is the truthful response.
-	// The session carries the address as stored, not as typed: sign-in
-	// matches case-insensitively, and the token must not disagree with
-	// the account about its own address.
-	var storedEmail, storedHash string
-	if err := h.db.QueryRowContext(r.Context(), `SELECT email, COALESCE(hashed_password, '') FROM users WHERE id = ?`, userID).Scan(&storedEmail, &storedHash); err != nil {
-		replyInternalError(w, h.logger, "load signed-in user", err)
-		return
-	}
-	sess, accessTok, refreshTok, err := h.issueSession(r, userID, fullName, storedEmail)
-	if err != nil {
-		replyInternalError(w, h.logger, "issue session", err)
-		return
-	}
+	// Only the committed session and the password version that earned it
+	// may reach the browser. A later reset retires both.
 	setAuthCookies(w, r, accessTok, refreshTok)
-	_ = sess
-	if err := setLoginDeviceCookie(w, r, h.validator, userID, storedHash, now); err != nil {
+	if err := setVerifiedLoginDeviceCookie(w, r, h.validator, userID, credential, now); err != nil {
 		h.logger.Warn("login device cookie not issued", "user_id", userID, "error", err)
 	}
 
@@ -684,42 +675,26 @@ func (h *NextAuthHandler) sameOriginRefresh(r *http.Request) bool {
 	return true
 }
 
-// issueSession is the shared signin path used by credentials, OAuth
-// callbacks, and the signup handler. It writes the user_sessions row
-// and produces both tokens; the caller is responsible for setting
-// the cookies on the response.
-//
-// If token issuance fails after the row has been created, we revoke
-// the row before returning the error. Without this rollback, every
-// validator failure (e.g. a transient JWE encrypt error) would leave
-// an active row that the user never received cookies for — a ghost
-// "device" in the Active sessions UI and a slow leak that pollutes
-// audit and policy state. Revoke errors are logged and swallowed
-// because we're already on a failure path; the original mint error
-// is what we want to surface.
-func (h *NextAuthHandler) issueSession(r *http.Request, userID, name, email string) (*sessions.Session, string, string, error) {
-	if h.sessions == nil {
-		return nil, "", "", errors.New("sessions store not configured")
+// issueSessionTx uses the stored spelling of the email resolved by the
+// verifier. Failure to mint either token rolls back the session with it.
+func (h *NextAuthHandler) issueSessionTx(r *http.Request, tx *sql.Tx, identity signinIdentity) (string, string, error) {
+	writer, ok := h.sessions.(sessions.TransactionCreator)
+	if !ok {
+		return "", "", errors.New("session store does not support atomic creation")
 	}
-	sess, err := h.sessions.Create(r.Context(), userID, r.UserAgent(), clientIP(r), auth.RefreshTokenTTL)
+	sess, err := writer.CreateTx(r.Context(), tx, identity.userID, r.UserAgent(), clientIP(r), auth.RefreshTokenTTL)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("create session: %w", err)
+		return "", "", fmt.Errorf("create session: %w", err)
 	}
-	access, err := h.validator.IssueAccessToken(userID, sess.ID, name, email)
+	access, err := h.validator.IssueAccessToken(identity.userID, sess.ID, identity.fullName, identity.email)
 	if err != nil {
-		if rerr := h.sessions.Revoke(r.Context(), sess.ID, sessions.ReasonAdminForce); rerr != nil && !errors.Is(rerr, sessions.ErrNotFound) {
-			h.logger.Warn("revoke ghost session after issue access failure", "sid", sess.ID, "error", rerr)
-		}
-		return nil, "", "", fmt.Errorf("issue access: %w", err)
+		return "", "", fmt.Errorf("issue access: %w", err)
 	}
-	refresh, err := h.validator.IssueRefreshToken(userID, sess.ID)
+	refresh, err := h.validator.IssueRefreshToken(identity.userID, sess.ID)
 	if err != nil {
-		if rerr := h.sessions.Revoke(r.Context(), sess.ID, sessions.ReasonAdminForce); rerr != nil && !errors.Is(rerr, sessions.ErrNotFound) {
-			h.logger.Warn("revoke ghost session after issue refresh failure", "sid", sess.ID, "error", rerr)
-		}
-		return nil, "", "", fmt.Errorf("issue refresh: %w", err)
+		return "", "", fmt.Errorf("issue refresh: %w", err)
 	}
-	return sess, access, refresh, nil
+	return access, refresh, nil
 }
 
 // clearAuthCookies expires both cookies. Called on signOut, refresh

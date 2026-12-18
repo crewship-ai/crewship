@@ -2,6 +2,7 @@ package api
 
 import (
 	"context"
+	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
@@ -22,10 +23,8 @@ import (
 // without shutting out a device the owner has signed in from before (see
 // checkAndLockoutOnFailFrom).
 //
-// Counter-only-on-fail with reset-on-success is the simplest pattern
-// that doesn't accidentally lock out legitimate users juggling
-// password-managers; it costs O(1) writes per failed attempt and zero
-// per success (we just zero the counter when it was non-zero).
+// Reserve before bcrypt and reset on success. A successful sign-in commits
+// the reset and session together against the version that was checked.
 const (
 	// LockoutThreshold is the number of failed signin attempts from one
 	// address or device before it is locked out of the account, and the
@@ -128,7 +127,8 @@ func checkAndLockoutOnFail(ctx context.Context, db *sql.DB, email, password stri
 //     this account (see auth/device.go) comes from a browser that signed
 //     in to it before. It skips rules 2 and 3 and is limited only by its
 //     own failure count: LockoutThreshold failures lock that device out
-//     of the account, the same way rule 2 locks an address. Someone
+//     of the account, the same way rule 2 locks an address. When the
+//     source table is full, an untracked device uses rule 3. Someone
 //     guessing passwords has no such cookie, so they cannot lock the owner
 //     out of a device the owner already uses.
 //  2. Per (account, address). LockoutThreshold failures from one address
@@ -165,6 +165,19 @@ func checkAndLockoutOnFail(ctx context.Context, db *sql.DB, email, password stri
 // locked or throttled account costs what an unknown email costs and the
 // lock cannot be used to tell which addresses have accounts.
 func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password string, now time.Time, src signinOrigin) (userID, fullName string, err error) {
+	return verifySignin(ctx, db, email, password, now, src, nil)
+}
+
+// signinIdentity carries only the device tag derived from the verified
+// password. The bcrypt hash stays local to the verifier.
+type signinIdentity struct {
+	userID, fullName, email, credential string
+}
+
+// finish stages the session in the transaction that acknowledges the
+// password check. A password change either wins before this transaction
+// or sees the new session when it revokes old sessions.
+func verifySignin(ctx context.Context, db *sql.DB, email, password string, now time.Time, src signinOrigin, finish func(*sql.Tx, signinIdentity) error) (userID, fullName string, err error) {
 	var (
 		// hashed_password is nullable, and NULL is the normal state for a
 		// provisioned account that has not been set up yet (and was for
@@ -175,20 +188,11 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 		// "wrong password" or "unknown email", a timing oracle for "this
 		// address exists but has no password". It also logged an ERROR on
 		// what is ordinary traffic.
-		hashedPwNS     sql.NullString
-		failedCount    int
-		lockedUntilNS  sql.NullString
-		lastFailedAtNS sql.NullString
-		// full_name is nullable and a provisioned account starts with no
-		// name at all. Scanning it into a bare string made every such login
-		// fail with "converting NULL to string", which the caller reports as
-		// CredentialsSignin — a permanent lockout indistinguishable from a
-		// wrong password, on accounts that had only just been created.
-		fullNameNS sql.NullString
+		hashedPwNS, lockedUntilNS sql.NullString
 	)
 	found, err := lookupUserByEmail(ctx, db,
-		`SELECT id, full_name, hashed_password, failed_login_count, locked_until, last_failed_login_at FROM users`,
-		email, &userID, &fullNameNS, &hashedPwNS, &failedCount, &lockedUntilNS, &lastFailedAtNS)
+		`SELECT id, hashed_password, locked_until FROM users`,
+		email, &userID, &hashedPwNS, &lockedUntilNS)
 	if err != nil {
 		return "", "", fmt.Errorf("lockout: query user: %w", err)
 	}
@@ -206,8 +210,6 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 		_ = bcryptCompareHashAndPassword(dummyBcryptHash(), password)
 		return "", "", ErrInvalidCredentials
 	}
-	fullName = fullNameNS.String
-
 	// No password set: indistinguishable, to a caller, from an unknown
 	// email — same dummy compare, same error, same absence of counter
 	// movement, so the two cannot be told apart by timing.
@@ -240,6 +242,18 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 		return "", "", ErrAccountLocked
 	}
 
+	// Reserve before bcrypt. Without space to track a new source, even
+	// a known device must go through the ordinary account-wide limit.
+	entry, admitted := sources.reserve(userID, source, cred, now, threshold)
+	if !admitted {
+		return refuse()
+	}
+	if entry == nil {
+		device = ""
+	} else {
+		// Every exit ends exactly this reservation, including DB failures.
+		defer func() { sources.release(entry) }()
+	}
 	if device == "" && lockedUntilNS.Valid && lockedUntilNS.String != "" {
 		lockedUntil, perr := time.Parse(time.RFC3339, lockedUntilNS.String)
 		if perr != nil {
@@ -255,15 +269,6 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 		}
 	}
 
-	// Reserve before the ~250 ms bcrypt, not after it: checking first and
-	// counting afterwards let a burst of parallel guesses all pass the
-	// checks before any of them was counted. The source slot is taken
-	// under the in-memory lock and the account slot by one conditional
-	// UPDATE, so at most threshold checks per source, and at most a full
-	// bucket per account, are ever in flight or counted.
-	if !sources.reserve(userID, source, cred, now, threshold) {
-		return refuse()
-	}
 	nowStr := now.UTC().Format(time.RFC3339)
 	var level int
 	if device == "" {
@@ -282,17 +287,15 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 			           ELSE users.locked_until
 			       END
 			  FROM (`+drainedLevelSQL+`) AS d
-			 WHERE users.id = d.id AND d.level < ?
+			 WHERE users.id = d.id AND users.hashed_password = ? AND d.level < ?
 			RETURNING users.failed_login_count`,
 			nowStr, threshold, now.Add(step).UTC().Format(time.RFC3339),
-			nowStr, int64(step/time.Second), userID, threshold,
+			nowStr, int64(step/time.Second), userID, hashedPw, threshold,
 		).Scan(&level)
 		if errors.Is(err, sql.ErrNoRows) {
-			sources.release(userID, source, cred)
 			return refuse()
 		}
 		if err != nil {
-			sources.release(userID, source, cred)
 			return "", "", fmt.Errorf("lockout: reserve: %w", err)
 		}
 	}
@@ -306,10 +309,10 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 		// denial-of-service against the legitimate owner — so the
 		// reserved slots are handed back.
 		if !errors.Is(compareErr, bcrypt.ErrMismatchedHashAndPassword) {
-			sources.release(userID, source, cred)
 			if device == "" {
 				_, _ = db.ExecContext(ctx,
-					`UPDATE users SET failed_login_count = MAX(0, failed_login_count - 1) WHERE id = ?`, userID)
+					`UPDATE users SET failed_login_count = MAX(0, failed_login_count - 1)
+					  WHERE id = ? AND hashed_password = ?`, userID, hashedPw)
 			}
 			return "", "", fmt.Errorf("lockout: bcrypt compare: %w", compareErr)
 		}
@@ -319,46 +322,71 @@ func checkAndLockoutOnFailFrom(ctx context.Context, db *sql.DB, email, password 
 			// but never past a full bucket: it must not push the
 			// level, and with it the wait of browsers without a
 			// cookie, beyond one drain of LockoutDuration.
-			if _, err := db.ExecContext(ctx, `
+			res, err := db.ExecContext(ctx, `
 				UPDATE users
 				   SET failed_login_count = MIN(d.level + 1, ?),
 				       last_failed_login_at = ?
 				  FROM (`+drainedLevelSQL+`) AS d
-				 WHERE users.id = d.id`,
-				threshold, nowStr, nowStr, int64(step/time.Second), userID,
-			); err != nil {
-				sources.release(userID, source, cred)
+				 WHERE users.id = d.id AND users.hashed_password = ?`,
+				threshold, nowStr, nowStr, int64(step/time.Second), userID, hashedPw,
+			)
+			if err != nil {
 				return "", "", fmt.Errorf("lockout: bump: %w", err)
 			}
+			if n, err := res.RowsAffected(); err != nil || n != 1 {
+				return "", "", ErrInvalidCredentials
+			}
 		}
-		sourceLocked := sources.recordFailure(userID, source, cred, now, threshold, baseDur)
+		sourceLocked := sources.failReserved(entry, now, threshold, baseDur)
+		entry = nil
 		if sourceLocked || (device == "" && level >= threshold) {
 			return "", "", ErrAccountLocked
 		}
 		return "", "", ErrInvalidCredentials
 	}
 
-	// Successful login: clear failed_login_count and locked_until.
-	// The branch deliberately does NOT key off the pre-bcrypt
-	// `failedCount` snapshot: a concurrent bad-password attempt could
-	// have bumped the row between SELECT and now, and gating the
-	// reset on a stale 0 would leave the counter intact across a
-	// success.
-	//
-	// The WHERE clause keeps the happy path write-free (no row matches
-	// when count is already 0 and lock is NULL), so the cost of being
-	// concurrent-safe is one extra UPDATE per login that follows a
-	// race-window failure. Cheap.
-	if _, re := db.ExecContext(ctx,
-		`UPDATE users
-		    SET failed_login_count = 0,
-		        locked_until = NULL
-		  WHERE id = ?
-		    AND (failed_login_count <> 0 OR locked_until IS NOT NULL)`, userID,
-	); re != nil {
-		return "", "", fmt.Errorf("lockout: reset: %w", re)
+	// Acquire the writer only after bcrypt. Use the exact checked version
+	// for the reset and keep the writer until the session is committed.
+	tx, err := db.BeginTx(ctx, nil)
+	if err != nil {
+		return "", "", fmt.Errorf("lockout: begin reset: %w", err)
 	}
-	sources.forget(userID, source)
+	defer tx.Rollback() //nolint:errcheck
+	var storedEmail string
+	var suspendedAt sql.NullString
+	err = tx.QueryRowContext(ctx, `UPDATE users SET failed_login_count = 0, locked_until = NULL
+		WHERE id = ? AND hashed_password = ?
+		RETURNING email, COALESCE(full_name, ''), suspended_at`, userID, hashedPw).Scan(&storedEmail, &fullName, &suspendedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", "", ErrInvalidCredentials
+	}
+	if err != nil {
+		return "", "", fmt.Errorf("lockout: reset: %w", err)
+	}
+	if finish != nil {
+		if suspendedAt.Valid {
+			return "", "", ErrAccountSuspended
+		}
+		if err := finish(tx, signinIdentity{userID, fullName, storedEmail, cred}); err != nil {
+			return "", "", err
+		}
+		// RETURNING precedes any AFTER triggers. Confirm the account still
+		// matches the proof after the last write, before releasing cookies.
+		var current bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM users
+			WHERE id = ? AND hashed_password = ? AND email = ? AND suspended_at IS NULL)`,
+			userID, hashedPw, storedEmail).Scan(&current); err != nil {
+			return "", "", fmt.Errorf("lockout: confirm sign-in: %w", err)
+		}
+		if !current {
+			return "", "", ErrInvalidCredentials
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return "", "", fmt.Errorf("lockout: commit reset: %w", err)
+	}
+	sources.forget(entry)
+	entry = nil
 	return userID, fullName, nil
 }
 
@@ -378,18 +406,19 @@ func lockoutSettings() (int, time.Duration) {
 	return threshold, dur
 }
 
-// accountDrainStep is how often the account bucket drains by one:
-// base/threshold, so a full bucket admits threshold checks per base.
-// Whole seconds, because the timestamps it is measured against are.
+// accountDrainStep rounds base/threshold up to whole seconds to match
+// stored timestamps without admitting more than threshold checks per base.
 func accountDrainStep(threshold int, base time.Duration) time.Duration {
 	if threshold < 1 {
 		threshold = 1
 	}
-	step := (base / time.Duration(threshold)).Truncate(time.Second)
-	if step < time.Second {
-		step = time.Second
+	if base <= 0 {
+		return time.Second
 	}
-	return step
+	// Integer ceiling division. Subtract one nanosecond before division
+	// so a fractional step never disappears in the first division.
+	seconds := (base - time.Nanosecond) / time.Second
+	return (seconds/time.Duration(threshold) + 1) * time.Second
 }
 
 // drainedLevelSQL selects (id, level) for one user: the bucket level
@@ -434,14 +463,14 @@ func drainedLevel(count int, lastFailedAt sql.NullString, now time.Time, step ti
 // salt of its bcrypt hash, which GenerateFromPassword draws at random for
 // every new password. It is not secret and is never hashed again; it only
 // tells whether the password changed since a per-source lock or a device
-// cookie was issued. A hash that is not in the bcrypt format stands for
-// itself.
+// cookie was issued. Never retain a reference to the complete hash in
+// the source map, even for malformed rows.
 func credentialTag(hashedPassword string) string {
 	const saltStart, saltEnd = 7, 29 // "$2a$10$" + 22 salt characters
 	if len(hashedPassword) >= saltEnd && strings.HasPrefix(hashedPassword, "$2") && hashedPassword[saltStart-1] == '$' {
-		return hashedPassword[saltStart:saltEnd]
+		return strings.Clone(hashedPassword[saltStart:saltEnd])
 	}
-	return hashedPassword
+	return fmt.Sprintf("%x", sha256.Sum256([]byte(hashedPassword)))
 }
 
 // Per (account, source) lockout state, where a source is a client address
@@ -461,7 +490,7 @@ const (
 )
 
 type sourceLockoutEntry struct {
-	cred  string
+	key   string
 	fails int
 	// pending counts checks reserved (reserve) whose bcrypt has not
 	// finished yet; they count toward the threshold until then.
@@ -502,70 +531,74 @@ func clearSourceLockouts(db *sql.DB, userID string) {
 	}
 }
 
-func sourceLockoutKey(userID, source string) string { return userID + "\x00" + source }
+// Include the version in the key so even a late reservation from an older
+// read cannot replace the new password's counter for the same source.
+func sourceLockoutKey(userID, source, cred string) string {
+	return userID + "\x00" + source + "\x00" + cred
+}
 
-// locked reports whether source is locked out of userID now. An entry
-// earned against another password is dropped.
+// locked reports whether source is locked out of this password version.
 func (s *sourceLockouts) locked(userID, source, cred string, now time.Time) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := sourceLockoutKey(userID, source)
-	e := s.entries[key]
+	e := s.entries[sourceLockoutKey(userID, source, cred)]
+	return e != nil && now.Before(e.lockedUntil)
+}
+
+func (s *sourceLockouts) forget(e *sourceLockoutEntry) {
 	if e == nil {
-		return false
+		return
 	}
-	if e.cred != cred {
-		delete(s.entries, key)
-		return false
-	}
-	return now.Before(e.lockedUntil)
-}
-
-func (s *sourceLockouts) forget(userID, source string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.entries, sourceLockoutKey(userID, source))
+	if s.entries[e.key] != e {
+		return
+	}
+	e.pending--
+	if e.pending == 0 {
+		delete(s.entries, e.key)
+		return
+	}
+	// Parallel checks still occupy their own slots.
+	e.fails, e.locks, e.lockedUntil = 0, 0, time.Time{}
 }
 
-// reserve takes one check slot for source against userID before its
-// bcrypt runs, and reports false when source is locked or already has
-// threshold failures counted or in flight. Every true must be followed by
-// recordFailure (wrong password), release (no verdict) or forget
-// (success). An entry earned against another password, or idle for
-// sourceLockoutForgetAfter, starts over.
-func (s *sourceLockouts) reserve(userID, source, cred string, now time.Time, threshold int) bool {
+// reserve returns the exact entry charged for this attempt. A nil entry
+// with admission requires the persistent account limit instead.
+func (s *sourceLockouts) reserve(userID, source, cred string, now time.Time, threshold int) (*sourceLockoutEntry, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	key := sourceLockoutKey(userID, source)
+	key := sourceLockoutKey(userID, source, cred)
 	e := s.entries[key]
-	if e != nil && (e.cred != cred || (e.pending == 0 && !now.Before(e.lockedUntil) && now.Sub(e.lastFail) > sourceLockoutForgetAfter)) {
+	if e != nil && e.pending == 0 && !now.Before(e.lockedUntil) && now.Sub(e.lastFail) > sourceLockoutForgetAfter {
 		delete(s.entries, key)
 		e = nil
 	}
 	if e == nil {
 		if !s.roomFor(now) {
-			// Full of live entries: stop tracking new sources rather
-			// than grow without bound. The account-wide bucket still
-			// bounds guessing.
-			return true
+			return nil, true
 		}
-		e = &sourceLockoutEntry{cred: cred, lastFail: now}
+		e = &sourceLockoutEntry{key: key, lastFail: now}
 		s.entries[key] = e
 	}
 	if now.Before(e.lockedUntil) || e.fails+e.pending >= threshold {
-		return false
+		return nil, false
 	}
 	e.pending++
-	return true
+	return e, true
 }
 
 // release hands back a slot taken by reserve whose check reached no
 // verdict.
-func (s *sourceLockouts) release(userID, source, cred string) {
+func (s *sourceLockouts) release(e *sourceLockoutEntry) {
+	if e == nil {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if e := s.entries[sourceLockoutKey(userID, source)]; e != nil && e.cred == cred && e.pending > 0 {
-		e.pending--
+	e.pending--
+	if e.pending == 0 && e.fails == 0 && e.locks == 0 && s.entries[e.key] == e {
+		delete(s.entries, e.key)
 	}
 }
 
@@ -583,30 +616,21 @@ func (s *sourceLockouts) roomFor(now time.Time) bool {
 	return len(s.entries) < sourceLockoutMaxEntries
 }
 
-// recordFailure turns one reserved slot of source into a failed password
-// check against userID and reports whether it locked the source. Each
-// lock doubles the previous one, up to sourceLockoutMaxDuration. A check
-// that was made against a password that has since changed counts for
-// nothing.
+// recordFailure accounts for a failure without a prior reservation.
 func (s *sourceLockouts) recordFailure(userID, source, cred string, now time.Time, threshold int, base time.Duration) bool {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	key := sourceLockoutKey(userID, source)
-	e := s.entries[key]
-	if e != nil && e.cred != cred {
+	e, admitted := s.reserve(userID, source, cred, now, threshold)
+	return admitted && s.failReserved(e, now, threshold, base)
+}
+
+// A late verdict can only touch its own reservation. Clearing an account's
+// locks detaches all older entries, including checks still in flight.
+func (s *sourceLockouts) failReserved(e *sourceLockoutEntry, now time.Time, threshold int, base time.Duration) bool {
+	if e == nil {
 		return false
 	}
-	if e == nil {
-		// Untracked (map was full) or cleared while the check ran.
-		if !s.roomFor(now) {
-			return false
-		}
-		e = &sourceLockoutEntry{cred: cred}
-		s.entries[key] = e
-	}
-	if e.pending > 0 {
-		e.pending--
-	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	e.pending--
 	e.lastFail = now
 	e.fails++
 	if e.fails < threshold {

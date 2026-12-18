@@ -23,7 +23,11 @@ const (
 // reset therefore each issue a fresh one. A failure only means the
 // browser is treated as unknown next time, so callers log it.
 func setLoginDeviceCookie(w http.ResponseWriter, r *http.Request, v *auth.JWTValidator, userID, hashedPassword string, now time.Time) error {
-	value, err := v.IssueLoginDevice(userID, credentialTag(hashedPassword), now)
+	return setVerifiedLoginDeviceCookie(w, r, v, userID, credentialTag(hashedPassword), now)
+}
+
+func setVerifiedLoginDeviceCookie(w http.ResponseWriter, r *http.Request, v *auth.JWTValidator, userID, credential string, now time.Time) error {
+	value, err := v.IssueLoginDevice(userID, credential, now)
 	if err != nil {
 		return err
 	}
