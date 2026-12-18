@@ -85,6 +85,7 @@ func TestForgot_BindsTheTokenToTheStoredAddress(t *testing.T) {
 	req := httptest.NewRequest("POST", "/api/v1/auth/forgot", bytes.NewBufferString(`{"email":"legacy@ex.com"}`))
 	req.Header.Set("Content-Type", "application/json")
 	h.Forgot(httptest.NewRecorder(), req)
+	h.WaitForPendingMail()
 	if len(mail.sent) != 1 || mail.sent[0].To != "Legacy@Ex.com" {
 		t.Fatalf("mail = %+v, want one message to the stored address", mail.sent)
 	}

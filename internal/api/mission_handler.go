@@ -38,6 +38,13 @@ func scanMission(s interface{ Scan(...interface{}) error }) (missionResponse, er
 func (h *MissionHandler) List(w http.ResponseWriter, r *http.Request) {
 	crewID := r.PathValue("crewId")
 	wsID := WorkspaceIDFromContext(r.Context())
+	if found, err := listParentInWorkspace(r.Context(), h.db, "crew", crewID, wsID); err != nil {
+		internalError(w, r, h.logger, "look up crew", err)
+		return
+	} else if !found {
+		writeProblem(w, r, http.StatusNotFound, "Crew not found")
+		return
+	}
 	status := r.URL.Query().Get("status")
 
 	limit, offset := parsePagination(r, 20, 100)

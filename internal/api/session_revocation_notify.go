@@ -4,9 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 )
+
+func (s *notifyingSessionStore) CreateTx(ctx context.Context, tx *sql.Tx, userID, userAgent, ip string, ttl time.Duration) (*sessions.Session, error) {
+	store, ok := s.Store.(sessions.TransactionCreator)
+	if !ok {
+		return nil, errors.New("session store does not support atomic creation")
+	}
+	return store.CreateTx(ctx, tx, userID, userAgent, ip, ttl)
+}
 
 func (s *notifyingSessionStore) RevokeOthersTx(ctx context.Context, tx *sql.Tx, userID, keepID, reason string) ([]string, func(), error) {
 	store, ok := s.Store.(sessions.TransactionRevoker)
@@ -133,4 +142,10 @@ func (s *notifyingSessionStore) RevokeSessionTx(ctx context.Context, tx *sql.Tx,
 			}
 		}
 	}, nil
+}
+
+// RotateRefreshJtiGrace forwards the refresh reuse grace to the wrapped store,
+// which the embedded interface alone would hide from sessions.RotateRefresh.
+func (s *notifyingSessionStore) RotateRefreshJtiGrace(ctx context.Context, sessionID, expectedJti, newJti, client string) (sessions.RotateOutcome, error) {
+	return sessions.RotateRefresh(ctx, s.Store, sessionID, expectedJti, newJti, client)
 }

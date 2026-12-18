@@ -57,7 +57,9 @@ func (r *Router) registerAuthRoutes() {
 	// returns 200 either way (no enumeration); /reset is the
 	// token-redemption endpoint.
 	recoveryH := NewRecoveryHandler(r.db, r.logger, mail, r.sessionsStore)
+	r.recoveryHandler = recoveryH
 	recoveryH.streams = r.authMw.streams
+	recoveryH.validator = r.authMw.validator
 	r.mux.HandleFunc("POST /api/v1/auth/forgot", recoveryH.Forgot)
 	r.mux.HandleFunc("POST /api/v1/auth/reset", recoveryH.Reset)
 
@@ -109,6 +111,7 @@ func (r *Router) registerAuthRoutes() {
 	// the caller's other active sessions.
 	profileH := NewUserProfileHandler(r.db, r.logger, r.sessionsStore)
 	profileH.streams = r.authMw.streams
+	profileH.validator = r.authMw.validator
 	profileH.SetAvatarRoot(r.storagePath)
 	r.authedSelfMut("PATCH", "/api/v1/users/me", profileH.UpdateProfile)
 	r.authedSelfMut("POST", "/api/v1/users/me/password", profileH.ChangePassword)
@@ -128,7 +131,8 @@ func (r *Router) registerAuthRoutes() {
 	r.authedSelfMut("DELETE", "/api/v1/auth/cli-tokens/{tokenId}", cliTokenH.Revoke)
 
 	// CLI pairing — device-code handoff. Mounted under /api/v1/auth/
-	// so it inherits the auth-tier rate limit (10 req/min/IP). /start
+	// so it inherits the per-IP auth-tier rate limit; wrong codes at
+	// /redeem are additionally capped by the handler itself. /start
 	// + /poll are session-authed (user must be logged in to issue a
 	// code); /redeem is intentionally unauthenticated — the code IS
 	// the credential, single-use, 10-min TTL.

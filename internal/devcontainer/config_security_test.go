@@ -95,6 +95,14 @@ func TestValidateSecurity(t *testing.T) {
 		{"allowed mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/dev/fuse", Target: "/dev/fuse"}}}, false, nil},
 		{"disallowed mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/var/run/docker.sock", Target: "/x"}}}, false, ErrMountNotAllowed},
 		{"host path mount", &Config{Image: "x", Mounts: []FeatureMount{{Source: "/etc", Target: "/x"}}}, false, ErrMountNotAllowed},
+		{"crew volume", &Config{Image: "x", Mounts: []FeatureMount{{Source: "cache-${devcontainerId}", Target: "/mnt/cache", Type: "volume"}}}, false, nil},
+		{"bare named volume", &Config{Image: "x", Mounts: []FeatureMount{{Source: "sec2-shared", Target: "/mnt/sec2", Type: "volume"}}}, false, ErrMountNotAllowed},
+		{"compose database volume", &Config{Image: "x", Mounts: []FeatureMount{{Source: "docker_crewship-db", Target: "/x", Type: "volume"}}}, false, ErrMountNotAllowed},
+		{"compose data volume", &Config{Image: "x", Mounts: []FeatureMount{{Source: "crewship_crewship-data", Target: "/x", Type: "volume"}}}, false, ErrMountNotAllowed},
+		{"anonymous-looking volume", &Config{Image: "x", Mounts: []FeatureMount{{Source: "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", Target: "/x", Type: "volume"}}}, false, ErrMountNotAllowed},
+		{"target over secrets", &Config{Image: "x", Mounts: []FeatureMount{{Source: "cache-${devcontainerId}", Target: "/secrets", Type: "volume"}}}, false, ErrMountTargetNotAllowed},
+		{"target over system bin", &Config{Image: "x", Mounts: []FeatureMount{{Source: "cache-${devcontainerId}", Target: "/usr/local/bin", Type: "volume"}}}, false, ErrMountTargetNotAllowed},
+		{"target over workspace", &Config{Image: "x", Mounts: []FeatureMount{{Source: "cache-${devcontainerId}", Target: "/workspace", Type: "volume"}}}, false, ErrMountTargetNotAllowed},
 		{"presence loader var in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_SHOW_AUXV": "1"}}, false, ErrLoaderEnvNotAllowed},
 		{"trace loader var in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_TRACE_LOADED_OBJECTS": ""}}, false, ErrLoaderEnvNotAllowed},
 		{"prelink trace var in containerEnv", &Config{Image: "x", ContainerEnv: map[string]string{"LD_TRACE_PRELINKING": "1"}}, true, ErrLoaderEnvNotAllowed},
@@ -154,5 +162,30 @@ func TestParseConfigSecurity_EmptyAndMalformed(t *testing.T) {
 	}
 	if got := ParseConfigSecurity(`{not json`); got.Privileged {
 		t.Errorf("malformed blob should fail closed (non-privileged), got %+v", got)
+	}
+}
+
+// A config stored before named volumes had to be crew-owned keeps its bare
+// volume mount through the runtime extraction: dropping it would start the
+// crew without it and without a reason. The provider refuses it instead
+// (ValidateRuntimeMount), which fails the start with an explanation.
+func TestParseConfigSecurity_KeepsVolumeMountsForTheRuntimeCheck(t *testing.T) {
+	req := ParseConfigSecurity(`{"image":"x","mounts":[
+		{"source":"sec2-shared","target":"/mnt/sec2","type":"volume"},
+		{"source":"/etc","target":"/x"}
+	]}`)
+	if len(req.Mounts) != 1 || req.Mounts[0].Source != "sec2-shared" {
+		t.Fatalf("mounts = %+v, want only the named volume", req.Mounts)
+	}
+}
+
+func TestMergeConfigSecurity(t *testing.T) {
+	if got := MergeConfigSecurity(nil, `{"image":"x"}`); got != nil {
+		t.Fatalf("no controls: got %+v, want nil", got)
+	}
+	got := MergeConfigSecurity(&AggregatedRequirements{Mounts: []FeatureMount{{Source: "f-${devcontainerId}", Target: "/var/lib/docker"}}},
+		`{"image":"x","privileged":true,"capAdd":["NET_BIND_SERVICE"],"mounts":[{"source":"c-${devcontainerId}","target":"/mnt/c","type":"volume"}]}`)
+	if got == nil || !got.Privileged || len(got.CapAdd) != 1 || len(got.Mounts) != 2 || got.Mounts[1].Target != "/mnt/c" {
+		t.Fatalf("merged = %+v", got)
 	}
 }

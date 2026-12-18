@@ -231,11 +231,11 @@ func TestPinnedGitNativeTLS(t *testing.T) {
 		t.Setenv("PATH", wrapperDir+string(os.PathListSeparator)+os.Getenv("PATH"))
 		imp := newCovImporter(t)
 		privateURL := "https://" + private.Listener.Addr().String() + "/repo.git"
-		if _, err := imp.BulkImport(ctx, BulkImportRequest{GitURL: privateURL}); err == nil {
+		if _, err := imp.BulkImport(ctx, BulkImportRequest{WorkspaceID: "ws", GitURL: privateURL}); err == nil {
 			t.Fatal("private destination accepted without administrator allowlist")
 		}
 		imp.gitPolicy = GitImportPolicy{PrivateHosts: []string{ownedIP.String()}}
-		result, err := imp.BulkImport(ctx, BulkImportRequest{GitURL: privateURL})
+		result, err := imp.BulkImport(ctx, BulkImportRequest{WorkspaceID: "ws", GitURL: privateURL})
 		if err != nil || result.TotalImported != 1 {
 			t.Fatalf("complete import: result=%+v err=%v", result, err)
 		}

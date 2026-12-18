@@ -15,7 +15,7 @@ func TestRegressionBulkImportRejectsLocalhostDotBeforeGit(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "git-called")
 	quoted := "'" + strings.ReplaceAll(marker, "'", "'\\''") + "'"
 	installFakeGit(t, "printf 'called\\n' > "+quoted+"\nexit 0")
-	_, importErr := imp.BulkImport(context.Background(), BulkImportRequest{GitURL: "https://localhost./repo.git"})
+	_, importErr := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", GitURL: "https://localhost./repo.git"})
 	if _, err := os.Stat(marker); err == nil {
 		t.Fatal("unsafe localhost-dot hostname passed validation and reached git subprocess; require rejection or a guarded transport before clone")
 	} else if !os.IsNotExist(err) {
@@ -36,7 +36,7 @@ func TestRegressionBulkImportIsolatesInheritedRedirectConfig(t *testing.T) {
 	t.Setenv("GIT_CONFIG_COUNT", "1")
 	t.Setenv("GIT_CONFIG_KEY_0", "http.followRedirects")
 	t.Setenv("GIT_CONFIG_VALUE_0", "true")
-	_, importErr := imp.BulkImport(context.Background(), BulkImportRequest{GitURL: "https://localhost./repo.git"})
+	_, importErr := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", GitURL: "https://localhost./repo.git"})
 	capture, err := os.ReadFile(marker)
 	if os.IsNotExist(err) && importErr != nil {
 		return

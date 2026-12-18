@@ -26,6 +26,10 @@ func loadServiceDeclarations(ctx context.Context, db *sql.DB, crew, ws string) (
 	if err := db.QueryRowContext(ctx, `SELECT COALESCE(services_json,'') FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crew, ws).Scan(&body); err != nil {
 		return nil, err
 	}
+	return decodeServiceDeclarations(body)
+}
+
+func decodeServiceDeclarations(body string) ([]serviceWire, error) {
 	plain, err := serviceconfig.Open(body)
 	if err != nil {
 		return nil, err

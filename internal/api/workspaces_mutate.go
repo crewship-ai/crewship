@@ -8,8 +8,12 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
+	"regexp"
+	"strings"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/harbormaster"
@@ -21,6 +25,54 @@ type createWorkspaceRequest struct {
 	Name              string  `json:"name"`
 	Slug              string  `json:"slug"`
 	PreferredLanguage *string `json:"preferred_language"`
+}
+
+// workspaceIDShapedSlug matches the shape of a generated workspace id: a
+// collision-resistant id ("c" followed by lowercase letters and digits), as
+// written by generateCUID and by earlier releases. Workspace references in
+// the API accept an id or a slug, so a slug must never be readable as an id.
+var workspaceIDShapedSlug = regexp.MustCompile(`^c[a-z0-9]{19,31}$`)
+
+// errWorkspaceSlugIsID and errWorkspaceSlugNamesWorkspace are the two ways a
+// slug can be mistaken for a workspace id.
+var (
+	errWorkspaceSlugIsID           = errors.New("slug must not have the form of a workspace id")
+	errWorkspaceSlugNamesWorkspace = errors.New("slug must not equal the id of an existing workspace")
+)
+
+// checkWorkspaceSlugNotID refuses a slug that has the shape of a workspace id
+// or equals the id of any workspace, deleted ones included. Requests resolve
+// ?workspace_id= by id or by slug, so such a slug would let one workspace
+// answer to another's id.
+func checkWorkspaceSlugNotID(ctx context.Context, q rowQueryer, slug string) error {
+	if workspaceIDShapedSlug.MatchString(slug) && strings.ContainsAny(slug, "0123456789") {
+		return errWorkspaceSlugIsID
+	}
+	var one int
+	err := q.QueryRowContext(ctx, `SELECT 1 FROM workspaces WHERE id = ?`, slug).Scan(&one)
+	if err == nil {
+		return errWorkspaceSlugNamesWorkspace
+	}
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil
+	}
+	return err
+}
+
+// replyWorkspaceSlugError writes the response for a checkWorkspaceSlugNotID
+// failure and reports whether it wrote one.
+func replyWorkspaceSlugError(w http.ResponseWriter, logger *slog.Logger, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case errors.Is(err, errWorkspaceSlugIsID):
+		replyError(w, http.StatusBadRequest, err.Error())
+	case errors.Is(err, errWorkspaceSlugNamesWorkspace):
+		replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
+	default:
+		replyInternalError(w, logger, "check workspace slug", err)
+	}
+	return true
 }
 
 // Create provisions a new workspace and adds the current user as OWNER.
@@ -54,6 +106,10 @@ func (h *WorkspaceHandler) Create(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		req.PreferredLanguage = &resolved
+	}
+
+	if replyWorkspaceSlugError(w, h.logger, checkWorkspaceSlugNotID(r.Context(), h.db, req.Slug)) {
+		return
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -278,6 +334,15 @@ func (h *WorkspaceHandler) Update(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if req.Slug != nil {
+		// A workspace keeping its current slug is not a rename.
+		var current string
+		if err := h.db.QueryRowContext(r.Context(), `SELECT slug FROM workspaces WHERE id = ?`, workspaceID).Scan(&current); err != nil && !errors.Is(err, sql.ErrNoRows) {
+			replyInternalError(w, h.logger, "read workspace slug", err)
+			return
+		}
+		if *req.Slug != current && replyWorkspaceSlugError(w, h.logger, checkWorkspaceSlugNotID(r.Context(), h.db, *req.Slug)) {
+			return
+		}
 		var existingID string
 		err := h.db.QueryRowContext(r.Context(),
 			"SELECT id FROM workspaces WHERE slug = ? AND id != ?", *req.Slug, workspaceID).Scan(&existingID)

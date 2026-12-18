@@ -176,7 +176,10 @@ func TestRefresh_ReplayOfOldTokenRevokesEntireSession(t *testing.T) {
 
 	// Second rotation with the SAME old refresh cookie — that's the
 	// theft signal. Must revoke the session AND respond 401
-	// session_revoked.
+	// session_revoked. Presented after the reuse grace has run out:
+	// inside it, the same client re-presenting the token is the tab race
+	// covered in refresh_grace_test.go.
+	rig.store.SetClock(func() time.Time { return time.Now().Add(sessions.RefreshReuseGrace + time.Second) })
 	req2, rr2 := rig.post(t)
 	rig.h.RefreshToken(rr2, req2)
 	if rr2.Code != http.StatusUnauthorized {

@@ -91,7 +91,7 @@ func TestCovCLIPairStart_StripsBadAdapterHint(t *testing.T) {
 	}
 
 	var hint interface{}
-	if err := db.QueryRow(`SELECT adapter_hint FROM cli_pairings WHERE code=?`, resp.Code).Scan(&hint); err != nil {
+	if err := db.QueryRow(`SELECT adapter_hint FROM cli_pairings WHERE code=?`, pairingCodeDigest(resp.Code)).Scan(&hint); err != nil {
 		t.Fatalf("lookup: %v", err)
 	}
 	if hint != nil {
@@ -393,7 +393,7 @@ func TestCovCLIPairRedeem_HappyPathWithHint(t *testing.T) {
 
 	// Pairing row consumed.
 	var status string
-	if err := db.QueryRow(`SELECT status FROM cli_pairings WHERE code=?`, code).Scan(&status); err != nil {
+	if err := db.QueryRow(`SELECT status FROM cli_pairings WHERE code=?`, pairingCodeDigest(code)).Scan(&status); err != nil {
 		t.Fatalf("re-read pairing: %v", err)
 	}
 	if status != "consumed" {

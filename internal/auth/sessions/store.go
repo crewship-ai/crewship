@@ -18,6 +18,7 @@ package sessions
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"errors"
@@ -85,9 +86,10 @@ type Store interface {
 	// token-reuse detection (OWASP ASVS 3.7.4). The caller passes the
 	// JTI it received in the inbound refresh token; we update only if
 	// it matches the row's current_refresh_jti (or the row has none
-	// yet, allowing the very first rotation). Returns ErrJTIMismatch
-	// if the inbound JTI doesn't match — that's the theft signal and
-	// the caller MUST revoke the entire session.
+	// yet, allowing the very first rotation). Missing, revoked and
+	// expired sessions return ErrNotFound. An active session with
+	// a mismatched JTI returns ErrJTIMismatch and the caller MUST
+	// revoke the entire session.
 	RotateRefreshJti(ctx context.Context, sessionID, expectedJti, newJti string) error
 
 	// SetClock overrides the time source. Production code never calls
@@ -147,6 +149,22 @@ func (s *DBStore) SetClock(fn func() time.Time) { s.clock = fn }
 // any sensitive data and bounding length (250 char cap is enforced
 // here as a defensive trim).
 func (s *DBStore) Create(ctx context.Context, userID, userAgent, ip string, ttl time.Duration) (*Session, error) {
+	return s.create(ctx, s.db, userID, userAgent, ip, ttl)
+}
+
+// TransactionCreator stages a session in the same writer transaction that
+// confirms the password version. Callers must commit before sending cookies.
+type TransactionCreator interface {
+	CreateTx(context.Context, *sql.Tx, string, string, string, time.Duration) (*Session, error)
+}
+
+func (s *DBStore) CreateTx(ctx context.Context, tx *sql.Tx, userID, userAgent, ip string, ttl time.Duration) (*Session, error) {
+	return s.create(ctx, tx, userID, userAgent, ip, ttl)
+}
+
+func (s *DBStore) create(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, userID, userAgent, ip string, ttl time.Duration) (*Session, error) {
 	if userID == "" {
 		return nil, errors.New("user id required")
 	}
@@ -163,13 +181,16 @@ func (s *DBStore) Create(ctx context.Context, userID, userAgent, ip string, ttl 
 	const q = `INSERT INTO user_sessions
 		(id, user_id, created_at, expires_at, last_used_at, user_agent, ip)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`
-	_, err = s.db.ExecContext(ctx, q,
+	result, err := db.ExecContext(ctx, q,
 		id, userID,
 		now.Format(time.RFC3339), expires.Format(time.RFC3339), now.Format(time.RFC3339),
 		trimStr(userAgent, 250), trimStr(ip, 64),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert session: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return nil, errors.New("session insert not acknowledged")
 	}
 	return &Session{
 		ID: id, UserID: userID,
@@ -351,13 +372,89 @@ func (s *DBStore) TouchLastUsed(ctx context.Context, id string) error {
 	return nil
 }
 
+// RefreshReuseGrace is how long after a rotation the token it consumed may be
+// presented once more without being treated as theft. It exists for one
+// benign race: two tabs of one browser (or a page replaced mid-refresh)
+// share the refresh cookie and send it at the same moment; the first rotates
+// the chain, the second arrives carrying the token just rotated away. Both
+// requests leave the same browser within milliseconds, so a few seconds
+// covers network and server jitter. Keep it short: inside it, a stolen copy
+// of the just-consumed token presented by the same client fingerprint gets
+// the current chain instead of revoking it. It never applies to an older
+// token, to a revoked or expired session, or after the window.
+const RefreshReuseGrace = 5 * time.Second
+
+// RefreshReuseGraceMaxUses caps how many reuses one rotation may answer. A
+// browser with a handful of tabs racing needs one per tab; anything beyond
+// this is not a race and is answered as theft.
+const RefreshReuseGraceMaxUses = 4
+
+// RotateOutcome reports what RotateRefreshJtiGrace did.
+type RotateOutcome struct {
+	// GraceJti is set when the inbound token was not rotated but answered
+	// from the reuse grace: it is the session's current jti, and the caller
+	// must hand out a refresh token carrying exactly this jti (not the new
+	// one it proposed, which was not stored).
+	GraceJti string
+	// GraceUses is the number of reuses the current rotation has answered,
+	// including this one. Zero for an ordinary rotation.
+	GraceUses int
+}
+
+// RefreshGraceRotator is implemented by stores that support the reuse grace.
+// It is separate from Store so test doubles and decorators that do not care
+// keep compiling; RotateRefresh falls back to the strict rotation for them.
+type RefreshGraceRotator interface {
+	RotateRefreshJtiGrace(ctx context.Context, sessionID, expectedJti, newJti, client string) (RotateOutcome, error)
+}
+
+// RotateRefresh rotates with the reuse grace when the store supports it and
+// strictly otherwise.
+func RotateRefresh(ctx context.Context, store Store, sessionID, expectedJti, newJti, client string) (RotateOutcome, error) {
+	if g, ok := store.(RefreshGraceRotator); ok {
+		return g.RotateRefreshJtiGrace(ctx, sessionID, expectedJti, newJti, client)
+	}
+	return RotateOutcome{}, store.RotateRefreshJti(ctx, sessionID, expectedJti, newJti)
+}
+
+// RefreshClientFingerprint narrows grace to a matching user agent and client
+// address. The caller must resolve ip using the server's trusted proxy policy.
+// Browsers can share both attributes, so this is only an additional check.
+func RefreshClientFingerprint(userAgent, ip string) string {
+	sum := sha256.Sum256([]byte(userAgent + "\x00" + ip))
+	return hex.EncodeToString(sum[:])
+}
+
 // RotateRefreshJti enforces single-use refresh tokens by atomically
 // swapping current_refresh_jti from expectedJti to newJti. The query
 // requires expectedJti to match the stored value OR the stored value
 // to be NULL (which only happens on the very first rotation after
 // signIn — Create() leaves current_refresh_jti=NULL). On mismatch we
 // return ErrJTIMismatch and the caller revokes the whole session.
+// It never applies the reuse grace; see RotateRefreshJtiGrace.
 func (s *DBStore) RotateRefreshJti(ctx context.Context, sessionID, expectedJti, newJti string) error {
+	_, err := s.rotate(ctx, sessionID, expectedJti, newJti, "", false)
+	return err
+}
+
+// RotateRefreshJtiGrace is RotateRefreshJti plus the reuse grace. When the
+// CAS fails it answers, instead of ErrJTIMismatch, with the session's current
+// jti if and only if, in the same write transaction:
+//
+//   - expectedJti is exactly the jti the last rotation consumed
+//     (previous_refresh_jti) — an older token is still theft;
+//   - that rotation committed less than RefreshReuseGrace ago;
+//   - it was made by the same client fingerprint;
+//   - the session is neither revoked nor past expires_at;
+//   - fewer than RefreshReuseGraceMaxUses reuses were answered since.
+//
+// Nothing is rotated on the grace path and expires_at is never touched, so
+// the grace cannot extend a session's lifetime.
+func (s *DBStore) RotateRefreshJtiGrace(ctx context.Context, sessionID, expectedJti, newJti, client string) (RotateOutcome, error) {
+	return s.rotate(ctx, sessionID, expectedJti, newJti, client, true)
+}
+
+func (s *DBStore) rotate(ctx context.Context, sessionID, expectedJti, newJti, client string, grace bool) (RotateOutcome, error) {
 	// expectedJti MUST be non-empty: every legitimate refresh request
 	// carries a JTI from the inbound refresh token (IssueRefreshToken
 	// never produces empty), and the previous "empty also passes via
@@ -368,41 +465,90 @@ func (s *DBStore) RotateRefreshJti(ctx context.Context, sessionID, expectedJti, 
 	// signin-time first-rotation case, but only when the caller
 	// supplies a real JTI to compare against.
 	if sessionID == "" || expectedJti == "" || newJti == "" {
-		return errors.New("session id, expectedJti, and newJti required")
+		return RotateOutcome{}, errors.New("session id, expectedJti, and newJti required")
+	}
+	// One write transaction (database.Open sets _txlock=immediate, so BEGIN
+	// takes the write lock): the CAS, the grace check and the diagnosis all
+	// see the same row, and a concurrent rotation cannot slip between them.
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return RotateOutcome{}, fmt.Errorf("rotate jti: begin: %w", err)
+	}
+	defer tx.Rollback() //nolint:errcheck
+	// Read the clock after the lock is held, so a request that lost the race
+	// never sees a rotation stamped later than its own "now".
+	now := s.clock().UTC()
+	nowText := now.Format(time.RFC3339)
+	var rotatedBy any
+	if client != "" {
+		rotatedBy = client
 	}
 	const q = `UPDATE user_sessions
-		SET current_refresh_jti = ?
+		SET current_refresh_jti = ?,
+		    previous_refresh_jti = ?,
+		    refresh_rotated_at_ms = ?,
+		    refresh_rotated_client = ?,
+		    refresh_grace_uses = 0
 		WHERE id = ?
 		  AND revoked_at IS NULL
+		  AND expires_at > ?
 		  AND (current_refresh_jti IS NULL OR current_refresh_jti = ?)`
-	res, err := s.db.ExecContext(ctx, q, newJti, sessionID, expectedJti)
+	res, err := tx.ExecContext(ctx, q, newJti, expectedJti, now.UnixMilli(), rotatedBy, sessionID, nowText, expectedJti)
 	if err != nil {
-		return fmt.Errorf("rotate jti: %w", err)
+		return RotateOutcome{}, fmt.Errorf("rotate jti: %w", err)
 	}
 	n, _ := res.RowsAffected()
-	if n == 0 {
-		// Disambiguate: maybe the row exists but jti didn't match
-		// (theft), maybe the row is gone or revoked (legitimate
-		// expiry / explicit signOut). Theft is the more dangerous
-		// signal so we raise ErrJTIMismatch — the caller decides
-		// whether to revoke (we don't auto-revoke from inside the
-		// store so its responsibilities stay narrow).
-		var revokedAt sql.NullString
-		err := s.db.QueryRowContext(ctx,
-			`SELECT revoked_at FROM user_sessions WHERE id = ?`, sessionID,
-		).Scan(&revokedAt)
-		if errors.Is(err, sql.ErrNoRows) {
-			return ErrNotFound
+	if n == 1 {
+		if err := tx.Commit(); err != nil {
+			return RotateOutcome{}, fmt.Errorf("rotate jti: commit: %w", err)
 		}
-		if err != nil {
-			return fmt.Errorf("rotate jti diagnose: %w", err)
-		}
-		if revokedAt.Valid {
-			return ErrNotFound
-		}
-		return ErrJTIMismatch
+		return RotateOutcome{}, nil
 	}
-	return nil
+
+	if grace && client != "" {
+		// A clock correction can put the last rotation in the future.
+		// Only elapsed times in [0, RefreshReuseGrace) qualify.
+		var current string
+		var uses int
+		err := tx.QueryRowContext(ctx, `UPDATE user_sessions
+			SET refresh_grace_uses = refresh_grace_uses + 1
+			WHERE id = ?
+			  AND revoked_at IS NULL
+			  AND expires_at > ?
+			  AND current_refresh_jti IS NOT NULL
+			  AND previous_refresh_jti = ?
+			  AND refresh_rotated_client = ?
+			  AND refresh_rotated_at_ms > ?
+			  AND refresh_rotated_at_ms <= ?
+			  AND refresh_grace_uses < ?
+			RETURNING current_refresh_jti, refresh_grace_uses`,
+			sessionID, nowText, expectedJti, client,
+			now.Add(-RefreshReuseGrace).UnixMilli(), now.UnixMilli(), RefreshReuseGraceMaxUses,
+		).Scan(&current, &uses)
+		switch {
+		case err == nil:
+			if err := tx.Commit(); err != nil {
+				return RotateOutcome{}, fmt.Errorf("rotate jti grace: commit: %w", err)
+			}
+			return RotateOutcome{GraceJti: current, GraceUses: uses}, nil
+		case !errors.Is(err, sql.ErrNoRows):
+			return RotateOutcome{}, fmt.Errorf("rotate jti grace: %w", err)
+		}
+	}
+
+	// Expiry or sign-out can happen while waiting for the write lock.
+	// Only a mismatch on a still-active session should trigger revocation.
+	var active int
+	err = tx.QueryRowContext(ctx,
+		`SELECT 1 FROM user_sessions WHERE id = ? AND revoked_at IS NULL AND expires_at > ?`, sessionID, nowText,
+	).Scan(&active)
+	if errors.Is(err, sql.ErrNoRows) {
+		return RotateOutcome{}, ErrNotFound
+	}
+	if err != nil {
+		return RotateOutcome{}, fmt.Errorf("rotate jti diagnose: %w", err)
+	}
+	return RotateOutcome{}, ErrJTIMismatch
 }
 
 // rowScanner abstracts *sql.Row and *sql.Rows so scanSession can be

@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"sort"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/skills"
 )
 
 // ScopeReconciliation is the create-time answer to "is this bundle
@@ -109,7 +111,23 @@ func reconcileWorkspaceScopeTx(ctx context.Context, tx *sql.Tx, workspaceID stri
 		for i, c := range pk {
 			quoted[i] = quoteIdent(c)
 		}
-		q := fmt.Sprintf("SELECT %s FROM %s WHERE (%s)", strings.Join(quoted, ", "), quoteIdent(table), strings.Join(preds, ") OR ("))
+		q := fmt.Sprintf("SELECT %s FROM %s WHERE ((%s))", strings.Join(quoted, ", "), quoteIdent(table), strings.Join(preds, ") OR ("))
+		if table == "agent_skills" {
+			// A stale assignment can still reference an agent in this
+			// workspace after ownership has moved. Only the assignments
+			// visible here are part of the backup contract.
+			owned, err := tableHasColumn(ctx, tx, "skills", "workspace_id")
+			if err != nil {
+				return nil, err
+			}
+			if owned {
+				// For an unowned skill the predicate may yield SQL NULL.
+				// Match the dump's positive filter while still reporting a
+				// dangling assignment if its skill row is missing entirely.
+				q += " AND NOT EXISTS (SELECT 1 FROM skills s WHERE s.id = agent_skills.skill_id AND " + skills.VisibleSQL + " IS NOT TRUE)"
+				args = append(args, skills.VisibleArgs(workspaceID)...)
+			}
+		}
 		res, err := tx.QueryContext(ctx, q, args...)
 		if err != nil {
 			return nil, fmt.Errorf("backup: reconcile scope of %s: %w", table, err)

@@ -70,6 +70,7 @@ func TestCov2ARForgot_LookupErrorStill200(t *testing.T) {
 	}
 	rr := httptest.NewRecorder()
 	h.Forgot(rr, cov2ARForgotReq("ghost@example.com"))
+	h.WaitForPendingMail()
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (no enumeration), body=%s", rr.Code, rr.Body.String())
 	}
@@ -97,6 +98,7 @@ func TestCov2ARForgot_TokenSwapFailuresStill200(t *testing.T) {
 
 			rr := httptest.NewRecorder()
 			h.Forgot(rr, cov2ARForgotReq("swap@example.com"))
+			h.WaitForPendingMail()
 			if rr.Code != http.StatusOK {
 				t.Fatalf("status = %d, want 200, body=%s", rr.Code, rr.Body.String())
 			}
@@ -116,6 +118,7 @@ func TestCov2ARForgot_SendFailureKeepsToken(t *testing.T) {
 
 	rr := httptest.NewRecorder()
 	h.Forgot(rr, cov2ARForgotReq("send@example.com"))
+	h.WaitForPendingMail()
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200, body=%s", rr.Code, rr.Body.String())
 	}

@@ -97,8 +97,10 @@ type Config struct {
 	// EgressFenceCrews lists crews (slug or id) that get the network-layer
 	// egress fence (#1368, pilot). Empty disables it everywhere.
 	EgressFenceCrews []string
+	// CrewNetworkAll extends per-crew networking to every crew (#2240).
+	CrewNetworkAll bool
 	// CrewNetworkCrews lists crews (slug or id) that get their own network
-	// (#2240, first stage). Empty keeps every crew on Network.
+	// even when CrewNetworkAll is off.
 	CrewNetworkCrews []string
 	// CrewNetworkPool is the IPv4 range crew-network subnets come from;
 	// empty means defaultCrewNetworkPool.
@@ -121,7 +123,15 @@ type DetectResult struct {
 // It auto-detects the container runtime (Docker, Podman, Colima, OrbStack, etc.)
 // and manages crew containers with security isolation (non-root, cap-drop ALL).
 type Provider struct {
-	imageReferences provider.ImageReferenceAcquirer
+	// mountWarnings keeps each dropped-mount warning to one line per crew,
+	// source and target instead of one per reuse check (crew_mounts.go).
+	mountWarnings sync.Map
+	// anonymousVolumes caches the engine's anonymous verdict per 64-hex
+	// volume name for a few minutes (volume_anonymous.go), and libpodAnonWarn keeps the libpod fallback warning to
+	// one line (volume_anonymous.go).
+	anonymousVolumes sync.Map
+	libpodAnonWarn   sync.Once
+	imageReferences  provider.ImageReferenceAcquirer
 	// fenced maps a crew container id to the State.StartedAt at which its
 	// egress fence was installed. A restart recreates the network namespace
 	// and drops the fence, so a different StartedAt means "install again".
@@ -2034,6 +2044,7 @@ func crewPersistentVolumeLabels(id, slug, kind, instance string) map[string]stri
 // Names are namespaced by the globally-unique crew id (audit C1) so a tenant
 // can only ever target its own volumes.
 func (p *Provider) RemoveCrewVolumes(ctx context.Context, id, slug string) error {
+	p.clearCarry(id)
 	for _, name := range []string{p.homeVolumeName(id, slug), p.toolsVolumeName(id, slug)} {
 		if _, err := p.client.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: true}); err != nil {
 			p.logger.Warn("volume remove failed", "volume", name, "error", err)

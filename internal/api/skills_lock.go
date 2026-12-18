@@ -67,7 +67,8 @@ func (h *SkillHandler) setLock(w http.ResponseWriter, r *http.Request, lock bool
 	var slug, source string
 	var was int
 	err := h.db.QueryRowContext(r.Context(),
-		"SELECT slug, locked, source FROM skills WHERE id = ?", skillID).Scan(&slug, &was, &source)
+		"SELECT s.slug, s.locked, s.source FROM skills s WHERE s.id = ? AND "+skills.VisibleSQL,
+		append([]any{skillID}, skills.VisibleArgs(wsID)...)...).Scan(&slug, &was, &source)
 	if errors.Is(err, sql.ErrNoRows) {
 		problem(http.StatusNotFound, "skill not found")
 		return

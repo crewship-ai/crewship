@@ -67,7 +67,11 @@ func sharedCrewRelabel(bind string) bool {
 
 // CreateContainer carries a local rootless Podman service's OOM adjustment into
 // the OCI spec so crun can apply it on exec as well as on start.
+//
+// It also keeps the image from passing reserved labels on to the container
+// (withoutImageReservedLabels), for every container Crewship creates.
 func CreateContainer(ctx context.Context, cli containerCreator, opts client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	opts = withoutImageReservedLabels(ctx, cli, opts)
 	daemon, ok := cli.(interface{ DaemonHost() string })
 	if !ok || (opts.HostConfig != nil && opts.HostConfig.OomScoreAdj != 0) {
 		return cli.ContainerCreate(ctx, opts)

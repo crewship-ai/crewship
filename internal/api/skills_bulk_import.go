@@ -161,6 +161,7 @@ func (h *SkillBulkImportHandler) Import(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	res, err := imp.BulkImport(r.Context(), skills.BulkImportRequest{
+		WorkspaceID:        WorkspaceIDFromContext(r.Context()),
 		GitURL:             body.GitURL,
 		GitRef:             body.GitRef,
 		Paths:              body.Paths,

@@ -31,6 +31,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/crewstart"
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 )
 
 // ContainerStart brings a crew's runtime container up and returns once
@@ -124,6 +125,14 @@ func (h *CrewHandler) ContainerStart(w http.ResponseWriter, r *http.Request) {
 			notices = append(notices, n.Message)
 		})
 	if err != nil {
+		// A mount the crew's stored configuration declares that the rules
+		// no longer allow is the crew owner's to fix, not a runtime failure:
+		// 422 with the repair message.
+		if errors.Is(err, devcontainer.ErrMountNotAllowed) || errors.Is(err, devcontainer.ErrMountTargetNotAllowed) {
+			h.logger.Warn("container start refused: crew mount not allowed", "error", err, "crew_id", crewID, "slug", slug)
+			replyError(w, http.StatusUnprocessableEntity, "starting the crew container failed: "+err.Error())
+			return
+		}
 		h.logger.Error("container start", "error", err, "crew_id", crewID, "slug", slug)
 		replyError(w, http.StatusBadGateway, "starting the crew container failed: "+err.Error())
 		return

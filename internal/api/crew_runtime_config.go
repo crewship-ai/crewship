@@ -183,6 +183,14 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 		cfg.ContainerEnv = merged
 	}
 
+	// The top-level privilege controls (privileged, capAdd, mounts) live in
+	// devcontainer_config, not in cached_requirements. The chat resolver has
+	// always folded them in; without the same step here, a routine script
+	// step or `crew start` created the crew's container without the mounts
+	// and privilege its owner configured, and a chat later found a container
+	// built to a different spec.
+	reqs = devcontainer.MergeConfigSecurity(reqs, effectiveDevcontainerCfg)
+
 	if reqs != nil {
 		cfg.LoginPath = reqs.LoginPath
 		cfg.Privileged = reqs.Privileged
@@ -202,9 +210,11 @@ func buildCrewRuntimeConfig(ctx context.Context, db *sql.DB, crewID, workspaceID
 		cfg.SecurityOpt = append(cfg.SecurityOpt, reqs.SecurityOpt...)
 		for _, m := range reqs.Mounts {
 			cfg.ExtraMounts = append(cfg.ExtraMounts, provider.CrewMount{
-				Source: devcontainer.ExpandVars(m.Source, crewID),
-				Target: devcontainer.ExpandVars(m.Target, crewID),
-				Type:   m.Type,
+				Source:     devcontainer.ExpandVars(m.Source, crewID),
+				Target:     devcontainer.ExpandVars(m.Target, crewID),
+				Type:       m.Type,
+				ReadOnly:   m.ReadOnly,
+				Configured: m.Configured,
 			})
 		}
 		cfg.PostStartCommands = append(cfg.PostStartCommands, reqs.PostStartCommands...)
@@ -498,11 +508,14 @@ func (c *CrewConfigCompleter) FilterServices(ctx context.Context, cfg provider.C
 // ResolveManagedService resolves credentials again after restart. Missing refs
 // block startup; services never fall back to an empty/default account.
 func ResolveManagedService(ctx context.Context, db *sql.DB, crewID, wsID, name string) (provider.CrewConfig, error) {
+	// Read the policy and the service endpoints from the same crew revision.
 	var slug, body string
-	if err := db.QueryRowContext(ctx, `SELECT slug,COALESCE(services_json,'') FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, wsID).Scan(&slug, &body); err != nil {
+	var networkMode sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT slug, network_mode, COALESCE(services_json,'') FROM crews
+		WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, wsID).Scan(&slug, &networkMode, &body); err != nil {
 		return provider.CrewConfig{}, err
 	}
-	specs, err := loadServiceDeclarations(ctx, db, crewID, wsID)
+	specs, err := decodeServiceDeclarations(body)
 	if err != nil {
 		return provider.CrewConfig{}, err
 	}
@@ -532,7 +545,16 @@ func ResolveManagedService(ctx context.Context, db *sql.DB, crewID, wsID, name s
 		for i := range services {
 			services[i].ControllerManaged = true
 		}
-		return provider.CrewConfig{ID: crewID, Slug: slug, Services: services}, nil
+		names := make([]string, len(specs))
+		ports := make(map[string][]string, len(specs))
+		for i := range specs {
+			names[i] = specs[i].Name
+			ports[specs[i].Name] = specs[i].Ports
+		}
+		return provider.CrewConfig{
+			ID: crewID, Slug: slug, NetworkMode: networkMode.String, Services: services,
+			DeclaredServiceNames: names, DeclaredServicePorts: ports,
+		}, nil
 	}
 	return provider.CrewConfig{}, fmt.Errorf("service no longer declared")
 }

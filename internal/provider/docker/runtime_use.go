@@ -159,7 +159,7 @@ func (p *Provider) removeForReconcile(ctx context.Context, containerID, crewID s
 	if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, crewSlugFromInspect(c.Config)); err != nil {
 		return err
 	}
-	if _, err := p.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: true}); err != nil {
+	if err := p.removeReplacedContainer(ctx, containerID, crewID, false, c.Mounts); err != nil {
 		return fmt.Errorf("remove inactive runtime for reconciliation: %w", err)
 	}
 	p.evictWarm(crewID)
@@ -243,7 +243,11 @@ func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containe
 		return err
 	}
 	if replacing {
-		if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, slug); err != nil {
+		rctx, _, err := p.replacementContext(ctx, crewID, &c, cfg)
+		if err != nil {
+			return err
+		}
+		if err := p.verifyReplacementVolumes(rctx, c.Mounts, crewID, slug); err != nil {
 			return err
 		}
 	}
@@ -355,6 +359,41 @@ func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, cre
 	return nil
 }
 
+// verifyConfiguredVolumeMounts refuses to reuse a crew container whose
+// configured mounts the current rules no longer allow, when the crew's mounts
+// are unknown and the drift comparison (configuredMountDrift) therefore cannot
+// decide. Before mounts were restricted, a devcontainer config could attach
+// any Docker volume by name, anywhere in the container, and such a container
+// keeps that mount for as long as it is reused. Refused are a named volume the
+// crew does not own, and any volume (the crew's own included) on a target that
+// is now protected: a system or runtime directory, or /tmp. It reads the
+// reported mount points, which Docker and Podman both fill (Podman leaves
+// HostConfig.Mounts empty). Runtime-managed volumes are checked by
+// verifyManagedRuntimeMounts, and anonymous volumes belong to the engine.
+func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, inspect *container.InspectResponse, crew string, rec carryRecord) error {
+	if inspect == nil {
+		return nil
+	}
+	mounts := inspect.Mounts
+	const repair = "Then have an administrator remove the crew container (named volumes, this one included, are kept) so the next start recreates it"
+	for _, m := range mounts {
+		if m.Type != mount.TypeVolume || m.Name == "" ||
+			devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
+			p.classifyVolume(ctx, rec, inspect, m) != classNamed {
+			continue
+		}
+		if !devcontainer.IsCrewVolumeName(m.Name, crew) {
+			return fmt.Errorf("%w: the crew container mounts it at %s: %s. %s",
+				devcontainer.ErrMountNotAllowed, m.Destination, devcontainer.LegacyVolumeRepair(m.Name, crew), repair)
+		}
+		if err := devcontainer.ValidateMountTarget(m.Name, m.Destination); err != nil {
+			return fmt.Errorf("the crew container mounts its volume %q at a path a mount may no longer use: %w. "+
+				"Move the mount to another target (such as /mnt/data) in the crew's devcontainer config. %s", m.Name, err, repair)
+		}
+	}
+	return nil
+}
+
 // Refuse replacement when an image or an operator attached a volume that
 // the crew create path cannot reattach. Anonymous volumes can hold user data.
 func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []container.MountPoint, crew, slug string) error {
@@ -373,6 +412,15 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 		if slug != "" && (m.Destination == "/home/agent" && m.Name == p.homeVolumeName(crew, slug) || m.Destination == "/opt/crew-tools" && m.Name == p.toolsVolumeName(crew, slug)) {
 			continue
 		}
+		// A crew's own configured volume is named, survives the container,
+		// and the create path attaches it again by the same name. A named
+		// volume the replacement detaches (an older configuration attached
+		// it) also survives: removal deletes anonymous volumes only. A
+		// carried anonymous volume is kept (the removal leaves volumes
+		// alone) and mounted again (replacementContext).
+		if devcontainer.IsCrewVolumeName(m.Name, crew) || detachedVolume(ctx, m.Name) || carriedVolume(ctx, m.Name) {
+			continue
+		}
 		device := p.crewDataSource(crew, m.Destination)
 		if device != "" && m.Name != "" {
 			v, err := p.client.VolumeInspect(ctx, m.Name, client.VolumeInspectOptions{})
@@ -383,9 +431,34 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 				continue
 			}
 		}
+		if devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) || devcontainer.LooksLikeCrewVolumeName(m.Name) {
+			return fmt.Errorf("%w: the container mounts %q at %s, which appears to be a Crewship-managed volume of another crew. An older configuration attached it; "+
+				"change the mount in this crew's devcontainer config, then have an administrator remove this crew's container (volumes are kept, the other crew's included) so the next start recreates it",
+				provider.ErrRuntimeStorageUnverified, m.Name, m.Destination)
+		}
 		return fmt.Errorf("%w: existing volume at %s has no verified replacement mount", provider.ErrRuntimeStorageUnverified, m.Destination)
 	}
 	return nil
+}
+
+// detachVolumesKey carries the named volumes a mount-drift recreate may detach.
+type detachVolumesKey struct{}
+
+func withDetachedVolumes(ctx context.Context, names []string) context.Context {
+	if len(names) == 0 {
+		return ctx
+	}
+	return context.WithValue(ctx, detachVolumesKey{}, names)
+}
+
+func detachedVolumes(ctx context.Context) []string {
+	names, _ := ctx.Value(detachVolumesKey{}).([]string)
+	return names
+}
+
+func detachedVolume(ctx context.Context, name string) bool {
+	names, _ := ctx.Value(detachVolumesKey{}).([]string)
+	return name != "" && slices.Contains(names, name)
 }
 
 func (p *Provider) crewDataSource(crew, target string) string {
@@ -472,6 +545,16 @@ func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug stri
 	return apply(id)
 }
 
+// isCrewRuntimeName reports whether name is one the runtime create path gives
+// a runtime of crewID (any slug, so a runtime predating a rename counts). The
+// name, unlike a label, is never taken from an image: a container an older
+// version created from an image that declared crew labels keeps those
+// labels, but not this name.
+func (p *Provider) isCrewRuntimeName(name, crewID string) bool {
+	name = strings.TrimPrefix(name, "/")
+	return crewID != "" && strings.HasPrefix(name, p.namePrefix()+"-team-") && strings.HasSuffix(name, "-"+crewID)
+}
+
 // networkRuntimeID runs under the crew's exclusive gate. Check the current
 // name for legacy containers and immutable labels for runtimes predating a rename.
 func (p *Provider) networkRuntimeID(ctx context.Context, crewID, slug string) (string, error) {
@@ -499,7 +582,8 @@ func (p *Provider) networkRuntimeID(ctx context.Context, crewID, slug string) (s
 	}
 	for _, c := range active.Items {
 		if c.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID ||
-			c.Labels[crewCrewIDLabel] != crewID || c.Labels[crewKindLabel] != crewRuntimeKind {
+			c.Labels[crewCrewIDLabel] != crewID || c.Labels[crewKindLabel] != crewRuntimeKind ||
+			!slices.ContainsFunc(c.Names, func(n string) bool { return p.isCrewRuntimeName(n, crewID) }) {
 			continue
 		}
 		if c.ID == "" || (id != "" && id != c.ID) {

@@ -60,6 +60,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/keeper/gatekeeper"
 	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
+	"github.com/crewship-ai/crewship/internal/skills"
 )
 
 // The slot names, spelled the way the internal routes spell them so an
@@ -361,7 +362,8 @@ func (h *AdminKeeperReviewHandler) skillSubject(
 	var err error
 	if body.SkillID != "" {
 		err = h.db.QueryRowContext(ctx,
-			`SELECT `+cols+` FROM skills s WHERE s.id = ?`, body.SkillID).
+			`SELECT `+cols+` FROM skills s WHERE s.id = ? AND `+skills.VisibleSQL,
+			append([]any{body.SkillID}, skills.VisibleArgs(body.WorkspaceID)...)...).
 			Scan(&id, &name, &desc, &lifecycle, &lastUsed)
 	} else {
 		// No skill named: review the stalest one this workspace's agents

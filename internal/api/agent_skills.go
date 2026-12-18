@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/skills"
 )
 
 type agentSkillSkillData struct {
@@ -144,7 +145,6 @@ func (h *AgentHandler) AddSkill(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "skill_id is required")
 		return
 	}
-
 	now := time.Now().UTC().Format(time.RFC3339)
 	id := generateCUID()
 
@@ -155,9 +155,15 @@ func (h *AgentHandler) AddSkill(w http.ResponseWriter, r *http.Request) {
 	// network retries. Distinguish a UNIQUE-constraint hit (treat as
 	// success, return existing id) from any other DB error (real
 	// failure).
-	_, err = h.db.ExecContext(r.Context(),
-		"INSERT INTO agent_skills (id, agent_id, skill_id, config, enabled, created_at) VALUES (?, ?, ?, ?, 1, ?)",
-		id, agentID, req.SkillID, req.Config, now)
+	// Check both sides in the write itself. An ownership transfer can
+	// detach this workspace's agents while the request is in flight.
+	res, err := h.db.ExecContext(r.Context(), `
+		INSERT INTO agent_skills (id, agent_id, skill_id, config, enabled, created_at)
+		SELECT ?, a.id, s.id, ?, 1, ?
+		  FROM agents a JOIN skills s ON s.id = ?
+		 WHERE a.id = ? AND a.workspace_id = ? AND a.deleted_at IS NULL
+		   AND `+skills.VisibleSQL,
+		append([]any{id, req.Config, now, req.SkillID, agentID, workspaceID}, skills.VisibleArgs(workspaceID)...)...)
 	if err != nil {
 		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
 			var existingID string
@@ -175,6 +181,13 @@ func (h *AgentHandler) AddSkill(w http.ResponseWriter, r *http.Request) {
 		}
 		h.logger.Error("add agent skill", "error", err)
 		replyError(w, http.StatusConflict, "Skill already assigned to agent")
+		return
+	}
+	if n, err := res.RowsAffected(); err != nil {
+		replyInternalError(w, h.logger, "check skill assignment", err)
+		return
+	} else if n == 0 {
+		replyError(w, http.StatusNotFound, "Skill not found")
 		return
 	}
 

@@ -72,6 +72,10 @@ beforeEach(() => {
   Object.assign(server, { current: "t0", jar: "t0", revoked: false, sent: [], delayMs: 50, rotations: 0 })
   fetchMock.mockClear()
   vi.stubGlobal("fetch", fetchMock)
+  // The lock alone, as before the cross-tab channel: a channel delivers on
+  // its own schedule, which would make "who rotates" nondeterministic here.
+  // api-fetch-refresh-cross-tab.test.ts covers the channel.
+  vi.stubGlobal("BroadcastChannel", undefined)
   vi.useFakeTimers()
 })
 

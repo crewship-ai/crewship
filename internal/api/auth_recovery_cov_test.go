@@ -74,6 +74,7 @@ func TestCovARForgot_InvalidJSON_Returns200NoEnumeration(t *testing.T) {
 
 	req, rr := covARPost("POST", "/api/v1/auth/forgot", `{not-json`)
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 (malformed JSON must not be a side channel)", rr.Code)
@@ -90,6 +91,7 @@ func TestCovARForgot_BadEmailFormat_Returns200(t *testing.T) {
 
 	req, rr := covARPost("POST", "/api/v1/auth/forgot", `{"email":"not-an-email"}`)
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 for malformed email", rr.Code)
@@ -110,6 +112,7 @@ func TestCovARForgot_DBClosed_StillReturns200(t *testing.T) {
 
 	req, rr := covARPost("POST", "/api/v1/auth/forgot", `{"email":"someone@example.com"}`)
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 even when DB lookup errors (no 500 enumeration channel)", rr.Code)
@@ -133,6 +136,7 @@ func TestCovARForgot_MalformedPublicURL_RefusesMint(t *testing.T) {
 
 	req, rr := covARPost("POST", "/api/v1/auth/forgot", `{"email":"badurl@example.com"}`)
 	h.Forgot(rr, req)
+	h.WaitForPendingMail()
 
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200", rr.Code)

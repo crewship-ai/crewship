@@ -509,9 +509,37 @@ func fenceKinds() []fenceKind {
 				{method: "GET", path: "/api/v1/crews/{crewId}/persona", mode: probeDeny},
 				{method: "PUT", path: "/api/v1/crews/{crewId}/policy", body: `{"autonomy_level":"open"}`, mode: probeDeny},
 				{method: "GET", path: "/api/v1/crews/{crewId}/members", mode: probeDeny},
-				{method: "GET", path: "/api/v1/crews/{crewId}/missions", mode: probeNoLeak, markerKind: "missions"},
+				// A child listing under a foreign parent is "not found", not an
+				// empty page that confirms nothing.
+				{method: "GET", path: "/api/v1/crews/{crewId}/missions", mode: probeDeny},
+				{method: "GET", path: "/api/v1/crews/{crewId}/assignments", mode: probeDeny},
 				{method: "GET", path: "/api/v1/crews/{crewId}/escalations", mode: probeNoLeak, markerKind: "escalations"},
 				{method: "GET", path: "/api/v1/crews", mode: probeNoLeak},
+			},
+		},
+		{
+			// A workspace's own skill (migration 20261217183356). Bundled
+			// skills are the only ones every workspace shares.
+			name:                "skills",
+			positiveGet:         "/api/v1/skills/{skillId}",
+			positiveShowsMarker: true,
+			table:               "skills",
+			idKey:               "skillId",
+			seed: func(t *testing.T, db *sql.DB, ten *fenceTenant) {
+				id := "sk-fence-" + ten.tag
+				if _, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, content, source, workspace_id)
+					VALUES (?, ?, ?, ?, ?, 'CUSTOM', ?)`,
+					id, "fence-skill-"+ten.tag, "fence-skill-"+ten.tag, ten.marker("skills"), "# "+ten.marker("skills"), ten.wsID); err != nil {
+					t.Fatalf("seed skill: %v", err)
+				}
+				ten.ids["skillId"] = id
+			},
+			probes: []fenceProbe{
+				{method: "GET", path: "/api/v1/skills/{skillId}", mode: probeDeny},
+				{method: "DELETE", path: "/api/v1/workspaces/{wsSelf}/skills/{skillId}", mode: probeDeny},
+				{method: "POST", path: "/api/v1/workspaces/{wsSelf}/skills/{skillId}/archive", mode: probeDeny},
+				{method: "POST", path: "/api/v1/workspaces/{wsSelf}/skills/{skillId}/restore", mode: probeDeny},
+				{method: "GET", path: "/api/v1/skills", mode: probeNoLeak},
 			},
 		},
 		{
@@ -537,8 +565,9 @@ func fenceKinds() []fenceKind {
 				{method: "DELETE", path: "/api/v1/agents/{agentId}/webhook-secret/previous", mode: probeDeny},
 				{method: "GET", path: "/api/v1/agents/{agentId}/skills", mode: probeDeny},
 				{method: "GET", path: "/api/v1/agents/{agentId}/credentials", mode: probeDeny},
-				{method: "GET", path: "/api/v1/agents/{agentId}/chats", mode: probeNoLeak, markerKind: "chats"},
-				{method: "GET", path: "/api/v1/agents/{agentId}/runs", mode: probeNoLeak, markerKind: "runs"},
+				{method: "GET", path: "/api/v1/agents/{agentId}/chats", mode: probeDeny},
+				{method: "GET", path: "/api/v1/agents/{agentId}/runs", mode: probeDeny},
+				{method: "GET", path: "/api/v1/agents/{agentId}/notification-channels", mode: probeDeny},
 				{method: "GET", path: "/api/v1/agents", mode: probeNoLeak},
 			},
 		},

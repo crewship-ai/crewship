@@ -2051,8 +2051,8 @@ func TestAgentSkills_AddListRemove(t *testing.T) {
 	seedCrewRow(t, db, "crew-sk", wsID, "S", "s")
 	seedAgentRow(t, db, "agent-sk", wsID, "crew-sk", "S", "s", "AGENT")
 
-	_, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, category, source, content)
-		VALUES ('sk-1', 'Skill One', 'skill-one', 'Skill One', 'CODING', 'CUSTOM', '# Skill')`)
+	_, err := db.Exec(`INSERT INTO skills (id, name, slug, display_name, category, source, content, workspace_id)
+		VALUES ('sk-1', 'Skill One', 'skill-one', 'Skill One', 'CODING', 'CUSTOM', '# Skill', ?)`, wsID)
 	if err != nil {
 		t.Fatalf("seed skill: %v", err)
 	}
@@ -3357,24 +3357,23 @@ func TestAgentChats_NotFound(t *testing.T) {
 	wsID := seedTestWorkspace(t, db, userID)
 	h := NewAgentHandler(db, newTestLogger())
 
-	// ListChats works without agent existence check (no-op empty result)
+	// An agent outside the workspace is "not found", not an empty list.
 	req := httptest.NewRequest("GET", "/api/v1/agents/none/chats", nil)
 	req.SetPathValue("agentId", "none")
 	req = withWorkspaceUser(req, userID, wsID, "OWNER")
 	rr := httptest.NewRecorder()
 	h.ListChats(rr, req)
-	if rr.Code != http.StatusOK {
-		t.Errorf("list no-agent = %d, want 200 (empty array)", rr.Code)
+	if rr.Code != http.StatusNotFound {
+		t.Errorf("list no-agent = %d, want 404", rr.Code)
 	}
 
-	// ListRuns no-agent → empty
 	req2 := httptest.NewRequest("GET", "/api/v1/agents/none/runs", nil)
 	req2.SetPathValue("agentId", "none")
 	req2 = withWorkspaceUser(req2, userID, wsID, "OWNER")
 	rr2 := httptest.NewRecorder()
 	h.ListRuns(rr2, req2)
-	if rr2.Code != http.StatusOK {
-		t.Errorf("runs no-agent = %d, want 200", rr2.Code)
+	if rr2.Code != http.StatusNotFound {
+		t.Errorf("runs no-agent = %d, want 404", rr2.Code)
 	}
 }
 

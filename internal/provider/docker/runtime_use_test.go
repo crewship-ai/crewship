@@ -100,7 +100,7 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Id": id, "Image": "sha256:runtime", "State": map[string]any{"Running": true, "Status": "running", "StartedAt": started},
-				"Config": map[string]any{"Labels": map[string]string{
+				"Config": map[string]any{"Volumes": map[string]any{"/image-data": map[string]any{}}, "Labels": map[string]string{
 					resourcelifecycle.InstanceLabel: "installation", crewCrewIDLabel: "crew", crewCrewLabel: "eng", crewKindLabel: crewRuntimeKind,
 				}},
 				"Mounts": []map[string]string{
@@ -108,6 +108,12 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 					{"Type": "volume", "Name": strings.Repeat("a", 64), "Destination": "/image-data"},
 				},
 			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/volumes/"+strings.Repeat("a", 64)):
+			// The image's anonymous volume, as Docker labels it.
+			_ = json.NewEncoder(w).Encode(map[string]any{"Name": strings.Repeat("a", 64), "Driver": "local",
+				"Labels": map[string]string{dockerAnonymousVolumeLabel: ""}})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/volumes/"):
+			http.Error(w, `{"message":"no such volume"}`, http.StatusNotFound)
 		case strings.HasSuffix(r.URL.Path, "/containers/create"):
 			var body struct{ HostConfig struct{ NetworkMode string } }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.HostConfig.NetworkMode != "container:"+id {
@@ -150,9 +156,16 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("idle apply after restart with extra volumes = %t, %v", applied, err)
 	}
-	cfg := provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted"}
-	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
-		t.Fatalf("replacement with extra volumes: %v, want unverified replacement storage", err)
+	// With the crew's mounts unknown, a named volume no configuration
+	// explains blocks the replacement. With them known, the replacement
+	// detaches it (it stays on the host) and carries the anonymous volume.
+	cfg := provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted", MountsUnknown: true}
+	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); !errors.Is(err, provider.ErrRuntimeStorageUnverified) || !errors.Is(err, devcontainer.ErrMountNotAllowed) {
+		t.Fatalf("replacement with extra volumes: %v, want unverified storage and a refused mount", err)
+	}
+	cfg.MountsUnknown = false
+	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); err != nil {
+		t.Fatalf("replacement with a known configuration: %v", err)
 	}
 }
 
@@ -168,7 +181,7 @@ func TestIdleNetworkRuntimeAfterRename(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/containers/json"):
-					_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": oldID, "Labels": labels, "State": "running"}})
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": oldID, "Names": []string{"/crewship-team-before-crew"}, "Labels": labels, "State": "running"}})
 				case strings.HasSuffix(r.URL.Path, "/"+oldID+"/json"):
 					_ = json.NewEncoder(w).Encode(map[string]any{"Id": oldID, "Config": map[string]any{"Labels": labels}, "State": map[string]any{"Running": true, "Status": "running"}})
 				case strings.HasSuffix(r.URL.Path, "/json"):

@@ -79,9 +79,11 @@ func (i *ChatInfo) CrewRuntimeConfig(defaultMemoryMB int, defaultCPUs float64) (
 			// before passing source/target to Docker — Docker rejects volume
 			// names containing "$" with a cryptic error otherwise.
 			cfg.ExtraMounts = append(cfg.ExtraMounts, provider.CrewMount{
-				Source: devcontainer.ExpandVars(m.Source, i.CrewID),
-				Target: devcontainer.ExpandVars(m.Target, i.CrewID),
-				Type:   m.Type,
+				Source:     devcontainer.ExpandVars(m.Source, i.CrewID),
+				Target:     devcontainer.ExpandVars(m.Target, i.CrewID),
+				Type:       m.Type,
+				ReadOnly:   m.ReadOnly,
+				Configured: m.Configured,
 			})
 		}
 		cfg.PostStartCommands = append(cfg.PostStartCommands, i.CachedRequirements.PostStartCommands...)

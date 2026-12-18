@@ -358,19 +358,26 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 	// response is the same generic CredentialsSignin so an attacker
 	// can't use the response to enumerate which emails exist or
 	// which are currently locked.
-	userID, fullName, err := checkAndLockoutOnFail(r.Context(), h.db, email, password, time.Now())
-	if err == nil && accountSuspended(r.Context(), h.db, userID) {
-		// Same generic answer as a wrong password: the response must not tell
-		// a caller which accounts exist, are locked, or are suspended.
-		err = ErrAccountSuspended
+	now := time.Now()
+	var accessTok, refreshTok, credential string
+	var issueErr error
+	userID, _, err := verifySignin(r.Context(), h.db, email, password, now, signinOriginFor(r, h.validator, now),
+		func(tx *sql.Tx, identity signinIdentity) error {
+			credential = identity.credential
+			accessTok, refreshTok, issueErr = h.issueSessionTx(r, tx, identity)
+			return issueErr
+		})
+	if issueErr != nil {
+		replyInternalError(w, h.logger, "issue session", issueErr)
+		return
 	}
 	if err != nil {
 		if errors.Is(err, ErrAccountLocked) {
 			h.logger.Warn("login blocked by lockout",
-				"email", email, "ip", clientIP(r))
+				"email", email, "ip", extractIP(r))
 		} else if errors.Is(err, ErrAccountSuspended) {
 			h.logger.Warn("login blocked: account suspended",
-				"email", email, "ip", clientIP(r))
+				"email", email, "ip", extractIP(r))
 		} else if !errors.Is(err, ErrInvalidCredentials) {
 			h.logger.Error("login lockout check", "error", err, "email", email)
 		}
@@ -378,16 +385,12 @@ func (h *NextAuthHandler) CallbackCredentials(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	// Mint a fresh user_sessions row + matching access/refresh cookies.
-	// Failures here are 500 — the user authenticated successfully so
-	// "internal error" is the truthful response.
-	sess, accessTok, refreshTok, err := h.issueSession(r, userID, fullName, email)
-	if err != nil {
-		replyInternalError(w, h.logger, "issue session", err)
-		return
-	}
+	// Only the committed session and the password version that earned it
+	// may reach the browser. A later reset retires both.
 	setAuthCookies(w, r, accessTok, refreshTok)
-	_ = sess
+	if err := setVerifiedLoginDeviceCookie(w, r, h.validator, userID, credential, now); err != nil {
+		h.logger.Warn("login device cookie not issued", "user_id", userID, "error", err)
+	}
 
 	callbackUrl := r.FormValue("callbackUrl")
 	if callbackUrl == "" {
@@ -485,6 +488,14 @@ func (h *NextAuthHandler) Error(w http.ResponseWriter, r *http.Request) {
 //   - Successful refresh CAS-rotates: old jti → new jti.
 //   - A request carrying an old jti (i.e. one we've already rotated
 //     past) is the theft signal: revoke the entire session and 401.
+//   - One exception, the reuse grace (sessions.RefreshReuseGrace): the
+//     jti the LAST rotation consumed, presented again within a few
+//     seconds by the same client, is two tabs (or a replaced page)
+//     racing on one shared cookie, not theft. It is answered with a
+//     refresh token for the session's current jti — the chain position
+//     the first request got — and nothing is rotated. Older tokens,
+//     later reuse and other clients still trigger revocation on an
+//     active session. Revoked and expired sessions stay inactive.
 //
 // On any failure both cookies are cleared so the client doesn't keep
 // resending dead tokens.
@@ -596,12 +607,34 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 	// previous refresh in this chain and we already rotated past
 	// claims.Jti. Revoke the entire session: the rightful client is
 	// going to find their next request 401'd, which is correct given
-	// we cannot tell rightful from impostor at this point.
-	if err := h.sessions.RotateRefreshJti(r.Context(), claims.Sid, claims.Jti, newClaims.Jti); err != nil {
+	// we cannot tell rightful from impostor at this point. The store's
+	// reuse grace answers the one benign race (see the doc comment)
+	// before it would report a mismatch.
+	// Use the same trusted-proxy policy for the decision and its audit events.
+	ip := extractIP(r)
+	client := sessions.RefreshClientFingerprint(r.UserAgent(), ip)
+	outcome, err := sessions.RotateRefresh(r.Context(), h.sessions, claims.Sid, claims.Jti, newClaims.Jti, client)
+	if err == nil && outcome.GraceJti != "" {
+		// The proposed new jti was not stored. Hand out the current one
+		// so this copy converges with the request that rotated.
+		refresh, err = h.validator.ReissueRefreshToken(claims.ID, claims.Sid, outcome.GraceJti)
+		if err != nil {
+			replyInternalError(w, h.logger, "reissue refresh in reuse grace", err)
+			return
+		}
+		// Distinct, greppable event: the grace path is the only way a
+		// consumed refresh token is honoured, so every use is recorded
+		// here and counted in user_sessions.refresh_grace_uses.
+		h.logger.Warn("refresh token reuse within grace window — reissued current token, session kept",
+			"event", "refresh_reuse_grace",
+			"sid", claims.Sid, "user_id", claims.ID, "ip", ip,
+			"grace_uses", outcome.GraceUses, "grace_window", sessions.RefreshReuseGrace.String())
+	}
+	if err != nil {
 		h.clearAuthCookies(w, r)
 		if errors.Is(err, sessions.ErrJTIMismatch) {
-			h.logger.Warn("refresh token replay detected — revoking session",
-				"sid", claims.Sid, "user_id", claims.ID, "ip", clientIP(r))
+			h.logger.Warn("refresh token replay detected — revoking session", "event", "refresh_replay_revoke",
+				"sid", claims.Sid, "user_id", claims.ID, "ip", ip)
 			_ = h.sessions.Revoke(r.Context(), claims.Sid, sessions.ReasonAdminForce)
 			writeAuthError(w, http.StatusUnauthorized, reasonSessionRevoked)
 			return
@@ -672,42 +705,26 @@ func (h *NextAuthHandler) sameOriginRefresh(r *http.Request) bool {
 	return true
 }
 
-// issueSession is the shared signin path used by credentials, OAuth
-// callbacks, and the signup handler. It writes the user_sessions row
-// and produces both tokens; the caller is responsible for setting
-// the cookies on the response.
-//
-// If token issuance fails after the row has been created, we revoke
-// the row before returning the error. Without this rollback, every
-// validator failure (e.g. a transient JWE encrypt error) would leave
-// an active row that the user never received cookies for — a ghost
-// "device" in the Active sessions UI and a slow leak that pollutes
-// audit and policy state. Revoke errors are logged and swallowed
-// because we're already on a failure path; the original mint error
-// is what we want to surface.
-func (h *NextAuthHandler) issueSession(r *http.Request, userID, name, email string) (*sessions.Session, string, string, error) {
-	if h.sessions == nil {
-		return nil, "", "", errors.New("sessions store not configured")
+// issueSessionTx uses the stored spelling of the email resolved by the
+// verifier. Failure to mint either token rolls back the session with it.
+func (h *NextAuthHandler) issueSessionTx(r *http.Request, tx *sql.Tx, identity signinIdentity) (string, string, error) {
+	writer, ok := h.sessions.(sessions.TransactionCreator)
+	if !ok {
+		return "", "", errors.New("session store does not support atomic creation")
 	}
-	sess, err := h.sessions.Create(r.Context(), userID, r.UserAgent(), clientIP(r), auth.RefreshTokenTTL)
+	sess, err := writer.CreateTx(r.Context(), tx, identity.userID, r.UserAgent(), clientIP(r), auth.RefreshTokenTTL)
 	if err != nil {
-		return nil, "", "", fmt.Errorf("create session: %w", err)
+		return "", "", fmt.Errorf("create session: %w", err)
 	}
-	access, err := h.validator.IssueAccessToken(userID, sess.ID, name, email)
+	access, err := h.validator.IssueAccessToken(identity.userID, sess.ID, identity.fullName, identity.email)
 	if err != nil {
-		if rerr := h.sessions.Revoke(r.Context(), sess.ID, sessions.ReasonAdminForce); rerr != nil && !errors.Is(rerr, sessions.ErrNotFound) {
-			h.logger.Warn("revoke ghost session after issue access failure", "sid", sess.ID, "error", rerr)
-		}
-		return nil, "", "", fmt.Errorf("issue access: %w", err)
+		return "", "", fmt.Errorf("issue access: %w", err)
 	}
-	refresh, err := h.validator.IssueRefreshToken(userID, sess.ID)
+	refresh, err := h.validator.IssueRefreshToken(identity.userID, sess.ID)
 	if err != nil {
-		if rerr := h.sessions.Revoke(r.Context(), sess.ID, sessions.ReasonAdminForce); rerr != nil && !errors.Is(rerr, sessions.ErrNotFound) {
-			h.logger.Warn("revoke ghost session after issue refresh failure", "sid", sess.ID, "error", rerr)
-		}
-		return nil, "", "", fmt.Errorf("issue refresh: %w", err)
+		return "", "", fmt.Errorf("issue refresh: %w", err)
 	}
-	return sess, access, refresh, nil
+	return access, refresh, nil
 }
 
 // clearAuthCookies expires both cookies. Called on signOut, refresh

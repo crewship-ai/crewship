@@ -128,6 +128,9 @@ func (r *Router) registerAdminRoutes() {
 	r.authedInstance("DELETE", "/api/v1/admin/instance/workspaces/{workspaceId}", inst.DeleteWorkspace)
 	// openapi: responses 200,401,403,500
 	r.authedInstance("GET", "/api/v1/admin/instance/audit", inst.AuditLog)
+	// Give a skill with no owning workspace to one workspace.
+	// openapi: responses 200,400,401,403,404,409,500
+	r.authedInstance("POST", "/api/v1/admin/instance/skills/{skillId}/owner", inst.SetSkillOwner)
 	r.authedInstance("GET", "/api/v1/admin/instance/audit/verify", inst.AuditVerify)
 
 	// Admin › Security across workspaces: the Keeper of every workspace, set for

@@ -1,0 +1,1 @@
+- **Operators can opt every crew into its own Docker bridge (#2240).** On a native server with a local daemon, set `container.crew_network_all` or `CREWSHIP_CREW_NETWORK_ALL` to `true`. The default remains off. Turning it off restores the existing pilot list. Running crews keep their current bridge and service addresses until runtime replacement.

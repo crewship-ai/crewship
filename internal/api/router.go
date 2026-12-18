@@ -349,6 +349,9 @@ type Router struct {
 	// /api/v1/bootstrap actually dispatches to — otherwise the armed
 	// token lives on a handler the dispatcher never reaches.
 	authHandler *AuthHandler
+	// recoveryHandler is the live password-recovery handler, kept so
+	// Shutdown can let its in-flight reset mails finish.
+	recoveryHandler *RecoveryHandler
 
 	// assignmentHandler is the live AssignmentHandler created during
 	// route registration. Stored on the Router so the server boot path
@@ -1134,6 +1137,21 @@ func (r *Router) ServeHTTP(w http.ResponseWriter, req *http.Request) {
 // limiter sweeps. The server calls it after the HTTP listener stops accepting
 // connections. It is safe on a partially constructed router and on repeat calls.
 func (r *Router) Shutdown() {
+	// Reset links and signup notices are sent after their request has
+	// answered. Give the in-flight ones a bounded chance to go out.
+	if r.recoveryHandler != nil {
+		r.recoveryHandler.StopBackground()
+	}
+	if !waitWithin(pendingMailShutdownTimeout, func() {
+		if r.authHandler != nil {
+			r.authHandler.WaitForPendingMail()
+		}
+		if r.recoveryHandler != nil {
+			r.recoveryHandler.WaitForPendingMail()
+		}
+	}) && r.logger != nil {
+		r.logger.Warn("shutdown: pending account mails did not finish in time", "timeout", pendingMailShutdownTimeout)
+	}
 	for _, limiter := range []*RateLimiter{r.authRL, r.apiRL, r.credTestRL, r.credRevealRL} {
 		if limiter != nil {
 			limiter.Close()
@@ -1350,5 +1368,32 @@ func (r *Router) routeWithRateLimiting(w http.ResponseWriter, req *http.Request)
 func (r *Router) refreshAgentInboxFlags(ctx context.Context) {
 	if err := r.agentInboxFlags.Refresh(ctx, r.db); err != nil && r.logger != nil {
 		r.logger.Warn("refresh agent inbox flag", "error", err)
+	}
+}
+
+// accountMailSendTimeout bounds one reset-mail send, and
+// pendingMailShutdownTimeout how long Shutdown waits for account mails
+// already in flight: long enough for a send that has just started, plus
+// the lookup and token write before it.
+const (
+	accountMailSendTimeout     = 10 * time.Second
+	pendingMailShutdownTimeout = accountMailSendTimeout + 5*time.Second
+)
+
+// waitWithin runs wait and reports whether it returned within d. When it
+// does not, wait keeps running in the background and is abandoned.
+func waitWithin(d time.Duration, wait func()) bool {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		wait()
+	}()
+	t := time.NewTimer(d)
+	defer t.Stop()
+	select {
+	case <-done:
+		return true
+	case <-t.C:
+		return false
 	}
 }

@@ -88,7 +88,7 @@ func TestBulkImport_LockedSkillIsSkippedAndFlagged(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "test-skill", "SKILL.md"), []byte(strings.Replace(lockedSkillV2, "category: CUSTOM", "category: CUSTOM\nlicense: MIT", 1)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	res, err := imp.BulkImport(context.Background(), skills.BulkImportRequest{LocalPath: dir})
+	res, err := imp.BulkImport(context.Background(), skills.BulkImportRequest{WorkspaceID: "ws", LocalPath: dir})
 	if err != nil {
 		t.Fatal(err)
 	}

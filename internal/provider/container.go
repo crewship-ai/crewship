@@ -88,6 +88,11 @@ type CrewConfig struct {
 	CapAdd      []string
 	SecurityOpt []string
 	ExtraMounts []CrewMount
+	// MountsUnknown reports that ExtraMounts may be incomplete: the crew's
+	// config could not be read. Reuse then does not judge the mounts by
+	// configuration (it still refuses a volume the crew does not own). By
+	// default the mounts are compared with an existing container's.
+	MountsUnknown bool
 
 	// PostStartCommands are shell commands that run in the container on every
 	// start / restart, not only first create. Concatenation of feature-level
@@ -129,6 +134,12 @@ type CrewConfig struct {
 	// log + ignore — the orchestrator surfaces a warning to the
 	// user through the manifest-apply path.
 	Services []CrewService
+
+	// A partial restore may start only Services, but the runtime still needs
+	// every service's address slot and declared ports for its egress fence.
+	// Include even portless services in both, without sibling credentials.
+	DeclaredServiceNames []string            `json:"-" yaml:"-"`
+	DeclaredServicePorts map[string][]string `json:"-" yaml:"-"`
 }
 
 // CrewService is one sidecar container declaration. Mirrors the
@@ -172,9 +183,14 @@ type CrewServiceHealthcheck struct {
 // CrewMount declares an additional bind or volume mount to apply to the crew
 // runtime, typically sourced from a devcontainer feature's metadata.
 type CrewMount struct {
-	Source string // host path (bind) or volume name (volume)
-	Target string // path inside the container
-	Type   string // "bind" (default) or "volume"
+	Source   string // host path (bind) or volume name (volume)
+	Target   string // path inside the container
+	Type     string // declared type; the docker provider derives it from Source
+	ReadOnly bool   // mount read-only
+	// Configured: from the crew's devcontainer config rather than declared
+	// by a feature. An invalid configured mount fails the start; an invalid
+	// feature mount is dropped with a warning.
+	Configured bool
 }
 
 // ExecConfig describes a non-interactive command to execute inside a container.

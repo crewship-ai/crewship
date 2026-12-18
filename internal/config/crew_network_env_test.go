@@ -4,9 +4,42 @@ import (
 	"os"
 	"reflect"
 	"testing"
+
+	"gopkg.in/yaml.v3"
 )
 
-// Per-crew networks (#2240) are off unless crews are named explicitly.
+func TestCrewNetworkAllConfig(t *testing.T) {
+	if Default().Container.CrewNetworkAll {
+		t.Fatal("instance-wide network rollout must be opt-in")
+	}
+	t.Setenv("CREWSHIP_CREW_NETWORK_CREWS", "")
+	if err := os.Unsetenv("CREWSHIP_CREW_NETWORK_CREWS"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name, yamlValue, env string
+		want                 bool
+	}{
+		{"existing installation", "", "", false},
+		{"yaml opt-in", "  crew_network_all: true", "", true},
+		{"env opt-in", "  crew_network_all: false", "true", true},
+		{"env rollback", "  crew_network_all: true", "false", false},
+		{"typo keeps yaml", "  crew_network_all: true", "invalid", true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CREWSHIP_CREW_NETWORK_ALL", tc.env)
+			cfg := Default()
+			if err := yaml.Unmarshal([]byte("container:\n  crew_network_crews: [pilot]\n"+tc.yamlValue+"\n"), cfg); err != nil {
+				t.Fatal(err)
+			}
+			applyEnvOverrides(cfg)
+			if cfg.Container.CrewNetworkAll != tc.want || !reflect.DeepEqual(cfg.Container.CrewNetworkCrews, []string{"pilot"}) {
+				t.Fatalf("all=%t crews=%v, want all=%t and pilot preserved", cfg.Container.CrewNetworkAll, cfg.Container.CrewNetworkCrews, tc.want)
+			}
+		})
+	}
+}
+
 func TestCrewNetworkEnv(t *testing.T) {
 	for _, tc := range []struct {
 		name     string

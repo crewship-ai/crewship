@@ -36,17 +36,18 @@ func covSkSeedSkill(t *testing.T, h *SkillHandler, id, source string) {
 	t.Helper()
 	execOrFatal(t, h.db, `INSERT INTO skills
 		(id, name, slug, display_name, description, vendor, version, category, source, verification,
-		 downloads, rating_count, pricing_tier, featured, tags, credential_requirements, content)
-		VALUES (?, ?, ?, ?, 'd', 'v', '1.0.0', 'CODING', ?, 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '[]', '# skill')`,
+		 downloads, rating_count, pricing_tier, featured, tags, credential_requirements, content, workspace_id)
+		VALUES (?, ?, ?, ?, 'd', 'v', '1.0.0', 'CODING', ?, 'UNVERIFIED', 0, 0, 'FREE', 0, '[]', '[]', '# skill', 'test-workspace-id')`,
 		id, id, id, "Skill "+id, source)
 }
 
-// TestCovSk_List_InstalledOnFailure_NonFatal — a broken agent_skills
-// table only degrades the cards (no avatars), never fails the list.
+// TestCovSk_List_InstalledOnFailure_NonFatal — a broken installed_on lookup
+// only degrades the cards (no avatars), never fails the list. The crews table
+// is the one only that lookup reads; agent_skills also decides visibility.
 func TestCovSk_List_InstalledOnFailure_NonFatal(t *testing.T) {
 	h, userID, wsID := covSkFixture(t)
 	covSkSeedSkill(t, h, "covsk-s1", "CUSTOM")
-	execOrFatal(t, h.db, `ALTER TABLE agent_skills RENAME TO as_broken`)
+	execOrFatal(t, h.db, `ALTER TABLE crews RENAME TO crews_broken`)
 
 	req := withWorkspaceUser(httptest.NewRequest("GET", "/api/v1/skills", nil),
 		userID, wsID, "OWNER")

@@ -46,7 +46,7 @@ func TestPairStart_IssuesCodeForAuthedUser(t *testing.T) {
 	}
 	// Code persisted with status='pending' for the right user.
 	var status, storedUser string
-	if err := db.QueryRow(`SELECT status, user_id FROM cli_pairings WHERE code=?`, resp.Code).Scan(&status, &storedUser); err != nil {
+	if err := db.QueryRow(`SELECT status, user_id FROM cli_pairings WHERE code=?`, pairingCodeDigest(resp.Code)).Scan(&status, &storedUser); err != nil {
 		t.Fatalf("row missing: %v", err)
 	}
 	if status != "pending" {

@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -64,5 +65,58 @@ func TestServiceImagePullPrecedesBoundedMutationAdmission(t *testing.T) {
 	_, err := p.EnsureCrewServices(context.Background(), provider.CrewConfig{ID: "crew", Slug: "crew", Services: []provider.CrewService{{Name: "database", Image: "test-image"}}})
 	if !errors.Is(err, maintenance) {
 		t.Fatal(err)
+	}
+}
+
+func TestServiceAttachmentUsesRuntimeAfterImagePullUnderCrewLock(t *testing.T) {
+	var pulled, checked atomic.Bool
+	var lock crewOperationLock
+	var runtimeName string
+	p, close := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			if !pulled.Load() {
+				_, _ = w.Write([]byte("[]"))
+				return
+			}
+			_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": "runtime", "Names": []string{"/" + runtimeName}, "State": "running"}})
+		case strings.HasSuffix(r.URL.Path, "/images/create"):
+			if len(lock) != 0 {
+				t.Error("crew lock held during image pull")
+			}
+			// A replacement on the shared bridge completed during this pull.
+			pulled.Store(true)
+			_, _ = w.Write([]byte("{}\n"))
+		case strings.Contains(r.URL.Path, "/images/"):
+			_, _ = w.Write([]byte(`{"Id":"image"}`))
+		case strings.HasSuffix(r.URL.Path, "/containers/runtime/json"):
+			if len(lock) != 1 {
+				t.Error("selected runtime without crew lock")
+			}
+			checked.Store(true)
+			_, _ = w.Write([]byte(`{"HostConfig":{"NetworkMode":"instance"}}`))
+		case strings.HasSuffix(r.URL.Path, "/networks"):
+			if !checked.Load() || len(lock) != 1 {
+				t.Error("resolved network before inspecting the replacement under lock")
+			}
+			_, _ = w.Write([]byte(`[{"Name":"instance"}]`))
+		default:
+			t.Errorf("unexpected operation %s", r.URL.Path)
+			w.WriteHeader(http.StatusInternalServerError)
+		}
+	})
+	defer close()
+	p.cfg.Network = "instance"
+	p.cfg.CrewNetworkAll = true
+	lock = p.lockForCrew("id")
+	runtimeName = p.CrewContainerName("id", "crew")
+	maintenance := errors.New("stop before service mutation")
+	p.SetServiceOperationGate(func(context.Context, string) (func(context.Context) error, error) {
+		return nil, maintenance
+	})
+	_, err := p.EnsureCrewServices(t.Context(), provider.CrewConfig{ID: "id", Slug: "crew", Services: []provider.CrewService{{Name: "database", Image: "test-image"}}})
+	if !errors.Is(err, maintenance) || !checked.Load() {
+		t.Fatalf("replacement bridge not confirmed after pull: %v", err)
 	}
 }

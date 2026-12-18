@@ -279,11 +279,10 @@ func lockTestJSONString(s string) string {
 	return string(b)
 }
 
-// The catalog is shared by the whole instance and records no owner, so nothing
-// a workspace can do to itself earns the right to lock: assigning a skill to
-// its own agents, even as the only holder, gives a workspace owner no authority
-// over a row other workspaces rely on. An instance administrator holds that
-// authority whoever has the skill assigned.
+// Nothing a workspace can do to itself earns the right to lock: assigning a
+// skill to its own agents, even as the only holder, gives a workspace owner no
+// authority over a row other workspaces may rely on. An instance administrator
+// holds that authority whoever has the skill assigned.
 func TestSkillLockUnlock_CatalogBoundary(t *testing.T) {
 	tests := []struct {
 		name          string

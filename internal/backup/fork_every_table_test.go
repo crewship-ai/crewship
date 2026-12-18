@@ -65,6 +65,28 @@ func forkExtraRows(dump *backup.DBDump, actorUserID string) map[string]int {
 	return out
 }
 
+// forkDetachedSkillAssignments counts the bundle's agent_skills rows that
+// a same-instance fork detaches on purpose: skill names are instance-wide,
+// so a skill the source workspace owns stays the source's and the forked
+// agents lose that assignment (reported by the restore, not swallowed).
+func forkDetachedSkillAssignments(dump *backup.DBDump) int {
+	owned := map[string]bool{}
+	for _, r := range dump.Tables["skills"] {
+		if r["workspace_id"] == nil || fmt.Sprint(r["workspace_id"]) == "" ||
+			fmt.Sprint(r["source"]) == "BUNDLED" {
+			continue
+		}
+		owned[fmt.Sprint(r["id"])] = true
+	}
+	n := 0
+	for _, r := range dump.Tables["agent_skills"] {
+		if owned[fmt.Sprint(r["skill_id"])] {
+			n++
+		}
+	}
+	return n
+}
+
 // knownForkDrops names tables whose rows a forked restore still SILENTLY
 // LOSES, with the constraint that eats them. Every one is the #2260
 // shape — a unique key the fork does not renegotiate, and INSERT OR
@@ -613,6 +635,7 @@ func TestForkedRestore_EveryBackupTable(t *testing.T) {
 
 	after := countBackupTableRows(t, source)
 	extra := forkExtraRows(dump, actor.UserID)
+	extra["agent_skills"] -= forkDetachedSkillAssignments(dump)
 	var lost []string
 	for _, table := range backup.BackupTables {
 		want := len(dump.Tables[table])

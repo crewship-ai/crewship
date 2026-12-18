@@ -79,6 +79,9 @@ type JWTValidator struct {
 	accessKey  []byte
 	refreshKey []byte
 	wsKey      []byte
+	// deviceKey signs login-device cookies (device.go). Derived like the
+	// others, with its own salt, so it is independent of every token key.
+	deviceKey []byte
 
 	// nowFn is the time source for issuing claims (iat/exp). Tests
 	// override it via SetClock to mint already-expired tokens without
@@ -125,7 +128,11 @@ func NewJWTValidator(secret string) (*JWTValidator, error) {
 	if err != nil {
 		return nil, fmt.Errorf("derive ws key: %w", err)
 	}
-	return &JWTValidator{accessKey: a, refreshKey: r, wsKey: w, nowFn: time.Now}, nil
+	d, err := deriveEncryptionKey(secret, saltLoginDevice, 32)
+	if err != nil {
+		return nil, fmt.Errorf("derive login device key: %w", err)
+	}
+	return &JWTValidator{accessKey: a, refreshKey: r, wsKey: w, deviceKey: d, nowFn: time.Now}, nil
 }
 
 // SetClock overrides the issue-side clock. Tests use this to mint
@@ -152,6 +159,19 @@ func (v *JWTValidator) IssueAccessToken(userID, sessionID, name, email string) (
 // that ever sees it.
 func (v *JWTValidator) IssueRefreshToken(userID, sessionID string) (string, error) {
 	return v.issue(v.refreshKey, KindRefresh, RefreshTokenTTL, userID, sessionID, "", "")
+}
+
+// ReissueRefreshToken mints a refresh token that carries an existing jti
+// instead of a fresh one. Only the refresh endpoint's reuse grace calls it
+// (nextauth.go RefreshToken): a second request that presented the token the
+// session's last rotation consumed, within sessions.RefreshReuseGrace and from
+// the same client, is answered with the session's CURRENT jti — the same
+// chain position the first request received — so the two copies converge on
+// one token and the rotation is not repeated. The store, not this method,
+// decides whether that is allowed; never call it with a jti read from a
+// request.
+func (v *JWTValidator) ReissueRefreshToken(userID, sessionID, jti string) (string, error) {
+	return v.issueWithJti(v.refreshKey, KindRefresh, RefreshTokenTTL, jti, userID, sessionID, "", "")
 }
 
 // IssueWSTicket creates the JSON-returned ticket the browser embeds in
@@ -263,6 +283,17 @@ func (v *JWTValidator) validate(key []byte, expectedKind, tokenStr string) (*Cla
 }
 
 func (v *JWTValidator) issue(key []byte, kind string, ttl time.Duration, userID, sessionID, name, email string, origin ...streamTicketOrigin) (string, error) {
+	jti, err := randomJti()
+	if err != nil {
+		return "", fmt.Errorf("generate jti: %w", err)
+	}
+	return v.issueWithJti(key, kind, ttl, jti, userID, sessionID, name, email, origin...)
+}
+
+func (v *JWTValidator) issueWithJti(key []byte, kind string, ttl time.Duration, jti, userID, sessionID, name, email string, origin ...streamTicketOrigin) (string, error) {
+	if jti == "" {
+		return "", errors.New("jti required")
+	}
 	if userID == "" {
 		return "", errors.New("user id required")
 	}
@@ -275,10 +306,6 @@ func (v *JWTValidator) issue(key []byte, kind string, ttl time.Duration, userID,
 		return "", errors.New("session id required")
 	}
 	now := v.nowFn()
-	jti, err := randomJti()
-	if err != nil {
-		return "", fmt.Errorf("generate jti: %w", err)
-	}
 	claims := Claims{
 		ID:    userID,
 		Name:  name,
