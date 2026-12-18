@@ -68,6 +68,7 @@ type covRT struct {
 	starts          []string
 	stops           []string
 	deletes         []string
+	deleteQueries   []string // raw query of each container DELETE, in order
 	execCreates     []container.ExecCreateRequest
 	imgInspects     int
 	execInspectN    map[string]int
@@ -199,6 +200,7 @@ func (f *covRT) handler() http.HandlerFunc {
 		case r.Method == http.MethodDelete && strings.Contains(path, "/containers/"):
 			parts := strings.Split(path, "/")
 			f.deletes = append(f.deletes, parts[len(parts)-1])
+			f.deleteQueries = append(f.deleteQueries, r.URL.RawQuery)
 			w.WriteHeader(http.StatusNoContent)
 
 		case strings.Contains(path, "/images/") && strings.HasSuffix(path, "/json"):
