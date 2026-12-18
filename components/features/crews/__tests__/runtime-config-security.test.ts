@@ -5,6 +5,8 @@ import {
   normalizeCap,
   isKnownCap,
   isAllowedMountSource,
+  isAllowedMountTarget,
+  mountTypeFor,
   KNOWN_CAPS,
 } from "../runtime-config-data"
 
@@ -165,9 +167,26 @@ describe("capability helpers", () => {
 })
 
 describe("mount source allowlist (mirrors internal/devcontainer/mount_validate.go)", () => {
-  it("allows /dev/fuse and valid named volumes", () => {
+  it("allows /dev/fuse and crew volumes", () => {
     expect(isAllowedMountSource("/dev/fuse")).toBe(true)
-    expect(isAllowedMountSource("my-vol.1")).toBe(true)
+    expect(isAllowedMountSource("my-vol.1-${devcontainerId}")).toBe(true)
+    expect(isAllowedMountSource("${devcontainerId}")).toBe(true)
+  })
+
+  it("rejects volumes the crew does not own", () => {
+    expect(isAllowedMountSource("my-vol.1")).toBe(false)
+    expect(isAllowedMountSource("docker_crewship-db")).toBe(false)
+    expect(isAllowedMountSource("${devcontainerId}-x")).toBe(false)
+    expect(isAllowedMountSource("crewship-home-${devcontainerId}")).toBe(false)
+  })
+
+  it("rejects targets over paths the runtime manages", () => {
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/mnt/data")).toBe(true)
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/var/lib/docker")).toBe(true)
+    expect(isAllowedMountTarget("/dev/fuse", "/dev/fuse")).toBe(true)
+    for (const target of ["/", "mnt", "/mnt/", "/mnt/../secrets", "/secrets", "/workspace/x", "/home", "/usr/local/bin", "/var/run"]) {
+      expect(isAllowedMountTarget("v-${devcontainerId}", target)).toBe(false)
+    }
   })
 
   it("rejects the docker socket and arbitrary host paths", () => {
@@ -176,5 +195,47 @@ describe("mount source allowlist (mirrors internal/devcontainer/mount_validate.g
     expect(isAllowedMountSource("/tmp")).toBe(false)
     expect(isAllowedMountSource("../../etc")).toBe(false)
     expect(isAllowedMountSource("")).toBe(false)
+  })
+})
+
+describe("mount type follows the source", () => {
+  it("sends a named volume as a volume and a path as a bind, whatever the row says", () => {
+    const out = JSON.parse(
+      buildDevcontainerJSON("img:1", {}, {
+        mounts: [
+          { source: "cache-${devcontainerId}", target: "/mnt/cache", type: "bind", readonly: true },
+          { source: "/dev/fuse", target: "/dev/fuse", type: "volume" },
+          { source: "data-${devcontainerId}", target: "/mnt/data" },
+          { source: "  pad-${devcontainerId} ", target: "/mnt/pad" },
+        ],
+      }),
+    )
+    expect(out.mounts).toEqual([
+      { source: "cache-${devcontainerId}", target: "/mnt/cache", type: "volume", readonly: true },
+      { source: "/dev/fuse", target: "/dev/fuse", type: "bind" },
+      { source: "data-${devcontainerId}", target: "/mnt/data", type: "volume" },
+      { source: "pad-${devcontainerId}", target: "/mnt/pad", type: "volume" },
+    ])
+  })
+
+  it("keeps read-only through parse -> build", () => {
+    const cfg = JSON.stringify({ image: "img:1", mounts: [{ source: "c-${devcontainerId}", target: "/mnt/c", type: "volume", readonly: true }] })
+    const parsed = parseDevcontainerFull(cfg)
+    expect(parsed.mounts[0].readonly).toBe(true)
+    expect(JSON.parse(buildDevcontainerJSON("img:1", {}, { mounts: parsed.mounts })).mounts[0].readonly).toBe(true)
+  })
+
+  it("rejects /tmp as a target", () => {
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/tmp")).toBe(false)
+    expect(isAllowedMountTarget("v-${devcontainerId}", "/tmp/x")).toBe(false)
+  })
+})
+
+describe("mountTypeFor", () => {
+  it("is bind for a path and volume for a name", () => {
+    expect(mountTypeFor("/dev/fuse")).toBe("bind")
+    expect(mountTypeFor(" /dev/fuse")).toBe("bind")
+    expect(mountTypeFor("cache-${devcontainerId}")).toBe("volume")
+    expect(mountTypeFor("")).toBe("volume")
   })
 })

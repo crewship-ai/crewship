@@ -205,21 +205,53 @@ export function isKnownCap(raw: string): boolean {
   return KNOWN_CAP_NAMES.has(normalizeCap(raw))
 }
 
-// Mount-source allowlist — mirrors internal/devcontainer/mount_validate.go so
-// the UI rejects a docker.sock / host-path bind before save instead of after.
+// Mount rules — mirror internal/devcontainer/mount_validate.go so the UI
+// rejects a docker.sock / host-path bind or a volume the crew does not own
+// before save instead of after.
 const ALLOWED_MOUNT_SOURCES = new Set(["/dev/fuse"])
 const VOLUME_NAME_RE = /^[a-zA-Z0-9][a-zA-Z0-9_.-]*$/
 const MAX_VOLUME_NAME_LEN = 255
+/** A named volume must end with this variable; the runtime expands it to an
+ *  id derived from the crew, so the volume is always the crew's own. */
+export const CREW_VOLUME_TOKEN = "${devcontainerId}"
+const DEVCONTAINER_ID_LEN = 16
+const PROTECTED_MOUNT_TARGETS = [
+  "/bin", "/boot", "/crew", "/dev", "/etc", "/home/agent", "/lib", "/lib32",
+  "/lib64", "/libx32", "/opt/crew-tools", "/opt/crewship", "/opt/mise",
+  "/output", "/proc", "/root", "/run", "/sbin", "/secrets", "/sys", "/tmp",
+  "/usr", "/var/run", "/workspace",
+]
 
-/** True if `source` is a safe mount source (the /dev/fuse allowlist or a valid
- *  Docker named volume). Host paths (leading "/") other than the allowlist and
- *  the docker socket are rejected — a container-escape primitive. */
+/** True if `source` is a safe mount source: the /dev/fuse allowlist or a crew
+ *  volume named `<name>-${devcontainerId}`. Host paths (leading "/") other
+ *  than the allowlist are rejected — a container-escape primitive — and so is
+ *  a bare volume name, which would attach any host volume of that name. */
 export function isAllowedMountSource(source: string): boolean {
   if (!source) return false
   if (ALLOWED_MOUNT_SOURCES.has(source)) return true
   if (source[0] === "/") return false
-  if (source.length > MAX_VOLUME_NAME_LEN) return false
-  return VOLUME_NAME_RE.test(source)
+  if (!source.endsWith(CREW_VOLUME_TOKEN)) return false
+  const expanded = source.slice(0, -CREW_VOLUME_TOKEN.length) + "0".repeat(DEVCONTAINER_ID_LEN)
+  if (expanded.length > MAX_VOLUME_NAME_LEN) return false
+  if (expanded.toLowerCase().startsWith("crewship-")) return false
+  return VOLUME_NAME_RE.test(expanded)
+}
+
+/** The mount type a source implies, mirroring devcontainer.MountTypeFor: a
+ *  path is a bind, anything else a named volume. */
+export function mountTypeFor(source: string): "bind" | "volume" {
+  return source.trim().startsWith("/") ? "bind" : "volume"
+}
+
+/** True if `target` is a clean absolute path that does not cover, shadow or
+ *  sit inside a path the runtime manages (/dev/fuse keeps its own path). */
+export function isAllowedMountTarget(source: string, target: string): boolean {
+  if (ALLOWED_MOUNT_SOURCES.has(source) && target === source) return true
+  if (!target.startsWith("/") || target === "/" || target.endsWith("/")) return false
+  if (target.split("/").some((seg, i) => i > 0 && (seg === "" || seg === "." || seg === ".."))) return false
+  return !PROTECTED_MOUNT_TARGETS.some(
+    (p) => target === p || target.startsWith(p + "/") || p.startsWith(target + "/"),
+  )
 }
 
 // Flatten a devcontainer postStartCommand (string | string[] | map) to text.
@@ -249,7 +281,7 @@ function normalizeMounts(raw: unknown): MountEntry[] {
     out.push({
       source: src,
       target: tgt,
-      type: typeof type === "string" ? type : "bind",
+      type: typeof type === "string" ? type : mountTypeFor(src),
       readonly: Boolean((m as Record<string, unknown>).readonly),
     })
   }
@@ -354,9 +386,11 @@ function buildDevcontainerJSON(
     if (extra.mounts && extra.mounts.length > 0) {
       config.mounts = extra.mounts.map((m) => {
         const out: Record<string, unknown> = {
-          source: m.source,
+          source: m.source.trim(),
           target: m.target,
-          type: m.type || "bind",
+          // Derived, never taken from the row: the server refuses a type
+          // that contradicts the source.
+          type: mountTypeFor(m.source),
         }
         if (m.readonly) out.readonly = true
         return out

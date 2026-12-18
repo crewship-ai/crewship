@@ -21,6 +21,9 @@ import { cn } from "@/lib/utils"
 import {
   KNOWN_CAPS,
   isAllowedMountSource,
+  isAllowedMountTarget,
+  mountTypeFor,
+  CREW_VOLUME_TOKEN,
   isServerGrantableCap,
   type MountEntry,
 } from "./runtime-config-data"
@@ -89,7 +92,9 @@ export function RuntimeSecurityConfig({
   }
 
   function updateMount(i: number, m: Partial<MountEntry>) {
-    const mounts = value.mounts.map((row, idx) => (idx === i ? { ...row, ...m } : row))
+    // The type follows the source (a path binds, a name is a volume).
+    const typed = m.source === undefined ? m : { ...m, type: mountTypeFor(m.source) }
+    const mounts = value.mounts.map((row, idx) => (idx === i ? { ...row, ...typed } : row))
     patch({ mounts })
   }
 
@@ -331,11 +336,12 @@ export function RuntimeSecurityConfig({
         title="Extra mounts"
         icon={FolderCog}
         accent="blue"
-        hint="/dev/fuse and named volumes only"
+        hint="/dev/fuse and crew volumes only"
       >
         <div className="flex items-start justify-between gap-3">
           <p className="text-[11px] leading-relaxed text-muted-foreground">
             The Docker socket and host paths are rejected — they are a container-escape primitive.
+            A volume name must end with <code>{CREW_VOLUME_TOKEN}</code>, which keeps it private to this crew.
           </p>
           <Button size="sm" variant="outline" className="h-7 shrink-0 text-xs" onClick={addMount}>
             <Plus className="mr-1 h-3 w-3" />
@@ -349,12 +355,13 @@ export function RuntimeSecurityConfig({
           <div className="space-y-2">
             {value.mounts.map((m, i) => {
               const invalid = m.source.trim() !== "" && !isAllowedMountSource(m.source.trim())
+              const invalidTarget = m.target.trim() !== "" && !isAllowedMountTarget(m.source.trim(), m.target.trim())
               return (
                 <div key={i} className="space-y-1 rounded-md border border-border/40 p-2">
                   <div className="flex flex-wrap items-center gap-2">
                     <Input
                       aria-label="Mount source"
-                      placeholder="/dev/fuse or volume-name"
+                      placeholder={`/dev/fuse or data-${CREW_VOLUME_TOKEN}`}
                       value={m.source}
                       onChange={(e) => updateMount(i, { source: e.target.value })}
                       className={cn("h-7 flex-1 min-w-[140px] text-xs font-mono", invalid && "border-destructive")}
@@ -362,10 +369,10 @@ export function RuntimeSecurityConfig({
                     <span className="text-muted-foreground text-xs">→</span>
                     <Input
                       aria-label="Mount target"
-                      placeholder="/dev/fuse"
+                      placeholder="/mnt/data"
                       value={m.target}
                       onChange={(e) => updateMount(i, { target: e.target.value })}
-                      className="h-7 flex-1 min-w-[140px] text-xs font-mono"
+                      className={cn("h-7 flex-1 min-w-[140px] text-xs font-mono", invalidTarget && "border-destructive")}
                     />
                     <label className="flex items-center gap-1 text-[11px]">
                       <Checkbox
@@ -385,10 +392,20 @@ export function RuntimeSecurityConfig({
                       <Trash2 className="h-3.5 w-3.5" />
                     </Button>
                   </div>
-                  {invalid && (
+                  {(invalid || invalidTarget) && (
                     <p className="text-[10px] text-destructive">
-                      Source <code>{m.source}</code> is not allowed — use{" "}
-                      <code>/dev/fuse</code> or a named volume.
+                      {invalid && (
+                        <>
+                          Source <code>{m.source}</code> is not allowed — use{" "}
+                          <code>/dev/fuse</code> or a crew volume such as <code>data-{CREW_VOLUME_TOKEN}</code>.{" "}
+                        </>
+                      )}
+                      {invalidTarget && (
+                        <>
+                          Target <code>{m.target}</code> is not allowed — it overlaps a path the runtime
+                          manages. Use a path such as <code>/mnt/data</code>.
+                        </>
+                      )}
                     </p>
                   )}
                 </div>

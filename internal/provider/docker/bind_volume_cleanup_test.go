@@ -210,7 +210,10 @@ func TestReconcileTeardownRemovalFailureFakeAPI(t *testing.T) {
 					http.Error(w, `{"message":"stop failed"}`, 500)
 					return
 				}
-				if r.Method != http.MethodDelete || (r.URL.Query().Get("v") != "1" && r.URL.Query().Get("v") != "true") {
+				// A replacement never removes volumes with the container
+				// (removeReplacedContainer); the runtime's bind volume
+				// records are removed by name afterwards.
+				if r.Method != http.MethodDelete || r.URL.Query().Get("v") == "1" || r.URL.Query().Get("v") == "true" {
 					t.Errorf("unsafe teardown %s %s", r.Method, r.URL)
 				}
 				w.WriteHeader(status)

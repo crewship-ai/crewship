@@ -53,15 +53,16 @@ func TestMount_DockerStoragePrefix_Rejected(t *testing.T) {
 	}
 }
 
-// TestMount_NonSlashStrictVolumeName asserts the non-"/" branch now validates
-// sources as real Docker named volumes: a legit volume name is accepted, while
-// traversal-style, drive-letter, and relative/home-relative forms are rejected.
+// TestMount_NonSlashStrictVolumeName asserts the non-"/" branch validates
+// sources as real Docker named volumes owned by the crew: a legit crew volume
+// name ("<name>${devcontainerId}") is accepted, while traversal-style,
+// drive-letter, and relative/home-relative forms are rejected.
 func TestMount_NonSlashStrictVolumeName(t *testing.T) {
 	allowed := []string{
-		"my-volume",
-		"my_volume",
-		"data.vol",
-		"vol123",
+		"my-volume-${devcontainerId}",
+		"my_volume_${devcontainerId}",
+		"data.vol.${devcontainerId}",
+		"vol123${devcontainerId}",
 	}
 	for _, src := range allowed {
 		if strings.HasPrefix(src, "/") {
@@ -79,6 +80,9 @@ func TestMount_NonSlashStrictVolumeName(t *testing.T) {
 		"~root/.ssh", // home-relative path
 		".hidden",    // leading dot is not a valid volume start char
 		"-rf",        // leading dash is not a valid volume start char
+		"../../etc${devcontainerId}",
+		".hidden${devcontainerId}",
+		"my-volume", // a bare name attaches any host volume of that name
 	}
 	for _, src := range denied {
 		if strings.HasPrefix(src, "/") {
@@ -115,9 +119,9 @@ func TestMount_HostTmp_Rejected(t *testing.T) {
 			t.Errorf("host /tmp source %q must be rejected (bind-mount of daemon /tmp; container has its own tmpfs)", src)
 		}
 	}
-	// The allowlist is exact-match, not a prefix match: a volume literally
-	// named "tmp" is a valid Docker named volume and stays allowed.
-	if !IsAllowedMountSource("tmp") {
-		t.Error(`named volume "tmp" must still be accepted (exact-match allowlist, not /tmp prefix)`)
+	// The allowlist is exact-match, not a prefix match: a crew volume named
+	// "tmp-${devcontainerId}" is a valid Docker named volume and stays allowed.
+	if !IsAllowedMountSource("tmp-${devcontainerId}") {
+		t.Error(`crew volume "tmp-${devcontainerId}" must still be accepted (exact-match allowlist, not /tmp prefix)`)
 	}
 }

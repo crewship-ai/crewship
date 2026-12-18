@@ -79,9 +79,15 @@ type FeatureMetadata struct {
 
 // FeatureMount describes a bind or volume mount declared by a feature.
 type FeatureMount struct {
-	Source string `json:"source"`
-	Target string `json:"target"`
-	Type   string `json:"type,omitempty"` // "bind" or "volume"
+	Source   string `json:"source"`
+	Target   string `json:"target"`
+	Type     string `json:"type,omitempty"` // "bind" or "volume"
+	ReadOnly bool   `json:"readonly,omitempty"`
+	// Configured marks a mount from the crew's own devcontainer config
+	// (MergeConfigSecurity), as opposed to one a feature declares. The
+	// runtime refuses an invalid configured mount and drops an invalid
+	// feature mount with a warning; neither is ever mounted.
+	Configured bool `json:"configured,omitempty"`
 }
 
 // allowedFeatureCapAdd is the whitelist of Linux capabilities a

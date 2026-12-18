@@ -946,17 +946,10 @@ func (r *IPCResolver) resolve(ctx context.Context, resolveURL string) (*ChatInfo
 	// being parsed-and-discarded. caps/mounts are re-filtered through the
 	// allowlists inside ParseConfigSecurity (defense in depth against a
 	// tampered stored blob); privileged/init are OR-ed onto the feature set.
+	// The headless builder (internal/api/crew_runtime_config.go) folds the
+	// same fragment through the same helper, so every start path agrees.
 	if data.DevcontainerConfig != "" {
-		sec := devcontainer.ParseConfigSecurity(data.DevcontainerConfig)
-		if sec.Privileged || sec.Init || len(sec.CapAdd) > 0 || len(sec.Mounts) > 0 {
-			if cachedReqs == nil {
-				cachedReqs = &devcontainer.AggregatedRequirements{}
-			}
-			cachedReqs.Privileged = cachedReqs.Privileged || sec.Privileged
-			cachedReqs.Init = cachedReqs.Init || sec.Init
-			cachedReqs.CapAdd = append(cachedReqs.CapAdd, sec.CapAdd...)
-			cachedReqs.Mounts = append(cachedReqs.Mounts, sec.Mounts...)
-		}
+		cachedReqs = devcontainer.MergeConfigSecurity(cachedReqs, data.DevcontainerConfig)
 	}
 
 	return &ChatInfo{
