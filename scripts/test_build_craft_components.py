@@ -185,6 +185,24 @@ class WordArtifactInventory(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'artifact evidence does not match'):
                 build.crate_inventory(component, Path('/tmp/source'), 'cargo', {}, artifacts)
 
+    def test_cad_target_license_is_checked_only_when_compiled(self):
+        names = ['cadcraft-cli', 'cadcraft-web', 'webpki-root-certs']
+        packages = [{'id': name, 'name': name, 'version': '1', 'license': 'MIT'} for name in names]
+        packages[-1].update(version='1.0.11', license='CDLA-Permissive-2.0')
+        component = {'cli_package': names[0], 'web_package': names[1]}
+        artifacts = {'wasm32-wasip1': {names[0]}, 'wasm32-unknown-unknown': {names[1]}}
+        with mock.patch.object(build, 'run', return_value=json.dumps({'packages': packages}).encode()):
+            def check():
+                crates = build.crate_inventory(component, Path('/tmp/source'), 'cargo', {}, artifacts)
+                build.check_licenses(crates, 'cadcraft', Path('/tmp/source/Cargo.lock'), build.CANDIDATE)
+            check()
+            for compiled in artifacts.values():
+                compiled.add(names[2])
+                with self.assertRaisesRegex(ValueError, 'webpki-root-certs'):
+                    check()
+                compiled.remove(names[2])
+
+
 class FontLicenses(unittest.TestCase):
     def test_only_ofl_1_1_fonts_pass(self):
         ofl = b'Copyright 2020 X\nThis Font Software is licensed under the SIL Open Font License, Version 1.1.\n'
@@ -253,6 +271,138 @@ class ExpectedCatalog(unittest.TestCase):
         self.assertEqual(apps, sorted(apps))
         recipe = [c['application'] for c in build.load_recipe()['components']]
         self.assertEqual(sorted(apps), sorted(recipe))
+
+
+class Qualification(unittest.TestCase):
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.out = Path(directory.name)
+        self.make_packages(build.load_recipe())
+
+    def make_packages(self, recipe):
+        self.recipe = recipe
+        self.manifests = []
+        # The same package writer as a real build, without fetching or compiling Rust.
+        for r in self.recipe['components']:
+            app = r['application']
+            def staged(name, raw):
+                path = self.out / name
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(raw)
+                return {'path': name, 'sha256': hashlib.sha256(raw).hexdigest(), 'size': len(raw)}
+
+            engine = staged(f'{app}/engine.wasm.zst', app.encode())
+            editor_data = f'{app} editor'.encode()
+            digest = hashlib.sha256(editor_data).hexdigest()
+            editor = staged(f'{app}/editor/{digest}/manifest.json.zst', editor_data)
+            component = {
+                'application': app, 'version': '1.0+' + r['commit'][:12], 'engine_revision': r['commit'],
+                'source': {'repository': r['repository'].removesuffix('.git'), 'commit': r['commit'],
+                           'patch_sha256': r['patch_sha256']},
+                'engine': engine, 'editor': {'digest': digest, 'files': [editor]}, 'notices': []}
+            self.manifests.append(build.write_package(self.out, component, 'test', self.out))
+
+    def test_candidate_assembly_rechecks_archive_contents(self):
+        before = build.EXPECTED.read_bytes()
+        self.make_packages(build.candidate_recipe())
+        pdf = self.out / build.asset_name('pdfcraft')
+        data = pdf.read_bytes()
+        pdf.unlink()
+        # The staging directory also contains fixture inputs. Only the archives
+        # are transferred from matrix jobs into the new assembly directory.
+        dist = self.out / 'dist'
+        dist.mkdir()
+        for archive in self.out.glob('*.craftpkg'):
+            archive.rename(dist / archive.name)
+        with self.assertRaisesRegex(ValueError, 'packages do not match'):
+            build.assemble_candidate(dist)
+        pdf = dist / pdf.name
+        pdf.write_bytes((dist / build.asset_name('wordcraft')).read_bytes())
+        with self.assertRaisesRegex(ValueError, 'archive name'):
+            build.assemble_candidate(dist)
+        pdf.write_bytes(data)
+        catalog = build.assemble_candidate(dist)
+        self.assertEqual(len(catalog.strip().split(',')), 5)
+        self.assertEqual(build.EXPECTED.read_bytes(), before)
+        self.assertEqual((dist / 'catalog.txt').read_text(), catalog)
+        for row in json.loads((dist / 'qualification.json').read_text())['components']:
+            self.assertIn(row['manifest_sha256'], catalog)
+
+    def test_candidate_build_is_scoped_to_one_application(self):
+        with mock.patch.object(build, 'build_packages') as package, mock.patch.object(build, 'check_expected') as pins:
+            build.build_candidate('/rust/bin', 'pdfcraft')
+            args = package.call_args.args
+            self.assertEqual(args[3], build.CANDIDATE_OUTPUT / 'pdfcraft')
+            self.assertEqual([c['application'] for c in args[4]['components']], ['pdfcraft'])
+            self.assertEqual(args[5], build.CANDIDATE)
+            pins.assert_not_called()
+            with self.assertRaises(ValueError):
+                build.build_candidate('/rust/bin', 'unknown')
+
+    def test_candidate_dependencies_remain_separate_from_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            lock.write_text('[[package]]\n' + ''.join(
+                f'{key} = {json.dumps(value)}\n' for key, value in build.WORD_JPEG_LOCK_PIN.items()))
+            notices = build.check_licenses([build.WORD_JPEG_LICENSE], 'cadcraft', lock, build.CANDIDATE)
+            self.assertIn('jpeg-encoder-0.7.1/LICENSE-IJG', notices)
+            with self.assertRaises(ValueError):
+                build.check_licenses([build.WORD_JPEG_LICENSE], 'cadcraft', lock)
+            with self.assertRaises(ValueError):
+                build.check_licenses([build.CAD_JPEG_LICENSE], 'cadcraft', lock, build.CANDIDATE)
+
+    def test_exact_package_bytes_stable_order_and_mismatch(self):
+        with mock.patch('sys.stdout', new_callable=io.StringIO) as log:
+            catalog = build.write_catalog(self.out, self.recipe, self.manifests)
+        data = (self.out / 'qualification.json').read_bytes()
+        self.assertIn(hashlib.sha256(data).hexdigest(), log.getvalue())
+        report = json.loads(data)
+        rows = report.pop('components')
+        self.assertEqual(report, {'schema_version': 1, 'protocol': 1, 'engine_abi': 1})
+        self.assertEqual([r['application'] for r in rows], sorted(c['application'] for c in self.recipe['components']))
+        for row in rows:
+            app = row['application']
+            with tarfile.open(self.out / build.asset_name(app)) as package:
+                raw = package.extractfile('manifest.json').read()
+            c = json.loads(raw)['component']
+            self.assertEqual(row, {
+                'application': app, 'version': c['version'], 'manifest_sha256': hashlib.sha256(raw).hexdigest(),
+                'source_commit': c['source']['commit'], 'patch_sha256': c['source']['patch_sha256'],
+                'cli_package': app + '-cli', 'engine_sha256': c['engine']['sha256'],
+                'editor_sha256': c['editor']['digest']})
+            self.assertIn('='.join([app, row['version'], row['manifest_sha256']]), catalog.strip().split(','))
+        self.assertEqual(build.write_catalog(self.out, self.recipe, reversed(self.manifests)), catalog)
+        with self.assertRaises(SystemExit):
+            build.check_expected(catalog, expected=self.out / 'missing.txt')
+        self.assertEqual(data, (self.out / 'qualification.json').read_bytes())
+
+    def test_rejects_invalid_recipes_and_editor_or_engine_mismatch(self):
+        components = self.recipe['components']
+        for invalid in [[], components + components[:1], [{'application': 'unknown'}]]:
+            with self.assertRaises(ValueError):
+                build.write_catalog(self.out, {'components': invalid}, self.manifests)
+        for key in ['editor', 'engine']:
+            manifest = json.loads(self.manifests[0])
+            c = manifest['component']
+            if key == 'editor':
+                c['editor']['files'][0]['sha256'] = '0' * 64
+            else:
+                c['engine']['sha256'] = 'invalid'
+            with self.assertRaisesRegex(ValueError, 'invalid engine or editor digest'):
+                build.write_catalog(self.out, self.recipe, [json.dumps(manifest).encode()] + self.manifests[1:])
+        self.assertFalse((self.out / 'qualification.json').exists())
+
+    def test_rejects_missing_duplicate_or_mixed_builds(self):
+        for manifests in [self.manifests[:-1], self.manifests + self.manifests[:1]]:
+            with self.assertRaises(ValueError):
+                build.write_catalog(self.out, self.recipe, manifests)
+        for key in ['patch_sha256', 'commit']:
+            manifest = json.loads(self.manifests[0])
+            manifest['component']['source'][key] = 'wrong'
+            with self.assertRaises(ValueError):
+                build.write_catalog(self.out, self.recipe, [json.dumps(manifest).encode()] + self.manifests[1:])
+        self.assertFalse((self.out / 'qualification.json').exists())
 
 
 class PackageGate(unittest.TestCase):

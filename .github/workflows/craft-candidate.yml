@@ -1,0 +1,75 @@
+name: Craft candidate packages
+
+on:
+  pull_request:
+    paths:
+      - '.github/workflows/craft-candidate.yml'
+      - 'tools/craft-components/candidate/**'
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: craft-candidate-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [cadcraft, figcraft, gridcraft, pdfcraft, wordcraft]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - run: python3 -m unittest scripts.test_build_craft_components
+      - name: Install pinned Rust and WebAssembly targets
+        run: rustup toolchain install 1.99.1 --profile minimal --target wasm32-wasip1 --target wasm32-unknown-unknown
+      - name: Build from the candidate recipe
+        env:
+          APP: ${{ matrix.app }}
+        run: |
+          set -euo pipefail
+          python3 scripts/build-craft-components.py --candidate-app "$APP" \
+            --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: candidate-package-${{ matrix.app }}
+          path: build/craft-candidate/${{ matrix.app }}/*.craftpkg
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 2
+
+  catalog:
+    needs: package
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: candidate-package-*
+          merge-multiple: true
+          path: build/craft-candidate/dist
+      - name: Check archive pins against the assembled manifest catalog
+        run: |
+          set -euo pipefail
+          python3 scripts/build-craft-components.py --assemble-candidate
+          dist=build/craft-candidate/dist
+          mkdir build/craft-candidate/packages
+          mv "$dist"/*.craftpkg build/craft-candidate/packages/
+          bash scripts/check-craft-packages.sh "$(cat "$dist/catalog.txt")" build/craft-candidate/packages
+          (cd build/craft-candidate/packages && sha256sum ./*.craftpkg) > "$dist/package-sha256.txt"
+          git diff --exit-code -- tools/craft-components/catalog.txt tools/craft-components/nightly-source.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: candidate-catalog-${{ github.sha }}
+          path: build/craft-candidate/dist/
+          if-no-files-found: error
+          retention-days: 2
