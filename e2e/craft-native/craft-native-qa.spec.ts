@@ -4,6 +4,7 @@ import { execFileSync } from "node:child_process"
 import { createHash } from "node:crypto"
 import { join } from "node:path"
 import { fileURLToPath } from "node:url"
+import { claimRunIdentity } from "./run-identity.mjs"
 
 /*
  * Craft native agents — browser QA on a real server (regression suite).
@@ -521,10 +522,8 @@ test.describe("Craft native agents QA", () => {
     if (!/^[a-f0-9]{9,40}$/.test(build.commit)) throw new Error("Set CRAFT_QA_COMMIT to the deployed commit")
     if (!/^[a-zA-Z0-9_-]{1,48}$/.test(RUN)) throw new Error("Set a unique CRAFT_QA_RUN for each run")
     mkdirSync(OUT, { recursive: true })
-    const marker = join(OUT, "run.json")
     const identity = JSON.stringify({ run: RUN, commit: build.commit, base: process.env.PLAYWRIGHT_BASE_URL, agent: AGENT, chat: CHAT_PREFIX, cases: CASES.map(({ app, file, prompt }) => ({ app, file, prompt })) })
-    if (!existsSync(marker) && !existsSync(join(OUT, "results.jsonl"))) writeFileSync(marker, identity, { flag: "wx" })
-    if (!existsSync(marker) || readFileSync(marker, "utf8") !== identity) throw new Error("Use a fresh CRAFT_QA_OUT for each build and set of prompts")
+    claimRunIdentity(OUT, identity)
     if (!PYTHON) throw new Error("CRAFT_QA_PYTHON is required (an isolated venv with openpyxl, python-docx, ezdxf, pypdf)")
     if (!SAMPLE_DIRS.length) throw new Error("CRAFT_QA_SAMPLES is required")
   })
