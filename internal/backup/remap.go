@@ -393,6 +393,9 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 	if dump == nil {
 		return nil
 	}
+	if err := validateChatDocuments(dump); err != nil {
+		return err
+	}
 	if err := validateWaitpointIdentities(dump); err != nil {
 		return err
 	}
@@ -628,5 +631,5 @@ func RemapIDs(ctx context.Context, db *sql.DB, dump *DBDump) error {
 	if err := remapChatProposals(dump, idMap); err != nil {
 		return err
 	}
-	return nil
+	return validateChatDocuments(dump)
 }

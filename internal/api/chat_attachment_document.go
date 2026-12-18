@@ -44,19 +44,7 @@ import (
 // file, or "" when none does. A Word file is converted by the Word engine
 // first (craft_native_word_import.go).
 func chatAttachmentApplication(filename string) string {
-	switch strings.ToLower(filepath.Ext(filename)) {
-	case ".xlsx", ".xlsm":
-		return craftapps.Sheet
-	case ".docx", ".doc":
-		return craftapps.Word
-	case ".pdf":
-		return craftapps.PDF
-	case ".dxf":
-		return craftapps.CAD
-	case ".figcraft":
-		return craftapps.Fig
-	}
-	return ""
+	return craftapps.ChatFileApplication(filename)
 }
 
 type chatAttachmentDocumentResponse struct {

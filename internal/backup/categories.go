@@ -255,7 +255,8 @@ var TableCategory = map[string]string{
 	"workspace_conversation_activity": CategoryChats, "workspace_conversation_continuations": CategoryChats,
 
 	// Attachment files (the rows; the blobs are the attachment-blobs section).
-	"attachments": CategoryAtt,
+	"attachments":               CategoryAtt,
+	"chat_attachment_documents": CategoryPages,
 
 	// Routines, schedules and run history.
 	"execution_origins": categoryAnchor, // required admission fences; never omit a referenced origin or imply autonomous work
@@ -362,6 +363,9 @@ func (f categoryFilter) has(category string) bool {
 func (f categoryFilter) table(name string) bool {
 	if f == nil {
 		return true
+	}
+	if name == "chat_attachment_documents" {
+		return f[CategoryPages] && f[CategoryAtt] && f[CategoryChats]
 	}
 	cat, ok := TableCategory[name]
 	if !ok || cat == categoryWorkOnly {

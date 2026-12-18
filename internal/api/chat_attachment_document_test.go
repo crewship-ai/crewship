@@ -11,6 +11,9 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/retention"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 )
@@ -180,5 +183,40 @@ func TestChatAttachmentDocumentRefusesWhatCannotOpen(t *testing.T) {
 	}
 	if n := g.count(t, `SELECT count(*) FROM chat_attachment_documents`); n != 0 {
 		t.Fatalf("made: %d", n)
+	}
+}
+
+func TestChatDocumentCatalogAfterChatRemoval(t *testing.T) {
+	for _, path := range []string{"delete", "retention"} {
+		t.Run(path, func(t *testing.T) {
+			g := newCrewDocRig(t)
+			hidden := g.openChatDocPage(t)
+			g.chatAttachment(t, "shared-doc", "Shared.xlsx", g.file)
+			w := g.openInChat(g.upload, "shared-doc")
+			var shared craftNativeInitializeResponse
+			if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &shared) != nil {
+				t.Fatalf("open: %d %s", w.Code, w.Body)
+			}
+			if w := g.shareFromChat(g.upload, "shared-doc"); w.Code != http.StatusOK {
+				t.Fatalf("share: %d %s", w.Code, w.Body)
+			}
+			if path == "retention" {
+				_, _, err := retention.SweepChats(t.Context(), g.f.db, g.f.wsID, 1, time.Now().Add(72*time.Hour))
+				if err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				h := &AgentHandler{db: g.f.db, logger: newTestLogger()}
+				if rr := deleteChatReq(t, h, g.f.userID, g.f.wsID, "MANAGER", "agent-doc", "chat-doc"); rr.Code != http.StatusNoContent {
+					t.Fatalf("delete: %d %s", rr.Code, rr.Body)
+				}
+			}
+			if g.count(t, `SELECT count(*) FROM chats WHERE id='chat-doc'`) != 0 || g.count(t, `SELECT count(*) FROM pages WHERE id IN (?,?) AND private_audience=1`, hidden, shared.PageID) != 2 {
+				t.Fatal("chat should be gone and both private pages retained")
+			}
+			if g.libraryLists(t, hidden) || !g.libraryLists(t, shared.PageID) {
+				t.Fatal("chat removal changed catalog visibility")
+			}
+		})
 	}
 }

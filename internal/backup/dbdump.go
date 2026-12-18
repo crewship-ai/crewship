@@ -331,6 +331,7 @@ var BackupTables = []string{
 	"page_folders",    // pages.folder_id → page_folders, so folders land first; FK owner_crew_id → crews
 	"page_folder_acl", // FK folder_id → page_folders; nullable set_by_user_id → users
 	"pages",
+	"chat_attachment_documents",  // durable chat file bindings after both parent rows
 	"craft_native_documents",     // immutable native profile, Page/workspace FKs remap on fork
 	"craft_native_import_losses", // what a Word import left out, per Page
 	"crew_shared_documents",      // a crew's content access to a shared chat file's document
@@ -550,6 +551,8 @@ func workspaceFilterForSchema(table, workspaceID string, hasSkillOwners bool) (s
 		return `request_id IN (SELECT r.id FROM crew_network_requests r JOIN crews c ON c.id = r.crew_id WHERE c.workspace_id = ?) AND chat_id IN (SELECT id FROM chats WHERE workspace_id = ?)`, []any{workspaceID, workspaceID}, true
 	case "crew_members", "service_runtime_intents", "crew_network_requests":
 		return "crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)", []any{workspaceID}, true
+	case "chat_attachment_documents":
+		return "workspace_id = ? AND state = 'ready' AND attachment_id IS NOT NULL", []any{workspaceID}, true
 	case "chats":
 		// chats has a direct workspace_id column. The explicit case
 		// also documents this is the renamed `agent_chats` entry —
@@ -1249,6 +1252,9 @@ func dryRunRestorePreflight(ctx context.Context, db *sql.DB, dump *DBDump, legac
 	if err := rejectRunAdmissionInput(dump, false); err != nil {
 		return err
 	}
+	if err := validateChatDocuments(dump); err != nil {
+		return err
+	}
 	if err := validatePrivateArtifactContextDump(dump, legacySourceVersions); err != nil {
 		return err
 	}
@@ -1332,6 +1338,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 	if err := rejectRunAdmissionInput(dump, false); err != nil {
 		return stats, err
 	}
+	if err := validateChatDocuments(dump); err != nil {
+		return stats, err
+	}
 	if err := validatePrivateArtifactContextDump(dump, hooks.legacySourceVersions); err != nil {
 		return stats, err
 	}
@@ -1410,6 +1419,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 		return stats, err
 	}
 
+	if err := checkChatDocumentTargets(ctx, tx, dump, false); err != nil {
+		return stats, err
+	}
 	// Bundle columns the target schema does not have are dropped from the
 	// INSERT below. That is deliberate (see RestoreDump's doc comment), but
 	// doing it in silence is what made #1437, #1444, #1973 and #2034 quiet
@@ -1844,6 +1856,9 @@ func RestoreDumpTxHooks(ctx context.Context, db *sql.DB, dump *DBDump, hooks *Re
 			stats.RowsInsertedByTable = map[string]int{}
 		}
 		stats.RowsInsertedByTable[table] += tableInserted
+	}
+	if err := checkChatDocumentTargets(ctx, tx, dump, true); err != nil {
+		return stats, err
 	}
 	// Assignments precede pipeline_runs in FK-safe restore order. Revisit only
 	// newly inserted legacy rows after their complete historical chain lands,

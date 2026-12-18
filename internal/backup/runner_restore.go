@@ -518,6 +518,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		if err := checkPayloadParentAnchor(ctx, db, manifest, extracted.DBDump, opts.AsWorkspace != "" || opts.AsCrew != ""); err != nil {
 			return nil, err
 		}
+		if err := validateChatDocuments(extracted.DBDump); err != nil {
+			return nil, err
+		}
 		if err := validateWaitpointIdentities(extracted.DBDump); err != nil {
 			return nil, err
 		}

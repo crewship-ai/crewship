@@ -51,7 +51,6 @@ var workspaceTablesNotBundled = map[string]string{
 	"artifact_storage_workspaces":      "target-local capacity counters; restored payload rows recharge them through triggers",
 	"artifact_project_message_intents": "original-message run authority requires fresh admission after restore",
 	"artifact_chat_refs":               "the destination must admit chat attachments against its live authority",
-	"chat_attachment_documents":        "a chat file's document is made again from the restored attachment when it is next opened",
 	"craft_agent_requests":             "idempotency answers of one run's agent tool calls on this instance; a restored copy must not answer an old retry",
 	"craft_agent_confirmations":        "ten-minute questions to the person about one agent call; never valid after a restore",
 	"craft_agent_message_documents":    "which document one chat message was about requires fresh admission after restore",
