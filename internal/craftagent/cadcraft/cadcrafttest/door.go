@@ -44,17 +44,16 @@ type DoorVariant struct {
 	Saved []byte `json:"-"`
 }
 
-// The bathroom door of apartment.dxf: leaf line 117 and swing arc 118 on layer
-// A-DOOR, hinge at (9000, 5000), in the 800 mm opening of the bathroom wall
-// (x 9000–9800, wall y 5000–5100) below the label BATH (12F at 8500, 6400).
-var doorHandles = []string{"117", "118"}
-
 // SelectedDoorRight runs the scenario through the Service on engine e, once
 // as MOVE of the door's two entities and once as STRETCH of the door with its
 // wall opening (refused on an engine that leaves the wall hatches behind),
 // each on version 1 of its own document, and checks the result:
 // 200 drawing units (INSUNITS 4 = millimetres, so 20 cm) to the right (+x),
 // nothing else changed except what the variant moves.
+//
+// The bathroom door of apartment.dxf: leaf line 117 and swing arc 118 on layer
+// A-DOOR, hinge at (9000, 5000), in the 800 mm opening of the bathroom wall
+// (x 9000–9800, wall y 5000–5100) below the label BATH (12F at 8500, 6400).
 func SelectedDoorRight(t *testing.T, e craftengine.Engine, apartment []byte) DoorEvidence {
 	t.Helper()
 	ev := DoorEvidence{

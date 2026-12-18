@@ -214,15 +214,6 @@ func entityText(dxf []byte, h string) string {
 	return rest
 }
 
-func warned(ws []string, prefix string) bool {
-	for _, w := range ws {
-		if strings.HasPrefix(w, prefix) {
-			return true
-		}
-	}
-	return false
-}
-
 // Exercise independent changes on the sample. References use the sample's
 // door line 117, label 12F and dimension 132. Only insert, layer.set and
 // rename need the result of a previous command.
