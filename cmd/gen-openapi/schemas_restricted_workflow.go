@@ -86,7 +86,10 @@ func restrictedWorkflowSchemaCatalog() (map[string]DomainSchema, map[string]any)
 	routes["POST "+prefix+"restricted-routine-library/{routineId}/draft/validate"] = DomainSchema{RequestRequired: true, Request: ref("RestrictedRoutinePublicationRequest"), Response: ref("RestrictedRoutinePublicationValidation"), SuccessStatuses: []string{"200"}, ErrorMedia: []string{"application/json"}, ErrorResponse: ref("RestrictedRoutinePublicationError")}
 	routes["POST "+prefix+"restricted-routine-library/{routineId}/unpublish"] = DomainSchema{NoRequest: true, Response: ref("RestrictedRoutineUnpublication"), SuccessStatuses: []string{"200"}, ErrorMedia: []string{"application/json"}, ErrorResponse: ref("RestrictedRoutinePublicationError")}
 	routes["POST "+prefix+"restricted-routine-library/{routineId}/draft/publish"] = DomainSchema{RequestRequired: true, Request: ref("RestrictedRoutinePublicationRequest"), Response: ref("RestrictedRoutinePublication"), SuccessStatuses: []string{"200"}, ErrorMedia: []string{"application/json"}, ErrorResponse: ref("RestrictedRoutinePublicationError")}
-	routes["GET "+prefix+"restricted-pages"] = DomainSchema{Response: arr(ref("RestrictedPage")), SuccessStatuses: []string{"200"}, SuccessHeaders: map[string]any{"X-Total-Count": map[string]any{"description": "Number of distinct Pages with authorized actions or requested named shares", "schema": map[string]any{"type": "integer", "minimum": 0}}}}
+	routes["GET "+prefix+"restricted-pages"] = DomainSchema{Response: arr(ref("RestrictedPage")), SuccessStatuses: []string{"200"}, SuccessHeaders: map[string]any{
+		"X-Total-Count":            map[string]any{"description": "Number of distinct Pages with authorized actions or requested named shares", "schema": map[string]any{"type": "integer", "minimum": 0}},
+		"X-Crewship-Action-Status": map[string]any{"description": "Present when named shares are available but authorized actions require a missing runtime", "schema": map[string]any{"type": "string", "enum": []string{"restricted_runtime_unavailable"}}},
+	}}
 	// Reuse the existing route's trusted response rather than narrowing its
 	// behavior when the authenticated member uses the trusted execution mode.
 	trustedRoutes, _ := remainingCrewAgentSchemaCatalogV1()

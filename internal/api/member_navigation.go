@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 
-	"github.com/crewship-ai/crewship/internal/pipeline"
 	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
 )
 
@@ -21,7 +20,7 @@ func (h *WorkspaceHandler) memberRestrictedSurfaces(ctx context.Context, user, w
 		return nil, err
 	}
 	routines := false
-	var pages []restrictedPage
+	var pages bool
 	pageHandler := NewPageHandler(h.db, nil, h.logger)
 	if eligible {
 		var profiles func(string) bool
@@ -32,18 +31,17 @@ func (h *WorkspaceHandler) memberRestrictedSurfaces(ctx context.Context, user, w
 		if err != nil && !errors.Is(err, restrictedworkflow.ErrDenied) {
 			return nil, err
 		}
-		pages, err = pageHandler.restrictedPageCatalog(ctx, user, workspace, func(ctx context.Context, user, workspace string, action pipeline.PageActionInvocation) (string, error) {
-			return restrictedworkflow.AuthorizedPageActionFingerprint(ctx, h.db, user, workspace, action, profiles)
-		}, true)
+		pages, err = pageHandler.hasAuthorizedPageAction(ctx, user, workspace, profiles)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if len(pages) == 0 {
-		pages, err = pageHandler.sharedArtifactCatalog(ctx, user, workspace, true)
+	if !pages {
+		shared, err := pageHandler.sharedArtifactCatalog(ctx, user, workspace, true)
 		if err != nil {
 			return nil, err
 		}
+		pages = len(shared) > 0
 	}
 	var viewRoutine bool
 	if err = h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM workspace_members wm JOIN live_access_grants g ON g.member_id=wm.id JOIN pipelines p ON p.id=g.routine_id AND p.workspace_id=wm.workspace_id WHERE wm.user_id=? AND wm.workspace_id=? AND g.resource_kind='routine' AND g.operation='view' AND p.deleted_at IS NULL)`, user, workspace).Scan(&viewRoutine); err != nil {
@@ -54,7 +52,7 @@ func (h *WorkspaceHandler) memberRestrictedSurfaces(ctx context.Context, user, w
 	if err = h.db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM live_access_grants g JOIN workspace_members wm ON wm.id=g.member_id JOIN projects p ON p.id=g.project_id AND p.workspace_id=wm.workspace_id WHERE wm.user_id=? AND wm.workspace_id=? AND g.resource_kind='project' AND g.operation='list')`, user, workspace).Scan(&issues); err != nil {
 		return nil, err
 	}
-	available := map[string]bool{"issues": issues, "chat": chat, "routines": routines, "pages": len(pages) > 0, "account_security": true}
+	available := map[string]bool{"issues": issues, "chat": chat, "routines": routines, "pages": pages, "account_security": true}
 	result := []string{}
 	for _, surface := range allowedRestrictedSurfaces() {
 		if available[surface] {

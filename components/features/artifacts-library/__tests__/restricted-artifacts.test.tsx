@@ -17,8 +17,8 @@ const nav = vi.hoisted(() => ({ replace: vi.fn() }))
 vi.mock("next/navigation", () => ({ useRouter: () => ({ replace: nav.replace, push: vi.fn() }), useSearchParams: () => new URLSearchParams(), usePathname: () => window.location.pathname }))
 function Allowed() { return <RestrictedArtifacts workspaceId="workspace" focus="allowed" hrefFor={slug => `/artifacts?item=${slug}`} homeHref="/artifacts" /> }
 afterEach(() => { cleanup(); api.mockReset(); nav.replace.mockReset(); vi.restoreAllMocks();  workspace.mode = "restricted" })
-const catalog = [{ slug: "allowed", name: "Allowed Page", publication: 7, actions: [{ intent_hash: "frozen-intent", panel_id: "panel", id: "work", label: "Allowed action", inputs: [{ name: "task", type: "text", required: true }], confirm: { title: "Confirm work", body: "Run this declared action?" } }] }]
-const key = JSON.stringify(["allowed", "panel", "work"])
+const catalog = [{ id: "page-allowed", slug: "allowed", name: "Allowed Page", publication: 7, actions: [{ intent_hash: "frozen-intent", panel_id: "panel", id: "work", label: "Allowed action", inputs: [{ name: "task", type: "text", required: true }], confirm: { title: "Confirm work", body: "Run this declared action?" } }] }]
+const key = JSON.stringify(["page-allowed", "panel", "work", "frozen-intent"])
 function response(body: unknown, status = 200) { return new Response(JSON.stringify(body), { status, headers: { "Content-Type": "application/json" } }) }
 
 it("submits a publication-bound declared action after host confirmation and polls only its private result", async () => {
@@ -113,8 +113,8 @@ it("names neither a missing artifact nor the catalog behind the gate", async () 
 })
 
 const at = (focus: string) => <RestrictedArtifacts workspaceId="workspace" focus={focus} hrefFor={slug => `/artifacts?item=${slug}`} homeHref="/artifacts" />
-const two = [...catalog, { slug: "other", name: "Other", actions: [{ intent_hash: "o", panel_id: "panel", id: "go", label: "Other action", inputs: [] }] }]
-const otherKey = JSON.stringify(["other", "panel", "go"])
+const two = [...catalog, { id: "page-other", slug: "other", name: "Other", actions: [{ intent_hash: "o", panel_id: "panel", id: "go", label: "Other action", inputs: [] }] }]
+const otherKey = JSON.stringify(["page-other", "panel", "go", "o"])
 
 it("a pending action on one artifact neither locks nor lands on the next one", async () => {
   mountConfirmHost()
@@ -180,6 +180,95 @@ const guest = (focus: string | null, workspaceId = "workspace") => <RestrictedAr
   focus={focus} byId={focus !== null} hrefFor={slug => `/artifacts?item=${slug}`} homeHref="/artifacts" />
 const directory = "/api/v1/workspaces/workspace/restricted-pages?include_shared=true"
 const detail = "/api/v1/pages/%40page-design/artifact?workspace_id=workspace&version=2"
+const mixed = { ...share, actions: [{ intent_hash: "design-v1", panel_id: "panel", id: "work", label: "Review design", inputs: [] }] }
+const mixedKey = JSON.stringify([share.id, "panel", "work", "design-v1"])
+
+function showTab() {
+  vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+  fireEvent(document, new Event("visibilitychange"))
+}
+
+it("keeps the pin readable when independently authorized actions need a missing runtime", async () => {
+  const partial = response([share])
+  partial.headers.set("X-Crewship-Action-Status", "restricted_runtime_unavailable")
+  api.mockResolvedValueOnce(partial).mockResolvedValueOnce(response(pinned)).mockResolvedValueOnce(response([share]))
+  render(guest(share.id))
+  const preview = await screen.findByTitle("Preview of Brand guide")
+  expect(screen.getByText(/Private execution isn't installed/)).toBeVisible()
+  expect(screen.queryByRole("combobox", { name: "Action" })).toBeNull()
+  showTab()
+  await waitFor(() => expect(screen.queryByText(/Private execution isn't installed/)).toBeNull())
+  expect(screen.getByTitle("Preview of Brand guide")).toBe(preview)
+})
+
+it("preserves an identical frozen retry across tab refresh, then unlocks the pin when its action is withdrawn", async () => {
+  api.mockResolvedValueOnce(response([mixed])).mockResolvedValueOnce(response(pinned))
+    .mockRejectedValueOnce(new TypeError("disconnected"))
+    .mockResolvedValueOnce(response([{ ...mixed, name: "New title" }]))
+    .mockRejectedValueOnce(new TypeError("disconnected"))
+    .mockResolvedValueOnce(response([share]))
+  render(guest(share.id))
+  await screen.findByTitle("Preview of Brand guide")
+  fireEvent.change(screen.getByRole("combobox", { name: "Action" }), { target: { value: mixedKey } })
+  fireEvent.click(screen.getByRole("button", { name: "Run action" }))
+  await screen.findByRole("button", { name: "Retry request" })
+  showTab()
+  await screen.findByRole("heading", { name: "New title" })
+  fireEvent.click(screen.getByRole("button", { name: "Retry request" }))
+  await screen.findByRole("button", { name: "Retry request" })
+  const posts = api.mock.calls.filter(([, init]) => init?.method === "POST")
+  expect(posts).toHaveLength(2)
+  expect(posts[0][1].body).toBe(posts[1][1].body)
+  expect(posts[0][1].headers["Idempotency-Key"]).toBe(posts[1][1].headers["Idempotency-Key"])
+  showTab()
+  await screen.findByRole("link", { name: "All artifacts" })
+  expect(screen.getByTitle("Preview of Brand guide")).toBeVisible()
+  expect(screen.queryByText(/Could not confirm the outcome/)).toBeNull()
+  expect(screen.queryByRole("combobox", { name: "Action" })).toBeNull()
+  expect(screen.getByRole("button", { name: "Check again" })).toBeEnabled()
+})
+
+it.each([
+  ["page", { id: "new-page" }, {}],
+  ["panel", {}, { panel_id: "new-panel" }],
+  ["action", {}, { id: "new-action" }],
+  ["intent", {}, { intent_hash: "new-intent" }],
+] as const)("discards the previous run when refresh changes the %s under the same slug", async (_part, page, action) => {
+  const next = { ...mixed, ...page, shared_version: undefined, actions: [{ ...mixed.actions[0], ...action, label: "Replacement" }] }
+  api.mockResolvedValueOnce(response([{ ...mixed, shared_version: undefined }]))
+    .mockResolvedValueOnce(response({ run_id: "previous", status: "completed" }, 202))
+    .mockResolvedValueOnce(response([next]))
+  render(at(share.slug))
+  fireEvent.change(await screen.findByRole("combobox", { name: "Action" }), { target: { value: mixedKey } })
+  fireEvent.click(screen.getByRole("button", { name: "Run action" }))
+  await screen.findByText("Status: completed")
+  showTab()
+  await screen.findByRole("option", { name: "Replacement" })
+  expect(screen.getByRole("combobox", { name: "Action" })).toHaveValue("")
+  expect(screen.queryByText(/Status:/)).toBeNull()
+  expect(screen.queryByRole("button", { name: "Run action" })).toBeNull()
+})
+
+it("ignores an in-flight submission after a tab refresh replaces the action on the same pin", async () => {
+  let finish: (value: Response) => void = () => {}
+  const next = { ...mixed, actions: [{ ...mixed.actions[0], intent_hash: "design-v2", label: "Replacement" }] }
+  api.mockResolvedValueOnce(response([mixed])).mockResolvedValueOnce(response(pinned))
+    .mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(response([next]))
+  render(guest(share.id))
+  await screen.findByTitle("Preview of Brand guide")
+  fireEvent.change(screen.getByRole("combobox", { name: "Action" }), { target: { value: mixedKey } })
+  fireEvent.click(screen.getByRole("button", { name: "Run action" }))
+  await screen.findByRole("button", { name: "Submitting…" })
+  showTab()
+  const option = await screen.findByRole("option", { name: "Replacement" })
+  const select = screen.getByRole("combobox", { name: "Action" })
+  expect(select).toBeEnabled()
+  fireEvent.change(select, { target: { value: option.getAttribute("value") } })
+  await act(async () => { finish(response({ run_id: "late", status: "SCHEDULED" }, 202)) })
+  expect(screen.getByRole("button", { name: "Run action" })).toBeEnabled()
+  expect(screen.queryByText(/Status:/)).toBeNull()
+})
 
 it("lists only named pins under Shared with me, separately from granted actions", async () => {
   api.mockResolvedValueOnce(response([share, ...catalog, { ...share, id: "unshared", name: "No pin", shared_version: 0 }]))

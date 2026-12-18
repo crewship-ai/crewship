@@ -1,6 +1,6 @@
 "use client"
 
-import { useCallback, useEffect, useRef, useState } from "react"
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react"
 import Link from "next/link"
 import { apiFetch } from "@/lib/api-fetch"
 import { askConfirm } from "@/components/ui/confirm-host"
@@ -13,7 +13,7 @@ import { useSessionSafe } from "@/hooks/use-auth"
 import { AccessNotice, type AccessContext } from "@/components/features/restricted/access-notice"
 import { PageNoAccess } from "@/components/layout/page-state"
 import { SubBar, SubBarSecondary } from "@/components/layout/sub-bar"
-import { RESTRICTED_RUNTIME_MISSING_MESSAGE, restrictedCatalogFailure, type RestrictedCatalogState } from "@/lib/restricted-catalog"
+import { RESTRICTED_RUNTIME_MISSING_MESSAGE, RESTRICTED_RUNTIME_UNAVAILABLE, restrictedCatalogFailure, type RestrictedCatalogState } from "@/lib/restricted-catalog"
 import { SharedArtifactPreview } from "./shared-artifact-preview"
 
 interface ActionInput { name: string; label?: string; type: string; required: boolean; options?: string[] }
@@ -23,6 +23,14 @@ interface Invocation extends ArtifactAction { key: string; artifact: GrantedArti
 interface Result { run_id: string; status: string; step_outputs: Record<string, string> }
 
 const ACTIVE = ["SCHEDULED", "DEDUPED", "pending", "running"]
+
+function focusedArtifact(entries: GrantedArtifact[], focus: string | null, byId: boolean) {
+  return focus === null ? undefined : entries.find(entry => byId ? entry.id === focus : entry.slug === focus)
+}
+
+function actionKey(pageId: string, action: ArtifactAction) {
+  return JSON.stringify([pageId, action.panel_id, action.id, action.intent_hash])
+}
 
 interface RestrictedArtifactsProps {
   workspaceId: string
@@ -55,16 +63,33 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
   // The frozen request a retry resends, bound to the one action it was built for.
   const request = useRef<{ action: string; key: string; body: string; url: string } | null>(null)
   const scope = JSON.stringify([workspaceId, focus, byId])
-  // Bumped whenever the scope changes, the catalog is re-read or the view
-  // unmounts: a confirmation or response that resumes later finds a different
-  // generation and touches nothing (#5132).
+  // Late confirmations, submissions and polls belong only to the selection
+  // that started them. An unchanged background read keeps that selection.
   const generation = useRef(0)
   useEffect(() => () => { generation.current++ }, [])
   const runId = run?.run_id
   const runState = run?.status
-  const artifact = focus === null ? null : catalog.find(entry => byId ? entry.id === focus : entry.slug === focus) ?? null
-  const actions: Invocation[] = artifact ? artifact.actions.map(action => ({ ...action, artifact, key: JSON.stringify([artifact.slug, action.panel_id, action.id]) })) : []
+  const artifact = focusedArtifact(catalog, focus, byId)
+  const actions: Invocation[] = artifact ? artifact.actions.map(action => ({ ...action, artifact, key: actionKey(artifact.id, action) })) : []
   const action = actions.find(item => item.key === selected)
+
+  const selectAction = useCallback((key: string) => {
+    generation.current++
+    request.current = null
+    setSelected(key)
+    setValues({})
+    setRun(null)
+    setError("")
+    setSubmitting(false)
+  }, [])
+
+  // Consult the latest selection even if the request began before the user
+  // picked an action. A share may remain after the action itself disappears.
+  const applyCatalog = useEffectEvent((entries: GrantedArtifact[]) => {
+    const page = focusedArtifact(entries, focus, byId)
+    if (selected && !page?.actions.some(item => actionKey(page.id, item) === selected)) selectAction("")
+    setCatalog(entries)
+  })
 
   const removePin = useCallback((id: string, version: number) => {
     setCatalog(entries => entries.flatMap(entry => {
@@ -88,8 +113,8 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
         }
         const body = await response.json() as GrantedArtifact[]
         if (signal.aborted) return
-        setCatalog(body.filter(entry => entry.actions.length > 0 || (entry.id && Number.isSafeInteger(entry.shared_version) && (entry.shared_version ?? 0) > 0)))
-        setCatalogState("ready")
+        applyCatalog(body.filter(entry => entry.actions.length > 0 || (entry.id && Number.isSafeInteger(entry.shared_version) && (entry.shared_version ?? 0) > 0)))
+        setCatalogState(response.headers.get("X-Crewship-Action-Status") === RESTRICTED_RUNTIME_UNAVAILABLE ? "runtime_missing" : "ready")
       } catch {
         if (!signal.aborted) { setCatalog([]); setCatalogState("unavailable") }
       }
@@ -108,23 +133,24 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
     }
   }, [workspaceId, reload])
 
-  // Another artifact, another workspace or a re-read starts from a clean form.
-  useEffect(() => { generation.current++; setSelected(""); setValues({}); setRun(null); setError(""); setSubmitting(false); request.current = null }, [scope, reload])
+  // Explicit navigation or a manual reload starts from a clean form.
+  useEffect(() => { selectAction("") }, [scope, reload, selectAction])
 
   useEffect(() => {
     if (!runId || !runState || !ACTIVE.includes(runState)) return
     const controller = new AbortController()
+    const started = generation.current
     let timer: ReturnType<typeof setTimeout> | undefined
     const poll = async () => {
       try {
         const response = await apiFetch(`/api/v1/workspaces/${requireApiPathSegment(workspaceId)}/restricted-routine-runs/${requireApiPathSegment(runId)}`, { signal: controller.signal })
         if (!response.ok) throw new Error("This run is no longer available.")
         const body = await response.json() as Result
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || generation.current !== started) return
         setRun(body)
         if (ACTIVE.includes(body.status)) timer = setTimeout(poll, 1000)
       } catch (cause) {
-        if (controller.signal.aborted) return
+        if (controller.signal.aborted || generation.current !== started) return
         setRun(null)
         setError(cause instanceof Error ? cause.message : "Run unavailable.")
       }
@@ -180,14 +206,18 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
   ].filter(Boolean).join(" · ")
   // Unknown to the catalog: the same gate as any address outside the access, never the slug or a name.
   if (focus !== null && catalogState === "ready" && !artifact) return <RestrictedArtifactGate homeHref={homeHref} />
-  const notice = catalogState === "runtime_missing" || catalogState === "unavailable" || (catalogState === "ready" && catalog.length === 0)
+  const missingActions = catalogState === "runtime_missing"
+  const runtimeNotice = missingActions && (catalog.length === 0 || (focus !== null && !artifact))
+  const notice = runtimeNotice || catalogState === "unavailable" || (catalogState === "ready" && catalog.length === 0)
   return <div className="flex h-app-content flex-col bg-background">
     <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" description={summary || "Restricted access"} actions={<SubBarSecondary icon={RotateCw} disabled={catalogState === "loading" || locked} onClick={() => setReload(n => n + 1)}>Check again</SubBarSecondary>} />
     <div className="min-h-0 flex-1 overflow-auto p-4">
     <div className={notice ? "space-y-5" : "mx-auto grid w-full max-w-5xl content-start gap-6"}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
+    {missingActions && !runtimeNotice && <p role="status" className="text-sm text-muted-foreground">{RESTRICTED_RUNTIME_MISSING_MESSAGE}</p>}
+    {runtimeNotice && catalog.length > 0 && <Link href={homeHref} className="inline-flex items-center gap-1 text-sm text-primary-hover hover:underline coarse:min-h-[44px]"><ArrowLeft aria-hidden className="size-3.5" />All artifacts</Link>}
     {catalogState === "loading" ? <p>Loading artifacts…</p>
-      : catalogState === "runtime_missing" ? <AccessNotice kind="not-installed" title="Private artifact actions aren’t set up here" description={RESTRICTED_RUNTIME_MISSING_MESSAGE} context={access} current="pages" />
+      : runtimeNotice ? <AccessNotice kind="not-installed" title="Private artifact actions aren’t set up here" description={RESTRICTED_RUNTIME_MISSING_MESSAGE} context={access} current="pages" />
       : catalogState === "unavailable" ? <AccessNotice kind="unavailable" title="Artifacts unavailable." description="Your shared artifacts could not be loaded." context={access} current="pages" onRetry={() => setReload(n => n + 1)} />
       : catalog.length === 0 ? <AccessNotice kind="no-access" title="No artifacts shared with you yet" description="Artifacts and actions shared with you in this workspace will appear here." context={access} current="pages" />
       : artifact ? <section aria-labelledby="restricted-artifact-heading" className="mx-auto grid w-full min-w-0 gap-4">
@@ -200,12 +230,12 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
         {artifact.shared_version && <SharedArtifactPreview key={JSON.stringify([artifact.id, artifact.shared_version])} workspaceId={workspaceId} id={artifact.id} name={artifact.name} version={artifact.shared_version} onDenied={removePin} />}
         {artifact.actions.length > 0 && <>
         <p className="text-sm text-muted-foreground">Run a declared action. Its results are visible to you.</p>
-        <label className="block space-y-2"><span>Action</span><select aria-label="Action" className="min-h-10 w-full rounded-md border bg-background p-2 coarse:min-h-[44px]" value={selected} disabled={locked} onChange={event => { setSelected(event.target.value); setValues({}); setRun(null); setError("") }}><option value="">Choose an action</option>{actions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
+        <label className="block space-y-2"><span>Action</span><select aria-label="Action" className="min-h-10 w-full rounded-md border bg-background p-2 coarse:min-h-[44px]" value={selected} disabled={locked} onChange={event => selectAction(event.target.value)}><option value="">Choose an action</option>{actions.map(item => <option key={item.key} value={item.key}>{item.label}</option>)}</select></label>
         {action && <form className="space-y-4" onSubmit={event => { event.preventDefault(); void submit() }}>
           {action.inputs.map(field => <label key={field.name} className="block space-y-2"><span>{field.label ?? field.name}{field.required ? " (required)" : ""}</span>{field.type === "select" ? <select aria-label={field.name} disabled={locked} value={values[field.name] ?? ""} className="min-h-10 w-full rounded-md border bg-background p-2 coarse:min-h-[44px]" onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))}><option value="">Choose a value</option>{field.options?.map(value => <option key={value} value={value}>{value}</option>)}</select> : field.type === "textarea" ? <textarea aria-label={field.name} disabled={locked} value={values[field.name] ?? ""} className="min-h-24 w-full rounded-md border bg-background p-2" onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))} /> : <Input aria-label={field.name} disabled={locked} value={values[field.name] ?? ""} onChange={event => setValues(current => ({ ...current, [field.name]: event.target.value }))} />}</label>)}
           <Button type="submit" disabled={active}>{submitting ? "Submitting…" : request.current ? "Retry request" : "Run action"}</Button>
         </form>}
-        {run && <section className="space-y-3" aria-live="polite"><p>Status: {run.status === "needs_reconciliation" ? "Needs review" : run.status}</p>{run.status === "needs_reconciliation" && <p className="text-sm text-muted-foreground">An administrator must review this run’s outcome. It will not run again automatically.</p>}{Object.entries(run.step_outputs).map(([step, output]) => <div key={step}><h3 className="text-sm font-medium">{step}</h3><pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-sm">{output}</pre></div>)}</section>}
+        {action && run && <section className="space-y-3" aria-live="polite"><p>Status: {run.status === "needs_reconciliation" ? "Needs review" : run.status}</p>{run.status === "needs_reconciliation" && <p className="text-sm text-muted-foreground">An administrator must review this run’s outcome. It will not run again automatically.</p>}{Object.entries(run.step_outputs).map(([step, output]) => <div key={step}><h3 className="text-sm font-medium">{step}</h3><pre className="max-h-96 overflow-auto whitespace-pre-wrap rounded bg-muted p-3 text-sm">{output}</pre></div>)}</section>}
         </>}
       </section>
       : <>

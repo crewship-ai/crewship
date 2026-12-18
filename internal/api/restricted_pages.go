@@ -9,6 +9,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/pipeline"
+	"github.com/crewship-ai/crewship/internal/restrictedworkflow"
 )
 
 type restrictedPageInput struct {
@@ -50,8 +51,12 @@ func (h *PageHandler) RestrictedCatalog(w http.ResponseWriter, req *http.Request
 	includeShared := req.URL.Query().Get("include_shared") == "true"
 	workspace := WorkspaceIDFromContext(req.Context())
 	result := []restrictedPage{}
-	if h.restrictedWorkflow != nil && h.restrictedWorkflow() != nil {
-		result, err = h.restrictedPageCatalog(req.Context(), user.ID, workspace, h.restrictedWorkflow().PageActionFingerprint)
+	var runtime *restrictedworkflow.Service
+	if h.restrictedWorkflow != nil {
+		runtime = h.restrictedWorkflow()
+	}
+	if runtime != nil {
+		result, err = h.restrictedPageCatalog(req.Context(), user.ID, workspace, runtime.PageActionFingerprint)
 		if err != nil {
 			replyInternalError(w, h.logger, "load Page directory", err)
 			return
@@ -70,6 +75,25 @@ func (h *PageHandler) RestrictedCatalog(w http.ResponseWriter, req *http.Request
 			replyInternalError(w, h.logger, "load shared artifacts", err)
 			return
 		}
+		if runtime == nil {
+			// Use the same authority as navigation. Omit all execution data,
+			// but distinguish a missing runtime from a withdrawn grant.
+			eligible, err := restrictedworkflow.HasAnyWorkflowRunAuthority(req.Context(), h.db, user.ID, workspace)
+			if err == nil && eligible {
+				eligible, err = h.hasAuthorizedPageAction(req.Context(), user.ID, workspace, nil)
+			}
+			if err != nil {
+				replyInternalError(w, h.logger, "check Page action authority", err)
+				return
+			}
+			if eligible {
+				if len(shared) == 0 {
+					replyRestrictedRuntimeUnavailable(w)
+					return
+				}
+				w.Header().Set("X-Crewship-Action-Status", restrictedRuntimeUnavailableCode)
+			}
+		}
 		byID := make(map[string]int, len(result))
 		for i, entry := range result {
 			byID[entry.ID] = i
@@ -85,6 +109,15 @@ func (h *PageHandler) RestrictedCatalog(w http.ResponseWriter, req *http.Request
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Total-Count", strconv.Itoa(len(result)))
 	writeJSON(w, http.StatusOK, result)
+}
+
+// hasAuthorizedPageAction checks only the first authorized declaration and
+// needs no installed runtime. Callers first check workflow run authority.
+func (h *PageHandler) hasAuthorizedPageAction(ctx context.Context, user, workspace string, profiles func(string) bool) (bool, error) {
+	entries, err := h.restrictedPageCatalog(ctx, user, workspace, func(ctx context.Context, user, workspace string, action pipeline.PageActionInvocation) (string, error) {
+		return restrictedworkflow.AuthorizedPageActionFingerprint(ctx, h.db, user, workspace, action, profiles)
+	}, true)
+	return len(entries) != 0, err
 }
 
 // restrictedPageCatalog is shared by executable catalogs and runtime-independent
