@@ -7,6 +7,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"runtime"
+	"strings"
 	"testing"
 	"time"
 
@@ -140,8 +142,7 @@ func TestUploadOutlastsServerReadTimeout(t *testing.T) {
 			http.Error(w, err.Error(), 400)
 			return
 		}
-		defer os.Remove(spool.Name())
-		defer spool.Close()
+		defer closeUploadSpool(spool)
 		if n != 3<<20 {
 			http.Error(w, "short spool", 500)
 			return
@@ -199,8 +200,7 @@ func TestUploadReadWindowEndsStalledAndEndlessUploads(t *testing.T) {
 			w.WriteHeader(400)
 			return
 		}
-		defer os.Remove(spool.Name())
-		defer spool.Close()
+		defer closeUploadSpool(spool)
 		w.WriteHeader(204)
 	})))
 	srv := httptest.NewUnstartedServer(handler)
@@ -271,4 +271,38 @@ func TestUploadInFlightBudget(t *testing.T) {
 	if w.Code != 204 {
 		t.Fatalf("non-upload refused: %d", w.Code)
 	}
+}
+
+func TestUploadSpoolUnlinkedBeforeCopy(t *testing.T) {
+	if runtime.GOOS == "windows" {
+		t.Skip("Windows removes the spool on close")
+	}
+	dir := t.TempDir()
+	t.Setenv("TMPDIR", dir)
+	body := io.MultiReader(strings.NewReader("private bytes"), spoolCheckReader{t, dir})
+	r := httptest.NewRequest(http.MethodPut, "/", body)
+	f, n, err := spoolFileSave(httptest.NewRecorder(), r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer closeUploadSpool(f)
+	got, err := io.ReadAll(f)
+	if err != nil || string(got) != "private bytes" || int64(len(got)) != n {
+		t.Fatalf("spool read failed: %v", err)
+	}
+	if _, err := os.Stat(f.Name()); !os.IsNotExist(err) {
+		t.Fatal("spool still has a directory entry")
+	}
+}
+
+type spoolCheckReader struct {
+	t   *testing.T
+	dir string
+}
+
+func (r spoolCheckReader) Read([]byte) (int, error) {
+	if entries, err := os.ReadDir(r.dir); err != nil || len(entries) != 0 {
+		r.t.Fatalf("named files during upload: %v %v", entries, err)
+	}
+	return 0, io.EOF
 }

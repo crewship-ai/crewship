@@ -7,6 +7,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strconv"
 	"strings"
 	"sync"
@@ -143,24 +144,37 @@ func uploadReservation(r *http.Request) int64 {
 
 // spoolFileSave receives a Files upload at the client's pace into a private
 // temporary file, so the hop to crewshipd, whose IPC server and client allow
-// 30 seconds, carries the bytes from local disk. The caller closes and
-// removes the file. The body is already capped by BodyCap at the upload limit.
+// 30 seconds, carries the bytes from local disk. The caller uses closeUploadSpool. The body is already capped by BodyCap at the upload limit.
 func spoolFileSave(w http.ResponseWriter, r *http.Request) (*os.File, int64, error) {
 	r.Body = uploadBody(w, r.Body)
 	f, err := os.CreateTemp("", "crewship-files-save-*")
 	if err != nil {
 		return nil, 0, fmt.Errorf("create upload spool: %w", err)
 	}
+	// Unlink before the first byte. A crash then leaves no named copy,
+	// and cleanup must never delete a different file that reused the name.
+	if runtime.GOOS != "windows" {
+		if err := os.Remove(f.Name()); err != nil {
+			_ = f.Close()
+			return nil, 0, fmt.Errorf("unlink upload spool: %w", err)
+		}
+	}
 	n, err := io.Copy(f, r.Body)
 	if err == nil {
 		_, err = f.Seek(0, io.SeekStart)
 	}
 	if err != nil {
-		_ = f.Close()
-		_ = os.Remove(f.Name())
+		closeUploadSpool(f)
 		return nil, 0, err
 	}
 	return f, n, nil
+}
+
+func closeUploadSpool(f *os.File) {
+	_ = f.Close()
+	if runtime.GOOS == "windows" {
+		_ = os.Remove(f.Name())
+	}
 }
 
 // isBodyTooLarge reports an upload refused by its size cap.
