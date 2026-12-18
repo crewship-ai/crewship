@@ -276,6 +276,40 @@ func (p *Provider) saveCarry(ctx context.Context, crewID string) error {
 	return nil
 }
 
+// verifyCarrySources checks the original volumes immediately before create.
+// An engine can create a missing source as a new, empty volume of the same
+// name. A later container inspect would not distinguish that from a transfer.
+func (p *Provider) verifyCarrySources(ctx context.Context, pending []mount.Mount) error {
+	for _, m := range pending {
+		v, err := p.client.VolumeInspect(ctx, m.Source, client.VolumeInspectOptions{})
+		if err != nil {
+			return fmt.Errorf("%w: inspect pending volume at %s: %w", provider.ErrRuntimeStorageUnverified, m.Target, err)
+		}
+		if v.Volume.Name != m.Source {
+			return fmt.Errorf("%w: unexpected volume identity at %s", provider.ErrRuntimeStorageUnverified, m.Target)
+		}
+	}
+	return nil
+}
+
+// confirmCreatedCarry checks the new container by ID. The create request
+// describes the intended transfer. Only the engine's mount points confirm it.
+func (p *Provider) confirmCreatedCarry(ctx context.Context, crewID, containerID string, pending []mount.Mount) error {
+	if len(pending) == 0 {
+		_, err := p.recordCarried(crewID, containerID, nil)
+		return err
+	}
+	created, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	if err != nil {
+		return fmt.Errorf("%w: inspect replacement %s: %w", provider.ErrRuntimeStorageUnverified, containerID, err)
+	}
+	if containerID == "" || created.Container.ID != containerID {
+		return fmt.Errorf("%w: cannot confirm replacement container %s", provider.ErrRuntimeStorageUnverified, containerID)
+	}
+	_, err = p.confirmMountedCarry(crewID, &created.Container, pending)
+	return err
+}
+
 // confirmCarry recovers an interruption between saving the old container's
 // volumes and recording the new container ID. Either container may exist.
 // Only confirm a transfer if the engine shows every pending volume mounted
@@ -285,14 +319,18 @@ func (p *Provider) confirmCarry(crewID string, inspect *container.InspectRespons
 	if err != nil || len(rec.Pending) == 0 {
 		return rec, err
 	}
-	for _, want := range rec.Pending {
+	return p.confirmMountedCarry(crewID, inspect, rec.Pending)
+}
+
+func (p *Provider) confirmMountedCarry(crewID string, inspect *container.InspectResponse, pending []mount.Mount) (carryRecord, error) {
+	for _, want := range pending {
 		if !slices.ContainsFunc(inspect.Mounts, func(m container.MountPoint) bool {
 			return m.Type == mount.TypeVolume && m.Name == want.Source && m.Destination == want.Target && m.RW == !want.ReadOnly
 		}) {
 			return carryRecord{}, fmt.Errorf("%w: cannot confirm the pending volume at %s on container %s", provider.ErrRuntimeStorageUnverified, want.Target, inspect.ID)
 		}
 	}
-	return p.recordCarried(crewID, inspect.ID, rec.Pending)
+	return p.recordCarried(crewID, inspect.ID, pending)
 }
 
 // recordCarried replaces the pending carry, once the new container exists,

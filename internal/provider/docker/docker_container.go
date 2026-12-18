@@ -777,6 +777,10 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 	if err := gate.CheckInvalidatedUses(); err != nil {
 		return "", err
 	}
+	carried := carriedIn(hostConfig)
+	if err := p.verifyCarrySources(ctx, carried); err != nil {
+		return "", err
+	}
 	resp, err := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
 		Config:           containerCfg,
 		HostConfig:       hostConfig,
@@ -789,9 +793,9 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 		// which VM share is missing and how to add it (#1706).
 		return "", fmt.Errorf("container create: %w", p.explainBindFailure(err))
 	}
-	// Leave a failed confirmation pending and the container stopped.
-	// On retry confirmCarry checks its actual mounts before starting it.
-	if _, err := p.recordCarried(team.ID, resp.ID, carriedIn(hostConfig)); err != nil {
+	// Confirm the engine's actual mounts before starting the replacement.
+	// A failed confirmation leaves it stopped and the transfer pending.
+	if err := p.confirmCreatedCarry(ctx, team.ID, resp.ID, carried); err != nil {
 		return "", err
 	}
 	emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepContainerCreate, Status: devcontainer.ProvStatusCompleted, Detail: resp.ID, Tag: runtimeImage, Digest: runtimeDigest})

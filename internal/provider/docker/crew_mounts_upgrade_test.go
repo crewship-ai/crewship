@@ -102,6 +102,7 @@ func TestEnsureCrewRuntime_StaleContractKeepsImageVolume(t *testing.T) {
 		}, configured()},
 		{"mounts unknown", func(t *testing.T, f *covRT) {
 			withImageVolumes(t, f, "/data")
+			f.volumeBodies = map[string]string{hex: volumeBody(hex, nil, nil)}
 		}, unknownMounts()},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -109,6 +110,7 @@ func TestEnsureCrewRuntime_StaleContractKeepsImageVolume(t *testing.T) {
 			f, cfg := reuseFixture(t, "exited", actualVolume(hex, "/data", true))
 			staleContract(t, f)
 			tc.setup(t, f)
+			serveReplacement(f, "docker", replacementTestID, actualVolume(hex, "/data", true))
 			p := f.provider(t, cfg)
 			if _, err := p.EnsureCrewRuntime(context.Background(), tc.team); err != nil {
 				t.Fatalf("EnsureCrewRuntime: %v", err)
@@ -300,6 +302,8 @@ func TestReplacement_CarriedRecord(t *testing.T) {
 	f, cfg := reuseFixture(t, "exited", actualVolume(hex, "/data", true))
 	staleContract(t, f)
 	withImageVolumes(t, f, "/data")
+	f.volumeBodies = map[string]string{hex: volumeBody(hex, nil, nil)}
+	serveReplacement(f, "docker", replacementTestID, actualVolume(hex, "/data", true))
 	p := f.provider(t, cfg)
 	if _, err := p.EnsureCrewRuntime(context.Background(), configured()); err != nil {
 		t.Fatalf("EnsureCrewRuntime: %v", err)
