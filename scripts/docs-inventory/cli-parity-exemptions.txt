@@ -40,6 +40,10 @@ POST /api/v1/pages/{slug}/craft/document/undo        the edit-lease holder rever
 GET /api/v1/pages/{slug}/craft/document/export.xlsx editor download; the CLI reads workbook bytes through craft version
 POST /api/v1/pages/{slug}/craft/document/migrate-workbook  editor startup calls this automatically on first open; the CLI exposes the original through craft original-workbook
 
+# --- One-off repairs ------------------------------------------------------------------------------------
+
+POST /api/v1/admin/instance/skills/{skillId}/owner  one-off repair for a legacy skill left without an owning workspace after the upgrade; the generic request command drives it by operation ID until an admin listing of unowned skills lands
+
 # --- Pre-existing gaps: authenticated routes with no command when this gate was
 # introduced (2026-09-15). Listed so the count can only go down; each needs a
 # command, and the line goes when it lands.

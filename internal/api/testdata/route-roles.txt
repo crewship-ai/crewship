@@ -197,6 +197,7 @@ POST /api/v1/admin/instance/people roleInstance
 POST /api/v1/admin/instance/people/{userId}/reactivate roleInstance
 POST /api/v1/admin/instance/people/{userId}/setup-link roleInstance
 POST /api/v1/admin/instance/people/{userId}/suspend roleInstance
+POST /api/v1/admin/instance/skills/{skillId}/owner roleInstance
 POST /api/v1/admin/instance/workspaces roleInstance
 POST /api/v1/admin/instance/workspaces/{workspaceId}/transfer-ownership roleInstance
 POST /api/v1/admin/keeper/ask roleManage
