@@ -1,9 +1,7 @@
 package api
 
 import (
-	"context"
 	"errors"
-	"net"
 	"net/http"
 	"net/url"
 	"time"
@@ -16,28 +14,26 @@ import (
 // connection" probe.
 //
 // Every one of these runs in the daemon, on the host network, against a URL a
-// member supplied or a remote server chose. They use the shared httpsafe tiers,
-// not a list of their own: the hard tier (link-local, cloud metadata over IPv4
-// and IPv6, multicast, reserved, NAT64) is always refused, and the private tier
-// (RFC1918, CGNAT, loopback, IPv6 ULA) is refused unless the operator enabled
-// private endpoints instance-wide with CREWSHIP_ALLOW_PRIVATE_ENDPOINTS — the
-// same ceiling the model-endpoint clients use.
+// member supplied or a remote server chose. They use the shared httpsafe list,
+// not one of their own, and always the strict tier: link-local, cloud
+// metadata, multicast, reserved, NAT64, RFC1918, CGNAT, loopback and IPv6 ULA
+// are all refused. CREWSHIP_ALLOW_PRIVATE_ENDPOINTS does not open them. It is
+// a ceiling for model endpoints; here it would let any MANAGER map the
+// daemon host's own services, and the MCP runtime (the sidecar gateway) is
+// strict anyway, so a lenient test would report OK for a server the agent
+// can never reach.
 
 // outboundEndpointDialTimeout bounds the connect, not the request.
 const outboundEndpointDialTimeout = 10 * time.Second
 
 // outboundEndpointTransport resolves the host, refuses the dial when any
 // resolved address is blocked, and dials the address it checked, so a DNS
-// rebind cannot swap the target. The private-endpoint ceiling is read on each
-// dial, so the package-level clients follow the operator's setting. It never
-// uses an ambient HTTP(S)_PROXY: with a proxy the check would see the proxy,
+// rebind cannot swap the target. It never uses an ambient HTTP(S)_PROXY: with a proxy the check would see the proxy,
 // not the target.
 func outboundEndpointTransport() *http.Transport {
 	tr := httpsafe.SafeTransport()
 	tr.Proxy = nil
-	tr.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
-		return httpsafe.SafeDialContextForEndpoint(outboundEndpointDialTimeout, instanceAllowsPrivateEndpoints())(ctx, network, addr)
-	}
+	tr.DialContext = httpsafe.SafeDialContext(outboundEndpointDialTimeout)
 	return tr
 }
 
@@ -45,7 +41,7 @@ func outboundEndpointTransport() *http.Transport {
 // first request and again on every redirect hop: http or https, no userinfo,
 // no localhost, and no literal address the dialer would refuse.
 func validateOutboundEndpointURL(raw string) (*url.URL, error) {
-	return httpsafe.ValidateURLForEndpoint(raw, instanceAllowsPrivateEndpoints(), "http", "https")
+	return httpsafe.ValidateURL(raw, "http", "https")
 }
 
 // checkOutboundEndpointRedirect re-validates each redirect target, so a

@@ -77,6 +77,16 @@ var hardBlockedCIDRs = mustCIDRs(
 	// regardless of the opt-in. Pin it into the hard tier (more specific than
 	// fc00::/7, and IsHardBlockedIP checks this set).
 	"fd00:ec2::254/128",
+	// Alibaba Cloud ECS metadata lives inside CGNAT (100.64.0.0/10, soft
+	// tier below). Like the AWS IPv6 address above it is cloud metadata, so it
+	// stays blocked whatever the private-network opt-in says.
+	"100.100.100.200/32",
+	// IPv6 transition prefixes that carry an arbitrary IPv4 destination:
+	// 6to4, Teredo and local-use NAT64. A relay would hand the dial to the
+	// embedded address, so none of them is a legitimate endpoint here.
+	"2002::/16",
+	"2001::/32",
+	"64:ff9b:1::/48",
 )
 
 var privateReachableCIDRs = mustCIDRs(
@@ -123,12 +133,32 @@ func ipInAny(ip net.IP, cidrs []*net.IPNet) bool {
 	return false
 }
 
+// isIPv4Compatible reports whether ip is a deprecated IPv4-compatible IPv6
+// address (::a.b.c.d). To4 does not collapse that form, so a v4 CIDR never
+// matches it and ::169.254.169.254 would otherwise read as public. The
+// unspecified address and ::1 are left to their own entries.
+func isIPv4Compatible(ip net.IP) bool {
+	if ip == nil || ip.To4() != nil {
+		return false
+	}
+	ip16 := ip.To16()
+	if ip16 == nil {
+		return false
+	}
+	for _, b := range ip16[:12] {
+		if b != 0 {
+			return false
+		}
+	}
+	return !(ip16[12] == 0 && ip16[13] == 0 && ip16[14] == 0 && ip16[15] <= 1)
+}
+
 // IsBlockedIP reports whether the given IP literal sits in a range
 // SafeTransport refuses to dial (the strict union of both tiers).
 // Exported for callers that already resolved the address themselves
 // (e.g. WS upgrade flows).
 func IsBlockedIP(ip net.IP) bool {
-	return ipInAny(ip, blockedCIDRs)
+	return isIPv4Compatible(ip) || ipInAny(ip, blockedCIDRs)
 }
 
 // ParseIPStripZone parses an IP literal, first stripping any IPv6 zone
@@ -151,7 +181,7 @@ func ParseIPStripZone(host string) net.IP {
 // reserved/benchmark/documentation, unspecified, NAT64. No legitimate
 // self-hosted endpoint lives here.
 func IsHardBlockedIP(ip net.IP) bool {
-	return ipInAny(ip, hardBlockedCIDRs)
+	return isIPv4Compatible(ip) || ipInAny(ip, hardBlockedCIDRs)
 }
 
 // IsBlockedIPForEndpoint is the opt-in-aware gate. When allowPrivate is
@@ -225,7 +255,10 @@ func ValidateURLForEndpoint(raw string, allowPrivate bool, allowSchemes ...strin
 	if host == "" {
 		return nil, fmt.Errorf("%w: missing host", ErrInvalidURL)
 	}
-	if strings.EqualFold(host, "localhost") {
+	// "localhost" is loopback, so it is refused exactly when a loopback
+	// literal would be: always on the strict path, never once the caller
+	// opted in to private endpoints (which opens 127.0.0.0/8 and ::1).
+	if strings.EqualFold(host, "localhost") && !allowPrivate {
 		return nil, fmt.Errorf("%w: localhost not allowed", ErrInvalidURL)
 	}
 	if ip := ParseIPStripZone(host); ip != nil && IsBlockedIPForEndpoint(ip, allowPrivate) {

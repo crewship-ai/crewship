@@ -22,6 +22,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/httpsafe"
 )
 
+// errHookRequestFailed is the fixed error a hook request returns when the
+// transport fails for any reason other than a policy refusal.
+var errHookRequestFailed = errors.New("could not reach the hook receiver")
+
 // ErrSSRFBlocked is returned when a hook URL names an address the guard
 // refuses. The guard is httpsafe's two tiers: link-local (cloud metadata
 // IMDS over IPv4 and IPv6), multicast, reserved, benchmark and NAT64
@@ -33,6 +37,40 @@ import (
 var ErrSSRFBlocked = errors.New("ssrf guard: destination not allowed")
 
 const allowPrivateEnvVar = "CREWSHIP_HOOKS_ALLOW_PRIVATE"
+
+// hookProxyEnvVar names the egress proxy hook requests go through. Hooks never
+// use the ambient HTTP_PROXY/HTTPS_PROXY: a proxy has to be chosen for them on
+// purpose, because it changes what the address check can see.
+//
+// With a proxy set, the daemon dials only the proxy, and the proxy resolves and
+// connects to the hook's host. The resolved-address check therefore does NOT
+// apply to the target, and the proxy's own ACL is what keeps hooks off
+// internal hosts. The proxy itself is trusted operator configuration, so it is
+// dialled without the address check. What still applies: the scheme check,
+// the literal-IP check on the hook URL and on every redirect, and the crew
+// egress allowlist.
+const hookProxyEnvVar = "CREWSHIP_HOOKS_PROXY_URL"
+
+// hookProxyURL returns the configured hook proxy, nil when none is set, or an
+// error for a value that is not an http(s) URL with a host. A bad value fails
+// the request rather than silently going direct.
+func hookProxyURL() (*url.URL, error) {
+	raw := strings.TrimSpace(os.Getenv(hookProxyEnvVar))
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("%s must be an http or https URL with a host", hookProxyEnvVar)
+	}
+	return u, nil
+}
+
+// hookProxy is the transport's Proxy function: the operator's hook proxy, or
+// a direct connection. It never reads HTTP(S)_PROXY.
+func hookProxy(*http.Request) (*url.URL, error) {
+	return hookProxyURL()
+}
 
 func allowPrivateHookDestinations() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(allowPrivateEnvVar))) {
@@ -66,12 +104,20 @@ func blockedAddrReason(ip net.IP) string {
 // address it checked, so a DNS rebind cannot swap the target. It runs on
 // every dial, redirects included, and reads the opt-in at dial time.
 func hookDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if proxy, perr := hookProxyURL(); perr == nil && proxy != nil {
+		// Every request goes to the proxy (hookProxy), so this dial is to the
+		// operator's proxy, not to the hook target.
+		return hookProxyDialer.DialContext(ctx, network, addr)
+	}
 	conn, err := httpsafe.SafeDialContextForEndpoint(10*time.Second, allowPrivateHookDestinations())(ctx, network, addr)
 	if err != nil && errors.Is(err, httpsafe.ErrBlocked) {
 		return nil, fmt.Errorf("%w: %s: %w", ErrSSRFBlocked, addr, err)
 	}
 	return conn, err
 }
+
+// hookProxyDialer dials the operator-configured hook proxy.
+var hookProxyDialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 
 // defaultHTTPClient is shared across handler calls so we benefit from
 // connection reuse. Timeout is also enforced per-call via
@@ -80,13 +126,14 @@ func hookDialContext(ctx context.Context, network, addr string) (net.Conn, error
 // hookDialContext, so every dial (including redirects) goes through the
 // SSRF guard.
 //
-// The transport deliberately has no Proxy. With HTTP(S)_PROXY honoured, the
+// The transport ignores HTTP(S)_PROXY. With the ambient proxy honoured, the
 // dial guard would see the proxy's address and pass it, and the proxy would
-// then connect to whatever the hook URL names.
+// then connect to whatever the hook URL names. An operator who needs a proxy
+// sets CREWSHIP_HOOKS_PROXY_URL (see hookProxyEnvVar).
 var defaultHTTPClient = &http.Client{
 	Timeout: 30 * time.Second,
 	Transport: &http.Transport{
-		Proxy:                 nil,
+		Proxy:                 hookProxy,
 		DialContext:           hookDialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
@@ -227,30 +274,42 @@ func httpHandler(ctx context.Context, db *sql.DB, h Hook, ec EventContext) (Resu
 	resp, err := client.Do(req)
 	latency := time.Since(start)
 	if err != nil {
+		// The transport's own error names the resolved address and tells a
+		// refused port from a timeout. The message and the returned error both
+		// land in the journal, which members read who cannot see the target,
+		// so each case gets fixed text that keeps only the sentinel.
+		//
 		// SSRF rejections wear an OutcomeBlock so the journal makes the
 		// reason visible (Error implies transport hiccup, not a policy
 		// decision).
 		if errors.Is(err, ErrSSRFBlocked) {
 			return Result{
 				Outcome: OutcomeBlock,
-				Message: "ssrf guard: " + err.Error(),
+				Message: "ssrf guard: destination not allowed",
 				Latency: latency,
-			}, err
+			}, ErrSSRFBlocked
 		}
 		// #1367: a redirect refused by the crew allowlist (or SSRF re-check) on a
 		// hop is a policy decision, not a transport error — surface it as a Block.
-		if errors.Is(err, egresspolicy.ErrEgressBlocked) || errors.Is(err, httpsafe.ErrBlocked) {
+		if errors.Is(err, egresspolicy.ErrEgressBlocked) {
 			return Result{
 				Outcome: OutcomeBlock,
-				Message: "crew egress policy (redirect): " + err.Error(),
+				Message: "crew egress policy (redirect): destination not allowed",
 				Latency: latency,
-			}, err
+			}, fmt.Errorf("%w: redirect refused", egresspolicy.ErrEgressBlocked)
+		}
+		if errors.Is(err, httpsafe.ErrBlocked) || errors.Is(err, httpsafe.ErrInvalidURL) {
+			return Result{
+				Outcome: OutcomeBlock,
+				Message: "crew egress policy (redirect): destination not allowed",
+				Latency: latency,
+			}, fmt.Errorf("%w: redirect refused", ErrSSRFBlocked)
 		}
 		return Result{
 			Outcome: OutcomeError,
-			Message: "request: " + err.Error(),
+			Message: "request failed: " + errHookRequestFailed.Error(),
 			Latency: latency,
-		}, err
+		}, errHookRequestFailed
 	}
 	defer resp.Body.Close()
 

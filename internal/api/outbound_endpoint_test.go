@@ -58,18 +58,31 @@ func TestOutboundEndpointGuard_RefusesEveryHttpsafeRange(t *testing.T) {
 	}
 }
 
-func TestOutboundEndpointGuard_PrivateEndpointsCapOpensOnlyTheSoftTier(t *testing.T) {
+// CREWSHIP_ALLOW_PRIVATE_ENDPOINTS is a ceiling for model endpoints. It must
+// not open the OAuth flows or the MCP connection test: those would then map
+// the daemon host's own services for any MANAGER, and the MCP runtime gateway
+// stays strict regardless.
+func TestOutboundEndpointGuard_PrivateEndpointsCapDoesNotApply(t *testing.T) {
 	t.Setenv("CREWSHIP_ALLOW_PRIVATE_ENDPOINTS", "1")
+	private := []string{"127.0.0.1", "::1", "10.0.0.1", "192.168.1.10", "100.64.0.1", "fc00::1"}
 	for name, tr := range outboundGuardTransports(t) {
-		for _, lit := range []string{"10.0.0.1", "100.64.0.1", "fc00::1"} {
-			if err := guardDialErr(tr, lit); errors.Is(err, httpsafe.ErrBlocked) {
-				t.Errorf("%s: dial %s refused with the private-endpoint cap on: %v", name, lit, err)
+		for _, lit := range append(private, "169.254.169.254", "fd00:ec2::254") {
+			if err := guardDialErr(tr, lit); !errors.Is(err, httpsafe.ErrBlocked) {
+				t.Errorf("%s: dial %s with the cap on: err = %v, want httpsafe.ErrBlocked", name, lit, err)
 			}
 		}
-		for _, lit := range []string{"169.254.169.254", "fd00:ec2::254", "64:ff9b::a9fe:a9fe"} {
-			if err := guardDialErr(tr, lit); !errors.Is(err, httpsafe.ErrBlocked) {
-				t.Errorf("%s: dial %s: err = %v, want httpsafe.ErrBlocked even with the cap on", name, lit, err)
-			}
+	}
+	for _, raw := range []string{"http://localhost:8080/mcp", "http://127.0.0.1:8080/mcp", "http://[::1]:8080/mcp", "http://10.0.0.1/mcp"} {
+		if _, err := fetchJSON[map[string]any](context.Background(), raw); !errors.Is(err, httpsafe.ErrInvalidURL) {
+			t.Errorf("fetchJSON(%s) with the cap on: err = %v, want httpsafe.ErrInvalidURL", raw, err)
+		}
+		res := testStreamableHTTPConnection(context.Background(), raw)
+		if res.Status != "error" || !strings.Contains(res.Message, "not allowed") {
+			t.Errorf("MCP test %s with the cap on: %+v, want a not-allowed error", raw, res)
+		}
+		u, _ := url.Parse(raw)
+		if err := discoveryClient.CheckRedirect(&http.Request{Method: http.MethodGet, URL: u}, []*http.Request{{}}); err == nil {
+			t.Errorf("redirect to %s allowed with the cap on", raw)
 		}
 	}
 }

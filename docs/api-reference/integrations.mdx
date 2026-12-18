@@ -1426,9 +1426,9 @@ Discovers OAuth endpoints from an OpenID Connect discovery document or well-know
 **Auth:** `OWNER`, `ADMIN`, or `MANAGER` role in the workspace.
 
 The server fetches the discovery documents itself. Every request and every
-redirect is refused when it would reach a private or loopback address, unless
-the operator set `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS`. Link-local and cloud
-metadata addresses are refused always.
+redirect is refused when it would reach a private, loopback, CGNAT, link-local
+or cloud metadata address. `CREWSHIP_ALLOW_PRIVATE_ENDPOINTS` does not change
+this.
 
 **Request Body:** `{ "mcp_url": "https://mcp.example.com" }`.
 

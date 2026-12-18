@@ -25,8 +25,11 @@ func TestHookTransport_NoAmbientProxyAndFullBlocklist(t *testing.T) {
 	if !ok {
 		t.Fatalf("hook transport is %T, want *http.Transport", defaultHTTPClient.Transport)
 	}
+	t.Setenv(hookProxyEnvVar, "")
 	if tr.Proxy != nil {
-		t.Fatal("hook transport honours an ambient proxy")
+		if p, err := tr.Proxy(httptest.NewRequest(http.MethodPost, "http://hooks.example/notify", nil)); p != nil || err != nil {
+			t.Fatalf("hook transport honours an ambient proxy: %v, %v", p, err)
+		}
 	}
 	for _, lit := range []string{
 		"100.64.0.1", "100.100.100.200", "198.18.0.1", "240.0.0.1", "0.1.2.3",
@@ -94,6 +97,74 @@ func TestHTTPHandler_DoesNotRecordResponseBody(t *testing.T) {
 		}
 		if strings.Contains(res.Message, secret) {
 			t.Errorf("status %d: message carries the response body: %q", status, res.Message)
+		}
+	}
+}
+
+// An operator who must route hooks through a proxy names it explicitly. The
+// hook then reaches the proxy (here on loopback, without the private opt-in)
+// and the proxy sees the hook's own host.
+func TestHTTPHandler_ExplicitHookProxy(t *testing.T) {
+	t.Setenv(allowPrivateEnvVar, "")
+	var gotHost string
+	proxy := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotHost = r.URL.Host
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer proxy.Close()
+	t.Setenv(hookProxyEnvVar, proxy.URL)
+
+	h := Hook{HandlerKind: HandlerKindHTTP, HandlerConfig: map[string]any{"url": "http://hooks.example/notify"}}
+	res, err := httpHandler(context.Background(), nil, h, EventContext{WorkspaceID: "ws_test"})
+	if err != nil || res.Outcome != OutcomePass {
+		t.Fatalf("hook through proxy: outcome=%s msg=%q err=%v", res.Outcome, res.Message, err)
+	}
+	if gotHost != "hooks.example" {
+		t.Fatalf("proxy saw host %q, want hooks.example", gotHost)
+	}
+
+	// The literal-address check still applies to the hook URL itself.
+	h.HandlerConfig["url"] = "http://169.254.169.254/latest"
+	if res, _ := httpHandler(context.Background(), nil, h, EventContext{WorkspaceID: "ws_test"}); res.Outcome != OutcomeBlock {
+		t.Fatalf("metadata literal through the proxy: outcome=%s, want Block", res.Outcome)
+	}
+
+	// A malformed proxy setting fails the request instead of going direct.
+	t.Setenv(hookProxyEnvVar, "not a url")
+	h.HandlerConfig["url"] = "http://hooks.example/notify"
+	if res, err := httpHandler(context.Background(), nil, h, EventContext{WorkspaceID: "ws_test"}); err == nil || res.Outcome == OutcomePass {
+		t.Fatalf("bad proxy setting: outcome=%s err=%v, want a failure", res.Outcome, err)
+	}
+}
+
+// Transport and guard errors reach the journal as fixed text: no resolved
+// address, no "connection refused" versus "timeout".
+func TestHTTPHandler_ErrorsAreFixedText(t *testing.T) {
+	t.Setenv(hookProxyEnvVar, "")
+
+	t.Setenv(allowPrivateEnvVar, "true")
+	h := Hook{HandlerKind: HandlerKindHTTP, HandlerConfig: map[string]any{"url": "http://127.0.0.1:1/notify"}}
+	res, err := httpHandler(context.Background(), nil, h, EventContext{WorkspaceID: "ws_test"})
+	if res.Outcome != OutcomeError || !errors.Is(err, errHookRequestFailed) {
+		t.Fatalf("closed port: outcome=%s err=%v", res.Outcome, err)
+	}
+	for _, text := range []string{res.Message, err.Error()} {
+		if strings.Contains(text, "127.0.0.1") || strings.Contains(text, "refused") {
+			t.Errorf("transport detail leaked: %q", text)
+		}
+	}
+
+	// A host name whose address the dial guard refuses: "localhost" resolves
+	// through the hosts file, so no DNS traffic is needed.
+	t.Setenv(allowPrivateEnvVar, "")
+	h.HandlerConfig["url"] = "http://localhost:1/notify"
+	res, err = httpHandler(context.Background(), nil, h, EventContext{WorkspaceID: "ws_test"})
+	if res.Outcome != OutcomeBlock || !errors.Is(err, ErrSSRFBlocked) {
+		t.Fatalf("blocked host: outcome=%s err=%v", res.Outcome, err)
+	}
+	for _, text := range []string{res.Message, err.Error()} {
+		if strings.Contains(text, "127.0.0.1") || strings.Contains(text, "::1") {
+			t.Errorf("resolved address leaked: %q", text)
 		}
 	}
 }
