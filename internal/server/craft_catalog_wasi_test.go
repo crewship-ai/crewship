@@ -1,3 +1,5 @@
+//go:build craftpackages || real_craft_engines
+
 package server
 
 import (
