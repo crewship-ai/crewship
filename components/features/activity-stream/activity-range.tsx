@@ -9,26 +9,31 @@ import { Calendar } from "@/components/ui/calendar"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   RANGE_PRESETS,
+  RANGE_STEPS,
   rangeBounds,
   rangeDates,
   rangeLabel,
   stepRange,
   type RangeKey,
+  type RangePreset,
   type TimeRange,
 } from "@/lib/activity-feed"
 import { cn } from "@/lib/utils"
 
 /**
- * The time range of Activity (Harbor 2): one joined control in the top bar,
- * ‹ [calendar · Last 7 days · 8 – 15 Oct ▾] ›. The arrows step to a shorter
- * or a longer range; the middle opens presets, a calendar, From / To and the
- * time zone. On a phone it is one chip above the heading.
+ * The time range of every log (Activity, the Audit log): one joined control
+ * in the top bar, ‹ [calendar · Last 7 days · 8 – 15 Oct ▾] ›. The arrows step
+ * to a shorter or a longer range; the middle opens presets, a calendar,
+ * From / To and the time zone. On a phone it is one chip above the heading.
+ * A ledger that keeps more than a month passes LEDGER_RANGE_PRESETS / _STEPS.
  */
 export function ActivityRange({
   value,
   onChange,
   now,
   compact = false,
+  presets = RANGE_PRESETS,
+  steps = RANGE_STEPS,
 }: {
   value: TimeRange
   onChange: (r: TimeRange) => void
@@ -36,12 +41,16 @@ export function ActivityRange({
   now: number
   /** Phone: one chip, no arrows. */
   compact?: boolean
+  /** The presets the picker lists (Activity's by default). */
+  presets?: readonly RangePreset[]
+  /** What the ‹ › arrows step through. */
+  steps?: readonly RangeKey[]
 }) {
   const [open, setOpen] = React.useState(false)
   const label = rangeLabel(value)
   const dates = rangeDates(value, now)
-  const shorter = stepRange(value.key, -1)
-  const longer = stepRange(value.key, 1)
+  const shorter = stepRange(value.key, -1, steps)
+  const longer = stepRange(value.key, 1, steps)
 
   const trigger = compact ? (
     <button
@@ -51,7 +60,7 @@ export function ActivityRange({
     >
       <CalendarDays className="size-3.5 text-primary" aria-hidden />
       <b className="font-semibold">{label}</b>
-      <span className="text-muted-foreground">{dates}</span>
+      {dates && <span className="text-muted-foreground">{dates}</span>}
       <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
     </button>
   ) : (
@@ -66,7 +75,7 @@ export function ActivityRange({
     >
       <CalendarDays className="size-3.5 text-primary" aria-hidden />
       <b className="font-semibold">{label}</b>
-      <span className="border-l border-border pl-2 tabular-nums text-muted-foreground">{dates}</span>
+      {dates && <span className="border-l border-border pl-2 tabular-nums text-muted-foreground">{dates}</span>}
       <ChevronDown className="size-3 text-muted-foreground" aria-hidden />
     </button>
   )
@@ -78,6 +87,7 @@ export function ActivityRange({
         <RangePicker
           value={value}
           now={now}
+          presets={presets}
           onApply={(r) => {
             onChange(r)
             setOpen(false)
@@ -135,14 +145,17 @@ export function RangePicker({
   now,
   onApply,
   onCancel,
+  presets = RANGE_PRESETS,
 }: {
   value: TimeRange
   now: number
+  presets?: readonly RangePreset[]
   onApply: (r: TimeRange) => void
   onCancel: () => void
 }) {
   const initial = rangeBounds(value, now)
-  const [from, setFrom] = React.useState<number>(initial.since)
+  // "All time" starts at the epoch; the calendar opens on the last month instead.
+  const [from, setFrom] = React.useState<number>(value.key === "all" ? now - 30 * 86_400_000 : initial.since)
   const [to, setTo] = React.useState<number>(initial.until ?? now)
   const zone = React.useMemo(() => {
     try {
@@ -152,7 +165,7 @@ export function RangePicker({
     }
   }, [])
 
-  // The presets answer to the keys printed beside them: T, Y, W, 1h, 24h, 7d, 30d.
+  // The presets answer to the keys printed beside them: T, Y, W, 1h, 24h, 7d, 30d (90d, A).
   const typed = React.useRef({ text: "", at: 0 })
   const onKeyDown = (e: React.KeyboardEvent) => {
     const t = e.target as HTMLElement
@@ -161,7 +174,7 @@ export function RangePicker({
     const stamp = Date.now()
     const text = (stamp - typed.current.at < 900 ? typed.current.text : "") + e.key.toLowerCase()
     typed.current = { text, at: stamp }
-    const hit = RANGE_PRESETS.find((p) => p.kbd.toLowerCase() === text)
+    const hit = presets.find((p) => p.kbd.toLowerCase() === text)
     if (hit) {
       e.preventDefault()
       typed.current = { text: "", at: 0 }
@@ -179,7 +192,7 @@ export function RangePicker({
           aria-label="Presets"
           className="flex flex-wrap gap-1.5 border-b border-border p-2 sm:grid sm:content-start sm:gap-px sm:border-r sm:border-b-0 sm:p-1.5"
         >
-          {RANGE_PRESETS.map((p) => {
+          {presets.map((p) => {
             const on = value.key === p.key
             return (
               <button

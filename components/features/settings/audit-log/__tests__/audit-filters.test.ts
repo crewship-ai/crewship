@@ -8,6 +8,9 @@ import {
   auditQueryParams,
   filtersFromSearch,
   filtersToSearch,
+  fromTimeRange,
+  toTimeRange,
+  windowBounds,
   rangeBounds,
   sourceSupports,
   type AuditFilters,
@@ -141,5 +144,29 @@ describe("activeFilterChips", () => {
 
   it("shows the default time range as nothing to clear", () => {
     expect(activeFilterChips(DEFAULT_AUDIT_FILTERS, {})).toEqual([])
+  })
+})
+
+describe("the shared time range", () => {
+  const now = new Date("2026-10-15T08:16:00Z")
+  const f = (over: Partial<AuditFilters>): AuditFilters => ({ ...DEFAULT_AUDIT_FILTERS, ...over })
+
+  it("bounds Yesterday on both ends and All time on neither", () => {
+    const y = windowBounds(f({ range: "yday" }), now)
+    expect(y.from).toBeDefined()
+    expect(y.to).toBeDefined()
+    expect(Date.parse(y.to!) - Date.parse(y.from!)).toBeGreaterThanOrEqual(23 * 3_600_000)
+    expect(windowBounds(f({ range: "all" }), now)).toEqual({ from: undefined, to: undefined })
+    expect(Date.parse(windowBounds(f({ range: "90d" }), now).from!)).toBe(now.getTime() - 90 * 86_400_000)
+  })
+
+  it("turns the picker's value into filters and back", () => {
+    const from = Date.parse("2026-10-10T08:00:00Z"), to = Date.parse("2026-10-11T18:30:00Z")
+    const next = fromTimeRange({ key: "custom", from, to })
+    expect(next).toMatchObject({ range: "custom", from: "2026-10-10T08:00:00.000Z", to: "2026-10-11T18:30:00.000Z", sliceFrom: "" })
+    expect(toTimeRange(f(next), now)).toEqual({ key: "custom", from, to })
+    expect(fromTimeRange({ key: "week" })).toMatchObject({ range: "week", from: "", to: "" })
+    expect(filtersFromSearch("?audit_range=custom&audit_from=2026-10-10T08:00:00.000Z&audit_to=2026-10-11T18:30:00.000Z").from).toBe("2026-10-10T08:00:00.000Z")
+    expect(filtersFromSearch("?audit_range=yday").range).toBe("yday")
   })
 })

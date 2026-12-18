@@ -231,12 +231,14 @@ test.describe("desktop", () => {
     await expect(block.getByRole("button", { name: /^Restricted/ })).toBeVisible()
   })
 
-  test("SET-03 T16 the range is one segmented control on the top bar; a row opens its detail", async ({ page }) => {
+  test("SET-03 T16 the range is Activity's control on the top bar; a row opens its detail", async ({ page }) => {
     await seed(page, PINNED)
     await page.goto("/settings/audit")
-    const range = page.getByRole("radiogroup", { name: "Time range" })
-    await expect(range.getByRole("radio")).toHaveCount(6)
-    await range.getByRole("radio", { name: "Last 30 days" }).click()
+    const range = page.getByRole("group", { name: "Time range" })
+    await range.getByRole("button", { name: /Last 7 days/ }).click()
+    const presets = page.getByRole("listbox", { name: "Presets" })
+    await expect(presets.getByRole("option")).toHaveCount(9)
+    await presets.getByRole("option", { name: /^Last 30 days/ }).click()
     await expect(page).toHaveURL(/audit_range=30d/)
     await expect(page.locator("[data-slot=audit-events-head]").getByRole("button", { name: "Group repeats" })).toBeVisible()
     const row = page.locator("[data-audit-weight] > button[aria-controls]").first()

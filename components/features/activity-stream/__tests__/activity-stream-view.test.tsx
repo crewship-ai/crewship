@@ -352,6 +352,26 @@ describe("ActivityStreamView", () => {
     expect(await screen.findByRole("heading", { level: 1, name: "Everything" })).toBeVisible()
   })
 
+  it("is one log card like the Audit log's: summary, histogram, table; a bar narrows the list", async () => {
+    show()
+    await screen.findByTestId("activity-summary")
+    const card = document.querySelector<HTMLElement>("[data-slot=activity-log-card]")!
+    expect(card).not.toBeNull()
+    expect(within(card).getByTestId("activity-summary")).toHaveTextContent("last 7 days")
+    const chart = card.querySelector<HTMLElement>("[data-slot=activity-histogram]")!
+    expect(chart.querySelectorAll("[data-bar]")).toHaveLength(24)
+    expect(card.contains(table())).toBe(true)
+    const before = table().querySelectorAll("[data-row-id]").length
+    // The last bar holds the last seven hours: yesterday's runs drop out.
+    const app = within(chart).getByRole("application")
+    fireEvent.keyDown(app, { key: "End" })
+    fireEvent.keyDown(app, { key: "Enter" })
+    const whole = await within(card).findByRole("button", { name: "Show the whole range" })
+    await waitFor(() => expect(table().querySelectorAll("[data-row-id]").length).toBeLessThan(before))
+    fireEvent.click(whole)
+    await waitFor(() => expect(table().querySelectorAll("[data-row-id]")).toHaveLength(before))
+  })
+
   it("Display › Group repeated runs off lists the runs one by one", async () => {
     show()
     await screen.findByTestId("activity-summary")

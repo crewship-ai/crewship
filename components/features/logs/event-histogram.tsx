@@ -35,13 +35,14 @@ const day = (ms: number) => `${new Date(ms).toLocaleDateString("en-US", { weekda
 const inSlice = (b: Bucket, s: BucketRange) => b.fromMs >= s.fromMs - 1 && b.toMs <= s.toMs + 1
 
 /**
- * The Audit log's chart (v67 `.au-hist`): the events across the range as
+ * The chart on top of every log card — the Audit log (v67 `.au-hist`) and
+ * Activity, so both read volume the same way: the events across the range as
  * solid bars in the accent, one colour — severity is the table's job — with
  * the start of the range, a hint and "Today" under the axis. A click picks
  * one bar, a drag a slice of time, the same bar again clears it; the arrow
  * keys, Home, End, Enter and Escape do the same from the keyboard.
  */
-export function AuditHistogram({ times, window, endsToday, selected, onSelect, height = 64 }: {
+export function EventHistogram({ times, window, endsToday, selected, onSelect, height = 64, slot = "event-histogram" }: {
   /** The events' times, in ms. */
   times: number[]
   /** The range the bars span; null for "All". */
@@ -51,6 +52,8 @@ export function AuditHistogram({ times, window, endsToday, selected, onSelect, h
   selected: BucketRange | null
   onSelect: (range: BucketRange | null) => void
   height?: number
+  /** The data-slot the page's tests and styles find the chart by. */
+  slot?: string
 }) {
   const { data, fromMs, toMs } = useMemo(() => computeBuckets(times, window), [times, window])
   const ref = useRef<HTMLDivElement>(null)
@@ -104,7 +107,7 @@ export function AuditHistogram({ times, window, endsToday, selected, onSelect, h
   const dragRect = drag && dragTo !== null ? { lo: Math.min(drag.i, dragTo), hi: Math.max(drag.i, dragTo) } : null
   const spansDays = toMs - fromMs > 86_400_000
   return (
-    <div data-slot="audit-histogram" className="border-b border-border px-4 pb-2 pt-3">
+    <div data-slot={slot} className="border-b border-border px-4 pb-2 pt-3">
       <div
         ref={ref}
         role="application"

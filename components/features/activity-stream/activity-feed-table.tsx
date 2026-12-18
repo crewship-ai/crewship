@@ -324,15 +324,18 @@ export function FeedTable({
   selectedId,
   onSelect,
   resolveAgent,
+  bare = false,
 }: {
   groups: FeedGroup[]
   now: number
   selectedId: string | null
   onSelect: (item: FeedItem) => void
   resolveAgent?: AgentResolver
+  /** Inside a card that already draws the border (the log card). */
+  bare?: boolean
 }) {
   return (
-    <div role="table" aria-label="Activity" className="overflow-hidden rounded-xl border border-border bg-card">
+    <div role="table" aria-label="Activity" className={cn("overflow-hidden bg-card", !bare && "rounded-xl border border-border")}>
       <FeedHead />
       {groups.map((g) => (
         <div key={g.key} role="presentation">

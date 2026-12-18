@@ -22,15 +22,18 @@ import {
   AUDIT_SOURCES,
   DEFAULT_AUDIT_FILTERS,
   activeFilterChips,
+  fromTimeRange,
   rangeBounds,
+  toTimeRange,
   windowBounds,
   shortRangeLabel,
   sourceSupports,
   type AuditSource,
 } from "./audit-filters"
-import { addDays, facetCounts, tallyByDay, utcDay } from "./audit-activity"
-import { AuditHistogram } from "./audit-histogram"
-import { AuditRangeBar, AuditTimePicker } from "./audit-time"
+import { addDays, facetCounts, utcDay } from "./audit-activity"
+import { EventHistogram } from "@/components/features/logs/event-histogram"
+import { ActivityRange } from "@/components/features/activity-stream/activity-range"
+import { LEDGER_RANGE_PRESETS, LEDGER_RANGE_STEPS } from "@/lib/activity-feed"
 import { useAuditActivity } from "./use-audit-activity"
 import { useAuditFilters } from "./use-audit-filters"
 import { JournalIntegrityDialog, JournalIntegrityLine, useJournalIntegrity } from "./journal-integrity"
@@ -57,8 +60,8 @@ const RESULT_DOT: Record<string, string> = { completed: "bg-success", failed: "b
 const RECENT_DAYS = 35
 
 /**
- * Settings › Audit log as a nested page. The time range sits on the sub-bar,
- * the Crew Journal's picker with a month calendar behind "Custom…". The side
+ * Settings › Audit log as a nested page. The time range sits on the sub-bar:
+ * Activity's picker (‹ range ›, presets, calendar), one for every log. The side
  * panel names the four records (All changes, Between crews, Secret use,
  * Keeper decisions); under All changes it lists what changed, by category,
  * and its Filter holds Who and Run result, each value with the number of
@@ -89,7 +92,6 @@ export function AuditLogPage() {
   const bounds = rangeBounds(filters, now)
   const recentFrom = addDays(today, -(RECENT_DAYS - 1))
   const activity = useAuditActivity(workspaceId, filters.source, recentFrom, today, allowed && !loading)
-  const tally = useMemo(() => tallyByDay(activity.events), [activity.events])
   // Counts are shown only when the sample covers the whole range and is
   // complete; a number that is secretly a floor is worse than none. Search is
   // matched on the server in ways the page cannot repeat, so it hides them too.
@@ -237,9 +239,16 @@ export function AuditLogPage() {
       headless={!allowed}
       toolbar={allowed ? toolbar : undefined}
       facets={allowed ? facetBlock : undefined}
-      actions={!allowed ? undefined : isMobile
-        ? <AuditTimePicker filters={filters} onChange={setFilters} bounds={win} tally={tally} now={now} />
-        : <AuditRangeBar filters={filters} onChange={setFilters} bounds={win} tally={tally} now={now} />}
+      actions={!allowed ? undefined : (
+        <ActivityRange
+          value={toTimeRange(filters, now)}
+          onChange={(r) => setFilters(fromTimeRange(r))}
+          now={now.getTime()}
+          presets={LEDGER_RANGE_PRESETS}
+          steps={LEDGER_RANGE_STEPS}
+          compact={isMobile}
+        />
+      )}
       spaces={allowed ? spaces : undefined}
       nav={allowed ? nav : null}
       mobileNav={mobileNav}
@@ -283,7 +292,7 @@ export function AuditLogPage() {
               title={records}
               rangeText={shortRangeLabel(filters)}
               onEntity={(id, label) => { setEntityName(label); setFilters({ entityId: id }) }}
-              chart={<AuditHistogram times={chartTimes} window={customWindow} endsToday={filters.range !== "custom"} selected={slice} onSelect={pickSlice} />}
+              chart={<EventHistogram slot="audit-histogram" times={chartTimes} window={customWindow} endsToday={!win.to} selected={slice} onSelect={pickSlice} />}
             />
             {retention && (
               <p data-slot="audit-retention" className="flex flex-wrap items-center gap-x-1 text-label text-muted-foreground">

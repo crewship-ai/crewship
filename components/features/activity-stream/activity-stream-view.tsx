@@ -4,7 +4,9 @@
 //
 //   panel      SecondaryPanel: search, Filter, Views with counts, Ledgers
 //   top bar    Activity › {view}, the time range, Export
-//   content    heading, summary line + Display, the table (grouped), Load more
+//   content    heading, then one log card like the Audit log's: the summary
+//              line + Display, the histogram over the range (a bar or a drag
+//              narrows the list to that slice), the table (grouped), Load more
 //   Peek       the row's story on the right; its own page one click away
 //
 // The list is built from two sources and merged by time (lib/activity-feed):
@@ -20,7 +22,7 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
-import { Activity, ChevronLeft, ChevronRight, CircleDot, Download, ExternalLink, Filter, List, Workflow } from "lucide-react"
+import { Activity, ChevronLeft, ChevronRight, CircleDot, Download, ExternalLink, Filter, List, Workflow, X } from "lucide-react"
 import Link from "next/link"
 
 import { SubBar } from "@/components/layout/sub-bar"
@@ -84,6 +86,8 @@ import { useAppStore } from "@/lib/store"
 import { toast } from "@/lib/toast"
 import type { JournalEntry } from "@/lib/types/journal"
 import { cn } from "@/lib/utils"
+import { EventHistogram } from "@/components/features/logs/event-histogram"
+import type { BucketRange } from "@/components/features/logs/logs-histogram"
 
 import { ActivityDetail } from "./activity-detail"
 import { FeedTable, RunHistoryStrip, type AgentResolver } from "./activity-feed-table"
@@ -144,6 +148,15 @@ function applyStop(f: FeedFilters, s: ActivityStop): boolean {
   else if (s.kind === "skill") f.skill = s.id
   else return false
   return true
+}
+
+/** "15 Oct 14:05 – 16:40", or with both days when the slice crosses one. */
+function sliceText(s: BucketRange): string {
+  const f = new Date(s.fromMs)
+  const t = new Date(s.toMs)
+  const clock = (d: Date) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })
+  const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })
+  return f.toDateString() === t.toDateString() ? `${day(f)} ${clock(f)} – ${clock(t)}` : `${day(f)} ${clock(f)} – ${day(t)} ${clock(t)}`
 }
 
 /** Connection state as a word beside the counts. */
@@ -397,7 +410,20 @@ export function ActivityStreamView({
     )
     return bundle ? fold(merged) : merged
   }, [allWork, allChanges, effective, filterCtx, bundle, fold])
-  const shown = React.useMemo(() => feed.slice(0, limit), [feed, limit])
+  // A slice of the range picked on the histogram narrows the list, not the range.
+  const [slice, setSlice] = React.useState<BucketRange | null>(null)
+  React.useEffect(() => setSlice(null), [range])
+  React.useEffect(() => setLimit(PAGE), [slice])
+  const sliced = React.useMemo(
+    () => (slice ? feed.filter((x) => x.ts >= slice.fromMs && x.ts < slice.toMs) : feed),
+    [feed, slice],
+  )
+  const chartTimes = React.useMemo(() => feed.map((x) => x.ts), [feed])
+  const chartWindow = React.useMemo(
+    () => ({ fromMs: bounds.since, toMs: bounds.until ?? now }),
+    [bounds, now],
+  )
+  const shown = React.useMemo(() => sliced.slice(0, limit), [sliced, limit])
   const groups = React.useMemo(() => groupFeed(shown, group, now, { routineName }), [shown, group, now, routineName])
   const counts = React.useMemo(
     () =>
@@ -699,14 +725,14 @@ export function ActivityStreamView({
     const el = sentinel.current
     if (!el || typeof IntersectionObserver === "undefined") return
     const io = new IntersectionObserver((xs) => {
-      if (xs.some((x) => x.isIntersecting)) setLimit((n) => (n < feed.length ? n + PAGE : n))
+      if (xs.some((x) => x.isIntersecting)) setLimit((n) => (n < sliced.length ? n + PAGE : n))
     })
     io.observe(el)
     return () => io.disconnect()
-  }, [feed.length])
+  }, [sliced.length])
 
   function exportCsv() {
-    const blob = new Blob([feedCsv(feed)], { type: "text/csv;charset=utf-8" })
+    const blob = new Blob([feedCsv(sliced)], { type: "text/csv;charset=utf-8" })
     const href = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = href
@@ -715,7 +741,7 @@ export function ActivityStreamView({
     a.click()
     a.remove()
     URL.revokeObjectURL(href)
-    toast.success(`Exported ${feed.length} ${feed.length === 1 ? "row" : "rows"} as CSV`)
+    toast.success(`Exported ${sliced.length} ${sliced.length === 1 ? "row" : "rows"} as CSV`)
   }
 
   const labels = React.useMemo<SpineLabels>(() => {
@@ -738,6 +764,37 @@ export function ActivityStreamView({
   const [pageEl, setPageEl] = React.useState<HTMLDivElement | null>(null)
   const pageNamesItself = useHoldsHeading(pageEl)
   const onPage = record != null || path.stops.length > 0
+
+  // The summary line: on top of the log card, or alone when nothing matches.
+  const summary = (inCard: boolean) => (
+    <div
+      className={cn("flex flex-wrap items-center gap-x-3 gap-y-2", inCard && "border-b border-border px-4 py-3")}
+      data-testid="activity-summary"
+    >
+      <span className="text-body text-muted-foreground">
+        <b className="font-semibold text-foreground">{feed.length}</b> {feed.length === 1 ? "item" : "items"}
+        {nNeed > 0 && <b className="font-semibold text-warn"> · {nNeed} need a person</b>}
+        {nFailed > 0 && <b className="font-semibold text-destructive"> · {nFailed} could not finish</b>}
+        {inCard && ` · ${rangeLabel(range).toLowerCase()}`}
+      </span>
+      <LiveState status={stream.status} />
+      {slice && (
+        <span className="inline-flex h-6 items-center gap-1 rounded-full bg-primary/10 pl-2.5 pr-1 text-micro font-medium text-primary-hover">
+          {sliceText(slice)}
+          <button
+            type="button"
+            aria-label="Show the whole range"
+            onClick={() => setSlice(null)}
+            className="grid size-4 place-items-center rounded-full hover:bg-primary/20"
+          >
+            <X className="size-3" aria-hidden />
+          </button>
+        </span>
+      )}
+      <span className="flex-1" />
+      <DisplayMenu group={group} onGroup={setGroup} bundle={bundle} onBundle={setBundle} />
+    </div>
+  )
 
   const listBody = (
     <>
@@ -776,14 +833,36 @@ export function ActivityStreamView({
         />
       ) : feed.length > 0 ? (
         <StaleData stale={offline}>
-          <FeedTable groups={groups} now={now} selectedId={peekItem?.id ?? null} onSelect={(x) => setPeekId((cur) => (cur === x.id ? null : x.id))} resolveAgent={resolveAgent} />
+          {/* One card for the log, like the Audit log's: the summary, the
+              histogram over the range, the table. */}
+          <section data-slot="activity-log-card" aria-label="Activity log" className="overflow-hidden rounded-xl border border-border bg-card">
+            {summary(true)}
+            <EventHistogram
+              slot="activity-histogram"
+              times={chartTimes}
+              window={chartWindow}
+              endsToday={bounds.until == null}
+              selected={slice}
+              onSelect={setSlice}
+            />
+            {sliced.length > 0 ? (
+              <FeedTable bare groups={groups} now={now} selectedId={peekItem?.id ?? null} onSelect={(x) => setPeekId((cur) => (cur === x.id ? null : x.id))} resolveAgent={resolveAgent} />
+            ) : (
+              <p className="flex flex-wrap items-center gap-2 px-4 py-6 text-body text-muted-foreground">
+                Nothing in this slice of time.
+                <Button size="sm" variant="link" className="h-auto p-0" onClick={() => setSlice(null)}>
+                  Show the whole range
+                </Button>
+              </p>
+            )}
+          </section>
         </StaleData>
       ) : null}
-      {feed.length > 0 && (
+      {sliced.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 px-1">
-          {feed.length > limit ? (
+          {sliced.length > limit ? (
             <Button size="sm" variant="outline" onClick={() => setLimit((n) => n + PAGE)}>
-              Load {Math.min(PAGE, feed.length - limit)} more
+              Load {Math.min(PAGE, sliced.length - limit)} more
             </Button>
           ) : changesWanted && journal.nextCursor ? (
             <Button size="sm" variant="outline" disabled={journal.loadingMore} onClick={() => void journal.loadMore()}>
@@ -791,7 +870,7 @@ export function ActivityStreamView({
             </Button>
           ) : null}
           <p className="text-label text-muted-foreground">
-            Showing {Math.min(limit, feed.length)} of {feed.length} · {rangeLabel(range).toLowerCase()}
+            Showing {Math.min(limit, sliced.length)} of {sliced.length} · {slice ? sliceText(slice) : rangeLabel(range).toLowerCase()}
             {chainsQ.hasMore && ` · runs from the ${CHAIN_LIMIT} most recent workflows`}
             {chainsQ.hasUnrecordedRuns && " · older runs predate chain recording and are not listed"}
           </p>
@@ -969,18 +1048,7 @@ export function ActivityStreamView({
                 )}
               </header>
 
-              {!initialLoading && !workspaceEmpty && (
-                <div className="flex flex-wrap items-center gap-2" data-testid="activity-summary">
-                  <span className="text-body text-muted-foreground">
-                    <b className="font-semibold text-foreground">{feed.length}</b> {feed.length === 1 ? "item" : "items"}
-                    {nNeed > 0 && <b className="font-semibold text-warn"> · {nNeed} need a person</b>}
-                    {nFailed > 0 && <b className="font-semibold text-destructive"> · {nFailed} could not finish</b>}
-                  </span>
-                  <LiveState status={stream.status} />
-                  <span className="flex-1" />
-                  <DisplayMenu group={group} onGroup={setGroup} bundle={bundle} onBundle={setBundle} />
-                </div>
-              )}
+              {!initialLoading && !workspaceEmpty && feed.length === 0 && summary(false)}
 
               {routineObj && routineHistory.bars.length > 0 && (
                 <div className="flex items-start gap-3 rounded-xl border border-border bg-card px-3.5 py-3">

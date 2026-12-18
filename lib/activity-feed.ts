@@ -775,7 +775,7 @@ export function viewCounts(
  *  Time range
  * ------------------------------------------------------------------ */
 
-export type RangeKey = "1h" | "24h" | "today" | "yday" | "7d" | "week" | "30d" | "custom"
+export type RangeKey = "1h" | "24h" | "today" | "yday" | "7d" | "week" | "30d" | "90d" | "all" | "custom"
 
 export interface TimeRange {
   key: RangeKey
@@ -786,7 +786,13 @@ export interface TimeRange {
 
 export const DEFAULT_RANGE: TimeRange = { key: "7d" }
 
-export const RANGE_PRESETS: readonly { key: Exclude<RangeKey, "custom">; label: string; kbd: string }[] = [
+export interface RangePreset {
+  key: Exclude<RangeKey, "custom">
+  label: string
+  kbd: string
+}
+
+export const RANGE_PRESETS: readonly RangePreset[] = [
   { key: "1h", label: "Last hour", kbd: "1h" },
   { key: "24h", label: "Last 24 hours", kbd: "24h" },
   { key: "today", label: "Today", kbd: "T" },
@@ -798,6 +804,18 @@ export const RANGE_PRESETS: readonly { key: Exclude<RangeKey, "custom">; label: 
 
 /** What the ‹ › arrows step through, shortest first. */
 export const RANGE_STEPS: readonly RangeKey[] = ["1h", "24h", "today", "7d", "30d"]
+
+/**
+ * The same control on a ledger that keeps more than a month (the Audit log):
+ * every Activity preset, then 90 days and all time. One picker for every log,
+ * so a range reads and steps the same wherever it is chosen.
+ */
+export const LEDGER_RANGE_PRESETS: readonly RangePreset[] = [
+  ...RANGE_PRESETS,
+  { key: "90d", label: "Last 90 days", kbd: "90d" },
+  { key: "all", label: "All time", kbd: "A" },
+]
+export const LEDGER_RANGE_STEPS: readonly RangeKey[] = [...RANGE_STEPS, "90d", "all"]
 
 export function isRangeKey(v: string | null | undefined): v is RangeKey {
   return v === "custom" || RANGE_PRESETS.some((p) => p.key === v)
@@ -824,6 +842,10 @@ export function rangeBounds(r: TimeRange, now: number): { since: number; until: 
     }
     case "30d":
       return { since: now - 30 * DAY_MS, until: null }
+    case "90d":
+      return { since: now - 90 * DAY_MS, until: null }
+    case "all":
+      return { since: 0, until: null }
     case "custom": {
       const from = r.from ?? now - 7 * DAY_MS
       const to = r.to ?? now
@@ -841,13 +863,14 @@ export function inRange(ts: number, r: TimeRange, now: number): boolean {
 }
 
 export function rangeLabel(r: TimeRange): string {
-  return r.key === "custom" ? "Custom" : (RANGE_PRESETS.find((p) => p.key === r.key)?.label ?? "Last 7 days")
+  return r.key === "custom" ? "Custom" : (LEDGER_RANGE_PRESETS.find((p) => p.key === r.key)?.label ?? "Last 7 days")
 }
 
 const dm = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" })
 
-/** "8 – 15 Oct", "15 Sep – 15 Oct", "15 Oct", "07:15 – now". */
+/** "8 – 15 Oct", "15 Sep – 15 Oct", "15 Oct", "07:15 – now"; "" for all time. */
 export function rangeDates(r: TimeRange, now: number): string {
+  if (r.key === "all") return ""
   const b = rangeBounds(r, now)
   if (r.key === "1h") {
     return `${new Date(b.since).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })} – now`
@@ -877,11 +900,11 @@ export function rangeIncluding(r: TimeRange, ts: number, now: number): TimeRange
 }
 
 /** The next range one step shorter (-1) or longer (+1), or null at the end. */
-export function stepRange(key: RangeKey, dir: -1 | 1): RangeKey | null {
-  let i = RANGE_STEPS.indexOf(key)
-  if (i < 0) i = RANGE_STEPS.indexOf("7d")
+export function stepRange(key: RangeKey, dir: -1 | 1, steps: readonly RangeKey[] = RANGE_STEPS): RangeKey | null {
+  let i = steps.indexOf(key)
+  if (i < 0) i = steps.indexOf("7d")
   const next = i + dir
-  return next < 0 || next >= RANGE_STEPS.length ? null : RANGE_STEPS[next]
+  return next < 0 || next >= steps.length ? null : steps[next]
 }
 
 /* ------------------------------------------------------------------ *
