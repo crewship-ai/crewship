@@ -1413,6 +1413,7 @@ func (p *Provider) ociRuntime() string {
 type crewDirs struct {
 	contractSnapshot bool // canonical paths for digest generation only
 	crewID           string
+	identities       []os.FileInfo
 	output           string
 	workspace        string
 	crew             string
@@ -1436,6 +1437,13 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 		return crewDirs{}, fmt.Errorf("create crew bind directories: %w", err)
 	}
 	defer pinned.close()
+	for _, dir := range pinned {
+		info, err := dir.Stat(".")
+		if err != nil {
+			return crewDirs{}, fmt.Errorf("stat prepared crew bind: %w", err)
+		}
+		dirs.identities = append(dirs.identities, info)
+	}
 
 	// /secrets is an in-memory tmpfs now (see secretsTmpfsSpec) — no host
 	// dir. Earlier versions bind-mounted OutputBasePath/secrets/<crew-id>,
@@ -1460,8 +1468,8 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 // (running as root) to chown the bind-mount paths. Windows has no host-side
 // chown at all (os.Chown always errors), so skip straight to the
 // in-container path — Docker Desktop's file sharing surfaces uid mapping
-// inside the VM, where chown works. Best-effort: failures degrade to a 0777
-// chmod fallback rather than aborting the ensure.
+// inside the VM, where chown works. If the helper fails, abort preparation.
+// Making the directories world-writable cannot repair volume ownership.
 //
 // volumes are the crew's NAMED volumes (/home/agent, /opt/crew-tools).
 // They are handled here, and only here, because nothing else in the tree
@@ -1490,99 +1498,87 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 		return fmt.Errorf("pin crew ownership directories: %w", err)
 	}
 	defer pinned.close()
-	needsDockerChown := goruntime.GOOS == "windows" || len(volumes) > 0 || p.relabelCrewBinds()
-	if !needsDockerChown {
+	var hostErr error
+	if goruntime.GOOS != "windows" && len(volumes) == 0 && !p.relabelCrewBinds() {
 		for _, dir := range pinned {
 			if err := dir.Chown(".", 1001, 1001); err != nil {
-				needsDockerChown = true
+				hostErr = fmt.Errorf("change crew bind ownership on host: %w", err)
 				break
 			}
 		}
+		if hostErr == nil {
+			return p.checkCrewBinds(dirs)
+		}
 	}
-	if needsDockerChown {
-		host, volTargets, err := p.ownershipHelperMounts(dirs, volumes)
-		if err != nil {
-			return err
-		}
-		chownCmd := buildChownInitCmd(dirs.all, dirs.crew, volTargets, p.detected.Runtime == "podman")
-		// The runtime image's ENV carries the crew's containerEnv and the
-		// helper mounts the agent's home at /mntvol/0: start it with the
-		// confined-exec environment and an absolute shell, so the agent's
-		// PATH or LD_PRELOAD cannot run its own file as root here.
-		helperImage, helperEnv, err := p.privilegedHelperImage(ctx, runtimeImage)
-		if err != nil {
-			return fmt.Errorf("crew bind preparation: %w", err)
-		}
-		if err := p.checkCrewBinds(dirs, pinned); err != nil {
-			return err
-		}
-		spans := phasetime.From(ctx)
-		spans.Mark("ownership_prepare")
-		initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
-			Config: &container.Config{
-				Image:      helperImage,
-				User:       "0:0",
-				Env:        helperEnv,
-				Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", chownCmd),
-			},
-			HostConfig: host,
-		})
-		if initErr == nil {
-			spans.Mark("ownership_create")
-			_, startErr := p.client.ContainerStart(ctx, initResp.ID, client.ContainerStartOptions{})
-			if startErr != nil && p.detected.Runtime == "podman" {
-				return errors.Join(fmt.Errorf("start Podman crew bind preparation: %w", startErr), p.removeOwnershipHelper(ctx, initResp.ID, true))
-			}
-			// ContainerWait returns two channels; drain one of them (or
-			// cancel) so we do not leak a goroutine inside the docker client
-			// when the wait completes. A short timeout keeps us from hanging
-			// indefinitely on a wedged daemon.
-			waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
-			wait := p.client.ContainerWait(waitCtx, initResp.ID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
-			select {
-			case result := <-wait.Result:
-				if result.StatusCode != 0 {
-					initErr = fmt.Errorf("ownership helper exited with status %d", result.StatusCode)
-				}
-			case werr := <-wait.Error:
-				if werr != nil {
-					initErr = werr
-					p.logger.Debug("init container wait returned error", "error", werr)
-				}
-			case <-waitCtx.Done():
-				initErr = waitCtx.Err()
-				p.logger.Debug("init container wait timed out", "error", waitCtx.Err())
-			}
-			waitCancel()
-			spans.Mark("ownership_run")
-			if p.detected.Runtime == "podman" {
-				if err := p.removeOwnershipHelper(ctx, initResp.ID, initErr != nil || startErr != nil); err != nil {
-					return errors.Join(initErr, err)
-				}
-			} else {
-				_, _ = p.client.ContainerRemove(ctx, initResp.ID, client.ContainerRemoveOptions{})
-			}
-			if initErr != nil && p.detected.Runtime == "podman" {
-				return fmt.Errorf("finish Podman crew bind preparation: %w", initErr)
-			}
-			if err := p.checkCrewBinds(dirs, pinned); err != nil {
-				return err
-			}
-			p.logger.Debug("init container fixed bind-mount ownership")
-		} else {
-			if p.detected.Runtime == "podman" {
-				return fmt.Errorf("prepare Podman crew binds: %w", initErr)
-			}
-			if err := p.checkCrewBinds(dirs, pinned); err != nil {
-				return err
-			}
-			p.logger.Warn("init container chown failed, falling back to 0777", "error", initErr)
-			for _, dir := range pinned {
-				_ = dir.Chmod(".", 0777)
-			}
-		}
+	if err := p.runOwnershipHelper(ctx, runtimeImage, dirs, volumes); err != nil {
+		return errors.Join(hostErr, err)
 	}
 	return nil
+}
+
+// The caller holds the original directories open through cleanup.
+func (p *Provider) runOwnershipHelper(ctx context.Context, runtimeImage string, dirs crewDirs, volumes []string) error {
+	host, volTargets, err := p.ownershipHelperMounts(dirs, volumes)
+	if err != nil {
+		return err
+	}
+	chownCmd := buildChownInitCmd(dirs.all, dirs.crew, volTargets)
+	// The runtime image's ENV carries the crew's containerEnv and the
+	// helper mounts the agent's home at /mntvol/0: start it with the
+	// confined-exec environment and an absolute shell, so the agent's
+	// PATH or LD_PRELOAD cannot run its own file as root here.
+	helperImage, helperEnv, err := p.privilegedHelperImage(ctx, runtimeImage)
+	if err != nil {
+		return fmt.Errorf("crew bind preparation: %w", err)
+	}
+	if err := p.checkCrewBinds(dirs); err != nil {
+		return err
+	}
+	spans := phasetime.From(ctx)
+	spans.Mark("ownership_prepare")
+	initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
+		Config: &container.Config{
+			Image:      helperImage,
+			User:       "0:0",
+			Env:        helperEnv,
+			Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", chownCmd),
+		},
+		HostConfig: host,
+	})
+	if initErr != nil {
+		return errors.Join(fmt.Errorf("create crew ownership helper: %w", initErr), p.checkCrewBinds(dirs))
+	}
+	spans.Mark("ownership_create")
+	id := initResp.ID
+	if id == "" {
+		return errors.New("crew ownership helper created without an ID")
+	}
+	// Create and Start are separate daemon requests. Never start a helper
+	// with changed sources or force-remove a container we did not start.
+	if err := p.checkCrewBinds(dirs); err != nil {
+		return errors.Join(err, p.removeOwnershipHelper(ctx, id, false))
+	}
+	if _, err := p.client.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+		return errors.Join(fmt.Errorf("start crew ownership helper: %w", err), p.removeOwnershipHelper(ctx, id, true))
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	wait := p.client.ContainerWait(waitCtx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	select {
+	case result := <-wait.Result:
+		if result.Error != nil {
+			initErr = fmt.Errorf("ownership helper exited with status %d: %s", result.StatusCode, result.Error.Message)
+		} else if result.StatusCode != 0 {
+			initErr = fmt.Errorf("ownership helper exited with status %d", result.StatusCode)
+		}
+	case err := <-wait.Error:
+		initErr = fmt.Errorf("wait for ownership helper: %w", err)
+	case <-waitCtx.Done():
+		initErr = waitCtx.Err()
+	}
+	cancel()
+	spans.Mark("ownership_run")
+	return errors.Join(initErr, p.removeOwnershipHelper(ctx, id, initErr != nil), p.checkCrewBinds(dirs))
 }
 
 func (p *Provider) removeOwnershipHelper(ctx context.Context, id string, force bool) error {
@@ -2192,7 +2188,7 @@ func shellQuote(s string) string {
 // that fixes bind-mount ownership for the container user (1001:1001) and then
 // re-flips .memory subtrees to the sidecar group (1002). A shell is genuinely
 // required: the command chains `find` invocations (with -name/-path globs) and
-// `&&` / `;` sequencing. Every interpolated filesystem path is run through
+// sequential volume updates. Every interpolated filesystem path is run through
 // shellQuote so the command does exactly what it did before for a normal path,
 // while no path component can inject shell syntax. See Issue #530 for the
 // .memory ownership rationale.
@@ -2200,26 +2196,19 @@ func shellQuote(s string) string {
 // NAMED volumes. Their roots get a non-recursive chown + chmod 755 so the
 // agent can create entries in them — see fixBindMountOwnership for why
 // nothing else in the tree is able to do this, and why it is not -R. The
-// step is appended with `;` rather than `&&` so a failure on one volume
-// cannot skip the other, and cannot mask the bind chown's result.
-func buildChownInitCmd(allDirs []string, crewPath string, volumeTargets []string, requireSuccess bool) string {
+// shell must stop on any failed ownership change before a later chmod
+// can mask it, on both Docker and Podman.
+func buildChownInitCmd(allDirs []string, crewPath string, volumeTargets []string) string {
 	mnt := func(p string) string { return shellQuote("/mnt" + p) }
 
-	chownCmd := "chown -R 1001:1001"
-	for _, dir := range allDirs {
-		chownCmd += " " + mnt(dir)
+	chownCmd := "set -e"
+	if len(allDirs) > 0 {
+		chownCmd += "; chown -R 1001:1001"
+		for _, dir := range allDirs {
+			chownCmd += " " + mnt(dir)
+		}
+		chownCmd += " ; " + memory.MemoryOwnershipCmd(mnt(crewPath))
 	}
-	// The memory tree's ownership contract lives in internal/memory, not
-	// here: restore needs the same guarantee, and when it was spelled
-	// out only in this function the restore path could discover it only
-	// by failing (#1746).
-	if requireSuccess {
-		// Stop on a denied chown before a later volume chmod masks it.
-		chownCmd = "set -e; " + chownCmd + " ; "
-	} else {
-		chownCmd += " && "
-	}
-	chownCmd += memory.MemoryOwnershipCmd(mnt(crewPath))
 	for _, target := range volumeTargets {
 		chownCmd += ` ; chown 1001:1001 ` + shellQuote(target) + ` ; chmod 755 ` + shellQuote(target)
 	}

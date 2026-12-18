@@ -41,8 +41,8 @@ func (dirs pinnedCrewBinds) close() {
 	}
 }
 
-// Validate the entire set before changing any ownership. Keep handles open
-// across helper creation so a fallback never reopens a replaced pathname.
+// Keep the full set pinned across helper creation and execution. Compare
+// with preparation too, since volume creation can take time.
 func (p *Provider) pinCrewBinds(dirs crewDirs, create bool) (pinnedCrewBinds, error) {
 	if !create && dirs.crewID == "" && dirs.output == "" && dirs.workspace == "" && dirs.crew == "" && len(dirs.all) == 0 {
 		return nil, nil // named volumes only
@@ -68,6 +68,17 @@ func (p *Provider) pinCrewBinds(dirs crewDirs, create bool) (pinnedCrewBinds, er
 			return nil, fmt.Errorf("open crew bind %q: %w", want.all[i], err)
 		}
 		pinned = append(pinned, child)
+		if !create {
+			info, err := child.Stat(".")
+			if err != nil {
+				pinned.close()
+				return nil, fmt.Errorf("stat crew bind %q: %w", want.all[i], err)
+			}
+			if i >= len(dirs.identities) || !os.SameFile(dirs.identities[i], info) {
+				pinned.close()
+				return nil, fmt.Errorf("%w: crew bind replaced", safepath.ErrUnsafe)
+			}
+		}
 	}
 	return pinned, nil
 }
@@ -94,7 +105,11 @@ func openCrewBind(parent *os.Root, parts []string, create bool) (*os.Root, error
 		return nil, err
 	}
 	opened, err := child.Stat(".")
-	if err != nil || !os.SameFile(info, opened) {
+	if err != nil {
+		child.Close()
+		return nil, fmt.Errorf("stat opened directory: %w", err)
+	}
+	if !os.SameFile(info, opened) {
 		child.Close()
 		return nil, fmt.Errorf("%w: crew directory changed during open", safepath.ErrUnsafe)
 	}
@@ -105,26 +120,10 @@ func openCrewBind(parent *os.Root, parts []string, create bool) (*os.Root, error
 	return openCrewBind(child, parts[1:], create)
 }
 
-// A runtime accepts pathnames, not host descriptors. Check their identity
-// again after image inspection and after the helper returns.
-func (p *Provider) checkCrewBinds(dirs crewDirs, pinned pinnedCrewBinds) error {
+// The daemon accepts pathnames, not host descriptors. Recheck the local
+// identities at each handoff. This cannot attest a remote filesystem.
+func (p *Provider) checkCrewBinds(dirs crewDirs) error {
 	current, err := p.pinCrewBinds(dirs, false)
-	if err != nil {
-		return err
-	}
-	defer current.close()
-	for i, dir := range current {
-		before, err := pinned[i].Stat(".")
-		if err != nil {
-			return err
-		}
-		after, err := dir.Stat(".")
-		if err != nil {
-			return err
-		}
-		if !os.SameFile(before, after) {
-			return fmt.Errorf("%w: crew bind replaced", safepath.ErrUnsafe)
-		}
-	}
-	return nil
+	current.close()
+	return err
 }

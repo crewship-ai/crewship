@@ -101,7 +101,7 @@ func TestPrepareCrewDirs_CreatesTreeUnderBase(t *testing.T) {
 
 func TestBindOwnershipConfinesCrewPaths(t *testing.T) {
 	for _, rt := range []string{"docker", "podman"} {
-		for _, mode := range []string{"normal", "outside", "other-crew", "parent-link", "child-link", "file"} {
+		for _, mode := range []string{"normal", "outside", "other-crew", "replaced", "parent-link", "child-link", "file"} {
 			t.Run(rt+"/"+mode, func(t *testing.T) {
 				f := &covRT{}
 				cfg := covRTConfig(t)
@@ -121,6 +121,13 @@ func TestBindOwnershipConfinesCrewPaths(t *testing.T) {
 					dirs.all[0] = outside
 				case "other-crew":
 					dirs.crew = other.crew
+				case "replaced":
+					if err := os.Rename(dirs.output, dirs.output+".old"); err != nil {
+						t.Fatal(err)
+					}
+					if err := os.Mkdir(dirs.output, 0700); err != nil {
+						t.Fatal(err)
+					}
 				case "parent-link":
 					parent := filepath.Dir(dirs.workspace)
 					if err := os.Rename(parent, parent+".old"); err != nil {
@@ -168,7 +175,7 @@ func TestBindOwnershipConfinesCrewPaths(t *testing.T) {
 	}
 }
 
-func TestBindOwnershipFallbackRejectsSwappedDirectory(t *testing.T) {
+func TestBindOwnershipCreateErrorPreservesSwapAndDaemonErrors(t *testing.T) {
 	f := &covRT{}
 	p := f.provider(t, covRTConfig(t))
 	p.detected.Runtime = "docker"
@@ -189,11 +196,73 @@ func TestBindOwnershipFallbackRejectsSwappedDirectory(t *testing.T) {
 		}
 		return "", http.StatusInternalServerError
 	}
-	if err := p.fixBindMountOwnership(t.Context(), "image", dirs, []string{"home"}); !errors.Is(err, safepath.ErrUnsafe) {
-		t.Fatalf("redirected fallback: %v", err)
+	if err := p.fixBindMountOwnership(t.Context(), "image", dirs, []string{"home"}); !errors.Is(err, safepath.ErrUnsafe) || !strings.Contains(err.Error(), "create failed") {
+		t.Fatalf("redirected bind on create failure: %v", err)
 	}
 	after, err := os.Stat(outside)
 	if err != nil || after.Mode() != before.Mode() {
-		t.Fatalf("fallback changed outside directory: %v, %v", after, err)
+		t.Fatalf("create failure changed outside directory: %v, %v", after, err)
+	}
+}
+
+func TestBindOwnershipRechecksSuccessfulCreateBeforeStart(t *testing.T) {
+	for _, rt := range []string{"docker", "podman"} {
+		for _, replacement := range []string{"directory", "symlink"} {
+			t.Run(rt+"/"+replacement, func(t *testing.T) {
+				cfg := covRTConfig(t)
+				target := filepath.Join(cfg.OutputBasePath, "crews", "one", "agents")
+				outside := t.TempDir()
+				f := &covRT{createFn: func(container.CreateRequest) (string, int) {
+					if err := os.Rename(target, target+".old"); err != nil {
+						t.Error(err)
+					} else if replacement == "directory" {
+						if err := os.Mkdir(target, 0700); err != nil {
+							t.Error(err)
+						}
+					} else if err := os.Symlink(outside, target); err != nil {
+						t.Error(err)
+					}
+					return "owned-helper", http.StatusCreated
+				}}
+				p := f.provider(t, cfg)
+				p.detected.Runtime = rt
+				dirs, err := p.prepareCrewDirs(provider.CrewConfig{ID: "one"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = p.fixBindMountOwnership(t.Context(), "image", dirs, []string{"home"})
+				if !errors.Is(err, safepath.ErrUnsafe) || len(f.starts) != 0 || len(f.deletes) != 1 ||
+					f.deletes[0] != "owned-helper" || strings.Contains(f.deleteQueries[0], "force=1") {
+					t.Fatalf("err=%v starts=%v deletes=%v query=%v", err, f.starts, f.deletes, f.deleteQueries)
+				}
+			})
+		}
+	}
+}
+
+func TestBindOwnershipHelperErrors(t *testing.T) {
+	for _, rt := range []string{"docker", "podman"} {
+		for _, tc := range []struct{ stage, body, want string }{
+			{"start", "", "start failed"},
+			{"exit", `{"StatusCode":9}`, "status 9"},
+			{"wait", `{"StatusCode":0,"Error":{"Message":"mount failed"}}`, "mount failed"},
+		} {
+			t.Run(rt+"/"+tc.stage, func(t *testing.T) {
+				f := &covRT{waitBody: tc.body}
+				if tc.stage == "start" {
+					f.startFn = func(string) int { return http.StatusInternalServerError }
+				}
+				p := f.provider(t, covRTConfig(t))
+				p.detected.Runtime = rt
+				dirs, err := p.prepareCrewDirs(provider.CrewConfig{ID: "one"})
+				if err != nil {
+					t.Fatal(err)
+				}
+				err = p.fixBindMountOwnership(t.Context(), "image", dirs, []string{"home"})
+				if err == nil || !strings.Contains(err.Error(), tc.want) || len(f.starts) != 1 || len(f.deletes) != 1 || f.deletes[0] != f.starts[0] {
+					t.Fatalf("err=%v starts=%v deletes=%v", err, f.starts, f.deletes)
+				}
+			})
+		}
 	}
 }
