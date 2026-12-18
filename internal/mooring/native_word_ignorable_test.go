@@ -9,6 +9,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 func docxOf(t *testing.T, parts map[string]string) []byte {
@@ -104,7 +107,7 @@ func TestImportWordDocumentRecordsALossTheEngineDidNotReport(t *testing.T) {
 // creation: a save whose document no longer names it (an editor or engine
 // that drops the unknown field) keeps it, and reads see it again.
 func TestImportLossOutlivesASaveThatDropsIt(t *testing.T) {
-	s, _, _, _, scope, p := nativeStoreFixture(t)
+	s, _, db, _, scope, p := nativeStoreFixture(t)
 	first := []byte(`{"body":[{"text":"Rich"}],"importDropped":[{"part":"word/document.xml","namespaces":["urn:x-zz"]}]}`)
 	l, _, err := s.Initialize(t.Context(), scope, p, first)
 	if err != nil {
@@ -112,6 +115,13 @@ func TestImportLossOutlivesASaveThatDropsIt(t *testing.T) {
 	}
 	if _, err = s.Save(t.Context(), l, 1, []byte(`{"body":[{"text":"Rich, edited"}]}`)); err != nil {
 		t.Fatal(err)
+	}
+	var createdAt string
+	if err := db.QueryRowContext(t.Context(), `SELECT created_at FROM craft_native_import_losses WHERE page_id=? AND workspace_id=?`, scope.ArtifactID, scope.WorkspaceID).Scan(&createdAt); err != nil {
+		t.Fatal(err)
+	}
+	if stamp, err := time.Parse(tsformat.Layout, createdAt); err != nil || tsformat.Format(stamp) != createdAt {
+		t.Fatalf("import loss created_at = %q, want fixed-width UTC timestamp", createdAt)
 	}
 	recorded, err := s.ImportLoss(t.Context(), scope)
 	if err != nil || len(recorded) != 1 || recorded[0].Part != "word/document.xml" || recorded[0].Namespaces[0] != "urn:x-zz" {

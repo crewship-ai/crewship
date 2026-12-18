@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/tsformat"
 )
 
 var ErrNativeDisabled = errors.New("native Craft documents disabled")
@@ -329,7 +330,7 @@ func (s *NativeStore) recordImportLoss(ctx context.Context, tx *sql.Tx, k EditLe
 	if err != nil {
 		return err
 	}
-	_, err = tx.ExecContext(ctx, `INSERT INTO craft_native_import_losses(page_id,workspace_id,record_json,created_at) VALUES(?,?,?,?)`, k.ArtifactID, k.WorkspaceID, string(raw), time.Now().UTC().Format(time.RFC3339Nano))
+	_, err = tx.ExecContext(ctx, `INSERT INTO craft_native_import_losses(page_id,workspace_id,record_json,created_at) VALUES(?,?,?,?)`, k.ArtifactID, k.WorkspaceID, string(raw), tsformat.Format(time.Now()))
 	return err
 }
 
