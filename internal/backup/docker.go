@@ -534,8 +534,21 @@ func (m *MobyDockerOps) ExecAsWithApproval(ctx context.Context, containerID, use
 		return -1, buf.Bytes(), fmt.Errorf("backup: exec inspect %s: %w", containerID, err)
 	}
 	if approve != nil {
-		if inspect.Running || inspect.ExitCode < 0 {
-			return -1, nil, errors.New("unconfirmed exec exit")
+		// Podman may close the stream before recording the exit. Never
+		// mistake an unknown result for a refusal or a confirmed write.
+		for attempts := 0; inspect.Running || inspect.ExitCode < 0; attempts++ {
+			if attempts >= 19 {
+				return -1, nil, errors.New("unconfirmed exec exit")
+			}
+			select {
+			case <-ctx.Done():
+				return -1, nil, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+			inspect, err = m.Client.ExecInspect(ctx, exec.ID, client.ExecInspectOptions{})
+			if err != nil {
+				return -1, nil, fmt.Errorf("inspect publication exit: %w", err)
+			}
 		}
 		if inspect.ExitCode == 0 && !gate.approved {
 			return -1, nil, errors.New("exec completed without requesting approval")

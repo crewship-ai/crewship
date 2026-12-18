@@ -195,7 +195,10 @@ accepts requests:
   not overwritten, and the key is left in drift;
 - the host may not write the file itself (it is published through the crew
   container): the intent stays pending, and the next write of that file
-  completes it.
+  completes it. This includes a first write whose `daily/` directory
+  the host could not create. The sidecar locks the file, checks the base
+  hash and syncs a temporary file before asking the host to confirm
+  authority. It discards the file if approval takes two seconds or more.
 
 The server logs `memory mutation recovery completed before serving` with
 `recovered` and `conflicted` counts when it did anything.
@@ -257,6 +260,13 @@ writes succeed again. `<canonical-path>` is the file's path on disk (the
 `canonical_path` column of the file's `memory_mutations` rows).
 
 ### A write answered 503
+
+For `memory_sidecar_upgrade_required`, refresh the crew sidecar and
+read the file again. A new write explicitly refused by the old binary
+is recorded as conflicted. If the edit is still needed, submit it with
+a new operation ID. A pending write from an earlier version can still
+complete during recovery. Retrying an entry deletion reports success
+only after confirmation, and a conflicted operation returns HTTP 409.
 
 `memory mutation authority could not be verified; retry the same
 operation_id` (`503`, `Retry-After: 1`) means the run's authority could not be

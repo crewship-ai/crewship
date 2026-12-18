@@ -545,12 +545,6 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 			} else if settled {
 				continue
 			}
-			// An older sidecar could refuse the first daily write before
-			// creating daily/. Never write through an unpinned path at boot.
-			// Leave a live creation for inline recovery with the crew writer.
-			if file.missingDaily && file.deniedWrite == nil {
-				continue
-			}
 			// The parked blob is the durable data §8 requires the intent to
 			// carry; redo the write from it.
 			var blob []byte
@@ -568,6 +562,12 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 			if got := sha256Hex(blob); got != p.targetSHA {
 				return recovered, fenced, fmt.Errorf("recovery blob for mutation %s hashes to %s, expected %s",
 					p.id, short(got), short(p.targetSHA))
+			}
+			// An older sidecar could refuse the first daily write before
+			// creating daily/. Never write through an unpinned path at boot.
+			// Leave a live creation for inline recovery with the crew writer.
+			if file.missingDaily && file.deniedWrite == nil {
+				continue
 			}
 			prepared, perr := file.prepare(p.baseSHA, blob)
 			if perr != nil {

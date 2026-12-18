@@ -144,7 +144,8 @@ func uploadReservation(r *http.Request) int64 {
 
 // spoolFileSave receives a Files upload at the client's pace into a private
 // temporary file, so the hop to crewshipd, whose IPC server and client allow
-// 30 seconds, carries the bytes from local disk. The caller uses closeUploadSpool. The body is already capped by BodyCap at the upload limit.
+// 30 seconds, carries the bytes from local disk. The caller uses closeUploadSpool.
+// The body is already capped by BodyCap at the upload limit.
 func spoolFileSave(w http.ResponseWriter, r *http.Request) (*os.File, int64, error) {
 	r.Body = uploadBody(w, r.Body)
 	f, err := os.CreateTemp("", "crewship-files-save-*")

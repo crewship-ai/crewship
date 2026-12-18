@@ -936,10 +936,9 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 	// conflicted here would turn a database blip into a permanent
 	// memory_conflict for that operation id.
 	//
-	// The only operation between this check and publication is the rename
-	// itself. A lease-backed Authorize refuses a lease that expires within
-	// DefaultPublicationLeaseMargin, so a lease that passes here outlives the
-	// rename by at least that margin. What the check cannot cover is a
+	// Local writes rename immediately. A delegated writer waits for the
+	// approval byte under the canonical lock and discards late answers.
+	// The entire exchange must fit within DefaultPublicationLeaseMargin. What the check cannot cover is a
 	// revocation that does not wait for the lease (an explicit cancel or
 	// re-assignment committed while the rename runs); the rename is the
 	// publication point and nothing re-checks after it. The confirmation in

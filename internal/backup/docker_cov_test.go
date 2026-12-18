@@ -66,9 +66,10 @@ type fakeDaemon struct {
 	execStdout []byte
 	// execReadStdin: drain the hijacked conn before responding (true
 	// for tar-pipe flows; false for plain Exec).
-	execApprove   chan string
-	execReadStdin bool
-	execStdin     []byte
+	execApprove     chan string
+	execUnknownOnce bool
+	execReadStdin   bool
+	execStdin       []byte
 	// execInspectStatus + execExitCode control GET /exec/{id}/json.
 	execInspectStatus int
 	execExitCode      int
@@ -206,7 +207,14 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = fmt.Fprintf(w, `{"ID":"exec123","Running":false,"ExitCode":%d}`, d.execExitCode)
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		exit := d.execExitCode
+		if d.execUnknownOnce {
+			d.execUnknownOnce = false
+			exit = -1
+		}
+		_, _ = fmt.Fprintf(w, `{"ID":"exec123","Running":false,"ExitCode":%d}`, exit)
 	default:
 		writeDaemonErr(w, http.StatusNotFound, "page not found: "+path)
 	}
@@ -992,6 +1000,7 @@ func TestMobyDockerOps_ExecApproval(t *testing.T) {
 			d := newFakeDaemon()
 			if mode != "missing" {
 				d.execApprove = make(chan string, 1)
+				d.execUnknownOnce = true
 			}
 			ops := newMobyOps(t, d)
 			rejected := errors.New("expired")
@@ -1009,7 +1018,12 @@ func TestMobyDockerOps_ExecApproval(t *testing.T) {
 				}
 				return
 			}
-			got := <-d.execApprove
+			var got string
+			select {
+			case got = <-d.execApprove:
+			case <-time.After(3 * time.Second):
+				t.Fatalf("missing approval exchange: %v", err)
+			}
 			if checks != 1 || mode == "approved" && (got != "!" || code != 0 || err != nil) || mode == "refused" && (got != "" || !errors.Is(err, rejected)) {
 				t.Fatalf("checks=%d input=%q code=%d err=%v", checks, got, code, err)
 			}
