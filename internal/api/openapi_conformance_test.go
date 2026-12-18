@@ -173,6 +173,15 @@ func TestOpenAPISpec_AuthWorkspaceAndResponseContracts(t *testing.T) {
 	if got := string(operation("/api/v1/system/setup-status", "GET")["security"]); got != "[]" {
 		t.Errorf("public setup status security = %s, want []", got)
 	}
+	var bootstrapResponses map[string]json.RawMessage
+	if err := json.Unmarshal(operation("/api/v1/bootstrap", "POST")["responses"], &bootstrapResponses); err != nil {
+		t.Fatal(err)
+	}
+	for _, status := range []string{"200", "201", "400", "403", "410", "500", "503"} {
+		if _, ok := bootstrapResponses[status]; !ok {
+			t.Errorf("bootstrap response %s missing from OpenAPI", status)
+		}
+	}
 
 	contentTypes := func(path, method string) map[string]json.RawMessage {
 		var response map[string]json.RawMessage

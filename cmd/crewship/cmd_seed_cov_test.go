@@ -197,6 +197,7 @@ func TestBootstrapCodeForServer(t *testing.T) {
 func TestPostBootstrapCov_Headers(t *testing.T) {
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{"user_id": covSeedUserID}))
 
 	resp, err := postBootstrap(context.Background(), s.URL(), "tok-setup-123",
@@ -371,6 +372,7 @@ func TestSeedBootstrapCov_HardFailure(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.ErrorResponse(500, "kaboom"))
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
@@ -387,6 +389,7 @@ func TestSeedBootstrapCov_AlreadyInitializedNoAuth(t *testing.T) {
 	s := clitest.NewStubServer()
 	defer s.Close()
 	// Server's real shape: 403 + "Already initialized — ..." sentinel.
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.ErrorResponse(403, "Already initialized — run crewship login"))
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{} // no token → requireAuth fails
@@ -403,6 +406,7 @@ func TestSeedBootstrapCov_ConflictFallsBackToExistingAuth(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.ErrorResponse(http.StatusConflict, "exists"))
 	s.OnGet("/api/v1/auth/cli-token/validate", clitest.JSONResponse(200, map[string]string{
 		"user_id": covSeedUserID,
@@ -432,6 +436,7 @@ func covSeedStub(t *testing.T) *clitest.StubServer {
 	s := clitest.NewStubServer()
 	t.Cleanup(s.Close)
 	s.OnGet("/api/v1/workspaces", clitest.JSONResponse(200, []map[string]string{{"id": covSeedWSID, "name": "Demo", "slug": "demo", "currentUserRole": "OWNER"}}))
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{
 		"user_id":      covSeedUserID,
 		"workspace_id": covSeedWSID,
@@ -574,6 +579,7 @@ func TestRunSeedCov_CustomPasswordStaysOutOfOutput(t *testing.T) {
 func TestRunSeedCov_CustomPasswordAndBootstrapFailure(t *testing.T) {
 	s := clitest.NewStubServer()
 	t.Cleanup(s.Close)
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.ErrorResponse(500, "db locked"))
 	covSetupRunSeed(t, s)
 	covSetFlag(t, seedCmd, "password", "supersecret")

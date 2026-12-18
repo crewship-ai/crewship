@@ -7,12 +7,16 @@ import (
 	"crypto/subtle"
 	"encoding/hex"
 	"errors"
+	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
+	"regexp"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 // The plaintext is delivered only through the installation's private file.
@@ -72,17 +76,47 @@ func (h *AuthHandler) ArmDeployRaceWindow(ctx context.Context, dataDir string, w
 	return nil
 }
 
-// Publish a complete, private file in one rename. Never truncate or write
-// through the previous path, even if the last server stopped during setup.
+var bootstrapFilePattern = regexp.MustCompile(`^[0-9a-f]{64}\n$`)
+
+// An installation may already use this path for an unrelated file, including
+// its SQLite database. Only rotate the exact private file format we issue.
+func checkPriorBootstrapCode(path string, expected os.FileInfo) error {
+	const fileSize = 64 + 1 // 256 bits encoded as lowercase hex, then LF.
+	if expected.Mode() != 0o600 || expected.Size() != fileSize {
+		return errors.New("bootstrap-token must be a private setup code file (mode 0600)")
+	}
+	f, err := memory.OpenNoFollow(path)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	current, err := f.Stat()
+	if err != nil || !os.SameFile(expected, current) || current.Mode() != 0o600 || current.Size() != fileSize {
+		return errors.New("bootstrap-token changed during setup")
+	}
+	data, err := io.ReadAll(io.LimitReader(f, fileSize+1))
+	if err != nil || !bootstrapFilePattern.Match(data) {
+		return errors.New("bootstrap-token does not contain a single setup code")
+	}
+	return nil
+}
+
+// Stage a complete file privately. Never open the destination for writing.
 func publishBootstrapCode(path, code string) (os.FileInfo, error) {
-	if old, err := os.Lstat(path); err == nil {
-		if !old.Mode().IsRegular() {
-			return nil, errors.New("bootstrap-token must be a regular file")
+	old, err := os.Lstat(path)
+	if err == nil {
+		if err := checkPriorBootstrapCode(path, old); err != nil {
+			return nil, err
 		}
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, err
 	}
-	f, err := os.CreateTemp(filepath.Dir(path), ".bootstrap-token-*.tmp")
+	stage, err := os.MkdirTemp(filepath.Dir(path), ".bootstrap-token-*")
+	if err != nil {
+		return nil, err
+	}
+	defer os.Remove(stage) // Never recursively delete an unexpected entry.
+	f, err := os.OpenFile(filepath.Join(stage, "new"), os.O_CREATE|os.O_EXCL|os.O_WRONLY, 0o600)
 	if err != nil {
 		return nil, err
 	}
@@ -105,10 +139,41 @@ func publishBootstrapCode(path, code string) (os.FileInfo, error) {
 	if !info.Mode().IsRegular() || info.Mode().Perm() != 0o600 {
 		return nil, errors.New("bootstrap-token requires owner-only access")
 	}
-	if err := os.Rename(f.Name(), path); err != nil {
+	if err := installBootstrapCode(path, f.Name(), old); err != nil {
 		return nil, err
 	}
 	return info, nil
+}
+
+// Link only into an empty slot. On restart move the previous entry aside
+// first, then verify the file actually moved before allowing its removal.
+func installBootstrapCode(path, staged string, old os.FileInfo) error {
+	if old == nil {
+		return os.Link(staged, path)
+	}
+	current, err := os.Lstat(path)
+	if err != nil || !os.SameFile(current, old) {
+		return errors.New("bootstrap-token changed before rotation")
+	}
+	previous := filepath.Join(filepath.Dir(staged), "previous")
+	if err := os.Rename(path, previous); err != nil {
+		return err
+	}
+	err = checkPriorBootstrapCode(previous, old)
+	if err == nil {
+		err = os.Link(staged, path)
+	}
+	if err != nil {
+		// Restore without clobbering a new arrival. If the path is already
+		// occupied, keep the displaced file for the operator.
+		if restoreErr := os.Link(previous, path); restoreErr != nil {
+			return fmt.Errorf("%w (preserved previous file at %s: %v)", err, previous, restoreErr)
+		}
+	}
+	if removeErr := os.Remove(previous); removeErr != nil {
+		return removeErr
+	}
+	return err
 }
 
 func (h *AuthHandler) authorizeBootstrap(w http.ResponseWriter, supplied string) bool {

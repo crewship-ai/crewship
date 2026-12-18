@@ -628,31 +628,27 @@ func seedBootstrap(ctx context.Context, password, setupFile string) (*cli.Client
 
 	// A previous attempt can finish bootstrap and consume the file before
 	// the remaining seed phases finish. In that case reuse existing auth.
-	if setupFile != "" {
-		probe := cli.NewClient(server, "", "").WithContext(ctx)
-		resp, err := probe.Get("/api/v1/system/setup-status")
-		if err != nil {
-			return nil, "", fmt.Errorf("check first-admin setup: %w", err)
-		}
-		if err := cli.CheckError(resp); err != nil {
-			return nil, "", err
-		}
-		var status struct {
-			NeedsBootstrap *bool `json:"needs_bootstrap"`
-		}
-		if err := cli.ReadJSON(resp, &status); err != nil {
-			return nil, "", err
-		}
-		if status.NeedsBootstrap == nil {
-			return nil, "", errors.New("missing first-admin setup status")
-		}
-		if !*status.NeedsBootstrap {
-			return seedExistingAccount(ctx)
-		}
+	probe := cli.NewClient(server, "", "").WithContext(ctx)
+	statusResp, err := probe.Get("/api/v1/system/setup-status")
+	if err != nil {
+		return nil, "", fmt.Errorf("bootstrap request failed while checking setup status: %w", err)
+	}
+	if err := cli.CheckError(statusResp); err != nil {
+		return nil, "", err
+	}
+	var status struct {
+		NeedsBootstrap *bool `json:"needs_bootstrap"`
+	}
+	if err := cli.ReadJSON(statusResp, &status); err != nil {
+		return nil, "", err
+	}
+	if status.NeedsBootstrap == nil {
+		return nil, "", errors.New("missing first-admin setup status")
+	}
+	if !*status.NeedsBootstrap {
+		return seedExistingAccount(ctx)
 	}
 
-	// Initialized servers still return the existing "already initialized"
-	// response when there is no local setup file, so seed can use stored auth.
 	setupToken, err := bootstrapCodeForServer(server, setupFile)
 	if err != nil {
 		return nil, "", err

@@ -462,9 +462,17 @@ func TestSeedBootstrapAfterSetupFileConsumed(t *testing.T) {
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
 	t.Setenv("CREWSHIP_TOKEN", "")
-	_, _, err := seedBootstrap(context.Background(), "pw", filepath.Join(t.TempDir(), "consumed"))
-	if err == nil || !strings.Contains(err.Error(), "already initialized") {
-		t.Fatalf("expected normal authentication, got %v", err)
+	root := t.TempDir()
+	t.Setenv("CREWSHIP_HOME", root)
+	t.Setenv("CREWSHIP_DATA_DIR", "")
+	if err := os.Mkdir(filepath.Join(root, "bootstrap-token"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"", filepath.Join(root, "consumed")} {
+		_, _, err := seedBootstrap(context.Background(), "pw", file)
+		if err == nil || !strings.Contains(err.Error(), "already initialized") {
+			t.Fatalf("expected normal authentication, got %v", err)
+		}
 	}
 	if len(s.CallsFor("POST", "/api/v1/bootstrap")) != 0 {
 		t.Fatal("seed tried to initialize an existing account")
@@ -485,6 +493,7 @@ func TestSeedBootstrapCov2_ForwardsSetupToken(t *testing.T) {
 
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{
 		"user_id": covSeedUserID, "workspace_id": covSeedWSID, "cli_token": "tok-x",
 	}))
@@ -511,6 +520,7 @@ func TestSeedBootstrapCov2_FreshNamesTheDemoWorkspace(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{
 		"user_id": covSeedUserID, "workspace_id": covSeedWSID, "cli_token": "tok-x",
 	}))
@@ -532,6 +542,7 @@ func TestSeedBootstrapCov2_FreshButBadJSON(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.TextResponse(201, "not json"))
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
@@ -554,6 +565,7 @@ func TestSeedBootstrapCov2_SaveConfigFailureIsNonFatal(t *testing.T) {
 
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{
 		"user_id": covSeedUserID, "workspace_id": covSeedWSID, "cli_token": "tok-x",
 	}))
@@ -574,6 +586,7 @@ func TestSeedBootstrapCov2_ConflictWithTokenButNoWorkspace(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.ErrorResponse(http.StatusConflict, "exists"))
 	flagServer = s.URL()
 	flagWorkspace = ""

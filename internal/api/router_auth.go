@@ -44,6 +44,8 @@ func (r *Router) registerAuthRoutes() {
 	authH.invitationJournal = r.journal
 	authH.license = r.license
 	r.authHandler = authH
+	// Authorization returns 403 and 410 through a helper whose status is dynamic.
+	// openapi: responses 200,201,400,403,410,500,503
 	r.mux.HandleFunc("POST /api/v1/bootstrap", authH.Bootstrap)
 	r.mux.HandleFunc("POST /api/v1/auth/signup", authH.Signup)
 	r.authedSelfMut("POST", "/api/v1/auth/invitation/accept", authH.AcceptInvitation)
