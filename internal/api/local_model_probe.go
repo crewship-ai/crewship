@@ -9,6 +9,7 @@ package api
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -16,23 +17,28 @@ import (
 	"strings"
 	"syscall"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/httpsafe"
 )
 
 // probeLocalModelEndpoint dials a local-model base URL and reports whether it
 // answers with a model list, plus how many models it advertises.
 //
-// This is a SERVER-SIDE dial, so it is SSRF-aware: the dialer refuses
-// link-local / cloud-metadata addresses (169.254.0.0/16 and the IPv6 forms) at
-// connect time, after DNS resolution, so a hostname that resolves to the
-// metadata endpoint can't pivot. RFC1918/loopback are allowed on purpose — a
-// LAN or on-host Ollama is exactly the endpoint an operator wants to test.
+// This is a SERVER-SIDE dial, so it is SSRF-aware: the dialer checks the
+// resolved address at connect time with the shared httpsafe tiers, so a
+// hostname that resolves to an internal address can't pivot. Link-local and
+// cloud metadata (169.254.169.254 and AWS's fd00:ec2::254) are refused always.
+// RFC1918, CGNAT, loopback and ULA are reachable only when the operator set
+// CREWSHIP_ALLOW_PRIVATE_ENDPOINTS — the same ceiling the agent's own model
+// traffic and Ollama discovery use, so the probe never reaches a LAN endpoint
+// the runtime could not.
 //
-// Because that private-range allowance makes this a usable internal-scan
-// primitive, the caller MUST only reach it with an already-vetted, role-gated
-// URL: the credential Test-STORED path (canRole "update" + workspace
-// visibility, value from the DB). It must NOT be reached from the
-// unauthenticated Test-body path with a caller-supplied URL — probeProvider's
-// dialEndpoint gate enforces that.
+// The caller MUST still only reach it with an already-vetted, role-gated URL:
+// the credential Test-STORED path (canRole "update" + workspace visibility,
+// value from the DB). It must NOT be reached from the unauthenticated
+// Test-body path with a caller-supplied URL — probeProvider's dialEndpoint
+// gate enforces that. Transport errors come back as fixed messages, so the
+// probe does not tell a closed port from a filtered one.
 func probeLocalModelEndpoint(ctx context.Context, baseURL string) testResult {
 	base := strings.TrimRight(strings.TrimSpace(baseURL), "/")
 	if base == "" {
@@ -92,7 +98,7 @@ func probeCount(ctx context.Context, client *http.Client, url, arrayKey string) 
 	}
 	resp, err := client.Do(req)
 	if err != nil {
-		return 0, false, "connection failed: " + err.Error()
+		return 0, false, endpointProbeErrorMessage(err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -115,23 +121,34 @@ func probeCount(ctx context.Context, client *http.Client, url, arrayKey string) 
 	return len(arr), true, ""
 }
 
+// errEndpointBlocked marks a dial endpointDialControl refused.
+var errEndpointBlocked = errors.New("endpoint address not allowed")
+
 // endpointDialControl runs after DNS resolution with the concrete IP in
-// address; it refuses link-local / metadata / multicast / unspecified targets
-// so a server-side endpoint probe can't be turned into a cloud-metadata SSRF.
+// address. It applies httpsafe's two tiers under the instance-wide
+// private-endpoint ceiling, so a server-side endpoint probe can't be turned
+// into a cloud-metadata SSRF or, without the operator's opt-in, a LAN scanner.
 func endpointDialControl(network, address string, _ syscall.RawConn) error {
 	host, _, err := net.SplitHostPort(address)
 	if err != nil {
 		return err
 	}
-	ip := net.ParseIP(host)
+	ip := httpsafe.ParseIPStripZone(host)
 	if ip == nil {
 		return nil // not an IP literal; the resolver already produced concrete IPs on real dials
 	}
-	if v4 := ip.To4(); v4 != nil && v4[0] == 169 && v4[1] == 254 {
-		return fmt.Errorf("endpoint resolves to a link-local/metadata address (%s) — refused", ip)
-	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() || ip.IsUnspecified() || ip.IsMulticast() {
-		return fmt.Errorf("endpoint resolves to a disallowed address (%s) — refused", ip)
+	if httpsafe.IsBlockedIPForEndpoint(ip, instanceAllowsPrivateEndpoints()) {
+		return fmt.Errorf("%w: %s", errEndpointBlocked, ip)
 	}
 	return nil
+}
+
+// endpointProbeErrorMessage maps a transport error to a fixed message. The raw
+// error separates refused from timed out from a TLS failure, which would make
+// the probe a port scanner for whoever may test the credential.
+func endpointProbeErrorMessage(err error) string {
+	if errors.Is(err, errEndpointBlocked) {
+		return "connection refused by policy: the endpoint resolves to a private or internal address (an operator can allow private endpoints with CREWSHIP_ALLOW_PRIVATE_ENDPOINTS)"
+	}
+	return "connection failed: could not reach the endpoint"
 }

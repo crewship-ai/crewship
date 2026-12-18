@@ -16,24 +16,61 @@ import (
 	"net/url"
 	"os"
 	"strings"
-	"syscall"
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/egresspolicy"
 	"github.com/crewship-ai/crewship/internal/httpsafe"
 )
 
-// ErrSSRFBlocked is returned when a hook URL resolves to an address the
-// guard refuses to dial. Loopback / link-local / unspecified / multicast
-// destinations are always blocked. RFC1918 (private) destinations are
-// blocked unless the operator explicitly opts in via the env var below —
-// internal LAN webhook receivers are common enough to be worth the
-// override, but the default has to be strict so a misconfigured hook
-// cannot hit cloud metadata IMDS or the crewshipd internal API on
-// localhost.
+// errHookRequestFailed is the fixed error a hook request returns when the
+// transport fails for any reason other than a policy refusal.
+var errHookRequestFailed = errors.New("could not reach the hook receiver")
+
+// ErrSSRFBlocked is returned when a hook URL names an address the guard
+// refuses. The guard is httpsafe's two tiers: link-local (cloud metadata
+// IMDS over IPv4 and IPv6), multicast, reserved, benchmark and NAT64
+// destinations are always blocked. Loopback, RFC1918, CGNAT and IPv6 ULA
+// destinations are blocked unless the operator explicitly opts in via the
+// env var below — internal LAN webhook receivers are common enough to be
+// worth the override, but the default has to be strict so a misconfigured
+// hook cannot hit cloud metadata or the crewshipd internal API on localhost.
 var ErrSSRFBlocked = errors.New("ssrf guard: destination not allowed")
 
 const allowPrivateEnvVar = "CREWSHIP_HOOKS_ALLOW_PRIVATE"
+
+// hookProxyEnvVar names the egress proxy hook requests go through. Hooks never
+// use the ambient HTTP_PROXY/HTTPS_PROXY: a proxy has to be chosen for them on
+// purpose, because it changes what the address check can see.
+//
+// With a proxy set, the daemon dials only the proxy, and the proxy resolves and
+// connects to the hook's host. The resolved-address check therefore does NOT
+// apply to the target, and the proxy's own ACL is what keeps hooks off
+// internal hosts. The proxy itself is trusted operator configuration, so it is
+// dialled without the address check. What still applies: the scheme check,
+// the literal-IP check on the hook URL and on every redirect, and the crew
+// egress allowlist.
+const hookProxyEnvVar = "CREWSHIP_HOOKS_PROXY_URL"
+
+// hookProxyURL returns the configured hook proxy, nil when none is set, or an
+// error for a value that is not an http(s) URL with a host. A bad value fails
+// the request rather than silently going direct.
+func hookProxyURL() (*url.URL, error) {
+	raw := strings.TrimSpace(os.Getenv(hookProxyEnvVar))
+	if raw == "" {
+		return nil, nil
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return nil, fmt.Errorf("%s must be an http or https URL with a host", hookProxyEnvVar)
+	}
+	return u, nil
+}
+
+// hookProxy is the transport's Proxy function: the operator's hook proxy, or
+// a direct connection. It never reads HTTP(S)_PROXY.
+func hookProxy(*http.Request) (*url.URL, error) {
+	return hookProxyURL()
+}
 
 func allowPrivateHookDestinations() bool {
 	switch strings.ToLower(strings.TrimSpace(os.Getenv(allowPrivateEnvVar))) {
@@ -44,68 +81,60 @@ func allowPrivateHookDestinations() bool {
 }
 
 // blockedAddrReason returns a non-empty reason if ip is unsafe to dial
-// from a hook handler. Empty string = OK to dial.
-//
-// Always blocked, no override: link-local (cloud metadata IMDS lives at
-// 169.254.169.254 — never a legitimate webhook target), multicast,
-// unspecified. The allow-private opt-in covers loopback + RFC1918, both
-// of which are "trust your internal network" calls the operator should
-// make explicitly.
+// from a hook handler. Empty string = OK to dial. The decision is
+// httpsafe.IsBlockedIPForEndpoint; this only words it for the journal.
 func blockedAddrReason(ip net.IP) string {
 	if ip == nil {
 		return "unresolved address"
 	}
-	if ip.IsLinkLocalUnicast() || ip.IsLinkLocalMulticast() {
-		return "link-local (cloud metadata IMDS lives here)"
+	if httpsafe.IsHardBlockedIP(ip) {
+		return "link-local, metadata, multicast or reserved address"
 	}
-	if ip.IsUnspecified() {
-		return "unspecified"
-	}
-	if ip.IsMulticast() {
-		return "multicast"
-	}
-	if allowPrivateHookDestinations() {
+	if !httpsafe.IsBlockedIPForEndpoint(ip, allowPrivateHookDestinations()) {
 		return ""
 	}
 	if ip.IsLoopback() {
 		return "loopback — set " + allowPrivateEnvVar + "=true to allow"
 	}
-	if ip.IsPrivate() {
-		return "private (RFC1918) — set " + allowPrivateEnvVar + "=true to allow"
-	}
-	return ""
+	return "private network — set " + allowPrivateEnvVar + "=true to allow"
 }
 
-// hookDialer fires the SSRF guard inside Control, which runs after DNS
-// resolution and on every redirect target. This is the authoritative
-// defense — pre-flight URL parsing only catches static literals.
-var hookDialer = &net.Dialer{
-	Timeout:   10 * time.Second,
-	KeepAlive: 30 * time.Second,
-	Control: func(network, address string, _ syscall.RawConn) error {
-		host, _, err := net.SplitHostPort(address)
-		if err != nil {
-			return fmt.Errorf("ssrf guard: bad address %q: %w", address, err)
-		}
-		ip := net.ParseIP(host)
-		if reason := blockedAddrReason(ip); reason != "" {
-			return fmt.Errorf("%w: %s -> %s", ErrSSRFBlocked, address, reason)
-		}
-		return nil
-	},
+// hookDialContext is the authoritative SSRF defence: it resolves the host,
+// refuses the dial when any resolved address is blocked, and connects to the
+// address it checked, so a DNS rebind cannot swap the target. It runs on
+// every dial, redirects included, and reads the opt-in at dial time.
+func hookDialContext(ctx context.Context, network, addr string) (net.Conn, error) {
+	if proxy, perr := hookProxyURL(); perr == nil && proxy != nil {
+		// Every request goes to the proxy (hookProxy), so this dial is to the
+		// operator's proxy, not to the hook target.
+		return hookProxyDialer.DialContext(ctx, network, addr)
+	}
+	conn, err := httpsafe.SafeDialContextForEndpoint(10*time.Second, allowPrivateHookDestinations())(ctx, network, addr)
+	if err != nil && errors.Is(err, httpsafe.ErrBlocked) {
+		return nil, fmt.Errorf("%w: %s: %w", ErrSSRFBlocked, addr, err)
+	}
+	return conn, err
 }
+
+// hookProxyDialer dials the operator-configured hook proxy.
+var hookProxyDialer = &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second}
 
 // defaultHTTPClient is shared across handler calls so we benefit from
 // connection reuse. Timeout is also enforced per-call via
 // http.NewRequestWithContext; the client-level Timeout is a belt-and-braces
-// guard against a context leak. The Transport's DialContext is wired
-// through hookDialer so every dial (including redirects) goes through
-// the SSRF guard.
+// guard against a context leak. The Transport's DialContext is
+// hookDialContext, so every dial (including redirects) goes through the
+// SSRF guard.
+//
+// The transport ignores HTTP(S)_PROXY. With the ambient proxy honoured, the
+// dial guard would see the proxy's address and pass it, and the proxy would
+// then connect to whatever the hook URL names. An operator who needs a proxy
+// sets CREWSHIP_HOOKS_PROXY_URL (see hookProxyEnvVar).
 var defaultHTTPClient = &http.Client{
 	Timeout: 30 * time.Second,
 	Transport: &http.Transport{
-		Proxy:                 http.ProxyFromEnvironment,
-		DialContext:           hookDialer.DialContext,
+		Proxy:                 hookProxy,
+		DialContext:           hookDialContext,
 		ForceAttemptHTTP2:     true,
 		MaxIdleConns:          16,
 		IdleConnTimeout:       90 * time.Second,
@@ -117,7 +146,7 @@ var defaultHTTPClient = &http.Client{
 // validateHookURL is a fast-fail static check on the URL before we even
 // dispatch the request. Only http/https are allowed — file://, gopher://
 // etc. would bypass the dialer entirely (handled by special transports).
-// Pure-IP literals are also resolved here so a misconfigured hook
+// Pure-IP literals are also checked here so a misconfigured hook
 // surfaces a useful error instead of "ssrf guard: ..." after the dial.
 func validateHookURL(raw string) error {
 	u, err := url.Parse(raw)
@@ -133,7 +162,7 @@ func validateHookURL(raw string) error {
 		return fmt.Errorf("missing host")
 	}
 	// If the URL is an IP literal we can fail fast without DNS.
-	if ip := net.ParseIP(host); ip != nil {
+	if ip := httpsafe.ParseIPStripZone(host); ip != nil {
 		if reason := blockedAddrReason(ip); reason != "" {
 			return fmt.Errorf("%w: %s -> %s", ErrSSRFBlocked, host, reason)
 		}
@@ -245,39 +274,51 @@ func httpHandler(ctx context.Context, db *sql.DB, h Hook, ec EventContext) (Resu
 	resp, err := client.Do(req)
 	latency := time.Since(start)
 	if err != nil {
+		// The transport's own error names the resolved address and tells a
+		// refused port from a timeout. The message and the returned error both
+		// land in the journal, which members read who cannot see the target,
+		// so each case gets fixed text that keeps only the sentinel.
+		//
 		// SSRF rejections wear an OutcomeBlock so the journal makes the
 		// reason visible (Error implies transport hiccup, not a policy
 		// decision).
 		if errors.Is(err, ErrSSRFBlocked) {
 			return Result{
 				Outcome: OutcomeBlock,
-				Message: "ssrf guard: " + err.Error(),
+				Message: "ssrf guard: destination not allowed",
 				Latency: latency,
-			}, err
+			}, ErrSSRFBlocked
 		}
 		// #1367: a redirect refused by the crew allowlist (or SSRF re-check) on a
 		// hop is a policy decision, not a transport error — surface it as a Block.
-		if errors.Is(err, egresspolicy.ErrEgressBlocked) || errors.Is(err, httpsafe.ErrBlocked) {
+		if errors.Is(err, egresspolicy.ErrEgressBlocked) {
 			return Result{
 				Outcome: OutcomeBlock,
-				Message: "crew egress policy (redirect): " + err.Error(),
+				Message: "crew egress policy (redirect): destination not allowed",
 				Latency: latency,
-			}, err
+			}, fmt.Errorf("%w: redirect refused", egresspolicy.ErrEgressBlocked)
+		}
+		if errors.Is(err, httpsafe.ErrBlocked) || errors.Is(err, httpsafe.ErrInvalidURL) {
+			return Result{
+				Outcome: OutcomeBlock,
+				Message: "crew egress policy (redirect): destination not allowed",
+				Latency: latency,
+			}, fmt.Errorf("%w: redirect refused", ErrSSRFBlocked)
 		}
 		return Result{
 			Outcome: OutcomeError,
-			Message: "request: " + err.Error(),
+			Message: "request failed: " + errHookRequestFailed.Error(),
 			Latency: latency,
-		}, err
+		}, errHookRequestFailed
 	}
 	defer resp.Body.Close()
 
-	// Drain and truncate so the full response lands in the journal without
-	// risking multi-MB entries from a misbehaving webhook.
-	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
+	// Only the status is kept. The response body is drained, not recorded:
+	// the journal is readable by members who cannot read the hook's target,
+	// so recording it would hand them whatever that endpoint answers.
+	_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 64<<10))
 	payload := map[string]any{
 		"status": resp.StatusCode,
-		"body":   string(respBody),
 	}
 
 	switch {
@@ -291,7 +332,7 @@ func httpHandler(ctx context.Context, db *sql.DB, h Hook, ec EventContext) (Resu
 	default:
 		return Result{
 			Outcome: OutcomeBlock,
-			Message: fmt.Sprintf("http %d: %s", resp.StatusCode, truncate(string(respBody), 200)),
+			Message: fmt.Sprintf("http %d", resp.StatusCode),
 			Latency: latency,
 			Payload: payload,
 		}, nil

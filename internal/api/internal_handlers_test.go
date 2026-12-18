@@ -7,7 +7,6 @@ import (
 	"database/sql"
 	"encoding/json"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -1743,33 +1742,8 @@ func TestResolveAgentIntegrations_Empty(t *testing.T) {
 }
 
 // ============================================================================
-// integration_test_connection.go — testMCPConnection + isPrivateIP + ssrfSafeTransport
+// integration_test_connection.go — testMCPConnection + outboundEndpointTransport
 // ============================================================================
-
-func TestIsPrivateIP(t *testing.T) {
-	t.Parallel()
-	cases := []struct {
-		ip   string
-		want bool
-	}{
-		{"127.0.0.1", true},
-		{"10.0.0.1", true},
-		{"172.16.0.1", true},
-		{"192.168.1.1", true},
-		{"169.254.1.1", true},
-		{"::1", true},
-		{"8.8.8.8", false},
-		{"1.1.1.1", false},
-	}
-	for _, tc := range cases {
-		t.Run(tc.ip, func(t *testing.T) {
-			ip := mustParseIP(t, tc.ip)
-			if got := isPrivateIP(ip); got != tc.want {
-				t.Errorf("isPrivateIP(%s) = %v, want %v", tc.ip, got, tc.want)
-			}
-		})
-	}
-}
 
 func TestTestMCPConnection_Stdio(t *testing.T) {
 	t.Parallel()
@@ -1849,11 +1823,14 @@ func TestLooksLikeSSE(t *testing.T) {
 	}
 }
 
-func TestSSRFSafeTransport_Construct(t *testing.T) {
+func TestOutboundEndpointTransport_Construct(t *testing.T) {
 	t.Parallel()
-	tr := ssrfSafeTransport()
+	tr := outboundEndpointTransport()
 	if tr == nil || tr.DialContext == nil {
 		t.Fatal("expected non-nil transport with DialContext")
+	}
+	if tr.Proxy != nil {
+		t.Fatal("outbound endpoint transport must not use an ambient proxy")
 	}
 }
 
@@ -2608,17 +2585,4 @@ func TestGenerateCUID_Unique(t *testing.T) {
 		}
 		seen[id] = struct{}{}
 	}
-}
-
-// ============================================================================
-// helpers
-// ============================================================================
-
-func mustParseIP(t *testing.T, s string) net.IP {
-	t.Helper()
-	ip := net.ParseIP(s)
-	if ip == nil {
-		t.Fatalf("invalid IP: %q", s)
-	}
-	return ip
 }

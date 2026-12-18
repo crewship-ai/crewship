@@ -355,7 +355,7 @@ POST /api/v1/notification-channels/test roleInline
 POST /api/v1/notification-channels/{id}/agents roleInline
 POST /api/v1/notification-channels/{id}/test roleInline
 POST /api/v1/oauth/auto-connect roleManage
-POST /api/v1/oauth/discover roleSelf
+POST /api/v1/oauth/discover roleCreate
 POST /api/v1/oauth/exchange roleInline
 POST /api/v1/oauth/initiate roleInline
 POST /api/v1/oauth/loopback roleInline

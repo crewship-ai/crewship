@@ -843,7 +843,10 @@ func (r *Router) registerOrchestrationRoutes() orchestrationHandlers {
 	r.mux.HandleFunc("GET /api/v1/oauth/callback", oauth.Callback) // No auth — uses state token
 	r.authedMut("POST", "/api/v1/oauth/exchange", roleInline, oauth.Exchange)
 	r.authedMut("POST", "/api/v1/oauth/loopback", roleInline, oauth.Loopback)
-	r.authedSelfMut("POST", "/api/v1/oauth/discover", oauth.Discover)
+	// Discovery makes the daemon fetch URLs the caller and the remote server
+	// choose, so it needs a workspace role, not just a session: MANAGER+, the
+	// tier that may test and create the MCP integrations it serves.
+	r.authedMut("POST", "/api/v1/oauth/discover", roleCreate, oauth.Discover)
 	r.authedMut("POST", "/api/v1/oauth/auto-connect", roleManage, oauth.AutoConnect)
 
 	// Crewshipd proxy + agent runtime routes (require IPC socket)
