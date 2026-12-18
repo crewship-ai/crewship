@@ -440,4 +440,7 @@ describe("Crewship mark colour", () => {
   it("is never set by an accent block", () => {
     expect(accentsCss).not.toMatch(/--mark:/)
   })
+  it("is exposed to Tailwind as fill-mark and text-mark", () => {
+    expect(css).toContain("--color-mark: var(--mark);")
+  })
 })

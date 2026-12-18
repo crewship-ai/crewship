@@ -144,7 +144,7 @@ export function AuthLockup({ className }: { className?: string }) {
     >
       {/* The bare mark cropped to its bounds: inside a tile at this size the
           sails stop being readable. */}
-      <CrewshipLogo tight aria-hidden className="h-[22px] w-auto text-foreground md:h-[28px]" />
+      <CrewshipLogo tight aria-hidden className="h-[22px] w-auto text-mark md:h-[28px]" />
       <span className="text-default font-semibold tracking-tight">Crewship</span>
     </div>
   )
