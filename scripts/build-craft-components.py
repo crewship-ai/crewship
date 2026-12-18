@@ -699,11 +699,10 @@ def build_candidate(rust_bin, app):
                    dict(recipe, components=selected), CANDIDATE)
 
 
-def assemble_candidate(directory):
-    recipe = candidate_recipe()
+def package_manifests(directory, recipe, metadata=()):
     expected = {asset_name(c['application']) for c in recipe['components']}
-    if {p.name for p in directory.iterdir()} != expected:
-        raise ValueError('candidate packages do not match the recipe')
+    if {p.name for p in directory.iterdir()} != expected.union(metadata):
+        raise ValueError('packages do not match the recipe')
     manifests = []
     for name in sorted(expected):
         with tarfile.open(directory / name, 'r:') as tar:
@@ -714,7 +713,24 @@ def assemble_candidate(directory):
             if asset_name(json.loads(raw)['component']['application']) != name:
                 raise ValueError('candidate archive name disagrees with manifest')
             manifests.append(raw)
-    return write_catalog(directory, recipe, manifests)
+    return manifests
+
+
+def assemble_candidate(directory):
+    recipe = candidate_recipe()
+    return write_catalog(directory, recipe, package_manifests(directory, recipe))
+
+
+def verify_packages(directory):
+    """Check both catalogs against the exact release or the entire candidate recipe."""
+    metadata = ('catalog.txt', 'qualification.json')
+    recipe = load_recipe() if (directory / 'catalog.txt').read_bytes() == EXPECTED.read_bytes() else candidate_recipe()
+    manifests = package_manifests(directory, recipe, metadata)
+    with tempfile.TemporaryDirectory() as tmp:
+        write_catalog(Path(tmp), recipe, manifests)
+        for name in metadata:
+            if (directory / name).read_bytes() != (Path(tmp) / name).read_bytes():
+                raise ValueError(name + ' does not match the package manifests')
 
 
 def check_expected(catalog, update=False, expected=None):
@@ -739,7 +755,13 @@ if __name__ == '__main__':
     candidates = parser.add_mutually_exclusive_group()
     candidates.add_argument('--candidate-app', choices=APPLICATIONS)
     candidates.add_argument('--assemble-candidate', action='store_true')
+    candidates.add_argument('--verify-packages', type=Path, help='verify both catalogs and all package manifests before installation')
     args = parser.parse_args()
+    if args.verify_packages:
+        if args.update_catalog or args.out or args.keep or args.build_dir or args.rust_bin:
+            parser.error('package verification takes only the package directory')
+        verify_packages(args.verify_packages)
+        raise SystemExit(0)
     if not args.assemble_candidate and not args.rust_bin:
         parser.error('--rust-bin is required to build packages')
     if args.candidate_app or args.assemble_candidate:

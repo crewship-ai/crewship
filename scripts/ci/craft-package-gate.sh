@@ -21,14 +21,12 @@ origin="http://127.0.0.1:$port"
 root="$(cd "$(dirname "$0")/../.." && pwd)"
 
 [ -x "$binary" ] || { echo "no server binary at $binary" >&2; exit 2; }
+python3 "$root/scripts/build-craft-components.py" --verify-packages "$packages"
 pins="$(tr -d '\n' < "$packages/catalog.txt")"
 [[ "$pins" =~ ^[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64}(,[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64})*$ ]] || { echo "bad catalog: $pins" >&2; exit 2; }
 apps=(word:wordcraft sheet:gridcraft cad:cadcraft fig:figcraft)
 if [[ ",$pins," == *,pdfcraft=* ]]; then
   apps+=(pdf:pdfcraft)
-else
-  # Only the exact active release can lack PDF. A candidate needs all five.
-  cmp "$packages/catalog.txt" "$root/tools/craft-components/catalog.txt"
 fi
 for app in "${apps[@]}"; do
   [ -f "$packages/crewship-craft-${app#*:}.craftpkg" ] || { echo "missing $app package" >&2; exit 2; }
@@ -80,11 +78,12 @@ mkdir -p "$state/home" "$state/data" "$state/logs"
 # the CLI profile written by `seed` never reaches the caller's account.
 clean=()
 while IFS= read -r name; do clean+=(-u "$name"); done < <(compgen -e | grep -E '^CREWSHIP_|TOKEN|SECRET|PASSWORD|API_KEY|^DATABASE_URL$|^NEXTAUTH_' || true)
-run_crewship() { env "${clean[@]}" HOME="$state/home" CREWSHIP_DATA_DIR="$state/data" "${cli_extra[@]}" "$binary" "$@"; }
+run_crewship() { env "${clean[@]}" HOME="$state/home" CREWSHIP_HOME="$state/data" CREWSHIP_DATA_DIR="$state/data" "${cli_extra[@]}" "$binary" "$@"; }
 cli_extra=()
 
 env "${clean[@]}" \
 HOME="$state/home" \
+CREWSHIP_HOME="$state/data" \
 CREWSHIP_DATA_DIR="$state/data" \
 CREWSHIP_STORAGE_BASE_PATH="$state/data" \
 CREWSHIP_LOG_PATH="$state/logs" \

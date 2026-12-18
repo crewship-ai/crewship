@@ -329,6 +329,30 @@ class Qualification(unittest.TestCase):
         for row in json.loads((dist / 'qualification.json').read_text())['components']:
             self.assertIn(row['manifest_sha256'], catalog)
 
+    def test_gate_requires_exact_release_or_complete_candidate(self):
+        dist = self.out / 'gate'
+        dist.mkdir()
+        expected = self.out / 'expected.txt'
+        with mock.patch.object(build, 'EXPECTED', expected):
+            for recipe in (build.load_recipe(), build.candidate_recipe()):
+                self.make_packages(recipe)
+                for archive in self.out.glob('*.craftpkg'):
+                    archive.replace(dist / archive.name)
+                build.write_catalog(dist, recipe, self.manifests)
+                if not expected.exists():
+                    expected.write_bytes((dist / 'catalog.txt').read_bytes())
+                build.verify_packages(dist)
+                (dist / 'qualification.json').write_text('{}')
+                with self.assertRaisesRegex(ValueError, 'qualification.json'):
+                    build.verify_packages(dist)
+            # Even a self-consistent set of four candidate manifests is not a release.
+            (dist / build.asset_name('pdfcraft')).unlink()
+            partial = [c for c in recipe['components'] if c['application'] != 'pdfcraft']
+            manifests = [m for m in self.manifests if json.loads(m)['component']['application'] != 'pdfcraft']
+            build.write_catalog(dist, dict(recipe, components=partial), manifests)
+            with self.assertRaisesRegex(ValueError, 'packages do not match'):
+                build.verify_packages(dist)
+
     def test_candidate_build_is_scoped_to_one_application(self):
         with mock.patch.object(build, 'build_packages') as package, mock.patch.object(build, 'check_expected') as pins:
             build.build_candidate('/rust/bin', 'pdfcraft')
