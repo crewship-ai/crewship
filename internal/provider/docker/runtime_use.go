@@ -159,10 +159,11 @@ func (p *Provider) removeForReconcile(ctx context.Context, containerID, crewID s
 	if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, crewSlugFromInspect(c.Config)); err != nil {
 		return err
 	}
-	if _, err := p.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: true}); err != nil {
+	if _, err := p.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: removeVolumesOnReplace(ctx)}); err != nil {
 		return fmt.Errorf("remove inactive runtime for reconciliation: %w", err)
 	}
 	p.evictWarm(crewID)
+	p.rememberCarried(ctx, crewID)
 	p.forgetFenced(containerID)
 	return nil
 }
@@ -243,7 +244,11 @@ func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containe
 		return err
 	}
 	if replacing {
-		if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, slug); err != nil {
+		rctx, err := p.replacementContext(ctx, &c, cfg)
+		if err != nil {
+			return err
+		}
+		if err := p.verifyReplacementVolumes(rctx, c.Mounts, crewID, slug); err != nil {
 			return err
 		}
 	}
@@ -406,10 +411,11 @@ func (p *Provider) verifyReplacementVolumes(ctx context.Context, mounts []contai
 		}
 		// A crew's own configured volume is named, survives the container,
 		// and the create path attaches it again by the same name. A named
-		// volume the mount-drift reconcile chose to detach (an older
-		// configuration attached it) also survives: removal deletes
-		// anonymous volumes only.
-		if devcontainer.IsCrewVolumeName(m.Name, crew) || detachedVolume(ctx, m.Name) {
+		// volume the replacement detaches (an older configuration attached
+		// it) also survives: removal deletes anonymous volumes only. A
+		// carried anonymous volume is kept (the removal leaves volumes
+		// alone) and mounted again (replacementContext).
+		if devcontainer.IsCrewVolumeName(m.Name, crew) || detachedVolume(ctx, m.Name) || carriedVolume(ctx, m.Name) {
 			continue
 		}
 		device := p.crewDataSource(crew, m.Destination)

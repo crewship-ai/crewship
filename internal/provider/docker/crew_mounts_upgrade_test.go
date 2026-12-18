@@ -8,6 +8,9 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
+
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
@@ -129,5 +132,46 @@ func TestEnsureCrewRuntime_StaleContractKeepsImageVolume(t *testing.T) {
 				t.Fatal("replacement does not mount the image's volume again")
 			}
 		})
+	}
+}
+
+// restart-agents does not resolve the crew's configuration and removes the
+// container without its volumes. A legacy named volume is detached (kept on
+// the host), the image's anonymous volume is carried to the next container,
+// and runtime-managed volumes are still checked as before.
+func TestReplacementContext_RestartAgents(t *testing.T) {
+	t.Parallel()
+	hex := strings.Repeat("8a", 32)
+	f := &covRT{}
+	p := f.provider(t, covRTConfig(t))
+	inspect := &container.InspectResponse{
+		Config: &container.Config{Volumes: map[string]struct{}{"/data": {}}},
+		Mounts: []container.MountPoint{
+			{Type: mount.TypeVolume, Name: "mnt-shared", Destination: "/mnt/sec2", RW: true},
+			{Type: mount.TypeVolume, Name: hex, Destination: "/data", RW: true},
+			{Type: mount.TypeVolume, Name: p.homeVolumeName("crew1", "alpha"), Destination: "/home/agent", RW: true},
+		},
+	}
+	rctx, err := p.replacementContext(context.Background(), inspect, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := p.verifyReplacementVolumes(rctx, inspect.Mounts, "crew1", "alpha"); err != nil {
+		t.Fatalf("restart-agents refused: %v", err)
+	}
+	if !detachedVolume(rctx, "mnt-shared") || detachedVolume(rctx, hex) || !carriedVolume(rctx, hex) || removeVolumesOnReplace(rctx) {
+		t.Fatal("legacy volume must be detached and the image volume carried, with volumes kept on removal")
+	}
+	// Without the plan, the same mounts are still refused.
+	if err := p.verifyReplacementVolumes(context.Background(), inspect.Mounts, "crew1", "alpha"); err == nil {
+		t.Fatal("plain replacement accepted unverified volumes")
+	}
+	p.rememberCarried(rctx, "crew1")
+	got := p.carriedMountsFor("crew1", nil, nil, nil)
+	if len(got) != 1 || got[0].Source != hex || got[0].Target != "/data" {
+		t.Fatalf("carried = %+v", got)
+	}
+	if got := p.carriedMountsFor("crew1", []mount.Mount{{Target: "/data"}}, nil, nil); len(got) != 0 {
+		t.Fatalf("carried volume overlapping an existing mount: %+v", got)
 	}
 }

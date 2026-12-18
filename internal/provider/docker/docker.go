@@ -128,8 +128,11 @@ type Provider struct {
 	// volume name, and libpodAnonWarn keeps the libpod fallback warning to
 	// one line (volume_anonymous.go).
 	anonymousVolumes sync.Map
-	libpodAnonWarn   sync.Once
-	imageReferences  provider.ImageReferenceAcquirer
+	// pendingCarry holds, per crew, the anonymous volumes the next container
+	// mounts again after a replacement (replacement_volumes.go).
+	pendingCarry    sync.Map
+	libpodAnonWarn  sync.Once
+	imageReferences provider.ImageReferenceAcquirer
 	// fenced maps a crew container id to the State.StartedAt at which its
 	// egress fence was installed. A restart recreates the network namespace
 	// and drops the fence, so a different StartedAt means "install again".

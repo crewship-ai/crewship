@@ -838,7 +838,7 @@ A container is created with its mounts. When the configured mounts change (sourc
 - a stopped crew container is recreated at the crew's next start;
 - a running one keeps serving its current run and is replaced once idle.
 
-Named volumes are never removed with the container, so their data is kept; a volume the new config no longer asks for is only detached. The engine's anonymous volumes (an image's `VOLUME`) are not counted as a change.
+Named volumes are never removed with the container, so their data is kept; a volume the new config no longer asks for is only detached. The engine's anonymous volumes (an image's `VOLUME`) are not counted as a change; when the container is replaced for any reason (an upgrade, an image or mount change, `crewship crew restart-agents`), each is mounted again by name in the new container, so its data stays with the crew.
 
 Only when Crewship cannot read the crew's config at start does it not compare the mounts. It then refuses to reuse a container that mounts a volume of another owner, or that mounts anything (the crew's own volume included) on a path the rules now protect, and an administrator removes that container by hand (see below).
 
