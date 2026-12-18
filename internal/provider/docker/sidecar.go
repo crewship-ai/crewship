@@ -383,6 +383,9 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 	ctx = opCtx
 	// Runtime replacement uses the same crew lock. A cold pull may have
 	// spanned the move, so resolve the actual attachment only now.
+	if err := p.preflightFenceServices(ctx, team); err != nil {
+		return nil, fmt.Errorf("egress fence before services: %w", err)
+	}
 	svcNet, fixedAddrs, err := p.serviceAttachmentFor(ctx, team)
 	if err != nil {
 		return nil, fmt.Errorf("ensure network for services: %w", err)

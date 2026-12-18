@@ -130,10 +130,11 @@ type CrewConfig struct {
 	// user through the manifest-apply path.
 	Services []CrewService
 
-	// DeclaredServiceNames preserves the complete set of fixed address slots
-	// when Services contains only the services this caller may start.
-	// No sibling service credentials or configuration travel with it.
-	DeclaredServiceNames []string `json:"-" yaml:"-"`
+	// A partial restore may start only Services, but the runtime still needs
+	// every service's address slot and declared ports for its egress fence.
+	// Include even portless services in both, without sibling credentials.
+	DeclaredServiceNames []string            `json:"-" yaml:"-"`
+	DeclaredServicePorts map[string][]string `json:"-" yaml:"-"`
 }
 
 // CrewService is one sidecar container declaration. Mirrors the

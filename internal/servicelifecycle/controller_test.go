@@ -188,7 +188,9 @@ func TestFilterServicesKeepsOtherCrewsAndCallerConfiguration(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO service_runtime_intents(id,crew_id,service_name,desired_state,version) VALUES('foreign','other-crew','legacy','stopped',1)`); err != nil {
 		t.Fatal(err)
 	}
-	cfg := provider.CrewConfig{ID: "crew", Slug: "unchanged", Services: []provider.CrewService{{Name: "database"}, {Name: "legacy", Image: "redis:7"}, {Name: "worker"}}}
+	cfg := provider.CrewConfig{ID: "crew", Slug: "unchanged", Services: []provider.CrewService{
+		{Name: "database", Ports: []string{"5432"}}, {Name: "legacy", Image: "redis:7"}, {Name: "worker"},
+	}}
 	filtered, err := FilterServices(t.Context(), db, cfg)
 	if err != nil {
 		t.Fatal(err)
@@ -201,6 +203,13 @@ func TestFilterServicesKeepsOtherCrewsAndCallerConfiguration(t *testing.T) {
 	}
 	if !slices.Equal(filtered.DeclaredServiceNames, []string{"database", "legacy", "worker"}) {
 		t.Fatalf("filter lost a service address slot: %v", filtered.DeclaredServiceNames)
+	}
+	if len(filtered.DeclaredServicePorts) != 3 || !slices.Equal(filtered.DeclaredServicePorts["database"], []string{"5432"}) {
+		t.Fatal("filter lost the managed endpoint or a portless service")
+	}
+	filtered.DeclaredServicePorts["database"][0] = "1234"
+	if cfg.Services[0].Ports[0] != "5432" {
+		t.Fatal("filtered endpoints alias caller ports")
 	}
 	// A configuration used by multiple callers cannot share the filtered slice:
 	// later adjustments to agent-start services must not alter the source config.

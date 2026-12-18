@@ -151,21 +151,23 @@ func TestManagedServices_MissingCredentialBlocksOnlyItsService(t *testing.T) {
 	}
 }
 
-func TestManagedServices_IndependentRestoresKeepOnlySiblingNames(t *testing.T) {
+func TestManagedServices_IndependentRestoresKeepOnlySiblingEndpoints(t *testing.T) {
 	db := setupTestDB(t)
 	user := seedTestUser(t, db)
 	ws := seedTestWorkspace(t, db, user)
 	seedCrewWithServices(t, db, "managed", ws, "managed")
-	execOrFatal(t, db, `UPDATE crews SET services_json='[
-		{"name":"redis","image":"redis:7","env":{"REDIS_KEY":"fixture-redis"}},
-		{"name":"postgres","image":"postgres:16","env":{"PG_KEY":"fixture-pg"}}
+	execOrFatal(t, db, `UPDATE crews SET network_mode='restricted', services_json='[
+		{"name":"redis","image":"redis:7","ports":["6379"],"env":{"REDIS_KEY":"fixture-redis"}},
+		{"name":"postgres","image":"postgres:16","ports":["5432/tcp"],"env":{"PG_KEY":"fixture-pg"}}
 	]' WHERE id='managed'`)
 	for _, name := range []string{"redis", "postgres"} {
 		cfg, err := ResolveManagedService(t.Context(), db, "managed", ws, name)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Equal(cfg.DeclaredServiceNames, []string{"redis", "postgres"}) ||
+		if cfg.NetworkMode != "restricted" || !slices.Equal(cfg.DeclaredServiceNames, []string{"redis", "postgres"}) ||
+			len(cfg.DeclaredServicePorts) != 2 || !slices.Equal(cfg.DeclaredServicePorts["redis"], []string{"6379"}) ||
+			!slices.Equal(cfg.DeclaredServicePorts["postgres"], []string{"5432/tcp"}) ||
 			len(cfg.Services) != 1 || cfg.Services[0].Name != name || !cfg.Services[0].ControllerManaged {
 			t.Fatalf("restore of %s did not isolate the requested service", name)
 		}
