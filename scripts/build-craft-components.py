@@ -645,7 +645,9 @@ def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
             target_dir = build_root / ('target-' + app)
             version = tomllib.loads((source / 'Cargo.toml').read_text()).get('workspace', {}).get('package', {}).get('version') \
                 or tomllib.loads((source / 'apps' / c['cli_package'] / 'Cargo.toml').read_text())['package']['version']
-            artifacts = {} if app == 'wordcraft' else None
+            # CadCraft's workspace metadata includes native TLS roots. Like
+            # WordCraft, inventory both actual WASM builds and verify their roots.
+            artifacts = {} if app == 'wordcraft' or (directory == CANDIDATE and app == 'cadcraft') else None
             engine = add_file(stage, f'{app}/engine.wasm', build_engine(c, source, fonts, cargo, component_env, target_dir, artifacts))
             editor_dir, editor_digest = build_editor(c, source, fonts, cargo, component_env, target_dir, bindgen, binaryen, temp,
                                                      rustc_version, config['tools']['wasm-bindgen']['version'], artifacts)

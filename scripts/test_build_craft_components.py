@@ -185,6 +185,24 @@ class WordArtifactInventory(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'artifact evidence does not match'):
                 build.crate_inventory(component, Path('/tmp/source'), 'cargo', {}, artifacts)
 
+    def test_cad_target_license_is_checked_only_when_compiled(self):
+        names = ['cadcraft-cli', 'cadcraft-web', 'webpki-root-certs']
+        packages = [{'id': name, 'name': name, 'version': '1', 'license': 'MIT'} for name in names]
+        packages[-1].update(version='1.0.11', license='CDLA-Permissive-2.0')
+        component = {'cli_package': names[0], 'web_package': names[1]}
+        artifacts = {'wasm32-wasip1': {names[0]}, 'wasm32-unknown-unknown': {names[1]}}
+        with mock.patch.object(build, 'run', return_value=json.dumps({'packages': packages}).encode()):
+            def check():
+                crates = build.crate_inventory(component, Path('/tmp/source'), 'cargo', {}, artifacts)
+                build.check_licenses(crates, 'cadcraft', Path('/tmp/source/Cargo.lock'), build.CANDIDATE)
+            check()
+            for compiled in artifacts.values():
+                compiled.add(names[2])
+                with self.assertRaisesRegex(ValueError, 'webpki-root-certs'):
+                    check()
+                compiled.remove(names[2])
+
+
 class FontLicenses(unittest.TestCase):
     def test_only_ofl_1_1_fonts_pass(self):
         ofl = b'Copyright 2020 X\nThis Font Software is licensed under the SIL Open Font License, Version 1.1.\n'
