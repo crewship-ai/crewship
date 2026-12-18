@@ -33,6 +33,10 @@ CREATE INDEX IF NOT EXISTS idx_skill_workspace ON skills(workspace_id);
 -- workspaces still use stays unowned (visible to its holders, changeable by
 -- no one), as a restore leaves it. Agents count as holders only while live: a
 -- soft-deleted agent's assignment says nothing about who uses the skill now.
+-- An agent is live here when its own deleted_at is NULL, even if its
+-- workspace is deleted, so such an agent still keeps a skill unowned. The
+-- administrator endpoint (POST /api/v1/admin/instance/skills/{skillId}/owner)
+-- counts only agents of live workspaces, because it detaches what it counts.
 CREATE TEMP TABLE skill_owner_candidate (
     skill_id     TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,

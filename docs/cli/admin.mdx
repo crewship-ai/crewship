@@ -683,12 +683,14 @@ without an owner when it cannot tell which workspace it belongs to, or when
 agents of several workspaces use it. An owned skill can be given a new owner
 only while agents of another workspace still hold it. Bundled skills are
 refused. If agents of other workspaces still use the skill, the server
-refuses unless `--detach-others` removes those assignments.
+refuses unless `--detach-others` removes those assignments. When an owned
+skill moves to a new workspace, the previous owner counts as another
+workspace: `--detach-others` removes the skill from its agents too.
 
 | Flag | Required | Description |
 |---|---|---|
 | `--workspace` | yes | Slug of the workspace that will own the skill. |
-| `--detach-others` | no | Remove the skill from agents of other workspaces. |
+| `--detach-others` | no | Remove the skill from agents of every other workspace, the previous owner's included. |
 
 ### suspend \<email\>
 

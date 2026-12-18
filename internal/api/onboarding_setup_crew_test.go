@@ -402,6 +402,49 @@ func TestSetupSlugs_RejectedByPublicSlugValidation(t *testing.T) {
 	}
 }
 
+// A revived setup agent keeps only the skills its workspace can see. While
+// it was deleted, a skill it held may have been given to another workspace;
+// reviving it with that assignment would run the other workspace's skill.
+func TestEnsureOnboardingSetupCrew_RevivedAgentDropsForeignSkills(t *testing.T) {
+	db := setupTestDB(t)
+	userID := seedTestUser(t, db)
+	wsID := seedTestWorkspace(t, db, userID)
+	execOrFatal(t, db, `INSERT INTO workspaces (id, name, slug) VALUES ('ws-revive-other', 'Other', 'revive-other')`)
+
+	first, err := ensureOnboardingSetupCrew(context.Background(), db, testLogger(), wsID, userID)
+	if err != nil {
+		t.Fatalf("first call: %v", err)
+	}
+	execOrFatal(t, db, `INSERT INTO skills (id, name, slug, display_name, content, source, workspace_id) VALUES
+		('sk-revive-own', 'revive-own', 'revive-own', 'Own', '# own', 'CUSTOM', ?),
+		('sk-revive-foreign', 'revive-foreign', 'revive-foreign', 'Foreign', '# foreign', 'CUSTOM', 'ws-revive-other')`, wsID)
+	execOrFatal(t, db, `INSERT INTO skills (id, name, slug, display_name, content, source) VALUES
+		('sk-revive-unowned', 'revive-unowned', 'revive-unowned', 'Unowned', '# unowned', 'CUSTOM')`)
+	for _, sk := range []string{"sk-revive-own", "sk-revive-foreign", "sk-revive-unowned"} {
+		execOrFatal(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id, enabled) VALUES (?, ?, ?, 1)`, "as-"+sk, first.AgentID, sk)
+	}
+	execOrFatal(t, db, "UPDATE agents SET deleted_at = datetime('now') WHERE id = ?", first.AgentID)
+
+	second, err := ensureOnboardingSetupCrew(context.Background(), db, testLogger(), wsID, userID)
+	if err != nil {
+		t.Fatalf("second call: %v", err)
+	}
+	if second.AgentID != first.AgentID {
+		t.Fatalf("setup agent was recreated (%s), want the revived %s", second.AgentID, first.AgentID)
+	}
+	for sk, want := range map[string]int{
+		"sk-revive-own":     1, // the workspace's own skill stays
+		"sk-revive-foreign": 0, // another workspace's skill goes
+		"sk-revive-unowned": 0, // held by no live agent of this workspace: not visible
+	} {
+		var n int
+		if err := db.QueryRow(`SELECT COUNT(*) FROM agent_skills WHERE agent_id = ? AND skill_id = ?`, first.AgentID, sk).Scan(&n); err != nil || n != want {
+			t.Errorf("%s assignments = %d (err %v), want %d", sk, n, err, want)
+		}
+	}
+	assertDefaultCraftAssignment(t, db, second.AgentID, 1)
+}
+
 // ---- Idempotency: a second call (a second onboarding "session") does not
 //      create a second setup crew. ----
 

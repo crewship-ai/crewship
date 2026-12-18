@@ -18,6 +18,13 @@ type skillOwnerRequest struct {
 
 // liveForeignHoldersSQL lists the live agents, in live workspaces other than
 // the one bound second, that hold the skill bound first.
+//
+// "Live holder" is stricter here than in migration 20261217183356, which
+// counts every agent with deleted_at NULL even when its workspace is
+// deleted. The migration only decides whether to give a skill an owner, and
+// a deleted workspace's agents blocking that is the safe side. Here the
+// holders are refused or detached, and an agent of a deleted workspace runs
+// nothing, so it neither blocks nor is touched.
 const liveForeignHoldersSQL = `SELECT a.id, a.workspace_id FROM agent_skills h
 	JOIN agents a ON a.id = h.agent_id AND a.deleted_at IS NULL
 	JOIN workspaces w ON w.id = a.workspace_id AND w.deleted_at IS NULL
