@@ -832,8 +832,35 @@ func TestForgotAndLogin_LegacyMixedCaseAccount(t *testing.T) {
 	}
 }
 
+func TestForgot_PreservesExactLegacyAddress(t *testing.T) {
+	db := setupTestDB(t)
+	mustExec(t, db, `DROP INDEX IF EXISTS idx_users_email_nocase`)
+	seedLockoutUser(t, db, "Twin@Example.com", "first")
+	seedLockoutUser(t, db, "twin@example.com", "second")
+	mail := &stubMailer{configured: true}
+	h := newRecoveryHandler(t, db, mail, sessions.NewDBStore(db))
+	for i, body := range []string{
+		`{"email":"TWIN@EXAMPLE.COM"}`,
+		`{"email":" Twin@Example.com "}`,
+	} {
+		rr := httptest.NewRecorder()
+		h.Forgot(rr, httptest.NewRequest(http.MethodPost, "/api/v1/auth/forgot", strings.NewReader(body)))
+		h.WaitForPendingMail()
+		if rr.Code != http.StatusOK {
+			t.Fatalf("forgot returned %d, want the generic 200", rr.Code)
+		}
+		if len(mail.sent) != i {
+			t.Fatalf("after request %d got %d emails, want %d", i+1, len(mail.sent), i)
+		}
+	}
+	if mail.sent[0].To != "Twin@Example.com" {
+		t.Fatal("only the exact stored address should receive a reset email")
+	}
+}
+
 func TestLogin_AmbiguousLegacyCaseMatchesNobody(t *testing.T) {
 	db := setupTestDB(t)
+	mustExec(t, db, `DROP INDEX IF EXISTS idx_users_email_nocase`)
 	seedLockoutUser(t, db, "Twin@Example.com", "one")
 	seedLockoutUser(t, db, "TWIN@example.com", "two")
 	if _, _, err := checkAndLockoutOnFail(context.Background(), db, "twin@example.com", "one", time.Now()); !errors.Is(err, ErrInvalidCredentials) {

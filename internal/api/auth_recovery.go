@@ -157,7 +157,8 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	// Preserve the exact spelling for legacy accounts that differ only by case.
+	email := strings.TrimSpace(req.Email)
 	if !emailRegex.MatchString(email) {
 		h.writeForgotResponse(w)
 		return
