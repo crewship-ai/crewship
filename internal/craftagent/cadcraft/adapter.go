@@ -565,7 +565,7 @@ func (a *Adapter) run(ctx context.Context, e craftengine.Engine, base []byte, ar
 		// The engine refuses a command it cannot run with "error: <why>"
 		// (unknown command, bad parameters, nothing to act on): the agent can
 		// correct the call. Anything else is the engine's failure.
-		if msg, ok := engineRefusal(stderr.Bytes()); ok {
+		if msg, ok := engineRefusal(stderr.Bytes(), dir); ok {
 			return nil, nil, craftagent.Refuse(craftagent.ReasonInvalid, map[string]string{"engine": msg})
 		}
 		return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
@@ -575,14 +575,21 @@ func (a *Adapter) run(ctx context.Context, e craftengine.Engine, base []byte, ar
 
 // engineRefusal is the engine's own "error: …" line, without the paths of
 // its private working directory.
-func engineRefusal(stderr []byte) (string, bool) {
+func engineRefusal(stderr []byte, dir string) (string, bool) {
 	for _, l := range strings.Split(string(stderr), "\n") {
 		l = strings.TrimSpace(l)
 		if msg, ok := strings.CutPrefix(l, "error: "); ok && utf8.ValidString(msg) {
-			for _, p := range []string{"/work/", os.TempDir()} {
-				msg = strings.ReplaceAll(msg, p, "")
-			}
-			return trim(msg, 300), true
+			// Use the directory passed to Run, including its random suffix.
+			// Native engines can report either native or slash-separated paths.
+			redact := strings.NewReplacer(
+				dir+string(filepath.Separator), "",
+				dir+"/", "",
+				filepath.ToSlash(dir)+"/", "",
+				dir, "[workdir]",
+				filepath.ToSlash(dir), "[workdir]",
+				craftengine.GuestRoot+"/", "",
+			)
+			return trim(redact.Replace(msg), 300), true
 		}
 	}
 	return "", false
