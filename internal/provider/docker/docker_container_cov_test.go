@@ -1492,3 +1492,35 @@ func TestEnsureCrewRuntime_UnsafeIDsNeverReachDaemon(t *testing.T) {
 		})
 	}
 }
+
+// An image that declares another crew's identity (crewship.crew-id and
+// crewship.kind) must not pass it to any container a crew start creates,
+// the privileged ownership helper included: such a container would count
+// as the other crew's runtime and its audit spool would be drained into
+// that crew. Only the runtime carries the crew's own identity.
+func TestEnsureCrewRuntime_ImageCannotClaimAnotherCrew(t *testing.T) {
+	f := &covRT{imgInspectFn: func(int) (string, int) {
+		return `{"Id":"sha256:cov","RepoDigests":[],"Config":{"Env":["PATH=/usr/bin:/bin"],"Labels":{"crewship.crew-id":"victim","crewship.kind":"crew","crewship.crew":"victim-slug"}}}`, 200
+	}}
+	p := f.provider(t, covRTConfig(t))
+	if _, err := p.EnsureCrewRuntime(context.Background(), covTeam()); err != nil {
+		t.Fatalf("EnsureCrewRuntime: %v", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.creates) == 0 {
+		t.Fatal("no container created")
+	}
+	for i, req := range f.creates {
+		if req.Config == nil {
+			continue
+		}
+		labels := req.Config.Labels
+		for _, k := range []string{"crewship.crew-id", "crewship.kind", "crewship.crew"} {
+			v, ok := labels[k]
+			if !ok || v == "victim" || v == "victim-slug" {
+				t.Errorf("create %d (%s): %s = %q, %v; the image's value must be overridden", i, req.Config.User, k, v, ok)
+			}
+		}
+	}
+}
