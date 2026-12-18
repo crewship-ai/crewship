@@ -29,11 +29,11 @@ const state = () => JSON.parse(screen.getByTestId("filters").textContent!) as Ca
 describe("calendar-panel", () => {
   it("counts per scope and crew; the Status facet narrows, none checked = all", () => {
     render(<Harness />)
-    expect(screen.getByRole("button", { name: /^Mine/ })).toHaveTextContent("1")
-    expect(screen.getByRole("button", { name: /^Workspace/ })).toHaveTextContent("3")
+    expect(screen.getByRole("tab", { name: /^Mine/ })).toHaveTextContent("1")
+    expect(screen.getByRole("tab", { name: /^Workspace/ })).toHaveTextContent("3")
     // Crew counts follow the scope: in Mine only the viewer's routine counts.
     expect(screen.getByRole("button", { name: /^Ops/ })).toHaveTextContent("0")
-    fireEvent.click(screen.getByRole("button", { name: /^Workspace/ }))
+    fireEvent.click(screen.getByRole("tab", { name: /^Workspace/ }))
     expect(state().scope).toBe("workspace")
     expect(screen.getByRole("button", { name: /^Ops/ })).toHaveTextContent("2")
 
@@ -74,10 +74,9 @@ describe("calendar-panel", () => {
     expect(document.activeElement).toBe(filter)
   })
 
-  it("shows active filters as chips whose × names what it removes", () => {
+  it("shows facets as chips whose × names what it removes; a crew is a row and a crumb, not a chip (Harbor 4)", () => {
     render(<Harness initial={{ ...EMPTY_CALENDAR_FILTERS, scope: "workspace", crewId: "ops", statuses: ["risk"] }} />)
-    fireEvent.click(screen.getByRole("button", { name: "Remove filter Ops" }))
-    expect(state().crewId).toBeNull()
+    expect(screen.queryByRole("button", { name: "Remove filter Ops" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Remove filter At risk" }))
     expect(state().statuses).toEqual([])
   })

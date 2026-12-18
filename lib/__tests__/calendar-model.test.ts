@@ -122,6 +122,18 @@ describe("filters and counts", () => {
     expect(filterItems(items, { ...ws, crewId: "ops", query: "night" })).toHaveLength(2)
   })
 
+  it("kinds and routines filter the calendar; each count ignores its own pick (Harbor 4 panel)", () => {
+    const ws = { ...EMPTY_CALENDAR_FILTERS, scope: "workspace" as const }
+    const counts = calendarCounts(items, ws)
+    expect(counts.kinds).toEqual({ planned: 1, pending: 0, run: 3 })
+    expect(counts.routines.map((r) => [r.slug, r.count])).toEqual([["triage", 2], ["scan", 2]])
+    expect(filterItems(items, { ...ws, kind: "run" })).toHaveLength(3)
+    expect(filterItems(items, { ...ws, routine: "scan", kind: "run" }).map((i) => i.id)).toEqual(["run:4"])
+    const picked = calendarCounts(items, { ...ws, kind: "run", routine: "scan" })
+    expect(picked.kinds).toEqual({ planned: 1, pending: 0, run: 1 })
+    expect(picked.routines.map((r) => [r.slug, r.count])).toEqual([["triage", 2], ["scan", 1]])
+  })
+
   it("need you soon: waiting runs and runs that failed today, at most four", () => {
     const now = new Date(2026, 9, 15, 12)
     expect(needYouSoon(items, now).map((i) => i.id)).toEqual(["run:2", "run:3"])

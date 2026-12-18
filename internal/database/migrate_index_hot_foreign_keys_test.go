@@ -35,6 +35,18 @@ var hotForeignKeys = [][2]string{
 	{"eval_runs", "candidate_mission_id"},
 	{"mission_code_links", "credential_id"},
 	{"mission_comment_mentions", "assignment_id"},
+	// Not from 20260810154153: pages are hard-deleted in normal use, so the
+	// Craft agent tool tables index their page_id (20261218140803). The
+	// requests table's primary key leads with workspace_id and does not
+	// serve page_id, although the leading-column check counts every key column.
+	{"craft_agent_requests", "page_id"},
+	{"craft_agent_confirmations", "page_id"},
+	{"craft_agent_confirmations", "workspace_id"},
+	// And what a chat message was about (20261218140805): its page, chat and
+	// message are all hard-deleted in normal use.
+	{"craft_agent_message_documents", "page_id"},
+	{"craft_agent_message_documents", "chat_id"},
+	{"craft_agent_message_documents", "message_id"},
 }
 
 // leadingIndexedColumns returns every column that is the FIRST column of some

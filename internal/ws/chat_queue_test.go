@@ -197,6 +197,9 @@ func TestSendMessageForwardsV5OptIns(t *testing.T) {
 			cl.handleSendMessage(ClientMessage{Type: "send_message", Channel: "session:s1", Payload: body})
 			select {
 			case o := <-h.got:
+				if o.ReceivedAt.IsZero() {
+					t.Fatal("missing server receive timestamp")
+				}
 				if o.DeferOnMissingCredential != c.want || o.NativeAttachments != c.want || o.StreamReasoning != c.want {
 					t.Fatalf("options %+v, want opt-ins %v", o, c.want)
 				}

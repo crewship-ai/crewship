@@ -23,6 +23,15 @@ describe("V15 · an attachment opens in the panel", () => {
     expect(findAttachmentTarget([userTurn([saved])], "attachments/other.pdf", "ws")).toBeNull()
   })
 
+  it("routes direct-chat PDFs to the same attachment as Files and keeps other chats on preview", () => {
+    const turns = [userTurn([saved])]
+    expect(findAttachmentTarget(turns, saved.path, "ws", "c1")?.craft).toMatchObject({
+      id: "att1", chatId: "c1", filename: saved.filename, size: 10,
+    })
+    expect(findAttachmentTarget(turns, saved.path, "ws")?.craft).toBeUndefined()
+    expect(findAttachmentTarget([userTurn([{ ...saved, filename: "image.png" }])], saved.path, "ws", "c1")?.craft).toBeUndefined()
+  })
+
   it("shows an image inline, offers Download, and closes", async () => {
     const createObjectURL = vi.fn(() => "blob:x")
     Object.assign(URL, { createObjectURL, revokeObjectURL: vi.fn() })

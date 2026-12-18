@@ -47,6 +47,8 @@ import { InboxV2Explorer } from "./inbox-v2-explorer"
 import { useInboxLookup } from "@/components/features/inbox/use-inbox-lookup"
 import type { InboxRoutineRef, InboxV2Confirmation, InboxV2Entry, InboxV2View } from "./inbox-v2-types"
 
+const VIEW_LABELS: Record<InboxV2View, string> = { action: "To handle", updates: "Updates", history: "History" }
+
 /** What the list keeps while a detail is open, per workspace (phone pilot). */
 interface InboxListState {
   filters?: Partial<InboxV2Filters>
@@ -60,6 +62,11 @@ export function InboxV2() {
   const router = useRouter()
   const detailRef = useRef<HTMLElement>(null)
   const requestedView = params?.get("view") ?? null
+  // Harbor 4: the panel is a stack. `?view=root` is the Inbox itself (its
+  // places and what needs you first); any other view is that place's list,
+  // which is where the sidebar's Inbox opens (rule 7: no home page).
+  const [panelLevel, setPanelLevel] = useState<"root" | "list">(requestedView === "root" ? "root" : "list")
+  useEffect(() => { setPanelLevel(requestedView === "root" ? "root" : "list") }, [requestedView])
   const requestedKind = params?.get("kind") ?? null
   const attention = parseInboxAttention(params?.get("attention") ?? null)
   const requestedID = params?.get("item") ?? null
@@ -272,6 +279,19 @@ export function InboxV2() {
     () => filterInboxEntries(currentEntries, filters, lookup, sort, serverMatches),
     [currentEntries, filters, lookup, sort, serverMatches],
   )
+  // The root level's "Needs you first": the most urgent decisions, four of them.
+  const needsFirst = useMemo(
+    () => filterInboxEntries(feeds.action, EMPTY_INBOX_V2_FILTERS, lookup, "urgency").slice(0, 4),
+    [feeds.action, lookup],
+  )
+  const spaceMeta = useMemo(() => {
+    const soon = feeds.action.filter((entry) => entry.deadlineAt && Date.parse(entry.deadlineAt) - Date.now() < 24 * 3_600_000).length
+    const fresh = feeds.updates.filter((entry) => entry.unread).length
+    return {
+      action: soon > 0 ? `${soon} expire soon` : feeds.action.length ? `${feeds.action.length} open` : undefined,
+      updates: fresh > 0 ? `${fresh} new` : undefined,
+    }
+  }, [feeds.action, feeds.updates])
   // Facet counts come from the server for the viewed space, so they stay exact
   // while history is only partly loaded. Approval-queue rows and issue tasks
   // are not inbox rows; the page counts those itself and adds them.
@@ -288,6 +308,8 @@ export function InboxV2() {
     if (!first && appliedView.current === requestedView) return
     appliedView.current = requestedView
     if (first && !requestedView) return
+    // The root level is a panel level, not a place: the place chosen before stays chosen.
+    if (requestedView === "root") return
     setView(requestedView === "action" || requestedView === "updates" || requestedView === "history" ? requestedView : null)
   }, [requestedView])
   const appliedKind = useRef(requestedKind)
@@ -350,19 +372,32 @@ export function InboxV2() {
   }, [phone, workspaceId, filters, chosenView])
 
   function showView(next: InboxV2View) {
+    setPanelLevel("list")
     setView(next)
     setSelectedKey(null)
     setConfirmation(null)
     setPhoneOverview(false)
     router.push(`/inbox?view=${next}`)
   }
-  function showOverview() {
+  /** Up to the Inbox's root level; an open item stays open (prototype). */
+  function showRoot() {
+    setPanelLevel("root")
+    setConfirmation(null)
+    const query = new URLSearchParams(params?.toString())
+    query.set("view", "root")
+    router.push(`/inbox?${query.toString()}`)
+  }
+  /** The place's list with nothing open (its crumb). */
+  function showList(next: InboxV2View) {
+    setPanelLevel("list")
+    setView(next)
     setSelectedKey(null)
     setConfirmation(null)
-    if (isMobile) setPhoneOverview(true)
+    // The crumb keeps the filters the address carries (agent, kind); only the open item goes.
     const query = new URLSearchParams(params?.toString())
     query.delete("item")
-    router.push(query.size ? `/inbox?${query.toString()}` : "/inbox")
+    query.set("view", next)
+    router.push(`/inbox?${query.toString()}`)
   }
   /**
    * A facet change narrows the list, so an open row may no longer be in it:
@@ -561,8 +596,8 @@ export function InboxV2() {
 
   // Keys (v67): J/K next/previous, E archive, R reply, 1–3 spaces. Bound once;
   // the handlers read the latest render through a ref.
-  const keys = useRef({ step, archiveCurrent, showView })
-  keys.current = { step, archiveCurrent, showView }
+  const keys = useRef({ step, archiveCurrent, showView, atRoot: panelLevel === "root" })
+  keys.current = { step, archiveCurrent, showView, atRoot: panelLevel === "root" }
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
       if (e.defaultPrevented || e.metaKey || e.ctrlKey || e.altKey) return
@@ -571,6 +606,8 @@ export function InboxV2() {
       if (document.querySelector('[role="dialog"], [role="alertdialog"], [role="menu"]')) return
       const k = e.key.toLowerCase()
       if (k === "j" || k === "k") {
+        // At the root level no list is shown; J / K have nothing to walk.
+        if (keys.current.atRoot) return
         e.preventDefault()
         keys.current.step(k === "j" ? 1 : -1)
       } else if (k === "e") {
@@ -666,12 +703,22 @@ export function InboxV2() {
   const firstLoad = !feedsSettled && allEntries.length === 0
   const inboxFailed = feedsSettled && allEntries.length === 0 && Boolean(active.error)
   const empty = feedsSettled && !sourceState.degraded && allEntries.length === 0
+  const viewLabel = attention ? ATTENTION_LABELS[attention] : VIEW_LABELS[view]
   const section = displayed
     // Phone pilot: the detail header names the item itself (two lines).
     ? isMobile ? entryTitle(displayed) : entryKindPill(displayed).label
-    : attention
-      ? ATTENTION_LABELS[attention]
-      : isMobile && !phoneOverview ? undefined : "Overview"
+    : isMobile ? undefined : panelLevel === "root" ? undefined : viewLabel
+  // Harbor 4 (rule 2): Inbox › To handle › Approval step, every crumb a link
+  // to its level. The area crumb ("Inbox") is the top bar's and opens the
+  // first list; the root level is the panel's "‹ Inbox".
+  const path = displayed
+    ? [
+        { label: viewLabel, onClick: () => (attention ? router.push(`/inbox?attention=${attention}`) : showList(view)) },
+        { label: entryKindPill(displayed).label, onClick: () => detailRef.current?.scrollTo({ top: 0, behavior: "smooth" }) },
+      ]
+    : panelLevel === "list"
+      ? [{ label: viewLabel, onClick: () => (attention ? router.push(`/inbox?attention=${attention}`) : showList(view)) }]
+      : undefined
 
   // Back to the list it came from — browser history when the list is under
   // it, the area's list after a direct link; never out of the app.
@@ -741,7 +788,7 @@ export function InboxV2() {
         />
       )}
     </span>
-  ) : !displayed && !confirmation && unreadVisibleIDs.length > 0 ? (
+  ) : !displayed && !confirmation && panelLevel === "list" && unreadVisibleIDs.length > 0 ? (
     <Button size="sm" variant="outline" className="gap-1.5" onClick={() => void markVisibleRead()}>
       <Check className="h-3.5 w-3.5" /> Mark {unreadVisibleIDs.length} read
     </Button>
@@ -755,7 +802,8 @@ export function InboxV2() {
         icon={Inbox}
         title="Inbox"
         section={section}
-        meta={live ? <StatusPill tone="success" live label="Live" className="ml-1 hidden sm:inline-flex" /> : undefined}
+        path={path}
+        meta={live && !isMobile ? <StatusPill tone="success" live label="Live" className="ml-1 hidden sm:inline-flex" /> : undefined}
         leading={phoneDetail ? back : undefined}
         actions={isMobile && displayed ? undefined : topActions}
         menu={phoneMenu}
@@ -795,8 +843,10 @@ export function InboxV2() {
             onFilters={changeFilters}
             selectedKey={displayed?.key ?? null}
             onOpen={openEntry}
-            overviewSelected={!displayed && !confirmation && !isMobile}
-            onOverview={showOverview}
+            level={panelLevel}
+            onLevel={(next) => (next === "root" ? showRoot() : showList(view))}
+            needsFirst={needsFirst}
+            spaceMeta={spaceMeta}
             sort={sort}
             onSort={setSort}
             lookup={lookup}
@@ -834,6 +884,16 @@ export function InboxV2() {
               primary={{ label: "Open Activity", href: "/activity", icon: Activity }}
               cli="crewship inbox"
             />
+          ) : !displayed && !confirmation && !selectionMissing ? (
+            // No Overview (owner, Harbor 4 v58) and no automatic preview
+            // (ODCH-I05): with nothing open the pane says so, quietly.
+            <div className="grid h-full place-items-center p-6" data-testid="inbox-nothing-open">
+              <div className="grid max-w-sm justify-items-center gap-1.5 text-center">
+                <Inbox className="size-5 text-muted-foreground" aria-hidden />
+                <p className="text-body font-medium text-foreground">Nothing is open</p>
+                <p className="text-label text-muted-foreground">Pick an item on the left to read it and decide. J and K move through the list.</p>
+              </div>
+            </div>
           ) : (
             <div className={cn(displayed && !confirmation && "2xl:grid 2xl:grid-cols-[minmax(0,860px)_minmax(260px,300px)] 2xl:items-start 2xl:justify-center 2xl:gap-6 2xl:px-6")}>
             {/* Wide desktop: context chips and run steps render into the rail (INB-02). */}

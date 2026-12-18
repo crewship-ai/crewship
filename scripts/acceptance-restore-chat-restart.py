@@ -162,12 +162,12 @@ def exercise(binary, name, nonce):
     ready()
     password = secrets.token_hex(24)
     headers = {"Content-Type": "application/json"}
-    token = data / "initial_setup_token"
-    if token.exists():
-        require(token.resolve() == token and token.is_file(), "invalid setup fixture")
-        headers["X-Setup-Token"] = next(s for s in token.read_text().splitlines() if s and not s.startswith("#"))
+    token = data / "bootstrap-token"
+    require(token.resolve() == token and token.is_file(), "invalid setup fixture")
+    setup = token.read_text().strip()
+    require(re.fullmatch(r"[a-fA-F0-9]{64}", setup), "invalid setup token file")
     status, raw = request("POST", "/api/v1/bootstrap", json.dumps(dict(
-        email=EMAIL, full_name="Restore Fixture", password=password)), headers)
+        setup_token=setup, email=EMAIL, full_name="Restore Fixture", password=password)), headers)
     require(status in (200, 201), "bootstrap refused")
     bootstrap = json.loads(raw)
     ws, owner = bootstrap["workspace_id"], bootstrap["user_id"]

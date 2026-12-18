@@ -474,8 +474,8 @@ func TestCovMisc_SetupStatus_NeedsBootstrap(t *testing.T) {
 	if !resp.NeedsBootstrap {
 		t.Error("empty users table must report needs_bootstrap=true")
 	}
-	if !resp.AllowSignup {
-		t.Error("allow_signup must mirror the constructor flag (true)")
+	if resp.AllowSignup {
+		t.Error("signup must wait for first-admin setup")
 	}
 }
 
@@ -521,8 +521,8 @@ func TestCovMisc_SetupStatus_DBErrorFallsBackToFalse(t *testing.T) {
 	if resp.NeedsBootstrap {
 		t.Error("DB error must fall back to needs_bootstrap=false")
 	}
-	if !resp.AllowSignup {
-		t.Error("allow_signup must still mirror the flag on the error path")
+	if resp.AllowSignup {
+		t.Error("signup must stay unavailable when setup status is unknown")
 	}
 }
 

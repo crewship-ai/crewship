@@ -91,6 +91,9 @@ describe("Remember from this chat · model", () => {
     expect(savedBreakdown({ agent: 1, you: 1, crew: 1 }, "Scout")).toBe("1 about Scout, 1 about you, 1 for the crew")
     expect(memoryReviewOf({ memory_review: { scope: "since", since: "2026-12-02T16:40:00Z" } })).toEqual({ scope: "since", since: "2026-12-02T16:40:00Z" })
     expect(memoryReviewOf({ page_context: {} })).toBeUndefined()
+    const refresh = "The memory edit was not saved. Refresh the crew sidecar and try again. Existing notes were preserved."
+    expect(chatMemorySaveMessage(503, { code: "memory_sidecar_upgrade_required", error: refresh })).toBe(refresh)
+    expect(chatMemorySaveMessage(503, { error: "internal transport failure" })).toBe("Memory couldn't be saved. Try again.")
     expect(chatMemorySaveMessage(409, { code: "personal_memory_off" })).toMatch(/personal memory is off/)
   })
 

@@ -18,7 +18,11 @@ function formatSaved(iso: string): string {
  * agent change it in the next message. The choice is separate from the Sheet
  * being shown, and what it means is always visible, before anything is sent.
  */
-export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warning, notice = null, seen = null, sending, checking, refusal, onAllowedChange, onRemove, standing = false }: {
+export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warning, notice = null, seen = null, sending, checking, refusal, onAllowedChange, onRemove, standing = false, offline = false, chosen = allowed }: {
+  /** The Sheet is offline: the switch keeps showing the person's choice, disabled, until the network is back. */
+  offline?: boolean
+  /** The person's choice, as it stands whether or not it can apply now. */
+  chosen?: boolean
   /** The choice holds for every message in this chat (the server's default for a Sheet uploaded in the person's own chat). */
   standing?: boolean
   workspaceId: string
@@ -43,11 +47,13 @@ export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warnin
   const id = useId()
   const { page, notFound } = usePage(workspaceId, `@${pageId}`)
   const name = page?.name
-  const notPrivate = refusal !== null
-  const on = allowed && !blocked && !notPrivate && !checking
+  // Offline nothing can be checked or sent; the server's earlier answer and the person's choice stand meanwhile.
+  const notPrivate = !offline && refusal !== null
+  const on = offline ? chosen && !blocked : allowed && !blocked && !notPrivate && !checking
   // A choice made before the server answered never outlives that answer.
   useEffect(() => { if (notPrivate && allowed) onAllowedChange(false) }, [notPrivate, allowed]) // eslint-disable-line react-hooks/exhaustive-deps -- only when the answer arrives
-  const explanation = refusal ?? blocked ?? (checking ? "Checking whether the agent may change this Sheet…" : notFound ? "This Sheet is not available to you."
+  const explanation = offline ? (on ? "Offline. The agent gets this Sheet with your next message once the connection is back." : "Offline. The agent does not get this Sheet with the message.")
+    : refusal ?? blocked ?? (checking ? "Checking whether the agent may change this Sheet…" : notFound ? "This Sheet is not available to you."
     : on ? (standing ? "The agent may change this Sheet in this chat until you turn this off." : "The agent may change this Sheet in this message only.")
     : "The agent does not get this Sheet with the message.")
   return <div role="group" aria-label="Sheet for this message" data-testid="sheet-message-chip"
@@ -58,7 +64,7 @@ export function SheetMessageChip({ workspaceId, pageId, allowed, blocked, warnin
     </span>
     {/* The hint opens on hover over the switch and its label, and when the switch has focus. */}
     {!notPrivate && <HintTooltip hint="The agent may change this workbook in this message. Every change can be undone."><span className="flex items-center gap-2">
-      <Switch id={`${id}-switch`} size="sm" checked={on} disabled={Boolean(blocked) || notFound || sending || checking} aria-describedby={`${id}-about`} onCheckedChange={onAllowedChange} />
+      <Switch id={`${id}-switch`} size="sm" checked={on} disabled={offline || Boolean(blocked) || notFound || sending || checking} aria-describedby={`${id}-about`} onCheckedChange={onAllowedChange} />
       <label htmlFor={`${id}-switch`} className="coarse:py-3">Allow agent edits</label>
     </span></HintTooltip>}
     <Button type="button" variant="ghost" size="icon" className="size-7 coarse:size-[44px]" onClick={onRemove}

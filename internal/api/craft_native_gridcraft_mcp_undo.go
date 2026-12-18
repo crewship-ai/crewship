@@ -57,7 +57,7 @@ func prepareHostedWorkbookUndo(ctx context.Context, manager *craftsession.Manage
 	if err != nil {
 		return nil, ctx.Err()
 	}
-	candidate, err := gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan)
+	candidate, err := gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, nil)
 	if err != nil {
 		return nil, ctx.Err()
 	}

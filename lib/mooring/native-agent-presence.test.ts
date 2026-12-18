@@ -22,4 +22,19 @@ describe("Mooring agent presence", () => {
     })
     expect(ledger.active(110)).toEqual({ entries: [], nextExpiry: Infinity })
   })
+
+  it("keeps an ended write's cells for the linger, through a snapshot, and drops an ended read at once", () => {
+    const readBlock = (locations: unknown) => Array.isArray(locations) ? locations as number[] : undefined
+    const ledger = createNativeAgentPresence(4, event => readNativeAgentPresence(event, readBlock), 4000)
+    const op = (op_id: string, kind: "read" | "write", phase = "started", ranges: number[] = [3]) => ({
+      op_id, run_id: "run-1", phase, agent: { id: "a-1", name: "Riley" }, ranges, kind, ttl_ms: phase === "ended" ? 0 : 12_000,
+    })
+    ledger.update([op("w-1", "write"), op("r-1", "read")], true, 0)
+    ledger.update([op("w-1", "write", "ended", []), op("r-1", "read", "ended", [])], false, 100)
+    // The write ended at its commit: its cells stay marked 4 s from then, with the ranges it wrote.
+    expect(ledger.active(200).entries).toEqual([expect.objectContaining({ kind: "write", ended: true, expires: 4100, actor: expect.objectContaining({ ranges: [3] }) })])
+    ledger.update([], true, 300)
+    expect(ledger.active(400).entries).toHaveLength(1)
+    expect(ledger.active(4100).entries).toEqual([])
+  })
 })

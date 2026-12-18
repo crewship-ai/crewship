@@ -32,6 +32,10 @@ type ProxyHandler struct {
 	// wired: chat uploads then fail with a 503 rather than falling back to
 	// the agent's output tree.
 	storagePath string
+	// chatDocumentExport writes a chat file's saved native document (Word) as
+	// its file for the download (chat_attachment_current.go). Nil: such a
+	// version cannot be downloaded and says so.
+	chatDocumentExport chatDocumentExporter
 }
 
 // SetStoragePath points the chat attachment surface at the storage root.

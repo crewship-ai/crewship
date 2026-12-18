@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, afterEach } from "vitest"
 import { readFileSync } from "node:fs"
 import { buildProfile, previewProfile, refTargetsMain, RELEASE_FLAGS, UNACCEPTED_FLAGS, type BuildProfile } from "../../e2e/build-profile"
-import { artifactDesignSystem, artifactSlides, artifactsServerCatalog, chatArtifactProjects, chatCraftLease, crewsUnifiedUI, legacyMcpIntegrations } from "@/lib/feature-flags"
+import { artifactDesignSystem, artifactSlides, artifactsServerCatalog, chatArtifactProjects, chatCraftLease, chatFilesRealtimeSheet, crewsUnifiedUI, legacyMcpIntegrations } from "@/lib/feature-flags"
 
 // The value a flag must have in the checked-in profile: on in release for release
 // flags, off on main, and exactly the declared value in a preview (#5261).
@@ -151,5 +151,16 @@ describe("artifactsServerCatalog", () => {
     expect(artifactsServerCatalog()).toBe(false)
     vi.stubEnv("NEXT_PUBLIC_ARTIFACTS_SERVER_CATALOG", "true")
     expect(artifactsServerCatalog()).toBe(true)
+  })
+})
+
+describe("private chat Files", () => {
+  afterEach(() => vi.unstubAllEnvs())
+
+  it("offers a live Sheet in the default build and respects an explicit opt-out", () => {
+    vi.stubEnv("NEXT_PUBLIC_CHAT_FILES_REALTIME_SHEET", undefined)
+    expect(chatFilesRealtimeSheet()).toBe(true)
+    vi.stubEnv("NEXT_PUBLIC_CHAT_FILES_REALTIME_SHEET", "false")
+    expect(chatFilesRealtimeSheet()).toBe(false)
   })
 })

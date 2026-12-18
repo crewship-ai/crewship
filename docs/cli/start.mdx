@@ -32,10 +32,8 @@ crewship start [flags]
    `internal/database/migrate.go` order. Collision detection fails
    loudly if the local DB has a different name applied at a given
    version.
-5. **Telemetry init.** Reads consent from `app_settings`. With no
-   consent row, prerelease builds default to enabled (opt out with
-   `crewship telemetry off`); stable builds stay disabled until you
-   opt in. See [Telemetry](/guides/telemetry).
+5. **Local diagnostics.** Every build starts with reporting off unless a
+   customer destination is configured and approved. See [Diagnostics](/guides/telemetry).
 6. **Update check.** Fires a goroutine that queries the GitHub Releases
    API (cached 24h in `~/.crewship/cache/`). Prints a banner to stderr
    if a newer release is available. Skip with
@@ -96,7 +94,7 @@ Beyond the flags above, `crewship start` respects:
 | `CREWSHIP_STATE_PROVIDER` | `bbolt` | KV store for ephemeral run state. |
 | `CREWSHIP_SKIP_MIGRATION_BACKUP` | (unset) | Skip pre-migration snapshot. Don't use on machines with valuable data. |
 | `CREWSHIP_SKIP_UPDATE_CHECK` | (unset) | Skip the daily GitHub Releases API check. |
-| `CREWSHIP_SENTRY_DSN` | (unset) | Override the vendor-baked Sentry DSN. Route crash reports to your own Sentry instance. See [Telemetry — routing](/guides/telemetry). |
+| `CREWSHIP_SENTRY_DSN` | (unset) | Customer HTTPS DSN for [optional server reports](/guides/telemetry). |
 | `NEXTAUTH_SECRET` | Auto-generated on first boot | Auth session signing key. If not in env, generated via `crypto/rand` (32 bytes → 64 hex chars) and persisted to `<dataDir>/secrets.env` (mode `0600`). Set explicitly for clustered deployments. |
 | `ENCRYPTION_KEY` | Auto-generated on first boot | Credential vault AES-256-GCM key. Same auto-gen + persist path as `NEXTAUTH_SECRET`. |
 
@@ -152,7 +150,7 @@ rather than silently:
 
 - Stops accepting new HTTP requests
 - Finishes in-flight requests up to 30s
-- Flushes Sentry events (2s timeout)
+- Cancels any outstanding customer panic report
 - Closes the database with WAL checkpoint
 - Closes the docker client
 

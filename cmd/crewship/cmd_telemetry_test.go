@@ -22,11 +22,12 @@ func TestSetOptIn_FreshDB_DoesNotPanic(t *testing.T) {
 	// fixture hands out.
 	db := testutil.MigratedDB(t)
 
-	on, id, err := crashreport.SetOptIn(context.Background(), db.DB, true)
+	t.Setenv("CREWSHIP_SENTRY_DSN", "https://key@customer.example/1")
+	err := crashreport.SetOptIn(context.Background(), db.DB, true)
 	if err != nil {
 		t.Fatalf("SetOptIn on fresh+migrated DB: %v", err)
 	}
-	if !on || id == "" {
-		t.Errorf("expected enabled=true with non-empty install ID, got %v %q", on, id)
+	if st, err := crashreport.ReadStatus(t.Context(), db.DB); err != nil || st.Active || st.Consent != "confirmed" {
+		t.Fatalf("unexpected offline setting: %+v %v", st, err)
 	}
 }

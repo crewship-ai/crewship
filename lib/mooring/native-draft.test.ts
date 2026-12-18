@@ -256,3 +256,39 @@ it("keeps a protected conflict archive across saves and reload, and retires it o
   await opened.revokeRead()
   expect(rows.size).toBe(0)
 })
+
+// D11: a Sheet draft keeps the cells it changed (and the version they count from), so a new editor opened on it
+// saves exactly those changes; which cells a save named never stops its row from being retired.
+it("keeps a workbook draft's touched cells through the journal, and retires the row whatever a save named", async () => {
+  const pk = new Uint8Array([0x50, 0x4b, 3, 4])
+  const wb = (extra: Partial<NativeDraft> = {}): NativeDraft => ({ ...draft(), applicationId: "gridcraft", format: "xlsx", baseVersion: "3", bytes: pk, ...extra })
+  expect(validNativeDraft(wb({ touched: ["'L'!B2"], touchedBase: "2" }))).toBe(true)
+  expect(validNativeDraft(wb({ touched: "unknown" }))).toBe(true)
+  expect(validNativeDraft(wb({ touched: ["'L'!B2"], touchedBase: "3" })), "a touched base is older than the base").toBe(false)
+  expect(validNativeDraft(wb({ touchedBase: "2" })), "a base without cells").toBe(false)
+  expect(validNativeDraft({ ...draft(), touched: ["'L'!B2"] }), "a native document names no cells").toBe(false)
+  expect(validNativeDraft(wb({ touched: Array.from({ length: 2001 }, (_, i) => `'L'!A${i + 1}`) }))).toBe(false)
+  mock.open.mockResolvedValue(storage())
+  const journal = await openNativeDraftJournal({ ...scope, applicationId: "gridcraft" })
+  await journal.persist(wb({ touched: ["'L'!B2", "'L'!C3"], touchedBase: "2" }))
+  await journal.close()
+  mock.open.mockResolvedValue(storage())
+  const reopened = await openNativeDraftJournal({ ...scope, applicationId: "gridcraft" })
+  const [recovered] = await reopened.recovery()
+  expect(recovered?.draft).toMatchObject({ baseVersion: "3", touched: ["'L'!B2", "'L'!C3"], touchedBase: "2" })
+  // This mount's own row: Keep mine sends "unknown" for the same capture, and still retires it.
+  await reopened.persist(wb({ editorRevision: "doc:9", touched: ["'L'!D4"] }))
+  expect(rows.size).toBe(2)
+  await reopened.confirm(wb({ editorRevision: "doc:9", touched: "unknown" }))
+  expect(rows.size).toBe(1)
+  await reopened.close()
+  // A stored list that is no longer valid costs the cells, never the draft.
+  const [only] = [...rows.values()]
+  rows.set(only.id, { ...only, snapshot: only.snapshot.replace('"touchedBase":"2"', '"touchedBase":"9"') })
+  mock.open.mockResolvedValue(storage())
+  const again = await openNativeDraftJournal({ ...scope, applicationId: "gridcraft" })
+  const [lenient] = await again.recovery()
+  expect(lenient?.draft.touched).toBe("unknown")
+  expect(lenient?.draft.touchedBase).toBeUndefined()
+  await again.close()
+})

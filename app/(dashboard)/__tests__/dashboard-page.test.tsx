@@ -180,7 +180,7 @@ it("the greeting is the page's one h1; the top bar title is not a heading", asyn
   slot.remove()
 })
 
-it("greeting by local time and meta omits zero parts", async () => {
+it("greets by local time and says only the date under the greeting (each fact once)", async () => {
   vi.useFakeTimers({ toFake: ["Date"] })
   vi.setSystemTime(new Date(2026, 9, 15, 9, 12))
   state.agents.data = [
@@ -192,21 +192,17 @@ it("greeting by local time and meta omits zero parts", async () => {
   render(<DashboardPage />)
   await loaded()
   expect(screen.getByTestId("dashboard-greeting")).toHaveTextContent("Good morning, Pavel")
-  expect(screen.getByText("Thursday 15 October · 1 thing needs you · 1 agent running · next routine in 18 min")).toBeInTheDocument()
+  // What needs you, what runs and what is next are the tiles, Running now and
+  // Up next; the line under the greeting does not count them again.
+  expect(screen.getByTestId("dashboard-greeting").nextElementSibling!.textContent).toBe("Thursday 15 October")
+  expect(screen.getByTestId("attention")).toHaveTextContent("2 decisions waiting")
 })
 
-it("says nothing needs you only when the inbox answered, and drops empty parts", async () => {
-  state.session = { data: { user: { name: "" } }, status: "authenticated" }
-  const view = render(<DashboardPage />)
-  await loaded()
-  const meta = screen.getByTestId("dashboard-greeting").nextElementSibling!
-  expect(meta.textContent).toMatch(/ · Nothing needs you$/)
-  expect(screen.getByTestId("dashboard-greeting").textContent).toMatch(/^Good (morning|afternoon|evening)$/)
-  view.unmount()
-  state.inbox = { ...state.inbox, error: "403" }
+it("does not repeat issues for review as an attention tile", async () => {
+  state.review.data = [{ id: "r1", identifier: "CRW-148", title: "Rotate certs", status: "REVIEW" }]
   render(<DashboardPage />)
   await loaded()
-  expect(screen.getByTestId("dashboard-greeting").nextElementSibling!.textContent).not.toContain("Nothing needs you")
+  expect(screen.getByTestId("attention").textContent).not.toMatch(/for review/i)
 })
 
 it.each(["pending", "failed", "empty", "metered"])("distinguishes %s spend from unmetered work", async (mode) => {

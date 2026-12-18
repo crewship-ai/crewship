@@ -65,6 +65,7 @@ var AllEntryTypes = []EntryType{
 	EntryContainerSnapshot,
 	EntryConversationCompacted,
 	EntryCostIncurred,
+	EntryCraftAgentTool,
 	EntryType("craft.native_preview_shared"), // journalCraftNativePreviewShared, internal/api/craft_native_preview.go:20:7
 	EntryCredentialAutoAssignEmpty,
 	EntryCredentialAutoAssignFailed,
@@ -126,7 +127,7 @@ var AllEntryTypes = []EntryType{
 	EntryNotificationDelivered,
 	EntryNotificationDropped,
 	EntryNotificationFailed,
-	EntryType("onboarding.proposal_applied"), // journalEntryOnboardingProposalApplied, internal/api/onboarding_proposal.go:43:7
+	EntryType("onboarding.proposal_applied"), // journalEntryOnboardingProposalApplied, internal/api/onboarding_proposal.go:45:7
 	EntryPageActionDispatched,
 	EntryType("page.folder_acl_changed"),          // entryPageFolderACLChanged, internal/api/pages_folder_acl.go:84:7
 	EntryType("page.folder_agent_access_changed"), // entryPageFolderAgentAccessChanged, internal/api/pages_folder_agent_access.go:30:7
@@ -172,7 +173,7 @@ var AllEntryTypes = []EntryType{
 	EntryProvisioningFailed,
 	EntryProvisioningQueued,
 	EntryProvisioningStep,
-	EntryType("queue.sweeper_pumped"), // internal/api/assignments_stuck_sweeper.go:142:15
+	EntryType("queue.sweeper_pumped"), // internal/api/assignments_stuck_sweeper.go:150:15
 	EntryRunAgentSpan,
 	EntryRunCancelled,
 	EntryRunCompleted,

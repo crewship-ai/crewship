@@ -27,6 +27,7 @@ import {
 } from "@/lib/chat-attachment-jobs"
 import { apiFetch } from "@/lib/api-fetch"
 import { emitChatEvent, mimeKind, uploadFailureReason } from "@/lib/telemetry"
+import { announceChatAttachments } from "@/lib/crew-files/live-events"
 import {
   PROVISIONAL_ATTACHMENT_LIMITS,
   filesFromClipboard,
@@ -71,7 +72,7 @@ class UploadFailure extends Error {
   }
 }
 
-// Limits (32 MB per file, file count per message) live in
+// Limits (the instance upload limit per file, file count per message) live in
 // lib/chat-attachment-queue.ts; every entry point validates through there.
 
 interface AttachmentZoneProps {
@@ -279,9 +280,10 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
           path,
           error: undefined,
           // The bytes are no longer needed: nothing left to retry, and a
-          // finished attachment must not pin a 32 MB File in memory.
+          // finished attachment must not pin a large File in memory.
           file: undefined,
         })
+        announceChatAttachments(sessionId)
         emitChatEvent("attachment_uploaded", {
           session_id: sessionId,
           mime_kind: mimeKind(file.type),

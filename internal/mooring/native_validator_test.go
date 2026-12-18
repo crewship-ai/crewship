@@ -146,3 +146,19 @@ func TestNativeCLIValidatorBoundsConcurrentValidations(t *testing.T) {
 		}
 	}
 }
+
+// A Word engine without the import-loss record drops importDropped as an
+// unknown field; the validation accepts that (the stored bytes keep it), and
+// still refuses any other value lost.
+func TestNativeCLIValidatorWordAcceptsAnEngineThatDoesNotKnowTheImportRecord(t *testing.T) {
+	before := []byte(`{"body":[{"text":"a"}],"importDropped":[{"part":"word/document.xml","namespaces":["urn:x-zz"]}]}`)
+	if !preservesNativeModel(before, []byte(`{"body":[{"text":"a"}]}`), "wordcraft") {
+		t.Fatal("a dropped import record refused")
+	}
+	if preservesNativeModel(before, []byte(`{"body":[{"text":"b"}]}`), "wordcraft") {
+		t.Fatal("a changed body accepted")
+	}
+	if preservesNativeModel(before, []byte(`{"body":[{"text":"a"}]}`), "gridcraft") {
+		t.Fatal("only Word drops it")
+	}
+}

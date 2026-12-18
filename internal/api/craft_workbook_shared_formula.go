@@ -12,13 +12,15 @@ import (
 type craftSharedFormulaGroup struct {
 	master  nativeAgentEngineArea
 	members []craftFormulaCell
+	text    string // the master's formula text
 	invalid bool
 }
 
 // Shared formula caches can only be compared independently of their formula
 // bytes when the original group has one master and all members lie in its ref.
 // Discover the complete group first so XML order cannot affect the judgment.
-func craftSharedFormulaCacheMembers(part *zip.File) (map[craftFormulaCell]bool, error) {
+// The result maps each member of a valid group to the group's formula text.
+func craftSharedFormulaCacheMembers(part *zip.File) (map[craftFormulaCell]string, error) {
 	r, err := part.Open()
 	if err != nil {
 		return nil, err
@@ -89,7 +91,7 @@ func craftSharedFormulaCacheMembers(part *zip.File) (map[craftFormulaCell]bool, 
 			}
 		}
 	}
-	out := map[craftFormulaCell]bool{}
+	out := map[craftFormulaCell]string{}
 	for _, group := range groups {
 		valid := !group.invalid && group.master != (nativeAgentEngineArea{})
 		for _, member := range group.members {
@@ -97,7 +99,7 @@ func craftSharedFormulaCacheMembers(part *zip.File) (map[craftFormulaCell]bool, 
 		}
 		if valid {
 			for _, member := range group.members {
-				out[member] = true
+				out[member] = group.text
 			}
 		}
 	}
@@ -105,7 +107,7 @@ func craftSharedFormulaCacheMembers(part *zip.File) (map[craftFormulaCell]bool, 
 }
 
 func craftObserveSharedFormula(d *xml.Decoder, node xml.StartElement, cell craftFormulaCell, groups map[uint64]*craftSharedFormulaGroup) error {
-	field, err := craftReadCellXML(d, node, false)
+	field, err := craftReadCellXML(d, node, true)
 	if err != nil {
 		return err
 	}
@@ -128,6 +130,7 @@ func craftObserveSharedFormula(d *xml.Decoder, node xml.StartElement, cell craft
 	group.invalid = group.invalid || !field.textOnly || !field.nonempty || len(node.Attr) != 3 || !craftUniqueFormulaCacheAttrs(node.Attr) ||
 		!ok || group.master != (nativeAgentEngineArea{}) || !craftSharedFormulaContains(rangeRef, cell)
 	group.master = rangeRef
+	group.text = field.text
 	return nil
 }
 

@@ -2,6 +2,7 @@ package chatbridge
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
 	"log/slog"
 	"testing"
@@ -17,6 +18,13 @@ import (
 // attachmentBridge is a bridge over a chat with one stored upload,
 // attachments/<chat>/att-1/screen.png, and the attachment lookup enabled.
 func attachmentBridge(t *testing.T) (*Bridge, *conversation.Store) {
+	t.Helper()
+	b, conv, _ := attachmentBridgeDB(t)
+	return b, conv
+}
+
+// attachmentBridgeDB is attachmentBridge that also returns its database.
+func attachmentBridgeDB(t *testing.T) (*Bridge, *conversation.Store, *sql.DB) {
 	t.Helper()
 	d := testutil.MigratedDB(t)
 	for _, statement := range []string{
@@ -42,7 +50,7 @@ func attachmentBridge(t *testing.T) (*Bridge, *conversation.Store) {
 	b := New(orchestrator.New(ctr, &memState{data: make(map[string]map[string][]byte)}, logger), ctr, conv, logcollector.NewWriter(dir, logger), resolver, BridgeConfig{}, logger)
 	b.SetChatQueue(chatqueue.NewStore(d.DB), nil)
 	b.SetAttachmentLookup(chatqueue.NewAttachmentLookup(d.DB))
-	return b, conv
+	return b, conv, d.DB
 }
 
 func savedUserMetadata(t *testing.T, conv *conversation.Store) map[string]any {

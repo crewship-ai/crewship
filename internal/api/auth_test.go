@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -16,16 +17,23 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 )
 
-// armBootstrapForTest opens the deploy-race window with a generous
-// duration so test code can drive Bootstrap without racing the
-// real-time deadline. Equivalent to what server.New does at startup
-// against a live empty DB, but with an hour-long deadline so even
-// race-detector-slowed runs finish inside the window.
-func armBootstrapForTest(t *testing.T, h *AuthHandler) {
+// armBootstrapForTest reads the same private file a local operator uses.
+func armBootstrapForTest(t *testing.T, h *AuthHandler) string {
 	t.Helper()
-	if err := h.ArmDeployRaceWindow(context.Background(), time.Hour); err != nil {
-		t.Fatalf("arm deploy-race window: %v", err)
+	root := t.TempDir()
+	if err := h.ArmDeployRaceWindow(t.Context(), root, time.Hour); err != nil {
+		t.Fatalf("arm first-admin setup: %v", err)
 	}
+	return readBootstrapCodeForTest(t, root)
+}
+
+func readBootstrapCodeForTest(t *testing.T, root string) string {
+	t.Helper()
+	code, err := os.ReadFile(filepath.Join(root, "bootstrap-token"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSpace(string(code))
 }
 
 func newTestJWTValidator(t *testing.T) *auth.JWTValidator {
@@ -87,6 +95,7 @@ func TestAuthSignup_Validation(t *testing.T) {
 func TestAuthSignup_Success(t *testing.T) {
 	t.Parallel()
 	db := setupTestDB(t)
+	seedTestUser(t, db)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), true)
@@ -139,10 +148,10 @@ func TestAuthBootstrap_Success(t *testing.T) {
 	// production this happens at server startup against an empty users
 	// table; here we drive it explicitly with a generous window so
 	// the test never races the deadline.
-	armBootstrapForTest(t, h)
+	code := armBootstrapForTest(t, h)
 
-	body := bytes.NewBufferString(`{"full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
-	req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body)
+	body := bytes.NewBufferString(`{"setup_token":"` + code + `","full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
+	req := httptest.NewRequest("POST", "/api/v1/bootstrap", body)
 	rr := httptest.NewRecorder()
 	h.Bootstrap(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -200,9 +209,9 @@ func TestAuthBootstrap_LeavesOnboardingPending(t *testing.T) {
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), false)
 
-	armBootstrapForTest(t, h)
-	body := bytes.NewBufferString(`{"full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
-	req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body)
+	code := armBootstrapForTest(t, h)
+	body := bytes.NewBufferString(`{"setup_token":"` + code + `","full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
+	req := httptest.NewRequest("POST", "/api/v1/bootstrap", body)
 	rr := httptest.NewRecorder()
 	h.Bootstrap(rr, req)
 	if rr.Code != http.StatusCreated {
@@ -233,7 +242,7 @@ func TestAuthBootstrap_AlreadyInitialized(t *testing.T) {
 	// caller's POV regardless of arm state, because the pre-tx
 	// existing-user probe runs first.
 	body := bytes.NewBufferString(`{"full_name":"Admin","email":"admin@example.com","password":"longenough"}`)
-	req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body)
+	req := httptest.NewRequest("POST", "/api/v1/bootstrap", body)
 	rr := httptest.NewRecorder()
 	h.Bootstrap(rr, req)
 	if rr.Code != http.StatusGone {
@@ -252,17 +261,13 @@ func TestAuthBootstrap_WindowExpired(t *testing.T) {
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), false)
 
-	// Arm a FINITE window (armBootstrapForTest passes a positive
-	// duration = the opt-in hardening mode), then manually rewind the
-	// deadline to a past timestamp to simulate expiry — we drive the
-	// post-arm state directly rather than sleeping.
 	armBootstrapForTest(t, h)
 	h.bootstrapMu.Lock()
-	h.bootstrapDeadline = time.Now().Add(-time.Minute)
+	h.bootstrap.deadline = time.Now().Add(-time.Minute)
 	h.bootstrapMu.Unlock()
 
 	body := bytes.NewBufferString(`{"full_name":"Admin","email":"a@b.com","password":"longenough"}`)
-	req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body)
+	req := httptest.NewRequest("POST", "/api/v1/bootstrap", body)
 	rr := httptest.NewRecorder()
 	h.Bootstrap(rr, req)
 	if rr.Code != http.StatusGone {
@@ -273,70 +278,25 @@ func TestAuthBootstrap_WindowExpired(t *testing.T) {
 	}
 }
 
-// TestAuthBootstrap_NoExpiryDefault verifies the DEFAULT behaviour
-// (ArmDeployRaceWindow with a non-positive duration): the bootstrap
-// window stays open until the first admin exists, with NO time
-// deadline. This matches the GitLab/Grafana first-run pattern — the
-// empty users table is the gate, not a clock.
-func TestAuthBootstrap_NoExpiryDefault(t *testing.T) {
+// A positive CREWSHIP_BOOTSTRAP_WINDOW overrides the default lifetime.
+func TestAuthBootstrap_CustomWindow(t *testing.T) {
 	t.Parallel()
 	db := setupTestDB(t)
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), false)
 
-	// Default arming (duration <= 0) => no-expiry mode.
-	if err := h.ArmDeployRaceWindow(context.Background(), 0); err != nil {
+	if err := h.ArmDeployRaceWindow(context.Background(), t.TempDir(), time.Hour); err != nil {
 		t.Fatalf("arm: %v", err)
 	}
-	if !h.bootstrapWindowOpen() {
-		t.Fatal("window should be open right after arming in no-expiry mode")
-	}
-	// Even a deadline far in the past must NOT close a no-expiry window —
-	// only creating the first admin closes it.
-	h.bootstrapMu.Lock()
-	h.bootstrapDeadline = time.Now().Add(-time.Hour)
-	h.bootstrapMu.Unlock()
-	if !h.bootstrapWindowOpen() {
-		t.Error("no-expiry window must stay open regardless of any deadline value")
-	}
-
-	// A real bootstrap still succeeds...
-	body := bytes.NewBufferString(`{"full_name":"Admin","email":"a@b.com","password":"longenough"}`)
-	req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body)
-	rr := httptest.NewRecorder()
-	h.Bootstrap(rr, req)
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("bootstrap status=%d body=%s", rr.Code, rr.Body.String())
-	}
-	// ...and consumes the window even in no-expiry mode.
-	if h.bootstrapWindowOpen() {
-		t.Error("window must be closed after a successful bootstrap")
-	}
-}
-
-// TestAuthBootstrap_FiniteWindowOptIn verifies the opt-in hardening
-// path: a positive duration (CREWSHIP_BOOTSTRAP_WINDOW) arms a finite
-// deploy-race window that closes on its deadline — the pre-existing
-// behaviour, now opt-in for internet-facing deploys.
-func TestAuthBootstrap_FiniteWindowOptIn(t *testing.T) {
-	t.Parallel()
-	db := setupTestDB(t)
-	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
-	v := newTestJWTValidator(t)
-	h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), false)
-
-	if err := h.ArmDeployRaceWindow(context.Background(), time.Hour); err != nil {
-		t.Fatalf("arm: %v", err)
-	}
-	if !h.bootstrapWindowOpen() {
+	if !h.bootstrap.active() {
 		t.Fatal("finite window should be open right after arming")
 	}
 	// Rewind past the deadline → closed.
 	h.bootstrapMu.Lock()
-	h.bootstrapDeadline = time.Now().Add(-time.Minute)
+	h.bootstrap.deadline = time.Now().Add(-time.Minute)
 	h.bootstrapMu.Unlock()
-	if h.bootstrapWindowOpen() {
+	if h.bootstrap.active() {
 		t.Error("finite window must close once its deadline passes")
 	}
 }
@@ -352,11 +312,11 @@ func TestAuthBootstrap_OnSecondCallReplayedIs410(t *testing.T) {
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), false)
 
-	armBootstrapForTest(t, h)
+	code := armBootstrapForTest(t, h)
 
 	// First call succeeds.
-	body1 := bytes.NewBufferString(`{"full_name":"Admin","email":"a@b.com","password":"longenough"}`)
-	req1 := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body1)
+	body1 := bytes.NewBufferString(`{"setup_token":"` + code + `","full_name":"Admin","email":"a@b.com","password":"longenough"}`)
+	req1 := httptest.NewRequest("POST", "/api/v1/bootstrap", body1)
 	rr1 := httptest.NewRecorder()
 	h.Bootstrap(rr1, req1)
 	if rr1.Code != http.StatusCreated {
@@ -366,8 +326,8 @@ func TestAuthBootstrap_OnSecondCallReplayedIs410(t *testing.T) {
 	// Second call with a different email — the pre-tx existing-users
 	// probe catches this before the window check, so 410 with the
 	// "log in instead" copy.
-	body2 := bytes.NewBufferString(`{"full_name":"Admin2","email":"a2@b.com","password":"longenough"}`)
-	req2 := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body2)
+	body2 := bytes.NewBufferString(`{"setup_token":"` + code + `","full_name":"Admin2","email":"a2@b.com","password":"longenough"}`)
+	req2 := httptest.NewRequest("POST", "/api/v1/bootstrap", body2)
 	rr2 := httptest.NewRecorder()
 	h.Bootstrap(rr2, req2)
 	if rr2.Code != http.StatusGone {
@@ -397,8 +357,8 @@ func TestAuthBootstrap_Validation(t *testing.T) {
 			// window — keeps validation cases isolated from each
 			// other's bootstrap-window state.
 			h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), false)
-			armBootstrapForTest(t, h)
-			req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", strings.NewReader(tt.body))
+			code := armBootstrapForTest(t, h)
+			req := httptest.NewRequest("POST", "/api/v1/bootstrap", strings.NewReader(strings.Replace(tt.body, "{", `{"setup_token":"`+code+`",`, 1)))
 			rr := httptest.NewRecorder()
 			h.Bootstrap(rr, req)
 			if rr.Code != tt.want {
@@ -485,9 +445,9 @@ func TestAuthBootstrap_SecureCookieOnHTTPS(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(os.Stderr, &slog.HandlerOptions{Level: slog.LevelWarn}))
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, logger, v, sessions.NewDBStore(db), false)
-	armBootstrapForTest(t, h)
+	code := armBootstrapForTest(t, h)
 
-	body := bytes.NewBufferString(`{"full_name":"Bob","email":"bob@example.com","password":"longenough"}`)
+	body := bytes.NewBufferString(`{"setup_token":"` + code + `","full_name":"Bob","email":"bob@example.com","password":"longenough"}`)
 	req := httptest.NewRequest("POST", "/api/v1/bootstrap", body)
 	req.Header.Set("X-Forwarded-Proto", "https")
 	rr := httptest.NewRecorder()

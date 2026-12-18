@@ -130,7 +130,13 @@ func chatVersionSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"GET " + base + "/attachments/{attachmentId}": {
 			NoRequest: true, Response: map[string]any{"type": "string", "format": "binary"},
 			ResponseMedia: []string{"application/octet-stream", "image/png", "image/jpeg", "image/gif", "image/webp", "application/pdf", "text/plain"},
-			Parameters:    []map[string]any{path("agentId"), path("chatId"), path("attachmentId")}, SuccessStatuses: []string{"200"},
+			Parameters: []map[string]any{path("agentId"), path("chatId"), path("attachmentId"),
+				{"name": "version", "in": "query", "required": false, "description": "latest (default): a file saved in its Craft application downloads as its latest saved version, a Word document exported as .docx. original: the upload as it was attached.", "schema": map[string]any{"type": "string", "enum": []string{"latest", "original"}}}},
+			SuccessStatuses: []string{"200"},
+			SuccessHeaders: map[string]any{
+				"X-Crewship-Attachment-Source":  map[string]any{"description": "Where the bytes come from: the upload, or the latest saved version of the file's Craft document.", "schema": map[string]any{"type": "string", "enum": []string{"upload", "document"}}},
+				"X-Crewship-Attachment-Version": map[string]any{"description": "The document version served, when the source is document.", "schema": map[string]any{"type": "string", "pattern": "^[0-9]+$"}},
+			},
 		},
 		"GET /api/v1/chats/{chatId}/artifacts-audience": {
 			NoRequest: true, Response: ref("ChatArtifactsAudience"), SuccessStatuses: []string{"200"},

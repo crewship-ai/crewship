@@ -404,3 +404,20 @@ describe("recovered stop audit", () => {
     expect(isRunInFlight(["run.started", "run.recovered_stop"])).toBe(false)
   })
 })
+
+it.each([
+  ["read", "Read Craft document", "default"],
+  ["saved", "Saved Craft document", "success"],
+  ["unchanged", "Craft document unchanged", "default"],
+  ["proposed", "Proposed Craft changes", "default"],
+  ["needs_confirmation", "Requested confirmation for Craft changes", "warn"],
+  ["refused", "Craft tool call refused", "warn"],
+  ["unknown", "Craft tool call", "default"],
+])("shows a %s Craft outcome without exposing document data", (status, title, tone) => {
+  const row = humanizeEntry(entry({
+    entry_type: "craft.agent_tool",
+    payload: { status, tool: "edit", app: "wordcraft", changes: ["private content"] },
+  }))
+  expect(row).toMatchObject({ title, tone, detail: "edit", meta: "wordcraft" })
+  expect(JSON.stringify(row)).not.toContain("private content")
+})

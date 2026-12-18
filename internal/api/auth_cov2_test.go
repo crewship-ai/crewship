@@ -38,7 +38,8 @@ const cov2ValidSignupBody = `{"full_name":"Cov Two","email":"cov2@example.com","
 
 func TestCov2AuthSignup_PasswordTooLongBcryptError(t *testing.T) {
 	t.Parallel()
-	h, _, _ := covAuthHandler(t, true)
+	h, db, _ := covAuthHandler(t, true)
+	seedTestUser(t, db)
 	long := strings.Repeat("p", 80) // bcrypt errors at >72 bytes
 	body := `{"full_name":"Cov Two","email":"cov2-long@example.com","password":"` + long + `"}`
 	rec := httptest.NewRecorder()
@@ -63,6 +64,7 @@ func TestCov2AuthSignup_TxInsertFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h, db, _ := covAuthHandler(t, true)
+			seedTestUser(t, db)
 			cov2AuthAbortTrigger(t, db, "cov2_su_"+tc.table, "INSERT", tc.table)
 			rec := httptest.NewRecorder()
 			h.Signup(rec, cov2SignupReq(cov2ValidSignupBody))
@@ -91,6 +93,7 @@ func TestCov2AuthSignup_TxInsertFailures(t *testing.T) {
 func TestCov2AuthSignup_UniqueRaceAnswersGeneric(t *testing.T) {
 	t.Parallel()
 	h, db, _ := covAuthHandler(t, true)
+	seedTestUser(t, db)
 	// Stand in for the racing winner: the row appears after our probe
 	// would have run. A BEFORE INSERT trigger that raises the driver's
 	// UNIQUE message reproduces the loser's exact error.
@@ -110,8 +113,9 @@ func TestCov2AuthSignup_UniqueRaceAnswersGeneric(t *testing.T) {
 func TestCov2AuthBootstrap_PasswordTooLongBcryptError(t *testing.T) {
 	t.Parallel()
 	h, _, _ := covAuthHandler(t, false)
+	code := armBootstrapForTest(t, h)
 	long := strings.Repeat("p", 80)
-	body := `{"full_name":"Boot Strap","email":"boot@example.com","password":"` + long + `"}`
+	body := `{"setup_token":"` + code + `","full_name":"Boot Strap","email":"boot@example.com","password":"` + long + `"}`
 	rec := httptest.NewRecorder()
 	req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", strings.NewReader(body))
 	h.Bootstrap(rec, req)
@@ -136,8 +140,9 @@ func TestCov2AuthBootstrap_TxInsertFailures(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h, db, _ := covAuthHandler(t, false)
+			code := armBootstrapForTest(t, h)
 			cov2AuthAbortTrigger(t, db, "cov2_bs_"+tc.table, "INSERT", tc.table)
-			body := `{"full_name":"Boot Strap","email":"boot@example.com","password":"longenough1"}`
+			body := `{"setup_token":"` + code + `","full_name":"Boot Strap","email":"boot@example.com","password":"longenough1"}`
 			rec := httptest.NewRecorder()
 			req := httptest.NewRequest(http.MethodPost, "/api/v1/auth/bootstrap", strings.NewReader(body))
 			h.Bootstrap(rec, req)

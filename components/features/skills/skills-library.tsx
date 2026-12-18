@@ -1,19 +1,21 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState } from "react"
-import { Archive, ArchiveRestore, Bot, ChevronDown, ChevronRight, X } from "lucide-react"
+import { Archive, ArchiveRestore, Bot, ChevronDown, ExternalLink, X } from "lucide-react"
 
 import { Button } from "@/components/ui/button"
-import { Checkbox } from "@/components/ui/checkbox"
-import { StatusPill } from "@/components/ui/status-pill"
+import { QuietList, QuietRow, useQuietOpen, type QuietTone } from "@/components/layout/quiet-row"
 import { cn } from "@/lib/utils"
-import { HolderStack, SkillSourceMark } from "./skill-marks"
+import { HolderStack } from "./skill-marks"
 import {
   GROUP_LABEL,
   PAGE_SIZE,
   SORT_LABEL,
+  attentionReasons,
   domainMeta,
   groupSkills,
+  runtimeLabel,
+  scanState,
   skillName,
   skillSource,
   skillTrust,
@@ -25,10 +27,11 @@ import {
   usesInWindow,
 } from "./skills-model"
 
-// The library (Harbor 2 #3396): one table that works for 20 skills or 2 000.
-// Sort and group live in the URL; 50 rows render and the next 50 load as you
-// scroll (the API returns the whole catalog, so the window is client-side).
-// On a phone the same rows are a list, not a squeezed table.
+// The library (Harbor 4): one list of quiet rows that works for 20 skills or
+// 2 000. A row opens its detail under itself (facts, who has it, Open and
+// Give to agents); the full skill opens as a panel level. Sort and group live
+// in the URL; 50 rows render and the next 50 load as you scroll (the API
+// returns the whole catalog, so the window is client-side).
 
 function fmt(n: number) {
   return n.toLocaleString("en-US").replace(/,/g, " ")
@@ -56,118 +59,109 @@ function Segmented<T extends string>({ label, value, options, onChange }: { labe
   )
 }
 
-function UsedBy({ s }: { s: SkillRow }) {
-  const holders = s.installed_on ?? []
-  if (holders.length === 0) return <span className="text-muted-foreground-soft">Not on any agent</span>
-  return <HolderStack agents={holders} max={4} />
+/** The row's dot: a flag is a problem, any other reason needs attention. */
+export function skillTone(s: SkillRow): QuietTone {
+  if (isArchived(s)) return "neutral"
+  if (scanState(s) === "flagged") return "bad"
+  return attentionReasons(s).length > 0 ? "attention" : "neutral"
 }
 
-interface RowProps {
-  s: SkillRow
-  checked: boolean
-  selectable: boolean
-  onCheck: () => void
-  onOpen: () => void
+function holdersWord(s: SkillRow): string {
+  const n = s.installed_on?.length ?? 0
+  return n === 0 ? "Not on any agent" : `${n} ${n === 1 ? "agent" : "agents"}`
 }
 
-function TableRow({ s, checked, selectable, onCheck, onOpen }: RowProps) {
-  const trust = skillTrust(s)
+/** What opens under a skill's row: the facts, who has it, and the actions (rule 6). */
+function SkillRowDetail({ s, canGive, onOpen, onGive }: { s: SkillRow; canGive: boolean; onOpen: () => void; onGive: () => void }) {
   const src = skillSource(s)
+  const trust = skillTrust(s)
+  const holders = s.installed_on ?? []
+  const reasons = attentionReasons(s)
+  const facts = [src.label, domainMeta(s.category).label, trust.label, s.spdx_license, runtimeLabel(s.runtime)].filter(Boolean)
   return (
-    <tr
-      data-slot="skill-row"
-      tabIndex={0}
-      onClick={onOpen}
-      onKeyDown={(e) => {
-        if (e.key === "Enter") onOpen()
-      }}
-      className={cn("row-hover cursor-pointer border-b border-border last:border-0", checked && "bg-primary/[0.07]")}
-    >
-      <td className="w-9 py-2 pl-3.5 pr-0" onClick={(e) => e.stopPropagation()}>
-        {selectable && <Checkbox checked={checked} onCheckedChange={onCheck} aria-label={`Select ${skillName(s)}`} />}
-      </td>
-      <td className="max-w-0 px-3.5 py-2">
-        <span className="flex min-w-0 items-center gap-2.5">
-          <SkillSourceMark skill={s} size={24} />
-          <span className="min-w-0">
-            <span className="block truncate font-medium text-foreground">{skillName(s)}</span>
-            <span className="line-clamp-2 text-label text-muted-foreground">{s.description || "No description."}</span>
-          </span>
-        </span>
-      </td>
-      <td className="whitespace-nowrap px-3.5 py-2 text-label text-muted-foreground max-xl:hidden">{src.label}</td>
-      <td className="whitespace-nowrap px-3.5 py-2 text-muted-foreground max-xl:hidden">{domainMeta(s.category).label}</td>
-      <td className="whitespace-nowrap px-3.5 py-2">
-        <StatusPill className="font-sans tracking-normal" tone={trust.tone} label={trust.label} />
-      </td>
-      <td className="whitespace-nowrap px-3.5 py-2 text-label">
-        <UsedBy s={s} />
-      </td>
-      <td className="whitespace-nowrap px-3.5 py-2 text-right tabular-nums">{usesInWindow(s) || "—"}</td>
-    </tr>
-  )
-}
-
-function Table({ rows, sel, selectable, onCheck, onOpen }: { rows: SkillRow[]; sel: Set<string>; selectable: boolean; onCheck: (id: string) => void; onOpen: (id: string) => void }) {
-  return (
-    <div className="overflow-x-auto">
-      <table className="w-full table-fixed border-collapse text-control" data-slot="skills-table">
-        <colgroup>
-          <col className="w-9" />
-          <col />
-          {/* Source and Domain give their width to the name below xl (#5621). */}
-          <col className="w-44 max-xl:hidden" />
-          <col className="w-28 max-xl:hidden" />
-          <col className="w-32" />
-          <col className="w-36" />
-          <col className="w-24" />
-        </colgroup>
-        <thead>
-          <tr className="border-b border-border bg-muted/50 text-left text-label text-muted-foreground">
-            <th className="py-2 pl-3.5 pr-0 font-medium">
-              <span className="sr-only">Select</span>
-            </th>
-            <th className="px-3.5 py-2 font-medium">Skill</th>
-            <th className="px-3.5 py-2 font-medium max-xl:hidden">Source</th>
-            <th className="px-3.5 py-2 font-medium max-xl:hidden">Domain</th>
-            <th className="px-3.5 py-2 font-medium">Trust</th>
-            <th className="px-3.5 py-2 font-medium">Used by</th>
-            <th className="px-3.5 py-2 text-right font-medium">Uses · 30 d</th>
-          </tr>
-        </thead>
-        <tbody>
-          {rows.map((s) => (
-            <TableRow key={s.id} s={s} checked={sel.has(s.id)} selectable={selectable} onCheck={() => onCheck(s.id)} onOpen={() => onOpen(s.id)} />
+    <div className="flex flex-col gap-2.5 pt-1" data-slot="skill-row-detail">
+      {s.description && <p className="text-control text-foreground/85">{s.description}</p>}
+      <p className="text-label text-muted-foreground">{facts.join(" · ")}</p>
+      {reasons.length > 0 && (
+        <ul className="flex flex-col gap-1">
+          {reasons.map((r) => (
+            <li key={r.kind} className="text-label">
+              <span className="font-medium text-foreground">{r.title}</span>
+              <span className="text-muted-foreground"> · {r.detail}</span>
+            </li>
           ))}
-        </tbody>
-      </table>
+        </ul>
+      )}
+      <div className="flex min-w-0 items-center gap-2 text-label text-muted-foreground">
+        {holders.length > 0 ? (
+          <>
+            <HolderStack agents={holders} max={6} />
+            <span className="min-w-0 truncate">{holders.map((a) => a.agent_name).join(", ")}</span>
+          </>
+        ) : (
+          <span>Not on any agent</span>
+        )}
+      </div>
+      <div className="flex flex-wrap items-center gap-2">
+        <Button size="sm" onClick={onOpen}>
+          Open
+        </Button>
+        {canGive && !isArchived(s) && (
+          <Button size="sm" variant="outline" onClick={onGive}>
+            <Bot className="size-3.5" aria-hidden />
+            Give to agents
+          </Button>
+        )}
+        {src.url && (
+          <Button size="sm" variant="ghost" asChild>
+            <a href={src.url} target="_blank" rel="noreferrer">
+              <ExternalLink className="size-3.5" aria-hidden />
+              Source
+            </a>
+          </Button>
+        )}
+      </div>
     </div>
   )
 }
 
-/** Phone: brand mark, name, trust and who holds it — no table to squeeze. */
-function PhoneRows({ rows, onOpen }: { rows: SkillRow[]; onOpen: (id: string) => void }) {
+interface RowsProps {
+  rows: SkillRow[]
+  label: string
+  sel: Set<string>
+  selectable: boolean
+  canGive: boolean
+  openId: string | null
+  onToggle: (id: string) => void
+  onCheck: (id: string) => void
+  onOpen: (id: string) => void
+  onGive: (s: SkillRow) => void
+}
+
+/** Quiet rows (Harbor 4, rule 4): dot · name · when to use it · who has it · uses; the detail opens under the row. */
+function Rows({ rows, label, sel, selectable, canGive, openId, onToggle, onCheck, onOpen, onGive }: RowsProps) {
   return (
-    <ul data-slot="skills-phone-rows">
+    <QuietList label={label} className="rounded-card">
       {rows.map((s) => {
-        const trust = skillTrust(s)
+        const uses = usesInWindow(s)
         return (
-          <li key={s.id} className="border-b border-border last:border-0">
-            <button type="button" data-slot="skill-row" onClick={() => onOpen(s.id)} className="row-hover flex min-h-12 coarse:min-h-[44px] w-full items-center gap-3 px-3.5 py-2.5 text-left">
-              <SkillSourceMark skill={s} size={28} />
-              <span className="min-w-0 flex-1">
-                <span className="block truncate text-control font-medium">{skillName(s)}</span>
-                <span className="block truncate text-label text-muted-foreground">
-                  {(s.installed_on?.length ?? 0) > 0 ? `${s.installed_on!.length} ${s.installed_on!.length === 1 ? "agent" : "agents"}` : "Not on any agent"} · {skillSource(s).label}
-                </span>
-              </span>
-              <StatusPill className="font-sans tracking-normal" tone={trust.tone} label={trust.label} />
-              <ChevronRight className="size-3.5 shrink-0 text-muted-foreground-soft" aria-hidden />
-            </button>
-          </li>
+          <QuietRow
+            key={s.id}
+            id={s.id}
+            tone={skillTone(s)}
+            title={skillName(s)}
+            reason={s.description || undefined}
+            who={holdersWord(s)}
+            time={uses > 0 ? `${fmt(uses)} ${uses === 1 ? "use" : "uses"}` : undefined}
+            select={selectable ? { checked: sel.has(s.id), shown: sel.size > 0, label: `Select ${skillName(s)}`, onToggle: () => onCheck(s.id) } : undefined}
+            open={openId === s.id}
+            onToggle={() => onToggle(s.id)}
+          >
+            <SkillRowDetail s={s} canGive={canGive} onOpen={() => onOpen(s.id)} onGive={() => onGive(s)} />
+          </QuietRow>
         )
       })}
-    </ul>
+    </QuietList>
   )
 }
 
@@ -183,15 +177,21 @@ export interface SkillsLibraryProps {
   /** Managers and above may give skills; others see no checkboxes. */
   canGive: boolean
   onGiveToCrew: (rows: SkillRow[]) => void
+  /** Give one skill to agents (the action in a row's detail). Defaults to `onGiveToCrew([s])`. */
+  onGive?: (s: SkillRow) => void
   /** Managers only: archive the selection, or restore it in the Archived view. */
   onLifecycle?: (rows: SkillRow[], action: "archive" | "restore") => void
   phone: boolean
+  /** Say how many skills the list holds. Off while nothing narrows the view:
+   *  the panel already counts it (Harbor 4, each fact once). */
+  showCount?: boolean
   /** Rendered in place of the table when nothing matches. */
   empty?: React.ReactNode
 }
 
-export function SkillsLibrary({ rows, sort, group, onSort, onGroup, onOpen, onShowGroup, canGive, onGiveToCrew, onLifecycle, phone, empty }: SkillsLibraryProps) {
+export function SkillsLibrary({ rows, sort, group, onSort, onGroup, onOpen, onShowGroup, canGive, onGiveToCrew, onGive, onLifecycle, phone, showCount = true, empty }: SkillsLibraryProps) {
   const sorted = useMemo(() => sortSkills(rows, sort), [rows, sort])
+  const quiet = useQuietOpen()
   const [limit, setLimit] = useState(PAGE_SIZE)
   const [sel, setSel] = useState<Set<string>>(new Set())
   const sentinel = useRef<HTMLDivElement>(null)
@@ -229,7 +229,7 @@ export function SkillsLibrary({ rows, sort, group, onSort, onGroup, onOpen, onSh
 
   const toolbar = (
     <div className="flex flex-wrap items-center gap-2" data-slot="skills-library-toolbar">
-      <span className="text-label tabular-nums text-muted-foreground">{fmt(sorted.length)} skills</span>
+      {showCount && <span className="text-label tabular-nums text-muted-foreground">{fmt(sorted.length)} {sorted.length === 1 ? "skill" : "skills"}</span>}
       <span className="flex-1" />
       <span className="text-label text-muted-foreground-soft">Sort</span>
       <Segmented label="Sort" value={sort} onChange={onSort} options={(Object.keys(SORT_LABEL) as SkillSort[]).map((k) => [k, SORT_LABEL[k]])} />
@@ -242,32 +242,43 @@ export function SkillsLibrary({ rows, sort, group, onSort, onGroup, onOpen, onSh
     </div>
   )
 
-  const list = (r: SkillRow[]) =>
-    phone ? <PhoneRows rows={r} onOpen={onOpen} /> : <Table rows={r} sel={sel} selectable={selectable} onCheck={check} onOpen={onOpen} />
+  const list = (r: SkillRow[], label: string) => (
+    <Rows
+      rows={r}
+      label={label}
+      sel={sel}
+      selectable={selectable}
+      canGive={canGive}
+      openId={quiet.openId}
+      onToggle={quiet.toggle}
+      onCheck={check}
+      onOpen={onOpen}
+      onGive={onGive ?? ((s) => onGiveToCrew([s]))}
+    />
+  )
 
   let body: React.ReactNode
   if (sorted.length === 0) body = empty
   else if (group !== "none" && !phone) {
     body = groupSkills(sorted, group).map((g) => (
-      <section key={g.key} className="overflow-hidden rounded-card border border-border bg-card" aria-label={`${g.label} · ${g.rows.length}`}>
-        <header className="flex items-center gap-2.5 px-4 py-3">
-          {group === "source" ? <SkillSourceMark skill={g.rows[0]} size={24} /> : null}
-          <h3 className="text-control font-semibold">
-            {g.label} <span className="font-normal text-muted-foreground">· {g.rows.length}</span>
+      <section key={g.key} className="flex flex-col gap-1.5" aria-label={`${g.label} · ${g.rows.length}`}>
+        <header className="flex items-center gap-2 px-1">
+          <h3 className="type-group-head text-muted-foreground">
+            {g.label} <span className="tabular-nums text-muted-foreground-soft">{g.rows.length}</span>
           </h3>
+          {g.rows.length > 5 && (
+            <button type="button" onClick={() => onShowGroup(group, g.key)} className="kit-tap ml-auto rounded px-1 text-label font-medium text-primary-hover hover:underline">
+              Show all {g.rows.length} in {g.label} ›
+            </button>
+          )}
         </header>
-        {list(g.rows.slice(0, 5))}
-        {g.rows.length > 5 && (
-          <button type="button" onClick={() => onShowGroup(group, g.key)} className="kit-tap w-full border-t border-border px-4 py-2 text-left text-label text-primary-hover hover:bg-foreground/[0.03]">
-            Show all {g.rows.length} in {g.label} ›
-          </button>
-        )}
+        {list(g.rows.slice(0, 5), g.label)}
       </section>
     ))
   } else {
     body = (
       <>
-        <div className="overflow-hidden rounded-card border border-border bg-card">{list(sorted.slice(0, limit))}</div>
+        {list(sorted.slice(0, limit), "Skills")}
         <div className="flex flex-wrap items-center gap-3" ref={sentinel}>
           {more && (
             <Button variant="outline" size="sm" onClick={() => setLimit((l) => l + PAGE_SIZE)}>

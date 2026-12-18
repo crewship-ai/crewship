@@ -97,9 +97,9 @@ async function barrier(f: Frame) {
   await f.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)))).catch(() => {})
 }
 
-/** Takes the editing lease ("Take over editing") and focuses the document. */
+/** Takes the editing lease ("Edit") and focuses the document. */
 export async function acquire(page: Page, app: NativeApp, frameTitle: string): Promise<Frame> {
-  await (await lockButton(page, "Take over editing")).click()
+  await (await lockButton(page, "Edit")).click()
   await page.getByRole("status").filter({ hasText: "Ready to edit" }).first().waitFor({ timeout: 60_000 })
   const f = await frameOf(page, frameTitle)
   await pause(800)

@@ -1713,11 +1713,19 @@ body {
     width: 22px;
     height: 22px;
     border-radius: 28%;
-    color: var(--brand-ink);
-    background: color-mix(in srgb, var(--brand) 13%, transparent);
-    border: 1px solid color-mix(in srgb, var(--brand) 26%, transparent);
+    /* Harbor 4 (rule 5): a neutral tile, colour stays for state and avatars. */
+    color: var(--muted-foreground);
+    background: var(--card);
+    border: 1px solid var(--border);
   }
   .area-tile > svg { width: 13px; height: 13px; }
+  /* A page that draws its own path after the area (SubBar `path`) turns the
+     area into a parent crumb: muted, still a link. */
+  header:has([data-slot="sub-bar-path"]) [data-slot="area-crumb-link"] {
+    font-weight: 400;
+    color: var(--muted-foreground);
+  }
+  header:has([data-slot="sub-bar-path"]) [data-slot="area-crumb-link"]:hover { color: var(--foreground); }
   [data-collapsible="icon"] .rail-user { width: 40px; padding: 6px; }
   @media (prefers-reduced-motion: reduce) {
     .rail-label { transition: none; }

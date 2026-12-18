@@ -24,6 +24,8 @@ it.skipIf(!existsSync(chromium.executablePath()))("plays three linked screens A 
    createRoot(document.getElementById("root")).render(<DesignEditor workspaceId="ws" slug="flow"/>);
   ` },
   bundle: true, write: false, platform: "browser", format: "iife", jsx: "automatic",
+  // next/link (the path crumbs in SubBar) reads process.env at load; Next provides it in the app.
+  banner: { js: "var process = globalThis.process || { env: {} };" },
   define: { "process.env.NODE_ENV": '"production"', "process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN": '"true"', "process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN_HIDE_LOCK": '"false"', "process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN_SHAPE_STYLE": '"false"', "process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN_PROTOTYPE": '"true"', "process.env.NEXT_PUBLIC_ARTIFACTS_DESIGN_EXPORT": '"true"' },
   plugins: [{ name: "editor-fixtures", setup(builder) {
    builder.onResolve({ filter: /^(next\/dynamic|@\/hooks\/(use-auth|use-artifact-agent-dispatch)|\.\/use-design)$/ }, args => ({ path: args.path, namespace: "fixture" }))

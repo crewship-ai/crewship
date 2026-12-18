@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import { toPageView, type WirePage } from "@/hooks/use-pages"
 import { libraryItems, withLibraryState } from "../library-items"
-import { applyFilters, EMPTY_FILTERS, facetCounts, filtersFromParams, filtersToParams, groupItems, parseQuery, serverCatalogParams, sortItems, type LibraryFilters } from "../library-filter"
+import { applyFilters, EMPTY_FILTERS, facetCounts, filtersFromParams, filtersToParams, groupItems, libraryTrail, parseQuery, serverCatalogParams, sortItems, type LibraryFilters } from "../library-filter"
 
 const page = (over: Partial<WirePage>): WirePage => ({ id: over.slug ?? "p", slug: "p", name: "P", owner: "user/u1", updated_at: "2026-10-27T10:00:00Z", reach: ["owner"], ...over } as WirePage)
 
@@ -187,9 +187,32 @@ describe("serverCatalogParams", () => {
   })
 
   it("leaves what only the browser can express to the browser", () => {
-    expect(serverCatalogParams(EMPTY_FILTERS, "updated", { design: true })).toBeNull()
+    expect(serverCatalogParams({ ...EMPTY_FILTERS, view: "home" }, "updated", { design: true })).toBeNull()
     for (const view of ["attention", "opened", "mine", "favorites", "empty", "series", "test", "archive"] as const) expect(serverCatalogParams({ ...all, view }, "updated", { design: true })).toBeNull()
     expect(serverCatalogParams({ ...all, owners: ["You"] }, "updated", { design: true })).toBeNull()
     for (const q of ["kind:word", "is:private", "owner:you plan"]) expect(serverCatalogParams({ ...all, q }, "updated", { design: true })).toBeNull()
+  })
+})
+
+describe("Harbor 4 path", () => {
+  const name = (slug: string) => (slug === "lab" ? "Lab" : undefined)
+
+  it("opens on All artifacts; an old view=home link lands there too", () => {
+    expect(EMPTY_FILTERS.view).toBe("all")
+    expect(filtersFromParams(new URLSearchParams("view=home")).view).toBe("all")
+    expect(filtersToParams(EMPTY_FILTERS).toString()).toBe("")
+  })
+
+  it("names the view, the folder and one kind, each step opening its own level", () => {
+    expect(libraryTrail(EMPTY_FILTERS, name).map(step => step.label)).toEqual(["All artifacts"])
+    const deep: LibraryFilters = { ...EMPTY_FILTERS, view: "mine", folder: "lab", kinds: ["dashboard"], q: "q3" }
+    const trail = libraryTrail(deep, name)
+    expect(trail.map(step => step.label)).toEqual(["Mine", "Lab", "Dashboards"])
+    expect(trail[0].filters).toEqual({ ...EMPTY_FILTERS, view: "mine" })
+    expect(trail[1].filters).toEqual({ ...EMPTY_FILTERS, view: "mine", folder: "lab" })
+    // The last step is where you are: it keeps the search and facets.
+    expect(trail[2].filters).toEqual(deep)
+    expect(libraryTrail({ ...EMPTY_FILTERS, folder: "" }, name).map(step => step.label)).toEqual(["Unfiled"])
+    expect(libraryTrail({ ...EMPTY_FILTERS, kinds: ["docs", "app"] }, name).map(step => step.label)).toEqual(["All artifacts"])
   })
 })

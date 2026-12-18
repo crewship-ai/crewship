@@ -1427,7 +1427,7 @@ jobs:
         timeout-minutes: 10
         env:
           PLAYWRIGHT_BASE_URL: http://localhost:8080
-        run: pnpm exec playwright test --config=playwright.fresh.config.ts
+        run: CREWSHIP_SETUP_TOKEN_FILE="$HOME/.crewship/bootstrap-token" pnpm exec playwright test --config=playwright.fresh.config.ts
 
       - name: Dump server log on failure
         if: failure()
@@ -3047,14 +3047,12 @@ jobs:
     if: needs.changes.outputs.code == 'true'
     name: Craft packages build
     runs-on: ubuntu-latest
-    # Four Craft applications (Word, Sheet, CAD, FigCraft) build in about 90 minutes on a hosted runner.
+    # Build all applications in the recipe together so the editor and CLI pins travel together.
     timeout-minutes: 165
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - name: Test the build script without a build
-        run: python3 -m unittest scripts/test_build_craft_components.py
       # Keyed on the recipe inputs and the toolchain pin only. A hit is still
       # checked against catalog.txt and the pins below before anything uses it.
       - name: Restore the packages built from this recipe
@@ -3071,6 +3069,11 @@ jobs:
         if: steps.packages.outputs.cache-hit != 'true' || needs.changes.outputs.craft == 'true'
         timeout-minutes: 150
         run: python3 scripts/build-craft-components.py --rust-bin "$(dirname "$(rustup which --toolchain 1.99.1 rustc)")"
+      # A new application has no pin before its first reproducible build.
+      # Run the same required checks even on a pin mismatch, after printing the built pins.
+      - name: Test the build script and committed catalog
+        if: ${{ !cancelled() }}
+        run: python3 -m unittest scripts/test_build_craft_components.py
       - name: Check the packages against the catalog as the release does
         run: |
           set -euo pipefail
@@ -3098,6 +3101,7 @@ jobs:
           name: craft-packages-${{ github.sha }}
           path: |
             build/craft-components/dist/catalog.txt
+            build/craft-components/dist/qualification.json
             build/craft-components/dist/*.craftpkg
           if-no-files-found: error
           retention-days: 1

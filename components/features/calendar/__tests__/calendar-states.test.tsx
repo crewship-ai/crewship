@@ -2,7 +2,20 @@ import { useState } from "react"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { CalendarPage } from "../calendar-page"
+import { useAppStore } from "@/lib/store"
 import { ROUTINES, at } from "./fixtures"
+
+/** The top bar's slot, where a desktop SubBar draws its path (AppToolbar provides it in the app). */
+function withTopBar() {
+  const slot = document.createElement("div")
+  slot.dataset.areaTitle = "Calendar"
+  document.body.appendChild(slot)
+  useAppStore.getState().setPageBarSlot(slot)
+  return () => {
+    useAppStore.getState().setPageBarSlot(null)
+    slot.remove()
+  }
+}
 
 const h = vi.hoisted(() => ({
   fetcher: vi.fn(),
@@ -106,7 +119,7 @@ describe("calendar-states", () => {
     await waitFor(() => expect(calendarCalls()).toHaveLength(1))
   })
 
-  it("heading, counts and need-you-soon come from the loaded range; switching view keeps the day", async () => {
+  it("no h1 repeats the path; the count and need-you-soon come from the loaded range; switching view keeps the day", async () => {
     serve(() => ({
       ok: true,
       events: [
@@ -115,13 +128,49 @@ describe("calendar-states", () => {
       ],
     }))
     render(<CalendarPage workspaceId="ws" />)
-    expect(await screen.findByRole("heading", { level: 1, name: "Calendar" })).toBeInTheDocument()
-    await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("Workspace · 2 dates you can open · 1 need you soon"))
-    expect(screen.getByRole("list", { name: "Need you soon" })).toHaveTextContent("Nightly triage")
+    await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("2 dates"))
+    expect(screen.queryByRole("heading", { level: 1, name: "Calendar" })).toBeNull()
+    // Need you soon is a short list in the panel (Harbor 4), not cards over the calendar.
+    const soon = screen.getByRole("region", { name: "Need you soon" })
+    expect(soon).toHaveTextContent("Nightly triage")
+    // A pick there opens the date in place, on its chip.
+    fireEvent.click(within(soon).getByRole("button", { name: /Nightly triage/ }))
+    expect(await screen.findByTestId("calendar-item-popover")).toHaveTextContent("Nightly triage")
+    // The open item popover is a dialog too; J / K keep walking the dates.
+    fireEvent.keyDown(document.body, { key: "j" })
+    expect(await screen.findByTestId("calendar-item-popover")).toHaveTextContent("Weekly scan")
+    fireEvent.keyDown(document.body, { key: "k" })
+    expect(await screen.findByTestId("calendar-item-popover")).toHaveTextContent("Nightly triage")
     expect(screen.getByTestId("calendar-range")).toHaveTextContent("12 – 18 October 2026")
     fireEvent.click(screen.getByRole("button", { name: "Month" }))
     expect(h.url).toMatchObject({ view: "month", date: "2026-10-15" })
     expect(screen.getByTestId("calendar-range")).toHaveTextContent("October 2026")
+  })
+
+  it("a kind and a routine in the panel filter the calendar and become steps of the path", async () => {
+    serve(() => ({
+      ok: true,
+      events: [
+        { id: "r", kind: "run", status: "completed", at: at(2026, 10, 14, 9), slug: "triage" },
+        { id: "p", kind: "planned", at: at(2026, 10, 15, 8), slug: "scan" },
+        { id: "q", kind: "planned", at: at(2026, 10, 16, 8), slug: "triage" },
+      ],
+    }))
+    const done = withTopBar()
+    render(<CalendarPage workspaceId="ws" />)
+    await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("3 dates"))
+    fireEvent.click(screen.getByRole("button", { name: /^Runs/ }))
+    await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("1 date"))
+    expect(h.url.kind).toBe("run")
+    fireEvent.click(screen.getByRole("button", { name: /^Runs/ }))
+    fireEvent.click(screen.getByRole("button", { name: /^Nightly triage/ }))
+    await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("2 dates"))
+    expect(h.url.routine).toBe("triage")
+    const path = document.querySelector('[data-slot="sub-bar-path"]')!
+    expect(path).toHaveTextContent("Workspace")
+    expect(path).toHaveTextContent("Nightly triage")
+    expect(within(path as HTMLElement).getByRole("link", { name: "Workspace" })).toHaveAttribute("href", "/calendar?date=2026-10-15")
+    done()
   })
 
   it("a phone opens on Agenda", async () => {
@@ -156,16 +205,18 @@ describe("calendar-agents", () => {
     expect(grid).toHaveTextContent("No agent")
   })
 
-  it("picking an agent in the panel filters the page, names it, and Clear brings everything back", async () => {
+  it("picking an agent in the panel filters the page and names it in the path; picking it again brings everything back", async () => {
     serve(() => ({ ok: true, events }))
+    const done = withTopBar()
     render(<CalendarPage workspaceId="ws" />)
     await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("2 dates"))
     fireEvent.click(await screen.findByRole("button", { name: /^Scout/ }))
-    await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("Scout · 1 date you can open"))
-    const bar = screen.getByTestId("calendar-agent-bar")
-    expect(bar).toHaveTextContent("Scout")
-    fireEvent.click(within(bar).getByRole("button", { name: "Clear" }))
+    await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("1 date"))
+    expect(document.querySelector('[data-slot="sub-bar-path"]')).toHaveTextContent("Scout")
+    expect(screen.queryByTestId("calendar-agent-bar")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: /^Scout/ }))
     await waitFor(() => expect(screen.getByTestId("calendar-summary")).toHaveTextContent("2 dates"))
+    done()
   })
 })
 
@@ -188,5 +239,22 @@ describe("calendar-ics", () => {
     // 31 local days: an hour either way when a clock change falls inside.
     expect(Math.abs(Date.parse(q.get("to")!) - Date.parse(q.get("from")!) - 31 * 86_400_000)).toBeLessThanOrEqual(3_600_000)
     expect(await created[0].text()).toContain("BEGIN:VCALENDAR")
+  })
+})
+
+describe("oneHistoryStep", () => {
+  it("several params written for one click make one history entry", async () => {
+    const { oneHistoryStep } = await import("../calendar-page")
+    window.history.replaceState(null, "", "/calendar?crew=ops")
+    const before = window.history.length
+    oneHistoryStep(() => {
+      window.history.replaceState(null, "", "/calendar")
+      window.history.replaceState(null, "", "/calendar?agent=a1")
+    })
+    expect(window.location.search).toBe("?agent=a1")
+    expect(window.history.length).toBe(before + 1)
+    // Nothing changed, nothing pushed.
+    oneHistoryStep(() => {})
+    expect(window.history.length).toBe(before + 1)
   })
 })

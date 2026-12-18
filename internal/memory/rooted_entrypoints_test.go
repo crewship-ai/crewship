@@ -35,7 +35,7 @@ func TestRootedFileDoesNotCarryLegacyPathCapability(t *testing.T) {
 	if f.path != "" {
 		t.Fatal("rooted capability retained a legacy pathname")
 	}
-	if err := f.write([]byte("inside")); err != nil {
+	if err := f.write("", []byte("inside")); err != nil {
 		t.Fatal(err)
 	}
 	got, err := f.read()

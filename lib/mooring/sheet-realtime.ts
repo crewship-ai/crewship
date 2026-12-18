@@ -6,11 +6,15 @@ import { readNativeAgentPresence, type NativeAgentPresence } from "./native-agen
 export const SHEET_MERGE_RANGE_LIMIT = 256
 export const SHEET_PRESENCE_RANGE_LIMIT = 32
 export const SHEET_PRESENCE_OPERATION_LIMIT = 128
+/** How long the cells an agent wrote stay marked after its write committed (the editor shows the values a moment later). */
+export const SHEET_PRESENCE_WRITE_LINGER_MS = 4000
 
 export const SHEET_HEAD_RANGES_CAPABILITY = "head-ranges-v1"
 export const SHEET_REALTIME_CAPABILITIES = ["merge-capture-v1", "agent-wins-v1", "presence-v1", SHEET_HEAD_RANGES_CAPABILITY] as const
 export const SHEET_PRESENCE_TRUNCATED_CAPABILITY = "agent-capture-fence-v1"
-export const SHEET_SUPPORTED_CAPABILITIES = [...SHEET_REALTIME_CAPABILITIES, SHEET_PRESENCE_TRUNCATED_CAPABILITY] as const
+/** The editor adopts a structural version the server saved (a chart, a column width) under the person's unsaved cells. */
+export const SHEET_ADOPT_VERSION_CAPABILITY = "adopt-version-v1"
+export const SHEET_SUPPORTED_CAPABILITIES = [...SHEET_REALTIME_CAPABILITIES, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_ADOPT_VERSION_CAPABILITY] as const
 export type SheetRealtimeCapability = typeof SHEET_SUPPORTED_CAPABILITIES[number]
 export type SheetRange = { sheet: string; a1: string }
 export type SheetPresence = NativeAgentPresence<SheetRange>

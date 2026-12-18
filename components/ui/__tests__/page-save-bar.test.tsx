@@ -8,7 +8,7 @@ const toastError = vi.fn()
 vi.mock("sonner", () => ({ toast: { error: (...a: unknown[]) => toastError(...a) } }))
 
 import { navigationAllowed } from "@/hooks/use-navigation-guard"
-import { PageSaveBar, PageSaveProvider, usePageSave, usePageSaveGuard } from "../page-save-bar"
+import { PageSaveBar, PageSaveGuardBridge, PageSaveProvider, usePageSave, usePageSaveGuard, type PageSaveGuardRef } from "../page-save-bar"
 import { SaveFooter } from "../save-footer"
 import { SettingsCard, SettingsSaveBar } from "@/components/features/settings/shared"
 import type { SaveStatus } from "@/hooks/use-dirty-form"
@@ -100,6 +100,20 @@ describe("PageSaveBar", () => {
     fireEvent.click(screen.getByRole("button", { name: "Discard" , hidden: false }))
     expect(discard).toHaveBeenCalled()
     expect(go).toHaveBeenCalledTimes(1)
+  })
+
+  it("lends its guard to a control outside the page (Crews panel section rows)", () => {
+    const go = vi.fn()
+    const ref: PageSaveGuardRef = { current: null }
+    render(
+      <>
+        <button type="button" onClick={() => (ref.current ?? ((f: () => void) => f()))(go)}>Instructions</button>
+        <Page><PageSaveGuardBridge guardRef={ref} /><Card label="A" count={1} save={vi.fn()} /></Page>
+      </>,
+    )
+    fireEvent.click(screen.getByRole("button", { name: "Instructions" }))
+    expect(go).not.toHaveBeenCalled()
+    expect(screen.getByRole("alertdialog")).toHaveTextContent("Leave with 1 unsaved change?")
   })
 
   it("lets a clean page navigate without asking", () => {

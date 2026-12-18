@@ -1,7 +1,9 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from "vitest"
 import { render, screen, cleanup, fireEvent, within } from "@testing-library/react"
 
-import { CrewsPanel } from "@/components/features/crews/crews-panel"
+import { useState } from "react"
+
+import { CrewsPanel, usePanelUrlState } from "@/components/features/crews/crews-panel"
 
 const NOW = Date.parse("2026-10-17T10:00:00Z")
 
@@ -17,23 +19,46 @@ const agents = [
   { id: "a5", name: "Concierge", slug: "concierge", status: "IDLE", agent_role: "AGENT", crew_id: null },
 ]
 
-function renderPanel(openCrewId: string | null, extra: Partial<React.ComponentProps<typeof CrewsPanel>> = {}) {
-  const onCrewSelect = vi.fn()
-  const onAgentSelect = vi.fn()
-  render(
+type Extra = Partial<React.ComponentProps<typeof CrewsPanel>>
+
+/** The layout owns the list state; this stands in for it. */
+function Harness(props: Extra & Pick<React.ComponentProps<typeof CrewsPanel>, "onCrewSelect" | "onAgentSelect">) {
+  const [state, setState] = usePanelUrlState()
+  const [search, setSearch] = useState("")
+  return (
     <CrewsPanel
       crews={crews}
       agents={agents}
+      openCrewId={null}
+      selectedCrewId={null}
+      selectedAgentId={null}
+      onNewCrew={vi.fn()}
+      state={state}
+      onStateChange={setState}
+      search={search}
+      onSearchChange={setSearch}
+      {...props}
+    />
+  )
+}
+
+function renderPanel(openCrewId: string | null, extra: Extra = {}) {
+  const onCrewSelect = vi.fn()
+  const onAgentSelect = vi.fn()
+  const onTabChange = vi.fn()
+  const onBack = vi.fn()
+  render(
+    <Harness
       openCrewId={openCrewId}
       selectedCrewId={openCrewId}
-      selectedAgentId={null}
       onCrewSelect={onCrewSelect}
       onAgentSelect={onAgentSelect}
-      onNewCrew={vi.fn()}
+      onTabChange={onTabChange}
+      onBack={onBack}
       {...extra}
     />,
   )
-  return { onCrewSelect, onAgentSelect }
+  return { onCrewSelect, onAgentSelect, onTabChange, onBack }
 }
 
 beforeEach(() => {
@@ -46,57 +71,75 @@ afterEach(() => {
   vi.useRealTimers()
 })
 
-describe("CrewsPanel", () => {
-  it("lead shows a star, temporary hires show time left, agents only under the open crew", () => {
-    renderPanel("c-ops")
-    // Ops is open: its agents are listed, Research's are not.
-    expect(screen.getByRole("button", { name: "Opsy" })).toBeInTheDocument()
-    expect(screen.queryByRole("button", { name: "Scout" })).toBeNull()
-    const opsy = screen.getByRole("button", { name: "Opsy" })
-    expect(within(opsy).getByLabelText("Lead")).toBeInTheDocument()
-    expect(within(opsy).getByText("LEAD")).toBeInTheDocument()
-    expect(within(screen.getByRole("button", { name: "Pager" })).getByText("38 min")).toBeInTheDocument()
-    expect(within(screen.getByRole("button", { name: "Night watch" })).getByText("expired")).toBeInTheDocument()
-  })
-
-  it("lists Views with counts, the crews by status and the agents without a crew", () => {
+describe("CrewsPanel · root level (Harbor 4)", () => {
+  it("filters the list on the right and never repeats it: Views with counts, no crew rows", () => {
     renderPanel(null)
-    for (const v of ["All crews", "Needs you", "Working", "Idle", "Temporary hires"]) {
-      expect(screen.getByTestId(`crews-view-${({ "All crews": "all", "Needs you": "needs", Working: "working", Idle: "idle", "Temporary hires": "temp" } as const)[v as "Idle"]}`)).toHaveTextContent(v)
-    }
+    expect(document.querySelector("[data-crews-level=root]")).not.toBeNull()
+    expect(screen.getByTestId("crews-view-all")).toHaveTextContent("All crews")
+    expect(screen.getByTestId("crews-view-all")).toHaveTextContent("2")
     expect(screen.getByTestId("crews-view-temp")).toHaveTextContent("1")
-    expect(screen.getByText("Without a crew")).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Concierge" })).toBeInTheDocument()
-    expect(document.querySelector('[data-group="working"] [data-crew-row="research"]')).not.toBeNull()
+    expect(document.querySelector("[data-crew-row]")).toBeNull()
+    expect(screen.queryByRole("button", { name: "Opsy" })).toBeNull()
   })
 
-  it("a view narrows the crews and is written to ?status=; A–Z to ?group=name", () => {
+  it("the Crews | Agents switch counts agents and is written to ?list=agents", () => {
+    renderPanel(null)
+    fireEvent.click(screen.getByRole("radio", { name: "Agents" }))
+    expect(window.location.search).toContain("list=agents")
+    expect(screen.getByTestId("crews-view-all")).toHaveTextContent("All agents")
+    expect(screen.getByTestId("crews-view-all")).toHaveTextContent("5")
+    expect(screen.getByTestId("crews-view-working")).toHaveTextContent("1")
+  })
+
+  it("a view is written to ?status=; A–Z to ?group=name; keys 1–5 pick a view", () => {
     renderPanel(null)
     fireEvent.click(screen.getByTestId("crews-view-working"))
     expect(window.location.search).toContain("status=working")
-    expect(document.querySelector('[data-crew-row="ops"]')).toBeNull()
-    expect(document.querySelector('[data-crew-row="research"]')).not.toBeNull()
     fireEvent.click(screen.getByRole("radio", { name: "A–Z" }))
     expect(window.location.search).toContain("group=name")
-  })
-
-  it("keys 1–5 pick a view", () => {
-    renderPanel(null)
     fireEvent.keyDown(document.body, { key: "5" })
     expect(window.location.search).toContain("status=temp")
   })
 
-  it("nothing found says so and offers Clear", () => {
+  it("neutral icons: the view icons are text colour", () => {
     renderPanel(null)
-    fireEvent.change(screen.getByPlaceholderText("Search crews and agents…"), { target: { value: "zzz" } })
-    expect(screen.getByText("No crews or agents match")).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Clear" }))
-    expect(document.querySelector('[data-crew-row="ops"]')).not.toBeNull()
+    // The card's tile (as Artifacts) carries the neutral colour; the svg inherits it.
+    const tile = screen.getByTestId("crews-view-needs").querySelector("[data-slot=row-tile]") as HTMLElement
+    expect(tile.getAttribute("class")).toMatch(/text-muted-foreground/)
   })
+})
 
-  it("picking an agent hands its crew along", () => {
-    const { onAgentSelect } = renderPanel("c-ops")
+describe("CrewsPanel · crew and agent levels", () => {
+  it("an open crew is a level: ‹ Crews + its name, its sections, its agents lead first", () => {
+    const { onBack, onTabChange, onAgentSelect } = renderPanel("c-ops", { tab: "team" })
+    expect(screen.getByRole("heading", { name: "Ops" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Back to Crews" }))
+    expect(onBack).toHaveBeenCalled()
+    expect(screen.getByTestId("crews-level-team")).toHaveAttribute("aria-pressed", "true")
+    expect(screen.getByTestId("crews-level-team")).toHaveTextContent("2")
+    fireEvent.click(screen.getByTestId("crews-level-env"))
+    expect(onTabChange).toHaveBeenCalledWith("env")
+    const names = Array.from(document.querySelectorAll("[data-crews-level=crew] [aria-label]")).map((e) => e.getAttribute("aria-label"))
+    expect(names.indexOf("Opsy")).toBeLessThan(names.indexOf("Pager"))
+    const opsy = screen.getByRole("button", { name: "Opsy" })
+    expect(within(opsy).getByLabelText("Lead")).toBeInTheDocument()
+    expect(within(screen.getByRole("button", { name: "Pager" })).getByText("38 min")).toBeInTheDocument()
+    expect(within(screen.getByRole("button", { name: "Night watch" })).getByText("expired")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: "Scout" })).toBeNull()
     fireEvent.click(screen.getByRole("button", { name: "Pager" }))
     expect(onAgentSelect).toHaveBeenCalledWith({ slug: "pager", crewSlug: "ops" })
+  })
+
+  it("an open agent is a level under its crew: ‹ Ops + its name, sections and Files", () => {
+    const { onBack, onTabChange } = renderPanel("c-ops", { selectedCrewId: "c-ops", selectedAgentId: "a1" })
+    expect(document.querySelector("[data-crews-level=agent]")).not.toBeNull()
+    expect(screen.getByRole("heading", { name: "Opsy" })).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: "Back to Ops" }))
+    expect(onBack).toHaveBeenCalled()
+    // Files is a section of the agent (Harbor 4), right after Overview, not a jump to the dock.
+    fireEvent.click(screen.getByTestId("crews-level-files"))
+    expect(onTabChange).toHaveBeenCalledWith("files")
+    fireEvent.click(screen.getByTestId("crews-level-persona"))
+    expect(onTabChange).toHaveBeenCalledWith("persona")
   })
 })

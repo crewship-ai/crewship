@@ -73,15 +73,21 @@ func (r *Router) registerInternalRoutes(pipes *PipelineHandler, oh orchestration
 	internalAuth := func(next http.Handler) http.Handler { return internal.requireInternal(withHostChatOrigin(next)) }
 	r.registerMooringAgentTaskRoutes(internalAuth)
 	r.mux.Handle("POST /api/v1/internal/agent-inbox/read", internalAuth(http.HandlerFunc(internal.AgentInboxRead)))
+	r.mux.Handle("POST /api/v1/internal/agent-inbox/available", internalAuth(http.HandlerFunc(internal.AgentInboxAvailable)))
 	// A run reads one chat attachment from the blob store, authorized for that
 	// run and that attachment (chat_attachments_internal.go).
 	chatAttach := NewInternalChatAttachmentHandler(r.db, r.logger, r.internalToken, r.storagePath)
+	chatAttach.chatDocumentExport = r.chatDocumentExport
 	r.mux.Handle("GET /api/v1/internal/agent-attachments/{attachmentId}", internalAuth(http.HandlerFunc(chatAttach.Read)))
 	r.mux.Handle("GET /api/v1/internal/agent-attachments/{attachmentId}/content", internalAuth(http.HandlerFunc(chatAttach.Content)))
+	// The run lists the files of its chat it may read (chat_attachments_list_internal.go).
+	r.mux.Handle("GET /api/v1/internal/agent-attachments", internalAuth(http.HandlerFunc(chatAttach.List)))
 	if r.craftNativeHTTP != nil && r.craftNativeHTTP.agents != nil {
 		r.mux.Handle("POST /api/v1/internal/craft-native/task", internalAuth(http.HandlerFunc(r.craftNativeHTTP.agents.toolCall)))
 		r.mux.Handle("POST /api/v1/internal/craft-native/chat-run", internalAuth(http.HandlerFunc(r.craftNativeHTTP.agents.chatRunTool)))
 		r.mux.Handle("POST /api/v1/internal/craft-native/gridcraft-mcp", internalAuth(http.HandlerFunc(r.craftNativeHTTP.agents.gridCraftMCP)))
+		// One surface for every Craft application's native agent tools (craftagent).
+		r.mux.Handle("POST /api/v1/internal/craft-native/agent-tools", internalAuth(http.HandlerFunc(r.craftNativeHTTP.agents.craftAgentTools)))
 	}
 	r.registerArtifactProjectToolRoutes(internalAuth)
 	r.mux.Handle("POST /api/v1/internal/pages/design-tool", internalAuth(http.HandlerFunc(r.pages.DesignTool)))

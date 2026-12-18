@@ -67,8 +67,7 @@ interface VirtualConversationProps {
   /** Draws the scroll-to-latest control instead of the default round button. */
   renderJump?: (state: { atBottom: boolean; jump: () => void }) => React.ReactNode
   /**
-   * Incremented on every locally sent message: the list scrolls the sent
-   * message (`pinTurnId`) to the top of the viewport once it is in the list.
+   * Incremented on every locally sent message: resume following the latest output.
    */
   pinNonce?: number
   pinTurnId?: string | null
@@ -130,7 +129,6 @@ export function VirtualConversation({
   header,
   testId,
   pinNonce,
-  pinTurnId,
   keepListWhenEmpty = false,
   rowClassName = "mx-auto w-full max-w-3xl px-4 pb-8",
   scrollerClassName,
@@ -139,7 +137,7 @@ export function VirtualConversation({
   const [atBottom, setAtBottom] = useState(true)
   // Following the bottom: on while the reader is at the bottom or jumped there,
   // off once they scroll up (wheel, touch, keys, or a scrollbar press that moves
-  // the view up), search jumps to a turn or the sent message is pinned to the top. While on,
+  // the view up), or search jumps to a turn. While on,
   // growth Virtuoso does not follow by itself (a row measured after the jump,
   // the footer under the last turn) still keeps the thread at its end.
   const following = useRef(true)
@@ -231,32 +229,24 @@ export function VirtualConversation({
   // The way back to the latest: the last turn's end, then the very bottom
   // (the footer under it), once the rows it skipped past are measured. At the
   // bottom, followOutput keeps following the reply.
-  const jumpToEnd = () => {
-    const list = virtuosoRef.current
-    if (!list) return
+  const jumpToEnd = useCallback(() => {
     following.current = true
+    const list = virtuosoRef.current
+    if (!list || !turnsRef.current.length) return
     list.scrollToIndex({ index: turnsRef.current.length - 1, align: "end" })
-    requestAnimationFrame(() => requestAnimationFrame(() => list.scrollTo({ top: Number.MAX_SAFE_INTEGER })))
-  }
+    requestAnimationFrame(() => requestAnimationFrame(() => {
+      if (following.current && list === virtuosoRef.current) followBottom()
+    }))
+  }, [followBottom])
 
-  // At send: once the just-sent message is in the list, bring it to the top
-  // of the viewport (the classic thread's pin-to-top). Only a nonce that
-  // changed after mount arms it, so a remount never replays an old send.
-  const pinArmed = useRef<number | undefined>(undefined)
+  // The send acknowledgement can precede the optimistic row. Re-arm
+  // immediately so later measurements and streamed text keep following.
   const pinSeen = useRef(pinNonce)
   useEffect(() => {
-    if (pinNonce === undefined || pinNonce === pinSeen.current) return
+    if (pinNonce === pinSeen.current) return
     pinSeen.current = pinNonce
-    pinArmed.current = pinNonce
-  }, [pinNonce])
-  useEffect(() => {
-    if (pinArmed.current === undefined || !pinTurnId) return
-    const index = turns.findIndex((turn) => turn.id === pinTurnId)
-    if (index < 0) return
-    pinArmed.current = undefined
-    following.current = false
-    virtuosoRef.current?.scrollToIndex({ index, align: "start", behavior: "smooth" })
-  }, [pinNonce, pinTurnId, turns])
+    if (pinNonce !== undefined) jumpToEnd()
+  }, [pinNonce, jumpToEnd])
 
   if (turns.length === 0 && !historyLoading && !keepListWhenEmpty) {
     return (

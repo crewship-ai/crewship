@@ -5,6 +5,8 @@ import Link from "next/link"
 import { useRouter } from "next/navigation"
 import { toast } from "@/lib/toast"
 import { Brain, ChevronLeft, Clock, Lock, RotateCcw, Trash2 } from "lucide-react"
+
+import { CrewFilesPanel } from "@/components/features/crew-files/crew-files-panel"
 import { AvatarPickerDialog } from "@/components/features/crews/avatar-picker-dialog"
 import { AgentHeadTile } from "./agent-ring-avatar"
 import { getModelLabel } from "@/lib/cli-adapters"
@@ -12,7 +14,7 @@ import { adapterLabel } from "@/lib/credentials/provider-logins"
 import { Button } from "@/components/ui/button"
 import { ConfirmDialog } from "@/components/ui/confirm-dialog"
 import { StatusPill } from "@/components/ui/status-pill"
-import { PageSaveBar, PageSaveProvider } from "@/components/ui/page-save-bar"
+import { PageSaveBar, PageSaveGuardBridge, PageSaveProvider, type PageSaveGuardRef } from "@/components/ui/page-save-bar"
 import { PageError, PageNotFound } from "@/components/layout/page-state"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useSessionSafe } from "@/hooks/use-auth"
@@ -66,6 +68,9 @@ export interface AgentCanvasProps {
   /** The open tab (?tab=), already mapped from legacy values. */
   tab: AgentTab
   onTabChange: (tab: AgentTab) => void
+  /** Receives the page's save guard, so a switch from outside the page (the
+   *  side panel's section rows) asks before dropping unsaved edits. */
+  saveGuardRef?: PageSaveGuardRef
   /** Opens the dock on the Terminal tab for this agent. */
   onOpenTerminal: () => void
 }
@@ -84,6 +89,7 @@ export function AgentCanvas({
   onSelectCrew,
   tab,
   onTabChange,
+  saveGuardRef,
   onOpenTerminal,
 }: AgentCanvasProps) {
   const router = useRouter()
@@ -329,16 +335,19 @@ export function AgentCanvas({
 
   return (
     <PageSaveProvider>
+      <PageSaveGuardBridge guardRef={saveGuardRef} />
       <AgentPageBar
         agent={agent}
         crewName={crewName}
+        onCrew={agent.crew ? () => onSelectCrew(agent.crew!.slug) : undefined}
         running={isRunning}
         onTerminal={agent.crew_id ? onOpenTerminal : undefined}
         onStop={handleStop}
       />
       <CanvasShell loading={false} error={null} notLoadedLabel="">
+        {/* Desktop: the path and the panel's "‹ crew" lead back. A phone has neither in view. */}
         {agent.crew && (
-          <button type="button" onClick={() => onSelectCrew(agent.crew!.slug)} className="-mb-3 inline-flex items-center gap-1 text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px]">
+          <button type="button" onClick={() => onSelectCrew(agent.crew!.slug)} className="-mb-3 inline-flex items-center gap-1 text-label text-muted-foreground hover:text-foreground coarse:min-h-[44px] md:hidden">
             <ChevronLeft className="size-3.5" aria-hidden /> {agent.crew.name}
           </button>
         )}
@@ -354,11 +363,12 @@ export function AgentCanvas({
             />
           </button>
           <div className="min-w-0 flex-1">
-            <h1 className="type-title flex items-center gap-2">{agent.name}{agent.agent_role === "LEAD" && <LeadMark />}</h1>
-            <p className="mt-1 text-body text-muted-foreground">
-              {[agent.role_title, crewName ? `in ${crewName}` : null].filter(Boolean).join(" ")}
-              {agent.cli_adapter && <> · {adapterLabel(agent.cli_adapter)}</>}
-              {agent.llm_model && <> · {getModelLabel(agent.llm_model)}</>}
+            {/* The path names the agent on a tablet and desktop (rule 1); a phone's top bar does not. */}
+            <h1 className="type-title md:sr-only">{agent.name}</h1>
+            <p className="flex flex-wrap items-center gap-x-1.5 text-body text-muted-foreground">
+              {agent.agent_role === "LEAD" && <LeadMark />}
+              {/* The crew is in the path; the line says what the agent is and runs on. */}
+              {[agent.role_title, agent.cli_adapter ? adapterLabel(agent.cli_adapter) : null, agent.llm_model ? getModelLabel(agent.llm_model) : null].filter(Boolean).join(" · ")}
             </p>
             <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
               <StatusPill className="font-sans" status={statusKey} live={isRunning} size="md" />
@@ -383,7 +393,10 @@ export function AgentCanvas({
           onSave={handleAvatarSave}
         />
 
-        <CanvasTabs<AgentTab> tabs={AGENT_TABS} active={tab} onChange={onTabChange} idPrefix="agent-canvas" label="Agent sections" />
+        {/* The panel's agent level lists the sections on a tablet and desktop. */}
+        <div className="md:hidden">
+          <CanvasTabs<AgentTab> tabs={AGENT_TABS} active={tab} onChange={onTabChange} idPrefix="agent-canvas" label="Agent sections" />
+        </div>
 
         <CanvasTabPanel idPrefix="agent-canvas" active={tab} className="space-y-4 pb-24">
           {tab === "overview" && (
@@ -412,6 +425,16 @@ export function AgentCanvas({
               <TeammateMessages messages={peerMessages} unavailable={peersUnavailable} />
             </>
           )}
+          {tab === "files" && (agent.crew_id ? (
+            // The chat's Files panel, at full height: this agent's files by origin, Crew shared, Run records and Trash.
+            <div data-testid="agent-files" className="h-[max(28rem,calc(100dvh-16rem))] overflow-hidden rounded-lg border bg-background">
+              <CrewFilesPanel key={`files:${agent.id}`} page workspaceId={workspaceId} crewId={agent.crew_id} crewName={agent.crew?.name}
+                agentId={agent.id} agentSlug={agent.slug} agentName={agent.name}
+                people={{ crew: agent.crew ? { color: agent.crew.color } : null, agents: [{ slug: agent.slug, name: agent.name, seed: agent.avatar_seed || agent.slug, style: agent.avatar_style || agent.crew?.avatar_style, url: agent.avatar_url }] }} />
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">{agent.name} is not in a crew, so it has no crew files.</p>
+          ))}
           {tab === "persona" && (
             <>
               <CreateAgentDialog key={`persona:${editorKey}:${personaRev}`} {...editorProps} inlineSections={["instructions", "chat"]} inlineLabel="Instructions" />

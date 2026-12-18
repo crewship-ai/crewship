@@ -775,7 +775,14 @@ export function viewCounts(
  *  Time range
  * ------------------------------------------------------------------ */
 
-export type RangeKey = "1h" | "24h" | "today" | "yday" | "7d" | "week" | "30d" | "custom"
+export type RangeKey = "1h" | "24h" | "today" | "yday" | "7d" | "week" | "30d" | "custom" | ExtraRangeKey
+
+/**
+ * Presets Activity does not offer but the pages that share its picker do:
+ * the Technical log has 5 and 15 minutes, 90 days and All time; the Audit
+ * log 90 days and All time. A page names the ones it shows (`extra`).
+ */
+export type ExtraRangeKey = "5m" | "15m" | "90d" | "all"
 
 export interface TimeRange {
   key: RangeKey
@@ -796,6 +803,27 @@ export const RANGE_PRESETS: readonly { key: Exclude<RangeKey, "custom">; label: 
   { key: "30d", label: "Last 30 days", kbd: "30d" },
 ]
 
+export const EXTRA_RANGE_PRESETS: readonly { key: ExtraRangeKey; label: string; kbd: string }[] = [
+  { key: "5m", label: "Last 5 minutes", kbd: "5m" },
+  { key: "15m", label: "Last 15 minutes", kbd: "15m" },
+  { key: "90d", label: "Last 90 days", kbd: "90d" },
+  { key: "all", label: "All time", kbd: "A" },
+]
+
+const PRESET_ORDER: readonly RangeKey[] = ["5m", "15m", "1h", "24h", "today", "yday", "7d", "week", "30d", "90d", "all"]
+
+/** The presets a picker lists: Activity's, plus the extra ones a page asks for, shortest first. */
+export function rangePresets(extra: readonly ExtraRangeKey[] = []): { key: Exclude<RangeKey, "custom">; label: string; kbd: string }[] {
+  const all = [...RANGE_PRESETS, ...EXTRA_RANGE_PRESETS.filter((p) => extra.includes(p.key))]
+  return all.sort((a, b) => PRESET_ORDER.indexOf(a.key) - PRESET_ORDER.indexOf(b.key))
+}
+
+/** The ‹ › steps for a picker with these extra presets. */
+export function rangeSteps(extra: readonly ExtraRangeKey[] = []): RangeKey[] {
+  const steps: RangeKey[] = [...RANGE_STEPS, ...extra]
+  return steps.sort((a, b) => PRESET_ORDER.indexOf(a) - PRESET_ORDER.indexOf(b))
+}
+
 /** What the ‹ › arrows step through, shortest first. */
 export const RANGE_STEPS: readonly RangeKey[] = ["1h", "24h", "today", "7d", "30d"]
 
@@ -806,6 +834,15 @@ export function isRangeKey(v: string | null | undefined): v is RangeKey {
 export function rangeBounds(r: TimeRange, now: number): { since: number; until: number | null } {
   const today = startOfDay(now)
   switch (r.key) {
+    case "5m":
+      return { since: now - 5 * 60_000, until: null }
+    case "15m":
+      return { since: now - 15 * 60_000, until: null }
+    case "90d":
+      return { since: now - 90 * DAY_MS, until: null }
+    case "all":
+      // No lower bound; a page that draws a strip picks its own start.
+      return { since: 0, until: null }
     case "1h":
       return { since: now - 3_600_000, until: null }
     case "24h":
@@ -841,7 +878,8 @@ export function inRange(ts: number, r: TimeRange, now: number): boolean {
 }
 
 export function rangeLabel(r: TimeRange): string {
-  return r.key === "custom" ? "Custom" : (RANGE_PRESETS.find((p) => p.key === r.key)?.label ?? "Last 7 days")
+  if (r.key === "custom") return "Custom"
+  return [...RANGE_PRESETS, ...EXTRA_RANGE_PRESETS].find((p) => p.key === r.key)?.label ?? "Last 7 days"
 }
 
 const dm = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "numeric", month: "short" })
@@ -849,7 +887,8 @@ const dm = (ms: number) => new Date(ms).toLocaleDateString("en-GB", { day: "nume
 /** "8 – 15 Oct", "15 Sep – 15 Oct", "15 Oct", "07:15 – now". */
 export function rangeDates(r: TimeRange, now: number): string {
   const b = rangeBounds(r, now)
-  if (r.key === "1h") {
+  if (r.key === "all") return "everything"
+  if (r.key === "1h" || r.key === "5m" || r.key === "15m") {
     return `${new Date(b.since).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })} – now`
   }
   const end = b.until == null ? now : b.until - 1
@@ -877,11 +916,11 @@ export function rangeIncluding(r: TimeRange, ts: number, now: number): TimeRange
 }
 
 /** The next range one step shorter (-1) or longer (+1), or null at the end. */
-export function stepRange(key: RangeKey, dir: -1 | 1): RangeKey | null {
-  let i = RANGE_STEPS.indexOf(key)
-  if (i < 0) i = RANGE_STEPS.indexOf("7d")
+export function stepRange(key: RangeKey, dir: -1 | 1, steps: readonly RangeKey[] = RANGE_STEPS): RangeKey | null {
+  let i = steps.indexOf(key)
+  if (i < 0) i = steps.indexOf("7d")
   const next = i + dir
-  return next < 0 || next >= RANGE_STEPS.length ? null : RANGE_STEPS[next]
+  return next < 0 || next >= steps.length ? null : steps[next]
 }
 
 /* ------------------------------------------------------------------ *

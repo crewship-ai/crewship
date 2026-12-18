@@ -1,5 +1,4 @@
 import type { NextConfig } from "next"
-import { withSentryConfig, type SentryBuildOptions } from "@sentry/nextjs/config"
 
 const isDev = process.env.NODE_ENV === "development"
 const goPort = process.env.NEXT_PUBLIC_GO_PORT || "8080"
@@ -42,24 +41,4 @@ const nextConfig: NextConfig = {
   },
 }
 
-// The Sentry 11 build wrapper has a separate entry point from the runtime SDK.
-// Delete generated source maps after upload; symbol upload remains optional.
-// Debug logging is stripped for webpack builds (Turbopack has no equivalent).
-const sentryBuildOptions = {
-  // Empty org/project on purpose. The plugin still installs the
-  // instrumentation when these are missing; without auth it just skips
-  // the upload step. CI sets SENTRY_AUTH_TOKEN/SENTRY_ORG/SENTRY_PROJECT
-  // only if/when we enable source-map upload later.
-  org: process.env.SENTRY_ORG,
-  project: process.env.SENTRY_PROJECT,
-  silent: true,
-  sourcemaps: { deleteSourcemapsAfterUpload: true },
-  webpack: { treeshake: { removeDebugLogging: true } },
-  widenClientFileUpload: false,
-  // Tunnel routes through /monitoring would let us bypass ad blockers that
-  // block sentry.io requests, but it requires server runtime and we're
-  // statically exporting. Leave disabled.
-  tunnelRoute: undefined as string | undefined,
-} satisfies SentryBuildOptions
-
-export default withSentryConfig(nextConfig, sentryBuildOptions)
+export default nextConfig

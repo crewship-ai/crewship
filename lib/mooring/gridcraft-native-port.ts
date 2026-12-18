@@ -130,6 +130,17 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       dirty = result.dirty
       return result
     },
+    // Only the version right after the editor's acknowledged base, with no save of the person in flight:
+    // the structure was made from exactly that base. The editor keeps the person's unsaved cells on top.
+    async adoptVersion(version, bytes, signal, timeoutMs) {
+      if (!opened || !/^[1-9][0-9]{0,18}$/.test(version) || BigInt(version) !== lastAcknowledged + 1n || files.size > 0) throw new Error("native_adopt_version_unavailable")
+      const result = await inner.adoptVersion(version, bytes, signal, timeoutMs)
+      checkpoint++
+      lastAcknowledged = BigInt(version)
+      current = result.revision
+      dirty = result.dirty
+      return result
+    },
     setPresence: (actors, reducedMotion, truncated) => inner.setPresence(actors, reducedMotion, truncated),
     async ack(receipt, captureId) {
       if (!receipt || typeof receipt !== "object") return acknowledgementFailed("receipt")

@@ -9,7 +9,7 @@ import { PROVISIONAL_ATTACHMENT_LIMITS } from "@/lib/chat-attachment-queue"
 import { useWordDocumentCreation } from "@/components/features/pages/use-word-document-creation"
 import { artifactsItemHref } from "../artifacts-href"
 import { clearUnfinishedImport, noteUnfinishedImport } from "./unfinished-imports"
-import { isWorkbookName, workbookBaseName } from "./workbook-file"
+import { workbookBaseName } from "./workbook-file"
 
 const mb = (bytes: number) => `${Math.round(bytes / (1024 * 1024))} MB`
 /** Unique without listing Pages, so the address says nothing about Pages this person cannot see. */
@@ -137,14 +137,8 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
     catch (error) { if (mounted.current) setPhase({ at: "failed", message: readable(error, "The empty Sheet could not be deleted."), next: "Try again, or delete it later in Artifacts." }) }
   }
 
-  // On a workbook server an .xlsx or .xlsm opens as a Sheet at once; the server still decides.
-  const autoOpen = creation.availability.gridcraftWorkbook === true && available && creation.allowed && isWorkbookName(file.name) && file.size <= workbookLimit
-  const autoStarted = useRef(false)
-  useEffect(() => {
-    if (!autoOpen || autoStarted.current || creation.availability.isPending) return
-    autoStarted.current = true
-    void start()
-  }, [autoOpen, creation.availability.isPending]) // eslint-disable-line react-hooks/exhaustive-deps -- once per file
+  // An attached workbook never becomes a Sheet on its own (owner decision 2026-12-16): the Sheet,
+  // an Artifacts item, is made only when the person presses Open as a Sheet.
 
   useEffect(() => {
     if (!keyboardHere()) return
@@ -162,7 +156,7 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
       <FileSpreadsheet className="size-4 shrink-0 text-sheet" aria-hidden />
       <span className="truncate">{file.name}</span>
     </span>
-    {!reason && ((phase.at === "offer" && !autoOpen) || (phase.at === "failed" && !phase.final)) && <Button ref={retryRef} type="button" size="xs" className="coarse:min-h-[44px]" aria-label={`Open ${file.name} as a Sheet`} onClick={() => void start()}>{phase.at === "failed" ? "Try again" : "Open as a Sheet"}</Button>}
+    {!reason && (phase.at === "offer" || (phase.at === "failed" && !phase.final)) && <Button ref={retryRef} type="button" size="xs" className="coarse:min-h-[44px]" aria-label={`Open ${file.name} as a Sheet`} onClick={() => void start()}>{phase.at === "failed" ? "Try again" : "Open as a Sheet"}</Button>}
     {phase.at === "working" && phase.state && <Button type="button" size="xs" variant="outline" className="coarse:min-h-[44px]" onClick={() => abort.current?.abort()}>Cancel</Button>}
     {phase.at === "done" && !sideBySide && <Button asChild size="xs" className="coarse:min-h-[44px]"><a href={artifactsItemHref(workspaceId, phase.pageId)}>Open</a></Button>}
     {phase.at !== "working" && <Button type="button" variant="ghost" size="icon" className="size-7 coarse:size-[44px]" aria-label={`Dismiss ${file.name}`} onClick={onDismiss}><X className="size-4" aria-hidden /></Button>}

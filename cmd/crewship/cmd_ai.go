@@ -171,7 +171,7 @@ func installAISkill(directory string) error {
 		return fmt.Errorf("skill ownership changed during installation")
 	}
 	if previous == nil {
-		if err := writeAISkillNoClobber(directory, target, crewshipAISkill); err != nil {
+		if err := writePrivateFileNoClobber(directory, target, crewshipAISkill); err != nil {
 			return err
 		}
 	} else if string(previous.data) != crewshipAISkill {
@@ -181,7 +181,7 @@ func installAISkill(directory string) error {
 	}
 	current := fmt.Sprintf("%x\n", sha256.Sum256([]byte(crewshipAISkill)))
 	if receipt == nil {
-		return writeAISkillNoClobber(directory, receiptPath, current)
+		return writePrivateFileNoClobber(directory, receiptPath, current)
 	}
 	if string(receipt.data) == current {
 		return nil
@@ -192,8 +192,9 @@ func installAISkill(directory string) error {
 	return memory.WriteFileNoFollow(receiptPath, []byte(current), 0600)
 }
 
-func writeAISkillNoClobber(directory, target, content string) error {
-	f, err := os.CreateTemp(directory, ".crewship-skill-*")
+// writePrivateFileNoClobber publishes only a complete, synced private file.
+func writePrivateFileNoClobber(directory, target, content string) error {
+	f, err := os.CreateTemp(directory, ".crewship-export-*")
 	if err != nil {
 		return err
 	}

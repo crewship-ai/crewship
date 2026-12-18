@@ -49,21 +49,44 @@ type EnvironmentRevision struct {
 // provisionSaveBudget outlasts SQLite's 30 s busy_timeout. The save queues for
 // the writer lock, so a shorter budget discards a finished build whenever other
 // writers are busy, as they are during a seed.
-const provisionSaveBudget = 45 * time.Second
+var provisionSaveBudget = 45 * time.Second
+
+// provisionRetainBudget covers retaining the built image in the engine before
+// the save: waiting for other retentions and one engine-side step of up to 30 s
+// while a rebuild keeps the engine busy. It is separate so a slow engine never
+// eats the database's budget.
+var provisionRetainBudget = 45 * time.Second
 
 func (h *ProvisioningHandler) publishProvisionResult(crewID, workspaceID string, expected provisionDefinition, result *devcontainer.ProvisionResult) (string, error) {
-	ctx, cancel := context.WithTimeout(context.Background(), provisionSaveBudget)
-	defer cancel()
-	return h.saveProvisionResult(ctx, crewID, workspaceID, expected, result)
-}
-
-// saveProvisionResult atomically verifies the definition, records immutable
-// build evidence and publishes the cached result. It never changes a running
-// container. Raw configuration/env values are deliberately absent from history.
-func (h *ProvisioningHandler) saveProvisionResult(ctx context.Context, crewID, workspaceID string, expected provisionDefinition, result *devcontainer.ProvisionResult) (string, error) {
-	if _, err := resourcelifecycle.Images(h.db).Preserve(ctx, []resourcelifecycle.ImageReference{{Ref: result.CachedImage, Required: true}}); err != nil {
+	retainCtx, cancelRetain := context.WithTimeout(context.Background(), provisionRetainBudget)
+	err := h.retainProvisionResult(retainCtx, result)
+	cancelRetain()
+	if err != nil {
 		return "", err
 	}
+	ctx, cancel := context.WithTimeout(context.Background(), provisionSaveBudget)
+	defer cancel()
+	return h.recordProvisionResult(ctx, crewID, workspaceID, expected, result)
+}
+
+func (h *ProvisioningHandler) retainProvisionResult(ctx context.Context, result *devcontainer.ProvisionResult) error {
+	_, err := resourcelifecycle.Images(h.db).Preserve(ctx, []resourcelifecycle.ImageReference{{Ref: result.CachedImage, Required: true}})
+	return err
+}
+
+// saveProvisionResult retains the built image, then records it under one
+// caller deadline.
+func (h *ProvisioningHandler) saveProvisionResult(ctx context.Context, crewID, workspaceID string, expected provisionDefinition, result *devcontainer.ProvisionResult) (string, error) {
+	if err := h.retainProvisionResult(ctx, result); err != nil {
+		return "", err
+	}
+	return h.recordProvisionResult(ctx, crewID, workspaceID, expected, result)
+}
+
+// recordProvisionResult atomically verifies the definition, records immutable
+// build evidence and publishes the cached result. It never changes a running
+// container. Raw configuration/env values are deliberately absent from history.
+func (h *ProvisioningHandler) recordProvisionResult(ctx context.Context, crewID, workspaceID string, expected provisionDefinition, result *devcontainer.ProvisionResult) (string, error) {
 	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		return "", err

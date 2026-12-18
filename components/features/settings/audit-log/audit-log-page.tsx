@@ -26,11 +26,13 @@ import {
   windowBounds,
   shortRangeLabel,
   sourceSupports,
+  type AuditFilters,
   type AuditSource,
 } from "./audit-filters"
-import { addDays, facetCounts, tallyByDay, utcDay } from "./audit-activity"
+import { addDays, facetCounts, utcDay } from "./audit-activity"
 import { AuditHistogram } from "./audit-histogram"
-import { AuditRangeBar, AuditTimePicker } from "./audit-time"
+import { ActivityRange } from "@/components/features/activity-stream/activity-range"
+import { rangeBounds as activityRangeBounds, type TimeRange } from "@/lib/activity-feed"
 import { useAuditActivity } from "./use-audit-activity"
 import { useAuditFilters } from "./use-audit-filters"
 import { JournalIntegrityDialog, JournalIntegrityLine, useJournalIntegrity } from "./journal-integrity"
@@ -52,6 +54,35 @@ const CATEGORY_ICON: Record<string, LucideIcon> = {
   WorkspaceMember: UserRound,
   WORKSPACE: Building2,
 }
+const DAY_MS = 86_400_000
+const utcDayOf = (ms: number) => new Date(ms).toISOString().slice(0, 10)
+
+/**
+ * Harbor 4 v76: the Audit log uses Activity's time picker (‹ Last 7 days ·
+ * dates ›, presets and a calendar). The audit filters keep their own words in
+ * the URL; these two functions translate between them. A preset both know
+ * stays a preset; anything else is a custom range of whole UTC days, which is
+ * what the audit API filters by.
+ */
+export function auditToTimeRange(f: { range: string; from: string; to: string }, now: number): TimeRange {
+  if (f.range === "1h" || f.range === "24h" || f.range === "7d" || f.range === "30d" || f.range === "90d" || f.range === "all") return { key: f.range }
+  if (f.range === "custom") {
+    const from = f.from ? Date.parse(`${f.from}T00:00:00Z`) : now - 7 * DAY_MS
+    const to = f.to ? Math.min(now, Date.parse(`${f.to}T00:00:00Z`) + DAY_MS - 1) : now
+    return { key: "custom", from, to }
+  }
+  return { key: "7d" }
+}
+
+/** The Audit log's presets beyond Activity's: it kept 90 days and All time before the shared picker. */
+export const AUDIT_EXTRA_RANGES = ["90d", "all"] as const
+
+export function timeRangeToAudit(r: TimeRange, now: number): { range: AuditFilters["range"]; from: string; to: string; sliceFrom: string; sliceTo: string } {
+  if (r.key === "1h" || r.key === "24h" || r.key === "7d" || r.key === "30d" || r.key === "90d" || r.key === "all") return { range: r.key, from: "", to: "", sliceFrom: "", sliceTo: "" }
+  const b = activityRangeBounds(r, now)
+  return { range: "custom", from: utcDayOf(b.since), to: utcDayOf(b.until ?? now), sliceFrom: "", sliceTo: "" }
+}
+
 const RESULT_DOT: Record<string, string> = { completed: "bg-success", failed: "bg-destructive", cancelled: "bg-muted-foreground" }
 /** The activity window: long enough to cover every preset up to 30 days. */
 const RECENT_DAYS = 35
@@ -89,7 +120,6 @@ export function AuditLogPage() {
   const bounds = rangeBounds(filters, now)
   const recentFrom = addDays(today, -(RECENT_DAYS - 1))
   const activity = useAuditActivity(workspaceId, filters.source, recentFrom, today, allowed && !loading)
-  const tally = useMemo(() => tallyByDay(activity.events), [activity.events])
   // Counts are shown only when the sample covers the whole range and is
   // complete; a number that is secretly a floor is worse than none. Search is
   // matched on the server in ways the page cannot repeat, so it hides them too.
@@ -233,13 +263,19 @@ export function AuditLogPage() {
       title="Audit log"
       icon={Activity}
       description="Every change in this workspace, kept exactly as it happened. Admins and the owner."
-      note={allowed ? <JournalIntegrityLine integrity={integrity} /> : undefined}
-      headless={!allowed}
+      // Harbor 4 rule 1: no head repeating the "Settings / Audit log" path.
+      headless
       toolbar={allowed ? toolbar : undefined}
       facets={allowed ? facetBlock : undefined}
-      actions={!allowed ? undefined : isMobile
-        ? <AuditTimePicker filters={filters} onChange={setFilters} bounds={win} tally={tally} now={now} />
-        : <AuditRangeBar filters={filters} onChange={setFilters} bounds={win} tally={tally} now={now} />}
+      actions={!allowed ? undefined : (
+        <ActivityRange
+          value={auditToTimeRange(filters, now.getTime())}
+          onChange={(r) => setFilters(timeRangeToAudit(r, now.getTime()))}
+          now={now.getTime()}
+          compact={isMobile}
+          extra={AUDIT_EXTRA_RANGES}
+        />
+      )}
       spaces={allowed ? spaces : undefined}
       nav={allowed ? nav : null}
       mobileNav={mobileNav}
@@ -283,6 +319,7 @@ export function AuditLogPage() {
               title={records}
               rangeText={shortRangeLabel(filters)}
               onEntity={(id, label) => { setEntityName(label); setFilters({ entityId: id }) }}
+              summary={<JournalIntegrityLine integrity={integrity} quiet />}
               chart={<AuditHistogram times={chartTimes} window={customWindow} endsToday={filters.range !== "custom"} selected={slice} onSelect={pickSlice} />}
             />
             {retention && (

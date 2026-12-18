@@ -162,7 +162,11 @@ func seedCrewConnections(ctx context.Context, client *cli.Client, crewIDs map[st
 // Phase 3: Agents
 // ════════════════════════════════════════════════════════════════════════════
 
-func seedAgents(ctx context.Context, client *cli.Client, crewIDs map[string]string, offline ...bool) (map[string]string, map[string]bool, error) {
+type seedAgentMode struct {
+	offline, offlineCodex bool
+}
+
+func seedAgents(ctx context.Context, client *cli.Client, crewIDs map[string]string, mode seedAgentMode) (map[string]string, map[string]bool, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, nil, err
 	}
@@ -180,7 +184,7 @@ func seedAgents(ctx context.Context, client *cli.Client, crewIDs map[string]stri
 			continue
 		}
 		prompt := seeddata.AgentPrompt(a.PromptSlug)
-		if seedCodexEnabled() && a.CLIAdapter == "CLAUDE_CODE" {
+		if (mode.offlineCodex || seedCodexEnabled()) && a.CLIAdapter == "CLAUDE_CODE" {
 			a.CLIAdapter = "CODEX_CLI"
 			a.LLMProvider = "OPENAI"
 			a.LLMModel = llm.AdapterDefaultModel("CODEX_CLI")
@@ -199,7 +203,7 @@ func seedAgents(ctx context.Context, client *cli.Client, crewIDs map[string]stri
 			"memory_enabled":  a.MemoryEnabled,
 			"system_prompt":   prompt,
 		}
-		if len(offline) > 0 && offline[0] && a.AgentRole == "LEAD" {
+		if mode.offline && a.AgentRole == "LEAD" {
 			body["lead_mode"] = "passive"
 		}
 		for k, v := range agentUpdateOnlyFields(a) {
@@ -209,10 +213,13 @@ func seedAgents(ctx context.Context, client *cli.Client, crewIDs map[string]stri
 		if err != nil {
 			return nil, nil, fmt.Errorf("agent %s: %w", a.Slug, err)
 		}
+		if mode.offlineCodex && !wasCreated {
+			return nil, nil, fmt.Errorf("offline Codex requires a fresh workspace: agent %s already exists", a.Slug)
+		}
 		if err := applyAgentUpdateOnlyFields(client, id, a); err != nil {
 			return nil, nil, fmt.Errorf("agent %s: %w", a.Slug, err)
 		}
-		if len(offline) > 0 && offline[0] {
+		if mode.offline {
 			patch := map[string]any{"schedule_enabled": false}
 			if a.AgentRole == "LEAD" {
 				patch["lead_mode"] = "passive"

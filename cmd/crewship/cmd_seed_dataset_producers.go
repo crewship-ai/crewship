@@ -15,6 +15,7 @@ import (
 	"reflect"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/crewship-ai/crewship/cmd/crewship/seeddata"
@@ -475,58 +476,88 @@ func seedDatasetInboxProducers(ctx context.Context, c *cli.Client, out io.Writer
 		return nil, err
 	}
 	p := inboxProducer{c, ws, crew, "/api/v1/workspaces/" + url.PathEscape(ws), filepath.Dir(privatePath)}
-	var results []datasetStepResult
-	var failures []error
-	for _, kind := range []string{"escalation", "run_needs_human", "webhook_fire_failed", "automation_enqueue_failed", "schedule_missed", "schedule_circuit_breaker_tripped", "memory_consolidation"} {
-		switch kind {
-		case "escalation", "webhook_fire_failed", "schedule_circuit_breaker_tripped", "run_needs_human", "schedule_missed":
-			copies := []string{"open", "history"}
-			if kind == "run_needs_human" {
-				copies = []string{"history", "open"}
-			}
-			for _, copy := range copies {
-				window, cancel := context.WithTimeout(ctx, 3*time.Minute)
-				r, e := p.exercise(window, kind, copy)
-				cancel()
-				if e != nil {
-					r.Status = "MISSING"
-					r.Detail = e.Error()
-					failures = append(failures, fmt.Errorf("%s: %w", r.Step, e))
+	// The kinds are independent: each uses its own routines, schedules and
+	// cards. Most of their time is waiting (a schedule's real occurrences, an
+	// agent's run), so they run side by side; the copies of one kind stay in
+	// order (a run_needs_human open copy needs its resolved history first).
+	// Results and the summary lines keep the catalog order.
+	kinds := []string{"escalation", "run_needs_human", "webhook_fire_failed", "automation_enqueue_failed", "schedule_missed", "schedule_circuit_breaker_tripped", "memory_consolidation"}
+	type kindOutcome struct {
+		results  []datasetStepResult
+		failures []error
+		summary  string
+	}
+	outcomes := make([]kindOutcome, len(kinds))
+	var wg sync.WaitGroup
+	for i, kind := range kinds {
+		wg.Add(1)
+		go func(o *kindOutcome, kind string) {
+			defer wg.Done()
+			var results []datasetStepResult
+			var failures []error
+			var summary string
+			defer func() { o.results, o.failures, o.summary = results, failures, summary }()
+			switch kind {
+			case "escalation", "webhook_fire_failed", "schedule_circuit_breaker_tripped", "run_needs_human", "schedule_missed":
+				copies := []string{"open", "history"}
+				if kind == "run_needs_human" {
+					copies = []string{"history", "open"}
 				}
-				results = append(results, r)
-				if kind == "escalation" {
-					trigger := r
-					trigger.Step = "inbox.routine_trigger_ready." + copy
-					results = append(results, trigger)
-					if copy == "open" && e == nil {
-						read, readErr := p.markTriggerRead(r.ID)
-						if readErr != nil {
-							read.Status = "MISSING"
-							read.Detail = readErr.Error()
-							failures = append(failures, readErr)
+				for _, copy := range copies {
+					window, cancel := context.WithTimeout(ctx, 3*time.Minute)
+					r, e := p.exercise(window, kind, copy)
+					cancel()
+					if e != nil {
+						r.Status = "MISSING"
+						r.Detail = e.Error()
+						failures = append(failures, fmt.Errorf("%s: %w", r.Step, e))
+					}
+					results = append(results, r)
+					if kind == "escalation" {
+						trigger := r
+						trigger.Step = "inbox.routine_trigger_ready." + copy
+						results = append(results, trigger)
+						if copy == "open" && e == nil {
+							read, readErr := p.markTriggerRead(r.ID)
+							if readErr != nil {
+								read.Status = "MISSING"
+								read.Detail = readErr.Error()
+								failures = append(failures, readErr)
+							}
+							results = append(results, read)
 						}
-						results = append(results, read)
 					}
 				}
+			case "automation_enqueue_failed", "memory_consolidation":
+				// A missing routine is skipped before enqueue, while disabling
+				// one fails at execution. Neither is a pending-store failure.
+				// Manual consolidation does not enable proposal mode.
+				results = append(results, datasetStepResult{Step: "inbox." + kind, Status: "PREREQ", Detail: "needs server scenario (PR #5707)"})
 			}
-		case "automation_enqueue_failed", "memory_consolidation":
-			// A missing routine is skipped before enqueue, while disabling
-			// one fails at execution. Neither is a pending-store failure.
-			// Manual consolidation does not enable proposal mode.
-			results = append(results, datasetStepResult{Step: "inbox." + kind, Status: "PREREQ", Detail: "needs server scenario (PR #5707)"})
-		}
-		cards, e := p.cards(kind)
-		if e != nil {
-			failures = append(failures, e)
-			continue
-		}
-		history := 0
-		for _, card := range cards {
-			if card.State == "resolved" {
-				history++
+			cards, e := p.cards(kind)
+			if e != nil {
+				failures = append(failures, e)
+				return
 			}
+			history := 0
+			for _, card := range cards {
+				if card.State == "resolved" {
+					history++
+				}
+			}
+			summary = fmt.Sprintf("%s active=%d resolved=%d\n", kind, len(cards)-history, history)
+
+		}(&outcomes[i], kind)
+	}
+	wg.Wait()
+	var results []datasetStepResult
+	var failures []error
+	for _, o := range outcomes {
+		results = append(results, o.results...)
+		failures = append(failures, o.failures...)
+		if o.summary != "" {
+			fmt.Fprint(out, o.summary)
 		}
-		fmt.Fprintf(out, "%s active=%d resolved=%d\n", kind, len(cards)-history, history)
 	}
 	actions, err := p.moreActions(ctx, out)
 	results = append(results, actions...)

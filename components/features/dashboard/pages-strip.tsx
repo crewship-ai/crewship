@@ -126,7 +126,7 @@ export function PagesStrip({ now }: PagesStripProps) {
           {recent.map((p) => (
             <li key={p.id || p.slug}>
               <DashLine
-                lead={<ConceptIcon concept="pages" variant="chip" className="h-7 w-7 rounded-md" />}
+                lead={<ConceptIcon concept="pages" neutral variant="chip" className="h-7 w-7 rounded-md" />}
                 title={p.name}
                 // Absolute, never "a while ago" (§4 rule 3).
                 sub={[p.ownerLabel, `updated ${formatInstant(p.lastProducedAt!, clock)}`].filter(Boolean).join(" · ")}

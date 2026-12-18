@@ -7,7 +7,7 @@ let role = "OWNER"
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws", role, loading: false }) }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 
-import { AuditLogPage } from "../audit-log-page"
+import { AuditLogPage, auditToTimeRange, timeRangeToAudit } from "../audit-log-page"
 
 /** The panel's Filter button, then one facet by its header. */
 function openFacet(name: string) {
@@ -44,9 +44,11 @@ afterEach(() => { cleanup(); vi.useRealTimers() })
 // "Custom…"), the table is full width, and all of it lives in the URL.
 /** Pick a range on the top bar: a preset segment, or "Custom…" — the
  *  calendar button beside them. */
+// Harbor 4 v76: Activity's time picker (‹ Last 7 days · dates ›, presets).
 async function pickRange(label: string) {
-  if (label === "Custom…") fireEvent.click(screen.getByRole("button", { name: "Custom range" }))
-  else fireEvent.click(within(screen.getByRole("radiogroup", { name: "Time range" })).getByRole("radio", { name: label }))
+  const group = screen.getByRole("group", { name: "Time range" })
+  fireEvent.click(within(group).getByRole("button", { name: /Last|Today|Yesterday|This week|Custom/ }))
+  fireEvent.click(await screen.findByRole("option", { name: new RegExp(`^${label}`) }))
 }
 
 describe("Audit log page", () => {
@@ -73,24 +75,21 @@ describe("Audit log page", () => {
     await waitFor(() => expect(auditCalls().at(-1)).not.toContain("action="))
   })
 
-  // A day in the calendar is a one-day custom range, sent as whole UTC days.
-  it("picks a day from the Custom… calendar and stretches it with shift", async () => {
-    // Mid-month, so the current month has past days to pick: on the 1st only
-    // today is enabled. Only Date is faked; React's timers stay real.
-    vi.useFakeTimers({ toFake: ["Date"] })
-    vi.setSystemTime(new Date("2026-09-15T12:00:00Z"))
-    render(<AuditLogPage />)
-    await pickRange("Custom…")
-    await waitFor(() => expect(document.querySelector("[data-slot=audit-calendar]")).not.toBeNull())
-    const days = document.querySelectorAll<HTMLButtonElement>("[data-slot=audit-calendar] [data-day]")
-    const enabled = [...days].filter((d) => !d.disabled)
-    const a = enabled[0].dataset.day!, b = enabled[2].dataset.day!
-    fireEvent.click(enabled[0])
-    await waitFor(() => expect(new URLSearchParams(window.location.search).get("audit_from")).toBe(a))
-    fireEvent.click(enabled[2], { shiftKey: true })
-    await waitFor(() => expect(new URLSearchParams(window.location.search).get("audit_to")).toBe(b))
-    expect(new URLSearchParams(window.location.search).get("audit_range")).toBe("custom")
-    expect(auditCalls().at(-1)).toContain(`date_from=${a}T00%3A00%3A00.000Z`)
+  // A range the audit presets do not have (Today, a calendar range) is sent
+  // as whole UTC days; the presets both know stay presets.
+  it("translates between Activity's time range and the audit filters", () => {
+    const now = Date.parse("2026-09-15T12:00:00Z")
+    expect(timeRangeToAudit({ key: "30d" }, now)).toMatchObject({ range: "30d", from: "", to: "" })
+    expect(timeRangeToAudit({ key: "custom", from: Date.parse("2026-09-01T08:00:00Z"), to: Date.parse("2026-09-03T08:00:00Z") }, now)).toMatchObject({ range: "custom", from: "2026-09-01", to: "2026-09-03" })
+    expect(auditToTimeRange({ range: "7d", from: "", to: "" }, now)).toEqual({ key: "7d" })
+    const custom = auditToTimeRange({ range: "custom", from: "2026-09-01", to: "2026-09-03" }, now)
+    expect(custom.key).toBe("custom")
+    expect(new Date(custom.from!).toISOString()).toBe("2026-09-01T00:00:00.000Z")
+    // 90 days and All time stay presets (and say so), not "Custom, last 365 days".
+    expect(auditToTimeRange({ range: "90d", from: "", to: "" }, now)).toEqual({ key: "90d" })
+    expect(auditToTimeRange({ range: "all", from: "", to: "" }, now)).toEqual({ key: "all" })
+    expect(timeRangeToAudit({ key: "all" }, now)).toMatchObject({ range: "all", from: "", to: "" })
+    expect(timeRangeToAudit({ key: "90d" }, now)).toMatchObject({ range: "90d" })
   })
 
   // The Crew Journal's chart, as is: a bar picked on it narrows the table to
@@ -170,10 +169,16 @@ describe("Audit log page", () => {
     expect(auditCalls()).toHaveLength(0)
   })
 
-  it("opens with the section head, the integrity line and Check now, and no chain banner", () => {
+  it("puts the integrity check and Check now in the summary line, with no section head and no chain banner", async () => {
     render(<AuditLogPage />)
-    expect(screen.getByRole("heading", { level: 2, name: "Audit log" })).toBeInTheDocument()
-    expect(document.querySelector("[data-slot=journal-integrity]")).not.toBeNull()
+    // Harbor 4 rule 1: no head repeating the "Settings / Audit log" path.
+    expect(screen.queryByRole("heading", { level: 2, name: "Audit log" })).toBeNull()
+    const head = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-slot=audit-events-head]")
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(head.querySelector("[data-slot=journal-integrity]")).not.toBeNull()
     expect(document.querySelector("[data-slot=journal-verify]")).toBeNull()
     expect(screen.getByRole("button", { name: "Check now" })).toBeInTheDocument()
     expect(screen.queryByText(/Journal chain/)).toBeNull()
@@ -193,43 +198,26 @@ describe("Audit log — range, display, detail and paging", () => {
     user: { id: "u1", email: "ada@x.io", full_name: "Ada Admin" }, created_at: new Date().toISOString(), ...extra,
   })
 
-  it("is one segmented range on the top bar, with the calendar beside it", async () => {
+  it("uses Activity's time picker on the top bar: presets, shorter and longer", async () => {
     render(<AuditLogPage />)
-    const group = screen.getByRole("radiogroup", { name: "Time range" })
-    const radios = within(group).getAllByRole("radio")
-    expect(radios.map((r) => r.textContent)).toEqual(["1 h", "24 h", "7 d", "30 d", "90 d", "All"])
-    expect(within(group).getByRole("radio", { name: "Last 7 days" })).toHaveAttribute("aria-checked", "true")
-    expect(screen.queryByRole("combobox", { name: "Time range" })).toBeNull()
-    fireEvent.click(within(group).getByRole("radio", { name: "Last 24 hours" }))
+    const group = screen.getByRole("group", { name: "Time range" })
+    expect(group).toHaveTextContent("Last 7 days")
+    fireEvent.click(within(group).getByRole("button", { name: "Shorter range" }))
+    await waitFor(() => expect(new URLSearchParams(window.location.search).get("audit_range")).toBe("custom"))
+    await pickRange("Last 24 hours")
     await waitFor(() => expect(new URLSearchParams(window.location.search).get("audit_range")).toBe("24h"))
-    expect(within(group).getByRole("radio", { name: "Last 24 hours" })).toHaveAttribute("aria-checked", "true")
-    fireEvent.click(screen.getByRole("button", { name: "Custom range" }))
-    await waitFor(() => expect(document.querySelector("[data-slot=audit-calendar]")).not.toBeNull())
+    expect(screen.queryByRole("radiogroup", { name: "Time range" })).toBeNull()
   })
 
-  it("draws the range with the kit Segmented, not a local copy", async () => {
+  it("always groups repeats and marks access changes: no display switches", async () => {
     render(<AuditLogPage />)
-    const bar = document.querySelector<HTMLElement>("[data-slot=audit-range]")!
-    const seg = bar.querySelector<HTMLElement>("[data-slot=segmented]")!
-    expect(seg).not.toBeNull()
-    expect(seg).toHaveAttribute("aria-label", "Time range")
-    // Arrow keys move and select along the presets (the kit's radio group).
-    const checked = within(seg).getByRole("radio", { name: "Last 7 days" })
-    fireEvent.keyDown(checked, { key: "End" })
-    await waitFor(() => expect(new URLSearchParams(window.location.search).get("audit_range")).toBe("all"))
-  })
-
-  it("keeps Group repeats and Mark access changes as chips in the Events card header, not in the panel", async () => {
-    render(<AuditLogPage />)
-    const head = document.querySelector<HTMLElement>("[data-slot=audit-events-head]")!
-    expect(head).not.toBeNull()
-    const group = within(head).getByRole("button", { name: "Group repeats" })
-    expect(group).toHaveAttribute("aria-pressed", "true")
-    expect(within(head).getByRole("button", { name: "Mark access changes" })).toHaveAttribute("aria-pressed", "true")
-    expect(screen.queryByRole("switch")).toBeNull()
-    expect(within(screen.getByRole("complementary", { name: "Audit log navigation" })).queryByText("Group repeats")).toBeNull()
-    fireEvent.click(group)
-    expect(group).toHaveAttribute("aria-pressed", "false")
+    const head = await waitFor(() => {
+      const el = document.querySelector<HTMLElement>("[data-slot=audit-events-head]")
+      expect(el).not.toBeNull()
+      return el!
+    })
+    expect(within(head).queryByRole("button", { name: "Group repeats" })).toBeNull()
+    expect(within(head).queryByRole("button", { name: "Mark access changes" })).toBeNull()
   })
 
   it("opens a row's detail: action, entity, IP, user agent, details, immutable", async () => {
@@ -266,10 +254,8 @@ describe("Audit log — range, display, detail and paging", () => {
   })
 
   // SET-07: one section head, drawn by the Settings drill frame.
-  it("says what the page is once, in the section head", () => {
+  it("has no section head repeating the path", () => {
     render(<AuditLogPage />)
-    expect(screen.getAllByText(/Every change in this workspace, kept exactly as it happened/)).toHaveLength(1)
-    const head = document.querySelector<HTMLElement>("[data-slot=drill-head]")!
-    expect(head).toHaveTextContent("Admins and the owner")
+    expect(document.querySelector("[data-slot=drill-head]")).toBeNull()
   })
 })

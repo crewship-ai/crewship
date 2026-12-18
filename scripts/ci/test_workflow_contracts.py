@@ -566,6 +566,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('nextjs-static-export', self.job(ci, 'playwright-pr'))
         self.assertIn('path: out', self.job(ci, 'playwright-pr'))
         self.assertIn('needs_bootstrap', self.job(ci, 'onboarding-journey'))
+        self.assertIn('CREWSHIP_SETUP_TOKEN_FILE=', self.job(ci, 'onboarding-journey'))
 
     def test_throwaway_chat_specs_have_a_real_isolated_runner(self):
         text = self.text('nightly-e2e.yml')
@@ -578,6 +579,7 @@ class WorkflowContracts(unittest.TestCase):
                             'scripts/throwaway-server.sh run', '--binary "$PWD/crewship"',
                             'seed --offline-demo', 'CREWSHIP_THROWAWAY_MANIFEST',
                             'export E2E_CREWSHIP_DATA_DIR=', 'export PLAYWRIGHT_BASE_URL="$CREWSHIP_SERVER"',
+                            'CREWSHIP_HOME="$E2E_CREWSHIP_DATA_DIR" CREWSHIP_DATA_DIR="$E2E_CREWSHIP_DATA_DIR"',
                             '--workers=1', '--retries=0', '.stats.expected > 0', '.stats.skipped == 0',
                             'cp playwright-nightly-report.json test-results/gate/report.json'):
             self.assertIn(requirement, lane)
@@ -727,6 +729,7 @@ class WorkflowContracts(unittest.TestCase):
 
     def test_superseded_nightly_skips_both_public_smoke_jobs(self):
         smoke = self.text('nightly-smoke.yml')
+        self.assertIn('group: nightly-smoke-${{ github.event.workflow_run.id || inputs.run_id }}', smoke)
         for name in ('binary', 'docker'):
             self.assertIn("if: needs.resolve.outputs.published == 'true'", self.job(smoke, name))
         nightly = self.text('nightly.yml')
@@ -738,6 +741,80 @@ class WorkflowContracts(unittest.TestCase):
 
     def step(self, text, name):
         return re.search(r'^      - name: ' + re.escape(name) + r'\n(.*?)(?=^      - |\Z)', text, re.M | re.S).group(1)
+
+    def test_nightly_source_fails_closed_before_verification(self):
+        step = self.step(self.text('nightly.yml'), 'Resolve trusted source commit')
+        self.assertIn('SOURCE_SHA: ${{ github.event.workflow_run.head_sha }}\n', step)
+        script = 'git() { [[ "$*" == "merge-base --is-ancestor $SOURCE_SHA origin/main" ]]; }\n'
+        script += textwrap.dedent(step.split('run: |\n', 1)[1])
+        with tempfile.TemporaryDirectory() as temp:
+            output = Path(temp) / 'outputs'
+            env = dict(os.environ, GITHUB_OUTPUT=str(output), EVENT='workflow_run', SOURCE_SHA='a' * 40,
+                       SOURCE_EVENT='push', SOURCE_BRANCH='main', SOURCE_RESULT='success', SOURCE_REPO='example/repo',
+                       REPO='example/repo', GITHUB_REF='refs/heads/main', GITHUB_SHA='b' * 40)
+            for override, sha in [
+                ({}, env['SOURCE_SHA']),
+                ({'EVENT': 'workflow_dispatch'}, env['GITHUB_SHA']),
+                ({'EVENT': 'schedule'}, env['GITHUB_SHA']),
+                ({'SOURCE_SHA': ''}, None),
+                ({'SOURCE_BRANCH': 'other'}, None),
+                ({'SOURCE_EVENT': 'pull_request'}, None),
+                ({'SOURCE_RESULT': 'failure'}, None),
+                ({'SOURCE_REPO': 'fork/repo'}, None),
+                ({'EVENT': 'workflow_dispatch', 'GITHUB_REF': 'refs/heads/other'}, None),
+            ]:
+                with self.subTest(override=override):
+                    output.write_text('')
+                    result = subprocess.run(['bash', '-c', script], env={**env, **override}, cwd=temp, capture_output=True)
+                    self.assertEqual(result.returncode == 0, sha is not None, result.stderr)
+                    self.assertEqual(output.read_text().strip(), f'sha={sha}' if sha else '')
+
+    def test_nightly_skips_only_proven_superseded_automatic_candidates(self):
+        nightly = self.text('nightly.yml')
+        verified = self.job(nightly, 'verified')
+        step = self.step(verified, 'Check automatic candidate against main')
+        self.assertLess(verified.index('verified_commit.py'), verified.index('id: candidate'))
+        self.assertIn("if: github.event_name == 'workflow_run'", step)
+        self.assertIn('build: ${{ steps.candidate.outputs.build }}', verified)
+        self.assertIn("if: steps.candidate.outputs.build == 'false'", verified)
+        self.assertIn('name: nightly-image-manifest\n          path: ${{ runner.temp }}/image-manifest.json', verified)
+        self.assertIn("if: github.event_name != 'workflow_run' || needs.verified.outputs.build == 'true'",
+                      self.job(nightly, 'craft-packages'))
+        for job in ('binaries', 'docker'):
+            self.assertIn('      - craft-packages', self.job(nightly, job))
+        script = ('gh() { [[ "$*" == "api repos/$REPO/compare/$SHA...main?per_page=1 --jq .status" ]] || return 2\n'
+                  '  echo "$STATUS"\n  return "$RC"\n}\n') + textwrap.dedent(step.split('run: |\n', 1)[1])
+        for status, rc in [('identical', 0), ('ahead', 0), ('behind', 0), ('diverged', 0), ('', 0), ('ahead', 1)]:
+            with self.subTest(status=status, rc=rc), tempfile.TemporaryDirectory() as temp:
+                root = Path(temp)
+                output = root / 'outputs'
+                env = dict(os.environ, REPO='example/repo', SHA='a' * 40, STATUS=status, RC=str(rc),
+                           RUNNER_TEMP=temp, GITHUB_OUTPUT=str(output))
+                run = subprocess.run(['bash', '-c', script], cwd=root, env=env, capture_output=True)
+                valid = status in ('identical', 'ahead') and rc == 0
+                self.assertEqual(run.returncode == 0, valid, run.stderr)
+                manifest = root / 'image-manifest.json'
+                self.assertEqual(manifest.exists(), valid and status == 'ahead')
+                if valid:
+                    self.assertEqual(output.read_text().strip(), 'build=true' if status == 'identical' else 'build=false')
+                else:
+                    self.assertFalse(output.exists())
+                if manifest.exists():
+                    self.assertEqual(json.loads(manifest.read_text()),
+                                     {'sha': env['SHA'], 'published': False, 'reason': 'superseded'})
+                    smoke = self.job(self.text('nightly-smoke.yml'), 'resolve')
+                    reader = self.step(smoke, "Read the triggering run's publication manifest")
+                    consume = """gh() {
+                      if [[ "$1" == api ]]; then
+                        echo '{"name":"Nightly","conclusion":"success","head_repository":{"full_name":"example/repo"},"head_branch":"main"}'
+                      else
+                        mkdir publication
+                        cp image-manifest.json publication/
+                      fi
+                    }
+                    """ + textwrap.dedent(reader.split('run: |\n', 1)[1])
+                    subprocess.run(['bash', '-c', consume], cwd=root, env=dict(env, RUN_ID='123'), check=True, capture_output=True)
+                    self.assertEqual(output.read_text().splitlines(), ['build=false', 'published=false'])
 
     def test_nightly_upload_rechecks_main_before_publication(self):
         step = self.step(self.text('nightly.yml'), 'Publish immutable nightly release')
@@ -965,6 +1042,86 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('needs.resolve.outputs.image', smoke)
         self.assertIn('cosign verify --certificate-identity', smoke)
         self.assertNotIn('docker pull "ghcr.io/$OWNER/crewship:nightly"', smoke)
+
+    def test_candidate_workbook_gate_covers_charts_on_new_sheets(self):
+        import shlex
+        import yaml
+        steps = yaml.safe_load(self.text('craft-candidate.yml'))['jobs']['qualify']['steps']
+        step, = [s for s in steps if 'real_gridcraft_engine' in s.get('run', '')]
+        self.assertNotIn('continue-on-error', step)
+        self.assertIn('export GRIDCRAFT_ENGINE_WASM="$RUNNER_TEMP/gridcraft.wasm"', step['run'])
+        command, = [shlex.split(line) for line in step['run'].splitlines() if 'real_gridcraft_engine' in line]
+        self.assertIn('./internal/api', command)
+        selector = command[command.index('-run') + 1]
+        for name in ('TestHostedGridcraftStructuralRoundTrip', 'TestHostedGridcraftChartOnNewSheet'):
+            self.assertRegex(name, selector)
+
+    def test_candidate_triggers_on_selected_gridcraft_test_files(self):
+        import shlex
+        import yaml
+        workflow = yaml.load(self.text('craft-candidate.yml'), Loader=yaml.BaseLoader)
+        paths = workflow['on']['pull_request']['paths']
+        steps = workflow['jobs']['qualify']['steps']
+        command, = [shlex.split(line) for step in steps for line in step.get('run', '').splitlines()
+                    if 'real_gridcraft_engine' in line]
+        selector = re.compile(command[command.index('-run') + 1])
+        selected = set()
+        for source in (ROOT / 'internal/api').glob('*_test.go'):
+            names = re.findall(r'^func (Test\w+)\(', source.read_text(), re.MULTILINE)
+            if any(selector.search(name) for name in names):
+                selected.add(source.relative_to(ROOT).as_posix())
+        self.assertTrue(selected)
+        self.assertFalse(selected.difference(paths))
+
+    def test_candidate_browser_gate_reopens_only_the_verified_sheet_after_cli_install(self):
+        gate = (ROOT / 'scripts/ci/craft-package-gate.sh').read_text()
+        # A plain operator pin leaves new workbook pairs preview-only. Staging
+        # the whole catalog would preinstall Word before the upgrade scenario.
+        check = gate.index('--verify-packages "$packages"')
+        install = gate.index('admin instance applications install')
+        reopen = gate.index('start_server CREWSHIP_CRAFT_CATALOG_DIR="$packages"')
+        browser = gate.index('pnpm exec playwright test')
+        self.assertIn('cmp -s "$packages/catalog.txt" "$root/tools/craft-components/catalog.txt"', gate[:check])
+        self.assertIn('shasum -a 256 "$packages/qualification.json"', gate[:check])
+        self.assertIn('if [ -n "$catalog_sha" ]; then', gate[install:reopen])
+        self.assertIn('CREWSHIP_CRAFT_CATALOG_SHA256="$catalog_sha"', gate[reopen:browser])
+        self.assertRegex(gate[reopen:browser], r'CREWSHIP_CRAFT_CATALOG_APPS=gridcraft\s')
+        self.assertIn('"${word_profile[@]}" "$@" "$binary" start', gate[check:install])
+
+    def test_candidate_runs_real_engine_suites(self):
+        import shlex
+        import yaml
+        steps = yaml.safe_load(self.text('craft-candidate.yml'))['jobs']['qualify']['steps']
+        step, = [s for s in steps if 'real_craft_engines' in s.get('run', '')]
+        self.assertNotIn('continue-on-error', step)
+        script = step['run']
+        apps = {
+            'gridcraft': 'GRIDCRAFT_ENGINE_WASM',
+            'wordcraft': 'WORDCRAFT_AGENT_TEST_WASM',
+            'cadcraft': 'CRAFT_CADCRAFT_ENGINE',
+            'figcraft': 'FIGCRAFT_ENGINE_WASM',
+            'pdfcraft': 'PDFCRAFT_WASM',
+        }
+        self.assertCountEqual(re.search(r'for app in (.+); do', script)[1].split(), apps.keys())
+        for app, variable in apps.items():
+            self.assertIn(f'export {variable}="$RUNNER_TEMP/{app}.wasm"', script)
+        commands = [shlex.split(line) for line in script.splitlines() if line.startswith('go test ')]
+        for package, tag, names in [
+            ('./internal/api', 'real_gridcraft_engine', ['TestHostedGridcraft' + suffix for suffix in (
+                'NativeMCP', 'MCPWriteTransaction', 'MCPReplaceTransaction', 'MCPClearTransaction',
+                'WritesNumericInputsToExistingRow', 'StructuralRoundTrip', 'ChartOnNewSheet', 'WorkerBudgetReal')]),
+            ('./internal/server', 'real_craft_engines', ['TestCraftWASIDiscovery']),
+            ('./internal/craftagent/pdfcraft', 'real_craft_engines', ['TestRealEngine']),
+        ]:
+            cmd, = [c for c in commands if package in c]
+            self.assertEqual(cmd[cmd.index('-tags') + 1], tag)
+            for name in names:
+                self.assertRegex(name, cmd[cmd.index('-run') + 1])
+        # Include every adapter scenario, including TestEveryWriteToolKeepsTheRestOfARichDocument.
+        for package in ('cadcraft', 'figcraft', 'wordcraft', 'wordcraft/wordcrafttest'):
+            cmd, = [c for c in commands if './internal/craftagent/' + package in c]
+            self.assertEqual(cmd[cmd.index('-tags') + 1], 'real_craft_engines')
+            self.assertFalse(any(arg.startswith(('-run', '-skip')) for arg in cmd))
 
     def test_craft_cache_reuses_only_the_build_before_ci_result(self):
         import yaml

@@ -26,6 +26,12 @@ describe("refTargetsMain fails closed", () => {
 })
 
 describe("checkProfile", () => {
+  it("keeps live Sheets available in production profiles", () => {
+    for (const name of ["main", "release"] as const) {
+      const current = name === "main" ? mainEnv : releaseEnv
+      expect(checkProfile({ name, env: { ...current, NEXT_PUBLIC_CHAT_FILES_REALTIME_SHEET: "false" } }, { targetsMain: false })).not.toEqual([])
+    }
+  })
   it("accepts main with every release and unaccepted flag off, and refuses one on", () => {
     expect(checkProfile({ name: "main", env: mainEnv }, { targetsMain: true })).toEqual([])
     expect(checkProfile({ name: "main", env: { ...mainEnv, NEXT_PUBLIC_ARTIFACT_SLIDES: "true" } }, { targetsMain: false })).not.toEqual([])

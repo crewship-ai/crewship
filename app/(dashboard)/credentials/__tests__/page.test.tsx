@@ -1,4 +1,4 @@
-// The Vault page (/credentials, Harbor 2): URL state, the Secrets table and its
+// The Vault page (/credentials, Harbor 4): URL state, the Secrets quiet list and its
 // health strip, page states, role-gated actions and bulk actions. The secret
 // page itself and the dialogs have their own suites.
 
@@ -170,10 +170,10 @@ function renderPage() {
 }
 
 function table() {
-  return within(screen.getByRole("table", { name: "Secrets" }))
+  return within(screen.getByRole("list", { name: "Secrets" }))
 }
 async function findRow(name: string) {
-  return within(await screen.findByRole("table", { name: "Secrets" })).findByText(name)
+  return within(await screen.findByRole("list", { name: "Secrets" })).findByText(name)
 }
 function query() {
   return new URLSearchParams(nav.search)
@@ -274,7 +274,10 @@ describe("the Secrets table", () => {
   it("opens a secret's page through the URL", async () => {
     routeApi({ credentials: [makeCredential()] })
     renderPage()
+    // Harbor 4: the row opens its detail under it; Open there opens the page.
     fireEvent.click(await findRow("STRIPE_API_KEY"))
+    expect(nav.push).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Open" }))
     expect(nav.push).toHaveBeenCalledWith("/credentials?id=cred_1", { scroll: false })
     expect(await screen.findByTestId("detail-sheet")).toHaveTextContent("STRIPE_API_KEY")
   })
@@ -289,16 +292,18 @@ describe("the Secrets table", () => {
   it("loads 50 rows at a time", async () => {
     routeApi({ credentials: Array.from({ length: 63 }, (_, i) => makeCredential({ id: `c${i}`, name: `KEY_${String(i).padStart(2, "0")}` })) })
     renderPage()
-    await screen.findByRole("table", { name: "Secrets" })
-    expect(table().getAllByRole("row")).toHaveLength(51)
+    await screen.findByRole("list", { name: "Secrets" })
+    expect(table().getAllByRole("listitem")).toHaveLength(50)
     expect(screen.getByText("Showing 50 of 63")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: /load 50 more/i }))
-    expect(table().getAllByRole("row")).toHaveLength(64)
+    expect(await screen.findByText("Showing 63 of 63")).toBeInTheDocument()
+    expect(table().getAllByRole("listitem")).toHaveLength(63)
+    expect(screen.queryByRole("button", { name: /load 50 more/i })).not.toBeInTheDocument()
   })
 })
 
 describe("health strip", () => {
-  it("tiles count rejected/expiring/unused and open the view", async () => {
+  it("tiles count rejected and expiring (Not used is the panel's view) and open the view", async () => {
     routeApi({
       credentials: [
         makeCredential({ id: "a", name: "DEAD", status: "REVOKED" }),
@@ -312,14 +317,14 @@ describe("health strip", () => {
     const strip = within(screen.getByRole("group", { name: "Vault health" }))
     expect(strip.getByRole("button", { name: /^1 rejected/i })).toBeInTheDocument()
     expect(strip.getByRole("button", { name: /^1 expire within 14 days/i })).toBeInTheDocument()
-    expect(strip.getByRole("button", { name: /^1 not used in 30 days/i })).toBeInTheDocument()
+    expect(strip.queryByRole("button", { name: /not used in 30 days/i })).not.toBeInTheDocument()
     // Old values and Shared with everyone need data the server does not send yet.
     expect(strip.queryByText(/old values/i)).not.toBeInTheDocument()
     expect(strip.queryByText(/shared with everyone|workspace-wide/i)).not.toBeInTheDocument()
 
     fireEvent.click(strip.getByRole("button", { name: /^1 rejected/i }))
     expect(query().get("view")).toBe("rejected")
-    await waitFor(() => expect(table().getAllByRole("row")).toHaveLength(2))
+    await waitFor(() => expect(table().getAllByRole("listitem")).toHaveLength(1))
     expect(table().getByText("DEAD")).toBeInTheDocument()
     expect(screen.queryByRole("group", { name: "Vault health" })).not.toBeInTheDocument()
   })
@@ -338,7 +343,7 @@ describe("URL filters from other pages", () => {
       agents: [{ id: "ag-scout", slug: "scout", name: "Scout", crew_id: "crew-r" }],
     })
     renderPage()
-    await waitFor(() => expect(screen.getByRole("table", { name: "Secrets" })).toBeInTheDocument())
+    await waitFor(() => expect(screen.getByRole("list", { name: "Secrets" })).toBeInTheDocument())
     await waitFor(() => expect(table().queryByText("OTHER")).not.toBeInTheDocument())
     await waitFor(() => expect(table().getByText("HELD_BY_SCOUT")).toBeInTheDocument())
     expect(table().getByText("LINKED_TO_CREW")).toBeInTheDocument()
@@ -370,7 +375,7 @@ describe("URL filters from other pages", () => {
     renderPage()
     expect(await findRow("STRIPE_API_KEY")).toBeInTheDocument()
     expect(screen.getByRole("note")).toHaveTextContent("AI provider accounts are managed by owners and admins.")
-    expect(screen.queryByRole("navigation", { name: "Vault spaces" })).not.toBeInTheDocument()
+    expect(screen.queryByRole("tablist", { name: "Vault spaces" })).not.toBeInTheDocument()
   })
 })
 
@@ -625,7 +630,7 @@ describe("the panel is the shared SecondaryPanel", () => {
     await findRow("STRIPE_API_KEY")
     const panel = document.querySelector('[data-slot="secondary-panel"]') as HTMLElement
     expect(panel).toHaveAttribute("data-panel-id", "vault")
-    expect(within(panel).getByRole("navigation", { name: "Vault spaces" })).toBeInTheDocument()
+    expect(within(panel).getByRole("tablist", { name: "Vault spaces" })).toBeInTheDocument()
     expect(within(panel).getByText("All secrets")).toBeInTheDocument()
     // Folders are real (an owner can start one); external vaults still have no backend.
     expect(within(panel).getByRole("button", { name: "New folder" })).toBeInTheDocument()
@@ -643,37 +648,86 @@ describe("the panel is the shared SecondaryPanel", () => {
   })
 })
 
-// Harbor 2 v67 header (PAR-075, PAR-079): "Vault > Secrets v" where the second
-// crumb is the space chooser, and the CLI button is the ">_" glyph.
-describe("the header (v67)", () => {
-  it("PAR-075 makes the space in the breadcrumb a chooser", async () => {
-    routeApi({ credentials: [makeCredential()] })
+/** The top bar's slot, where a desktop SubBar draws its path (AppToolbar provides it in the app). */
+function withSlot() {
+  const slot = document.createElement("div")
+  slot.dataset.areaTitle = "Vault"
+  document.body.appendChild(slot)
+  act(() => useAppStore.getState().setPageBarSlot(slot))
+  return () => {
+    act(() => useAppStore.getState().setPageBarSlot(null))
+    slot.remove()
+  }
+}
+
+// Harbor 4 header: "Vault › Secrets › view › folder › type › service › secret",
+// every crumb before the last a link (PAR-075's space chooser is now the
+// panel's space rows and the path's first crumb). PAR-079: the CLI glyph.
+describe("the header (Harbor 4)", () => {
+  it("the path names the space and the view; the space crumb is a link to All secrets", async () => {
+    nav.reset("view=attention")
+    routeApi({ credentials: [makeCredential({ status: "REVOKED" })] })
+    const done = withSlot()
     renderPage()
     await findRow("STRIPE_API_KEY")
-    const crumb = screen.getByTestId("vault-space-crumb")
-    expect(crumb).toHaveAttribute("aria-haspopup", "menu")
-    expect(crumb.textContent).toBe("Secrets")
-    fireEvent.keyDown(crumb, { key: "Enter" })
-    fireEvent.click(await screen.findByRole("menuitemradio", { name: /AI providers/ }))
-    expect(await screen.findByRole("heading", { level: 1, name: "AI providers" })).toBeInTheDocument()
-    expect(screen.getByTestId("vault-space-crumb").textContent).toBe("AI providers")
+    const path = document.querySelector('[data-slot="sub-bar-path"]')!
+    expect(path.textContent).toBe("VaultSecretsNeeds attention")
+    expect(screen.getByText("Needs attention", { selector: "[data-slot=sub-bar-crumb]" })).toHaveAttribute("aria-current", "page")
+    // No visible h1 repeats the path.
+    expect(screen.getByRole("heading", { level: 1, name: "Needs attention" })).toHaveClass("sr-only")
+    fireEvent.click(within(path as HTMLElement).getByRole("button", { name: "Secrets" }))
+    expect(query().get("view")).toBeNull()
+    done()
   })
 
-  it("PAR-075 keeps the chooser on a phone (390 px), next to the Secrets/AI providers switch", async () => {
-    h.mobile = true
+  it("a type and a service picked once are crumbs; an earlier crumb drops the later ones", async () => {
+    nav.reset("type=API_KEY&brand=CUSTOM_CLI")
     routeApi({ credentials: [makeCredential()] })
-    renderPage()
-    await screen.findByRole("table", { name: "Secrets" })
-    expect(screen.getByTestId("vault-space-crumb")).toBeInTheDocument()
-    expect(screen.getByRole("radiogroup", { name: "Vault space" })).toBeInTheDocument()
-  })
-
-  it("PAR-075 offers no chooser to a member, who has one space", async () => {
-    h.role = "MEMBER"
-    routeApi({ credentials: [makeCredential()] })
+    const done = withSlot()
     renderPage()
     await findRow("STRIPE_API_KEY")
-    expect(screen.queryByTestId("vault-space-crumb")).not.toBeInTheDocument()
+    const path = document.querySelector('[data-slot="sub-bar-path"]') as HTMLElement
+    const crumbs = [...path.querySelectorAll("[data-slot=sub-bar-crumb]")].map((c) => c.textContent)
+    expect(crumbs.length).toBe(3)
+    fireEvent.click(within(path).getAllByRole("button")[1])
+    expect(query().get("type")).toBe("API_KEY")
+    expect(query().get("brand")).toBeNull()
+    done()
+  })
+
+  it("an open secret ends the path, and its list crumb closes it", async () => {
+    nav.reset("id=cred_1&q=STRIPE&group=type")
+    routeApi({ credentials: [makeCredential()] })
+    const done = withSlot()
+    renderPage()
+    await screen.findByTestId("detail-sheet")
+    const path = document.querySelector('[data-slot="sub-bar-path"]') as HTMLElement
+    expect(path.textContent).toBe("VaultSecretsSTRIPE_API_KEY")
+    fireEvent.click(within(path).getByRole("button", { name: "Secrets" }))
+    expect(query().get("id")).toBeNull()
+    // The way back keeps the list as it was: search and grouping stay.
+    expect(query().get("q")).toBe("STRIPE")
+    expect(query().get("group")).toBe("type")
+    done()
+  })
+
+  it("an open secret is the panel's level: ‹ list, its sections and the list's other secrets", async () => {
+    nav.reset("id=cred_1")
+    routeApi({ credentials: [makeCredential(), makeCredential({ id: "cred_2", name: "OTHER_KEY" })] })
+    renderPage()
+    await screen.findByTestId("detail-sheet")
+    const panel = document.querySelector('[data-slot="secondary-panel"]') as HTMLElement
+    expect(within(panel).getByRole("button", { name: "Back to Secrets" })).toBeInTheDocument()
+    expect(within(panel).getByText("Overview")).toBeInTheDocument()
+    expect(within(panel).getByText("Value history")).toBeInTheDocument()
+    fireEvent.click(within(panel).getByText("Value history"))
+    expect(query().get("tab")).toBe("history")
+    await waitFor(() => expect(within(panel).getByTestId("vault-level-history")).toHaveAttribute("aria-current", "page"))
+    expect(within(panel).getByTestId("vault-level-overview")).not.toHaveAttribute("aria-current")
+    fireEvent.click(within(panel).getByText("OTHER_KEY"))
+    expect(nav.push).toHaveBeenCalledWith("/credentials?id=cred_2", { scroll: false })
+    fireEvent.click(within(panel).getByRole("button", { name: "Back to Secrets" }))
+    expect(query().get("id")).toBeNull()
   })
 
   it("PAR-079 draws the CLI button as the >_ glyph", async () => {

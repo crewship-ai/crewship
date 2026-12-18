@@ -28,11 +28,12 @@ import type { WorkspaceRole } from "./inbox-derive"
 export function InboxBell() {
   const router = useRouter()
   const { workspaceId, role } = useWorkspace()
-  const { items, refresh } = useInbox(workspaceId, "active")
+  const { items, refresh, decisionCount, unreadCount } = useInbox(workspaceId, "active", { poll: true })
 
   return (
     <InboxBellView
       items={items}
+      counts={{ decisionCount, unreadCount }}
       role={(role as WorkspaceRole | null) ?? null}
       onOpenItem={(id) => router.push(`/inbox?item=${encodeURIComponent(id)}`)}
       onOpenInbox={() => router.push("/inbox")}

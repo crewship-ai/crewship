@@ -105,7 +105,7 @@ for (const { application, label } of APPLICATIONS) {
             await prd.evidence("lines.json", { ledger, checks: lineChecks })
             expect(c.problems, what).toEqual([])
           }
-          await expect(await lockButton(page, "Hand back", 10_000), "the editor is no longer the person's to edit").toHaveCount(0, { timeout: READ_ONLY_WITHIN_MS })
+          await expect(await lockButton(page, "Stop editing", 10_000), "the editor is no longer the person's to edit").toHaveCount(0, { timeout: READ_ONLY_WITHIN_MS })
           // The editor ends the write session: "Read-only", or "Editor disconnected · draft kept"
           // when the server closes the editor's event stream because the authority changed.
           await expect(page.getByRole("status").filter({ hasText: /Read-only|Editor disconnected/ }).first()).toBeVisible({ timeout: READ_ONLY_WITHIN_MS })

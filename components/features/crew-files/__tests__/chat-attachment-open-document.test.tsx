@@ -1,0 +1,49 @@
+import { act, cleanup, render, screen } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+
+const m = vi.hoisted(() => ({ status: undefined as ((status: NativeCraftHostStatus) => void) | undefined }))
+vi.mock("@/hooks/use-documents-availability", () => ({ useDocumentsAvailability: () => ({ isLoading: false, isError: false, gridcraftWorkbook: true, wordcraftNative: true, craftFiles: { cadcraft: true, figcraft: true, pdfcraft: true } }) }))
+vi.mock("@/lib/crew-files/chat-document", async importOriginal => ({ ...await importOriginal<typeof import("@/lib/crew-files/chat-document")>(), openChatDocument: vi.fn(async () => ({ pageId: "page-1" })) }))
+vi.mock("@/components/features/chat/files/authenticated-download", () => ({ AuthenticatedDownload: (p: { children: React.ReactNode }) => <a>{p.children}</a> }))
+vi.mock("@/components/features/artifacts-library/native-editor", () => ({
+  ArtifactNativeEditor: (p: { onStatus?: (status: NativeCraftHostStatus) => void }) => { m.status = p.onStatus; return <div data-testid="native-editor" /> },
+}))
+
+import { ChatAttachmentOpen } from "../chat-attachment-open"
+import { currentOpenDocument, resetOpenDocumentsForTest, withOpenDocument } from "@/components/features/chat/artifact-context/open-document"
+
+const file = (filename: string) => ({ id: "att-1", chatId: "chat-1", filename, size: 10, contentType: "application/octet-stream", createdAt: "2026-12-17T10:00:00Z", storage: "blob", path: "" })
+const status = (over: Partial<NativeCraftHostStatus>): NativeCraftHostStatus =>
+  ({ ready: true, phase: "saved", dirty: false, canEdit: true, editing: false, holder: null, holderIsMe: false, openProposals: 0, recoveredDrafts: 0, ...over })
+
+describe("a chat file opened from Files is the open document (P1b)", () => {
+  beforeEach(() => { cleanup(); resetOpenDocumentsForTest(); m.status = undefined })
+
+  for (const [name, format] of [["Brief.docx", "docx"], ["Plan.DXF", "dxf"], ["UI.figcraft", "figcraft"], ["Form.pdf", "pdf"], ["Sales.xlsx", "xlsx"]] as const) {
+    it(`reports ${format}: the file at once, its page, version and view once the editor shows them`, async () => {
+      const { unmount } = render(<ChatAttachmentOpen att={file(name)} workspaceId="w" agentId="a" onClose={() => {}} />)
+      await screen.findByTestId("native-editor")
+      expect(currentOpenDocument("chat-1")).toEqual({ attachment_id: "att-1", page_id: "page-1", format, view: "viewing" })
+      act(() => m.status?.(status({ version: "4", editing: true })))
+      expect(withOpenDocument("chat-1", undefined)).toEqual({ open_document: { attachment_id: "att-1", page_id: "page-1", version: 4, format, view: "editing" } })
+      // Another chat never gets it; closing the document forgets it.
+      expect(currentOpenDocument("chat-2")).toBeNull()
+      unmount()
+      expect(currentOpenDocument("chat-1")).toBeNull()
+    })
+  }
+
+  it("a status not ready yet claims no version and no editing", async () => {
+    render(<ChatAttachmentOpen att={file("Plan.dxf")} workspaceId="w" agentId="a" onClose={() => {}} />)
+    await screen.findByTestId("native-editor")
+    act(() => m.status?.(status({ ready: false, version: "9", editing: true })))
+    expect(currentOpenDocument("chat-1")).toEqual({ attachment_id: "att-1", page_id: "page-1", format: "dxf", view: "viewing" })
+  })
+
+  it("a file without a Craft application, shown as a preview, is still the open document, read only", () => {
+    // Too large to preview: nothing is fetched, the file is still reported.
+    render(<ChatAttachmentOpen att={{ ...file("notes.txt"), size: 1 << 30 }} workspaceId="w" agentId="a" onClose={() => {}} />)
+    expect(currentOpenDocument("chat-1")).toEqual({ attachment_id: "att-1", view: "viewing" })
+  })
+})

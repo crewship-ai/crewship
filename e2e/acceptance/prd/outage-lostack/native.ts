@@ -78,7 +78,7 @@ export interface Head {
 }
 
 /** Reads the native head with a fresh read admission (no lease). */
-export async function readDocument(api: APIRequestContext, ref: NativeRef, fileFormat?: "dxf" | "figcraft") {
+export async function readDocument(api: APIRequestContext, ref: NativeRef, fileFormat?: "dxf" | "figcraft" | "pdf") {
   const s = await api.post(craft(ref.pageId, ref.workspaceId, "sessions"), { data: {} })
   expect(s.status(), "read admission").toBe(201)
   const tok = ((await s.json()) as { session_token: string }).session_token
@@ -190,7 +190,7 @@ async function barrier(page: Page, app: NativeApp) {
 /** Takes the edit lease through the UI and focuses the document. */
 export async function acquire(page: Page, app: NativeApp): Promise<Frame> {
   await lockControls(page)
-  await page.getByRole("button", { name: app === "wordcraft" ? "Edit" : "Take over editing", exact: true }).click({ timeout: 60_000 })
+  await page.getByRole("button", { name: "Edit", exact: true }).click({ timeout: 60_000 })
   await documentStatuses(page).filter({ hasText: "Ready to edit" }).first().waitFor()
   const f = await frameOf(page, app)
   await pause(800)
@@ -201,7 +201,7 @@ export async function acquire(page: Page, app: NativeApp): Promise<Frame> {
 
 export async function release(page: Page): Promise<void> {
   const controls = await lockControls(page)
-  await controls.getByRole("button", { name: /^(Finish editing|Hand back)$/ }).click({ timeout: 60_000 })
+  await controls.getByRole("button", { name: /^Stop editing$/ }).click({ timeout: 60_000 })
   await documentStatuses(page).filter({ hasText: "Read-only" }).first().waitFor()
   await pause(500)
 }

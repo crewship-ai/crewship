@@ -1,0 +1,34 @@
+"use client"
+// WordCraft's notices in the editor host: the agent asks to edit while the person edits
+// (lease hand-off), and the file this document was imported from held content it doesn't keep.
+import * as React from "react"
+import { Bot, TriangleAlert } from "lucide-react"
+import { Button } from "@/components/ui/button"
+import { WORD_HANDOVER, wordImportDroppedText, type WordDroppedMarkup } from "@/lib/mooring/craft-agent-word"
+
+export function WordHandoverBar({ name, pending, onHandOver, onKeepEditing }: { name: string; pending: boolean; onHandOver: () => void; onKeepEditing: () => void }) {
+  return (
+    <div role="alert" data-craft-banner="word-handover" className="flex flex-wrap items-center gap-2 border-y px-3 py-1.5 text-sm">
+      <Bot aria-hidden className="size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1"><b>{WORD_HANDOVER.wants(name)}</b><small className="block text-muted-foreground">{WORD_HANDOVER.detail}</small></span>
+      <Button size="sm" disabled={pending} onClick={onHandOver}>{WORD_HANDOVER.handOver}</Button>
+      <Button size="sm" variant="outline" disabled={pending} onClick={onKeepEditing}>{WORD_HANDOVER.keepEditing}</Button>
+    </div>
+  )
+}
+
+export function WordImportDroppedNotice({ dropped }: { dropped: readonly WordDroppedMarkup[] }) {
+  if (dropped.length === 0) return null
+  const text = wordImportDroppedText(dropped)
+  return (
+    <div role="status" data-craft-banner="word-import-dropped" className="flex items-start gap-2 border-y px-3 py-1.5 text-sm">
+      <TriangleAlert aria-hidden className="mt-0.5 size-4 shrink-0 text-muted-foreground" />
+      <span className="min-w-0 flex-1"><b>{text.title}</b>
+        <details className="text-xs text-muted-foreground"><summary className="cursor-pointer">What was left out</summary>
+          <p>{text.detail}</p>
+          <ul className="list-disc pl-4">{dropped.map(d => <li key={d.part}>{d.part}: {d.namespaces.join(", ")}</li>)}</ul>
+        </details>
+      </span>
+    </div>
+  )
+}

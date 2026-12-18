@@ -8,7 +8,7 @@ tag: Stable
 
 # crewship init
 
-Create the very first admin user on a fresh Crewship instance. Only works against an empty database — once a user exists, the bootstrap endpoint refuses to run again. The command returns a CLI token so you can authenticate immediately without going through the web UI.
+Create the very first admin user on a fresh Crewship instance. You need the one-time code from the private `bootstrap-token` file in the server data directory. The first successful setup closes the endpoint and removes the file. The command returns a CLI token so you can authenticate immediately without going through the web UI.
 
 ```bash
 crewship init --email <email> --name "<full name>" [flags]
@@ -20,6 +20,8 @@ This is the unauthenticated counterpart to `crewship setup`. Typical order on a 
 2. `crewship login --token <printed-token>` — saves the token to `~/.crewship/cli-config.yaml`.
 3. `crewship setup` — deploys a crew template and your first adapter.
 
+The CLI prompts for the code on a terminal if it cannot find it locally. A fresh server replaces the code at each restart. By default it remains valid for 30 minutes. Use the direct server URL. Redirects are refused.
+
 ## Flags
 
 | Flag | Default | Purpose |
@@ -28,6 +30,7 @@ This is the unauthenticated counterpart to `crewship setup`. Typical order on a 
 | `--email <email>` | (required) | Admin email address. Becomes the OWNER user. |
 | `--name "<full name>"` | (required) | Admin full name (display name in the UI). |
 | `--password <pw>` | (prompted, hidden input) | Admin password. Minimum 8 characters. When omitted, the command reads it from the terminal without echo. |
+| `--setup-token-file <path>` | local installation for loopback servers | Read the setup code from a private file with mode `0600`. Use a securely transferred copy for remote provisioning and remove it after setup. |
 | `--password-stdin` | `false` | Read admin password from stdin (preferred for CI / scripts — avoids argv leak). |
 
 `--email` and `--name` are hard-required. `--password` is prompted when missing; passing it on the command line is convenient for scripted installs but leaks into shell history — prefer the prompt or pipe via `--password "$(cat secret.txt)"`.

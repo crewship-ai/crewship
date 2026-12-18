@@ -28,7 +28,7 @@ func (ops peerCardFallbackOps) ExecAs(ctx context.Context, _ string, _ string, c
 	case <-ctx.Done():
 		return 1, nil, ctx.Err()
 	}
-	return 0, nil, os.WriteFile(ops.cardPath, []byte(cmd[6]), 0o644)
+	return 0, nil, os.WriteFile(ops.cardPath, []byte(cmd[5]), 0o644)
 }
 
 func TestChatMemorySave_ConcurrentRootlessPeerEdits(t *testing.T) {

@@ -2,8 +2,20 @@ package api
 
 import (
 	"encoding/json"
+	"slices"
 	"testing"
 )
+
+// The allowlist now comes from craftagent/policy/gridcraft.json. Moving a tool
+// in or out of it is a reviewed change of this test too.
+func TestGridCraftMCPAllowlistFromPolicy(t *testing.T) {
+	if want := []string{"read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula"}; !slices.Equal(gridCraftMCPReadTools, want) {
+		t.Fatalf("read tools %v, want %v", gridCraftMCPReadTools, want)
+	}
+	if want := []string{"write_range", "set_cell", "clear_range", gridCraftMCPReplaceTool}; !slices.Equal(gridCraftMCPWriteTools, want) {
+		t.Fatalf("write tools %v, want %v", gridCraftMCPWriteTools, want)
+	}
+}
 
 func TestGridCraftMCPHostToolPolicy(t *testing.T) {
 	for _, tc := range []struct {

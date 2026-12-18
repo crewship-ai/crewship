@@ -39,7 +39,9 @@ export interface LibraryFilters {
   folder: string | null
 }
 
-export const EMPTY_FILTERS: LibraryFilters = { view: "home", q: "", kinds: [], access: [], version: [], owners: [], folder: null }
+// Harbor 4 (rule 7): Artifacts has no home page; the section opens on All artifacts.
+// "home" stays a known word so an old `?view=home` link lands there too.
+export const EMPTY_FILTERS: LibraryFilters = { view: "all", q: "", kinds: [], access: [], version: [], owners: [], folder: null }
 
 export type SortKey = "updated" | "name" | "kind"
 export type GroupKey = "none" | "kind" | "folder"
@@ -252,7 +254,7 @@ export function filtersFromParams(params: URLSearchParams | null | undefined): L
   const view = params.get("view") as LibraryView | null
   const folder = params.get("folder")
   return {
-    view: view && VIEWS.includes(view) ? view : EMPTY_FILTERS.view,
+    view: view && VIEWS.includes(view) && view !== "home" ? view : EMPTY_FILTERS.view,
     q: params.get("q") ?? "",
     // A UI kind, or an older storage word for one (`kind=project` is Apps); duplicates fold.
     kinds: [...new Set(list(params.get("kind")).flatMap(kind => { const shown = KIND_WORDS.get(kind.toLowerCase()); return shown ? [shown] : [] }))],
@@ -261,4 +263,30 @@ export function filtersFromParams(params: URLSearchParams | null | undefined): L
     owners: list(params.get("owner")),
     folder: folder === null ? null : folder === UNFILED ? "" : folder,
   }
+}
+
+/** What each view is called in the panel and in the path. */
+export const VIEW_LABEL: Record<LibraryView, string> = {
+  home: "All artifacts", all: "All artifacts", attention: "Needs attention", opened: "Recently opened", mine: "Mine",
+  favorites: "Favorites", series: "Clean up", test: "Test items", empty: "Empty", archive: "Archive",
+}
+
+export interface TrailStep { label: string; filters: LibraryFilters }
+
+/**
+ * The path inside Artifacts (Harbor 4, rule 2): the view (left out for All
+ * artifacts when something narrower follows), then the folder, then a single
+ * kind. Each step carries the filters of its own level, so a crumb opens
+ * exactly that list; the last step keeps everything set (search, facets).
+ */
+export function libraryTrail(filters: LibraryFilters, folderName: (slug: string) => string | undefined): TrailStep[] {
+  const view = filters.view === "home" ? "all" : filters.view
+  const steps: TrailStep[] = []
+  const base: LibraryFilters = { ...EMPTY_FILTERS, view }
+  if (view !== "all") steps.push({ label: VIEW_LABEL[view], filters: base })
+  if (filters.folder !== null) steps.push({ label: filters.folder === "" ? "Unfiled" : folderName(filters.folder) ?? "Folder", filters: { ...base, folder: filters.folder } })
+  if (filters.kinds.length === 1) steps.push({ label: KINDS[filters.kinds[0]].plural, filters: { ...base, folder: filters.folder, kinds: filters.kinds } })
+  if (!steps.length) steps.push({ label: VIEW_LABEL.all, filters: base })
+  steps[steps.length - 1] = { ...steps[steps.length - 1], filters }
+  return steps
 }

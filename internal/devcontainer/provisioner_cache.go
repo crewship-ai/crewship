@@ -67,11 +67,6 @@ func configHash(baseImage string, cfg *Config, miseConfig, dockerfile string) st
 	h.Write([]byte("|"))
 	h.Write([]byte(HomeProfileGuardScript(HomeProfileSeeds...)))
 	h.Write([]byte("|"))
-	// Feature-provided CLIs may leave the mise inputs unchanged. Include the
-	// installer release policy so an old image cannot be restamped as current.
-	releases, _ := json.Marshal(adapterCLIs)
-	h.Write(releases)
-	h.Write([]byte("|"))
 	h.Write([]byte(baseImage))
 	h.Write([]byte("|"))
 
@@ -121,6 +116,29 @@ func miseBootstrapCacheSalt(config string) string {
 	return "mise-bootstrap:" + miseBootstrapVersion + ":" + miseBootstrapSHA256 + "|"
 }
 
+// A feature may supply the CLI without changing mise. Include the installer
+// policy for each verified binary so an older image cannot be restamped with
+// a newer release. A change to an unrelated adapter must keep the same key.
+// Explicit feature options and mise pins are separately covered by configHash.
+func requiredBinariesHashSalt(bins []string) string {
+	if len(bins) == 0 {
+		return ""
+	}
+	releases := make(map[string]AdapterCLI, len(bins))
+	for _, binary := range bins {
+		// Keep unknown required binaries in the key too. JSON sorts map keys.
+		releases[binary] = AdapterCLI{}
+		for _, cli := range adapterCLIs {
+			if cli.Binary == binary {
+				releases[binary] = cli
+				break
+			}
+		}
+	}
+	policy, _ := json.Marshal(releases)
+	return "|adapter-binaries:" + string(policy) + agentCLIRelocationSalt
+}
+
 // dockerfileGenFingerprint returns a deterministic representation of the
 // Dockerfile-generation logic for a given base image + config, suitable for
 // folding into configHash. It renders the feature-INDEPENDENT skeleton of the
@@ -128,9 +146,7 @@ func miseBootstrapCacheSalt(config string) string {
 // the root-level containerEnv → ENV directives) via the real GenerateDockerfile
 // code path with no resolved features.
 //
-// Why not the fully-resolved Dockerfile: the cache check runs BEFORE features
-// are downloaded/resolved (deliberately — a cache hit must not pay for a feature
-// download). So real features aren't available here. Instead we render the
+// The dependency graph is hashed separately. Here we render the
 // skeleton PLUS one fixed SYNTHETIC feature: that exercises the per-feature
 // COPY/RUN/install-env rendering CODE without resolving anything, so an edit to
 // that template (the COPY layout, the RUN mount/install line, the contract-env
@@ -143,17 +159,6 @@ func miseBootstrapCacheSalt(config string) string {
 // On the (unexpected) generation error the fingerprint degrades to an empty
 // string — the hash still includes provisionerSchemaVersion + cfg, so this
 // never makes cache correctness worse than the pre-fix behaviour.
-// requiredBinariesHashSalt makes the verified adapter CLIs part of the cache
-// key: an image built for a crew of CLAUDE_CODE agents is not the image a
-// CODEX_CLI agent needs, even when the operator's config is byte-identical —
-// the build adds a mise tool and a verification layer for the new binary.
-func requiredBinariesHashSalt(bins []string) string {
-	if len(bins) == 0 {
-		return ""
-	}
-	return "|adapter-binaries:" + strings.Join(SortedBinaries(bins), ",") + agentCLIRelocationSalt
-}
-
 func dockerfileGenFingerprint(baseImage string, cfg *Config) string {
 	df, err := GenerateDockerfile(DockerfileBuild{
 		BaseImage: baseImage,

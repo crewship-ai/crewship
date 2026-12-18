@@ -109,6 +109,14 @@ describe("inboxBadge", () => {
   ])("$name", ({ items, want }) => {
     expect(inboxBadge(items as InboxItem[])).toEqual(want)
   })
+
+  it("prefers the server's exact counts over the loaded first page", () => {
+    const page = [item({ id: "m1", kind: "message" })]
+    expect(inboxBadge(page, { decisionCount: 120, unreadCount: 400 })).toEqual({ count: 120, tone: "urgent" })
+    expect(inboxBadge(page, { decisionCount: 0, unreadCount: 400 })).toEqual({ count: 400, tone: "active" })
+    // A server that could not count leaves the page's numbers.
+    expect(inboxBadge(page, { decisionCount: undefined, unreadCount: undefined })).toEqual({ count: 1, tone: "active" })
+  })
 })
 
 describe("inlineDecisionFor", () => {

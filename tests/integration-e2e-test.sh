@@ -8,7 +8,7 @@
 #   3. Escalation create via sidecar + resolve via API (CRE-21)
 #
 # Usage:
-#   bash tests/integration-e2e-test.sh
+#   CREWSHIP_SETUP_TOKEN_FILE=/path/to/bootstrap-token bash tests/integration-e2e-test.sh
 #
 # Requires:
 #   - Docker daemon running
@@ -18,6 +18,8 @@
 #   - curl, jq, sqlite3
 #
 set -uo pipefail
+set +x
+: "${CREWSHIP_SETUP_TOKEN_FILE:?Set the path to the bootstrap-token file for this disposable server}"
 
 PORT="${PORT:-8080}"
 BASE="http://localhost:${PORT}"
@@ -76,20 +78,22 @@ check "Server healthy" curl -sf "$BASE/api/health"
 echo ""
 echo "1. Bootstrap + auth"
 
-BOOT_RESP=$(curl -sf -X POST "$BASE/api/v1/bootstrap" \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"e2e@crewship.test","password":"E2EPass123!","full_name":"E2E Tester"}' 2>/dev/null || echo '{}')
+BOOT_RESP=$(
+  jq -Rse 'rtrimstr("\n") | select(test("^[0-9a-fA-F]{64}$")) |
+    {setup_token: ., email:"e2e@crewship.test", password:"E2EPass123!", full_name:"E2E Tester"}' <"$CREWSHIP_SETUP_TOKEN_FILE" |
+    curl -sf "$BASE/api/v1/bootstrap" -H 'Content-Type: application/json' --data-binary @- || echo '{}'
+)
 
 CLI_TOKEN=$(echo "$BOOT_RESP" | jq -r '.cli_token // empty')
 WS_ID=$(echo "$BOOT_RESP" | jq -r '.workspace_id // empty')
 
 if [ -z "$CLI_TOKEN" ]; then
-  fail "Bootstrap failed (DB not fresh? Run: rm crewship.db* && ./dev.sh restart)"
+  fail "Bootstrap failed. Check the disposable server and its setup token file."
   echo "============================================"
   echo "Results: $PASSED passed, $FAILED failed"
   exit 1
 fi
-ok "Bootstrapped (token=${CLI_TOKEN:0:20}...)"
+ok "Bootstrapped"
 
 AUTH="Authorization: Bearer $CLI_TOKEN"
 
@@ -100,13 +104,13 @@ echo ""
 echo "2. Create crew + agent"
 
 CREW_RESP=$(curl -sf -X POST "$BASE/api/v1/crews?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d '{"name":"E2E Crew","slug":"e2e-crew"}')
 CREW_ID=$(echo "$CREW_RESP" | jq -r '.id')
 [ -n "$CREW_ID" ] && ok "Crew created ($CREW_ID)" || fail "Crew creation" "$CREW_RESP"
 
 AGENT_RESP=$(curl -sf -X POST "$BASE/api/v1/agents?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d "{\"name\":\"Nela\",\"slug\":\"nela\",\"crew_id\":\"$CREW_ID\",\"role_title\":\"Dev\",\"cli_adapter\":\"CLAUDE_CODE\",\"provider\":\"ANTHROPIC\",\"model\":\"claude-sonnet-5\"}")
 AGENT_ID=$(echo "$AGENT_RESP" | jq -r '.id')
 [ -n "$AGENT_ID" ] && ok "Agent created ($AGENT_ID)" || fail "Agent creation" "$AGENT_RESP"
@@ -252,7 +256,7 @@ sqlite3 "$DB" "INSERT INTO escalations (id,workspace_id,crew_id,chat_id,from_age
 ok "3 escalations inserted (TEXT, CREDENTIAL, LINK)"
 
 # List — all 3 with correct types
-LIST=$(curl -sf "$BASE/api/v1/crews/$CREW_ID/escalations?workspace_id=$WS_ID" -H "$AUTH")
+LIST=$(curl -sf "$BASE/api/v1/crews/$CREW_ID/escalations?workspace_id=$WS_ID" -H @- <<<"$AUTH")
 COUNT=$(echo "$LIST" | jq '. | length')
 [ "$COUNT" = "3" ] && ok "List returns 3 escalations" || fail "List count" "got $COUNT"
 
@@ -268,42 +272,42 @@ echo "$LINK_META" | jq -e '.url' >/dev/null 2>&1 && ok "LINK metadata has URL" |
 
 # Resolve TEXT
 R1=$(curl -sf -X PATCH "$BASE/api/v1/escalations/int-esc-text/resolve?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d '{"resolution":"Use REST — simpler for MVP"}')
 echo "$R1" | jq -e '.status == "RESOLVED"' >/dev/null 2>&1 && ok "Resolve TEXT → RESOLVED" || fail "Resolve TEXT" "$R1"
 
 # Resolve CREDENTIAL
 R2=$(curl -sf -X PATCH "$BASE/api/v1/escalations/int-esc-cred/resolve?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d '{"resolution":"ghp_realtoken123456"}')
 echo "$R2" | jq -e '.status == "RESOLVED"' >/dev/null 2>&1 && ok "Resolve CREDENTIAL → RESOLVED" || fail "Resolve CREDENTIAL" "$R2"
 
 # Resolve LINK
 R3=$(curl -sf -X PATCH "$BASE/api/v1/escalations/int-esc-link/resolve?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d '{"resolution":"Done — authorized via device flow"}')
 echo "$R3" | jq -e '.status == "RESOLVED"' >/dev/null 2>&1 && ok "Resolve LINK → RESOLVED" || fail "Resolve LINK" "$R3"
 
 # Double resolve → 409
 R4_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$BASE/api/v1/escalations/int-esc-text/resolve?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d '{"resolution":"again"}')
 [ "$R4_STATUS" = "409" ] && ok "Double resolve → 409" || fail "Double resolve" "status=$R4_STATUS"
 
 # Nonexistent → 404
 R5_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$BASE/api/v1/escalations/nope/resolve?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d '{"resolution":"x"}')
 [ "$R5_STATUS" = "404" ] && ok "Nonexistent → 404" || fail "Nonexistent" "status=$R5_STATUS"
 
 # Empty resolution → 400
 R6_STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PATCH "$BASE/api/v1/escalations/int-esc-cred/resolve?workspace_id=$WS_ID" \
-  -H "$AUTH" -H 'Content-Type: application/json' \
+  -H @- <<<"$AUTH" -H 'Content-Type: application/json' \
   -d '{"resolution":""}')
 [ "$R6_STATUS" = "400" ] && ok "Empty resolution → 400" || fail "Empty resolution" "status=$R6_STATUS"
 
 # Final list — verify resolved state
-FINAL=$(curl -sf "$BASE/api/v1/crews/$CREW_ID/escalations?workspace_id=$WS_ID" -H "$AUTH")
+FINAL=$(curl -sf "$BASE/api/v1/crews/$CREW_ID/escalations?workspace_id=$WS_ID" -H @- <<<"$AUTH")
 ALL_RESOLVED=$(echo "$FINAL" | jq '[.[] | .status] | all(. == "RESOLVED")')
 [ "$ALL_RESOLVED" = "true" ] && ok "All 3 resolved" || fail "Not all resolved"
 

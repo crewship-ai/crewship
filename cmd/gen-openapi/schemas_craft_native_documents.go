@@ -47,7 +47,15 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	receiptRequired := append(append([]string{}, required...), "editorRevision", "contentHash", "version", "candidateHash", "durability", "issuedBy", "phase")
 	quota := obj(map[string]any{"usedBytes": version(true), "limitBytes": version(false), "warning": map[string]any{"type": "boolean"}, "level": map[string]any{"type": "string", "enum": []string{"none", "near", "critical", "full"}}, "retention": str()}, "usedBytes", "limitBytes", "warning", "retention")
 	engineBuild := map[string]any{"type": "string", "description": "Qualified workbook engine build, when named by the installed package."}
-	document := obj(map[string]any{"version": version(false), "bytes": bytes(), "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm"}}, "legacySource": map[string]any{"type": "boolean", "description": "The original native Sheet remains available for download."}, "quota": ref("NativeCraftDocumentQuota")}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL", "quota")
+	dropped := map[string]any{
+		"type":        "array",
+		"description": "Word document parts and markup namespaces omitted during import.",
+		"items": obj(map[string]any{
+			"part":       str(),
+			"namespaces": map[string]any{"type": "array", "items": str()},
+		}, "part", "namespaces"),
+	}
+	document := obj(map[string]any{"version": version(false), "bytes": bytes(), "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm"}}, "legacySource": map[string]any{"type": "boolean", "description": "The original native Sheet remains available for download."}, "quota": ref("NativeCraftDocumentQuota"), "importDropped": dropped}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL", "quota")
 	saveReceipt := map[string]any{}
 	for k, v := range receipt {
 		saveReceipt[k] = v
@@ -129,6 +137,28 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 		NoRequest: true, Response: map[string]any{"oneOf": []any{ref("NativeCraftInitializeReceipt"), ref("CrewSharedDocument")}},
 		SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"403", "404", "409", "413", "422", "502", "503"},
 	}
+	// A chat's file opened in its Craft application: 201 with the initialize
+	// receipt when this request made the chat's document, 200 with it when it
+	// exists. Out of the Artifacts library until /share.
+	schemas["ChatAttachmentDocument"] = obj(map[string]any{"page_id": str(), "slug": str(), "application": map[string]any{"type": "string", "enum": []string{"gridcraft", "cadcraft", "figcraft"}}, "state": map[string]any{"type": "string", "enum": []string{"preparing", "ready"}}, "shared": map[string]any{"type": "boolean"}}, "page_id", "slug", "application", "state", "shared")
+	chatDocPath := "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document"
+	routes["POST "+chatDocPath] = DomainSchema{
+		NoRequest: true, Response: map[string]any{"oneOf": []any{ref("NativeCraftInitializeReceipt"), ref("ChatAttachmentDocument")}},
+		SuccessStatuses: []string{"200", "201"}, ErrorStatuses: []string{"403", "404", "409", "413", "422", "502", "503"},
+	}
+	routes["POST "+chatDocPath+"/share"] = DomainSchema{
+		NoRequest: true, Response: ref("ChatAttachmentDocument"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"403", "404", "503"},
+	}
+	// The person's answer to an agent write that changes original content
+	// (craft_call needs_confirmation, KONTRAKT 7b).
+	confirmState := map[string]any{"type": "string", "enum": []string{"pending", "confirmed", "declined", "used", "expired"}}
+	schemas["CraftAgentConfirmation"] = obj(map[string]any{"id": str(), "page_id": str(), "app": str(), "tool": str(), "base_version": map[string]any{"type": "integer", "minimum": 1},
+		"summary": map[string]any{"type": "string", "maxLength": 500}, "state": confirmState, "expires_at": map[string]any{"type": "string", "format": "date-time"}},
+		"id", "page_id", "app", "tool", "base_version", "summary", "state", "expires_at")
+	schemas["CraftAgentConfirmationAnswer"] = obj(map[string]any{"decision": map[string]any{"type": "string", "enum": []string{"confirm", "cancel"}}}, "decision")
+	confirmPath := "/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}"
+	routes["GET "+confirmPath] = DomainSchema{NoRequest: true, Response: ref("CraftAgentConfirmation"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"403", "404"}}
+	routes["POST "+confirmPath] = DomainSchema{Request: ref("CraftAgentConfirmationAnswer"), RequestRequired: true, Response: ref("CraftAgentConfirmation"), SuccessStatuses: []string{"200"}, ErrorStatuses: []string{"400", "403", "404", "409"}}
 	importPath := "/api/v1/pages/{slug}/craft/import"
 	jobPath := importPath + "/{id}"
 	routes["POST "+importPath] = DomainSchema{

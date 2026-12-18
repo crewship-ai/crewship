@@ -285,6 +285,8 @@ describe("property rendering", () => {
     const banner = screen.getAllByRole("alert").find((el) => el.textContent?.includes("Rejected"))!
     expect(banner).toHaveTextContent("401 Unauthorized at 02:00")
     expect(within(banner).getByRole("button", { name: /replace value/i })).toBeInTheDocument()
+    // The banner's Replace is the only one: the header does not repeat it.
+    expect(screen.getAllByRole("button", { name: /^replace/i })).toHaveLength(1)
   })
 
   // The CLI badge marks credentials Crewship itself uses to authenticate an

@@ -177,13 +177,7 @@ document is written to stdout before the command exits 1.`,
 		// redirects or rewrites /_editor/. INFO when the editor is off.
 		runProbe(runCheckWorkbookEditorProxy)
 
-		// New checks (CRE-XXX): telemetry visibility, DSN reachability,
-		// data-dir perm drift, and CLI staleness. Each one is implemented
-		// as a thin wrapper around a testable helper that accepts state via
-		// parameters; doctor wires in the production state here.
 		runProbe(runCheckTelemetryStatus)
-		runProbe(runCheckSentryDSNWiring)
-		runProbe(runCheckDsnReachability)
 		results = append(results, runCheckDataDirPerms())
 		runProbe(runCheckUpdateAvailable)
 
@@ -457,7 +451,7 @@ func checkDBMigrationVersion(ctx context.Context) checkResult {
 	// to refuse with, deliberately, so naming the file is the guard.
 	where := fmt.Sprintf(" — %s (%s)", target.Path, target.Origin)
 	// Through openLocalDBReadOnly rather than a hand-rolled sql.Open, so this
-	// probe behaves like the three telemetry probes under a live server. Its
+	// probe behaves like the telemetry probe under a live server. Its
 	// own DSN omitted _pragma=busy_timeout(5000) and never Pinged, so a
 	// SQLITE_BUSY from a concurrent checkpoint surfaced at row.Scan below and
 	// was rendered "could not read _migrations …" with the hint "crewshipd may
@@ -832,287 +826,24 @@ func checkServerReachable(ctx context.Context) checkResult {
 	}
 }
 
-// runCheckTelemetryStatus surfaces the crashreport consent state from the
-// local DB. The check is split into a thin wrapper that resolves the
-// production DB + DSN and an inner helper (checkTelemetryStatus) that
-// accepts both as parameters so unit tests can drive every branch with a
-// seeded temp DB.
-//
-// The "not asked" path is a WARN rather than PASS because operators reading
-// `crewship doctor` output after install should see *something* about
-// telemetry — the first `crewship start` will flip it to default-on per
-// the beta opt-out policy, and we want that visible before it happens.
-//
-// The database is opened through openLocalDBReadOnly, not openLocalDB: a
-// diagnostic must not create the database it is reporting on (B-02 — see the
-// comment on openLocalDBReadOnly). When there is no database at all we answer
-// from that fact instead of from a file we just made: consent lives in
-// app_settings, so no database is proof consent has never been recorded, which
-// is precisely the "not asked" state. Same row, same hint, nothing written.
+// Doctor reads the local setting only. It never dials a reporting endpoint.
 func runCheckTelemetryStatus(ctx context.Context) checkResult {
 	db, err := openLocalDBReadOnly(ctx)
 	if errors.Is(err, errNoLocalDB) {
-		return telemetryNotConfiguredResult()
+		return checkResult{name: "telemetry status", status: "INFO", detail: "telemetry not yet configured (off)"}
 	}
 	if err != nil {
-		return checkResult{
-			name:   "telemetry status",
-			status: "WARN",
-			detail: fmt.Sprintf("could not open local DB: %v", err),
-			hint:   "run 'crewship start' once to initialise the database",
-		}
+		return checkResult{name: "telemetry status", status: "WARN", detail: "could not open local DB"}
 	}
 	defer db.Close()
-	return checkTelemetryStatus(ctx, db, crashreport.ResolveDSN())
+	return checkTelemetryStatus(ctx, db)
 }
-
-// telemetryNotConfiguredResult is the row for "consent has never been
-// recorded", shared by the no-database path above and the !asked branch below
-// so the two cannot drift into describing the same situation differently.
-//
-// WARN rather than PASS is deliberate: operators reading `crewship doctor`
-// after install should see *something* about telemetry before the first
-// `crewship start` settles the default for them.
-func telemetryNotConfiguredResult() checkResult {
-	// Default-by-version (crashreport.DefaultOptIn): prerelease/dev builds
-	// flip to ENABLED on next start, stable builds stay off until the
-	// operator opts in. Surface the one that applies.
-	if crashreport.DefaultOptIn(version) {
-		return checkResult{
-			name:   "telemetry status",
-			status: "WARN",
-			detail: "telemetry not yet configured (prerelease/dev build: will default to ENABLED on next start)",
-			hint:   "run 'crewship telemetry status' for details, or opt out with 'crewship telemetry off'",
-		}
-	}
-	return checkResult{
-		name:   "telemetry status",
-		status: "WARN",
-		detail: "telemetry not yet configured (stable build: stays DISABLED until you opt in)",
-		hint:   "opt in with 'crewship telemetry on'",
-	}
-}
-
-// checkTelemetryStatus is the testable inner form. dsn is the resolved DSN
-// (vendor default OR CREWSHIP_SENTRY_DSN override) — passed in rather than
-// re-resolved internally so tests can simulate "no DSN compiled" and
-// "DSN set" without touching env vars.
-func checkTelemetryStatus(ctx context.Context, db *sql.DB, dsn string) checkResult {
-	enabled, asked, _, err := crashreport.Status(ctx, db)
+func checkTelemetryStatus(ctx context.Context, db *sql.DB) checkResult {
+	st, err := crashreport.ReadStatus(ctx, db)
 	if err != nil {
-		return checkResult{
-			name:   "telemetry status",
-			status: "WARN",
-			detail: fmt.Sprintf("read consent: %v", err),
-		}
+		return checkResult{name: "telemetry status", status: "WARN", detail: "could not read consent"}
 	}
-	if !asked {
-		return telemetryNotConfiguredResult()
-	}
-	if !enabled {
-		return checkResult{
-			name:   "telemetry status",
-			status: "PASS",
-			detail: "disabled by operator",
-		}
-	}
-	if dsn == "" {
-		return checkResult{
-			name:   "telemetry status",
-			status: "WARN",
-			detail: "enabled but no DSN compiled in or set",
-			hint:   "set CREWSHIP_SENTRY_DSN, or rebuild with -X crashreport.DSN=...",
-		}
-	}
-	return checkResult{
-		name:   "telemetry status",
-		status: "PASS",
-		detail: fmt.Sprintf("enabled, endpoint %s", dsnEndpointHost(dsn)),
-	}
-}
-
-// runCheckSentryDSNWiring closes the gap that crashreport.Init logs once at
-// boot and then silently swallows: "enabled by consent but no DSN compiled in
-// or set". In production that line scrolls past systemd-journal noise and
-// the operator never learns that crashes are routing to /dev/null. `crewship
-// doctor` is the surface where that trap should surface explicitly.
-//
-// This check is intentionally narrower than the broader "telemetry status"
-// row above — that one reports the consent state from the operator's POV
-// (have they been asked, did they say yes/no). This one asks the orthogonal
-// question: regardless of consent, is the DSN actually wired? Both rows can
-// fire in the same run and that's by design — they describe different
-// failure modes and a fix for one (set CREWSHIP_SENTRY_DSN) is irrelevant
-// to the other (operator hasn't opted in yet).
-//
-// Splitting the wrapper from the inner helper mirrors checkTelemetryStatus:
-// the inner form takes db + dsn as parameters so tests can drive every
-// branch without touching env vars or rebuilding with ldflags.
-//
-// Read-only open, and a missing database answers the same way an unasked
-// consent row does — see runCheckTelemetryStatus for why that is exact rather
-// than a convenient guess.
-func runCheckSentryDSNWiring(ctx context.Context) checkResult {
-	db, err := openLocalDBReadOnly(ctx)
-	if errors.Is(err, errNoLocalDB) {
-		return dsnWiringNotConfiguredResult()
-	}
-	if err != nil {
-		return checkResult{
-			name:   "sentry DSN wiring",
-			status: "INFO",
-			detail: fmt.Sprintf("skipped (local DB unavailable: %v)", err),
-		}
-	}
-	defer db.Close()
-	return checkSentryDSNWiring(ctx, db, crashreport.ResolveDSN())
-}
-
-// dsnWiringNotConfiguredResult is the "consent not recorded yet" row, shared by
-// the no-database path and the !asked branch. Prerelease/dev builds flip
-// consent on at first start and a stable-build operator may opt in at any
-// time — either way the DSN should be wired before it matters. INFO + hint is
-// the right shape: nothing is broken yet, but here is what to set.
-func dsnWiringNotConfiguredResult() checkResult {
-	return checkResult{
-		name:   "sentry DSN wiring",
-		status: "INFO",
-		detail: "telemetry not yet configured; DSN wiring will matter on first start",
-		hint:   dsnWiringHint,
-	}
-}
-
-// dsnWiringHint is the single source of truth for the "how do I fix this"
-// line. Both the WARN (enabled-but-empty) and the INFO (not-yet-configured)
-// paths reuse it so operators see the same remediation regardless of which
-// state surfaced the missing DSN.
-const dsnWiringHint = "set CREWSHIP_SENTRY_DSN in /etc/crewship/<env-file> + systemctl restart, " +
-	"or rebuild with -X github.com/crewship-ai/crewship/internal/crashreport.DSN=https://..."
-
-func checkSentryDSNWiring(ctx context.Context, db *sql.DB, dsn string) checkResult {
-	enabled, asked, _, err := crashreport.Status(ctx, db)
-	if err != nil {
-		// Don't escalate a transient DB read failure into a WARN here — the
-		// telemetry-status row above already surfaces that, and duplicating
-		// the warning would just train operators to ignore both.
-		return checkResult{
-			name:   "sentry DSN wiring",
-			status: "INFO",
-			detail: fmt.Sprintf("skipped (could not read consent: %v)", err),
-		}
-	}
-	if !asked {
-		return dsnWiringNotConfiguredResult()
-	}
-	if !enabled {
-		// Operator deliberately opted out. No DSN required, no hint —
-		// surfacing one here would second-guess their consent decision.
-		return checkResult{
-			name:   "sentry DSN wiring",
-			status: "INFO",
-			detail: "telemetry disabled by operator (DSN not required)",
-		}
-	}
-	if dsn == "" {
-		return checkResult{
-			name:   "sentry DSN wiring",
-			status: "WARN",
-			detail: "telemetry enabled but no Sentry DSN compiled in or set — crashes will not be reported",
-			hint:   dsnWiringHint,
-		}
-	}
-	return checkResult{
-		name:   "sentry DSN wiring",
-		status: "PASS",
-		detail: fmt.Sprintf("DSN resolved (%s)", dsnEndpointHost(dsn)),
-	}
-}
-
-// runCheckDsnReachability does a best-effort TCP probe to the configured
-// Sentry-style DSN host:443. Skipped (no row in output) when telemetry is
-// disabled or no DSN is configured — there's no useful signal to emit and
-// adding a noisy "skipped" line every run trains operators to ignore the
-// section.
-//
-// Result is intentionally never FAIL: an unreachable Sentry endpoint is a
-// soft problem (events buffer or drop locally) that should not gate
-// `crewship doctor` for the rest of the system.
-//
-// Read-only open. With no database there is nothing to probe and nothing to
-// create: consent cannot have been granted, so telemetry is off by definition
-// and the row is skipped exactly as it would be for a recorded opt-out.
-func runCheckDsnReachability(ctx context.Context) checkResult {
-	db, err := openLocalDBReadOnly(ctx)
-	if errors.Is(err, errNoLocalDB) {
-		return checkResult{
-			name:   "telemetry endpoint",
-			status: "INFO",
-			detail: "skipped (telemetry not yet configured)",
-		}
-	}
-	if err != nil {
-		return checkResult{
-			name:   "telemetry endpoint",
-			status: "INFO",
-			detail: "skipped (local DB unavailable)",
-		}
-	}
-	defer db.Close()
-	return checkDsnReachability(ctx, db, crashreport.ResolveDSN())
-}
-
-// dialTCP is the indirection through which checkDsnReachability opens its
-// probe connection. Production always dials the real network; tests
-// substitute a stub (saving/restoring the var) so the WARN/PASS branches
-// are deterministic — independent of the host's DNS resolver (a wildcard
-// search domain can make every hostname "resolve") and of whatever
-// happens to be listening on the network.
-var dialTCP = func(ctx context.Context, network, address string) (net.Conn, error) {
-	dialer := &net.Dialer{Timeout: 5 * time.Second}
-	return dialer.DialContext(ctx, network, address)
-}
-
-func checkDsnReachability(ctx context.Context, db *sql.DB, dsn string) checkResult {
-	enabled, asked, _, err := crashreport.Status(ctx, db)
-	if err != nil || !asked || !enabled {
-		return checkResult{
-			name:   "telemetry endpoint",
-			status: "INFO",
-			detail: "skipped (telemetry off)",
-		}
-	}
-	if dsn == "" {
-		return checkResult{
-			name:   "telemetry endpoint",
-			status: "INFO",
-			detail: "skipped (no DSN configured)",
-		}
-	}
-	host := dsnEndpointHost(dsn)
-	if host == "" || host == "unknown" {
-		return checkResult{
-			name:   "telemetry endpoint",
-			status: "WARN",
-			detail: "could not parse DSN host",
-			hint:   "verify CREWSHIP_SENTRY_DSN follows https://<key>@<host>/<project>",
-		}
-	}
-	target := host + ":443"
-	conn, err := dialTCP(ctx, "tcp", target)
-	if err != nil {
-		return checkResult{
-			name:   "telemetry endpoint",
-			status: "WARN",
-			detail: fmt.Sprintf("dial %s: %v", target, err),
-			hint:   "Sentry being unreachable will silently drop crash events; check egress firewall",
-		}
-	}
-	_ = conn.Close()
-	return checkResult{
-		name:   "telemetry endpoint",
-		status: "PASS",
-		detail: "TCP " + target + " ok",
-	}
+	return checkResult{name: "telemetry status", status: "INFO", detail: fmt.Sprintf("local consent %s, customer DSN configured in this environment: %t", st.Consent, st.Configured), hint: "use crewship diagnostics status for live reporting"}
 }
 
 // runCheckDataDirPerms surfaces drift in the strict permissions

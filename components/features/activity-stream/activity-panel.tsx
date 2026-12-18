@@ -2,7 +2,9 @@
 
 import * as React from "react"
 import type { LucideIcon } from "lucide-react"
-import { Activity, AlertTriangle, Hand, List, ListChecks, Play, ScrollText, Webhook } from "lucide-react"
+import { Activity, AlertTriangle, Hand, List, ListChecks, Play, RefreshCw, ScrollText, Webhook } from "lucide-react"
+
+import { CHANGE_ICON } from "./activity-feed-table"
 
 import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/components/layout/sidebar-facets"
 import {
@@ -15,6 +17,9 @@ import {
   SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
 import { useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
+import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
+import { CONCEPT_ICON } from "@/lib/concept-icons"
 import {
   ACTIVITY_VIEWS,
   CHANGE_KIND_LABEL,
@@ -57,6 +62,7 @@ export function ActivityPanel({
   onOpenLedger,
   ledgerCounts,
   journalLedgers = false,
+  whatCounts,
 }: {
   filters: FeedFilters
   onFilters: (f: FeedFilters) => void
@@ -75,6 +81,8 @@ export function ActivityPanel({
    * (F-02). The caller passes true only for OWNER / ADMIN, the Journal's gate.
    */
   journalLedgers?: boolean
+  /** Items of each kind in the range, for the What rows (Harbor 4 v76). */
+  whatCounts?: Partial<Record<WhatFilter, number>>
 }) {
   const closeSheet = useCloseSecondaryPanelSheet()
   const view = viewOfStatus(filters.status) ?? (filters.status ? null : "all")
@@ -105,6 +113,8 @@ export function ActivityPanel({
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      {/* The section's root names itself, as every section does (round 83, variant A). */}
+      <PanelLevelHeader icon={CONCEPT_ICON.activity} title="Activity" />
       <SidebarToolbar>
         <SidebarSearch
           value={filters.q}
@@ -189,22 +199,34 @@ export function ActivityPanel({
       </SidebarFacetBlock>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-3">
-        <SidebarSection label="Views">
-          <ul aria-label="Views">
-            {ACTIVITY_VIEWS.map((v) => {
-              const Icon = VIEW_ICON[v.key]
+        <PanelSpaces<ActivityView>
+          label="Activity"
+          value={view}
+          onChange={(key) => {
+            set({ status: ACTIVITY_VIEWS.find((v) => v.key === key)?.status ?? null })
+            closeSheet()
+          }}
+          items={ACTIVITY_VIEWS.map((v) => ({ key: v.key, label: v.label, icon: VIEW_ICON[v.key], count: viewCounts[v.key] }))}
+        />
+        {/* Harbor 4 v76: What is a section of places, not only a facet. A row
+            narrows the list to one kind; the same row again shows everything. */}
+        <SidebarSection label="What">
+          <ul aria-label="What">
+            {whats.map((w) => {
+              const Icon = w.id === "work" ? Play : w.id === "changes" ? RefreshCw : CHANGE_ICON[w.id as ChangeKind]
+              const n = whatCounts?.[w.id]
               return (
                 <SidebarRow
-                  key={v.key}
-                  selected={view === v.key}
+                  key={w.id}
+                  selected={filters.what === w.id}
                   onSelect={() => {
-                    set({ status: v.status })
+                    set({ what: filters.what === w.id ? null : w.id, ...(w.id !== "work" ? { status: null } : {}) })
                     closeSheet()
                   }}
                 >
                   <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-                  <span className="min-w-0 flex-1 truncate">{v.label}</span>
-                  <span className="text-micro tabular-nums text-muted-foreground">{viewCounts[v.key]}</span>
+                  <span className="min-w-0 flex-1 truncate">{w.label}</span>
+                  {n != null && <span className="text-micro tabular-nums text-muted-foreground">{n}</span>}
                 </SidebarRow>
               )
             })}

@@ -1,7 +1,7 @@
 "use client"
 import { SheetIcon } from "./sheet-icon"
 import { useCallback, useEffect, useRef, useState, type MutableRefObject } from "react"
-import { Maximize2, Minimize2, X } from "lucide-react"
+import { Maximize2, Minimize2, Share2, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { HintTooltip } from "@/components/ui/hint-tooltip"
 import { usePage } from "@/hooks/use-pages"
@@ -10,9 +10,15 @@ import { ArtifactNativeEditor } from "@/components/features/artifacts-library/na
 import type { NativeCraftHandBack, NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 import { artifactsItemHref } from "../artifacts-href"
 import { confirmLeaveUnsavedSheet } from "./confirm-unsaved-sheet"
+import type { SheetChatFile } from "./sheet-panel-context"
+import { announceChatAttachments } from "@/lib/crew-files/live-events"
+import { shareChatDocument } from "@/lib/crew-files/chat-document"
+import { useReportOpenDocument, versionNumber } from "../open-document"
 
 /** After this long without the editor being ready, say that a large Sheet takes a while. */
 const SLOW_MS = 5000
+/** A realtime Sheet read but still starting its editing says "Opening…" at most this long, then what it is. */
+const STARTING_MS = 5000
 /** From this many seconds a save says that a large workbook takes a while (a large one can take about half a minute). */
 const SLOW_SAVE_S = 10
 
@@ -42,8 +48,16 @@ function saveState(status: NativeCraftHostStatus | undefined): string {
  * something is unsaved. While the agent holds the lock the host shows the
  * Sheet read-only and says so; nothing here takes or releases a lock.
  */
-export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId }: {
+export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpandedChange, onClose, dirtyRef, handBackRef, prepareLeaveRef: suppliedPrepareLeaveRef, onStatus, agentPending, opener, realtimeChatId, chatFile, agentName, agentRunning = false, navigate = href => window.location.assign(href) }: {
   realtimeChatId?: string
+  /** The chat file this Sheet was opened from in Files (P2a): Share as artifact, and Files told of each save. */
+  chatFile?: SheetChatFile
+  /** The agent of the chat, as the conflict notice names it. */
+  agentName?: string
+  /** A realtime Sheet: the agent runs a turn that was given this Sheet ("Riley is editing…" until it ends). */
+  agentRunning?: boolean
+  /** Where "Share as artifact" goes once the document is in Artifacts. */
+  navigate?: (href: string) => void
   workspaceId: string
   pageId: string
   hidden: boolean
@@ -66,18 +80,35 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
   const localPrepareLeaveRef = useRef<(() => Promise<boolean>) | null>(null)
   const prepareLeaveRef = suppliedPrepareLeaveRef ?? localPrepareLeaveRef
   const prepareLeave = useCallback(() => prepareLeaveRef.current?.() ?? Promise.resolve(!realtimeChatId), [prepareLeaveRef, realtimeChatId])
-  useUnsavedNavigationGuard(Boolean(status?.holderIsMe || status?.dirty), "", prepareLeave)
+  // Leaving the chat with a change not saved yet saves it first and waits for the server; only when it can't
+  // be saved is the person asked (Leave without saving or Keep editing), never left behind as a silent draft.
+  const saveOrAsk = useCallback(async () => (await prepareLeave().catch(() => false)) || confirmLeaveUnsavedSheet(), [prepareLeave])
+  useUnsavedNavigationGuard(Boolean(status?.holderIsMe || status?.dirty), "", realtimeChatId ? saveOrAsk : prepareLeave)
   useEffect(() => { if (dirtyRef) dirtyRef.current = Boolean(status?.dirty) }, [dirtyRef, status?.dirty])
   useEffect(() => () => { if (dirtyRef) dirtyRef.current = false }, [dirtyRef])
+  // P1b: while shown and open, this Sheet is the document beside the chat a message tells the agent about.
+  // A chat file of this chat also names its attachment; the server maps either to the same document.
+  useReportOpenDocument(realtimeChatId, hidden || !status?.ready ? null
+    : { attachment_id: chatFile?.chatId === realtimeChatId ? chatFile?.attachmentId : undefined, page_id: pageId,
+        version: versionNumber(status.version), format: "xlsx", view: status.editing ? "editing" : "viewing" })
   const statusSink = useRef(onStatus)
   statusSink.current = onStatus
   useEffect(() => { statusSink.current?.(status) }, [status])
   useEffect(() => () => { statusSink.current?.(undefined) }, [])
+  // Closing with a change not saved yet saves it at once (a realtime Sheet need not wait out its autosave) and
+  // closes once the server confirmed it; a change that can't be saved asks first.
+  const [closing, setClosing] = useState(false)
   const close = useCallback(async () => {
-    if (realtimeChatId && status?.dirty && prepareLeaveRef.current && await prepareLeave()) { onClose(); return }
+    if (closing) return
+    if (realtimeChatId && status?.dirty && prepareLeaveRef.current) {
+      setClosing(true)
+      let saved = false
+      try { saved = await prepareLeave() } catch { saved = false } finally { setClosing(false) }
+      if (saved) { onClose(); return }
+    }
     if (status?.dirty && !(await confirmLeaveUnsavedSheet())) return
     onClose()
-  }, [status?.dirty, onClose, prepareLeave, prepareLeaveRef, realtimeChatId])
+  }, [closing, status?.dirty, onClose, prepareLeave, prepareLeaveRef, realtimeChatId])
   // A large Sheet takes long to open: say so once it has, and keep the panel alive.
   const ready = Boolean(status?.ready)
   const [slow, setSlow] = useState(false)
@@ -104,26 +135,60 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
     const active = document.activeElement
     if (!active || active === document.body || (opener && active === opener)) headingRef.current?.focus()
   }, [hidden]) // eslint-disable-line react-hooks/exhaustive-deps -- each time it is shown
-  const title = page?.name || "Sheet"
+  // A chat file is called what it was uploaded as, as Files and the editor inside call it.
+  const title = chatFile?.filename || page?.name || "Sheet"
+  // A chat file: Files hears of every save at once (the server's hint follows). The last saved version and the
+  // original upload (version 1) download from the bar's menu, as for every Sheet.
+  const savedVersion = status?.savedVersion
+  useEffect(() => {
+    if (chatFile && savedVersion) announceChatAttachments(chatFile.chatId)
+  }, [chatFile?.chatId, savedVersion]) // eslint-disable-line react-hooks/exhaustive-deps -- once per confirmed save
+  const [sharing, setSharing] = useState(false)
+  const [shareError, setShareError] = useState<string | null>(null)
+  const share = async () => {
+    if (!chatFile || sharing) return
+    setSharing(true); setShareError(null)
+    try {
+      const shared = await shareChatDocument({ workspaceId, agentId: chatFile.agentId, chatId: chatFile.chatId, attachmentId: chatFile.attachmentId })
+      if ("pageId" in shared) navigate(artifactsItemHref(workspaceId, shared.pageId))
+      else setShareError(shared.error)
+    } finally { setSharing(false) }
+  }
   const realtime=Boolean(realtimeChatId)
   const agentHolds = !realtime && status?.holder?.kind === "agent" && !status.holderIsMe
   // The host's bar (who edits, the saved-values badge, the menu) renders into this element.
   const [bar, setBar] = useState<HTMLDivElement | null>(null)
-  const liveState = !ready ? (status?.dirty ? "Not saved" : "Opening…")
+  // The agent changed cells the person also changed: their values are kept for Compare, never a plain "Saved".
+  const agentConflict = Boolean(status?.agentConflicts)
+  // J: read, but whether this person edits is not known yet: "Opening…", never a passing "Read only".
+  const starting = Boolean(status?.starting)
+  const [startingTooLong, setStartingTooLong] = useState(false)
+  useEffect(() => {
+    setStartingTooLong(false)
+    if (!starting) return
+    const timer = setTimeout(() => setStartingTooLong(true), STARTING_MS)
+    return () => clearTimeout(timer)
+  }, [starting])
+  // "Saving…" only while a save is on its way; an edit waiting for the autosave is "Not saved yet".
+  const liveState = status?.offlineText ? status.offlineText
+    : closing && status?.dirty ? "Saving…"
+    : !ready ? (status?.dirty ? "Not saved" : "Opening…")
+    : agentConflict ? "Conflict"
     : status?.conflict || status?.phase === "draft" || status?.phase === "uncertain" ? "Not saved"
-    : status?.dirty || saving ? "Saving…"
-    : status?.editing ? "Saved" : "Read only"
+    : saving ? "Saving…"
+    : status?.dirty ? "Not saved yet"
+    : status?.editing ? "Saved" : starting && !startingTooLong ? "Opening…" : "Read only"
   const state = realtime ? liveState : agentHolds ? "The agent is changing the Sheet…" : agentPending && ready ? "Waiting for the agent…" : !ready ? (slow ? "Calculating the workbook… a large one can take a minute." : "Opening the Sheet…") : saving && status?.editing ? savingLine : saveState(status)
   const hint = realtime ? undefined : stateHint(status, state)
-  const tone = !ready || saving || agentHolds || agentPending ? "busy" : status?.conflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
-  return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded}
+  const tone = realtime && status?.offlineText ? "warn" : !ready || realtime && starting && !startingTooLong || saving || agentHolds || agentPending ? "busy" : status?.conflict || agentConflict || status?.editing && (status.dirty || status.phase === "uncertain") ? "warn" : status?.editing && status.savedVersion ? "ok" : "plain"
+  return <section aria-label="Sheet editor" hidden={hidden} data-testid="sheet-side-panel" data-expanded={expanded} data-version={status?.ready ? status.version ?? "" : ""}
     className="flex h-full min-w-0 flex-col overflow-hidden border-l bg-background"
     onKeyDown={event => { if (event.key === "Escape" && !event.defaultPrevented && !status?.dirty) { event.preventDefault(); event.stopPropagation(); void close() } }}>
     {/* Two rows that never get wider than the panel: close, name, save state (in words, readable without
         colour) and expand; then who edits, the actions and the menu. */}
     <header data-testid="sheet-panel-header" className="flex shrink-0 flex-col gap-1 overflow-x-hidden border-b border-t-2 border-t-sheet px-2 py-1.5">
       <div data-testid="sheet-panel-title-row" className="flex min-w-0 items-center gap-1.5">
-        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
+        <Button type="button" variant="ghost" size="icon" className="size-8 shrink-0" aria-label="Close Sheet" aria-busy={closing} disabled={closing} onClick={() => void close()}><X className="size-4" aria-hidden /></Button>
         <SheetIcon size="sm" />
         <h2 ref={headingRef} tabIndex={-1} className="min-w-0 flex-1 truncate text-sm font-semibold outline-none">{title}</h2>
         {(() => {
@@ -135,15 +200,22 @@ export function SheetSidePanel({ workspaceId, pageId, hidden, expanded, onExpand
           {expanded ? <Minimize2 className="size-4" aria-hidden /> : <Maximize2 className="size-4" aria-hidden />}
         </Button>
       </div>
+      {chatFile && <div data-testid="sheet-panel-file" className="flex min-w-0 flex-wrap items-center gap-1">
+        <Button type="button" size="sm" variant="ghost" disabled={sharing} onClick={() => void share()} className="coarse:min-h-[44px]"
+          title="Puts this document into Artifacts, where it can be shared with the crew. Until then it stays in this chat.">
+          <Share2 className="size-3.5" aria-hidden />Share as artifact
+        </Button>
+      </div>}
+      {shareError && <p role="alert" className="text-xs text-muted-foreground">{shareError}</p>}
       <div ref={setBar} data-testid="sheet-panel-bar" className="flex min-w-0 flex-wrap items-center gap-1.5 empty:hidden" />
     </header>
     {/* Always there and always the same height: only its look changes while something is in progress. */}
-    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready || saving || agentHolds || Boolean(agentPending)}
+    <div aria-hidden data-testid="sheet-panel-progress" data-active={!ready || saving || agentHolds || Boolean(agentPending) || realtime && agentRunning}
       className="h-0.5 shrink-0 overflow-hidden bg-transparent data-[active=true]:bg-primary/15">
       <div className="h-full w-full bg-primary opacity-0 transition-opacity [[data-active=true]>&]:opacity-60 motion-safe:[[data-active=true]>&]:animate-pulse" />
     </div>
     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-auto">
-      <ArtifactNativeEditor realtimeChatId={realtimeChatId} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
+      <ArtifactNativeEditor realtimeChatId={realtimeChatId} agentName={agentName} agentActive={realtime && agentRunning} fileName={chatFile?.filename} workspaceId={workspaceId} pageId={pageId} fallback={null} onStatus={setStatus} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef}
         toolbar={bar} historyHref={artifactsItemHref(workspaceId, pageId)} />
     </div>
   </section>

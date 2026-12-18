@@ -58,8 +58,24 @@ Example:
 			return fmt.Errorf("password must be at least 8 characters")
 		}
 
-		client := cli.NewClient(serverURL, "", "")
-		resp, err := client.Post("/api/v1/bootstrap", map[string]string{
+		setupFile, _ := cmd.Flags().GetString("setup-token-file")
+		code, err := bootstrapCodeForServer(serverURL, setupFile)
+		if err != nil {
+			return err
+		}
+		if code == "" && term.IsTerminal(int(syscall.Stdin)) {
+			fmt.Fprint(cmd.ErrOrStderr(), "Setup code from the server's bootstrap-token file: ")
+			input, err := term.ReadPassword(int(syscall.Stdin))
+			fmt.Fprintln(cmd.ErrOrStderr())
+			if err != nil {
+				return fmt.Errorf("read setup code: %w", err)
+			}
+			code, err = parseBootstrapCode(input)
+			if err != nil {
+				return err
+			}
+		}
+		resp, err := postBootstrap(cmd.Context(), serverURL, code, map[string]string{
 			"email":     email,
 			"full_name": name,
 			"password":  password,
@@ -94,6 +110,7 @@ Example:
 }
 
 func init() {
+	initCmd.Flags().String("setup-token-file", "", setupTokenUsage)
 	initCmd.Flags().String("email", "", "Admin email address (required)")
 	initCmd.Flags().String("name", "", "Admin full name (required)")
 	initCmd.Flags().String("password", "", "Admin password (leaks to shell history; prefer --password-stdin in CI)")

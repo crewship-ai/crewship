@@ -184,7 +184,7 @@ func holdDatabaseOpen(t *testing.T, dd *database.DataDir) {
 //
 // and then left a fully migrated 3 MB crewship.db behind. The WARN comes from
 // checkDBMigrationVersion, which stats and creates nothing — correct. The file
-// came from the telemetry probes further down the list: all three route through
+// came from the telemetry probe further down the list, which used
 // openLocalDB, which calls database.Open (creates the file) and then, on a
 // fresh install (from == 0), Migrate. So the operator was told the database did
 // not exist by one row while another row was busy manufacturing it, and the
@@ -208,8 +208,6 @@ func TestDoctorProbes_DoNotCreateDatabase(t *testing.T) {
 	// cmd_doctor.go registers them.
 	checkDBMigrationVersion(ctx)
 	runCheckTelemetryStatus(ctx)
-	runCheckSentryDSNWiring(ctx)
-	runCheckDsnReachability(ctx)
 
 	// The WAL/SHM sidecars are listed explicitly: an open that creates only
 	// those still means the probe opened for writing, and they would confuse
@@ -279,8 +277,6 @@ func TestDoctorProbes_DoNotProvisionTheDataDirTree(t *testing.T) {
 	checkNextAuthSecret()
 	checkDBMigrationVersion(ctx)
 	runCheckTelemetryStatus(ctx)
-	runCheckSentryDSNWiring(ctx)
-	runCheckDsnReachability(ctx)
 
 	entries, err := os.ReadDir(root)
 	if err != nil {
@@ -378,26 +374,19 @@ func TestCheckDBMigrationVersion_WaitsOutABusyDatabase(t *testing.T) {
 //
 // Absence of the database is positive evidence for what these rows report:
 // consent lives in app_settings, so no file means consent was never recorded —
-// "not yet configured" is exactly true, and reachability is correctly skipped
-// because telemetry cannot be enabled. No open, no create, same answer.
+// "not yet configured" is accurate. No open, no create, same answer.
 func TestDoctorTelemetryProbes_MissingDatabaseIsHonest(t *testing.T) {
 	tempDataDir(t)
 	t.Setenv("CREWSHIP_SENTRY_DSN", "")
 	ctx := context.Background()
 
-	if r := runCheckTelemetryStatus(ctx); r.status != "WARN" || !strings.Contains(r.detail, "not yet configured") {
+	if r := runCheckTelemetryStatus(ctx); r.status != "INFO" || !strings.Contains(r.detail, "not yet configured") {
 		t.Errorf("telemetry status on a missing DB: got %+v", r)
-	}
-	if r := runCheckSentryDSNWiring(ctx); r.status != "INFO" || !strings.Contains(r.detail, "not yet configured") {
-		t.Errorf("dsn wiring on a missing DB: got %+v", r)
-	}
-	if r := runCheckDsnReachability(ctx); r.status != "INFO" || !strings.Contains(r.detail, "skipped") {
-		t.Errorf("dsn reachability on a missing DB: got %+v", r)
 	}
 }
 
 // The read-only route must still work on a real database — otherwise the fix
-// would trade a phantom database for three probes that permanently report
+// would trade a phantom database for probes that permanently report
 // "could not open".
 //
 // A writer connection is deliberately held OPEN for the duration: that is the

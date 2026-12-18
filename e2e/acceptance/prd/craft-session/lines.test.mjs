@@ -155,7 +155,7 @@ test("a dirty editor that lost custody does not take input although its status r
   // G3 RC-3 (e3f048555) stale-generation rows: after the handoff the status stayed
   // "Unsaved draft" and only the toolbar showed the peer; every later line was
   // counted as accepted although the editor showed only the first lines.
-  assert.equal(editorTakesInput("Unsaved draft History 4714 / 17179869184 B", "PRD Lease Peer is editing Request edit"), false)
+  assert.equal(editorTakesInput("Unsaved draft History 4714 / 17179869184 B", "PRD Lease Peer is editing · view only Ask to take over"), false)
   assert.equal(editorTakesInput("Unsaved draft", "PRD QA owner is editing Read-only · local draft kept"), false)
   assert.equal(editorTakesInput("Unsaved draft", "PRD QA owner is editing Read-only"), false)
   // Explicit read-only or disconnected status still ends input.

@@ -1,7 +1,7 @@
 "use client"
 
 import * as React from "react"
-import { AlertTriangle, Bot, Circle, Grid3x3, KeyRound, Link2, Plug, RefreshCw, Search, Terminal, Trash2, Users, Webhook, Wrench } from "lucide-react"
+import { AlertTriangle, Bot, Grid3x3, KeyRound, Link2, Plug, RefreshCw, Search, Terminal, Trash2, Users, Webhook, Wrench } from "lucide-react"
 import { toast } from "@/lib/toast"
 
 import { Button } from "@/components/ui/button"
@@ -18,7 +18,8 @@ import type { ActiveTriggersResp, AgentLite, ToolkitInfo, TriggerInstance } from
 import { ToolkitIcon, toolkitLabel } from "./composio/shared"
 import { ToolsTab } from "./composio/tools-tab"
 import { accessChange, accessSummary, agentsByCrew, searchToolsAcrossApps, TOOL_SEARCH_MIN, type AccessLevel, type AccountRow, type ToolHit, type ToolsListView } from "./tools-model"
-import { Banner, CellMain, CliLines, HealthStrip, InfoCard, MetaChip, ObjectPage, ResponsiveList, SpaceHead } from "./integrations-ui"
+import { Banner, CliLines, HealthStrip, InfoCard, MetaChip, namesShort, ObjectPage, RowActions, RowFacts, SpaceHead } from "./integrations-ui"
+import { QuietList, QuietRow, useQuietOpen, type QuietTone } from "@/components/layout/quiet-row"
 
 /**
  * Tools (Harbor 2, I-TOOLS / I-CATALOG / I-APP): apps agents act in, through
@@ -45,6 +46,20 @@ export function AccountState({ row }: { row: AccountRow }) {
 
 const VIEW_TITLE: Record<ToolsListView, string> = { connected: "Tools", attention: "Needs attention", idle: "Not used" }
 
+const MODE_LABEL: Record<string, string> = { full: "Full", read: "Read-only", custom: "Custom" }
+
+/** The state dot of a connected app: signed out is a problem, unused is quiet. */
+export function accountTone(r: AccountRow): QuietTone {
+  if (r.signedOut) return "bad"
+  return r.agents.length === 0 ? "neutral" : "good"
+}
+
+export function accountReason(r: AccountRow): string {
+  if (r.signedOut) return "Signed out · agents cannot use it"
+  if (r.agents.length === 0) return "Not given to any agent"
+  return `${r.agents.length} ${r.agents.length === 1 ? "agent" : "agents"}`
+}
+
 /** Composio is not set up yet: the catalog stays reachable, with the key as the next step. */
 export function ComposioKeyBanner({ canManage, onAddKey }: { canManage: boolean; onAddKey: () => void }) {
   return (
@@ -67,6 +82,8 @@ export function ToolsList({
   onAddKey,
   onClearFilters,
   toolSearch,
+  onOpenPane,
+  onReconnect,
 }: {
   rows: AccountRow[]
   allRows: AccountRow[]
@@ -81,9 +98,13 @@ export function ToolsList({
   onClearFilters: () => void
   /** Tools of connected apps that match the panel search (N12), under the apps. */
   toolSearch?: React.ReactNode
+  /** Opens the app on one of its sections (Access, Tools). */
+  onOpenPane?: (id: string, pane: AppPane) => void
+  /** Renews a signed-out account's sign-in. */
+  onReconnect?: (row: AccountRow) => void
 }) {
   const signedOut = allRows.filter((r) => r.signedOut).length
-  const idle = allRows.filter((r) => r.agents.length === 0).length
+  const quiet = useQuietOpen()
   let body: React.ReactNode
   if (status.loading && allRows.length === 0) body = <PageLoading variant="cards" />
   else if (!status.configured)
@@ -106,55 +127,75 @@ export function ToolsList({
   else if (rows.length === 0) body = <PageNoResults onClear={onClearFilters} />
   else
     body = (
-      <>
-        <p className="text-label text-muted-foreground">{rows.length} {rows.length === 1 ? "app" : "apps"}</p>
-        <ResponsiveList
-          caption="Connected apps"
-          columns={[
-            { key: "a", label: "App" },
-            { key: "c", label: "Account" },
-            { key: "x", label: "Access" },
-            { key: "s", label: "State" },
-          ]}
-          items={rows.map((r) => ({
-            id: r.account.id,
-            label: `Open ${toolkitLabel(r.slug)}`,
-            lead: <AppMark slug={r.slug} logo={r.account.toolkit.logo} size={30} />,
-            title: toolkitLabel(r.slug),
-            sub: accessSummary(r),
-            state: <AccountState row={r} />,
-            cells: [
-              <CellMain key="a" lead={<AppMark slug={r.slug} logo={r.account.toolkit.logo} />} title={toolkitLabel(r.slug)} sub={`${r.agents.length} ${r.agents.length === 1 ? "agent" : "agents"}`} />,
-              <span key="c" className="font-mono text-label text-muted-foreground">{r.account.id}</span>,
-              <span key="x" className="flex min-w-0 items-center gap-1.5">
-                {r.agents.length > 0 && (
-                  <span className="flex shrink-0 -space-x-1.5">
-                    {r.agents.slice(0, 4).map(({ agent }) => (
-                      <AgentAvatar key={agent.id} seed={agent.avatar_seed || agent.name} style={agent.avatar_style || agent.crew?.avatar_style} avatarUrl={agent.avatar_url} className="size-5 rounded-md ring-2 ring-card" />
-                    ))}
-                  </span>
+      <QuietList label="Connected apps">
+        {rows.map((r) => {
+          const name = toolkitLabel(r.slug)
+          const id = r.account.id
+          return (
+            <QuietRow
+              key={id}
+              id={id}
+              tone={accountTone(r)}
+              title={
+                <span className="inline-flex min-w-0 items-center gap-2">
+                  <ToolkitIcon toolkit={{ slug: r.slug, logo: r.account.toolkit.logo }} size={16} />
+                  <span className="truncate">{name}</span>
+                </span>
+              }
+              label={name}
+              reason={accountReason(r)}
+              who={namesShort(r.agents.map((a) => a.agent.name)) || "No agent"}
+              open={quiet.isOpen(id)}
+              onToggle={() => quiet.toggle(id)}
+            >
+              <RowFacts
+                facts={[
+                  ["Signed in", r.signedOut ? <span className="text-destructive">{r.account.status}</span> : "Valid"],
+                  ["Access", accessSummary(r)],
+                  ["Composio account", <span key="a" className="font-mono">{id}</span>],
+                  ["Agents see", "Tools only, never the token"],
+                ]}
+              />
+              {r.agents.length > 0 && (
+                <ul className="mt-2 flex flex-wrap gap-x-3 gap-y-1" aria-label={`Agents with ${name}`}>
+                  {r.agents.map(({ agent, mode }) => (
+                    <li key={agent.id} className="inline-flex items-center gap-1.5 text-label text-foreground/85">
+                      <AgentAvatar seed={agent.avatar_seed || agent.name} style={agent.avatar_style || agent.crew?.avatar_style} avatarUrl={agent.avatar_url} className="size-4 rounded" />
+                      {agent.name}
+                      <span className="text-muted-foreground">{MODE_LABEL[mode]}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
+              <RowActions>
+                {r.signedOut && canManage && onReconnect ? (
+                  <Button size="sm" onClick={() => onReconnect(r)}><RefreshCw className="size-3.5" aria-hidden />Sign in again</Button>
+                ) : null}
+                <Button size="sm" variant={r.signedOut && canManage ? "outline" : "default"} onClick={() => onOpen(id)}>Open</Button>
+                {canManage && (
+                  <Button size="sm" variant="outline" onClick={() => (onOpenPane ? onOpenPane(id, "access") : onOpen(id))}>
+                    <Users className="size-3.5" aria-hidden />Give to agents
+                  </Button>
                 )}
-                <span className="truncate text-label text-muted-foreground">{accessSummary(r)}</span>
-              </span>,
-              <AccountState key="s" row={r} />,
-            ],
-          }))}
-          onOpen={onOpen}
-        />
-      </>
+                {!r.signedOut && (
+                  <Button size="sm" variant="outline" onClick={() => (onOpenPane ? onOpenPane(id, "tools") : onOpen(id))}>
+                    <Wrench className="size-3.5" aria-hidden />Tools
+                  </Button>
+                )}
+              </RowActions>
+            </QuietRow>
+          )
+        })}
+      </QuietList>
     )
   return (
     <div className="grid min-w-0 gap-3.5">
-      <SpaceHead title={VIEW_TITLE[view]} description="Apps agents can act in. Each is a Composio account; access is given per agent." />
-      {!filtered && status.configured && allRows.length > 0 && (
+      <SpaceHead title={VIEW_TITLE[view]} />
+      {/* Only what is wrong; the counts are on the panel's views (rule 1). */}
+      {!filtered && status.configured && signedOut > 0 && (
         <HealthStrip
           label="Tools at a glance"
-          items={[
-            { key: "n", tone: "ok", icon: Link2, label: "Connected apps", value: allRows.length, sub: "through Composio", onClick: () => onView("connected") },
-            { key: "out", tone: signedOut ? "bad" : "muted", icon: AlertTriangle, label: "Signed out", value: signedOut, onClick: () => onView("attention") },
-            { key: "agents", tone: "muted", icon: Bot, label: "Agents with apps", value: status.counts.agentsBound, sub: `of ${status.counts.agentsTotal}` },
-            { key: "idle", tone: "muted", icon: Circle, label: "Not used", value: idle, sub: "connected, no agent", onClick: () => onView("idle") },
-          ]}
+          items={[{ key: "out", tone: "bad", icon: AlertTriangle, label: "Signed out", value: signedOut, sub: "agents cannot use these apps", onClick: () => onView("attention") }]}
         />
       )}
       {body}

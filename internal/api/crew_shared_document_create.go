@@ -14,6 +14,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/mooring"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"github.com/crewship-ai/crewship/internal/tsformat"
@@ -38,7 +39,11 @@ import (
 // stays half made.
 
 const (
-	crewSharedDocumentMaxBytes = maxChatAttachmentBytes
+	// A document made from a shared file is a native Sheet or Word document,
+	// whose own limit is 32 MiB, whatever a chat attachment may be.
+	crewSharedDocumentMaxBytes = 32 << 20
+	// A shared file itself is served whole, checked against its digest first.
+	crewSharedFileMaxBytes = maxChatAttachmentBytes
 	// crewSharedDocumentStale is how long a document being made is left to
 	// its request before the uploader's next request makes it again.
 	crewSharedDocumentStale = 2 * time.Minute
@@ -62,7 +67,7 @@ func crewSharedApplication(filename string) string {
 	switch strings.ToLower(filepath.Ext(filename)) {
 	case ".xlsx", ".xlsm":
 		return "gridcraft"
-	case ".docx":
+	case ".docx", ".doc":
 		return "wordcraft"
 	}
 	return ""
@@ -102,7 +107,7 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	}
 	application := crewSharedApplication(filename)
 	if application == "" {
-		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "Only Excel (.xlsx) and Word (.docx) files open as documents.")
+		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "Only Excel (.xlsx) and Word (.docx, .doc) files open as documents.")
 		return
 	}
 
@@ -143,10 +148,16 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 		replyCode(w, http.StatusConflict, "not_opened", "The person who shared this file has not opened it as a document yet. You can download it meanwhile.")
 		return
 	}
-	if application != "gridcraft" || !d.workbookSheets() {
-		// Word documents and Sheets kept in the native format need a conversion
-		// the server does not yet verify; they open as downloads meanwhile.
+	if application == "gridcraft" && !d.workbookSheets() {
+		// Sheets kept in the native format need a conversion the server does
+		// not verify; they open as downloads meanwhile.
 		replyCode(w, http.StatusUnprocessableEntity, "unsupported", "This file cannot be opened as a shared document on this server yet. You can download it.")
+		return
+	}
+	// Word converts the file with its own engine: it must be installed, running
+	// and open for new documents.
+	if _, running := d.creationProfile(application); application == "wordcraft" && (!running || !m.apps.allows(r.Context(), application, craftapps.OpCreate)) {
+		replyCode(w, http.StatusConflict, "app_off", craftAppLabel(application)+" isn't turned on. You can download the file.")
 		return
 	}
 
@@ -163,6 +174,15 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != digest {
 		replyCode(w, http.StatusConflict, "source_changed", "The stored file no longer matches what was shared.")
 		return
+	}
+	// Word keeps its native model: the Word engine converts the file before
+	// anything is made (craft_native_word_import.go).
+	native := data
+	if application == "wordcraft" {
+		if native, err = d.convertWordFile(r.Context(), data, filename); err != nil {
+			replyWordImportFailed(w)
+			return
+		}
 	}
 
 	pageID, err := d.createCrewSharedPage(r.Context(), ws, crewID, attachmentID, digest, application, filename, source.UserID)
@@ -187,7 +207,7 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	init.SetPathValue("slug", "@"+pageID)
 	init.Header.Del("X-Craft-Chat")
 	rec := &statusRecorder{ResponseWriter: w}
-	d.initializeFrom(rec, init, &craftNativeImportSource{native: data, crew: &crewSharedPublication{pageID: pageID, workspaceID: ws}})
+	d.initializeFrom(rec, init, &craftNativeImportSource{native: native, application: application, crew: &crewSharedPublication{pageID: pageID, workspaceID: ws}})
 	if rec.statusOrDefault() != http.StatusCreated {
 		// Nothing was published: the empty Page and its row go now rather
 		// than waiting to be taken over.

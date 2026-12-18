@@ -1,5 +1,5 @@
 import { isSheetStructureField } from "./sheet-fidelity"
-import { SHEET_HEAD_RANGES_CAPABILITY, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_SUPPORTED_CAPABILITIES, type MergedSheetSave, type SheetPresence, type SheetRealtimeCapability } from "./sheet-realtime"
+import { SHEET_ADOPT_VERSION_CAPABILITY, SHEET_HEAD_RANGES_CAPABILITY, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_SUPPORTED_CAPABILITIES, type MergedSheetSave, type SheetPresence, type SheetRealtimeCapability } from "./sheet-realtime"
 import type { SheetMergedAdopted } from "./native-editor-port"
 // GridCraft editor ↔ host, mooring protocol 2: the workbook
 // file (.xlsx or .xlsm) is the source of truth. The host opens the stored file as it is
@@ -58,6 +58,13 @@ export interface GridcraftPort {
   saveFailed(requestId: string, code: GridcraftSaveFailure): boolean
   setReadOnly(readOnly: boolean, signal: AbortSignal): Promise<boolean>
   adoptMerged(save: MergedSheetSave, captureId: string, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
+  /**
+   * Adopt the next version the server saved from the editor's saved one with an official structural
+   * command (craft.agent_version, mode adopt_bytes). The person's unsaved cells stay on top. Rejects with
+   * the editor's code (stale_base, busy, not_replayable, open_failed, too_large) when it kept what it had;
+   * the host then offers a reload, nothing is lost.
+   */
+  adoptVersion(version: string, bytes: Uint8Array, signal: AbortSignal, timeoutMs?: number): Promise<SheetVersionAdopted>
   setPresence(actors: SheetPresence[], reducedMotion: boolean, truncated?: boolean): void
   execute(commands: NativeExecuteCommand[], options: NativeExecuteOptions, signal: AbortSignal): Promise<NativeExecuteResult>
   readonly document: string | undefined
@@ -144,7 +151,9 @@ function saveRefusal(value: Record<string, unknown>): { code: string; parts: Gri
 const fileBytes = (value: unknown): Uint8Array | null => value instanceof ArrayBuffer && value.byteLength > 0 && value.byteLength <= GRIDCRAFT_MAX_FILE_BYTES ? new Uint8Array(value) : null
 const deadline = (ms: number) => Number.isFinite(ms) && ms >= 1 && ms <= MAX_DEADLINE_MS
 
-interface Pending { kind: "open" | "save" | "access" | "execute" | "adopt"; captureId?: string; version?: string; readOnly?: boolean; agentWins?: boolean; resolve(value: unknown): void; reject(error: Error): void; finish(): void }
+export interface SheetVersionAdopted { revision: string; savedRevision: string; dirty: boolean }
+
+interface Pending { kind: "open" | "save" | "access" | "execute" | "adopt" | "adopt-version"; captureId?: string; version?: string; readOnly?: boolean; agentWins?: boolean; resolve(value: unknown): void; reject(error: Error): void; finish(): void }
 
 export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPort {
   if (!options.frame || !/^[a-f0-9]{64}$/.test(options.bundle)) throw new Error("invalid_native_port")
@@ -177,10 +186,10 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
       const expire = () => {
         // A late import or access change cannot be undone: end the port rather than guess.
         if (kind === "open") { request.finish(); reject(new Error("native_request_timeout")); close("native_open_unconfirmed") }
-        else if (kind === "access" || kind === "adopt") close(`native_${kind}_unconfirmed`)
+        else if (kind === "access" || kind === "adopt" || kind === "adopt-version") close(`native_${kind}_unconfirmed`)
         else { request.finish(); reject(new Error("native_request_timeout")) }
       }
-      const abort = () => { if (kind === "open" || kind === "access" || kind === "adopt") close(`native_${kind}_unconfirmed`); else { request.finish(); reject(new Error("native_request_aborted")) } }
+      const abort = () => { if (kind === "open" || kind === "access" || kind === "adopt" || kind === "adopt-version") close(`native_${kind}_unconfirmed`); else { request.finish(); reject(new Error("native_request_aborted")) } }
       const timer = setTimeout(expire, ms)
       const adoption = kind === "adopt" ? { captureId: message.captureId as string, version: message.version as string } : {}
       const request: Pending = { kind, readOnly, agentWins: kind === "execute" && message.keep === "agent", ...adoption, resolve, reject, finish() { clearTimeout(timer); signal.removeEventListener("abort", abort); pending.delete(id) } }
@@ -223,6 +232,15 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
         lastAcked = BigInt(raw.revision)
         request.finish()
         request.resolve({ revision: `${bound}:${raw.revision}`, savedRevision: `${bound}:${raw.savedRevision}`, dirty: raw.dirty } satisfies SheetMergedAdopted)
+        return
+      }
+      case "gridcraft:version-adopted": {
+        const request = answer(raw, "adopt-version"); if (!request) return
+        if (!exact(raw, ["type", "requestId", "document", "revision", "savedRevision", "dirty"])
+          || !bound || raw.document !== bound || !u64(raw.revision) || !savedRevisionToken(raw.savedRevision) || typeof raw.dirty !== "boolean") break
+        lastAcked = BigInt(raw.revision)
+        request.finish()
+        request.resolve({ revision: `${bound}:${raw.revision}`, savedRevision: `${bound}:${raw.savedRevision}`, dirty: raw.dirty } satisfies SheetVersionAdopted)
         return
       }
       case "gridcraft:opened": {
@@ -379,6 +397,12 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
         version: save.receipt.version, contentHash: save.contentHash, bytes, agentRanges: save.agentRanges, headRanges: save.headRanges,
       }, signal, adoptTimeoutMs, [bytes]) as SheetMergedAdopted
     },
+    async adoptVersion(version, bytes, signal, adoptTimeoutMs = timeoutMs) {
+      if (!deadline(adoptTimeoutMs) || !capabilities.includes(SHEET_ADOPT_VERSION_CAPABILITY) || bound === undefined || confirmedReadOnly
+        || !u64(version) || version === "0" || !(bytes instanceof Uint8Array) || bytes.byteLength < 1 || bytes.byteLength > GRIDCRAFT_MAX_FILE_BYTES) throw new Error("native_adopt_version_unavailable")
+      const copy = new Uint8Array(bytes).buffer
+      return await rpc("adopt-version", { type: "gridcraft:adopt-version", document: bound, version, bytes: copy }, signal, adoptTimeoutMs, [copy]) as SheetVersionAdopted
+    },
     setPresence(actors, reducedMotion, truncated) {
       if (!bound || !capabilities.includes("presence-v1")) return
       const message = { type: "gridcraft:presence", document: bound, actors: actors.slice(0, 32), reducedMotion,
@@ -402,8 +426,10 @@ export function createGridcraftPort(options: GridcraftPortOptions): GridcraftPor
       const keep = executeOptions?.keep, label = executeOptions?.label
       // keep:"human" is always based on a saved version the editor confirmed.
       // A saved version's own revision (saved-<n>) is a base only for keep; the editor takes nothing else.
-      if (keep === undefined && base !== undefined && !u64(base) || keep !== undefined && ((keep !== "human" && (keep !== "agent" || !capabilities.includes("agent-wins-v1"))) || !validExecuteLabel(label) || base === undefined) || keep === undefined && label !== undefined) throw new Error("native_execute_invalid")
-      return await rpc("execute", { type: "gridcraft:execute", commands: json, saved: true, ...(base !== undefined ? { baseRevision: base } : {}), ...(keep ? { keep, label } : {}) }, signal, timeoutMs) as NativeExecuteResult
+      // asEdit: the person's own change, left unsaved for the next save; never a replay of another author's log.
+      const asEdit = executeOptions?.asEdit === true
+      if (keep === undefined && base !== undefined && !u64(base) || keep !== undefined && ((keep !== "human" && (keep !== "agent" || !capabilities.includes("agent-wins-v1"))) || !validExecuteLabel(label) || base === undefined) || keep === undefined && label !== undefined || asEdit && keep !== undefined) throw new Error("native_execute_invalid")
+      return await rpc("execute", { type: "gridcraft:execute", commands: json, saved: !asEdit, ...(base !== undefined ? { baseRevision: base } : {}), ...(keep ? { keep, label } : {}) }, signal, timeoutMs) as NativeExecuteResult
     },
     close() { close() },
   }

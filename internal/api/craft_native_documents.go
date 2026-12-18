@@ -41,6 +41,12 @@ type craftNativeDocumentsHTTP struct {
 	trusted func(CraftNativeDocumentProfile, []byte) bool
 	// sharedFiles reads the crew's shared chat files (crew_shared_document_create.go).
 	sharedFiles *ProxyHandler
+	// wordImport replaces the Word engine's conversion of a .docx or .doc in tests
+	// (craft_native_word_import.go).
+	wordImport func(ctx context.Context, data []byte, ext string) ([]byte, error)
+	// wordExport replaces the Word engine's .docx export in tests
+	// (craft_native_word_import.go).
+	wordExport func(ctx context.Context, native []byte) ([]byte, error)
 }
 
 func newCraftNativeDocumentsHTTP(h *craftNativeHTTP, applications map[string]craftNativeApplication) *craftNativeDocumentsHTTP {
@@ -200,6 +206,7 @@ func (d *craftNativeDocumentsHTTP) bind(r *http.Request) (*http.Request, *craftN
 	cfg.Enabled = d.human.enabled
 	cfg.Leases = d.human.leases
 	cfg.Authorize = d.human.authorizeNative
+	cfg.Published = d.human.versionPublished()
 	return bound, entry, mooring.NewNativeStore(d.human.pages.db, cfg), profile, nil
 }
 
@@ -290,8 +297,11 @@ func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.R
 		craftNativeDocumentError(w, err)
 		return
 	}
+	// A failed lookup of the import record leaves it out; the agent tools
+	// check it again themselves before any write (craftAgentHost.Head).
+	dropped, _ := s.ImportLoss(r.Context(), entry.scope)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeDocumentResponse{Version: strconv.FormatInt(state.LatestVersion, 10), Bytes: file.Content, Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}})
+	writeJSON(w, 200, craftNativeDocumentResponse{ImportDropped: dropped, Version: strconv.FormatInt(state.LatestVersion, 10), Bytes: file.Content, Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}})
 }
 
 // craftSheetRecord writes the audit row of a new revision on its saving

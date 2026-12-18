@@ -1,6 +1,9 @@
 package chatbridge
 
-import "testing"
+import (
+	"strings"
+	"testing"
+)
 
 // Only the composer's structured chips are references; any other shape is
 // refused whole, never partly used (#5317).
@@ -37,5 +40,26 @@ func TestRequestedArtifactRefs(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// QA D19: an attached FigCraft design was described to the agent as a
+// Sheet and the GridCraft tools were offered for it. A native document of
+// another Craft application is named as what it is, with the craft_* tools,
+// and never admitted to the GridCraft path.
+func TestAttachedCraftRunNamesTheApplication(t *testing.T) {
+	msg, grid := AttachedCraftRun("Make the button blue.", []string{"cmxsbu1m700ab85b33068"}, []string{"figcraft"}, true)
+	if grid || strings.Contains(msg, "Sheet") || strings.Contains(msg, "craft_sheet") || !strings.Contains(msg, "a FigCraft design") || !strings.Contains(msg, "craft_call") {
+		t.Fatalf("grid=%v %q", grid, msg)
+	}
+	if _, grid = AttachedCraftRun("x", []string{"sheet1"}, []string{"gridcraft"}, true); !grid {
+		t.Fatal("a single Sheet lost the GridCraft path")
+	}
+	// Unknown or mixed attachments keep the Sheet path.
+	if msg, _ = AttachedCraftRun("x", []string{"a", "b"}, []string{"figcraft", ""}, false); !strings.Contains(msg, "craft_sheet_read") {
+		t.Fatalf("mixed: %q", msg)
+	}
+	if msg, _ = AttachedCraftRun("x", []string{"a"}, nil, false); !strings.Contains(msg, "craft_sheet_read") {
+		t.Fatalf("unknown: %q", msg)
 	}
 }

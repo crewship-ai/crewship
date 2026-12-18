@@ -1,10 +1,14 @@
 import {GZIP_THRESHOLD,base64Parts,gzipBlob} from "./native-compact"
+import { requestTrace } from "./save-trace"
 import {craftApp,craftFileKind,isCraftApp,isCraftFileApp} from "./craft-apps"
 import { engineBuildToken } from "./native-editor-port"
+import { routeCraftAgentStreamEvent } from "./craft-agent-tools"
+import { wordDroppedList, type WordDroppedMarkup } from "./craft-agent-word"
 import { apiFetch,tryRefresh,type RefreshResult } from "../api-fetch"
 import {getAuthMode} from "../server-base"
 import {MAX_NATIVE_BYTES,validNativeDraft,validNativeVersion,type NativeFileFormat} from "./native-draft"
-import {NativeSaveError,type NativeSaveRequest} from "./single-editor-save"
+import {NativeSaveError,type NativeRefusedPart,type NativeSaveRequest,type SaveProgress} from "./single-editor-save"
+import {uploadWithProgress,type NativeUpload} from "./native-upload"
 import {nativeAppOffFrom} from "./native-app-off"
 import {NATIVE_REAUTHORIZE_DEADLINE_MS} from "./native-revocation-bounds"
 import {parseNativeRestoreReceipt,parseNativeVersionDocument,parseNativeVersionList,type NativeRestoreReceipt,type NativeRestoreRequest,type NativeVersionDocument,type NativeVersionList} from "./native-versions"
@@ -13,6 +17,9 @@ export interface NativeDocumentClientOptions {
  workspaceId:string;pageId:string;chatId?:string;fetch?:typeof fetch
  /** Transport fixtures supply their own credential rotation; production uses tryRefresh. */
  refresh?:()=>Promise<RefreshResult>;bearer?:()=>boolean
+ /** How a save is sent when its upload progress is wanted. Default: XMLHttpRequest (fetch reports no upload
+  * progress), unless `fetch` is supplied, which then carries every request. */
+ upload?:NativeUpload
 }
 export interface NativeDocumentSnapshot {
  version:string;bytes:Uint8Array;legacySource?:boolean;applicationId:string;enginePin:string;editorBundle:string;editorURL:string
@@ -24,6 +31,8 @@ export interface NativeDocumentSnapshot {
  fileFormat?:string
  /** `level` (near 80 %, critical 95 %, full) when the server reports it; older servers send only `warning`. */
  quota:{usedBytes:string;limitBytes:string;warning:boolean;retention:string;level?:"none"|"near"|"critical"|"full"}
+ /** What a Word document's import left out, as the page recorded it when it was created (kept after saves). */
+ importDropped?:WordDroppedMarkup[]
 }
 export interface NativeShareRequest {
  workspaceId:string;pageId:string;applicationId:string;enginePin:string;sessionId:string;generation:string;baseVersion:string;targetVersion:string
@@ -45,7 +54,7 @@ export class LegacyWorkbookError extends Error {
  constructor(readonly code?: string) { super("legacy_workbook_unavailable") }
 }
 export type NativeDocumentAdmission = {sessionId:string;applicationId:string;realtime?:{canWrite:boolean;generation?:string}}
-export type NativeDocumentEvent = "lease" | "session_retired" | "sheet_agent_presence" | "sheet_agent_presence_snapshot" | "presence_disconnected"
+export type NativeDocumentEvent = "lease" | "session_retired" | "sheet_agent_presence" | "sheet_agent_presence_snapshot" | "presence_disconnected" | "agent_version" | "agent_waiting_for_lease"
 
 export interface NativeDocumentClient {
  open(signal: AbortSignal): Promise<NativeDocumentAdmission>
@@ -70,8 +79,13 @@ export interface NativeDocumentClient {
  exportXlsx(signal:AbortSignal,version?:string):Promise<NativeExport>
  /** The existing fenced restore: holder, generation and base version, like a save. Appends a new version. */
  restore(request:NativeRestoreRequest,signal:AbortSignal):Promise<NativeRestoreReceipt>
- save(request: NativeSaveRequest,signal: AbortSignal): Promise<unknown>
+ /** `progress`: the body's bytes sent so far, when this transport can tell (a slow uplink then gets the time it needs). */
+ save(request: NativeSaveRequest,signal: AbortSignal,progress?:SaveProgress): Promise<unknown>
  reconcile(request: NativeSaveRequest,signal: AbortSignal): Promise<unknown>
+ /** Best effort while the editor goes away (unmount, pagehide): a keepalive release of this session's lease at
+  * `generation`, never awaited and never retried. The caller sends it only when nothing is unsaved; the lease
+  * expires by itself if it never arrives. False when nothing was sent. */
+ releaseOnExit(generation:string):boolean
  close(): void
 }
 export interface NativeExport {blob:Blob;filename:string;version:string}
@@ -131,6 +145,18 @@ export async function releaseInitializedLease(args:{workspaceId:string;pageId:st
  const send=args.fetch??((input,init)=>apiFetch(input,{...init,skipRefresh:true}))
  await send(`/api/v1/pages/${encodeURIComponent("@"+args.pageId)}/craft/lease/release?${new URLSearchParams({workspace_id:args.workspaceId})}`,{method:"POST",redirect:"error",cache:"no-store",headers:{"Content-Type":"application/json","X-Craft-Session":v.session_token},body:JSON.stringify({generation:v.generation})}).catch(()=>undefined)
 }
+/** The parts a fidelity refusal names (codes, counts and checks only), or undefined. */
+function refusedParts(raw:unknown):NativeRefusedPart[]|undefined{
+ if(!Array.isArray(raw)||raw.length<1||raw.length>32)return undefined
+ const word=(v:unknown)=>typeof v==="string"&&/^[a-z][a-z0-9_]{0,63}$/.test(v)
+ const parts:NativeRefusedPart[]=[]
+ for(const p of raw){
+  if(!p||typeof p!=="object"||!word((p as {code?:unknown}).code)||!Number.isSafeInteger((p as {count?:unknown}).count)||((p as {count:number}).count)<1)return undefined
+  const v=p as Record<string,unknown>
+  parts.push({code:v.code as string,count:v.count as number,...(["part","element","check"] as const).reduce((o,k)=>word(v[k])?{...o,[k]:v[k]}:o,{})})
+ }
+ return parts
+}
 /** The server's refusal code (`{code}`), or "". */
 const refusalCode=async(response:Response)=>{try{const v:unknown=await response.clone().json();return v&&typeof v==="object"&&typeof (v as {code?:unknown}).code==="string"?(v as {code:string}).code:""}catch{return ""}}
 const identifier=(value:unknown):value is string=>typeof value==="string"&&value.length>0&&value.length<=256&&!value.includes("\0")
@@ -146,6 +172,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
  // A native mutation has one attempt. Redirects and automatic auth replay
  // would cross the private admission boundary or repeat an unknown commit.
  const send:typeof fetch=(input,init)=>transport(input,{...init,redirect:"error"})
+ const upload:NativeUpload|undefined=options.upload??(options.fetch||typeof XMLHttpRequest==="undefined"?undefined:uploadWithProgress)
  const base=`/api/v1/pages/${encodeURIComponent("@"+options.pageId)}/craft/`
  const query=new URLSearchParams({workspace_id:options.workspaceId}).toString()
  let realtime=false
@@ -174,29 +201,37 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   })
  }
  const ready=()=>{if(!active||!token||!sessionId||!applicationId)throw new Error("native_client_unavailable")}
- async function mutate(operation:"save"|"reconcile",request:NativeSaveRequest,signal:AbortSignal):Promise<unknown>{
+ async function mutate(operation:"save"|"reconcile",request:NativeSaveRequest,signal:AbortSignal,progress?:SaveProgress):Promise<unknown>{
   ready()
   if(!validNativeDraft(request)||request.baseVersion==="0"||request.workspaceId!==options.workspaceId||request.pageId!==options.pageId||request.sessionId!==sessionId||request.applicationId!==applicationId||!/^sha256:[a-f0-9]{64}$/.test(request.contentHash))throw new Error("invalid_native_snapshot_binding")
   const headers:Record<string,string>={"Content-Type":"application/json","X-Craft-Session":token!}
   if(operation==="save"&&request.touched!==undefined)headers["X-Craft-Touched"]=touchedHeader(request.touched)
   if(operation==="save"&&request.rebase==="keep-local")headers["X-Craft-Rebase"]="keep-local"
+  // A draft restored over a newer version names its cells from the version it was made on (D11).
+  if(operation==="save"&&Array.isArray(request.touched)&&request.touchedBase!==undefined&&request.touchedBase!==request.baseVersion)headers["X-Craft-Touched-Base"]=request.touchedBase
   let body:BodyInit
+  const trace=operation==="save"?requestTrace(request):undefined,encodeStarted=performance.now()
   // Reconcile asks about an attempt by its hash; the server never reads its bytes.
-  if(operation==="reconcile")body=JSON.stringify({...request,bytes:undefined,format:undefined,rebase:undefined,touched:undefined})
-  else if(request.bytes.byteLength*4/3<=GZIP_THRESHOLD)body=JSON.stringify({...request,bytes:nativeBase64(request.bytes),format:undefined,rebase:undefined,touched:undefined})
+  if(operation==="reconcile")body=JSON.stringify({...request,bytes:undefined,format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined})
+  else if(request.bytes.byteLength*4/3<=GZIP_THRESHOLD)body=JSON.stringify({...request,bytes:nativeBase64(request.bytes),format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined})
   else{
    // A large document: the JSON is assembled as Blob parts (no 40 MB string), compressed
    // by the browser's own stream (about 15:1 for a spreadsheet) and declared with its
    // inflated length, which the server enforces. A browser without CompressionStream
    // sends the same Blob uncompressed.
-   const marker="\u0000BYTES\u0000",json=JSON.stringify({...request,bytes:marker,format:undefined,rebase:undefined,touched:undefined}),at=json.indexOf(JSON.stringify(marker))
+   const marker="\u0000BYTES\u0000",json=JSON.stringify({...request,bytes:marker,format:undefined,rebase:undefined,touched:undefined,touchedBase:undefined}),at=json.indexOf(JSON.stringify(marker))
    if(at<0)throw new Error("invalid_native_snapshot_binding")
    const plain=new Blob([json.slice(0,at),'"',...base64Parts(request.bytes),'"',json.slice(at+JSON.stringify(marker).length)],{type:"application/json"})
    const packed=await gzipBlob(plain)
    if(packed&&packed.length<plain.size){body=packed as unknown as BodyInit;headers["Content-Encoding"]="gzip";headers["X-Craft-Uncompressed-Length"]=String(plain.size)}
    else body=plain
   }
-  const response=await send(`${base}document/${operation}?${query}`,{method:"POST",cache:"no-store",signal,headers,body})
+  if(trace){trace.trace.encodeMs=Math.round((performance.now()-encodeStarted)*10)/10;trace.trace.gzip=headers["Content-Encoding"]==="gzip";trace.trace.sentBytes=typeof body==="string"?body.length:body instanceof Blob?body.size:(body as Uint8Array).byteLength}
+  const requestStarted=performance.now()
+  const url=`${base}document/${operation}?${query}`
+  const uploaded=progress&&trace?(sent:number,total:number)=>{if(total>0&&sent>=total&&trace.trace.uploadMs===undefined)trace.trace.uploadMs=Math.round((performance.now()-requestStarted)*10)/10;progress?.(sent,total)}:progress
+  const response=operation==="save"&&uploaded&&upload?await upload(url,{method:"POST",headers,body:body as string|Blob|Uint8Array,signal},uploaded):await send(url,{method:"POST",cache:"no-store",signal,headers,body})
+  if(trace)trace.trace.requestMs=Math.round((performance.now()-requestStarted)*10)/10
   ready()
   // Only reconcile answers 410: the server retired that attempt; it never commits (#4899).
   if(operation==="reconcile"&&response.status===410)throw new NativeSaveError("absent")
@@ -209,7 +244,7 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    const problem:unknown=await response.clone().json().catch(()=>null);ready()
    if(problem&&typeof problem==="object"){
     if("reason" in problem&&problem.reason==="too_many_ranges")throw new NativeSaveError("too_many_ranges")
-    if("code" in problem&&problem.code==="fidelity_loss")throw new NativeSaveError("fidelity_loss")
+    if("code" in problem&&problem.code==="fidelity_loss")throw new NativeSaveError("fidelity_loss",refusedParts((problem as {parts?:unknown}).parts))
    }
   }
   if(response.status===503&&operation==="save"&&applicationId==="gridcraft"&&options.chatId){
@@ -375,11 +410,13 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
           else if(line.startsWith('data: ')&&!data)data=line.slice(6)
           else throw new Error('invalid_native_stream')
          }
-         if(event!=='lease'&&event!=='session_retired'&&!(realtime&&(event==='sheet_agent_presence'||event==='sheet_agent_presence_snapshot')))throw new Error('invalid_native_stream')
+         if(event!=='lease'&&event!=='session_retired'&&event!=='agent_version'&&event!=='agent_waiting_for_lease'&&!(realtime&&(event==='sheet_agent_presence'||event==='sheet_agent_presence_snapshot')))throw new Error('invalid_native_stream')
          const v:unknown=JSON.parse(data)
          if(!v||typeof v!=='object'||Array.isArray(v))throw new Error('invalid_native_stream')
          const record=v as Record<string,unknown>
          if(event==='session_retired'&&(record.delivery!=='stopped'||!['purge','retain'].includes(String(record.draft))||typeof record.reason!=='string'))throw new Error('invalid_native_stream')
+         // Craft agent events go to the page's editor buses (craft-agent-tools.ts) as well.
+         if(event==='agent_version'||event==='agent_waiting_for_lease'){ready();routeCraftAgentStreamEvent(options.pageId,event,record);onEvent(event,record);continue}
          ready();if(event==='lease'||event==='sheet_agent_presence_snapshot')verifiedLease=true;onEvent(event as NativeDocumentEvent,record)
          if(event==='session_retired')return
         }
@@ -415,7 +452,10 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   async read(signal){
    ready()
    const read=()=>send(`${base}document?${query}`,{method:"GET",cache:"no-store",signal,headers:{"X-Craft-Session":token!}})
-   let response=await read()
+   let response=await read().catch(error=>{
+    if(signal.aborted||!(error instanceof TypeError))throw error
+    throw new NativeMetadataTransportError("native_document_transport")
+   })
    ready()
    if(applicationId==="gridcraft"&&response.status===409){
     const reason=await response.json().catch(()=>null)
@@ -447,7 +487,8 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    let bytes:Uint8Array
    try {const binary=atob(v.bytes);if(!binary.length||binary.length>32*1024*1024)throw new Error();bytes=Uint8Array.from(binary,c=>c.charCodeAt(0))}catch{throw new Error("invalid_native_document")}
    if(fileApp?!craftFileKind(craftApp(applicationId)!,bytes):v.format!==undefined&&(bytes[0]!==0x50||bytes[1]!==0x4b))throw new Error("invalid_native_document")
-   return {version:v.version,bytes,...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
+   const importDropped=applicationId==="wordcraft"?wordDroppedList(v.importDropped):[]
+   return {version:v.version,bytes,...(importDropped.length?{importDropped}:{}),...(fileApp&&typeof v.format==="string"?{fileFormat:v.format}:{}),...(v.legacySource===true?{legacySource:true}:{}),...(v.format==="xlsx"||v.format==="xlsm"?{format:v.format}:{}),applicationId:applicationId!,enginePin:v.enginePin,...(engineBuildToken(v.engineBuild)?{engineBuild:v.engineBuild}:{}),editorBundle:v.editorBundle,editorURL:v.editorURL,quota:{usedBytes:q.usedBytes,limitBytes:q.limitBytes,warning:q.warning,retention:q.retention,...(q.level==="none"||q.level==="near"||q.level==="critical"||q.level==="full"?{level:q.level}:{})}}
   },
   async originalWorkbook(signal){
    ready()
@@ -532,8 +573,13 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
    if(!receipt||BigInt(receipt.version)!==BigInt(request.baseVersion)+1n)throw new Error('native_restore_unconfirmed')
    return receipt
   },
-  save:(request,signal)=>mutate("save",request,signal),
+  save:(request,signal,progress)=>mutate("save",request,signal,progress),
   reconcile:(request,signal)=>mutate("reconcile",request,signal),
+  releaseOnExit(generation){
+   if(!active||!token||!validNativeVersion(generation)||generation==="0")return false
+   try{void send(`${base}lease/release?${query}`,{method:"POST",cache:"no-store",keepalive:true,headers:{"Content-Type":"application/json","X-Craft-Session":token},body:JSON.stringify({generation})}).catch(()=>undefined)}catch{return false}
+   return true
+  },
   close(){active=false;const reason=new Error('native_client_unavailable');eventAbort?.abort(reason);reauthorizeAbort?.abort(reason);token=undefined;sessionId=undefined;applicationId=undefined},
  }
  return client

@@ -1,0 +1,426 @@
+package wordcraft
+
+import (
+	"bytes"
+	"encoding/json"
+	"reflect"
+	"sort"
+	"unicode/utf8"
+
+	"github.com/crewship-ai/crewship/internal/craftagent"
+)
+
+// model is the part of WordCraft's native document (crates/doc, serde) the
+// adapter reads: the body's blocks in the engine's order (document.inspect
+// numbers them the same way) and the style ids.
+type model struct {
+	top    map[string]json.RawMessage
+	body   []block
+	styles map[string]bool
+}
+
+type block struct {
+	Kind    string            `json:"kind"`
+	Text    string            `json:"text"`
+	Runs    []json.RawMessage `json:"runs"`
+	Objects []json.RawMessage `json:"objects"`
+}
+
+// runLens is the byte length of each of the paragraph's runs, or nil when
+// they don't add up to its text (then runs can't be addressed one by one).
+func (b *block) runLens() []int {
+	lens := make([]int, 0, len(b.Runs))
+	total := 0
+	for _, r := range b.Runs {
+		var run struct {
+			Len *int `json:"len"`
+		}
+		if json.Unmarshal(r, &run) != nil || run.Len == nil || *run.Len <= 0 || *run.Len > len(b.Text)-total {
+			return nil
+		}
+		lens = append(lens, *run.Len)
+		total += *run.Len
+	}
+	if len(lens) == 0 || total != len(b.Text) {
+		return nil
+	}
+	for k, off := 0, 0; k < len(lens); k++ {
+		if !utf8.ValidString(b.Text[off : off+lens[k]]) {
+			return nil
+		}
+		off += lens[k]
+	}
+	return lens
+}
+
+// runFormats lists a paragraph's runs with their text and character formatting,
+// for read_document: only when there are several and they differ.
+func (b *block) runFormats() []map[string]any {
+	lens := b.runLens()
+	if len(lens) < 2 {
+		return nil
+	}
+	out := make([]map[string]any, 0, len(lens))
+	differ := false
+	var first string
+	for k, off := 0, 0; k < len(lens); k++ {
+		var run struct {
+			Props map[string]json.RawMessage `json:"props"`
+		}
+		_ = json.Unmarshal(b.Runs[k], &run)
+		item := map[string]any{"text": b.Text[off : off+lens[k]]}
+		props, _ := json.Marshal(run.Props)
+		if k == 0 {
+			first = string(props)
+		} else if string(props) != first {
+			differ = true
+		}
+		if len(run.Props) > 0 {
+			item["format"] = run.Props
+		}
+		out = append(out, item)
+		off += lens[k]
+	}
+	if !differ {
+		return nil
+	}
+	return out
+}
+
+// formatSequence compares decoded properties, including nested colours.
+// The engine can pretty-print a compact input or merge adjacent identical
+// runs. Text lengths may change, but each distinct style must stay in order.
+func (b *block) formatSequence() ([]map[string]any, bool) {
+	if len(b.Runs) > 0 && b.runLens() == nil {
+		return nil, false
+	}
+	var styles []map[string]any
+	for _, raw := range b.Runs {
+		var run struct {
+			Props json.RawMessage `json:"props"`
+		}
+		if json.Unmarshal(raw, &run) != nil {
+			return nil, false
+		}
+		props := map[string]any{}
+		if len(run.Props) > 0 && string(run.Props) != "null" {
+			value, err := semantic(run.Props)
+			m, ok := value.(map[string]any)
+			if err != nil || !ok {
+				return nil, false
+			}
+			props = m
+		}
+		if len(styles) == 0 || !reflect.DeepEqual(styles[len(styles)-1], props) {
+			styles = append(styles, props)
+		}
+	}
+	if len(styles) == 1 && len(styles[0]) == 0 {
+		return nil, true
+	}
+	return styles, true
+}
+
+// hasObjects: a paragraph's inline objects (pictures, fields, bookmarks,
+// comment anchors, note references) stand in its text as U+FFFC.
+func (b *block) hasObjects() bool {
+	return len(b.Objects) > 0 || bytes.ContainsRune([]byte(b.Text), '\ufffc')
+}
+
+// hasRevisions: a run carries tracked-change bookkeeping.
+func (b *block) hasRevisions() bool {
+	for _, r := range b.Runs {
+		var run struct {
+			Props map[string]json.RawMessage `json:"props"`
+		}
+		if json.Unmarshal(r, &run) != nil {
+			return true
+		}
+		for _, k := range []string{"ins", "del", "fmtChange", "moveFrom", "moveTo"} {
+			if _, ok := run.Props[k]; ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func (m *model) hasStyle(id string) bool { return m.styles[id] }
+
+func parseModel(raw []byte) (*model, error) {
+	m := &model{styles: map[string]bool{}}
+	if err := json.Unmarshal(raw, &m.top); err != nil || m.top == nil {
+		return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+	}
+	if body, ok := m.top["body"]; ok {
+		if err := json.Unmarshal(body, &m.body); err != nil {
+			return nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
+		}
+	}
+	var styles struct {
+		Styles []struct {
+			ID string `json:"id"`
+		} `json:"styles"`
+	}
+	if raw, ok := m.top["styles"]; ok && json.Unmarshal(raw, &styles) == nil {
+		for _, s := range styles.Styles {
+			m.styles[s.ID] = true
+		}
+	}
+	return m, nil
+}
+
+// alwaysKept are native fields no tool of this adapter may change: embedded
+// pictures and the source parts WordCraft keeps verbatim for the .docx
+// (custom XML, macros, embedded objects, glossary …), and the record of what
+// the import left out (importDropped).
+var alwaysKept = []string{"media", "passthrough", "importDropped"}
+
+// mayChange is, per tool, the native fields besides the body the engine may
+// change. "core" (modified, revision, last modified by) always may.
+var mayChange = map[string][]string{
+	"replace_text":        {"parts"}, // headers, footers, notes, text boxes
+	"rewrite_paragraph":   nil,
+	"insert_paragraph":    {"styles"}, // a built-in paragraph style the file lacked
+	"set_paragraph_style": {"styles"},
+	"format_text":         nil,
+	"set_list":            {"numbering", "styles"},
+	"insert_table":        {"styles"}, // a built-in table style the file lacked
+}
+
+func semantic(raw json.RawMessage) (any, error) {
+	var v any
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	err := d.Decode(&v)
+	return v, err
+}
+
+func equalJSON(a, b json.RawMessage) bool {
+	if bytes.Equal(a, b) {
+		return true
+	}
+	va, err1 := semantic(a)
+	vb, err2 := semantic(b)
+	return err1 == nil && err2 == nil && reflect.DeepEqual(va, vb)
+}
+
+// compareKept is the adapter's own report after a run: whether the engine
+// changed nothing that counts (only "core"), and what it dropped of the
+// fields every tool keeps.
+func compareKept(base, result []byte) (bool, []craftagent.Loss, error) {
+	a, err := parseModel(base)
+	if err != nil {
+		return false, nil, err
+	}
+	b, err := parseModel(result)
+	if err != nil {
+		return false, nil, err
+	}
+	var losses []craftagent.Loss
+	for _, key := range alwaysKept {
+		losses = append(losses, lostEntries(key, a.top[key], b.top[key])...)
+	}
+	same := true
+	for key := range union(a.top, b.top) {
+		if key != "core" && !equalJSON(a.top[key], b.top[key]) {
+			same = false
+		}
+	}
+	return same, losses, nil
+}
+
+// lostEntries names each entry of a keyed native field (media, passthrough)
+// that is missing or different in the result; a field that is a list
+// (importDropped) is one entry.
+func lostEntries(field string, base, result json.RawMessage) []craftagent.Loss {
+	if len(base) == 0 {
+		return nil
+	}
+	if t := bytes.TrimSpace(base); len(t) > 0 && t[0] == '[' {
+		if !equalJSON(base, result) {
+			return []craftagent.Loss{{Part: field, Reason: "changed"}}
+		}
+		return nil
+	}
+	var a, b map[string]json.RawMessage
+	if json.Unmarshal(base, &a) != nil {
+		return []craftagent.Loss{{Part: field, Reason: "unreadable"}}
+	}
+	_ = json.Unmarshal(result, &b)
+	var out []craftagent.Loss
+	for k, v := range a {
+		if w, ok := b[k]; !ok {
+			out = append(out, craftagent.Loss{Part: field + ":" + k, Reason: "dropped"})
+		} else if !equalJSON(v, w) {
+			out = append(out, craftagent.Loss{Part: field + ":" + k, Reason: "changed"})
+		}
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].Part < out[j].Part })
+	return out
+}
+
+func union(a, b map[string]json.RawMessage) map[string]bool {
+	out := map[string]bool{}
+	for k := range a {
+		out[k] = true
+	}
+	for k := range b {
+		out[k] = true
+	}
+	return out
+}
+
+// objectsOf collects every inline object of the body, tables' cells included,
+// as canonical JSON: a write may move none out of the document.
+func objectsOf(body json.RawMessage) (map[string]int, error) {
+	v, err := semantic(body)
+	if err != nil {
+		return nil, err
+	}
+	out := map[string]int{}
+	var walk func(any)
+	walk = func(x any) {
+		switch t := x.(type) {
+		case map[string]any:
+			if objs, ok := t["objects"].([]any); ok {
+				for _, o := range objs {
+					raw, _ := json.Marshal(o)
+					out[string(raw)]++
+				}
+			}
+			for k, v := range t {
+				if k != "objects" {
+					walk(v)
+				}
+			}
+		case []any:
+			for _, v := range t {
+				walk(v)
+			}
+		}
+	}
+	walk(v)
+	return out, nil
+}
+
+func lostFidelity(problem string) error {
+	return craftagent.Refuse(craftagent.ReasonLostFidelity, map[string]string{"problem": problem})
+}
+
+// verify is the host's independent check of an engine result, from the two
+// native documents alone, per tool:
+//   - media and passthrough are unchanged, and every field the tool has no
+//     business with (settings, sections, comments, footnote separators …) is
+//     semantically equal;
+//   - every inline object of the body (pictures, fields, bookmarks, comment
+//     anchors, note references) is still there;
+//   - the body changed only as the tool can: one paragraph for the
+//     one-paragraph tools, one block more for insert_paragraph, one table
+//     (and the paragraph Word keeps after it) for insert_table, and blocks of
+//     the same kind for replace_text.
+func verify(tool string, base, candidate []byte) error {
+	allowed, ok := mayChange[tool]
+	if !ok {
+		return craftagent.Refuse(craftagent.ReasonUnknownTool, nil)
+	}
+	a, err := parseModel(base)
+	if err != nil {
+		return lostFidelity("base unreadable")
+	}
+	b, err := parseModel(candidate)
+	if err != nil {
+		return lostFidelity("result unreadable")
+	}
+	free := map[string]bool{"core": true, "body": true}
+	for _, k := range allowed {
+		free[k] = true
+	}
+	for key := range union(a.top, b.top) {
+		if !free[key] && !equalJSON(a.top[key], b.top[key]) {
+			return lostFidelity("the engine changed " + key)
+		}
+	}
+	for _, key := range alwaysKept {
+		if !equalJSON(a.top[key], b.top[key]) {
+			return lostFidelity("the engine changed " + key)
+		}
+	}
+	before, err1 := objectsOf(a.top["body"])
+	after, err2 := objectsOf(b.top["body"])
+	if err1 != nil || err2 != nil || !reflect.DeepEqual(before, after) {
+		return lostFidelity("an inline object (picture, field, bookmark, comment, note) changed")
+	}
+	var ab, bb []json.RawMessage
+	if json.Unmarshal(a.top["body"], &ab) != nil || json.Unmarshal(b.top["body"], &bb) != nil {
+		return lostFidelity("body unreadable")
+	}
+	switch tool {
+	case "insert_paragraph":
+		return insertedOnly(ab, bb, a.body, b.body, []string{"para"})
+	case "insert_table":
+		if err := insertedOnly(ab, bb, a.body, b.body, []string{"table"}); err == nil {
+			return nil
+		}
+		return insertedOnly(ab, bb, a.body, b.body, []string{"table", "para"})
+	}
+	if len(ab) != len(bb) {
+		return lostFidelity("the number of blocks changed")
+	}
+	changed := 0
+	for i := range ab {
+		if equalJSON(ab[i], bb[i]) {
+			continue
+		}
+		changed++
+		if tool == "rewrite_paragraph" {
+			before, ok := a.body[i].formatSequence()
+			after, valid := b.body[i].formatSequence()
+			if !ok || !valid || !reflect.DeepEqual(before, after) {
+				return lostFidelity("rewriting changed a run's formatting")
+			}
+		}
+		if a.body[i].Kind != b.body[i].Kind {
+			return lostFidelity("a block changed kind")
+		}
+	}
+	if tool != "replace_text" && changed > 1 {
+		return lostFidelity("more than the named paragraph changed")
+	}
+	return nil
+}
+
+// insertedOnly accepts a body that is the base with blocks of kinds inserted
+// at one place. The paragraph right before them is the one the caret was in:
+// the engine may rewrite its paragraph mark when it splits it at its end, but
+// never its text.
+func insertedOnly(ab, bb []json.RawMessage, am, bm []block, kinds []string) error {
+	k := len(kinds)
+	if len(bb) != len(ab)+k {
+		return lostFidelity("the number of blocks changed unexpectedly")
+	}
+	prefix := 0
+	for prefix < len(ab) && equalJSON(ab[prefix], bb[prefix]) {
+		prefix++
+	}
+	suffix := 0
+	for suffix < len(ab) && equalJSON(ab[len(ab)-1-suffix], bb[len(bb)-1-suffix]) {
+		suffix++
+	}
+	for s := 0; s <= len(ab); s++ {
+		before := s <= prefix || (s == prefix+1 && am[prefix].Kind == "para" && bm[prefix].Kind == "para" && am[prefix].Text == bm[prefix].Text)
+		if !before || len(ab)-s > suffix {
+			continue
+		}
+		fits := true
+		for j, kind := range kinds {
+			if bm[s+j].Kind != kind {
+				fits = false
+			}
+		}
+		if fits {
+			return nil
+		}
+	}
+	return lostFidelity("the body changed beyond the inserted block")
+}

@@ -3917,6 +3917,43 @@
         ],
         "type": "object"
       },
+      "ChatAttachmentDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "application": {
+            "enum": [
+              "gridcraft",
+              "cadcraft",
+              "figcraft"
+            ],
+            "type": "string"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "shared": {
+            "type": "boolean"
+          },
+          "slug": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "preparing",
+              "ready"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "page_id",
+          "slug",
+          "application",
+          "state",
+          "shared"
+        ],
+        "type": "object"
+      },
       "ChatContextSummary": {
         "additionalProperties": false,
         "properties": {
@@ -7695,6 +7732,72 @@
             "type": "string"
           }
         },
+        "type": "object"
+      },
+      "CraftAgentConfirmation": {
+        "additionalProperties": false,
+        "properties": {
+          "app": {
+            "type": "string"
+          },
+          "base_version": {
+            "minimum": 1,
+            "type": "integer"
+          },
+          "expires_at": {
+            "format": "date-time",
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "page_id": {
+            "type": "string"
+          },
+          "state": {
+            "enum": [
+              "pending",
+              "confirmed",
+              "declined",
+              "used",
+              "expired"
+            ],
+            "type": "string"
+          },
+          "summary": {
+            "maxLength": 500,
+            "type": "string"
+          },
+          "tool": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "page_id",
+          "app",
+          "tool",
+          "base_version",
+          "summary",
+          "state",
+          "expires_at"
+        ],
+        "type": "object"
+      },
+      "CraftAgentConfirmationAnswer": {
+        "additionalProperties": false,
+        "properties": {
+          "decision": {
+            "enum": [
+              "confirm",
+              "cancel"
+            ],
+            "type": "string"
+          }
+        },
+        "required": [
+          "decision"
+        ],
         "type": "object"
       },
       "Credential": {
@@ -13701,12 +13804,18 @@
           },
           "password": {
             "type": "string"
+          },
+          "setup_token": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string",
+            "writeOnly": true
           }
         },
         "required": [
           "full_name",
           "email",
-          "password"
+          "password",
+          "setup_token"
         ],
         "type": "object"
       },
@@ -17697,6 +17806,29 @@
             ],
             "type": "string"
           },
+          "importDropped": {
+            "description": "Word document parts and markup namespaces omitted during import.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "namespaces": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "part": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "part",
+                "namespaces"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "legacySource": {
             "description": "The original native Sheet remains available for download.",
             "type": "boolean"
@@ -17838,6 +17970,10 @@
               "agent"
             ],
             "type": "string"
+          },
+          "live": {
+            "description": "Only when the holder is the caller in another editor session: true while its event stream is open or still opening; false when that stream closed or the session ended. A closed stream is not proof it ended: lease acquire takes it over once expires_at passes, or at once when its admission ended.",
+            "type": "boolean"
           },
           "run_id": {
             "type": "string"
@@ -21058,10 +21194,19 @@
             "created_at": {
               "type": "string"
             },
+            "current_size_bytes": {
+              "type": "integer"
+            },
             "filename": {
               "type": "string"
             },
             "id": {
+              "type": "string"
+            },
+            "modified_at": {
+              "type": "string"
+            },
+            "modified_by_name": {
               "type": "string"
             },
             "owner_id": {
@@ -45259,6 +45404,353 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/admin/instance/diagnostics": {
+      "get": {
+        "description": "List admin instance diagnostics (GET /api/v1/admin/instance/diagnostics).",
+        "operationId": "get_api_v1_admin_instance_diagnostics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "consent": {
+                      "enum": [
+                        "off",
+                        "reconfirm",
+                        "confirmed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "consent",
+                    "active"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List admin instance diagnostics",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": true
+      },
+      "put": {
+        "description": "Update admin instance diagnostics (PUT /api/v1/admin/instance/diagnostics).",
+        "operationId": "put_api_v1_admin_instance_diagnostics",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "consent": {
+                      "enum": [
+                        "off",
+                        "reconfirm",
+                        "confirmed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "consent",
+                    "active"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Update admin instance diagnostics",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/admin/instance/diagnostics/preview": {
+      "get": {
+        "description": "Get admin instance diagnostics preview (GET /api/v1/admin/instance/diagnostics/preview).",
+        "operationId": "get_api_v1_admin_instance_diagnostics_preview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "preview": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "preview"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get admin instance diagnostics preview",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/admin/instance/holds": {
       "get": {
         "description": "List admin instance holds (GET /api/v1/admin/instance/holds).",
@@ -63416,6 +63908,19 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "latest (default): a file saved in its Craft application downloads as its latest saved version, a Word document exported as .docx. original: the upload as it was attached.",
+            "in": "query",
+            "name": "version",
+            "required": false,
+            "schema": {
+              "enum": [
+                "latest",
+                "original"
+              ],
+              "type": "string"
+            }
           }
         ],
         "responses": {
@@ -63464,7 +63969,26 @@
                 }
               }
             },
-            "description": "OK"
+            "description": "OK",
+            "headers": {
+              "X-Crewship-Attachment-Source": {
+                "description": "Where the bytes come from: the upload, or the latest saved version of the file's Craft document.",
+                "schema": {
+                  "enum": [
+                    "upload",
+                    "document"
+                  ],
+                  "type": "string"
+                }
+              },
+              "X-Crewship-Attachment-Version": {
+                "description": "The document version served, when the source is document.",
+                "schema": {
+                  "pattern": "^[0-9]+$",
+                  "type": "string"
+                }
+              }
+            }
           },
           "400": {
             "content": {
@@ -63591,6 +64115,384 @@
           "agents"
         ],
         "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document": {
+      "post": {
+        "description": "Submit agent chat attachment document (POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document).",
+        "operationId": "post_api_v1_agents_agentId_chats_chatId_attachments_attachmentId_document",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachmentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NativeCraftInitializeReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChatAttachmentDocument"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/NativeCraftInitializeReceipt"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChatAttachmentDocument"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Created"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          },
+          "413": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Request Entity Too Large"
+          },
+          "422": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unprocessable Entity"
+          },
+          "502": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Gateway"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          },
+          "507": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Insufficient Storage"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Submit agent chat attachment document",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share": {
+      "post": {
+        "description": "Submit agent chat attachment document share (POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share).",
+        "operationId": "post_api_v1_agents_agentId_chats_chatId_attachments_attachmentId_document_share",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "attachmentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/ChatAttachmentDocument"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "503": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Service Unavailable"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Submit agent chat attachment document share",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
       }
     },
     "/api/v1/agents/{agentId}/chats/{chatId}/context-summary": {
@@ -63755,6 +64657,305 @@
           "agents"
         ],
         "x-crewship-read-only": true
+      }
+    },
+    "/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}": {
+      "get": {
+        "description": "Read one question an agent's Craft tool call put to the person: run this exact change (tool, parameters, base version) that alters a document's original content. Only the person whose message started the run sees it; anyone else gets 404. state is pending, confirmed, declined, used or expired.",
+        "operationId": "get_api_v1_agents_agentId_chats_chatId_craft-confirmations_confirmationId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "confirmationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "description": "Workspace ID or slug.",
+            "in": "header",
+            "name": "X-Workspace-ID",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CraftAgentConfirmation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get Craft agent confirmation",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": true
+      },
+      "post": {
+        "description": "Confirm or cancel one agent change that alters a document's original content. Only the person whose message started the run may answer, within ten minutes. A confirmation lets the agent run exactly that call once; repeating the same answer changes nothing, the other answer is 409.",
+        "operationId": "post_api_v1_agents_agentId_chats_chatId_craft-confirmations_confirmationId",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "agentId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "chatId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "confirmationId",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/CraftAgentConfirmationAnswer"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/CraftAgentConfirmation"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "404": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Not Found"
+          },
+          "409": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Conflict"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Answer Craft agent confirmation",
+        "tags": [
+          "agents"
+        ],
+        "x-crewship-read-only": false
       }
     },
     "/api/v1/agents/{agentId}/chats/{chatId}/edit-last": {
@@ -70645,6 +71846,14 @@
             }
           },
           {
+            "in": "query",
+            "name": "chat_id",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
             "description": "Workspace ID or slug.",
             "in": "header",
             "name": "X-Workspace-ID",
@@ -75539,6 +76748,42 @@
               }
             },
             "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Gone"
           },
           "500": {
             "content": {
@@ -143090,10 +144335,6 @@
                   "preferred_language": {
                     "type": "string"
                   },
-                  "telemetry_opt_in": {
-                    "nullable": true,
-                    "type": "boolean"
-                  },
                   "workspace_name": {
                     "type": "string"
                   }
@@ -196044,38 +197285,6 @@
         },
         "security": [],
         "summary": "Get system setup status",
-        "tags": [
-          "system"
-        ],
-        "x-crewship-read-only": true
-      }
-    },
-    "/api/v1/system/telemetry": {
-      "get": {
-        "description": "Get system telemetry (GET /api/v1/system/telemetry).",
-        "operationId": "get_api_v1_system_telemetry",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "install_id": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "security": [],
-        "summary": "Get system telemetry",
         "tags": [
           "system"
         ],

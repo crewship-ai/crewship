@@ -892,9 +892,11 @@ func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, contain
 	return nil
 }
 
-// maxCrewFileSaveBytes bounds a single crew-file save. Crew scripts/config are
-// small; the cap only exists so a buffered body can't exhaust server memory.
-const maxCrewFileSaveBytes int64 = 32 << 20 // 32 MiB
+// maxCrewFileSaveBytes bounds a single crew-file save. The API applies the
+// instance upload limit first; this is the hard ceiling behind it, the same
+// 80 MiB as ratelimitcfg.MaxUploadFileMiB, so a buffered body can't exhaust
+// server memory.
+const maxCrewFileSaveBytes int64 = 80 << 20 // 80 MiB
 
 var (
 	errCrewNotFound             = errors.New("crew not found")

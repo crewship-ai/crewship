@@ -80,8 +80,8 @@ async function barrier(page: Page, app: NativeApp) {
   await f.evaluate(() => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r))))
 }
 
-/** "Take over editing", after opening the frame's status popover when the page keeps the lock there (#5132). */
-export const takeButton = (page: Page, timeout?: number) => lockButton(page, "Take over editing", timeout)
+/** "Edit", after opening the frame's status popover when the page keeps the lock there (#5132). */
+export const takeButton = (page: Page, timeout?: number) => lockButton(page, "Edit", timeout)
 
 export async function acquire(page: Page, app: NativeApp): Promise<Frame> {
   await (await takeButton(page)).click()
@@ -94,7 +94,7 @@ export async function acquire(page: Page, app: NativeApp): Promise<Frame> {
 }
 
 export async function release(page: Page): Promise<void> {
-  await (await lockButton(page, "Hand back")).click()
+  await (await lockButton(page, "Stop editing")).click()
   await page.getByRole("status").filter({ hasText: "Read-only" }).first().waitFor({ timeout: 60_000 })
 }
 
@@ -160,6 +160,6 @@ export async function uiState(page: Page) {
     status: await page.getByRole("status").first().innerText().catch(() => "?"),
     alerts: (await page.getByRole("alert").allInnerTexts().catch(() => [] as string[])).filter(Boolean),
     recoveries: await recoveryRows(page).allInnerTexts().catch(() => [] as string[]),
-    buttons: buttons.filter((t) => /Take over|Hand back|Hand over|Request|Ask the other|Check|Compare|Keep a copy|Close|Download/.test(t)),
+    buttons: buttons.filter((t) => /^Edit$|Take over|Stop editing|Hand over|Request|Ask |Check|Compare|Keep a copy|Close|Download/.test(t)),
   }
 }

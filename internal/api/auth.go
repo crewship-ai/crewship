@@ -8,10 +8,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
-	"github.com/crewship-ai/crewship/internal/keeper/governance"
 	"log/slog"
 	"net/http"
-	"os"
 	"regexp"
 	"strings"
 	"sync"
@@ -23,6 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/journal"
+	"github.com/crewship-ai/crewship/internal/keeper/governance"
 	"github.com/crewship-ai/crewship/internal/license"
 	"github.com/crewship-ai/crewship/internal/mailer"
 	"github.com/crewship-ai/crewship/internal/retention"
@@ -51,200 +50,15 @@ type AuthHandler struct {
 	// to join on; this is that join point.
 	mailWG sync.WaitGroup
 
-	// bootstrap window state gates POST /api/v1/bootstrap on an empty
-	// database. Armed by ArmDeployRaceWindow at server start.
-	//
-	// DEFAULT (bootstrapNoExpiry=true): the window stays open until the
-	// first admin exists — the empty users table is the gate, not a clock.
-	// This matches the GitLab/Grafana first-run pattern: the operator hits
-	// /bootstrap from a browser whenever they get to it. The window becomes
-	// moot the moment users.count > 0.
-	//
-	// OPT-IN hardening (CREWSHIP_BOOTSTRAP_WINDOW=<duration> → deadline set):
-	// arms a FINITE window that refuses /bootstrap after the deadline, so an
-	// internet-reachable instance nobody bootstrapped doesn't sit open to
-	// whichever scanner finds the URL first. For public deploys that want
-	// the deploy-race protection.
-	//
-	// Four states matter:
-	//   bootstrapArmed=false                   — never attempted (test harness)
-	//                                            or arming failed (fail-closed)
-	//   armed=true, noExpiry=true              — open until first admin (default)
-	//   armed=true, deadline set (future)      — open until that deadline (opt-in)
-	//   armed=true, noExpiry=false, deadline   — window consumed by a successful
-	//     zero (or past)                         bootstrap, expired, or users
-	//                                            table already populated at arm
-	//
-	// Without the explicit `armed` flag, a transient DB error during
-	// ArmDeployRaceWindow would leave deadline=zero and the handler
-	// would fail-open (treat it as "no window armed = allow"). The
-	// flag lets bootstrapWindowOpen distinguish "intentionally unarmed"
-	// (allow, dev-mode) from "arming failed" (refuse, fail-closed).
-	bootstrapMu        sync.Mutex
-	bootstrapArmed     bool
-	bootstrapNoExpiry  bool
-	bootstrapDeadline  time.Time
-	bootstrapArmingErr error
+	// Only server startup can arm first-admin setup.
+	bootstrapMu sync.Mutex
+	bootstrap   bootstrapToken
 }
 
 // NewAuthHandler creates an AuthHandler with the given dependencies and signup configuration.
 // sessionsStore must back user_sessions (migration v63).
 func NewAuthHandler(db *sql.DB, logger *slog.Logger, validator *auth.JWTValidator, sessionsStore sessions.Store, allowSignup bool) *AuthHandler {
 	return &AuthHandler{db: db, logger: logger, validator: validator, sessions: sessionsStore, allowSignup: allowSignup}
-}
-
-// ArmDeployRaceWindow opens the bootstrap window when the users table
-// is empty. Called from server.New before the HTTP listener accepts
-// traffic.
-//
-// window <= 0 (the default): NO-EXPIRY mode — bootstrap stays open
-// until the first admin exists. The empty users table is the gate, so
-// the operator can open the /bootstrap URL whenever they get to it
-// (GitLab/Grafana first-run behaviour). This is what unset
-// CREWSHIP_BOOTSTRAP_WINDOW yields.
-//
-// window > 0: FINITE deploy-race window (opt-in via
-// CREWSHIP_BOOTSTRAP_WINDOW=<duration>). Bootstrap is open only for
-// that interval after startup; afterwards the handler refuses so an
-// internet-reachable instance nobody bootstrapped doesn't sit open to
-// whichever scanner finds the URL first. Headless / CI deploys hit
-// `crewship init` against the same endpoint.
-//
-// When users.count > 0 this is a no-op (armed=true, no-expiry off,
-// deadline=zero): bootstrap is already closed because Bootstrap itself
-// refuses with 410 once a user exists.
-//
-// On error (e.g. transient DB blip): armed stays false and the
-// stored error is preserved. bootstrapWindowOpen() then fails closed
-// — the handler refuses rather than treating the unset deadline as
-// "no window so allow". This is the security-conservative choice for
-// the deploy-race vector the window exists to defend against.
-func (h *AuthHandler) ArmDeployRaceWindow(ctx context.Context, window time.Duration) error {
-	var count int
-	if err := h.db.QueryRowContext(ctx, "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
-		// Fail-closed: record the error so subsequent bootstrap
-		// requests refuse instead of falling through to "no window
-		// armed = allow". The operator can fix the DB and restart.
-		h.bootstrapMu.Lock()
-		h.bootstrapArmed = false
-		h.bootstrapArmingErr = err
-		h.bootstrapMu.Unlock()
-		return err
-	}
-	if count > 0 {
-		// Already bootstrapped — mark armed with zero deadline so
-		// bootstrapWindowOpen() returns false ("consumed") rather
-		// than the dev-only "never armed" branch. Bootstrap handler
-		// also short-circuits on users.count > 0, so both layers
-		// agree: bootstrap is closed.
-		h.bootstrapMu.Lock()
-		h.bootstrapArmed = true
-		h.bootstrapNoExpiry = false
-		h.bootstrapDeadline = time.Time{}
-		h.bootstrapArmingErr = nil
-		h.bootstrapMu.Unlock()
-		return nil
-	}
-	h.bootstrapMu.Lock()
-	h.bootstrapArmed = true
-	h.bootstrapArmingErr = nil
-	if window <= 0 {
-		// Default: open until the first admin exists, no deadline.
-		h.bootstrapNoExpiry = true
-		h.bootstrapDeadline = time.Time{}
-	} else {
-		// Opt-in finite deploy-race window.
-		h.bootstrapNoExpiry = false
-		h.bootstrapDeadline = time.Now().Add(window)
-	}
-	deadline := h.bootstrapDeadline
-	noExpiry := h.bootstrapNoExpiry
-	h.bootstrapMu.Unlock()
-
-	publicURL := strings.TrimRight(os.Getenv("CREWSHIP_PUBLIC_URL"), "/")
-	if publicURL == "" {
-		// Fall back to the instance's actual port, not a hardcoded 8080 —
-		// multi-instance dev (dev.sh exports CREWSHIP_PORT=808N) printed a
-		// banner URL pointing at a different instance's bootstrap page.
-		port := os.Getenv("CREWSHIP_PORT")
-		if port == "" {
-			port = "8080"
-		}
-		publicURL = "http://localhost:" + port
-	}
-	bannerLine := strings.Repeat("─", 72)
-	h.logger.Warn(bannerLine)
-	h.logger.Warn("  Crewship first run — bootstrap your admin account.")
-	h.logger.Warn("")
-	h.logger.Warn("  Open this URL in your browser and fill in the form:")
-	h.logger.Warn("       " + publicURL + "/bootstrap")
-	h.logger.Warn("")
-	if noExpiry {
-		h.logger.Warn("  This window stays open until you create the admin account.")
-		h.logger.Warn("  Or use 'crewship init' from this host for headless setup.")
-	} else {
-		h.logger.Warn("  Window closes at: " + deadline.Format(time.RFC3339))
-		h.logger.Warn("  After that, restart the server to arm a new window,")
-		h.logger.Warn("  or use 'crewship init' from this host for headless setup.")
-	}
-	h.logger.Warn(bannerLine)
-	return nil
-}
-
-// bootstrapWindowOpen reports whether the deploy-race window is still
-// open AND was successfully armed.
-//
-// Returns true ONLY when ArmDeployRaceWindow ran without error AND
-// the deadline is still in the future. Two false paths:
-//   - armed=false        → arming failed or was never attempted. Refuse.
-//     Combined with the dev/test "never armed" state, that's still
-//     the safer fail-closed branch: production always arms, so a
-//     non-armed state in prod can only mean DB failure.
-//   - armed=true, deadline=zero or in the past → window consumed
-//     (successful bootstrap closed it) or expired.
-//
-// Callers also need to short-circuit on users.count > 0 separately —
-// the window state says nothing about whether the instance was
-// actually bootstrapped; both are independent gates.
-func (h *AuthHandler) bootstrapWindowOpen() bool {
-	h.bootstrapMu.Lock()
-	defer h.bootstrapMu.Unlock()
-	if !h.bootstrapArmed {
-		return false
-	}
-	if h.bootstrapNoExpiry {
-		// Default mode: open until the first admin exists. The Bootstrap
-		// handler's users.count > 0 short-circuit is what ultimately
-		// closes it; closeBootstrapWindow clears this on success.
-		return true
-	}
-	if h.bootstrapDeadline.IsZero() {
-		return false
-	}
-	return time.Now().Before(h.bootstrapDeadline)
-}
-
-// bootstrapArmingFailed reports whether the most recent
-// ArmDeployRaceWindow call returned an error (e.g. transient DB
-// failure). Used by the Bootstrap handler to surface a distinct 503
-// when the cause is "we couldn't probe the DB" rather than the
-// generic 410 "expired" — operators benefit from the actionable
-// error message and we keep fail-closed on the security side.
-func (h *AuthHandler) bootstrapArmingFailed() bool {
-	h.bootstrapMu.Lock()
-	defer h.bootstrapMu.Unlock()
-	return !h.bootstrapArmed && h.bootstrapArmingErr != nil
-}
-
-// closeBootstrapWindow zeroes the deadline AND clears no-expiry mode so
-// subsequent bootstrap calls return 410 — even in the default open-until-
-// admin mode and even if they arrive before any original deadline.
-// Called by Bootstrap on success — one-shot semantics.
-func (h *AuthHandler) closeBootstrapWindow() {
-	h.bootstrapMu.Lock()
-	defer h.bootstrapMu.Unlock()
-	h.bootstrapNoExpiry = false
-	h.bootstrapDeadline = time.Time{}
 }
 
 // setSessionCookies creates a fresh user_sessions row and writes the
@@ -368,6 +182,18 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only bootstrap may create the first user, even on an installation
+	// that permits public signup after setup.
+	var initialized bool
+	if err := h.db.QueryRowContext(r.Context(), "SELECT EXISTS (SELECT 1 FROM users)").Scan(&initialized); err != nil {
+		replyInternalError(w, h.logger, "check whether setup is complete", err)
+		return
+	}
+	if !initialized {
+		replyError(w, http.StatusForbidden, "Complete first-admin setup before registering users")
+		return
+	}
+
 	// Taken means any account answers to the address, or several older
 	// accounts share it in different case (emailidentity.Ambiguous).
 	_, found, ambiguous, err := lookupUserIDByEmail(r.Context(), h.db, req.Email)
@@ -414,8 +240,9 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
-	_, err = tx.ExecContext(r.Context(),
-		"INSERT INTO users (id, full_name, email, hashed_password, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+	inserted, err := tx.ExecContext(r.Context(),
+		`INSERT INTO users (id, full_name, email, hashed_password, created_at, updated_at)
+		 SELECT ?, ?, ?, ?, ?, ? WHERE EXISTS (SELECT 1 FROM users)`,
 		userID, req.FullName, req.Email, string(hashed), now, now)
 	if err != nil {
 		// users.email is UNIQUE, so a concurrent signup for the same
@@ -429,6 +256,14 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		replyInternalError(w, h.logger, "insert user", err)
+		return
+	}
+
+	if n, err := inserted.RowsAffected(); err != nil {
+		replyInternalError(w, h.logger, "signup: check user creation", err)
+		return
+	} else if n == 0 {
+		replyError(w, http.StatusForbidden, "Complete first-admin setup before registering users")
 		return
 	}
 
@@ -704,79 +539,30 @@ If that was you, sign in with your existing password — or use the "Forgot pass
 If it wasn't you, no action is needed: your password was not changed and no new account was created.`
 }
 
-// Bootstrap creates the first admin user on an empty database.
-//
-// This endpoint is unauthenticated; defense against the deploy-race
-// (a LAN-reachable scanner racing the operator to be the first POST)
-// is threefold:
-//
-//  1. First-run window: by default it has no expiry — bootstrap stays
-//     open until the first admin exists, because the empty users table
-//     is the gate, not a clock (see ArmDeployRaceWindow). Setting
-//     CREWSHIP_BOOTSTRAP_WINDOW=<duration> opts into a finite window
-//     after server start, after which the handler refuses with 410
-//     until a restart. That is for instances reachable from the
-//     internet before anyone bootstraps them, where an open-ended
-//     window is open to whichever scanner finds the URL first.
-//
-//  2. Fail-closed on arming failure: if ArmDeployRaceWindow couldn't
-//     probe the users table at startup (transient DB blip), the
-//     window stays "not armed" and the handler returns 503 rather
-//     than falling through to "no window = allow". The operator
-//     restarts the server once the DB is healthy.
-//
-//  3. One-shot semantics at the DB boundary: the transaction at the
-//     bottom runs COUNT(*) on users inside the tx and aborts on >0,
-//     so two concurrent POSTs both seeing "no users yet" outside the
-//     tx still serialise on the SQLite write lock — exactly one
-//     commits, the other 410s. closeBootstrapWindow zeroes the
-//     in-memory deadline too so a third sibling can't slip through
-//     the pre-tx window check after the first commit lands.
-//
-// Headless / CI path: `crewship init --server <url> --email … --name …`
-// is the CLI wrapper around this endpoint, useful for Ansible, Docker
-// Compose, and provisioning scripts that can't open a browser. It
-// hits the same window + race protections.
+// Bootstrap creates the first admin on an empty database. A code is
+// required for both browser and CLI requests. The guarded insert remains
+// authoritative when two operators submit the same code concurrently.
+// POST /api/v1/bootstrap
 func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
-	// Fast 410 path: already bootstrapped (users.count > 0). Returned
-	// before the window check so a re-POST gets an actionable "log in"
-	// message instead of a generic "window closed" one. This is a
-	// pre-tx hint only; the authoritative check is inside the
-	// transaction at the bottom.
-	var existingCount int
-	if err := h.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM users").Scan(&existingCount); err == nil && existingCount > 0 {
+	var initialized bool
+	if err := h.db.QueryRowContext(r.Context(), "SELECT EXISTS (SELECT 1 FROM users)").Scan(&initialized); err != nil {
+		h.logger.Error("bootstrap: check installation", "error", err)
+		replyError(w, http.StatusServiceUnavailable, "Cannot check first-admin setup status")
+		return
+	}
+	if initialized {
 		replyError(w, http.StatusGone, "Already initialized — please log in at /login instead")
 		return
 	}
-	// Fail-closed on arming failure: distinguish a real DB error at
-	// arm time from "never armed" (test harness) so production refuses
-	// rather than falling through.
-	if h.bootstrapArmingFailed() {
-		h.logger.Warn("bootstrap: refused — deploy-race window arming failed",
-			"remote_addr", r.RemoteAddr)
-		replyError(w, http.StatusServiceUnavailable, "Bootstrap arming failed at server startup — restart the server once the database is reachable")
-		return
+	var req struct {
+		signupRequest
+		SetupToken string `json:"setup_token"`
 	}
-	// Deploy-race window check. A zero deadline + armed=true means the
-	// window was consumed or the DB was already populated at arm time;
-	// 410 with the "expired" message lets the operator restart. A
-	// "never armed" state (test harness) falls through unconditionally,
-	// which is OK because production always arms.
-	if !h.bootstrapWindowOpen() {
-		h.bootstrapMu.Lock()
-		armed := h.bootstrapArmed
-		h.bootstrapMu.Unlock()
-		if armed {
-			h.logger.Warn("bootstrap: refused — deploy-race window expired or already consumed",
-				"remote_addr", r.RemoteAddr, "user_agent", r.Header.Get("User-Agent"))
-			replyError(w, http.StatusGone, "Bootstrap window expired — restart the server to open a new one")
-			return
-		}
-	}
-
-	var req signupRequest
 	if err := readJSON(r, &req); err != nil {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
+		return
+	}
+	if !h.authorizeBootstrap(w, req.SetupToken) {
 		return
 	}
 	req.Email = canonicalEmail(req.Email)
@@ -814,6 +600,11 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 	}
 	defer tx.Rollback()
 
+	// The code may have expired while hashing or waiting for the writer.
+	if !h.authorizeBootstrap(w, req.SetupToken) {
+		return
+	}
+
 	// onboarding_completed=0 on purpose: the new /bootstrap → /onboarding
 	// flow runs the workspace + crew template + adapter wizard AFTER
 	// the admin row exists. Pre-2026-05-13 the bootstrap handler WAS
@@ -824,13 +615,8 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 	// fires — otherwise the dashboard gate sees "done" and skips
 	// straight past the wizard the user just sent themselves into.
 	//
-	// `WHERE NOT EXISTS (SELECT 1 FROM users)` makes the insert
-	// itself the singleton gate. Two concurrent POSTs both pass the
-	// pre-tx and in-tx COUNT checks (their snapshots see no users)
-	// but only one INSERT actually writes a row — the other gets
-	// RowsAffected=0 and we 410. This closes the deploy-race even
-	// when the two POSTs arrive with different emails (no UNIQUE
-	// constraint conflict to lean on).
+	// Only one transaction can create the first user, even if the
+	// requests use different email addresses.
 	res, err := tx.ExecContext(r.Context(),
 		`INSERT INTO users (id, full_name, email, hashed_password, onboarding_completed, created_at, updated_at)
 		 SELECT ?, ?, ?, ?, 0, ?, ?
@@ -925,13 +711,11 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Consume only after all writes commit. A rolled-back attempt can retry.
+	h.closeBootstrapWindow()
 	if notifyOwner != nil {
 		notifyOwner()
 	}
-
-	// One-shot: close the deploy-race window so a second POST gets 410
-	// even if it races us inside the original deadline.
-	h.closeBootstrapWindow()
 
 	// Set browser session cookies inline so the freshly-created admin
 	// lands authenticated on /onboarding without the frontend having

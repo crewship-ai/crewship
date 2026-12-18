@@ -246,6 +246,12 @@ function initials(label: string): string {
 export interface ProviderMarkProps {
   /** Provider key: discord | slack | … | email | webhook | composio. */
   provider: string
+  /**
+   * With `bare`: a built-in kind (email, webhook) or an unknown service is
+   * drawn in the text colour, not a category colour (Harbor 4, rule 5). A
+   * third-party brand keeps its logo, which names the service.
+   */
+  neutral?: boolean
   /** Fallback label for the lettermark when the provider is unknown. */
   label?: string
   /**
@@ -277,6 +283,7 @@ export function ProviderMark({
   logoUrl,
   className,
   bare,
+  neutral = false,
 }: ProviderMarkProps) {
   const key = provider.toLowerCase()
   const brand = BRANDS[key]
@@ -352,7 +359,7 @@ export function ProviderMark({
 
   if (builtin) {
     const Icon = builtin.Icon
-    if (bare) return <Icon className="h-full w-full" style={{ color: builtin.color }} />
+    if (bare) return <Icon className="h-full w-full" style={neutral ? undefined : { color: builtin.color }} aria-label={builtin.label} />
     return (
       <span
         data-provider-mark={key}
@@ -369,7 +376,7 @@ export function ProviderMark({
 
   const text = letter?.label ?? label ?? provider
   const colour = letter?.color ?? "#6B7280"
-  if (bare) return <Plug className="h-full w-full" style={{ color: colour }} aria-label={text} />
+  if (bare) return <Plug className="h-full w-full" style={neutral ? undefined : { color: colour }} aria-label={text} />
   return (
     <span
       className={cn(

@@ -19,6 +19,9 @@ const RETIRED = [
   "skills-rail",
   "skills-detail",
   "?vendor=workspace",
+  // Harbor 2's library table and its phone rows (Harbor 4 has one quiet list).
+  "[data-slot=skill-row]",
+  "skills-phone-rows",
 ]
 
 describe("manual skills scripts", () => {
@@ -34,6 +37,6 @@ describe("manual skills scripts", () => {
 
   it("skills-eval.mjs checks the panel, the Views keys, the library rows and the skill page", () => {
     const src = read("skills-eval.mjs")
-    for (const control of ['"Add skill"', "Add skill steps", "[data-panel-id=skills]", "aria-keyshortcuts", "[data-slot=skill-row]", "Give to agents", "scrollWidth"]) expect(src).toContain(control)
+    for (const control of ['"Add skill"', "Add skill steps", "[data-panel-id=skills]", "aria-keyshortcuts", "[data-slot=skills-library] [data-slot=quiet-row]", "quiet-row-detail", "Give to agents", "scrollWidth"]) expect(src).toContain(control)
   })
 })

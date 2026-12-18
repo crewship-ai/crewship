@@ -380,7 +380,7 @@ var agentInboxMCPTool = memoryMCPToolDescriptor{Name: "inbox_read", Description:
 
 func (s *Server) respondRoutinesMCPToolsList(w http.ResponseWriter, r *http.Request, req memoryMCPRequest) {
 	tools := routineMCPTools
-	if s.humanInboxDiscovered(r) {
+	if s.humanInboxAvailable(r) {
 		tools = append(append([]memoryMCPToolDescriptor(nil), tools...), agentInboxMCPTool)
 	}
 	if s.ipc != nil && s.ipc.GridCraftEnabled {
@@ -389,6 +389,7 @@ func (s *Server) respondRoutinesMCPToolsList(w http.ResponseWriter, r *http.Requ
 	}
 	if s.ipc != nil && s.ipc.CraftSheetEnabled {
 		tools = append(append([]memoryMCPToolDescriptor(nil), tools...), craftSheetMCPCatalog()...)
+		tools = append(tools, craftAgentMCPCatalog()...)
 		s.prewarmCraftSheet(r)
 	}
 	result, _ := json.Marshal(map[string]any{"tools": tools})
@@ -431,6 +432,9 @@ func (s *Server) respondRoutinesMCPToolsCall(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if s.respondCraftSheetMCPToolCall(w, r, req, params.Name, params.Arguments) {
+		return
+	}
+	if s.respondCraftAgentMCPToolCall(w, r, req, params.Name, params.Arguments) {
 		return
 	}
 	if s.respondDocumentDraftMCPToolCall(w, r, req, params.Name, params.Arguments) {

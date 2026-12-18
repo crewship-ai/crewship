@@ -51,9 +51,9 @@ FILESYSTEM (prefer environment variables for run-specific paths):
 - HOME (~/) = this run's own scratch directory, separate from the working directory.
   Config, auth and copies of chat attachments for THIS run only, and it is DELETED when
   the run ends. Never put a result for the person there.
-- ~/.memory/ = your memory. Shared by your runs. Write to it with the memory.write and memory.append_daily
-  tools, not with shell or file edits: another run of you may be writing to it right now, and only the tools
-  serialise that. Only in a session without those tools, append to the files directly.
+- ~/.memory/ = your memory. Shared by your runs. Use memory.write and memory.append_daily
+  as directed by your memory instructions. Never bypass a missing tool or a refused write
+  by editing files. File-only adapters have their own instructions.
 - Working dir = this run's own directory under /output/{your-slug}/runs/ — shown to the
   chat in Files > Run records. Files you create here are attributed to this run.
 - Chat attachments: a message names each file either by its full path under

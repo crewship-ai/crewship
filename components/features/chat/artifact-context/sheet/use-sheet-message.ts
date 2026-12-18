@@ -58,7 +58,9 @@ export function useSheetMessage({ scope, pageId, blocked, version, ownSave, defa
     allowed && !blocked && pageId && version ? { artifact_refs: [{ page_id: pageId, version }] } : undefined, [allowed, blocked, pageId, version])
   // The standing choice is on and only the version is missing (the editor is opening): Send waits for it.
   const awaitsVersion = defaultAllowed && pageId !== null && !version && !stale && (current?.touched ? current.value : kept !== "off")
-  return { allowed, setAllowed, requireConsent, sent, metadata, stale, awaitsVersion }
+  // What the person chose, whether or not it can apply now (offline the editor names no version): the switch shows this, disabled.
+  const chosen = pageId !== null && !stale && (defaultAllowed ? (current?.touched ? current.value : kept !== "off") : Boolean(current?.value))
+  return { allowed, setAllowed, requireConsent, sent, metadata, stale, awaitsVersion, chosen }
 }
 
 const keptKey = (key: string) => `crewship.sheet-consent:v1:${key}`

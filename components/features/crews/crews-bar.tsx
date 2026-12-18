@@ -32,9 +32,20 @@ async function copy(text: string, what: string) {
   }
 }
 
-/** The /crews top bar with nothing open: the area name and New. */
-export function CrewsRootBar() {
-  return <SubBar title="Crews" ariaLabel="Crews" actions={<CrewsNewMenu />} />
+/**
+ * The /crews top bar with nothing open: Crews › the list's view (Harbor 4,
+ * rule 2; the area name links to the first list) and New.
+ */
+export function CrewsRootBar({ view }: { view?: string } = {}) {
+  return (
+    <SubBar
+      title="Crews"
+      ariaLabel="Crews"
+      heading={false}
+      path={view ? [{ label: view }] : undefined}
+      actions={<CrewsNewMenu />}
+    />
+  )
 }
 
 /**
@@ -50,8 +61,11 @@ export function CrewPageBar({
   onViewYaml,
   onDownloadYaml,
   onDelete,
+  onCrew,
 }: {
   crew: { id: string; name: string; slug: string }
+  /** The crew's crumb on a section other than Overview: back to Overview. */
+  onCrew?: () => void
   lead: { name: string; slug: string } | null
   onTerminal: () => void
   onHire?: () => void
@@ -72,6 +86,7 @@ export function CrewPageBar({
     <SubBar
       title="Crews"
       section={crew.name}
+      path={[{ label: crew.name, onClick: onCrew }]}
       heading={false}
       ariaLabel={`Crews, ${crew.name}`}
       actions={isMobile ? chat : (
@@ -114,9 +129,12 @@ export function AgentPageBar({
   running,
   onTerminal,
   onStop,
+  onCrew,
 }: {
   agent: { id: string; name: string; slug: string }
   crewName: string | null
+  /** The crew's crumb: opens the crew. */
+  onCrew?: () => void
   running: boolean
   onTerminal?: () => void
   onStop?: () => void
@@ -126,6 +144,7 @@ export function AgentPageBar({
   return (
     <SubBar
       title="Crews"
+      path={crewName ? [{ label: crewName, onClick: onCrew }, { label: agent.name }] : [{ label: agent.name }]}
       section={crewName ? <>{crewName}<ChevronRight className="mx-1 inline size-3.5 text-muted-foreground-soft" aria-hidden /><span className="sr-only"> › </span>{agent.name}</> : agent.name}
       heading={false}
       ariaLabel={`Crews, ${crewName ? `${crewName}, ` : ""}${agent.name}`}

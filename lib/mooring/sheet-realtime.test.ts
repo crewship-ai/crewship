@@ -342,6 +342,55 @@ it.each(["head_range_conflict", "stale_base"])("protects edits entered after cap
   } finally { await r.controller.close() }
 })
 
+it("after a conflict the editor could not take (a cell being typed in), resolving it saves again against the head", async () => {
+  const save = vi.fn(async (request: NativeSaveRequest) => request.baseVersion === "1" ? merged(request) : exactReceipt(request))
+  const r = saveRig({ save })
+  r.adoptMerged.mockImplementationOnce(async () => { r.edit(); throw Error("head_range_conflict") })
+  try {
+    expect(await r.controller.catchUp("3")).toBe(false)
+    expect(r.controller.mergeBlocked()).toBe(true)
+    // Blocked: further typing saves nothing.
+    r.edit()
+    await r.controller.save()
+    expect(save).toHaveBeenCalledOnce()
+    // Compare resolved it: the work goes again from its base, and this time the editor takes the merged head.
+    expect(await r.controller.retryMerge()).toBe(true)
+    expect(save).toHaveBeenCalledTimes(2)
+    expect(save.mock.calls[1][0]).toMatchObject({ baseVersion: "1" })
+    expect(r.controller.mergeBlocked()).toBe(false)
+    expect(r.controller.currentBase()).toBe("3")
+    // The person's values put back on top: the next save goes against the head.
+    r.edit()
+    await r.controller.save()
+    expect(save).toHaveBeenCalledTimes(3)
+    expect(save.mock.calls[2][0]).toMatchObject({ baseVersion: "3" })
+    expect(r.controller.confirmedVersion()).toBe("4")
+  } finally { await r.controller.close() }
+})
+
+it("keeps the block when the editor refuses the merged version again", async () => {
+  const save = vi.fn(async (request: NativeSaveRequest) => merged(request))
+  const r = saveRig({ save })
+  r.adoptMerged.mockImplementation(async () => { throw Error("head_range_conflict") })
+  try {
+    expect(await r.controller.catchUp("3")).toBe(false)
+    expect(await r.controller.retryMerge()).toBe(false)
+    expect(r.controller.mergeBlocked()).toBe(true)
+    expect(r.controller.currentBase()).toBe("1")
+  } finally { await r.controller.close() }
+})
+
+it("keeps a realtime Sheet's edits in this browser at once while offline", async () => {
+  const save = vi.fn(async (request: NativeSaveRequest) => exactReceipt(request))
+  const r = saveRig({ save })
+  try {
+    r.controller.setOffline(true)
+    r.edit()
+    await vi.waitFor(() => expect(r.persist).toHaveBeenCalled(), { timeout: 3000 })
+    expect(save).not.toHaveBeenCalled()
+  } finally { await r.controller.close() }
+})
+
 it("publishes disjoint edits after discarding local captures at the GridCraft limit", async () => {
   const outstanding = new Set<string>()
   let sequence = 0

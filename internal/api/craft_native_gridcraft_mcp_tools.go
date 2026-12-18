@@ -2,7 +2,10 @@ package api
 
 import (
 	"encoding/json"
+
 	"errors"
+	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/craftapps"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,10 +22,25 @@ const (
 )
 
 // The host's GridCraft allowlist. A tool outside it is never listed or called.
+// It is derived from the one declaration of what GridCraft may offer an agent
+// (internal/craftagent/policy/gridcraft.json, blocked tools left out); this
+// layer still checks every call itself.
 var (
-	gridCraftMCPReadTools  = []string{"read_range", "inspect_workbook", "get_cell", "list_commands", "list_functions", "evaluate_formula"}
-	gridCraftMCPWriteTools = []string{"write_range", "set_cell", "clear_range", gridCraftMCPReplaceTool}
+	gridCraftMCPReadTools  = craftagent.MustPolicy(craftapps.Sheet).Allowed(craftagent.AccessRead)
+	gridCraftMCPWriteTools = gridCraftMCPContentTools()
 )
+
+// gridCraftMCPContentTools are the policy's write tools of the content class: the cell writes
+// this route plans and proves. Structural tools go through craft_call only.
+func gridCraftMCPContentTools() []string {
+	var out []string
+	for _, t := range craftagent.MustPolicy(craftapps.Sheet).Tools {
+		if t.Access == craftagent.AccessWrite && t.Class == craftagent.ClassContent && t.Blocked == "" {
+			out = append(out, t.Name)
+		}
+	}
+	return out
+}
 
 func gridCraftMCPAccess(name string) gridCraftMCPToolAccess {
 	switch {

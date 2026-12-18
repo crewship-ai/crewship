@@ -405,6 +405,19 @@ func TestChatStart_Auth(t *testing.T) {
 			t.Fatalf("status = %d, want 403", rr.Code)
 		}
 	})
+	t.Run("a multipart start without the create role is refused before its body is read", func(t *testing.T) {
+		h, _, _, wsID, _ := newChatStartFixture(t, nil)
+		body := &countingReader{r: strings.NewReader("--x\r\n")}
+		r := httptest.NewRequest("POST", "/api/v1/agents/agent-st/chats/start", body)
+		r.Header.Set("Content-Type", "multipart/form-data; boundary=x")
+		r.SetPathValue("agentId", "agent-st")
+		r = withWorkspaceUser(r, "test-user-id", wsID, "VIEWER")
+		rr := httptest.NewRecorder()
+		h.Start(rr, r)
+		if rr.Code != http.StatusForbidden || body.n != 0 {
+			t.Fatalf("status = %d after reading %d bytes, want 403 before any", rr.Code, body.n)
+		}
+	})
 	t.Run("unknown agent", func(t *testing.T) {
 		h, _, _, wsID, _ := newChatStartFixture(t, nil)
 		rr, _ := doChatStart(t, h, wsID, chatStartReq{key: "key-unknown-agent", content: "x", send: true, agentID: "nope"})
@@ -515,7 +528,7 @@ func TestChatStart_SendIsBoundToTheSession(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
 	}
-	if got := fake.lastOpt.Load(); got == nil || got.OriginalCredential != source {
+	if got := fake.lastOpt.Load(); got == nil || got.ReceivedAt.IsZero() || got.OriginalCredential != source {
 		t.Fatalf("send carried %+v, want the session credential %+v", got, source)
 	}
 }

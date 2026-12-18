@@ -32,6 +32,7 @@ type craftApps struct {
 	// operator profiles apply only while CraftNative.Enabled.
 	operator   map[string]config.CraftNativeDocumentProfile
 	catalog    craftassets.Catalog
+	offline    map[string]componentcatalog.CraftBuild
 	store      craftassets.Store
 	components map[string]craftapps.Component
 	// installed are the packages found in the store at startup.
@@ -74,7 +75,8 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 			"pins", craftassets.String(catalog.Pins))
 	}
 	a.store = craftassets.Store{Root: n.ComponentsDir}
-	if a.store.Root == "" && (len(catalog.Pins) > 0 || n.RetainedWordPin != "") {
+	offline := n.CatalogDir != "" || n.CatalogSHA256 != ""
+	if a.store.Root == "" && (len(catalog.Pins) > 0 || n.RetainedWordPin != "" || offline) {
 		if root, err := database.ResolveDataDirRoot(""); err == nil {
 			a.store.Root = filepath.Join(root, "craft-components")
 		} else {
@@ -86,7 +88,7 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 	// turns it off; without it workers compile as before.
 	if os.Getenv("CREWSHIP_CRAFT_COMPILE_CACHE") != "0" {
 		if root, err := database.ResolveDataDirRoot(""); err == nil {
-			if err = craftengine.EnableCompileCache(filepath.Join(root, "craft-compile-cache")); err != nil {
+			if err := craftengine.EnableCompileCache(filepath.Join(root, "craft-compile-cache")); err != nil {
 				logger.Warn("Craft engine compilation cache is off", "error", err)
 			}
 		}
@@ -95,14 +97,37 @@ func resolveCraftApps(cfg *config.Config, logger *slog.Logger) *craftApps {
 		logger.Warn("could not remove an interrupted Craft component installation", "error", err)
 	}
 	retainedPins, retainErr := retainedWordPackagePins(n.RetainedWordPin, catalog)
+	if offline && err == nil && retainErr == nil {
+		if bundle, stageErr := componentcatalog.StageCraftBundle(a.store, n.CatalogDir, n.CatalogSHA256, n.CatalogApps); stageErr != nil {
+			logger.Error("Craft catalog update refused, keeping configured packages", "error", stageErr)
+		} else {
+			a.offline = make(map[string]componentcatalog.CraftBuild)
+			for _, b := range bundle.Components {
+				if _, overridden := a.operator[b.Application]; overridden {
+					continue
+				}
+				if prior, ok := catalog.Pins[b.Application]; ok && b.Application == "wordcraft" && prior != b.Pin() && n.RetainedWordPin != "off" {
+					retainedPins = append(retainedPins, prior)
+				}
+				a.offline[b.Application] = b
+				catalog.Pins[b.Application] = b.Pin()
+				logger.Warn("Using operator-approved local Craft package", "application", b.Application, "version", b.Version, "manifest", b.ManifestSHA256)
+			}
+		}
+	}
 	a.requireWordCompatibility = len(retainedPins) > 0 || retainErr != nil
 	if retainErr != nil {
 		logger.Error("retained WordCraft catalog refused", "error", retainErr)
 	}
+	seenRetained := map[craftassets.Pin]bool{}
 	for _, retainedPin := range retainedPins {
+		if retainedPin == catalog.Pins["wordcraft"] || seenRetained[retainedPin] {
+			continue
+		}
+		seenRetained[retainedPin] = true
 		// The archive stages the one package an operator named; release defaults are verified in the store.
 		archive := ""
-		if n.RetainedWordPin != "" {
+		if pins, _ := craftassets.ParsePins(n.RetainedWordPin); pins["wordcraft"] == retainedPin {
 			archive = n.RetainedWordArchive
 		}
 		inst, err := openRetainedWordPackage(a.store, retainedPin, archive)
@@ -201,7 +226,16 @@ func openRetainedWordPackage(store craftassets.Store, pin craftassets.Pin, archi
 // when the operator, not this release, named its pin.
 func (a *craftApps) componentOf(inst *craftassets.Installed) craftapps.Component {
 	c := inst.Component
-	return craftapps.Component{Available: true, Development: a.catalog.Operator, Runtime: craftengine.RuntimeWASM, Version: c.Version,
+	source := "release"
+	if a.catalog.Operator {
+		source = "operator"
+	}
+	build, local := a.offline[c.Application]
+	local = local && build.Matches(inst)
+	if local {
+		source = "offline"
+	}
+	return craftapps.Component{Available: true, Development: a.catalog.Operator || local, PackageSource: source, ManifestSHA256: inst.Pin.ManifestSHA256, CLI: c.Application + "-cli", Runtime: craftengine.RuntimeWASM, Version: c.Version,
 		EngineRevision: c.EngineRevision, EngineSHA256: c.Engine.SHA256, EditorBundle: c.Editor.Digest}
 }
 
@@ -249,7 +283,27 @@ func (a *craftApps) policy() *craftapps.Policy {
 	if a == nil {
 		return &craftapps.Policy{}
 	}
-	return &craftapps.Policy{Locked: a.locked}
+	// Every application this build trusts a package of is on until an
+	// administrator chooses otherwise; startup then installs it (autoInstall).
+	// Agents in them are on by default too wherever an application can run
+	// (owner decision, 16 Dec 2026); CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED still
+	// locks them, and a stored administrator choice still wins.
+	on := map[string]bool{}
+	for app := range a.catalog.Pins {
+		on[app] = true
+	}
+	if len(on) > 0 || len(a.operator) > 0 {
+		on[craftapps.Agents] = true
+	}
+	return &craftapps.Policy{Locked: a.locked, DefaultOn: on}
+}
+
+// autoInstall reports whether the server may download a missing package on
+// its own: it can install, and the catalog names where packages are published.
+// A catalog without a download address (an operator's file-only pins) leaves
+// installation to the administrator.
+func (a *craftApps) autoInstall() bool {
+	return a.installable() && a.catalog.BaseURL != ""
 }
 
 // activate makes an installed package runnable: the editor origin verifies
@@ -268,38 +322,7 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 	if err != nil {
 		return goapi.CraftNativeDocumentProfile{}, craftapps.Component{}, err
 	}
-	var engine craftengine.Engine = wasm
-	// The engine runs in a worker process that can be killed (the in-process runtime has to
-	// poll its context, which made a real 235 000 cell workbook open in 122 s instead of 26 s).
-	// Where no worker can start, the in-process engine serves and says so: one WARN here and in
-	// the application's diagnostics (runtime, degraded, reason). CREWSHIP_CRAFT_ENGINE_INPROCESS=1
-	// chooses it on purpose and is not reported as degraded.
-	warn := func(reason string) {
-		slog.Warn("Craft engine runs in-process: slower, and a stuck run cannot be killed", "application", c.Application, "reason", reason)
-	}
-	if os.Getenv("CREWSHIP_CRAFT_ENGINE_INPROCESS") != "1" {
-		reason := ""
-		exe, exeErr := os.Executable()
-		switch {
-		case exeErr != nil:
-			reason = "the server binary path is unknown"
-		case craftengine.ProbeProcess(context.Background(), exe, []string{craftsession.WorkerFlag}) != nil:
-			reason = "this binary does not run as an engine worker"
-		}
-		if reason == "" {
-			proc, procErr := craftengine.NewProcess(c.Application, c.Engine.SHA256, exe, []string{craftsession.WorkerFlag}, inst.EngineLoader(), limits)
-			if procErr != nil {
-				reason = "the worker engine could not be prepared"
-			} else if fb, fbErr := craftengine.NewFallback(proc, wasm, warn); fbErr == nil {
-				engine = fb
-			}
-		}
-		if reason != "" {
-			if fb, fbErr := craftengine.NewDegraded(wasm, reason, warn); fbErr == nil {
-				engine = fb
-			}
-		}
-	}
+	engine := craftServerEngine(c.Application, c.Engine.SHA256, wasm, inst.EngineLoader(), limits)
 	if editor == nil {
 		return goapi.CraftNativeDocumentProfile{}, craftapps.Component{}, errors.New("the editor origin is disabled")
 	}
@@ -319,9 +342,10 @@ func (a *craftApps) activate(editor *editororigin.Handler, inst *craftassets.Ins
 	if workbook && c.Source.PatchSHA256 != "" {
 		build = c.Version + " patch " + c.Source.PatchSHA256
 	}
+	structural := a.structuralGridCraft(inst)
 	return goapi.CraftNativeDocumentProfile{Application: c.Application, EngineRevision: c.EngineRevision, EngineBuild: build, Engine: engine,
 		CLISHA256: c.Engine.SHA256, EditorBundle: c.Editor.Digest, EditorURL: editor.IndexURL(c.Editor.Digest), EngineModule: &goapi.EngineModuleSource{Load: inst.EngineLoader()}, CompatEditors: craftCompatEditors[c.Application], Bundled: true,
-		Workbook: workbook, File: c.DocumentFormat == craftassets.DocumentFormatFile, ChatSheetPreviewOnly: workbook && !craftRealtimeChatSheetPin(c)}, comp, nil
+		Workbook: workbook, File: c.DocumentFormat == craftassets.DocumentFormatFile, GridCraftStructural: structural, ChatSheetPreviewOnly: workbook && !structural && !craftRealtimeChatSheetPin(c)}, comp, nil
 }
 
 const hostedGridCraftEngineSHA256 = "f97310d4b8f45e65a62bdf4d15bec9f720cd2561cb67683fe8eaf1f2697ba7d4"
@@ -332,6 +356,31 @@ const hostedGridCraftPreserveLayoutEngineSHA256 = "ccca994f0afb0d791b71791cbb987
 // GridCraft 0.20.0 (fc9fd456b700) with the same WASI and private-host patch,
 // carried over from 0.19.1.
 const hostedGridCraft020EngineSHA256 = "6f5ef422f156de49982900a75bd6a5e5072e85ddbf0796eb7cccd0685a8c7a85"
+
+// GridCraft 0.20.0 with the patch that lets an unchanged formula's stored
+// result change kind when the engine calculates every function it calls.
+const hostedGridCraft020FormulaCacheEngineSHA256 = "fa81b49466430e8e9ebd0b2764ca3370c186b0345a0eec8fe7b39189c18377d4"
+
+// A new engine and editor must be approved together. A generic pin or a
+// matching version string alone never enables the structural write path.
+func (a *craftApps) structuralGridCraft(inst *craftassets.Installed) bool {
+	if inst == nil || inst.Component.Application != craftapps.Sheet || inst.Component.DocumentFormat != craftassets.DocumentFormatWorkbook {
+		return false
+	}
+	source := inst.Component.Source
+	if source.Commit != "fc9fd456b70041e7beced6d295085b83349c3ea3" ||
+		(source.PatchSHA256 != "ab7f8e84f9c7a654b70f1166fa6baf2e1925d894dbe33ae98b955cf9eaa523ac" &&
+			source.PatchSHA256 != "e83a62279ab44e621b57a3a9c4f37c7a372c93ea343cb75c7031e259bc1f5b74") {
+		return false
+	}
+	if build, ok := a.offline[craftapps.Sheet]; ok {
+		return build.Matches(inst)
+	}
+	// Store.Open verifies the entire manifest (including both digests)
+	// against this release pin. An arbitrary component override cannot opt in.
+	pin, ok := a.catalog.Pins[craftapps.Sheet]
+	return ok && !a.catalog.Operator && pin == inst.Pin
+}
 
 // Only the editor and engine built with head-ranges-v1 may enable
 // its write path. Another workbook package can still serve a preview.
@@ -350,6 +399,8 @@ func craftRealtimeChatSheetPin(c craftassets.Component) bool {
 		return c.Editor.Digest == "aa85051db36c4d775f599b90d3555ff1e476f5b66c09666019accdb751fe96ea"
 	case hostedGridCraft020EngineSHA256:
 		return c.Editor.Digest == "d08b9a501895811c0d8e77a29d0989e5aa1ae0b00792d87a05bfb50d1481048d"
+	case hostedGridCraft020FormulaCacheEngineSHA256:
+		return c.Editor.Digest == "beaaf1db06691eb4d01c136bd2f7c20866694874f630576af42b29ddbd719b78"
 	default:
 		return false
 	}
@@ -385,4 +436,44 @@ func (a *craftApps) installer(editor *editororigin.Handler) goapi.CraftComponent
 var craftCompatEditors = map[string]string{
 	// gridcraft 0.12.1 (engine e68d192), editor of the v0.1.0-rc.2 package
 	"gridcraft": "07c5dae419ffff802dd951eeeaa4640a5ee5c76c4afa089c5b61e65c93b6d7ad",
+}
+
+// craftServerEngine is the engine the server runs an installed package's
+// commands on: a worker process over the in-process wasm, or wasm alone
+// (degraded) where no worker can start. Agent tools and the package tests use
+// the same choice.
+func craftServerEngine(application, sha256Hex string, wasm craftengine.Engine, load func() ([]byte, error), limits craftengine.Limits) craftengine.Engine {
+	var engine craftengine.Engine = wasm
+	// The engine runs in a worker process that can be killed (the in-process runtime has to
+	// poll its context, which made a real 235 000 cell workbook open in 122 s instead of 26 s).
+	// Where no worker can start, the in-process engine serves and says so: one WARN here and in
+	// the application's diagnostics (runtime, degraded, reason). CREWSHIP_CRAFT_ENGINE_INPROCESS=1
+	// chooses it on purpose and is not reported as degraded.
+	warn := func(reason string) {
+		slog.Warn("Craft engine runs in-process: slower, and a stuck run cannot be killed", "application", application, "reason", reason)
+	}
+	if os.Getenv("CREWSHIP_CRAFT_ENGINE_INPROCESS") != "1" {
+		reason := ""
+		exe, exeErr := os.Executable()
+		switch {
+		case exeErr != nil:
+			reason = "the server binary path is unknown"
+		case craftengine.ProbeProcess(context.Background(), exe, []string{craftsession.WorkerFlag}) != nil:
+			reason = "this binary does not run as an engine worker"
+		}
+		if reason == "" {
+			proc, procErr := craftengine.NewProcess(application, sha256Hex, exe, []string{craftsession.WorkerFlag}, load, limits)
+			if procErr != nil {
+				reason = "the worker engine could not be prepared"
+			} else if fb, fbErr := craftengine.NewFallback(proc, wasm, warn); fbErr == nil {
+				engine = fb
+			}
+		}
+		if reason != "" {
+			if fb, fbErr := craftengine.NewDegraded(wasm, reason, warn); fbErr == nil {
+				engine = fb
+			}
+		}
+	}
+	return engine
 }

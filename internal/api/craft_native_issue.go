@@ -117,6 +117,7 @@ func (m *craftNativeHTTP) issue(w http.ResponseWriter, r *http.Request) {
 		if old.boot != boot || now >= old.deadline {
 			delete(m.sessionsByHash, hash)
 			delete(m.sessionsByID, old.id)
+			delete(m.streamed, old.id)
 		}
 	}
 	for key, request := range m.requests {

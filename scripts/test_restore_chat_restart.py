@@ -94,6 +94,7 @@ class Offline(unittest.TestCase):
             folder = root / "state" / name
             data = folder / "data"
             data.mkdir(parents=True)
+            (data / "bootstrap-token").write_text("b" * 64 + "\n")
             file = data / "crewship.db"
             with closing(sqlite3.connect(file)) as db:
                 db.executescript("""
@@ -124,6 +125,8 @@ class Offline(unittest.TestCase):
                     pass
 
                 def request(self, method, path, *args):
+                    if path == "/api/v1/bootstrap" and json.loads(args[0]).get("setup_token") != "b" * 64:
+                        raise AssertionError("bootstrap omitted the fixture's setup token")
                     calls.append(path)
 
                 def getresponse(self):

@@ -121,7 +121,8 @@ describe("a refused upload", () => {
   })
 
   it("names the cap when the file was too big to even try", async () => {
-    const huge = pdf("huge.pdf", 33 * 1024 * 1024)
+    const huge = pdf("huge.pdf")
+    Object.defineProperty(huge, "size", { value: 81 * 1024 * 1024 })
     go([huge], "picker")
     await waitFor(() => expect(named("attachment_upload_failed")).toHaveLength(1))
     expect(named("attachment_upload_failed")[0].payload).toMatchObject({ reason: "too_large" })

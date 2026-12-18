@@ -11,7 +11,7 @@ import {
 import { remainingLabel } from "@/components/features/inbox/inbox-derive"
 import {
   SidebarActiveChip, SidebarActiveChips, SidebarFilterButton, SidebarRow, SidebarSearch,
-  SidebarSection, SidebarSpaces, SidebarToolbar, SidebarViewButton,
+  SidebarSection, SidebarToolbar, SidebarViewButton,
 } from "@/components/layout/sidebar-kit"
 import {
   FACET_VALUE_LIMIT, SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets, type SidebarFacetValue,
@@ -20,6 +20,8 @@ import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { Badge } from "@/components/ui/badge"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import { InlineEmpty } from "@/components/ui/inline-empty"
+import { PanelLevelHeader, PanelShortList } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 
@@ -118,13 +120,25 @@ interface Props {
   onRetry?: () => void
   /** The list's scroller, so the page can keep its position (phone pilot). */
   scrollRef?: Ref<HTMLDivElement>
+  /**
+   * Harbor 4: the panel is a stack. "root" is the Inbox itself (the three
+   * places and what needs you first); "list" is one place's list under a
+   * "‹ Inbox" header. Absent: the list, as before.
+   */
+  level?: "root" | "list"
+  /** With levels, `onView` also opens that place's list level. */
+  onLevel?: (level: "root" | "list") => void
+  /** Root: the few decisions to take first (already ordered). */
+  needsFirst?: InboxV2Entry[]
+  /** Root: a short status per place ("3 expire soon", "6 new"). */
+  spaceMeta?: Partial<Record<InboxV2View, string>>
 }
 
 export function InboxV2Explorer({
   view, onView, viewCounts, historyNote, entries, facetCounts: serverFacets, canLoadMore = false, loadingMore = false, onLoadMore, visible, filters, onFilters, attention, onClearAttention,
   selectedKey, onOpen, overviewSelected = false, onOverview, sort = "urgency", onSort,
   lookup = EMPTY_INBOX_LOOKUP, loading = false, picking = false, picked, onTogglePicking, onPick,
-  error = null, onRetry, scrollRef,
+  error = null, onRetry, scrollRef, level = "list", onLevel, needsFirst = [], spaceMeta = {},
 }: Props) {
   // Memoised on the feed, not on the render: the explorer re-renders on every
   // keystroke in search, and the counts do not depend on the filters at all.
@@ -233,10 +247,75 @@ export function InboxV2Explorer({
           { label: "Operational alerts", rows: visible.filter((entry) => !needsHumanDecision(entry)) },
         ]
 
+  if (level === "root" && onLevel) {
+    // The Inbox's root level: the three places as quiet rows (rule 3: the
+    // panel navigates, it never copies the content), then what needs you
+    // first. A search or a place opens the list level.
+    return (
+      <div className="flex h-full min-h-0 flex-1 flex-col" data-inbox-level="root">
+        <PanelLevelHeader icon={Inbox} title="Inbox" />
+        <SidebarToolbar>
+          <div ref={searchRef} data-inbox-search className="relative min-w-0 flex-1">
+            <SidebarSearch
+              value={filters.search}
+              onValueChange={(search) => { set({ search }); if (search.trim() !== "") onLevel("list") }}
+              placeholder="Search inbox…"
+            />
+          </div>
+        </SidebarToolbar>
+        <div ref={scrollRef} data-inbox-list-scroller className="min-h-0 flex-1 overflow-y-auto pb-2">
+          <PanelSpaces
+            label="Inbox spaces"
+            keys="page"
+            value={null}
+            onChange={onView}
+            items={SPACES.map((s) => ({ ...s, count: spaceMeta[s.key] ?? (s.key !== "history" && viewCounts[s.key] ? viewCounts[s.key] : undefined) }))}
+          />
+          {loading && entries.length === 0 ? (
+            <p role="status" className="px-3 py-3 text-label text-muted-foreground">Loading inbox…</p>
+          ) : error ? (
+            <div className="p-2" data-testid="inbox-list-error" role="alert">
+              <InlineEmpty
+                icon={AlertTriangle}
+                text="The inbox could not load. Nothing was changed."
+                action={onRetry ? <Button size="sm" variant="outline" onClick={onRetry}>Retry</Button> : undefined}
+              />
+            </div>
+          ) : needsFirst.length > 0 ? (
+            <PanelShortList
+              label="Needs you first"
+              count={viewCounts.action}
+              onAll={() => onView("action")}
+              className="pt-3"
+            >
+              {needsFirst.map((entry) => (
+                <EntryRow key={entry.key} entry={entry} selected={selectedKey === entry.key} onOpen={() => onOpen(entry)} lookup={lookup} />
+              ))}
+            </PanelShortList>
+          ) : (
+            <p className="px-3 py-3 text-label text-muted-foreground" data-testid="inbox-root-empty">Nothing waits for you.</p>
+          )}
+        </div>
+      </div>
+    )
+  }
+
+  const SpaceIcon = SPACES.find((s) => s.key === view)?.icon ?? Inbox
+  const levelTitle = attention ? ATTENTION_LABELS[attention] : SPACES.find((s) => s.key === view)?.label ?? "Inbox"
+
   return (
     // Inside SecondaryPanel: its kit toolbar is the panel toolbar, which
     // carries the collapse button; the panel owns width and the phone pattern.
-    <div className="flex h-full min-h-0 flex-1 flex-col">
+    <div className="flex h-full min-h-0 flex-1 flex-col" data-inbox-level="list">
+      {onLevel && (
+        <PanelLevelHeader
+          parent="Inbox"
+          onBack={() => onLevel("root")}
+          icon={SpaceIcon}
+          title={levelTitle}
+          count={loading && entries.length === 0 ? undefined : visible.length}
+        />
+      )}
       <SidebarToolbar>
         <div ref={searchRef} data-inbox-search className="relative min-w-0 flex-1">
           <SidebarSearch
@@ -340,14 +419,15 @@ export function InboxV2Explorer({
         )}
       </SidebarFacetBlock>
 
-      {/* The Overview row sits beside the spaces, not instead of one:
-          the list below stays the current space's (v67 keeps it marked). */}
-      <SidebarSpaces
+      {/* With levels the places are the root's; the list level is one place. */}
+      {!onLevel && <PanelSpaces
         label="Inbox spaces"
+        keys="page"
+        className="shrink-0"
         value={attention ? null : view}
         onChange={onView}
-        spaces={SPACES.map((s) => (s.key !== "history" ? { ...s, count: viewCounts[s.key] } : s))}
-      />
+        items={SPACES.map((s) => (s.key !== "history" ? { ...s, count: viewCounts[s.key] } : s))}
+      />}
 
       <div ref={scrollRef} data-inbox-list-scroller className="min-h-0 flex-1 overflow-y-auto pb-1 pt-1">
         {onOverview && (

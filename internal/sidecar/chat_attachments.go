@@ -51,17 +51,39 @@ func (s *Server) chatAttachmentRunRequest(w http.ResponseWriter, r *http.Request
 		writeJSONResponse(w, http.StatusBadRequest, map[string]string{"error": "invalid attachment id"})
 		return "", nil, "", false
 	}
+	q, proof, ok := s.chatAttachmentRunIdentity(w, r)
+	if !ok {
+		return "", nil, "", false
+	}
+	return id, q, proof, true
+}
+
+// chatAttachmentRunIdentity is the identity part of every chat attachment
+// route (read, content and list): the acting agent and run from the caller's
+// verified run token, the workspace from the IPC identity, as the server's
+// query, and the token itself as the proof to forward. On a refusal it has
+// written the answer and returns ok=false.
+func (s *Server) chatAttachmentRunIdentity(w http.ResponseWriter, r *http.Request) (url.Values, string, bool) {
+	if s.ipc == nil {
+		writeJSONResponse(w, http.StatusServiceUnavailable, map[string]string{"error": "IPC not configured"})
+		return nil, "", false
+	}
 	agent, _, run, present, ok := s.actingRunIdentity(r)
 	proof := s.liveRunToken(r)
 	if !present || !ok || run == "" || proof == "" {
 		writeJSONResponse(w, http.StatusForbidden, map[string]string{"error": "current agent run token required"})
-		return "", nil, "", false
+		return nil, "", false
 	}
 	q := url.Values{}
+	// The upload instead of the file's latest saved version; nothing else
+	// from the caller's query is forwarded.
+	if r.URL.Query().Get("version") == "original" {
+		q.Set("version", "original")
+	}
 	q.Set("workspace_id", s.ipc.WorkspaceID)
 	q.Set("agent_id", agent)
 	q.Set("run_id", run)
-	return id, q, proof, true
+	return q, proof, true
 }
 
 // chatAttachmentStreamTimeout bounds one whole-file transfer. The IPC JSON
@@ -105,7 +127,7 @@ func (s *Server) handleChatAttachmentContent(w http.ResponseWriter, r *http.Requ
 		_, _ = io.Copy(w, io.LimitReader(resp.Body, 64<<10))
 		return
 	}
-	for _, h := range []string{"Content-Type", "Content-Length", "X-Crewship-Attachment-Size", "X-Crewship-Attachment-Sha256"} {
+	for _, h := range []string{"Content-Type", "Content-Length", "X-Crewship-Attachment-Size", "X-Crewship-Attachment-Sha256", "X-Crewship-Attachment-Source", "X-Crewship-Attachment-Version"} {
 		if v := resp.Header.Get(h); v != "" {
 			w.Header().Set(h, v)
 		}

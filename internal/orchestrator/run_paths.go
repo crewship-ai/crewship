@@ -338,6 +338,8 @@ func (o *Orchestrator) RunIsAliveAt(ctx context.Context, location RunLocation) (
 	}
 }
 
+var errStopProbeUnknown = errors.New("stop probe returned UNKNOWN")
+
 // StopRun signals the runtime for runID and reports whether it is now gone.
 //
 // It targets that run's own tmux session, never the agent: before E0 the
@@ -421,6 +423,8 @@ func (o *Orchestrator) StopRunAt(ctx context.Context, location RunLocation) (boo
 	case strings.Contains(out, "NOTMUX"):
 		return false, fmt.Errorf("run %s: the container has no tmux, so its runtime cannot be signalled "+
 			"by session name", runID)
+	case strings.TrimSpace(out) == "UNKNOWN":
+		return false, fmt.Errorf("run %s: %w", runID, errStopProbeUnknown)
 	default:
 		return false, fmt.Errorf("run %s: the stop probe returned %q, which says nothing about whether "+
 			"the runtime is gone", runID, strings.TrimSpace(out))

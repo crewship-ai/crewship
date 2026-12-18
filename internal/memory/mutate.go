@@ -451,10 +451,13 @@ type MutateRequest struct {
 	// DeniedWrite publishes the target content atomically when the host is
 	// refused write access to the memory tree (EACCES/EPERM), as on a
 	// rootless Podman installation where the tree belongs to the crew
-	// container's mapped uid. The mutation lock then moves to a host-owned
-	// sentinel under StorageRoot; ledger, intent and confirmation are
-	// unchanged. Nil keeps a denied write an error. Requires StorageRoot.
-	DeniedWrite func(ctx context.Context, content []byte) error
+	// container's mapped uid. It is called only when this mutation holds
+	// the host-owned sentinel instead of the canonical lock. The fallback
+	// must take the canonical lock and verify expectedSHA before publishing.
+	// Nil keeps a denied write an error. Requires StorageRoot.
+	// Before the rename the writer must call fence under the canonical lock
+	// after preparing the durable file. A refusal must discard it.
+	DeniedWrite func(ctx context.Context, expectedSHA string, content []byte, fence func() error) error
 
 	// StorageRoot confines canonical reads, locks, writes and inline recovery
 	// beneath the host storage directory. HTTP callers must set this; empty is
@@ -668,39 +671,94 @@ func prepareMutation(ctx context.Context, db *sql.DB, req MutateRequest) (contex
 	return ctx, normContent, nil
 }
 
-func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normContent []byte, file *mutationFile) (MutateResult, error) {
+// RecoverOperationRooted resolves a retry whose original request cannot be
+// reconstructed from the current file (for example deleting one occurrence
+// of a repeated entry). Never recompute or apply a second edit.
+func RecoverOperationRooted(ctx context.Context, db *sql.DB, req MutateRequest) error {
+	if db == nil || req.OperationID == "" || req.Authorize == nil {
+		return ErrLedgerRequired
+	}
+	file, err := openRootedMutationFile(req.StorageRoot, req.Path, false)
+	if err != nil {
+		return err
+	}
 	defer file.close()
+	if file.missing {
+		return ErrMemoryConflict
+	}
+	unlock, err := lockMutation(ctx, req, file)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	prior, err := loadOperation(ctx, db, req.WorkspaceID, req.AuditPath, req.OperationID)
+	if err != nil {
+		return err
+	}
+	if prior == nil || prior.canonicalPath != req.Path {
+		return ErrMemoryConflict
+	}
+	if prior.state == mutationStateIntent || prior.state == mutationStateRenamed {
+		if _, _, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true, recoverAuthorityFor(req), req.Authorize); err != nil {
+			return err
+		}
+		prior, err = loadOperation(ctx, db, req.WorkspaceID, req.AuditPath, req.OperationID)
+		if err != nil {
+			return err
+		}
+	}
+	if prior == nil || prior.state != mutationStateConfirmed {
+		return ErrMemoryConflict
+	}
+	return nil
+}
+
+func lockMutation(ctx context.Context, req MutateRequest, file *mutationFile) (func(), error) {
 	if req.DeniedWrite != nil && req.StorageRoot != "" {
-		file.deniedWrite = func(content []byte) error { return req.DeniedWrite(ctx, content) }
+		file.deniedWrite = func(expectedSHA string, content []byte, fence func() error) error {
+			return req.DeniedWrite(ctx, expectedSHA, content, fence)
+		}
 		file.deniedLock = deniedLockPath(req.StorageRoot, req.Path)
 	}
 
 	// One lock for the whole supported write contract, not for one handler.
 	lk := file.lock()
 	if err := lk.Lock(); err != nil {
-		return MutateResult{}, fmt.Errorf("acquire mutation lock: %w", err)
+		return nil, fmt.Errorf("acquire mutation lock: %w", err)
 	}
-	defer func() { _ = lk.Unlock() }()
+	unlock := func() { _ = lk.Unlock() }
 
 	if err := ctx.Err(); err != nil {
-		return MutateResult{}, fmt.Errorf("post-lock context check: %w", err)
+		unlock()
+		return nil, fmt.Errorf("post-lock context check: %w", err)
 	}
 
 	// 1. Authorization. Also where I4's run/generation freshness check
 	// belongs; internal/memory cannot see the work ledger.
 	if req.Authorize != nil {
 		if err := req.Authorize(ctx); err != nil {
-			return MutateResult{}, err
+			unlock()
+			return nil, err
 		}
 	}
 
+	return unlock, nil
+}
+
+func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normContent []byte, file *mutationFile) (MutateResult, error) {
+	defer file.close()
+	unlock, err := lockMutation(ctx, req, file)
+	if err != nil {
+		return MutateResult{}, err
+	}
+	defer unlock()
 	var res MutateResult
 	res.Op = req.Op
 	res.LedgerRecorded = db != nil
 
 	// 2. Recovery, before serving any new write for this key.
 	if db != nil {
-		recovered, _, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true, recoverAuthorityFor(req))
+		recovered, _, err := recoverFileLocked(ctx, db, req.WorkspaceID, req.AuditPath, file, req.BlobRoot, true, recoverAuthorityFor(req), req.Authorize)
 		if err != nil {
 			return res, err
 		}
@@ -849,7 +907,7 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 	// 8. Prepare the publication: the tempfile beside the canonical file is
 	// created, written, fsynced and closed. Nothing is visible yet, and every
 	// path below that does not reach the rename removes the tempfile.
-	prepared, err := file.prepare(effective)
+	prepared, err := file.prepare(baseSHA, effective)
 	if err != nil {
 		return res, fmt.Errorf("durable write: %w", err)
 	}
@@ -874,39 +932,47 @@ func mutateOpened(ctx context.Context, db *sql.DB, req MutateRequest, normConten
 	// conflicted here would turn a database blip into a permanent
 	// memory_conflict for that operation id.
 	//
-	// The only operation between this check and publication is the rename
-	// itself. A lease-backed Authorize refuses a lease that expires within
-	// DefaultPublicationLeaseMargin, so a lease that passes here outlives the
-	// rename by at least that margin. What the check cannot cover is a
+	// Local writes rename immediately. A delegated writer waits for the
+	// approval byte under the canonical lock and discards late answers.
+	// The entire exchange must fit within DefaultPublicationLeaseMargin. What the check cannot cover is a
 	// revocation that does not wait for the lease (an explicit cancel or
 	// re-assignment committed while the rename runs); the rename is the
 	// publication point and nothing re-checks after it. The confirmation in
 	// step 9 records bytes published under the authority verified here, so it
 	// does not re-check either.
-	if req.Authorize != nil {
-		if err := req.Authorize(ctx); err != nil {
-			if authorityUnavailable(err) {
-				if errors.Is(err, ErrAuthorityUnavailable) {
-					return res, err
-				}
-				return res, fmt.Errorf("%w: %w", ErrAuthorityUnavailable, err)
-			}
-			if mutationID != "" {
-				if merr := markConflicted(context.WithoutCancel(ctx), db, mutationID); merr != nil {
-					return res, errors.Join(err, merr)
-				}
-			}
-			return res, err
+	fence := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
 		}
-	}
-	if req.testHook != nil {
-		if herr := req.testHook("after_authorize"); herr != nil {
-			return res, herr
+		if req.Authorize != nil {
+			if err := req.Authorize(ctx); err != nil {
+				if authorityUnavailable(err) {
+					if errors.Is(err, ErrAuthorityUnavailable) {
+						return err
+					}
+					return fmt.Errorf("%w: %w", ErrAuthorityUnavailable, err)
+				}
+				if mutationID != "" {
+					if merr := markConflicted(context.WithoutCancel(ctx), db, mutationID); merr != nil {
+						return errors.Join(err, merr)
+					}
+				}
+				return err
+			}
 		}
-	}
+		if req.testHook != nil {
+			if herr := req.testHook("after_authorize"); herr != nil {
+				return herr
+			}
+		}
 
+		return nil
+	}
 	// 8b. Publish: atomic rename, fsync parent dir.
-	if err := prepared.publish(); err != nil {
+	if err := prepared.publish(fence); err != nil {
+		if db != nil && (errors.Is(err, ErrMemoryConflict) || errors.Is(err, ErrPublicationUnsupported)) {
+			err = errors.Join(err, markConflicted(context.WithoutCancel(ctx), db, mutationID))
+		}
 		return res, fmt.Errorf("durable write: %w", err)
 	}
 	if req.testHook != nil {

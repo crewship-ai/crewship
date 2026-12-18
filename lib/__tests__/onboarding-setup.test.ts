@@ -13,20 +13,11 @@ const base: OnboardingSetupInput = {
   model: "claude-sonnet-4-6",
   apiKey: "sk-ant-oat01-fake",
   pairingMode: true,
-  telemetryOptIn: true,
 }
 
 describe("buildOnboardingSetupBody", () => {
-  it("always carries the explicit telemetry consent answer", () => {
-    // The wizard is a consent surface: both yes AND no must reach the
-    // server as concrete booleans (the server only keeps its
-    // version-based default when the field is omitted entirely).
-    expect(buildOnboardingSetupBody({ ...base, telemetryOptIn: true })).toMatchObject({
-      telemetry_opt_in: true,
-    })
-    expect(buildOnboardingSetupBody({ ...base, telemetryOptIn: false })).toMatchObject({
-      telemetry_opt_in: false,
-    })
+  it("leaves reporting choices to instance administrators", () => {
+    expect(buildOnboardingSetupBody(base)).not.toHaveProperty("telemetry_opt_in")
   })
 
   it("routes template slugs into crew_template_slug and leaves blank-path fields unset", () => {
@@ -73,7 +64,6 @@ describe("buildOnboardingSetupBody", () => {
       applied_proposal_id: "prop-123",
       workspace_name: "Acme Engineering",
       preferred_language: "Czech",
-      telemetry_opt_in: true,
     })
     expect(body.crew_template_slug).toBeUndefined()
     expect(body.crew_name).toBeUndefined()

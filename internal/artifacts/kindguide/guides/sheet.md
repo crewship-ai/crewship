@@ -22,7 +22,7 @@ copy of the file with Python or another tool instead.
 
 The host decides how your run reaches a Sheet, and the tools in this run
 show which path it chose. The run's own instruction names the exact Sheet
-and what you may do; follow it. Tools of another path are not available.
+and what you may do; follow it. Check the tools offered for this document.
 
 - `craft_sheet_*` tools: the person attached the Sheet to this chat message.
 - GridCraft tools such as `inspect_workbook` and `read_range`: the person
@@ -87,6 +87,18 @@ the sheet name in every write as `params.sheet` (sheet L, cell B8 is
 'L'!B8). Then call `craft_sheet_release`. If the apply returns
 `proposal_required`, send the same change with `craft_sheet_propose` over the
 same `base_version` and report the proposal.
+
+## Adding a worksheet in chat
+
+Discover `insert_sheet` through `craft_tools`. Use it for an explicitly
+requested new sheet and verify the saved version before another write.
+
+## Charts and dimensions in chat
+
+Start with `craft_documents` before using the cell tools. Ask `craft_tools`
+for the schema of `insert_chart`, `set_column_width` or `set_row_height`.
+Check the source range. Call the offered tool through `craft_call` with
+the current base version and a fresh request ID. Confirm the saved version.
 
 ### Attached in chat: GridCraft tools
 

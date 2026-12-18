@@ -432,7 +432,7 @@ func (o *Orchestrator) buildNudgeBlock(ctx context.Context, req AgentRunRequest)
 	if err != nil || newEntries < nudgeThreshold {
 		return ""
 	}
-	how := "with the memory.write tool (tier AGENT, mode append) before the session ends — the consolidator won't replace your personal observations. Do not edit memory files directly: only memory.write keeps the revision check."
+	how := "with the memory.write tool (tier AGENT, mode append) if available. Do not edit memory files directly. If you cannot save a note, tell the person it was not saved."
 	if !getAdapter(req.CLIAdapter).SupportsMCP() {
 		// No MCP, so no memory tool to point at (see renderMemoryInstructionsFor).
 		how = "by appending it to ~/.memory/AGENT.md before the session ends — the consolidator won't replace your personal observations."
@@ -1098,8 +1098,8 @@ func assembleSectionsEmitted(startMarker, endMarker string, sections []memorySec
 // buildMemoryInstructions returns the instruction block that teaches the agent
 // how to use persistent memory, including crew shared memory. toolCapable is
 // whether the run's CLI adapter loads MCP tools (CLIAdapter.SupportsMCP):
-// every one that does is offered the crewship-memory server whenever the
-// sidecar is up, and is told to write through it.
+// the prompt precedes sidecar setup, so a capable adapter must also know
+// what to do when a required tool is absent.
 func buildMemoryInstructions(today string, toolCapable bool) string {
 	cached := memoryInstructionsCache.Load()
 	if cached == nil || cached.date != today {
@@ -1127,10 +1127,8 @@ func renderMemoryInstructions(today string) string {
 // through memory.write / memory.append_daily: only they take the per-file lock
 // other runs of the agent share and keep the revision the memory ledger
 // checks, so a direct edit can lose a concurrent write and makes the next
-// tool write of that file fail as edited outside the contract. The file paths
-// stay as the fallback for a session in which the tool is not offered (the
-// sidecar was not reachable when the run started), and are the only way for an
-// adapter that loads no MCP tools.
+// tool write of that file fail as edited outside the contract. Only adapters
+// that cannot load MCP tools use file-based memory.
 func renderMemoryInstructionsFor(today string, toolCapable bool) string {
 	var writing, crewWrite string
 	if toolCapable {
@@ -1141,10 +1139,8 @@ func renderMemoryInstructionsFor(today string, toolCapable bool) string {
 - Other runs of you may be writing at the same time. The tools serialise that and check
   the file's revision; a direct edit is not serialised, can lose another run's entry, and
   makes your next tool write to that file fail as an edit outside the memory contract.
-- If this session has no %[2]s tools, and only then, append to the files instead:
-  ~/.memory/AGENT.md for facts and ~/.memory/daily/%[1]s.md for today's notes.
-- If memory.write refuses a write, do not work around it by editing the file. Tell the
-  person the note was not saved.
+- If a required memory tool is unavailable or refuses a write, leave the memory files
+  untouched. Tell the person the note was not saved.
 - Write early and often -- do not wait until the end of the session.`, today, MemoryMCPServerName)
 		crewWrite = "- If you are the Lead: record important crew decisions with memory.write tier=CREW mode=append."
 	} else {

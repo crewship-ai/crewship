@@ -237,16 +237,21 @@ func craftRealtimeReplay(ctx context.Context, agents *craftNativeAgentManager, p
 		}
 		commands = append(commands, raw)
 	}
+	var proof craftWorkbookFidelityProof
+	applyCtx := ctx
+	if len(commands) > 0 && len(commands) <= craftUndoBatch {
+		applyCtx = context.WithValue(ctx, craftWorkbookFidelityProofKey{}, &proof)
+	}
 	candidate := head
 	for offset := 0; offset < len(commands); offset += craftUndoBatch {
 		batch, _ := json.Marshal(commands[offset:min(offset+craftUndoBatch, len(commands))])
 		var err error
-		candidate, err = agents.config.AgentApply(ctx, p, candidate, batch)
+		candidate, err = agents.config.AgentApply(applyCtx, p, candidate, batch)
 		if err != nil {
 			return nil, err
 		}
 	}
-	if lost := craftWorkbookPartsLost(ctx, head, candidate, edits); lost != nil {
+	if lost := proof.check(ctx, head, candidate, edits); lost != nil {
 		return nil, &craftsession.FidelityLossError{Parts: lost}
 	}
 	after, err := craftUndoInspectValues(ctx, agents.config.AgentInspect, p, candidate, ops, true)

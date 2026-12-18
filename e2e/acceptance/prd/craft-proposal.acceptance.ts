@@ -468,7 +468,7 @@ class AgentFlow {
     this.page.setDefaultTimeout(45_000)
     await this.page.goto(this.doc.editorPath())
     await this.status("Read-only").waitFor({ timeout: 90_000 })
-    await (await lockButton(this.page, "Take over editing")).click()
+    await (await lockButton(this.page, "Edit")).click()
     await this.status("Ready to edit").waitFor()
   }
 
@@ -581,7 +581,7 @@ class AgentFlow {
 
   async dispose(): Promise<void> {
     try {
-      const release = await lockButton(this.page, "Hand back", 5_000)
+      const release = await lockButton(this.page, "Stop editing", 5_000)
       if (await release.count()) {
         await release.click()
         await this.status("Read-only").waitFor({ timeout: 30_000 })

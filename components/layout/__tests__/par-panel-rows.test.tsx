@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { render, screen } from "@testing-library/react"
+import { fireEvent, render, screen } from "@testing-library/react"
 import { Users } from "lucide-react"
 import { readFileSync } from "node:fs"
 import path from "node:path"
@@ -41,6 +41,34 @@ describe("panel row density (PAR-154)", () => {
     const row = screen.getByRole("tab", { name: /alpha/i })
     expect(row.className).toContain("min-h-[30px]")
     expect(row.querySelector('[data-slot="row-tile"]')).not.toBeNull()
+  })
+
+  it("PanelSpaces with nothing chosen gives Tab to the first row and hides a null count", () => {
+    render(<PanelSpaces items={[{ key: "a", label: "Alpha", icon: Users, count: null }, { key: "b", label: "Beta", icon: Users, count: 3 }]} value={null} onChange={() => {}} />)
+    const [a, b] = screen.getAllByRole("tab")
+    expect(a).toHaveAttribute("tabindex", "0")
+    expect(a).toHaveAttribute("aria-selected", "false")
+    expect(a.textContent).toBe("Alpha")
+    expect(b).toHaveAttribute("tabindex", "-1")
+    expect(b.textContent).toBe("Beta3")
+  })
+
+  it("PanelSpaces keys page leaves the digits to the page and still announces them; none announces nothing", () => {
+    const onChange = vi.fn()
+    const items = [{ key: "a", label: "Alpha", icon: Users }, { key: "b", label: "Beta", icon: Users }]
+    const { unmount } = render(<PanelSpaces items={items} value="a" onChange={onChange} keys="page" />)
+    fireEvent.keyDown(window, { key: "2" })
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole("tab", { name: /Beta/ })).toHaveAttribute("aria-keyshortcuts", "2")
+    unmount()
+    const none = render(<PanelSpaces items={items} value="a" onChange={onChange} keys="none" />)
+    fireEvent.keyDown(window, { key: "2" })
+    expect(onChange).not.toHaveBeenCalled()
+    expect(screen.getByRole("tab", { name: /Beta/ })).not.toHaveAttribute("aria-keyshortcuts")
+    none.unmount()
+    render(<PanelSpaces items={items} value="a" onChange={onChange} />)
+    fireEvent.keyDown(window, { key: "2" })
+    expect(onChange).toHaveBeenCalledWith("b")
   })
 
   it("group headers use the 11.5 px group-head role", () => {

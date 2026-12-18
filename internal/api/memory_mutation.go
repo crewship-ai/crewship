@@ -775,6 +775,9 @@ func (h *MemoryMutationHandler) replyMutationFailure(w http.ResponseWriter, r *h
 		return
 	}
 	switch {
+	case errors.Is(err, errMemorySidecarUpgradeRequired):
+		replyErrorCode(w, http.StatusServiceUnavailable, errMemorySidecarUpgradeRequired.Error(), memorySidecarUpgradeCode, "")
+		return
 	case errors.Is(err, errMemoryRunNotCurrent), errors.Is(err, errMemoryArtifactRun), errors.Is(err, errMemoryEntryAgentGone):
 		replyError(w, http.StatusForbidden, err.Error())
 		return

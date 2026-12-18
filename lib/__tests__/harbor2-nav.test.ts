@@ -1,6 +1,6 @@
 import { describe, it, expect } from "vitest"
 
-import { navSections, phoneTabs } from "../nav-sections"
+import { areaLinkAllowed, areaOf, navSections, phoneTabs } from "../nav-sections"
 
 // Harbor 2 navigation (#3350): no heading for the places you start from,
 // then Work and Build; Settings and Admin sit in the sidebar footer.
@@ -31,5 +31,14 @@ describe("Harbor 2 navigation", () => {
 
   it("gives the phone Home, Inbox, Chat and Issues (More opens the rest)", () => {
     expect(phoneTabs().map((i) => i.href)).toEqual(["/", "/inbox", "/chat", "/issues"])
+  })
+
+  it("links the area crumb only to a first list the session may open", () => {
+    const artifacts = areaOf("/artifacts/page-brief")!
+    const issues = areaOf("/issues/manage")!
+    expect(areaLinkAllowed(artifacts, null)).toBe(true)
+    expect(areaLinkAllowed(artifacts, ["pages"])).toBe(true)
+    expect(areaLinkAllowed(artifacts, ["chat"])).toBe(false)
+    expect(areaLinkAllowed(issues, ["account_security"])).toBe(false)
   })
 })

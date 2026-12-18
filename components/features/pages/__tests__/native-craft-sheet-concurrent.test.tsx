@@ -90,7 +90,7 @@ async function editing(){
  await mount()
  client.leaseAction.mockImplementation(async(action:string)=>{if(action==='acquire')client.lease.mockResolvedValue(owned);return owned})
  client.save.mockImplementation(async(r:Record<string,unknown>)=>({...r,bytes:undefined,version:(BigInt(r.baseVersion as string)+1n).toString(),candidateHash:r.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'}))
- fireEvent.click(screen.getByRole('button',{name:'Take over editing'}))
+ fireEvent.click(screen.getByRole('button',{name:'Edit'}))
  await settle()
 }
 // The operations log from `from` to from+1: a layout change (not replayable), or one replayable cell.

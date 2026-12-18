@@ -132,6 +132,10 @@ type craftNativeChatRun struct {
 	// viaAgentFiles: no Sheet is attached to the message; the run reads the one Sheet the agent was
 	// given (agent_files) in the person's own private chat with it. Read only, audited.
 	viaAgentFiles bool
+	// messageDocument (with viaAgentFiles): the document is the one the
+	// message is about (open beside the chat or named,
+	// craft_agent_message_documents), not an agent file. Read only.
+	messageDocument bool
 	// lastApply binds the run's next write to its own last version and identifies
 	// an exact retry of that write.
 	lastApply atomic.Pointer[craftNativeChatApplyKey]
@@ -204,6 +208,12 @@ func (m *craftNativeAgentManager) chatRunTool(w http.ResponseWriter, r *http.Req
 			logChatRunRefusal(r.Context(), "binding", 403, nil, err)
 		}
 		replyChatSheetRefusal(w, 403, reason)
+		return
+	}
+	// The craft_sheet_* tools serve a Sheet only. A run bound to another
+	// application's document (craftagent, chatRunAccepts) uses craft_call.
+	if e.grant.Application != craftapps.Sheet {
+		replyChatSheetRefusal(w, 403, CraftSheetReasonNotAttached)
 		return
 	}
 	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 128<<10))
@@ -346,7 +356,11 @@ type craftNativeChatApplyResult struct {
 	// Commands are the commands the server accepted and applied, as sent. They
 	// are left out (CommandsOmitted) when they would not fit the tool result, and
 	// whoever shows the change then reopens the document instead.
-	Commands        json.RawMessage `json:"commands,omitempty"`
+	Commands json.RawMessage `json:"commands,omitempty"`
+	// Warnings are what the saved package keeps that the agent and the person must know, such
+	// as a chart whose cached points this save could not refresh. Never workbook content
+	// beyond chart reference formulas.
+	Warnings        []string        `json:"warnings,omitempty"`
 	CommandsOmitted bool            `json:"commands_omitted,omitempty"`
 	Receipt         json.RawMessage `json:"receipt"`
 }
@@ -647,7 +661,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 			skipped = 2
 			continue
 		}
-		if p.application != "gridcraft" {
+		if !m.chatRunAccepts(ctx, tx, a.WorkspaceID, p.application) {
 			skipped = 3
 			continue
 		}
@@ -665,8 +679,21 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 		if id, ok := chatRunAgentFile(ctx, tx, a); ok {
 			if candidate, loadErr := pages.loadPageForRead(ctx, a.WorkspaceID, "@"+id); loadErr == nil {
 				s := mooring.EditLeaseScope{WorkspaceID: a.WorkspaceID, ArtifactID: candidate.ID}
-				if p, authErr := m.human.pageAuthority(ctx, tx, source, s, true); authErr == nil && p.application == "gridcraft" {
+				if p, authErr := m.human.pageAuthority(ctx, tx, source, s, true); authErr == nil && m.chatRunAccepts(ctx, tx, a.WorkspaceID, p.application) {
 					rec, proof, scope, viaFiles = candidate, p, s, true
+				}
+			}
+		}
+	}
+	// Nothing attached and no agent file: the Craft document the message is
+	// about (open beside the chat or named, KONTRAKT 6b), read only.
+	viaMessage := false
+	if rec == nil && len(attached) == 0 {
+		if id, ok := messageCraftDocument(ctx, tx, pages.instanceAgents, a); ok {
+			if candidate, loadErr := pages.loadPageForRead(ctx, a.WorkspaceID, "@"+id); loadErr == nil {
+				s := mooring.EditLeaseScope{WorkspaceID: a.WorkspaceID, ArtifactID: candidate.ID}
+				if p, authErr := m.human.pageAuthority(ctx, tx, source, s, true); authErr == nil && m.chatRunAccepts(ctx, tx, a.WorkspaceID, p.application) {
+					rec, proof, scope, viaFiles, viaMessage = candidate, p, s, true, true
 				}
 			}
 		}
@@ -677,10 +704,11 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 		}
 		ctx = withChatSheetRun(ctx, a.WorkspaceID)
 	}
-	// The switch's policy default covers only a Sheet attached to this message;
-	// the agent-files fallback keeps the strict saved policy.
+	// Use the same policy here and at grant recheck. A message document is
+	// read-only (viaAgentFiles) but still covered by the chat default.
+	useChatPolicy := !viaFiles || viaMessage
 	policyAllows := pages.artifactChatSheetPolicyAllows
-	if viaFiles {
+	if !useChatPolicy {
 		policyAllows = pages.artifactAgentPolicyAllows
 	}
 	if !policyAllows(ctx, a.WorkspaceID, a.CrewID) {
@@ -720,7 +748,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	if ttl <= 0 || now > time.Duration(math.MaxInt64)-ttl {
 		return nil, chatRunDenied(15)
 	}
-	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *origin.HumanAuthority, MessageID: a.MessageID, AgentID: a.AgentID, CrewID: a.CrewID, Proof: proof, Boot: boot, Deadline: now + ttl, Instruction: instruction, ChatSheet: !viaFiles}
+	g := craftNativeAgentGrant{Scope: scope, Application: proof.application, Source: source, Original: *origin.HumanAuthority, MessageID: a.MessageID, AgentID: a.AgentID, CrewID: a.CrewID, Proof: proof, Boot: boot, Deadline: now + ttl, Instruction: instruction, ChatSheet: useChatPolicy}
 	g.Mode, g.ModeExplicit = craftNativeAgentMode("", true)
 	if g.Epochs, err = craftNativeAgentEpochs(ctx, tx, g, true); err != nil {
 		return nil, err
@@ -733,7 +761,7 @@ func (m *craftNativeAgentManager) attachChatRunEntry(ctx context.Context, a *art
 	}
 	sum := sha256.Sum256([]byte(a.RunID + "|" + rec.ID))
 	e := &craftNativeAgentEntry{grant: g, workID: craftNativeChatRunPrefix + a.RunID, inputSHA256: hex.EncodeToString(sum[:]), id: a.RunID, seal: m.seal, bearerHash: hash,
-		chat: &craftNativeChatRun{authority: *a, created: time.Now(), consentVersion: consent.Int64, viaAgentFiles: viaFiles}}
+		chat: &craftNativeChatRun{authority: *a, created: time.Now(), consentVersion: consent.Int64, viaAgentFiles: viaFiles, messageDocument: viaMessage}}
 	e.attempt.runID = a.RunID
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -781,7 +809,7 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 	// Turning the flag off ends every chat run's access at its next call; so
 	// does turning the instance switch off when it alone opened this Sheet.
 	if !pages.artifactRunModesOn(ctx, g.Scope.WorkspaceID) {
-		if e.chat.viaAgentFiles || !chatSheetAgentsOpen(ctx, tx, pages.instanceAgents, g.Scope.WorkspaceID, g.Scope.ArtifactID) {
+		if (e.chat.viaAgentFiles && !e.chat.messageDocument) || !chatSheetAgentsOpen(ctx, tx, pages.instanceAgents, g.Scope.WorkspaceID, g.Scope.ArtifactID) {
 			return errCraftNativeAgentDenied
 		}
 		ctx = withChatSheetRun(ctx, g.Scope.WorkspaceID)
@@ -789,6 +817,12 @@ func (m *craftNativeAgentManager) checkChatRun(ctx context.Context, tx *sql.Tx, 
 	rec, err := pages.loadPageForRead(ctx, g.Scope.WorkspaceID, "@"+g.Scope.ArtifactID)
 	if err != nil || rec.OwnerUserID != g.Source.UserID || rec.OwnerCrewID != "" {
 		return errCraftNativeAgentDenied
+	}
+	if e.chat.messageDocument {
+		if id, ok := messageCraftDocument(ctx, tx, pages.instanceAgents, &a); !ok || id != g.Scope.ArtifactID {
+			return errCraftNativeAgentDenied
+		}
+		return nil
 	}
 	if e.chat.viaAgentFiles {
 		if id, ok := chatRunAgentFile(ctx, tx, &a); !ok || id != g.Scope.ArtifactID {

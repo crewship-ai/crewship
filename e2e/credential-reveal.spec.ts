@@ -47,8 +47,10 @@ for (const scenario of [
     })
     await page.goto("/credentials")
     await pinSidebar(page)
-    await page.getByRole("table", { name: "Secrets" }).getByText("Demo file", { exact: true }).click()
-    await expect(page.locator("[data-slot=secret-page]").getByRole("button", { name: "Secrets", exact: true })).toBeVisible()
+    // Harbor 4: the row opens its detail under it; Open there opens the secret's page.
+    await page.getByRole("list", { name: "Secrets" }).getByText("Demo file", { exact: true }).click()
+    await page.getByRole("region", { name: "Demo file" }).getByRole("button", { name: "Open" }).click()
+    await expect(page.locator("[data-slot=secret-page]")).toBeVisible()
     const reveal = page.getByRole("button", { name: "Reveal…", exact: true })
     if (!allowed) {
       await expect(reveal).toHaveCount(0)
@@ -89,7 +91,8 @@ test("Native delivery Activity shows its run without claiming authentication", a
   })
   await page.goto("/credentials?id=native-delivery&tab=activity")
   const entity = page.locator("[data-slot=secret-page]")
-  await expect(entity.getByRole("tab", { name: "Activity" })).toHaveAttribute("aria-selected", "true")
+  // Harbor 4: on a desktop the sections are the panel's level, not tabs on the page.
+  await expect(page.getByTestId("vault-level-activity")).toHaveAttribute("aria-current", "page")
   await expect(entity.getByText("Run msg_123_fixture", { exact: true })).toBeVisible()
   await expect(entity.getByText("File delivered · Authentication unverified", { exact: true })).toBeVisible()
   await expect(entity.getByText("Sidecar fetch · Authentication unverified", { exact: true })).toBeVisible()

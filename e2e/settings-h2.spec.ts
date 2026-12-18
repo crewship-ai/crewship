@@ -231,18 +231,17 @@ test.describe("desktop", () => {
     await expect(block.getByRole("button", { name: /^Restricted/ })).toBeVisible()
   })
 
-  test("SET-03 T16 the range is one segmented control on the top bar; a row opens its detail", async ({ page }) => {
+  test("SET-03 T16 the range is Activity's time picker on the top bar; a row opens its detail under it", async ({ page }) => {
     await seed(page, PINNED)
     await page.goto("/settings/audit")
-    const range = page.getByRole("radiogroup", { name: "Time range" })
-    await expect(range.getByRole("radio")).toHaveCount(6)
-    await range.getByRole("radio", { name: "Last 30 days" }).click()
+    const range = page.getByRole("group", { name: "Time range" })
+    await range.getByRole("button", { name: /Last 7 days/ }).click()
+    await page.getByRole("option", { name: /^Last 30 days/ }).click()
     await expect(page).toHaveURL(/audit_range=30d/)
-    await expect(page.locator("[data-slot=audit-events-head]").getByRole("button", { name: "Group repeats" })).toBeVisible()
-    const row = page.locator("[data-audit-weight] > button[aria-controls]").first()
+    const row = page.locator("[data-audit-weight] [data-slot=quiet-row] > button").first()
     test.skip((await row.count()) === 0, "environment prerequisite: no audit events in the last 30 days")
     await row.click()
-    await expect(page.locator(`#${await row.getAttribute("aria-controls")}`)).toContainText("This record is immutable.")
+    await expect(page.locator("[data-audit-weight] [data-slot=quiet-row-detail]").first()).toContainText("This record is immutable.")
   })
 
   test("SET-04 T09 ?card= marks the card with a 2 px outline that follows its corners", async ({ page }) => {
@@ -293,7 +292,6 @@ test.describe("desktop", () => {
     for (const [path, title, description] of [
       ["/settings/members", "Members", /^\d+ (person|people)/],
       ["/settings/crew-links", "Crew links", "Who hands work to whom, and whose shared files they see."],
-      ["/settings/audit", "Audit log", "Every change in this workspace, kept exactly as it happened. Admins and the owner."],
     ] as const) {
       await page.goto(path)
       const head = page.locator("[data-slot=drill-head]")
@@ -390,7 +388,9 @@ test.describe("phone", () => {
   test("SET-01/02/03 drill pages at 390: no horizontal overflow; the member Peek is a bottom sheet", async ({ page }) => {
     for (const path of ["/settings/members", "/settings/crew-links", "/settings/audit"]) {
       await page.goto(path)
-      await expect(page.locator("[data-slot=drill-head]")).toBeVisible()
+      // Harbor 4: the Audit log has no section head (the path names it); its
+      // summary line heads the list instead.
+      await expect(page.locator(path === "/settings/audit" ? "[data-slot=audit-events-head]" : "[data-slot=drill-head]")).toBeVisible()
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       expect(overflow, path).toBeLessThanOrEqual(0)
     }
@@ -439,7 +439,7 @@ test.describe("tablet", () => {
       const back = page.getByRole("link", { name: "Back to Settings" })
       await expect(back).toBeVisible()
       await expect(back).toContainText("Settings")
-      await expect(page.locator("[data-slot=drill-head]")).toBeVisible()
+      await expect(page.locator(path === "/settings/audit" ? "[data-slot=audit-events-head]" : "[data-slot=drill-head]")).toBeVisible()
       const overflow = await page.evaluate(() => document.documentElement.scrollWidth - document.documentElement.clientWidth)
       expect(overflow, path).toBeLessThanOrEqual(0)
     }

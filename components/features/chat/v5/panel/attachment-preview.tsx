@@ -8,10 +8,13 @@ import { FilePreview } from "../../files/file-preview"
 import { apiFetch } from "@/lib/api-fetch"
 import { withWorkspace } from "@/lib/admin-api"
 import { parseMessageAttachments, type MessageAttachment } from "@/lib/chat-v5-api"
+import { chatCraftApp } from "@/lib/crew-files/chat-document"
+import type { ChatAttachment } from "@/lib/crew-files/origins"
 import type { ChatTurn } from "@/hooks/use-chat"
 
 /** A file the person sent, opened from its tile in the thread (V15). */
 export interface V5AttachmentTarget {
+  craft?: ChatAttachment
   path: string
   name: string
   contentType: string
@@ -24,13 +27,17 @@ export interface V5AttachmentTarget {
  * saved message records it (an upload still in flight): the caller falls back
  * to the Files tab.
  */
-export function findAttachmentTarget(turns: readonly ChatTurn[], path: string, workspaceId?: string | null): V5AttachmentTarget | null {
+export function findAttachmentTarget(turns: readonly ChatTurn[], path: string, workspaceId?: string | null, chatId?: string | null): V5AttachmentTarget | null {
   for (let i = turns.length - 1; i >= 0; i--) {
     const turn = turns[i]
     if (turn.role !== "user") continue
     const hit: MessageAttachment | undefined = parseMessageAttachments(turn.metadata).find((a) => a.path === path)
     if (hit) {
       return {
+        ...(chatId && hit.id && chatCraftApp(hit.filename)?.opens ? {
+          craft: { id: hit.id, chatId, filename: hit.filename, size: hit.size_bytes, contentType: hit.content_type,
+            path, createdAt: turn.timestamp.toISOString(), storage: "unknown" },
+        } : {}),
         path,
         name: hit.filename || path.split("/").at(-1) || "File",
         contentType: hit.content_type,

@@ -271,6 +271,7 @@ describe("execute", () => {
     ["more than 64 KiB", [{ command: "range.setValues", params: { range: "'L'!A1", values: [["x".repeat(65 * 1024)]] } }], {}],
     ["a base revision that is not a u64", cell, { baseRevision: "doc-1:x" }], ["keep without a label", cell, { keep: "human" }], ["keep without the saved version it is based on", cell, { keep: "human", label: "Morgan" }], ["a saved-version base without keep (only keep takes saved-<n>)", cell, { baseRevision: "doc-1:saved-3" }],
     ["keep other than human", cell, { keep: "agent", label: "Morgan" }], ["a label without keep", cell, { label: "Morgan" }],
+    ["the person's own change that is also a replay", cell, { asEdit: true, keep: "human", label: "Morgan", baseRevision: "doc-1:saved-3" }],
   ])("refuses to send %s", async (_label, commands, options) => {
     const r = rig(); await open(r); const before = r.port.postMessage.mock.calls.length
     await expect(r.adapter.execute(commands as never, options as never, signal())).rejects.toThrow("native_execute_invalid")
@@ -281,6 +282,15 @@ describe("execute", () => {
     void r.adapter.execute(cell, { baseRevision: "doc-1:12" }, signal()).catch(() => {})
     expect(latest(r)).toMatchObject({ baseRevision: "12", saved: true })
     expect(JSON.parse(latest(r).commands as string)).toEqual(cell)
+  })
+  // Compare's "Keep mine" (A2): the person's values go in as their own unsaved change, which the next save carries.
+  it("sends the person's own change unsaved, so the next save carries it", async () => {
+    const r = rig(); await open(r)
+    const running = r.adapter.execute(cell, { asEdit: true }, signal())
+    expect(latest(r)).toMatchObject({ type: "gridcraft:execute", saved: false })
+    expect(latest(r)).not.toHaveProperty("keep")
+    r.receive({ type: "gridcraft:executed", requestId: latest(r).requestId, document: "doc-1", revision: "5", applied: 1 })
+    await expect(running).resolves.toMatchObject({ applied: 1 })
   })
   it("sends empty params for a recalculation", async () => {
     const r = rig(); await open(r)

@@ -126,6 +126,16 @@ export function chatArtifactProjects(): boolean {
 }
 
 /**
+ * P2a: a workbook opened from the chat's Files, in the person's own private
+ * chat, opens in the Sheet panel beside the chat (the realtime Sheet the
+ * composer uses), so the agent can change it live with "Allow agent edits".
+ * Set false to keep the single-editor document in Files.
+ */
+export function chatFilesRealtimeSheet(): boolean {
+  return process.env.NEXT_PUBLIC_CHAT_FILES_REALTIME_SHEET !== "false"
+}
+
+/**
  * Gates the Craft edit-lease bar, agent proposals and local draft recovery
  * in chat. Default OFF: the native lease routes (#4374) are opt-in per Page.
  */

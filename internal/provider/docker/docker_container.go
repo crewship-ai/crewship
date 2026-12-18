@@ -1412,6 +1412,8 @@ func (p *Provider) ociRuntime() string {
 // created (mount roots and crewPath subdirs), in creation order.
 type crewDirs struct {
 	contractSnapshot bool // canonical paths for digest generation only
+	crewID           string
+	identities       []os.FileInfo
 	output           string
 	workspace        string
 	crew             string
@@ -1423,27 +1425,24 @@ type crewDirs struct {
 func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 	p.logger.Debug("image ok, creating dirs")
 
-	// Build every host path through safepath.JoinUnder rather than
-	// filepath.Join. EnsureCrewRuntime already runs the same
-	// safepath.ValidateComponent over team.ID before it gets here, so this is
-	// not closing a live hole — it keeps the barrier next to the join, where a
-	// future caller of this helper cannot skip it, and it is what the
-	// filesystem sinks below (RemoveAll/MkdirAll/Chown/Chmod) are reached
-	// through.
-	join := func(components ...string) (string, error) {
-		return safepath.JoinUnder(p.cfg.OutputBasePath, components...)
-	}
-	outputPath, err := join(team.ID)
+	dirs, err := crewBindLayout(p.cfg.OutputBasePath, team.ID)
 	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew output dir: %w", err)
+		return crewDirs{}, err
 	}
-	workspacePath, err := join("workspaces", team.ID)
-	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew workspace dir: %w", err)
+	if err := os.MkdirAll(p.cfg.OutputBasePath, 0755); err != nil {
+		return crewDirs{}, fmt.Errorf("create dir %s: %w", p.cfg.OutputBasePath, err)
 	}
-	crewPath, err := join("crews", team.ID)
+	pinned, err := p.pinCrewBinds(dirs, true)
 	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew shared dir: %w", err)
+		return crewDirs{}, fmt.Errorf("create crew bind directories: %w", err)
+	}
+	defer pinned.close()
+	for _, dir := range pinned {
+		info, err := dir.Stat(".")
+		if err != nil {
+			return crewDirs{}, fmt.Errorf("stat prepared crew bind: %w", err)
+		}
+		dirs.identities = append(dirs.identities, info)
 	}
 
 	// /secrets is an in-memory tmpfs now (see secretsTmpfsSpec) — no host
@@ -1451,7 +1450,7 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 	// which persisted cleartext credentials on the host disk; scrub any
 	// leftover from that era so old secrets don't outlive the fix.
 	// Best-effort: a failed removal is only the pre-existing exposure.
-	legacySecretsPath, err := join("secrets", team.ID)
+	legacySecretsPath, err := safepath.JoinUnder(p.cfg.OutputBasePath, "secrets", team.ID)
 	if err != nil {
 		return crewDirs{}, fmt.Errorf("legacy secrets dir: %w", err)
 	}
@@ -1460,33 +1459,7 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 			"path", legacySecretsPath, "error", err)
 	}
 
-	sharedPath, err := join("crews", team.ID, "shared")
-	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew shared subdir: %w", err)
-	}
-	agentsPath, err := join("crews", team.ID, "agents")
-	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew agents subdir: %w", err)
-	}
-
-	allDirs := []string{
-		outputPath,
-		workspacePath,
-		crewPath,
-		sharedPath,
-		agentsPath,
-	}
-	for _, dir := range allDirs {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return crewDirs{}, fmt.Errorf("create dir %s: %w", dir, err)
-		}
-	}
-	return crewDirs{
-		output:    outputPath,
-		workspace: workspacePath,
-		crew:      crewPath,
-		all:       allDirs,
-	}, nil
+	return dirs, nil
 }
 
 // fixBindMountOwnership fixes ownership of the bind-mount dirs for the
@@ -1495,8 +1468,8 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 // (running as root) to chown the bind-mount paths. Windows has no host-side
 // chown at all (os.Chown always errors), so skip straight to the
 // in-container path — Docker Desktop's file sharing surfaces uid mapping
-// inside the VM, where chown works. Best-effort: failures degrade to a 0777
-// chmod fallback rather than aborting the ensure.
+// inside the VM, where chown works. If the helper fails, abort preparation.
+// Making the directories world-writable cannot repair volume ownership.
 //
 // volumes are the crew's NAMED volumes (/home/agent, /opt/crew-tools).
 // They are handled here, and only here, because nothing else in the tree
@@ -1520,90 +1493,92 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 // the files inside were written by the agent already. A recursive chown
 // of a 1.6 GB /home/agent on every create would cost seconds for nothing.
 func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage string, dirs crewDirs, volumes []string) error {
-	needsDockerChown := goruntime.GOOS == "windows" || len(volumes) > 0 || p.relabelCrewBinds()
-	if !needsDockerChown {
-		for _, dir := range dirs.all {
-			if err := os.Chown(dir, 1001, 1001); err != nil {
-				needsDockerChown = true
+	pinned, err := p.pinCrewBinds(dirs, false)
+	if err != nil {
+		return fmt.Errorf("pin crew ownership directories: %w", err)
+	}
+	defer pinned.close()
+	var hostErr error
+	if goruntime.GOOS != "windows" && len(volumes) == 0 && !p.relabelCrewBinds() {
+		for _, dir := range pinned {
+			if err := dir.Chown(".", 1001, 1001); err != nil {
+				hostErr = fmt.Errorf("change crew bind ownership on host: %w", err)
 				break
 			}
 		}
+		if hostErr == nil {
+			return p.checkCrewBinds(dirs)
+		}
 	}
-	if needsDockerChown {
-		host, volTargets, err := p.ownershipHelperMounts(dirs, volumes)
-		if err != nil {
-			return err
-		}
-		chownCmd := buildChownInitCmd(dirs.all, dirs.crew, volTargets, p.detected.Runtime == "podman")
-		// The runtime image's ENV carries the crew's containerEnv and the
-		// helper mounts the agent's home at /mntvol/0: start it with the
-		// confined-exec environment and an absolute shell, so the agent's
-		// PATH or LD_PRELOAD cannot run its own file as root here.
-		helperImage, helperEnv, err := p.privilegedHelperImage(ctx, runtimeImage)
-		if err != nil {
-			return fmt.Errorf("crew bind preparation: %w", err)
-		}
-		spans := phasetime.From(ctx)
-		spans.Mark("ownership_prepare")
-		initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
-			Config: &container.Config{
-				Image:      helperImage,
-				User:       "0:0",
-				Env:        helperEnv,
-				Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", chownCmd),
-			},
-			HostConfig: host,
-		})
-		if initErr == nil {
-			spans.Mark("ownership_create")
-			_, startErr := p.client.ContainerStart(ctx, initResp.ID, client.ContainerStartOptions{})
-			if startErr != nil && p.detected.Runtime == "podman" {
-				return errors.Join(fmt.Errorf("start Podman crew bind preparation: %w", startErr), p.removeOwnershipHelper(ctx, initResp.ID, true))
-			}
-			// ContainerWait returns two channels; drain one of them (or
-			// cancel) so we do not leak a goroutine inside the docker client
-			// when the wait completes. A short timeout keeps us from hanging
-			// indefinitely on a wedged daemon.
-			waitCtx, waitCancel := context.WithTimeout(ctx, 30*time.Second)
-			wait := p.client.ContainerWait(waitCtx, initResp.ID, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
-			select {
-			case result := <-wait.Result:
-				if result.StatusCode != 0 {
-					initErr = fmt.Errorf("ownership helper exited with status %d", result.StatusCode)
-				}
-			case werr := <-wait.Error:
-				if werr != nil {
-					initErr = werr
-					p.logger.Debug("init container wait returned error", "error", werr)
-				}
-			case <-waitCtx.Done():
-				initErr = waitCtx.Err()
-				p.logger.Debug("init container wait timed out", "error", waitCtx.Err())
-			}
-			waitCancel()
-			spans.Mark("ownership_run")
-			if p.detected.Runtime == "podman" {
-				if err := p.removeOwnershipHelper(ctx, initResp.ID, initErr != nil || startErr != nil); err != nil {
-					return errors.Join(initErr, err)
-				}
-			} else {
-				_, _ = p.client.ContainerRemove(ctx, initResp.ID, client.ContainerRemoveOptions{})
-			}
-			if initErr != nil && p.detected.Runtime == "podman" {
-				return fmt.Errorf("finish Podman crew bind preparation: %w", initErr)
-			}
-			p.logger.Debug("init container fixed bind-mount ownership")
-		} else {
-			if p.detected.Runtime == "podman" {
-				return fmt.Errorf("prepare Podman crew binds: %w", initErr)
-			}
-			p.logger.Warn("init container chown failed, falling back to 0777", "error", initErr)
-			for _, dir := range dirs.all {
-				os.Chmod(dir, 0777) //nolint:errcheck
-			}
-		}
+	if err := p.runOwnershipHelper(ctx, runtimeImage, dirs, volumes); err != nil {
+		return errors.Join(hostErr, err)
 	}
 	return nil
+}
+
+// The caller holds the original directories open through cleanup.
+func (p *Provider) runOwnershipHelper(ctx context.Context, runtimeImage string, dirs crewDirs, volumes []string) error {
+	host, volTargets, err := p.ownershipHelperMounts(dirs, volumes)
+	if err != nil {
+		return err
+	}
+	chownCmd := buildChownInitCmd(dirs.all, dirs.crew, volTargets)
+	// The runtime image's ENV carries the crew's containerEnv and the
+	// helper mounts the agent's home at /mntvol/0: start it with the
+	// confined-exec environment and an absolute shell, so the agent's
+	// PATH or LD_PRELOAD cannot run its own file as root here.
+	helperImage, helperEnv, err := p.privilegedHelperImage(ctx, runtimeImage)
+	if err != nil {
+		return fmt.Errorf("crew bind preparation: %w", err)
+	}
+	if err := p.checkCrewBinds(dirs); err != nil {
+		return err
+	}
+	spans := phasetime.From(ctx)
+	spans.Mark("ownership_prepare")
+	initResp, initErr := dockerutil.CreateCrewContainer(ctx, p.client, client.ContainerCreateOptions{
+		Config: &container.Config{
+			Image:      helperImage,
+			User:       "0:0",
+			Env:        helperEnv,
+			Entrypoint: dockerutil.PrivilegedHelperCommand("/bin/sh", "-c", chownCmd),
+		},
+		HostConfig: host,
+	})
+	if initErr != nil {
+		return errors.Join(fmt.Errorf("create crew ownership helper: %w", initErr), p.checkCrewBinds(dirs))
+	}
+	spans.Mark("ownership_create")
+	id := initResp.ID
+	if id == "" {
+		return errors.New("crew ownership helper created without an ID")
+	}
+	// Create and Start are separate daemon requests. Never start a helper
+	// with changed sources or force-remove a container we did not start.
+	if err := p.checkCrewBinds(dirs); err != nil {
+		return errors.Join(err, p.removeOwnershipHelper(ctx, id, false))
+	}
+	if _, err := p.client.ContainerStart(ctx, id, client.ContainerStartOptions{}); err != nil {
+		return errors.Join(fmt.Errorf("start crew ownership helper: %w", err), p.removeOwnershipHelper(ctx, id, true))
+	}
+
+	waitCtx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	wait := p.client.ContainerWait(waitCtx, id, client.ContainerWaitOptions{Condition: container.WaitConditionNotRunning})
+	select {
+	case result := <-wait.Result:
+		if result.Error != nil {
+			initErr = fmt.Errorf("ownership helper exited with status %d: %s", result.StatusCode, result.Error.Message)
+		} else if result.StatusCode != 0 {
+			initErr = fmt.Errorf("ownership helper exited with status %d", result.StatusCode)
+		}
+	case err := <-wait.Error:
+		initErr = fmt.Errorf("wait for ownership helper: %w", err)
+	case <-waitCtx.Done():
+		initErr = waitCtx.Err()
+	}
+	cancel()
+	spans.Mark("ownership_run")
+	return errors.Join(initErr, p.removeOwnershipHelper(ctx, id, initErr != nil), p.checkCrewBinds(dirs))
 }
 
 func (p *Provider) removeOwnershipHelper(ctx context.Context, id string, force bool) error {
@@ -2088,20 +2063,39 @@ func (p *Provider) forceTeardown(ctx context.Context, containerID, crewID string
 	return nil
 }
 
+// errExecExitUnknown reports an exec the engine marked stopped without ever
+// recording its exit code within the poll cap.
+var errExecExitUnknown = errors.New("exec stopped but the engine did not record its exit code")
+
 // waitExecExit polls ContainerExecInspect for execID every 50ms until the
-// exec stops running or maxPolls polls have been made. It returns the exec's
-// exit code once it has stopped, stillRunning=true when the poll cap was hit
-// while the exec was still running, or the first inspect error encountered.
+// exec stops with a recorded exit code or maxPolls polls have been made. It
+// returns the exit code once known, stillRunning=true when the poll cap was hit
+// while the exec was still running, errExecExitUnknown when the engine kept
+// reporting a stopped exec with no code, or the first inspect error.
 func (p *Provider) waitExecExit(ctx context.Context, execID string, maxPolls int) (exitCode int, stillRunning bool, err error) {
+	unknown := false
 	for i := 0; i < maxPolls; i++ {
 		inspect, ierr := p.client.ExecInspect(ctx, execID, client.ExecInspectOptions{})
 		if ierr != nil {
 			return 0, false, ierr
 		}
-		if !inspect.Running {
+		// Podman can report a stopped session with exit code -1 before it
+		// records the real code. No process exits negative; keep polling.
+		if !inspect.Running && inspect.ExitCode >= 0 {
 			return inspect.ExitCode, false, nil
 		}
-		time.Sleep(50 * time.Millisecond)
+		unknown = !inspect.Running
+		if i+1 < maxPolls {
+			select {
+			case <-ctx.Done():
+				return 0, false, ctx.Err()
+			case <-time.After(50 * time.Millisecond):
+			}
+		}
+	}
+	if unknown {
+		p.logger.Warn("exec stopped without a recorded exit code", "exec", provider.ShortID(execID))
+		return 0, false, errExecExitUnknown
 	}
 	return 0, true, nil
 }
@@ -2158,7 +2152,14 @@ func (p *Provider) runPostStartCommands(ctx context.Context, containerID string,
 		}
 		// Poll exit code briefly; cap at ~60s total via runCtx timeout.
 		exitCode, stillRunning, ierr := p.waitExecExit(runCtx, ex.ID, 1200) // 1200 * 50ms = 60s
-		if ierr == nil && !stillRunning {
+		switch {
+		case ierr != nil:
+			p.logger.Warn("postStartCommand result unknown",
+				"container", provider.ShortID(containerID), "cmd", cmd, "error", ierr)
+		case stillRunning:
+			p.logger.Warn("postStartCommand still running after 60s",
+				"container", provider.ShortID(containerID), "cmd", cmd)
+		default:
 			if exitCode != 0 {
 				p.logger.Warn("postStartCommand exited non-zero",
 					"container", provider.ShortID(containerID), "cmd", cmd, "exit_code", exitCode)
@@ -2187,7 +2188,7 @@ func shellQuote(s string) string {
 // that fixes bind-mount ownership for the container user (1001:1001) and then
 // re-flips .memory subtrees to the sidecar group (1002). A shell is genuinely
 // required: the command chains `find` invocations (with -name/-path globs) and
-// `&&` / `;` sequencing. Every interpolated filesystem path is run through
+// sequential volume updates. Every interpolated filesystem path is run through
 // shellQuote so the command does exactly what it did before for a normal path,
 // while no path component can inject shell syntax. See Issue #530 for the
 // .memory ownership rationale.
@@ -2195,26 +2196,19 @@ func shellQuote(s string) string {
 // NAMED volumes. Their roots get a non-recursive chown + chmod 755 so the
 // agent can create entries in them — see fixBindMountOwnership for why
 // nothing else in the tree is able to do this, and why it is not -R. The
-// step is appended with `;` rather than `&&` so a failure on one volume
-// cannot skip the other, and cannot mask the bind chown's result.
-func buildChownInitCmd(allDirs []string, crewPath string, volumeTargets []string, requireSuccess bool) string {
+// shell must stop on any failed ownership change before a later chmod
+// can mask it, on both Docker and Podman.
+func buildChownInitCmd(allDirs []string, crewPath string, volumeTargets []string) string {
 	mnt := func(p string) string { return shellQuote("/mnt" + p) }
 
-	chownCmd := "chown -R 1001:1001"
-	for _, dir := range allDirs {
-		chownCmd += " " + mnt(dir)
+	chownCmd := "set -e"
+	if len(allDirs) > 0 {
+		chownCmd += "; chown -R 1001:1001"
+		for _, dir := range allDirs {
+			chownCmd += " " + mnt(dir)
+		}
+		chownCmd += " ; " + memory.MemoryOwnershipCmd(mnt(crewPath))
 	}
-	// The memory tree's ownership contract lives in internal/memory, not
-	// here: restore needs the same guarantee, and when it was spelled
-	// out only in this function the restore path could discover it only
-	// by failing (#1746).
-	if requireSuccess {
-		// Stop on a denied chown before a later volume chmod masks it.
-		chownCmd = "set -e; " + chownCmd + " ; "
-	} else {
-		chownCmd += " && "
-	}
-	chownCmd += memory.MemoryOwnershipCmd(mnt(crewPath))
 	for _, target := range volumeTargets {
 		chownCmd += ` ; chown 1001:1001 ` + shellQuote(target) + ` ; chmod 755 ` + shellQuote(target)
 	}

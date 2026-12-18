@@ -67,7 +67,7 @@ func (s *Store) AgentInbox(ctx context.Context, w, u, agent string) ([]AgentInbo
 	return out, rows.Err()
 }
 
-// ReadInboxAssignment runs inside the caller's write transaction. It returns
+// ReadInboxAssignment runs inside the caller's transaction. It returns
 // only the canonical message of this exact assignment; it never scans another
 // private session served by the same agent. Authority is checked in the SELECT.
 func ReadInboxAssignment(ctx context.Context, q interface {

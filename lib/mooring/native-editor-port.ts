@@ -44,6 +44,8 @@ export interface NativeEditorPort {
   snapshot(signal: AbortSignal, manualRequestId?: string): Promise<NativeEditorSnapshot>
   validate(draft: NativeDraft, signal: AbortSignal): Promise<void>
   adoptMerged?(save: MergedSheetSave, captureId: string, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
+  /** GridCraft: adopt the next saved version (an agent's structural change) under the person's unsaved cells. */
+  adoptVersion?(version: string, bytes: Uint8Array, signal: AbortSignal, timeoutMs?: number): Promise<SheetMergedAdopted>
   setPresence?(actors: SheetPresence[], reducedMotion: boolean, truncated?: boolean): void
   ack(receipt: NativeSaveReceipt, captureId?: string): Promise<boolean>
   saveFailed(requestId: string, error: string): boolean
@@ -72,7 +74,9 @@ export interface NativeExecuteCommand { command: (typeof NATIVE_EXECUTE_COMMANDS
  * person's unsaved state; a cell the person changed since the base keeps their value and is named in `conflicts`.
  * The whole replay is one undo step called `label`. Refused atomically (not_replayable, pin_mismatch, stale_base).
  */
-export interface NativeExecuteOptions { baseRevision?: string; keep?: "human" | "agent"; label?: string }
+/** asEdit: the commands are the person's own change (Compare's "Keep mine"): one undo step left unsaved, so the
+ *  next save carries it and the server checks it against the head. Never with keep. */
+export interface NativeExecuteOptions { baseRevision?: string; keep?: "human" | "agent"; label?: string; asEdit?: boolean }
 /** A cell both changed: shown in the chat card only (cell contents never go to the server's logs or audit). */
 export interface NativeExecuteConflict { sheet: string; cell: string; agent?: string; kept?: string }
 /** savedRevision: over unsaved work, the revision of the editor's saved version after the replay, apart
@@ -403,7 +407,7 @@ function buildNativeEditorPort(options: NativeEditorPortOptions): NativeEditorPo
         revision = cut >= 0 ? base.slice(cut + 1) : base
         if (!gridRevision(revision)) throw new Error("native_execute_invalid")
       }
-      return await rpc("execute", signal, undefined, undefined, undefined, { commands: json, saved: true, ...(revision !== undefined ? { baseRevision: revision } : {}) }) as NativeExecuteResult
+      return await rpc("execute", signal, undefined, undefined, undefined, { commands: json, saved: executeOptions?.asEdit !== true, ...(revision !== undefined ? { baseRevision: revision } : {}) }) as NativeExecuteResult
     },
     close() { close() },
   }

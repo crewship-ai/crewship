@@ -62,17 +62,16 @@ describe("PAR-069 crews panel rows", () => {
   ]
   function renderPanel() {
     window.history.replaceState(null, "", "/crews")
-    render(<CrewsPanel crews={crews} agents={agents} openCrewId="c-res" selectedCrewId="c-res" selectedAgentId={null} onCrewSelect={vi.fn()} onAgentSelect={vi.fn()} onNewCrew={vi.fn()} />)
+    render(<CrewsPanel crews={crews} agents={agents} openCrewId="c-res" selectedCrewId="c-res" selectedAgentId={null} onCrewSelect={vi.fn()} onAgentSelect={vi.fn()} onNewCrew={vi.fn()} state={{ view: "all", group: "status", list: "crews" }} onStateChange={vi.fn()} search="" onSearchChange={vi.fn()} />)
   }
-  it("crew rows are 30 px with a square solid crew tile", () => {
+  it("the open crew's level header carries its square solid crew tile (Harbor 4)", () => {
     renderPanel()
-    const row = screen.getByRole("button", { name: "Ops" })
-    expect(row.className).toMatch(/min-h-\[30px\]/)
-    const tile = row.querySelector("[data-slot=crew-tile]") as HTMLElement
-    expect(tile.style.backgroundColor.toLowerCase()).toBe("#2e8b4e")
+    const head = document.querySelector("[data-slot=panel-level]") as HTMLElement
+    const tile = head.querySelector("[data-slot=crew-tile]") as HTMLElement
+    expect(tile.style.backgroundColor.toLowerCase()).toBe("#0f8c8c")
     expect(tile.style.width).toBe("20px")
   })
-  it("agents nest under the open crew with the LEAD mark and group counts are sans tabular", () => {
+  it("the open crew's agents carry the LEAD mark; counts are sans tabular", () => {
     renderPanel()
     const scout = screen.getByRole("button", { name: "Scout" })
     expect(within(scout).getByText("LEAD")).toBeInTheDocument()
@@ -80,6 +79,6 @@ describe("PAR-069 crews panel rows", () => {
     for (const el of document.querySelectorAll("[data-group] > div span:last-child, [data-testid^=crews-view-] span:last-child")) {
       expect((el as HTMLElement).className).not.toMatch(/font-mono/)
     }
-    expect(screen.getByTestId("crews-view-all").querySelector("span:last-child")?.className).toMatch(/tabular-nums/)
+    expect(screen.getByTestId("crews-level-team").querySelector("span:last-child")?.className).toMatch(/tabular-nums/)
   })
 })

@@ -679,13 +679,16 @@ test.describe("Chat v5 browser contract", () => {
     await expect.poll(() => shadow(scroller)).not.toBe("none")
   })
 
-  test("the sub-bar line counts agents and sessions only", async ({ page }) => {
+  test("an open chat's top bar names its path (Agents › agent), not a count line", async ({ page }) => {
     await page.setViewportSize({ width: 1440, height: 900 })
     const chat = new FakeChat(scope).exchange("Earlier question", "Earlier answer")
     await openChat(page, chat)
-    // The sub-bar is drawn in the app's top bar, outside the chat layout.
-    const line = page.getByText(/^\d+ agents? · \d+ sessions?$/).first()
-    await expect(line).toBeVisible({ timeout: 20_000 })
+    // Harbor 4: the sub-bar is drawn in the app's top bar, outside the chat
+    // layout, as a path after the area; every crumb is a way back to its
+    // panel level. The thread's own header names the session, so the path
+    // stops at the agent, and the agents/sessions count line gives way to it.
+    await expect(page.locator("[data-slot=sub-bar-crumb]")).toHaveText(["Agents", scope.agent.name], { timeout: 20_000 })
+    await expect(page.getByText(/^\d+ agents? · \d+ sessions?$/)).toHaveCount(0)
     await expect(page.getByText(/\d+ conversations? ·/)).toHaveCount(0)
   })
 

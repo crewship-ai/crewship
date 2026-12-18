@@ -236,16 +236,16 @@ The Lead's sidecar owns the crew FTS5 index and reindexes it every 60 seconds au
 
 ### 1. Writing Memory
 
-Agents write memory with the **memory tool**, not by editing the memory files. Every adapter that loads MCP tools is offered the `crewship-memory` server whenever the sidecar is up, and its memory instructions say:
+An agent using an MCP-capable adapter follows the same rules whether Crewship provides the **memory tool** or you configure a compatible server yourself.
 
 - lasting facts, preferences and project context: `memory.write` with `tier=AGENT`, `mode=append`;
 - daily session notes and decisions: `memory.append_daily`;
 - the crew lead's crew decisions: `memory.write` with `tier=CREW`, `mode=append`;
-- if `memory.write` refuses a write, do not work around it by editing the file; tell the person the note was not saved.
+- if the required tool is missing or refuses a write, leave the files untouched and tell the person the note was not saved.
 
 The reason is concurrency. Other runs of the same agent (a chat, a routine step, a webhook) may write at the same time. The tool serialises those writes and checks the file's revision; a direct edit is not serialised, can lose another run's entry, and makes the next tool write to that file fail as an edit outside the memory contract (`memory_conflict`, see [Conflicts are visible](#conflicts-are-visible)). The `[MEMORY NUDGE]` block, which reminds an agent of new journal entries, points at `memory.write` for the same reason.
 
-Only a session without memory tools (an adapter that cannot load MCP tools, Cursor today) is told to append to `~/.memory/AGENT.md` and `~/.memory/daily/<date>.md` directly, adding to the end of the file and never rewriting it.
+Only an adapter that cannot load MCP tools (Cursor today) is told to append to `~/.memory/AGENT.md` and `~/.memory/daily/<date>.md` directly, adding to the end of the file and never rewriting it.
 
 The tool is `memory.write` the sidecar exposes over MCP. When the agent runs under a per-run capability (every orchestrated run does) and the sidecar has its host channel, `memory.write`, `memory.append_daily` and `memory.read` go to the **host's guaranteed ledger** — the same revision history the HTTP `/memory/write` route uses, keyed `agent:<slug>/<file>` — and the tool result carries a second text item with the write's metadata as JSON: `revision`, `content_sha256`, `operation_id`, `mutation_id`, `audit_path`, `idempotent`, `retry_safe`. The rules a model needs:
 

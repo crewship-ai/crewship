@@ -1,9 +1,10 @@
 "use client"
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { PageSaveGuardRef } from "@/components/ui/page-save-bar"
 import { Users } from "lucide-react"
 
-import { CrewsPanel } from "@/components/features/crews/crews-panel"
+import { CrewsPanel, usePanelUrlState, viewLabel } from "@/components/features/crews/crews-panel"
 import type { AgentRecord } from "./agent-canvas-tabs/types"
 import type { CrewRecord } from "./crew-canvas-tabs/types"
 import { AgentCanvas } from "@/components/features/crews/agent-canvas"
@@ -15,12 +16,12 @@ import { useCrewsSelection } from "@/hooks/use-crews-selection"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { useProvisioningStatus } from "@/hooks/use-provisioning-status"
 import { useCredentialReadiness } from "@/hooks/use-credential-readiness"
-import { useUserPreference } from "@/hooks/use-user-preference"
 
 import { CrewsCreateProvider, useCrewsCreate, type CrewsCreateApi } from "./crews-create"
 import type { CrewStart } from "./create-crew/types"
 import { CrewsRootBar } from "./crews-bar"
-import { DEFAULT_PANEL_STATE, buildPanel, firstCrewSlug } from "./crews-panel-model"
+import { buildPanel } from "./crews-panel-model"
+import { CrewsRootList } from "./crews-root-list"
 import { agentTabFromParam, crewTabFromParam, opensFilesDock, tabParam } from "./crews-tabs"
 
 interface CrewData {
@@ -93,10 +94,10 @@ export function canvasKey(agentSlug: string | null, crewSlug: string | null) {
 }
 
 /**
- * /crews (Harbor 2): the secondary panel of crews and agents, the crew or
- * agent page beside it, and the dock (Terminal, Files, and an agent's log).
- * With nothing selected, desktop opens the last crew seen (or the first in
- * the panel); a phone shows the panel as the page.
+ * /crews (Harbor 4): the secondary panel as a stack (Crews › crew › agent),
+ * the list or the crew or agent page beside it, and the dock (Terminal and
+ * Files). With nothing selected the section opens its first list, All crews
+ * (rule 7: no home page, no crew opened for you).
  */
 /** Hands the create dialogs' API to the layout that hosts them. */
 function CreateBridge({ target }: { target: { current: CrewsCreateApi | null } }) {
@@ -135,7 +136,11 @@ export function CrewsLayout({
   }, [readiness.gapsByCredential])
 
   const { selectedAgentSlug, selectedCrewSlug, tab, setTab, update, selectCrew } = useCrewsSelection()
-  const [lastCrew, setLastCrew] = useUserPreference<string | null>("crews.lastCrew", null)
+  const saveGuardRef: PageSaveGuardRef = useRef(null)
+  // The list's view, grouping and Crews | Agents switch, read by the panel
+  // (which sets them) and by the list on the right (which they filter).
+  const [panelState, setPanelState] = usePanelUrlState()
+  const [search, setSearch] = useState("")
 
   const [resolvedCrew, setResolvedCrew] = useState<CrewRecord | null>(null)
   const [resolvedAgent, setResolvedAgent] = useState<AgentRecord | null>(null)
@@ -155,23 +160,6 @@ export function CrewsLayout({
   // The crew whose agents the panel lists: the open one, or the open agent's.
   const openCrewId = selectedAgent ? selectedAgent.crew_id : selectedCrew?.id ?? null
 
-  useEffect(() => {
-    if (selectedCrewSlug && !selectedAgentSlug && selectedCrewSlug !== lastCrew) setLastCrew(selectedCrewSlug)
-  }, [selectedCrewSlug, selectedAgentSlug, lastCrew, setLastCrew])
-
-  // Desktop and tablet never show an empty canvas: open the last crew seen,
-  // or the first one in the panel's order (Needs you → Working → Idle).
-  useEffect(() => {
-    // useIsMobile() is false until its own effect has measured, so this reads
-    // the width directly: on a phone the first pass would otherwise open a
-    // crew and the list would never show.
-    const phone = isMobile || (typeof window !== "undefined" && window.innerWidth < 768)
-    if (phone || !loaded || selectedCrewSlug || selectedAgentSlug || crews.length === 0) return
-    const remembered = lastCrew && crews.some((c) => c.slug === lastCrew) ? lastCrew : null
-    const first = remembered ?? firstCrewSlug(buildPanel({ crews, agents, provisioningByCrew, gapsByCrew, state: DEFAULT_PANEL_STATE }))
-    if (first) update({ crew: first })
-  }, [isMobile, loaded, selectedCrewSlug, selectedAgentSlug, crews, agents, lastCrew, provisioningByCrew, gapsByCrew, update])
-
   const [dockRequest, setDockRequest] = useState<{ tab: BottomTab; at: number } | null>(null)
   // A phone keeps no resting dock: its strip would take a row from every crew
   // page. It is mounted when Terminal or Files is asked for and leaves again
@@ -181,13 +169,14 @@ export function CrewsLayout({
   const openFiles = useCallback(() => { setPhoneDock(true); setDockRequest({ tab: "files", at: Date.now() }) }, [])
   const onPhoneDockChange = useCallback((open: boolean) => { if (!open) setPhoneDock(false) }, [])
 
-  // Files is the dock, not a tab: a link that says ?tab=files opens the dock
-  // on Files and the page stays on Overview.
+  // A crew's Files is the dock: a link that says ?tab=files on a crew page
+  // opens the dock on Files and the page stays on Overview. An agent's Files
+  // is its own tab (the chat panel's "Open in Crews › Files" lands there).
   useEffect(() => {
-    if (!opensFilesDock(tab)) return
+    if (!opensFilesDock(tab, !!selectedAgentSlug)) return
     openFiles()
     setTab(null)
-  }, [tab, openFiles, setTab])
+  }, [tab, openFiles, setTab, selectedAgentSlug])
 
   const bottomContext = useMemo(() => {
     // The crew's icon and its agents' faces, so the explorer shows the same ones as the sidebar.
@@ -217,12 +206,33 @@ export function CrewsLayout({
   }, [selectedAgent, selectedCrew, crews, agents])
 
   const nothingOpen = !selectedAgentSlug && !selectedCrewSlug
+  const rootModel = useMemo(
+    () => buildPanel({ crews, agents, provisioningByCrew, gapsByCrew, state: panelState, search }),
+    [crews, agents, provisioningByCrew, gapsByCrew, panelState, search],
+  )
   const emptyWorkspace = loaded && crews.length === 0 && agents.length === 0
 
   const panel = (
-    <SecondaryPanel id="crews" label="Crews and agents" phoneInline={nothingOpen}>
+    <SecondaryPanel id="crews" label="Crews">
       <CrewsPanel
         workspaceId={workspaceId}
+        state={panelState}
+        onStateChange={setPanelState}
+        search={search}
+        onSearchChange={setSearch}
+        tab={tab}
+        // The open page's save guard: switching a section from the panel asks
+        // before dropping unsaved edits, like the page's own tabs (KIT-04).
+        onTabChange={(t) => (saveGuardRef.current ?? ((go: () => void) => go()))(() => setTab(tabParam(t)))}
+        // ‹ leaves the page too: the same Stay / Discard / Save question first.
+        onBack={() => (saveGuardRef.current ?? ((go: () => void) => go()))(() => {
+          // From an agent up to its crew; from a crew up to the list.
+          if (selectedAgentSlug) {
+            const crewSlug = selectedAgent?.crew_id ? crews.find((c) => c.id === selectedAgent.crew_id)?.slug ?? null : null
+            if (crewSlug) { selectCrew(crewSlug); return }
+          }
+          selectCrew(null)
+        })}
         crews={crews}
         agents={agents}
         openCrewId={openCrewId}
@@ -282,12 +292,23 @@ export function CrewsLayout({
 
   return host(
     <div className="flex h-app-content flex-col bg-background">
-      {nothingOpen && <CrewsRootBar />}
+      {nothingOpen && <CrewsRootBar view={viewLabel(panelState.view, panelState.list)} />}
       <div className="relative flex min-h-0 flex-1">
         {panel}
-        {!(isMobile && nothingOpen) && (
-          <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" key={canvasKey(selectedAgentSlug, selectedCrewSlug)}>
-            {selectedAgentSlug ? (
+        <div className="min-h-0 min-w-0 flex-1 overflow-y-auto" key={canvasKey(selectedAgentSlug, selectedCrewSlug)}>
+            {nothingOpen ? (
+              <div className="mx-auto w-full max-w-5xl px-4 py-5 md:px-8 md:py-6">
+                <CrewsRootList
+                  model={rootModel}
+                  list={panelState.list}
+                  crews={crews}
+                  onOpenCrew={(slug) => selectCrew(slug)}
+                  onOpenAgent={({ slug, crewSlug }) => update({ agent: slug, crew: crewSlug })}
+                  filtered={search.trim() !== "" || panelState.view !== "all"}
+                  onClear={() => { setSearch(""); setPanelState({ ...panelState, view: "all" }) }}
+                />
+              </div>
+            ) : selectedAgentSlug ? (
               <AgentCanvas
                 workspaceId={workspaceId}
                 agentSlug={selectedAgentSlug}
@@ -295,6 +316,7 @@ export function CrewsLayout({
                 crews={crews}
                 tab={agentTabFromParam(tab)}
                 onTabChange={(t) => setTab(tabParam(t))}
+                saveGuardRef={saveGuardRef}
                 onOpenTerminal={openTerminal}
                 onAgentChanged={(nextSlug) => {
                   if (nextSlug && nextSlug !== selectedAgentSlug) update({ agent: nextSlug, tab })
@@ -311,6 +333,7 @@ export function CrewsLayout({
                 missions={missions}
                 tab={crewTabFromParam(tab)}
                 onTabChange={(t) => setTab(tabParam(t))}
+                saveGuardRef={saveGuardRef}
                 onCrewChanged={onRefresh}
                 onSelectAgent={(slug, agentTab) => {
                   const a = agents.find((x) => x.slug === slug)
@@ -318,12 +341,11 @@ export function CrewsLayout({
                 }}
                 onOpenTerminal={openTerminal}
                 onOpenFiles={openFiles}
-                onBackToCrews={() => { setLastCrew(null); selectCrew(null) }}
+                onBackToCrews={() => selectCrew(null)}
                 provisioning={provisioning}
               />
             ) : null}
-          </div>
-        )}
+        </div>
       </div>
       {/* Terminal and Files of the crew container; on a phone only while open. */}
       {(!isMobile || phoneDock) && !nothingOpen && (

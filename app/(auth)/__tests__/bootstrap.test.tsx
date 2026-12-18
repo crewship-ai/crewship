@@ -27,7 +27,10 @@ async function renderOpen() {
   await screen.findByRole("heading", { name: "Create the administrator account" })
 }
 
+const setupCode = "a".repeat(64)
+
 function fill(name = "Alex Johnson", password = "long-enough-pw", confirmation = password) {
+  fireEvent.change(screen.getByLabelText("Setup code"), { target: { value: setupCode } })
   fireEvent.change(screen.getByLabelText("Full name"), { target: { value: name } })
   fireEvent.change(screen.getByLabelText("Email"), { target: { value: "admin@example.test" } })
   fireEvent.change(screen.getByLabelText("Password", { exact: true }), { target: { value: password } })
@@ -81,14 +84,27 @@ describe("bootstrap card", () => {
     expect(document.querySelector("[data-slot=auth-card-body]")!.contains(alert)).toBe(false)
   })
 
-  it("sends the same body and goes on to /onboarding", async () => {
+  it("rejects a malformed setup code locally", async () => {
+    await renderOpen()
+    vi.mocked(serverFetch).mockClear()
+    fill()
+    const field = screen.getByLabelText("Setup code")
+    fireEvent.change(field, { target: { value: "invalid" } })
+    await submit()
+    expect(field).toHaveAttribute("aria-invalid", "true")
+    expect(field).toHaveFocus()
+    expect(serverFetch).not.toHaveBeenCalled()
+  })
+
+  it("sends the setup code in the request body and goes on to /onboarding", async () => {
     await renderOpen()
     vi.mocked(serverFetch).mockResolvedValueOnce(Response.json({ ok: true }))
     fill()
     await submit()
     expect(serverFetch).toHaveBeenLastCalledWith("/api/v1/bootstrap", expect.objectContaining({
       method: "POST",
-      body: JSON.stringify({ full_name: "Alex Johnson", email: "admin@example.test", password: "long-enough-pw" }),
+      redirect: "error",
+      body: JSON.stringify({ full_name: "Alex Johnson", email: "admin@example.test", password: "long-enough-pw", setup_token: setupCode }),
     }))
     expect(auth.refresh).toHaveBeenCalledTimes(1)
     expect(nav.router.replace).toHaveBeenCalledWith("/onboarding")

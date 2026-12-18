@@ -1,0 +1,233 @@
+// A Sheet draft kept during a network outage and opened
+// again in a new editor (back online, or Restore) is saved with the cells it changed, over a newer version
+// counted from its own version; D12: offline, the draft is written to this browser at once, and the bar says
+// "kept in this browser" only once it is. The real document client runs against a scripted server; the
+// journal, its read-only peek and the Sheet editor port are scripted.
+import {webcrypto} from 'node:crypto'
+import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
+import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
+import type {NativeDraft,NativeDraftJournal,NativeRecovery} from '@/lib/mooring/native-draft'
+import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
+import {NativeCraftEditorHost} from '../native-craft-editor-host'
+
+/** What each save sent: its base, the X-Craft-Touched list and X-Craft-Touched-Base. */
+let sent:Array<{base:string;touched:unknown;touchedBase:string|null}>=[]
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
+const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
+vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
+vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
+vi.mock('@/lib/mooring/native-editor-port',async()=>({
+ ...await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port'),
+ createNativeEditorPort:()=>{throw Error('a workbook file never opens through the native JSON port')},
+}))
+vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:m.port}))
+vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:m.journal,peekNativeRecovery:m.peek}))
+vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer}))
+vi.mock('@/lib/artifact-drafts',async()=>({...await vi.importActual('@/lib/artifact-drafts'),captureLocalDraftPage:m.capture,purgeLocalDraftPage:m.purge}))
+vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
+vi.mock('../native-craft-agent-task-status',()=>({NativeCraftAgentTaskStatus:()=>null}))
+vi.mock('../native-craft-version-history',()=>({NativeCraftVersionHistory:()=>null}))
+vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>true,createEditorFrame:(doc:Document,src:string,onLoad:()=>void)=>{const f=doc.createElement('iframe');f.srcdoc='';f.src=src;queueMicrotask(onLoad);return f}}))
+
+const holder={actor_id:'user:human',display_name:'Pavel',kind:'human'}
+let leaseDurationMs=15_000,docVersion='1'
+const mineLease=()=>({can_edit:true,holder,mine:true,generation:'7',can_write:true,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+leaseDurationMs).toISOString(),handoff_requested_by:[]})
+const vacant=()=>({can_edit:true,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]})
+/** What the lease route answers; a take-over always answers ours. */
+let leaseNow:()=>unknown=mineLease
+const lease=mineLease
+const bundle='b'.repeat(64)
+const workbook=new Uint8Array([0x50,0x4b,3,4,1,2,3])
+const bytes=btoa(String.fromCharCode(...workbook))
+const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
+const encoder=new TextEncoder()
+function route(url:string):Route{
+ if(url.includes('/draft-key'))return 'draft-key'
+ if(url.includes('sessions/reauthorize'))return 'reauthorize'
+ if(url.includes('craft/sessions'))return 'sessions'
+ if(url.includes('craft/lease/'))return 'action'
+ if(url.includes('craft/lease'))return 'lease'
+ if(url.includes('craft/events'))return 'events'
+ if(url.includes('craft/proposals'))return 'proposals'
+ if(url.includes('craft/document/'))return 'save'
+ if(url.includes('craft/document'))return 'document'
+ return 'other'
+}
+/** One scripted server. `reachable` is the browser's network, `state` the server's truth. */
+function scriptedServer(){
+ const s={
+  reachable:true,
+  state:'readable' as 'readable'|'read-lost'|'comment-only'|'signed-out'|'reader',
+  proofDelay:0,
+  stall:new Set<Route>(),
+  calls:[] as Route[],
+  stream:undefined as ReadableStreamDefaultController<Uint8Array>|undefined,
+  probes:[] as AbortSignal[],
+  retiredPush:0,
+  push(event:string,value:unknown){s.stream!.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`))},
+  dropStream(){s.stream?.error(TypeError('network down'));s.stream=undefined},
+  count(name:Route){return s.calls.filter(call=>call===name).length},
+ }
+ m.server=async(input,init)=>{
+  const name=route(String(input));s.calls.push(name)
+  if(name==='draft-key'&&init.signal)s.probes.push(init.signal)
+  if(!s.reachable)throw TypeError('Failed to fetch')
+  // The server decides when the request arrives; a delay only holds the answer.
+  const state=s.state
+  if(s.stall.has(name))return new Promise<Response>((_,reject)=>init.signal?.addEventListener('abort',()=>reject(init.signal!.reason),{once:true}))
+  if(name==='draft-key'){
+   if(s.proofDelay)await new Promise(resolve=>setTimeout(resolve,s.proofDelay))
+   // The real route: draft-key asks canonical Page read, which Comment passes.
+   if(state==='comment-only')return json({readable:true})
+   if(state==='signed-out')return json({error:'fresh human authentication required'},401)
+   if(state==='read-lost')return json({error:'current Page read access is required',code:'draft_read_revoked'},403)
+   return json({readable:true})
+  }
+  if(s.state==='signed-out')return json({error:'authentication required'},401)
+  if(s.state==='read-lost'||s.state==='comment-only')return json({error:'native Craft access denied'},403)
+  // Read: admitted, and refused the latest content. The shared version is elsewhere.
+  if(s.state==='reader'&&name==='document')return json({error:'latest content refused'},403)
+  switch(name){
+   case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'gridcraft',page_id:'p'},201)
+   case 'reauthorize':return json({renewed:false})
+   case 'lease':return json(leaseNow())
+   case 'action':return json(lease())
+   // Nothing sent while offline reached this server: asked about, such an attempt is absent.
+   case 'save':{if(String(input).includes('document/reconcile'))return json({error:'absent'},410);const request=JSON.parse(String(init.body)),headers=new Headers(init.headers),touched=headers.get('X-Craft-Touched');sent.push({base:request.baseVersion,touched:touched===null||touched==='unknown'?touched:JSON.parse(touched),touchedBase:headers.get('X-Craft-Touched-Base')});return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
+   case 'proposals':return json({proposals:[]})
+   case 'document':return json({version:docVersion,bytes,applicationId:'gridcraft',format:'xlsx',fileName:'Plan.xlsx',size:String(workbook.length),enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
+   case 'events':{
+    const body=new ReadableStream<Uint8Array>({start(controller){s.stream=controller}})
+    return new Response(body,{headers:{'Content-Type':'text/event-stream'}})
+   }
+   default:return json({})
+  }
+ }
+ return s
+}
+
+let server:ReturnType<typeof scriptedServer>,options:NativeEditorPortOptions[],online=true
+let journal:{persist:Mock<NativeDraftJournal['persist']>,confirm:Mock,recovery:Mock,discardRecovered:Mock,onRetire:Mock,close:Mock,revokeRead:Mock,eraseOwnRow:Mock}
+const frame=()=>document.querySelector('iframe') as HTMLIFrameElement|null
+const contentVisible=()=>{const f=frame();return Boolean(f&&f.style.visibility!=='hidden'&&f.style.opacity!=='0')}
+const barText=()=>[...document.querySelectorAll('[data-slot="craft-status-text"],[role="status"]')].map(node=>node.textContent??'').join(' | ')
+async function advance(ms:number){let left=ms;while(left>0){const step=Math.min(250,left);await act(async()=>{await vi.advanceTimersByTimeAsync(step)});left-=step}}
+const realTimeout=globalThis.setTimeout
+async function settle(ready:()=>boolean,rounds=300){for(let i=0;i<rounds&&!ready();i++){await advance(20);await new Promise(resolve=>realTimeout(resolve,5))}}
+const kept=(draft:Partial<NativeDraft>={},savedAt=Date.now()-60_000):NativeRecovery=>({draft:{applicationId:'gridcraft',format:'xlsx',enginePin:'a'.repeat(64),sessionId:'earlier',generation:'5',baseVersion:'1',editorRevision:'r-earlier',bytes:new Uint8Array([0x50,0x4b,3,4,9]),touched:["'L'!B2"],...draft},actions:['compare','copy'],source:{id:'row-1',snapshot:'s'},savedAt})
+/** The cells the Sheet editor says it changed since its saved version, per port. */
+let editorTouched:string[]=[]
+function show(){render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
+async function edit(){
+ show()
+ await advance(50)
+ server.push('lease',mineLease());await advance(50)
+ fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+ await settle(()=>contentVisible()&&server.count('action')>0&&!screen.queryByRole('button',{name:/^(Take over editing|Edit)$/}))
+ expect(contentVisible()).toBe(true)
+}
+/** The network goes: the browser says so, nothing reaches the server, the stream breaks. */
+async function goOffline(){
+ online=false;server.reachable=false;server.dropStream()
+ act(()=>{window.dispatchEvent(new Event('offline'))})
+}
+/** The stream gives up after its retries and the editor stops writing, staying on screen. */
+async function untilKept(){
+ const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
+ for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline · your changes are kept in this browser'));i++)await settle(()=>false,25)
+}
+/** The persisted rows as the journal (and a reload's peek) would offer them. */
+const persistedRows=()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()}))
+async function comeBack(){
+ online=true;server.reachable=true
+ act(()=>{window.dispatchEvent(new Event('online'))})
+}
+const saves=()=>server.count('save')
+
+beforeEach(()=>{
+ leaseDurationMs=15_000;docVersion='1';leaseNow=mineLease;online=true;sent=[];editorTouched=[]
+ vi.useFakeTimers({shouldAdvanceTime:false})
+ vi.stubGlobal('crypto',webcrypto)
+ // Saves go through the scripted server, not jsdom's XMLHttpRequest upload.
+ vi.stubGlobal('XMLHttpRequest',undefined)
+ Object.defineProperty(window.navigator,'onLine',{configurable:true,get:()=>online})
+ server=scriptedServer();options=[]
+ journal={persist:vi.fn<NativeDraftJournal['persist']>().mockResolvedValue(undefined),confirm:vi.fn().mockResolvedValue(undefined),recovery:vi.fn().mockResolvedValue([]),discardRecovered:vi.fn().mockResolvedValue(undefined),onRetire:vi.fn(()=>()=>{}),close:vi.fn().mockResolvedValue(undefined),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn().mockResolvedValue(undefined)}
+ m.journal.mockResolvedValue(journal);m.peek.mockResolvedValue([]);m.confirmNewer.mockResolvedValue(false)
+ m.capture.mockResolvedValue({local:[],artifacts:[],documents:[]});m.purge.mockResolvedValue(undefined)
+ m.port.mockImplementation((o:NativeEditorPortOptions)=>{options.push(o);queueMicrotask(()=>o.onReady?.('qualified'));return {loaded:vi.fn(),handleWindowMessage:vi.fn(),bootstrap:vi.fn(async()=>{(o as {onOpened?:(opened:unknown)=>void}).onOpened?.({document:'doc',revision:'1',format:'xlsx',calculated:true,warnings:[]});return {bytes:workbook,editorRevision:'doc:1',documentId:'doc'}}),snapshot:vi.fn(async()=>({bytes:new Uint8Array([0x50,0x4b,3,4,7]),editorRevision:'doc:2',documentId:'doc',format:'xlsx',touched:[...editorTouched]})),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>v),close:vi.fn()}})
+})
+afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
+
+describe('a Sheet through a lost network',()=>{
+ it('D12: offline, the change is written to this browser at once, and only then is it called kept; a reload offers it',async()=>{
+  await edit()
+  let wrote!:()=>void
+  journal.persist.mockImplementationOnce(()=>new Promise<void>(resolve=>{wrote=resolve}))
+  editorTouched=["'L'!B2"]
+  act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  await goOffline()
+  await settle(()=>journal.persist.mock.calls.length>0,50)
+  // Long before the 10 s autosave; nothing went to the server.
+  expect(journal.persist).toHaveBeenCalledOnce();expect(saves()).toBe(0)
+  expect(barText()).toContain('Offline · not saved yet');expect(barText()).not.toContain('kept in this browser')
+  await act(async()=>{wrote()})
+  await settle(()=>barText().includes('Offline · your changes are kept in this browser'),50)
+  expect(barText()).toContain('Offline · your changes are kept in this browser')
+  // The row holds the cells the change touched.
+  expect(journal.persist.mock.calls[0][0]).toMatchObject({applicationId:'gridcraft',format:'xlsx',baseVersion:'1',touched:["'L'!B2"]})
+  // A reload (here: a fresh page, still offline) finds it in the journal and says so.
+  const row=persistedRows()[0]
+  cleanup();leaseNow=vacant;m.peek.mockResolvedValue([row])
+  online=true;server.reachable=true
+  show()
+  await settle(()=>barText().includes('You have unsaved changes from'))
+  expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/)
+ })
+ it('D11: back online, the kept change is saved with the cells it touched (not an empty list)',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>persistedRows().slice(-1))
+  editorTouched=["'L'!B2"]
+  await goOffline()
+  act(()=>options.at(-1)!.onChanged('doc:2','doc'))
+  await untilKept()
+  expect(journal.persist.mock.calls.at(-1)![0].touched).toEqual(["'L'!B2"])
+  // The editor opened on the draft has changed nothing itself.
+  editorTouched=[]
+  leaseNow=vacant
+  await comeBack()
+  leaseNow=mineLease
+  await settle(()=>sent.length>0&&/Saved/.test(barText()),600)
+  expect(sent).toEqual([{base:'1',touched:["'L'!B2"],touchedBase:null}])
+  expect(barText()).toMatch(/Saved/)
+ })
+ it('D11: Restore over a newer version saves the draft on top, its cells counted from the version it was made on',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept({baseVersion:'1',touched:["'L'!B2"]});m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  m.confirmNewer.mockResolvedValue(true);leaseNow=mineLease
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>sent.length>0&&journal.discardRecovered.mock.calls.length>0)
+  expect(m.confirmNewer).toHaveBeenCalledWith('1','2')
+  expect(sent).toEqual([{base:'2',touched:["'L'!B2"],touchedBase:'1'}])
+  expect(journal.discardRecovered).toHaveBeenCalledWith(row)
+ })
+ it('D11: Restore on the same version saves the draft with its cells and no older base',async()=>{
+  leaseNow=vacant;const row=kept({touched:["'L'!B2","'L'!C3"]});m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  leaseNow=mineLease
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>sent.length>0)
+  expect(sent).toEqual([{base:'1',touched:["'L'!B2","'L'!C3"],touchedBase:null}])
+ })
+ it('D11: a kept draft from before cells were kept is saved as unknown, never as an empty list',async()=>{
+  leaseNow=vacant;const row=kept({touched:undefined});m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  leaseNow=mineLease
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>sent.length>0)
+  expect(sent).toEqual([{base:'1',touched:'unknown',touchedBase:null}])
+ })
+})

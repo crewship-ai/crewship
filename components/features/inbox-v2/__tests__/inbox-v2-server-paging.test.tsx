@@ -128,7 +128,7 @@ describe("Inbox paging and search on the server", () => {
 
   it("offers Load more in History and pages the history space by cursor", () => {
     show()
-    fireEvent.click(within(screen.getByRole("tablist", { name: "Inbox spaces" })).getByRole("tab", { name: /History/ }))
+    goToSpace(/History/)
     expect(lastPages()).toEqual({ params: expect.objectContaining({ space: "history" }), enabled: true })
     fireEvent.click(screen.getByRole("button", { name: "Load more" }))
     expect(m.loadMore).toHaveBeenCalledOnce()
@@ -137,7 +137,7 @@ describe("Inbox paging and search on the server", () => {
   it("has no Load more when the server has no further page", () => {
     m.hasMore = false
     show()
-    fireEvent.click(within(screen.getByRole("tablist", { name: "Inbox spaces" })).getByRole("tab", { name: /History/ }))
+    goToSpace(/History/)
     expect(screen.queryByRole("button", { name: /Load more/ })).toBeNull()
   })
 
@@ -174,3 +174,10 @@ describe("filterInboxEntries with the server's matches", () => {
     expect(filterInboxEntries([a, b], { ...filters, search: "alp" }, EMPTY_INBOX_LOOKUP).map((e) => e.key)).toEqual(["inbox:a"])
   })
 })
+
+/** Harbor 4: the places live on the panel's root level; go up first. */
+function goToSpace(name: RegExp) {
+  const up = document.querySelector<HTMLElement>("[data-slot=panel-level-back]")
+  if (up) fireEvent.click(up)
+  fireEvent.click(within(document.querySelector("[data-slot=secondary-panel]") as HTMLElement).getByRole("tab", { name }))
+}

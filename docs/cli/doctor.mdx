@@ -31,7 +31,7 @@ crewship doctor [--fix] [--json] [--no-color]
 
 WARN does **not** fail the command — you can wire `crewship doctor`
 into a healthcheck without false alarms on transient external state
-(e.g. Sentry endpoint briefly unreachable). FAIL means a core
+(for example, GitHub Releases temporarily unavailable). FAIL means a core
 requirement for starting Crewship is missing or broken; treat the
 non-zero exit as a hard gate.
 
@@ -43,8 +43,7 @@ active profile (`--profile` / `CREWSHIP_PROFILE`) → `CREWSHIP_SERVER` env → 
 An active profile that has no `server:` entry fails closed — the scheme check reports
 INFO instead of silently diagnosing a different host than your API calls use.
 
-Database-dependent checks (*db migration version*, *telemetry status*, *DSN
-wiring*, *telemetry endpoint*) read the SQLite file on **this host**, resolved
+Database-dependent checks (*db migration version*, *telemetry status*) read the SQLite file on **this host**, resolved
 `DATABASE_URL` → `CREWSHIP_DATA_DIR` → `~/.crewship` — the same order the server
 itself resolves. The `db migration version` row prints that path and where it
 came from, e.g. `v20260826190607 (latest) — ./crewship.db (DATABASE_URL)`.
@@ -270,31 +269,10 @@ run doctor again with `--server` set to one of them.
 
 ### Telemetry status
 
-Reads `app_settings.telemetry_opt_in` from the local DB. Reports:
-
-- **PASS — ENABLED + DSN** — telemetry is on and a DSN is wired in.
-  Shows the endpoint host (vendor default vs `CREWSHIP_SENTRY_DSN`
-  override).
-- **PASS — DISABLED** — operator opted out via `crewship telemetry off`.
-- **WARN — ENABLED but no DSN** — consent recorded but no DSN
-  available. Local dev builds without ldflag injection; not an error,
-  just informational.
-- **WARN — not configured** — fresh DB, never asked. Will default to
-  ENABLED on the next `crewship start` (v0.1 beta behaviour).
-
-See [Telemetry](/guides/telemetry) for opt-out and routing-override
-recipes.
-
-### DSN reachability
-
-Only runs when telemetry is enabled AND a DSN is set. Best-effort TCP
-connect (5s timeout) to the resolved endpoint at port 443.
-
-- **PASS** — endpoint reachable; events will ship.
-- **WARN** — endpoint unreachable. Crashes won't ship until network
-  heals. Not a Crewship health signal — could be local firewall, DNS
-  issue, or Sentry outage. `crewship doctor` does **not** fail on
-  this; you'd be silently angry at the wrong layer.
+Reads local consent and checks whether this environment has a valid
+customer DSN. This informational check never contacts Sentry. The daemon
+may have different settings. Use [crewship diagnostics status](/cli/diagnostics)
+for live reporting state. A local database read failure produces a warning.
 
 ### Update available
 
@@ -321,8 +299,7 @@ crewship v0.1.0-beta.4 · darwin/arm64
   [PASS]  port binding                   :8080 is bindable
   [PASS]  database permissions           ~/.crewship (0700) + crewship.db (0600)
   [PASS]  NEXTAUTH_SECRET                auto-managed in /Users/you/.crewship/secrets.env (64 chars)
-  [PASS]  telemetry status               ENABLED, endpoint o4511387688108032.ingest.de.sentry.io (vendor default)
-  [PASS]  DSN reachability               connected to o4511387688108032.ingest.de.sentry.io:443 (94ms)
+  [INFO]  telemetry status               local consent off, customer DSN configured in this environment: false
   [WARN]  update available               v0.1.0 stable is out; you're on v0.1.0-beta.1
                                          → brew upgrade crewship
 

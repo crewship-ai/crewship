@@ -44,8 +44,8 @@ describe("ActivityPanel facets inline (ACT-06)", () => {
     expect(container.contains(block)).toBe(true)
     expect(block).toHaveAttribute("data-slot", "facet-block")
     expect(document.querySelector("[data-slot=popover-content]")).toBeNull()
-    // Under the toolbar and above the views.
-    const views = screen.getByRole("list", { name: "Views" })
+    // Under the toolbar and above the views' card.
+    const views = screen.getByRole("tablist", { name: "Activity" })
     expect(block.compareDocumentPosition(views) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
     for (const label of ["What", "Status", "Routine", "Who", "Crew", "Work started by"]) {
       expect(within(block).getByRole("button", { name: new RegExp(`^${label}`) })).toBeInTheDocument()

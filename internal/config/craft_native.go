@@ -20,6 +20,10 @@ type CraftNativeConfig struct {
 	// ComponentsDir holds the installed Word and Sheet packages (#5315).
 	// Empty means <data dir>/craft-components.
 	ComponentsDir string `yaml:"components_dir"`
+	// The operator pins the entire local catalog, including exact editor and CLI digests.
+	CatalogDir    string `yaml:"catalog_dir"`
+	CatalogSHA256 string `yaml:"catalog_sha256"`
+	CatalogApps   string `yaml:"catalog_apps"`
 	// ComponentPins replaces the packages this release trusts
 	// ("<application>=<version>=<manifest sha256>", comma separated): a
 	// development build, or an operator-qualified package. Only operator
@@ -109,6 +113,8 @@ func applyCraftNativeEnv(c *CraftNativeConfig) {
 		c.AgentsEnabledFromEnv = true
 	}
 	for name, field := range map[string]*string{"CREWSHIP_CRAFT_COMPONENTS_DIR": &c.ComponentsDir,
+		"CREWSHIP_CRAFT_CATALOG_APPS": &c.CatalogApps,
+		"CREWSHIP_CRAFT_CATALOG_DIR":  &c.CatalogDir, "CREWSHIP_CRAFT_CATALOG_SHA256": &c.CatalogSHA256,
 		"CREWSHIP_CRAFT_COMPONENT_PINS": &c.ComponentPins, "CREWSHIP_CRAFT_COMPONENT_URL": &c.ComponentURL,
 		"CREWSHIP_CRAFT_RETAINED_WORD_PIN": &c.RetainedWordPin, "CREWSHIP_CRAFT_RETAINED_WORD_ARCHIVE": &c.RetainedWordArchive} {
 		if value, ok := os.LookupEnv(name); ok {

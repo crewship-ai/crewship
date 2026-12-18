@@ -188,30 +188,30 @@ for (const { application, label } of APPLICATIONS) {
           // In the Artifacts frame the lock controls are in the status popover (#5132); each page keeps its own open.
           const ownerBar = await lockControls(page)
           const peerBar = await lockControls(peerPage)
-          await expect(ownerBar).toContainText("Free", { timeout: 60_000 })
-          await expect(peerBar).toContainText("Free", { timeout: 60_000 })
+          await expect(ownerBar).toContainText("View only", { timeout: 60_000 })
+          await expect(peerBar).toContainText("View only", { timeout: 60_000 })
 
           // Owner takes the editor; the peer sees "<owner> is editing".
           const acquiredRes = page.waitForResponse((r) => isCraft(r, "lease/acquire") && r.status() === 200)
-          await ownerBar.getByRole("button", { name: "Take over editing", exact: true }).click()
+          await ownerBar.getByRole("button", { name: "Edit", exact: true }).click()
           const gOwner = ((await (await acquiredRes).json()) as LeaseView).generation
-          await expect(ownerBar.getByRole("button", { name: "Hand back", exact: true })).toBeVisible()
+          await expect(ownerBar.getByRole("button", { name: "Stop editing", exact: true })).toBeVisible()
           const observer = await doc.session(peerCtx)
           const held = await doc.lease(peerCtx, observer)
           expect(held.holder?.actor_id).toBe(`user:${ownerId}`)
           await expect(peerBar).toContainText(`${held.holder?.display_name} is editing`, { timeout: 30_000 })
-          await expect(peerBar.getByRole("button", { name: "Take over editing", exact: true })).toHaveCount(0)
+          await expect(peerBar.getByRole("button", { name: "Edit", exact: true })).toHaveCount(0)
           const shots: Record<string, Buffer> = { "peer-sees-owner.png": await peerPage.screenshot({ fullPage: true }) }
 
           // Peer asks; owner hands over.
-          await peerBar.getByRole("button", { name: "Request edit", exact: true }).click()
+          await peerBar.getByRole("button", { name: "Ask to take over", exact: true }).click()
           const handTo = ownerBar.getByRole("button", { name: `Hand over to ${PEER_NAME}`, exact: true })
           await expect(handTo).toBeVisible({ timeout: 30_000 })
           const handoffRes = page.waitForResponse((r) => isCraft(r, "lease/handoff"))
           await handTo.click()
           expect((await handoffRes).status()).toBe(200)
           await expect(ownerBar).toContainText(`${PEER_NAME} is editing`, { timeout: 30_000 })
-          await expect(peerBar.getByRole("button", { name: "Hand back", exact: true })).toBeVisible({ timeout: 30_000 })
+          await expect(peerBar.getByRole("button", { name: "Stop editing", exact: true })).toBeVisible({ timeout: 30_000 })
           shots["owner-sees-peer.png"] = await page.screenshot({ fullPage: true })
 
           // The owner's browser admission under the retired generation is refused.
@@ -227,12 +227,12 @@ for (const { application, label } of APPLICATIONS) {
           expect(after.bytes).toBe(head.bytes)
 
           // Peer binds the editor and releases it; both see it free.
-          const bind = peerPage.getByRole("button", { name: "Take over editing", exact: true })
+          const bind = peerPage.getByRole("button", { name: "Edit", exact: true })
           if (await bind.isVisible()) await bind.click()
           const releaseRes = peerPage.waitForResponse((r) => isCraft(r, "lease/release"))
-          await peerBar.getByRole("button", { name: "Hand back", exact: true }).click()
+          await peerBar.getByRole("button", { name: "Stop editing", exact: true }).click()
           expect((await releaseRes).status()).toBe(200)
-          await expect(ownerBar).toContainText("Free", { timeout: 30_000 })
+          await expect(ownerBar).toContainText("View only", { timeout: 30_000 })
 
           await prd.evidence("result.json", {
             application, mode: prd.mode, appSha: prd.appSha, workspaceId: ws.id, pageId: doc.pageId,

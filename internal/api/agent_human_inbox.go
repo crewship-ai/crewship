@@ -1,6 +1,7 @@
 package api
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
 	"errors"
@@ -18,6 +19,11 @@ import (
 )
 
 var errHumanInboxDisabled = errors.New("human inbox is disabled")
+
+type inboxSourceStore interface {
+	featureflags.RowQuerier
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}
 
 func requireHumanInboxWrite(w http.ResponseWriter, workspace string, enabled func(string) bool) bool {
 	if enabled != nil && enabled(workspace) {
@@ -188,6 +194,16 @@ func (r *Router) agentHumanInbox(w http.ResponseWriter, req *http.Request) {
 // current run can read/ack only its host-recorded source, never another private
 // human session served by the same agent. The receipt grants no mutation rights.
 func (h *InternalHandler) AgentInboxRead(w http.ResponseWriter, r *http.Request) {
+	h.agentInboxSource(w, r, true)
+}
+
+// AgentInboxAvailable checks the same source authority without acknowledging
+// the message or returning its content or identity.
+func (h *InternalHandler) AgentInboxAvailable(w http.ResponseWriter, r *http.Request) {
+	h.agentInboxSource(w, r, false)
+}
+
+func (h *InternalHandler) agentInboxSource(w http.ResponseWriter, r *http.Request, acknowledge bool) {
 	var body struct {
 		WorkspaceID string `json:"workspace_id"`
 		AgentID     string `json:"agent_id"`
@@ -232,7 +248,7 @@ func (h *InternalHandler) AgentInboxRead(w http.ResponseWriter, r *http.Request)
 	}
 	var result humanInboxEntry
 	var notifyUser, sourceHash, sourceRevision string
-	err := groupchat.WithWriteTransaction(r.Context(), h.db, func(q *sql.Conn) error {
+	resolve := func(q inboxSourceStore) error {
 		enabled, err := featureflags.IsEnabledWith(r.Context(), q, body.WorkspaceID, featureflags.AgentHumanInbox)
 		if err != nil {
 			return err
@@ -330,6 +346,9 @@ func (h *InternalHandler) AgentInboxRead(w http.ResponseWriter, r *http.Request)
 			result = humanInboxEntry{ID: a.TriggerMessageID, Kind: "chat_message", Content: content}
 			notifyUser = a.HumanAuthority.UserID
 		}
+		if !acknowledge {
+			return nil
+		}
 		now := tsformat.Format(time.Now())
 		if _, err := q.ExecContext(r.Context(), `INSERT INTO agent_inbox_receipts(workspace_id,agent_id,source_kind,source_id,run_id,read_at,source_sha256,source_revision) VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(workspace_id,agent_id,source_kind,source_id) DO UPDATE SET run_id=excluded.run_id,read_at=excluded.read_at,source_sha256=excluded.source_sha256,source_revision=excluded.source_revision WHERE agent_inbox_receipts.source_sha256<>excluded.source_sha256 OR agent_inbox_receipts.source_revision<>excluded.source_revision`, body.WorkspaceID, body.AgentID, result.Kind, result.ID, body.RunID, now, sourceHash, sourceRevision); err != nil {
 			return err
@@ -341,7 +360,20 @@ func (h *InternalHandler) AgentInboxRead(w http.ResponseWriter, r *http.Request)
 		result.ReadAt = &read
 		result.State = "read"
 		return nil
-	})
+	}
+	var err error
+	if acknowledge {
+		err = groupchat.WithWriteTransaction(r.Context(), h.db, func(q *sql.Conn) error {
+			return resolve(q)
+		})
+	} else {
+		var tx *sql.Tx
+		tx, err = h.db.BeginTx(r.Context(), &sql.TxOptions{ReadOnly: true})
+		if err == nil {
+			defer tx.Rollback()
+			err = resolve(tx)
+		}
+	}
 	if err != nil {
 		switch {
 		case errors.Is(err, errHumanInboxDisabled):
@@ -355,9 +387,13 @@ func (h *InternalHandler) AgentInboxRead(w http.ResponseWriter, r *http.Request)
 		}
 		return
 	}
+	w.Header().Set("Cache-Control", "private, no-store")
+	if !acknowledge {
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
 	if h.hub != nil && notifyUser != "" {
 		h.hub.BroadcastChannel("user", notifyUser, "inbox.updated", map[string]string{"source": "agent_read_receipt"})
 	}
-	w.Header().Set("Cache-Control", "private, no-store")
 	writeJSON(w, 200, result)
 }

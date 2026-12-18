@@ -56,7 +56,7 @@ for (const app of ["wordcraft", "gridcraft"] as const) {
           })
           await page.goto(doc.editorPath())
           const bar = await lockControls(page, 90_000)
-          await expect(bar).toContainText("Free", { timeout: 90_000 })
+          await expect(bar).toContainText("View only", { timeout: 90_000 })
           await watchBar(page)
 
           const instruction = app === "wordcraft" ? wordInstruction(marker) : sheetInstruction("B2", marker)
@@ -69,7 +69,7 @@ for (const app of ["wordcraft", "gridcraft"] as const) {
           const events = (task.events ?? []).map((e) => ({ operation: e.operation, status: e.status, holder_kind: e.holder_kind, error: e.error }))
 
           // The person's bar went free -> "<agent> is editing" -> free, and the editor read the new version.
-          await expect(bar).toContainText("Free", { timeout: 60_000 })
+          await expect(bar).toContainText("View only", { timeout: 60_000 })
           await expect.poll(() => reads.some((r) => r.version === after.version && r.hasMarker), { timeout: 60_000, message: "the person's editor reads the new version" }).toBe(true)
           const seen = await barSeen(page)
           const holderTexts = seen.filter((s) => s.text.includes(" is editing")).map((s) => s.text)

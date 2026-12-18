@@ -255,6 +255,26 @@ export function humanizeEntry(e: JournalEntry): RunActivityRow | null {
       }
     }
 
+    case "craft.agent_tool": {
+      const call = { ...base, detail: str(p, "tool"), meta: str(p, "app") }
+      switch (str(p, "status")) {
+        case "read":
+          return { ...call, tone: "default", title: "Read Craft document" }
+        case "saved":
+          return { ...call, tone: "success", title: "Saved Craft document" }
+        case "unchanged":
+          return { ...call, tone: "default", title: "Craft document unchanged" }
+        case "proposed":
+          return { ...call, tone: "default", title: "Proposed Craft changes" }
+        case "needs_confirmation":
+          return { ...call, tone: "warn", title: "Requested confirmation for Craft changes" }
+        case "refused":
+          return { ...call, tone: "warn", title: "Craft tool call refused" }
+        default:
+          return { ...call, tone: "default", title: "Craft tool call" }
+      }
+    }
+
     case "file.written": {
       const op = str(p, "op")
       const deleted = op === "deleted" || op === "removed"

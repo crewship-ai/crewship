@@ -178,6 +178,7 @@ func TestBcryptCost_OnlyTheTestBinaryWrites(t *testing.T) {
 func TestSignup_StoresARealBcryptHashAtTheConfiguredCost(t *testing.T) {
 	t.Parallel()
 	db := setupTestDB(t)
+	seedTestUser(t, db)
 	h := NewAuthHandler(db, newTestLogger(), newTestJWTValidator(t), sessions.NewDBStore(db), true)
 
 	rr := signupForEnumTest(t, h, "hashed@example.com")

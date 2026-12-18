@@ -6,8 +6,10 @@ import (
 	"archive/zip"
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"encoding/xml"
+	"fmt"
 	"io"
 	"io/fs"
 	"log/slog"
@@ -23,14 +25,118 @@ import (
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
+// Server startup clears the per-process compilation cache. Keep that
+// operation in the test store. The direct CAD and Word worker tests also
+// need the normal server cache when run alone or first in the suite.
+func isolateCraftPackageCache(t *testing.T) {
+	t.Helper()
+	root := t.TempDir()
+	t.Setenv("CREWSHIP_HOME", root)
+	t.Setenv("CREWSHIP_DATA_DIR", root)
+	if os.Getenv("CREWSHIP_CRAFT_COMPILE_CACHE") != "0" {
+		if err := craftengine.EnableCompileCache(filepath.Join(root, "craft-compile-cache")); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// Exercise the offline update contract against the actual Python-generated
+// catalog. The test approves this build's bytes in a fresh store, then resolves
+// the same store again using a fresh server configuration.
+func TestReleaseCraftPackagesOfflineUpdate(t *testing.T) {
+	testCraftPackagesOfflineUpdate(t, releaseCraftPins(t))
+}
+
+func TestCandidateCraftPackagesOfflineUpdate(t *testing.T) {
+	testCraftPackagesOfflineUpdate(t, "")
+}
+
+func testCraftPackagesOfflineUpdate(t *testing.T, releasePins string) {
+	t.Helper()
+	isolateCraftPackageCache(t)
+	dir := os.Getenv("CREWSHIP_CRAFT_TEST_PACKAGES")
+	if dir == "" {
+		t.Fatal("set CREWSHIP_CRAFT_TEST_PACKAGES to the release package directory")
+	}
+	raw, err := os.ReadFile(filepath.Join(dir, "qualification.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	catalog, err := os.ReadFile(filepath.Join(dir, "catalog.txt"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if releasePins != "" && strings.TrimSpace(string(catalog)) != releasePins {
+		t.Fatal("offline catalog differs from the committed release pins")
+	}
+	pins, err := craftassets.ParsePins(strings.TrimSpace(string(catalog)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	cfg := config.Default()
+	cfg.Server.Host = "127.0.0.1"
+	cfg.CraftNative.ComponentsDir = t.TempDir()
+	cfg.CraftNative.CatalogDir = dir
+	cfg.CraftNative.CatalogSHA256 = fmt.Sprintf("%x", sha256.Sum256(raw))
+	logger := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	for _, phase := range []string{"install", "reopen"} {
+		t.Run(phase, func(t *testing.T) {
+			craft := resolveCraftApps(cfg, logger)
+			editor := newEditorOrigin(cfg, craft, logger)
+			out, err := nativeCraftHTTPConfig(cfg, craft, editor)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, app := range craftapps.Applications {
+				if _, pinned := pins[app]; !pinned && app == craftapps.PDF && releasePins != "" {
+					continue
+				}
+				build, ok := craft.offline[app]
+				if !ok || build.Pin() != pins[app] || !build.Matches(craft.installed[app]) {
+					t.Fatalf("%s: catalog and installed package disagree", app)
+				}
+				profile := out.Profiles[app]
+				if profile.Engine == nil || profile.CLISHA256 != build.EngineSHA256 || profile.EditorBundle != build.EditorSHA256 || !editor.HasBundle(build.EditorSHA256) {
+					t.Fatalf("%s: editor and CLI were not activated together", app)
+				}
+				if releasePins == "" && app == craftapps.Sheet && (!profile.GridCraftStructural || profile.ChatSheetPreviewOnly) {
+					t.Fatal("the qualified workbook cannot perform structural edits")
+				}
+			}
+		})
+	}
+}
+
 // With real release packages (CREWSHIP_CRAFT_TEST_PACKAGES=<directory with
 // catalog.txt and the .craftpkg files of scripts/build-craft-components.py>),
-// both install from their files: the editor origin verifies and serves each
+// all applications install from their files: the editor origin verifies and serves each
 // real editor (including its CSP and WebRTC checks) and each real WASM engine
 // answers. It is built only with -tags craftpackages:
 //
 //	CREWSHIP_CRAFT_TEST_PACKAGES=/abs/dist go test -tags craftpackages ./internal/server -run ReleaseCraftPackages
+func releaseCraftPins(t *testing.T) string {
+	t.Helper()
+	expected, err := os.ReadFile("../../tools/craft-components/catalog.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(strings.TrimSpace(string(expected))) == 0 {
+		t.Fatal("empty release catalog")
+	}
+	return strings.TrimSpace(string(expected))
+}
+
 func TestReleaseCraftPackagesInstallAndRun(t *testing.T) {
+	testCraftPackagesInstallAndRun(t, releaseCraftPins(t))
+}
+
+func TestCandidateCraftPackagesInstallAndRun(t *testing.T) {
+	testCraftPackagesInstallAndRun(t, "")
+}
+
+func testCraftPackagesInstallAndRun(t *testing.T, releasePins string) {
+	t.Helper()
+	isolateCraftPackageCache(t)
 	dir := os.Getenv("CREWSHIP_CRAFT_TEST_PACKAGES")
 	if dir == "" {
 		t.Fatal("set CREWSHIP_CRAFT_TEST_PACKAGES to the directory of the release packages")
@@ -50,19 +156,19 @@ func TestReleaseCraftPackagesInstallAndRun(t *testing.T) {
 	if err != nil || out.Install == nil {
 		t.Fatalf("native config: %v", err)
 	}
-	// Every application the catalog pins installs and runs; one the catalog
-	// leaves out (PdfCraft until it builds reproducibly) has no package here.
-	pinned := map[string]bool{}
-	for _, pin := range strings.Split(strings.TrimSpace(string(pins)), ",") {
-		pinned[strings.SplitN(pin, "=", 2)[0]] = true
+	if releasePins != "" && cfg.CraftNative.ComponentPins != releasePins {
+		t.Fatal("package catalog differs from the committed release pins")
 	}
-	if !pinned["wordcraft"] || !pinned["gridcraft"] {
-		t.Fatalf("catalog must pin Word and Sheet: %s", pins)
+	pinned, err := craftassets.ParsePins(cfg.CraftNative.ComponentPins)
+	if err != nil {
+		t.Fatal(err)
 	}
 	for _, app := range craftapps.Applications {
-		if !pinned[app] {
-			t.Logf("%s: not in the catalog", app)
-			continue
+		if _, ok := pinned[app]; !ok {
+			if app == craftapps.PDF && releasePins != "" {
+				continue // The active release predates PdfCraft.
+			}
+			t.Fatalf("%s: not in the catalog", app)
 		}
 		f, err := os.Open(filepath.Join(dir, craftassets.AssetName(app)))
 		if err != nil {
@@ -78,6 +184,9 @@ func TestReleaseCraftPackagesInstallAndRun(t *testing.T) {
 			t.Fatalf("%s engine: %q %v", app, stdout.String(), err)
 		}
 		t.Logf("%s %s: %s", app, c.Version, strings.TrimSpace(stdout.String()))
+		if releasePins == "" && app != craftapps.Sheet {
+			t.Run(app+"Discovery", func(t *testing.T) { checkCraftWASIDiscovery(t, app, p.Engine) })
+		}
 		if app == "wordcraft" {
 			t.Run("WordDOCXRoundTrip", func(t *testing.T) { testWordDOCXRoundTrip(t, p.Engine) })
 		}

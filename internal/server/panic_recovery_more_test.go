@@ -2,7 +2,6 @@ package server
 
 import (
 	"bytes"
-	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -10,92 +9,10 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
-	"sync"
 	"testing"
-	"time"
 
 	"github.com/crewship-ai/crewship/internal/crashreport"
-	"github.com/crewship-ai/crewship/internal/testutil"
 )
-
-// captureRecord is one event captured by the fake crashreport backend.
-type captureRecord struct {
-	err  error
-	tags map[string]string
-}
-
-// recordingCrashBackend is a crashreport.Backend stub that records every
-// Capture call so tests can assert tag shape + error message without
-// standing up a Sentry client. Mirrors the unexported fakeBackend in
-// internal/crashreport but is duplicated here because tests in different
-// packages can't share unexported types.
-type recordingCrashBackend struct {
-	mu       sync.Mutex
-	captured []captureRecord
-}
-
-func (r *recordingCrashBackend) Init(_, _, _ string) error { return nil }
-
-func (r *recordingCrashBackend) Capture(err error, tags map[string]string) {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	// Defensive copy so a caller mutating the tag map after the call
-	// (unlikely but legal per the Backend contract) can't tamper with
-	// the recorded snapshot.
-	cp := make(map[string]string, len(tags))
-	for k, v := range tags {
-		cp[k] = v
-	}
-	r.captured = append(r.captured, captureRecord{err: err, tags: cp})
-}
-
-func (r *recordingCrashBackend) Flush(_ time.Duration) {}
-
-func (r *recordingCrashBackend) snapshot() []captureRecord {
-	r.mu.Lock()
-	defer r.mu.Unlock()
-	out := make([]captureRecord, len(r.captured))
-	copy(out, r.captured)
-	return out
-}
-
-// enableCrashCapture wires a recording backend into crashreport.State so
-// the middleware's Capture call actually reaches it. crashreport.Capture
-// is a silent no-op until State.enabled=true AND a DSN is resolved AND
-// Init has succeeded, so we set DSN, opt in via the app_settings table,
-// then run Init() against an in-memory DB.
-//
-// Returns the recorder + a cleanup that restores the previous backend
-// and DSN. Each call is isolated; t.Cleanup wires the teardown.
-func enableCrashCapture(t *testing.T) *recordingCrashBackend {
-	t.Helper()
-
-	// In-memory SQLite + migrations so consentState / SetOptIn / Init can
-	// read and write app_settings.
-	db := testutil.MigratedDB(t)
-
-	prevDSN := crashreport.DSN
-	crashreport.DSN = "https://fake@sentry.example/1"
-	prevBackend := crashreport.CurrentBackend()
-	rec := &recordingCrashBackend{}
-	crashreport.SetBackend(rec)
-
-	if _, _, err := crashreport.SetOptIn(context.Background(), db.DB, true); err != nil {
-		t.Fatalf("opt in: %v", err)
-	}
-	if err := crashreport.Init(context.Background(), db.DB, "v0.0.0-test", slog.New(slog.NewTextHandler(io.Discard, nil))); err != nil {
-		t.Fatalf("crashreport Init: %v", err)
-	}
-	if !crashreport.IsEnabled() {
-		t.Fatalf("crashreport must be enabled after opt-in + DSN")
-	}
-
-	t.Cleanup(func() {
-		crashreport.SetBackend(prevBackend)
-		crashreport.DSN = prevDSN
-	})
-	return rec
-}
 
 // jsonLogBuf returns a slog.Logger that writes JSON-encoded records into
 // the returned buffer so tests can decode and assert attribute keys +
@@ -163,18 +80,8 @@ func TestPanicRecovery_LogsStructuredFields_WithMethodPathPanicStack(t *testing.
 	}
 }
 
-// TestPanicRecovery_CallsCrashreportCapture_WithSurfaceTags locks in the
-// crashreport.Capture contract: tags must include surface=http_handler,
-// method, and path, and the captured error must mention the route. The
-// Sentry dashboard groups events by these tags; a regression here turns
-// every recovered panic into a same-issue lump instead of route-bucketed
-// signal.
-func TestPanicRecovery_CallsCrashreportCapture_WithSurfaceTags(t *testing.T) {
-	// Not parallel — toggling crashreport.DSN + CurrentBackend is a
-	// process-global mutation. The state holder is RW-lock-guarded but
-	// running parallel subtests would still race the DSN var swap.
-	cap := enableCrashCapture(t)
-
+func TestPanicRecovery_CountsPanicsLocally(t *testing.T) {
+	before := crashreport.Counts()["other"]
 	panicker := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
 		panic(errors.New("synthesised-handler-failure"))
 	})
@@ -191,28 +98,8 @@ func TestPanicRecovery_CallsCrashreportCapture_WithSurfaceTags(t *testing.T) {
 		t.Fatalf("status: want 500, got %d", rec.Code)
 	}
 
-	events := cap.snapshot()
-	if len(events) != 1 {
-		t.Fatalf("expected exactly one Capture call, got %d", len(events))
-	}
-	ev := events[0]
-	if ev.err == nil {
-		t.Fatal("captured error must not be nil")
-	}
-	if !strings.Contains(ev.err.Error(), "PATCH") || !strings.Contains(ev.err.Error(), "/api/v1/tagged-capture") {
-		t.Errorf("captured error should mention method+path, got %q", ev.err.Error())
-	}
-	if strings.Contains(ev.err.Error(), "synthesised-handler-failure") || !strings.Contains(ev.err.Error(), "*errors.errorString") {
-		t.Errorf("captured error must identify only the panic type, got %q", ev.err.Error())
-	}
-	if got, want := ev.tags["surface"], "http_handler"; got != want {
-		t.Errorf("tag surface: want %q, got %q", want, got)
-	}
-	if got, want := ev.tags["method"], "PATCH"; got != want {
-		t.Errorf("tag method: want %q, got %q", want, got)
-	}
-	if got, want := ev.tags["path"], "PATCH /api/v1/tagged-capture"; got != want {
-		t.Errorf("tag path: want %q, got %q", want, got)
+	if crashreport.Counts()["other"] != before+1 {
+		t.Fatal("missing local panic count")
 	}
 }
 

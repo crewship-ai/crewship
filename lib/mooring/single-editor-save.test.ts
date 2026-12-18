@@ -1,9 +1,14 @@
-import { webcrypto } from "node:crypto"
+import { createHash, webcrypto } from "node:crypto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createSingleEditorSave, NativeSaveError, type NativeSaveRequest } from "./single-editor-save"
 import type { NativeDraft, NativeDraftJournal } from "./native-draft"
 
-beforeEach(() => vi.stubGlobal("crypto", webcrypto))
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could let
+// advanceTimersByTimeAsync return before a capture was hashed. The same SHA-256, answered in a
+// microtask, keeps every step on the fake clock (as in single-editor-save-restored.test.ts).
+const digest = async (_algorithm: string, data: Uint8Array) => { const hash = createHash("sha256").update(data).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) }
+const testCrypto = () => ({ getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto), subtle: { digest } })
+beforeEach(() => vi.stubGlobal("crypto", testCrypto()))
 afterEach(() => { vi.unstubAllGlobals(); vi.useRealTimers() })
 const deferred = <T>() => { let resolve!: (value: T) => void; const promise = new Promise<T>(done => { resolve = done }); return { promise, resolve } }
 const receipt = (r: NativeSaveRequest) => ({ durability: "node", issuedBy: "crewship", phase: "committed", candidateHash: r.contentHash, workspaceId: r.workspaceId, pageId: r.pageId, applicationId: r.applicationId, enginePin: r.enginePin, generation: r.generation, sessionId: r.sessionId, baseVersion: r.baseVersion, editorRevision: r.editorRevision, contentHash: r.contentHash, version: (BigInt(r.baseVersion) + 1n).toString() })
@@ -87,15 +92,21 @@ it("rejects an ACK with another generation or content and preserves the local dr
   await r.controller.close()
 })
 
-it("times out a missing ACK and ignores its later response without replay", async () => {
+it("times out a missing ACK, asks the server at once, and ignores its later response without replay", async () => {
   vi.useFakeTimers()
   const r = rig(), ack = deferred<ReturnType<typeof receipt>>()
   r.transport.save.mockReturnValueOnce(ack.promise)
+  // The server can prove neither a commit nor its absence (e.g. the lease was lost meanwhile).
+  r.transport.reconcile.mockRejectedValueOnce(new NativeSaveError("conflict"))
   const saving = r.controller.save()
   await vi.waitFor(() => expect(r.transport.save).toHaveBeenCalledOnce())
+  // A small document's save request has 15 s (publicationDeadlineMs), not the 10 s of a status poll.
   await vi.advanceTimersByTimeAsync(10_000)
-  await saving
-  expect(r.state).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain", dirty: true }))
+  expect(r.state).not.toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain" }))
+  await vi.advanceTimersByTimeAsync(5_000)
+  await saving.catch(() => {})
+  await vi.waitFor(() => expect(r.state).toHaveBeenLastCalledWith(expect.objectContaining({ phase: "uncertain", dirty: true })))
+  expect(r.transport.reconcile).toHaveBeenCalledOnce()
   ack.resolve(receipt(r.transport.save.mock.calls[0][0]))
   await Promise.resolve()
   expect(r.journal.confirm).not.toHaveBeenCalled()
@@ -376,7 +387,7 @@ it("pins immutable scope across an awaited snapshot even when host options are r
   await vi.waitFor(() => expect(r.engine.snapshot).toHaveBeenCalledOnce())
   Object.assign(r.options, { workspaceId: "foreign-workspace", pageId: "foreign-page", generation: "2", sessionId: "foreign-tab", applicationId: "gridcraft", enginePin: "other-pin", baseVersion: "90" })
   snapshot.resolve({ bytes: new Uint8Array([1, 2]), editorRevision: "opaque-original" }); await saving
-  expect(r.transport.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: "w", pageId: "p", generation: "1", sessionId: "tab-a", applicationId: "wordcraft", enginePin: "engine-pin", baseVersion: "1" }), expect.any(AbortSignal))
+  expect(r.transport.save).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({ workspaceId: "w", pageId: "p", generation: "1", sessionId: "tab-a", applicationId: "wordcraft", enginePin: "engine-pin", baseVersion: "1" }), expect.any(AbortSignal), expect.any(Function))
   await r.controller.close()
 })
 

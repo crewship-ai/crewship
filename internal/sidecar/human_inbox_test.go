@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 
@@ -47,6 +48,21 @@ func TestAgentInboxReadToolKeepsExactRunProofAndHostRefusal(t *testing.T) {
 
 func TestAgentInboxDiscoveryRequiresEnabledWorkspace(t *testing.T) {
 	s, key := newRunIdentityServer(t)
+	var hostCalls atomic.Int32
+	var revoked atomic.Bool
+	host := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hostCalls.Add(1)
+		if r.URL.Path != "/api/v1/internal/agent-inbox/available" {
+			t.Errorf("discovery invoked the inbox operation: %s", r.URL.Path)
+			http.Error(w, "unexpected host call", http.StatusInternalServerError)
+		} else if revoked.Load() {
+			http.Error(w, "no human inbox source", http.StatusNotFound)
+		} else {
+			w.WriteHeader(http.StatusNoContent)
+		}
+	}))
+	defer host.Close()
+	s.ipc.BaseURL = host.URL
 	off := internaltoken.DeriveAgentRunToken(key, "ws-1", "agent-peer", "off-run")
 	on := internaltoken.DeriveAgentRunToken(key, "ws-1", "agent-peer", "on-run")
 	grant := internaltoken.DeriveAgentInboxGrant(key, on)
@@ -94,13 +110,31 @@ func TestAgentInboxDiscoveryRequiresEnabledWorkspace(t *testing.T) {
 			t.Fatalf("advertised inbox_read = %v with enabled = %v", found, tc.enabled)
 		}
 	}
-	s.runs.end("on-run")
 	r := httptest.NewRequest(http.MethodPost, "/mcp/routines", nil)
 	r.Header.Set("Authorization", "Bearer "+on)
+	revoked.Store(true)
+	discovery := httptest.NewRecorder()
+	s.respondRoutinesMCPToolsList(discovery, r, memoryMCPRequest{})
+	if strings.Contains(discovery.Body.String(), `"name":"inbox_read"`) {
+		t.Fatal("revoked host authority retained inbox discovery")
+	}
+	s.runs.end("on-run")
 	if s.humanInboxDiscovered(r) {
 		t.Fatal("revoked run retained inbox discovery")
 	}
-
+	for _, token := range []string{off, on} {
+		r.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		s.respondRoutinesMCPToolsCall(w, r, memoryMCPRequest{
+			Params: json.RawMessage(`{"name":"inbox_read","arguments":{}}`),
+		})
+		if !strings.Contains(w.Body.String(), `"isError":true`) {
+			t.Fatalf("ungranted or revoked read did not refuse: %s", w.Body.String())
+		}
+	}
+	if got := hostCalls.Load(); got != 2 {
+		t.Fatalf("expected two side-effect-free discovery checks, got %d host calls", got)
+	}
 }
 
 func TestAgentInboxGrantSurvivesSidecarRestartAndRevocation(t *testing.T) {

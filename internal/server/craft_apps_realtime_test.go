@@ -42,6 +42,14 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 	if !craftRealtimeChatSheetPin(v020) {
 		t.Fatal("the GridCraft 0.20.0 pair should be admitted")
 	}
+	formulaCache := v020
+	formulaCache.Engine.SHA256 = "fa81b49466430e8e9ebd0b2764ca3370c186b0345a0eec8fe7b39189c18377d4"
+	formulaCache.Editor.Digest = "beaaf1db06691eb4d01c136bd2f7c20866694874f630576af42b29ddbd719b78"
+	if !craftRealtimeChatSheetPin(formulaCache) {
+		t.Fatal("the GridCraft 0.20.0 formula-cache pair should be admitted")
+	}
+	formulaCacheEngine, formulaCacheEditor := formulaCache, formulaCache
+	formulaCacheEngine.Editor, formulaCacheEditor.Engine = v020.Editor, v020.Engine
 	v020Engine, v020Editor := v020, v020
 	v020Engine.Editor, v020Editor.Engine = preserveLayout.Editor, preserveLayout.Engine
 	layoutEngine, layoutEditor := preserveLayout, preserveLayout
@@ -68,6 +76,8 @@ func TestCraftRealtimeChatSheetRequiresTheExactEditorAndEngine(t *testing.T) {
 		"clear engine with layout-preserving editor": layoutEditor,
 		"0.20.0 engine with 0.19.1 editor":           v020Engine,
 		"0.19.1 engine with 0.20.0 editor":           v020Editor,
+		"formula-cache engine with 0.20.0 editor":    formulaCacheEngine,
+		"0.20.0 engine with formula-cache editor":    formulaCacheEditor,
 	} {
 		t.Run(name, func(t *testing.T) {
 			if craftRealtimeChatSheetPin(component) {
@@ -195,5 +205,32 @@ func TestGridCraftMCPPilotFollowsInstanceAgents(t *testing.T) {
 				t.Fatal("agents locked off by configuration still opened a missing pilot row")
 			}
 		})
+	}
+}
+
+// Agents on by default (no stored choice) open a missing pilot row like an
+// administrator's on, a present row still narrows, and an administrator's
+// stored off closes it again.
+func TestGridCraftMCPPilotFollowsDefaultOnAgents(t *testing.T) {
+	db := testutil.MigratedDB(t)
+	ctx := t.Context()
+	policy := &craftapps.Policy{DefaultOn: map[string]bool{craftapps.Agents: true}}
+	if !gridCraftMCPPilot(db.DB, policy)(ctx, "agent-1", "crew-1") {
+		t.Fatal("default-on agents did not open a missing pilot row")
+	}
+	if _, err := db.ExecContext(ctx, `INSERT INTO app_settings(key,value) VALUES(?,?)`, gridCraftMCPReadPilotSetting, `{"agent_id":"agent-2"}`); err != nil {
+		t.Fatal(err)
+	}
+	if gridCraftMCPPilot(db.DB, policy)(ctx, "agent-1", "crew-1") {
+		t.Fatal("a pilot row for another agent did not narrow default-on agents")
+	}
+	if _, err := db.ExecContext(ctx, `DELETE FROM app_settings WHERE key=?`, gridCraftMCPReadPilotSetting); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := policy.Set(ctx, db.DB, craftapps.Agents, craftapps.Disabled, "admin", 0); err != nil {
+		t.Fatal(err)
+	}
+	if gridCraftMCPPilot(db.DB, policy)(ctx, "agent-1", "crew-1") {
+		t.Fatal("an administrator's off did not close the pilot")
 	}
 }

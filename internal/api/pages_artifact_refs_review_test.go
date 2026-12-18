@@ -15,6 +15,7 @@ func artifactRefsStartRun(t *testing.T, f *artifactPrincipalFixture, run, messag
 	writer := journal.NewWriter(f.rig.db, newTestLogger(), journal.WriterOptions{ChainKey: []byte("synthetic-artifact-refs-chain"), FlushSize: 1})
 	t.Cleanup(func() { _ = writer.Close() })
 	h := NewInternalHandler(f.rig.db, "synthetic-refs-master", newTestLogger())
+	h.instanceAgents = f.pages.instanceAgents
 	h.SetJournal(writer)
 	raw, _ := json.Marshal(map[string]any{"id": run, "workspace_id": f.a.WorkspaceID, "agent_id": f.a.AgentID, "chat_id": f.a.ChatID, "trigger_type": "USER", "human_authority": f.receipt, "trigger_message_id": message})
 	w := httptest.NewRecorder()

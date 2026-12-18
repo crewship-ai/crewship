@@ -65,7 +65,8 @@ func pageCatalogVisibilityRows(r *http.Request, rows []pageIndexRow) ([]pageInde
 	}
 	result := make([]pageIndexRow, 0, len(rows))
 	for _, row := range rows {
-		if matches(testItems, row.rec.CreatedByTest) && matches(archived, row.rec.ArchivedAt != "") {
+		// A chat file's document stays in its chat until it is shared as an artifact.
+		if !row.rec.InChatOnly && matches(testItems, row.rec.CreatedByTest) && matches(archived, row.rec.ArchivedAt != "") {
 			result = append(result, row)
 		}
 	}

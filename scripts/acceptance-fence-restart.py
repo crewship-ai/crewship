@@ -6,6 +6,7 @@ from hashlib import sha256
 import json
 import os
 from pathlib import Path
+import re
 import secrets
 import sqlite3
 import subprocess
@@ -79,16 +80,14 @@ class Instance:
         return True
 
     def bootstrap(self):
-        path = self.data / "initial_setup_token"
-        headers = {}
-        if path.exists():
-            token = next(line for line in path.read_text().splitlines() if line and not line.startswith("#"))
-            headers["X-Setup-Token"] = token
+        token = (self.data / "bootstrap-token").read_text().strip()
+        require(re.fullmatch(r"[a-fA-F0-9]{64}", token), "invalid setup token file")
         owner = self.api("POST", "/bootstrap", {
+            "setup_token": token,
             "email": "fence-restart@example.test",
             "full_name": "Fence Restart Fixture",
             "password": secrets.token_hex(24),
-        }, headers)
+        })
         self.headers = {
             "Authorization": "Bearer " + owner["cli_token"],
             "X-Workspace-ID": owner["workspace_id"],

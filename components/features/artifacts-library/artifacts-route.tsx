@@ -70,6 +70,11 @@ export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?:
     const next = filtersToParams(nextFilters, workspaceQuery)
     router.replace(`/artifacts${next.size ? `?${next}` : ""}`)
   }
+  // A crumb or ‹ from an open artifact: the list it names, as a new entry, so Back returns to the artifact.
+  const list = (nextFilters: typeof filters) => {
+    const next = filtersToParams(nextFilters, workspaceQuery)
+    router.push(`/artifacts${next.size ? `?${next}` : ""}`)
+  }
   // `?edit=1` opens the editor inside the frame; leaving it replaces the entry, so Back leaves the artifact.
   const edit = item !== null && params?.get("edit") === "1"
   const editChange = (next: boolean) => {
@@ -80,7 +85,7 @@ export function ArtifactsRoute({ item, bySlug }: { item: string | null; bySlug?:
   const designSlug = design && params?.get("design") === "1" ? params.get("item") : null
   if (designSlug) return <div className="h-full p-4"><DesignEditor workspaceId={workspaceId} slug={designSlug} initialVersion={pinned} /></div>
   return <ArtifactsLibrary workspaceId={workspaceId} item={item} version={item ? pinned : undefined} bySlug={bySlug} onSelect={select} onCanonical={canonical} filters={filters} onFiltersChange={filter}
-    edit={edit} onEditChange={editChange} />
+    edit={edit} onEditChange={editChange} onList={list} />
 }
 
 /**

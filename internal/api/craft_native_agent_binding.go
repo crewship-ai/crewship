@@ -123,7 +123,7 @@ func (m *craftNativeAgentManager) bindTool(r *http.Request) (*http.Request, *cra
 
 func (m *craftNativeAgentManager) authorize(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, intent string) (mooring.EditLeasePrincipal, error) {
 	switch intent {
-	case "read", "write", "acquire", "renew", "release":
+	case "read", "write", "acquire", "renew", "release", "request":
 	default:
 		return mooring.EditLeasePrincipal{}, errCraftNativeAgentDenied
 	}
@@ -140,13 +140,13 @@ func (m *craftNativeAgentManager) authorize(ctx context.Context, tx *sql.Tx, sco
 		}
 		return mooring.EditLeasePrincipal{}, err
 	}
-	if intent == "write" || intent == "acquire" || intent == "renew" {
+	if intent == "write" || intent == "acquire" || intent == "renew" || intent == "request" {
 		if ctx.Value(gridCraftMCPReceiverWriteKey{}) != nil {
 			if c.entry.chat == nil || !m.gridCraftMCPWriteAllowed(ctx, tx, &c.entry.chat.authority) {
 				return mooring.EditLeasePrincipal{}, craftNativeChatRefusal{reason: CraftSheetReasonFeatureOff}
 			}
 			op := craftapps.OpContinue
-			if intent == "acquire" {
+			if intent == "acquire" || intent == "request" {
 				op = craftapps.OpStartEdit
 			}
 			if !m.human.apps.agentsAllowWith(ctx, tx, c.entry.grant.Application, op) {

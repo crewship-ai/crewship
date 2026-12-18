@@ -7,7 +7,9 @@ import (
 	"sort"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -43,6 +45,7 @@ var craftNativeWriteRoutes = map[string]craftLeaseClass{
 	"POST /api/v1/pages/{slug}/craft/proposals/{proposalID}/accept": craftFencedContent,
 	"POST /api/v1/internal/craft-native/task":                       craftFencedContent,   // agent apply; see the agent test
 	"POST /api/v1/internal/craft-native/chat-run":                   craftFencedContent,   // chat run apply; TestChatRunSheetApplyWithoutAValidLeaseWritesNothing
+	"POST /api/v1/internal/craft-native/agent-tools":                craftFencedContent,   // call and undo acquire their generation on the host
 	"POST /api/v1/internal/craft-native/gridcraft-mcp":              craftNoDocumentWrite, // native catalog and attached workbook reads
 	"POST /api/v1/pages/{slug}/craft/lease/renew":                   craftFencedCustody,
 	"POST /api/v1/pages/{slug}/craft/lease/release":                 craftFencedCustody,
@@ -148,6 +151,13 @@ func TestCraftNativeFencedWriteRoutesRefuseStaleOrMissingLease(t *testing.T) {
 	}
 	// Every fenced route of the classification table (the agent route has its own test).
 	for route, class := range craftNativeWriteRoutes {
+		if route == "POST /api/v1/internal/craft-native/agent-tools" {
+			if class != craftFencedContent {
+				t.Fatal("agent-tools publishes document versions")
+			}
+			t.Run("agent-tools", testCraftAgentToolsLeaseFence)
+			continue
+		}
 		if (class != craftFencedContent && class != craftFencedCustody) || route == "POST /api/v1/internal/craft-native/task" || route == "POST /api/v1/internal/craft-native/chat-run" || route == "POST /api/v1/pages/{slug}/craft/document/undo" {
 			continue
 		}
@@ -287,4 +297,75 @@ func TestCraftNativeAgentApplyRefusesStaleOrMissingLease(t *testing.T) {
 	code, body = apply(lease.Generation, "after-revoke")
 	check("revoked lease", code, body)
 	_ = context.Background
+}
+
+// Unlike an editor, agent-tools sends no lease from the client. Generic calls
+// and undo both use this host Save path. GridCraft uses applyTool, covered by
+// TestChatRunSheetApplyWithoutAValidLeaseWritesNothing.
+func testCraftAgentToolsLeaseFence(t *testing.T) {
+	r, h, b, ctx := craftAgentWordRig(t)
+	db := r.f.rig.db
+	const id = "lease-guard"
+	ledger := &craftAgentDBLedger{m: r.m}
+	if prior, err := ledger.Claim(ctx, b, id, hashA); err != nil || prior != nil {
+		t.Fatalf("claim: %v %v", prior, err)
+	}
+	rec := craftagent.AuditRecord{Binding: b, Tool: "replace_text", Class: craftagent.ClassContent, Access: craftagent.AccessWrite, RequestID: id, BaseVersion: 1, Status: craftagent.StatusSaved, Handoff: craftagent.HandoffLease}
+	save := func(token craftagent.LeaseToken) (craftagent.Saved, error) {
+		return h.Save(ctx, b, token, 1, []byte(`{"v":2}`), rec)
+	}
+	refuse := func(name string, token craftagent.LeaseToken) {
+		t.Helper()
+		_, err := save(token)
+		if ref := craftagent.AsRefusal(err); ref == nil || ref.Reason != craftagent.ReasonLeaseLost {
+			t.Fatalf("%s: expected lost lease, got %v", name, err)
+		}
+		var untouched bool
+		craftAgentScan(t, db, &untouched, `SELECT
+ (SELECT latest_version FROM artifact_version_heads WHERE page_id='word-own')=1
+ AND (SELECT count(*) FROM artifact_versions WHERE page_id='word-own')=1
+ AND EXISTS(SELECT 1 FROM craft_agent_requests WHERE request_id=? AND state='pending')
+ AND NOT EXISTS(SELECT 1 FROM journal_entries WHERE entry_type='craft.agent_tool' AND trace_id=?)`, id, b.RunID)
+		if !untouched {
+			t.Fatalf("%s changed the document, ledger or audit", name)
+		}
+	}
+	acquire := func() craftagent.LeaseToken {
+		t.Helper()
+		token, err := h.Acquire(ctx, b, craftagent.HandoffLease)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return token
+	}
+	refuse("missing handle", craftagent.LeaseToken{})
+	first := acquire()
+	missing := first
+	missing.Generation = 0
+	refuse("missing generation", missing)
+	wrong := first
+	wrong.Generation++
+	refuse("mismatched generation", wrong)
+	h.Release(ctx, first)
+	refuse("released", first)
+	next := acquire()
+	if next.Generation <= first.Generation {
+		t.Fatal("reacquisition reused generation")
+	}
+	refuse("same holder, old generation", first)
+	// The editor takes over after the agent prepared the candidate.
+	mustExec(t, db, `UPDATE mooring_edit_leases SET actor_id=?, session_id='human-tab',generation=generation+1,expires_ns=? WHERE page_id='word-own'`, "user:"+b.UserID, int64(time.Hour))
+	refuse("editor takeover", next)
+	h.Release(ctx, next)
+	var holder string
+	craftAgentScan(t, db, &holder, `SELECT actor_id FROM mooring_edit_leases WHERE page_id='word-own'`)
+	if holder != "user:"+b.UserID {
+		t.Fatal("stale release displaced the human editor")
+	}
+	mustExec(t, db, `UPDATE mooring_edit_leases SET expires_ns=0 WHERE page_id='word-own'`)
+	live := acquire()
+	defer h.Release(ctx, live)
+	if saved, err := save(live); err != nil || saved.Version != 2 {
+		t.Fatalf("current generation: %+v %v", saved, err)
+	}
 }

@@ -81,6 +81,34 @@ type Session struct {
 	format       string
 	hosted       bool
 	openedDigest [32]byte
+	// notes is what the engine said about the last workbook snapshot.
+	notesMu sync.Mutex
+	notes   SnapshotNotes
+}
+
+// SnapshotNotes is what the engine reported with a workbook snapshot besides its bytes: the
+// parts its preserving writer changed and added (a structural snapshot names them), and the
+// chart references whose cached points it could not prove current. None of it carries
+// workbook content beyond part names and chart reference formulas.
+type SnapshotNotes struct {
+	Changed     []string
+	Added       []string
+	Unrefreshed []UnrefreshedChartCache
+}
+
+// UnrefreshedChartCache is one chart reference whose cached points may be stale: GridCraft
+// could not resolve it to cells (a name, a union, another workbook). Excel redraws such a chart
+// from cells; a preview or another reader may show the old points.
+type UnrefreshedChartCache struct {
+	Part string `json:"part"`
+	Ref  string `json:"ref"`
+}
+
+// LastSnapshotNotes returns what the engine reported with this session's last workbook snapshot.
+func (s *Session) LastSnapshotNotes() SnapshotNotes {
+	s.notesMu.Lock()
+	defer s.notesMu.Unlock()
+	return s.notes
 }
 
 // InputPolicy decides whether the content of one cell may be entered. It
@@ -832,13 +860,19 @@ func (s *Session) snapshotWorkbook(ctx context.Context) ([]byte, error) {
 		return nil, err
 	}
 	var out struct {
-		Base64 string          `json:"base64"`
-		Format string          `json:"format"`
-		Parts  json.RawMessage `json:"parts"`
+		Base64      string                  `json:"base64"`
+		Format      string                  `json:"format"`
+		Parts       json.RawMessage         `json:"parts"`
+		Changed     []string                `json:"changed"`
+		Added       []string                `json:"added"`
+		Unrefreshed []UnrefreshedChartCache `json:"unrefreshed_chart_caches"`
 	}
-	if json.Unmarshal(raw, &out) != nil || out.Format != s.format {
+	if json.Unmarshal(raw, &out) != nil || out.Format != s.format || len(out.Changed)+len(out.Added) > 4096 || len(out.Unrefreshed) > 4096 {
 		return nil, ErrInvalidOutput
 	}
+	s.notesMu.Lock()
+	s.notes = SnapshotNotes{Changed: out.Changed, Added: out.Added, Unrefreshed: out.Unrefreshed}
+	s.notesMu.Unlock()
 	parts, ok := fidelityParts([]byte(`{"parts":` + string(out.Parts) + `}`))
 	switch {
 	case !ok:

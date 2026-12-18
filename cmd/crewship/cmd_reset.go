@@ -114,7 +114,7 @@ func prepareReset(cmd *cobra.Command) (*resetPlan, error) {
 	}
 	plan := &resetPlan{root: root, dbPath: strings.TrimPrefix(dbLocation, "file:"), boltPath: cfg.State.BoltPath, cfg: cfg}
 	directories := []string{cfg.Storage.BasePath, cfg.Storage.MemoryRoot, cfg.Storage.PageProjectsPath, filepath.Join(root, "chats"), filepath.Join(root, "skills")}
-	reserved := []string{filepath.Join(root, "installations"), filepath.Join(root, "config"), filepath.Join(root, "logs"), cfg.Storage.LogPath, filepath.Join(root, "backups"), filepath.Join(root, "run"), plan.dbPath, filepath.Join(root, "secrets.env"), filepath.Join(root, "initial_setup_token"), filepath.Join(root, "cli-config.yaml")}
+	reserved := []string{filepath.Join(root, "installations"), filepath.Join(root, "config"), filepath.Join(root, "logs"), cfg.Storage.LogPath, filepath.Join(root, "backups"), filepath.Join(root, "run"), plan.dbPath, filepath.Join(root, "secrets.env"), filepath.Join(root, "initial_setup_token"), filepath.Join(root, "bootstrap-token"), filepath.Join(root, "cli-config.yaml")}
 	if configPath != "" {
 		absoluteConfig, err := filepath.Abs(configPath)
 		if err != nil {
@@ -174,7 +174,7 @@ func prepareReset(cmd *cobra.Command) (*resetPlan, error) {
 	plan.boltPath = boltCanonical
 
 	for _, path := range []string{plan.dbPath, plan.boltPath} {
-		for _, keptFile := range []string{"secrets.env", "initial_setup_token", "cli-config.yaml"} {
+		for _, keptFile := range []string{"secrets.env", "initial_setup_token", "bootstrap-token", "cli-config.yaml"} {
 			canonicalKept, err := resetCanonical(filepath.Join(root, keptFile))
 			if err != nil {
 				return nil, err

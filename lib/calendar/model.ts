@@ -198,16 +198,29 @@ export const AGENT_FACETS = [
 ] as const
 export type AgentFacet = (typeof AGENT_FACETS)[number]["id"]
 
+/** The kinds of routine date, a panel filter (Harbor 4: the panel filters the calendar). */
+export const CALENDAR_KINDS = [
+  { id: "planned", label: "Repeating starts" },
+  { id: "pending", label: "One-time starts" },
+  { id: "run", label: "Runs" },
+] as const
+export type CalendarKind = (typeof CALENDAR_KINDS)[number]["id"]
+export const isCalendarKind = (v: string | null | undefined): v is CalendarKind => CALENDAR_KINDS.some((k) => k.id === v)
+
 export interface CalendarFilters {
   scope: CalendarScope
   crewId: string | null
+  /** One routine (its slug): its starts and runs. */
+  routine?: string | null
+  /** One kind of date. */
+  kind?: CalendarKind | null
   /** One agent: the dates of the routines it runs. */
   agentId: string | null
   statuses: StatusFacet[]
   agentFacets: AgentFacet[]
   query: string
 }
-export const EMPTY_CALENDAR_FILTERS: CalendarFilters = { scope: "mine", crewId: null, agentId: null, statuses: [], agentFacets: [], query: "" }
+export const EMPTY_CALENDAR_FILTERS: CalendarFilters = { scope: "mine", crewId: null, agentId: null, routine: null, kind: null, statuses: [], agentFacets: [], query: "" }
 
 const inScope = (i: CalendarItem, scope: CalendarScope) => scope === "workspace" || i.mine
 const matchesQuery = (i: CalendarItem, q: string) => {
@@ -221,10 +234,16 @@ const matchesStatus = (i: CalendarItem, statuses: StatusFacet[]) =>
 const matchesAgentFacet = (i: CalendarItem, facets: AgentFacet[]) =>
   !facets.length || AGENT_FACETS.some((f) => facets.includes(f.id) && f.test(i))
 
-export function filterItems(items: CalendarItem[], f: CalendarFilters, skip?: "status" | "scope" | "crew" | "agent" | "agentFacet"): CalendarItem[] {
+export function filterItems(
+  items: CalendarItem[],
+  f: CalendarFilters,
+  skip?: "status" | "scope" | "crew" | "agent" | "agentFacet" | "routine" | "kind",
+): CalendarItem[] {
   return items.filter(
     (i) =>
       (skip === "scope" || inScope(i, f.scope)) &&
+      (skip === "routine" || !f.routine || i.slug === f.routine) &&
+      (skip === "kind" || !f.kind || i.kind === f.kind) &&
       (skip === "crew" || !f.crewId || i.crewId === f.crewId) &&
       (skip === "agent" || !f.agentId || i.agents.some((a) => a.id === f.agentId)) &&
       (skip === "agentFacet" || matchesAgentFacet(i, f.agentFacets)) &&
@@ -240,6 +259,14 @@ export function calendarCounts(items: CalendarItem[], f: CalendarFilters) {
   const byStatus = filterItems(items, f, "status")
   const byAgent = filterItems(items, f, "agent")
   const byAgentFacet = filterItems(items, f, "agentFacet")
+  const byRoutine = filterItems(items, f, "routine")
+  const byKind = filterItems(items, f, "kind")
+  const routines = new Map<string, { slug: string; title: string; count: number }>()
+  for (const i of byRoutine) {
+    const row = routines.get(i.slug)
+    if (row) row.count += 1
+    else routines.set(i.slug, { slug: i.slug, title: i.title, count: 1 })
+  }
   const crews = new Map<string, number>()
   for (const i of byCrew) if (i.crewId) crews.set(i.crewId, (crews.get(i.crewId) ?? 0) + 1)
   const agents = new Map<string, { agent: CalendarAgent; count: number }>()
@@ -256,6 +283,8 @@ export function calendarCounts(items: CalendarItem[], f: CalendarFilters) {
     mine: byScope.filter((i) => i.mine).length,
     workspace: byScope.length,
     crews,
+    routines: [...routines.values()].sort((a, b) => a.title.localeCompare(b.title)),
+    kinds: Object.fromEntries(CALENDAR_KINDS.map((k) => [k.id, byKind.filter((i) => i.kind === k.id).length])) as Record<CalendarKind, number>,
     statuses: Object.fromEntries(STATUS_FACETS.map((s) => [s.id, byStatus.filter((i) => s.test(i.status)).length])) as Record<StatusFacet, number>,
   }
 }
@@ -315,7 +344,7 @@ export function monthLayout(items: CalendarItem[], anchor: Date) {
   const { from, to } = pageRange(anchor, "month")
   const byDay = new Map<string, CalendarItem[]>()
   for (const i of items) (byDay.get(i.day) ?? byDay.set(i.day, []).get(i.day)!).push(i)
-  const cells: { date: Date; key: string; inMonth: boolean; shown: CalendarItem[]; more: number; risk: boolean }[] = []
+  const cells: { date: Date; key: string; inMonth: boolean; shown: CalendarItem[]; rest: CalendarItem[]; more: number; risk: boolean }[] = []
   for (let d = from; d < to; d = addDays(d, 1)) {
     const key = dateKey(d)
     const list = byDay.get(key) ?? []
@@ -324,6 +353,7 @@ export function monthLayout(items: CalendarItem[], anchor: Date) {
       key,
       inMonth: d.getMonth() === anchor.getMonth(),
       shown: list.slice(0, MONTH_CAP),
+      rest: list.slice(MONTH_CAP),
       more: Math.max(0, list.length - MONTH_CAP),
       risk: list.some((i) => i.status === "bad"),
     })

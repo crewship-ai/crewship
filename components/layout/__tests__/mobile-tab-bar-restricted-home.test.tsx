@@ -4,6 +4,7 @@ import { render, screen, cleanup } from "@testing-library/react"
 const surfaces = vi.hoisted(() => ({ value: null as string[] | null, pathname: "/" }))
 vi.mock("next/navigation", () => ({ usePathname: () => surfaces.pathname }))
 vi.mock("@/hooks/use-inbox", () => ({ useInboxUnreadCount: () => 0 }))
+vi.mock("@/hooks/use-inbox-badge", () => ({ useInboxBadge: () => { const count = 0; return { count, tone: "active", label: `${count} unread` } } }))
 vi.mock("@/hooks/use-access-mode", () => ({
   useRestrictedSurfaces: () => surfaces.value,
   useTrustedWorkspaceId: () => (surfaces.value ? null : "ws-test"),

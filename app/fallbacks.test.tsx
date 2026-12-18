@@ -10,17 +10,14 @@ import NotFound from "./not-found"
 import { globalErrorScheme } from "@/lib/theme/global-error-scheme"
 import { errorDetails } from "@/components/layout/copy-error-details"
 
-const capture = vi.hoisted(() => vi.fn())
-vi.mock("@sentry/nextjs", () => ({ captureException: capture }))
-afterEach(() => { vi.restoreAllMocks(); capture.mockReset() })
+afterEach(() => { vi.restoreAllMocks() })
 
 describe("application recovery screens", () => {
-  it.each([undefined, "incident-42"])("reports the app boundary, keeps internal error text private and resets: %s", (digest) => {
+  it.each([undefined, "incident-42"])("keeps internal error text private and resets: %s", (digest) => {
     vi.spyOn(console, "error").mockImplementation(() => {})
     const error = Object.assign(new Error("internal database path /private/instance"), { digest })
     const reset = vi.fn()
     const { rerender } = render(<AppError error={error} reset={reset} />)
-    expect(capture).toHaveBeenCalledExactlyOnceWith(error, { tags: { boundary: "app", digest: digest ?? "" } })
     const card = screen.getByRole("alert")
     expect(card).toHaveAttribute("data-state", "error")
     expect(card).toHaveTextContent("Crewship hit an error")
@@ -32,10 +29,9 @@ describe("application recovery screens", () => {
     fireEvent.click(screen.getByRole("button", { name: "Reload" }))
     expect(reset).toHaveBeenCalledTimes(1)
     rerender(<AppError error={error} reset={reset} />)
-    expect(capture).toHaveBeenCalledTimes(1)
     const next = new Error("another failure")
     rerender(<AppError error={next} reset={reset} />)
-    expect(capture).toHaveBeenLastCalledWith(next, { tags: { boundary: "app", digest: "" } })
+    expect(screen.getByRole("alert")).not.toHaveTextContent(/Error ID|another failure/)
   })
 
   it("a crashed screen keeps the frame: one Try again, the error id, Copy details and a quiet way home", () => {
@@ -43,7 +39,6 @@ describe("application recovery screens", () => {
     const error = Object.assign(new Error("secret"), { digest: "dig-7" })
     const reset = vi.fn()
     render(<DashboardError error={error} reset={reset} />)
-    expect(capture).toHaveBeenCalledExactlyOnceWith(error, { tags: { boundary: "dashboard", digest: "dig-7" } })
     const card = screen.getByRole("alert")
     expect(card).toHaveTextContent("This page hit an error")
     expect(card).toHaveTextContent("Error ID dig-7")
@@ -78,7 +73,6 @@ describe("application recovery screens", () => {
       expect(doc.documentElement.lang).toBe("en")
       expect(page.getByRole("alert").textContent).toContain("Crewship couldn’t start this page")
       expect(page.queryByText("private render detail")).toBeNull()
-      expect(capture).toHaveBeenCalledExactlyOnceWith(error, { tags: { boundary: "global", digest: digest ?? "" } })
       if (digest) expect(page.getByRole("alert").textContent).toContain(`Error ID ${digest}`)
       else expect(page.getByRole("alert").textContent).not.toContain("Error ID")
       // No inline colours: the page paints from the app's tokens.
@@ -110,6 +104,5 @@ describe("application recovery screens", () => {
     expect(screen.getByText("The link may be old, or the page was moved.")).toBeInTheDocument()
     expect(screen.getByRole("link", { name: "Go to Dashboard" })).toHaveAttribute("href", "/")
     expect(screen.getByRole("main")).toHaveClass("bare-state")
-    expect(capture).not.toHaveBeenCalled()
   })
 })

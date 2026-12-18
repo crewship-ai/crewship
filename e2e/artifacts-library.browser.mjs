@@ -2,7 +2,7 @@
 // Needs attention, kind chips, grid/table and the New popover; the panel's spaces, search operators
 // and a facet (a bottom sheet on a phone); every kind's body inside the ArtifactFrame (#5132: Docs,
 // Dashboard, App static and interactive, Slides, Design, Word, Sheet) with its title menu, status chip,
-// the lock in the chip's popover (Request edit, Take over editing), the Agent drawer offering only Ask,
+// the lock in the chip's popover (Ask to take over, Edit), the Agent drawer offering only Ask,
 // and the Info drawer; a project's comment, new version and restore; and the New artifact dialog.
 // Flags follow the release build profile (e2e/build-profile.ts RELEASE_FLAGS). Every Pages, artifact,
 // document and Craft request goes to in-memory mocks; anything else fails the run. Two hooks are
@@ -412,7 +412,7 @@ try {
         if (!vp.mobile) await page.getByRole("toolbar", { name: "Design tools" }).waitFor()
       }
       if (entry.kind === "word") {
-        // Held by another person: the chip says who, its popover holds Request edit; no Edit anywhere.
+        // Held by another person: the chip says who, its popover holds Ask to take over; no Edit anywhere.
         assert.equal(await page.getByRole("button", { name: "Edit", exact: true }).count(), 0)
         if (vp.mobile) {
           // A phone reads the saved version reflowed, never as an editor.
@@ -424,8 +424,8 @@ try {
         const status = await openStatus()
         await status.getByText("You see a read-only preview until they release.").waitFor()
         await status.getByRole("toolbar", { name: "Document editing" }).getByText("Jana Nováková is editing").waitFor()
-        assert.equal(await status.getByRole("button", { name: "Take over editing" }).count(), 0, "a held document is not taken over")
-        await status.getByRole("button", { name: "Request edit" }).click()
+        assert.equal(await status.getByRole("button", { name: "Edit", exact: true }).count(), 0, "a held document is not taken over")
+        await status.getByRole("button", { name: "Ask to take over" }).click()
         await status.getByRole("button", { name: "Request sent" }).waitFor()
         await status.getByText("Waiting for the handover.").waitFor()
         assert.deepEqual(await page.evaluate(() => window.__craftActions), [{ pageId: "page-brief", action: "request-handoff" }])
@@ -439,15 +439,15 @@ try {
         await closeDrawer(agent)
       }
       if (entry.kind === "sheet") {
-        // Free: Take over editing from the popover makes this person the editor; Hand back frees it again.
+        // Free: Edit from the popover makes this person the editor; Stop editing frees it again.
         await shot(entry.shot)
         let status = await openStatus()
         await status.getByText("Nobody is editing. Take the lock to edit.").waitFor()
-        await status.getByRole("button", { name: "Take over editing" }).click()
+        await status.getByRole("button", { name: "Edit", exact: true }).click()
         await closeStatus()
         await page.getByRole("button", { name: "Status: You are editing", exact: true }).waitFor()
         status = await openStatus()
-        await status.getByRole("button", { name: "Hand back" }).click()
+        await status.getByRole("button", { name: "Stop editing" }).click()
         await closeStatus()
         await page.getByRole("button", { name: "Status: Free to edit", exact: true }).waitFor()
         assert.deepEqual((await page.evaluate(() => window.__craftActions)).slice(-2).map(a => a.action), ["acquire", "release"])

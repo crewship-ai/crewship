@@ -18,11 +18,16 @@ import { FrameContext, type SectionMeta } from "./frame-context"
 import { statusInfo, STATUS_INFO_ICON, type FrameStatus } from "./status"
 import { COMMON_TABS, type FrameAction, type FrameCapabilities, type FrameLayout } from "./types"
 
+/** One step of the path before the artifact's name (Harbor 4: every crumb a link to its level). */
+export interface FrameCrumb { label: string; onClick: () => void }
+
 export interface ArtifactFrameProps {
   name: string
   kind: ResolvedKind
   /** The folder crumb; shown on desktop only. */
   folder?: string | null
+  /** The path to the list it was opened from (view › folder › kind); replaces the folder crumb. */
+  trail?: FrameCrumb[]
   caps: FrameCapabilities
   /** Back to the library (the Artifacts crumb, the gates). */
   onHome: () => void
@@ -87,7 +92,7 @@ function TitleMenu({ name, kind, actions, compact, restricted }: { name: string;
     <DropdownMenuTrigger asChild>
       <button type="button" aria-label={`${label}, artifact menu`} title={`${KINDS[kind.kind].label} · ${label}`}
         className="-ml-1 inline-flex min-w-0 max-w-[44vw] items-center gap-1.5 rounded-md py-0.5 pl-1 pr-1.5 text-sm font-semibold text-foreground hover:bg-accent data-[state=open]:bg-accent coarse:min-h-[44px] md:max-w-[36vw]">
-        {!compact && <KindTile kind={kind.kind} size="sm" />}
+        {!compact && <KindTile kind={kind.kind} size="sm" neutral />}
         <span className="truncate">{label}</span>
         <ChevronDown aria-hidden className="size-3 shrink-0 text-muted-foreground" />
       </button>
@@ -119,7 +124,7 @@ function TitleMenu({ name, kind, actions, compact, restricted }: { name: string;
  * edge to edge with slots floating in it, and one right drawer. What shows
  * comes from `caps` and from the drawer sections the body mounts. See FRAME.md.
  */
-export function ArtifactFrame({ name, kind, folder, caps, onHome, href, onShare, presence, info, statusFoot, statusActions, signInHref, defaultDrawer = null, layout: pinned, children }: ArtifactFrameProps) {
+export function ArtifactFrame({ name, kind, folder, trail, caps, onHome, href, onShare, presence, info, statusFoot, statusActions, signInHref, defaultDrawer = null, layout: pinned, children }: ArtifactFrameProps) {
   const layout = useFrameLayout(pinned)
   const phone = layout === "phone"
   const [sections, setSections] = React.useState<ReadonlyMap<string, SectionMeta>>(new Map())
@@ -183,10 +188,13 @@ export function ArtifactFrame({ name, kind, folder, caps, onHome, href, onShare,
   const known = caps.access === "ok" || caps.access === "denied"
   const crumbs = <span className="flex min-w-0 items-center gap-1.5">
     {/* The way back on desktop and tablet: the folder the artifact lives in, or All artifacts. A phone has its back button. */}
-    {!phone && <><button type="button" aria-label="All artifacts" onClick={onHome}
-      className="max-w-[16rem] truncate rounded-sm font-normal text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary">
-      {ok && folder && layout === "desktop" ? folder : "All artifacts"}
-    </button><ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground-soft" /></>}
+    {!phone && (trail?.length && ok ? (layout === "desktop" ? trail : trail.slice(-1)) : [{ label: ok && folder && layout === "desktop" ? folder : "All artifacts", onClick: onHome }])
+      .map((crumb, index) => <React.Fragment key={`${crumb.label}-${index}`}>
+        <button type="button" onClick={crumb.onClick} data-slot="frame-crumb"
+          className="max-w-[16rem] truncate rounded-sm font-normal text-muted-foreground hover:text-foreground hover:underline focus-visible:outline-2 focus-visible:outline-primary">
+          {crumb.label}
+        </button><ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground-soft" />
+      </React.Fragment>)}
     {known ? title : <span className="font-semibold">Artifact</span>}
     {phone && chip}
   </span>

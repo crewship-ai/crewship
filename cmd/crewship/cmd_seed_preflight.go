@@ -41,6 +41,10 @@ func seedPreflightMode(cmd *cobra.Command, accountsOnly bool) error {
 				return err
 			}
 		}
+		offlineCodex, _ := cmd.Flags().GetBool("offline-codex")
+		if offlineCodex && (!offline || uiTour) {
+			return fmt.Errorf("--offline-codex requires --offline-demo without --ui-tour")
+		}
 		if offline {
 			for _, name := range []string{"smoke-test", "test-backup"} {
 				if value, _ := cmd.Flags().GetBool(name); value {

@@ -21,7 +21,7 @@ import { AuthenticatedDownload } from "@/components/features/chat/files/authenti
 
 import { fileKindIcon } from "./file-kind"
 import { PlaceFace } from "./place-face"
-import { buildPlaces, crumbs, placeOf, type CrewFilesPeople, type Place, type PlaceId } from "./places"
+import { buildPlaces, crumbs, isRunPlatformFile, placeOf, type CrewFilesPeople, type Place, type PlaceId } from "./places"
 import { uploadStatus } from "./status"
 
 /** A file handed to the chat composer or the chat's preview pane. */
@@ -243,14 +243,16 @@ export function CrewFiles(props: CrewFilesProps) {
   }, [activity])
 
   const rows = useMemo(() => {
-    const list = (searchHits ?? items ?? []).filter(i => showHidden || !i.name.startsWith("."))
+    // Run records leave out the instruction files the platform writes into every run, as dotfiles are left out.
+    const runsRoot = places.find(p => p.id === "runs")?.root
+    const list = (searchHits ?? items ?? []).filter(i => showHidden || (!i.name.startsWith(".") && !isRunPlatformFile(runsRoot, i.path)))
     const byName = (a: CrewFileItem, b: CrewFileItem) => a.name.localeCompare(b.name, undefined, { numeric: true, sensitivity: "base" })
     const when = (i: CrewFileItem) => Date.parse(i.mod_time ?? "") || 0
     const compare = sort.key === "size" ? (a: CrewFileItem, b: CrewFileItem) => a.size - b.size
       : sort.key === "modified" ? (a: CrewFileItem, b: CrewFileItem) => when(a) - when(b) : byName
     // Folders stay first whatever the column, as in a desktop file manager.
     return [...list].sort((a, b) => a.is_dir !== b.is_dir ? (a.is_dir ? -1 : 1) : (sort.desc ? -1 : 1) * compare(a, b) || byName(a, b))
-  }, [items, searchHits, showHidden, sort])
+  }, [items, searchHits, showHidden, sort, places])
 
   const selectedItem = rows.find(r => r.path === selected) ?? null
   const canWriteHere = !writeRefused && !place.runtimeOnly && place.id !== "trash" && (folderActions ? folderActions.includes("write") : rows.some(r => has(r, "write")))

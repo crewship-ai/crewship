@@ -37,6 +37,13 @@ type chatRunSheetRig struct {
 
 func newChatRunSheetRig(t *testing.T, flagOn bool, attach ...string) *chatRunSheetRig {
 	t.Helper()
+	return newChatRunSheetRigBefore(t, flagOn, nil, attach...)
+}
+
+// newChatRunSheetRigBefore is newChatRunSheetRig with before run after the
+// person's receipt exists and before the run starts.
+func newChatRunSheetRigBefore(t *testing.T, flagOn bool, before func(*artifactPrincipalFixture), attach ...string) *chatRunSheetRig {
+	t.Helper()
 	f, source := originalSessionFixture(t)
 	db, ws := f.rig.db, f.a.WorkspaceID
 	mustExec(t, db, `PRAGMA synchronous=FULL`)
@@ -66,6 +73,9 @@ func newChatRunSheetRig(t *testing.T, flagOn bool, attach ...string) *chatRunShe
 		t.Fatalf("receipt: %v", err)
 	}
 	f.receipt = receipt
+	if before != nil {
+		before(f)
+	}
 	if len(attach) > 0 {
 		if err = f.pages.RecordArtifactRefs(t.Context(), f.receipt, f.a.MessageID, attach); err != nil {
 			t.Fatalf("record refs: %v", err)

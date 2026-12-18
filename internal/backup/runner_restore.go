@@ -518,6 +518,9 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		if err := checkPayloadParentAnchor(ctx, db, manifest, extracted.DBDump, opts.AsWorkspace != "" || opts.AsCrew != ""); err != nil {
 			return nil, err
 		}
+		if err := validateChatDocuments(extracted.DBDump); err != nil {
+			return nil, err
+		}
 		if err := validateWaitpointIdentities(extracted.DBDump); err != nil {
 			return nil, err
 		}
@@ -1454,11 +1457,12 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		// Rows the restored workspaces already held before this restore
 		// must not be upgraded by a replay (see snapshotReplayGuard). Taken
 		// after the --replace wipe, so a replaced workspace guards nothing.
+		replayScope := database.NewRestoreReplayScope(restoredWorkspaceIDs(extracted.DBDump), replayVersions)
 		var replayGuard restoreReplayGuard
 		if len(replayVersions) > 0 {
 			preInsertSteps = append(preInsertSteps, func(ctx context.Context, tx *sql.Tx) error {
 				var err error
-				replayGuard, err = snapshotReplayGuard(ctx, tx, replayVersions, restoredWorkspaceIDs(extracted.DBDump))
+				replayGuard, err = snapshotReplayGuard(ctx, tx, replayVersions, replayScope.WorkspaceIDs)
 				return err
 			})
 		}
@@ -1468,6 +1472,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 		hooks := &RestoreDumpHooks{
 			legacySourceVersions: manifest.SchemaMigrationVersions,
 			credentialRelations:  relationChecks,
+			replayRows:           replayScope.Inserted,
 			memberRemovals:       memberRemovals,
 			RejectNoOp:           true,
 			// Provenance for the DR resume (#1716), written only for a
@@ -1479,7 +1484,7 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 				var err error
 				// Before anything else reads the restored rows: a replay
 				// can retire a grant or add an approval they depend on.
-				if migrationReplays, err = runRestoreReplays(ctx, tx, replayVersions, restoredWorkspaceIDs(extracted.DBDump), opts.Logger); err != nil {
+				if migrationReplays, err = runRestoreReplays(ctx, tx, replayVersions, replayScope, opts.Logger); err != nil {
 					return err
 				}
 				// Every bundle, not only older ones: a skill keeps its id
@@ -2084,8 +2089,8 @@ func restoredWorkspaceIDs(dump *DBDump) []string {
 // Inside the transaction, so a failed replay rolls the whole restore back
 // instead of leaving it committed and half-migrated. Returns the versions it
 // ran.
-func runRestoreReplays(ctx context.Context, tx *sql.Tx, versions []int, workspaceIDs []string, logger func(string)) ([]int, error) {
-	if len(versions) == 0 || len(workspaceIDs) == 0 {
+func runRestoreReplays(ctx context.Context, tx *sql.Tx, versions []int, scope database.RestoreReplayScope, logger func(string)) ([]int, error) {
+	if len(versions) == 0 || len(scope.WorkspaceIDs) == 0 {
 		return nil, nil
 	}
 	var ran []int
@@ -2097,7 +2102,7 @@ func runRestoreReplays(ctx context.Context, tx *sql.Tx, versions []int, workspac
 		if logger != nil {
 			logger(fmt.Sprintf("restore replay: re-applying migration v%d to the restored workspace(s), because the bundle predates it", v))
 		}
-		if err := fn(ctx, tx, workspaceIDs); err != nil {
+		if err := fn(ctx, tx, scope); err != nil {
 			return ran, errors.Join(
 				ErrRestoreBackfillFailed,
 				fmt.Errorf("backup: re-apply migration v%d to the restored rows (the restore was rolled back, nothing was written): %w", v, err),

@@ -74,9 +74,9 @@ func TestSecDockerCmdBuildChownInitCmd(t *testing.T) {
 	// Volume mount points are interpolated too, so they carry an
 	// injection payload of their own here.
 	volumeTargets := []string{"/home/agent`id`"}
-	cmd := buildChownInitCmd(dirs, crewPath, volumeTargets, false)
+	cmd := buildChownInitCmd(dirs, crewPath, volumeTargets)
 
-	if !strings.Contains(cmd, "chown -R 1001:1001") {
+	if !strings.HasPrefix(cmd, "set -e; chown -R 1001:1001") {
 		t.Fatalf("buildChownInitCmd missing chown: %q", cmd)
 	}
 	if !strings.Contains(cmd, "-name .memory") {

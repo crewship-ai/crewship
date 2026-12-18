@@ -99,9 +99,9 @@ func (m *craftNativeHTTP) agentAccess(w http.ResponseWriter, r *http.Request) {
 		replyError(w, 503, "native Craft unavailable")
 		return
 	}
-	if proof.application != craftapps.Sheet {
+	if proof.application != craftapps.Sheet && (m.agents == nil || !m.agents.chatRunAccepts(ctx, tx, ws, proof.application)) {
 		out.Reason, out.Detail = CraftSheetReasonNotAttached, craftSheetDetailNotSheet
-	} else if out.Reason, out.Detail, err = m.agentAccessRefusal(ctx, tx, scope, rec, source.UserID, chat); err != nil {
+	} else if out.Reason, out.Detail, err = m.agentAccessRefusal(ctx, tx, scope, rec, source.UserID, chat, proof.application); err != nil {
 		replyError(w, 503, "native Craft unavailable")
 		return
 	} else if out.Reason == "" && out.Holder != nil && out.Holder.Kind == "human" && !out.Holder.Mine {
@@ -112,6 +112,12 @@ func (m *craftNativeHTTP) agentAccess(w http.ResponseWriter, r *http.Request) {
 	}
 	out.Allowed = out.Reason == ""
 	out.Message = craftSheetReasonText[out.Reason]
+	if !out.Allowed && proof.application != craftapps.Sheet {
+		out.Message = "Agent edits are unavailable for this document in this chat."
+		if out.Detail == craftSheetDetailNotSheet || out.Detail == craftSheetDetailWorkspaceFlag {
+			out.Message = "Agent tools for this document are unavailable. Ask an administrator to check the application and workspace settings."
+		}
+	}
 	if out.Allowed {
 		// The chat is the caller's own private chat with the agent (checked above).
 		var here int
@@ -164,12 +170,16 @@ WHERE h.workspace_id=? AND h.page_id=? AND h.content_type='gridcraft'`, scope.Wo
 // agentAccessRefusal follows a chat run's own chain in its order: the server,
 // the message's admission, the run's binding. Nothing here may be wider than
 // attachChatRunEntry; TestChatRunSheetScenarioWhoMayChangeTheSheet compares both.
-func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, rec *pageRecord, user, chat string) (reason, detail string, err error) {
-	if state, why := m.agents.ChatRunReadiness(); state != craftapps.StateReady {
-		return CraftSheetReasonEngineFailed, string(why), nil
-	}
-	if profile, ok := m.agents.documents.application(craftapps.Sheet); ok && profile.ChatSheetPreviewOnly {
-		return CraftSheetReasonPreviewOnly, "", nil
+func (m *craftNativeHTTP) agentAccessRefusal(ctx context.Context, tx *sql.Tx, scope mooring.EditLeaseScope, rec *pageRecord, user, chat, app string) (reason, detail string, err error) {
+	if app == craftapps.Sheet {
+		if state, why := m.agents.ChatRunReadiness(); state != craftapps.StateReady {
+			return CraftSheetReasonEngineFailed, string(why), nil
+		}
+		if profile, ok := m.agents.documents.application(craftapps.Sheet); ok && profile.ChatSheetPreviewOnly {
+			return CraftSheetReasonPreviewOnly, "", nil
+		}
+	} else if !m.agents.enabled {
+		return CraftSheetReasonEngineFailed, string(craftapps.ReasonAppDisabled), nil
 	}
 	if !m.pages.chatSheetModesOn(ctx, scope.WorkspaceID, rec.ID) {
 		return CraftSheetReasonFeatureOff, craftSheetDetailWorkspaceFlag, nil

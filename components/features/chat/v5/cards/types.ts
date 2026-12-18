@@ -12,6 +12,8 @@ import type { MemoryReviewScope } from "@/lib/chat-v5-api"
 export interface V5CardContext {
   workspaceId: string
   chatId: string
+  /** The chat's agent: Craft change confirmations are addressed through it. Absent, no confirmation card. */
+  agentId?: string
   /** The signed-in viewer. */
   userId: string
   /** Display name of the agent in this chat ("Scout"). */

@@ -39,6 +39,9 @@ trust a retained Word package for documents created with that exact profile.
 |----------|---------|-------------|
 | `CREWSHIP_CRAFT_COMPONENTS_DIR` | `<data directory>/craft-components` | Where installed packages are kept (`craft_native.components_dir`). |
 | `CREWSHIP_CRAFT_COMPONENT_PINS` | the release's pins | `<application>=<version>=<manifest sha256>`, comma separated (`craft_native.component_pins`). **Replaces** the release's pins: Crewship then installs and runs the packages these pins name, including their engine and the editor code served to browsers. |
+| `CREWSHIP_CRAFT_CATALOG_DIR` | unset | Absolute directory containing `qualification.json` and the selected Craft packages (`craft_native.catalog_dir`). |
+| `CREWSHIP_CRAFT_CATALOG_SHA256` | unset | Trusted lowercase SHA-256 of that exact JSON file (`craft_native.catalog_sha256`). |
+| `CREWSHIP_CRAFT_CATALOG_APPS` | all entries | Comma-separated application IDs to take from this catalog, e.g. `gridcraft,wordcraft` (`craft_native.catalog_apps`). Other applications use their configured base pins. |
 | `CREWSHIP_CRAFT_COMPONENT_URL` | the release's download page | Where packages are downloaded from (`craft_native.component_url`), for a mirror. https, or http only to this machine. It does not change what is trusted: every package must still match a pin. |
 | `CREWSHIP_CRAFT_RETAINED_WORD_PIN` | the release's previous Word pin, when applicable | A second trusted Word package in the form `wordcraft=<version>=<manifest sha256>` (`craft_native.retained_word_pin`). Use `off` to revoke the retained package on restart. A custom default catalog requires an explicit retained pin. |
 | `CREWSHIP_CRAFT_RETAINED_WORD_ARCHIVE` | the installed package in the component store | An absolute path to a local Word `.craftpkg` (`craft_native.retained_word_archive`). Startup verifies the archive against the retained pin before installing it. Use this for offline upgrades and restores. |
@@ -50,6 +53,30 @@ server logs a warning at every start while it is set, and Admin and
 `crewship admin instance applications` show those packages as a
 **development override** instead of as installed release packages. Instance
 administrators cannot change it from Admin or the API.
+
+### Updating Craft packages independently
+
+First install a Crewship version with catalog support. For subsequent updates,
+verify the release checksums and their signature independently. Copy the
+release's `qualification.json` and selected `.craftpkg` files into an
+operator-controlled directory. Set the directory and the JSON digest from
+the verified checksums, optionally select applications, and restart Crewship.
+The digest authorizes executable code. Crewship does not check the signature
+for you. Never take the digest from an unverified download.
+
+Each package couples a browser editor with its native CLI engine. The server
+accepts catalog schema 1, protocol 1 and engine ABI 1. It checks the selected
+packages together before switching pins. On verification failure it logs the
+error and uses the configured base pins. Installed files may remain cached.
+Check the active manifests in Admin or `crewship admin instance applications`.
+Development engine overrides take precedence. Agent permissions and supported
+write operations still depend on the host version.
+
+Keep the previous directory and settings for rollback. To revert, restore
+those settings and restart. Clearing all three settings restores the base
+catalog. For Word documents tied to an earlier offline build, configure the
+retained Word pin and keep its archive before switching releases. Reverting
+packages does not revert document versions.
 
 ## Mooring session profile
 
@@ -298,7 +325,7 @@ These are off by default and intended for operators debugging performance.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `CREWSHIP_SENTRY_DSN` | (vendor default, baked-in at build time) | Operator override for the crash-reporting DSN. Empty string disables crash reporting at startup even when telemetry consent is on. Read by `internal/crashreport/crashreport.go`. |
+| `CREWSHIP_SENTRY_DSN` | unset | Optional customer HTTPS DSN on the server. Requires [explicit approval](/guides/telemetry) for that destination. No built-in fallback. |
 
 ## Email (password recovery)
 
@@ -368,7 +395,7 @@ These names are used by CLI commands, test harnesses, or the agent runtime rathe
 | `CREWSHIP_ALLOW_SIGNUP` | `false` | Allow new user registration (`true` or `1`) |
 | `CREWSHIP_PUBLIC_PAGE_PASSWORD_MAX_CONCURRENT` | `0` (automatic) | Concurrent public Pages password checks in one server process. Automatic uses `max(1, min(4, GOMAXPROCS / 2))`; 1–1024 sets an explicit limit. Changes require restart. |
 | `CREWSHIP_PUBLIC_PAGE_PASSWORD_MAX_CONCURRENT_PER_TARGET` | `0` (automatic: 1) | Concurrent checks per public link, including unknown links keyed by a token hash. Must not exceed the effective global limit. No waiting queue; busy requests return 429 with `Retry-After: 1`. |
-| `CREWSHIP_BOOTSTRAP_WINDOW` | _(unset — open until first admin)_ | Opt-in finite first-run window. Unset (default), `/bootstrap` stays open until the first admin account exists (the empty user table is the gate). Set to a positive Go duration (e.g. `5m`, `30s`, `1h`) to arm a deploy-race window that refuses `/bootstrap` with `410` after it elapses — for instances exposed to the internet before they're bootstrapped. Invalid or non-positive values are ignored (falls back to the open-until-admin default). |
+| `CREWSHIP_BOOTSTRAP_WINDOW` | `30m` | Lifetime of the first-admin code in `bootstrap-token` under the installation data directory. Use a positive Go duration such as `5m`. Invalid or non-positive overrides are ignored. Restarting an installation without users issues a fresh code and invalidates the old one. |
 
 <Note>
   As of PR #446 (`internal/secrets`), the three **persisted** secrets — `ENCRYPTION_KEY`, `NEXTAUTH_SECRET`, and `CREWSHIP_ADMIN_TOKEN_HMAC_KEY` (the `managed` list in `internal/secrets/bootstrap.go`) — are bootstrapped on first start: missing values are generated with `crypto/rand`, persisted atomically to `<dataDir>/secrets.env` at mode `0600`, and re-exported into the process environment so existing `os.Getenv` call sites see them unchanged. Explicit env vars override the file; partial persistence is handled (one missing key is filled, the other valid keys are preserved). `CREWSHIP_INTERNAL_TOKEN` is handled separately — the config loader generates it per boot when unset and does **not** persist it, so it rotates on each restart. For clustered deployments, set all four explicitly via your secret manager.

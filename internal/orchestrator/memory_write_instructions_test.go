@@ -5,13 +5,8 @@ import (
 	"testing"
 )
 
-// Every CLI adapter with MCP (Claude, Codex, Gemini, OpenCode, Droid) gets
-// the crewship-memory server injected whenever the sidecar is up, so the
-// agent-facing memory text must send writes through memory.write and
-// memory.append_daily: only the tool goes through the revision check and the
-// per-file lock other runs of the agent share. Direct file writes are named
-// only as the fallback for a session where the tool is not offered (the
-// sidecar was down, so injectMemoryMCP withheld it).
+// A missing tool does not make direct writes safe. Only adapters that
+// cannot load MCP tools use the file-only instructions.
 func TestRenderMemoryInstructions_WritesGoThroughTheMemoryTool(t *testing.T) {
 	instr := renderMemoryInstructions("2026-08-01")
 	for _, want := range []string{
@@ -33,19 +28,17 @@ func TestRenderMemoryInstructions_WritesGoThroughTheMemoryTool(t *testing.T) {
 			t.Errorf("memory instructions still tell the agent to edit the file directly: %q", stale)
 		}
 	}
-	// The file fallback is stated, and only for a session without the tool.
-	idx := strings.Index(instr, "~/.memory/AGENT.md")
-	if idx < 0 {
-		t.Fatalf("the fallback path for a session without the memory tool is missing\n%s", instr)
-	}
-	if !strings.Contains(instr[:idx], "no "+MemoryMCPServerName+" tools") {
-		t.Errorf("the file path must be introduced as the fallback for a session without the tool\n%s", instr)
+	if strings.Contains(instr, "~/.memory/") || !strings.Contains(instr, "unavailable or refuses a write") || !strings.Contains(instr, "note was not saved") {
+		t.Errorf("an unavailable memory tool must lead to a visible failure without a file fallback: %s", instr)
 	}
 }
 
 // The system prompt's filesystem section points at the same tool, so the two
 // blocks the agent reads do not disagree about how memory is written.
 func TestSystemPrompt_MemoryLinePointsAtTheMemoryTool(t *testing.T) {
+	if strings.Contains(crewshipSystemPreamble, "append to the files directly") || !strings.Contains(crewshipSystemPreamble, "Never bypass a missing tool") {
+		t.Error("the system prompt must not recommend a file fallback for a missing memory tool")
+	}
 	line := ""
 	for _, l := range strings.Split(crewshipSystemPreamble, "\n") {
 		if strings.HasPrefix(l, "- ~/.memory/") {
@@ -72,7 +65,7 @@ func TestBuildMemoryInstructions_PerAdapter(t *testing.T) {
 	for name, a := range adapterRegistry {
 		instr := buildMemoryInstructions(today, a.SupportsMCP())
 		if a.SupportsMCP() {
-			if !strings.Contains(instr, "memory.write tier=AGENT mode=append") {
+			if !strings.Contains(instr, "memory.write tier=AGENT mode=append") || strings.Contains(instr, "~/.memory/") {
 				t.Errorf("%s loads MCP tools; its instructions must write through memory.write\n%s", name, instr)
 			}
 			continue

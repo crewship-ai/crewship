@@ -49,6 +49,11 @@ source. The host checks the current work attempt and generation, source
 membership, original requester's live authority and immutable admission.
 Cancelled or superseded work cannot acknowledge a source.
 
+Before advertising `inbox_read`, the sidecar checks the run grant and asks
+the host to verify current source access in a read-only transaction. Discovery
+returns no content or source identifier and creates no receipt. A failed
+check hides the tool. A later read repeats the authority checks.
+
 Receipts bind channel and chat content digests or the frozen issue work input
 and brief revision. Edited content becomes unread; an old run cannot read a new
 unapproved brief. Digests for private host-chat admissions live only in private

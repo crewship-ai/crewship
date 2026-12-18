@@ -1,0 +1,463 @@
+// Package pdfcrafttest holds the PdfCraft adapter's fixtures and the scenario
+// that runs the pinned PdfCraft engine through the Craft agent tools Service.
+// The adapter's own tests run it with a local engine (PDFCRAFT_CLI,
+// PDFCRAFT_WASM); the release package test in internal/server runs it with
+// the engine of the built PdfCraft package, so CI checks the real engine
+// wherever it builds the Craft packages.
+package pdfcrafttest
+
+import (
+	"bytes"
+	"context"
+	"embed"
+	"encoding/json"
+	"os"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/craftagent"
+	"github.com/crewship-ai/crewship/internal/craftagent/craftagenttest"
+	"github.com/crewship-ai/crewship/internal/craftagent/pdfcraft"
+	"github.com/crewship-ai/crewship/internal/craftengine"
+)
+
+//go:embed testdata/*.pdf
+var fixtures embed.FS
+
+// Fixture returns one PDF of testdata (see testdata/SOURCE.md).
+func Fixture(t testing.TB, name string) []byte {
+	t.Helper()
+	b, err := fixtures.ReadFile("testdata/" + name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// Binding is a run bound to the PDF page p1, writing when write is set.
+func Binding(write bool, head int64) craftagent.Binding {
+	return craftagent.Binding{WorkspaceID: "ws", UserID: "u", AgentID: "a", CrewID: "c", RunID: "r", ChatID: "ch", MessageID: "m", Source: craftagent.SourceAttached, Write: write,
+		Document: craftagent.Document{WorkspaceID: "ws", PageID: "p1", App: "pdfcraft", Format: "pdf", Name: "invoice.pdf", Head: head}}
+}
+
+// Adapter runs e and loads the store's head.
+func Adapter(e craftengine.Engine, st *craftagenttest.Store) *pdfcraft.Adapter {
+	return pdfcraft.New(func(context.Context, craftagent.Document) (craftengine.Engine, error) { return e, nil },
+		func(ctx context.Context, _ craftagent.Document) ([]byte, error) {
+			_, b, err := st.Head(ctx, craftagent.Binding{})
+			return b, err
+		})
+}
+
+// The subtests run serially against one pinned engine. Count actual service
+// results so a newly offered command needs a successful scenario in CI.
+type scenarios struct {
+	engine craftengine.Engine
+	passed map[string]bool
+}
+
+type scenarioService struct {
+	*craftagent.Service
+	passed map[string]bool
+}
+
+func (s scenarioService) Call(ctx context.Context, a craftagent.Adapter, b craftagent.Binding, c craftagent.Call) craftagent.Outcome {
+	out := s.Service.Call(ctx, a, b, c)
+	if out.Status == craftagent.StatusRead || out.Status == craftagent.StatusSaved {
+		s.passed[c.Tool] = true
+	}
+	return out
+}
+
+func setup(t *testing.T, e *scenarios, first string) (scenarioService, *craftagenttest.Store, *craftagenttest.Notifier, *pdfcraft.Adapter) {
+	t.Helper()
+	svc, st, _, no, _ := craftagenttest.Service("pdfcraft", Fixture(t, first))
+	svc.Confirmations = &craftagenttest.Confirmations{}
+	a := Adapter(e.engine, st)
+	a.Timeout = 3 * time.Minute
+	return scenarioService{svc, e.passed}, st, no, a
+}
+
+// RunEngineScenarios runs the scenarios against the pinned engine e.
+func RunEngineScenarios(t *testing.T, engine craftengine.Engine) {
+	e := &scenarios{engine: engine, passed: map[string]bool{}}
+	t.Run("DocumentEdits", func(t *testing.T) { documentEdits(t, e) })
+	t.Run("DocumentQueries", func(t *testing.T) { documentQueries(t, e) })
+	t.Run("NativeOperations", func(t *testing.T) { nativeOperations(t, e) })
+	t.Run("HighlightsThePaymentTerms", func(t *testing.T) { highlightsThePaymentTerms(t, e) })
+	t.Run("HighlightsTheContractParagraphAndAddsANote", func(t *testing.T) { highlightsTheContractParagraphAndAddsANote(t, e) })
+	t.Run("FillsAFormAndTurnsAPage", func(t *testing.T) { fillsAFormAndTurnsAPage(t, e) })
+	t.Run("KeepsASignature", func(t *testing.T) { keepsASignature(t, e) })
+	t.Run("DeletesAPageOnceConfirmed", func(t *testing.T) { deletesAPageOnceConfirmed(t, e) })
+	t.Run("RedactsOnceConfirmed", func(t *testing.T) { redactsOnceConfirmed(t, e) })
+	t.Run("RefusesAConfirmedEditThatBreaksASignature", func(t *testing.T) { refusesAConfirmedEditThatBreaksASignature(t, e) })
+	for _, tool := range craftagent.MustPolicy(pdfcraft.App).Tools {
+		if tool.Blocked == "" && !e.passed[tool.Name] {
+			t.Errorf("no successful read or save for %s", tool.Name)
+		}
+	}
+	t.Logf("%d PdfCraft tools returned a successful read or save", len(e.passed))
+}
+
+// confirmed asks, answers yes as the person, and runs the same call again.
+func confirmed(t *testing.T, svc scenarioService, a *pdfcraft.Adapter, b craftagent.Binding, call craftagent.Call) craftagent.Outcome {
+	t.Helper()
+	ctx := context.Background()
+	ask := svc.Call(ctx, a, b, call)
+	if ask.Status != craftagent.StatusNeedsConfirmation || ask.Confirmation == nil || ask.Confirmation.Summary == "" {
+		t.Fatalf("%s did not ask: %+v %+v", call.Tool, ask, ask.Refusal)
+	}
+	svc.Confirmations.(*craftagenttest.Confirmations).Answer(ask.Confirmation.ID, true)
+	call.ConfirmationID = ask.Confirmation.ID
+	return svc.Call(ctx, a, b, call)
+}
+
+func deletesAPageOnceConfirmed(t *testing.T, e *scenarios) {
+	svc, st, _, a := setup(t, e, "invoice.pdf")
+	out := confirmed(t, svc, a, Binding(true, 1), craftagent.Call{Tool: "page_delete", Params: json.RawMessage(`{"pages":[1]}`), BaseVersion: 1, RequestID: "d-1"})
+	if out.Status != craftagent.StatusSaved || len(st.Versions) != 2 {
+		t.Fatalf("delete %+v %+v", out, out.Refusal)
+	}
+	if loss := pdfcraft.VerifyRewrite(st.Versions[0], st.Versions[1]); loss != nil {
+		t.Fatalf("stored rewrite: %+v", loss)
+	}
+	info := svc.Call(context.Background(), a, Binding(true, 2), craftagent.Call{Tool: "doc_info"})
+	if !strings.Contains(string(info.Result), `"pages":1`) {
+		t.Fatalf("info %s", info.Result)
+	}
+}
+
+func redactsOnceConfirmed(t *testing.T, e *scenarios) {
+	svc, st, _, a := setup(t, e, "invoice.pdf")
+	ctx := context.Background()
+	// Marking is reversible and saved incrementally without asking.
+	out := svc.Call(ctx, a, Binding(true, 1), craftagent.Call{Tool: "redact_mark", Params: json.RawMessage(`{"find":"48 400 Kc"}`), BaseVersion: 1, RequestID: "m-1"})
+	if out.Status != craftagent.StatusSaved || pdfcraft.VerifyIncremental(st.Versions[0], st.Versions[1]) != nil {
+		t.Fatalf("mark %+v %+v", out, out.Refusal)
+	}
+	out = confirmed(t, svc, a, Binding(true, 2), craftagent.Call{Tool: "redact_apply", Params: json.RawMessage(`{}`), BaseVersion: 2, RequestID: "a-1"})
+	if out.Status != craftagent.StatusSaved || len(st.Versions) != 3 {
+		t.Fatalf("apply %+v %+v %s", out, out.Refusal, refusalDetail(out))
+	}
+	found := svc.Call(ctx, a, Binding(true, 3), craftagent.Call{Tool: "text_find", Params: json.RawMessage(`{"query":"48 400"}`)})
+	if !strings.Contains(string(found.Result), `"count":0`) {
+		t.Fatalf("redacted text still found: %s", found.Result)
+	}
+}
+
+func refusesAConfirmedEditThatBreaksASignature(t *testing.T, e *scenarios) {
+	svc, st, _, a := setup(t, e, "signed.pdf")
+	out := confirmed(t, svc, a, Binding(true, 1), craftagent.Call{Tool: "text_replace", Params: json.RawMessage(`{"find":"14 dni","replace":"30 dni"}`), BaseVersion: 1, RequestID: "t-1"})
+	if out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonLostFidelity || len(st.Versions) != 1 {
+		t.Fatalf("a confirmed edit broke the signature: %+v %+v", out, out.Refusal)
+	}
+}
+
+// The reference scenario: "Zvýrazni část dokumentu o splatnosti".
+func highlightsThePaymentTerms(t *testing.T, e *scenarios) {
+	svc, st, no, a := setup(t, e, "invoice.pdf")
+	base := Fixture(t, "invoice.pdf")
+	ctx := context.Background()
+	found := svc.Call(ctx, a, Binding(true, 1), craftagent.Call{Tool: "text_find", Params: json.RawMessage(`{"query":"splatnost"}`)})
+	if found.Status != craftagent.StatusRead || !strings.Contains(string(found.Result), `"count":2`) || strings.Contains(string(found.Result), "document.pdf\"") {
+		t.Fatalf("find %+v %+v %s", found, found.Refusal, found.Result)
+	}
+	params := json.RawMessage(`{"page":2,"type":"highlight","find":"Splatnost faktury je 14 dni od data vystaveni.","contents":"Splatnost","author":"Agent"}`)
+	out := svc.Call(ctx, a, Binding(true, 1), craftagent.Call{Tool: "comment_add", Params: params, BaseVersion: 1, RequestID: "hl-1"})
+	if out.Status != craftagent.StatusSaved || out.Version != 2 {
+		t.Fatalf("highlight %+v %+v", out, out.Refusal)
+	}
+	if loss := pdfcraft.VerifyIncremental(base, st.Versions[1]); loss != nil {
+		t.Fatalf("stored version is not an incremental update: %+v", loss)
+	}
+	if len(no.Events) != 1 || no.Events[0].Mode != craftagent.HandoffLease {
+		t.Fatalf("events %+v", no.Events)
+	}
+	// Reopened from the stored bytes, the highlight is there.
+	listed := svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "comment_list", Params: json.RawMessage(`{"page":2}`)})
+	if listed.Status != craftagent.StatusRead || !strings.Contains(string(listed.Result), `"type":"Highlight"`) || !strings.Contains(string(listed.Result), `"author":"Agent"`) {
+		t.Fatalf("list %+v %s", listed.Refusal, listed.Result)
+	}
+	// The same request again answers the first outcome and writes nothing.
+	again := svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "comment_add", Params: params, BaseVersion: 1, RequestID: "hl-1"})
+	if !again.Replayed || len(st.Versions) != 2 {
+		t.Fatalf("replay %+v, %d versions", again, len(st.Versions))
+	}
+}
+
+// The QA scenario: "Zvýrazni odstavec o splatnosti a přidej poznámku." on
+// the sample contract. The agent finds the section, highlights its paragraph
+// and adds a note beside it: two incremental updates on top of the original,
+// which reopened lists both annotations. PDFCRAFT_SCENARIO_OUT, when set,
+// keeps the final file for an independent reader.
+func highlightsTheContractParagraphAndAddsANote(t *testing.T, e *scenarios) {
+	svc, st, no, a := setup(t, e, "smlouva-splatnost.pdf")
+	ctx := context.Background()
+	found := svc.Call(ctx, a, Binding(true, 1), craftagent.Call{Tool: "text_find", Params: json.RawMessage(`{"query":"splatnost"}`)})
+	if found.Status != craftagent.StatusRead || !strings.Contains(string(found.Result), `"count":1`) {
+		t.Fatalf("find %+v %s", found.Refusal, found.Result)
+	}
+	hl := svc.Call(ctx, a, Binding(true, 1), craftagent.Call{Tool: "comment_add", BaseVersion: 1, RequestID: "qa-hl",
+		Params: json.RawMessage(`{"page":1,"type":"highlight","find":"Faktury jsou splatne do 14 dnu od data vystaveni.","author":"Agent"}`)})
+	if hl.Status != craftagent.StatusSaved || hl.Version != 2 {
+		t.Fatalf("highlight %+v %s", hl, refusalDetail(hl))
+	}
+	note := svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "comment_add", BaseVersion: 2, RequestID: "qa-note",
+		Params: json.RawMessage(`{"page":1,"type":"note","at":[60,165],"contents":"Splatnost 14 dní od vystavení; při prodlení úrok 0,05 % denně.","author":"Agent"}`)})
+	if note.Status != craftagent.StatusSaved || note.Version != 3 {
+		t.Fatalf("note %+v %s", note, refusalDetail(note))
+	}
+	for i := 1; i < len(st.Versions); i++ {
+		if loss := pdfcraft.VerifyIncremental(st.Versions[i-1], st.Versions[i]); loss != nil {
+			t.Fatalf("version %d is not an incremental update: %+v", i+1, loss)
+		}
+	}
+	if len(no.Events) != 2 {
+		t.Fatalf("hand-off events %d", len(no.Events))
+	}
+	listed := svc.Call(ctx, a, Binding(true, 3), craftagent.Call{Tool: "comment_list", Params: json.RawMessage(`{"page":1}`)})
+	for _, want := range []string{`"type":"Highlight"`, `"type":"Text"`, `"contents":"Splatnost 14 dní`} {
+		if !strings.Contains(string(listed.Result), want) {
+			t.Fatalf("reopened comments lack %s: %s", want, listed.Result)
+		}
+	}
+	if out := os.Getenv("PDFCRAFT_SCENARIO_OUT"); out != "" {
+		if err := os.WriteFile(out, st.Versions[len(st.Versions)-1], 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+func fillsAFormAndTurnsAPage(t *testing.T, e *scenarios) {
+	svc, st, _, a := setup(t, e, "form.pdf")
+	ctx := context.Background()
+	out := svc.Call(ctx, a, Binding(true, 1), craftagent.Call{Tool: "form_fill", Params: json.RawMessage(`{"values":{"name":"Jan Novák","agree":true,"size":"S","country":"fr","city":"Praha"}}`), BaseVersion: 1, RequestID: "f-1"})
+	if out.Status != craftagent.StatusSaved {
+		t.Fatalf("fill %+v %+v", out, out.Refusal)
+	}
+	fields := svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "form_fields"})
+	if !strings.Contains(string(fields.Result), `"value":"Jan Novák"`) {
+		t.Fatalf("fields %s", fields.Result)
+	}
+	out = svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "page_rotate", Params: json.RawMessage(`{"pages":[1],"degrees":90}`), BaseVersion: 2, RequestID: "p-1"})
+	if out.Status != craftagent.StatusSaved || pdfcraft.VerifyIncremental(st.Versions[1], st.Versions[2]) != nil {
+		t.Fatalf("rotate %+v %+v", out, out.Refusal)
+	}
+}
+
+func keepsASignature(t *testing.T, e *scenarios) {
+	svc, _, _, a := setup(t, e, "signed.pdf")
+	ctx := context.Background()
+	out := svc.Call(ctx, a, Binding(true, 1), craftagent.Call{Tool: "comment_add", Params: json.RawMessage(`{"page":2,"type":"highlight","find":"Datum splatnosti: 31. 12. 2026"}`), BaseVersion: 1, RequestID: "s-1"})
+	if out.Status != craftagent.StatusSaved {
+		t.Fatalf("highlight on a signed PDF %+v %+v", out, out.Refusal)
+	}
+	sigs := svc.Call(ctx, a, Binding(true, 2), craftagent.Call{Tool: "sign_list"})
+	if !strings.Contains(string(sigs.Result), `"modification":"allowed"`) {
+		t.Fatalf("signature after the highlight: %s", sigs.Result)
+	}
+}
+
+func refusalDetail(o craftagent.Outcome) string {
+	if o.Refusal == nil {
+		return ""
+	}
+	d, _ := json.Marshal(o.Refusal)
+	return string(d)
+}
+
+// Every operation runs through the service. Check the persisted version by
+// reading it back through a fresh engine invocation after each write.
+func nativeOperations(t *testing.T, e *scenarios) {
+	for _, name := range []string{"pages", "comments", "text_replace", "text_edit"} {
+		t.Run(name, func(t *testing.T) {
+			svc, st, _, a := setup(t, e, "invoice.pdf")
+			read := func(tool, params string) string {
+				t.Helper()
+				n := int64(len(st.Versions))
+				out := svc.Call(t.Context(), a, Binding(true, n), craftagent.Call{Tool: tool, Params: json.RawMessage(params)})
+				if out.Status != craftagent.StatusRead {
+					t.Fatalf("%s: %s", tool, refusalDetail(out))
+				}
+				return string(out.Result)
+			}
+			write := func(tool, params string, ask bool) {
+				t.Helper()
+				n := int64(len(st.Versions))
+				c := craftagent.Call{Tool: tool, Params: json.RawMessage(params), BaseVersion: n, RequestID: "native-" + tool}
+				var out craftagent.Outcome
+				if ask {
+					out = confirmed(t, svc, a, Binding(true, n), c)
+				} else {
+					out = svc.Call(t.Context(), a, Binding(true, n), c)
+				}
+				if out.Status != craftagent.StatusSaved || out.Version != n+1 || int64(len(st.Versions)) != n+1 {
+					t.Fatalf("%s: %s %s", tool, out.Status, refusalDetail(out))
+				}
+			}
+			check := func(got, want string) {
+				t.Helper()
+				if !strings.Contains(got, want) {
+					t.Fatalf("missing %q in %.600s", want, got)
+				}
+			}
+			switch name {
+			case "pages":
+				write("page_insert_blank", `{"at":1}`, false)
+				check(read("doc_info", "{}"), `"pages":3`)
+				write("page_move", `{"pages":[3],"to":1}`, false)
+				check(read("text_extract", `{"pages":[1]}`), "splatnosti")
+				write("page_duplicate", `{"pages":[1],"at":2}`, false)
+				check(read("doc_info", "{}"), `"pages":4`)
+				check(read("text_extract", `{"pages":[2]}`), "splatnosti")
+			case "comments":
+				write("comment_add", `{"page":1,"type":"note","at":[60,165],"contents":"Original","author":"Agent"}`, false)
+				list := func() string { return read("comment_list", `{"page":1}`) }
+				var comments struct {
+					Comments []struct {
+						ID          string
+						Page, Index int
+					}
+				}
+				raw := list()
+				if json.Unmarshal([]byte(raw), &comments) != nil || len(comments.Comments) != 1 || comments.Comments[0].ID == "" {
+					t.Fatalf("comments %.500s", raw)
+				}
+				params := func(k, v string) string {
+					p := map[string]any{"page": comments.Comments[0].Page, "index": comments.Comments[0].Index}
+					if k != "" {
+						p[k] = v
+					}
+					b, _ := json.Marshal(p)
+					return string(b)
+				}
+				write("comment_reply", params("text", "Reply"), false)
+				check(list(), "Reply")
+				write("comment_edit", params("contents", "Updated"), true)
+				check(list(), "Updated")
+				write("comment_delete", params("", ""), true)
+				check(list(), `"comments":[]`)
+			case "text_replace":
+				write(name, `{"find":"14 dni","replace":"30 dni"}`, true)
+				check(read("text_extract", "{}"), "30 dni")
+			case "text_edit":
+				write(name, `{"page":1,"line":1,"text":"Invoice"}`, true)
+				check(read("text_extract", `{"pages":[1]}`), "Invoice")
+			}
+		})
+	}
+}
+
+// Run queries without edit consent. A query may inspect only the bound PDF.
+func documentQueries(t *testing.T, e *scenarios) {
+	svc, st, _, a := setup(t, e, "invoice.pdf")
+	catalog, err := svc.Catalog(t.Context(), a, Binding(false, 1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, item := range catalog.Tools {
+		if item.Access != craftagent.AccessRead || strings.Contains(string(item.InputSchema), `"doc"`) {
+			t.Fatalf("unbound read schema for %s", item.Name)
+		}
+	}
+	params := map[string]string{
+		"measure_info":     `{"page":1,"points":[[12,12],[32,42]]}`,
+		"measure_snap":     `{"page":1,"at":[30,30]}`,
+		"image_hit":        `{"page":1,"point":[30,30]}`,
+		"text_edit_layout": `{"page":1,"paragraph":1}`,
+	}
+	for _, tool := range []string{"object_list", "accessibility_autotag_preview", "text_lines", "page_images", "text_fonts", "text_paragraphs"} {
+		params[tool] = `{"page":1}`
+	}
+	for _, name := range []string{"object_list", "text_word_count", "bookmark_list", "bookmark_suggest", "text_styles", "doc_hidden_info", "doc_audit_redactions", "content_list", "link_list", "measure_info", "measure_list", "measure_snap", "page_templates", "doc_backdrops", "accessibility_autotag_preview", "accessibility_check", "accessibility_find_untagged", "accessibility_figures", "accessibility_tags", "pdfa_verify", "print_readiness", "doc_audit_space", "text_lines", "image_hit", "page_images", "text_fonts", "text_paragraphs", "text_edit_layout"} {
+		raw := params[name]
+		if raw == "" {
+			raw = "{}"
+		}
+		out := svc.Call(t.Context(), a, Binding(false, 1), craftagent.Call{Tool: name, Params: json.RawMessage(raw)})
+		if out.Status != craftagent.StatusRead || !json.Valid(out.Result) {
+			t.Errorf("%s: %s %s", name, out.Status, refusalDetail(out))
+		}
+	}
+	if len(st.Versions) != 1 {
+		t.Fatal("read changed the document")
+	}
+}
+
+func documentEdits(t *testing.T, e *scenarios) {
+	inputs := map[string]string{
+		"page_reverse":         `{"pages":[1,2]}`,
+		"page_number":          `{"from":1,"to":2,"prefix":"QA-","style":"decimal","start":1}`,
+		"page_add_text":        `{"page":1,"text":"QA title","at":[70,100]}`,
+		"doc_set_info":         `{"key":"Title","value":"QA invoice"}`,
+		"bookmark_add":         `{"title":"QA entry","page":1}`,
+		"bookmark_rename":      `{"path":[1],"title":"New name"}`,
+		"bookmark_set_page":    `{"path":[1],"page":2}`,
+		"bookmark_set_style":   `{"path":[1],"bold":true}`,
+		"bookmark_delete":      `{"path":[1]}`,
+		"form_add_field":       `{"page":1,"type":"text","name":"customer","rect":[20,30,100,24]}`,
+		"form_add_field_table": `{"page":1,"rows":2,"rect":[30,50,180,60]}`,
+		"measure_distance":     `{"page":1,"points":[[50,50],[100,100]]}`,
+		"measure_perimeter":    `{"page":1,"points":[[50,50],[100,100],[50,100]]}`,
+		"measure_area":         `{"page":1,"points":[[50,50],[100,100],[50,100]]}`,
+	}
+	for name, params := range inputs {
+		t.Run(name, func(t *testing.T) {
+			svc, st, _, a := setup(t, e, "invoice.pdf")
+			n := int64(1)
+			if strings.HasPrefix(name, "bookmark_") && name != "bookmark_add" {
+				added := svc.Call(t.Context(), a, Binding(true, n), craftagent.Call{Tool: "bookmark_add", Params: json.RawMessage(inputs["bookmark_add"]), RequestID: "prepare", BaseVersion: n})
+				if added.Status != craftagent.StatusSaved {
+					t.Fatalf("bookmark setup %s", refusalDetail(added))
+				}
+				n++
+			}
+			call := craftagent.Call{Tool: name, Params: json.RawMessage(params), BaseVersion: n, RequestID: "change"}
+			var result craftagent.Outcome
+			tool, _ := craftagent.MustPolicy(pdfcraft.App).Tool(name)
+			if tool.Confirm {
+				result = confirmed(t, svc, a, Binding(true, n), call)
+			} else {
+				result = svc.Call(t.Context(), a, Binding(true, n), call)
+			}
+			if result.Status != craftagent.StatusSaved || result.Version != n+1 || int64(len(st.Versions)) != n+1 {
+				t.Fatalf("%s: %s %s", name, result.Status, refusalDetail(result))
+			}
+			read := "doc_info"
+			switch {
+			case strings.HasPrefix(name, "bookmark_"):
+				read = "bookmark_list"
+			case strings.HasPrefix(name, "measure_"):
+				read = "measure_list"
+			case strings.HasPrefix(name, "form_"):
+				read = "form_fields"
+			case name == "page_add_text":
+				read = "content_list"
+			}
+			var args json.RawMessage
+			if name == "page_reverse" {
+				read = "text_extract"
+				args = json.RawMessage(`{"pages":[1]}`)
+			}
+			check := svc.Call(t.Context(), a, Binding(false, n+1), craftagent.Call{Tool: read, Params: args})
+			if check.Status != craftagent.StatusRead {
+				t.Fatalf("reopen %s %s", read, refusalDetail(check))
+			}
+			marker := map[string]string{
+				"page_reverse": "splatnosti", "page_add_text": "QA title", "doc_set_info": "QA invoice",
+				"bookmark_add": "QA entry", "bookmark_rename": "New name", "bookmark_delete": `"bookmarks":[]`,
+				"bookmark_set_page": `"page":2`, "bookmark_set_style": `"bold":true`,
+				"form_add_field": "customer", "form_add_field_table": "Table1_1",
+				"measure_distance": "distance", "measure_perimeter": "perimeter", "measure_area": "area",
+			}[name]
+			if name == "page_number" {
+				if !bytes.Contains(st.Versions[n], []byte("QA-")) {
+					t.Fatal("missing page prefix")
+				}
+			} else if marker == "" || !strings.Contains(string(check.Result), marker) {
+				t.Fatalf("%s missing %s in %s", name, marker, check.Result)
+			}
+		})
+	}
+}

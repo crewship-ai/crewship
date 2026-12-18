@@ -12,6 +12,7 @@ vi.mock("next/navigation", () => ({ useRouter: () => ({ push: vi.fn(), replace: 
 vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ ...state, loading: false, error: false }) }))
 vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: "VIEWER" }) }))
 vi.mock("@/hooks/use-inbox", () => ({ useInboxUnreadCount: () => 0 }))
+vi.mock("@/hooks/use-inbox-badge", () => ({ useInboxBadge: () => { const count = 0; return { count, tone: "active", label: `${count} unread` } } }))
 vi.mock("@/hooks/use-auth", () => ({ useIsInstanceAdmin: () => false, useAuthAvailable: () => true }))
 vi.mock("@/components/layout/workspace-switcher", () => ({ WorkspaceSwitcher: () => null }))
 vi.mock("@/components/layout/user-menu", () => ({ UserMenu: () => null }))

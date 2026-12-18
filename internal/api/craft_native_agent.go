@@ -111,7 +111,7 @@ type craftNativeAgentGrant struct {
 	// Mode and ModeExplicit come from craftNativeAgentMode at admission.
 	Mode         string
 	ModeExplicit bool
-	// ChatSheet marks the grant of a chat run's attached Sheet; its policy
+	// ChatSheet marks the grant of an attached or read-only message document; its policy
 	// recheck is artifactChatSheetPolicyAllows. A native Craft task's grant
 	// leaves it false and keeps artifactAgentPolicyAllows.
 	ChatSheet bool

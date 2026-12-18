@@ -2,8 +2,12 @@ package api
 
 import (
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 func TestGridCraftMCPWritePlanChecksExactFootprintAndInputs(t *testing.T) {
@@ -38,6 +42,23 @@ func TestGridCraftMCPClearPlanUsesBoundedContentsOnly(t *testing.T) {
 	} {
 		if _, err := verifyGridCraftMCPPlan(call, "Data", json.RawMessage(bad)); err == nil {
 			t.Fatal("accepted a substituted clear plan")
+		}
+	}
+}
+
+func TestGridCraftMCPPublicationRefusals(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		want string
+	}{
+		{errCraftNativeAgentDenied, CraftSheetReasonNotAttached},
+		{mooring.ErrEditLeaseDenied, CraftSheetReasonNotAttached},
+		{artifacts.ErrVersionQuota, CraftSheetReasonTooLarge},
+		{ErrCraftNativeAgentEngine, CraftSheetReasonEngineFailed},
+	} {
+		got, parts := gridCraftMCPWriteReason(fmt.Errorf("private detail: %w", tc.err))
+		if got != tc.want || len(parts) != 0 {
+			t.Errorf("%v mapped to %q, want %q", tc.err, got, tc.want)
 		}
 	}
 }

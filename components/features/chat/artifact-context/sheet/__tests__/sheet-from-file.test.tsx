@@ -17,10 +17,18 @@ import { splitForSheets } from "../sheet-intake"
 import { unfinishedImports } from "../unfinished-imports"
 import { XlsxImportError } from "@/lib/craft-xlsx-import"
 import { installMemoryStorage } from "./memory-storage"
+import { observeUploadLimit } from "@/lib/upload-limit"
 
 installMemoryStorage()
 
 const MiB = 1024 * 1024
+// The default upload limit (80 MiB) is above the Sheet import limit, so a
+// workbook too large to attach exists only where an administrator lowered it.
+const withUploadLimit = (mib: number, body: () => void) => {
+  const set = (v: number) => observeUploadLimit(new Response(null, { headers: { "X-Crewship-Upload-Limit-MiB": String(v) } }))
+  set(mib)
+  try { body() } finally { set(80) }
+}
 const xlsx = (name = "Budget.xlsx", size = 10) => { const f = new File(["x"], name); Object.defineProperty(f, "size", { value: size }); return f }
 const row = (over: Partial<Parameters<typeof SheetFromFileRow>[0]> = {}) => {
   const props = { workspaceId: "ws1", file: xlsx(), attached: true, sideBySide: true, onOpen: vi.fn(), onDismiss: vi.fn(), ...over }
@@ -35,8 +43,14 @@ describe("which files can become a Sheet", () => {
     expect(splitForSheets([a, b, c])).toEqual({ offers: [{ file: a, attached: true }, { file: c, attached: true }], attach: [a, b, c] })
   })
   it("offers a workbook too large to attach, and does not try to attach it", () => {
+    withUploadLimit(32, () => {
+      const big = xlsx("big.xlsx", 33 * MiB)
+      expect(splitForSheets([big])).toEqual({ offers: [{ file: big, attached: false }], attach: [] })
+    })
+  })
+  it("attaches a workbook within the default upload limit as well as offering it", () => {
     const big = xlsx("big.xlsx", 33 * MiB)
-    expect(splitForSheets([big])).toEqual({ offers: [{ file: big, attached: false }], attach: [] })
+    expect(splitForSheets([big])).toEqual({ offers: [{ file: big, attached: true }], attach: [big] })
   })
   it("offers a macro-enabled workbook (.xlsm) too", () => {
     const m = xlsx("Model.xlsm"), b = xlsx("Model.xlsb")
@@ -54,22 +68,26 @@ describe("SheetFromFileRow", () => {
   type Prepare = { prepareImport: (id: string) => Promise<() => Promise<Response>> }
   const throughUpload = () => h.mutateAsync.mockImplementation(async (input: Prepare) => { await (await input.prepareImport("pg_9"))(); return { slug: "s", nativePageId: "pg_9" } })
 
-  // With workbook Sheets an Excel file opens as a Sheet at once, and only one row stays.
-  it("on a workbook server opens an .xlsx or .xlsm as a Sheet at once, without a button to press", async () => {
+  // An attached workbook is no artifact until the person asks for one (owner decision 2026-12-16).
+  it("on a workbook server makes no Sheet on its own, only when Open as a Sheet is pressed", async () => {
     h.workbook = true
     h.initializeNativeWorkbook.mockResolvedValue(new Response("{}"))
     throughUpload()
     const { onOpen } = row({ file: xlsx("Budget.xlsm") })
+    await act(async () => {})
+    expect(h.mutateAsync).not.toHaveBeenCalled()
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Open Budget.xlsm as a Sheet" }))
     // onOpen also names the chat the Sheet was tied to (987c19b6c); this row has none.
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("pg_9", undefined))
     expect(h.mutateAsync).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole("button", { name: /as a Sheet/ })).toBeNull()
   })
   it("once open beside the chat, leaves the Sheet's own chip as the only row for the file", async () => {
     h.workbook = true
     h.initializeNativeWorkbook.mockResolvedValue(new Response("{}"))
     throughUpload()
     const { onOpen } = row({ sideBySide: true })
+    fireEvent.click(await screen.findByRole("button", { name: /Open Budget.xlsx as a Sheet/ }))
     await waitFor(() => expect(onOpen).toHaveBeenCalled())
     expect(screen.queryByTestId("sheet-from-file")).toBeNull()
     expect(screen.queryByText("Opened beside the chat.")).toBeNull()
@@ -312,9 +330,11 @@ describe("SheetFromFileRow", () => {
   })
 
   it("says a large workbook is not attached and what the limits are", () => {
-    row({ attached: false, file: xlsx("Budget.xlsx", 33 * MiB) })
-    expect(screen.getByText(/32 MB/)).toBeInTheDocument()
-    expect(screen.getByText(/64 MB/)).toBeInTheDocument()
+    withUploadLimit(32, () => {
+      row({ attached: false, file: xlsx("Budget.xlsx", 33 * MiB) })
+      expect(screen.getByText(/32 MB/)).toBeInTheDocument()
+      expect(screen.getByText(/64 MB/)).toBeInTheDocument()
+    })
   })
 
   it("notes a Sheet left empty when the person leaves during the conversion, for the library to offer deleting it", async () => {

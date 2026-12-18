@@ -172,9 +172,15 @@ class RetryFixture(unittest.TestCase):
             path = Path(temp)
             url = "http://127.0.0.1:9999"
             (path / "manifest.json").write_text(json.dumps(dict(port=9999, data_dir=str(path / "data"))))
+            (path / "data").mkdir()
+            (path / "data/bootstrap-token").write_text("a" * 64 + "\n")
             http.return_value.open.return_value = io.BytesIO(b'{"workspace_id":"ws","cli_token":"fixture"}')
             with patch.dict(probe.os.environ, CREWSHIP_SERVER=url):
                 probe.bootstrap(path)
+            req = http.return_value.open.call_args.args[0]
+            self.assertEqual(req.full_url, url + "/api/v1/bootstrap")
+            self.assertEqual(json.loads(req.data)["setup_token"], "a" * 64)
+            self.assertNotIn("a" * 64, str(req.header_items()))
             config = path / "cli-config.yaml"
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(config.read_text()), dict(server=url, workspace="ws", token="fixture"))
@@ -197,6 +203,27 @@ class RetryFixture(unittest.TestCase):
                 self.assertEqual(probe.diagnostic(raw.encode()), f"stage={stage} http={status}")
         for raw in (b"private", b'{"error":{"status":"private"}}', b'{"error":{"status":600}}'):
             self.assertEqual(probe.diagnostic(raw), "stage=cli http=unknown")
+
+    def test_crew_start_clipped_cli_detail(self):
+        # CheckError reads 4096 bytes of replyError's compact JSON. When
+        # that is incomplete, the CLI keeps those bytes as error.detail.
+        for prefix, stage in (
+            ("preparing the crew container image failed: provisioning crew fixture failed: "
+             "provision: building feature image: docker build failed for ", "docker-build"),
+            ("preparing the crew container image failed: trigger provisioning: ", "enqueue"),
+            ("preparing the crew container image failed: ", "provision"),
+            ("starting the crew container failed: ", "container-start"),
+            ("unrecognized error mentioning starting the crew container failed: ", "api"),
+        ):
+            with self.subTest(stage=stage):
+                body = json.dumps({"error": prefix + "private" * 800}, separators=(",", ":"))
+                detail = body.encode()[:4096].decode()
+                with self.assertRaises(json.JSONDecodeError):
+                    json.loads(detail)
+                envelope = dict(error=dict(status=502, exit_code=7, detail=detail,
+                                           message="API error (502): " + detail))
+                raw = "Starting crew…\n" + json.dumps(envelope, indent=2)
+                self.assertEqual(probe.diagnostic(raw.encode()), f"stage={stage} http=502 source=body-prefix")
 
     def test_adapter_evidence(self):
         image = "sha256:" + "a" * 64

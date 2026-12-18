@@ -49,8 +49,9 @@ const SOURCE_ICON: Record<SkillSourceKind, typeof Box> = {
 }
 
 /**
- * Where a skill comes from, as a mark: built-in and made-here wear the
- * Skills tile, a repository or vendor a neutral tile with its glyph. There are
+ * Where a skill comes from, as a mark: a neutral tile with the kind's glyph
+ * (a library for built-in, a spark for made here, a folder for a repository,
+ * a box for a vendor). There are
  * no third-party logos in the product, so a repository is a folder-with-git
  * glyph rather than its owner's logo.
  */
@@ -64,14 +65,13 @@ export function SourceMark({
   className?: string
 }) {
   const Icon = SOURCE_ICON[kind]
-  const ours = kind === "builtin" || kind === "workspace"
+  // Harbor 4 rule 5: every source wears the same neutral tile; the glyph says which kind.
   return (
     <span
       aria-hidden
       data-source-kind={kind}
       className={cn(
-        "inline-flex shrink-0 items-center justify-center",
-        ours ? "icon-tile" : "border border-border bg-muted text-foreground/80",
+        "inline-flex shrink-0 items-center justify-center border border-border bg-muted text-foreground/80",
         BOX[size],
         className,
       )}

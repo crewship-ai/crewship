@@ -1,9 +1,10 @@
 /**
- * Playwright self-evaluation for the Harbor 2 /skills page. Drives the page at
+ * Playwright self-evaluation for the /skills page (Harbor 4). Drives the page at
  * 1440 / 1024 / 390 px in light and dark, captures screenshots, and checks the
- * controls the page has today: the Library heading, Add skill and its steps,
+ * controls the page has today: the path naming Library, Add skill and its steps,
  * the Skills panel with Views that advertise and obey their 1–6 keys, the
- * library rows, a skill page with Give to agents, and no sideways scroll.
+ * library's quiet rows with Give to agents and Open in the detail under the
+ * row, the skill it opens, and no sideways scroll.
  *
  * Read-only: it logs in, navigates, opens and closes dialogs. It never submits
  * a form, so it is safe against a shared environment such as dev1.
@@ -76,9 +77,10 @@ async function evalViewport(browser, vp, scheme) {
   await login(page)
 
   await page.goto(`${URL}/skills`, { waitUntil: "domcontentloaded" })
-  const heading = page.getByRole("heading", { level: 1 })
-  await heading.waitFor({ timeout: 10000 }).catch(() => {})
-  record((await heading.textContent().catch(() => ""))?.trim() === "Library", `[${tag}] lands on Library`)
+  // The top bar's path names the view; no visible h1 repeats it (Harbor 4).
+  const crumb = page.locator("[data-slot=sub-bar-crumb]").last()
+  await crumb.waitFor({ timeout: 10000 }).catch(() => {})
+  record((await crumb.textContent().catch(() => ""))?.trim() === "Library", `[${tag}] lands on Library`)
 
   const shotPath = join(SHOTS_DIR, `skills-${tag}.png`)
   await page.screenshot({ path: shotPath, fullPage: true })
@@ -115,7 +117,7 @@ async function evalViewport(browser, vp, scheme) {
     if (panelOn) {
       const width = await panel.first().evaluate((el) => el.clientWidth).catch(() => 0)
       record(width >= 200, `[${tag}] panel width ${width}px (>=200)`)
-      const views = panel.getByRole("navigation", { name: "Skill views" })
+      const views = panel.getByRole("tablist", { name: "Skills" })
       const hints = await views.locator("[aria-keyshortcuts]").evaluateAll((els) => els.map((e) => e.getAttribute("aria-keyshortcuts")))
       record(hints.length >= 5 && hints.every((k, i) => k === String(i + 1)), `[${tag}] Views advertise keys ${hints.join(",")}`)
       await page.locator("body").click({ position: { x: vp.width - 5, y: vp.height - 5 } }).catch(() => {})
@@ -127,16 +129,19 @@ async function evalViewport(browser, vp, scheme) {
     }
   }
 
-  // Library rows (a table on desktop, rows on phone) and a skill page.
-  const rows = page.locator("[data-slot=skill-row]")
+  // Library quiet rows (one list on every width); the detail opens under the row.
+  const rows = page.locator("[data-slot=skills-library] [data-slot=quiet-row]")
+  await rows.first().waitFor({ timeout: 10000 }).catch(() => {})
   const rowCount = await rows.count().catch(() => 0)
   record(rowCount > 0, `[${tag}] library lists skills (${rowCount} rows)`)
-  record((await page.locator(phone ? "[data-slot=skills-phone-rows]" : "[data-slot=skills-table]").count()) === 1, `[${tag}] ${phone ? "phone rows" : "library table"} shown`)
+  record((await page.locator("[data-slot=skills-table]").count()) === 0, `[${tag}] no library table`)
   if (rowCount > 0) {
-    await rows.first().click()
-    const overview = await page.getByRole("tab", { name: "Overview", selected: true }).waitFor({ timeout: 5000 }).then(() => true, () => false)
-    record(overview, `[${tag}] a row opens the skill on Overview`)
-    record(await visible(page.getByRole("button", { name: "Give to agents" })), `[${tag}] skill page offers Give to agents`)
+    await rows.first().getByRole("button", { expanded: false }).first().click()
+    const detail = rows.first().locator("[data-slot=quiet-row-detail]")
+    record(await detail.waitFor({ timeout: 5000 }).then(() => true, () => false), `[${tag}] a row opens its detail under it`)
+    record(await visible(detail.getByRole("button", { name: "Give to agents" })), `[${tag}] the row's detail offers Give to agents`)
+    await detail.getByRole("button", { name: "Open", exact: true }).click().catch(() => {})
+    record(await page.waitForURL(/[?&]skill=/, { timeout: 5000 }).then(() => true, () => false), `[${tag}] Open opens the skill`)
     await page.screenshot({ path: join(SHOTS_DIR, `skills-${tag}-skill.png`), fullPage: false })
   }
 

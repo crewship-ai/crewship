@@ -3,7 +3,7 @@ import React, { type CSSProperties } from "react"
 import { motion, useReducedMotion } from "motion/react"
 import {
   Activity, AlertTriangle, Archive, BadgeCheck, Boxes, Bot, CalendarDays, Check, ChevronRight, CircleDollarSign, Container, Cpu, Database,
-  HardDrive, Info, KeyRound, Loader2, Play, Plug, Radio, ScrollText, ShieldCheck, Sparkles, Users,
+  HardDrive, Info, KeyRound, Loader2, Play, Plug, ScrollText, ShieldCheck, Sparkles, Users,
   type LucideIcon,
 } from "lucide-react"
 
@@ -16,7 +16,7 @@ import { CrewshipLogo } from "@/components/branding/crewship-logo"
 import { SettingsCard } from "@/components/features/settings/shared"
 import { runtimeBrand } from "@/components/icons/runtime-icons"
 import type {
-  Stats, AdminHealth, LicenseInfo, TelemetryInfo, VersionInfo, SecurityPosture, JournalIntegrity,
+  Stats, AdminHealth, LicenseInfo, VersionInfo, SecurityPosture, JournalIntegrity,
   KeeperStatus, DaemonStatus, AuxStatus, AgentsStatus, KeeperHealth, TimeseriesPoint,
 } from "../types"
 
@@ -42,7 +42,6 @@ interface OverviewTabProps {
   runtimeInfo: { runtime: string; version: string; socket: string } | null
   health: AdminHealth | null
   license: LicenseInfo | null
-  telemetry: TelemetryInfo | null
   version: VersionInfo | null
   posture: SecurityPosture | null
   journal: JournalIntegrity | null
@@ -170,7 +169,7 @@ const STATE_DOT: Record<Check["state"], string> = {
 // ── the tab ──────────────────────────────────────────────────────────────
 
 export const OverviewTab = React.memo(function OverviewTab({
-  stats, runtimeAvailable, runtimeInfo, health, license, telemetry,
+  stats, runtimeAvailable, runtimeInfo, health, license,
   version, posture, journal, keeper, daemon = null, aux = null, agents = null,
   keeperHealth = null, runs = null, cost = null, journalPending = false, noWorkspace = false,
 }: OverviewTabProps) {
@@ -420,10 +419,6 @@ export const OverviewTab = React.memo(function OverviewTab({
             </Row>
             <Row icon={ShieldCheck} label="Keeper" description={keeperHealth && keeperHealth.samples > 0 ? `p95 ${keeperHealth.p95_latency_ms} ms · ${keeperHealth.judge_failures} judge failures` : "Judges every credential read"}>
               {keeper === null ? "Checking…" : keeper.enabled ? <><StatusDot status="COMPLETED" className="mr-1.5" />On · {keeper.deny_count} denied of {keeper.total_requests}</> : <><StatusDot status="BLOCKED" className="mr-1.5" />Off</>}
-            </Row>
-            <Row icon={Radio} label="Telemetry" description="crewship telemetry on|off">
-              <StatusDot status={telemetry?.enabled ? "COMPLETED" : "PENDING"} className="mr-1.5" />
-              {telemetry === null ? "Unknown" : telemetry.enabled ? "Enabled" : "Disabled"}
             </Row>
           </SettingsCard>
 

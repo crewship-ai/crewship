@@ -1,4 +1,5 @@
 import { test, expect, type Page } from "@playwright/test"
+import { fillSetupCode } from "./setup-token.mjs"
 
 /**
  * Onboarding wizard E2E — first-run journey from empty DB to a
@@ -11,6 +12,7 @@ import { test, expect, type Page } from "@playwright/test"
  *   - Server has NEVER been bootstrapped (needs_bootstrap=true).
  *     The suite skips itself with a clear message otherwise; in CI
  *     the workflow asserts this before Playwright even starts.
+ *   - CREWSHIP_SETUP_TOKEN_FILE points to this installation's bootstrap-token.
  *   - Server env CREWSHIP_E2E_SKIP_TOKEN_PROBE=1, so the Launch step
  *     accepts a fake Claude Code CLI token instead of live-calling
  *     api.anthropic.com.
@@ -77,14 +79,13 @@ test.describe("onboarding wizard — first-run flow", () => {
     expect(page.url()).toContain("/bootstrap")
   })
 
-  // #confirm_password is `required`, so leaving it empty makes the browser
-  // block submit and the handler never runs — no alert, and the assertion
-  // below fails on "element(s) not found" rather than on the wrong text.
-  // Every test that expects to reach a validation message must fill it.
+  // Fill the required token field with a placeholder for client validation.
+  // Only the happy path reads this installation's real token.
   test("bootstrap form rejects short name", async ({ page }) => {
     await page.goto("/bootstrap")
     await page.waitForSelector("#full_name")
     await page.fill("#full_name", "A")
+    await page.fill('input[name="setup_token"]', "a".repeat(64))
     await page.fill("#email", `pre-${email}`)
     await page.fill("#password", "long-enough-pw")
     await page.fill("#confirm_password", "long-enough-pw")
@@ -99,14 +100,14 @@ test.describe("onboarding wizard — first-run flow", () => {
     await page.fill("#full_name", fullName)
     await page.fill("#email", `pre-${email}`)
     await page.fill("#password", "short")
+    await page.fill('input[name="setup_token"]', "a".repeat(64))
     await page.fill("#confirm_password", "short")
     await page.click("button[type=submit]")
     await expect(formAlert(page)).toContainText(/at least 8 characters/i)
     expect(page.url()).toContain("/bootstrap")
   })
 
-  // The confirmation field is the reason this form has four inputs: /bootstrap
-  // creates the account that owns the workspace before any session exists, so
+  // /bootstrap creates the workspace owner before any session exists, so
   // a typo is only discoverable at the next sign-in. Mismatch must be caught
   // client-side and must NOT burn the one bootstrap the empty DB allows.
   test("bootstrap form rejects a password that does not match its confirmation", async ({
@@ -118,6 +119,7 @@ test.describe("onboarding wizard — first-run flow", () => {
     await page.fill("#email", `pre-${email}`)
     await page.fill("#password", "long-enough-pw")
     await page.fill("#confirm_password", "long-enough-px")
+    await page.fill('input[name="setup_token"]', "a".repeat(64))
     await page.click("button[type=submit]")
     await expect(formAlert(page)).toContainText(/don't match/i)
     expect(page.url()).toContain("/bootstrap")
@@ -126,7 +128,7 @@ test.describe("onboarding wizard — first-run flow", () => {
   // ── Happy path — single test because the wizard is single-page
   // (step state in React useState; no per-step URL to split on). ──
 
-  test("bootstrap → wizard (3 steps) → launch → DB rows present", async ({ page, request }) => {
+  test("bootstrap → wizard (3 steps) → launch → DB rows present", async ({ page, request, baseURL }) => {
     test.setTimeout(90_000)
 
     // Step 2 now refuses to advance unless THIS server is driving a container
@@ -180,6 +182,8 @@ test.describe("onboarding wizard — first-run flow", () => {
     await page.fill("#email", email)
     await page.fill("#password", password)
     await page.fill("#confirm_password", password)
+    await expect(page.locator('input[name="setup_token"]')).toHaveJSProperty("required", true)
+    await fillSetupCode(page, baseURL)
     await page.click("button[type=submit]")
     await page.waitForURL(/\/onboarding/, { timeout: 20_000 })
 

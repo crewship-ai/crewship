@@ -1,13 +1,13 @@
 "use client"
 
-import { useEffect, useState, type MutableRefObject, type ReactNode } from "react"
+import { useEffect, useRef, useState, type MutableRefObject, type ReactNode } from "react"
 import { History } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch } from "@/lib/api-fetch"
 import { verifyNativeReadLoss } from "@/lib/mooring/native-read-loss"
 import { appOffText, nativeAppOff } from "@/lib/mooring/native-app-off"
-import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
+import { NativeCraftEditorHost, type NativeCraftHandBack, type NativeCraftHostStatus, type NativeLeaveOutcome } from "@/components/features/pages/native-craft-editor-host"
 import { NativeCraftPreview } from "@/components/features/pages/native-craft-preview"
 import { FileCraftEditorHost } from "@/components/features/pages/file-craft-editor-host"
 import { isCraftFileApp } from "@/lib/mooring/craft-apps"
@@ -44,7 +44,13 @@ type State = "loading" | "enabled" | "preview" | "readonly" | "off" | "disabled"
  */
 export type NativeAvailability = Exclude<State, "off">
 
-export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, toolbar, historyHref, realtimeChatId }: { workspaceId: string; pageId: string; fallback: ReactNode
+export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, onSaved, onAvailability, placeLease, editorHidden, historyPresence, handBackRef, prepareLeaveRef, leaveRef, toolbar, historyHref, realtimeChatId, agentName, agentActive, fileName }: { workspaceId: string; pageId: string; fallback: ReactNode
+  /** The file's own name (a chat attachment), shown by the editor when the stored document carries none. */
+  fileName?: string
+  /** The chat's agent, as a realtime Sheet's conflict notice names it. */
+  agentName?: string
+  /** A realtime Sheet: the chat's agent is running a turn that was given this Sheet. */
+  agentActive?: boolean
   /** The panel beside the chat: the host's compact bar renders into this element (see NativeCraftEditorHost). */
   toolbar?: HTMLElement | null
   realtimeChatId?: string
@@ -58,12 +64,22 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   historyPresence?: ReactNode
   /** The host's save and lock state, for the frame's status chip. */
   onStatus?: (status: NativeCraftHostStatus) => void
+  /** Runs once per save the server confirmed (Sheet, Word and the file applications alike), with the new version. */
+  onSaved?: (version: string) => void
   /** Filled by the host with the way to give the edit access back. */
   handBackRef?: MutableRefObject<(() => Promise<NativeCraftHandBack>) | null>
   prepareLeaveRef?: MutableRefObject<(() => Promise<boolean>) | null>
+  /** Filled by the host with its leave routine, answering what leaving came to (saved, released, kept). */
+  leaveRef?: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null>
   /** The server's availability answer (editor, preview, read-only…). */
   onAvailability?: (state: NativeAvailability) => void }) {
   const session = useSessionSafe()
+  // Sheet and Word report a confirmed save as a new savedVersion in their status.
+  const lastSaved = useRef<string | undefined>(undefined)
+  const status = (next: NativeCraftHostStatus) => {
+    onStatus?.(next)
+    if (next.savedVersion && next.savedVersion !== lastSaved.current) { lastSaved.current = next.savedVersion; onSaved?.(next.savedVersion) }
+  }
   const humanId = session.status === "authenticated" ? session.data?.user?.id ?? null : null
   const scope = humanId ? JSON.stringify([humanId, workspaceId, pageId]) : null
   const [availability, setAvailability] = useState<{ scope: string; state: State; app?: string; application?: string }>()
@@ -96,13 +112,14 @@ export function ArtifactNativeEditor({ workspaceId, pageId, fallback, onStatus, 
   useEffect(() => { onAvailability?.(reported) }, [reported]) // eslint-disable-line react-hooks/exhaustive-deps -- report each answer once
   if (!scope || !humanId) return <>{fallback}</>
   if (state === "loading") return <p role="status" className="p-4 text-sm text-muted-foreground">Connecting…</p>
-  // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease.
+  // A file application (PDF, CAD, FigCraft) has its own host: view only without the edit lease. It reports its
+  // status and leave routine like Sheet and Word, and its confirmed saves through onSaved itself.
   const fileApp = availability?.scope === scope && isCraftFileApp(availability.application) ? availability.application! : null
-  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} />
+  if (fileApp && (state === "enabled" || state === "readonly" || state === "preview")) return <FileCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} applicationId={fileApp} onSaved={onSaved} onStatus={onStatus} leaveRef={leaveRef} />
   // The host's UI and draft journal are remounted for every person and document.
   if (state === "enabled") return <div data-testid="native-editor" className={editorHidden ? "flex flex-col" : "flex min-h-[520px] flex-1 flex-col overflow-hidden"}>
-    <NativeCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId}
-      placeHistory={node => inHistory(node, historyPresence)} placeAgentStart={asEditMode} onStatus={onStatus} placeLease={placeLease} editorHidden={editorHidden} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef} toolbar={toolbar} historyHref={historyHref} />
+    <NativeCraftEditorHost key={scope} workspaceId={workspaceId} pageId={pageId} humanId={humanId} enabled realtimeChatId={realtimeChatId} agentName={agentName} agentActive={agentActive} fileName={fileName}
+      placeHistory={node => inHistory(node, historyPresence)} placeAgentStart={asEditMode} onStatus={status} placeLease={placeLease} editorHidden={editorHidden} handBackRef={handBackRef} prepareLeaveRef={prepareLeaveRef} leaveRef={leaveRef} toolbar={toolbar} historyHref={historyHref} />
   </div>
   if (state === "preview") return <div className="flex min-h-[520px] flex-1 flex-col overflow-hidden">
     {inHistory(<NativeCraftReaderHistory key={scope} humanId={humanId} workspaceId={workspaceId} pageId={pageId} embedded />, historyPresence)}

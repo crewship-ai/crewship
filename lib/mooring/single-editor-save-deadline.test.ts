@@ -1,5 +1,5 @@
 // @vitest-environment node
-import { webcrypto } from "node:crypto"
+import { createHash, webcrypto } from "node:crypto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import type { DocumentDraft } from "../document-queue"
 import { openNativeDraftJournal, type NativeDraft, type NativeDraftJournal } from "./native-draft"
@@ -21,8 +21,13 @@ vi.mock("../protected-document-drafts", () => ({ openProtectedDocumentDrafts: mo
 
 const rows = new Map<string, DocumentDraft>()
 const store = { exclusive: true, load: vi.fn(async () => [...rows.values()]), put: vi.fn(async (row: DocumentDraft) => { rows.set(row.id, row) }), remove: vi.fn(async (id: string) => { rows.delete(id) }), close: vi.fn() }
+// WebCrypto's digest finishes on Node's thread pool, outside the fake clock, so a slow runner could let
+// advanceTimersByTimeAsync return before a capture was hashed. The same SHA-256, answered in a
+// microtask, keeps every step on the fake clock (as in single-editor-save-restored.test.ts).
+const digest = async (_algorithm: string, data: Uint8Array) => { const hash = createHash("sha256").update(data).digest(); return hash.buffer.slice(hash.byteOffset, hash.byteOffset + hash.byteLength) }
+const testCrypto = () => ({ getRandomValues: webcrypto.getRandomValues.bind(webcrypto), randomUUID: webcrypto.randomUUID.bind(webcrypto), subtle: { digest } })
 beforeEach(() => {
-  vi.stubGlobal("crypto", webcrypto)
+  vi.stubGlobal("crypto", testCrypto())
   rows.clear(); store.put.mockReset(); store.remove.mockClear(); store.load.mockClear()
   store.put.mockImplementation(async (row: DocumentDraft) => { rows.set(row.id, row) })
   store.remove.mockImplementation(async (id: string) => { rows.delete(id) })
@@ -389,11 +394,18 @@ it("keeps asking at the backoff while the outcome stays unknown, always about th
 
 it("stops asking once the editor is closed", async () => {
   const reconcile = vi.fn(never as (r: NativeSaveRequest) => Promise<unknown>)
-  const r = await rig({ timeoutMs: 20, reconcile, reconcileBackoffMs: [60] })
+  // The backoff is long next to the 1 ms poll below: the poll sees "uncertain" before the next ask is due,
+  // even when a loaded runner delays the timers (CI run 50123599597 polled at the 50 ms default and
+  // caught the second, scheduled ask already made).
+  const r = await rig({ timeoutMs: 20, reconcile, reconcileBackoffMs: [250] })
   r.send.mockImplementationOnce(never)
   r.edit(2)
-  await vi.waitFor(() => expect(last(r)?.phase).toBe("uncertain"), { timeout: 2_000 })
+  await vi.waitFor(() => expect(last(r)?.phase).toBe("uncertain"), { timeout: 2_000, interval: 1 })
+  // The save's own deadline asked once at once (D4); that question timed out too.
+  expect(reconcile).toHaveBeenCalledOnce()
+  const asked = reconcile.mock.calls.length
   await r.controller.close()
-  await new Promise(resolve => setTimeout(resolve, 120))
-  expect(reconcile).not.toHaveBeenCalled()
+  // Past the scheduled ask: closing cancelled it.
+  await new Promise(resolve => setTimeout(resolve, 400))
+  expect(reconcile).toHaveBeenCalledTimes(asked)
 })

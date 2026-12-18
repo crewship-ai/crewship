@@ -47,6 +47,9 @@ func TestResolvePathsSourcesAndDatabaseIndependence(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				if cfg.Auth.BootstrapDataDir != root {
+					t.Fatalf("bootstrap data directory = %q, want %q", cfg.Auth.BootstrapDataDir, root)
+				}
 				for key := range pathEnvironment {
 					if result.Sources[key] != origin {
 						t.Errorf("%s source = %s, want %s", key, result.Sources[key], origin)

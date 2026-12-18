@@ -1,12 +1,15 @@
 package api
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
 	"fmt"
 	"path"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/memory"
 )
 
 // mutationContainerUser publishes a memory mutation inside the crew
@@ -15,44 +18,17 @@ import (
 // every memory directory (see crewContainerPlacer).
 const mutationContainerUser = "1002:1002"
 
-// mutationContainerScript replaces one memory document atomically: the
-// body goes to a temporary file in the document's own directory, is
-// synced, and is renamed over the document, after which the directory is
-// synced. Symlinked directories or documents and non-regular entries are
-// refused rather than followed or replaced.
-//
-// Arguments: $1 memory root, $2 document path relative to it, $3 body.
-const mutationContainerScript = `set -u
-umask 002
-root=$1 rel=$2 body=$3
-[ -L "$root" ] && { echo "refusing symlinked memory root" >&2; exit 3; }
-[ -d "$root" ] || { echo "memory root is missing" >&2; exit 1; }
-dir=$root
-case "$rel" in
-*/*)
-  dir="$root/${rel%/*}"
-  [ -L "$dir" ] && { echo "refusing symlinked directory" >&2; exit 3; }
-  if [ ! -d "$dir" ]; then mkdir "$dir" && chmod 2775 "$dir" || [ -d "$dir" ] || exit 1; fi
-  ;;
-esac
-target="$root/$rel"
-[ -L "$target" ] && { echo "refusing symlinked document" >&2; exit 3; }
-[ -e "$target" ] && [ ! -f "$target" ] && { echo "refusing non-regular document" >&2; exit 3; }
-tmp="$target.tmp.$$"
-if ! printf '%s' "$body" > "$tmp"; then rm -f "$tmp"; exit 1; fi
-chmod 664 "$tmp" || { rm -f "$tmp"; exit 1; }
-sync "$tmp" 2>/dev/null || sync
-mv -f "$tmp" "$target" || { rm -f "$tmp"; exit 1; }
-sync "$dir" 2>/dev/null || sync
-exit 0`
+const memorySidecarUpgradeCode = "memory_sidecar_upgrade_required"
+
+var errMemorySidecarUpgradeRequired = errors.New("The memory edit was not saved. Refresh the crew sidecar and try again. Existing notes were preserved.")
 
 // deniedWrite returns the container publication for one mutation target,
 // or nil when no container writer is configured.
-func (h *MemoryMutationHandler) deniedWrite(t memoryMutationTarget) func(context.Context, []byte) error {
+func (h *MemoryMutationHandler) deniedWrite(t memoryMutationTarget) func(context.Context, string, []byte, func() error) error {
 	if h.dockerOps == nil || h.findContainer == nil {
 		return nil
 	}
-	return func(ctx context.Context, content []byte) error {
+	return func(ctx context.Context, expectedSHA string, content []byte, fence func() error) error {
 		var crewSlug string
 		if err := h.db.QueryRowContext(ctx, `SELECT slug FROM crews WHERE id = ?`, t.crewID).Scan(&crewSlug); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
@@ -71,24 +47,49 @@ func (h *MemoryMutationHandler) deniedWrite(t memoryMutationTarget) func(context
 		if t.scope == "agent" {
 			agentSlug = t.agentSlug
 		}
-		return execMutationDocument(ctx, h, containerID, containerMemoryDest(agentSlug), t.rel, content)
+		return execMutationDocument(ctx, h, containerID, containerMemoryDest(agentSlug), t.rel, expectedSHA, content, fence)
 	}
 }
 
-func execMutationDocument(ctx context.Context, h *MemoryMutationHandler, containerID, dest, rel string, content []byte) error {
+func execMutationDocument(ctx context.Context, h *MemoryMutationHandler, containerID, dest, rel, expectedSHA string, content []byte, fence func() error) error {
 	if strings.IndexByte(string(content), 0) >= 0 {
 		return errors.New("memory document contains a NUL byte")
 	}
-	if rel == "" || path.IsAbs(rel) || path.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
+	if rel == "" || rel == "." || path.IsAbs(rel) || path.Clean(rel) != rel || strings.HasPrefix(rel, "..") {
 		return errors.New("illegal memory document path")
 	}
-	code, out, err := h.dockerOps.ExecAs(ctx, containerID, mutationContainerUser,
-		[]string{"/bin/sh", "-c", mutationContainerScript, "crewship-memory-mutate", dest, rel, string(content)})
+	cmd := []string{"/usr/local/bin/crewship-sidecar", "--memory-publish-v1", dest, rel, expectedSHA, string(content)}
+	var code int
+	var output []byte
+	var err error
+	if fence == nil {
+		// Peer cards have no run lease and remain compatible with v1.
+		code, output, err = h.dockerOps.ExecAs(ctx, containerID, mutationContainerUser, cmd)
+	} else {
+		ops, ok := h.dockerOps.(interface {
+			ExecAsWithApproval(context.Context, string, string, []string, func() error) (int, []byte, error)
+		})
+		if !ok {
+			return errors.Join(errMemorySidecarUpgradeRequired, memory.ErrPublicationUnsupported)
+		}
+		cmd[1] = "--memory-publish-v2"
+		code, output, err = ops.ExecAsWithApproval(ctx, containerID, mutationContainerUser, cmd, fence)
+	}
 	if err != nil {
 		return fmt.Errorf("container memory write: %w", err)
 	}
+	// The prior sidecar's Go flag parser rejects this command before it
+	// can enter any writer. Match that particular rejection, not exit 2
+	// alone or a transport error whose outcome is unknown.
+	if firstLine, _, _ := bytes.Cut(output, []byte{'\n'}); code == 2 &&
+		bytes.Equal(firstLine, []byte("flag provided but not defined: "+cmd[1][1:])) {
+		return errors.Join(errMemorySidecarUpgradeRequired, memory.ErrPublicationUnsupported)
+	}
+	if code == 5 {
+		return fmt.Errorf("%w: memory changed before container publication", memory.ErrMemoryConflict)
+	}
 	if code != 0 {
-		return fmt.Errorf("container memory write exited %d: %s", code, strings.TrimSpace(string(out)))
+		return fmt.Errorf("container memory write unavailable (exit %d)", code)
 	}
 	return nil
 }

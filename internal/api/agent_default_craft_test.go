@@ -57,10 +57,29 @@ func TestCreateAgent_DefaultCraftCanBeReplaced(t *testing.T) {
 	first, err := config.resolveInstalledSkills(req, agent.ID)
 	firstCraft := installedSkillBySlug(first, "crewship-craft")
 	if err != nil || len(first) != len(bundled.DefaultAgentSkills) || firstCraft == nil ||
-		!strings.Contains(firstCraft.Content, `version: "1.5.0"`) ||
+		!strings.Contains(firstCraft.Content, `version: "1.8.0"`) ||
 		!strings.Contains(firstCraft.Content, "read_range") || !strings.Contains(firstCraft.Content, "formulas: true") ||
 		!strings.Contains(firstCraft.Content, "formula_not_allowed") {
 		t.Fatalf("first-run skills: %v (%v)", first, err)
+	}
+	excel := installedSkillBySlug(first, "crewship-excel")
+	if excel == nil {
+		t.Fatal("first run lacks the bundled Excel guide")
+	}
+	if !strings.Contains(excel.Content, `version: "1.4.1"`) || !strings.Contains(excel.Content, "Live Sheet from Files") {
+		t.Fatal("first run lacks the current Excel guide for open workbooks")
+	}
+	for _, guide := range []string{firstCraft.Content, excel.Content} {
+		for _, term := range []string{"Prefer MCP", "craft_tools", "crewship agent craft tools", "next_offset", "insert_chart", "set_column_width", "set_row_height"} {
+			if !strings.Contains(guide, term) {
+				t.Errorf("first-run guide missing %q", term)
+			}
+		}
+	}
+	for _, term := range []string{"bookmark_list", "measure_info", "print_readiness", "comment_list", "redact_apply", "drawing.inspect", "command.batch", "read_document"} {
+		if !strings.Contains(firstCraft.Content, term) {
+			t.Errorf("missing Craft guidance for %q", term)
+		}
 	}
 	for _, slug := range bundled.DefaultAgentSkills {
 		if installedSkillBySlug(first, slug) == nil {

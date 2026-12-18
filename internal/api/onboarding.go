@@ -14,7 +14,6 @@ import (
 	"strings"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/crashreport"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/encryption"
 	"github.com/crewship-ai/crewship/internal/services"
@@ -345,14 +344,6 @@ type onboardingSetupRequest struct {
 	// orchestrator can pass it through verbatim ("Czech", "English",
 	// "Português", etc.) without us maintaining an ISO-code map.
 	PreferredLanguage string `json:"preferred_language"`
-	// TelemetryOptIn is the explicit crash-reporting consent answer from
-	// the onboarding consent step (web wizard checkbox / `crewship setup`
-	// prompt). Pointer so "field omitted" (older frontend, scripted setup
-	// without --telemetry) is distinguishable from an explicit false —
-	// omitted leaves the version-based default from crashreport.Init
-	// untouched, while true/false is persisted exactly like
-	// `crewship telemetry on|off` would write it.
-	TelemetryOptIn *bool `json:"telemetry_opt_in"`
 	// AppliedProposalID, when set, names an onboarding proposal
 	// (onboarding_proposals.id) that POST
 	// /onboarding/proposals/{id}/apply has ALREADY turned into a real
@@ -360,7 +351,7 @@ type onboardingSetupRequest struct {
 	// wizard's Launch button sends this instead of crew_template_slug /
 	// crew_name / agent_name once the setup agent's proposal card has
 	// been applied — see setupFromAppliedProposal. Setup still persists
-	// workspace_name / preferred_language / telemetry_opt_in and marks
+	// workspace_name / preferred_language and marks
 	// onboarding complete exactly as the other two branches do, but it
 	// does NOT deploy anything: doing so would create a SECOND crew
 	// alongside the one Apply already made real, which is the bug this
@@ -420,7 +411,7 @@ func (h *OnboardingHandler) verifyAppliedProposal(ctx context.Context, workspace
 // created the crew via POST /onboarding/proposals/{id}/apply — the chat
 // path (docs/prd/conversational-onboarding.md §4). Launch's job here is
 // ONLY to persist the prefs the other two Setup branches persist
-// (workspace name, preferred_language, telemetry_opt_in) and mark
+// (workspace name, preferred_language) and mark
 // onboarding complete; it must NOT deploy a crew, because one already
 // exists. This is the fix for the "Launch deploys a second crew" bug:
 // previously Setup had no way to know a proposal had already been
@@ -550,10 +541,10 @@ func (h *OnboardingHandler) Setup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// #1203: preferred_language and telemetry_opt_in used to be persisted
+	// #1203: preferred_language used to be persisted
 	// here, unconditionally, before either fork's onboarding-completed
 	// guard runs. That meant a "safely refused" (409 already-completed)
-	// setup call still silently overwrote both settings on an
+	// setup call still silently overwrote the setting on an
 	// already-onboarded workspace. Persistence now happens in
 	// persistOnboardingPrefs, called by each fork ONLY after its own
 	// guard confirms this is a genuinely new onboarding (see the
@@ -627,7 +618,7 @@ func (h *OnboardingHandler) Setup(w http.ResponseWriter, r *http.Request) {
 
 	// An ADMIN/MANAGER running blank setup in a workspace someone else owns
 	// gets the crew, but not the owner's choices: no rename, no workspace
-	// language/telemetry prefs.
+	// language prefs.
 	workspaceName := req.WorkspaceName
 	if target.role != "OWNER" {
 		workspaceName = ""
@@ -673,14 +664,14 @@ func (h *OnboardingHandler) Setup(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, http.StatusCreated, result)
 }
 
-// persistOnboardingPrefs writes preferred_language and telemetry_opt_in
-// from the wizard submission. Both settings are best-effort — a failed
+// persistOnboardingPrefs writes preferred_language
+// from the wizard submission. This is best-effort — a failed
 // write here must not take down (or roll back) an otherwise-successful
 // onboarding — but the CALLER is responsible for only invoking this after
 // its own onboarding-completed guard has confirmed the call actually
 // claimed a genuinely new onboarding (see #1203: these used to run
 // unconditionally before either fork's guard, so a safely-refused 409
-// second call still silently overwrote both settings).
+// second call still silently overwrote the setting).
 func (h *OnboardingHandler) persistOnboardingPrefs(ctx context.Context, workspaceID string, req onboardingSetupRequest) {
 	now := time.Now().UTC().Format(time.RFC3339)
 	if lang := strings.TrimSpace(req.PreferredLanguage); lang != "" {
@@ -688,14 +679,6 @@ func (h *OnboardingHandler) persistOnboardingPrefs(ctx context.Context, workspac
 			"UPDATE workspaces SET preferred_language = ?, updated_at = ? WHERE id = ?",
 			lang, now, workspaceID); err != nil {
 			h.logger.Warn("set preferred_language", "error", err)
-		}
-	}
-	// The running server picks the new telemetry value up on its next
-	// crashreport.Init (i.e. next start), same as `crewship telemetry
-	// on|off`.
-	if req.TelemetryOptIn != nil {
-		if _, _, err := crashreport.SetOptIn(ctx, h.db, *req.TelemetryOptIn); err != nil {
-			h.logger.Warn("persist onboarding telemetry consent", "error", err)
 		}
 	}
 }
@@ -748,7 +731,7 @@ func (h *OnboardingHandler) setupFromTemplate(w http.ResponseWriter, r *http.Req
 			// failed rename doesn't abort the whole onboarding.
 		}
 	}
-	// (preferred_language / telemetry_opt_in were persisted just above,
+	// (preferred_language were persisted just above,
 	// right after the CAS guard succeeded.)
 
 	// Always store the API key when one was provided, regardless of

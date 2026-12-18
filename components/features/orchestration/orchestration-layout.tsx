@@ -41,7 +41,6 @@ import { usePipelines } from "@/hooks/use-pipelines"
 import { parseSavedViews, issueViews } from "@/lib/saved-views"
 import { IssuesListView } from "@/components/features/issues/issues-list-view"
 import { IssuesBoardView } from "@/components/features/issues/issues-board-view"
-import { IssuePeek } from "@/components/features/issues/issue-peek"
 import { IssuesDisplayOptions } from "@/components/features/issues/issues-display-options"
 import { IssuesViewToggle } from "@/components/features/issues/issues-view-toggle"
 import {
@@ -49,7 +48,6 @@ import {
   PRIORITY_TEXT,
   QUICK_VIEWS,
   STATUS_TEXT,
-  groupIssues,
   orderIssues,
   type GroupBy,
   type OrderBy,
@@ -174,7 +172,7 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
 
   /* ----------------------------------------------------------- selection */
   const issueDetail = useIssueDetail({ issues })
-  const { selectedIdentifier, selectedIssue, handleIssueSelect, handleIssueClose } = issueDetail
+  const { selectedIdentifier, selectedIssue } = issueDetail
   const { selectedProjectId, setSelectedProjectId, selectedProject, projectNotFound, projectTab, setProjectTab, handleProjectClose } =
     useProjectDetail({ projects, loaded: projectsLoad === "ready" })
 
@@ -232,12 +230,6 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
   // The server already applied the quick view; the facets narrow it further.
   const visible = useMemo(() => orderIssues(facetVisible, orderBy), [facetVisible, orderBy])
   const quickCounts = useQuickViewCounts(workspaceId, { crewId: filters.crewId, missionType, refreshKey: issues })
-  // J / K follow what is on screen, group by group.
-  const sequence = useMemo(
-    () => groupIssues(visible, viewMode === "board" ? "status" : groupBy).flatMap((g) => g.issues),
-    [visible, viewMode, groupBy],
-  )
-  const peekIndex = selectedIdentifier ? sequence.findIndex((i) => (i.identifier ?? i.id) === selectedIdentifier) : -1
 
   /* ------------------------------------------------------------ actions */
   const [showCreateIssue, setShowCreateIssue] = useState(false)
@@ -289,23 +281,23 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
     return `/issues/${encodeURIComponent(issue.identifier ?? issue.id)}?${buildReturnTo(from, "Issues")}`
   }, [])
 
-  // A row opens the peek; on a phone the peek would be a sheet over a list
-  // the reader cannot see, so it is the full page instead.
+  // Harbor 4 (round 79): a row, a card on the board and an issue in a
+  // project open the issue's page directly; there is no side peek. The page
+  // keeps this list as where ‹ Issues, ✕ and ↑/↓ lead.
   const openIssue = useCallback(
     (issue: Mission) => {
-      if (isMobile) {
-        router.push(fullHref(issue))
-        return
-      }
-      if ((issue.identifier ?? issue.id) === selectedIdentifier) return
-      handleIssueSelect(issue)
+      router.push(fullHref(issue))
     },
-    [isMobile, router, fullHref, selectedIdentifier, handleIssueSelect],
+    [router, fullHref],
   )
-  const stepPeek = (delta: number) => {
-    if (peekIndex < 0 || sequence.length === 0) return
-    handleIssueSelect(sequence[(peekIndex + delta + sequence.length) % sequence.length])
-  }
+  // An old link with ?issue=<id> (it opened the peek) opens the page now.
+  useEffect(() => {
+    if (!selectedIdentifier) return
+    const here = new URLSearchParams(window.location.search)
+    here.delete("issue")
+    const from = `/issues${here.toString() ? `?${here}` : ""}`
+    router.replace(`/issues/${encodeURIComponent(selectedIdentifier)}?${buildReturnTo(from, "Issues")}`)
+  }, [selectedIdentifier, router])
 
   const clearEverything = useCallback(() => {
     clearFacets()
@@ -556,7 +548,9 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
 
   return (
     <div className="flex h-app-content flex-col bg-background">
-      <SubBar icon={CircleDot} title="Issues" section={sectionTitle} ariaLabel="Issues" actions={actions} />
+      {/* Issues › view (or project): the area crumb goes to the first list;
+          the last crumb is where you are (Harbor 4, rule 2). */}
+      <SubBar icon={CircleDot} title="Issues" section={sectionTitle} path={[{ label: sectionTitle }]} ariaLabel="Issues" actions={actions} />
       <div className="relative flex min-h-0 flex-1">
         <SecondaryPanel id="issues" label="Issues views">
           <IssuesPanel
@@ -580,21 +574,6 @@ export function OrchestrationLayout({ crews, workspaceId, onRefresh, loadError =
           {body}
         </section>
       </div>
-
-      {!isMobile && (
-        <IssuePeek
-          open={selectedIdentifier !== null}
-          onOpenChange={(o) => {
-            if (!o) handleIssueClose()
-          }}
-          identifier={selectedIdentifier}
-          row={selectedIssue}
-          workspaceId={workspaceId}
-          onPrev={sequence.length > 1 && peekIndex >= 0 ? () => stepPeek(-1) : undefined}
-          onNext={sequence.length > 1 && peekIndex >= 0 ? () => stepPeek(1) : undefined}
-          onOpenFull={() => selectedIdentifier && router.push(fullHref({ identifier: selectedIdentifier, id: selectedIdentifier }))}
-        />
-      )}
 
       <CreateIssueModal
         open={showCreateIssue}

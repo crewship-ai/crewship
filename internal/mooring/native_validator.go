@@ -247,6 +247,12 @@ func preservesNativeModel(before, after []byte, application string) bool {
 				delete(rc, "created")
 			}
 		}
+		// What the import left out (importDropped): an engine without that
+		// record drops it as an unknown field, and the server records it
+		// itself for such an engine (ImportWordDocument); the stored document
+		// keeps it either way.
+		delete(left, "importDropped")
+		delete(right, "importDropped")
 		ls, lok := left["settings"].(map[string]any)
 		rs, rok := right["settings"].(map[string]any)
 		if lok && rok {

@@ -40,6 +40,12 @@ type craftNativeHolderResponse struct {
 	Kind        string `json:"kind"`
 	AgentID     string `json:"agent_id,omitempty"`
 	RunID       string `json:"run_id,omitempty"`
+	// Live is set only when the holder is the caller in another editor
+	// session: true while its event stream is open or still opening, false
+	// when that stream closed or the session ended. A closed stream is not
+	// proof the session ended; its lease lapses at expires_at unless it
+	// reconnects, and lease/acquire takes it then.
+	Live *bool `json:"live,omitempty"`
 }
 type craftNativeRequestResponse struct {
 	RequestID   string `json:"request_id"`
@@ -149,6 +155,10 @@ func (m *craftNativeHTTP) leaseView(r *http.Request, entry *craftNativeSession, 
 		} else {
 			_ = m.pages.db.QueryRowContext(r.Context(), `SELECT COALESCE(NULLIF(full_name,''),'User') FROM users WHERE id=?`, strings.TrimPrefix(l.Holder.ActorID, "user:")).Scan(&name)
 			holder = &craftNativeHolderResponse{ActorID: l.Holder.ActorID, DisplayName: name, Kind: "human"}
+			if l.Holder.ActorID == "user:"+entry.source.UserID && l.Holder.SessionID != entry.id {
+				live := m.sessionConnected(l.Holder)
+				holder.Live = &live
+			}
 		}
 	}
 	mine := l.Holder == craftNativePrincipal(entry)
@@ -192,6 +202,16 @@ func (m *craftNativeHTTP) leaseView(r *http.Request, entry *craftNativeSession, 
 	if len(requests) > 0 {
 		value := "human"
 		requestedKind = &value
+	}
+	// An agent waiting for this lease (the clean-editor rule,
+	// craft_agent_lease_wait.go) is listed to the holder as kind "agent"; its
+	// handoff releases the lease for the agent.
+	if wanted, ok := m.agentWaiting.get(entry.scope); ok && mine && wanted.Generation == strconv.FormatInt(l.Generation, 10) && wanted.live() {
+		requests = append(requests, craftNativeRequestResponse{RequestID: craftAgentHandoffRequestID(wanted), ActorID: "agent:" + wanted.AgentID, DisplayName: wanted.AgentName, Kind: "agent"})
+		if requestedKind == nil {
+			value := "agent"
+			requestedKind = &value
+		}
 	}
 	// The lease core has no durable acquisition timestamp. Renewal time would
 	// falsely describe custody age, so the dormant API reports unknown explicitly.
@@ -281,7 +301,10 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 	}
 	switch operation {
 	case "acquire":
-		l, err = m.leases.Acquire(r.Context(), entry.scope, p)
+		// The same person's earlier editor whose admission ended is replaced
+		// at the next generation. One whose stream only closed stays busy
+		// until its lease lapses, then this is an ordinary acquire.
+		l, err = m.leases.AcquireReplacingGone(r.Context(), entry.scope, p, m.sessionGone)
 	case "renew":
 		l, err = m.leases.Renew(r.Context(), l)
 	case "release":
@@ -316,6 +339,18 @@ func (m *craftNativeHTTP) mutateLease(w http.ResponseWriter, r *http.Request, op
 		writeJSON(w, 201, map[string]any{"request_id": id, "generation": strconv.FormatInt(l.Generation, 10)})
 		return
 	case "handoff":
+		if wanted, ok := m.agentWaiting.get(entry.scope); ok && body.RequestID == craftAgentHandoffRequestID(wanted) {
+			// Hand over to the waiting agent: release; its wait takes the lease.
+			if wanted.Generation != strconv.FormatInt(l.Generation, 10) || !wanted.live() {
+				err = errCraftNativeAccess
+				break
+			}
+			if err = m.leases.Release(r.Context(), l); err == nil {
+				m.agentVersions.signal(entry.scope)
+				l = mooring.EditLease{Scope: entry.scope}
+			}
+			break
+		}
 		m.mu.Lock()
 		request, ok := m.requests[body.RequestID]
 		target := m.sessionsByID[request.target]

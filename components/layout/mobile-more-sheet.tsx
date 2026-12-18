@@ -10,7 +10,7 @@ import { useAppStore } from "@/lib/store"
 import { useAbilities } from "@/hooks/use-abilities"
 import { useIsInstanceAdmin } from "@/hooks/use-auth"
 import { useRestrictedSurfaces, useTrustedWorkspaceId } from "@/hooks/use-access-mode"
-import { useInboxUnreadCount } from "@/hooks/use-inbox"
+import { useInboxBadge } from "@/hooks/use-inbox-badge"
 import { useLiveRunCount } from "@/hooks/use-live-run-count"
 import { ConceptIcon } from "@/components/ui/concept-icon"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
@@ -64,7 +64,7 @@ export function MobileMoreSheet() {
                     aria-current={active ? "page" : undefined}
                     className={cn("more-it", active && "more-it-on")}
                   >
-                    <ConceptIcon concept={conceptOf(item.href)} icon={item.icon} variant="chip" size="lg" />
+                    <ConceptIcon concept={conceptOf(item.href)} icon={item.icon} neutral variant="chip" size="lg" />
                     <span className="max-w-full truncate">{item.title}</span>
                     {item.href === "/inbox" && <UnreadDot workspaceId={workspaceId} />}
                   </Link>
@@ -84,11 +84,12 @@ export function MobileMoreSheet() {
 
 /** The Inbox tile's count, as a leaf so the query runs only while the sheet is open. */
 function UnreadDot({ workspaceId }: { workspaceId: string | null }) {
-  const unread = useInboxUnreadCount(workspaceId)
-  if (!unread) return null
+  // The bell's and the sidebar's number (useInboxBadge).
+  const { count, label } = useInboxBadge(workspaceId)
+  if (!count) return null
   return (
-    <span className="more-count" aria-label={`${unread} unread`}>
-      {unread > 99 ? "99+" : unread}
+    <span className="more-count" aria-label={label}>
+      {count > 99 ? "99+" : count}
     </span>
   )
 }

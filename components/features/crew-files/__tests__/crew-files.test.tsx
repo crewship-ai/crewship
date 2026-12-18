@@ -17,7 +17,7 @@ vi.mock("@/components/features/chat/files/file-workspace", async () => {
 })
 
 import { CrewFiles } from "../crew-files"
-import { buildPlaces, crumbs, placeOf } from "../places"
+import { buildPlaces, crumbs, isRunPlatformFile, placeOf } from "../places"
 import { cliAddress, keepBothName } from "@/lib/crew-files/api"
 
 const ALL = ["read", "write", "organize", "share", "purge"]
@@ -201,6 +201,18 @@ describe("CrewFiles, wide", () => {
 
 describe("places and helpers", () => {
   const places = buildPlaces({ crewId: "c1", crewName: "Research", agentSlug: "sam", agentName: "Sam", chatId: "ch1", agents: ["sam", "alex"] })
+
+  it("knows the files the platform writes into every run, and only those", () => {
+    const runs = places.find(p => p.id === "runs")!.root
+    for (const rel of ["AGENTS.md", "CLAUDE.md", "GEMINI.md", ".cursor/rules/crewship.md", ".factory/AGENTS.md", ".claude", ".claude/skills/x/SKILL.md", ".agents/skills/x/SKILL.md", ".opencode"]) {
+      expect(isRunPlatformFile(runs, `${runs}/r1/${rel}`), rel).toBe(true)
+    }
+    // What the run made, a nested file with a platform name, the run folder itself, and anything outside the runs.
+    for (const path of [`${runs}/r1/report.pdf`, `${runs}/r1/docs/CLAUDE.md`, `${runs}/r1`, "c1/sam/AGENTS.md", "crews/c1/shared/r1/AGENTS.md"]) {
+      expect(isRunPlatformFile(runs, path), path).toBe(false)
+    }
+    expect(isRunPlatformFile(undefined, `${runs}/r1/AGENTS.md`)).toBe(false)
+  })
 
   it("names each place and who sees it; other agents' homes only on the crew's own view", () => {
     expect(places.map(p => p.id)).toEqual(["chat", "home", "shared", "runs", "trash"])

@@ -179,6 +179,7 @@ func TestMigratePages_TablesAndColumns(t *testing.T) {
 				{name: "private_audience", notNull: true},
 				{name: "created_by_test", notNull: true},
 				{name: "archived_at"},
+				{name: "chat_document_hidden", notNull: true},
 			},
 		},
 		{

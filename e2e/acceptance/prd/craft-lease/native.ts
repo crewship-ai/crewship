@@ -146,7 +146,7 @@ export class NativePage {
 
   /**
    * Initializes version 1 exactly like the New Doc dialog and releases the
-   * creation custody, so the document starts free ("Free"). Returns false
+   * creation custody, so the document starts free ("View only"). Returns false
    * when the server has no native editor profile (HTTP 503).
    */
   async initialize(owner: APIRequestContext): Promise<boolean> {

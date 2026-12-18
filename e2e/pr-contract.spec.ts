@@ -15,9 +15,9 @@ test("PR browser contract subset", async ({ page }) => {
     await page.goto("/crews")
     await expect(page).toHaveURL(/\/crews/)
     // A cold embedded export hydrates after the workspace request. The CI trace
-    // showed the page just after the former five-second deadline. Harbor 2 has
-    // no "Crews & agents" roster: on a desktop /crews opens the last crew.
-    await expect(page.getByTestId("crew-header")).toBeVisible({ timeout: 20_000 })
+    // showed the page just after the former five-second deadline. Harbor 4:
+    // /crews opens its first list, All crews (no crew opened for you).
+    await expect(page.getByTestId("crews-root-list")).toBeVisible({ timeout: 20_000 })
   })
 
   await test.step("agent create dialog is reachable", async () => {
@@ -203,7 +203,9 @@ test("PR browser contract subset", async ({ page }) => {
     // the entrance tween.
     await page.emulateMedia({ reducedMotion: "reduce" })
     await page.goto(`/issues/${encodeURIComponent(identifier)}`)
-    await expect(page.getByRole("heading", { name: title })).toBeVisible({ timeout: 15_000 })
+    // The issue's own title (h1, the first card). The top bar's path ends in
+    // the title and the panel level is named by it, as on every Harbor 4 page.
+    await expect(page.getByRole("heading", { level: 1, name: title, exact: true })).toBeVisible({ timeout: 15_000 })
     const activityOnly = page.getByRole("radiogroup", { name: "Show" }).getByRole("radio", { name: "Activity", exact: true })
     await activityOnly.click()
     await expect(activityOnly).toHaveAttribute("aria-checked", "true")
@@ -322,11 +324,16 @@ test.describe("PR browser contract subset — phone", () => {
     // (Before Harbor 2 the sheet carried the target list itself and said "No
     // matching targets".) The seed's artifacts are listed under Triggers as
     // webhook targets, so one of them is the row the search has to find.
+    // Harbor 4: the targets are quiet rows; an artifact's row opens its detail
+    // under the row (named by the artifact) with "Open webhooks" there.
     await page.goto("/integrations?tab=incoming")
     await expect(page).toHaveURL(/[?&]space=triggers/)
-    const targets = page.locator("main").getByRole("button", { name: /^Open webhooks of / })
+    const targets = page.locator("main [data-slot=quiet-row]").filter({ hasText: "webhooks kept on the page" })
     await expect(targets.first(), "the seed lists artifacts as webhook targets").toBeVisible()
-    const name = ((await targets.first().getAttribute("aria-label")) ?? "").replace(/^Open webhooks of /, "")
+    await targets.first().locator("> button").click()
+    const detail = targets.first().locator("[data-slot=quiet-row-detail]")
+    await expect(detail.getByRole("button", { name: "Open webhooks" })).toBeVisible()
+    const name = (await detail.getAttribute("aria-label")) ?? ""
     expect(name).not.toBe("")
     const integrationsSheet = page.getByRole("dialog", { name: "Integrations" })
     const searchFor = async (query: string) => {
@@ -338,10 +345,10 @@ test.describe("PR browser contract subset — phone", () => {
       await expect(integrationsSheet).toBeHidden()
     }
     await searchFor(name)
-    await expect(page.locator("main").getByRole("button", { name: `Open webhooks of ${name}`, exact: true })).toBeVisible()
+    await expect(targets.filter({ hasText: name }).first()).toBeVisible()
     await searchFor("no-such-target-e2e")
     await expect(targets).toHaveCount(0)
-    await expect(page.locator("main").getByRole("button", { name: /^Open / })).toHaveCount(0)
+    await expect(page.locator("main [data-slot=quiet-row]")).toHaveCount(0)
     expect(await page.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1)).toBe(false)
 
   })

@@ -3,7 +3,7 @@ import type { Locator, Page } from "@playwright/test"
 // The same native editor host renders on /pages/craft/editor and inside the
 // Artifacts frame (/artifacts/<id>, the release profile). In the frame (#5132)
 // the lock controls live in the status chip's popover and the agent task is the
-// Agent drawer's Edit mode; on the route they are rows above the editor. These
+// Agent drawer's Edit mode; on the route they are in the Craft status bar above the editor. These
 // helpers reach the same controls in either place, so a check means the same.
 
 const LOCK = { role: "toolbar", name: "Document editing" } as const
@@ -23,11 +23,13 @@ export async function lockControls(page: Page, timeout = 60_000): Promise<Locato
   return bar
 }
 
-/** A lock action button ("Take over editing", "Hand back", …), wherever the page keeps the lock controls. */
+/** A lock action button ("Edit", "Stop editing", …), wherever the page keeps the lock controls. */
 export async function lockButton(page: Page, name: string, timeout = 60_000): Promise<Locator> {
-  await lockControls(page, timeout)
-  // The route's acquire-after-reconnect button sits next to the bar; the frame places both in the popover.
-  return page.getByRole("button", { name, exact: true })
+  const bar = await lockControls(page, timeout)
+  // On the route every lock action is in the status bar; the frame's popover holds the toolbar and,
+  // beside it, the acquire-after-reconnect button. Their common parent keeps a plain "Edit" from
+  // matching another button of the page.
+  return bar.first().locator("..").getByRole("button", { name, exact: true })
 }
 
 /** The Craft agent task form ("Edit with an agent"): opened from its toggle on the route, or the Agent drawer's Edit mode in the frame. */

@@ -1,0 +1,1 @@
+- Operators can update selected Craft editors and their CLI engines together on restart using a local release catalog and a trusted SHA-256. Admin and `crewship admin instance applications` show the active package identity.

@@ -107,6 +107,16 @@ interface Props {
   reloadKey?: number
   /** The issue as loaded, for the page's ⋯ menu. */
   onLoaded?: (issue: Mission | null) => void
+  /** Its sub-issues and relations as loaded, for the page's panel level (Harbor 4). */
+  onLinks?: (links: IssueLinks) => void
+  /** What the host's path already names (id, project); the surface does not repeat it. */
+  identityInPath?: { id?: boolean; project?: boolean }
+}
+
+/** What the issue page's panel level lists besides the issue itself. */
+export interface IssueLinks {
+  subIssues: Mission[]
+  relations: IssueRelation[]
 }
 
 /** The workspace lists the pickers choose from. Fetched once per workspace. */
@@ -129,6 +139,8 @@ export function IssueDetailSurface({
   onNotFound,
   reloadKey,
   onLoaded,
+  onLinks,
+  identityInPath,
 }: Props) {
   const [issue, setIssue] = React.useState<Mission | null>(null)
   const [loading, setLoading] = React.useState(true)
@@ -470,6 +482,9 @@ export function IssueDetailSurface({
   React.useEffect(() => {
     onLoaded?.(issue)
   }, [issue, onLoaded])
+  React.useEffect(() => {
+    onLinks?.({ subIssues, relations })
+  }, [subIssues, relations, onLinks])
 
   /* ---------------------------------------------------------------- *
    *  Writes                                                           *
@@ -1055,6 +1070,7 @@ export function IssueDetailSurface({
     {(work) => (
     <IssueCardDetail
       issue={shown}
+      identityInPath={identityInPath}
       filesPanel={<IssueFilesCard key={issue.id} issue={issue} editable={can("attach_files")} />}
       session={<><IssueSessionCard issue={issue} state={sessionState(issue, { latestOutcome: runs[0]?.outcome })} work={work} can={workCan} meId={meId} /><IssueCheckpointCard issue={issue} workspaceId={workspaceId} className="mt-3" /></>}
       workPanel={

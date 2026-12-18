@@ -1,7 +1,7 @@
 // GridCraft editor ↔ host, mooring protocol 2: the workbook file is the source of truth.
 import { afterEach, expect, it, vi } from "vitest"
 import { createGridcraftPort, GridcraftSaveRefused, type GridcraftPortOptions } from "./gridcraft-port"
-import { SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_REALTIME_CAPABILITIES, type SheetRealtimeCapability } from "./sheet-realtime"
+import { SHEET_ADOPT_VERSION_CAPABILITY, SHEET_PRESENCE_TRUNCATED_CAPABILITY, SHEET_REALTIME_CAPABILITIES, type SheetRealtimeCapability } from "./sheet-realtime"
 import type { NativeStructuredPort } from "./native-editor-port"
 
 afterEach(() => { vi.useRealTimers() })
@@ -367,5 +367,40 @@ it.each([false, true])("only sends presence truncation to a compatible iframe (%
     r.adapter.setPresence(actors, true, true)
     expect(latest(r)).toEqual({ type: "gridcraft:presence", document: "doc-1", actors, reducedMotion: true,
       ...(useTruncated ? { truncated: true } : {}) })
+  } finally { r.adapter.close() }
+})
+
+it("adopts a structural version only from an editor that says it can, and passes on the editor's refusal", async () => {
+  const old = rig()
+  try {
+    await open(old, "xlsx", SHEET_REALTIME_CAPABILITIES)
+    const access = old.adapter.setReadOnly(false, signal())
+    old.receive({ type: "gridcraft:access", requestId: latest(old).requestId, readOnly: false })
+    await access
+    await expect(old.adapter.adoptVersion("4", new Uint8Array(workbook()), signal()), "an editor without adopt-version-v1").rejects.toThrow("native_adopt_version_unavailable")
+  } finally { old.adapter.close() }
+  const r = rig()
+  try {
+    await open(r, "xlsx", [...SHEET_REALTIME_CAPABILITIES, SHEET_ADOPT_VERSION_CAPABILITY])
+    await expect(r.adapter.adoptVersion("4", new Uint8Array(workbook()), signal()), "a read-only editor reloads instead").rejects.toThrow("native_adopt_version_unavailable")
+    const access = r.adapter.setReadOnly(false, signal())
+    r.receive({ type: "gridcraft:access", requestId: latest(r).requestId, readOnly: false })
+    await access
+    for (const version of ["0", "x", "01"]) await expect(r.adapter.adoptVersion(version, new Uint8Array(workbook()), signal())).rejects.toThrow("native_adopt_version_unavailable")
+    await expect(r.adapter.adoptVersion("4", new Uint8Array(), signal())).rejects.toThrow("native_adopt_version_unavailable")
+    const adoption = r.adapter.adoptVersion("4", new Uint8Array(workbook()), signal())
+    const sent = latest(r)
+    expect(sent).toMatchObject({ type: "gridcraft:adopt-version", document: "doc-1", version: "4" })
+    expect(sent.bytes).toBeInstanceOf(ArrayBuffer)
+    r.receive({ type: "gridcraft:version-adopted", requestId: sent.requestId, document: "doc-1", revision: "7", savedRevision: "saved-6", dirty: true })
+    await expect(adoption).resolves.toEqual({ revision: "doc-1:7", savedRevision: "doc-1:saved-6", dirty: true })
+    const refused = r.adapter.adoptVersion("5", new Uint8Array(workbook()), signal())
+    r.receive({ type: "gridcraft:version-adopted", requestId: latest(r).requestId, code: "not_replayable", error: "The version could not be adopted safely." })
+    await expect(refused).rejects.toThrow("not_replayable")
+    // A reply for another document ends the port: nothing is adopted by guess.
+    const wrong = r.adapter.adoptVersion("6", new Uint8Array(workbook()), signal())
+    r.receive({ type: "gridcraft:version-adopted", requestId: latest(r).requestId, document: "doc-2", revision: "8", savedRevision: "saved-6", dirty: false })
+    expect(r.options.onError).toHaveBeenCalledWith("native_port_protocol")
+    await expect(wrong).rejects.toThrow()
   } finally { r.adapter.close() }
 })

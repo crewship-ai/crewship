@@ -305,6 +305,7 @@
               "cli/doctor",
               "cli/paths",
               "cli/reset",
+              "cli/diagnostics",
               "cli/telemetry",
               "cli/ai-workflows",
               "cli/apply",

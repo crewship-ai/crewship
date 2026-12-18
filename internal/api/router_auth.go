@@ -34,11 +34,7 @@ func (r *Router) registerAuthRoutes() {
 	r.authedSelfMut("POST", "/api/v1/onboarding/setup-agent/start", onboarding.StartSetupAgent)
 
 	// Auth (no auth required)
-	// Stash the handler on the Router so server.New can arm the bootstrap
-	// window against the same instance the mux dispatches to.
-	// /api/v1/bootstrap is unauthenticated and checks no secret: while no
-	// user exists, the first caller becomes OWNER. The empty users table
-	// and the optional CREWSHIP_BOOTSTRAP_WINDOW are its only gates.
+	// server.New arms the first-admin code on this same handler.
 	// One mailer for both auth surfaces: signup needs it for the
 	// "you already have an account" notice that replaced the 409,
 	// recovery for the reset link.
@@ -48,6 +44,8 @@ func (r *Router) registerAuthRoutes() {
 	authH.invitationJournal = r.journal
 	authH.license = r.license
 	r.authHandler = authH
+	// Authorization returns 403 and 410 through a helper whose status is dynamic.
+	// openapi: responses 200,201,400,403,410,500,503
 	r.mux.HandleFunc("POST /api/v1/bootstrap", authH.Bootstrap)
 	r.mux.HandleFunc("POST /api/v1/auth/signup", authH.Signup)
 	r.authedSelfMut("POST", "/api/v1/auth/invitation/accept", authH.AcceptInvitation)

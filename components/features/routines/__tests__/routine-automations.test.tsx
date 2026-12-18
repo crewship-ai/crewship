@@ -284,27 +284,30 @@ describe("overview", () => {
     expect(screen.getByTestId("routine-inputs")).toHaveTextContent("max_stale_hours")
   })
 
-  it("puts a failed last run on top with what ran and what did not", () => {
+  it("v82: says the failure once: cause, Fix credential and Open run; no step pills, no Run again", () => {
     h.records = [{ id: "run-9", pipeline_id: "pipe-1", pipeline_slug: "daily-triage", status: "failed", mode: "run", started_at: "2026-08-07T09:00:00Z", cost_usd: 0, duration_ms: 10, triggered_via: "schedule", failed_at_step: "b", error_message: "HTTP 401" }]
     renderPage(routine({ definition: { steps: [{ id: "a", type: "transform", name: "Read settings" }, { id: "b", type: "http", name: "Read new issues" }, { id: "c", type: "notify", name: "Tell" }] } }))
     const failure = screen.getByTestId("routine-failure")
     expect(failure).toHaveTextContent("Could not finish")
     expect(failure).toHaveTextContent("step “Read new issues”")
-    expect(within(failure).getByRole("button", { name: "Run again" })).toBeInTheDocument()
-    expect(screen.getByTestId("routine-run-bars").children).toHaveLength(1)
+    expect(within(failure).getByRole("link", { name: "Fix credential" })).toHaveAttribute("href", "/credentials")
+    expect(within(failure).getByRole("button", { name: "Open run" })).toBeInTheDocument()
+    expect(within(failure).queryByRole("button", { name: "Run again" })).toBeNull()
+    expect(within(failure).queryByRole("list", { name: "What ran" })).toBeNull()
+    // Checkup does not repeat the problem: one line and Show all checks.
+    expect(screen.getByTestId("checkup-note")).toHaveTextContent("The problem is described above.")
   })
 
-  it("PAR-128: one run draws one capped tick, not a slab as wide as the card", () => {
-    h.records = [{ id: "run-1", pipeline_id: "pipe-1", pipeline_slug: "daily-triage", status: "completed", mode: "run", started_at: "2026-08-07T09:00:00Z", cost_usd: 0, duration_ms: 10, triggered_via: "schedule" }]
+  it("v81: the runs are one quiet list, the detail opens under the row with Open run", () => {
+    h.records = [{ id: "run-1abcdefgh", pipeline_id: "pipe-1", pipeline_slug: "daily-triage", status: "completed", mode: "run", started_at: "2026-08-07T09:00:00Z", cost_usd: 0, duration_ms: 10, triggered_via: "schedule" }]
     renderPage(routine())
-    const tick = screen.getByTestId("routine-run-bars").children[0]
-    expect(tick.className).toMatch(/(^|\s)max-w-\d/)
-  })
-
-  it("PAR-127: Runs and history carries the run count, as in v67 (Runs and history · 5)", () => {
-    renderPage(routine({ invocation_count: 5 } as Partial<RoutineDetail>))
-    const link = screen.getByRole("link", { name: /Runs and history/ })
-    expect(link).toHaveTextContent(/Runs and history\s*·\s*5/)
+    const runs = within(screen.getByTestId("routine-runs"))
+    const row = runs.getByRole("button", { name: /Run #1abcdefg/ })
+    expect(row).toHaveAttribute("aria-expanded", "false")
+    fireEvent.click(row)
+    expect(row).toHaveAttribute("aria-expanded", "true")
+    expect(runs.getByRole("button", { name: "Open run" })).toBeInTheDocument()
+    expect(screen.queryByRole("link", { name: /Runs and history/ })).toBeNull()
   })
 
   it("links credential requirements to accounts without inventing an assigned credential (Settings › Access)", () => {

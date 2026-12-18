@@ -35,14 +35,14 @@ with `lib/crew-files/paths.ts`, one function per shape;
 ## Upload size
 
 Admin → Infrastructure → Limits → Uploads sets the instance limit for one
-new chat attachment or Files upload. The default and maximum are 32 MiB.
+new chat attachment or Files upload. The default and maximum are 80 MiB.
 The minimum is 1 MiB. Changes apply to the next request and leave downloads
 of existing files available. The API reports the current size in
 `X-Crewship-Upload-Limit-MiB`.
 
 Files sends one raw file per PUT. Chat uses multipart requests and reserves
 another 1 MiB for form fields and framing. A first message accepts up to
-eight files totaling at most 64 MiB. Issue attachments keep their own limit.
+eight files totaling at most 160 MiB. Issue attachments keep their own limit.
 
 ## Who writes what
 

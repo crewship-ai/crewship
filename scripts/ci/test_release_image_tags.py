@@ -131,6 +131,16 @@ class ReleaseImageTagsTest(unittest.TestCase):
         self.assertEqual(used, ['needs.docker.outputs.digest'])
         self.assertNotIn('tags: ${{ steps.tags.outputs.list }}', source)
 
+    def test_offline_craft_catalog_is_covered_by_release_checksums(self):
+        jobs = yaml.safe_load(WORKFLOW.read_text())['jobs']
+        steps = jobs['release']['steps']
+        self.assertEqual(named_step(jobs['release'], 'Build and sign final release assets without publishing')
+                         ['env']['CRAFT_OFFLINE_CATALOG'], '1')
+        self.assertIn('build/craft-qualification/qualification.json', (ROOT / '.goreleaser.yml').read_text())
+        self.assertTrue(any('cp build/craft-qualification/qualification.json dist/' in s.get('run', '') for s in steps))
+        self.assertTrue(any('dist/qualification.json' in s.get('with', {}).get('path', '') for s in steps))
+        self.assertIn("-name 'qualification.json'", WORKFLOW.read_text())
+
     def test_craft_pins_come_from_the_committed_catalog_the_build_reproduces(self):
         jobs = workflow()['jobs']
         check = named_step(jobs['craft-components'], 'Require the committed catalog')

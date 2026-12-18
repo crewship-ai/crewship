@@ -6,7 +6,10 @@ package api
 //	GET /api/v1/internal/agent-attachments/{attachmentId}/content?workspace_id=&agent_id=&run_id=
 //
 // The first answers budgeted JSON for a model to read; the second streams the
-// exact bytes for `crewship agent attachment save`. Both apply one rule.
+// exact bytes for `crewship agent attachment save`. Both apply one rule. A
+// file saved in its Craft application is answered as its latest saved version
+// (source "document", chat_attachment_current.go); ?version=original answers
+// the upload.
 //
 // Reached only through the sidecar (internal token) with the calling run's
 // own run token as proof (X-Crewship-Run-Token). The sidecar route is
@@ -32,7 +35,8 @@ package api
 //     comes from the server-recorded run.started entry (runauthority.Resolve),
 //     never from anything the agent or the sidecar sent;
 //   - the attachment is a stored, blob-stored chat attachment in the token's
-//     workspace, and chatAttachmentRunAudience admits it for that run.
+//     workspace, and chatAttachmentRunAudience (chatqueue.RunFileAudience)
+//     admits it for that run.
 //
 // A run without a chat (scheduled, routine, webhook, assignment) reads
 // nothing here. Output attachments (uploaded before the blob store) are not
@@ -44,7 +48,9 @@ package api
 // where the run itself chooses to save one.
 
 import (
+	"crypto/sha256"
 	"database/sql"
+	"encoding/hex"
 	"errors"
 	"io"
 	"log/slog"
@@ -53,6 +59,7 @@ import (
 	"strconv"
 
 	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
 
@@ -65,6 +72,10 @@ type InternalChatAttachmentHandler struct {
 	// storagePath is the storage root of the blob tree. Empty: every read is
 	// a 404 (there is nothing this instance could have stored).
 	storagePath string
+	// chatDocumentExport writes a saved native document (Word) as its file
+	// (chat_attachment_current.go). Nil: such a version is refused, not
+	// replaced by the upload.
+	chatDocumentExport chatDocumentExporter
 }
 
 // NewInternalChatAttachmentHandler wires the door.
@@ -72,29 +83,85 @@ func NewInternalChatAttachmentHandler(db *sql.DB, logger *slog.Logger, internalT
 	return &InternalChatAttachmentHandler{db: db, logger: logger, internalToken: internalToken, storagePath: storagePath}
 }
 
-// chatAttachmentRunAudience is the ONE place that decides which chat
-// attachments a run may read, as a SQL condition over `a` (attachments) and
-// `c` (the attachment's chat).
+// chatAttachmentRunAudience applies chatqueue.RunFileAudience — the one rule
+// of which chat attachments a run may read, shared with the chat bridge's
+// per-turn instructions, its native attachment bytes and the prompt's file
+// count — to a run's recorded authority, as a SQL condition over `a`
+// (attachments) and `c` (the attachment's chat). The rule is documented
+// there; this only maps the run.
 //
-// Today a run reads the attachments of its own chat, and only when it is a
-// turn of that chat itself, with the chat's own agent. A run that only
-// inherits the chat as its origin — an assignment, a mission or a pipeline
-// started from the chat, by this agent or another, possibly much later — is
-// not a turn of the chat, and a file kept in the chat is not its to read. A
-// future audience — an attachment the person shared with the crew — is a
-// second OR branch here, and nowhere else.
+// Only a turn of the chat itself reads its files: a run that inherits the chat
+// as its origin (ChatOriginID) reads none. The person is the one whose live
+// authority the run carries.
 func chatAttachmentRunAudience(auth runauthority.Authority) (string, []any) {
-	if auth.ChatID == "" || auth.AgentID == "" || auth.ChatOriginID != "" {
-		return "0", nil
+	person := ""
+	if auth.HumanAuthority != nil {
+		person = auth.HumanAuthority.UserID
 	}
-	return "(a.chat_id = ? AND c.agent_id = ?)", []any{auth.ChatID, auth.AgentID}
+	return chatqueue.RunFileAudience(chatqueue.RunFileReader{
+		ChatID: auth.ChatID, AgentID: auth.AgentID, PersonID: person, Derived: auth.ChatOriginID != "",
+	})
+}
+
+// chatAgentAttachmentContent is the chat read's answer: the shared read
+// response plus where the content comes from — the upload, or the latest
+// saved version of the file's Craft document — and that version.
+type chatAgentAttachmentContent struct {
+	agentAttachmentContent
+	Source  string `json:"source"`
+	Version int64  `json:"version,omitempty"`
+}
+
+// currentForRun is the latest saved version of the attachment the run was
+// admitted to, unless the run asked for the upload (?version=original). On a
+// failure it has written the answer and returns ok=false.
+func (h *InternalChatAttachmentHandler) currentForRun(w http.ResponseWriter, r *http.Request, att attachmentResponse, workspaceID string) (*chatAttachmentCurrent, bool) {
+	original, ok := chatAttachmentWantsOriginal(w, r)
+	if !ok {
+		return nil, false
+	}
+	if original {
+		return nil, true
+	}
+	current, err := loadChatAttachmentCurrent(r.Context(), h.db, workspaceID, att.OwnerID, att.ID, h.chatDocumentExport)
+	if errors.Is(err, errChatAttachmentExport) {
+		h.logger.Warn("export chat attachment document for run", "attachment_id", att.ID, "error", err)
+		replyChatAttachmentExportFailed(w)
+		return nil, false
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "load chat attachment document for run", err)
+		return nil, false
+	}
+	return current, true
+}
+
+// describe makes att describe the saved version instead of the upload: its size
+// and digest are those of the bytes handed out.
+func (c *chatAttachmentCurrent) describe(att attachmentResponse) attachmentResponse {
+	att.Filename, att.ContentType = c.fileMetadata(att.Filename, att.ContentType)
+	sum := sha256.Sum256(c.content)
+	att.SizeBytes = int64(len(c.content))
+	att.SHA256 = hex.EncodeToString(sum[:])
+	return att
 }
 
 // Read answers one attachment's content to the run that asked, fenced and
-// budgeted exactly like the issue attachment read.
+// budgeted exactly like the issue attachment read. A file saved in its Craft
+// application answers its latest saved version (source "document");
+// ?version=original answers the upload.
 func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Request) {
 	att, workspaceID, ok := h.authorizeRunRead(w, r)
 	if !ok {
+		return
+	}
+	current, ok := h.currentForRun(w, r, att, workspaceID)
+	if !ok {
+		return
+	}
+	if current != nil {
+		w.Header().Set("Cache-Control", "private, no-store")
+		writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(current.describe(att), current.content), chatAttachmentSourceDocument, current.version})
 		return
 	}
 	data, err := readAttachmentBlob(h.storagePath, workspaceID, att.SHA256)
@@ -106,7 +173,7 @@ func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	w.Header().Set("Cache-Control", "private, no-store")
-	writeJSON(w, http.StatusOK, agentAttachmentContentFor(att, data))
+	writeJSON(w, http.StatusOK, chatAgentAttachmentContent{agentAttachmentContentFor(att, data), chatAttachmentSourceUpload, 0})
 }
 
 // Content streams one attachment's exact bytes to the run that asked, under
@@ -123,6 +190,24 @@ func (h *InternalChatAttachmentHandler) Read(w http.ResponseWriter, r *http.Requ
 func (h *InternalChatAttachmentHandler) Content(w http.ResponseWriter, r *http.Request) {
 	att, workspaceID, ok := h.authorizeRunRead(w, r)
 	if !ok {
+		return
+	}
+	current, ok := h.currentForRun(w, r, att, workspaceID)
+	if !ok {
+		return
+	}
+	if current != nil {
+		described := current.describe(att)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Length", strconv.Itoa(len(current.content)))
+		w.Header().Set(agentAttachmentSizeHeader, strconv.FormatInt(described.SizeBytes, 10))
+		w.Header().Set(agentAttachmentSHA256Header, described.SHA256)
+		w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceDocument)
+		w.Header().Set(chatAttachmentVersionHeader, strconv.FormatInt(current.version, 10))
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("Cache-Control", "private, no-store")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write(current.content)
 		return
 	}
 	notFound := func() { replyError(w, http.StatusNotFound, "Attachment not found") }
@@ -157,6 +242,7 @@ func (h *InternalChatAttachmentHandler) Content(w http.ResponseWriter, r *http.R
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	w.Header().Set(agentAttachmentSizeHeader, strconv.FormatInt(att.SizeBytes, 10))
 	w.Header().Set(agentAttachmentSHA256Header, att.SHA256)
+	w.Header().Set(chatAttachmentSourceHeader, chatAttachmentSourceUpload)
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "private, no-store")
 	w.WriteHeader(http.StatusOK)
@@ -176,52 +262,13 @@ const (
 // Content. On any refusal it has written the answer and returns ok=false.
 func (h *InternalChatAttachmentHandler) authorizeRunRead(w http.ResponseWriter, r *http.Request) (attachmentResponse, string, bool) {
 	notFound := func() { replyError(w, http.StatusNotFound, "Attachment not found") }
-	q := r.URL.Query()
-	workspaceID, agentID, runID := q.Get("workspace_id"), q.Get("agent_id"), q.Get("run_id")
 	attachmentID := r.PathValue("attachmentId")
-	if workspaceID == "" || agentID == "" || runID == "" || attachmentID == "" {
+	if attachmentID == "" {
 		replyError(w, http.StatusBadRequest, "workspace_id, agent_id, run_id and attachment id are required")
 		return attachmentResponse{}, "", false
 	}
-	// requireInternal already pins a query workspace to the token's binding;
-	// this keeps the answer a 404 rather than a 403 that confirms anything.
-	if bound := InternalTokenWorkspaceFromContext(r.Context()); bound != "" && bound != workspaceID {
-		notFound()
-		return attachmentResponse{}, "", false
-	}
-
-	// The agent's crew, live, and the crew the internal token is bound to.
-	boundCrew := InternalTokenCrewFromContext(r.Context())
-	var crewID string
-	err := h.db.QueryRowContext(r.Context(), `SELECT a.crew_id FROM agents a
-		JOIN crews c ON c.id = a.crew_id AND c.workspace_id = a.workspace_id AND c.deleted_at IS NULL
-		WHERE a.id = ? AND a.workspace_id = ? AND a.deleted_at IS NULL AND (? = '' OR c.id = ?)`,
-		agentID, workspaceID, boundCrew, boundCrew).Scan(&crewID)
-	if errors.Is(err, sql.ErrNoRows) {
-		notFound()
-		return attachmentResponse{}, "", false
-	}
-	if err != nil {
-		replyInternalError(w, h.logger, "look up attachment run agent", err)
-		return attachmentResponse{}, "", false
-	}
-
-	// The run proves itself with its own token, minted under the crew's run
-	// key. The sidecar can mint one for any run of its crew, which is why the
-	// chat is never taken from the request: it comes from the run's start.
-	tw, ta, tr, valid := internaltoken.ValidateAgentRunToken(
-		internaltoken.DeriveAgentRunKey(h.internalToken, workspaceID, crewID), r.Header.Get("X-Crewship-Run-Token"))
-	if !valid || tw != workspaceID || ta != agentID || tr != runID {
-		notFound()
-		return attachmentResponse{}, "", false
-	}
-	auth, err := runauthority.Resolve(r.Context(), h.db, runID, agentID, workspaceID)
-	if err != nil || auth.ChatID == "" || auth.HumanAuthority == nil {
-		if err != nil && !errors.Is(err, runauthority.ErrUnavailable) &&
-			!errors.Is(err, runauthority.ErrIdentityMismatch) && !errors.Is(err, runauthority.ErrRequesterStale) {
-			h.logger.Warn("resolve attachment run authority", "run_id", runID, "error", err)
-		}
-		notFound()
+	auth, workspaceID, ok := h.authorizeRun(w, r)
+	if !ok {
 		return attachmentResponse{}, "", false
 	}
 
@@ -249,4 +296,59 @@ func (h *InternalChatAttachmentHandler) authorizeRunRead(w http.ResponseWriter, 
 		return attachmentResponse{}, "", false
 	}
 	return att, workspaceID, true
+}
+
+// authorizeRun proves the calling run — its tokens, its crew and its live chat
+// authority — for every door here. On any refusal it has written the answer
+// (the same 404 the read door gives) and returns ok=false.
+func (h *InternalChatAttachmentHandler) authorizeRun(w http.ResponseWriter, r *http.Request) (runauthority.Authority, string, bool) {
+	notFound := func() { replyError(w, http.StatusNotFound, "Attachment not found") }
+	q := r.URL.Query()
+	workspaceID, agentID, runID := q.Get("workspace_id"), q.Get("agent_id"), q.Get("run_id")
+	if workspaceID == "" || agentID == "" || runID == "" {
+		replyError(w, http.StatusBadRequest, "workspace_id, agent_id and run_id are required")
+		return runauthority.Authority{}, "", false
+	}
+	// requireInternal already pins a query workspace to the token's binding;
+	// this keeps the answer a 404 rather than a 403 that confirms anything.
+	if bound := InternalTokenWorkspaceFromContext(r.Context()); bound != "" && bound != workspaceID {
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+
+	// The agent's crew, live, and the crew the internal token is bound to.
+	boundCrew := InternalTokenCrewFromContext(r.Context())
+	var crewID string
+	err := h.db.QueryRowContext(r.Context(), `SELECT a.crew_id FROM agents a
+		JOIN crews c ON c.id = a.crew_id AND c.workspace_id = a.workspace_id AND c.deleted_at IS NULL
+		WHERE a.id = ? AND a.workspace_id = ? AND a.deleted_at IS NULL AND (? = '' OR c.id = ?)`,
+		agentID, workspaceID, boundCrew, boundCrew).Scan(&crewID)
+	if errors.Is(err, sql.ErrNoRows) {
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+	if err != nil {
+		replyInternalError(w, h.logger, "look up attachment run agent", err)
+		return runauthority.Authority{}, "", false
+	}
+
+	// The run proves itself with its own token, minted under the crew's run
+	// key. The sidecar can mint one for any run of its crew, which is why the
+	// chat is never taken from the request: it comes from the run's start.
+	tw, ta, tr, valid := internaltoken.ValidateAgentRunToken(
+		internaltoken.DeriveAgentRunKey(h.internalToken, workspaceID, crewID), r.Header.Get("X-Crewship-Run-Token"))
+	if !valid || tw != workspaceID || ta != agentID || tr != runID {
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+	auth, err := runauthority.Resolve(r.Context(), h.db, runID, agentID, workspaceID)
+	if err != nil || auth.ChatID == "" || auth.HumanAuthority == nil {
+		if err != nil && !errors.Is(err, runauthority.ErrUnavailable) &&
+			!errors.Is(err, runauthority.ErrIdentityMismatch) && !errors.Is(err, runauthority.ErrRequesterStale) {
+			h.logger.Warn("resolve attachment run authority", "run_id", runID, "error", err)
+		}
+		notFound()
+		return runauthority.Authority{}, "", false
+	}
+	return auth, workspaceID, true
 }

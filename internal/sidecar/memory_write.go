@@ -1286,9 +1286,11 @@ func (s *Server) sendBoundedHostRequestWithHeaders(r *http.Request, method, path
 		// The workbook lease is 30s; retain time for commit and its receipt.
 		budget = 35 * time.Second
 	}
-	if path == "/api/v1/internal/craft-native/chat-run" || path == gridCraftMCPHostPath {
+	if path == "/api/v1/internal/craft-native/chat-run" || path == gridCraftMCPHostPath || path == craftAgentToolsHostPath {
 		// The first call of a run may wait for the engine to open the Sheet
 		// (27 to 105 s measured for a large one) before the engine itself runs.
+		// A Craft agent tool's first call loads the pinned engine module the
+		// same way (the host keeps its write window, 190 s, longer).
 		budget = 180 * time.Second
 	}
 	if path == "/api/v1/internal/craft-native/task" {

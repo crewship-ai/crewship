@@ -1,3 +1,4 @@
+import { classifyAgentFile } from "@/components/features/chat/files/file-scope"
 import { crewSharedKey } from "@/lib/crew-files/paths"
 
 /**
@@ -80,6 +81,23 @@ export function buildPlaces(ctx: PlaceContext): Place[] {
   }
   places.push({ id: "trash", label: "Trash", short: "Trash", who: "those who could see what was removed", root: "", audience: "Trash · what was removed, for those who could see it" })
   return places
+}
+
+/**
+ * Whether a run record is one of the files the platform writes into every
+ * run's folder before the agent starts: the system prompt under five names
+ * (AGENTS.md, CLAUDE.md, GEMINI.md, .cursor/rules/crewship.md,
+ * .factory/AGENTS.md) and the skill folders. The run didn't make them, so a
+ * run's listing and its file count leave them out; Show hidden files puts
+ * them back.
+ */
+export function isRunPlatformFile(runsRoot: string | null | undefined, path: string): boolean {
+  if (!runsRoot || !path.startsWith(`${runsRoot}/`)) return false
+  const rest = path.slice(runsRoot.length + 1)
+  const slash = rest.indexOf("/")
+  // `rest` is `<runId>/<path inside the run>`; the run folder itself is not a record.
+  if (slash < 0) return false
+  return classifyAgentFile(rest.slice(slash + 1)) === "plumbing"
 }
 
 /** The place a storage key belongs to, the most specific first. */

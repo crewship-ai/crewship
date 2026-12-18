@@ -25,10 +25,32 @@ describe("lease held by the same person in another session",()=>{
   expect(screen.getByRole("button",{name:"Ask the other tab to hand over"})).toBeInTheDocument()
  })
 
+ it("says view only until that session's lease lapses, and asks no one, when its connection closed",()=>{
+  vi.useFakeTimers({now})
+  const ended:NativeCraftLeaseView={...previousTab,holder:{...previousTab.holder!,live:false}}
+  render(<NativeCraftLeaseBar view={ended} self="me-123" mayEdit onAction={vi.fn()}/>)
+  expect(screen.getByText("View only · your earlier session ends in a moment")).toBeInTheDocument()
+  expect(screen.queryByText("Reconnecting…")).not.toBeInTheDocument()
+  expect(screen.queryByRole("button",{name:"Edit"})).not.toBeInTheDocument()
+  expect(screen.queryByText("You are editing in another tab or window")).not.toBeInTheDocument()
+  expect(screen.queryByRole("button",{name:"Ask the other tab to hand over"})).not.toBeInTheDocument()
+ })
+
+ it("keeps the other-tab wording while the server says that session is live",()=>{
+  vi.useFakeTimers({now})
+  render(<NativeCraftLeaseBar view={{...previousTab,holder:{...previousTab.holder!,live:true}}} self="me-123" mayEdit onAction={vi.fn()}/>)
+  expect(screen.getByText("You are editing in another tab or window")).toBeInTheDocument()
+  expect(screen.getByRole("button",{name:"Ask the other tab to hand over"})).toBeInTheDocument()
+  // D5: a connected tab renews its lease, so no "released within N s" countdown that would stand still.
+  expect(screen.queryByText(/released within/)).not.toBeInTheDocument()
+  act(()=>{vi.advanceTimersByTime(5_000)})
+  expect(screen.queryByText(/released within/)).not.toBeInTheDocument()
+ })
+
  it("keeps the ordinary holder wording for another person",()=>{
   render(<NativeCraftLeaseBar view={{...previousTab,holder:{actor_id:"user:someone-else",display_name:"Alice",kind:"human"}}} self="me-123" mayEdit onAction={vi.fn()}/>)
   expect(screen.getByText(/Alice is editing/)).toBeInTheDocument()
-  expect(screen.getByRole("button",{name:"Request edit"})).toBeInTheDocument()
+  expect(screen.getByRole("button",{name:"Ask to take over"})).toBeInTheDocument()
   expect(screen.queryByRole("status")).not.toBeInTheDocument()
  })
 })

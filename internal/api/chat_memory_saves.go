@@ -30,6 +30,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"database/sql"
 	"encoding/hex"
 	"encoding/json"
@@ -640,6 +641,14 @@ func (h *MemoryMutationHandler) editOwnPeerCard(
 	if memory.HostAccessDenied(err) {
 		content, changed, err = h.editPeerCardInContainer(ctx, c, cardPath, slug, edit)
 	}
+	if errors.Is(err, errMemorySidecarUpgradeRequired) {
+		return false, &chatMemoryFailure{status: http.StatusServiceUnavailable, body: map[string]any{
+			"error": errMemorySidecarUpgradeRequired.Error(), "code": memorySidecarUpgradeCode}}
+	}
+	if errors.Is(err, memory.ErrMemoryConflict) {
+		return false, &chatMemoryFailure{status: http.StatusConflict, body: map[string]any{
+			"error": "your notes changed before the edit was saved", "code": "memory_conflict"}}
+	}
 	if errors.Is(err, memory.ErrPeerCardFull) {
 		return false, &chatMemoryFailure{status: http.StatusUnprocessableEntity, body: map[string]any{
 			"rejected": true, "kind": "cap", "message": "cap policy rejected this entry: your notes for this agent are full"}}
@@ -689,7 +698,7 @@ func (h *MemoryMutationHandler) editPeerCardInContainer(ctx context.Context, c c
 	if len(next) > memory.PeerCapBytes {
 		return "", false, memory.ErrPeerCardFull
 	}
-	if err := publish(ctx, []byte(next)); err != nil {
+	if err := publish(ctx, fmt.Sprintf("%x", sha256.Sum256([]byte(current))), []byte(next), nil); err != nil {
 		return "", false, err
 	}
 	return next, true, nil

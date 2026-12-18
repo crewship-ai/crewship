@@ -156,12 +156,6 @@ export interface LicenseInfo {
   features: string[]
 }
 
-/** Crash/usage telemetry consent — GET /api/v1/system/telemetry (read-only; flipped via CLI). */
-export interface TelemetryInfo {
-  enabled: boolean
-  install_id?: string
-}
-
 /** Runtime status of the Keeper (Ollama-based credential gatekeeper) subsystem. */
 export interface KeeperStatus {
   enabled: boolean

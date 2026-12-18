@@ -2,7 +2,10 @@
 # ShipFast — Setup script for a virtual startup that develops Crewship
 # Creates 5 crews, 15 agents, 1 CEO coordinator, 7 crew connections.
 # Run: ./scripts/setup-shipfast.sh [server-url]
+# Fresh install: install jq and set SEED_ADMIN_PASSWORD and CREWSHIP_SETUP_TOKEN_FILE.
+# An initialized server uses the existing CLI login.
 set -euo pipefail
+set +x
 
 SERVER="${1:-http://localhost:8080}"
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
@@ -23,33 +26,30 @@ if [[ -f "$REPO_ROOT/.env.local" ]]; then
 fi
 
 ADMIN_EMAIL="${SEED_ADMIN_EMAIL:-admin@crewship.local}"
-ADMIN_PASSWORD="${SEED_ADMIN_PASSWORD:-admin123}"
 ADMIN_NAME="${SEED_ADMIN_NAME:-Admin}"
 
 # --- Bootstrap: ensure admin user + workspace exist ---
-echo ">>> Bootstrapping admin user..."
-bootstrap_out=$(curl -sf -X POST "$SERVER/api/v1/bootstrap" \
-  -H "Content-Type: application/json" \
-  -d "{\"email\":\"$ADMIN_EMAIL\",\"password\":\"$ADMIN_PASSWORD\",\"full_name\":\"$ADMIN_NAME\"}" 2>&1) || true
-
-if echo "$bootstrap_out" | grep -q "cli_token"; then
-  CLI_TOKEN=$(echo "$bootstrap_out" | grep -o '"cli_token":"[^"]*"' | cut -d'"' -f4)
-  echo "  Admin created. Configuring CLI..."
-  "$CLI" login --token "$CLI_TOKEN" -s "$SERVER"
-  WORKSPACE_ID=$(echo "$bootstrap_out" | grep -o '"workspace_id":"[^"]*"' | cut -d'"' -f4)
+if ! "$CLI" whoami -s "$SERVER" >/dev/null 2>&1; then
+  if ! curl -fsS "$SERVER/api/v1/system/setup-status" | jq -e '.needs_bootstrap == true' >/dev/null; then
+    echo "  ERROR: Check the server and run $CLI login -s $SERVER" >&2
+    exit 1
+  fi
+  echo ">>> Bootstrapping admin user..."
+  : "${SEED_ADMIN_PASSWORD:?Set a password for the first admin}"
+  : "${CREWSHIP_SETUP_TOKEN_FILE:?Set the path to the bootstrap-token file for this server}"
+  # Send credentials through stdin. Keep the bootstrap response out of logs.
+  WORKSPACE_ID=$(
+    printf '%s' "$SEED_ADMIN_PASSWORD" |
+      jq -Rse --rawfile setup "$CREWSHIP_SETUP_TOKEN_FILE" --arg email "$ADMIN_EMAIL" --arg name "$ADMIN_NAME" '
+        ($setup | rtrimstr("\n")) as $token |
+        if ($token | test("^[0-9a-fA-F]{64}$")) then
+          {setup_token: $token, email: $email, password: ., full_name: $name}
+        else error("Invalid setup token file") end' |
+      curl -fsS "$SERVER/api/v1/bootstrap" -H 'Content-Type: application/json' --data-binary @- |
+      jq -er '.workspace_id'
+  )
+  CREWSHIP_PASSWORD= "$CLI" login --email "$ADMIN_EMAIL" --password-stdin -s "$SERVER" <<<"$SEED_ADMIN_PASSWORD"
   "$CLI" workspace use "$WORKSPACE_ID" -s "$SERVER"
-elif echo "$bootstrap_out" | grep -qi "already\|exists\|bootstrapped"; then
-  echo "  Admin already exists, checking CLI auth..."
-  if ! "$CLI" whoami -s "$SERVER" >/dev/null 2>&1; then
-    echo "  ERROR: Admin exists but CLI is not authenticated. Run: $CLI login -s $SERVER" >&2
-    exit 1
-  fi
-else
-  echo "  Bootstrap response: $bootstrap_out"
-  if ! "$CLI" whoami -s "$SERVER" >/dev/null 2>&1; then
-    echo "  ERROR: Cannot authenticate. Run: $CLI login -s $SERVER" >&2
-    exit 1
-  fi
 fi
 
 echo "  Authenticated as: $("$CLI" whoami -s "$SERVER" 2>&1 | head -1)"
@@ -63,8 +63,8 @@ if [[ -n "${SEED_ANTHROPIC_API_KEY:-}" ]]; then
       --name CLAUDE_CODE_OAUTH_TOKEN \
       --type API_KEY \
       --provider ANTHROPIC \
-      --value "$SEED_ANTHROPIC_API_KEY" \
-      -s "$SERVER" || echo "  (credential may already exist)"
+      --value-stdin \
+      -s "$SERVER" <<<"$SEED_ANTHROPIC_API_KEY" || echo "  (credential may already exist)"
     echo ""
   fi
 fi

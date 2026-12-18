@@ -51,6 +51,7 @@ type covRT struct {
 	networkName        string                                          // network reported by list
 	createFn           func(req container.CreateRequest) (string, int) // nil => ("cov-cid-...", 201)
 	startFn            func(id string) int                             // nil => 204
+	waitBody           string
 	volumeCreateFail   bool
 	volumeCreateFailOn int                                         // fail only the Nth volumes/create call (1-based)
 	imgInspectFn       func(call int) (string, int)                // nil => local-present body
@@ -195,7 +196,11 @@ func (f *covRT) handler() http.HandlerFunc {
 
 		case strings.HasSuffix(path, "/wait"):
 			jsonHdr()
-			_, _ = w.Write([]byte(`{"StatusCode":0}`))
+			body := f.waitBody
+			if body == "" {
+				body = `{"StatusCode":0}`
+			}
+			_, _ = w.Write([]byte(body))
 
 		case r.Method == http.MethodDelete && strings.Contains(path, "/containers/"):
 			parts := strings.Split(path, "/")
@@ -810,43 +815,30 @@ func TestEnsureCrewRuntime_StartError(t *testing.T) {
 	}
 }
 
-// ---------- EnsureCrewRuntime: init-container chown fallback ----------
-
-func TestEnsureCrewRuntime_InitChownCreateFails_FallsBackToChmod(t *testing.T) {
+func TestEnsureCrewRuntime_InitChownCreateFails_LeavesModesAlone(t *testing.T) {
 	t.Parallel()
-	if euid := os.Geteuid(); euid == 0 || euid == 1001 {
-		// The chmod-0777 fallback only triggers when os.Chown(dir, 1001, 1001)
-		// fails. Root can chown to anyone, and uid 1001 (the agent uid — and
-		// the GitHub Actions "runner" user) can chown the dir to itself, so in
-		// both cases chown succeeds and the fallback is unreachable.
-		t.Skip("euid can chown to agent uid 1001 — chmod fallback unreachable")
-	}
-
-	f := &covRT{
-		createFn: func(req container.CreateRequest) (string, int) {
-			if req.Config != nil && req.Config.User == "0:0" {
-				return "", http.StatusInternalServerError // init container fails
-			}
-			return "real-cid-aaaaaaaaaaaa", 201
-		},
-	}
+	f := &covRT{createFn: func(container.CreateRequest) (string, int) {
+		return "", http.StatusInternalServerError
+	}}
 	cfg := covRTConfig(t)
 	p := f.provider(t, cfg)
-
-	id, err := p.EnsureCrewRuntime(context.Background(), covTeam())
-	if err != nil {
-		t.Fatalf("EnsureCrewRuntime must survive init-container failure: %v", err)
-	}
-	if id != "real-cid-aaaaaaaaaaaa" {
-		t.Errorf("id = %q, want real-cid-aaaaaaaaaaaa", id)
-	}
-	// The fallback chmods the bind dirs to 0777.
-	st, err := os.Stat(filepath.Join(cfg.OutputBasePath, "crew1"))
+	dirs, err := p.prepareCrewDirs(covTeam())
 	if err != nil {
 		t.Fatal(err)
 	}
-	if st.Mode().Perm() != 0o777 {
-		t.Errorf("output dir perm = %o, want 0777 fallback", st.Mode().Perm())
+	for _, dir := range dirs.all {
+		if err := os.Chmod(dir, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, err = p.EnsureCrewRuntime(t.Context(), covTeam())
+	if err == nil || !strings.Contains(err.Error(), "create failed") || len(f.creates) != 1 || len(f.starts) != 0 {
+		t.Fatalf("helper failure: %v, creates=%d starts=%v", err, len(f.creates), f.starts)
+	}
+	for _, dir := range dirs.all {
+		if st, err := os.Stat(dir); err != nil || st.Mode().Perm() != 0700 {
+			t.Fatalf("mode changed on %s: %v, %v", dir, st, err)
+		}
 	}
 }
 

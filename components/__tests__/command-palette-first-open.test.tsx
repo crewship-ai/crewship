@@ -13,7 +13,7 @@ vi.mock("@/hooks/use-auth", () => ({
   useIsInstanceAdmin: () => true,
   useSessionSafe: () => ({ data: { user: { id: "u-test" } }, status: "authenticated" }),
 }))
-vi.mock("@/hooks/use-access-mode", () => ({ useAccessMode: () => "trusted", useTrustedWorkspaceId: () => "ws-test" }))
+vi.mock("@/hooks/use-access-mode", () => ({ useAccessMode: () => "trusted", useTrustedWorkspaceId: () => "ws-test", useRestrictedSurfaces: () => null }))
 vi.mock("@/hooks/use-mobile", () => ({ useIsMobile: () => false }))
 vi.mock("@/lib/api-fetch", () => ({
   broadcastSessionExpired: vi.fn(),

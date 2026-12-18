@@ -28,8 +28,8 @@ func TestBuildMemoryInstructions(t *testing.T) {
 	if !strings.Contains(instructions, "AGENT.md") {
 		t.Error("instructions should reference AGENT.md")
 	}
-	if !strings.Contains(instructions, ".memory/daily/") {
-		t.Error("instructions should reference .memory/daily/ path")
+	if !strings.Contains(instructions, "memory.append_daily") {
+		t.Error("instructions should name the daily memory tool")
 	}
 }
 

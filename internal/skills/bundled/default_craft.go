@@ -12,16 +12,16 @@ import (
 
 // DefaultAgentSkills are the first-party Crewship playbooks every new agent
 // starts with (PRD chat v5, R10). Crewship Craft routes Sheet, Word,
-// artifact and routine requests and points to the other two by name, so an
+// artifact and routine requests and points to the other playbooks by name, so an
 // agent can act on the chat composer's "Create a routine" and artifact
 // requests without a manual install. Order is the order they are bound.
-var DefaultAgentSkills = []string{"crewship-craft", "crewship-artifacts", "routine-author"}
+var DefaultAgentSkills = []string{"crewship-craft", "crewship-artifacts", "routine-author", "crewship-excel"}
 
 // AssignDefaultCraftSkill attaches the default Crewship playbooks
 // (DefaultAgentSkills) in the same transaction as agent creation. Existing
 // agents keep their chosen bindings; the name is kept for its callers.
 //
-// Crewship Craft must be the bundled skill. The two playbooks it points to
+// Crewship Craft must be the bundled skill. The playbooks it points to
 // are optional: when a workspace already holds a same-named skill from
 // another source, that one is not attached and agent creation goes on.
 func AssignDefaultCraftSkill(ctx context.Context, tx *sql.Tx, agentID string) error {

@@ -14,15 +14,15 @@ production deploy time, and the only hard dependency is a container
 runtime if you intend to run agents (Docker, Podman, Colima, OrbStack,
 Apple Containers, or Rancher Desktop).
 
-Pick the install path that matches how you run software locally — the
-options below are first-class and tested on every release.
+For a beta or RC, [pin a published version](#pinning-a-version).
+See [local diagnostics](/guides/telemetry) for optional server panic reporting.
 
 <CardGroup cols={2}>
   <Card title="Homebrew" icon="apple" href="#homebrew">
-    macOS and Linuxbrew — one command, auto-upgrades.
+    Use the tap on macOS or Linux. Check the formula version.
   </Card>
   <Card title="curl | bash" icon="terminal" href="#curl--bash">
-    OS-agnostic install script with SHA-256 + cosign verification.
+    Install on macOS or Linux. Review the signature checks below.
   </Card>
   <Card title="Debian / RPM packages" icon="box" href="#debian--rpm-packages">
     `apt`/`dnf`-managed install with a bundled systemd service.
@@ -34,7 +34,13 @@ options below are first-class and tested on every release.
 
 ## Homebrew
 
-The release pipeline publishes two Homebrew formulae on every tag to `crewship-ai/homebrew-tap` (PR #444): a **full** binary that runs the daemon + embedded Next.js UI + CLI, and a **CLI-only** binary that's about half the size and only talks to a remote `crewshipd`.
+The [tap](https://github.com/crewship-ai/homebrew-tap) offers the full
+server with embedded UI and CLI, and a CLI-only client for a remote server.
+The current release workflow updates these formulas on stable tags only.
+An existing formula can point at an earlier prerelease or omit companion
+files. For agents, check that the sidecar and entrypoint are installed
+alongside the server or use the full archive. Check
+`brew info crewship-ai/tap/crewship` before installing.
 
 ```bash
 # Full — self-hosting users who'll run `crewship start` on this box
@@ -51,6 +57,7 @@ brew install crewship-ai/tap/crewship-cli
 | `crewship start` (run the daemon) | ✅ | ❌ |
 | `crewship doctor` (local Docker / Apple Container detection) | ✅ | ❌ |
 | `crewship admin` (direct SQLite recovery) | ✅ | ❌ |
+| `crewship diagnostics` | ✅ | ✅ |
 | `crewship telemetry` | ✅ | ❌ |
 | `crewship memory log/show/restore` (local audit chain) | ✅ | ❌ |
 
@@ -77,34 +84,21 @@ Once installed (full variant), jump to the [quickstart](/quickstart) to bring th
 
 ## curl | bash
 
-The one-liner installer detects your OS and architecture, downloads
-the matching release archive from GitHub, verifies the SHA-256 against
-the signed `checksums.txt`, and — when `cosign` is on your PATH — also
-verifies the keyless Sigstore signature against the expected GitHub
-Actions OIDC identity.
-
-```bash
-curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | bash
-```
-
-<Note>
-The short `https://crewship.ai/install` alias will point at this
-script once the project website goes live; until then, fetch it
-straight from the repo as shown above.
-</Note>
-
-Missing `cosign` produces a soft warning rather than a hard failure so
-the one-liner keeps working for first-time users — install it from
-[sigstore.dev/cosign](https://docs.sigstore.dev/cosign/system_config/installation/)
-for full supply-chain verification.
+The installer detects your OS and architecture and downloads the matching
+release archive. By default it asks GitHub for the latest stable release.
+If only prereleases exist, that lookup can return 404.
 
 ### Pinning a version
 
+Choose an exact [published tag](https://github.com/crewship-ai/crewship/releases)
+and pass it to Bash. This example installs a release candidate.
+
 ```bash
-CREWSHIP_VERSION=v0.1.0-beta.1 curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 bash
 ```
 
-Omitting the variable picks the latest stable tag.
+For a stable release, use its tag or omit `CREWSHIP_VERSION` to select
+the latest stable release when available.
 
 ### Custom install directory
 
@@ -113,12 +107,11 @@ By default the script prefers a no-sudo user dir on your `PATH`
 `/usr/local/bin`. Override with:
 
 ```bash
-CREWSHIP_INSTALL_DIR=$HOME/.crewship/bin curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | bash
+curl -fsSL https://raw.githubusercontent.com/crewship-ai/crewship/main/scripts/install.sh | CREWSHIP_VERSION=v0.1.0-rc.5 CREWSHIP_INSTALL_DIR="$HOME/.crewship/bin" bash
 ```
 
 <Warning>
-`CREWSHIP_SKIP_VERIFY=1` disables checksum and signature verification.
-Use it only for offline mirror testing — never for normal installs.
+Keep verification enabled. `CREWSHIP_SKIP_VERIFY=1` skips checks for versioned releases and the installer refuses it for nightlies.
 </Warning>
 
 ### What the script does
@@ -127,10 +120,13 @@ Use it only for offline mirror testing — never for normal installs.
 2. Downloads the archive **and** `checksums.txt` over TLS.
 3. Computes SHA-256 of the archive, matches against the line in
    `checksums.txt`.
-4. If `cosign` is present, verifies the archive's signature against
-   `EXPECTED_CERT_IDENTITY_RE = https://github.com/crewship-ai/crewship/.github/workflows/release.yml@.*`
-   and `EXPECTED_OIDC_ISSUER = https://token.actions.githubusercontent.com`.
-5. Extracts and moves the `crewship` binary into the install directory.
+4. For versioned releases the installer checks the archive signature when
+   `cosign` and both signature files are available. Missing files or a
+   missing tool can skip this step. Check the verification output. For an
+   exact nightly tag (`nightly-YYYYMMDD-rN`), the installer requires
+   `cosign` and verifies both the checksum list and the archive against the
+   nightly workflow identity.
+5. Extracts the archive and installs the binary and available companions.
 
 Source: [`scripts/install.sh`](https://github.com/crewship-ai/crewship/blob/main/scripts/install.sh).
 
@@ -283,10 +279,8 @@ The root `Dockerfile` is three stages: `frontend` (Node, builds the
 Next.js export), `backend` (Go, embeds that export into the `crewship`
 binary) and `runtime` (Alpine, the binary plus the `ENV` defaults in the
 table above). Both the compose file and the published images build the
-same file; the only inputs are five build-args — `VERSION`, `COMMIT` and
-`DATE` (what `crewship version` reports), and `SENTRY_DSN` /
-`NEXT_PUBLIC_SENTRY_DSN` (crash reporting, empty by default so a local
-build ships telemetry-disabled). A local build therefore reports
+same file. `VERSION`, `COMMIT` and `DATE` set the build identity.
+No reporting target is compiled in. A local build reports
 `version: dev`, and `crewship self-update` refuses such a build.
 
 ### Published images and how to verify one
@@ -436,8 +430,7 @@ crewship doctor            # runtime + data-dir + DB sanity check
 
 `--fix` enables safe auto-repairs (currently: create the data
 directory if missing). To check whether crash-reporting telemetry is
-opted in, use `crewship telemetry status` instead — that's a separate
-command.
+active, use `crewship diagnostics status` on the running instance.
 
 Next stop: [quickstart](/quickstart) for the first run and admin user
 bootstrap. For development work (running the Go server + Next.js dev
@@ -448,9 +441,11 @@ server side-by-side), see [Developer installation](/guides/installation).
 Download the release tarball + `checksums.txt` + (optionally) the
 cosign bundle from GitHub Releases on a network-connected machine,
 verify it manually with `sha256sum -c` and `cosign verify-blob`, and
-copy the binary to your target host. The binary has no runtime fetch
-behavior — no embedded analytics, no auto-update — so once it's on
-disk you're done.
+transfer the complete verified archive with its companions and notices.
+Plan for component downloads, image pulls, dependencies and model access.
+Disable passive update checks with `CREWSHIP_SKIP_UPDATE_CHECK=1`, review
+[crash reporting](/guides/telemetry), pre-stage required assets and enforce
+outbound restrictions at the network boundary.
 
 For air-gapped Docker hosts, verify the image on the connected machine
 first ([Published images and how to verify one](#published-images-and-how-to-verify-one)),
@@ -464,4 +459,4 @@ required.)
 - [Quickstart](/quickstart) — first run, admin bootstrap, seeding demo data.
 - [Developer installation](/guides/installation) — building from source, `dev.sh`, multi-instance layout.
 - [Environment variables](/configuration/environment) — full reference of `CREWSHIP_*` knobs.
-- [Telemetry](/guides/telemetry) — opt-out before the first start if you prefer.
+- [Telemetry](/guides/telemetry) — local by default on all builds.

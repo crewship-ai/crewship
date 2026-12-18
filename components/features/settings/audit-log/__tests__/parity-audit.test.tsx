@@ -135,10 +135,10 @@ describe("PAR-114 Events card header", () => {
     expect(document.querySelectorAll("[data-slot=audit-histogram]")).toHaveLength(1)
   })
 
-  it("names the table's columns Time, Who, What happened", async () => {
+  // Harbor 4 v76: quiet rows (dot · what · kind and action · who · time), no column heads.
+  it("draws quiet rows, not a table with column heads", async () => {
     await renderPage()
     const card = screen.getByRole("region", { name: "All changes" })
-    for (const c of ["Time", "Who", "What happened"]) expect(within(card).getByText(c)).toBeInTheDocument()
-    expect(within(card).queryByText("Person")).toBeNull()
+    for (const c of ["Time", "What happened"]) expect(within(card).queryByText(c)).toBeNull()
   })
 })

@@ -204,7 +204,7 @@ func TestSeedAgents_CreatesAllAgents(t *testing.T) {
 	var ids map[string]string
 	_ = captureStdoutCovCli2(t, func() {
 		var err error
-		ids, _, err = seedAgents(context.Background(), newSeedClient(stub), crewIDs)
+		ids, _, err = seedAgents(context.Background(), newSeedClient(stub), crewIDs, seedAgentMode{})
 		if err != nil {
 			t.Errorf("seedAgents: %v", err)
 		}
@@ -235,7 +235,7 @@ func TestSeedAgents_SkipsUnknownCrewAndPropagatesErrors(t *testing.T) {
 	var ids map[string]string
 	_ = captureStdoutCovCli2(t, func() {
 		var err error
-		ids, _, err = seedAgents(context.Background(), newSeedClient(stub), map[string]string{})
+		ids, _, err = seedAgents(context.Background(), newSeedClient(stub), map[string]string{}, seedAgentMode{})
 		if err != nil {
 			t.Errorf("seedAgents: %v", err)
 		}
@@ -251,13 +251,13 @@ func TestSeedAgents_SkipsUnknownCrewAndPropagatesErrors(t *testing.T) {
 		crewIDs[c.Slug] = covCrewIDCli2
 	}
 	_ = captureStdoutCovCli2(t, func() {
-		if _, _, err := seedAgents(context.Background(), newSeedClient(stub), crewIDs); err == nil ||
+		if _, _, err := seedAgents(context.Background(), newSeedClient(stub), crewIDs, seedAgentMode{}); err == nil ||
 			!strings.Contains(err.Error(), "agent "+seeddata.ActiveAgents()[0].Slug) {
 			t.Errorf("got %v", err)
 		}
 	})
 
-	if _, _, err := seedAgents(canceledCtx(), newSeedClient(stub), crewIDs); err != context.Canceled {
+	if _, _, err := seedAgents(canceledCtx(), newSeedClient(stub), crewIDs, seedAgentMode{}); err != context.Canceled {
 		t.Errorf("canceled: got %v", err)
 	}
 }
@@ -743,7 +743,7 @@ func TestSeedAgents_MidLoopCancellation(t *testing.T) {
 		crewIDs[c.Slug] = covCrewIDCli2
 	}
 	_ = captureStdoutCovCli2(t, func() {
-		if _, _, err := seedAgents(ctx, cli.NewClient(srv.URL, "tok", covWS), crewIDs); err != context.Canceled {
+		if _, _, err := seedAgents(ctx, cli.NewClient(srv.URL, "tok", covWS), crewIDs, seedAgentMode{}); err != context.Canceled {
 			t.Errorf("got %v, want context.Canceled", err)
 		}
 	})

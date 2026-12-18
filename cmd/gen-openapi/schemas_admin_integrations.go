@@ -270,7 +270,6 @@ func operationalDomainSchemaCatalog() map[string]map[string]DomainSchema {
 	authPublic := map[string]DomainSchema{
 		"GET /api/health":                 {Response: objectSchema(map[string]any{"status": stringSchema()})},
 		"GET /api/v1/system/setup-status": {Response: anyObject()},
-		"GET /api/v1/system/telemetry":    {Response: anyObject()},
 		"GET /api/v1/auth/google/status":  {Response: objectSchema(map[string]any{"enabled": boolSchema()})},
 		"POST /api/v1/bootstrap":          {Request: anyObject(), Response: anyObject()},
 		"POST /api/v1/auth/signup":        {Request: objectSchema(map[string]any{"full_name": stringSchema(), "email": stringSchema(), "password": stringSchema()}), Response: anyObject()},

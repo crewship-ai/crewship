@@ -164,6 +164,10 @@ func newDriftFixtureState(t *testing.T, containerName, runningImage string, stat
 		case strings.HasSuffix(path, "/start"):
 			w.WriteHeader(http.StatusNoContent)
 
+		case strings.HasSuffix(path, "/wait"):
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{"StatusCode": 0})
+
 		// Exec create / inspect — needed for the post-create hooks.
 		case strings.HasSuffix(path, "/exec") && r.Method == http.MethodPost:
 			w.Header().Set("Content-Type", "application/json")
