@@ -131,6 +131,14 @@ func carriedVolumes(ctx context.Context) []mount.Mount {
 	return carry
 }
 
+func carriedVolumeNames(ctx context.Context) []string {
+	var names []string
+	for _, m := range carriedVolumes(ctx) {
+		names = append(names, m.Source)
+	}
+	return names
+}
+
 func carriedVolume(ctx context.Context, name string) bool {
 	return name != "" && slices.ContainsFunc(carriedVolumes(ctx), func(m mount.Mount) bool { return m.Source == name })
 }

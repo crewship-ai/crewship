@@ -19,6 +19,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -26,6 +27,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/provider"
 )
 
@@ -410,5 +412,26 @@ func TestContainerStart_TolerantOfAnUninformativeStatusProbe(t *testing.T) {
 	if rec.Code != http.StatusOK {
 		t.Fatalf("status = %d, want 200 — an unreadable probe is not evidence the crew is down: %s",
 			rec.Code, rec.Body.String())
+	}
+}
+
+// A mount in the crew's stored configuration that the rules no longer allow
+// is the crew owner's to fix: 422 with the repair message, not a 502. Other
+// runtime failures stay 502.
+func TestContainerStart_DisallowedMountIs422(t *testing.T) {
+	for _, tc := range []struct {
+		err  error
+		code int
+	}{
+		{fmt.Errorf("start: %w: \"mnt-shared\" is not this crew's volume", devcontainer.ErrMountNotAllowed), http.StatusUnprocessableEntity},
+		{fmt.Errorf("start: %w: \"/tmp\"", devcontainer.ErrMountTargetNotAllowed), http.StatusUnprocessableEntity},
+		{errors.New("daemon unreachable"), http.StatusBadGateway},
+	} {
+		h, wsID, crewID := startTestHandler(t, &startFakeProvider{ensureErr: tc.err})
+		rec := httptest.NewRecorder()
+		h.ContainerStart(rec, startRequest(crewID, wsID, "OWNER"))
+		if rec.Code != tc.code || !strings.Contains(rec.Body.String(), "starting the crew container failed") {
+			t.Errorf("%v: %d %s, want %d", tc.err, rec.Code, rec.Body.String(), tc.code)
+		}
 	}
 }

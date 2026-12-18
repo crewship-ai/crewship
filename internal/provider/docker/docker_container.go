@@ -1103,6 +1103,8 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 							"container", containerName,
 							"container_contract", runtimeContractOf(inspect.Config),
 							"build_contract", wantContract,
+							"detached_volumes", detachedVolumes(planCtx),
+							"carried_volumes", carriedVolumeNames(planCtx),
 						)
 						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 							return "", false, err
@@ -1132,7 +1134,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					if crewContainerHoldsNoProcesses(c.State) {
 						p.logger.Info("recreating stopped container (crew mounts changed)",
 							"container", containerName, "crew_id", team.ID, "drift", drift,
-							"detached_volumes", detachedVolumes(planCtx), "carried_volumes", len(carriedVolumes(planCtx)))
+							"detached_volumes", detachedVolumes(planCtx), "carried_volumes", carriedVolumeNames(planCtx))
 						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 							return "", false, err
 						}
