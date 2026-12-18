@@ -12,6 +12,9 @@ func TestLoginDevice_BoundToUserAndExpiry(t *testing.T) {
 		t.Fatal(err)
 	}
 	now := time.Now()
+	if value, err := v.IssueLoginDevice("u1", "", now); err == nil || value != "" {
+		t.Fatal("issued a device cookie without a credential version")
+	}
 	c, err := v.IssueLoginDevice("u1", "cred1", now)
 	if err != nil {
 		t.Fatal(err)

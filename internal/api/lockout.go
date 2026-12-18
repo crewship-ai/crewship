@@ -2,17 +2,18 @@ package api
 
 import (
 	"context"
-	"crypto/sha256"
 	"database/sql"
 	"errors"
 	"fmt"
 	"net"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 	"golang.org/x/crypto/bcrypt"
+
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
 
 // Brute-force lockout. Layered on TOP of the per-IP rate limiter — that
@@ -229,7 +230,7 @@ func verifySignin(ctx context.Context, db *sql.DB, email, password string, now t
 	cred := credentialTag(hashedPw)
 
 	device := ""
-	if src.Device != nil {
+	if cred != "" && src.Device != nil {
 		device = src.Device(userID, cred)
 	}
 	source := lockoutSourceKey(src.IP)
@@ -459,18 +460,24 @@ func drainedLevel(count int, lastFailedAt sql.NullString, now time.Time, step ti
 	return level
 }
 
+var bcryptRecord = regexp.MustCompile(`^\$2[aby]?\$[0-9]{2}\$[./A-Za-z0-9]{53}$`)
+
 // credentialTag identifies the password version an account has: the
 // salt of its bcrypt hash, which GenerateFromPassword draws at random for
 // every new password. It is not secret and is never hashed again; it only
 // tells whether the password changed since a per-source lock or a device
-// cookie was issued. Never retain a reference to the complete hash in
-// the source map, even for malformed rows.
+// cookie was issued. An unrecognized record provides no device identity.
+// Clone just the salt so the source map never retains the complete hash.
 func credentialTag(hashedPassword string) string {
-	const saltStart, saltEnd = 7, 29 // "$2a$10$" + 22 salt characters
-	if len(hashedPassword) >= saltEnd && strings.HasPrefix(hashedPassword, "$2") && hashedPassword[saltStart-1] == '$' {
-		return strings.Clone(hashedPassword[saltStart:saltEnd])
+	if !bcryptRecord.MatchString(hashedPassword) {
+		return ""
 	}
-	return fmt.Sprintf("%x", sha256.Sum256([]byte(hashedPassword)))
+	if _, err := bcrypt.Cost([]byte(hashedPassword)); err != nil {
+		return ""
+	}
+	const saltLen, digestLen = 22, 31
+	end := len(hashedPassword) - digestLen
+	return strings.Clone(hashedPassword[end-saltLen : end])
 }
 
 // Per (account, source) lockout state, where a source is a client address

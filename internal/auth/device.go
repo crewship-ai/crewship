@@ -38,6 +38,9 @@ const LoginDeviceTTL = 90 * 24 * time.Hour
 // IssueLoginDevice returns a fresh device cookie value for userID at
 // credential version credential, valid until now+LoginDeviceTTL.
 func (v *JWTValidator) IssueLoginDevice(userID, credential string, now time.Time) (string, error) {
+	if userID == "" || credential == "" {
+		return "", errors.New("login device requires a user and credential version")
+	}
 	if v == nil || len(v.deviceKey) == 0 {
 		return "", errors.New("login device key not configured")
 	}

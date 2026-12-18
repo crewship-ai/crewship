@@ -403,6 +403,24 @@ func TestCredentialTag_ChangesWithEveryNewPassword(t *testing.T) {
 	}
 }
 
+func TestCredentialTag_RequiresRecognizedBcryptRecord(t *testing.T) {
+	raw, err := bcrypt.GenerateFromPassword([]byte("fixture"), bcrypt.MinCost)
+	if err != nil {
+		t.Fatal(err)
+	}
+	record := string(raw)
+	for _, invalid := range []string{"", "unsupported", record[:29], record + "x", record[:4] + "00" + record[6:], record[:8] + "?" + record[9:]} {
+		if credentialTag(invalid) != "" {
+			t.Fatal("unrecognized password record yielded a credential version")
+		}
+	}
+	for _, prefix := range []string{"$2$", "$2a$", "$2b$", "$2y$"} {
+		if credentialTag(prefix+record[4:]) != record[7:29] {
+			t.Errorf("unexpected salt for prefix %s", prefix)
+		}
+	}
+}
+
 func TestLockoutSourceKey_GroupsIPv6By64(t *testing.T) {
 	if a, b := lockoutSourceKey("2001:db8:1:2::1"), lockoutSourceKey("2001:db8:1:2:ffff::9"); a != b {
 		t.Errorf("same /64 gave different keys %q %q", a, b)
