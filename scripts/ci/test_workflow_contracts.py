@@ -1056,6 +1056,23 @@ class WorkflowContracts(unittest.TestCase):
         for name in ('TestHostedGridcraftStructuralRoundTrip', 'TestHostedGridcraftChartOnNewSheet'):
             self.assertRegex(name, selector)
 
+    def test_candidate_triggers_on_selected_gridcraft_test_files(self):
+        import shlex
+        import yaml
+        workflow = yaml.load(self.text('craft-candidate.yml'), Loader=yaml.BaseLoader)
+        paths = workflow['on']['pull_request']['paths']
+        steps = workflow['jobs']['qualify']['steps']
+        command, = [shlex.split(line) for step in steps for line in step.get('run', '').splitlines()
+                    if 'real_gridcraft_engine' in line]
+        selector = re.compile(command[command.index('-run') + 1])
+        selected = set()
+        for source in (ROOT / 'internal/api').glob('*_test.go'):
+            names = re.findall(r'^func (Test\w+)\(', source.read_text(), re.MULTILINE)
+            if any(selector.search(name) for name in names):
+                selected.add(source.relative_to(ROOT).as_posix())
+        self.assertTrue(selected)
+        self.assertFalse(selected.difference(paths))
+
     def test_candidate_runs_real_engine_suites(self):
         import shlex
         import yaml
