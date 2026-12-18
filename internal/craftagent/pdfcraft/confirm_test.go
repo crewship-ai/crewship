@@ -149,14 +149,22 @@ func TestPageDeletionWaitsForThePersonsConfirmation(t *testing.T) {
 	refusal(t, svc.Call(context.Background(), a, b, call), craftagent.ReasonConfirmPending)
 
 	conf.Answer(call.ConfirmationID, true)
-	call.RequestID = "r-2"
-	out = svc.Call(context.Background(), a, b, call)
-	if out.Refusal != nil || len(st.Versions) != 2 {
+	other := call
+	other.RequestID = "r-2"
+	refusal(t, svc.Call(t.Context(), a, b, other), craftagent.ReasonConfirmInvalid)
+	if e.steps != nil || len(st.Versions) != 1 {
+		t.Fatal("a different request ran with the original confirmation")
+	}
+	out = svc.Call(t.Context(), a, b, call)
+	if out.Status != craftagent.StatusSaved || out.Replayed || out.Version != 2 || len(st.Versions) != 2 {
 		t.Fatalf("confirmed call %+v", out)
 	}
 	// One confirmation, one change.
-	call.RequestID = "r-3"
-	refusal(t, svc.Call(context.Background(), a, b, call), craftagent.ReasonConfirmInvalid)
+	e.steps = nil
+	replay := svc.Call(t.Context(), a, b, call)
+	if replay.Status != craftagent.StatusSaved || !replay.Replayed || replay.Version != out.Version || e.steps != nil || len(st.Versions) != 2 {
+		t.Fatalf("replayed deletion: %+v", replay)
+	}
 
 	// A declined redaction never reaches the engine.
 	e.steps = nil
