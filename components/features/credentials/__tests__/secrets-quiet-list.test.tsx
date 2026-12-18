@@ -43,8 +43,8 @@ function access(actions: Record<string, "allowed" | "denied">) {
   return ok({ actions: Object.fromEntries(Object.entries(actions).map(([k, state]) => [k, { state, reason: "" }])) })
 }
 
-function renderList(rows: QuietSecret[], over: Partial<React.ComponentProps<typeof SecretsQuietList>> = {}) {
-  const props = {
+function listProps(rows: QuietSecret[], over: Partial<React.ComponentProps<typeof SecretsQuietList>> = {}) {
+  return {
     rows,
     group: "none" as const,
     onGroupChange: vi.fn(),
@@ -58,6 +58,10 @@ function renderList(rows: QuietSecret[], over: Partial<React.ComponentProps<type
     now: NOW,
     ...over,
   }
+}
+
+function renderList(rows: QuietSecret[], over: Partial<React.ComponentProps<typeof SecretsQuietList>> = {}) {
+  const props = listProps(rows, over)
   render(<SecretsQuietList {...props} />)
   return props
 }
@@ -154,6 +158,24 @@ describe("secrets quiet list", () => {
     expect(props.onToggle).toHaveBeenCalledWith("k3")
     fireEvent.click(screen.getByRole("button", { name: /Load 50 more/ }))
     expect(screen.getAllByRole("listitem")).toHaveLength(63)
+  })
+
+  it("keeps a click before passive effects run and resets only for a new list", () => {
+    const rows = Array.from({ length: 63 }, (_, i) => secret({ id: `k${i}`, name: `KEY_${i}` }))
+    function ClickOnMount() {
+      React.useLayoutEffect(() => {
+        expect(screen.getAllByRole("listitem")).toHaveLength(50)
+        screen.getByRole("button", { name: /Load 50 more/ }).click()
+      }, [])
+      return null
+    }
+    const { rerender } = render(<><SecretsQuietList {...listProps(rows)} /><ClickOnMount /></>)
+    expect(screen.getAllByRole("listitem")).toHaveLength(63)
+    rerender(<><SecretsQuietList {...listProps([...rows])} /><ClickOnMount /></>)
+    expect(screen.getAllByRole("listitem")).toHaveLength(63)
+    rerender(<><SecretsQuietList {...listProps(rows.slice(1))} /><ClickOnMount /></>)
+    expect(screen.getAllByRole("listitem")).toHaveLength(50)
+    expect(screen.getByText("Showing 50 of 62")).toBeInTheDocument()
   })
 
   it("Select all shown picks the rows on screen; Shift+click picks a range", () => {

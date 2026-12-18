@@ -296,7 +296,9 @@ describe("the Secrets table", () => {
     expect(table().getAllByRole("listitem")).toHaveLength(50)
     expect(screen.getByText("Showing 50 of 63")).toBeInTheDocument()
     fireEvent.click(screen.getByRole("button", { name: /load 50 more/i }))
+    expect(await screen.findByText("Showing 63 of 63")).toBeInTheDocument()
     expect(table().getAllByRole("listitem")).toHaveLength(63)
+    expect(screen.queryByRole("button", { name: /load 50 more/i })).not.toBeInTheDocument()
   })
 })
 

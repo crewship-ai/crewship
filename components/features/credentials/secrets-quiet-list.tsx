@@ -107,11 +107,14 @@ export function SecretsQuietList({
 }) {
   const [limit, setLimit] = React.useState(VAULT_PAGE_SIZE)
   const quiet = useQuietOpen()
-  // A new filter is a new list: start from the top again, nothing open.
+  // Reset pagination before the list becomes interactive. A passive reset
+  // can overwrite a Load more click made immediately after the list appears.
   const key = rows.map((r) => r.id).join(",")
   const { setOpenId } = quiet
-  React.useEffect(() => {
+  React.useLayoutEffect(() => {
     setLimit(VAULT_PAGE_SIZE)
+  }, [key])
+  React.useEffect(() => {
     setOpenId((cur) => (cur && rows.some((r) => r.id === cur) ? cur : null))
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [key])
