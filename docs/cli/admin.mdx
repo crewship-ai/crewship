@@ -673,6 +673,22 @@ workspace with its crews and agents. The instance audit keeps the record.
 |---|---|---|
 | `--confirm` | yes | Repeat the slug. |
 
+### skill-owner \<skill-id\>
+
+`crewship admin instance skill-owner <skill-id> --workspace <slug>`
+
+`POST /api/v1/admin/instance/skills/{skillId}/owner`. Gives a skill that has
+no owning workspace to one workspace. The upgrade that scoped skills to
+workspaces leaves a skill without an owner when it cannot tell which
+workspace it belongs to. Bundled skills and skills that already have an owner
+are refused. If agents of other workspaces still use the skill, the server
+refuses unless `--detach-others` removes those assignments.
+
+| Flag | Required | Description |
+|---|---|---|
+| `--workspace` | yes | Slug of the workspace that will own the skill. |
+| `--detach-others` | no | Remove the skill from agents of other workspaces. |
+
 ### suspend \<email\>
 
 `POST /api/v1/admin/instance/people/{userId}/suspend`. The account can no

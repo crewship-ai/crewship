@@ -12,6 +12,7 @@ package main
 //	update-workspace <slug>             PATCH  /api/v1/admin/instance/workspaces/{ws}
 //	transfer <slug> --to <email>        POST   /api/v1/admin/instance/workspaces/{ws}/transfer-ownership
 //	delete-workspace <slug>             DELETE /api/v1/admin/instance/workspaces/{ws}
+//	skill-owner <skill-id> --workspace  POST   /api/v1/admin/instance/skills/{skill}/owner
 //	suspend | reactivate <email>        POST   /api/v1/admin/instance/people/{user}/suspend|reactivate
 //	setup-link <email> [--revoke]       POST | DELETE /api/v1/admin/instance/people/{user}/setup-link
 //	add-admin | remove-admin <email>    PUT | DELETE /api/v1/admin/instance/admins/{user}
@@ -322,6 +323,49 @@ as ADMIN.`,
 		}
 		cli.PrintSuccess(fmt.Sprintf("%s now owns %s.", to, ws.Name))
 		return nil
+	},
+}
+
+var adminInstanceSkillOwnerCmd = &cobra.Command{
+	Use:   "skill-owner <skill-id> --workspace <slug>",
+	Short: "Give a skill that has no owning workspace to one workspace",
+	Long: `POST /api/v1/admin/instance/skills/{skillId}/owner. For a skill the upgrade
+could not attribute to a single workspace. Only a skill without an owner can
+be given one; bundled skills are refused. If agents of other workspaces still
+use the skill, the server refuses unless --detach-others removes those
+assignments.`,
+	Args: cobra.ExactArgs(1),
+	RunE: func(cmd *cobra.Command, args []string) error {
+		client, err := requireAuthInstance()
+		if err != nil {
+			return err
+		}
+		skillID := strings.TrimSpace(args[0])
+		if skillID == "" {
+			return cli.WithExitCode(errors.New("a skill id is required"), cli.ExitValidation)
+		}
+		slug, _ := cmd.Flags().GetString("workspace")
+		detach, _ := cmd.Flags().GetBool("detach-others")
+		ws, err := instanceWorkspace(client, slug)
+		if err != nil {
+			return err
+		}
+		var out struct {
+			SkillID             string `json:"skill_id" yaml:"skill_id"`
+			WorkspaceID         string `json:"workspace_id" yaml:"workspace_id"`
+			DetachedAssignments int    `json:"detached_assignments" yaml:"detached_assignments"`
+		}
+		if err := postJSON(client, "/api/v1/admin/instance/skills/"+url.PathEscape(skillID)+"/owner",
+			map[string]any{"workspace_id": ws.ID, "detach_others": detach}, &out); err != nil {
+			return err
+		}
+		return resolvedFormatter(cmd).AutoHuman(out, func() {
+			msg := fmt.Sprintf("%s now owns skill %s.", ws.Name, out.SkillID)
+			if out.DetachedAssignments > 0 {
+				msg += fmt.Sprintf(" Removed it from %d agent(s) in other workspaces.", out.DetachedAssignments)
+			}
+			cli.PrintSuccess(msg)
+		})
 	},
 }
 
@@ -664,6 +708,10 @@ func init() {
 	adminInstanceTransferCmd.Flags().String("to", "", "Email of the new owner (required)")
 	_ = adminInstanceTransferCmd.MarkFlagRequired("to")
 
+	adminInstanceSkillOwnerCmd.Flags().String("workspace", "", "Slug of the workspace that will own the skill (required)")
+	adminInstanceSkillOwnerCmd.Flags().Bool("detach-others", false, "Remove the skill from agents of other workspaces")
+	_ = adminInstanceSkillOwnerCmd.MarkFlagRequired("workspace")
+
 	adminInstanceDeleteWorkspaceCmd.Flags().String("confirm", "", "Repeat the workspace slug to confirm (required)")
 	_ = adminInstanceDeleteWorkspaceCmd.MarkFlagRequired("confirm")
 
@@ -678,7 +726,7 @@ func init() {
 
 	adminInstanceCmd.AddCommand(
 		adminInstanceAddPersonCmd, adminInstanceGrantCmd, adminInstanceRevokeCmd,
-		adminInstanceCreateWorkspaceCmd, adminInstanceUpdateWorkspaceCmd, adminInstanceTransferCmd, adminInstanceDeleteWorkspaceCmd,
+		adminInstanceCreateWorkspaceCmd, adminInstanceUpdateWorkspaceCmd, adminInstanceTransferCmd, adminInstanceDeleteWorkspaceCmd, adminInstanceSkillOwnerCmd,
 		adminInstanceSuspendCmd, adminInstanceReactivateCmd, adminInstanceSetupLinkCmd,
 		adminInstanceAddAdminCmd, adminInstanceRemoveAdminCmd, adminInstanceAuditCmd,
 	)
