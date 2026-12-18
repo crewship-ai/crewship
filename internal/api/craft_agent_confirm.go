@@ -52,6 +52,24 @@ func (c *craftAgentConfirmations) Ask(ctx context.Context, b craftagent.Binding,
 		SELECT rowid FROM craft_agent_confirmations WHERE expires_at < ? LIMIT ?)`, now.Add(-craftAgentConfirmRetention).Unix(), craftAgentPruneBatch); err != nil {
 		return craftagent.Confirmation{}, err
 	}
+	// The writer fence serializes lookup and insert. A lost response must
+	// not create a second decision or extend the original deadline.
+	var prior craftagent.Confirmation
+	var deadline int64
+	err = tx.QueryRowContext(ctx, `SELECT id,summary,tool,page_id,base_version,expires_at
+		FROM craft_agent_confirmations
+		WHERE workspace_id=? AND chat_id=? AND page_id=? AND run_id=? AND user_id=? AND agent_id=?
+		  AND app=? AND tool=? AND request_id=? AND call_sha256=? AND base_version=? AND expires_at>?
+		ORDER BY created_at, rowid LIMIT 1`,
+		b.WorkspaceID, b.ChatID, b.Document.PageID, b.RunID, b.UserID, b.AgentID, b.Document.App, t.Name, call.RequestID, sha, call.BaseVersion, now.Unix()).
+		Scan(&prior.ID, &prior.Summary, &prior.Tool, &prior.PageID, &prior.BaseVersion, &deadline)
+	if err == nil {
+		prior.ExpiresAt = time.Unix(deadline, 0).UTC().Format(time.RFC3339)
+		return prior, tx.Commit()
+	}
+	if !errors.Is(err, sql.ErrNoRows) {
+		return craftagent.Confirmation{}, err
+	}
 	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_confirmations(id,workspace_id,page_id,chat_id,run_id,user_id,agent_id,app,tool,call_sha256,base_version,summary,expires_at,created_at,request_id)
 		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, b.WorkspaceID, b.Document.PageID, b.ChatID, b.RunID, b.UserID, b.AgentID, b.Document.App, t.Name, sha, call.BaseVersion, summary, expires.Unix(), now.Unix(), call.RequestID); err != nil {
 		return craftagent.Confirmation{}, err

@@ -107,6 +107,39 @@ func TestCraftAgentLedgerConcurrentClaimsAndDoubleWrite(t *testing.T) {
 	}
 }
 
+func TestCraftAgentConfirmationRetriesKeepOneQuestion(t *testing.T) {
+	r, _, b, ctx := craftAgentWordRig(t)
+	now := time.Unix(1_900_000_000, 0)
+	c := &craftAgentConfirmations{m: r.m, now: func() time.Time { return now }}
+	tool := craftagent.Tool{Name: "delete_pages", Access: craftagent.AccessWrite, Confirm: true}
+	call := craftagent.Call{Tool: tool.Name, BaseVersion: 1, RequestID: "retry"}
+	ask := func(call craftagent.Call, hash, summary string) craftagent.Confirmation {
+		t.Helper()
+		question, err := c.Ask(ctx, b, tool, call, hash, summary)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return question
+	}
+	first := ask(call, hashA, "Delete pages 3-5")
+	now = now.Add(time.Minute)
+	for _, state := range []string{"pending", "confirmed", "used"} {
+		mustExec(t, r.f.rig.db, "UPDATE craft_agent_confirmations SET state=? WHERE id=?", state, first.ID)
+		if got := ask(call, hashA, "regenerated summary"); got != first {
+			t.Fatalf("%s retry changed question: %+v", state, got)
+		}
+	}
+	other := call
+	other.RequestID = "other"
+	if ask(other, hashA, "another request").ID == first.ID || ask(call, hashB, "other pages").ID == first.ID {
+		t.Fatal("question crossed request or parameters")
+	}
+	now = now.Add(craftAgentConfirmTTL)
+	if ask(call, hashA, "fresh decision").ID == first.ID {
+		t.Fatal("reused expired question")
+	}
+}
+
 // A confirmation covers exactly its document, run, person, tool, params and
 // base; it lapses after its TTL, a declined one stays declined, and expired
 // rows are pruned a day later as new questions come.

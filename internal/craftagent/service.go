@@ -366,7 +366,6 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 		replay.Replayed = true
 		return replay
 	}
-	defer s.settle(ctx, b, call.RequestID, &out)
 	if t.Confirm {
 		if done, o := s.confirm(ctx, a, b, t, call); done {
 			// Nothing ran: a question or a refusal of the confirmation is
@@ -375,6 +374,7 @@ func (s *Service) write(ctx context.Context, a Adapter, b Binding, t Tool, call 
 			return o
 		}
 	}
+	defer s.settle(ctx, b, call.RequestID, &out)
 	head, base, err := s.Store.Head(ctx, b)
 	if err != nil {
 		return s.refused(ctx, b, t, call, refusalOr(err, ReasonEngine))
