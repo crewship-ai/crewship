@@ -21,79 +21,247 @@ type Hub interface {
 	BroadcastChannelContext(context.Context, string, string, string, any) error
 }
 
+// Batch bounds. One write transaction projects up to batchEvents outbox events
+// and stops early once batchRecipients recipient rows have been projected, so
+// a burst in a large public channel cannot hold SQLite's single writer for
+// long. At dev1's measured 7-8 ms per write transaction (mostly the FULL
+// fsync at commit), batching turns ~2 transactions per message into ~1 per
+// batch.
+const (
+	batchEvents     = 50
+	batchRecipients = 2000
+	// coalesceDelay lets a burst of messages that woke the dispatcher land
+	// before it takes the writer, so one transaction projects them together.
+	// It is the latency floor of a live notification while the dispatcher is
+	// idle; under backlog the next batch starts immediately.
+	coalesceDelay = 100 * time.Millisecond
+	// tickInterval drives channel activity projection and recovers events
+	// written by another process, or before this dispatcher was listening.
+	tickInterval = time.Second
+	// drainPassLimit bounds Drain under a writer that never stops.
+	drainPassLimit = 1000
+	// shutdownAckTimeout bounds the final acknowledgement at shutdown. Missing
+	// it only means those events are projected and broadcast again on start.
+	shutdownAckTimeout = 2 * time.Second
+)
+
 type Dispatcher struct {
 	db     *sql.DB
 	store  *groupchat.Store
 	hub    Hub
 	logger *slog.Logger
+
+	// pendingAck holds events whose projection committed and whose
+	// invalidations were all handed to the hub. They are acknowledged in the
+	// next write transaction, together with the next batch's projection, so a
+	// steady stream costs one transaction per batch. A crash before that only
+	// replays them, which the projection tolerates (see Drain).
+	pendingAck []string
+	// maxEvents and maxRecipients are batchEvents and batchRecipients;
+	// tests shrink them.
+	maxEvents, maxRecipients int
 }
 
 func New(db *sql.DB, hub Hub, logger *slog.Logger) *Dispatcher {
 	if logger == nil {
 		logger = slog.Default()
 	}
-	return &Dispatcher{db: db, store: groupchat.New(db), hub: hub, logger: logger}
+	return &Dispatcher{db: db, store: groupchat.New(db), hub: hub, logger: logger, maxEvents: batchEvents, maxRecipients: batchRecipients}
 }
 
-// Run drains on startup and periodically thereafter, recovering a process that
-// died after accepting a message. The caller owns and joins this goroutine.
+// Run drains on startup, whenever a committed message wakes it, and every
+// tickInterval, recovering a process that died after accepting a message. A
+// full batch is followed by the next one without waiting. The caller owns and
+// joins this goroutine.
 func (d *Dispatcher) Run(ctx context.Context) {
-	ticker := time.NewTicker(time.Second)
+	wake, stopWake := groupchat.OutboxWake(d.db)
+	defer stopWake()
+	ticker := time.NewTicker(tickInterval)
 	defer ticker.Stop()
+	defer d.flushOnShutdown(ctx)
+	activityDue := true
 	for {
-		if err := d.store.ProjectActivity(ctx); err != nil && ctx.Err() == nil {
-			d.logger.Warn("channel activity projection delayed", "error", err)
+		if activityDue {
+			activityDue = false
+			if err := d.store.ProjectActivity(ctx); err != nil && ctx.Err() == nil {
+				d.logger.Warn("channel activity projection delayed", "error", err)
+			}
 		}
-		if err := d.Drain(ctx); err != nil && ctx.Err() == nil {
+		more, err := d.pass(ctx)
+		if err != nil && ctx.Err() == nil {
 			d.logger.Warn("conversation notifications delayed", "error", err)
+		}
+		if ctx.Err() != nil {
+			return
+		}
+		if err == nil && more {
+			// Backlog: keep draining, but do not starve activity projection.
+			select {
+			case <-ticker.C:
+				activityDue = true
+			default:
+			}
+			continue
+		}
+		if err != nil {
+			// A failing store is retried on the tick, not on every message.
+			select {
+			case <-ctx.Done():
+				return
+			case <-ticker.C:
+				activityDue = true
+			}
+			continue
 		}
 		select {
 		case <-ctx.Done():
 			return
 		case <-ticker.C:
+			activityDue = true
+		case <-wake:
+			timer := time.NewTimer(coalesceDelay)
+			select {
+			case <-ctx.Done():
+				timer.Stop()
+				return
+			case <-timer.C:
+			}
 		}
 	}
 }
 
-// Drain is safe to replay. A recipient's last_sequence prevents old events
-// from resurrecting read items or overwriting a newer notification.
+// Drain projects and acknowledges everything pending, then returns. It is safe
+// to replay: a recipient's last_sequence prevents old events from resurrecting
+// read items or overwriting a newer notification, and an event is acknowledged
+// only after its projection committed and every invalidation for it reached
+// the hub.
 func (d *Dispatcher) Drain(ctx context.Context) error {
-	events, err := d.store.PendingEvents(ctx, 100)
-	if err != nil {
-		return err
-	}
-	for _, event := range events {
-		recipients, err := d.project(ctx, event)
+	for range drainPassLimit {
+		more, err := d.pass(ctx)
 		if err != nil {
 			return err
 		}
-		for _, uid := range recipients {
-			if d.hub == nil {
+		if !more {
+			break
+		}
+	}
+	return d.flushAcks(ctx)
+}
+
+// pass runs one batch: acknowledge the previous batch and project the next in
+// one write transaction, then broadcast after the commit, with no database
+// connection held. more reports that the batch was cut short by a bound, so
+// further events are already waiting.
+func (d *Dispatcher) pass(ctx context.Context) (more bool, err error) {
+	started := time.Now()
+	acked := d.pendingAck
+	var events []groupchat.Event
+	var batch []projected
+	recipients := 0
+	err = groupchat.WithWriteTransaction(ctx, d.db, func(conn *sql.Conn) error {
+		batch, recipients = batch[:0], 0
+		if len(acked) > 0 {
+			if err := groupchat.AcknowledgeEventsIn(ctx, conn, acked); err != nil {
+				return err
+			}
+		}
+		var err error
+		if events, err = groupchat.PendingEventsIn(ctx, conn, d.maxEvents); err != nil {
+			return err
+		}
+		for _, event := range events {
+			userIDs, err := d.projectInTransaction(ctx, conn, event)
+			if err != nil {
+				return err
+			}
+			batch = append(batch, projected{event.ID, event.ConversationID, userIDs})
+			if recipients += len(userIDs); recipients >= d.maxRecipients {
+				break
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		// Rolled back: the previous batch is still unacknowledged and stays
+		// queued for the next transaction.
+		metrics.recordPass(started, 0, err)
+		return false, err
+	}
+	d.pendingAck = nil
+	if len(acked) > 0 || len(batch) > 0 {
+		defer func() { metrics.recordPass(started, len(batch), err) }()
+	}
+	metrics.events.Add(uint64(len(batch)))
+	if err = d.broadcast(ctx, batch); err != nil {
+		return false, err
+	}
+	for _, p := range batch {
+		d.pendingAck = append(d.pendingAck, p.eventID)
+	}
+	return len(events) == d.maxEvents || len(batch) < len(events), nil
+}
+
+type projected struct {
+	eventID, conversationID string
+	userIDs                 []string
+}
+
+// broadcast sends each (user, conversation) invalidation once per batch. The
+// payload names only the conversation and clients refetch on it, so ten
+// messages in one room within a batch need one pair of frames per member, not
+// ten. A blocked hub delays only this loop: no connection or transaction is
+// held here.
+func (d *Dispatcher) broadcast(ctx context.Context, batch []projected) error {
+	if d.hub == nil {
+		return nil
+	}
+	type key struct{ user, conversation string }
+	sent := map[key]bool{}
+	for _, p := range batch {
+		payload := map[string]string{"conversation_id": p.conversationID}
+		for _, uid := range p.userIDs {
+			k := key{uid, p.conversationID}
+			if sent[k] {
+				metrics.broadcastsCoalesced.Add(1)
 				continue
 			}
-			payload := map[string]string{"conversation_id": event.ConversationID}
 			if err := d.hub.BroadcastChannelContext(ctx, "user", uid, "conversation.updated", payload); err != nil {
 				return err
 			}
 			if err := d.hub.BroadcastChannelContext(ctx, "user", uid, "inbox.updated", payload); err != nil {
 				return err
 			}
-		}
-		if err := d.store.AcknowledgeEvent(ctx, event.ID); err != nil {
-			return err
+			sent[k] = true
+			metrics.broadcasts.Add(1)
 		}
 	}
 	return nil
 }
 
-func (d *Dispatcher) project(ctx context.Context, event groupchat.Event) ([]string, error) {
-	var userIDs []string
+// flushAcks acknowledges the delivered batch without projecting another.
+func (d *Dispatcher) flushAcks(ctx context.Context) error {
+	if len(d.pendingAck) == 0 {
+		return nil
+	}
+	acked := d.pendingAck
 	err := groupchat.WithWriteTransaction(ctx, d.db, func(conn *sql.Conn) error {
-		var err error
-		userIDs, err = d.projectInTransaction(ctx, conn, event)
-		return err
+		return groupchat.AcknowledgeEventsIn(ctx, conn, acked)
 	})
-	return userIDs, err
+	if err == nil {
+		d.pendingAck = nil
+	}
+	return err
+}
+
+func (d *Dispatcher) flushOnShutdown(ctx context.Context) {
+	if len(d.pendingAck) == 0 {
+		return
+	}
+	flushCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), shutdownAckTimeout)
+	defer cancel()
+	if err := d.flushAcks(flushCtx); err != nil {
+		d.logger.Info("conversation notifications will be replayed after restart", "events", len(d.pendingAck), "error", err)
+	}
 }
 
 func (d *Dispatcher) projectInTransaction(ctx context.Context, conn *sql.Conn, event groupchat.Event) ([]string, error) {

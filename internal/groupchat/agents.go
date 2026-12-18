@@ -61,7 +61,7 @@ func (s *Store) RemoveAgent(ctx context.Context, w, u, id, agentID string) error
 	return s.changeAgent(ctx, w, u, id, agentID, false)
 }
 func (s *Store) changeAgent(ctx context.Context, w, u, id, agentID string, join bool) error {
-	return s.write(ctx, func(q querier) error {
+	err := s.write(ctx, func(q querier) error {
 		c, err := getForWrite(ctx, q, w, u, id)
 		if err != nil {
 			return err
@@ -111,6 +111,11 @@ func (s *Store) changeAgent(ctx context.Context, w, u, id, agentID string, join 
 		m := Message{ID: newID(), ConversationID: id, Sequence: c.LastSequence + 1, AuthorUserID: u, ClientID: newID(), Kind: kind, SubjectAgentID: agentID, Content: content, CreatedAt: timestamp}
 		return appendEventMessage(ctx, q, m)
 	})
+	if err == nil {
+		// Also on a no-op change; a spurious wake costs one indexed read.
+		signalOutbox(s.db)
+	}
+	return err
 }
 func appendEventMessage(ctx context.Context, q querier, m Message) error {
 	var human, agent any
@@ -186,6 +191,9 @@ func (s *Store) SendAgentReply(ctx context.Context, jobID, content string) (Mess
 		_, err = q.ExecContext(ctx, `UPDATE workspace_conversation_agent_jobs SET state='completed',reply_message_id=?,updated_at=? WHERE id=?`, m.ID, m.CreatedAt, jobID)
 		return err
 	})
+	if err == nil {
+		signalOutbox(s.db)
+	}
 	return m, err
 }
 

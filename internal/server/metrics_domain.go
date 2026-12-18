@@ -163,6 +163,7 @@ func foldStatus(set []string, raw string) string {
 func (s *Server) collectDomainMetrics(ctx context.Context, b *strings.Builder, hostname string) {
 	// First, so the pool gauges do not show this scrape's own queries.
 	s.collectDatabaseMetrics(b, hostname)
+	s.collectConversationNotifyMetrics(ctx, b, hostname)
 	s.collectAssignmentMetrics(ctx, b, hostname)
 	s.collectIssueAgentSessionMetrics(ctx, b, hostname)
 	s.collectQueueMetrics(ctx, b, hostname)

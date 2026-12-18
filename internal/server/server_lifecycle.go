@@ -25,6 +25,7 @@ import (
 	"time"
 
 	goapi "github.com/crewship-ai/crewship/internal/api"
+	"github.com/crewship-ai/crewship/internal/auth/sessions"
 	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/consolidate"
 	"github.com/crewship-ai/crewship/internal/conversation"
@@ -714,6 +715,9 @@ func (s *Server) Shutdown() error {
 	// database is still open; HTTP shutdown above has stopped new ones.
 	if !goapi.FlushCLITokenTouches(ctx) {
 		s.logger.Warn("cli token last_used_at flush did not finish before the shutdown timeout")
+	}
+	if !sessions.FlushDeferredTouches(ctx) {
+		s.logger.Warn("session last_used_at flush did not finish before the shutdown timeout")
 	}
 
 	s.logWriter.Close()
