@@ -1,3 +1,5 @@
+//go:build real_craft_engines
+
 package wordcraft
 
 import (
@@ -9,7 +11,6 @@ import (
 	"encoding/json"
 	"io"
 	"os"
-	"os/exec"
 	"path/filepath"
 	"regexp"
 	"strings"
@@ -22,26 +23,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
-// Real-engine tests run the pinned wordcraft-cli named by WORDCRAFT_AGENT_TEST_CLI
-// (a native build of tools/craft-components at the catalog pin, patch
-// included); without it they skip. testdata/rich.docx carries what the
+// testdata/rich.docx carries what the
 // adapter must keep: styles, character formats, lists, a merged table, a
 // picture, header, footer, comment, tracked change, bookmark, content
 // control, permission range, field, footnote and custom XML
 // (craft-native/zpravy/wordcraft-exp/mkrich.py).
-
-type execEngine struct{ path, sha string }
-
-func (e execEngine) Application() string    { return App }
-func (e execEngine) Runtime() string        { return craftengine.RuntimeNative }
-func (e execEngine) SHA256() string         { return e.sha }
-func (e execEngine) Root(dir string) string { return dir }
-func (e execEngine) Run(ctx context.Context, dir string, args []string, stdout, stderr io.Writer) error {
-	c := exec.CommandContext(ctx, e.path, args...)
-	c.Dir, c.Stdout, c.Stderr = dir, stdout, stderr
-	c.Env = []string{"WORDCRAFT_NO_PREFS=1", "HOME=" + dir}
-	return c.Run()
-}
 
 // realEngine is the engine the real-engine tests run: the WASI module named by
 // WORDCRAFT_AGENT_TEST_WASM (the build Crewship runs, in wazero as the server
@@ -61,7 +47,7 @@ func realEngine(t *testing.T) craftengine.Engine {
 	}
 	path := os.Getenv("WORDCRAFT_AGENT_TEST_CLI")
 	if path == "" {
-		t.Skip("WORDCRAFT_AGENT_TEST_CLI names no pinned wordcraft-cli")
+		t.Fatal("set WORDCRAFT_AGENT_TEST_WASM or WORDCRAFT_AGENT_TEST_CLI")
 	}
 	raw, err := os.ReadFile(path)
 	if err != nil {

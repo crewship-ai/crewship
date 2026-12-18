@@ -179,7 +179,7 @@ binary, so a copied file that is not the matching one is refused.
 ## Candidate packages
 
 The Craft candidate packages workflow runs when a pull request changes
-`candidate/` or the workflow itself. Each job builds one pinned application
+`candidate/`, the agent suites, the catalog or worker budget tests, or the workflow itself. Each job builds one pinned application
 using the release builder, with separate input pins and output files.
 The final job reads the manifests from all five archives and produces
 `qualification.json`, `catalog.txt` and SHA-256 checksums. Download the
@@ -196,3 +196,30 @@ PdfCraft and tests the newer workbook operations. Its qualification job
 reassembles the five archives, compares both catalogs and package checksums,
 runs the server and agent tests, and opens the editors through the browser gate.
 The release jobs continue to compare their own packages to the committed pins.
+
+The qualification job extracts each WASI engine and checks its SHA-256 against
+the package manifest. To run individual suites with the decompressed modules,
+set the corresponding variables to absolute paths and use the same build tags
+as [the candidate workflow](../../.github/workflows/craft-candidate.yml).
+
+| Application | Module variable |
+| --- | --- |
+| CADCraft | `CRAFT_CADCRAFT_ENGINE` |
+| FigCraft | `FIGCRAFT_ENGINE_WASM` |
+| PdfCraft | `PDFCRAFT_WASM` |
+| WordCraft | `WORDCRAFT_AGENT_TEST_WASM` |
+| GridCraft | `GRIDCRAFT_ENGINE_WASM` |
+
+```sh
+go test -count=1 -tags real_craft_engines ./internal/craftagent/wordcraft -run '^TestEveryWriteToolKeepsTheRestOfARichDocument$'
+go test -count=1 -tags real_craft_engines ./internal/craftagent/wordcraft/wordcrafttest
+go test -count=1 -tags real_craft_engines ./internal/server -run '^TestCraftWASIDiscovery$'
+# Linux worker RSS requires /proc.
+go test -count=1 -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraftWorkerBudgetReal$'
+```
+
+Discovery requires all four non-workbook modules. Select a single application
+with e.g. `-run '^TestCraftWASIDiscovery$/^figcraft$'`. Missing inputs fail the
+selected tests. For local adapter tests only, CADCraft also accepts a native
+executable, and WordCraft and PdfCraft accept `WORDCRAFT_AGENT_TEST_CLI` and
+`PDFCRAFT_CLI` respectively when their WASI variables are unset.

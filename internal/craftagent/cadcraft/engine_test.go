@@ -1,3 +1,5 @@
+//go:build real_craft_engines
+
 package cadcraft_test
 
 import (
@@ -21,7 +23,7 @@ func testEngine(t *testing.T) craftengine.Engine {
 	t.Helper()
 	path := os.Getenv("CRAFT_CADCRAFT_ENGINE")
 	if path == "" {
-		t.Skip("CRAFT_CADCRAFT_ENGINE is not set")
+		t.Fatal("CRAFT_CADCRAFT_ENGINE is not set")
 	}
 	if strings.HasSuffix(path, ".wasm") {
 		module, err := os.ReadFile(path)

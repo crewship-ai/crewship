@@ -1,3 +1,5 @@
+//go:build real_craft_engines
+
 package pdfcraft_test
 
 import (
@@ -52,7 +54,7 @@ func realEngine(t *testing.T) craftengine.Engine {
 	if path := os.Getenv("PDFCRAFT_CLI"); path != "" {
 		return cliEngine{path: path, sha: strings.Repeat("c", 64)}
 	}
-	t.Skip("set PDFCRAFT_WASM or PDFCRAFT_CLI to run the pinned PdfCraft")
+	t.Fatal("set PDFCRAFT_WASM or PDFCRAFT_CLI to run the pinned PdfCraft")
 	return nil
 }
 

@@ -1,3 +1,5 @@
+//go:build real_craft_engines
+
 package figcraft_test
 
 import (
@@ -18,7 +20,7 @@ func pinnedEngine(t *testing.T) craftengine.Engine {
 	t.Helper()
 	p := os.Getenv("FIGCRAFT_ENGINE_WASM")
 	if p == "" {
-		t.Skip("FIGCRAFT_ENGINE_WASM not set")
+		t.Fatal("FIGCRAFT_ENGINE_WASM not set")
 	}
 	module, err := os.ReadFile(p)
 	if err != nil {

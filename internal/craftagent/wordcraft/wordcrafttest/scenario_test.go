@@ -1,3 +1,5 @@
+//go:build real_craft_engines
+
 package wordcrafttest_test
 
 import (
@@ -14,7 +16,7 @@ import (
 func TestKeepFormattingOnTheWASIEngine(t *testing.T) {
 	path := os.Getenv("WORDCRAFT_AGENT_TEST_WASM")
 	if path == "" {
-		t.Skip("WORDCRAFT_AGENT_TEST_WASM names no WordCraft engine module")
+		t.Fatal("WORDCRAFT_AGENT_TEST_WASM names no WordCraft engine module")
 	}
 	module, err := os.ReadFile(path)
 	if err != nil {

@@ -4,6 +4,9 @@ on:
   pull_request:
     paths:
       - '.github/workflows/craft-candidate.yml'
+      - 'internal/craftagent/**'
+      - 'internal/server/craft_catalog_*_test.go'
+      - 'internal/api/craft_sheet_worker_budget_linux_test.go'
       - 'tools/craft-components/candidate/**'
       - 'scripts/build-craft-components.py'
       - 'scripts/ci/craft-package-gate.sh'
@@ -111,21 +114,26 @@ jobs:
           prime-modules: 'true'
       - name: Install, reopen and run all five candidate packages
         run: go test -tags craftpackages -count=1 -timeout 15m -run CandidateCraftPackages -v ./internal/server/
-      - name: Exercise packaged workbook and document tools
-        timeout-minutes: 15
+      - name: Exercise packaged workbook and agent tools
+        timeout-minutes: 30
         run: |
           set -euo pipefail
-          for app in gridcraft wordcraft; do
+          for app in gridcraft wordcraft cadcraft figcraft pdfcraft; do
             package="build/craft-candidate/dist/crewship-craft-$app.craftpkg"
             module="$RUNNER_TEMP/$app.wasm"
             tar -xOf "$package" "$app/engine.wasm.zst" | zstd -dc > "$module"
             digest="$(tar -xOf "$package" manifest.json | jq -er '.component.engine.sha256')"
             echo "$digest  $module" | sha256sum --check
           done
+          export CRAFT_CADCRAFT_ENGINE="$RUNNER_TEMP/cadcraft.wasm"
+          export FIGCRAFT_ENGINE_WASM="$RUNNER_TEMP/figcraft.wasm"
+          export PDFCRAFT_WASM="$RUNNER_TEMP/pdfcraft.wasm"
           export GRIDCRAFT_ENGINE_WASM="$RUNNER_TEMP/gridcraft.wasm"
           export WORDCRAFT_AGENT_TEST_WASM="$RUNNER_TEMP/wordcraft.wasm"
-          go test -count=1 -v -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraft(NativeMCP|MCPWriteTransaction|MCPReplaceTransaction|MCPClearTransaction|WritesNumericInputsToExistingRow|StructuralRoundTrip|ChartOnNewSheet)$'
-          go test -count=1 -v ./internal/craftagent/wordcraft -run '^TestEveryWriteToolKeepsTheRestOfARichDocument$'
+          go test -count=1 -v -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraft(NativeMCP|MCPWriteTransaction|MCPReplaceTransaction|MCPClearTransaction|WritesNumericInputsToExistingRow|StructuralRoundTrip|ChartOnNewSheet|WorkerBudgetReal)$'
+          go test -count=1 -v -tags real_craft_engines ./internal/server -run '^TestCraftWASIDiscovery$'
+          go test -count=1 -v -tags real_craft_engines ./internal/craftagent/pdfcraft -run '^TestRealEngine$'
+          go test -count=1 -v -p 1 -timeout 15m -tags real_craft_engines ./internal/craftagent/cadcraft ./internal/craftagent/figcraft ./internal/craftagent/wordcraft ./internal/craftagent/wordcraft/wordcrafttest
       - uses: ./.github/actions/setup-node-pnpm
         with:
           node-version: '22'

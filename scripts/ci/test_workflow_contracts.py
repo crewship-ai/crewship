@@ -1056,6 +1056,41 @@ class WorkflowContracts(unittest.TestCase):
         for name in ('TestHostedGridcraftStructuralRoundTrip', 'TestHostedGridcraftChartOnNewSheet'):
             self.assertRegex(name, selector)
 
+    def test_candidate_runs_real_engine_suites(self):
+        import shlex
+        import yaml
+        steps = yaml.safe_load(self.text('craft-candidate.yml'))['jobs']['qualify']['steps']
+        step, = [s for s in steps if 'real_craft_engines' in s.get('run', '')]
+        self.assertNotIn('continue-on-error', step)
+        script = step['run']
+        apps = {
+            'gridcraft': 'GRIDCRAFT_ENGINE_WASM',
+            'wordcraft': 'WORDCRAFT_AGENT_TEST_WASM',
+            'cadcraft': 'CRAFT_CADCRAFT_ENGINE',
+            'figcraft': 'FIGCRAFT_ENGINE_WASM',
+            'pdfcraft': 'PDFCRAFT_WASM',
+        }
+        self.assertCountEqual(re.search(r'for app in (.+); do', script)[1].split(), apps.keys())
+        for app, variable in apps.items():
+            self.assertIn(f'export {variable}="$RUNNER_TEMP/{app}.wasm"', script)
+        commands = [shlex.split(line) for line in script.splitlines() if line.startswith('go test ')]
+        for package, tag, names in [
+            ('./internal/api', 'real_gridcraft_engine', ['TestHostedGridcraft' + suffix for suffix in (
+                'NativeMCP', 'MCPWriteTransaction', 'MCPReplaceTransaction', 'MCPClearTransaction',
+                'WritesNumericInputsToExistingRow', 'StructuralRoundTrip', 'ChartOnNewSheet', 'WorkerBudgetReal')]),
+            ('./internal/server', 'real_craft_engines', ['TestCraftWASIDiscovery']),
+            ('./internal/craftagent/pdfcraft', 'real_craft_engines', ['TestRealEngine']),
+        ]:
+            cmd, = [c for c in commands if package in c]
+            self.assertEqual(cmd[cmd.index('-tags') + 1], tag)
+            for name in names:
+                self.assertRegex(name, cmd[cmd.index('-run') + 1])
+        # Include every adapter scenario, including TestEveryWriteToolKeepsTheRestOfARichDocument.
+        for package in ('cadcraft', 'figcraft', 'wordcraft', 'wordcraft/wordcrafttest'):
+            cmd, = [c for c in commands if './internal/craftagent/' + package in c]
+            self.assertEqual(cmd[cmd.index('-tags') + 1], 'real_craft_engines')
+            self.assertFalse(any(arg.startswith(('-run', '-skip')) for arg in cmd))
+
     def test_craft_cache_reuses_only_the_build_before_ci_result(self):
         import yaml
         jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
