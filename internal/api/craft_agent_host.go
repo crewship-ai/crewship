@@ -170,8 +170,10 @@ func (h *craftAgentHost) Save(ctx context.Context, b craftagent.Binding, lease c
 	if err := h.m.directMandate(ctx, h.e); err != nil {
 		return craftagent.Saved{}, craftagent.Refuse(craftagent.ReasonConsent, nil)
 	}
+	// The host issues both the token and its handle. SaveRecorded checks the
+	// handle against the live generation inside the version transaction.
 	l, ok := lease.Handle.(mooring.EditLease)
-	if !ok {
+	if !ok || lease.Generation < 1 || lease.Generation != l.Generation || lease.Holder != l.Holder.ActorID || l.Scope != h.e.grant.Scope {
 		return craftagent.Saved{}, craftagent.Refuse(craftagent.ReasonLeaseLost, nil)
 	}
 	sum := sha256.Sum256(candidate)
