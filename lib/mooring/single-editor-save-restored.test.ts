@@ -1,5 +1,5 @@
 // @vitest-environment node
-// 2026-12-17, round 5 on dev2. D11: a Sheet draft opened again in a new editor (back after a lost network,
+// A Sheet draft opened again in a new editor (back after a lost network,
 // or Restore) was refused as outside_edit_scope: the editor starts with nothing changed, so the save named
 // none of the draft's cells. The draft now keeps its touched cells, and the restored editor names them until
 // the first receipt (over a newer version, counted from the version the draft was made on). D12: offline,

@@ -13,9 +13,8 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftsession"
 )
 
-// PROTOTYPE (variant C2, docs: dev2/harbor4-port/ARCHITEKTURA-craft-nastroje.md). Not wired
-// into any request path yet. The GridCraft MCP pilot would call it for the snapshot of the
-// official insert_chart tool, which the engine writes into the stored package
+// The host verifies the snapshot produced by the GridCraft insert_chart tool.
+// The engine inserts the chart into the stored package
 // (package_edit::write_package_edits with Allow::CHARTS) instead of writing the workbook again.
 //
 // The host does not trust the engine and does not read the chart. It proves only what needs

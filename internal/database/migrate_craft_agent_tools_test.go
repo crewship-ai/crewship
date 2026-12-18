@@ -22,10 +22,11 @@ var craftAgentToolApps = []string{"gridcraft", "wordcraft", "cadcraft", "figcraf
 func TestCraftAgentToolsMigrationFreshAndUpgrade(t *testing.T) {
 	logger := slog.New(slog.NewTextHandler(io.Discard, nil))
 	for _, tc := range []struct {
-		name    string
-		upgrade bool
-		before  string
-		want    map[string]bool
+		name      string
+		upgrade   bool
+		before    string
+		want      map[string]bool
+		workspace map[string]bool
 	}{
 		{name: "fresh install"},
 		{name: "upgrade with data", upgrade: true},
@@ -34,6 +35,21 @@ func TestCraftAgentToolsMigrationFreshAndUpgrade(t *testing.T) {
 			upgrade: true,
 			before:  `INSERT INTO feature_flags(id,key,description,enabled,percentage) VALUES('admin-made','craft_agent_tools_wordcraft','ours',0,100)`,
 			want:    map[string]bool{"wordcraft": false},
+		},
+		{
+			name:    "upgrade respects disabled seeds and both workspace override directions",
+			upgrade: true,
+			// The API writes RFC3339 updated_at even for a same-second opt-out.
+			before: `INSERT INTO feature_flags(id,key,enabled,percentage,created_at,updated_at) VALUES
+                ('ff_craft_agent_tools_wordcraft','craft_agent_tools_wordcraft',0,100,'2026-12-17 12:00:00','2026-12-17T12:00:00Z'),
+                ('ff_craft_agent_tools_gridcraft_structural','craft_agent_tools_gridcraft_structural',0,100,'2026-12-17 12:00:00','2026-12-17T12:00:01Z'),
+                ('ff_craft_agent_tools_figcraft','craft_agent_tools_figcraft',0,25,'2026-12-17 12:00:00','2026-12-17 12:00:00'),
+                ('ff_craft_agent_tools_pdfcraft','craft_agent_tools_pdfcraft',0,100,'2026-12-17 12:00:00','2026-12-17 12:00:00');
+                INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES
+                ('keep-on','ff_craft_agent_tools_wordcraft','ws-1',1),
+                ('keep-off','ff_craft_agent_tools_pdfcraft','ws-1',0);`,
+			want:      map[string]bool{"wordcraft": false, "gridcraft_structural": false, "figcraft": false},
+			workspace: map[string]bool{"wordcraft": true, "pdfcraft": false},
 		},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -108,8 +124,12 @@ func TestCraftAgentToolsMigrationFreshAndUpgrade(t *testing.T) {
 				if !explicit {
 					want = true
 				}
-				if on != want {
-					t.Fatalf("%s enabled=%v want %v", app, on, want)
+				local, overridden := tc.workspace[app]
+				if !overridden {
+					local = want
+				}
+				if on != local {
+					t.Fatalf("%s enabled=%v want %v", app, on, local)
 				}
 				on, _ = featureflags.IsEnabled(ctx, db.DB, "ws-other", "craft_agent_tools_"+app)
 				if on != want {

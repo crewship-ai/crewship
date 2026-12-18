@@ -11,8 +11,8 @@ import (
 	"testing"
 )
 
-// The fixtures were written by the pinned GridCraft engine with the prototype preserving
-// writer (package_edit::write_package_edits), see ARCHITEKTURA-craft-nastroje.md:
+// The fixtures were written by the pinned GridCraft engine with the preserving
+// writer (package_edit::write_package_edits).
 //   - base.xlsx: the Sales table packaged as Excel 365 does (shared strings, styles, a shared
 //     formula, printer settings, mc/x14ac attributes, an unknown extLst, a sensitivity label in
 //     customXml and docProps/custom.xml);
@@ -185,7 +185,7 @@ func TestCraftWorkbookPartsLost_ChartCacheRefresh(t *testing.T) {
 // The person's save of B1 = "Quarter 1" (a styled shared-string header that the engine writes
 // back as inline text and that a chart series names) passes the host's cell check when the save
 // names the cell the way the editor does (X-Craft-Touched ["'Sales'!B1"]). The refusal seen in the
-// prototype (ARCHITEKTURA 11.5) came from a probe that built the scope from "Sales!B1": not an
+// prototype came from a probe that built the scope from "Sales!B1": not an
 // address the host reads, so the scope stayed empty. Over HTTP such an address is a 400.
 func TestCraftWorkbookPartsLost_StyledSharedStringSeriesName(t *testing.T) {
 	ctx := context.Background()

@@ -1,4 +1,4 @@
-// P2a verification on dev2 (2026-12-17): the realtime Sheet beside a chat through a lost network. It behaves as
+// The realtime Sheet beside a chat stays open during a network outage. It behaves as
 // the single-editor Sheet does (D3/D12): the editor stays on screen read-only, its change is kept in this browser
 // at once, and back online it writes again and saves that change by itself while the Sheet is still on the
 // version it was made on. The real document client runs against a scripted realtime server; the journal and

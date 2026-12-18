@@ -175,8 +175,8 @@ test.describe("Harbor 4 Vault", () => {
     // The Secrets row in the panel switches the space back.
     await panel(page).getByText("Secrets", { exact: true }).click()
     await expect(crumbs(page)).toHaveText(["Secrets"])
-    // Known before this change (UKLID): the paymaster usage endpoints answer 400 on
-    // dev2, and the browser logs each as a console error. Everything else must be clean.
+    // The paymaster usage endpoints can return 400, which the browser
+    // logs as a console error. Everything else must be clean.
     expect(errors.filter((e) => !/status of 400/.test(e)), errors.join("\n")).toEqual([])
   })
 

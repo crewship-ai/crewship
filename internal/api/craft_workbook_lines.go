@@ -12,7 +12,6 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftsession"
 )
 
-// Variant C2, class "lines" (docs: dev2/harbor4-port/ARCHITEKTURA-craft-nastroje.md ch. 10).
 // The GridCraft preserving writer (package_edit::lines) saves a column width or row height made
 // by the official home.columnWidth / home.rowHeight commands by writing only the worksheet's
 // <cols> element and the start tags of the changed rows.

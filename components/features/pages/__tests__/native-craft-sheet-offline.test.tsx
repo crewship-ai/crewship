@@ -1,4 +1,4 @@
-// 2026-12-17, round 5 on dev2: a Sheet (workbook file) through a lost network. D11: a kept draft opened
+// A Sheet draft kept during a network outage and opened
 // again in a new editor (back online, or Restore) is saved with the cells it changed, over a newer version
 // counted from its own version; D12: offline, the draft is written to this browser at once, and the bar says
 // "kept in this browser" only once it is. The real document client runs against a scripted server; the

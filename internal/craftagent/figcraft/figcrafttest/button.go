@@ -121,9 +121,9 @@ func ButtonInstance(t *testing.T, engine craftengine.Engine, sample []byte) {
 	t.Logf("label after: %s", n2["102"])
 }
 
-// ButtonInstanceOverride is D16 on dev2: "Změň barvu tlačítka Odeslat na
-// modrou a uprav jeho text na Odeslat objednávku." The agent first does what
-// it did there (the main component and its text layer): refused, nothing
+// ButtonInstanceOverride exercises the request "Změň barvu tlačítka Odeslat na
+// modrou a uprav jeho text na Odeslat objednávku." The agent first edits
+// the main component and its text layer. The edit is refused, nothing
 // saved, the refusal names the instances. node.find by text says which layer
 // belongs to which instance; the agent then changes instance 101 and the
 // instance's own text layer 102 in one batch (overrides). Afterwards 99,

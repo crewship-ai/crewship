@@ -18,7 +18,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/craftsession"
 )
 
-// Variant C2 structural tools (ARCHITEKTURA-craft-nastroje.md ch. 10–12): the hosted GridCraft
+// For structural edits, the hosted GridCraft
 // worker runs the official tool or command, its preserving package writer saves the change in
 // place (or refuses it), and the host proves the saved package with a narrow verifier of the
 // change's class before it stores a new version. Undo is a new version (the bytes before).
