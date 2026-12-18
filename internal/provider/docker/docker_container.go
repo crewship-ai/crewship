@@ -918,7 +918,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// detaches and which anonymous volumes it mounts again
 				// (replacementContext). It also validates the configured
 				// mounts, so a legacy mount fails with its repair message.
-				ctx, err := p.replacementContext(ctx, &inspect, &team)
+				planCtx, err := p.replacementContext(ctx, &inspect, &team)
 				if err != nil {
 					return "", false, err
 				}
@@ -987,7 +987,9 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 						"container", containerName,
 						"restart_count", inspect.RestartCount,
 					)
-					if err := p.forceTeardown(ctx, c.ID, team.ID); err != nil {
+					// Crash recovery keeps refusing volumes it cannot verify;
+					// only the image's anonymous volumes are carried.
+					if err := p.forceTeardown(withCarriedVolumes(ctx, carriedVolumes(planCtx)), c.ID, team.ID); err != nil {
 						return "", false, err
 					}
 					break // fall through to create new container
@@ -1000,10 +1002,10 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					if state == nil || state.Running || state.Paused || state.Restarting || (state.Status != "exited" && state.Status != "created") {
 						return "", false, &provider.RuntimeImageUpdatePendingError{ContainerID: c.ID, CurrentImageID: inspect.Image, DesiredImage: desiredImage}
 					}
-					if err := p.verifyReplacementVolumes(ctx, inspect.Mounts, team.ID, team.Slug); err != nil {
+					if err := p.verifyReplacementVolumes(planCtx, inspect.Mounts, team.ID, team.Slug); err != nil {
 						return "", false, err
 					}
-					if _, err := p.client.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: removeVolumesOnReplace(ctx)}); err != nil {
+					if _, err := p.client.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: removeVolumesOnReplace(planCtx)}); err != nil {
 						if cerrdefs.IsConflict(err) {
 							return "", false, fmt.Errorf("%w: runtime changed while removing stopped container", provider.ErrRuntimeImageUpdatePending)
 						}
@@ -1011,7 +1013,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					}
 					p.evictWarm(team.ID)
 					p.forgetFenced(c.ID)
-					p.rememberCarried(ctx, team.ID)
+					p.rememberCarried(planCtx, team.ID)
 					p.logger.Info("recreating stopped container (image drift)", "container", containerName, "previous_image", inspect.Config.Image, "desired_image", desiredImage)
 					break
 				}
@@ -1060,7 +1062,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				}
 				if needsRecreate {
 					p.logger.Info("recreating container (missing required mounts)", "container", containerName)
-					if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+					if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 						return "", false, err
 					}
 					break // fall through to create new container
@@ -1103,7 +1105,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 							"container_contract", runtimeContractOf(inspect.Config),
 							"build_contract", wantContract,
 						)
-						if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 							return "", false, err
 						}
 						break // fall through to create new container
@@ -1133,7 +1135,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					if crewContainerHoldsNoProcesses(c.State) {
 						p.logger.Info("recreating stopped container (crew mounts changed)",
 							"container", containerName, "crew_id", team.ID, "drift", drift, "detached_volumes", detach)
-						if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 							return "", false, err
 						}
 						break // fall through to create new container
@@ -1178,7 +1180,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 						p.logger.Info("recreating stopped container (crew network changed)",
 							"container", containerName, "crew_id", team.ID,
 							"from", haveNet, "to", want)
-						if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 							return "", false, err
 						}
 						break // fall through to create new container
@@ -1195,7 +1197,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 							"crew_id", team.ID,
 							"drift", drift,
 						)
-						if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 							return "", false, err
 						}
 						break // fall through to create new container
@@ -1219,7 +1221,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					}
 					if have != artifact.SHA256 {
 						if crewContainerHoldsNoProcesses(c.State) {
-							if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+							if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 								return "", false, err
 							}
 							break
@@ -1240,7 +1242,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 							p.logger.Info("recreating stopped container (crewship-sidecar changed since it was created)",
 								"container", containerName, "crew_id", team.ID,
 								"container_sidecar_hash", have, "sidecar_hash", want)
-							if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+							if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 								return "", false, err
 							}
 							p.noteSidecarRecreate(team, c.ID, have, want)
@@ -1306,7 +1308,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				}
 				if bindsMissing {
 					p.logger.Info("bind-mount dirs missing, recreating container", "container", containerName)
-					if err := p.removeForReconcile(ctx, c.ID, team.ID); err != nil {
+					if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 						return "", false, err
 					}
 					break // fall through to create new container

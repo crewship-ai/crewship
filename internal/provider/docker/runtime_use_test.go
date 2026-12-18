@@ -108,6 +108,8 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 					{"Type": "volume", "Name": strings.Repeat("a", 64), "Destination": "/image-data"},
 				},
 			})
+		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/volumes/"):
+			http.Error(w, `{"message":"no such volume"}`, http.StatusNotFound)
 		case strings.HasSuffix(r.URL.Path, "/containers/create"):
 			var body struct{ HostConfig struct{ NetworkMode string } }
 			if err := json.NewDecoder(r.Body).Decode(&body); err != nil || body.HostConfig.NetworkMode != "container:"+id {
@@ -150,9 +152,16 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 	if err != nil || !applied {
 		t.Fatalf("idle apply after restart with extra volumes = %t, %v", applied, err)
 	}
-	cfg := provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted"}
+	// With the crew's mounts unknown, a named volume no configuration
+	// explains blocks the replacement. With them known, the replacement
+	// detaches it (it stays on the host) and carries the anonymous volume.
+	cfg := provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted", MountsUnknown: true}
 	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
 		t.Fatalf("replacement with extra volumes: %v, want unverified replacement storage", err)
+	}
+	cfg.MountsUnknown = false
+	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); err != nil {
+		t.Fatalf("replacement with a known configuration: %v", err)
 	}
 }
 
