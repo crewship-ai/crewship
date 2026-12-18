@@ -16,10 +16,22 @@ type skillOwnerRequest struct {
 	DetachOthers bool   `json:"detach_others"`
 }
 
-// SetSkillOwner gives a skill with no owning workspace to one workspace
-// (migration 20261217183356 leaves a skill unowned when it cannot tell whose
-// it is). Only an unowned, non-bundled skill can be given; once owned, only
-// that workspace sees and changes it.
+// liveForeignHoldersSQL lists the live agents, in live workspaces other than
+// the one bound second, that hold the skill bound first.
+const liveForeignHoldersSQL = `SELECT a.id, a.workspace_id FROM agent_skills h
+	JOIN agents a ON a.id = h.agent_id AND a.deleted_at IS NULL
+	JOIN workspaces w ON w.id = a.workspace_id AND w.deleted_at IS NULL
+	WHERE h.skill_id = ? AND a.workspace_id != ?
+	ORDER BY a.workspace_id, a.id`
+
+// SetSkillOwner gives a skill an owning workspace. Two kinds of skill can be
+// given one: an unowned skill (migration 20261217183356 leaves a skill
+// unowned when it cannot tell whose it is, or when other workspaces' agents
+// use it), and an owned skill that live agents of another workspace still
+// hold. Every agent that holds a skill runs what its owner writes, so the
+// skill is refused while other workspaces' agents hold it unless
+// detach_others removes it from them. An owned skill nobody else holds is
+// not reassigned.
 //
 // POST /api/v1/admin/instance/skills/{skillId}/owner
 func (h *InstanceAdminHandler) SetSkillOwner(w http.ResponseWriter, r *http.Request) {
@@ -59,33 +71,72 @@ func (h *InstanceAdminHandler) SetSkillOwner(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	if owner.Valid {
-		replyError(w, http.StatusConflict, "the skill already has an owning workspace")
-		return
+		// Owned: only a skill another workspace's live agents still hold
+		// needs an administrator.
+		var heldElsewhere bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (`+liveForeignHoldersSQL+`)`,
+			skillID, owner.String).Scan(&heldElsewhere); err != nil {
+			replyInternalError(w, h.logger, "skill owner: owner holders", err)
+			return
+		}
+		if !heldElsewhere {
+			replyError(w, http.StatusConflict, "the skill already has an owning workspace")
+			return
+		}
 	}
-	var others int
-	if err := tx.QueryRowContext(ctx, `SELECT COUNT(*) FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-		WHERE h.skill_id = ? AND a.workspace_id != ?`, skillID, req.WorkspaceID).Scan(&others); err != nil {
+	rows, err := tx.QueryContext(ctx, liveForeignHoldersSQL, skillID, req.WorkspaceID)
+	if err != nil {
 		replyInternalError(w, h.logger, "skill owner: holders", err)
 		return
 	}
-	if others > 0 && !req.DetachOthers {
+	var agentIDs []string
+	workspaceSet := map[string]bool{}
+	var workspaceIDs []string
+	for rows.Next() {
+		var agentID, wsID string
+		if err := rows.Scan(&agentID, &wsID); err != nil {
+			rows.Close()
+			replyInternalError(w, h.logger, "skill owner: holders", err)
+			return
+		}
+		agentIDs = append(agentIDs, agentID)
+		if !workspaceSet[wsID] {
+			workspaceSet[wsID] = true
+			workspaceIDs = append(workspaceIDs, wsID)
+		}
+	}
+	if err := errors.Join(rows.Err(), rows.Close()); err != nil {
+		replyInternalError(w, h.logger, "skill owner: holders", err)
+		return
+	}
+	if len(agentIDs) > 0 && !req.DetachOthers {
 		replyError(w, http.StatusConflict, "agents of other workspaces use this skill; pass detach_others to remove it from them")
 		return
 	}
-	if others > 0 {
-		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_skills WHERE skill_id = ?
-			AND agent_id IN (SELECT id FROM agents WHERE workspace_id != ?)`, skillID, req.WorkspaceID); err != nil {
+	for _, agentID := range agentIDs {
+		if _, err := tx.ExecContext(ctx, `DELETE FROM agent_skills WHERE skill_id = ? AND agent_id = ?`, skillID, agentID); err != nil {
 			replyInternalError(w, h.logger, "skill owner: detach", err)
 			return
 		}
 	}
-	if _, err := tx.ExecContext(ctx, `UPDATE skills SET workspace_id = ?, updated_at = ?
-		WHERE id = ? AND workspace_id IS NULL`, req.WorkspaceID, time.Now().UTC().Format(time.RFC3339), skillID); err != nil {
+	res, err := tx.ExecContext(ctx, `UPDATE skills SET workspace_id = ?, updated_at = ?
+		WHERE id = ? AND workspace_id IS ?`, req.WorkspaceID, time.Now().UTC().Format(time.RFC3339), skillID, owner)
+	if err != nil {
 		replyInternalError(w, h.logger, "skill owner: update", err)
 		return
 	}
-	if err := auditInstance(ctx, r, tx, "skill.owner_set", "skill", skillID, req.WorkspaceID,
-		map[string]any{"slug": slug, "detached_assignments": others}); err != nil {
+	if n, err := res.RowsAffected(); err != nil || n != 1 {
+		replyError(w, http.StatusConflict, "the skill changed while its owner was being set; try again")
+		return
+	}
+	meta := map[string]any{
+		"slug": slug, "detached_assignments": len(agentIDs),
+		"detached_agent_ids": nonNilStrings(agentIDs), "detached_workspace_ids": nonNilStrings(workspaceIDs),
+	}
+	if owner.Valid {
+		meta["previous_workspace_id"] = owner.String
+	}
+	if err := auditInstance(ctx, r, tx, "skill.owner_set", "skill", skillID, req.WorkspaceID, meta); err != nil {
 		replyInternalError(w, h.logger, "skill owner: audit", err)
 		return
 	}
@@ -94,6 +145,6 @@ func (h *InstanceAdminHandler) SetSkillOwner(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{
-		"skill_id": skillID, "workspace_id": req.WorkspaceID, "detached_assignments": others,
+		"skill_id": skillID, "workspace_id": req.WorkspaceID, "detached_assignments": len(agentIDs),
 	})
 }

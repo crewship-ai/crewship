@@ -15,9 +15,9 @@ func skillOwnerBackfill(t *testing.T) string {
 	if !ok {
 		t.Fatal("migration skill_workspace_owner is not registered")
 	}
-	i := strings.Index(m.sql, "-- 1.")
+	i := strings.Index(m.sql, "CREATE TEMP TABLE skill_owner_candidate")
 	if i < 0 {
-		t.Fatal("skill_workspace_owner no longer marks its backfill with \"-- 1.\"")
+		t.Fatal("skill_workspace_owner no longer starts its backfill with the skill_owner_candidate table")
 	}
 	return m.sql[i:]
 }
@@ -63,9 +63,14 @@ func TestSkillWorkspaceOwnerBackfill_MultipleWorkspaces(t *testing.T) {
 	db := openMigratedTestSQL(t)
 	seedSkillOwnerWorld(t, db, "ws-a", "ws-b")
 	mustExec(t, db, `INSERT INTO agents (id, workspace_id, name, slug, deleted_at) VALUES ('ag-dead-b', 'ws-b', 'Gone', 'gone-b', '2026-12-01T00:00:00Z')`)
-	mustExec(t, db, `INSERT INTO users (id, email, full_name) VALUES ('u-only-b', 'b@example.com', 'B'), ('u-both', 'both@example.com', 'Both')`)
+	mustExec(t, db, `INSERT INTO agents (id, workspace_id, name, slug, deleted_at) VALUES ('ag-dead-a', 'ws-a', 'Gone', 'gone-a', '2026-12-01T00:00:00Z')`)
+	mustExec(t, db, `INSERT INTO workspaces (id, name, slug, deleted_at) VALUES ('ws-gone', 'Gone', 'slug-gone', '2026-12-01T00:00:00Z')`)
+	mustExec(t, db, `INSERT INTO users (id, email, full_name) VALUES ('u-only-b', 'b@example.com', 'B'), ('u-both', 'both@example.com', 'Both'),
+		('u-guest-b', 'guest@example.com', 'Guest')`)
 	mustExec(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES
-		('m1', 'ws-b', 'u-only-b', 'OWNER'), ('m2', 'ws-a', 'u-both', 'OWNER'), ('m3', 'ws-b', 'u-both', 'MEMBER')`)
+		('m1', 'ws-b', 'u-only-b', 'OWNER'), ('m2', 'ws-a', 'u-both', 'OWNER'), ('m3', 'ws-b', 'u-both', 'MEMBER'),
+		('m4', 'ws-a', 'u-guest-b', 'MEMBER')`)
+	mustExec(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role, access_mode) VALUES ('m5', 'ws-b', 'u-guest-b', 'MEMBER', 'restricted')`)
 
 	seedLegacySkill(t, db, "sk-bundled", "BUNDLED", "ws-a", "ws-b")
 	seedLegacySkill(t, db, "sk-held-a", "CUSTOM", "ws-a")
@@ -84,6 +89,14 @@ func TestSkillWorkspaceOwnerBackfill_MultipleWorkspaces(t *testing.T) {
 	mustExec(t, db, `UPDATE skills SET author_id = 'u-only-b' WHERE id = 'sk-author-b'`)
 	seedLegacySkill(t, db, "sk-author-both", "CUSTOM")
 	mustExec(t, db, `UPDATE skills SET author_id = 'u-both' WHERE id = 'sk-author-both'`)
+	seedLegacySkill(t, db, "sk-author-guest-elsewhere", "CUSTOM")
+	mustExec(t, db, `UPDATE skills SET author_id = 'u-guest-b' WHERE id = 'sk-author-guest-elsewhere'`)
+	seedLegacySkill(t, db, "sk-author-b-dead-holder-a", "CUSTOM")
+	mustExec(t, db, `UPDATE skills SET author_id = 'u-only-b' WHERE id = 'sk-author-b-dead-holder-a'`)
+	mustExec(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id) VALUES ('as-dead-3', 'ag-dead-a', 'sk-author-b-dead-holder-a')`)
+	seedLegacySkill(t, db, "sk-author-b-journal-gone", "CUSTOM")
+	mustExec(t, db, `UPDATE skills SET author_id = 'u-only-b' WHERE id = 'sk-author-b-journal-gone'`)
+	seedLegacySkill(t, db, "sk-imported-a-held-ab", "CUSTOM", "ws-a", "ws-b")
 	seedLegacySkill(t, db, "sk-orphan", "CUSTOM")
 	seedSkillJournal(t, db, "j1", "ws-b", "skill.imported", `{"skill_id":"sk-journal-b"}`)
 	seedSkillJournal(t, db, "j2", "ws-a", "skill.imported", `{"skill_id":"sk-imported-a-assigned-b"}`)
@@ -94,6 +107,8 @@ func TestSkillWorkspaceOwnerBackfill_MultipleWorkspaces(t *testing.T) {
 	seedSkillJournal(t, db, "j7", "ws-b", "memory.skill_approved", `{"skill_id":"sk-approved-b"}`)
 	seedSkillJournal(t, db, "j8", "ws-a", "skill.imported", `{"skill_id":"sk-only-dead-holder"}`)
 	seedSkillJournal(t, db, "j9", "ws-a", "skill.imported", `not json`)
+	seedSkillJournal(t, db, "j10", "ws-gone", "skill.invoked", `{"skill_id":"sk-author-b-journal-gone"}`)
+	seedSkillJournal(t, db, "j11", "ws-a", "skill.imported", `{"skill_id":"sk-imported-a-held-ab"}`)
 
 	mustExec(t, db, skillOwnerBackfill(t))
 
@@ -105,13 +120,22 @@ func TestSkillWorkspaceOwnerBackfill_MultipleWorkspaces(t *testing.T) {
 		"sk-journal-b":             "ws-b",
 		"sk-imported-a-assigned-b": "ws-a", // the importer, not a later assigner
 		"sk-assigned-both":         "<none>",
-		"sk-imported-a-held-b":     "ws-a", // the journal's importer beats the current holder
-		"sk-approved-b":            "ws-b", // approved from memory
-		"sk-held-a-and-dead-b":     "ws-a", // a deleted agent holds nothing
-		"sk-only-dead-holder":      "ws-a",
-		"sk-author-b":              "ws-b", // author belongs to one workspace
-		"sk-author-both":           "<none>",
-		"sk-orphan":                "<none>",
+		// A owner would change what B's agents run: no owner at all.
+		"sk-imported-a-held-b":  "<none>",
+		"sk-imported-a-held-ab": "<none>",
+		"sk-approved-b":         "ws-b", // approved from memory
+		"sk-held-a-and-dead-b":  "ws-a", // a deleted agent holds nothing
+		"sk-only-dead-holder":   "ws-a",
+		"sk-author-b":           "ws-b", // author belongs to one workspace
+		"sk-author-both":        "<none>",
+		// A guest seat elsewhere does not make the author ambiguous.
+		"sk-author-guest-elsewhere": "ws-a",
+		// The author's workspace does not get what another workspace's
+		// (deleted) agent held or another (deleted) workspace's journal
+		// mentions.
+		"sk-author-b-dead-holder-a": "<none>",
+		"sk-author-b-journal-gone":  "<none>",
+		"sk-orphan":                 "<none>",
 	}
 	for id, w := range want {
 		if got := skillOwner(t, db, id); got != w {
@@ -141,6 +165,34 @@ func TestSkillWorkspaceOwnerBackfill_SingleWorkspace(t *testing.T) {
 	}
 	if got := skillOwner(t, db, "sk-bundled"); got != "<none>" {
 		t.Errorf("bundled skill owned by %s, want none", got)
+	}
+}
+
+// A deleted tenant's skill is never handed to the workspace that is left,
+// even on an instance where only one workspace is live.
+func TestSkillWorkspaceOwnerBackfill_DeletedTenantKeepsItsSkill(t *testing.T) {
+	db := openMigratedTestSQL(t)
+	seedSkillOwnerWorld(t, db, "ws-acme", "ws-beta")
+	mustExec(t, db, `UPDATE workspaces SET deleted_at = '2026-12-01T00:00:00Z' WHERE id = 'ws-acme'`)
+	mustExec(t, db, `INSERT INTO agents (id, workspace_id, name, slug, deleted_at) VALUES ('ag-acme-gone', 'ws-acme', 'Gone', 'gone', '2026-12-01T00:00:00Z')`)
+	seedLegacySkill(t, db, "sk-acme-imported", "CUSTOM")
+	seedSkillJournal(t, db, "j1", "ws-acme", "skill.imported", `{"skill_id":"sk-acme-imported"}`)
+	seedLegacySkill(t, db, "sk-acme-held", "CUSTOM", "ws-acme")
+	seedLegacySkill(t, db, "sk-acme-held-deleted-agent", "CUSTOM")
+	mustExec(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id) VALUES ('as-gone', 'ag-acme-gone', 'sk-acme-held-deleted-agent')`)
+	seedLegacySkill(t, db, "sk-untraced", "CUSTOM")
+
+	mustExec(t, db, skillOwnerBackfill(t))
+
+	for id, want := range map[string]string{
+		"sk-acme-imported":           "<none>",
+		"sk-acme-held":               "<none>",
+		"sk-acme-held-deleted-agent": "<none>",
+		"sk-untraced":                "ws-beta",
+	} {
+		if got := skillOwner(t, db, id); got != want {
+			t.Errorf("%s owned by %s, want %s", id, got, want)
+		}
 	}
 }
 

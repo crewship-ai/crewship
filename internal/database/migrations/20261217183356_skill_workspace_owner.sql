@@ -26,82 +26,107 @@
 ALTER TABLE skills ADD COLUMN workspace_id TEXT;
 CREATE INDEX IF NOT EXISTS idx_skill_workspace ON skills(workspace_id);
 
--- Agents count only while live: a soft-deleted agent's assignment says
--- nothing about who uses the skill now.
---
--- 1. The journal names exactly one workspace as the one that brought the
---    skill in (an import, or a proposal approved from memory): that
---    workspace owns it, whoever has assigned it since. One pass over the
---    journal.
-CREATE TEMP TABLE skill_owner_from_journal AS
-SELECT CASE WHEN json_valid(payload) THEN json_extract(payload, '$.skill_id') END AS skill_id,
+-- Each step below proposes one workspace for a skill; the first step that
+-- proposes one wins. A proposal becomes the owner only when no live agent of
+-- ANY OTHER workspace holds the skill: an owner may change the skill, and
+-- every agent that holds it runs what the owner writes. A skill other
+-- workspaces still use stays unowned (visible to its holders, changeable by
+-- no one), as a restore leaves it. Agents count as holders only while live: a
+-- soft-deleted agent's assignment says nothing about who uses the skill now.
+CREATE TEMP TABLE skill_owner_candidate (
+    skill_id     TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    step         INTEGER NOT NULL
+);
+
+-- Every workspace the journal links to a skill, deleted ones included: one
+-- pass over the skill entries.
+CREATE TEMP TABLE skill_owner_journal AS
+SELECT skill_id,
        MIN(CASE WHEN entry_type IN ('skill.imported', 'memory.skill_approved') THEN workspace_id END) AS importer,
        COUNT(DISTINCT CASE WHEN entry_type IN ('skill.imported', 'memory.skill_approved') THEN workspace_id END) AS importers,
        MIN(workspace_id) AS workspace_id,
        COUNT(DISTINCT workspace_id) AS workspaces
-  FROM journal_entries
- WHERE entry_type IN ('skill.imported', 'memory.skill_approved', 'skill.assigned')
-   AND workspace_id IS NOT NULL
- GROUP BY 1;
+  FROM (SELECT CASE WHEN json_valid(payload) THEN json_extract(payload, '$.skill_id') END AS skill_id,
+               entry_type, workspace_id
+          FROM journal_entries
+         WHERE (entry_type LIKE 'skill.%' OR entry_type = 'memory.skill_approved')
+           AND workspace_id IS NOT NULL)
+ WHERE skill_id IS NOT NULL
+ GROUP BY skill_id;
+CREATE INDEX temp.idx_skill_owner_journal ON skill_owner_journal(skill_id);
 
-UPDATE skills
-   SET workspace_id = (SELECT o.importer FROM skill_owner_from_journal o WHERE o.skill_id = skills.id)
- WHERE workspace_id IS NULL
-   AND source != 'BUNDLED'
-   AND id IN (SELECT skill_id FROM skill_owner_from_journal WHERE importers = 1 AND skill_id IS NOT NULL)
-   AND (SELECT o.importer FROM skill_owner_from_journal o WHERE o.skill_id = skills.id)
-       IN (SELECT id FROM workspaces WHERE deleted_at IS NULL);
+-- 1. The journal names exactly one live workspace as the one that brought
+--    the skill in (an import, or a proposal approved from memory).
+INSERT OR IGNORE INTO skill_owner_candidate (skill_id, workspace_id, step)
+SELECT s.id, j.importer, 1
+  FROM skills s JOIN skill_owner_journal j ON j.skill_id = s.id
+ WHERE s.workspace_id IS NULL AND s.source != 'BUNDLED'
+   AND j.importers = 1
+   AND j.importer IN (SELECT id FROM workspaces WHERE deleted_at IS NULL);
 
--- 2. Held by live agents of exactly one workspace: that workspace owns it.
-UPDATE skills
-   SET workspace_id = (SELECT MIN(a.workspace_id)
-                         FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-                        WHERE h.skill_id = skills.id AND a.deleted_at IS NULL)
- WHERE workspace_id IS NULL
-   AND source != 'BUNDLED'
-   AND (SELECT COUNT(DISTINCT a.workspace_id)
-          FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-         WHERE h.skill_id = skills.id AND a.deleted_at IS NULL) = 1;
+-- 2. Held by live agents of exactly one live workspace.
+INSERT OR IGNORE INTO skill_owner_candidate (skill_id, workspace_id, step)
+SELECT h.skill_id, MIN(a.workspace_id), 2
+  FROM agent_skills h
+  JOIN agents a ON a.id = h.agent_id AND a.deleted_at IS NULL
+  JOIN skills s ON s.id = h.skill_id AND s.workspace_id IS NULL AND s.source != 'BUNDLED'
+ GROUP BY h.skill_id
+HAVING COUNT(DISTINCT a.workspace_id) = 1
+   AND MIN(a.workspace_id) IN (SELECT id FROM workspaces WHERE deleted_at IS NULL);
 
--- 3. Held by no live agent: the one workspace whose journal records
---    importing, approving or assigning it.
-UPDATE skills
-   SET workspace_id = (SELECT o.workspace_id FROM skill_owner_from_journal o WHERE o.skill_id = skills.id)
- WHERE workspace_id IS NULL
-   AND source != 'BUNDLED'
-   AND NOT EXISTS (SELECT 1 FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-                    WHERE h.skill_id = skills.id AND a.deleted_at IS NULL)
-   AND id IN (SELECT skill_id FROM skill_owner_from_journal WHERE workspaces = 1 AND skill_id IS NOT NULL)
-   AND (SELECT o.workspace_id FROM skill_owner_from_journal o WHERE o.skill_id = skills.id)
-       IN (SELECT id FROM workspaces WHERE deleted_at IS NULL);
+-- 3. The journal links the skill to exactly one workspace, and it is live.
+INSERT OR IGNORE INTO skill_owner_candidate (skill_id, workspace_id, step)
+SELECT s.id, j.workspace_id, 3
+  FROM skills s JOIN skill_owner_journal j ON j.skill_id = s.id
+ WHERE s.workspace_id IS NULL AND s.source != 'BUNDLED'
+   AND j.workspaces = 1
+   AND j.workspace_id IN (SELECT id FROM workspaces WHERE deleted_at IS NULL);
 
-DROP TABLE skill_owner_from_journal;
+-- 4. The author holds a full (not guest) membership in exactly one live
+--    workspace.
+INSERT OR IGNORE INTO skill_owner_candidate (skill_id, workspace_id, step)
+SELECT s.id, MIN(m.workspace_id), 4
+  FROM skills s
+  JOIN workspace_members m ON m.user_id = s.author_id
+                          AND COALESCE(m.access_mode, '') != 'restricted'
+  JOIN workspaces w ON w.id = m.workspace_id AND w.deleted_at IS NULL
+ WHERE s.workspace_id IS NULL AND s.source != 'BUNDLED' AND s.author_id IS NOT NULL
+ GROUP BY s.id
+HAVING COUNT(DISTINCT m.workspace_id) = 1;
 
--- 4. Held by no live agent, no journal trace, and an author who belongs to
---    exactly one live workspace: that workspace.
-UPDATE skills
-   SET workspace_id = (SELECT MIN(m.workspace_id) FROM workspace_members m
-                         JOIN workspaces w ON w.id = m.workspace_id AND w.deleted_at IS NULL
-                        WHERE m.user_id = skills.author_id)
- WHERE workspace_id IS NULL
-   AND source != 'BUNDLED'
-   AND author_id IS NOT NULL
-   AND NOT EXISTS (SELECT 1 FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-                    WHERE h.skill_id = skills.id AND a.deleted_at IS NULL)
-   AND (SELECT COUNT(DISTINCT m.workspace_id) FROM workspace_members m
-          JOIN workspaces w ON w.id = m.workspace_id AND w.deleted_at IS NULL
-         WHERE m.user_id = skills.author_id) = 1;
-
--- 5. Held by no live agent and nothing else to go on, on an instance with one
---    live workspace: it can only have come from that workspace.
-UPDATE skills
-   SET workspace_id = (SELECT id FROM workspaces WHERE deleted_at IS NULL)
- WHERE workspace_id IS NULL
-   AND source != 'BUNDLED'
-   AND NOT EXISTS (SELECT 1 FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-                    WHERE h.skill_id = skills.id AND a.deleted_at IS NULL)
+-- 5. The instance has exactly one live workspace.
+INSERT OR IGNORE INTO skill_owner_candidate (skill_id, workspace_id, step)
+SELECT s.id, (SELECT id FROM workspaces WHERE deleted_at IS NULL), 5
+  FROM skills s
+ WHERE s.workspace_id IS NULL AND s.source != 'BUNDLED'
    AND (SELECT COUNT(*) FROM workspaces WHERE deleted_at IS NULL) = 1;
 
--- Whatever is left (a skill several workspaces use, or a generated or
--- bulk-imported one nothing above attributes) stays unowned. An instance
--- administrator gives it an owner with POST /api/v1/admin/skills/{skillId}/owner.
+-- Steps 4 and 5 rest on no record of the skill at all, so they also stand
+-- down when any other workspace, deleted or not, ever touched it: an agent of
+-- it (live or deleted) holds the skill, or its journal mentions the skill. A
+-- deleted tenant's skill is never handed to whoever is left.
+UPDATE skills
+   SET workspace_id = (SELECT c.workspace_id FROM skill_owner_candidate c WHERE c.skill_id = skills.id)
+ WHERE workspace_id IS NULL
+   AND source != 'BUNDLED'
+   AND EXISTS (
+       SELECT 1 FROM skill_owner_candidate c
+        WHERE c.skill_id = skills.id
+          AND NOT EXISTS (SELECT 1 FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+                           WHERE h.skill_id = c.skill_id AND a.deleted_at IS NULL
+                             AND a.workspace_id IS NOT c.workspace_id)
+          AND (c.step <= 3 OR (
+               NOT EXISTS (SELECT 1 FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+                            WHERE h.skill_id = c.skill_id AND a.workspace_id IS NOT c.workspace_id)
+               AND NOT EXISTS (SELECT 1 FROM skill_owner_journal j
+                                WHERE j.skill_id = c.skill_id
+                                  AND (j.workspaces > 1 OR j.workspace_id IS NOT c.workspace_id)))));
+
+DROP TABLE skill_owner_journal;
+DROP TABLE skill_owner_candidate;
+
+-- Whatever is left (a skill several workspaces use, one another workspace
+-- still uses, a deleted tenant's, or a generated or bulk-imported one nothing
+-- above attributes) stays unowned. An instance administrator gives it an
+-- owner with POST /api/v1/admin/instance/skills/{skillId}/owner.

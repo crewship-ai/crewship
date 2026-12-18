@@ -259,6 +259,9 @@ func TestSkillScope_RefusedNamesAnswerAlike(t *testing.T) {
 		{"owned-a", "---\nname: owned-a\ndescription: another workspace's name\n---\n# x"},
 		{"crewship-craft", "---\nname: crewship-craft\ndescription: a bundled skill's name\n---\n# x"},
 		{"vendor-squat", "---\nname: vendor-squat\nvendor: crewship\ndescription: the first-party vendor\n---\n# x"},
+		{"vendor-squat-anthropic", "---\nname: vendor-squat-anthropic\nvendor: Anthropic\ndescription: the bundled skills' vendor\n---\n# x"},
+		{"vendor-squat-wide", "---\nname: vendor-squat-wide\nvendor: \"ｃｒｅｗ\u200bｓｈｉｐ\"\ndescription: a look-alike of the first-party vendor\n---\n# x"},
+		{"display-squat", "---\nname: display-squat\ndisplay_name: crewship-craft\ndescription: a bundled skill's name as the display name\n---\n# x"},
 	} {
 		body, _ := json.Marshal(map[string]string{"content": tc.content})
 		rr := w.do(w.b, "POST", "/api/v1/workspaces/"+w.b.ws+"/skills/import", string(body))
@@ -275,7 +278,7 @@ func TestSkillScope_RefusedNamesAnswerAlike(t *testing.T) {
 		}
 	}
 	var n int
-	if err := w.db.QueryRow(`SELECT COUNT(*) FROM skills WHERE slug IN ('crewship-craft', 'vendor-squat')`).Scan(&n); err != nil || n != 0 {
+	if err := w.db.QueryRow(`SELECT COUNT(*) FROM skills WHERE slug IN ('crewship-craft', 'vendor-squat', 'vendor-squat-anthropic', 'vendor-squat-wide', 'display-squat')`).Scan(&n); err != nil || n != 0 {
 		t.Fatalf("a reserved name was taken: %d rows (err %v)", n, err)
 	}
 }
@@ -353,5 +356,56 @@ func TestSetSkillOwner(t *testing.T) {
 	}
 	if rr := w.do(w.b, "POST", "/api/v1/workspaces/"+w.b.ws+"/skills/sk-unowned/archive", ""); rr.Code != http.StatusOK {
 		t.Fatalf("new owner archive = %d; body=%s", rr.Code, rr.Body.String())
+	}
+	var meta string
+	if err := w.db.QueryRow(`SELECT metadata FROM instance_audit_logs WHERE action = 'skill.owner_set' AND entity_id = 'sk-unowned'`).Scan(&meta); err != nil ||
+		!strings.Contains(meta, `"detached_agent_ids":["`+w.a.agent+`"]`) || !strings.Contains(meta, `"detached_workspace_ids":["`+w.a.ws+`"]`) {
+		t.Fatalf("audit metadata = %s (err %v), want the detached agent and workspace", meta, err)
+	}
+}
+
+// An owned skill another workspace's live agents still hold (B's agents
+// would run whatever A writes) can be repaired by an instance administrator.
+// Deleted agents and agents of deleted workspaces are neither counted nor
+// detached.
+func TestSetSkillOwner_OwnedButHeldElsewhere(t *testing.T) {
+	w := newSkillScopeWorld(t)
+	seedInstanceAdmin(t, w.db, w.a.user)
+	post := func(skill, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", "/api/v1/admin/instance/skills/"+skill+"/owner", strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+w.a.token)
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		w.r.ServeHTTP(rr, req)
+		return rr
+	}
+	seedCrewRow(t, w.db, "crew-skscope-gone", w.b.ws, "Crew gone", "crew-skscope-gone")
+	seedAgentRow(t, w.db, "ag-skscope-gone", w.b.ws, "crew-skscope-gone", "Gone", "agent-skscope-gone", "AGENT")
+	execOrFatal(t, w.db, `UPDATE agents SET deleted_at = '2026-12-01T00:00:00Z' WHERE id = 'ag-skscope-gone'`)
+	execOrFatal(t, w.db, `INSERT INTO skills (id, name, slug, display_name, content, source, workspace_id)
+		VALUES ('sk-a-held-b', 'a-held-b', 'a-held-b', 'A held by B', '# a', 'CUSTOM', ?)`, w.a.ws)
+	execOrFatal(t, w.db, `INSERT INTO agent_skills (id, agent_id, skill_id, enabled) VALUES
+		('as-ahb-b', ?, 'sk-a-held-b', 1), ('as-ahb-gone', 'ag-skscope-gone', 'sk-a-held-b', 1),
+		('as-owned-gone', 'ag-skscope-gone', 'sk-owned-a', 1)`, w.b.agent)
+
+	// Only a deleted agent of B holds A's skill: nothing to repair.
+	if rr := post("sk-owned-a", `{"workspace_id":"`+w.b.ws+`","detach_others":true}`); rr.Code != http.StatusConflict {
+		t.Fatalf("owned, held only by a deleted agent = %d, want 409; body=%s", rr.Code, rr.Body.String())
+	}
+	if rr := post("sk-a-held-b", `{"workspace_id":"`+w.a.ws+`"}`); rr.Code != http.StatusConflict {
+		t.Fatalf("owned, held by B, no detach = %d, want 409; body=%s", rr.Code, rr.Body.String())
+	}
+	rr := post("sk-a-held-b", `{"workspace_id":"`+w.a.ws+`","detach_others":true}`)
+	if rr.Code != http.StatusOK || !strings.Contains(rr.Body.String(), `"detached_assignments":1`) {
+		t.Fatalf("keep A, detach B = %d; body=%s", rr.Code, rr.Body.String())
+	}
+	for id, want := range map[string]int{"as-ahb-b": 0, "as-ahb-gone": 1} {
+		var n int
+		if err := w.db.QueryRow(`SELECT COUNT(*) FROM agent_skills WHERE id = ?`, id).Scan(&n); err != nil || n != want {
+			t.Errorf("%s rows = %d (err %v), want %d", id, n, err, want)
+		}
+	}
+	if rr := post("sk-a-held-b", `{"workspace_id":"`+w.b.ws+`","detach_others":true}`); rr.Code != http.StatusConflict {
+		t.Fatalf("owned, no longer held elsewhere = %d, want 409; body=%s", rr.Code, rr.Body.String())
 	}
 }

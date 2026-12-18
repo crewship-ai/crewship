@@ -405,17 +405,17 @@ func replayStampUnprojectableAssignments(ctx context.Context, tx *sql.Tx, worksp
 	)
 }
 
-// replaySkillWorkspaceOwner restates step 1 of
+// replaySkillWorkspaceOwner restates the single-holder step of
 // 20261217183356_skill_workspace_owner on restored skills: a bundle from
 // before it carries its custom skills with no owner, and restored as-is they
 // would stay unowned (visible to the restored workspace's agents, but
 // changeable by no one) where an in-place upgrade gave them to the workspace
 // whose agents hold them.
 //
-// Scope: a skill whose holders all belong to one restored workspace. Steps 2
-// and 3 of the migration read the journal and the instance's workspace count,
-// which a restore into a live instance does not speak for, so they are not
-// replayed. Idempotent: an owned row no longer matches `workspace_id IS NULL`.
+// Scope: a skill whose holders all belong to one restored workspace. The
+// other steps of the migration read the journal, authors' memberships and the
+// instance's workspace count, which a restore into a live instance does not
+// speak for, so they are not replayed. Idempotent: an owned row no longer matches `workspace_id IS NULL`.
 func replaySkillWorkspaceOwner(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
 	return runScopedReplay(ctx, tx, 20261217183356, workspaceIDs,
 		`UPDATE skills

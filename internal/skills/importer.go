@@ -298,7 +298,7 @@ func (imp *Importer) upsertEnriched(
 	}
 	// A workspace may not claim a name a bundled skill needs, even before the
 	// catalogue seeds it: seeding would then fail for every workspace.
-	if ReservedName(slug, vendor) || ReservedName(slug, fields.Vendor) {
+	if ReservedName(slug, vendor) || ReservedName(slug, fields.Vendor) || ReservedName(displayName, "") {
 		return nil, &OwnedElsewhereError{Slug: slug}
 	}
 	// Slugs are unique across the instance, but a skill belongs to one

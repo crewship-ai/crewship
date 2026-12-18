@@ -7,6 +7,9 @@ import (
 	"fmt"
 	"strings"
 	"sync"
+	"unicode"
+
+	"golang.org/x/text/unicode/norm"
 )
 
 // Who may see and change a skill (migration 20261217183356).
@@ -53,21 +56,45 @@ func NameTakenDetail(slug string) string {
 // not seeded yet, so no workspace can take a name a bundled skill needs.
 var reservedSlugs sync.Map
 
+// reservedVendors are the vendor names only skills that ship with Crewship
+// carry.
+var reservedVendors = map[string]bool{"crewship": true, "anthropic": true}
+
 // ReserveSlugs marks slugs as belonging to skills that ship with Crewship.
 func ReserveSlugs(slugs ...string) {
 	for _, s := range slugs {
-		reservedSlugs.Store(strings.ToLower(s), true)
+		reservedSlugs.Store(foldName(s), true)
 	}
 }
 
-// ReservedName reports whether a workspace may not use this slug or vendor:
-// the slug of a skill that ships with Crewship, or the "crewship" vendor.
-func ReservedName(slug, vendor string) bool {
-	if strings.EqualFold(strings.TrimSpace(vendor), "crewship") {
+// ReservedName reports whether a workspace may not use this name or vendor:
+// the slug of a skill that ships with Crewship, or a vendor only those skills
+// carry. Pass an empty vendor to check a name alone. Both are compared after
+// NFKC folding with invisible characters removed, so a look-alike spelling
+// is refused too.
+func ReservedName(name, vendor string) bool {
+	if reservedVendors[foldName(vendor)] {
 		return true
 	}
-	_, ok := reservedSlugs.Load(strings.ToLower(slug))
+	n := foldName(name)
+	if n == "" {
+		return false
+	}
+	_, ok := reservedSlugs.Load(n)
 	return ok
+}
+
+// foldName is the form reserved names are compared in: NFKC, lower case,
+// without format characters (zero-width spaces and joiners, soft hyphens,
+// byte-order marks) or surrounding space.
+func foldName(s string) string {
+	s = strings.Map(func(r rune) rune {
+		if unicode.Is(unicode.Cf, r) {
+			return -1
+		}
+		return r
+	}, norm.NFKC.String(s))
+	return strings.ToLower(strings.TrimSpace(s))
 }
 
 // IsNameConflict reports whether err is SQLite refusing a duplicate skill

@@ -17,8 +17,9 @@ func skillRowString(row map[string]any, key string) string {
 	return ""
 }
 
-// A workspace's own skills travel in its bundle and in its crews' bundles
-// even when no agent holds them, and another workspace's never do.
+// A workspace's own skills travel in its bundle even when no agent holds
+// them. A crew bundle carries only what the crew's agents hold, and no bundle
+// carries another workspace's skill.
 func TestDump_CarriesOwnedSkills(t *testing.T) {
 	ctx := context.Background()
 	db := openMigratedDB(t)
@@ -43,21 +44,24 @@ func TestDump_CarriesOwnedSkills(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DumpWorkspace: %v", err)
 	}
-	crewDump, err := backup.DumpCrew(ctx, db, "c_alpha")
+	crewDump, err := backup.DumpCrew(ctx, db, "c_beta")
 	if err != nil {
 		t.Fatalf("DumpCrew: %v", err)
 	}
+	if got := ids(wsDump); !got["sk_idle_own"] {
+		t.Errorf("workspace bundle misses the workspace's unassigned skill: %v", got)
+	}
+	if got := ids(crewDump); got["sk_idle_own"] {
+		t.Errorf("crew bundle carries a skill none of its agents hold: %v", got)
+	}
 	for name, d := range map[string]*backup.DBDump{"workspace": wsDump, "crew": crewDump} {
 		got := ids(d)
-		if !got["sk_idle_own"] {
-			t.Errorf("%s bundle misses the workspace's unassigned skill: %v", name, got)
-		}
 		if got["sk_idle_other"] {
 			t.Errorf("%s bundle carries another workspace's skill", name)
 		}
-	}
-	if !ids(wsDump)["sk_custom_e2e"] {
-		t.Error("workspace bundle misses the skill its agent holds")
+		if !got["sk_custom_e2e"] {
+			t.Errorf("%s bundle misses the skill its agent holds: %v", name, got)
+		}
 	}
 }
 
