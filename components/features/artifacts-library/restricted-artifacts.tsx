@@ -251,7 +251,7 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
           <h2 id="restricted-shares-heading" className="text-base font-semibold">Shared with me</h2>
           <ul className="divide-y overflow-hidden rounded-card border bg-card">
             {shared.map(entry => <li key={entry.id}>
-              <Link href={`/artifacts/${encodeURIComponent(entry.id)}?workspace_id=${encodeURIComponent(workspaceId)}`} className="flex min-h-[44px] items-center gap-3 px-3 py-3 hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
+              <Link href={`/artifacts/${encodeURIComponent(entry.id)}?workspace_id=${encodeURIComponent(workspaceId)}`} className="flex coarse:min-h-[44px] items-center gap-3 px-3 py-3 hover:bg-muted focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-primary">
                 <span aria-hidden className="icon-tile grid size-8 shrink-0 place-items-center rounded-md"><Eye className="size-4" /></span>
                 <span className="grid min-w-0 flex-1 gap-0.5 sm:flex sm:items-baseline sm:justify-between sm:gap-4">
                   <b className="truncate text-sm font-semibold">{entry.name}</b>
