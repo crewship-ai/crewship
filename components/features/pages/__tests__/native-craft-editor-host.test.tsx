@@ -1,6 +1,7 @@
 import {webcrypto} from "node:crypto"
 import {render,screen,fireEvent,waitFor,act,within,cleanup} from "@testing-library/react"
 import {beforeEach,afterEach,describe,it,expect,vi} from "vitest"
+import type {NativeDocumentClient} from "@/lib/mooring/native-document-client"
 import type {NativeEditorPortOptions} from "@/lib/mooring/native-editor-port"
 import {NativeSaveError,type NativeSaveRequest} from "@/lib/mooring/single-editor-save"
 import {NativeCraftEditorHost,nativeCraftFrameURL,nativeOpenBudget,type NativeCraftHandBack,type NativeLeaveOutcome} from "../native-craft-editor-host"
@@ -29,8 +30,9 @@ const otherPerson={actor_id:"user:pavel",display_name:"Pavel",kind:"human"}
 const receipt=(r:NativeSaveRequest)=>({...r,bytes:undefined,version:(BigInt(r.baseVersion)+1n).toString(),candidateHash:r.contentHash,durability:"node",issuedBy:"crewship",phase:"committed"})
 let authSuspend:(()=>Promise<void>)|undefined
 let privacyRetire:(()=>Promise<void>)|undefined
-let client:ReturnType<typeof clientRig>,journal:ReturnType<typeof journalRig>,ports:ReturnType<typeof portRig>[],portOptions:NativeEditorPortOptions[],stream:((event:"lease"|"session_retired",value:Record<string,unknown>)=>void)|undefined
-function clientRig(){return {share:vi.fn(async(r:{targetVersion:string})=>({version:r.targetVersion,durability:'node',issuedBy:'crewship',phase:'shared'})),open:vi.fn().mockResolvedValue({sessionId:"private-session",applicationId:"wordcraft"}),read:vi.fn().mockResolvedValue({version:"1",bytes:new TextEncoder().encode('{"body":[]}'),applicationId:"wordcraft",enginePin:"a".repeat(64),editorBundle:"b".repeat(64),editorURL:`https://native.example/b/${"b".repeat(64)}/index.html`,quota:{usedBytes:"12",limitBytes:"99999",warning:false,retention:"keep-all"}}),lease:vi.fn().mockResolvedValue(emptyLease),leaseAction:vi.fn(async(action:string):Promise<unknown>=>{if(action==='acquire')client.lease.mockResolvedValue(ownedLease);return ownedLease}),events:vi.fn((_signal:AbortSignal,callback:typeof stream)=>{stream=callback;return new Promise<void>(()=>{})}),reauthorize:vi.fn().mockResolvedValue(true),save:vi.fn(async(r:NativeSaveRequest)=>receipt(r)),reconcile:vi.fn(),close:vi.fn(),exportXlsx:vi.fn(async()=>({blob:new Blob(['PK']),filename:'Quarterly plan.xlsx',version:'1'})),proposals:vi.fn().mockResolvedValue([]),proposalBytes:vi.fn(),decideProposal:vi.fn()}}
+type StreamListener=Parameters<NativeDocumentClient["events"]>[1]
+let client:ReturnType<typeof clientRig>,journal:ReturnType<typeof journalRig>,ports:ReturnType<typeof portRig>[],portOptions:NativeEditorPortOptions[],stream:StreamListener|undefined
+function clientRig(){return {share:vi.fn(async(r:{targetVersion:string})=>({version:r.targetVersion,durability:'node',issuedBy:'crewship',phase:'shared'})),open:vi.fn().mockResolvedValue({sessionId:"private-session",applicationId:"wordcraft"}),read:vi.fn().mockResolvedValue({version:"1",bytes:new TextEncoder().encode('{"body":[]}'),applicationId:"wordcraft",enginePin:"a".repeat(64),editorBundle:"b".repeat(64),editorURL:`https://native.example/b/${"b".repeat(64)}/index.html`,quota:{usedBytes:"12",limitBytes:"99999",warning:false,retention:"keep-all"}}),lease:vi.fn().mockResolvedValue(emptyLease),leaseAction:vi.fn(async(action:string):Promise<unknown>=>{if(action==='acquire')client.lease.mockResolvedValue(ownedLease);return ownedLease}),events:vi.fn((_signal:AbortSignal,callback:StreamListener)=>{stream=callback;return new Promise<void>(()=>{})}),reauthorize:vi.fn().mockResolvedValue(true),save:vi.fn(async(r:NativeSaveRequest)=>receipt(r)),reconcile:vi.fn(),close:vi.fn(),exportXlsx:vi.fn(async()=>({blob:new Blob(['PK']),filename:'Quarterly plan.xlsx',version:'1'})),proposals:vi.fn().mockResolvedValue([]),proposalBytes:vi.fn(),decideProposal:vi.fn()}}
 function journalRig(){return {persist:vi.fn().mockResolvedValue(undefined),confirm:vi.fn().mockResolvedValue(undefined),discardRecovered:vi.fn().mockResolvedValue(undefined),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn().mockResolvedValue(undefined),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn().mockResolvedValue(undefined)}}
 // Word's port names the engine's own revision as nativeState; most tests leave it unset.
 // Bootstrap and an untouched snapshot export the same normalized bytes, as the real port requires.
@@ -2039,7 +2041,11 @@ describe('a Craft agent tool saves a new version of the open Word document',()=>
   expect(await screen.findByTestId('agent-changed-notice')).toHaveTextContent('opens here after your changes are saved')
  })
  // As native-document-client delivers them: to the agent buses, then to the editor's own event callback.
- const emitAgent=(event:'agent_version'|'agent_waiting_for_lease',record:Record<string,unknown>)=>{routeCraftAgentStreamEvent('p',event,record);stream(event,record)}
+ const emitAgent=(event:'agent_version'|'agent_waiting_for_lease',record:Record<string,unknown>)=>{
+  if(!stream)throw new Error('The editor has not subscribed to document events')
+  routeCraftAgentStreamEvent('p',event,record)
+  stream(event,record)
+ }
  it('the document stream (agent_version) opens the agent version in the Word reader',async()=>{
 
   mount();await ready()
