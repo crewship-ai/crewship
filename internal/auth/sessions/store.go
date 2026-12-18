@@ -149,6 +149,22 @@ func (s *DBStore) SetClock(fn func() time.Time) { s.clock = fn }
 // any sensitive data and bounding length (250 char cap is enforced
 // here as a defensive trim).
 func (s *DBStore) Create(ctx context.Context, userID, userAgent, ip string, ttl time.Duration) (*Session, error) {
+	return s.create(ctx, s.db, userID, userAgent, ip, ttl)
+}
+
+// TransactionCreator stages a session in the same writer transaction that
+// confirms the password version. Callers must commit before sending cookies.
+type TransactionCreator interface {
+	CreateTx(context.Context, *sql.Tx, string, string, string, time.Duration) (*Session, error)
+}
+
+func (s *DBStore) CreateTx(ctx context.Context, tx *sql.Tx, userID, userAgent, ip string, ttl time.Duration) (*Session, error) {
+	return s.create(ctx, tx, userID, userAgent, ip, ttl)
+}
+
+func (s *DBStore) create(ctx context.Context, db interface {
+	ExecContext(context.Context, string, ...any) (sql.Result, error)
+}, userID, userAgent, ip string, ttl time.Duration) (*Session, error) {
 	if userID == "" {
 		return nil, errors.New("user id required")
 	}
@@ -165,13 +181,16 @@ func (s *DBStore) Create(ctx context.Context, userID, userAgent, ip string, ttl 
 	const q = `INSERT INTO user_sessions
 		(id, user_id, created_at, expires_at, last_used_at, user_agent, ip)
 		VALUES (?, ?, ?, ?, ?, ?, ?)`
-	_, err = s.db.ExecContext(ctx, q,
+	result, err := db.ExecContext(ctx, q,
 		id, userID,
 		now.Format(time.RFC3339), expires.Format(time.RFC3339), now.Format(time.RFC3339),
 		trimStr(userAgent, 250), trimStr(ip, 64),
 	)
 	if err != nil {
 		return nil, fmt.Errorf("insert session: %w", err)
+	}
+	if n, err := result.RowsAffected(); err != nil || n != 1 {
+		return nil, errors.New("session insert not acknowledged")
 	}
 	return &Session{
 		ID: id, UserID: userID,

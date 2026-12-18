@@ -347,7 +347,9 @@ func (h *WorkspaceHandler) ProvisionMember(w http.ResponseWriter, r *http.Reques
 // which case no setup link may be minted for it (see ProvisionMember: minting
 // one for a controlled account is account takeover). Any one of a password,
 // a linked OAuth row or a verified email means hands off.
-func accountClaimedTx(ctx context.Context, tx *sql.Tx, userID string) (bool, error) {
+func accountClaimedTx(ctx context.Context, tx interface {
+	QueryRowContext(context.Context, string, ...any) *sql.Row
+}, userID string) (bool, error) {
 	var password, verified sql.NullString
 	if err := tx.QueryRowContext(ctx,
 		`SELECT hashed_password, email_verified FROM users WHERE id = ?`, userID).Scan(&password, &verified); err != nil {

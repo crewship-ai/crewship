@@ -14,6 +14,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/crypto/bcrypt"
@@ -61,6 +62,34 @@ type RecoveryHandler struct {
 	// would otherwise mail the victim a working reset link that lands
 	// on evil.com's listener).
 	publicBase *url.URL
+	// validator signs the login-device cookie a successful reset hands
+	// out. Nil (handler-only tests) skips the cookie.
+	validator *auth.JWTValidator
+	// mailWG tracks the /forgot work that runs after the response, so
+	// tests and shutdown have something to join on (WaitForPendingMail).
+	// bgMu and closing keep mailWG.Add from racing the shutdown Wait:
+	// once StopBackground ran, work runs inline instead.
+	mailWG  sync.WaitGroup
+	bgMu    sync.Mutex
+	closing bool
+	// mailTimes holds recent reset-mail times per user id for the
+	// per-account limit (allowResetMail).
+	mailLimitMu sync.Mutex
+	mailTimes   map[string][]time.Time
+}
+
+// WaitForPendingMail blocks until every reset started by Forgot has
+// finished. Only tests and shutdown need it; request handlers must never
+// call it (that would put the mailer back on the request path).
+func (h *RecoveryHandler) WaitForPendingMail() { h.mailWG.Wait() }
+
+// StopBackground makes later /forgot work run on the request instead of a
+// tracked goroutine, so nothing is added to mailWG once shutdown has
+// started waiting on it.
+func (h *RecoveryHandler) StopBackground() {
+	h.bgMu.Lock()
+	h.closing = true
+	h.bgMu.Unlock()
 }
 
 // NewRecoveryHandler constructs a RecoveryHandler. The mailer may be
@@ -113,6 +142,11 @@ type forgotRequest struct {
 // response shape is identical in all cases (200 + same JSON) so the
 // endpoint can't be used to enumerate accounts.
 //
+// The response goes out before any of that work. Looking the address
+// up, minting the token and sending the mail all happen afterwards on a
+// tracked background goroutine, so a known and an unknown address do the
+// same work before the reply and take the same time to get it.
+//
 // POST /api/v1/auth/forgot
 func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	var req forgotRequest
@@ -123,54 +157,95 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	// Preserve the exact spelling for legacy accounts that differ only by case.
+	email := strings.TrimSpace(req.Email)
 	if !emailRegex.MatchString(email) {
 		h.writeForgotResponse(w)
 		return
 	}
 
-	// Look up user. If not found we still return 200; the early-return
-	// here just skips the email send.
-	// The shared address rule (lookupUserByEmail) finds an account stored
-	// with the case it was typed in; from here on the token and the mail
-	// are bound to the stored address, which is what resetTokenUser redeems.
+	h.writeForgotResponse(w)
+	h.runInBackground(r.Context(), func(ctx context.Context) { h.issueReset(ctx, email) })
+}
+
+// Reset mails per account: at least forgotMailGap apart and at most
+// forgotMailsPerHour in any hour, so /forgot cannot be used to flood one
+// person's inbox. Requests over the limit get the same 200 and no mail.
+const (
+	forgotMailGap      = time.Minute
+	forgotMailsPerHour = 5
+)
+
+// allowResetMail records a reset mail for userID at now and reports
+// whether it is within the per-account limits.
+func (h *RecoveryHandler) allowResetMail(userID string, now time.Time) bool {
+	h.mailLimitMu.Lock()
+	defer h.mailLimitMu.Unlock()
+	if h.mailTimes == nil {
+		h.mailTimes = map[string][]time.Time{}
+	}
+	recent := h.mailTimes[userID][:0]
+	for _, t := range h.mailTimes[userID] {
+		if now.Sub(t) < time.Hour {
+			recent = append(recent, t)
+		}
+	}
+	if len(recent) >= forgotMailsPerHour || (len(recent) > 0 && now.Sub(recent[len(recent)-1]) < forgotMailGap) {
+		h.mailTimes[userID] = recent
+		return false
+	}
+	h.mailTimes[userID] = append(recent, now)
+	// Bound the map: drop accounts with nothing in the last hour.
+	if len(h.mailTimes) > 10_000 {
+		for id, ts := range h.mailTimes {
+			if len(ts) == 0 || now.Sub(ts[len(ts)-1]) >= time.Hour {
+				delete(h.mailTimes, id)
+			}
+		}
+	}
+	return true
+}
+
+// issueReset is the part of /forgot that runs after the response: look the
+// address up, mint a token and mail the link. Every outcome is only
+// logged; the caller has its answer already.
+func (h *RecoveryHandler) issueReset(ctx context.Context, email string) {
+	// The lookup tolerates accounts whose address was stored with the
+	// case it was typed in, and from here on the stored address is what
+	// the token and the mail are bound to.
 	var userID, fullName, storedEmail string
-	found, err := lookupUserByEmail(r.Context(), h.db,
-		"SELECT id, COALESCE(full_name, ''), email FROM users", strings.TrimSpace(req.Email), &userID, &fullName, &storedEmail)
+	found, err := lookupUserByEmail(ctx, h.db,
+		"SELECT id, COALESCE(full_name, ''), email FROM users", email, &userID, &fullName, &storedEmail)
 	if err != nil {
 		h.logger.Error("forgot password: lookup failed", "error", err)
-		// Still return 200 — operational errors must not leak the
-		// existence of the user via 500 vs 200.
-		h.writeForgotResponse(w)
 		return
 	}
 	if !found {
 		h.logger.Info("forgot password: no user for email", "email_hash", emailHashShort(email))
-		h.writeForgotResponse(w)
 		return
 	}
-	email = storedEmail
 
-	// If no mailer is wired, log and bail. The user sees the same
-	// 200 + "check your inbox" message — operators see in logs that
-	// they need to either configure RESEND_API_KEY or tell their
-	// users to use CLI recovery.
+	// If no mailer is wired, log and bail. Operators see in logs that
+	// they need to either configure RESEND_API_KEY or tell their users
+	// to use CLI recovery.
 	if !h.mail.Configured() {
 		h.logger.Info("forgot password: mailer disabled, skipping send; admin must use `crewship admin reset-password`",
 			"email_hash", emailHashShort(email))
-		h.writeForgotResponse(w)
 		return
 	}
 
 	// CREWSHIP_PUBLIC_URL must be set + valid to build a trustworthy
 	// reset link. Without it we'd have to fall back to r.Host, which
 	// an attacker can poison with a forged Host header to redirect
-	// the reset link onto their own domain. Same 200 response so the
-	// failure isn't an enumeration side channel.
+	// the reset link onto their own domain.
 	if h.publicBase == nil {
 		h.logger.Error("forgot password: CREWSHIP_PUBLIC_URL unset or malformed, refusing to mint token",
 			"email_hash", emailHashShort(email))
-		h.writeForgotResponse(w)
+		return
+	}
+
+	if !h.allowResetMail(userID, time.Now()) {
+		h.logger.Warn("forgot password: per-account mail limit reached, not sending", "user_id", userID)
 		return
 	}
 
@@ -180,7 +255,6 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	rawToken, err := generateResetToken()
 	if err != nil {
 		h.logger.Error("forgot password: token gen failed", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	tokenHash := hashResetToken(rawToken)
@@ -193,10 +267,9 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 	// "newest request invalidates the old one" contract. SQLite
 	// serializes writes inside a single tx so the second caller's
 	// DELETE observes the loser's INSERT and produces a clean handoff.
-	tx, err := h.db.BeginTx(r.Context(), nil)
+	tx, err := h.db.BeginTx(ctx, nil)
 	if err != nil {
 		h.logger.Error("forgot password: begin tx", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	rollback := true
@@ -205,44 +278,71 @@ func (h *RecoveryHandler) Forgot(w http.ResponseWriter, r *http.Request) {
 			_ = tx.Rollback()
 		}
 	}()
-	if _, err := tx.ExecContext(r.Context(),
-		"DELETE FROM verification_tokens WHERE identifier = ? AND purpose = 'password_reset'", email); err != nil {
+	if _, err := tx.ExecContext(ctx,
+		"DELETE FROM verification_tokens WHERE identifier = ? AND purpose = 'password_reset'", storedEmail); err != nil {
 		h.logger.Warn("forgot password: cleanup prior tokens", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
-	if _, err := tx.ExecContext(r.Context(), `
+	if _, err := tx.ExecContext(ctx, `
 		INSERT INTO verification_tokens (identifier, token, expires, purpose)
 		VALUES (?, ?, ?, 'password_reset')`,
-		email, tokenHash, expires); err != nil {
+		storedEmail, tokenHash, expires); err != nil {
 		h.logger.Error("forgot password: insert token", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	if err := tx.Commit(); err != nil {
 		h.logger.Error("forgot password: commit token swap", "error", err)
-		h.writeForgotResponse(w)
 		return
 	}
 	rollback = false
 
 	link := h.buildResetURL(rawToken)
-	msg := mailer.Message{
-		To:      email,
+	sendCtx, cancel := context.WithTimeout(ctx, accountMailSendTimeout)
+	defer cancel()
+	if err := h.mail.Send(sendCtx, mailer.Message{
+		To:      storedEmail,
 		Subject: "Reset your Crewship password",
 		HTML:    resetEmailHTML(fullName, link),
 		Text:    resetEmailText(fullName, link),
+	}); err != nil {
+		// The user already saw the generic 200. They can retry or use
+		// the CLI fallback. We deliberately do not roll back the token
+		// insert: if the transport is rate-limited transiently, a retry
+		// within 30 min may still go out.
+		h.logger.Error("forgot password: mailer send failed", "error", err, "email_hash", emailHashShort(storedEmail))
 	}
-	if err := h.mail.Send(r.Context(), msg); err != nil {
-		// Log and continue — the user already sees the generic 200.
-		// They can retry or use the CLI fallback. We deliberately do
-		// not roll back the token insert: if Resend is rate-limited
-		// transiently, the next attempt within 30 min will reuse the
-		// existing row's expiry and the email might still go out.
-		h.logger.Error("forgot password: mailer send failed", "error", err, "email_hash", emailHashShort(email))
-	}
+}
 
-	h.writeForgotResponse(w)
+// runInBackground runs fn on a detached, tracked goroutine. The context
+// drops the request's cancellation (the request is over by the time fn
+// runs). A panic is logged, never allowed to take the server down.
+func (h *RecoveryHandler) runInBackground(ctx context.Context, fn func(context.Context)) {
+	h.bgMu.Lock()
+	if h.closing {
+		h.bgMu.Unlock()
+		h.runGuarded(ctx, fn)
+		return
+	}
+	h.mailWG.Add(1)
+	h.bgMu.Unlock()
+	bg := context.WithoutCancel(ctx)
+	finish := beginBackgroundWork()
+	go func() {
+		defer finish()
+		defer h.mailWG.Done()
+		h.runGuarded(bg, fn)
+	}()
+}
+
+// runGuarded runs fn and logs a panic instead of letting it take the
+// server down.
+func (h *RecoveryHandler) runGuarded(ctx context.Context, fn func(context.Context)) {
+	defer func() {
+		if p := recover(); p != nil {
+			h.logger.Error("forgot password: background work panicked", "panic", p)
+		}
+	}()
+	fn(ctx)
 }
 
 // writeForgotResponse writes the no-enumeration response. Single helper
@@ -264,6 +364,10 @@ type resetRequest struct {
 var (
 	errResetTokenInvalid = errors.New("reset token invalid")
 	errResetTokenExpired = errors.New("reset token expired")
+	// errResetTokenClaimed is a setup token for an account somebody
+	// already controls. Answered like an invalid token; the token is
+	// deleted.
+	errResetTokenClaimed = errors.New("setup token for a claimed account")
 )
 
 // resetTokenUser resolves a live token to the account it resets.
@@ -281,10 +385,10 @@ var (
 func resetTokenUser(ctx context.Context, q interface {
 	QueryRowContext(context.Context, string, ...any) *sql.Row
 }, tokenHash string) (string, error) {
-	var email, expiresStr string
+	var email, purpose, expiresStr string
 	err := q.QueryRowContext(ctx, `
-		SELECT identifier, expires FROM verification_tokens
-		WHERE token = ? AND purpose IN ('password_reset', 'account_setup')`, tokenHash).Scan(&email, &expiresStr)
+		SELECT identifier, purpose, expires FROM verification_tokens
+		WHERE token = ? AND purpose IN ('password_reset', 'account_setup')`, tokenHash).Scan(&email, &purpose, &expiresStr)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", errResetTokenInvalid
 	}
@@ -299,13 +403,44 @@ func resetTokenUser(ctx context.Context, q interface {
 	if err := q.QueryRowContext(ctx, "SELECT id FROM users WHERE email = ?", email).Scan(&userID); err != nil {
 		return "", errResetTokenInvalid
 	}
+	// A setup link exists to let someone claim an account nobody controls
+	// yet. Once somebody does (a password, a linked login or a verified
+	// address), the link is no longer a setup link but a password reset
+	// that nobody asked for, so it is spent. Issuing already refuses
+	// claimed accounts; this closes the window between issue and use.
+	if purpose == "account_setup" {
+		claimed, err := accountClaimedTx(ctx, q, userID)
+		if err != nil {
+			return "", err
+		}
+		if claimed {
+			return "", errResetTokenClaimed
+		}
+	}
 	return userID, nil
+}
+
+// invalidateRecoveryTokensTx deletes every outstanding password-reset and
+// account-setup token of userID. Run whenever the password is set by
+// someone who proved control of the account, so no older link can set it
+// again afterwards.
+//
+// A token belongs to the account whose stored address equals its
+// identifier exactly — the same rule resetTokenUser redeems by — so the
+// match is exact: a case-insensitive one could also take the tokens of a
+// second legacy account whose address differs only in case.
+func invalidateRecoveryTokensTx(ctx context.Context, tx *sql.Tx, userID string) error {
+	_, err := tx.ExecContext(ctx, `
+		DELETE FROM verification_tokens
+		 WHERE purpose IN ('password_reset', 'account_setup')
+		   AND identifier = (SELECT email FROM users WHERE id = ?)`, userID)
+	return err
 }
 
 // replyResetTokenError answers a failed token check with the one generic
 // message, or a 500 when the check itself could not run.
 func (h *RecoveryHandler) replyResetTokenError(w http.ResponseWriter, err error) {
-	if errors.Is(err, errResetTokenInvalid) || errors.Is(err, errResetTokenExpired) {
+	if errors.Is(err, errResetTokenInvalid) || errors.Is(err, errResetTokenExpired) || errors.Is(err, errResetTokenClaimed) {
 		replyError(w, http.StatusBadRequest, "Invalid or expired token")
 		return
 	}
@@ -344,7 +479,7 @@ func (h *RecoveryHandler) Reset(w http.ResponseWriter, r *http.Request) {
 
 	// Only a live token for an existing account earns the bcrypt below.
 	if _, err := resetTokenUser(r.Context(), h.db, tokenHash); err != nil {
-		if errors.Is(err, errResetTokenExpired) {
+		if errors.Is(err, errResetTokenExpired) || errors.Is(err, errResetTokenClaimed) {
 			// Best-effort sweep of the dead token.
 			if _, dbErr := h.db.ExecContext(r.Context(),
 				"DELETE FROM verification_tokens WHERE token = ?", tokenHash); dbErr != nil {
@@ -375,6 +510,13 @@ func (h *RecoveryHandler) Reset(w http.ResponseWriter, r *http.Request) {
 	// replaced by a newer /forgot or been spent by another process.
 	userID, err := resetTokenUser(r.Context(), tx, tokenHash)
 	if err != nil {
+		if errors.Is(err, errResetTokenClaimed) {
+			// Spend the dead setup link with the refusal.
+			if _, dbErr := tx.ExecContext(r.Context(),
+				"DELETE FROM verification_tokens WHERE token = ?", tokenHash); dbErr == nil {
+				_ = tx.Commit()
+			}
+		}
 		h.replyResetTokenError(w, err)
 		return
 	}
@@ -403,6 +545,13 @@ func (h *RecoveryHandler) Reset(w http.ResponseWriter, r *http.Request) {
 
 	if err := acknowledgePasswordTx(r.Context(), tx, userID, string(hashed)); err != nil {
 		replyInternalError(w, h.logger, "reset password: acknowledge", err)
+		return
+	}
+	// Every other reset or setup link for the account dies with this one:
+	// a setup link sent out earlier must not reset the password the user
+	// has just chosen, and neither must a reset requested in the meantime.
+	if err := invalidateRecoveryTokensTx(r.Context(), tx, userID); err != nil {
+		replyInternalError(w, h.logger, "reset password: invalidate recovery tokens", err)
 		return
 	}
 
@@ -458,6 +607,16 @@ func (h *RecoveryHandler) Reset(w http.ResponseWriter, r *http.Request) {
 	if err := tx.Commit(); err != nil {
 		replyInternalError(w, h.logger, "reset password: commit", err)
 		return
+	}
+	// The reset cleared the account-wide counter in the transaction; the
+	// per-source locks that sit beside it go too.
+	clearSourceLockouts(h.db, userID)
+	// The reset retired every device cookie of the account; the browser
+	// that holds the reset link gets one for the new password.
+	if h.validator != nil {
+		if err := setLoginDeviceCookie(w, r, h.validator, userID, string(hashed), time.Now()); err != nil {
+			h.logger.Warn("login device cookie not issued", "user_id", userID, "error", err)
+		}
 	}
 	if notify != nil {
 		notify()

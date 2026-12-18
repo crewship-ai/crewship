@@ -24,6 +24,10 @@ type UserProfileHandler struct {
 	logger   *slog.Logger
 	sessions sessions.Store
 	streams  *auth.StreamCredentials
+	// validator verifies login-device cookies for the current-password
+	// check. Nil in handler-only tests: the check then treats every
+	// browser as unknown.
+	validator *auth.JWTValidator
 	// avatarRoot is the storage base for uploaded avatars (the router's
 	// storagePath). Empty when storage isn't configured — avatar upload/serve
 	// then fail closed rather than writing to an unintended location. Set via
@@ -183,12 +187,14 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	// Same verification path as sign-in: consecutive wrong guesses advance
-	// users.failed_login_count and freeze the account once it crosses the
-	// threshold, a correct one clears it. Sharing the counter with login is
+	// Same verification path as sign-in: wrong guesses advance
+	// users.failed_login_count and the per-source counter, lock this
+	// source or throttle the account once they cross the threshold, and
+	// a correct one clears them. Sharing the counter with login is
 	// deliberate — an attacker who cannot afford failures on /api/auth
 	// must not get a fresh, free budget of them here.
-	verifiedID, _, verr := checkAndLockoutOnFail(r.Context(), h.db, email, req.CurrentPassword, time.Now())
+	checkedAt := time.Now()
+	verifiedID, _, verr := checkAndLockoutOnFailFrom(r.Context(), h.db, email, req.CurrentPassword, checkedAt, signinOriginFor(r, h.validator, checkedAt))
 	switch {
 	case verr == nil && verifiedID == user.ID:
 		// Current password confirmed.
@@ -242,6 +248,12 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 	}
 	if err := acknowledgePasswordTx(r.Context(), tx, user.ID, string(newHash)); err != nil {
 		replyInternalError(w, h.logger, "acknowledge password", err)
+		return
+	}
+	// A reset or setup link issued before the change must not be able to
+	// set the password again afterwards.
+	if err := invalidateRecoveryTokensTx(r.Context(), tx, user.ID); err != nil {
+		replyInternalError(w, h.logger, "invalidate recovery tokens", err)
 		return
 	}
 
@@ -299,6 +311,13 @@ func (h *UserProfileHandler) ChangePassword(w http.ResponseWriter, r *http.Reque
 	}
 	if req.RevokeCLITokens && tokensRevoked > 0 && h.streams != nil {
 		h.streams.NotifyTokensRevoked(user.ID)
+	}
+	// The new password retired every device cookie of the account; this
+	// browser just proved the old one, so it gets a cookie for the new.
+	if h.validator != nil {
+		if err := setLoginDeviceCookie(w, r, h.validator, user.ID, string(newHash), time.Now()); err != nil {
+			h.logger.Warn("login device cookie not issued", "user_id", user.ID, "error", err)
+		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]any{

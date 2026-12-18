@@ -119,8 +119,9 @@ var registry = []Meta{
 	// the lockout counter (50 consecutive failures, KeyLoginLockoutThresh),
 	// which is what the 10/min default was really protecting. Guesses spread
 	// across MANY accounts — password spraying — are bounded by this bucket
-	// and nothing else: checkAndLockoutOnFail keys its counter by user id, so
-	// one guess per account never trips it. Raising this to 600 therefore
+	// and nothing else: checkAndLockoutOnFailFrom keys its counters by
+	// account (and account + address), so one guess per account never trips
+	// them. Raising this to 600 therefore
 	// raises single-IP spray throughput from 10 accounts/min to 600, an
 	// accepted trade for the NAT case (an office behind one address used to
 	// get ten sign-ins between everyone). The control that would actually
@@ -161,8 +162,8 @@ var registry = []Meta{
 	// back a secret. Accepted deliberately, recorded here rather than left
 	// for the next person to rediscover from the diff.
 	{KeyHTTPCredRevealPerMin, "HTTP (per-IP)", "Credential reveal", "The credential reveal endpoint, per IP. The only route that returns a secret in plaintext — deliberately far tighter than the general API bucket.", "req/min", 120, 1, hardMax},
-	{KeyLoginLockoutThresh, "Login", "Account lockout threshold", "Consecutive failed sign-ins on one account before it locks. Layered on top of the per-IP auth bucket.", "attempts", 50, 1, lockoutThresholdMax},
-	{KeyLoginLockoutDurSec, "Login", "Account lockout duration", "How long a locked account stays frozen before a legitimate user can retry.", "seconds", 300, 1, 86400},
+	{KeyLoginLockoutThresh, "Login", "Account lockout threshold", "Failed sign-ins from one address (or one browser that signed in before) on one account before it is locked out of that account. Also the size of the per-account bucket that slows guessing across all addresses; browsers that signed in before are exempt from it. Layered on top of the per-IP auth bucket.", "attempts", 50, 1, lockoutThresholdMax},
+	{KeyLoginLockoutDurSec, "Login", "Account lockout duration", "How long an address stays locked out of an account after its first lockout (each repeat doubles it, up to a day). Also the time the per-account bucket takes to drain from full.", "seconds", 300, 1, 86400},
 	{KeyNotifyBurst, "Notifications", "Notification burst", "Max notifications one recipient can absorb on a single (channel, category) before throttling kicks in.", "tokens", 50, 1, hardMax},
 	{KeyNotifyRefillSec, "Notifications", "Notification refill interval", "After a burst, one notification token is restored every N seconds.", "seconds/token", 5, 1, 86400},
 	{KeyProvMaxConcurrentWS, "Provisioning", "Concurrent provisions / workspace", "How many crew provisioning jobs a single workspace may run at once. Setting this below the number of crews a fresh seed creates (currently 4) can make `crewship seed` block on its own trigger requests.", "jobs", 32, 1, hardMax},

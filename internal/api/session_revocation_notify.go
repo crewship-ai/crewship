@@ -4,9 +4,18 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
 )
+
+func (s *notifyingSessionStore) CreateTx(ctx context.Context, tx *sql.Tx, userID, userAgent, ip string, ttl time.Duration) (*sessions.Session, error) {
+	store, ok := s.Store.(sessions.TransactionCreator)
+	if !ok {
+		return nil, errors.New("session store does not support atomic creation")
+	}
+	return store.CreateTx(ctx, tx, userID, userAgent, ip, ttl)
+}
 
 func (s *notifyingSessionStore) RevokeOthersTx(ctx context.Context, tx *sql.Tx, userID, keepID, reason string) ([]string, func(), error) {
 	store, ok := s.Store.(sessions.TransactionRevoker)
