@@ -288,8 +288,10 @@ func (h *BackupHandler) Metrics(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Instance-wide counters: an instance administrator only, not a
-	// workspace ADMIN. The env owner is one by definition.
-	if !backup.IsInstanceOwner(user.Email) && !isInstanceAdmin(r, h.db) {
+	// workspace ADMIN. The route's instance gate marks the request; the
+	// lookup covers a handler reached without it. The env owner is one by
+	// definition.
+	if gated, _ := ctx.Value(ctxInstanceAdmin).(bool); !gated && !isInstanceAdmin(r, h.db) {
 		replyError(w, http.StatusForbidden, "instance administrator required")
 		return
 	}

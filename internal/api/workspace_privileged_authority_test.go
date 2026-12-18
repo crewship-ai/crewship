@@ -16,7 +16,7 @@ func TestWorkspaceOwnerCannotSelfAuthorizeHostPrivileges(t *testing.T) {
 	execOrFatal(t, db, `INSERT INTO users(id,email,instance_role) VALUES ('real-operator','operator@example.test','ADMIN')`)
 	user := seedTestUser(t, db)
 	workspace := seedTestWorkspace(t, db, user)
-	isAdmin, _, err := instanceAdminStatus(t.Context(), db, user, "test@example.com")
+	isAdmin, _, err := instanceAdminStatus(t.Context(), db, user)
 	if err != nil || isAdmin {
 		t.Fatalf("fixture must not be an instance admin: %v %v", isAdmin, err)
 	}

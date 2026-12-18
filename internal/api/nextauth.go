@@ -154,6 +154,12 @@ func parseBoolEnv(name string) bool {
 	return b
 }
 
+// isHTTPS decides which cookie names and flags this request uses: the
+// __Secure- names and Secure over HTTPS. It is a naming choice, not a trust
+// decision. X-Forwarded-Proto is honoured from any peer here, because a
+// wrong answer only selects the other cookie name, never grants access.
+// Security decisions that depend on the scheme use RequestScheme, which
+// trusts X-Forwarded-Proto only from a trusted proxy.
 func isHTTPS(r *http.Request) bool {
 	if forceSecureCookies {
 		return true
@@ -263,7 +269,7 @@ func (h *NextAuthHandler) Session(w http.ResponseWriter, r *http.Request) {
 	// Whether the Admin console is theirs: instance administration, not any
 	// workspace role (instance_admin.go). A lookup failure answers false —
 	// the console hides, the API still decides every call on its own.
-	instanceAdmin, _, _ := instanceAdminStatus(r.Context(), h.db, claims.ID, email)
+	instanceAdmin, _, _ := instanceAdminStatus(r.Context(), h.db, claims.ID)
 
 	writeJSON(w, http.StatusOK, map[string]interface{}{
 		"user": map[string]interface{}{
@@ -494,20 +500,17 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only the name this request would be issued is read. Over HTTPS that
+	// is the __Secure- cookie; an unprefixed refresh cookie there was not
+	// set by this server, so it must not choose the session. (The legacy
+	// unprefixed fallback for HTTPS has been retired.)
 	cookie, err := r.Cookie(refreshCookieName(r))
 	if err != nil || cookie.Value == "" {
-		// Accept the legacy cookie name for one release cycle so users
-		// don't get bounced mid-session by the deploy. Migration to
-		// the new path-scoped cookie happens on next signIn.
-		if alt, altErr := r.Cookie("authjs.refresh-token"); altErr == nil && alt.Value != "" {
-			cookie = alt
-		} else {
-			// No refresh cookie at all: a visitor who never signed in (or
-			// cleared the cookies) — nothing expired, so the frontend must
-			// not say it did.
-			writeAuthError(w, http.StatusUnauthorized, reasonNoCredentials)
-			return
-		}
+		// No refresh cookie at all: a visitor who never signed in (or
+		// cleared the cookies) — nothing expired, so the frontend must
+		// not say it did.
+		writeAuthError(w, http.StatusUnauthorized, reasonNoCredentials)
+		return
 	}
 
 	claims, err := h.validator.ValidateRefresh(cookie.Value)
@@ -759,9 +762,15 @@ func (h *NextAuthHandler) findSessionID(r *http.Request) string {
 			return claims.Sid
 		}
 	}
-	// Try both the secure and non-secure name; we may get either at
-	// signout time (HTTPS upgrade, proxy quirks, downgrade attacks).
-	for _, name := range []string{refreshCookieName(r), "authjs.refresh-token", "__Secure-authjs.refresh-token"} {
+	// Over HTTPS read only the __Secure- refresh cookie, the one this
+	// server issues there; an unprefixed one was set by someone else and
+	// must not choose the session. Plain HTTP also accepts the __Secure-
+	// name, which a browser may still hold from an HTTPS visit.
+	names := []string{"__Secure-authjs.refresh-token"}
+	if !isHTTPS(r) {
+		names = []string{"authjs.refresh-token", "__Secure-authjs.refresh-token"}
+	}
+	for _, name := range names {
 		if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
 			if claims, err := h.validator.ValidateRefresh(cookie.Value); err == nil && claims.Sid != "" {
 				return claims.Sid
@@ -771,31 +780,16 @@ func (h *NextAuthHandler) findSessionID(r *http.Request) string {
 	return ""
 }
 
-// clientIP extracts a best-effort caller IP. X-Forwarded-For wins when
-// present (we trust it because the only proxies in the path are our
-// own dev-server and the production Go binary), falling back to the
-// raw RemoteAddr. Used only for the audit column user_sessions.ip.
+// clientIP is the caller IP recorded in audit rows (user_sessions.ip, the
+// credential and instance audit trails, login log lines). It is extractIP:
+// X-Forwarded-For and X-Real-IP count only when the hop that sent them is a
+// trusted proxy (CREWSHIP_TRUSTED_PROXY_CIDRS, loopback by default), read
+// right to left, exactly as the rate limiter reads them. Anyone else's
+// forwarding headers are ignored, so a caller cannot choose the address the
+// audit trail records for them.
 //
-// IPv6 quirk: r.RemoteAddr is "[::1]:8080" and the previous LastIndexByte
-// approach truncated to "[::1" — the audit row would then have a
-// malformed address and a future "show me sessions from this IP" query
-// wouldn't match. net.SplitHostPort handles bracketed IPv6 correctly;
-// when it errors (no port present, malformed input), we return the
-// original string rather than empty so a misformatted address is
-// preserved rather than silently dropped.
+// net.SplitHostPort (inside extractIP) handles bracketed IPv6 ("[::1]:8080"
+// → "::1"); an address it cannot split is kept verbatim rather than dropped.
 func clientIP(r *http.Request) string {
-	if xff := r.Header.Get("X-Forwarded-For"); xff != "" {
-		if i := strings.IndexByte(xff, ','); i >= 0 {
-			return strings.TrimSpace(xff[:i])
-		}
-		return strings.TrimSpace(xff)
-	}
-	if r.RemoteAddr == "" {
-		return ""
-	}
-	host, _, err := net.SplitHostPort(r.RemoteAddr)
-	if err != nil {
-		return r.RemoteAddr
-	}
-	return host
+	return extractIP(r)
 }

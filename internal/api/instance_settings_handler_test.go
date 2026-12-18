@@ -142,9 +142,10 @@ func TestInstanceSettings_List_RedactsSensitive(t *testing.T) {
 }
 
 func TestInstanceSettings_List_RBAC(t *testing.T) {
-	// canRole("create") allows OWNER/ADMIN/MANAGER; MEMBER and VIEWER are
-	// rejected. Empty role → 403 (no anonymous reads even though the
-	// route is auth-gated upstream).
+	// The router's instance gate is the real rule (instance admins only;
+	// TestInstanceRoutes_OnlyInstanceAdmins). Called directly, the handler
+	// still refuses anything below ADMIN — MANAGER included, which used to
+	// read these. Empty role → 403.
 	h, userID, wsID := newInstanceSettingsHandler(t)
 	seedSetting(t, h, "smtp.host", "x")
 
@@ -154,7 +155,7 @@ func TestInstanceSettings_List_RBAC(t *testing.T) {
 	}{
 		{"OWNER", http.StatusOK},
 		{"ADMIN", http.StatusOK},
-		{"MANAGER", http.StatusOK},
+		{"MANAGER", http.StatusForbidden},
 		{"MEMBER", http.StatusForbidden},
 		{"VIEWER", http.StatusForbidden},
 		{"", http.StatusForbidden},
@@ -182,7 +183,7 @@ func TestInstanceSettings_Get_HappyAndRedaction(t *testing.T) {
 	t.Run("plain key", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/v1/instance/settings/smtp.host", nil)
 		req.SetPathValue("key", "smtp.host")
-		req = withWorkspaceUser(req, userID, wsID, "MANAGER")
+		req = withWorkspaceUser(req, userID, wsID, "ADMIN")
 		rr := httptest.NewRecorder()
 		h.Get(rr, req)
 		if rr.Code != http.StatusOK {
@@ -198,7 +199,7 @@ func TestInstanceSettings_Get_HappyAndRedaction(t *testing.T) {
 	t.Run("sensitive key redacted", func(t *testing.T) {
 		req := httptest.NewRequest("GET", "/api/v1/instance/settings/smtp.password", nil)
 		req.SetPathValue("key", "smtp.password")
-		req = withWorkspaceUser(req, userID, wsID, "MANAGER")
+		req = withWorkspaceUser(req, userID, wsID, "ADMIN")
 		rr := httptest.NewRecorder()
 		h.Get(rr, req)
 		if rr.Code != http.StatusOK {

@@ -41,7 +41,7 @@ func TestBootstrapNamesTheOldestWorkspacesOwnersOnce(t *testing.T) {
 	seedInstanceUser(t, db, "first", "first@ex.com", "old", "OWNER")
 	seedInstanceUser(t, db, "later", "later@ex.com", "new", "OWNER")
 
-	ok, source, err := instanceAdminStatus(context.Background(), db, "first", "first@ex.com")
+	ok, source, err := instanceAdminStatus(context.Background(), db, "first")
 	if err != nil || !ok || source != instanceAdminSourceRole {
 		t.Fatalf("first = %v %q %v, want named by the bootstrap", ok, source, err)
 	}
@@ -60,7 +60,7 @@ func TestBootstrapNamesTheOldestWorkspacesOwnersOnce(t *testing.T) {
 	// With every admin gone the old rule would hand the instance back to the
 	// oldest workspace's owners. The bootstrap does not run twice.
 	mustExec(t, db, `UPDATE users SET instance_role = NULL`)
-	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); ok {
+	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); ok {
 		t.Fatal("owning the oldest workspace made someone an instance admin again after the bootstrap")
 	}
 }
@@ -81,7 +81,7 @@ func TestBootstrapKeepsAnInstanceThatAlreadyNamesSomeone(t *testing.T) {
 			seedInstanceUser(t, db, "first", "first@ex.com", "old", "OWNER")
 			seedInstanceUser(t, db, "ann", "ann@ex.com", "", "")
 			tc.setup(db)
-			if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); ok {
+			if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); ok {
 				t.Fatal("the oldest workspace's owner became an admin on an instance that already names one")
 			}
 			if role(t, db, "first") != "" || !bootstrapped(t, db) {
@@ -96,12 +96,12 @@ func TestBootstrapWaitsForTheFirstWorkspace(t *testing.T) {
 	db := setupTestDB(t)
 	mustExec(t, db, `DELETE FROM workspaces`)
 	seedInstanceUser(t, db, "first", "first@ex.com", "", "")
-	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); ok || bootstrapped(t, db) {
+	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); ok || bootstrapped(t, db) {
 		t.Fatal("an install with no workspace named someone, or marked the bootstrap done")
 	}
 	seedInstanceWorkspace(t, db, "old", "2026-01-01 00:00:00")
 	mustExec(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES ('m-first', 'old', 'first', 'OWNER')`)
-	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first", "first@ex.com"); !ok {
+	if ok, _, _ := instanceAdminStatus(context.Background(), db, "first"); !ok {
 		t.Fatal("the first workspace's owner was not named once there was one")
 	}
 }
@@ -138,9 +138,31 @@ func TestTheLastActiveInstanceAdminStays(t *testing.T) {
 		t.Fatal("bob is the last active admin once ann is suspended")
 	}
 	t.Setenv(backup.InstanceOwnerEmailEnv, "owner@ex.com")
+	if !check("bob") {
+		t.Error("an unclaimed owner address cannot administer the instance")
+	}
 	seedInstanceUser(t, db, "owner", "owner@ex.com", "", "")
 	if check("bob") {
 		t.Fatal("the env owner is an admin too; bob is not the last")
+	}
+	mustExec(t, db, `UPDATE users SET suspended_at = '2026-09-30' WHERE id = 'owner'`)
+	if !check("bob") {
+		t.Error("a suspended owner cannot administer the instance")
+	}
+	t.Setenv(backup.InstanceOwnerEmailEnv, "bob@ex.com")
+	if !check("bob") {
+		t.Error("the target cannot count as a second administrator")
+	}
+	mustExec(t, db, `UPDATE users SET suspended_at = NULL WHERE id = 'owner'`)
+	mustExec(t, db, `DROP INDEX IF EXISTS idx_users_email_nocase`)
+	seedInstanceUser(t, db, "twin", "Owner@Ex.com", "", "")
+	t.Setenv(backup.InstanceOwnerEmailEnv, "OWNER@EX.COM")
+	if !check("bob") {
+		t.Error("an ambiguous address cannot administer the instance")
+	}
+	t.Setenv(backup.InstanceOwnerEmailEnv, "Owner@Ex.com")
+	if check("bob") {
+		t.Error("an exact match identifies a second active administrator")
 	}
 }
 

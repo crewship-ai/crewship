@@ -54,9 +54,11 @@ func TestS3ConfigValidate(t *testing.T) {
 		{"cloud metadata even with opt-in", func(c *S3Config) {
 			c.Endpoint, c.AllowPrivateNetwork = "http://169.254.169.254", true
 		}, "literal private/internal IP"},
-		{"localhost refused", func(c *S3Config) {
-			c.Endpoint, c.AllowPrivateNetwork = "http://localhost:9000", true
-		}, "localhost"},
+		// localhost is loopback: refused exactly when 127.0.0.1 would be.
+		{"localhost refused without opt-in", func(c *S3Config) { c.Endpoint = "https://localhost:9000" }, "localhost"},
+		{"localhost with opt-in like loopback", func(c *S3Config) {
+			c.Endpoint, c.PathStyle, c.AllowPrivateNetwork = "http://localhost:9000", true, true
+		}, ""},
 		{"userinfo refused", func(c *S3Config) { c.Endpoint = "https://ak:sk@s3.example.com" }, "userinfo"},
 		{"endpoint with path", func(c *S3Config) { c.Endpoint = "https://s3.example.com/bucket" }, "no path"},
 		{"missing bucket", func(c *S3Config) { c.Bucket = "" }, "bucket name"},

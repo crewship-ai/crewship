@@ -24,7 +24,6 @@ package api
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -409,15 +408,17 @@ func readPostureState(ctx context.Context, db *sql.DB, logger *slog.Logger) post
 	// which never is.
 	var hash sql.NullString
 	var suspended bool
-	err := db.QueryRowContext(ctx,
-		`SELECT hashed_password, suspended_at IS NOT NULL FROM users WHERE email = ?`,
-		seedAccountEmail).Scan(&hash, &suspended)
+	// Same address rule as sign-in, so the probe finds the account the
+	// published login would open.
+	found, err := lookupUserByEmail(ctx, db,
+		`SELECT hashed_password, suspended_at IS NOT NULL FROM users`,
+		seedAccountEmail, &hash, &suspended)
 	switch {
-	case errors.Is(err, sql.ErrNoRows):
-		st.SeedAccount = seedAccountAbsent
 	case err != nil:
 		logger.Warn("security posture probe failed", "probe", "seed_account", "error", err)
 		st.SeedAccount = seedAccountProbeFailed
+	case !found:
+		st.SeedAccount = seedAccountAbsent
 	case bcrypt.CompareHashAndPassword([]byte(hash.String), []byte(seedAccountPassword)) != nil:
 		// Also an account with no password at all, e.g. Google sign-in only.
 		st.SeedAccount = seedAccountPasswordChanged

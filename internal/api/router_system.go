@@ -15,8 +15,8 @@ import "net/http"
 //	GET /api/v1/system/runtime       (auth)
 //	GET /api/v1/system/version       (auth)
 //	GET /api/v1/system/license       (auth)
-//	GET /api/v1/system/keeper        (auth)
-//	GET /api/v1/system/aux-status    (auth — PR-B F3 diagnostic)
+//	GET /api/v1/system/keeper        (instance admin)
+//	GET /api/v1/system/aux-status    (instance admin — PR-B F3 diagnostic)
 func (r *Router) registerSystemRoutes() {
 	authed := r.authMw.RequireAuth
 
@@ -77,14 +77,13 @@ func (r *Router) registerSystemRoutes() {
 	licenseH := NewLicenseHandler(r.license)
 	r.mux.Handle("GET /api/v1/system/license", authed(http.HandlerFunc(licenseH.Status)))
 
-	// Keeper status — ADMIN+ floor (#865). Exposes the Ollama URL/model and
-	// per-workspace request stats, so it carries the same floor as the rest of
-	// the admin console instead of the old auth-only gate that leaked
-	// instance-wide data to any member.
+	// Keeper status — instance admins only, like aux-status. It exposes the
+	// instance's Ollama URL and model, which are instance configuration, not
+	// a workspace's. A named workspace still scopes the request counts.
 	keeperStatus := NewKeeperStatusHandler(r.db, r.keeperConfig, r.keeperGK, r.logger).
 		WithGovModelStatus(r.govModelStatus).
 		WithKeeperSettings(r.keeperSettings)
-	r.authedAdminAny("GET", "/api/v1/system/keeper", keeperStatus.Status)
+	r.authedInstanceMut("GET", "/api/v1/system/keeper", keeperStatus.Status)
 
 	// PR-B F3 aux-status (auth required). Diagnostic read of the
 	// resolved provider/model/timeout per Slot. Pulls config through
@@ -105,8 +104,9 @@ func (r *Router) registerSystemRoutes() {
 			return r.keeperSettings.Effective().EndpointURL.Value
 		})
 	}
-	// ADMIN+ floor (#868): aux-status enumerates provider + model id for every
-	// slot (incl. Keeper) — the same operational-metadata leak class #893
-	// closed for /system/keeper, so it sits behind the same admin floor.
-	r.authedAdminAny("GET", "/api/v1/system/aux-status", auxStatus.Status)
+	// aux-status enumerates provider + model id for every slot (incl. Keeper):
+	// the instance's model configuration, the same data as GET
+	// /admin/keeper/aux, so it sits behind the instance gate (#868 put it
+	// behind the workspace admin floor; a workspace role no longer opens it).
+	r.authedInstanceMut("GET", "/api/v1/system/aux-status", auxStatus.Status)
 }

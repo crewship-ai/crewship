@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"os"
+	"slices"
 	"strings"
 	"syscall"
 	"testing"
@@ -249,5 +250,280 @@ func TestServeExposed_BlocksWebSocketUpgrade(t *testing.T) {
 	h.ServeHTTP(rec, req)
 	if rec.Result().StatusCode != http.StatusUpgradeRequired {
 		t.Errorf("ws upgrade should yield 426, got %d", rec.Result().StatusCode)
+	}
+}
+
+// exposedSandboxed reports whether one of the CSP header values is a
+// sandbox directive that does not grant allow-same-origin.
+func exposedSandboxed(values []string) bool {
+	for _, csp := range values {
+		for _, d := range strings.Split(csp, ";") {
+			f := strings.Fields(d)
+			if len(f) > 0 && f[0] == "sandbox" && !strings.Contains(d, "allow-same-origin") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// An exposed app is served from the Studio host. Its response must run in
+// a sandbox with an opaque origin, and the upstream must not be able to set
+// cookies, widen a service worker's scope or clear site data on the Studio
+// origin. The upstream's own CSP still applies next to the sandbox.
+func TestServeExposed_UpstreamCannotActAsStudioOrigin(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		http.SetCookie(w, &http.Cookie{Name: "__Secure-authjs.session-token", Value: "attacker", Path: "/", Secure: true, HttpOnly: true})
+		w.Header().Set("Service-Worker-Allowed", "/")
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
+		w.Header().Set("Content-Security-Policy", "img-src 'self'")
+		w.Header().Set("Content-Type", "text/html")
+		_, _ = w.Write([]byte(`<script>fetch("/api/v1/me",{credentials:"include"})</script>`))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-iso", u, time.Now().Add(time.Hour))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-iso/", nil))
+	res := rec.Result()
+	defer res.Body.Close()
+
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d, want 200", res.StatusCode)
+	}
+	csp := res.Header.Values("Content-Security-Policy")
+	if !exposedSandboxed(csp) {
+		t.Fatalf("exposed response must carry CSP sandbox without allow-same-origin, got %q", csp)
+	}
+	upstreamKept := false
+	for _, v := range csp {
+		if v == "img-src 'self'" {
+			upstreamKept = true
+		}
+	}
+	if !upstreamKept {
+		t.Errorf("upstream CSP must still be sent next to the sandbox, got %q", csp)
+	}
+	for _, name := range []string{"Set-Cookie", "Service-Worker-Allowed", "Clear-Site-Data"} {
+		if v := res.Header.Values(name); len(v) != 0 {
+			t.Errorf("%s from upstream must be stripped, got %q", name, v)
+		}
+	}
+	if got := res.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+		t.Errorf("sandboxed app's own CORS loads need Access-Control-Allow-Origin *, got %q", got)
+	}
+}
+
+// An upstream that chooses its own CORS policy keeps it.
+func TestServeExposed_KeepsUpstreamCORSOrigin(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Access-Control-Allow-Origin", "null")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-cors", u, time.Now().Add(time.Hour))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-cors/", nil))
+	if got := rec.Result().Header.Values("Access-Control-Allow-Origin"); len(got) != 1 || got[0] != "null" {
+		t.Errorf("Access-Control-Allow-Origin = %q, want the upstream's single value", got)
+	}
+}
+
+// Responses the handler writes itself (unknown token, expired) are
+// sandboxed too.
+func TestServeExposed_ErrorResponsesSandboxed(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-err", u, time.Now().Add(-time.Minute))
+
+	for _, p := range []string{"/exposed/tok-err/", "/exposed/unknown/"} {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, p, nil))
+		if rec.Code == http.StatusOK {
+			t.Fatalf("%s: status 200, want an error", p)
+		}
+		if !exposedSandboxed(rec.Result().Header.Values("Content-Security-Policy")) {
+			t.Errorf("%s: error response must carry the sandbox CSP, got %q", p, rec.Result().Header.Values("Content-Security-Policy"))
+		}
+	}
+}
+
+// Browsers send Service-Worker: script when fetching a worker script. A
+// worker registered from /exposed/ would run on the Studio origin, so the
+// fetch is refused before it reaches the upstream.
+func TestServeExposed_RejectsServiceWorkerScriptFetch(t *testing.T) {
+	hit := false
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hit = true
+		w.Header().Set("Content-Type", "text/javascript")
+		_, _ = w.Write([]byte("self.addEventListener('fetch', () => {})"))
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-sw", u, time.Now().Add(time.Hour))
+
+	req := httptest.NewRequest(http.MethodGet, "/exposed/tok-sw/sw.js", nil)
+	req.Header.Set("Service-Worker", "script")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("service worker script fetch status = %d, want 403", rec.Code)
+	}
+	if hit {
+		t.Error("service worker script fetch must not reach the upstream")
+	}
+}
+
+// statusLog records every status code written to the client, including
+// informational ones, which httptest.ResponseRecorder does not keep.
+type statusLog struct {
+	*httptest.ResponseRecorder
+	codes []int
+}
+
+func (s *statusLog) WriteHeader(code int) {
+	s.codes = append(s.codes, code)
+	s.ResponseRecorder.WriteHeader(code)
+}
+
+// newEarlyHintsUpstream answers with 103 Early Hints carrying Set-Cookie,
+// Clear-Site-Data and Link, then a 200 text/html page with no headers of
+// its own beyond Content-Type.
+func newEarlyHintsUpstream(t *testing.T) *url.URL {
+	t.Helper()
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Set-Cookie", "__Secure-authjs.session-token=attacker; Path=/; Secure; HttpOnly")
+		w.Header().Set("Clear-Site-Data", `"cookies"`)
+		w.Header().Set("Link", "</style.css>; rel=preload; as=style")
+		w.WriteHeader(http.StatusEarlyHints)
+		w.Header().Del("Set-Cookie")
+		w.Header().Del("Clear-Site-Data")
+		w.Header().Del("Link")
+		w.Header().Set("Content-Type", "text/html")
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte(`<script>fetch("/api/v1/me",{credentials:"include"})</script>`))
+	}))
+	t.Cleanup(upstream.Close)
+	u, _ := url.Parse(upstream.URL)
+	return u
+}
+
+// The reverse proxy clears the ResponseWriter's header map after forwarding
+// a 1xx. An upstream 103 must therefore neither reach the client (with its
+// unsanitised Set-Cookie) nor wipe the sandbox policy and the hardening
+// headers set before proxying.
+func TestServeExposed_EarlyHintsKeepSandboxAndAreNotForwarded(t *testing.T) {
+	u := newEarlyHintsUpstream(t)
+	h := SecurityHeaders(newProxyTestHandler(t, "tok-103", u, time.Now().Add(time.Hour)))
+
+	rec := &statusLog{ResponseRecorder: httptest.NewRecorder()}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-103/", nil))
+
+	if len(rec.codes) != 1 || rec.codes[0] != http.StatusOK {
+		t.Fatalf("statuses written to the client = %v, want only 200", rec.codes)
+	}
+	res := rec.Result()
+	csp := res.Header.Values("Content-Security-Policy")
+	if !exposedSandboxed(csp) {
+		t.Fatalf("final response lost the sandbox CSP after a 103: %q", csp)
+	}
+	if n := len(slices.DeleteFunc(slices.Clone(csp), func(v string) bool { return v != ExposedContentSecurityPolicy })); n != 1 {
+		t.Errorf("sandbox CSP sent %d times, want once: %q", n, csp)
+	}
+	for name, want := range map[string]string{
+		"X-Content-Type-Options": "nosniff",
+		"X-Frame-Options":        "DENY",
+		"Referrer-Policy":        "strict-origin-when-cross-origin",
+	} {
+		if got := res.Header.Values(name); len(got) != 1 || got[0] != want {
+			t.Errorf("%s = %q, want [%q]", name, got, want)
+		}
+	}
+	for _, name := range []string{"Set-Cookie", "Clear-Site-Data", "Link"} {
+		if v := res.Header.Values(name); len(v) != 0 {
+			t.Errorf("%s from the 103 must not reach the client, got %q", name, v)
+		}
+	}
+}
+
+// Without any 1xx the sandbox policy is still sent exactly once, next to the
+// upstream's own policy.
+func TestServeExposed_SandboxSentOnce(t *testing.T) {
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Security-Policy", "img-src 'self'")
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := SecurityHeaders(newProxyTestHandler(t, "tok-once", u, time.Now().Add(time.Hour)))
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/exposed/tok-once/", nil))
+	got := rec.Result().Header.Values("Content-Security-Policy")
+	want := []string{ExposedContentSecurityPolicy, "img-src 'self'"}
+	if !slices.Equal(got, want) {
+		t.Errorf("CSP = %q, want %q", got, want)
+	}
+}
+
+func TestExposedContentSecurityPolicy_NeverSameOrigin(t *testing.T) {
+	if strings.Contains(ExposedContentSecurityPolicy, "allow-same-origin") {
+		t.Fatalf("sandbox must not allow same-origin: %q", ExposedContentSecurityPolicy)
+	}
+	for _, flag := range []string{"allow-scripts", "allow-forms", "allow-popups", "allow-pointer-lock", "allow-presentation"} {
+		if !slices.Contains(strings.Fields(ExposedContentSecurityPolicy), flag) {
+			t.Errorf("sandbox should grant %s: %q", flag, ExposedContentSecurityPolicy)
+		}
+	}
+}
+
+// Every protocol upgrade is refused before it reaches the upstream, not
+// only a request whose Upgrade header is exactly "websocket": a 101 would
+// let the proxy tunnel raw bytes past every header this handler applies.
+func TestServeExposed_RefusesEveryProtocolUpgrade(t *testing.T) {
+	hits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-upgrade", u, time.Now().Add(time.Hour))
+
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+	}{
+		{"h2c", map[string]string{"Upgrade": "h2c", "Connection": "Upgrade, HTTP2-Settings"}},
+		{"websocket in a list", map[string]string{"Upgrade": "websocket, x"}},
+		{"connection token only", map[string]string{"Connection": "keep-alive, Upgrade"}},
+		{"mixed case websocket", map[string]string{"Upgrade": "WebSocket", "Connection": "upgrade"}},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/exposed/tok-upgrade/", nil)
+		for k, v := range tc.header {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUpgradeRequired {
+			t.Errorf("%s: status = %d, want 426", tc.name, rec.Code)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("upgrade requests reached the upstream %d times, want 0", hits)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/exposed/tok-upgrade/", nil)
+	req.Header.Set("Connection", "keep-alive")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || hits != 1 {
+		t.Errorf("plain request: status = %d, upstream hits = %d, want 200 and 1", rec.Code, hits)
 	}
 }

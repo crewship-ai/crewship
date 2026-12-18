@@ -167,6 +167,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	req.Email = canonicalEmail(req.Email)
 
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
@@ -183,19 +184,24 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 
 	// Only bootstrap may create the first user, even on an installation
 	// that permits public signup after setup.
-	var initialized, taken bool
-	err := h.db.QueryRowContext(r.Context(),
-		`SELECT EXISTS (SELECT 1 FROM users), EXISTS (SELECT 1 FROM users WHERE email = ?)`, req.Email,
-	).Scan(&initialized, &taken)
-	if err != nil {
-		replyInternalError(w, h.logger, "check existing email", err)
+	var initialized bool
+	if err := h.db.QueryRowContext(r.Context(), "SELECT EXISTS (SELECT 1 FROM users)").Scan(&initialized); err != nil {
+		replyInternalError(w, h.logger, "check whether setup is complete", err)
 		return
 	}
 	if !initialized {
 		replyError(w, http.StatusForbidden, "Complete first-admin setup before registering users")
 		return
 	}
-	if taken {
+
+	// Taken means any account answers to the address, or several older
+	// accounts share it in different case (emailidentity.Ambiguous).
+	_, found, ambiguous, err := lookupUserIDByEmail(r.Context(), h.db, req.Email)
+	if err != nil {
+		replyInternalError(w, h.logger, "check existing email", err)
+		return
+	}
+	if found || ambiguous {
 		// Address is taken. Spend one bcrypt so this path costs what
 		// the create path costs (GenerateFromPassword at the same
 		// bcryptCost below), then answer exactly as if we had created
@@ -460,7 +466,8 @@ func isDuplicateEmailErr(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique") && strings.Contains(msg, "users.email")
+	return strings.Contains(msg, "unique") &&
+		(strings.Contains(msg, "users.email") || strings.Contains(msg, "idx_users_email_nocase"))
 }
 
 // notifyExistingAccount is the out-of-band half of the de-enumerated
@@ -558,6 +565,7 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 	if !h.authorizeBootstrap(w, req.SetupToken) {
 		return
 	}
+	req.Email = canonicalEmail(req.Email)
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
 		return

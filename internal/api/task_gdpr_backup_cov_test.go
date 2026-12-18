@@ -608,6 +608,8 @@ func TestCovTGBBackupMetrics_NotAuthenticated_401(t *testing.T) {
 func TestCovTGBBackupMetrics_InstanceOwner_200(t *testing.T) {
 	h, _, wsID := covTGBBackupRig(t)
 	t.Setenv("CREWSHIP_OWNER_EMAIL", "owner@instance")
+	// The owner is the account the address names, found by id.
+	mustExec(t, h.db, `INSERT INTO users (id, email) VALUES ('u', 'owner@instance')`)
 	ctx := withUser(httptest.NewRequest("GET", "/", nil).Context(),
 		&AuthUser{ID: "u", Email: "owner@instance"})
 	ctx = withWorkspace(ctx, wsID, "OWNER")

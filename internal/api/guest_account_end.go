@@ -8,7 +8,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
-	"github.com/crewship-ai/crewship/internal/backup"
 )
 
 // guestAccountEndedReason is the suspension reason a Guest account carries
@@ -43,13 +42,18 @@ func endGuestAccountTx(ctx context.Context, tx *sql.Tx, actorID, user string) (b
 	// The same floor as Suspend: the instance owner and the last active
 	// instance administrator are never suspended. The membership still goes;
 	// the skipped end is recorded so an administrator can act on it.
-	var email string
+	// The owner is the account CREWSHIP_OWNER_EMAIL resolves to, compared
+	// by id (isInstanceOwner), never by matching this row's address text.
 	var instanceRole sql.NullString
-	if err := tx.QueryRowContext(ctx, `SELECT email, instance_role FROM users WHERE id=?`, user).Scan(&email, &instanceRole); err != nil {
+	if err := tx.QueryRowContext(ctx, `SELECT instance_role FROM users WHERE id=?`, user).Scan(&instanceRole); err != nil {
+		return false, err
+	}
+	owner, err := isInstanceOwner(ctx, tx, user)
+	if err != nil {
 		return false, err
 	}
 	protected := ""
-	if backup.IsInstanceOwner(email) {
+	if owner {
 		protected = "instance_owner"
 	} else if instanceRole.String == "ADMIN" {
 		last, err := lastActiveInstanceAdminTx(ctx, tx, user)

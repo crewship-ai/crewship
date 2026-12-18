@@ -539,13 +539,14 @@ func TestCovARSignOut_RevokesSessionFromAccessCookie(t *testing.T) {
 	}
 }
 
-// clientIP: X-Forwarded-For wins (first hop), and bracketed IPv6 RemoteAddr
-// is parsed correctly rather than truncated. Two cheap branch hits the
-// existing suite doesn't cover.
+// clientIP: X-Forwarded-For from a trusted proxy names the client, and
+// bracketed IPv6 RemoteAddr is parsed correctly rather than truncated.
 func TestCovARClientIP_XFFAndIPv6(t *testing.T) {
-	// X-Forwarded-For with multiple hops → first entry, trimmed.
+	withTrustedProxyCIDRs(t, parseTrustedProxies(""))
+	// X-Forwarded-For through a loopback proxy → the client entry, trimmed.
 	r1 := httptest.NewRequest("GET", "/", nil)
-	r1.Header.Set("X-Forwarded-For", "203.0.113.7, 10.0.0.1")
+	r1.RemoteAddr = "127.0.0.1:4444"
+	r1.Header.Set("X-Forwarded-For", " 203.0.113.7 ")
 	if got := clientIP(r1); got != "203.0.113.7" {
 		t.Errorf("clientIP(XFF) = %q, want 203.0.113.7", got)
 	}

@@ -9,7 +9,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/access"
 	"github.com/crewship-ai/crewship/internal/auth"
-	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/chataudience"
 )
 
@@ -23,11 +22,11 @@ func backupDownloadAuthority(r *http.Request, db *sql.DB, instanceOnly bool) err
 	if u == nil {
 		return access.ErrDenied
 	}
-	var email, role string
+	var role string
 	var suspended, restricted bool
-	err := db.QueryRowContext(r.Context(), `SELECT email,COALESCE(instance_role,''),suspended_at IS NOT NULL,
+	err := db.QueryRowContext(r.Context(), `SELECT COALESCE(instance_role,''),suspended_at IS NOT NULL,
 		EXISTS(SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')
-		FROM users WHERE id=?`, u.ID).Scan(&email, &role, &suspended, &restricted)
+		FROM users WHERE id=?`, u.ID).Scan(&role, &suspended, &restricted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return access.ErrDenied
 	}
@@ -37,7 +36,11 @@ func backupDownloadAuthority(r *http.Request, db *sql.DB, instanceOnly bool) err
 	if suspended || restricted {
 		return access.ErrDenied
 	}
-	instance := backup.IsInstanceOwner(email) || role == "ADMIN"
+	owner, err := isInstanceOwner(r.Context(), db, u.ID)
+	if err != nil {
+		return err
+	}
+	instance := owner || role == "ADMIN"
 	if instanceOnly {
 		if !instance || !canScope(r.Context(), scopeInstanceAdmin) {
 			return access.ErrDenied

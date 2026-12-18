@@ -199,6 +199,7 @@ func (s *Server) HandleFileDownload(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", detectMIME(filePath))
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Length", strconv.FormatInt(info.Size(), 10))
 	// Sanitize filename to prevent Content-Disposition header injection via
 	// quotes or control characters in filenames.
@@ -207,6 +208,11 @@ func (s *Server) HandleFileDownload(w http.ResponseWriter, r *http.Request) {
 	io.Copy(w, f)
 }
 
+// detectMIME maps an extension to the type the download is served with. It
+// never returns a type a browser would render as an active document: HTML,
+// SVG and XML files come from an agent's workspace and fall through to
+// application/octet-stream, so even a caller that serves this handler without
+// the app's CSP cannot turn an agent-written file into script on its origin.
 func detectMIME(path string) string {
 	ext := strings.ToLower(filepath.Ext(path))
 	switch ext {
@@ -220,14 +226,10 @@ func detectMIME(path string) string {
 		return "text/markdown"
 	case ".txt":
 		return "text/plain"
-	case ".html":
-		return "text/html"
 	case ".png":
 		return "image/png"
 	case ".jpg", ".jpeg":
 		return "image/jpeg"
-	case ".svg":
-		return "image/svg+xml"
 	default:
 		return "application/octet-stream"
 	}

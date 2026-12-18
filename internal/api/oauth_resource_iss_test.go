@@ -33,7 +33,7 @@ import (
 // client whose transport reroutes every request to srv — same technique as
 // withTestDiscoveryClient in oauth_test.go, applied to the token-exchange
 // client so exchangeOAuthCode's HTTP-response branches (including the
-// resource form field) can be asserted without weakening ssrfSafeTransport.
+// resource form field) can be asserted without weakening outboundEndpointTransport.
 func withTestOAuthTokenClient(t *testing.T, srv *httptest.Server) {
 	t.Helper()
 	target, err := url.Parse(srv.URL)

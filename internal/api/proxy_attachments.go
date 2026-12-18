@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
 )
@@ -140,16 +142,9 @@ func (h *ProxyHandler) AgentChatAttachment(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
-	// Sanitise filename: keep only basename (strip directory components),
-	// reject empties, hidden, and traversal attempts. Length cap mirrors
-	// most filesystems (255 bytes).
-	filename := filepath.Base(header.Filename)
-	if filename == "" || filename == "." || filename == ".." || strings.ContainsAny(filename, "/\\") {
-		replyError(w, http.StatusBadRequest, "invalid filename")
-		return
-	}
-	if len(filename) > 255 {
-		replyError(w, http.StatusBadRequest, "filename too long")
+	filename, msg := chatAttachmentFilename(header.Filename)
+	if msg != "" {
+		replyError(w, http.StatusBadRequest, msg)
 		return
 	}
 
@@ -1029,4 +1024,33 @@ func requestUserID(r *http.Request) string {
 		return u.ID
 	}
 	return ""
+}
+
+// chatAttachmentFilename checks the name a chat upload arrives with and returns
+// it, or the 400 message that refuses it. Only the basename is kept; a name
+// with a separator, an empty or dot name, or one over 255 bytes is refused.
+//
+// Control characters and invalid UTF-8 are refused as well, the same line
+// sanitizeAttachmentFilename holds for issue attachments. The name is stored,
+// listed to the agent and printed by the CLI, so an ESC or a line break in it
+// would repaint another member's terminal or forge a line in the agent's
+// attachment list. Go's multipart parser decodes an RFC 2231 filename* into
+// raw bytes, so the check runs on the decoded name, not on the header.
+func chatAttachmentFilename(raw string) (string, string) {
+	filename := filepath.Base(raw)
+	if filename == "" || filename == "." || filename == ".." || strings.ContainsAny(filename, "/\\") {
+		return "", "invalid filename"
+	}
+	if len(filename) > maxAttachmentFilename {
+		return "", "filename too long"
+	}
+	if !utf8.ValidString(filename) {
+		return "", "invalid filename"
+	}
+	for _, r := range filename {
+		if unicode.IsControl(r) {
+			return "", "invalid filename"
+		}
+	}
+	return filename, ""
 }

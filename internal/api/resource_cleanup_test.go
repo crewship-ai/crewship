@@ -73,6 +73,8 @@ func TestResourceCleanupInstanceAdminWithoutMembershipSeesAllWorkspaces(t *testi
 		t.Fatal("workspace admin read instance observations without a workspace")
 	}
 	mustExec(t, f.db, `UPDATE cli_tokens SET scopes='["crews:read"]' WHERE user_id='boss'`)
-	wantCode(t, f.do(f.boss, "GET", "/api/v1/admin/resource-cleanup", ""), http.StatusForbidden, "instance cleanup requires instance:admin token scope")
+	// A token narrowed below instance:admin carries no instance rights, so
+	// without a workspace it is refused like any other non-instance account.
+	wantCode(t, f.do(f.boss, "GET", "/api/v1/admin/resource-cleanup", ""), http.StatusBadRequest, "instance cleanup requires instance:admin token scope")
 	wantCode(t, f.do(f.boss, "GET", "/api/v1/admin/resource-cleanup?workspace_id=ws-new", ""), http.StatusForbidden, "workspace selection must not bypass instance token scope")
 }

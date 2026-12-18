@@ -23,10 +23,9 @@ func (h *AdminUsersHandler) WithJournal(j journal.Emitter) *AdminUsersHandler {
 // resolve live actor and target authority again under the writer lock.
 func (h *AdminUsersHandler) securityAuthority(r *http.Request, tx *sql.Tx, target string) (bool, int, error) {
 	actor := UserFromContext(r.Context())
-	var email string
 	var role, suspended sql.NullString
 	var restricted bool
-	err := tx.QueryRowContext(r.Context(), `SELECT email,instance_role,suspended_at,EXISTS(SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted') FROM users WHERE id=?`, actor.ID).Scan(&email, &role, &suspended, &restricted)
+	err := tx.QueryRowContext(r.Context(), `SELECT instance_role,suspended_at,EXISTS(SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted') FROM users WHERE id=?`, actor.ID).Scan(&role, &suspended, &restricted)
 	if errors.Is(err, sql.ErrNoRows) {
 		return false, 403, nil
 	}
@@ -36,7 +35,13 @@ func (h *AdminUsersHandler) securityAuthority(r *http.Request, tx *sql.Tx, targe
 	if suspended.Valid || restricted {
 		return false, 403, nil
 	}
-	instance := instanceAdminSourceFor(email, role.String, false) != ""
+	ownerID, err := instanceOwnerID(r.Context(), tx)
+	if err != nil {
+		return false, 500, err
+	}
+	// A CLI token narrowed below instance:admin acts with the workspace role
+	// only, as isInstanceAdmin does.
+	instance := instanceAdminSourceFor(ownerID, actor.ID, role.String, false) != "" && canScope(r.Context(), scopeInstanceAdmin)
 	if !instance {
 		actorRole, err := invitationIssuerRole(r.Context(), tx, actor.ID, WorkspaceIDFromContext(r.Context()))
 		if errors.Is(err, sql.ErrNoRows) {
@@ -54,6 +59,13 @@ func (h *AdminUsersHandler) securityAuthority(r *http.Request, tx *sql.Tx, targe
 			return false, 500, err
 		}
 		if targetRole == "OWNER" && actorRole != "OWNER" {
+			return false, 403, nil
+		}
+		targetAdmin, err := administersInstance(r.Context(), tx, target)
+		if err != nil {
+			return false, 500, err
+		}
+		if targetAdmin {
 			return false, 403, nil
 		}
 	}
