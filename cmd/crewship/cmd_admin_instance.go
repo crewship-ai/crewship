@@ -328,12 +328,12 @@ as ADMIN.`,
 
 var adminInstanceSkillOwnerCmd = &cobra.Command{
 	Use:   "skill-owner <skill-id> --workspace <slug>",
-	Short: "Give a skill that has no owning workspace to one workspace",
+	Short: "Give a skill an owning workspace",
 	Long: `POST /api/v1/admin/instance/skills/{skillId}/owner. For a skill the upgrade
-could not attribute to a single workspace. Only a skill without an owner can
-be given one; bundled skills are refused. If agents of other workspaces still
-use the skill, the server refuses unless --detach-others removes those
-assignments.`,
+could not attribute to a single workspace, or an owned skill that agents of
+another workspace still hold. Bundled skills are refused. If agents of other
+workspaces still use the skill, the server refuses unless --detach-others
+removes those assignments.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		client, err := requireAuthInstance()

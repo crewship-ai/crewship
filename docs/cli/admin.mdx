@@ -677,11 +677,12 @@ workspace with its crews and agents. The instance audit keeps the record.
 
 `crewship admin instance skill-owner <skill-id> --workspace <slug>`
 
-`POST /api/v1/admin/instance/skills/{skillId}/owner`. Gives a skill that has
-no owning workspace to one workspace. The upgrade that scoped skills to
-workspaces leaves a skill without an owner when it cannot tell which
-workspace it belongs to. Bundled skills and skills that already have an owner
-are refused. If agents of other workspaces still use the skill, the server
+`POST /api/v1/admin/instance/skills/{skillId}/owner`. Gives a skill an
+owning workspace. The upgrade that scoped skills to workspaces leaves a skill
+without an owner when it cannot tell which workspace it belongs to, or when
+agents of several workspaces use it. An owned skill can be given a new owner
+only while agents of another workspace still hold it. Bundled skills are
+refused. If agents of other workspaces still use the skill, the server
 refuses unless `--detach-others` removes those assignments.
 
 | Flag | Required | Description |
