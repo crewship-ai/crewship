@@ -275,7 +275,8 @@ func TestEveryReasonHasTextAndRetry(t *testing.T) {
 func TestConfirmationGatesOriginalContentWrites(t *testing.T) {
 	defer craftagent.WithConfirmForTest("gridcraft", "set_cell")()
 	ctx := context.Background()
-	a := textAdapter{engine: engineAll(), savable: true}
+	busy := 1
+	a := textAdapter{engine: engineAll(), savable: true, busy: &busy}
 	svc, st, _, _, _ := craftagenttest.Service("gridcraft", []byte("a"))
 	b := binding(true)
 	call := craftagent.Call{Tool: "set_cell", Params: json.RawMessage(`{"input":"b"}`), BaseVersion: 1, RequestID: "req-1"}
@@ -301,6 +302,14 @@ func TestConfirmationGatesOriginalContentWrites(t *testing.T) {
 	conf.Answer(call.ConfirmationID, true)
 	if out := svc.Call(ctx, a, b, other); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonConfirmInvalid {
 		t.Fatalf("other params %+v", out)
+	}
+	if out := svc.Call(ctx, a, b, call); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonBusy {
+		t.Fatalf("expected retryable busy: %+v", out)
+	}
+	wrong := call
+	wrong.RequestID = "another-request"
+	if out := svc.Call(ctx, a, b, wrong); out.Refusal == nil || out.Refusal.Reason != craftagent.ReasonConfirmInvalid {
+		t.Fatalf("confirmation crossed requests: %+v", out)
 	}
 	if out := svc.Call(ctx, a, b, call); out.Status != craftagent.StatusSaved || string(st.Versions[1]) != "ab" {
 		t.Fatalf("confirmed %+v", out)

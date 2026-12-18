@@ -330,6 +330,21 @@ func TestCraftAgentConfirmationIsThePersonsAndSingleUse(t *testing.T) {
 	if err := c.Consume(ctx, b, tool, call, hashA); craftagent.AsRefusal(err).Reason != craftagent.ReasonConfirmInvalid {
 		t.Fatalf("second use: %v", err)
 	}
+	ledger := &craftAgentDBLedger{m: r.m}
+	otherCall := call
+	otherCall.RequestID = "another"
+	for _, attempt := range []craftagent.Call{otherCall, call} {
+		if _, err := ledger.Claim(ctx, b, attempt.RequestID, hashA); err != nil {
+			t.Fatal(err)
+		}
+		err := c.Consume(ctx, b, tool, attempt, hashA)
+		if attempt.RequestID == call.RequestID && err != nil {
+			t.Fatalf("same request retry: %v", err)
+		}
+		if attempt.RequestID != call.RequestID && (err == nil || craftagent.AsRefusal(err).Reason != craftagent.ReasonConfirmInvalid) {
+			t.Fatalf("another request reused approval: %v", err)
+		}
+	}
 }
 
 // "Allow agent edits" on a Word document records the revision the person saw,

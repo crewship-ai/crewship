@@ -52,8 +52,8 @@ func (c *craftAgentConfirmations) Ask(ctx context.Context, b craftagent.Binding,
 		SELECT rowid FROM craft_agent_confirmations WHERE expires_at < ? LIMIT ?)`, now.Add(-craftAgentConfirmRetention).Unix(), craftAgentPruneBatch); err != nil {
 		return craftagent.Confirmation{}, err
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_confirmations(id,workspace_id,page_id,chat_id,run_id,user_id,agent_id,app,tool,call_sha256,base_version,summary,expires_at,created_at)
-		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, b.WorkspaceID, b.Document.PageID, b.ChatID, b.RunID, b.UserID, b.AgentID, b.Document.App, t.Name, sha, call.BaseVersion, summary, expires.Unix(), now.Unix()); err != nil {
+	if _, err = tx.ExecContext(ctx, `INSERT INTO craft_agent_confirmations(id,workspace_id,page_id,chat_id,run_id,user_id,agent_id,app,tool,call_sha256,base_version,summary,expires_at,created_at,request_id)
+		VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`, id, b.WorkspaceID, b.Document.PageID, b.ChatID, b.RunID, b.UserID, b.AgentID, b.Document.App, t.Name, sha, call.BaseVersion, summary, expires.Unix(), now.Unix(), call.RequestID); err != nil {
 		return craftagent.Confirmation{}, err
 	}
 	if err = tx.Commit(); err != nil {
@@ -72,8 +72,8 @@ func (c *craftAgentConfirmations) Consume(ctx context.Context, b craftagent.Bind
 		page, run, user, tool, rowSHA, state string
 		base, expires                        int64
 	)
-	err = tx.QueryRowContext(ctx, `SELECT page_id, run_id, user_id, tool, call_sha256, base_version, state, expires_at FROM craft_agent_confirmations WHERE id=? AND workspace_id=?`,
-		call.ConfirmationID, b.WorkspaceID).Scan(&page, &run, &user, &tool, &rowSHA, &base, &state, &expires)
+	err = tx.QueryRowContext(ctx, `SELECT page_id, run_id, user_id, tool, call_sha256, base_version, state, expires_at FROM craft_agent_confirmations WHERE id=? AND workspace_id=? AND request_id=? AND agent_id=? AND chat_id=? AND app=?`,
+		call.ConfirmationID, b.WorkspaceID, call.RequestID, b.AgentID, b.ChatID, b.Document.App).Scan(&page, &run, &user, &tool, &rowSHA, &base, &state, &expires)
 	if errors.Is(err, sql.ErrNoRows) {
 		return craftagent.Refuse(craftagent.ReasonConfirmInvalid, nil)
 	}
@@ -81,10 +81,24 @@ func (c *craftAgentConfirmations) Consume(ctx context.Context, b craftagent.Bind
 		return err
 	}
 	switch {
-	case page != b.Document.PageID || run != b.RunID || user != b.UserID || tool != t.Name || rowSHA != sha || base != call.BaseVersion || state == "used":
+	case page != b.Document.PageID || run != b.RunID || user != b.UserID || tool != t.Name || rowSHA != sha || base != call.BaseVersion:
 		return craftagent.Refuse(craftagent.ReasonConfirmInvalid, nil)
 	case c.clock().Unix() >= expires:
 		return craftagent.Refuse(craftagent.ReasonConfirmInvalid, map[string]string{"expired": "true"})
+	case state == "used":
+		// Only a retry that reclaimed this exact write can resume. A terminal
+		// result is replayed by the ledger before reaching this point.
+		var claimed bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM craft_agent_requests
+            WHERE workspace_id=? AND page_id=? AND run_id=? AND request_id=? AND agent_id=?
+              AND call_sha256=? AND state='pending' AND claim_until>?)`,
+			b.WorkspaceID, page, run, call.RequestID, b.AgentID, sha, c.clock().Unix()).Scan(&claimed); err != nil {
+			return err
+		}
+		if !claimed {
+			return craftagent.Refuse(craftagent.ReasonConfirmInvalid, nil)
+		}
+		return nil
 	case state == "pending":
 		return craftagent.Refuse(craftagent.ReasonConfirmPending, nil)
 	case state == "declined":

@@ -155,10 +155,11 @@ type Confirmations struct {
 }
 
 type confirmation struct {
-	b     craftagent.Binding
-	tool  string
-	sha   string
-	state string // pending, confirmed, declined, used
+	requestID string
+	b         craftagent.Binding
+	tool      string
+	sha       string
+	state     string // pending, confirmed, declined, used
 }
 
 func (c *Confirmations) Ask(_ context.Context, b craftagent.Binding, t craftagent.Tool, call craftagent.Call, sha, summary string) (craftagent.Confirmation, error) {
@@ -169,7 +170,7 @@ func (c *Confirmations) Ask(_ context.Context, b craftagent.Binding, t craftagen
 	}
 	c.n++
 	id := "conf-" + string(rune('0'+c.n))
-	c.rows[id] = &confirmation{b: b, tool: t.Name, sha: sha, state: "pending"}
+	c.rows[id] = &confirmation{requestID: call.RequestID, b: b, tool: t.Name, sha: sha, state: "pending"}
 	return craftagent.Confirmation{ID: id, Summary: summary, Tool: t.Name, PageID: b.Document.PageID, BaseVersion: call.BaseVersion, ExpiresAt: "2099-01-01T00:00:00Z"}, nil
 }
 
@@ -187,7 +188,7 @@ func (c *Confirmations) Consume(_ context.Context, b craftagent.Binding, t craft
 	defer c.mu.Unlock()
 	r := c.rows[call.ConfirmationID]
 	switch {
-	case r == nil || r.tool != t.Name || r.sha != sha || r.b.RunID != b.RunID || r.b.UserID != b.UserID || r.b.Document.PageID != b.Document.PageID || r.state == "used":
+	case r == nil || r.tool != t.Name || r.sha != sha || r.b.RunID != b.RunID || r.b.UserID != b.UserID || r.b.Document.PageID != b.Document.PageID || r.requestID != call.RequestID:
 		return craftagent.Refuse(craftagent.ReasonConfirmInvalid, nil)
 	case r.state == "pending":
 		return craftagent.Refuse(craftagent.ReasonConfirmPending, nil)
