@@ -325,8 +325,12 @@ func (m *AuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 			// caller's deadline; the audit metadata feeds the per-use
 			// row written for ADMIN tokens so an incident responder
 			// can answer "what did this admin token touch from where".
+			// RemoteAddr is the resolved client IP (trusted proxies only),
+			// not the raw hop: behind a local reverse proxy the hop is
+			// always loopback, and a direct caller's own X-Forwarded-For
+			// must not be what the audit row records.
 			audit := ValidateAuditContext{
-				RemoteAddr: r.RemoteAddr,
+				RemoteAddr: clientIP(r),
 				UserAgent:  r.Header.Get("User-Agent"),
 				Path:       r.URL.Path,
 			}

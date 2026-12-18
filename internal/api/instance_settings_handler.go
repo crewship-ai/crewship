@@ -15,14 +15,10 @@ import (
 // InstanceSettingsHandler exposes CRUD over the singleton app_settings
 // table (instance-global key/value store, see migration v88).
 //
-// Two RBAC tiers:
-//
-//   - read  (List, Get): OWNER / ADMIN / MANAGER of any workspace.
-//     Sensitive values are redacted with `***`.
-//   - write (Put, Delete): OWNER / ADMIN of any workspace. ADMIN-only
-//     per SPEC-2 §10; OWNER inherits because the role hierarchy keeps
-//     OWNER a strict superset of ADMIN powers everywhere else in the
-//     codebase. See helpers.go::canRole("manage") for the same pairing.
+// RBAC: reads (List, Get) and writes (Put, Delete) are for instance
+// administrators only (instance_admin.go). These settings belong to the
+// server, so no workspace role — OWNER included — reads or changes them.
+// Sensitive values are redacted with `***` on read.
 //
 // Sensitive prefixes are matched with strings.HasPrefix — anything
 // under `smtp.password`, `oauth.*.client_secret`, or `webhook.*.secret`
@@ -135,13 +131,25 @@ type instanceSetting struct {
 	UpdatedAt string `json:"updated_at,omitempty"`
 }
 
+// requireInstanceSettingsAdmin is the handlers' own check. Every route is
+// behind the instance gate, which marks the request (canAdministerInstance);
+// a handler exercised without the router still needs a managing role.
+// MANAGER, which used to read these settings, no longer does.
+func requireInstanceSettingsAdmin(w http.ResponseWriter, r *http.Request) bool {
+	if !canAdministerInstance(r.Context()) {
+		writeProblem(w, r, http.StatusForbidden, "Forbidden")
+		return false
+	}
+	return true
+}
+
 // ── 1. List — GET /api/v1/instance/settings ───────────────────────────
 
 // List returns every app_settings row, with sensitive values redacted.
-// RBAC: OWNER / ADMIN / MANAGER of the current workspace (the "create"
-// tier in helpers.go::canRole).
+// RBAC: instance admins only. The router's instance gate enforces that;
+// requireInstanceSettingsAdmin is the in-handler defence in depth.
 func (h *InstanceSettingsHandler) List(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, "create") {
+	if !requireInstanceSettingsAdmin(w, r) {
 		return
 	}
 
@@ -176,9 +184,9 @@ func (h *InstanceSettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 // ── 2. Get — GET /api/v1/instance/settings/{key} ──────────────────────
 
 // Get returns one key/value pair, redacting the value if sensitive.
-// RBAC: same read tier as List.
+// RBAC: same as List.
 func (h *InstanceSettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, "create") {
+	if !requireInstanceSettingsAdmin(w, r) {
 		return
 	}
 
@@ -210,12 +218,11 @@ func (h *InstanceSettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 
 // ── 3. Put — PUT /api/v1/instance/settings/{key} ──────────────────────
 
-// Put upserts a value for `key`. RBAC: OWNER / ADMIN (the "manage" tier
-// in helpers.go::canRole). The trigger trg_app_settings_touch_updated_at
+// Put upserts a value for `key`. RBAC: same as List. The trigger trg_app_settings_touch_updated_at
 // keeps updated_at fresh on UPDATE; on INSERT we let the column DEFAULT
 // (`datetime('now')`) fire.
 func (h *InstanceSettingsHandler) Put(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, "manage") {
+	if !requireInstanceSettingsAdmin(w, r) {
 		return
 	}
 
@@ -276,9 +283,9 @@ func (h *InstanceSettingsHandler) Put(w http.ResponseWriter, r *http.Request) {
 
 // Delete removes a key. Returns 403 + application/problem+json if the
 // key is on the protected allowlist (bootstrap markers — see
-// protectedKeys above). RBAC: OWNER / ADMIN ("manage").
+// protectedKeys above). RBAC: same as List.
 func (h *InstanceSettingsHandler) Delete(w http.ResponseWriter, r *http.Request) {
-	if !requireRole(w, r, "manage") {
+	if !requireInstanceSettingsAdmin(w, r) {
 		return
 	}
 

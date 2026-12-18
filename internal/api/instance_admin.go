@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/backup"
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/tsformat"
 )
@@ -24,7 +25,8 @@ import (
 // place that answers "may this person change the instance", in this order:
 //
 //  1. CREWSHIP_OWNER_EMAIL — the break-glass owner, never removable over
-//     the API;
+//     the API. The address names one account and that account's id is what
+//     counts (instanceOwnerID), never a match on the text of an email;
 //  2. users.instance_role = 'ADMIN' — named by another instance admin, or by
 //     `crewship admin instance-admin grant --local` on the host;
 //  3. with neither in place, the OWNERs of the oldest live workspace — so a
@@ -59,9 +61,50 @@ func accountSuspended(ctx context.Context, db *sql.DB, userID string) bool {
 	return at.Valid
 }
 
+// instanceOwnerQuerier is a *sql.DB, or the *sql.Tx a change runs in.
+type instanceOwnerQuerier = emailidentity.Querier
+
+// instanceOwnerID is the id of the account CREWSHIP_OWNER_EMAIL names,
+// resolved by the shared address rule (emailidentity.Lookup): the account
+// stored with exactly that address wins; otherwise the one account whose
+// address matches without regard to ASCII case. It is "" when the env is
+// unset, when no account holds the address yet, and when there is no exact
+// match and several older accounts differ only in case. An ambiguous owner
+// is no owner until an operator resolves it; the server names the
+// collisions at every start while they remain.
+//
+// Callers compare the id with the caller's user id. Matching the text of an
+// email — from a session claim or a row — is what let an address that
+// differed only in case count as the owner's.
+func instanceOwnerID(ctx context.Context, q instanceOwnerQuerier) (string, error) {
+	addr := backup.InstanceOwnerEmail()
+	if addr == "" {
+		return "", nil
+	}
+	id, ok, _, err := lookupUserIDByEmail(ctx, q, addr)
+	if err != nil || !ok {
+		return "", err
+	}
+	return id, nil
+}
+
+// isInstanceOwner reports whether userID is the account instanceOwnerID
+// resolves to.
+func isInstanceOwner(ctx context.Context, q instanceOwnerQuerier, userID string) (bool, error) {
+	if userID == "" {
+		return false, nil
+	}
+	owner, err := instanceOwnerID(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	return owner != "" && owner == userID, nil
+}
+
 // instanceAdminStatus reports whether the user administers the instance and
-// by which rule (one of the instanceAdminSource* constants).
-func instanceAdminStatus(ctx context.Context, db *sql.DB, userID, email string) (bool, string, error) {
+// by which rule (one of the instanceAdminSource* constants). It decides by
+// the account id alone.
+func instanceAdminStatus(ctx context.Context, db *sql.DB, userID string) (bool, string, error) {
 	if userID == "" {
 		return false, "", nil
 	}
@@ -76,7 +119,11 @@ func instanceAdminStatus(ctx context.Context, db *sql.DB, userID, email string) 
 	if suspended.Valid {
 		return false, "", nil
 	}
-	if backup.IsInstanceOwner(email) {
+	owner, err := isInstanceOwner(ctx, db, userID)
+	if err != nil {
+		return false, "", err
+	}
+	if owner {
 		return true, instanceAdminSourceEnv, nil
 	}
 	if role.String == "ADMIN" {
@@ -189,28 +236,55 @@ func ensureInstanceAdminBootstrap(ctx context.Context, db *sql.DB) (map[string]b
 var errLastInstanceAdmin = errors.New("this is the last active instance administrator; name another one first")
 
 // lastActiveInstanceAdminTx reports whether taking targetID's instance power
-// away would leave nobody who can administer the instance: no other named,
-// unsuspended admin and no env owner. Run it in the change's transaction, so
+// away would leave nobody who can administer the instance. Both role and
+// owner access require an active account. Run it in the change's transaction so
 // two admins removing each other at once cannot both pass it.
 func lastActiveInstanceAdminTx(ctx context.Context, tx *sql.Tx, targetID string) (bool, error) {
-	if backup.InstanceOwnerConfigured() {
-		return false, nil
-	}
-	var others int
-	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM users WHERE instance_role = 'ADMIN' AND suspended_at IS NULL AND id != ?`, targetID).Scan(&others); err != nil {
+	owner, err := instanceOwnerID(ctx, tx)
+	if err != nil {
 		return false, err
 	}
-	return others == 0, nil
+	var last bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT NOT EXISTS (
+			SELECT 1 FROM users
+			WHERE id != ? AND suspended_at IS NULL
+			  AND (instance_role = 'ADMIN' OR id = NULLIF(?, ''))
+		)`, targetID, owner).Scan(&last)
+	return last, err
+}
+
+// administersInstance reports whether the account userID administers the
+// instance — the env owner or a named, unsuspended admin — without running
+// the one-time bootstrap. It answers for someone other than the caller (the
+// target of an admin action), in the caller's transaction when there is one.
+func administersInstance(ctx context.Context, q interface {
+	instanceOwnerQuerier
+	QueryRowContext(ctx context.Context, query string, args ...any) *sql.Row
+}, userID string) (bool, error) {
+	var role, suspended sql.NullString
+	err := q.QueryRowContext(ctx, `SELECT instance_role, suspended_at FROM users WHERE id = ?`, userID).Scan(&role, &suspended)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	ownerID, err := instanceOwnerID(ctx, q)
+	if err != nil {
+		return false, err
+	}
+	return instanceAdminSourceFor(ownerID, userID, role.String, suspended.Valid) != "", nil
 }
 
 // instanceAdminSourceFor is instanceAdminStatus for a row already in hand
-// (a list). "" means not an admin.
-func instanceAdminSourceFor(email, instanceRole string, suspended bool) string {
+// (a list). ownerID is instanceOwnerID, resolved once for the whole list.
+// "" means not an admin.
+func instanceAdminSourceFor(ownerID, userID, instanceRole string, suspended bool) string {
 	switch {
 	case suspended:
 		return ""
-	case backup.IsInstanceOwner(email):
+	case ownerID != "" && userID == ownerID:
 		return instanceAdminSourceEnv
 	case instanceRole == "ADMIN":
 		return instanceAdminSourceRole
@@ -220,12 +294,21 @@ func instanceAdminSourceFor(email, instanceRole string, suspended bool) string {
 
 // isInstanceAdmin reports whether the request's caller administers the
 // instance. A request without a user is not; a lookup failure is not.
+//
+// Nor is a request made with a CLI token narrowed below instance:admin: the
+// person behind it is an instance admin, but the token was cut down to
+// something smaller, and every instance-wide answer (the admin floor, the
+// people and workspace lists, reaching a workspace they are not a member of)
+// keys off this function. A session or an unscoped token is unaffected.
 func isInstanceAdmin(r *http.Request, db *sql.DB) bool {
 	u := UserFromContext(r.Context())
 	if u == nil {
 		return false
 	}
-	ok, _, err := instanceAdminStatus(r.Context(), db, u.ID, u.Email)
+	if !canScope(r.Context(), scopeInstanceAdmin) {
+		return false
+	}
+	ok, _, err := instanceAdminStatus(r.Context(), db, u.ID)
 	return err == nil && ok
 }
 
@@ -262,11 +345,14 @@ func (r *Router) markInstanceAdmin(next http.Handler) http.Handler {
 // ctxInstanceAdmin marks a request the instance gate has already cleared.
 var ctxInstanceAdmin = instanceAdminKey{}
 
-// canAdministerInstance is the in-handler check for an instance-wide setting:
-// the instance gate cleared this request, or — for a handler exercised
-// without the router — the caller holds a managing workspace role. The
-// router is what enforces the instance rule; this stays as defence in depth
-// without refusing an instance admin who is only a MEMBER where they stand.
+// canAdministerInstance is the in-handler check for an admin handler: the
+// instance gate (or the admin floor, as an instance admin) cleared this
+// request, or the caller holds a managing workspace role. It is NOT the
+// instance rule: a workspace OWNER or ADMIN passes it. The router is what
+// enforces the instance rule — every instance-wide route is registered with
+// authedInstance / authedInstanceMut (TestInstanceRoutes_OnlyInstanceAdmins
+// walks them) — and this stays as defence in depth without refusing an
+// instance admin who is only a MEMBER where they stand.
 func canAdministerInstance(ctx context.Context) bool {
 	if ok, _ := ctx.Value(ctxInstanceAdmin).(bool); ok {
 		return true

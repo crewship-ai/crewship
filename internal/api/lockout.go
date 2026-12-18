@@ -120,27 +120,25 @@ func checkAndLockoutOnFail(ctx context.Context, db *sql.DB, email, password stri
 		// wrong password, on accounts that had only just been created.
 		fullNameNS sql.NullString
 	)
-	row := db.QueryRowContext(ctx,
-		`SELECT id, full_name, hashed_password, failed_login_count, locked_until
-		   FROM users
-		  WHERE email = ?`, email,
-	)
-	if err := row.Scan(&userID, &fullNameNS, &hashedPwNS, &failedCount, &lockedUntilNS); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			// Unknown email path. We deliberately do NOT advance
-			// any counter (no row to advance, and storing per-
-			// email-string failure counts for non-existing emails
-			// would let an attacker learn email enumeration data
-			// just by attempting the same string twice). But we
-			// DO burn one bcrypt comparison against a precomputed
-			// dummy hash so the response timing is indistinguishable
-			// from "exists, wrong password". Without this, the
-			// generic "CredentialsSignin" error message is useless
-			// — the latency leaks the answer.
-			_ = bcryptCompareHashAndPassword(dummyBcryptHash(), password)
-			return "", "", ErrInvalidCredentials
-		}
+	found, err := lookupUserByEmail(ctx, db,
+		`SELECT id, full_name, hashed_password, failed_login_count, locked_until FROM users`,
+		email, &userID, &fullNameNS, &hashedPwNS, &failedCount, &lockedUntilNS)
+	if err != nil {
 		return "", "", fmt.Errorf("lockout: query user: %w", err)
+	}
+	if !found {
+		// Unknown email path. We deliberately do NOT advance
+		// any counter (no row to advance, and storing per-
+		// email-string failure counts for non-existing emails
+		// would let an attacker learn email enumeration data
+		// just by attempting the same string twice). But we
+		// DO burn one bcrypt comparison against a precomputed
+		// dummy hash so the response timing is indistinguishable
+		// from "exists, wrong password". Without this, the
+		// generic "CredentialsSignin" error message is useless
+		// — the latency leaks the answer.
+		_ = bcryptCompareHashAndPassword(dummyBcryptHash(), password)
+		return "", "", ErrInvalidCredentials
 	}
 	fullName = fullNameNS.String
 

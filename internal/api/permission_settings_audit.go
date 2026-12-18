@@ -146,14 +146,19 @@ func checkWorkspaceSettingsActor(w http.ResponseWriter, r *http.Request, tx *sql
 		return false
 	}
 	if privileged != nil && *privileged {
-		var email string
+		callerID := UserFromContext(r.Context()).ID
 		var role sql.NullString
-		err = tx.QueryRowContext(r.Context(), `SELECT email,instance_role FROM users WHERE id=? AND suspended_at IS NULL`, UserFromContext(r.Context()).ID).Scan(&email, &role)
+		err = tx.QueryRowContext(r.Context(), `SELECT instance_role FROM users WHERE id=? AND suspended_at IS NULL`, callerID).Scan(&role)
 		if err != nil {
 			replyInternalError(w, logger, "read instance settings authority", err)
 			return false
 		}
-		if instanceAdminSourceFor(email, role.String, false) == "" || !canScope(r.Context(), scopeInstanceAdmin) {
+		ownerID, err := instanceOwnerID(r.Context(), tx)
+		if err != nil {
+			replyInternalError(w, logger, "read instance owner", err)
+			return false
+		}
+		if instanceAdminSourceFor(ownerID, callerID, role.String, false) == "" || !canScope(r.Context(), scopeInstanceAdmin) {
 			replyError(w, http.StatusForbidden, "Only an instance administrator can enable privileged runtime access")
 			return false
 		}

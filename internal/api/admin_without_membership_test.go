@@ -36,6 +36,7 @@ func TestAnInstanceAdminWithNoWorkspaceReadsTheInstanceWideAdminPages(t *testing
 		"/api/v1/system/keeper",
 		"/api/v1/system/aux-status",
 		"/api/v1/notification-providers",
+		"/api/v1/instance/settings",
 	} {
 		rr := f.do(f.boss, "GET", path, "")
 		if rr.Code != http.StatusOK && rr.Code != http.StatusServiceUnavailable {
@@ -73,8 +74,10 @@ func TestAnInstanceAdminEditsAWorkspaceTheyAreNotIn(t *testing.T) {
 func TestWorkspaceAdminsKeepTheirWorkspaceRules(t *testing.T) {
 	f := lonelyAdmin(t)
 	// wsadmin is ADMIN of ws-old and not an instance admin.
-	wantCode(t, f.do(f.wsAdmin, "GET", "/api/v1/admin/health?workspace_id=ws-old", ""), http.StatusOK, "own workspace")
-	wantCode(t, f.do(f.wsAdmin, "GET", "/api/v1/admin/health", ""), http.StatusBadRequest, "no workspace")
+	wantCode(t, f.do(f.wsAdmin, "GET", "/api/v1/admin/stats?workspace_id=ws-old", ""), http.StatusOK, "own workspace")
+	wantCode(t, f.do(f.wsAdmin, "GET", "/api/v1/admin/stats", ""), http.StatusBadRequest, "no workspace")
+	// Instance-wide reads are not theirs, with or without their workspace.
+	wantCode(t, f.do(f.wsAdmin, "GET", "/api/v1/admin/health?workspace_id=ws-old", ""), http.StatusForbidden, "instance health")
 	wantCode(t, f.do(f.wsAdmin, "GET", "/api/v1/admin/keeper/governance?workspace_id=ws-new", ""), http.StatusForbidden, "someone else's workspace")
 	wantCode(t, f.do(f.wsAdmin, "PUT", "/api/v1/admin/keeper/governance?workspace_id=ws-new", `{"enabled":true}`), http.StatusForbidden, "write someone else's")
 }

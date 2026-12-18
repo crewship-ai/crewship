@@ -17,7 +17,6 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
-	"github.com/crewship-ai/crewship/internal/backup"
 	"github.com/crewship-ai/crewship/internal/journal"
 	"github.com/crewship-ai/crewship/internal/retention"
 	wshub "github.com/crewship-ai/crewship/internal/ws"
@@ -141,7 +140,7 @@ func (h *InstanceAdminHandler) CreatePerson(w http.ResponseWriter, r *http.Reque
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
-	email := strings.ToLower(strings.TrimSpace(req.Email))
+	email := canonicalEmail(req.Email)
 	if email == "" || !strings.Contains(email, "@") {
 		replyError(w, http.StatusBadRequest, "a valid email is required")
 		return
@@ -173,16 +172,15 @@ func (h *InstanceAdminHandler) CreatePerson(w http.ResponseWriter, r *http.Reque
 	}
 	defer tx.Rollback() //nolint:errcheck
 
-	var existing string
-	switch err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, email).Scan(&existing); {
-	case err == nil:
+	switch _, found, ambiguous, err := lookupUserIDByEmail(ctx, tx, req.Email); {
+	case err != nil:
+		replyInternalError(w, h.logger, "create person: lookup", err)
+		return
+	case found || ambiguous:
 		// Adding someone who already has an account is a membership change,
 		// made from their profile — never a second account or a setup link
 		// for an account somebody may already control.
 		replyError(w, http.StatusConflict, "an account with this email already exists; add it to a workspace instead")
-		return
-	case !errors.Is(err, sql.ErrNoRows):
-		replyInternalError(w, h.logger, "create person: lookup", err)
 		return
 	}
 	for _, m := range req.Memberships {
@@ -276,7 +274,7 @@ func (h *InstanceAdminHandler) Suspend(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusUnauthorized, "Unauthorized")
 		return
 	}
-	id, email, ok := h.person(w, r)
+	id, _, ok := h.person(w, r)
 	if !ok {
 		return
 	}
@@ -291,7 +289,10 @@ func (h *InstanceAdminHandler) Suspend(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusConflict, "you cannot suspend your own account")
 		return
 	}
-	if backup.IsInstanceOwner(email) {
+	if owner, err := isInstanceOwner(r.Context(), h.db, id); err != nil {
+		replyInternalError(w, h.logger, "instance admin: owner lookup", err)
+		return
+	} else if owner {
 		replyError(w, http.StatusConflict, "this account is the instance owner (CREWSHIP_OWNER_EMAIL) and cannot be suspended")
 		return
 	}
@@ -481,30 +482,93 @@ func (h *InstanceAdminHandler) RevokeSetupLink(w http.ResponseWriter, r *http.Re
 // ── Instance admins ─────────────────────────────────────────────────────────
 
 // GrantAdmin names a person an instance administrator.
+//
+// Both sides are read again in the transaction that makes the grant: the
+// actor must still administer the instance (another admin may have removed
+// or suspended them since the gate let the request in), and the person must
+// be an active account that is nobody's guest — a guest membership is the
+// narrowest access there is, and instance power would sit over all of it.
 // PUT /api/v1/admin/instance/admins/{userId}
 func (h *InstanceAdminHandler) GrantAdmin(w http.ResponseWriter, r *http.Request) {
 	id, _, ok := h.person(w, r)
 	if !ok {
 		return
 	}
-	var suspended sql.NullString
-	if err := h.db.QueryRowContext(r.Context(), `SELECT suspended_at FROM users WHERE id = ?`, id).Scan(&suspended); err != nil {
-		replyInternalError(w, h.logger, "grant admin: lookup", err)
-		return
+	ctx := r.Context()
+	actorID := ""
+	if actor := UserFromContext(ctx); actor != nil {
+		actorID = actor.ID
 	}
-	if suspended.Valid {
-		replyError(w, http.StatusConflict, "reactivate this account before making it an instance admin")
-		return
-	}
-	if !h.inTx(w, r, "grant admin", func(tx *sql.Tx) error {
-		if _, err := tx.ExecContext(r.Context(), `UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, id); err != nil {
+	errDenied := errors.New("active instance administrator required")
+	errSuspended := errors.New("reactivate this account before making it an instance admin")
+	errGuest := errors.New("this account is a guest in a workspace; a guest cannot be an instance admin")
+	err := func() error {
+		tx, err := h.db.BeginTx(ctx, nil)
+		if err != nil {
 			return err
 		}
-		return auditInstance(r.Context(), r, tx, "instance.admin_granted", "user", id, "", nil)
-	}) {
-		return
+		defer tx.Rollback() //nolint:errcheck
+		if ok, err := activeInstanceAdminTx(ctx, tx, actorID); err != nil {
+			return err
+		} else if !ok || !canScope(ctx, scopeInstanceAdmin) {
+			return errDenied
+		}
+		var suspended sql.NullString
+		var guest bool
+		if err := tx.QueryRowContext(ctx, `SELECT suspended_at,
+			EXISTS(SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')
+			FROM users WHERE id = ?`, id).Scan(&suspended, &guest); err != nil {
+			return err
+		}
+		if suspended.Valid {
+			return errSuspended
+		}
+		if guest {
+			return errGuest
+		}
+		if _, err := tx.ExecContext(ctx, `UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, id); err != nil {
+			return err
+		}
+		if err := auditInstance(ctx, r, tx, "instance.admin_granted", "user", id, "", nil); err != nil {
+			return err
+		}
+		return tx.Commit()
+	}()
+	switch {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, errDenied):
+		replyError(w, http.StatusForbidden, "Only an instance administrator can do this")
+	case errors.Is(err, errSuspended), errors.Is(err, errGuest):
+		replyError(w, http.StatusConflict, err.Error())
+	default:
+		replyInternalError(w, h.logger, "grant admin", err)
 	}
-	w.WriteHeader(http.StatusNoContent)
+}
+
+// activeInstanceAdminTx re-reads, in the change's transaction, whether
+// actorID still administers the instance: an active account that is nobody's
+// guest and is either the env owner or a named admin. It never runs the
+// one-time bootstrap; the gate that admitted the request already did.
+func activeInstanceAdminTx(ctx context.Context, tx *sql.Tx, actorID string) (bool, error) {
+	if actorID == "" {
+		return false, nil
+	}
+	var instanceRole sql.NullString
+	err := tx.QueryRowContext(ctx, `SELECT instance_role FROM users
+		WHERE id=? AND suspended_at IS NULL
+		AND NOT EXISTS (SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')`, actorID).Scan(&instanceRole)
+	if errors.Is(err, sql.ErrNoRows) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	owner, err := isInstanceOwner(ctx, tx, actorID)
+	if err != nil {
+		return false, err
+	}
+	return owner || instanceRole.String == "ADMIN", nil
 }
 
 // RevokeAdmin removes a named instance administrator. Nobody removes
@@ -512,7 +576,7 @@ func (h *InstanceAdminHandler) GrantAdmin(w http.ResponseWriter, r *http.Request
 // the env owner is not in this list to remove.
 // DELETE /api/v1/admin/instance/admins/{userId}
 func (h *InstanceAdminHandler) RevokeAdmin(w http.ResponseWriter, r *http.Request) {
-	id, email, ok := h.person(w, r)
+	id, _, ok := h.person(w, r)
 	if !ok {
 		return
 	}
@@ -520,7 +584,10 @@ func (h *InstanceAdminHandler) RevokeAdmin(w http.ResponseWriter, r *http.Reques
 		replyError(w, http.StatusConflict, "another instance admin has to remove you")
 		return
 	}
-	if backup.IsInstanceOwner(email) {
+	if owner, err := isInstanceOwner(r.Context(), h.db, id); err != nil {
+		replyInternalError(w, h.logger, "instance admin: owner lookup", err)
+		return
+	} else if owner {
 		replyError(w, http.StatusConflict, "this account is the instance owner (CREWSHIP_OWNER_EMAIL); change the server's environment instead")
 		return
 	}
@@ -683,18 +750,21 @@ func (h *InstanceAdminHandler) RemoveMembership(w http.ResponseWriter, r *http.R
 		if actorID == "" || !canScope(ctx, scopeInstanceAdmin) {
 			return errDenied
 		}
-		var email string
 		var instanceRole sql.NullString
-		err := tx.QueryRowContext(ctx, `SELECT email, instance_role FROM users
+		err := tx.QueryRowContext(ctx, `SELECT instance_role FROM users
 			WHERE id=? AND suspended_at IS NULL
-			AND NOT EXISTS (SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')`, actorID).Scan(&email, &instanceRole)
+			AND NOT EXISTS (SELECT 1 FROM workspace_members WHERE user_id=users.id AND access_mode='restricted')`, actorID).Scan(&instanceRole)
 		if errors.Is(err, sql.ErrNoRows) {
 			return errDenied
 		}
 		if err != nil {
 			return err
 		}
-		if !backup.IsInstanceOwner(email) && instanceRole.String != "ADMIN" {
+		owner, err := isInstanceOwner(ctx, tx, actorID)
+		if err != nil {
+			return err
+		}
+		if !owner && instanceRole.String != "ADMIN" {
 			return errDenied
 		}
 		if err := tx.QueryRowContext(ctx,

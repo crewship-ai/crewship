@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"fmt"
+
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 // reconcile.go — pre-INSERT alignment of bundle identities with
@@ -66,22 +68,41 @@ func reconcileUsersByEmail(ctx context.Context, tx *sql.Tx, dump *DBDump) (map[s
 
 	remap := map[string]string{}
 	matched := map[string]struct{}{}
+	// claimedBy records which bundle account each target account was
+	// matched to, so two bundle people never fold into one target account.
+	type claim struct{ bundleID, email string }
+	claimedBy := map[string]claim{}
 	for _, u := range users {
 		email, _ := u["email"].(string)
 		bundleID, _ := u["id"].(string)
 		if email == "" || bundleID == "" {
 			continue
 		}
-		var targetID string
-		err := tx.QueryRowContext(ctx, `SELECT id FROM users WHERE email = ?`, email).Scan(&targetID)
-		if err == sql.ErrNoRows {
-			// Target has no user with this email — bundle row will
-			// land cleanly with its original id. No remap needed.
-			continue
-		}
+		// The server's address rule (emailidentity.Lookup): the exact
+		// spelling first, otherwise the one account that matches without
+		// regard to ASCII case. Restoring "Alice@x" onto a target that
+		// holds "alice@x" must remap to that account — inserting it would
+		// violate idx_users_email_nocase, or, where the index is missing,
+		// create a second account for the same address.
+		targetID, res, err := emailidentity.LookupID(ctx, tx, email)
 		if err != nil {
 			return nil, 0, fmt.Errorf("backup: lookup target user by email: %w", err)
 		}
+		if res != emailidentity.Found {
+			// Target has no user with this email — bundle row will
+			// land cleanly with its original id. No remap needed. An
+			// ambiguous address (older target accounts colliding by
+			// case, so the index is missing) is not guessed at either.
+			continue
+		}
+		// Two bundle accounts whose addresses differ only in case (the
+		// source predates the case-insensitive index) can both resolve to
+		// one target account. Merging two people into one account is not a
+		// restore's decision: refuse and name both addresses.
+		if prev, ok := claimedBy[targetID]; ok && prev.bundleID != bundleID {
+			return nil, 0, fmt.Errorf("backup: bundle accounts %q and %q both match one existing account by email; merge or rename one of them in the source, then restore again", prev.email, email)
+		}
+		claimedBy[targetID] = claim{bundleID: bundleID, email: email}
 		matched[targetID] = struct{}{}
 		if targetID == bundleID {
 			// Same id, same email — bundle and target already aligned

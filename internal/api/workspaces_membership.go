@@ -573,7 +573,7 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	err = tx.QueryRowContext(r.Context(), `
 		SELECT wm.id FROM workspace_members wm
 		JOIN users u ON u.id = wm.user_id
-		WHERE wm.workspace_id = ? AND u.email = ?
+		WHERE wm.workspace_id = ? AND lower(u.email) = lower(?)
 	`, workspaceID, req.Email).Scan(&existingMemberID)
 	if err == nil {
 		replyError(w, http.StatusConflict, "User is already a member of this workspace")
@@ -587,7 +587,7 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	var existingInviteID string
 	err = tx.QueryRowContext(r.Context(), `
 		SELECT id FROM workspace_invitations
-		WHERE workspace_id = ? AND email = ? AND accepted_at IS NULL AND julianday(expires_at) > julianday('now')
+		WHERE workspace_id = ? AND lower(email) = lower(?) AND accepted_at IS NULL AND julianday(expires_at) > julianday('now')
 	`, workspaceID, req.Email).Scan(&existingInviteID)
 	if err == nil {
 		replyError(w, http.StatusConflict, "An active invitation already exists for this email")

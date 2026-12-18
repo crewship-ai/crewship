@@ -53,6 +53,14 @@ func Migrate(ctx context.Context, db *sql.DB, logger *slog.Logger) error {
 		return err
 	}
 
+	// Re-checked on every start, not only when its migration first ran: an
+	// install that upgraded with accounts colliding by email case has no
+	// index until the operator resolves them, and gets it on the first
+	// start after that (migrate_users_email_nocase.go).
+	if _, err := EnsureUsersEmailNocaseIndex(ctx, db, logger); err != nil {
+		return err
+	}
+
 	// A freshly created index (e.g. v153/v154's pipeline_runs/journal_entries
 	// indexes) has no sqlite_stat1 row until something analyzes it — without
 	// one, SQLite's query planner has no row-count evidence to prefer a new
@@ -2225,6 +2233,9 @@ END;
 	{version: 20261205210000, name: "credential_value_shape_all_types", sql: migrationCredentialValueShapeAllTypes},
 	// The Craft document tables admit the file applications. See migrate_craft_file_apps.go.
 	{version: 20261208010000, name: "craft_file_apps", fn: migrationCraftFileApps},
+	// Account addresses unique without regard to letter case. See
+	// migrate_users_email_nocase.go.
+	{version: 20261217182900, name: "users_email_nocase", fn: migrationUsersEmailNocase},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

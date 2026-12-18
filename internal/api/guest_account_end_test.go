@@ -164,13 +164,16 @@ func TestDeletingWorkspaceEndsItsGuestAccounts(t *testing.T) {
 // administrator are never suspended by a departure. The membership still
 // goes, and the skipped end is audited.
 func TestGuestAccountEndSparesInstanceOwnerAndLastAdmin(t *testing.T) {
-	for _, guard := range []string{"instance_owner", "last_instance_admin"} {
+	for _, guard := range []string{"instance_owner", "last_instance_admin", "unresolved_owner"} {
 		t.Run(guard, func(t *testing.T) {
 			f := newInstanceFixture(t)
 			seedGuest(t, f, "visitor")
 			if guard == "instance_owner" {
 				t.Setenv(backup.InstanceOwnerEmailEnv, "visitor@ex.com")
 			} else {
+				if guard == "unresolved_owner" {
+					t.Setenv(backup.InstanceOwnerEmailEnv, "unclaimed@ex.com")
+				}
 				mustExec(t, f.db, `UPDATE users SET instance_role=CASE id WHEN 'visitor' THEN 'ADMIN' ELSE NULL END`)
 			}
 			wantCode(t, f.do(f.boss, "DELETE", "/api/v1/workspaces/ws-old/members/m-visitor-ws-old", ""), 200, "remove guest")

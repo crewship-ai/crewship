@@ -353,6 +353,7 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	req.Email = canonicalEmail(req.Email)
 
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
@@ -367,9 +368,14 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	var existingID string
-	err := h.db.QueryRowContext(r.Context(), "SELECT id FROM users WHERE email = ?", req.Email).Scan(&existingID)
-	if err == nil {
+	// Taken means any account answers to the address, or several older
+	// accounts share it in different case (emailidentity.Ambiguous).
+	_, found, ambiguous, err := lookupUserIDByEmail(r.Context(), h.db, req.Email)
+	if err != nil {
+		replyInternalError(w, h.logger, "check existing email", err)
+		return
+	}
+	if found || ambiguous {
 		// Address is taken. Spend one bcrypt so this path costs what
 		// the create path costs (GenerateFromPassword at the same
 		// bcryptCost below), then answer exactly as if we had created
@@ -382,10 +388,6 @@ func (h *AuthHandler) Signup(w http.ResponseWriter, r *http.Request) {
 		// which is the same oracle in the time domain.
 		writeSignupResponse(w)
 		h.notifyExistingAccount(r.Context(), req.Email)
-		return
-	}
-	if err != sql.ErrNoRows {
-		replyInternalError(w, h.logger, "check existing email", err)
 		return
 	}
 
@@ -629,7 +631,8 @@ func isDuplicateEmailErr(err error) bool {
 		return false
 	}
 	msg := strings.ToLower(err.Error())
-	return strings.Contains(msg, "unique") && strings.Contains(msg, "users.email")
+	return strings.Contains(msg, "unique") &&
+		(strings.Contains(msg, "users.email") || strings.Contains(msg, "idx_users_email_nocase"))
 }
 
 // notifyExistingAccount is the out-of-band half of the de-enumerated
@@ -776,6 +779,7 @@ func (h *AuthHandler) Bootstrap(w http.ResponseWriter, r *http.Request) {
 		replyError(w, http.StatusBadRequest, "Invalid JSON body")
 		return
 	}
+	req.Email = canonicalEmail(req.Email)
 	if len(req.FullName) < 2 {
 		replyError(w, http.StatusBadRequest, "Name must be at least 2 characters")
 		return

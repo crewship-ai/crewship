@@ -33,7 +33,9 @@ func memorySyncFixture(t *testing.T, db *sql.DB) {
 	start := time.Now().UTC().Add(-time.Hour).Format(time.RFC3339)
 	end := time.Now().UTC().Format(time.RFC3339)
 	seed := []string{
-		`INSERT INTO users (id, email, full_name) VALUES ('admin-1', 'admin@example.com', 'Admin')`,
+		// admin-1 is an instance administrator: the all-workspace sweep is
+		// theirs (TestAdminMemorySync_WorkspaceAdminSweepsOnlyTheirWorkspace).
+		`INSERT INTO users (id, email, full_name, instance_role) VALUES ('admin-1', 'admin@example.com', 'Admin', 'ADMIN')`,
 		`INSERT INTO users (id, email) VALUES ('u1', 'u1@example.com'), ('u2', 'u2@example.com')`,
 		`INSERT INTO workspaces (id, name, slug) VALUES ('ws1', 'WS One', 'ws-one'), ('ws2', 'WS Two', 'ws-two')`,
 		`INSERT INTO users (id, email) VALUES ('admin-a', 'admin-a@example.com')`,
@@ -369,5 +371,35 @@ func TestAdminMemorySync_MalformedBodyIs400(t *testing.T) {
 	h.UserModelSync(rr, memorySyncReq("OWNER", "/api/v1/admin/memory/user-model-sync", `{"dry_run": "yes"`))
 	if rr.Code != http.StatusBadRequest {
 		t.Errorf("status = %d, want 400; body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// Sweeping every workspace is an instance administrator's call. A workspace
+// OWNER or ADMIN who is not one sweeps the workspace they are working in, and
+// the reply names no other tenant.
+func TestAdminMemorySync_WorkspaceAdminSweepsOnlyTheirWorkspace(t *testing.T) {
+	for _, tc := range memorySweepCases() {
+		t.Run(tc.name, func(t *testing.T) {
+			h, db, base := newMemorySyncTestHandler(t)
+			// admin-a is OWNER of ws1 and not an instance admin (admin-1 is
+			// the named one, so no bootstrap promotes anybody).
+			req := memorySyncReq("OWNER", tc.path, "")
+			req = req.WithContext(context.WithValue(req.Context(), ctxUser, &AuthUser{ID: "admin-a"}))
+			rr := httptest.NewRecorder()
+			tc.serve(h)(rr, req)
+			if rr.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200; body=%s", rr.Code, rr.Body.String())
+			}
+			out := decodeMemorySync(t, rr)
+			if len(out.Workspaces) != 1 || out.Workspaces[0].WorkspaceID != "ws1" {
+				t.Fatalf("workspaces = %+v, want only the caller's ws1", out.Workspaces)
+			}
+			if tc.onDisk(base, "ws2") != "" || tc.indexRows(t, db, "ws2") != 0 {
+				t.Errorf("another tenant's workspace was swept")
+			}
+			if strings.Contains(rr.Body.String(), "ws2") {
+				t.Errorf("the reply names another tenant: %s", rr.Body.String())
+			}
+		})
 	}
 }
