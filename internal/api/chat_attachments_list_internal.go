@@ -226,7 +226,7 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 	case search == "":
 	case isASCII(search):
 		// SQLite lower() folds ASCII only, which is all an ASCII query needs.
-		where += ` AND lower(a.filename) LIKE ? ESCAPE '\'`
+		where += ` AND lower(` + chatAttachmentListNameSQL + `) LIKE ? ESCAPE '\'`
 		args = append(args, "%"+escapeLike(strings.ToLower(search))+"%")
 	default:
 		ids, err := h.chatAttachmentListSearch(r.Context(), join+where, args, search)
@@ -248,7 +248,7 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 		replyInternalError(w, h.logger, "count chat attachments for run", err)
 		return
 	}
-	rows, err := h.db.QueryContext(r.Context(), `SELECT a.id, a.filename, a.size_bytes, a.created_at, COALESCE(a.storage, '')`+from+`
+	rows, err := h.db.QueryContext(r.Context(), `SELECT a.id, `+chatAttachmentListNameSQL+`, a.size_bytes, a.created_at, COALESCE(a.storage, '')`+from+`
 		ORDER BY a.created_at DESC, a.id DESC LIMIT ? OFFSET ?`, append(args, limit, offset)...)
 	if err != nil {
 		replyInternalError(w, h.logger, "list chat attachments for run", err)
@@ -264,7 +264,7 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 			replyInternalError(w, h.logger, "scan chat attachment for run", err)
 			return
 		}
-		it.Name = name
+		it.Name = untrusted.Wrap("attachment_filename", name)
 		it.Size = &size
 		// Only a blob row opens through the read door; a legacy output row
 		// is named so the agent knows it exists, nothing more.
@@ -282,12 +282,6 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	for i := range out.Attachments {
-		item := &out.Attachments[i]
-		if d := docs[item.AttachmentID]; d.version > 1 && d.application == "wordcraft" {
-			item.Name = chatWordExportName(item.Name)
-		}
-		// Fence the final display name before handing it to the agent.
-		item.Name = untrusted.Wrap("attachment_filename", item.Name)
 		if d, found := docs[out.Attachments[i].AttachmentID]; found {
 			out.Attachments[i].Application = d.application
 			if d.version > 1 {
@@ -309,12 +303,21 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 	writeJSON(w, http.StatusOK, out)
 }
 
+// Keep the name searched by both paths identical to the displayed name.
+// A saved legacy Word file is exported as DOCX, even if uploaded as DOC.
+const chatAttachmentListNameSQL = `CASE WHEN lower(substr(a.filename,-4))='.doc' AND EXISTS (
+	SELECT 1 FROM chat_attachment_documents d JOIN artifact_version_heads h
+	  ON h.workspace_id=d.workspace_id AND h.page_id=d.page_id
+	WHERE d.workspace_id=a.workspace_id AND d.chat_id=a.chat_id AND d.attachment_id=a.id
+	  AND d.state='ready' AND d.application='wordcraft' AND h.latest_version>1
+) THEN substr(a.filename,1,length(a.filename)-4)||'.docx' ELSE a.filename END`
+
 // chatAttachmentListSearch returns the ids, among the newest
 // chatAttachmentListSearchScan rows of from (a FROM … WHERE clause over `a`
 // and `c` with its args), whose name contains search in any letter case and
 // script. SQLite folds only ASCII case, so a non-ASCII query is matched here.
 func (h *InternalChatAttachmentHandler) chatAttachmentListSearch(ctx context.Context, from string, args []any, search string) ([]string, error) {
-	rows, err := h.db.QueryContext(ctx, `SELECT a.id, a.filename`+from+`
+	rows, err := h.db.QueryContext(ctx, `SELECT a.id, `+chatAttachmentListNameSQL+from+`
 		ORDER BY a.created_at DESC, a.id DESC LIMIT ?`, append(append([]any{}, args...), chatAttachmentListSearchScan)...)
 	if err != nil {
 		return nil, err

@@ -401,3 +401,24 @@ func TestInternalChatAttachmentList_CraftDocumentVersion(t *testing.T) {
 		t.Fatalf("a document still preparing is not the file yet: %+v", p)
 	}
 }
+
+func TestInternalChatAttachmentList_SearchSavedWordName(t *testing.T) {
+	issues, ws, crew, lead, user := newInternalIssueHandler(t)
+	db := issues.db
+	execOrFatal(t, db, "UPDATE workspace_members SET role='MANAGER' WHERE user_id=?", user)
+	door := NewInternalChatAttachmentHandler(db, newTestLogger(), inboxTestMaster, t.TempDir())
+	own := seedInboxPrivateRun(t, db, ws, crew, lead, user, "word-chat", "word-run", "files")
+	d := newChatAttachmentDoor(own, door)
+	for _, file := range []struct{ id, name string }{{"saved", "Notes.DOC"}, {"unicode", "Plán.doc"}, {"upload", "Unedited.doc"}} {
+		seedBlobChatAttachment(t, door, ws, own.chat, file.id, file.name, "word", attachmentStateStored)
+		if file.id != "upload" {
+			seedChatDocVersions(t, db, ws, own.chat, file.id, user, "wordcraft", "document.json", []byte("original"), []byte("saved"))
+		}
+	}
+	for _, tc := range []struct{ q, id, name string }{{"notes.docx", "saved", "Notes.docx"}, {"PLÁN.DOCX", "unicode", "Plán.docx"}, {"unedited.doc", "upload", "Unedited.doc"}, {"unedited.docx", "", ""}} {
+		got := decodeChatAttachmentList(t, d.list(t, "&q="+url.QueryEscape(tc.q)))
+		if chatAttachmentListIDs(got) != tc.id || tc.id != "" && (got.Total != 1 || !strings.Contains(got.Attachments[0].Name, tc.name)) {
+			t.Errorf("search %q: %+v", tc.q, got)
+		}
+	}
+}
