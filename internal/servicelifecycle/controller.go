@@ -177,6 +177,14 @@ func FilterServices(ctx context.Context, db *sql.DB, cfg provider.CrewConfig) (p
 			services = append(services, svc)
 		}
 	}
+	// A managed service still occupies its slot on a dedicated bridge and
+	// must be in the runtime's hosts file even when started independently.
+	if len(services) != len(cfg.Services) && cfg.DeclaredServiceNames == nil {
+		cfg.DeclaredServiceNames = make([]string, len(cfg.Services))
+		for i := range cfg.Services {
+			cfg.DeclaredServiceNames[i] = cfg.Services[i].Name
+		}
+	}
 	cfg.Services = services
 	return cfg, nil
 }

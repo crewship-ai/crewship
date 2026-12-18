@@ -1119,8 +1119,14 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 						hostsDrift = !sameServiceHosts(inspect.HostConfig.ExtraHosts, wantHosts)
 					}
 				}
+				hasDedicated := haveNet == p.crewNetworkName(team.ID)
+				if ns := inspect.NetworkSettings; ns != nil && len(ns.Networks) > 1 {
+					if _, attached := ns.Networks[p.crewNetworkName(team.ID)]; attached {
+						hasDedicated, haveNet = true, ""
+					}
+				}
 				if want := p.crewNetworkFor(team.ID, team.Slug); want != "" && (haveNet != want || hostsDrift) &&
-					(p.crewNetworkWanted(team.ID, team.Slug) || haveNet == p.crewNetworkName(team.ID)) {
+					(p.crewNetworkWanted(team.ID, team.Slug) || hasDedicated) {
 					if crewContainerHoldsNoProcesses(c.State) {
 						p.logger.Info("recreating stopped container (crew network changed)",
 							"container", containerName, "crew_id", team.ID,

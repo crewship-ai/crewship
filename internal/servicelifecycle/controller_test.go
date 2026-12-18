@@ -3,6 +3,7 @@ package servicelifecycle
 import (
 	"context"
 	"errors"
+	"slices"
 	"testing"
 	"time"
 
@@ -197,6 +198,9 @@ func TestFilterServicesKeepsOtherCrewsAndCallerConfiguration(t *testing.T) {
 	}
 	if len(cfg.Services) != 3 || cfg.Services[0].Name != "database" || cfg.Services[1].Name != "legacy" {
 		t.Fatalf("filter mutated caller configuration: %+v", cfg.Services)
+	}
+	if !slices.Equal(filtered.DeclaredServiceNames, []string{"database", "legacy", "worker"}) {
+		t.Fatalf("filter lost a service address slot: %v", filtered.DeclaredServiceNames)
 	}
 	// A configuration used by multiple callers cannot share the filtered slice:
 	// later adjustments to agent-start services must not alter the source config.

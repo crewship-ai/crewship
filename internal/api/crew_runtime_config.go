@@ -498,8 +498,8 @@ func (c *CrewConfigCompleter) FilterServices(ctx context.Context, cfg provider.C
 // ResolveManagedService resolves credentials again after restart. Missing refs
 // block startup; services never fall back to an empty/default account.
 func ResolveManagedService(ctx context.Context, db *sql.DB, crewID, wsID, name string) (provider.CrewConfig, error) {
-	var slug, body string
-	if err := db.QueryRowContext(ctx, `SELECT slug,COALESCE(services_json,'') FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, wsID).Scan(&slug, &body); err != nil {
+	var slug string
+	if err := db.QueryRowContext(ctx, `SELECT slug FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, wsID).Scan(&slug); err != nil {
 		return provider.CrewConfig{}, err
 	}
 	specs, err := loadServiceDeclarations(ctx, db, crewID, wsID)
@@ -532,7 +532,11 @@ func ResolveManagedService(ctx context.Context, db *sql.DB, crewID, wsID, name s
 		for i := range services {
 			services[i].ControllerManaged = true
 		}
-		return provider.CrewConfig{ID: crewID, Slug: slug, Services: services}, nil
+		names := make([]string, len(specs))
+		for i := range specs {
+			names[i] = specs[i].Name
+		}
+		return provider.CrewConfig{ID: crewID, Slug: slug, Services: services, DeclaredServiceNames: names}, nil
 	}
 	return provider.CrewConfig{}, fmt.Errorf("service no longer declared")
 }

@@ -129,6 +129,11 @@ type CrewConfig struct {
 	// log + ignore — the orchestrator surfaces a warning to the
 	// user through the manifest-apply path.
 	Services []CrewService
+
+	// DeclaredServiceNames preserves the complete set of fixed address slots
+	// when Services contains only the services this caller may start.
+	// No sibling service credentials or configuration travel with it.
+	DeclaredServiceNames []string `json:"-" yaml:"-"`
 }
 
 // CrewService is one sidecar container declaration. Mirrors the

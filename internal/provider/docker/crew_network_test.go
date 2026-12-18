@@ -6,6 +6,7 @@ import (
 	"errors"
 	"net/http"
 	"net/netip"
+	"slices"
 	"strings"
 	"testing"
 
@@ -262,7 +263,7 @@ func TestInstanceNetworkInternal(t *testing.T) {
 	}
 }
 
-func serviceNetworkTestProvider(t *testing.T, networks, mode string, attached ...string) *Provider {
+func serviceNetworkTestProvider(t *testing.T, networks, mode string, hosts []string, attached ...string) *Provider {
 	t.Helper()
 	var containerName string
 	p, done := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
@@ -280,7 +281,7 @@ func serviceNetworkTestProvider(t *testing.T, networks, mode string, attached ..
 				endpoints[name] = map[string]any{}
 			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
-				"HostConfig":      map[string]string{"NetworkMode": mode},
+				"HostConfig":      map[string]any{"NetworkMode": mode, "ExtraHosts": hosts},
 				"NetworkSettings": map[string]any{"Networks": endpoints},
 			})
 		case strings.HasSuffix(r.URL.Path, "/networks"):
@@ -300,13 +301,14 @@ func serviceNetworkTestProvider(t *testing.T, networks, mode string, attached ..
 	return p
 }
 
+const serviceBridgeFixture = `[{"Name":"instance"},{"Name":"instance-crew-id",
+	"Labels":{"crewship.kind":"crew-network","crewship.crew-id":"id"},
+	"IPAM":{"Config":[{"Subnet":"10.231.0.0/27","IPRange":"10.231.0.16/28"}]}}]`
+
 func TestCrewNetworkAllServiceAttachment(t *testing.T) {
 	orig := runningInContainer
 	t.Cleanup(func() { runningInContainer = orig })
 	runningInContainer = func() bool { return false }
-	const networks = `[{"Name":"instance"},{"Name":"instance-crew-id",
-		"Labels":{"crewship.kind":"crew-network","crewship.crew-id":"id"},
-		"IPAM":{"Config":[{"Subnet":"10.231.0.0/27","IPRange":"10.231.0.16/28"}]}}]`
 	team := provider.CrewConfig{ID: "id", Slug: "crew", Services: []provider.CrewService{{Name: "postgres"}}}
 	for _, tc := range []struct {
 		name       string
@@ -323,9 +325,10 @@ func TestCrewNetworkAllServiceAttachment(t *testing.T) {
 		{"generic mode during rollback", false, "bridge", "instance-crew-id", []string{"instance-crew-id"}},
 		{"unconfirmed bridge", true, "bridge", "", nil},
 		{"ambiguous bridge", true, "instance", "", []string{"instance", "instance-crew-id"}},
+		{"ambiguous rollback", false, "bridge", "", []string{"instance", "instance-crew-id"}},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := serviceNetworkTestProvider(t, networks, tc.mode, tc.attached...)
+			p := serviceNetworkTestProvider(t, serviceBridgeFixture, tc.mode, nil, tc.attached...)
 			p.cfg.CrewNetworkAll = tc.all
 			name, fixed, err := p.serviceAttachmentFor(t.Context(), team)
 			if tc.want == "" {
@@ -345,6 +348,83 @@ func TestCrewNetworkAllServiceAttachment(t *testing.T) {
 				t.Errorf("dedicated bridge lost the runtime's fixed service address: %v", fixed)
 			}
 		})
+	}
+}
+
+func TestCrewNetworkIndependentServiceRestores(t *testing.T) {
+	orig := runningInContainer
+	t.Cleanup(func() { runningInContainer = orig })
+	runningInContainer = func() bool { return false }
+	p := serviceNetworkTestProvider(t, serviceBridgeFixture, "", nil)
+	p.cfg.CrewNetworkAll = true
+	team := provider.CrewConfig{ID: "id", Slug: "crew", DeclaredServiceNames: []string{"redis", "postgres"}}
+	// Both are managed independently. Even a runtime with no on-demand
+	// sidecars needs the complete host map.
+	hosts, err := p.serviceExtraHosts(t.Context(), team)
+	if err != nil || !slices.Equal(hosts, []string{"postgres:10.231.0.4", "redis:10.231.0.5"}) {
+		t.Fatalf("runtime hosts %v, %v", hosts, err)
+	}
+	for _, tc := range []struct{ name, ip string }{
+		{"redis", "10.231.0.5"}, {"postgres", "10.231.0.4"}, {"redis", "10.231.0.5"},
+	} {
+		team.Services = []provider.CrewService{{Name: tc.name, ControllerManaged: true}}
+		name, fixed, err := p.serviceAttachmentFor(t.Context(), team)
+		if err != nil || name != "instance-crew-id" || len(fixed) != 1 || fixed[tc.name] != netip.MustParseAddr(tc.ip) {
+			t.Fatalf("restore of %s: %q, %v, %v", tc.name, name, fixed, err)
+		}
+	}
+}
+
+func TestCrewNetworkRollbackPreservesRuntimeHosts(t *testing.T) {
+	orig := runningInContainer
+	t.Cleanup(func() { runningInContainer = orig })
+	runningInContainer = func() bool { return false }
+	hosts := []string{"host.docker.internal:host-gateway", "postgres:10.231.0.4", "redis:10.231.0.5"}
+	p := serviceNetworkTestProvider(t, serviceBridgeFixture, "bridge", hosts, "instance-crew-id")
+	// Postgres was removed. Its address remains in the running runtime's hosts.
+	team := provider.CrewConfig{ID: "id", Slug: "crew", Services: []provider.CrewService{{Name: "redis"}}}
+	name, fixed, err := p.serviceAttachmentFor(t.Context(), team)
+	if err != nil || name != "instance-crew-id" || fixed["redis"] != netip.MustParseAddr("10.231.0.5") {
+		t.Fatalf("rollback reassigned redis: %q, %v, %v", name, fixed, err)
+	}
+	// A new service cannot take over an old alias until runtime replacement.
+	team.Services = append(team.Services, provider.CrewService{Name: "cache"})
+	if _, _, err := p.serviceAttachmentFor(t.Context(), team); err == nil {
+		t.Fatal("rolled back service took an address still assigned to postgres")
+	}
+}
+
+func TestCrewNetworkPartialRestoreRejectsConflictingAddresses(t *testing.T) {
+	const networkName = "instance-crew-id"
+	subnet := netip.MustParsePrefix("10.231.0.0/27")
+	team := provider.CrewConfig{Services: []provider.CrewService{{Name: "redis"}}, DeclaredServiceNames: []string{"redis"}}
+	for _, hosts := range [][]string{
+		{"redis:10.231.0.4", "postgres:10.231.0.4"},
+		{"redis:10.231.0.16"},
+		{"redis:10.231.0.36"},
+	} {
+		if _, err := addressesForServices(subnet, team, hosts); err == nil {
+			t.Errorf("accepted unconfirmed address mapping %v", hosts)
+		}
+	}
+	// No runtime yet. Another service holding the requested slot must
+	// survive a one-service restore even if the declaration has changed.
+	p, done := newFakeDockerProvider(t, func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			_, _ = w.Write([]byte(`[{"Id":"other","Labels":{"crewship.crew-id":"id","crewship.kind":"sidecar","crewship.svc":"postgres"}}]`))
+		case strings.HasSuffix(r.URL.Path, "/containers/other/json"):
+			_, _ = w.Write([]byte(`{"NetworkSettings":{"Networks":{"instance-crew-id":{"IPAddress":"10.231.0.4"}}}}`))
+		default:
+			t.Errorf("unexpected service operation %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	})
+	defer done()
+	fixed := map[string]netip.Addr{"redis": netip.MustParseAddr("10.231.0.4")}
+	if err := p.releaseServiceAddrs(t.Context(), "id", networkName, fixed, false); err == nil || !strings.Contains(err.Error(), "postgres") {
+		t.Fatalf("expected address conflict with postgres, got %v", err)
 	}
 }
 
@@ -375,7 +455,7 @@ func TestServiceNetworkInternal(t *testing.T) {
 		{"dedicated internal", `[{"Name":"instance","Internal":false},{"Name":"instance-crew-id","Internal":true}]`, "", true, true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			p := serviceNetworkTestProvider(t, tc.networks, tc.liveNetwork)
+			p := serviceNetworkTestProvider(t, tc.networks, tc.liveNetwork, nil)
 			if tc.dedicated {
 				p.cfg.CrewNetworkCrews = []string{"id"}
 			}

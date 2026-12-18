@@ -109,7 +109,11 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 	}
 	containerID = inspect.Container.ID // canonical: callers may pass a name
 	startedAt := containerStartedAt(inspect.Container.State)
-	targets, err := p.crewServiceTargets(ctx, team)
+	var hosts []string
+	if hc := inspect.Container.HostConfig; hc != nil && team.DeclaredServiceNames != nil {
+		hosts = hc.ExtraHosts
+	}
+	targets, err := p.crewServiceTargets(ctx, team, hosts)
 	if err != nil {
 		return fmt.Errorf("egress fence: %w", err)
 	}
@@ -517,7 +521,7 @@ func (p *Provider) fenceCurrent(containerID, startedAt, key string) bool {
 // (serviceAddrs), with its declared ports plus, once the service runs, the
 // ports its image exposes. Fixed addresses are never handed to another
 // container (dynamic allocation is limited to the upper half of the subnet).
-func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewConfig) (serviceTargets, error) {
+func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewConfig, hosts []string) (serviceTargets, error) {
 	t := serviceTargets{}
 	if len(team.Services) == 0 {
 		return t, nil
@@ -529,7 +533,9 @@ func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewCon
 	if !ok {
 		return t, fmt.Errorf("crew declares services but is not on its own network")
 	}
-	addrs, err := serviceAddrs(subnet, serviceNames(team))
+	// Reserve sibling slots without granting their ports to a partial
+	// restore. Use the same pinned addresses as the service attachment.
+	addrs, err := addressesForServices(subnet, team, hosts)
 	if err != nil {
 		return t, err
 	}

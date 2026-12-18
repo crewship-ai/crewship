@@ -344,13 +344,6 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 			"with the same crew slug never share one")
 	}
 
-	// Resolve the bridge and service addresses together, including while
-	// an existing runtime is waiting for its network change (#2240).
-	svcNet, fixedAddrs, err := p.serviceAttachmentFor(ctx, team)
-	if err != nil {
-		return nil, fmt.Errorf("ensure network for services: %w", err)
-	}
-
 	// Registry IO is preparation, not a service mutation. Keep it outside the
 	// bounded operation lease so cold pulls do not consume its safety budget.
 	existing, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true})
@@ -388,6 +381,12 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 	opCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	ctx = opCtx
+	// Runtime replacement uses the same crew lock. A cold pull may have
+	// spanned the move, so resolve the actual attachment only now.
+	svcNet, fixedAddrs, err := p.serviceAttachmentFor(ctx, team)
+	if err != nil {
+		return nil, fmt.Errorf("ensure network for services: %w", err)
+	}
 	if gate := p.serviceGate(); gate != nil {
 		release, err := gate(ctx, team.ID)
 		if err != nil {
@@ -431,7 +430,8 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 	// Addresses follow the sorted service names, so declaring a service
 	// shifts the others: free every fixed address another service holds
 	// before any service claims its own.
-	if err := p.releaseServiceAddrs(ctx, team.ID, svcNet, fixedAddrs); err != nil {
+	canReassign := team.DeclaredServiceNames == nil && p.crewNetworkWanted(team.ID, team.Slug)
+	if err := p.releaseServiceAddrs(ctx, team.ID, svcNet, fixedAddrs, canReassign); err != nil {
 		return nil, err
 	}
 

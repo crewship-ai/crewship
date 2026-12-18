@@ -308,7 +308,7 @@ func parseProcNetRoute(sc *bufio.Scanner) ([]netip.Prefix, error) {
 // the runtime is replaced. During rollback a runtime on its dedicated bridge
 // still needs the fixed addresses in its /etc/hosts.
 func (p *Provider) serviceAttachmentFor(ctx context.Context, team provider.CrewConfig) (string, map[string]netip.Addr, error) {
-	name, err := p.serviceNetworkName(ctx, team.ID, team.Slug)
+	name, hosts, err := p.serviceRuntimeNetwork(ctx, team.ID, team.Slug)
 	if err != nil {
 		return "", nil, err
 	}
@@ -320,7 +320,12 @@ func (p *Provider) serviceAttachmentFor(ctx context.Context, team provider.CrewC
 		if err != nil {
 			return "", nil, err
 		}
-		addrs, err := serviceAddrs(subnet, serviceNames(team))
+		if team.DeclaredServiceNames == nil && p.crewNetworkWanted(team.ID, team.Slug) {
+			// A full reconcile on the target bridge owns the complete
+			// address change, including the subsequent fence update.
+			hosts = nil
+		}
+		addrs, err := addressesForServices(subnet, team, hosts)
 		return name, addrs, err
 	}
 	if name == "" {
@@ -354,24 +359,40 @@ func (p *Provider) inspectedCrewNetwork(insp container.InspectResponse, id strin
 // serviceNetworkName resolves the same attachment for provisioning and RBAC,
 // without creating or changing any Docker resources during authorization.
 func (p *Provider) serviceNetworkName(ctx context.Context, id, slug string) (string, error) {
+	name, _, err := p.serviceRuntimeNetwork(ctx, id, slug)
+	return name, err
+}
+
+func (p *Provider) serviceRuntimeNetwork(ctx context.Context, id, slug string) (string, []string, error) {
 	cid, _, err := p.FindCrewContainer(ctx, id, slug)
 	if err != nil {
-		return "", err
+		return "", nil, err
 	}
 	if cid != "" {
 		insp, err := p.client.ContainerInspect(ctx, cid, client.ContainerInspectOptions{})
 		if err != nil {
-			return "", fmt.Errorf("inspect crew runtime network: %w", err)
+			return "", nil, fmt.Errorf("inspect crew runtime network: %w", err)
+		}
+		// During rollback the flag is already off. A generic "bridge"
+		// mode cannot choose between a crew and an instance attachment.
+		if ns := insp.Container.NetworkSettings; ns != nil && len(ns.Networks) > 1 {
+			if _, dedicated := ns.Networks[p.crewNetworkName(id)]; dedicated || p.crewNetworkWanted(id, slug) {
+				return "", nil, fmt.Errorf("crew %s has multiple runtime network attachments", id)
+			}
 		}
 		name := p.inspectedCrewNetwork(insp.Container, id)
 		if name != "" && container.NetworkMode(name).IsUserDefined() && (name == p.cfg.Network || name == p.crewNetworkName(id)) {
-			return name, nil
+			var hosts []string
+			if hc := insp.Container.HostConfig; hc != nil {
+				hosts = hc.ExtraHosts
+			}
+			return name, hosts, nil
 		}
 		if p.cfg.CrewNetworkAll {
-			return "", fmt.Errorf("cannot determine the current bridge for crew %s during network rollout", id)
+			return "", nil, fmt.Errorf("cannot determine the current bridge for crew %s during network rollout", id)
 		}
 	}
-	return p.crewNetworkFor(id, slug), nil
+	return p.crewNetworkFor(id, slug), nil, nil
 }
 
 // ServiceNetworkUnchangedOnRename checks both the running attachment and
@@ -660,11 +681,55 @@ func (p *Provider) crewSubnetByName(ctx context.Context, name string) (netip.Pre
 }
 
 func serviceNames(team provider.CrewConfig) []string {
+	if team.DeclaredServiceNames != nil {
+		return team.DeclaredServiceNames
+	}
 	out := make([]string, 0, len(team.Services))
 	for _, s := range team.Services {
 		out = append(out, s.Name)
 	}
 	return out
+}
+
+// addressesForServices reserves slots for the full declaration but returns
+// only those this caller can reconcile. A partial restore or a deferred move
+// must preserve every existing runtime alias until the runtime is replaced.
+func addressesForServices(subnet netip.Prefix, team provider.CrewConfig, hosts []string) (map[string]netip.Addr, error) {
+	all, err := serviceAddrs(subnet, serviceNames(team))
+	if err != nil {
+		return nil, err
+	}
+	pinned := make(map[string]netip.Addr)
+	owners := make(map[netip.Addr]string)
+	for _, entry := range hosts {
+		name, raw, ok := strings.Cut(entry, ":")
+		if name == "host.docker.internal" {
+			continue
+		}
+		addr, err := netip.ParseAddr(raw)
+		if !ok || name == "" || err != nil || !addr.Is4() || !subnet.Contains(addr) {
+			return nil, errors.New("invalid runtime service host entry")
+		}
+		offset := int(addr.As4()[3]) - int(subnet.Masked().Addr().As4()[3])
+		if offset < serviceAddrFirst || offset > serviceAddrLast || pinned[name].IsValid() || owners[addr] != "" {
+			return nil, errors.New("runtime service address is outside the reserved range or ambiguous")
+		}
+		pinned[name], owners[addr] = addr, name
+	}
+	selected := make(map[string]netip.Addr, len(team.Services))
+	for _, svc := range team.Services {
+		addr, ok := all[svc.Name]
+		if !ok {
+			return nil, fmt.Errorf("service %q has no declared address slot", svc.Name)
+		}
+		if old, ok := pinned[svc.Name]; ok {
+			addr = old
+		} else if owners[addr] != "" {
+			return nil, fmt.Errorf("service %q needs a runtime replacement before its address can be reassigned", svc.Name)
+		}
+		selected[svc.Name] = addr
+	}
+	return selected, nil
 }
 
 // endpointFor is a service's endpoint on a network: its alias, and its fixed
@@ -682,19 +747,20 @@ func endpointFor(alias string, fixed netip.Addr) *network.EndpointSettings {
 // agent cannot query DNS; it resolves its services from here. Empty for a
 // crew without its own network or without services.
 func (p *Provider) serviceExtraHosts(ctx context.Context, team provider.CrewConfig) ([]string, error) {
-	if len(team.Services) == 0 {
+	names := serviceNames(team)
+	if len(names) == 0 {
 		return nil, nil
 	}
 	subnet, ok, err := p.crewSubnet(ctx, team.ID, team.Slug)
 	if err != nil || !ok {
 		return nil, err
 	}
-	addrs, err := serviceAddrs(subnet, serviceNames(team))
+	addrs, err := serviceAddrs(subnet, names)
 	if err != nil {
 		return nil, err
 	}
 	out := make([]string, 0, len(addrs))
-	for _, n := range serviceNames(team) {
+	for _, n := range names {
 		out = append(out, n+":"+addrs[n].String())
 	}
 	sort.Strings(out)
@@ -743,7 +809,7 @@ func endpointAt(ep *network.EndpointSettings, addr netip.Addr) bool {
 // existing one holds; ensureSidecar then attaches each service at its own.
 // A detached service is unreachable until it is attached again — closed,
 // never wider.
-func (p *Provider) releaseServiceAddrs(ctx context.Context, crewID, netName string, fixed map[string]netip.Addr) error {
+func (p *Provider) releaseServiceAddrs(ctx context.Context, crewID, netName string, fixed map[string]netip.Addr, canReassign bool) error {
 	if len(fixed) == 0 {
 		return nil
 	}
@@ -775,6 +841,9 @@ func (p *Provider) releaseServiceAddrs(ctx context.Context, crewID, netName stri
 		}
 		if o, taken := owner[held]; !taken || o == name {
 			continue
+		}
+		if !canReassign {
+			return fmt.Errorf("cannot reassign %s while service %q still holds it", held, name)
 		}
 		if err := p.networkDisconnect(ctx, netName, c.ID); err != nil {
 			return fmt.Errorf("free address %s held by service %q: %w", held, name, err)

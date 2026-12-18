@@ -200,7 +200,18 @@ func TestEnsureCrewServices_NetworkEnsureError(t *testing.T) {
 	t.Parallel()
 
 	p := newCovProvider(t, Config{Network: "covnet"}, func(w http.ResponseWriter, r *http.Request) {
-		http.Error(w, `{"message":"daemon down"}`, http.StatusInternalServerError)
+		w.Header().Set("Content-Type", "application/json")
+		switch {
+		case strings.HasSuffix(r.URL.Path, "/containers/json"):
+			_, _ = w.Write([]byte("[]"))
+		case strings.Contains(r.URL.Path, "/images/"):
+			_, _ = w.Write([]byte("{}\n"))
+		case strings.HasSuffix(r.URL.Path, "/networks"):
+			http.Error(w, `{"message":"daemon down"}`, http.StatusInternalServerError)
+		default:
+			t.Errorf("unexpected request %s", r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+		}
 	})
 
 	_, err := p.EnsureCrewServices(context.Background(), provider.CrewConfig{
