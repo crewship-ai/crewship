@@ -472,6 +472,16 @@ func (p *Provider) WithIdleNetworkRuntime(ctx context.Context, crewID, slug stri
 	return apply(id)
 }
 
+// isCrewRuntimeName reports whether name is one the runtime create path gives
+// a runtime of crewID (any slug, so a runtime predating a rename counts). The
+// name, unlike a label, is never taken from an image: a container an older
+// version created from an image that declared crew labels keeps those
+// labels, but not this name.
+func (p *Provider) isCrewRuntimeName(name, crewID string) bool {
+	name = strings.TrimPrefix(name, "/")
+	return crewID != "" && strings.HasPrefix(name, p.namePrefix()+"-team-") && strings.HasSuffix(name, "-"+crewID)
+}
+
 // networkRuntimeID runs under the crew's exclusive gate. Check the current
 // name for legacy containers and immutable labels for runtimes predating a rename.
 func (p *Provider) networkRuntimeID(ctx context.Context, crewID, slug string) (string, error) {
@@ -499,7 +509,8 @@ func (p *Provider) networkRuntimeID(ctx context.Context, crewID, slug string) (s
 	}
 	for _, c := range active.Items {
 		if c.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID ||
-			c.Labels[crewCrewIDLabel] != crewID || c.Labels[crewKindLabel] != crewRuntimeKind {
+			c.Labels[crewCrewIDLabel] != crewID || c.Labels[crewKindLabel] != crewRuntimeKind ||
+			!slices.ContainsFunc(c.Names, func(n string) bool { return p.isCrewRuntimeName(n, crewID) }) {
 			continue
 		}
 		if c.ID == "" || (id != "" && id != c.ID) {

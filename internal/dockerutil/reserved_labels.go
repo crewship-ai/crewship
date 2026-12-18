@@ -31,7 +31,14 @@ var reservedContainerLabels = []string{
 	"crewship.crew-id", "crewship.crew", "crewship.kind", "crewship.instance-id",
 	"crewship.svc", "crewship.temp", "crewship.sandbox-id", "crewship.sandbox-kind",
 	"crewship.runtime-contract", "crewship.sidecar-hash", "crewship.agent-cli-sha256",
-	"crewship.egress-fence-helper", managedByLabel,
+	"crewship.egress-fence-helper", "crewship.svc.spec_hash",
+	"crewship.image.reference.instance-id", "crewship.image.reference.image-id",
+	"crewship.image.reference.repo-digests", "crewship.image.reference.config-tags",
+	managedByLabel,
+	// crewship-mise-resolver- and crewship-provision- are container NAME
+	// prefixes, not labels: the create request always sets the name, so an
+	// image cannot supply it. crewship.svc.volume and crewship.svc.quota-*
+	// label volumes, never containers.
 }
 
 // withoutImageReservedLabels returns create options whose labels override

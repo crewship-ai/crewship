@@ -137,7 +137,8 @@ func (p *Provider) drainGatewayAudit(ctx context.Context, containerID string, st
 		return nil
 	}
 	crewID := c.Config.Labels[crewCrewIDLabel]
-	if crewID == "" || (p.cfg.InstanceID != "" && c.Config.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID) {
+	if crewID == "" || (p.cfg.InstanceID != "" && c.Config.Labels[resourcelifecycle.InstanceLabel] != p.cfg.InstanceID) ||
+		!p.isCrewRuntimeName(c.Name, crewID) {
 		return nil
 	}
 	if c.State == nil || !c.State.Running || c.State.Restarting {
