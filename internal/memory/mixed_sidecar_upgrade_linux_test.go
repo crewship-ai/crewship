@@ -17,21 +17,22 @@ func TestMixedSidecarUpgradeRecoversNoteWithoutDuplicate(t *testing.T) {
 	f.path = filepath.Join(parent, "AGENT.md")
 	denyHostWrites(t, parent)
 
-	unsupported := errors.New("container memory write unavailable (exit 2)")
+	interrupted := errors.New("transport interrupted")
 	upgraded := false
 	note := f.req("mixed-create", OpReplace, "new note\n")
 	note.StorageRoot = f.dir
-	note.DeniedWrite = func(ctx context.Context, expected string, content []byte) error {
+	note.RecoverAuthorize = func(context.Context, IntentAuthority) error { return nil }
+	note.DeniedWrite = func(ctx context.Context, expected string, content []byte, fence func() error) error {
 		if !upgraded {
-			return unsupported
+			return interrupted
 		}
 		if err := os.Chmod(parent, 0755); err != nil {
 			return err
 		}
 		defer func() { _ = os.Chmod(parent, 0555) }()
-		return PublishRootedCAS(ctx, f.dir, f.path, expected, content)
+		return PublishRootedCASAuthorized(ctx, f.dir, f.path, expected, content, fence)
 	}
-	if _, err := MutateRooted(t.Context(), f.db, note); !errors.Is(err, unsupported) {
+	if _, err := MutateRooted(t.Context(), f.db, note); !errors.Is(err, interrupted) {
 		t.Fatalf("old sidecar error: %v", err)
 	}
 	if _, err := os.Stat(f.path); !errors.Is(err, os.ErrNotExist) {

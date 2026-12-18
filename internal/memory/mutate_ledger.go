@@ -387,7 +387,7 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 			if err != nil {
 				return recovered, conflicted, fmt.Errorf("open memory recovery path %s under storage root: %w", k.auditPath, err)
 			}
-			if file.missing {
+			if file.missing && !file.missingDaily {
 				return recovered, conflicted, fmt.Errorf("memory recovery parent is missing for %s under storage root", k.auditPath)
 			}
 			// A mutation the host was refused (rootless Podman) held the
@@ -400,7 +400,7 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 			file.close()
 			return recovered, conflicted, fmt.Errorf("recovery lock %s: %w", k.canonical, lerr)
 		}
-		n, fenced, rerr := recoverFileLocked(ctx, db, k.ws, k.auditPath, file, blobRoot, confined, authority)
+		n, fenced, rerr := recoverFileLocked(ctx, db, k.ws, k.auditPath, file, blobRoot, confined, authority, nil)
 		_ = lk.Unlock()
 		file.close()
 		conflicted += fenced
@@ -449,7 +449,7 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 // The anchor is deliberately left stale on the drift path. That is what makes
 // the NEXT write of this key fail its drift check too, instead of the file
 // quietly rejoining the contract at whatever a third party left behind.
-func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath string, file *mutationFile, blobRoot string, confined bool, authority RunAuthority) (recovered, fenced int, err error) {
+func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath string, file *mutationFile, blobRoot string, confined bool, authority RunAuthority, current func(context.Context) error) (recovered, fenced int, err error) {
 	canonicalPath := file.path
 	rows, err := db.QueryContext(ctx, `
 		SELECT id, operation_id, state, base_sha256, target_sha256, target_blob_ref,
@@ -518,6 +518,9 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 			// and verified and the tempfile is durable, so the last check is
 			// followed by the rename alone.
 			fence := func() (settled bool, err error) {
+				if p.runID == "" && current != nil {
+					return false, current(ctx)
+				}
 				if authority == nil || p.runID == "" {
 					return false, nil
 				}
@@ -542,6 +545,12 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 			} else if settled {
 				continue
 			}
+			// An older sidecar could refuse the first daily write before
+			// creating daily/. Never write through an unpinned path at boot.
+			// Leave a live creation for inline recovery with the crew writer.
+			if file.missingDaily && file.deniedWrite == nil {
+				continue
+			}
 			// The parked blob is the durable data §8 requires the intent to
 			// carry; redo the write from it.
 			var blob []byte
@@ -564,14 +573,23 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 			if perr != nil {
 				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, perr)
 			}
-			if settled, err := fence(); err != nil || settled {
-				prepared.discard()
-				if err != nil {
-					return recovered, fenced, err
+			var settled bool
+			err := prepared.publish(func() error {
+				if err := ctx.Err(); err != nil {
+					return err
 				}
+				var err error
+				settled, err = fence()
+				if settled {
+					return errors.New("publication fenced")
+				}
+				return err
+			})
+			prepared.discard()
+			if settled {
 				continue
 			}
-			if err := prepared.publish(); err != nil {
+			if err != nil {
 				if errors.Is(err, ErrMemoryConflict) {
 					err = errors.Join(err, markConflicted(ctx, db, p.id))
 				}

@@ -16,16 +16,18 @@ import (
 // Only the trusted legacy constructor populates path. Rooted constructors
 // carry root/name exclusively; ledger identity stays in the request.
 type mutationFile struct {
-	path    string
-	root    *os.Root
-	name    string
-	missing bool
+	path         string
+	root         *os.Root
+	name         string
+	missing      bool
+	missingDaily bool
 
 	// deniedWrite publishes the content when the host is refused write
 	// access to the memory tree, and deniedLock is the host-owned sentinel
 	// that serialises writers in that case. Both are set only when the
 	// caller supplied MutateRequest.DeniedWrite.
-	deniedWrite func(string, []byte) error
+	deniedWrite func(string, []byte, func() error) error
+	fallback    *deniedFallbackLock
 	delegated   bool
 	deniedLock  string
 }
@@ -97,6 +99,7 @@ func openRootedMutationFile(storageRoot, path string, create bool) (*mutationFil
 			_ = root.Close()
 			if errors.Is(err, os.ErrNotExist) && !create {
 				file.missing = true
+				file.missingDaily = part == "daily" && filepath.Base(filepath.Dir(rel)) == "daily"
 				return file, nil
 			}
 			return nil, err
@@ -170,7 +173,7 @@ func (f *mutationFile) write(expectedSHA string, content []byte) error {
 	if err != nil {
 		return err
 	}
-	return prepared.publish()
+	return prepared.publish(nil)
 }
 
 // preparedPublication is a canonical write that has done all of its I/O
@@ -204,6 +207,16 @@ func (f *mutationFile) prepare(expectedSHA string, content []byte) (*preparedPub
 		temp, err = prepareFileDurableRoot(f.root, f.name, content, 0o644, false)
 	}
 	if err != nil {
+		// An existing lock file can be writable even when its parent is
+		// read-only. Keep the host sentinel while handing off the canonical
+		// lock. The sidecar must acquire it and compare the base again.
+		if f.fallback != nil && HostAccessDenied(err) {
+			if err := f.fallback.delegate(); err != nil {
+				return nil, err
+			}
+			f.delegated = true
+			return &preparedPublication{file: f, expectedSHA: expectedSHA, content: content}, nil
+		}
 		return nil, err
 	}
 	return &preparedPublication{file: f, content: content, temp: temp}, nil
@@ -212,9 +225,14 @@ func (f *mutationFile) prepare(expectedSHA string, content []byte) (*preparedPub
 // publish makes the prepared content the canonical file: the atomic rename and
 // the parent-directory fsync, or the container-side write when the host is
 // refused access.
-func (p *preparedPublication) publish() error {
+func (p *preparedPublication) publish(fence func() error) error {
 	if p.temp == nil {
-		return p.file.deniedWrite(p.expectedSHA, p.content)
+		return p.file.deniedWrite(p.expectedSHA, p.content, fence)
+	}
+	if fence != nil {
+		if err := fence(); err != nil {
+			return err
+		}
 	}
 	return p.temp.publish()
 }
@@ -280,48 +298,49 @@ func deniedLockPath(storageRoot, path string) string {
 	return filepath.Join(storageRoot, ".memory-locks", hex.EncodeToString(sum[:16])+".lock")
 }
 
-// deniedFallbackLock takes the in-tree lock and, only when the host is
-// refused access to it, the host-owned sentinel instead.
+// Host writers always take the sentinel first so a sidecar can acquire
+// the canonical lock without a second host writer overtaking the handoff.
 type deniedFallbackLock struct {
 	primary interface {
 		Lock() error
 		Unlock() error
 	}
 	fallback  string
+	sentinel  interface{ Unlock() error }
 	delegated bool
-	active    interface {
-		Unlock() error
-	}
 }
 
 func (l *deniedFallbackLock) Lock() error {
-	if l.primary != nil {
-		err := l.primary.Lock()
-		if err == nil {
-			l.active = l.primary
-			return nil
-		}
-		if !HostAccessDenied(err) {
-			return err
-		}
-	}
 	if err := os.MkdirAll(filepath.Dir(l.fallback), 0o700); err != nil {
 		return fmt.Errorf("create host lock directory: %w", err)
 	}
-	lk := NewFileLock(l.fallback)
-	if err := lk.Lock(); err != nil {
+	host := NewFileLock(l.fallback)
+	if err := host.Lock(); err != nil {
 		return err
 	}
-	l.active = lk
+	l.sentinel = host
+	if l.primary != nil {
+		err := l.primary.Lock()
+		if err == nil {
+			return nil
+		}
+		if !HostAccessDenied(err) {
+			_ = host.Unlock()
+			return err
+		}
+	}
 	l.delegated = true
 	return nil
 }
 
-func (l *deniedFallbackLock) Unlock() error {
-	if l.active == nil {
+func (l *deniedFallbackLock) delegate() error {
+	if l.delegated {
 		return nil
 	}
-	err := l.active.Unlock()
-	l.active = nil
-	return err
+	l.delegated = true
+	return l.primary.Unlock()
+}
+
+func (l *deniedFallbackLock) Unlock() error {
+	return errors.Join(l.delegate(), l.sentinel.Unlock())
 }
