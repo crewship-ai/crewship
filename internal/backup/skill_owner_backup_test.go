@@ -65,6 +65,84 @@ func TestDump_CarriesOwnedSkills(t *testing.T) {
 	}
 }
 
+// A tombstone can retain assignments that predate a transfer. Dumping
+// either scope must leave their skill and its author behind. A workspace
+// also needs the author of an idle skill even after that member has left.
+func TestDump_SkillAssignmentsAndAuthorsRoundTrip(t *testing.T) {
+	ctx := context.Background()
+	db := openMigratedDB(t)
+	ws := seedWorkspace(t, db)
+	for _, q := range []string{
+		`INSERT INTO workspaces (id, name, slug) VALUES ('ws_elsewhere','Other','elsewhere')`,
+		`INSERT INTO users (id, email, full_name) VALUES
+			('u_former','former@example.com','Former'), ('u_other','other@example.com','Other')`,
+		`INSERT INTO skills (id, name, slug, display_name, workspace_id, author_id) VALUES
+			('sk_elsewhere','Elsewhere','elsewhere','Elsewhere','ws_elsewhere','u_other'),
+			('sk_idle','Idle','idle','Idle','` + ws + `','u_former'),
+			('sk_unowned','Unowned','unowned','Unowned',NULL,'u_other')`,
+		`UPDATE agents SET deleted_at = '2026-12-01T00:00:00Z' WHERE id = 'a_dan'`,
+		`INSERT INTO agent_skills (id, agent_id, skill_id) VALUES
+			('as_stale','a_dan','sk_elsewhere'), ('as_unowned','a_dan','sk_unowned'),
+			('as_bundled','a_dan','skill_coding_01')`,
+	} {
+		if _, err := db.ExecContext(ctx, q); err != nil {
+			t.Fatalf("seed: %v", err)
+		}
+	}
+	for _, scope := range []string{"workspace", "crew"} {
+		t.Run(scope, func(t *testing.T) {
+			var d *backup.DBDump
+			var err error
+			if scope == "workspace" {
+				d, err = backup.DumpWorkspace(ctx, db, ws)
+			} else {
+				d, err = backup.DumpCrew(ctx, db, "c_beta")
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if scope == "workspace" {
+				if sr := d.ScopeReconciliation(); sr == nil || !sr.Checked || len(sr.Shortfalls) != 0 {
+					t.Fatalf("scope reconciliation = %+v", sr)
+				}
+			}
+			check := func(table, id string, want bool) {
+				t.Helper()
+				for _, row := range d.Tables[table] {
+					if skillRowString(row, "id") == id {
+						if !want {
+							t.Errorf("unexpected %s row %s", table, id)
+						}
+						return
+					}
+				}
+				if want {
+					t.Errorf("missing %s row %s", table, id)
+				}
+			}
+			check("agents", "a_dan", true)
+			check("agent_skills", "as_stale", false)
+			check("agent_skills", "as_unowned", false)
+			check("agent_skills", "as_bundled", true)
+			check("skills", "sk_elsewhere", false)
+			check("skills", "sk_unowned", false)
+			check("users", "u_other", false)
+			check("skills", "sk_idle", scope == "workspace")
+			check("users", "u_former", scope == "workspace")
+			target := openMigratedDB(t)
+			if err := backup.RestoreDump(ctx, target, d); err != nil {
+				t.Fatalf("restore to a fresh instance: %v", err)
+			}
+			if scope == "workspace" {
+				var author string
+				if err := target.QueryRow(`SELECT author_id FROM skills WHERE id = 'sk_idle'`).Scan(&author); err != nil || author != "u_former" {
+					t.Errorf("restored idle skill author = %q (err %v)", author, err)
+				}
+			}
+		})
+	}
+}
+
 // A fork owns its copy of the source's skills: the owner column follows the
 // workspace id the remap minted, like every other workspace-scoped column.
 func TestRemapIDs_ForkOwnsItsSkills(t *testing.T) {

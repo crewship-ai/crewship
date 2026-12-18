@@ -173,6 +173,42 @@ func TestSkillScope_OtherWorkspaceCannotChangeOwnedSkill(t *testing.T) {
 	}
 }
 
+// Either the assignment commits first and the transfer removes it, or
+// the transfer commits first and the assignment no longer sees the skill.
+func TestSkillScope_AssignDuringOwnerTransfer(t *testing.T) {
+	w := newSkillScopeWorld(t)
+	seedInstanceAdmin(t, w.db, w.a.user)
+	seedAgentRow(t, w.db, "ag-transfer", w.a.ws, "crew-skscope-a", "Transfer", "transfer", "AGENT")
+	// Serialize SQLite statements while letting the two HTTP requests
+	// interleave. The transfer holds the connection through its commit.
+	w.db.SetMaxOpenConns(1)
+	start := make(chan struct{})
+	assigned := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		<-start
+		assigned <- w.do(w.a, "POST", "/api/v1/agents/ag-transfer/skills", `{"skill_id":"sk-unowned"}`)
+	}()
+	req := httptest.NewRequest("POST", "/api/v1/admin/instance/skills/sk-unowned/owner",
+		strings.NewReader(`{"workspace_id":"`+w.b.ws+`","detach_others":true}`))
+	req.Header.Set("Authorization", "Bearer "+w.a.token)
+	req.Header.Set("Content-Type", "application/json")
+	rr := httptest.NewRecorder()
+	close(start)
+	w.r.ServeHTTP(rr, req)
+	add := <-assigned
+	if rr.Code != http.StatusOK {
+		t.Fatalf("transfer = %d: %s", rr.Code, rr.Body.String())
+	}
+	if add.Code != http.StatusCreated && add.Code != http.StatusNotFound {
+		t.Fatalf("assignment = %d: %s", add.Code, add.Body.String())
+	}
+	var held int
+	if err := w.db.QueryRow(`SELECT COUNT(*) FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+		WHERE h.skill_id = 'sk-unowned' AND a.workspace_id = ?`, w.a.ws).Scan(&held); err != nil || held != 0 {
+		t.Fatalf("assignments left with the previous holder = %d (err %v)", held, err)
+	}
+}
+
 func TestSkillScope_ImportIsOwnedByTheImportingWorkspace(t *testing.T) {
 	w := newSkillScopeWorld(t)
 	body := `{"content":"---\nname: b-only\ndescription: a skill workspace B writes for itself\n---\n# B-ONLY"}`

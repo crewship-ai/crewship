@@ -415,7 +415,8 @@ func replayStampUnprojectableAssignments(ctx context.Context, tx *sql.Tx, worksp
 // Scope: a skill whose holders all belong to one restored workspace. The
 // other steps of the migration read the journal, authors' memberships and the
 // instance's workspace count, which a restore into a live instance does not
-// speak for, so they are not replayed. Idempotent: an owned row no longer matches `workspace_id IS NULL`.
+// speak for, so they are not replayed. The caller preserves preexisting
+// unowned skills with restoreReplayGuard. An owned row no longer matches.
 func replaySkillWorkspaceOwner(ctx context.Context, tx *sql.Tx, workspaceIDs []string) error {
 	return runScopedReplay(ctx, tx, 20261217183356, workspaceIDs,
 		`UPDATE skills

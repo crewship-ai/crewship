@@ -10,6 +10,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/resourcelifecycle"
+	"github.com/crewship-ai/crewship/internal/skills"
 )
 
 // BackupTables is the ordered list of tables exported in workspace /
@@ -27,10 +28,8 @@ import (
 //     workspace data (no cross-workspace identity leak). Note: this
 //     bundles `hashed_password` for those users; admins downloading a
 //     bundle should already be trusted with that level of access.
-//   - `skills`: previously fell through to the default
-//     `workspace_id = ?` filter and got silently skipped (skills are
-//     globally namespaced). Now scoped transitively via agent_skills
-//     so user-created custom skills round-trip.
+//   - `skills`: a workspace carries its own skills and the visible
+//     ones its agents hold. A crew carries only visible assigned skills.
 //   - `chats`: previously listed under the wrong name (`agent_chats`,
 //     which is not an actual table). Production code reads from `chats`.
 //   - `agent_mcp_bindings`: previously listed as `mcp_bindings`. Same
@@ -472,12 +471,48 @@ func tableHasColumn(ctx context.Context, tx *sql.Tx, table, col string) (bool, e
 	return false, rows.Err()
 }
 
-// workspaceFilterSQL returns the WHERE clause fragment used to scope
-// rows from a given table to a particular workspace, plus the parameter
-// list to supply. Only tables with a direct workspace_id column are
-// supported today; transitively-scoped tables (joined via crew_id etc.)
-// are followed up with custom queries below.
+// skillDumpFilters derives the skill, assignment and author filters from
+// one set of skill IDs. A deleted agent can still have an assignment to a
+// skill that now belongs to another workspace. That assignment must not
+// bring the skill or its author into the dump.
+func skillDumpFilters(workspaceID, crewID string, hasSkillOwners bool) (catalog, assignments, authors dumpScopeFilter) {
+	agents := "SELECT a.id FROM agents a JOIN crews c ON c.id = a.crew_id WHERE c.workspace_id = ?"
+	scope := workspaceID
+	if crewID != "" {
+		agents, scope = "SELECT id FROM agents WHERE crew_id = ?", crewID
+	} else if hasSkillOwners {
+		// The production schema can also have agents without a crew.
+		agents = "SELECT id FROM agents WHERE workspace_id = ?"
+	}
+	assignments = dumpScopeFilter{where: "agent_id IN (" + agents + ")", args: []any{scope}}
+	held := "s.id IN (SELECT skill_id FROM agent_skills WHERE " + assignments.where + ")"
+	args := []any{scope}
+	if hasSkillOwners {
+		held += " AND " + skills.VisibleSQL
+		args = append(args, skills.VisibleArgs(workspaceID)...)
+		if crewID == "" {
+			// A workspace also carries its unassigned skills.
+			held = "(" + held + ") OR s.workspace_id = ?"
+			args = append(args, workspaceID)
+		}
+	}
+	ids := "(SELECT s.id FROM skills s WHERE " + held + ")"
+	catalog = dumpScopeFilter{where: "id IN " + ids, args: args}
+	authors = dumpScopeFilter{where: "SELECT author_id FROM skills WHERE author_id IS NOT NULL AND id IN " + ids, args: args}
+	if hasSkillOwners {
+		assignments.where += " AND skill_id IN " + ids
+		assignments.args = append(assignments.args, args...)
+	}
+	return catalog, assignments, authors
+}
+
+// workspaceFilterSQL provides the schema-independent filters for parent
+// checks. DumpWorkspace probes the skills schema before selecting rows.
 func workspaceFilterSQL(table, workspaceID string) (string, []any, bool) {
+	return workspaceFilterForSchema(table, workspaceID, false)
+}
+
+func workspaceFilterForSchema(table, workspaceID string, hasSkillOwners bool) (string, []any, bool) {
 	switch table {
 	case "craft_version_ops", "craft_version_undos", "craft_version_signature_breaks":
 		// Workbook metadata follows its retained version, including workspace scope.
@@ -492,43 +527,24 @@ func workspaceFilterSQL(table, workspaceID string) (string, []any, bool) {
 		// every other user on a multi-workspace instance. The UNION
 		// gathers: crew membership owners, chat authors, and authors
 		// of custom skills attached to this workspace's agents.
-		// Joins via crews.workspace_id rather than agents.workspace_id
-		// because the agents schema isn't strictly required to carry
-		// workspace_id directly (production does; the minimal test
-		// schemas in this package don't).
+		// The same skill filter also covers a former member who authored
+		// an unassigned skill the workspace still owns.
 		// Optional provider-pool creators are appended by DumpWorkspace
 		// after probing the live schema, so pre-pool databases retain
 		// this user scope rather than failing on an absent table.
+		_, _, authors := skillDumpFilters(workspaceID, "", hasSkillOwners)
 		return `id IN (
 			SELECT user_id FROM crew_members WHERE crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)
 			UNION SELECT created_by FROM chats WHERE workspace_id = ? AND created_by IS NOT NULL
-			UNION SELECT s.author_id FROM skills s
-			  JOIN agent_skills ask ON ask.skill_id = s.id
-			  JOIN agents a ON a.id = ask.agent_id
-			  JOIN crews c ON c.id = a.crew_id
-			  WHERE c.workspace_id = ? AND s.author_id IS NOT NULL
-		)`, []any{workspaceID, workspaceID, workspaceID}, true
+			UNION ` + authors.where + ")", append([]any{workspaceID, workspaceID}, authors.args...), true
 	case "agents":
 		return "crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)", []any{workspaceID}, true
 	case "skills":
-		// Skill names are instance-wide. Carry the ones attached to an
-		// agent in this workspace (DumpWorkspace adds the ones the
-		// workspace owns, where the schema has skills.workspace_id; a crew
-		// bundle carries only what its agents hold) — i.e.
-		// user-created custom skills the bundle would otherwise orphan
-		// when agent_skills tries to restore against a fresh target.
-		// Bundled skills (skill_coding_01 etc.) are re-seeded on every
-		// cmd_start boot and the INSERT OR IGNORE no-ops on the
-		// conflict. Joins via crews to stay portable across test
-		// schemas that omit agents.workspace_id.
-		return `id IN (
-			SELECT ask.skill_id FROM agent_skills ask
-			  JOIN agents a ON a.id = ask.agent_id
-			  JOIN crews c ON c.id = a.crew_id
-			  WHERE c.workspace_id = ?
-		)`, []any{workspaceID}, true
+		catalog, _, _ := skillDumpFilters(workspaceID, "", hasSkillOwners)
+		return catalog.where, catalog.args, true
 	case "agent_skills":
-		return "agent_id IN (SELECT a.id FROM agents a JOIN crews c ON a.crew_id = c.id WHERE c.workspace_id = ?)", []any{workspaceID}, true
+		_, assignments, _ := skillDumpFilters(workspaceID, "", hasSkillOwners)
+		return assignments.where, assignments.args, true
 	case "crew_network_request_feedback":
 		return `request_id IN (SELECT r.id FROM crew_network_requests r JOIN crews c ON c.id = r.crew_id WHERE c.workspace_id = ?) AND chat_id IN (SELECT id FROM chats WHERE workspace_id = ?)`, []any{workspaceID, workspaceID}, true
 	case "crew_members", "service_runtime_intents", "crew_network_requests":
@@ -677,6 +693,10 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 	// existing tableExists check already implements for the table
 	// itself. The map values are the sub-query targets.
 	filters := map[string]dumpScopeFilter{}
+	hasSkillOwners, err := tableHasColumn(ctx, tx, "skills", "workspace_id")
+	if err != nil {
+		return nil, err
+	}
 	scopingDependencies := map[string][]string{
 		"users":  {"crew_members", "chats", "agent_skills", "skills"},
 		"skills": {"agent_skills"},
@@ -705,7 +725,7 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 				continue
 			}
 		}
-		where, args, _ := workspaceFilterSQL(table, workspaceID)
+		where, args, _ := workspaceFilterForSchema(table, workspaceID, hasSkillOwners)
 		if table == "agents" {
 			hasWorkspace, err := tableHasColumn(ctx, tx, "agents", "workspace_id")
 			if err != nil {
@@ -714,18 +734,6 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 			if hasWorkspace {
 				where = "workspace_id = ?"
 				args = []any{workspaceID}
-			}
-		}
-		if table == "skills" {
-			// A skill the workspace owns travels with it even when no agent
-			// holds it yet (migration 20261217183356).
-			owned, err := tableHasColumn(ctx, tx, "skills", "workspace_id")
-			if err != nil {
-				return nil, err
-			}
-			if owned {
-				where = "(" + where + ") OR workspace_id = ?"
-				args = append(args, workspaceID)
 			}
 		}
 		if table == "users" {
@@ -880,18 +888,19 @@ var crewDumpTables = map[string]bool{
 // for `--scope=crew` backups which produce same-instance bundles (per
 // PRD section 2.3).
 func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
-	var workspaceID string
-	if err := db.QueryRowContext(ctx,
-		`SELECT workspace_id FROM crews WHERE id = ?`, crewID,
-	).Scan(&workspaceID); err != nil {
-		return nil, fmt.Errorf("backup: resolve crew workspace: %w", err)
-	}
 	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelSerializable, ReadOnly: true})
 	if err != nil {
 		return nil, fmt.Errorf("backup: begin dump tx: %w", err)
 	}
 	defer func() { _ = tx.Rollback() }()
 
+	// Resolve ownership in the same snapshot used to select the skills.
+	var workspaceID string
+	if err := tx.QueryRowContext(ctx,
+		`SELECT workspace_id FROM crews WHERE id = ?`, crewID,
+	).Scan(&workspaceID); err != nil {
+		return nil, fmt.Errorf("backup: resolve crew workspace: %w", err)
+	}
 	dump := &DBDump{
 		WorkspaceID: workspaceID,
 		CrewID:      crewID,
@@ -916,25 +925,26 @@ func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
 	// Same FK-parents-first ordering as BackupTables. crew_integrations,
 	// memory_backups, workspace_memory, crew_memory all removed because
 	// no migration creates them.
+	hasSkillOwners, err := tableHasColumn(ctx, tx, "skills", "workspace_id")
+	if err != nil {
+		return nil, err
+	}
+	catalog, assignments, authors := skillDumpFilters(workspaceID, crewID, hasSkillOwners)
 	filters := []filter{
 		// Users that the crew's own data FKs into. Same UNION pattern as
 		// the workspace filter, narrowed to one crew so a crew-scope
-		// bundle does not leak users from sibling crews. requiresCol
-		// guards against a future schema where author_id is dropped.
+		// bundle does not leak users from sibling crews.
 		{"users", `id IN (
 			SELECT user_id FROM crew_members WHERE crew_id = ?
 			UNION SELECT created_by FROM chats WHERE agent_id IN (SELECT id FROM agents WHERE crew_id = ?) AND created_by IS NOT NULL
-			UNION SELECT s.author_id FROM skills s
-			  JOIN agent_skills ask ON ask.skill_id = s.id
-			  WHERE ask.agent_id IN (SELECT id FROM agents WHERE crew_id = ?) AND s.author_id IS NOT NULL
-		)`, []any{crewID, crewID, crewID}, ""},
+			UNION ` + authors.where + ")", append([]any{crewID, crewID}, authors.args...), ""},
 		{"workspaces", "id = ?", []any{workspaceID}, ""},
 		{"crews", "id = ?", []any{crewID}, ""},
 		{"environment_revisions", "crew_id = ?", []any{crewID}, ""},
 		{"service_runtime_intents", "crew_id = ?", []any{crewID}, ""},
 		{"agents", "crew_id = ?", []any{crewID}, ""},
-		{"skills", `id IN (SELECT skill_id FROM agent_skills WHERE agent_id IN (SELECT id FROM agents WHERE crew_id = ?))`, []any{crewID}, ""},
-		{"agent_skills", "agent_id IN (SELECT id FROM agents WHERE crew_id = ?)", []any{crewID}, ""},
+		{"skills", catalog.where, catalog.args, ""},
+		{"agent_skills", assignments.where, assignments.args, ""},
 		{"crew_members", "crew_id = ?", []any{crewID}, ""},
 		{"chats", "agent_id IN (SELECT id FROM agents WHERE crew_id = ?)", []any{crewID}, ""},
 		{"agent_mcp_bindings", "agent_id IN (SELECT id FROM agents WHERE crew_id = ?)", []any{crewID}, ""},
