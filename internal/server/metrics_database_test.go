@@ -103,7 +103,7 @@ func TestHandleMetrics_DatabaseLabelsAreClosed(t *testing.T) {
 	allowed := map[string][]string{
 		"hostname": {"h"},
 		"state":    {"in_use", "idle"},
-		"handle":   {database.HandleMain, database.HandleAcceptance, database.HandleOther},
+		"handle":   {database.HandleMain, database.HandleAcceptance, database.HandleBackground, database.HandleOther},
 		"op":       database.SlowStatementOps(),
 		"mode":     {"passive", "truncate"},
 		"result":   {"ok", "busy", "error"},

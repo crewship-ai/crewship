@@ -20,7 +20,7 @@ var avatarStyleCases = []struct {
 }{
 	{"voxel-bot", "voxel-bot", http.StatusOK},
 	{"voxel-art", "voxel-art", http.StatusOK},
-	{"a 9.4 style", "lorelei", http.StatusOK},
+	{"a static style", "lorelei", http.StatusOK},
 	{"the old default", "bottts-neutral", http.StatusOK},
 	{"a phantom label", "robots", http.StatusBadRequest},
 	{"a label, not a slug", "Voxel Bot", http.StatusBadRequest},

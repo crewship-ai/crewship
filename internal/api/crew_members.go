@@ -229,6 +229,10 @@ func (h *CrewHandler) AddMember(w http.ResponseWriter, r *http.Request) {
 		"INSERT INTO crew_members (id, crew_id, user_id, role, created_at) VALUES (?, ?, ?, ?, ?)",
 		memberID, crewID, req.UserID, roleParam, now)
 	if err != nil {
+		if isUniqueViolationOn(err, "crew_members.crew_id", "crew_members.user_id") {
+			replyError(w, http.StatusConflict, "User is already a member of this crew")
+			return
+		}
 		replyInternalError(w, h.logger, "insert crew member", err)
 		return
 	}

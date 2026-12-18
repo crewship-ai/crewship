@@ -262,9 +262,10 @@ func (h *ProjectHandler) Create(w http.ResponseWriter, r *http.Request) {
 		// internal error, and the demo seed depends on the difference: it
 		// treats 409 as "already present" and keeps going, so a 500 here made
 		// re-seeding an already-seeded install die on the first project.
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
-			writeProblem(w, r, http.StatusConflict,
-				fmt.Sprintf("A project with the slug %q already exists in this workspace", slug))
+		if isUniqueViolationOn(err, "projects.workspace_id", "projects.slug") {
+			writeProblemCode(w, r, http.StatusConflict,
+				fmt.Sprintf("A project with the slug %q already exists in this workspace", slug),
+				errCodeProjectSlugTaken, "name")
 			return
 		}
 		internalError(w, r, h.logger, "insert project", err)
@@ -476,6 +477,15 @@ func (h *ProjectHandler) Update(w http.ResponseWriter, r *http.Request) {
 
 	query, args := ub.Build("projects", "id = ? AND workspace_id = ?", projectID, wsID)
 	if _, err := h.db.ExecContext(r.Context(), query, args...); err != nil {
+		// A rename derives the slug from the new name; when another project
+		// in this workspace already holds it (renamed earlier or concurrently)
+		// the single UPDATE fails atomically, leaving this project unchanged.
+		if isUniqueViolationOn(err, "projects.workspace_id", "projects.slug") {
+			writeProblemCode(w, r, http.StatusConflict,
+				fmt.Sprintf("A project with the slug %q already exists in this workspace", slugify(*req.Name)),
+				errCodeProjectSlugTaken, "name")
+			return
+		}
 		internalError(w, r, h.logger, "update project", err)
 		return
 	}

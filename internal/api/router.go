@@ -916,7 +916,9 @@ func NewRouter(db *sql.DB, jwtSecret string, logger *slog.Logger, opts ...Router
 		return nil, fmt.Errorf("new router: create JWT validator: %w", err)
 	}
 
-	sessionsStore := sessions.NewDBStore(db)
+	// Deferred touches keep the last_used_at write off the request path;
+	// see internal/auth/sessions/touch_queue.go. Server shutdown flushes them.
+	sessionsStore := sessions.NewDBStore(db).WithDeferredTouches()
 	authMw := NewAuthMiddleware(validator, sessionsStore, db, logger)
 
 	r := &Router{

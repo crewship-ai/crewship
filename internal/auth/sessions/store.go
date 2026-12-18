@@ -10,7 +10,9 @@
 // to at-most-once-per-60-seconds per session so hot-path requests don't
 // take a SQLite write each. The persisted timestamp is therefore
 // approximate (within ~60s) — fine for the "Active sessions" UI but
-// not appropriate for security-critical accounting.
+// not appropriate for security-critical accounting. The server's
+// request store also defers the write itself (WithDeferredTouches), so
+// it lags by up to LastUsedFlushDelay more.
 package sessions
 
 import (
@@ -125,6 +127,11 @@ type DBStore struct {
 	// which is bounded by the size of user_sessions itself.
 	touchMu    sync.Mutex
 	touchCache map[string]time.Time
+
+	// Deferred touches (WithDeferredTouches), guarded by touchMu.
+	deferTouch bool
+	touchDelay time.Duration
+	touches    touchQueue
 }
 
 // NewDBStore wraps a *sql.DB. The store is safe for concurrent use.
@@ -235,6 +242,7 @@ func (s *DBStore) Revoke(ctx context.Context, id, reason string) error {
 	// over stale throttling state.
 	s.touchMu.Lock()
 	delete(s.touchCache, id)
+	delete(s.touches.pending, id)
 	s.touchMu.Unlock()
 	return nil
 }
@@ -280,6 +288,7 @@ func (s *DBStore) RevokeWithChange(ctx context.Context, id, reason string) (bool
 	}
 	s.touchMu.Lock()
 	delete(s.touchCache, id)
+	delete(s.touches.pending, id)
 	s.touchMu.Unlock()
 	return changed > 0, nil
 }
@@ -323,6 +332,11 @@ func (s *DBStore) TouchLastUsed(ctx context.Context, id string) error {
 	}
 	s.touchCache[id] = now
 	s.touchMu.Unlock()
+
+	if s.deferTouch {
+		s.enqueueTouch(id, now)
+		return nil
+	}
 
 	const q = `UPDATE user_sessions SET last_used_at = ? WHERE id = ? AND revoked_at IS NULL`
 	_, err := s.db.ExecContext(ctx, q, now.Format(time.RFC3339), id)

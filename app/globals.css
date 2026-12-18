@@ -172,6 +172,11 @@
   --primary-foreground: var(--brand-foreground);
   --primary-hover: var(--brand-ink);
 
+  /* The Crewship sail is always the brand blue, whatever accent the
+   * user picked: it is the logo, not a theme colour. Same values as the
+   * default blue accent (app/styles/accents.css). */
+  --mark: #0E6BE8;
+
   --secondary: oklch(0.1994 0.0470 270.6494);
   --secondary-foreground: oklch(1.0000 0 0);
   --muted: #F8F9FA;
@@ -428,6 +433,7 @@
 
 .dark {
   color-scheme: dark;
+  --mark: #3B82F6;
   /* ── Dark surfaces (Harbor 2): the rail ground is the darkest step,
    *    content one step up, cards and popovers two, muted fills three.
    *    Values pinned in lib/__tests__/theme-contrast.test.ts. ── */
@@ -647,6 +653,7 @@
   --color-popover: var(--popover);
   --color-popover-foreground: var(--popover-foreground);
   --color-primary: var(--primary);
+  --color-mark: var(--mark);
   --color-primary-foreground: var(--primary-foreground);
   --color-secondary: var(--secondary);
   --color-secondary-foreground: var(--secondary-foreground);
@@ -2241,6 +2248,7 @@ body {
     --popover: oklch(1.0000 0 0);
     --popover-foreground: oklch(0.1994 0.0470 270.6494);
     --primary: #0E6BE8;
+    --mark: #0E6BE8;
     --primary-foreground: oklch(1.0000 0 0);
     --primary-hover: #1E7BFE;
     --secondary: oklch(0.1994 0.0470 270.6494);

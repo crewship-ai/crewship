@@ -28,6 +28,9 @@ const (
 	// HandleAcceptance is a handle opened with WithSharedCheckpointer, whose
 	// only users are the work acceptors.
 	HandleAcceptance = "acceptance"
+	// HandleBackground is the one-connection handle OpenBackgroundWriter
+	// returns: conversation writes and their notification projection.
+	HandleBackground = "background"
 	// HandleOther is everything else: offline commands, restore drills, tests.
 	HandleOther = "other"
 )
@@ -52,6 +55,17 @@ func (h *durationHistogram) observe(d time.Duration) {
 	h.buckets[i].Add(1)
 	h.nanos.Add(int64(d))
 }
+
+// DurationHistogram lets another package record durations on the same buckets
+// as the database series, so internal/server renders them the same way. The
+// zero value is ready; it is safe for concurrent use.
+type DurationHistogram struct{ h durationHistogram }
+
+// Observe records one duration.
+func (d *DurationHistogram) Observe(took time.Duration) { d.h.observe(took) }
+
+// Snapshot returns the histogram in Prometheus form.
+func (d *DurationHistogram) Snapshot() HistogramSnapshot { return d.h.snapshot() }
 
 // HistogramSnapshot is a histogram in Prometheus form: Cumulative[i] counts the
 // observations at or below DurationBuckets[i].
@@ -98,6 +112,7 @@ func newHandleMetrics(name string, log bool) *handleMetrics {
 var (
 	mainMetrics       = newHandleMetrics(HandleMain, true)
 	acceptanceMetrics = newHandleMetrics(HandleAcceptance, true)
+	backgroundMetrics = newHandleMetrics(HandleBackground, true)
 	otherMetrics      = newHandleMetrics(HandleOther, false)
 )
 
@@ -128,7 +143,7 @@ func (m *handleMetrics) snapshot() HandleSnapshot {
 
 // HandleMetrics returns one snapshot per handle label, always in the same order.
 func HandleMetrics() []HandleSnapshot {
-	return []HandleSnapshot{mainMetrics.snapshot(), acceptanceMetrics.snapshot(), otherMetrics.snapshot()}
+	return []HandleSnapshot{mainMetrics.snapshot(), acceptanceMetrics.snapshot(), backgroundMetrics.snapshot(), otherMetrics.snapshot()}
 }
 
 // SlowStatementOps lists the statement kinds in exposition order.
