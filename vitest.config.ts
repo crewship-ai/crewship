@@ -35,13 +35,17 @@ export default defineConfig({
       // tests that assert implementation details. Slices get added as real
       // tests land behind them.
       //
-      // Note: vitest matches these globs unanchored, so `hooks/**` and
-      // `lib/**` also pick up nested `components/features/*/hooks` and
-      // `components/features/*/lib` helpers. That is wanted — they are
-      // plain logic modules, not JSX.
+      // Globs are matched against the path relative to the project root, so
+      // `hooks/**` and `lib/**` cover only the top-level directories. The
+      // nested `hooks/` and `lib/` helpers under app/ and components/ (for
+      // example components/features/*/hooks) are listed on purpose: they are
+      // plain logic modules. Only their .ts files count, which keeps JSX
+      // screens such as the Settings > Hooks page out.
       include: [
         'lib/**/*.{ts,tsx}',
         'hooks/**/*.{ts,tsx}',
+        '{app,components}/**/hooks/**/*.ts',
+        '{app,components}/**/lib/**/*.ts',
         'app/api/**/*.{ts,tsx}',
         'stores/**/*.{ts,tsx}',
         'components/ui/**/*.{ts,tsx}',
