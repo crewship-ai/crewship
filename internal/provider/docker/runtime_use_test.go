@@ -100,7 +100,7 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 		case strings.HasSuffix(r.URL.Path, "/json"):
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"Id": id, "Image": "sha256:runtime", "State": map[string]any{"Running": true, "Status": "running", "StartedAt": started},
-				"Config": map[string]any{"Labels": map[string]string{
+				"Config": map[string]any{"Volumes": map[string]any{"/image-data": map[string]any{}}, "Labels": map[string]string{
 					resourcelifecycle.InstanceLabel: "installation", crewCrewIDLabel: "crew", crewCrewLabel: "eng", crewKindLabel: crewRuntimeKind,
 				}},
 				"Mounts": []map[string]string{

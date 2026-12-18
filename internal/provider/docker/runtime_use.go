@@ -243,7 +243,7 @@ func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containe
 		return err
 	}
 	if replacing {
-		rctx, _, err := p.replacementContext(ctx, &c, cfg)
+		rctx, _, err := p.replacementContext(ctx, crewID, &c, cfg)
 		if err != nil {
 			return err
 		}
@@ -379,7 +379,7 @@ func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, inspect *co
 	for _, m := range mounts {
 		if m.Type != mount.TypeVolume || m.Name == "" ||
 			devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
-			p.classifyVolume(ctx, inspect, m) != classNamed {
+			p.classifyVolume(ctx, crew, inspect, m) != classNamed {
 			continue
 		}
 		if !devcontainer.IsCrewVolumeName(m.Name, crew) {

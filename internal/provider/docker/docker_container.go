@@ -784,7 +784,9 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 		// which VM share is missing and how to add it (#1706).
 		return "", fmt.Errorf("container create: %w", p.explainBindFailure(err))
 	}
-	p.clearCarry(team.ID)
+	// The server-side record, not a label, says which volumes this
+	// container was given (classifyVolume).
+	p.recordCarried(team.ID, resp.ID, carriedIn(hostConfig))
 	emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepContainerCreate, Status: devcontainer.ProvStatusCompleted, Detail: resp.ID, Tag: runtimeImage, Digest: runtimeDigest})
 	spans.Mark("create")
 
@@ -918,7 +920,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// detaches and which anonymous volumes it mounts again
 				// (replacementContext). It also validates the configured
 				// mounts, so a legacy mount fails with its repair message.
-				planCtx, planDrift, err := p.replacementContext(ctx, &inspect, &team)
+				planCtx, planDrift, err := p.replacementContext(ctx, team.ID, &inspect, &team)
 				if err != nil {
 					return "", false, err
 				}
@@ -929,10 +931,10 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					}
 					return "", true, fmt.Errorf("crew runtime %s is paused; unpause it explicitly before retrying", c.ID)
 				}
-				// Applies with an empty local identity too (cleanup disabled): the
-				// drift paths below tear down with RemoveVolumes, so adopting a
-				// container another installation labelled would destroy its
-				// anonymous volumes. Only unlabelled legacy containers are reused.
+				// Applies with an empty local identity too (cleanup disabled):
+				// adopting a container another installation labelled would let
+				// the drift paths below replace it and detach its volumes. Only
+				// unlabelled legacy containers are reused.
 				if inspect.Config != nil {
 					if id := inspect.Config.Labels[resourcelifecycle.InstanceLabel]; id != "" && id != p.cfg.InstanceID {
 						return "", false, fmt.Errorf("existing runtime %s is labelled for another installation; if this installation's identity was reset, remove that container by hand (volumes are kept) so it can be recreated", containerName)
@@ -987,8 +989,10 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 						"container", containerName,
 						"restart_count", inspect.RestartCount,
 					)
-					// Crash recovery keeps refusing volumes it cannot verify;
-					// only the image's anonymous volumes are carried.
+					// Crash recovery keeps refusing volumes it cannot verify:
+					// it carries the image's anonymous volumes but detaches
+					// nothing, so a named volume no configuration explains
+					// fails closed here instead of being dropped.
 					if err := p.forceTeardown(withCarriedVolumes(ctx, carriedVolumes(planCtx)), c.ID, team.ID); err != nil {
 						return "", false, err
 					}
@@ -1722,6 +1726,7 @@ func (p *Provider) buildCrewContainerConfig(ctx context.Context, team provider.C
 	// Installation attribution is not runtime-contract drift: existing legacy
 	// containers remain report-only until naturally replaced.
 	cfg.Labels = resourcelifecycle.WithInstanceLabel(cfg.Labels, p.cfg.InstanceID)
+	p.overrideImageLabels(ctx, runtimeImage, cfg)
 	return cfg, hostCfg, nil
 }
 
@@ -1971,8 +1976,8 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 	// Anonymous volumes an earlier container of this crew had (an image's
 	// VOLUME), mounted again by name so their data survives the replacement
 	// (replacement_volumes.go).
-	// The label records them, so the next replacement knows Crewship put
-	// them there rather than an older configuration (classifyVolume).
+	// The label is for people reading `docker inspect`; decisions use the
+	// server-side record (recordCarried after the create).
 	if carried := p.carriedMountsFor(team.ID, hostConfig.Mounts, binds, hostConfig.Tmpfs); len(carried) > 0 {
 		hostConfig.Mounts = append(hostConfig.Mounts, carried...)
 		names := make([]string, 0, len(carried))
@@ -2038,13 +2043,11 @@ func (p *Provider) runByoiSidecarCheck(ctx context.Context, containerID, image s
 // force-removes it and drops the crew's warm-cache entry. Removal failures
 // stop reconciliation so callers do not report a failed teardown as success.
 //
-// RemoveVolumes is set so the anonymous, bind-backed noexec volumes for
-// /workspace, /output and /crew (see noexecBindMount, #1400) are cleaned up
-// on recreate instead of accumulating as dangling volume records. This is
-// safe: (a) Docker only auto-removes ANONYMOUS volumes with RemoveVolumes —
-// the named home/tools volumes are never touched; (b) removing a bind-backed
-// local volume drops only its metadata record, never the host `device`
-// directory, so crew data persists across the recreate.
+// Volumes are never removed with the container (removeReplacedContainer):
+// the image's anonymous volumes may be carried and named volumes detached.
+// The bind-backed noexec volume records for /workspace, /output and /crew
+// (see noexecBindMount, #1400) are removed by name afterwards; removing one
+// drops only its metadata record, never the host `device` directory.
 func (p *Provider) forceTeardown(ctx context.Context, containerID, crewID string) error {
 	// Docker may remove the container but report a volume-cleanup error.
 	// Invalidate readiness even on failure; the next attempt must inspect.

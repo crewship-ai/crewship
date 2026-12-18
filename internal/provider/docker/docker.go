@@ -2042,6 +2042,7 @@ func crewPersistentVolumeLabels(id, slug, kind, instance string) map[string]stri
 // Names are namespaced by the globally-unique crew id (audit C1) so a tenant
 // can only ever target its own volumes.
 func (p *Provider) RemoveCrewVolumes(ctx context.Context, id, slug string) error {
+	p.clearCarry(id)
 	for _, name := range []string{p.homeVolumeName(id, slug), p.toolsVolumeName(id, slug)} {
 		if _, err := p.client.VolumeRemove(ctx, name, client.VolumeRemoveOptions{Force: true}); err != nil {
 			p.logger.Warn("volume remove failed", "volume", name, "error", err)

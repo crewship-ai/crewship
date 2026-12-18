@@ -94,7 +94,7 @@ func (p *Provider) RestartIdleCrewRuntime(ctx context.Context, crew provider.Cre
 	// restart-agents removes the container without its volumes, so a named
 	// volume an older configuration attached is detached and an image's
 	// anonymous volume is mounted again by the next container.
-	rctx, _, err := p.replacementContext(ctx, &c, nil)
+	rctx, _, err := p.replacementContext(ctx, crew.ID, &c, nil)
 	if err != nil {
 		return false, err
 	}

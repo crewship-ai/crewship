@@ -27,7 +27,7 @@ func volumeBody(name string, labels map[string]string, extra map[string]any) str
 // HostConfig and Config are given.
 func classifyAt(p *Provider, name string, host *container.HostConfig, cfg *container.Config) volumeClass {
 	m := container.MountPoint{Type: mount.TypeVolume, Name: name, Destination: "/data", RW: true}
-	return p.classifyVolume(context.Background(), &container.InspectResponse{HostConfig: host, Config: cfg, Mounts: []container.MountPoint{m}}, m)
+	return p.classifyVolume(context.Background(), "crew1", &container.InspectResponse{ID: "cid", HostConfig: host, Config: cfg, Mounts: []container.MountPoint{m}}, m)
 }
 
 // Whether a volume is the container's own anonymous volume is decided by
@@ -46,9 +46,9 @@ func TestClassifyVolume_EngineShapes(t *testing.T) {
 		libpod  string // /libpod/volumes/{name}/json; "" => 404
 		want    volumeClass
 	}{
-		{"docker anonymous label", hex, "docker", volumeBody(hex, map[string]string{"com.docker.volume.anonymous": ""}, nil), "", classOwnAnonymous},
+		{"docker anonymous label", hex, "docker", volumeBody(hex, map[string]string{"com.docker.volume.anonymous": ""}, nil), "", classEngineAnonymous},
 		{"docker named 64-hex", hex, "docker", volumeBody(hex, map[string]string{"owner": "someone"}, nil), "", classNamed},
-		{"podman anonymous", hex, "podman", volumeBody(hex, nil, nil), volumeBody(hex, nil, map[string]any{"Anonymous": true}), classOwnAnonymous},
+		{"podman anonymous", hex, "podman", volumeBody(hex, nil, nil), volumeBody(hex, nil, map[string]any{"Anonymous": true}), classEngineAnonymous},
 		{"podman named 64-hex", hex, "podman", volumeBody(hex, nil, nil), volumeBody(hex, nil, map[string]any{"Anonymous": false}), classNamed},
 		{"podman libpod unavailable", hex, "podman", volumeBody(hex, nil, nil), "", classUnknown},
 		{"inspect unavailable", hex, "docker", "", "", classUnknown},
@@ -91,8 +91,13 @@ func TestClassifyVolume_SpecAndImage(t *testing.T) {
 		{"spec mount, image VOLUME, engine label", &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}}}, image, classNamed},
 		{"spec bind string", &container.HostConfig{Binds: []string{hex + ":/data:rw"}}, image, classNamed},
 		{"not in spec, image VOLUME", &container.HostConfig{}, image, classOwnAnonymous},
-		{"recorded as carried", &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}}},
-			&container.Config{Labels: map[string]string{crewCarriedVolumesLabel: "other," + hex}}, classOwnAnonymous},
+		{"carried label from the image is ignored", &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}}},
+			&container.Config{Volumes: image.Volumes, Labels: map[string]string{crewCarriedVolumesLabel: "other," + hex}}, classNamed},
+		// Podman lists explicitly named volumes in HostConfig.Binds with its
+		// own option string and leaves HostConfig.Mounts empty.
+		{"podman bind string", &container.HostConfig{Binds: []string{hex + ":/data:rw,rprivate,nosuid,nodev,rbind"}}, image, classNamed},
+		{"podman image volume (not in Binds)", &container.HostConfig{Binds: []string{"/srv/ws:/workspace:rw,rprivate,rbind"}}, image, classOwnAnonymous},
+		{"engine label, no image VOLUME", &container.HostConfig{}, nil, classEngineAnonymous},
 		{"volumes from another container", &container.HostConfig{VolumesFrom: []string{"other"}}, image, classUnknown},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -264,7 +269,7 @@ func TestEngineVerdict_Cache(t *testing.T) {
 		t.Fatal("verdict not cached")
 	}
 	p.forgetVolumeVerdict(hex)
-	if p.engineVerdict(ctx, hex) != classOwnAnonymous {
+	if p.engineVerdict(ctx, hex) != classEngineAnonymous {
 		t.Fatal("forgotten verdict still cached")
 	}
 	other := strings.Repeat("a7", 32)
@@ -276,5 +281,49 @@ func TestEngineVerdict_Cache(t *testing.T) {
 	f.mu.Unlock()
 	if p.engineVerdict(ctx, other) != classNamed {
 		t.Fatal("a failed inspect was cached")
+	}
+}
+
+// Only the server-side record says Crewship carried a volume into a
+// container, and only for the container it names.
+func TestClassifyVolume_ServerRecord(t *testing.T) {
+	t.Parallel()
+	hex := strings.Repeat("e8", 32)
+	f := &covRT{}
+	p := f.provider(t, covRTConfig(t))
+	spec := &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}}}
+	if classifyAt(p, hex, spec, nil) != classNamed {
+		t.Fatal("spec-named volume without a record must be named")
+	}
+	p.recordCarried("crew1", "cid", []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}})
+	if classifyAt(p, hex, spec, nil) != classOwnAnonymous {
+		t.Fatal("recorded carry not recognised")
+	}
+	p.recordCarried("crew1", "another-container", []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}})
+	if classifyAt(p, hex, spec, nil) != classNamed {
+		t.Fatal("record for another container trusted")
+	}
+}
+
+// No crewship.* label an image defines reaches a crew container: every key
+// Crewship reads is set, and any other key in the namespace is emptied.
+func TestOverrideImageLabels(t *testing.T) {
+	t.Parallel()
+	f := &covRT{imgInspectFn: func(int) (string, int) {
+		return `{"Id":"sha256:img","Config":{"Labels":{"crewship.carried-volumes":"` + strings.Repeat("ab", 32) + `","crewship.future":"x","org.example":"kept"}}}`, 200
+	}}
+	p := f.provider(t, covRTConfig(t))
+	cfg := &container.Config{Labels: map[string]string{crewCrewIDLabel: "crew1"}}
+	p.overrideImageLabels(context.Background(), "img", cfg)
+	for _, k := range []string{crewCarriedVolumesLabel, "crewship.future", crewRuntimeContractLabel, crewSidecarHashLabel} {
+		if v, ok := cfg.Labels[k]; !ok || v != "" {
+			t.Errorf("label %s = %q, %v; want set empty", k, v, ok)
+		}
+	}
+	if cfg.Labels[crewCrewIDLabel] != "crew1" {
+		t.Error("own label overwritten")
+	}
+	if _, ok := cfg.Labels["org.example"]; ok {
+		t.Error("label outside the namespace touched")
 	}
 }

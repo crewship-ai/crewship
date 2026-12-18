@@ -92,7 +92,8 @@ func TestEnsureCrewRuntime_StaleContractKeepsImageVolume(t *testing.T) {
 		setup func(t *testing.T, f *covRT)
 		team  provider.CrewConfig
 	}{
-		{"docker label", func(t *testing.T, f *covRT) {
+		{"docker label and image VOLUME", func(t *testing.T, f *covRT) {
+			withImageVolumes(t, f, "/data")
 			f.volumeBodies = map[string]string{hex: volumeBody(hex, map[string]string{dockerAnonymousVolumeLabel: ""}, nil)}
 		}, configured()},
 		{"image VOLUME, no label", func(t *testing.T, f *covRT) {
@@ -154,7 +155,7 @@ func TestReplacementContext_RestartAgents(t *testing.T) {
 			{Type: mount.TypeVolume, Name: p.homeVolumeName("crew1", "alpha"), Destination: "/home/agent", RW: true},
 		},
 	}
-	rctx, _, err := p.replacementContext(context.Background(), inspect, nil)
+	rctx, _, err := p.replacementContext(context.Background(), "crew1", inspect, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -260,7 +261,7 @@ func TestReplacement_ForeignAnonymousVolumeNeverCarried(t *testing.T) {
 		if err := json.Unmarshal([]byte(f.inspectBody), inspect); err != nil {
 			t.Fatal(err)
 		}
-		rctx, _, err := p.replacementContext(context.Background(), inspect, nil)
+		rctx, _, err := p.replacementContext(context.Background(), "crew1", inspect, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -289,10 +290,11 @@ func TestReplacement_UnknownVolumeRefused(t *testing.T) {
 	}
 }
 
-// The replacement records the volumes it carried on the new container, and
-// a later replacement of that container carries them again although its spec
-// names them. The on-disk record is gone once the new container exists.
-func TestReplacement_CarriedLabelAndRecord(t *testing.T) {
+// The replacement records on the server which volumes it carried into the
+// new container, and a later replacement of that container carries them
+// again although its spec names them. The pending record is replaced by that
+// record once the new container exists.
+func TestReplacement_CarriedRecord(t *testing.T) {
 	t.Parallel()
 	hex := strings.Repeat("4d", 32)
 	f, cfg := reuseFixture(t, "exited", actualVolume(hex, "/data", true))
@@ -303,20 +305,88 @@ func TestReplacement_CarriedLabelAndRecord(t *testing.T) {
 		t.Fatalf("EnsureCrewRuntime: %v", err)
 	}
 	create := f.realCreate(t)
-	if create.Config.Labels[crewCarriedVolumesLabel] != hex {
-		t.Fatalf("carried label = %q, want %q", create.Config.Labels[crewCarriedVolumesLabel], hex)
-	}
 	if got := p.loadCarry(covTeam().ID); len(got) != 0 {
-		t.Fatalf("record left after create: %+v", got)
+		t.Fatalf("pending carry left after create: %+v", got)
 	}
-	// The new container's spec names the volume; the label says Crewship
-	// put it there.
+	rec, err := p.readCarry(covTeam().ID)
+	if err != nil || rec.ContainerID == "" || !slices.Equal(rec.Carried, []string{hex}) {
+		t.Fatalf("record = %+v, %v", rec, err)
+	}
 	next := &container.InspectResponse{
+		ID:         rec.ContainerID,
 		Config:     &container.Config{Labels: create.Config.Labels},
 		HostConfig: create.HostConfig,
 		Mounts:     []container.MountPoint{{Type: mount.TypeVolume, Name: hex, Destination: "/data", RW: true}},
 	}
-	if p.classifyVolume(context.Background(), next, next.Mounts[0]) != classOwnAnonymous {
+	if p.classifyVolume(context.Background(), covTeam().ID, next, next.Mounts[0]) != classOwnAnonymous {
 		t.Fatal("carried volume not recognised on the next replacement")
+	}
+}
+
+// An image can define crewship.carried-volumes naming a foreign volume the
+// legacy configuration mounts by name. The label is never trusted: the
+// volume is detached (config known) or refused (config unknown), never
+// carried, and the new container's label is Crewship's own.
+func TestReplacement_ForgedCarriedLabel(t *testing.T) {
+	t.Parallel()
+	foreign := strings.Repeat("3f", 32)
+	setup := func(t *testing.T) (*covRT, Config) {
+		f, cfg := reuseFixture(t, "exited", actualVolume(foreign, "/data", true))
+		staleContract(t, f)
+		withImageVolumes(t, f, "/data")
+		specVolume(t, f, foreign, "/data")
+		inspect := map[string]any{}
+		_ = json.Unmarshal([]byte(f.inspectBody), &inspect)
+		inspect["Config"].(map[string]any)["Labels"].(map[string]any)[crewCarriedVolumesLabel] = foreign
+		body, _ := json.Marshal(inspect)
+		f.inspectBody = string(body)
+		f.imgInspectFn = func(int) (string, int) {
+			return `{"Id":"sha256:cov","RepoDigests":[],"Config":{"Env":["PATH=/usr/bin:/bin"],"Labels":{"crewship.carried-volumes":"` + foreign + `"}}}`, 200
+		}
+		f.volumeBodies = map[string]string{foreign: volumeBody(foreign, map[string]string{dockerAnonymousVolumeLabel: ""}, nil)}
+		return f, cfg
+	}
+	t.Run("config known: detached", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := setup(t)
+		if _, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), configured()); err != nil {
+			t.Fatalf("EnsureCrewRuntime: %v", err)
+		}
+		create := f.realCreate(t)
+		for _, m := range create.HostConfig.Mounts {
+			if m.Source == foreign {
+				t.Fatalf("foreign volume carried: %+v", m)
+			}
+		}
+		if v, ok := create.Config.Labels[crewCarriedVolumesLabel]; !ok || v != "" {
+			t.Fatalf("carried label = %q, %v; want Crewship's empty value over the image's", v, ok)
+		}
+	})
+	t.Run("config unknown: refused", func(t *testing.T) {
+		t.Parallel()
+		f, cfg := setup(t)
+		if _, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), unknownMounts()); !errors.Is(err, devcontainer.ErrMountNotAllowed) {
+			t.Fatalf("err = %v, want ErrMountNotAllowed", err)
+		}
+	})
+}
+
+// An anonymous volume the engine marks but the image does not declare at
+// that path is not carried (fail closed): the replacement is refused and
+// nothing is removed.
+func TestReplacement_EngineAnonymousOutsideImageVolumeRefused(t *testing.T) {
+	t.Parallel()
+	hex := strings.Repeat("2b", 32)
+	f, cfg := reuseFixture(t, "exited", actualVolume(hex, "/srv/cache", true))
+	staleContract(t, f)
+	f.volumeBodies = map[string]string{hex: volumeBody(hex, map[string]string{dockerAnonymousVolumeLabel: ""}, nil)}
+	_, err := f.provider(t, cfg).EnsureCrewRuntime(context.Background(), configured())
+	if !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
+		t.Fatalf("err = %v, want ErrRuntimeStorageUnverified", err)
+	}
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	if len(f.deletes) != 0 {
+		t.Fatalf("container removed: %v", f.deletes)
 	}
 }

@@ -150,7 +150,7 @@ func (p *Provider) configuredMountDrift(ctx context.Context, inspect *container.
 		source := m.Source
 		if m.Type == mount.TypeVolume {
 			source = m.Name
-			class := p.classifyVolume(ctx, inspect, m)
+			class := p.classifyVolume(ctx, team.ID, inspect, m)
 			if class != classNamed {
 				// The container's own anonymous volume; an unknown one is not
 				// counted either (a replacement refuses it instead).
