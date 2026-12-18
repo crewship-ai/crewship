@@ -1,0 +1,1 @@
+- **Containers no longer inherit Crewship's reserved labels from their image.** An image could declare `crewship.*` labels that Crewship reads to identify a crew's containers, and every container except the crew runtime kept them. Every container Crewship creates now sets those labels itself; a crew image's `crewship.backup.flush` label still applies.
