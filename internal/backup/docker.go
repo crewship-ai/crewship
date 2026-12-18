@@ -463,6 +463,13 @@ func (m *MobyDockerOps) Exec(ctx context.Context, containerID string, cmd []stri
 
 // ExecAs implements DockerOps.
 func (m *MobyDockerOps) ExecAs(ctx context.Context, containerID, user string, cmd []string) (int, []byte, error) {
+	return m.ExecAsWithApproval(ctx, containerID, user, cmd, nil)
+}
+
+// ExecAsWithApproval runs a non-TTY command that must request approval
+// with a single '?' on stdout before publishing. Only a successful check
+// releases the writer with '!'. Ordinary execs have no stdin attached.
+func (m *MobyDockerOps) ExecAsWithApproval(ctx context.Context, containerID, user string, cmd []string, approve func() error) (int, []byte, error) {
 	beforeStart, afterStart, err := m.guard(ctx, containerID)
 	if err != nil {
 		return -1, nil, err
@@ -480,6 +487,7 @@ func (m *MobyDockerOps) ExecAs(ctx context.Context, containerID, user string, cm
 		Cmd:          cmd,
 		Env:          env,
 		User:         user,
+		AttachStdin:  approve != nil,
 		AttachStdout: true,
 		AttachStderr: true,
 	})
@@ -504,7 +512,17 @@ func (m *MobyDockerOps) ExecAs(ctx context.Context, containerID, user string, cm
 	// those bytes into the caller's buffer. stdcopy.StdCopy parses the
 	// framing and de-interleaves stdout and stderr correctly.
 	var stdout, stderr bytes.Buffer
-	if _, err := stdcopy.StdCopy(&stdout, &stderr, resp.Reader); err != nil {
+	var output io.Writer = &stdout
+	gate := execApproval{input: resp.Conn, approve: approve}
+	if approve != nil {
+		stop := context.AfterFunc(ctx, func() { _ = resp.Conn.Close() })
+		defer stop()
+		output = &gate
+	}
+	if _, err := stdcopy.StdCopy(output, &stderr, resp.Reader); err != nil {
+		if approve != nil {
+			return -1, nil, err
+		}
 		// Best-effort read; still try to report the exit code below.
 		_ = err
 	}
@@ -515,7 +533,35 @@ func (m *MobyDockerOps) ExecAs(ctx context.Context, containerID, user string, cm
 	if err != nil {
 		return -1, buf.Bytes(), fmt.Errorf("backup: exec inspect %s: %w", containerID, err)
 	}
+	if approve != nil {
+		if inspect.Running || inspect.ExitCode < 0 {
+			return -1, nil, errors.New("unconfirmed exec exit")
+		}
+		if inspect.ExitCode == 0 && !gate.approved {
+			return -1, nil, errors.New("exec completed without requesting approval")
+		}
+	}
 	return inspect.ExitCode, buf.Bytes(), nil
+}
+
+type execApproval struct {
+	input    io.Writer
+	approve  func() error
+	approved bool
+}
+
+func (g *execApproval) Write(p []byte) (int, error) {
+	if len(p) != 1 || p[0] != '?' || g.approved {
+		return 0, errors.New("unexpected exec approval request")
+	}
+	if err := g.approve(); err != nil {
+		return 0, err
+	}
+	if _, err := io.WriteString(g.input, "!"); err != nil {
+		return 0, err
+	}
+	g.approved = true
+	return 1, nil
 }
 
 // ErrPauseUnpauseLost is returned by WithPaused when its owned unpause

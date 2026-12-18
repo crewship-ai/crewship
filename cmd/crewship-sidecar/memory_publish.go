@@ -3,6 +3,7 @@ package main
 import (
 	"context"
 	"errors"
+	"io"
 	"path"
 	"strings"
 	"time"
@@ -11,6 +12,34 @@ import (
 )
 
 func runMemoryPublish(args []string) int {
+	return runAuthorizedMemoryPublish(args, nil)
+}
+
+// Bound the entire exchange below the host's publication lease margin.
+// This command runs once and exits on timeout, closing the stdin reader.
+func requestPublication(in io.Reader, out io.Writer) error {
+	const limit = 2 * time.Second
+	start := time.Now()
+	if _, err := io.WriteString(out, "?"); err != nil {
+		return err
+	}
+	result := make(chan bool, 1)
+	go func() {
+		var b [1]byte
+		_, err := io.ReadFull(in, b[:])
+		result <- err == nil && b[0] == '!'
+	}()
+	select {
+	case ok := <-result:
+		if ok && time.Since(start) < limit {
+			return nil
+		}
+	case <-time.After(limit):
+	}
+	return errors.New("publication approval unavailable")
+}
+
+func runAuthorizedMemoryPublish(args []string, fence func() error) int {
 	if len(args) != 4 {
 		return 3
 	}
@@ -26,7 +55,7 @@ func runMemoryPublish(args []string) int {
 	defer cancel()
 	// Open from / so that even /crew and the .memory path components are
 	// checked and pinned as directories by the shared publication routine.
-	err := memory.PublishRootedCAS(ctx, "/", path.Join(dest, rel), expectedSHA, []byte(content))
+	err := memory.PublishRootedCASAuthorized(ctx, "/", path.Join(dest, rel), expectedSHA, []byte(content), fence)
 	switch {
 	case err == nil:
 		return 0

@@ -47,6 +47,9 @@ type sidecarInput struct {
 }
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "--memory-publish-v2" {
+		os.Exit(runAuthorizedMemoryPublish(os.Args[2:], func() error { return requestPublication(os.Stdin, os.Stdout) }))
+	}
 	if len(os.Args) > 1 && os.Args[1] == "--memory-publish-v1" {
 		os.Exit(runMemoryPublish(os.Args[2:]))
 	}

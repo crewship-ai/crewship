@@ -698,7 +698,7 @@ func (h *MemoryMutationHandler) editPeerCardInContainer(ctx context.Context, c c
 	if len(next) > memory.PeerCapBytes {
 		return "", false, memory.ErrPeerCardFull
 	}
-	if err := publish(ctx, fmt.Sprintf("%x", sha256.Sum256([]byte(current))), []byte(next)); err != nil {
+	if err := publish(ctx, fmt.Sprintf("%x", sha256.Sum256([]byte(current))), []byte(next), nil); err != nil {
 		return "", false, err
 	}
 	return next, true, nil

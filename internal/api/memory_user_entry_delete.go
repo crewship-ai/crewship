@@ -225,13 +225,24 @@ func (h *MemoryMutationHandler) DeleteUserEntry(w http.ResponseWriter, r *http.R
 	opKey := "user:" + user.ID + ":" + opID + "#"
 	entrySum := sha256.Sum256([]byte(entry))
 	entryOp := opKey + hex.EncodeToString(entrySum[:16])
-	var priorID, priorOp string
+	var priorID, priorOp, priorState string
 	var priorRevision int64
-	err = h.db.QueryRowContext(r.Context(), `SELECT id, new_revision, operation_id FROM memory_mutations
+	err = h.db.QueryRowContext(r.Context(), `SELECT id, new_revision, operation_id, state FROM memory_mutations
 		WHERE workspace_id = ? AND path = ? AND source = ? AND substr(operation_id, 1, ?) = ? ORDER BY new_revision DESC LIMIT 1`,
-		wsID, target.auditPath, memoryEntryDeleteSource, len(opKey), opKey).Scan(&priorID, &priorRevision, &priorOp)
+		wsID, target.auditPath, memoryEntryDeleteSource, len(opKey), opKey).Scan(&priorID, &priorRevision, &priorOp, &priorState)
 	switch {
 	case err == nil && priorOp == entryOp:
+		if priorState != "confirmed" {
+			err := memory.RecoverOperationRooted(r.Context(), h.db, memory.MutateRequest{
+				WorkspaceID: wsID, OperationID: entryOp, AuditPath: target.auditPath, Path: target.path,
+				StorageRoot: h.storagePath, BlobRoot: h.blobRoot, DeniedWrite: h.deniedWrite(target),
+				Authorize: h.authorizeMemoryEntry(wsID, target.agentID, target.crewID), RecoverAuthorize: h.recoveryAuthority,
+			})
+			if err != nil {
+				h.replyMutateError(w, r, target, memory.MutateResult{BaseRevision: base.Revision, BaseSHA256: base.ContentSHA256}, err)
+				return
+			}
+		}
 		writeJSON(w, http.StatusOK, MemoryEntryDeleteResponse{Scope: scope, File: file, Entry: entry, Revision: priorRevision, MutationID: priorID, Idempotent: true})
 		return
 	case err == nil:

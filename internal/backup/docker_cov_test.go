@@ -66,6 +66,7 @@ type fakeDaemon struct {
 	execStdout []byte
 	// execReadStdin: drain the hijacked conn before responding (true
 	// for tar-pipe flows; false for plain Exec).
+	execApprove   chan string
 	execReadStdin bool
 	execStdin     []byte
 	// execInspectStatus + execExitCode control GET /exec/{id}/json.
@@ -182,6 +183,13 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		defer conn.Close()
 		_, _ = bufrw.WriteString("HTTP/1.1 101 UPGRADED\r\nContent-Type: application/vnd.docker.raw-stream\r\nConnection: Upgrade\r\nUpgrade: tcp\r\n\r\n")
 		_ = bufrw.Flush()
+		if d.execApprove != nil {
+			_, _ = conn.Write(stdcopyFrame(stdcopy.Stdout, []byte("?")))
+			var b [1]byte
+			n, _ := io.ReadFull(bufrw.Reader, b[:])
+			d.execApprove <- string(b[:n])
+			return
+		}
 		if d.execReadStdin {
 			// Drain stdin until the client half-closes its write side.
 			got, _ := io.ReadAll(bufrw.Reader)
@@ -975,5 +983,36 @@ func TestCopyToPath_UnlinkFirstReplacesOverwrite(t *testing.T) {
 	}
 	if d.execUser != "1002:1002" {
 		t.Errorf("exec user = %q, want the memory writer", d.execUser)
+	}
+}
+
+func TestMobyDockerOps_ExecApproval(t *testing.T) {
+	for _, mode := range []string{"approved", "refused", "missing"} {
+		t.Run(mode, func(t *testing.T) {
+			d := newFakeDaemon()
+			if mode != "missing" {
+				d.execApprove = make(chan string, 1)
+			}
+			ops := newMobyOps(t, d)
+			rejected := errors.New("expired")
+			checks := 0
+			code, _, err := ops.ExecAsWithApproval(t.Context(), "c1", "1002:1002", []string{"/usr/local/bin/crewship-sidecar", "--memory-publish-v2"}, func() error {
+				checks++
+				if mode == "refused" {
+					return rejected
+				}
+				return nil
+			})
+			if mode == "missing" {
+				if err == nil || checks != 0 {
+					t.Fatal("accepted missing handshake")
+				}
+				return
+			}
+			got := <-d.execApprove
+			if checks != 1 || mode == "approved" && (got != "!" || code != 0 || err != nil) || mode == "refused" && (got != "" || !errors.Is(err, rejected)) {
+				t.Fatalf("checks=%d input=%q code=%d err=%v", checks, got, code, err)
+			}
+		})
 	}
 }

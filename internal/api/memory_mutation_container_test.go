@@ -17,7 +17,7 @@ func TestMemoryMutationDeniedWriteExecsInTheCrewContainer(t *testing.T) {
 	ops := &recordingInitOps{}
 	h := &MemoryMutationHandler{}
 	h.SetContainerWriter(ops, func(context.Context, string, string) (string, error) { return "crew-container", nil })
-	if err := execMutationDocument(context.Background(), h, "crew-container", containerMemoryDest("alex"), "daily/2026-11-30.md", "expected", []byte("log\n")); err != nil {
+	if err := execMutationDocument(context.Background(), h, "crew-container", containerMemoryDest("alex"), "daily/2026-11-30.md", "expected", []byte("log\n"), nil); err != nil {
 		t.Fatal(err)
 	}
 	if len(ops.calls) != 1 || ops.users[0] != mutationContainerUser {
@@ -28,11 +28,11 @@ func TestMemoryMutationDeniedWriteExecsInTheCrewContainer(t *testing.T) {
 		t.Fatalf("cmd = %q", cmd)
 	}
 	for _, bad := range []string{"", "/etc/passwd", "../x.md", "a/../../b"} {
-		if err := execMutationDocument(context.Background(), h, "c", "/crew/shared/.memory", bad, "expected", []byte("x")); err == nil {
+		if err := execMutationDocument(context.Background(), h, "c", "/crew/shared/.memory", bad, "expected", []byte("x"), nil); err == nil {
 			t.Errorf("accepted %q", bad)
 		}
 	}
-	if err := execMutationDocument(context.Background(), h, "c", "/crew/shared/.memory", "AGENT.md", "expected", []byte("a\x00b")); err == nil {
+	if err := execMutationDocument(context.Background(), h, "c", "/crew/shared/.memory", "AGENT.md", "expected", []byte("a\x00b"), nil); err == nil {
 		t.Error("accepted NUL")
 	}
 	if h2 := (&MemoryMutationHandler{}); h2.deniedWrite(memoryMutationTarget{}) != nil {
@@ -66,7 +66,7 @@ func TestOldMemorySidecarFailureIsNotReportedAsSuccessOrConflict(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := &MemoryMutationHandler{dockerOps: tc.ops}
-			err := execMutationDocument(t.Context(), h, "fixture", "/crew/shared/.memory", "AGENT.md", "expected", []byte("test note\n"))
+			err := execMutationDocument(t.Context(), h, "fixture", "/crew/shared/.memory", "AGENT.md", "expected", []byte("test note\n"), nil)
 			if err == nil || errors.Is(err, errMemorySidecarUpgradeRequired) != tc.upgrade {
 				t.Fatalf("unexpected old sidecar error: %v", err)
 			}
@@ -81,5 +81,20 @@ func TestOldMemorySidecarFailureIsNotReportedAsSuccessOrConflict(t *testing.T) {
 				t.Fatalf("missing actionable upgrade guidance: %q", body)
 			}
 		})
+	}
+}
+
+func (ops oldMemorySidecarOps) ExecAsWithApproval(_ context.Context, _, _ string, cmd []string, _ func() error) (int, []byte, error) {
+	if cmd[1] != "--memory-publish-v2" {
+		return -1, nil, errors.New("missing approval handshake")
+	}
+	return ops.code, []byte(ops.output), ops.err
+}
+
+func TestOldMemorySidecarRejectsFencedPublication(t *testing.T) {
+	h := &MemoryMutationHandler{dockerOps: oldMemorySidecarOps{code: 2, output: "flag provided but not defined: -memory-publish-v2\n"}}
+	err := execMutationDocument(t.Context(), h, "fixture", "/crew/shared/.memory", "daily/note.md", "expected", []byte("note"), func() error { t.Fatal("unsupported command requested approval"); return nil })
+	if !errors.Is(err, memory.ErrPublicationUnsupported) || !errors.Is(err, errMemorySidecarUpgradeRequired) {
+		t.Fatal(err)
 	}
 }

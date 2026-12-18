@@ -8,6 +8,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -221,5 +222,54 @@ func TestMemoryEntryDelete_ReplayComparesTheEntry(t *testing.T) {
 	// The retry carries the revision the client read before the first removal.
 	if status, out := deleteEntry(t, srv, memMutAgent, map[string]any{"operation_id": "del-x", "entry": "First fact.", "expected_sha256": read}); status != http.StatusOK || out["idempotent"] != true {
 		t.Fatalf("same id, same entry: %d %v", status, out)
+	}
+}
+
+func TestMemoryEntryDelete_RetryRequiresConfirmation(t *testing.T) {
+	for _, state := range []string{"intent", "renamed", "conflicted", "drift"} {
+		t.Run(state, func(t *testing.T) {
+			f := newMemMutFixture(t)
+			srv := f.serveEntryRoutes(memEntryCaller{userID: "test-user-id", role: "OWNER"}, memMutWS)
+			seedEntries(t, srv, "agent", "Keep me.", "Remove me.")
+			before := f.onDisk("AGENT.md")
+			body := map[string]any{"entry": "Remove me.", "operation_id": "retry-delete"}
+			status, first := deleteEntry(t, srv, memMutAgent, body)
+			if status != 200 {
+				t.Fatalf("fixture: %d %v", status, first)
+			}
+			target := f.onDisk("AGENT.md")
+			disk := before
+			stored := state
+			switch state {
+			case "renamed":
+				disk = target
+			case "drift":
+				disk += "local edit\n"
+				stored = "intent"
+			}
+			if err := os.WriteFile(f.agentFile("AGENT.md"), []byte(disk), 0600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.db.Exec("UPDATE memory_mutations SET state=?,confirmed_at=NULL WHERE id=?", stored, first["mutation_id"]); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := f.db.Exec("UPDATE memory_revisions SET revision=revision-1,content_sha256=? WHERE last_mutation_id=?", fmt.Sprintf("%x", sha256.Sum256([]byte(before))), first["mutation_id"]); err != nil {
+				t.Fatal(err)
+			}
+			status, out := deleteEntry(t, srv, memMutAgent, body)
+			if state == "conflicted" || state == "drift" {
+				if status != 409 || out["code"] != "memory_conflict" || f.onDisk("AGENT.md") != disk {
+					t.Fatalf("conflict: %d %v", status, out)
+				}
+				return
+			}
+			if status != 200 || out["idempotent"] != true || out["mutation_id"] != first["mutation_id"] || f.onDisk("AGENT.md") != target {
+				t.Fatalf("retry: %d %v", status, out)
+			}
+			var actual string
+			if err := f.db.QueryRow("SELECT state FROM memory_mutations WHERE id=?", first["mutation_id"]).Scan(&actual); err != nil || actual != "confirmed" {
+				t.Fatalf("state=%q err=%v", actual, err)
+			}
+		})
 	}
 }
