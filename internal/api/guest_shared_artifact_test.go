@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -25,6 +27,61 @@ func guestArtifactMatrix(t *testing.T) *rbacMatrix {
 	mustExec(t, m.f.db, `UPDATE workspace_members SET access_mode='restricted' WHERE user_id='bystander'`)
 	m.tokens["bystander"] = mintTokenFor(t, m.f.db, "bystander", "guestscopebystander000000000")
 	return m
+}
+
+// Neither the directory nor the pin depends on a private workflow runtime.
+// Check the full wire shape so the share can never carry draft data or ACLs.
+func TestGuestSharedArtifactCatalog(t *testing.T) {
+	m := guestArtifactMatrix(t)
+	mustExec(t, m.f.db, `INSERT INTO workspace_members(id,workspace_id,user_id,role,access_mode)
+		VALUES('other-guest','ws-new','guest','MEMBER','restricted')`)
+	const path = "/api/v1/workspaces/" + rbacWS + "/restricted-pages"
+	wantCode(t, m.do("guest", "GET", path, ""), 503, "action-only contract without runtime")
+	wantCode(t, m.do("reader", "GET", path+"?include_shared=true", ""), 404, "trusted member")
+
+	check := func(user, workspace string, shared bool) {
+		t.Helper()
+		rr := m.f.do(m.tokens[user], "GET", "/api/v1/workspaces/"+workspace+"/restricted-pages?include_shared=true", "")
+		want := []map[string]any{}
+		count := "0"
+		if shared {
+			want = append(want, map[string]any{"id": m.page, "name": "Matrix", "slug": "matrix", "shared_version": float64(2), "actions": []any{}})
+			count = "1"
+		}
+		var rows []map[string]any
+		if rr.Code != 200 || rr.Header().Get("Cache-Control") != "no-store" || rr.Header().Get("X-Total-Count") != count ||
+			json.Unmarshal(rr.Body.Bytes(), &rows) != nil || !reflect.DeepEqual(rows, want) {
+			t.Fatalf("%s/%s catalog = %d %.400s, want %v", workspace, user, rr.Code, rr.Body, want)
+		}
+		rr = m.f.do(m.tokens[user], "GET", "/api/v1/workspaces", "")
+		var directory []struct {
+			ID       string   `json:"id"`
+			Surfaces []string `json:"restricted_surfaces"`
+		}
+		if rr.Code != 200 || json.Unmarshal(rr.Body.Bytes(), &directory) != nil {
+			t.Fatalf("directory = %d %.300s", rr.Code, rr.Body)
+		}
+		for _, row := range directory {
+			if row.ID == workspace {
+				if slices.Contains(row.Surfaces, "pages") != shared {
+					t.Fatalf("%s/%s surfaces = %v, want pages=%t", workspace, user, row.Surfaces, shared)
+				}
+				return
+			}
+		}
+		t.Fatal("selected workspace missing")
+	}
+	check("guest", rbacWS, true)
+	check("guest", "ws-new", false)
+	check("bystander", rbacWS, false)
+	wantCode(t, m.do("author", "PUT", "/api/v1/pages/matrix/grants", `{"subject_type":"workspace","level":"read"}`), 200, "grant everyone")
+	check("bystander", rbacWS, false)
+	wantCode(t, m.do("author", "DELETE", "/api/v1/pages/matrix/grants?subject_type=user&subject=guest", ""), 200, "revoke")
+	check("guest", rbacWS, false)
+	wantCode(t, m.do("author", "PUT", "/api/v1/pages/matrix/grants", `{"subject_type":"user","subject_id":"guest","level":"read"}`), 200, "share again")
+	check("guest", rbacWS, true)
+	mustExec(t, m.f.db, `UPDATE artifact_version_heads SET shared_version=0 WHERE page_id=?`, m.page)
+	check("guest", rbacWS, false)
 }
 
 func TestGuestReadsOnlyTheSharedVersionOfAnArtifactSharedByName(t *testing.T) {
@@ -137,6 +194,7 @@ func TestPageGrantRefusesLevelsAGuestCannotUse(t *testing.T) {
 // The middleware admission for the artifact route, replayed directly: only
 // an artifact shared by name with this Guest passes.
 func TestRestrictedSharedArtifactAdmission(t *testing.T) {
+	t.Setenv("CREWSHIP_ARTIFACT_PROJECTS_ENABLED", "true")
 	f := newRestrictedRouteFixture(t)
 	db := f.router.db
 	var owner string
@@ -159,6 +217,21 @@ func TestRestrictedSharedArtifactAdmission(t *testing.T) {
 	grant("sa-unshared", "user", f.user, "read")
 	seed("sa-private", 1, 1)
 	grant("sa-private", "user", f.user, "read")
+	// The route fixture already grants rt-shared to this guest. Check the
+	// exact list in display-name order, including after a grant is revoked.
+	checkCatalog := func(ids ...string) {
+		t.Helper()
+		catalog, err := NewPageHandler(db, nil, nil).sharedArtifactCatalog(t.Context(), f.user, f.workspace, false)
+		if err != nil || len(catalog) != len(ids) {
+			t.Fatalf("shared artifact directory = %+v, %v", catalog, err)
+		}
+		for i, id := range ids {
+			if catalog[i].ID != id || catalog[i].SharedVersion != 1 || len(catalog[i].Actions) != 0 {
+				t.Fatalf("unexpected shared artifact at index %d: %+v", i, catalog[i])
+			}
+		}
+	}
+	checkCatalog("sa-shared", "rt-shared")
 
 	decide := func(slug, workspace string) (bool, int) {
 		req := httptest.NewRequest(http.MethodGet, "/restricted-shared-artifact-probe", nil)
@@ -188,6 +261,7 @@ func TestRestrictedSharedArtifactAdmission(t *testing.T) {
 		}
 	}
 	mustExec(t, db, `DELETE FROM page_grants WHERE page_id='sa-shared'`)
+	checkCatalog("rt-shared")
 	if ok, _ := decide("sa-shared", f.workspace); ok {
 		t.Error("revoked grant still admitted")
 	}

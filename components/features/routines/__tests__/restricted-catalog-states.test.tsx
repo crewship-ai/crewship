@@ -21,7 +21,7 @@ function RestrictedArtifactsHome({ workspaceId }: { workspaceId: string }) {
 
 const screens = [
   { name: "routines", Component: RestrictedRoutines, loading: "Loading routines…", empty: "No routines can currently be run with your access. Shared definitions appear above.", unavailable: "Routine catalog unavailable.", item: [{ slug: "allowed", name: "Allowed routine", definition_hash: "h", execution_hash: "e", inputs: [] }], option: "Allowed routine", optionRole: "radio" as const },
-  { name: "Artifacts", Component: RestrictedArtifactsHome, loading: "Loading artifacts…", empty: "No artifact actions are available with your current access.", unavailable: "Artifacts unavailable.", item: [{ slug: "p", name: "Brief", actions: [{ intent_hash: "i", panel_id: "panel", id: "go", label: "Go", inputs: [] }] }], option: "Brief", optionRole: "link" as const },
+  { name: "Artifacts", Component: RestrictedArtifactsHome, loading: "Loading artifacts…", empty: "Artifacts and actions shared with you in this workspace will appear here.", unavailable: "Artifacts unavailable.", item: [{ slug: "p", name: "Brief", actions: [{ intent_hash: "i", panel_id: "panel", id: "go", label: "Go", inputs: [] }] }], option: "Brief", optionRole: "link" as const },
 ]
 
 function json(body: unknown, status: number) { return new Response(JSON.stringify(body), { status }) }

@@ -86,7 +86,11 @@ func TestRestrictedOrdinaryRoutineAndDeclaredPageUsePrivateQueue(t *testing.T) {
 	}
 	router.SetRestrictedWorkflow(service)
 	request := func(user, method, path, body string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(method, path+"?workspace_id="+workspace, strings.NewReader(body))
+		sep := "?"
+		if strings.Contains(path, "?") {
+			sep = "&"
+		}
+		req := httptest.NewRequest(method, path+sep+"workspace_id="+workspace, strings.NewReader(body))
 		req.Header.Set("Authorization", "Bearer "+tokens[user])
 		if method == http.MethodPost && strings.Contains(path, "/application/actions/") {
 			req.Header.Set("Idempotency-Key", "published-intent-fixture")
@@ -177,6 +181,10 @@ func TestRestrictedOrdinaryRoutineAndDeclaredPageUsePrivateQueue(t *testing.T) {
 	pageCatalog := request("wf-h1", http.MethodGet, pageCatalogPath, "")
 	if pageCatalog.Code != 200 || pageCatalog.Header().Get("X-Total-Count") != "1" || !strings.Contains(pageCatalog.Body.String(), "do-work") {
 		t.Fatalf("allowed Page directory %d %s", pageCatalog.Code, pageCatalog.Body.String())
+	}
+	combined := request("wf-h1", http.MethodGet, pageCatalogPath+"?include_shared=true", "")
+	if combined.Code != 200 || combined.Body.String() != pageCatalog.Body.String() {
+		t.Fatalf("including named shares changed an action-only session: %d %s", combined.Code, combined.Body)
 	}
 	for _, forbidden := range []string{"PAGE_PRIVATE_CANARY", "producer", "params", "spec_json", "status.sh"} {
 		if strings.Contains(pageCatalog.Body.String(), forbidden) {

@@ -27,20 +27,19 @@ type restrictedPageAction struct {
 	Confirm *pages.PanelActionConfirm `json:"confirm,omitempty"`
 }
 
-// restrictedPage is one catalog entry. ID is the immutable page ID behind the
-// member's /artifacts/<id> address (#5135); it is emitted only inside an entry,
-// and an entry exists only for a page with at least one action the member is
-// currently authorized to run, so it names nothing the slug did not already.
+// The action list and the shared pin are independent grants. Both use the
+// immutable page ID behind the member's /artifacts/<id> address (#5135).
 type restrictedPage struct {
-	ID          string                 `json:"id"`
-	Slug        string                 `json:"slug"`
-	Name        string                 `json:"name"`
-	Publication int64                  `json:"publication,omitempty"`
-	Actions     []restrictedPageAction `json:"actions"`
+	ID            string                 `json:"id"`
+	Slug          string                 `json:"slug"`
+	Name          string                 `json:"name"`
+	Publication   int64                  `json:"publication,omitempty"`
+	SharedVersion int64                  `json:"shared_version,omitempty"`
+	Actions       []restrictedPageAction `json:"actions"`
 }
 
-// RestrictedCatalog exposes only executable call declarations, with no panel
-// producer payloads, draft sources, fixed params or input default values.
+// RestrictedCatalog remains action-only for existing clients. The Artifacts
+// screen also asks for the pins shared by name, independent of execution.
 func (h *PageHandler) RestrictedCatalog(w http.ResponseWriter, req *http.Request) {
 	user := UserFromContext(req.Context())
 	restricted, err := restrictedActor(req, h.db)
@@ -48,14 +47,40 @@ func (h *PageHandler) RestrictedCatalog(w http.ResponseWriter, req *http.Request
 		replyError(w, 404, "Pages unavailable")
 		return
 	}
-	if h.restrictedWorkflow == nil || h.restrictedWorkflow() == nil {
+	includeShared := req.URL.Query().Get("include_shared") == "true"
+	workspace := WorkspaceIDFromContext(req.Context())
+	result := []restrictedPage{}
+	if h.restrictedWorkflow != nil && h.restrictedWorkflow() != nil {
+		result, err = h.restrictedPageCatalog(req.Context(), user.ID, workspace, h.restrictedWorkflow().PageActionFingerprint)
+		if err != nil {
+			replyInternalError(w, h.logger, "load Page directory", err)
+			return
+		}
+	} else if !includeShared {
 		replyRestrictedRuntimeUnavailable(w)
 		return
 	}
-	result, err := h.restrictedPageCatalog(req.Context(), user.ID, WorkspaceIDFromContext(req.Context()), h.restrictedWorkflow().PageActionFingerprint)
-	if err != nil {
-		replyInternalError(w, h.logger, "load Page directory", err)
-		return
+	if includeShared {
+		if validateContentHumanCredential(req, h.db, "pages:read") != nil {
+			replyError(w, 404, "Pages unavailable")
+			return
+		}
+		shared, err := h.sharedArtifactCatalog(req.Context(), user.ID, workspace, false)
+		if err != nil {
+			replyInternalError(w, h.logger, "load shared artifacts", err)
+			return
+		}
+		byID := make(map[string]int, len(result))
+		for i, entry := range result {
+			byID[entry.ID] = i
+		}
+		for _, entry := range shared {
+			if i, ok := byID[entry.ID]; ok {
+				result[i].SharedVersion = entry.SharedVersion
+			} else {
+				result = append(result, entry)
+			}
+		}
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("X-Total-Count", strconv.Itoa(len(result)))

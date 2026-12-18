@@ -1,6 +1,6 @@
 import React from "react"
 import { afterEach, expect, it, vi } from "vitest"
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { RestrictedArtifacts } from "../restricted-artifacts"
 import PagesPage from "@/app/(dashboard)/pages/page"
 import { answerConfirm, mountConfirmHost } from "@/components/ui/__tests__/confirm-test-utils"
@@ -24,7 +24,7 @@ function response(body: unknown, status = 200) { return new Response(JSON.string
 it("submits a publication-bound declared action after host confirmation and polls only its private result", async () => {
   mountConfirmHost()
   api.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/restricted-pages")) return response(catalog)
+    if (url.endsWith("/restricted-pages?include_shared=true")) return response(catalog)
     if (init?.method === "POST") return response({ run_id: "private-run", status: "SCHEDULED" }, 202)
     if (url.endsWith("/restricted-routine-runs/private-run")) return response({ run_id: "private-run", status: "completed", step_outputs: { answer: "OWN_PAGE_RESULT" } })
     throw new Error("Unexpected shared request")
@@ -47,7 +47,7 @@ it("submits a publication-bound declared action after host confirmation and poll
 it("sends nothing when the declared action is not confirmed", async () => {
   mountConfirmHost()
   api.mockImplementation(async (url: string) => {
-    if (url.endsWith("/restricted-pages")) return response(catalog)
+    if (url.endsWith("/restricted-pages?include_shared=true")) return response(catalog)
     throw new Error("Unexpected request")
   })
   render(<Allowed />)
@@ -65,7 +65,7 @@ it("retries the same frozen Page admission and clears a revoked private result",
   let submitted = 0
   let polls = 0
   api.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/restricted-pages")) return response(catalog)
+    if (url.endsWith("/restricted-pages?include_shared=true")) return response(catalog)
     if (init?.method === "POST") { if (++submitted === 1) throw new TypeError("network disconnected"); return response({ run_id: "private-run", status: "DEDUPED" }, 202) }
     if (url.endsWith("/restricted-routine-runs/private-run")) { if (++polls === 1) return response({ run_id: "private-run", status: "running", step_outputs: { answer: "REVOKED_PAGE_RESULT" } }); return response({ error: "unavailable" }, 404) }
     throw new Error("Unexpected shared request")
@@ -103,7 +103,7 @@ it("ordinary Pages moves a restricted member to Artifacts, and a trusted member 
 
 it("names neither a missing artifact nor the catalog behind the gate", async () => {
   api.mockImplementation(async (url: string) => {
-    if (url.endsWith("/restricted-pages")) return response(catalog)
+    if (url.endsWith("/restricted-pages?include_shared=true")) return response(catalog)
     throw new Error("Unexpected request")
   })
   render(<RestrictedArtifacts workspaceId="workspace" focus="secret-brief" hrefFor={slug => `/artifacts?item=${slug}`} homeHref="/artifacts?workspace_id=workspace" />)
@@ -120,7 +120,7 @@ it("a pending action on one artifact neither locks nor lands on the next one", a
   mountConfirmHost()
   let finish: (value: Response) => void = () => {}
   api.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/restricted-pages")) return response(two)
+    if (url.endsWith("/restricted-pages?include_shared=true")) return response(two)
     if (init?.method === "POST") return new Promise<Response>(resolve => { finish = resolve })
     throw new Error("Unexpected request")
   })
@@ -147,7 +147,7 @@ it("a confirmation accepted after moving to another artifact sends nothing and l
   mountConfirmHost()
   const posts: string[] = []
   api.mockImplementation(async (url: string, init?: RequestInit) => {
-    if (url.endsWith("/restricted-pages")) return response(two)
+    if (url.endsWith("/restricted-pages?include_shared=true")) return response(two)
     if (init?.method === "POST") { posts.push(url); return response({ run_id: "run", status: "completed" }, 202) }
     throw new Error("Unexpected request")
   })
@@ -166,4 +166,75 @@ it("a confirmation accepted after moving to another artifact sends nothing and l
   expect(screen.queryByRole("button", { name: "Retry request" })).toBeNull()
   fireEvent.click(screen.getByRole("button", { name: "Run action" }))
   await waitFor(() => expect(posts).toEqual(["/api/v1/pages/other/panels/panel/actions/go?workspace_id=workspace"]))
+})
+
+const share = { id: "page-design", slug: "design", name: "Brand guide", shared_version: 2, actions: [] }
+const pinned = {
+  page_id: share.id, can_write: false, shared_version: 2, latest_version: 3,
+  manifest: { version: 2, entrypoint: "index.html", files: [
+    { path: "index.html", media_type: "text/html", content: "<h1>Shared cover</h1>" },
+    { path: "colors.html", media_type: "text/html", content: "<h1>Shared colors</h1>" },
+  ] },
+}
+const guest = (focus: string | null, workspaceId = "workspace") => <RestrictedArtifacts workspaceId={workspaceId}
+  focus={focus} byId={focus !== null} hrefFor={slug => `/artifacts?item=${slug}`} homeHref="/artifacts" />
+const directory = "/api/v1/workspaces/workspace/restricted-pages?include_shared=true"
+const detail = "/api/v1/pages/%40page-design/artifact?workspace_id=workspace&version=2"
+
+it("lists only named pins under Shared with me, separately from granted actions", async () => {
+  api.mockResolvedValueOnce(response([share, ...catalog, { ...share, id: "unshared", name: "No pin", shared_version: 0 }]))
+  render(guest(null))
+  const list = within(await screen.findByRole("region", { name: "Shared with me" }))
+  expect(list.getAllByRole("link")).toHaveLength(1)
+  expect(list.getByRole("link", { name: /Brand guide.*Read only.*Version 2/ })).toHaveAttribute("href", "/artifacts/page-design?workspace_id=workspace")
+  expect(screen.getByRole("link", { name: /Allowed Page/ })).toBeVisible()
+  expect(screen.queryByText("No pin")).toBeNull()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([directory])
+})
+
+it("opens only the catalog pin in the sandbox and removes the entire preview after revocation", async () => {
+  api.mockResolvedValueOnce(response([share])).mockResolvedValueOnce(response(pinned)).mockResolvedValueOnce(response([]))
+  render(guest(share.id))
+  const preview = await screen.findByTitle("Preview of Brand guide")
+  expect(preview).toHaveAttribute("sandbox", "allow-scripts")
+  expect(preview.getAttribute("srcdoc")).toContain("Shared cover")
+  fireEvent.change(screen.getByRole("combobox", { name: "Screen" }), { target: { value: "colors.html" } })
+  expect(preview.getAttribute("srcdoc")).toContain("Shared colors")
+  expect(screen.queryByRole("combobox", { name: "Action" })).toBeNull()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail])
+  const visible = vi.spyOn(document, "visibilityState", "get").mockReturnValue("visible")
+  fireEvent(document, new Event("visibilitychange"))
+  await screen.findByText("This artifact isn’t part of your access")
+  expect(document.body.innerHTML).not.toContain(share.name)
+  expect(document.querySelector("iframe")).toBeNull()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail, directory])
+  visible.mockRestore()
+})
+
+it.each([
+  ["revoked", {}, 404],
+  ["different artifact", { ...pinned, page_id: "other" }, 200],
+  ["changed pin", { ...pinned, shared_version: 3 }, 200],
+  ["different version", { ...pinned, manifest: { ...pinned.manifest, version: 3 } }, 200],
+] as const)("discards the name and content when the detail is %s", async (_reason, body, status) => {
+  api.mockResolvedValueOnce(response([share])).mockResolvedValueOnce(response(body, status))
+  render(guest(share.id))
+  await screen.findByText("This artifact isn’t part of your access")
+  expect(document.body.innerHTML).not.toContain(share.name)
+  expect(document.querySelector("iframe")).toBeNull()
+})
+
+it("does not restore an old workspace preview when its response arrives late", async () => {
+  let finish: (value: Response) => void = () => {}
+  api.mockResolvedValueOnce(response([share])).mockImplementationOnce(() => new Promise<Response>(resolve => { finish = resolve }))
+    .mockResolvedValueOnce(response([]))
+  const view = render(guest(share.id))
+  await screen.findByText("Opening shared version…")
+  view.rerender(guest(null, "other"))
+  expect(screen.queryByText(share.name)).toBeNull()
+  await screen.findByText("No artifacts shared with you yet")
+  await act(async () => { finish(response(pinned)) })
+  expect(document.body.innerHTML).not.toContain(share.name)
+  expect(document.querySelector("iframe")).toBeNull()
+  expect(api.mock.calls.map(([url]) => url)).toEqual([directory, detail, "/api/v1/workspaces/other/restricted-pages?include_shared=true"])
 })

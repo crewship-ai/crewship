@@ -22,6 +22,7 @@ func (h *WorkspaceHandler) memberRestrictedSurfaces(ctx context.Context, user, w
 	}
 	routines := false
 	var pages []restrictedPage
+	pageHandler := NewPageHandler(h.db, nil, h.logger)
 	if eligible {
 		var profiles func(string) bool
 		if h.restrictedWorkflow != nil {
@@ -31,10 +32,15 @@ func (h *WorkspaceHandler) memberRestrictedSurfaces(ctx context.Context, user, w
 		if err != nil && !errors.Is(err, restrictedworkflow.ErrDenied) {
 			return nil, err
 		}
-		pageHandler := NewPageHandler(h.db, nil, h.logger)
 		pages, err = pageHandler.restrictedPageCatalog(ctx, user, workspace, func(ctx context.Context, user, workspace string, action pipeline.PageActionInvocation) (string, error) {
 			return restrictedworkflow.AuthorizedPageActionFingerprint(ctx, h.db, user, workspace, action, profiles)
 		}, true)
+		if err != nil {
+			return nil, err
+		}
+	}
+	if len(pages) == 0 {
+		pages, err = pageHandler.sharedArtifactCatalog(ctx, user, workspace, true)
 		if err != nil {
 			return nil, err
 		}

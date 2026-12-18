@@ -1,0 +1,1 @@
+- **Guests can find projects shared with them in Artifacts.** The list shows versions explicitly shared with their account in the active workspace. Guests can preview supported HTML screens read-only. Revoking a grant removes the project from the list.

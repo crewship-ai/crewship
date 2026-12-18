@@ -121,7 +121,7 @@ workspace middleware can reject the request before projection.
 When the server has no private execution runtime, a restricted member of the
 workspace receives HTTP 503 with
 `{"error": "...", "code": "restricted_runtime_unavailable"}` from this catalog,
-from `GET /api/v1/workspaces/{workspaceId}/restricted-pages`, from routine run
+from the action-only `GET /api/v1/workspaces/{workspaceId}/restricted-pages`, from routine run
 admission and from restricted Page action dispatch. The code is a server-wide
 fact and is sent only after the caller is established as a restricted member;
 every access refusal stays the opaque 404 with no code. Clients show "Private
@@ -153,6 +153,14 @@ The request has no JSON body. The HTTP 200 response contains `run_id`, `status`,
 404. Authentication and workspace middleware apply before projection.
 
 `GET /api/v1/workspaces/{workspaceId}/restricted-pages` returns Pages with at least one currently executable declared action. Each row contains the immutable page `id` (the member's `/artifacts/<id>` address; present only in returned rows, so it names nothing the slug does not), `slug`, `name`, optional current `publication`, and `actions` (`panel_id`, `id`, `label`, collected input descriptors and optional host confirmation). The count includes only returned Pages. Existing Page/panel visibility and action role floors, every graph resource grant and installed profile eligibility apply before disclosure. Page applications additionally require the current published declaration; drafts and publication/declaration mismatches are omitted. Fixed parameters, input defaults and producer data are excluded.
+
+The Artifacts screen adds `?include_shared=true` to include artifact projects
+shared with a Guest by name. This requires a live session or a CLI token with
+Page read access. Only these entries carry `shared_version`. Each page ID
+appears once in the count and response. Reading a shared version grants no
+actions. The combined directory works without a private runtime and returns
+an empty `actions` array for read-only entries. Omitting the parameter keeps
+the action-only contract.
 
 The restricted Pages UI uses this directory and the existing declared action endpoints. Published actions include their `publication` in the request. Confirmation remains in host chrome, scalar inputs are collected locally, and accepted runs poll their own private receipt. Unknown submission retries retain the same body and idempotency key; each result fetch checks current authority, and a rejected poll clears the displayed run. Generic application assets and shared WebSocket data are not enabled by this directory.
 

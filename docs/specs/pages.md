@@ -1330,26 +1330,36 @@ entry address, so navigation inside Pages never tears down an open editor.
 
 A restricted session has no Pages screen (#5132). Its one surface, the
 server's `pages` surface (`internal/api/restricted_surfaces.go`), is
-`/artifacts` (`lib/restricted-surfaces.ts`). There `ArtifactsRoute` renders only
-`RestrictedArtifacts`: the artifacts that have declared actions shared with
-the member, and those actions. It sends exactly the requests the Page actions
-catalog sent at `/pages`: `GET /api/v1/workspaces/{id}/restricted-pages`, the
-publication-bound action `POST` and its own run poll. It never mounts the
-library, the detail or Design, because `GET /api/v1/pages` and
-`GET /api/v1/pages/{slug}` are not on the restricted allowlist.
+`/artifacts` (`lib/restricted-surfaces.ts`). The **Shared with me** list reads
+`GET /api/v1/workspaces/{id}/restricted-pages?include_shared=true`. Each
+project requires a live Read grant naming this Guest in the selected workspace
+and a current shared version. An existing Comment grant permits the same
+read-only view. Private outputs, grants to a crew, folder or workspace,
+and grants with a retired or ineligible issuer never qualify. Declared
+actions appear separately under their own execution permissions.
+
+Opening a listed project reads `GET /api/v1/pages/@{id}/artifact` with its
+workspace and shared version. The server checks the grant again. Guests
+can switch between self-contained HTML screens in the sandbox. A preview
+requiring the interactive runtime or the Slides projection shows an
+unavailable message. The Guest view makes no history, discussion, live
+data, library or editor requests. The directory refreshes on returning
+to the tab, every minute while visible and on **Check again**. Losing a
+share removes the preview. Changing workspace or account clears the view
+before the next directory read.
 
 | Restricted address | Shows |
 |---|---|
-| `/artifacts` | the granted artifacts, each with its action count |
-| `/artifacts?item=<slug>` | that artifact's actions, if the catalog lists it; otherwise the access gate |
-| `/artifacts/<id>` | that artifact's actions, if a catalog entry carries this `id`; otherwise the access gate |
+| `/artifacts` | shared versions and independently granted actions |
+| `/artifacts?item=<slug>` | the matching entry's shared version or actions, otherwise the access gate |
+| `/artifacts/<id>` | the matching entry's shared version or actions, otherwise the access gate |
 
 The gate reads "This artifact isn’t part of your access". It never names the
 address or any artifact. Both addresses are matched only against the catalog
 the home reads too, so the address is never sent to decide access: an ID that
 was never granted, never existed or was deleted gets the same request, the same
-response and the same gate (#5135). An artifact listed without actions was never shown
-before and is not shown now.
+response and the same gate (#5135). An entry without a shared version or
+authorized actions stays hidden.
 
 Old `/pages` addresses stay mountable for the surface only so that they can
 move (`restricted-artifacts-url.ts`, by address alone, with `router.replace`).
