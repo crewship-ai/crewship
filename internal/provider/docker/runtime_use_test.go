@@ -168,7 +168,7 @@ func TestIdleNetworkRuntimeAfterRename(t *testing.T) {
 				w.Header().Set("Content-Type", "application/json")
 				switch {
 				case strings.HasSuffix(r.URL.Path, "/containers/json"):
-					_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": oldID, "Labels": labels, "State": "running"}})
+					_ = json.NewEncoder(w).Encode([]map[string]any{{"Id": oldID, "Names": []string{"/crewship-team-before-crew"}, "Labels": labels, "State": "running"}})
 				case strings.HasSuffix(r.URL.Path, "/"+oldID+"/json"):
 					_ = json.NewEncoder(w).Encode(map[string]any{"Id": oldID, "Config": map[string]any{"Labels": labels}, "State": map[string]any{"Running": true, "Status": "running"}})
 				case strings.HasSuffix(r.URL.Path, "/json"):

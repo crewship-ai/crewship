@@ -60,7 +60,9 @@ func TestRemoteMiseResolverRejectsUnownedImagesBeforeBuilder(t *testing.T) {
 				t.Fatal("unexpected successful proposal")
 			}
 			if mode == "owned" {
-				if creates != 1 || calls != 3 {
+				// Two image inspects before the create, one more by the create
+				// itself (it overrides reserved labels the image declares).
+				if creates != 1 || calls != 4 {
 					t.Fatalf("owned image did not reach existing resolver: calls=%d creates=%d", calls, creates)
 				}
 			} else if creates != 0 {

@@ -291,18 +291,23 @@ to remove crash leaks:
   that holds.
   </Warning>
 
-  Crew containers now set `crewship.temp` to the empty string at create,
-  which stops the inheritance: the daemon merges an image label only for a
-  key the create request leaves unset, so the explicit empty value wins and
-  the container drops out of `--filter label=crewship.temp=provision`.
+  Every container Crewship creates (crew runtimes, service sidecars,
+  sandboxes, helpers and the scratch containers themselves) now sets each
+  reserved `crewship.*` label it reads to its own value, or to the empty
+  string, at create. That stops the inheritance: the daemon merges an image
+  label only for a key the create request leaves unset, so the explicit
+  empty value wins and a crew container drops out of
+  `--filter label=crewship.temp=provision`.
 
   Consequence for `docker ps`: an **exact-value** filter
   (`label=crewship.temp=provision`) now lists only scratch containers plus
-  any crew container created before this release. A **key-only** filter
-  (`label=crewship.temp`) still lists every crew, because the key is present
-  with an empty value. Filter by `name=crewship-provision-` when you want
-  only genuine scratch containers — that is what the sweeper itself decides
-  on.
+  containers created before this release. A **key-only** filter
+  (`label=crewship.temp`, or any other reserved key such as
+  `label=crewship.crew-id`) matches **every** container Crewship created,
+  because the key is present with an empty value. Filter on a value
+  (`label=crewship.crew-id=<id>`), or by `name=crewship-provision-` when you
+  want only genuine scratch containers — that is what the sweeper itself
+  decides on.
 
   Scratch containers leaked before this release carry a Docker-assigned
   random name and are no longer swept automatically. Remove them by hand if
