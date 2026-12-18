@@ -72,7 +72,9 @@ func (p *Provider) replacementContext(ctx context.Context, crewID string, inspec
 		}
 	case team.MountsUnknown:
 		if err := p.verifyConfiguredVolumeMounts(ctx, inspect, crewID, rec); err != nil {
-			return ctx, "", err
+			// A partial configuration cannot authorize detaching the volume.
+			// Preserve the repair detail and the restart safety classification.
+			return ctx, "", fmt.Errorf("%w: %w", provider.ErrRuntimeStorageUnverified, err)
 		}
 	default:
 		// Validates the configuration first: an invalid legacy mount fails

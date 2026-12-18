@@ -160,8 +160,8 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 	// explains blocks the replacement. With them known, the replacement
 	// detaches it (it stays on the host) and carries the anonymous volume.
 	cfg := provider.CrewConfig{ID: "crew", Slug: "eng", NetworkMode: "restricted", MountsUnknown: true}
-	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); !errors.Is(err, provider.ErrRuntimeStorageUnverified) {
-		t.Fatalf("replacement with extra volumes: %v, want unverified replacement storage", err)
+	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); !errors.Is(err, provider.ErrRuntimeStorageUnverified) || !errors.Is(err, devcontainer.ErrMountNotAllowed) {
+		t.Fatalf("replacement with extra volumes: %v, want unverified storage and a refused mount", err)
 	}
 	cfg.MountsUnknown = false
 	if err := p.verifyUnusedCrewRuntime(t.Context(), cfg.ID, id, &cfg, true); err != nil {
