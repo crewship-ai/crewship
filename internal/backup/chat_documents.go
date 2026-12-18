@@ -88,8 +88,11 @@ func validateChatDocuments(d *DBDump) error {
 		}
 		private, err := rowInt64(p, "private_audience")
 		visibility := rowString(c, "visibility")
-		if err != nil || rowString(p, "owner_user_id") != owner || rowString(c, "created_by") != owner ||
-			!(visibility == "private" && private == 1 && p["folder_id"] == nil && p["owner_crew_id"] == nil || visibility == "group" && private == 0) {
+		// Adding a participant changes the chat to a group without widening
+		// any private pages already created in it.
+		personal := private == 1 && p["folder_id"] == nil && p["owner_crew_id"] == nil
+		validAudience := visibility == "private" && personal || visibility == "group" && (personal || private == 0)
+		if err != nil || p["private_audience"] == nil || !validAudience || rowString(p, "owner_user_id") != owner || rowString(c, "created_by") != owner {
 			return fmt.Errorf("%w: audience mismatch", errChatDocumentBinding)
 		}
 		hidden, err := rowInt64(p, "chat_document_hidden")
@@ -107,6 +110,10 @@ func checkChatDocumentTargets(ctx context.Context, tx *sql.Tx, d *DBDump, after 
 		return nil
 	}
 	versions := chatDocumentVersions(d)
+	audiences := map[string]any{}
+	for _, p := range d.Tables["pages"] {
+		audiences[rowString(p, "id")] = p["private_audience"]
+	}
 	chats := map[string]string{}
 	for _, c := range d.Tables["chats"] {
 		chats[rowString(c, "id")] = rowString(c, "visibility")
@@ -122,7 +129,8 @@ func checkChatDocumentTargets(ctx context.Context, tx *sql.Tx, d *DBDump, after 
     JOIN attachments a ON a.id=d.attachment_id AND a.chat_id=c.id AND a.workspace_id=d.workspace_id
       AND a.owner_type='chat' AND a.state='stored' AND a.sha256=d.source_sha256
     JOIN pages p ON p.id=d.page_id AND p.workspace_id=d.workspace_id AND p.owner_user_id=d.created_by
-      AND p.private_audience=(c.visibility='private') AND p.chat_document_hidden=(d.shared_at IS NULL)
+      AND p.private_audience=?12 AND (p.private_audience=0 OR (p.folder_id IS NULL AND p.owner_crew_id IS NULL))
+      AND p.chat_document_hidden=(d.shared_at IS NULL)
     JOIN craft_native_documents n ON n.page_id=p.id AND n.workspace_id=p.workspace_id AND n.application_id=d.application
     JOIN artifact_version_heads h ON h.page_id=p.id AND h.workspace_id=p.workspace_id AND h.content_type=d.application
     JOIN artifact_versions v ON v.page_id=p.id AND v.workspace_id=p.workspace_id AND v.version=h.latest_version
@@ -130,7 +138,7 @@ func checkChatDocumentTargets(ctx context.Context, tx *sql.Tx, d *DBDump, after 
       AND d.source_sha256=?6 AND d.application=?7 AND d.created_by=?8 AND d.state='ready'
       AND c.visibility=?9 AND v.version=?10 AND v.manifest_json=?11)`
 			version := versions[rowString(doc, "page_id")]
-			args = append(args, doc["source_sha256"], doc["application"], doc["created_by"], chats[rowString(doc, "chat_id")], version["version"], version["manifest_json"])
+			args = append(args, doc["source_sha256"], doc["application"], doc["created_by"], chats[rowString(doc, "chat_id")], version["version"], version["manifest_json"], audiences[rowString(doc, "page_id")])
 		}
 		if err := tx.QueryRowContext(ctx, query, args...).Scan(&ok); err != nil {
 			return fmt.Errorf("backup: check chat document: %w", err)
