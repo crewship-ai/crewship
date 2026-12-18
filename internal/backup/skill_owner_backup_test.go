@@ -1,9 +1,21 @@
-package backup
+package backup_test
 
 import (
 	"context"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/backup"
 )
+
+func skillRowString(row map[string]any, key string) string {
+	switch v := row[key].(type) {
+	case string:
+		return v
+	case []byte:
+		return string(v)
+	}
+	return ""
+}
 
 // A workspace's own skills travel in its bundle and in its crews' bundles
 // even when no agent holds them, and another workspace's never do.
@@ -20,22 +32,22 @@ func TestDump_CarriesOwnedSkills(t *testing.T) {
 			t.Fatalf("seed: %v", err)
 		}
 	}
-	ids := func(d *DBDump) map[string]bool {
+	ids := func(d *backup.DBDump) map[string]bool {
 		out := map[string]bool{}
 		for _, row := range d.Tables["skills"] {
-			out[rowString(row, "id")] = true
+			out[skillRowString(row, "id")] = true
 		}
 		return out
 	}
-	wsDump, err := DumpWorkspace(ctx, db, ws)
+	wsDump, err := backup.DumpWorkspace(ctx, db, ws)
 	if err != nil {
 		t.Fatalf("DumpWorkspace: %v", err)
 	}
-	crewDump, err := DumpCrew(ctx, db, "c_alpha")
+	crewDump, err := backup.DumpCrew(ctx, db, "c_alpha")
 	if err != nil {
 		t.Fatalf("DumpCrew: %v", err)
 	}
-	for name, d := range map[string]*DBDump{"workspace": wsDump, "crew": crewDump} {
+	for name, d := range map[string]*backup.DBDump{"workspace": wsDump, "crew": crewDump} {
 		got := ids(d)
 		if !got["sk_idle_own"] {
 			t.Errorf("%s bundle misses the workspace's unassigned skill: %v", name, got)
@@ -59,22 +71,22 @@ func TestRemapIDs_ForkOwnsItsSkills(t *testing.T) {
 		VALUES ('sk_fork_owned', 'Fork owned', 'fork-owned', 'Fork owned', ?)`, ws); err != nil {
 		t.Fatal(err)
 	}
-	dump, err := DumpWorkspace(ctx, db, ws)
+	dump, err := backup.DumpWorkspace(ctx, db, ws)
 	if err != nil {
 		t.Fatalf("DumpWorkspace: %v", err)
 	}
-	if err := RemapIDs(ctx, db, dump); err != nil {
+	if err := backup.RemapIDs(ctx, db, dump); err != nil {
 		t.Fatalf("RemapIDs: %v", err)
 	}
-	forkID := rowString(dump.Tables["workspaces"][0], "id")
+	forkID := skillRowString(dump.Tables["workspaces"][0], "id")
 	if forkID == "" || forkID == ws {
 		t.Fatalf("fork workspace id = %q", forkID)
 	}
 	found := false
 	for _, row := range dump.Tables["skills"] {
-		if rowString(row, "id") == "sk_fork_owned" {
+		if skillRowString(row, "id") == "sk_fork_owned" {
 			found = true
-			if got := rowString(row, "workspace_id"); got != forkID {
+			if got := skillRowString(row, "workspace_id"); got != forkID {
 				t.Errorf("forked skill owned by %q, want the fork %q", got, forkID)
 			}
 		}
