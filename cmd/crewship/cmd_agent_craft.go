@@ -86,12 +86,12 @@ func agentCraftSend(cmd *cobra.Command, body map[string]any) error {
 	}
 	fmt.Fprintln(cmd.OutOrStdout(), pretty.String())
 	var refused struct {
-		Status  string `json:"status"`
+		Status  string `json:"status" yaml:"status"`
 		Refusal *struct {
-			Reason  string `json:"reason"`
-			Message string `json:"message"`
-			Hint    string `json:"hint"`
-		} `json:"refusal"`
+			Reason  string `json:"reason" yaml:"reason"`
+			Message string `json:"message" yaml:"message"`
+			Hint    string `json:"hint" yaml:"hint"`
+		} `json:"refusal" yaml:"refusal"`
 	}
 	if err := json.Unmarshal(out, &refused); err != nil || bytes.Equal(bytes.TrimSpace(out), []byte("null")) {
 		return transportError(fmt.Errorf("unexpected answer (HTTP %d)", resp.StatusCode))
