@@ -184,6 +184,7 @@ describe("field errors take focus", () => {
     vi.mocked(serverFetch).mockResolvedValueOnce(Response.json({ needs_bootstrap: true }))
     render(<BootstrapPage />)
     await screen.findByRole("heading", { name: "Create the administrator account" })
+    fireEvent.change(screen.getByLabelText("Setup code"), { target: { value: "a".repeat(64) } })
     fireEvent.change(screen.getByLabelText("Full name"), { target: { value: "Alex Johnson" } })
     fireEvent.change(screen.getByLabelText("Email"), { target: { value: "admin@example.test" } })
     fireEvent.change(screen.getByLabelText("Password", { exact: true }), { target: { value: "long-enough-pw" } })
