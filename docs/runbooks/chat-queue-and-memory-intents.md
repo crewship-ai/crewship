@@ -196,7 +196,8 @@ accepts requests:
 - the host may not write the file itself (it is published through the crew
   container): the intent stays pending, and the next write of that file
   completes it. This includes a first write whose `daily/` directory
-  the host could not create. The sidecar locks the file, checks the base
+  the host could not create and a writable directory whose canonical
+  lock the host cannot open. The sidecar locks the file, checks the base
   hash and syncs a temporary file before asking the host to confirm
   authority. It discards the file if approval takes two seconds or more.
 

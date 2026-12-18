@@ -727,10 +727,6 @@ func lockMutation(ctx context.Context, req MutateRequest, file *mutationFile) (f
 		return nil, fmt.Errorf("acquire mutation lock: %w", err)
 	}
 	unlock := func() { _ = lk.Unlock() }
-	if fallback, ok := lk.(*deniedFallbackLock); ok {
-		file.fallback = fallback
-		file.delegated = fallback.delegated
-	}
 
 	if err := ctx.Err(); err != nil {
 		unlock()

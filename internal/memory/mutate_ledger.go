@@ -425,7 +425,8 @@ func recoverPending(ctx context.Context, db *sql.DB, blobRoot, storageRoot strin
 }
 
 // recoverFileLocked runs §8's recovery hash protocol for ONE key. The caller
-// must already hold that key's file lock.
+// must hold the canonical lock or the host sentinel. With only the
+// sentinel, publication requires the crew writer to lock and compare again.
 //
 //	file matches the TARGET hash -> the rename happened, the confirmation did
 //	                                not. Complete the DB confirmation.
@@ -563,13 +564,11 @@ func recoverFileLocked(ctx context.Context, db *sql.DB, workspaceID, auditPath s
 				return recovered, fenced, fmt.Errorf("recovery blob for mutation %s hashes to %s, expected %s",
 					p.id, short(got), short(p.targetSHA))
 			}
-			// An older sidecar could refuse the first daily write before
-			// creating daily/. Never write through an unpinned path at boot.
-			// Leave a live creation for inline recovery with the crew writer.
-			if file.missingDaily && file.deniedWrite == nil {
+			prepared, perr := file.prepare(p.baseSHA, blob)
+			if errors.Is(perr, errNeedsCrewWriter) {
+				// Boot has no crew writer. Leave the verified intent pending.
 				continue
 			}
-			prepared, perr := file.prepare(p.baseSHA, blob)
 			if perr != nil {
 				return recovered, fenced, fmt.Errorf("recovery write %s: %w", canonicalPath, perr)
 			}

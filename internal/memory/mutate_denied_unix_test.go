@@ -357,6 +357,12 @@ func TestDelegatedFenceAfterLockAndPrepare(t *testing.T) {
 					t.Fatal(err)
 				}
 				req.testHook = nil
+				// Boot can lock but cannot prepare a tempfile or delegate.
+				n, c, err := RecoverPendingAuthorized(t.Context(), f.db, f.blobRoot, f.dir, req.RecoverAuthorize)
+				if err != nil || n != 0 || c != 0 || f.onDisk(t) != "base\n" {
+					t.Fatalf("read-only boot: %d recovered, %d conflicts, %v", n, c, err)
+				}
+				assertPending(t, f, 1)
 			}
 			_, err := MutateRooted(t.Context(), f.db, req)
 			if mode == "success" {
@@ -370,6 +376,95 @@ func TestDelegatedFenceAfterLockAndPrepare(t *testing.T) {
 			}
 			if tmp, _ := filepath.Glob(f.path + ".tmp.*"); len(tmp) != 0 {
 				t.Fatal("leaked temp")
+			}
+			assertPending(t, f, 0)
+		})
+	}
+}
+
+// A writable directory permits rename even when the host cannot open the
+// existing canonical lock. The host sentinel alone cannot exclude local edits.
+func TestRecoveryWithInaccessibleCanonicalLock(t *testing.T) {
+	for _, mode := range []string{"resume", "concurrent-edit", "already-renamed", "drift", "expired"} {
+		t.Run(mode, func(t *testing.T) {
+			f := newMutateFixture(t)
+			ctx := t.Context()
+			if err := os.WriteFile(f.path, []byte("base\n"), 0600); err != nil {
+				t.Fatal(err)
+			}
+			req := f.req("redo", OpAppend, "note\n")
+			req.StorageRoot = f.dir
+			req.testHook = crashAt("after_intent")
+			if mode == "already-renamed" {
+				req.testHook = crashAt("after_rename")
+			}
+			if _, err := MutateRooted(ctx, f.db, req); !errors.Is(err, errSimulatedCrash) {
+				t.Fatalf("interrupt: %v", err)
+			}
+			lock := f.path + ".lock"
+			if err := os.Chmod(lock, 0); err != nil {
+				t.Fatal(err)
+			}
+			if probe, err := os.OpenFile(lock, os.O_RDWR, 0); err == nil {
+				probe.Close()
+				t.Fatal("run as an unprivileged user: lock permissions bypassed")
+			} else if !HostAccessDenied(err) {
+				t.Fatal(err)
+			}
+
+			want, confirmed, conflicts := "base\n", 0, 0
+			switch mode {
+			case "already-renamed":
+				want, confirmed = "base\nnote\n", 1
+			case "drift":
+				want, conflicts = "local\n", 1
+				if err := os.WriteFile(f.path, []byte(want), 0600); err != nil {
+					t.Fatal(err)
+				}
+			case "expired":
+				conflicts = 1
+			}
+			req.RecoverAuthorize = func(context.Context, IntentAuthority) error {
+				if mode == "expired" {
+					return errors.New("expired")
+				}
+				return nil
+			}
+			n, c, err := RecoverPendingAuthorized(ctx, f.db, f.blobRoot, f.dir, req.RecoverAuthorize)
+			if err != nil || n != confirmed || c != conflicts || f.onDisk(t) != want {
+				t.Fatalf("boot confirmed=%d conflicts=%d disk=%q err=%v", n, c, f.onDisk(t), err)
+			}
+			assertPending(t, f, 1-confirmed-conflicts)
+			if confirmed+conflicts != 0 {
+				return
+			}
+
+			req.testHook = nil
+			req.Authorize = func(context.Context) error { return nil }
+			req.DeniedWrite = func(context.Context, string, []byte, func() error) error { return ErrPublicationUnsupported }
+			if err := RecoverOperationRooted(ctx, f.db, req); !errors.Is(err, ErrPublicationUnsupported) || f.onDisk(t) != want {
+				t.Fatalf("old sidecar: %v, disk=%q", err, f.onDisk(t))
+			}
+			assertPending(t, f, 1)
+			req.DeniedWrite = func(ctx context.Context, sha string, content []byte, fence func() error) error {
+				// Stand in for the crew uid that has access to the lock.
+				if err := os.Chmod(lock, 0600); err != nil {
+					return err
+				}
+				if mode == "concurrent-edit" {
+					if err := PublishRootedCAS(ctx, f.dir, f.path, sha256Hex([]byte("base\n")), []byte("local\n")); err != nil {
+						t.Fatal(err)
+					}
+				}
+				return PublishRootedCASAuthorized(ctx, f.dir, f.path, sha, content, fence)
+			}
+			err = RecoverOperationRooted(ctx, f.db, req)
+			if mode == "concurrent-edit" {
+				if !errors.Is(err, ErrMemoryConflict) || f.onDisk(t) != "local\n" {
+					t.Fatalf("local edit: %v, disk=%q", err, f.onDisk(t))
+				}
+			} else if err != nil || f.onDisk(t) != "base\nnote\n" {
+				t.Fatalf("resume: %v, disk=%q", err, f.onDisk(t))
 			}
 			assertPending(t, f, 0)
 		})

@@ -24,11 +24,10 @@ type mutationFile struct {
 
 	// deniedWrite publishes the content when the host is refused write
 	// access to the memory tree, and deniedLock is the host-owned sentinel
-	// that serialises writers in that case. Both are set only when the
-	// caller supplied MutateRequest.DeniedWrite.
+	// that serialises host writers. Boot recovery takes the same sentinel
+	// but has no container writer.
 	deniedWrite func(string, []byte, func() error) error
 	fallback    *deniedFallbackLock
-	delegated   bool
 	deniedLock  string
 }
 
@@ -189,11 +188,18 @@ type preparedPublication struct {
 	temp *durableTemp
 }
 
+var errNeedsCrewWriter = errors.New("canonical lock unavailable to host, crew writer required")
+
 // prepare does the durable half of the write: tempfile created beside the
 // canonical file, written, fsynced and closed. On error nothing is left on
 // disk.
 func (f *mutationFile) prepare(expectedSHA string, content []byte) (*preparedPublication, error) {
-	if f.delegated {
+	if f.fallback != nil && f.fallback.delegated {
+		// Directory write access alone permits rename but cannot exclude
+		// a crew writer. Leave the intent pending until inline recovery.
+		if f.deniedWrite == nil {
+			return nil, errNeedsCrewWriter
+		}
 		// The sidecar will acquire the canonical lock and verify the base.
 		return &preparedPublication{file: f, expectedSHA: expectedSHA, content: content}, nil
 	}
@@ -210,11 +216,10 @@ func (f *mutationFile) prepare(expectedSHA string, content []byte) (*preparedPub
 		// An existing lock file can be writable even when its parent is
 		// read-only. Keep the host sentinel while handing off the canonical
 		// lock. The sidecar must acquire it and compare the base again.
-		if f.fallback != nil && HostAccessDenied(err) {
+		if f.fallback != nil && f.deniedWrite != nil && HostAccessDenied(err) {
 			if err := f.fallback.delegate(); err != nil {
 				return nil, err
 			}
-			f.delegated = true
 			return &preparedPublication{file: f, expectedSHA: expectedSHA, content: content}, nil
 		}
 		return nil, err
@@ -260,10 +265,13 @@ func (f *mutationFile) lock() interface {
 	if f.deniedLock == "" {
 		return primary
 	}
-	if f.missing {
-		return &deniedFallbackLock{fallback: f.deniedLock}
+	// Keep the lock itself as the source of publication authority for
+	// both boot and inline recovery, including a missing daily directory.
+	f.fallback = &deniedFallbackLock{fallback: f.deniedLock}
+	if !f.missing {
+		f.fallback.primary = primary
 	}
-	return &deniedFallbackLock{primary: primary, fallback: f.deniedLock}
+	return f.fallback
 }
 
 // shareRootedChild updates only a directory already verified and pinned by
