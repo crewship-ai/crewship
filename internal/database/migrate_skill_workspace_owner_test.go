@@ -219,14 +219,22 @@ func TestReconcileRestoredSkillOwners(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := ReconcileRestoredSkillOwners(t.Context(), tx, []string{"ws_fork"}); err != nil {
+		detached, err := ReconcileRestoredSkillOwners(t.Context(), tx, []string{"ws_fork"})
+		if err != nil {
 			t.Fatal(err)
+		}
+		if want := map[int]int64{0: 1, 1: 0}[pass]; detached != want {
+			t.Errorf("pass %d: detached %d assignments, want %d", pass, detached, want)
 		}
 		if err := tx.Commit(); err != nil {
 			t.Fatal(err)
 		}
+		var forkHolds int
+		if err := f.conn.QueryRowContext(t.Context(), `SELECT COUNT(*) FROM agent_skills WHERE id = 'h2'`).Scan(&forkHolds); err != nil || forkHolds != 0 {
+			t.Errorf("pass %d: the fork still runs the source's skill (%d, %v)", pass, forkHolds, err)
+		}
 		for id, want := range map[string]string{
-			"sk_src_shared":     "<none>", // the fork runs it: the source may no longer change it
+			"sk_src_shared":     "ws_src", // the source keeps it; the fork's agent loses it
 			"sk_src_only":       "ws_src", // the fork does not hold it
 			"sk_fork_own":       "ws_fork",
 			"sk_missing_owner":  "ws_fork",

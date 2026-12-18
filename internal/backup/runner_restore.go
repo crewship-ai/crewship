@@ -1484,8 +1484,14 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 				}
 				// Every bundle, not only older ones: a skill keeps its id
 				// across a restore, so a fork can land on its source's row.
-				if err := database.ReconcileRestoredSkillOwners(ctx, tx, restoredWorkspaceIDs(extracted.DBDump)); err != nil {
+				detached, err := database.ReconcileRestoredSkillOwners(ctx, tx, restoredWorkspaceIDs(extracted.DBDump))
+				if err != nil {
 					return errors.Join(ErrRestoreBackfillFailed, err)
+				}
+				if detached > 0 && opts.Logger != nil {
+					opts.Logger(fmt.Sprintf("WARNING: %d skill assignment(s) of the restored agents were dropped: "+
+						"the skill belongs to another workspace on this instance (skill names are instance-wide, "+
+						"so a fork cannot hold its own copy). Import the skill under a new name in the restored workspace.", detached))
 				}
 				if err := replayGuard.restore(ctx, tx); err != nil {
 					return errors.Join(ErrRestoreBackfillFailed, err)

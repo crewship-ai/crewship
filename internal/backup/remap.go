@@ -180,7 +180,7 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 	// FK on purpose (see that migration). A fork onto another instance must
 	// own its copy. On the same instance the row keeps its id (skills are in
 	// nonRemappablePKTables), the source row wins the insert, and
-	// database.ReconcileRestoredSkillOwners settles who owns it.
+	// database.ReconcileRestoredSkillOwners takes it off the fork's agents.
 	"skills": {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
 
 	// agent_mcp_bindings.mcp_server_id is polymorphic: mcp_server_scope says
