@@ -535,7 +535,7 @@ func (a *Adapter) run(ctx context.Context, e craftengine.Engine, base []byte, ar
 			return nil, nil, craftagent.Refuse(craftagent.ReasonEngine, nil)
 		}
 	}
-	resolved := make([]string, 0, len(args)+1)
+	resolved := make([]string, 0, len(args))
 	for _, s := range args {
 		switch s {
 		case "{doc}":

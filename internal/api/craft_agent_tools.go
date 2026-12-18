@@ -357,7 +357,7 @@ func (g *gridCraftAgentAdapter) EngineTools(ctx context.Context, _ craftagent.Do
 // gridCraftEngineTools reads the hosted engine's catalog. A tool or command the engine marks
 // structural is listed only when the host has a verifier of the same class.
 func gridCraftEngineTools(raws []json.RawMessage, structural bool) []craftagent.EngineTool {
-	out := make([]craftagent.EngineTool, 0, len(raws)+2)
+	out := make([]craftagent.EngineTool, 0, len(raws))
 	for _, raw := range raws {
 		var t struct {
 			Name        string          `json:"name"`
