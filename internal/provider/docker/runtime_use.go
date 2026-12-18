@@ -159,11 +159,10 @@ func (p *Provider) removeForReconcile(ctx context.Context, containerID, crewID s
 	if err := p.verifyReplacementVolumes(ctx, c.Mounts, crewID, crewSlugFromInspect(c.Config)); err != nil {
 		return err
 	}
-	if _, err := p.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: removeVolumesOnReplace(ctx)}); err != nil {
+	if err := p.removeReplacedContainer(ctx, containerID, crewID, false, c.Mounts); err != nil {
 		return fmt.Errorf("remove inactive runtime for reconciliation: %w", err)
 	}
 	p.evictWarm(crewID)
-	p.rememberCarried(ctx, crewID)
 	p.forgetFenced(containerID)
 	return nil
 }
@@ -244,7 +243,7 @@ func (p *Provider) verifyUnusedCrewRuntime(ctx context.Context, crewID, containe
 		return err
 	}
 	if replacing {
-		rctx, err := p.replacementContext(ctx, &c, cfg)
+		rctx, _, err := p.replacementContext(ctx, &c, cfg)
 		if err != nil {
 			return err
 		}
@@ -371,12 +370,16 @@ func (p *Provider) verifyManagedRuntimeMounts(mounts []container.MountPoint, cre
 // reported mount points, which Docker and Podman both fill (Podman leaves
 // HostConfig.Mounts empty). Runtime-managed volumes are checked by
 // verifyManagedRuntimeMounts, and anonymous volumes belong to the engine.
-func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, mounts []container.MountPoint, imageVolumes map[string]struct{}, crew string) error {
+func (p *Provider) verifyConfiguredVolumeMounts(ctx context.Context, inspect *container.InspectResponse, crew string) error {
+	if inspect == nil {
+		return nil
+	}
+	mounts := inspect.Mounts
 	const repair = "Then have an administrator remove the crew container (named volumes, this one included, are kept) so the next start recreates it"
 	for _, m := range mounts {
 		if m.Type != mount.TypeVolume || m.Name == "" ||
 			devcontainer.IsReservedVolumeName(m.Name, p.namePrefix()) ||
-			p.isAnonymousVolume(ctx, m.Name, m.Destination, imageVolumes) {
+			p.classifyVolume(ctx, inspect, m) != classNamed {
 			continue
 		}
 		if !devcontainer.IsCrewVolumeName(m.Name, crew) {
@@ -446,6 +449,11 @@ func withDetachedVolumes(ctx context.Context, names []string) context.Context {
 		return ctx
 	}
 	return context.WithValue(ctx, detachVolumesKey{}, names)
+}
+
+func detachedVolumes(ctx context.Context) []string {
+	names, _ := ctx.Value(detachVolumesKey{}).([]string)
+	return names
 }
 
 func detachedVolume(ctx context.Context, name string) bool {

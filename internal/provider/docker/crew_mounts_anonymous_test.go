@@ -23,11 +23,19 @@ func volumeBody(name string, labels map[string]string, extra map[string]any) str
 	return string(b)
 }
 
-// Whether a volume is anonymous is the engine's call: Docker's
-// com.docker.volume.anonymous label, or Podman's Anonymous flag, which only
-// its libpod inspect reports. A 64-hex name without the marker is a named
-// volume. The name decides only when the engine cannot be asked.
-func TestIsAnonymousVolume_EngineShapes(t *testing.T) {
+// classifyAt classifies one volume mount at /data of a container whose
+// HostConfig and Config are given.
+func classifyAt(p *Provider, name string, host *container.HostConfig, cfg *container.Config) volumeClass {
+	m := container.MountPoint{Type: mount.TypeVolume, Name: name, Destination: "/data", RW: true}
+	return p.classifyVolume(context.Background(), &container.InspectResponse{HostConfig: host, Config: cfg, Mounts: []container.MountPoint{m}}, m)
+}
+
+// Whether a volume is the container's own anonymous volume is decided by
+// the container's spec and the engine: Docker's com.docker.volume.anonymous
+// label, or Podman's Anonymous flag, which only its libpod inspect reports.
+// A 64-hex name without the marker is a named volume, and an engine that
+// cannot be asked gives no answer (unknown), never "anonymous".
+func TestClassifyVolume_EngineShapes(t *testing.T) {
 	t.Parallel()
 	hex := strings.Repeat("c3", 32)
 	for _, tc := range []struct {
@@ -36,15 +44,15 @@ func TestIsAnonymousVolume_EngineShapes(t *testing.T) {
 		runtime string
 		compat  string // Docker-compatible /volumes/{name}; "" => 404
 		libpod  string // /libpod/volumes/{name}/json; "" => 404
-		want    bool
+		want    volumeClass
 	}{
-		{"docker anonymous label", hex, "docker", volumeBody(hex, map[string]string{"com.docker.volume.anonymous": ""}, nil), "", true},
-		{"docker named 64-hex", hex, "docker", volumeBody(hex, map[string]string{"owner": "someone"}, nil), "", false},
-		{"podman anonymous", hex, "podman", volumeBody(hex, nil, nil), volumeBody(hex, nil, map[string]any{"Anonymous": true}), true},
-		{"podman named 64-hex", hex, "podman", volumeBody(hex, nil, nil), volumeBody(hex, nil, map[string]any{"Anonymous": false}), false},
-		{"podman libpod unavailable", hex, "podman", volumeBody(hex, nil, nil), "", true},
-		{"inspect unavailable", hex, "docker", "", "", true},
-		{"not 64-hex", "data-" + hex[:16], "docker", volumeBody("data-"+hex[:16], map[string]string{"com.docker.volume.anonymous": ""}, nil), "", false},
+		{"docker anonymous label", hex, "docker", volumeBody(hex, map[string]string{"com.docker.volume.anonymous": ""}, nil), "", classOwnAnonymous},
+		{"docker named 64-hex", hex, "docker", volumeBody(hex, map[string]string{"owner": "someone"}, nil), "", classNamed},
+		{"podman anonymous", hex, "podman", volumeBody(hex, nil, nil), volumeBody(hex, nil, map[string]any{"Anonymous": true}), classOwnAnonymous},
+		{"podman named 64-hex", hex, "podman", volumeBody(hex, nil, nil), volumeBody(hex, nil, map[string]any{"Anonymous": false}), classNamed},
+		{"podman libpod unavailable", hex, "podman", volumeBody(hex, nil, nil), "", classUnknown},
+		{"inspect unavailable", hex, "docker", "", "", classUnknown},
+		{"not 64-hex", "data-" + hex[:16], "docker", volumeBody("data-"+hex[:16], map[string]string{"com.docker.volume.anonymous": ""}, nil), "", classNamed},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
@@ -57,8 +65,42 @@ func TestIsAnonymousVolume_EngineShapes(t *testing.T) {
 			}
 			p := f.provider(t, covRTConfig(t))
 			p.detected = DetectResult{Runtime: tc.runtime, Version: "5.4.2"}
-			if got := p.isAnonymousVolume(context.Background(), tc.volume, "/data", nil); got != tc.want {
-				t.Fatalf("isAnonymousVolume(%s) = %v, want %v", tc.name, got, tc.want)
+			if got := classifyAt(p, tc.volume, nil, nil); got != tc.want {
+				t.Fatalf("classifyVolume(%s) = %v, want %v", tc.name, got, tc.want)
+			}
+		})
+	}
+}
+
+// A volume the container's own spec asked for by name is never its own
+// anonymous volume, whatever the engine or the image says: a legacy
+// configuration could name another crew's anonymous volume, and both the
+// image's VOLUME list and Docker's anonymous label are true of that volume
+// too. Only Crewship's carried-volume record overrides the spec.
+func TestClassifyVolume_SpecAndImage(t *testing.T) {
+	t.Parallel()
+	hex := strings.Repeat("d7", 32)
+	labelled := volumeBody(hex, map[string]string{dockerAnonymousVolumeLabel: ""}, nil)
+	image := &container.Config{Volumes: map[string]struct{}{"/data": {}}}
+	for _, tc := range []struct {
+		name string
+		host *container.HostConfig
+		cfg  *container.Config
+		want volumeClass
+	}{
+		{"spec mount, image VOLUME, engine label", &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}}}, image, classNamed},
+		{"spec bind string", &container.HostConfig{Binds: []string{hex + ":/data:rw"}}, image, classNamed},
+		{"not in spec, image VOLUME", &container.HostConfig{}, image, classOwnAnonymous},
+		{"recorded as carried", &container.HostConfig{Mounts: []mount.Mount{{Type: mount.TypeVolume, Source: hex, Target: "/data"}}},
+			&container.Config{Labels: map[string]string{crewCarriedVolumesLabel: "other," + hex}}, classOwnAnonymous},
+		{"volumes from another container", &container.HostConfig{VolumesFrom: []string{"other"}}, image, classUnknown},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			f := &covRT{volumeBodies: map[string]string{hex: labelled}}
+			p := f.provider(t, covRTConfig(t))
+			if got := classifyAt(p, hex, tc.host, tc.cfg); got != tc.want {
+				t.Fatalf("classifyVolume = %v, want %v", got, tc.want)
 			}
 		})
 	}
@@ -204,29 +246,35 @@ func TestEnsureCrewRuntime_UnlabelledVolumeAtImageVolume(t *testing.T) {
 	})
 }
 
-// The engine's verdict is cached per volume name; a failed inspect is not.
-func TestIsAnonymousVolume_CachesEngineVerdict(t *testing.T) {
+// The engine's verdict is cached per volume name; a failed inspect is not,
+// and forgetting a removed volume drops its verdict.
+func TestEngineVerdict_Cache(t *testing.T) {
 	t.Parallel()
 	hex := strings.Repeat("f6", 32)
 	f := &covRT{volumeBodies: map[string]string{hex: volumeBody(hex, nil, nil)}}
 	p := f.provider(t, covRTConfig(t))
-	if p.isAnonymousVolume(context.Background(), hex, "/x", nil) {
+	ctx := context.Background()
+	if p.engineVerdict(ctx, hex) != classNamed {
 		t.Fatal("unlabelled named volume judged anonymous")
 	}
 	f.mu.Lock()
 	f.volumeBodies[hex] = volumeBody(hex, map[string]string{dockerAnonymousVolumeLabel: ""}, nil)
 	f.mu.Unlock()
-	if p.isAnonymousVolume(context.Background(), hex, "/x", nil) {
+	if p.engineVerdict(ctx, hex) != classNamed {
 		t.Fatal("verdict not cached")
 	}
+	p.forgetVolumeVerdict(hex)
+	if p.engineVerdict(ctx, hex) != classOwnAnonymous {
+		t.Fatal("forgotten verdict still cached")
+	}
 	other := strings.Repeat("a7", 32)
-	if !p.isAnonymousVolume(context.Background(), other, "/x", nil) {
-		t.Fatal("inspect failure must fall back to the name")
+	if p.engineVerdict(ctx, other) != classUnknown {
+		t.Fatal("inspect failure must give no answer")
 	}
 	f.mu.Lock()
 	f.volumeBodies[other] = volumeBody(other, nil, nil)
 	f.mu.Unlock()
-	if p.isAnonymousVolume(context.Background(), other, "/x", nil) {
+	if p.engineVerdict(ctx, other) != classNamed {
 		t.Fatal("a failed inspect was cached")
 	}
 }

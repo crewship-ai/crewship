@@ -127,12 +127,12 @@ func TestVerifyConfiguredVolumeMounts(t *testing.T) {
 		{Type: mount.TypeVolume, Name: strings.Repeat("0f", 32), Destination: "/data"}, // anonymous
 		{Type: mount.TypeBind, Source: "/dev/fuse", Destination: "/dev/fuse"},
 	}
-	if err := p.verifyConfiguredVolumeMounts(context.Background(), ok, nil, crew); err != nil {
+	if err := p.verifyConfiguredVolumeMounts(context.Background(), &container.InspectResponse{Mounts: ok}, crew); err != nil {
 		t.Fatalf("own mounts refused: %v", err)
 	}
 	for _, name := range []string{"docker_crewship-db", devcontainer.ExpandVars("cache-${devcontainerId}", "crew2")} {
 		bad := []container.MountPoint{{Type: mount.TypeVolume, Name: name, Destination: "/x"}}
-		if err := p.verifyConfiguredVolumeMounts(context.Background(), bad, nil, crew); !errors.Is(err, devcontainer.ErrMountNotAllowed) {
+		if err := p.verifyConfiguredVolumeMounts(context.Background(), &container.InspectResponse{Mounts: bad}, crew); !errors.Is(err, devcontainer.ErrMountNotAllowed) {
 			t.Errorf("volume %q: err = %v, want ErrMountNotAllowed", name, err)
 		}
 	}

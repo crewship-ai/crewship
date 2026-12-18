@@ -108,6 +108,10 @@ func TestIdleNetworkRuntimeRestoresFenceBeforeCensus(t *testing.T) {
 					{"Type": "volume", "Name": strings.Repeat("a", 64), "Destination": "/image-data"},
 				},
 			})
+		case r.Method == http.MethodGet && strings.HasSuffix(r.URL.Path, "/volumes/"+strings.Repeat("a", 64)):
+			// The image's anonymous volume, as Docker labels it.
+			_ = json.NewEncoder(w).Encode(map[string]any{"Name": strings.Repeat("a", 64), "Driver": "local",
+				"Labels": map[string]string{dockerAnonymousVolumeLabel: ""}})
 		case r.Method == http.MethodGet && strings.Contains(r.URL.Path, "/volumes/"):
 			http.Error(w, `{"message":"no such volume"}`, http.StatusNotFound)
 		case strings.HasSuffix(r.URL.Path, "/containers/create"):

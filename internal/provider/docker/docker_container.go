@@ -784,7 +784,7 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 		// which VM share is missing and how to add it (#1706).
 		return "", fmt.Errorf("container create: %w", p.explainBindFailure(err))
 	}
-	p.pendingCarry.Delete(team.ID)
+	p.clearCarry(team.ID)
 	emitProv(devcontainer.ProvisionEvent{Step: devcontainer.ProvStepContainerCreate, Status: devcontainer.ProvStatusCompleted, Detail: resp.ID, Tag: runtimeImage, Digest: runtimeDigest})
 	spans.Mark("create")
 
@@ -909,7 +909,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// recreates a stopped container that still holds a foreign
 				// volume; without them, refuse it here.
 				if team.MountsUnknown {
-					if err := p.verifyConfiguredVolumeMounts(ctx, inspect.Mounts, imageVolumesOf(inspect.Config), team.ID); err != nil {
+					if err := p.verifyConfiguredVolumeMounts(ctx, &inspect, team.ID); err != nil {
 						return "", false, err
 					}
 				}
@@ -918,7 +918,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// detaches and which anonymous volumes it mounts again
 				// (replacementContext). It also validates the configured
 				// mounts, so a legacy mount fails with its repair message.
-				planCtx, err := p.replacementContext(ctx, &inspect, &team)
+				planCtx, planDrift, err := p.replacementContext(ctx, &inspect, &team)
 				if err != nil {
 					return "", false, err
 				}
@@ -1005,7 +1005,7 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					if err := p.verifyReplacementVolumes(planCtx, inspect.Mounts, team.ID, team.Slug); err != nil {
 						return "", false, err
 					}
-					if _, err := p.client.ContainerRemove(ctx, c.ID, client.ContainerRemoveOptions{Force: false, RemoveVolumes: removeVolumesOnReplace(planCtx)}); err != nil {
+					if err := p.removeReplacedContainer(planCtx, c.ID, team.ID, false, inspect.Mounts); err != nil {
 						if cerrdefs.IsConflict(err) {
 							return "", false, fmt.Errorf("%w: runtime changed while removing stopped container", provider.ErrRuntimeImageUpdatePending)
 						}
@@ -1013,7 +1013,6 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 					}
 					p.evictWarm(team.ID)
 					p.forgetFenced(c.ID)
-					p.rememberCarried(planCtx, team.ID)
 					p.logger.Info("recreating stopped container (image drift)", "container", containerName, "previous_image", inspect.Config.Image, "desired_image", desiredImage)
 					break
 				}
@@ -1129,12 +1128,11 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// data); a running one is not handed out with mounts its
 				// configuration no longer allows: the caller gets the
 				// replace-when-idle error instead of the stale container.
-				if drift, detach, err := p.configuredMountDrift(ctx, &inspect, team); err != nil {
-					return "", false, err
-				} else if drift != "" {
+				if drift := planDrift; drift != "" {
 					if crewContainerHoldsNoProcesses(c.State) {
 						p.logger.Info("recreating stopped container (crew mounts changed)",
-							"container", containerName, "crew_id", team.ID, "drift", drift, "detached_volumes", detach)
+							"container", containerName, "crew_id", team.ID, "drift", drift,
+							"detached_volumes", detachedVolumes(planCtx), "carried_volumes", len(carriedVolumes(planCtx)))
 						if err := p.removeForReconcile(planCtx, c.ID, team.ID); err != nil {
 							return "", false, err
 						}
@@ -1971,7 +1969,19 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 	// Anonymous volumes an earlier container of this crew had (an image's
 	// VOLUME), mounted again by name so their data survives the replacement
 	// (replacement_volumes.go).
-	hostConfig.Mounts = append(hostConfig.Mounts, p.carriedMountsFor(team.ID, hostConfig.Mounts, binds, hostConfig.Tmpfs)...)
+	// The label records them, so the next replacement knows Crewship put
+	// them there rather than an older configuration (classifyVolume).
+	if carried := p.carriedMountsFor(team.ID, hostConfig.Mounts, binds, hostConfig.Tmpfs); len(carried) > 0 {
+		hostConfig.Mounts = append(hostConfig.Mounts, carried...)
+		names := make([]string, 0, len(carried))
+		for _, m := range carried {
+			names = append(names, m.Source)
+		}
+		if containerCfg.Labels == nil {
+			containerCfg.Labels = map[string]string{}
+		}
+		containerCfg.Labels[crewCarriedVolumesLabel] = strings.Join(names, ",")
+	}
 	return containerCfg, hostConfig, nil
 }
 
@@ -2056,11 +2066,10 @@ func (p *Provider) forceTeardown(ctx context.Context, containerID, crewID string
 		// stop failed. The remove result decides whether recreation is safe.
 		p.logger.Warn("stop runtime before forced removal failed", "container", containerID, "error", err)
 	}
-	if _, err := p.client.ContainerRemove(ctx, containerID, client.ContainerRemoveOptions{Force: true, RemoveVolumes: removeVolumesOnReplace(ctx)}); err != nil && !cerrdefs.IsNotFound(err) {
-		return fmt.Errorf("remove runtime and anonymous volumes: %w", err)
+	if err := p.removeReplacedContainer(ctx, containerID, crewID, true, c.Mounts); err != nil && !cerrdefs.IsNotFound(err) {
+		return fmt.Errorf("remove runtime: %w", err)
 	}
 	p.forgetFenced(containerID)
-	p.rememberCarried(ctx, crewID)
 	return nil
 }
 

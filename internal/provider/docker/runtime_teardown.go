@@ -94,16 +94,21 @@ func (p *Provider) RestartIdleCrewRuntime(ctx context.Context, crew provider.Cre
 	// restart-agents removes the container without its volumes, so a named
 	// volume an older configuration attached is detached and an image's
 	// anonymous volume is mounted again by the next container.
-	rctx, err := p.replacementContext(ctx, &c, nil)
+	rctx, _, err := p.replacementContext(ctx, &c, nil)
 	if err != nil {
 		return false, err
 	}
 	if err := p.verifyReplacementVolumes(rctx, c.Mounts, crew.ID, crew.Slug); err != nil {
 		return false, err
 	}
+	// Record the carried volumes before the container goes, so the next
+	// start mounts them even after a server restart in between.
+	if err := p.saveCarry(rctx, crew.ID); err != nil {
+		return false, err
+	}
 	removed, err := p.removeTeardownContainer(ctx, crew.ID, c.ID, c.State.Running)
 	if err == nil && removed {
-		p.rememberCarried(rctx, crew.ID)
+		p.removeNoexecRecords(ctx, crew.ID, c.Mounts)
 	}
 	return removed, err
 }

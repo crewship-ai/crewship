@@ -9,9 +9,13 @@ import (
 	"net/http"
 	"net/url"
 	"path"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/docker/go-connections/sockets"
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/mount"
 	"github.com/moby/moby/client"
 
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -22,40 +26,105 @@ import (
 // creates for an image's VOLUME or an unnamed -v target.
 const dockerAnonymousVolumeLabel = "com.docker.volume.anonymous"
 
-// isAnonymousVolume reports whether the engine created the volume mounted at
-// destination as an anonymous one. Anonymous volumes always get a 64-hex
-// name, so other names are never anonymous and are not looked up. For a
-// 64-hex name the engine decides:
+// volumeClass is what a container's volume mount is to Crewship.
+type volumeClass int
+
+const (
+	// classNamed: a named volume, or one the container's own spec asked for
+	// by name. A configured mount, or one an older configuration attached.
+	classNamed volumeClass = iota
+	// classOwnAnonymous: the anonymous volume the engine created for this
+	// container (an image's VOLUME), or one Crewship carried into it.
+	classOwnAnonymous
+	// classUnknown: 64-hex, not asked for by the spec, but the engine could
+	// not be asked whether it is anonymous.
+	classUnknown
+)
+
+// crewCarriedVolumesLabel lists, on a crew container, the anonymous volumes
+// Crewship carried into it from the container it replaced. They are in the
+// container's spec by name, so without this record they would read as
+// volumes an older configuration attached.
+const crewCarriedVolumesLabel = "crewship.carried-volumes"
+
+// classifyVolume decides whether a volume mount is the container's own
+// anonymous volume. The container's own spec and the engine decide, never the
+// 64-hex name alone, and never anything the crew owner controls by itself:
 //
-//   - Docker's anonymous-volume label, or Podman's Anonymous flag (libpod
-//     volume inspect; Podman's Docker-compatible inspect does not carry it);
-//   - or the container's image declares a VOLUME at that destination
-//     (imageVolumes, the container's Config.Volumes). Docker reports that list
-//     reliably, and volumes an older daemon created (before the label
-//     existed) carry no label even for an image's VOLUME.
-//
-// A volume someone named with 64 hex characters, with no marker and not at an
-// image VOLUME, is treated like any other named volume. Only when the engine
-// cannot be asked does the name alone decide. The engine's verdict is cached
-// per volume name; volume names are unique on an engine and the verdict does
-// not change.
-func (p *Provider) isAnonymousVolume(ctx context.Context, name, destination string, imageVolumes map[string]struct{}) bool {
-	if !devcontainer.IsAnonymousVolumeName(name) {
-		return false
+//   - a volume Crewship recorded as carried (crewCarriedVolumesLabel) is own;
+//   - a volume the spec asked for by name (HostConfig.Mounts or Binds) is
+//     named: a legacy configuration could name another crew's anonymous
+//     volume, and Docker's anonymous label does not say whose it is;
+//   - otherwise the engine created it for this container: it is own when the
+//     image declares a VOLUME at that path (older daemons do not label it),
+//     or when the engine marks it anonymous (Docker's label, Podman's flag);
+//   - when the engine cannot be asked, or the container takes volumes from
+//     another container (VolumesFrom), it is unknown.
+func (p *Provider) classifyVolume(ctx context.Context, inspect *container.InspectResponse, m container.MountPoint) volumeClass {
+	if m.Type != mount.TypeVolume || !devcontainer.IsAnonymousVolumeName(m.Name) || inspect == nil {
+		return classNamed
 	}
-	if _, ok := imageVolumes[destination]; ok && destination != "" {
-		return true
+	if inspect.Config != nil && slices.Contains(strings.Split(inspect.Config.Labels[crewCarriedVolumesLabel], ","), m.Name) {
+		return classOwnAnonymous
 	}
-	if cached, ok := p.anonymousVolumes.Load(name); ok {
-		return cached.(bool)
+	if host := inspect.HostConfig; host != nil {
+		for _, hm := range host.Mounts {
+			if hm.Source == m.Name {
+				return classNamed
+			}
+		}
+		for _, b := range host.Binds {
+			if src, _, _ := strings.Cut(b, ":"); src == m.Name {
+				return classNamed
+			}
+		}
+		if len(host.VolumesFrom) > 0 {
+			return classUnknown
+		}
+	}
+	if _, ok := imageVolumesOf(inspect.Config)[m.Destination]; ok && m.Destination != "" {
+		return classOwnAnonymous
+	}
+	switch p.engineVerdict(ctx, m.Name) {
+	case classOwnAnonymous:
+		return classOwnAnonymous
+	case classNamed:
+		return classNamed
+	}
+	return classUnknown
+}
+
+// volumeVerdictTTL bounds how long an engine verdict is reused.
+const volumeVerdictTTL = 10 * time.Minute
+
+type volumeVerdict struct {
+	class volumeClass
+	at    time.Time
+}
+
+// engineVerdict asks the engine whether a 64-hex volume is anonymous:
+// classOwnAnonymous, classNamed, or classUnknown when it cannot be asked.
+// Known verdicts are cached for volumeVerdictTTL; forgetVolumeVerdict drops
+// one when Crewship removes the volume.
+func (p *Provider) engineVerdict(ctx context.Context, name string) volumeClass {
+	if v, ok := p.anonymousVolumes.Load(name); ok {
+		if cached := v.(volumeVerdict); time.Since(cached.at) < volumeVerdictTTL {
+			return cached.class
+		}
 	}
 	anon, known := p.engineSaysAnonymous(ctx, name)
 	if !known {
-		return true
+		return classUnknown
 	}
-	p.anonymousVolumes.Store(name, anon)
-	return anon
+	class := classNamed
+	if anon {
+		class = classOwnAnonymous
+	}
+	p.anonymousVolumes.Store(name, volumeVerdict{class: class, at: time.Now()})
+	return class
 }
+
+func (p *Provider) forgetVolumeVerdict(name string) { p.anonymousVolumes.Delete(name) }
 
 // engineSaysAnonymous asks the engine for its anonymous marker. known is
 // false when the engine could not be asked.
