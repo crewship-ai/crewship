@@ -201,6 +201,34 @@ it("keeps the pin readable when independently authorized actions need a missing 
   expect(screen.getByTitle("Preview of Brand guide")).toBe(preview)
 })
 
+it.each([
+  ["runtime missing", { code: "restricted_runtime_unavailable" }, "Check again"],
+  ["temporary outage", {}, "Try again"],
+] as const)("rechecks the catalog after %s without losing a pending request ID", async (_reason, failure, button) => {
+  api.mockResolvedValueOnce(response([mixed])).mockResolvedValueOnce(response(pinned))
+    .mockRejectedValueOnce(new TypeError("disconnected"))
+    .mockResolvedValueOnce(response(failure, 503))
+    .mockResolvedValueOnce(response([mixed])).mockResolvedValueOnce(response(pinned))
+    .mockResolvedValueOnce(response({ run_id: "restored", status: "completed" }))
+  render(guest(share.id))
+  await screen.findByTitle("Preview of Brand guide")
+  fireEvent.change(screen.getByRole("combobox", { name: "Action" }), { target: { value: mixedKey } })
+  fireEvent.click(screen.getByRole("button", { name: "Run action" }))
+  await screen.findByRole("button", { name: "Retry request" })
+  showTab()
+  await waitFor(() => expect(screen.queryByTitle("Preview of Brand guide")).toBeNull())
+  const check = await screen.findByRole("button", { name: button })
+  expect(check).toBeEnabled()
+  fireEvent.click(check)
+  await screen.findByTitle("Preview of Brand guide")
+  expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(1)
+  fireEvent.click(screen.getByRole("button", { name: "Retry request" }))
+  await waitFor(() => expect(api.mock.calls.filter(([, init]) => init?.method === "POST")).toHaveLength(2))
+  const [first, retry] = api.mock.calls.filter(([, init]) => init?.method === "POST")
+  expect(retry[1].body).toBe(first[1].body)
+  expect(retry[1].headers["Idempotency-Key"]).toBe(first[1].headers["Idempotency-Key"])
+})
+
 it("preserves an identical frozen retry across tab refresh, then unlocks the pin when its action is withdrawn", async () => {
   api.mockResolvedValueOnce(response([mixed])).mockResolvedValueOnce(response(pinned))
     .mockRejectedValueOnce(new TypeError("disconnected"))

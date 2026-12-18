@@ -133,8 +133,8 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
     }
   }, [workspaceId, reload])
 
-  // Explicit navigation or a manual reload starts from a clean form.
-  useEffect(() => { selectAction("") }, [scope, reload, selectAction])
+  // Explicit navigation starts from a clean form.
+  useEffect(() => { selectAction("") }, [scope, selectAction])
 
   useEffect(() => {
     if (!runId || !runState || !ACTIVE.includes(runState)) return
@@ -208,9 +208,16 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
   if (focus !== null && catalogState === "ready" && !artifact) return <RestrictedArtifactGate homeHref={homeHref} />
   const missingActions = catalogState === "runtime_missing"
   const runtimeNotice = missingActions && (catalog.length === 0 || (focus !== null && !artifact))
-  const notice = runtimeNotice || catalogState === "unavailable" || (catalogState === "ready" && catalog.length === 0)
+  const catalogFailed = runtimeNotice || catalogState === "unavailable"
+  const notice = catalogFailed || (catalogState === "ready" && catalog.length === 0)
+  const reloadCatalog = () => {
+    // A failed catalog read says nothing about a pending submission. Keep its
+    // request ID until applyCatalog can check the action against fresh grants.
+    if (!locked) selectAction("")
+    setReload(n => n + 1)
+  }
   return <div className="flex h-app-content flex-col bg-background">
-    <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" description={summary || "Restricted access"} actions={<SubBarSecondary icon={RotateCw} disabled={catalogState === "loading" || locked} onClick={() => setReload(n => n + 1)}>Check again</SubBarSecondary>} />
+    <SubBar icon={Library} title="Artifacts" ariaLabel="Artifacts" description={summary || "Restricted access"} actions={<SubBarSecondary icon={RotateCw} disabled={catalogState === "loading" || (locked && !catalogFailed)} onClick={reloadCatalog}>Check again</SubBarSecondary>} />
     <div className="min-h-0 flex-1 overflow-auto p-4">
     <div className={notice ? "space-y-5" : "mx-auto grid w-full max-w-5xl content-start gap-6"}>
     {error && <p role="alert" className="text-sm text-destructive">{error}</p>}
@@ -218,7 +225,7 @@ function RestrictedCatalog({ workspaceId, access, focus, byId = false, hrefFor, 
     {runtimeNotice && catalog.length > 0 && <Link href={homeHref} className="inline-flex items-center gap-1 text-sm text-primary-hover hover:underline coarse:min-h-[44px]"><ArrowLeft aria-hidden className="size-3.5" />All artifacts</Link>}
     {catalogState === "loading" ? <p>Loading artifacts…</p>
       : runtimeNotice ? <AccessNotice kind="not-installed" title="Private artifact actions aren’t set up here" description={RESTRICTED_RUNTIME_MISSING_MESSAGE} context={access} current="pages" />
-      : catalogState === "unavailable" ? <AccessNotice kind="unavailable" title="Artifacts unavailable." description="Your shared artifacts could not be loaded." context={access} current="pages" onRetry={() => setReload(n => n + 1)} />
+      : catalogState === "unavailable" ? <AccessNotice kind="unavailable" title="Artifacts unavailable." description="Your shared artifacts could not be loaded." context={access} current="pages" onRetry={reloadCatalog} />
       : catalog.length === 0 ? <AccessNotice kind="no-access" title="No artifacts shared with you yet" description="Artifacts and actions shared with you in this workspace will appear here." context={access} current="pages" />
       : artifact ? <section aria-labelledby="restricted-artifact-heading" className="mx-auto grid w-full min-w-0 gap-4">
         <div>
