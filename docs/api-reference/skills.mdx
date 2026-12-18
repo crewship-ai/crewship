@@ -98,7 +98,12 @@ only that workspace lists, reads and changes it. Bundled skills (`source:
 can change them. A skill created before workspace ownership existed and still
 used by agents of several workspaces has no owning workspace: the workspaces
 whose agents hold it list and read it, and none can change it. A skill of
-another workspace answers `404`. Every agent-derived field (`installed_on`,
+another workspace answers `404`. Deleting a workspace deletes the skills it
+owns. An instance administrator gives an unowned skill to one workspace with
+`POST /api/v1/admin/instance/skills/{skillId}/owner` and the body
+`{"workspace_id": "...", "detach_others": false}`; with `detach_others` the
+skill is also removed from agents of every other workspace, without it a skill
+other workspaces still use answers `409`. Every agent-derived field (`installed_on`,
 `agent_count`, `usage`, the `installed` filters) only sees the caller's
 workspace.
 
@@ -246,7 +251,7 @@ URLs are validated against SSRF attacks (private IP ranges are blocked).
 |---|---|
 | `400` | Invalid JSON, no url/content, both provided, invalid URL, parse error |
 | `403` | Neither creation role nor explicit `skill.create`, or insufficient CLI scope |
-| `409` | Another skill already uses this name and this workspace does not own it (skill names are unique across the instance) |
+| `409` | The name is taken by a skill this workspace does not own, belongs to a skill that ships with Crewship, or uses the `crewship` vendor (skill names are unique across the instance; the answer is the same in every case) |
 | `500` | Capability lookup or import storage failure |
 
 Importing a name this workspace already owns updates that skill.
