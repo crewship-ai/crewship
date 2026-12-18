@@ -75,8 +75,8 @@ func NewCliPairHandler(db *sql.DB, logger *slog.Logger) *CliPairHandler {
 // is over its limit would let it keep guessing until one hits. Nobody
 // else is affected, so a guessing client cannot block anyone else's
 // pairing. The one exception is a window in which
-// pairRedeemMaxTrackedClients distinct clients have already sent wrong
-// codes: then clients not yet tracked are refused as well (see allowed).
+// pairRedeemMaxTrackedClients distinct clients have failed or pending
+// attempts: then clients not yet tracked are refused as well (see reserve).
 //
 // There is deliberately no instance-wide refusal: it would let a handful
 // of guessing clients stop pairing for everyone. Wrong codes across all
@@ -94,7 +94,7 @@ type pairRedeemLimiter struct {
 	windowStart time.Time
 	total       int
 	alarmed     bool
-	perClient   map[string]int
+	perClient   map[string]int // failures plus in-flight reservations
 }
 
 func newPairRedeemLimiter() *pairRedeemLimiter {
@@ -111,33 +111,37 @@ func (l *pairRedeemLimiter) roll(now time.Time) {
 	}
 }
 
-// allowed reports whether client may try a code now. When the window
-// already tracks pairRedeemMaxTrackedClients clients, a client it does
-// not track is refused too: its wrong codes could not be counted, so
-// letting it through would leave a client spread over enough addresses
-// uncapped. That state needs that many distinct clients to send a wrong
-// code within one window, and ends when the window rolls over.
-func (l *pairRedeemLimiter) allowed(client string, now time.Time) bool {
+// reserve charges the attempt before any database work. The caller must
+// finish every admitted attempt once, using the returned window.
+func (l *pairRedeemLimiter) reserve(client string, now time.Time) (time.Time, bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.roll(now)
 	n, tracked := l.perClient[client]
-	if !tracked {
-		return len(l.perClient) < pairRedeemMaxTrackedClients
+	if n >= pairRedeemMaxFailuresPerIP || (!tracked && len(l.perClient) >= pairRedeemMaxTrackedClients) {
+		return time.Time{}, false
 	}
-	return n < pairRedeemMaxFailuresPerIP
+	l.perClient[client] = n + 1
+	return l.windowStart, true
 }
 
-// fail records one wrong code from client and reports whether the
-// instance-wide count just passed the alarm level.
-func (l *pairRedeemLimiter) fail(client string, now time.Time) (alarm bool) {
+// finish keeps the charge only for invalid codes. Completions from an
+// earlier window cannot change the current window's count or alarm.
+func (l *pairRedeemLimiter) finish(client string, window time.Time, invalid bool) (alarm bool) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
-	l.roll(now)
-	l.total++
-	if _, ok := l.perClient[client]; ok || len(l.perClient) < pairRedeemMaxTrackedClients {
-		l.perClient[client]++
+	if !window.Equal(l.windowStart) {
+		return false
 	}
+	if !invalid {
+		if l.perClient[client] <= 1 {
+			delete(l.perClient, client)
+		} else {
+			l.perClient[client]--
+		}
+		return false
+	}
+	l.total++
 	if l.total >= pairRedeemFailuresAlarm && !l.alarmed {
 		l.alarmed = true
 		return true
@@ -314,16 +318,20 @@ func (h *CliPairHandler) Redeem(w http.ResponseWriter, r *http.Request) {
 	hint := sanitizeAdapterHint(req.AdapterHint)
 
 	client := lockoutSourceKey(extractIP(r))
-	if !h.redeemFailures.allowed(client, time.Now()) {
+	window, ok := h.redeemFailures.reserve(client, time.Now())
+	if !ok {
 		replyError(w, http.StatusTooManyRequests, "Too many invalid pairing codes. Wait a few minutes, then start a new pairing.")
 		return
 	}
-	// Every "invalid or expired" answer below counts against the limit.
-	refuse := func() {
-		if h.redeemFailures.fail(client, time.Now()) {
+	invalid := false
+	defer func() {
+		if h.redeemFailures.finish(client, window, invalid) {
 			h.logger.Warn("cli pair: many invalid pairing codes across clients in this window",
 				"failures", pairRedeemFailuresAlarm, "window", pairRedeemWindow)
 		}
+	}()
+	refuse := func() {
+		invalid = true
 		replyError(w, http.StatusBadRequest, "Invalid or expired code")
 	}
 

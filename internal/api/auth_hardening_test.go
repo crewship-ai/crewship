@@ -961,16 +961,102 @@ func TestPairRedeemLimiter_RefusesUntrackedClientsWhenFull(t *testing.T) {
 	l := newPairRedeemLimiter()
 	now := time.Now()
 	for i := 0; i < pairRedeemMaxTrackedClients; i++ {
-		l.fail("client-"+strconv.Itoa(i), now)
+		client := "client-" + strconv.Itoa(i)
+		window, ok := l.reserve(client, now)
+		if !ok {
+			t.Fatalf("refused client %d before the map filled", i)
+		}
+		l.finish(client, window, true)
 	}
-	if l.allowed("newcomer", now) {
+	if _, ok := l.reserve("newcomer", now); ok {
 		t.Fatal("untracked client allowed while the limiter is full")
 	}
-	if !l.allowed("client-0", now) {
+	window, ok := l.reserve("client-0", now)
+	if !ok {
 		t.Fatal("tracked client under its cap refused")
 	}
-	if !l.allowed("newcomer", now.Add(pairRedeemWindow)) {
+	l.finish("client-0", window, false)
+	if _, ok := l.reserve("newcomer", now.Add(pairRedeemWindow)); !ok {
 		t.Fatal("untracked client still refused in the next window")
+	}
+}
+
+func TestPairRedeemLimiter_ReservesBeforeConcurrentWork(t *testing.T) {
+	l := newPairRedeemLimiter()
+	now := time.Now()
+	const workers = 3 * pairRedeemMaxFailuresPerIP
+	start := make(chan struct{})
+	results := make(chan bool, workers)
+	finish := make(chan struct{})
+	var wg sync.WaitGroup
+	for range workers {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			<-start
+			window, ok := l.reserve("client", now)
+			results <- ok
+			if ok {
+				<-finish
+				l.finish("client", window, true)
+			}
+		}()
+	}
+	close(start)
+	admitted := 0
+	for range workers {
+		if <-results {
+			admitted++
+		}
+	}
+	close(finish)
+	wg.Wait()
+	if admitted != pairRedeemMaxFailuresPerIP || l.total != admitted || l.perClient["client"] != admitted {
+		t.Fatalf("admitted %d, counted %d, charged %d", admitted, l.total, l.perClient["client"])
+	}
+	if _, ok := l.reserve("client", now); ok {
+		t.Fatal("completed failures did not keep their reservations")
+	}
+}
+
+func TestPairRedeemLimiter_ReleaseAndRollover(t *testing.T) {
+	l := newPairRedeemLimiter()
+	now := time.Now()
+	book := func(at time.Time) time.Time {
+		t.Helper()
+		window, ok := l.reserve("client", at)
+		if !ok {
+			t.Fatal("unexpected refusal")
+		}
+		return window
+	}
+	for range 2 * pairRedeemMaxFailuresPerIP {
+		l.finish("client", book(now), false)
+	}
+	if len(l.perClient) != 0 || l.total != 0 {
+		t.Fatal("released attempts retained a slot or counted as failures")
+	}
+	oldSuccess, oldFailure := book(now), book(now)
+	current := book(now.Add(pairRedeemWindow))
+	l.finish("client", oldSuccess, false)
+	l.finish("client", oldFailure, true)
+	if l.total != 0 || l.perClient["client"] != 1 {
+		t.Fatal("a late result changed a newer reservation")
+	}
+	l.finish("client", current, false)
+}
+
+func TestPairRedeem_ReleasesReservationOnDatabaseError(t *testing.T) {
+	db := setupTestDB(t)
+	h := NewCliPairHandler(db, newTestLogger())
+	if err := db.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rr := pairRedeemFrom(h, "TEST-TEST", "192.0.2.44:4000"); rr.Code != http.StatusInternalServerError {
+		t.Fatalf("redeem with unavailable database returned %d", rr.Code)
+	}
+	if len(h.redeemFailures.perClient) != 0 || h.redeemFailures.total != 0 {
+		t.Fatal("database error used a client slot")
 	}
 }
 
