@@ -482,3 +482,48 @@ func TestExposedContentSecurityPolicy_NeverSameOrigin(t *testing.T) {
 		}
 	}
 }
+
+// Every protocol upgrade is refused before it reaches the upstream, not
+// only a request whose Upgrade header is exactly "websocket": a 101 would
+// let the proxy tunnel raw bytes past every header this handler applies.
+func TestServeExposed_RefusesEveryProtocolUpgrade(t *testing.T) {
+	hits := 0
+	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		hits++
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer upstream.Close()
+	u, _ := url.Parse(upstream.URL)
+	h := newProxyTestHandler(t, "tok-upgrade", u, time.Now().Add(time.Hour))
+
+	for _, tc := range []struct {
+		name   string
+		header map[string]string
+	}{
+		{"h2c", map[string]string{"Upgrade": "h2c", "Connection": "Upgrade, HTTP2-Settings"}},
+		{"websocket in a list", map[string]string{"Upgrade": "websocket, x"}},
+		{"connection token only", map[string]string{"Connection": "keep-alive, Upgrade"}},
+		{"mixed case websocket", map[string]string{"Upgrade": "WebSocket", "Connection": "upgrade"}},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/exposed/tok-upgrade/", nil)
+		for k, v := range tc.header {
+			req.Header.Set(k, v)
+		}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUpgradeRequired {
+			t.Errorf("%s: status = %d, want 426", tc.name, rec.Code)
+		}
+	}
+	if hits != 0 {
+		t.Fatalf("upgrade requests reached the upstream %d times, want 0", hits)
+	}
+
+	req := httptest.NewRequest(http.MethodGet, "/exposed/tok-upgrade/", nil)
+	req.Header.Set("Connection", "keep-alive")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK || hits != 1 {
+		t.Errorf("plain request: status = %d, upstream hits = %d, want 200 and 1", rec.Code, hits)
+	}
+}

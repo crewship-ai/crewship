@@ -223,11 +223,13 @@ func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	// MVP does not proxy WebSocket upgrades — the code path is small but
-	// the security surface isn't. Block the upgrade outright rather than
-	// silently downgrading to HTTP.
-	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		http.Error(w, "websocket not supported", http.StatusUpgradeRequired)
+	// No protocol upgrades of any kind (WebSocket, h2c, anything else): the
+	// reverse proxy would hijack the connection on a 101 and tunnel raw
+	// bytes, outside every header and policy this handler applies. Refuse
+	// any request that names an Upgrade or lists "upgrade" in Connection,
+	// rather than silently downgrading to HTTP.
+	if requestsProtocolUpgrade(r) {
+		http.Error(w, "protocol upgrades not supported", http.StatusUpgradeRequired)
 		return
 	}
 
@@ -297,6 +299,25 @@ func (h *PortExposeHandler) ServeExposed(w http.ResponseWriter, r *http.Request)
 	proxy.ServeHTTP(newExposedResponseWriter(w), r)
 }
 
+// requestsProtocolUpgrade reports whether r asks for a protocol switch: any
+// non-empty Upgrade header, or an "upgrade" token in any Connection header
+// (comma-separated lists, case-insensitive).
+func requestsProtocolUpgrade(r *http.Request) bool {
+	for _, v := range r.Header.Values("Upgrade") {
+		if strings.TrimSpace(v) != "" {
+			return true
+		}
+	}
+	for _, v := range r.Header.Values("Connection") {
+		for _, token := range strings.Split(v, ",") {
+			if strings.EqualFold(strings.TrimSpace(token), "upgrade") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // ExposedContentSecurityPolicy is the policy every /exposed/ response
 // carries. The exposed app is served from the Studio host, so without a
 // sandbox its scripts would run on the Studio origin: they could call the
@@ -356,7 +377,8 @@ func sanitizeExposedResponse(resp *http.Response) error {
 // header set before proxying (the sandbox CSP and the middleware's
 // hardening headers), and the 1xx itself would carry upstream headers such
 // as Set-Cookie that ModifyResponse never sees. So this writer drops
-// informational responses (except 101, which the handler refuses anyway),
+// informational responses (except 101, which cannot occur: the handler
+// refuses every upgrade request before proxying),
 // and when the final status is written it restores any header value that
 // was set before proxying and has gone missing.
 //
