@@ -522,7 +522,7 @@ if page.get("next_cursor") or rows != [(sys.argv[1], 1)]:
 fi
 
 say "seeding offline demo (no provider credential)"
-cs seed --server "$CREWSHIP_SERVER" --offline-demo --skip-issues >"$evidence/seed.txt" 2>&1 || die "seed failed (see seed.txt)"
+cs seed --server "$CREWSHIP_SERVER" --offline-demo --skip-issues --setup-token-file "$dir/data/bootstrap-token" >"$evidence/seed.txt" 2>&1 || die "seed failed (see seed.txt)"
 grep -viE 'password|token' "$evidence/seed.txt" >"$evidence/seed.redacted.txt" || true
 rm -f "$evidence/seed.txt"
 

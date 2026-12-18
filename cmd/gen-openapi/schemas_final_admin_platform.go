@@ -229,7 +229,7 @@ func finalAdminPlatformSchemaCatalog() (map[string]DomainSchema, map[string]any)
 		"POST /api/v1/onboarding/setup": {Request: object(map[string]any{
 			"workspace_name": str(), "crew_name": str(), "agent_name": str(), "cli_adapter": str(), "llm_provider": str(),
 			"llm_model": str(), "credential_name": str(), "credential_value": str(), "crew_template_slug": str(),
-			"pairing_mode": boolean(), "preferred_language": str(), "telemetry_opt_in": nullable(boolean()),
+			"pairing_mode": boolean(), "preferred_language": str(),
 		}), Response: ref("FinalAdminPlatformOnboardingSetup")},
 		"GET /api/v1/models":         {Response: object(map[string]any{"provider": str(), "source": str(), "models": array(ref("FinalAdminPlatformModel"))})},
 		"GET /api/v1/models/catalog": {Response: object(map[string]any{"version": str(), "source": str(), "catalog": object(map[string]any{})})},

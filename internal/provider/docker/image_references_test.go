@@ -6,6 +6,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	cerrdefs "github.com/containerd/errdefs"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
@@ -698,5 +699,80 @@ func TestMissingFeaturePinWithColdConfiguredBase(t *testing.T) {
 				t.Fatalf("removed=%v err=%v", f.removed, err)
 			}
 		})
+	}
+}
+
+// deadlineRecordingFake records how long each reference create may take.
+type deadlineRecordingFake struct {
+	*referenceFake
+	budgets []time.Duration
+}
+
+func (f *deadlineRecordingFake) ContainerCreate(ctx context.Context, o client.ContainerCreateOptions) (client.ContainerCreateResult, error) {
+	if deadline, ok := ctx.Deadline(); ok {
+		f.budgets = append(f.budgets, time.Until(deadline))
+	} else {
+		f.budgets = append(f.budgets, -1)
+	}
+	return f.referenceFake.ContainerCreate(ctx, o)
+}
+
+// A rebuild while an agent runs keeps the engine busy committing and cleaning a
+// large scratch container. Retaining the new image must wait for the engine for
+// longer than a few seconds, while still honouring a shorter caller deadline.
+func TestImageReferenceCreateWaitsForBusyEngine(t *testing.T) {
+	f, id := referenceFixture(t)
+	daemon := &deadlineRecordingFake{referenceFake: f}
+	refs := []resourcelifecycle.ImageReference{{Ref: id, Required: true}}
+	if _, err := NewImageReferences(daemon, referenceBorrower).Preserve(t.Context(), refs); err != nil {
+		t.Fatal(err)
+	}
+	if len(daemon.budgets) != 1 || daemon.budgets[0] < 25*time.Second || daemon.budgets[0] > imageReferenceStepTimeout {
+		t.Fatalf("create budget %v, want about %v", daemon.budgets, imageReferenceStepTimeout)
+	}
+
+	f2, id2 := referenceFixture(t)
+	daemon = &deadlineRecordingFake{referenceFake: f2}
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	if _, err := NewImageReferences(daemon, referenceBorrower).Preserve(ctx, []resourcelifecycle.ImageReference{{Ref: id2, Required: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if len(daemon.budgets) != 1 || daemon.budgets[0] > 2*time.Second {
+		t.Fatalf("create budget %v ignored the caller's 2s deadline", daemon.budgets)
+	}
+}
+
+// A retention waiting behind another must give up when its caller's deadline
+// passes instead of consuming the whole budget of a concurrent publish.
+func TestImageReferencePreserveStopsWaitingAtCallerDeadline(t *testing.T) {
+	f, id := referenceFixture(t)
+	p := NewImageReferences(f, referenceBorrower)
+	if !p.tryLock() {
+		t.Fatal("fresh protection was busy")
+	}
+	defer p.unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	started := time.Now()
+	_, err := p.Preserve(ctx, []resourcelifecycle.ImageReference{{Ref: id, Required: true}})
+	if !errors.Is(err, context.DeadlineExceeded) || time.Since(started) > 5*time.Second || len(f.creates) != 0 {
+		t.Fatalf("held protection returned %v after %v with %d creates", err, time.Since(started), len(f.creates))
+	}
+}
+
+// References that need no engine work must not wait for other retentions.
+func TestImageReferencePreserveSkipsNoOpReferencesWithoutLock(t *testing.T) {
+	f, _ := referenceFixture(t)
+	p := NewImageReferences(f, referenceBorrower)
+	if !p.tryLock() {
+		t.Fatal("fresh protection was busy")
+	}
+	defer p.unlock()
+	ctx, cancel := context.WithTimeout(t.Context(), 100*time.Millisecond)
+	defer cancel()
+	resolved, err := p.Preserve(ctx, []resourcelifecycle.ImageReference{{}, {Ref: "docker.io/library/ubuntu:24.04"}})
+	if err != nil || len(resolved) != 0 {
+		t.Fatalf("no-op references returned %v, %v", resolved, err)
 	}
 }

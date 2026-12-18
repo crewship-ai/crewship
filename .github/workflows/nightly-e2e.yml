@@ -470,7 +470,8 @@ jobs:
                 export E2E_CREWSHIP_DATA_DIR=$(jq -er .data_dir "$CREWSHIP_THROWAWAY_MANIFEST")
                 export PLAYWRIGHT_BASE_URL="$CREWSHIP_SERVER"
                 for attempt in 1 2 3; do
-                  if ./crewship seed --offline-demo --server "$CREWSHIP_SERVER"; then break; fi
+                  if CREWSHIP_HOME="$E2E_CREWSHIP_DATA_DIR" CREWSHIP_DATA_DIR="$E2E_CREWSHIP_DATA_DIR" \
+                    ./crewship seed --offline-demo --server "$CREWSHIP_SERVER"; then break; fi
                   test "$attempt" -lt 3
                   sleep 5
                 done

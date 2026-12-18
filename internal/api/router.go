@@ -346,11 +346,10 @@ type Router struct {
 	credentialWaitPoker atomic.Pointer[func()]
 
 	// authHandler is the live AuthHandler created during route
-	// registration. Stored on the Router so server.New can arm the
-	// bootstrap window (ArmDeployRaceWindow) on the same instance that
-	// /api/v1/bootstrap actually dispatches to — otherwise the window
-	// would be armed on a handler the dispatcher never reaches. There is
-	// no setup token: bootstrap checks no secret.
+	// registration. Stored on the Router so server.New can call
+	// ArmDeployRaceWindow on the same instance that
+	// /api/v1/bootstrap actually dispatches to — otherwise the armed
+	// token lives on a handler the dispatcher never reaches.
 	authHandler *AuthHandler
 	// recoveryHandler is the live password-recovery handler, kept so
 	// Shutdown can let its in-flight reset mails finish.
@@ -835,8 +834,8 @@ func (r *Router) BackupPlans() *backupplan.Service {
 }
 
 // AuthHandler returns the registered AuthHandler so server startup code can
-// arm the bootstrap window (ArmDeployRaceWindow) on the same instance the
-// /api/v1/bootstrap route dispatches to. Returns nil when registerAuthRoutes hasn't run yet
+// call ArmDeployRaceWindow on the same instance the /api/v1/bootstrap
+// route dispatches to. Returns nil when registerAuthRoutes hasn't run yet
 // (handler-only tests that build a Router by hand).
 func (r *Router) AuthHandler() *AuthHandler {
 	return r.authHandler

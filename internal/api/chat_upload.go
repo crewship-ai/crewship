@@ -20,6 +20,9 @@ const (
 
 // Only multipart uploads need a larger body. JSON chat starts retain the API cap.
 func chatMultipartUpload(r *http.Request) bool {
+	if r.Method != http.MethodPost {
+		return false
+	}
 	rest, ok := strings.CutPrefix(r.URL.EscapedPath(), "/api/v1/agents/")
 	if !ok {
 		return false
@@ -50,7 +53,7 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 		replyError(w, http.StatusRequestEntityTooLarge, tooBig)
 		return false
 	}
-	r.Body = http.MaxBytesReader(w, r.Body, maxBody)
+	r.Body = uploadBody(w, http.MaxBytesReader(w, r.Body, maxBody))
 	if err := r.ParseMultipartForm(1 << 20); err != nil {
 		if r.MultipartForm != nil {
 			_ = r.MultipartForm.RemoveAll()
@@ -69,7 +72,7 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 			total += file.Size
 			if file.Size > uploadLimit(r) || total > maxChatBatchBytes {
 				_ = r.MultipartForm.RemoveAll()
-				replyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("chat attachments allow %d MiB per file and 64 MiB per request", uploadLimit(r)>>20))
+				replyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("chat attachments allow %d MiB per file and %d MiB per request", uploadLimit(r)>>20, maxChatBatchBytes>>20))
 				return false
 			}
 		}

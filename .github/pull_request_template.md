@@ -1,6 +1,14 @@
 ## Description
 
-<!-- Briefly describe what this PR does -->
+<!-- Link the issue or explain why there is none. For issue work, claim before
+committing and release when you stop. Shared-account sessions use
+scripts/claim-issue.sh. Include reproduction steps, checks and how to undo
+the change. Keep sensitive data and vulnerability reports out of public PRs. -->
+
+Submit only work you are authorized to license. [Core contributions](https://github.com/crewship-ai/crewship/blob/main/CONTRIBUTING.md#license-and-contributor-terms)
+use Apache-2.0 with no mandatory CLA or DCO sign-off. Contributors retain
+their rights. [Enterprise changes](https://github.com/crewship-ai/crewship/blob/main/ee/README.md)
+require prior discussion and a separate signed CLA before acceptance.
 
 ## Type of Change
 

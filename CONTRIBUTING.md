@@ -5,17 +5,19 @@ workflow.
 
 ## Before you start
 
-- **Open an issue first** for anything non-trivial so we can sanity-check
-  scope before you spend time. Bug fixes with a reproducer are welcome
-  without prior discussion.
-- **One feature branch per change** — never work directly on `main`.
-  Branch naming: `feat/<short-description>`, `fix/<short-description>`,
-  `chore/<short-description>`.
-- **Claim the issue before your first commit** —
-  `scripts/claim-issue.sh <issue>`. Several sessions work this repo at
-  once from the same GitHub account; the claim comment is the only thing
-  that tells them apart. See
-  [Claiming an issue](#claiming-an-issue-before-you-work-it).
+1. Search issues and pull requests for work in progress. Discuss substantial
+   changes in an issue first. For a small documentation fix or a reproducible
+   bug with no existing issue, you can go straight to a PR.
+2. Fork the repository, branch from `main` and keep one change per branch
+   (for example, `fix/short-description`). If working on an issue, check the
+   thread and [claim it before committing](#claiming-an-issue-before-you-work-it).
+   Check the [contributor terms](#license-and-contributor-terms) before starting.
+3. [Test the change](#verify-any-change). Open a PR with the reproduction steps,
+   expected and actual results, the fix and your checks. Link the issue or say
+   why there is none. Release any claim when you stop, even if unfinished.
+
+Maintainers handle labels, review coordination and the merge queue. Report
+security problems [privately](SECURITY.md).
 
 ## Local development
 
@@ -31,8 +33,7 @@ Other `./dev.sh` subcommands: `stop`, `restart`, `status`, `seed`,
 The long-form explanations that used to live in this file moved to
 [docs/development/](docs/development/README.md): the [`web/out` embed](docs/development/web-out-embed.md),
 [build identity in a worktree](docs/development/build-identity-in-worktrees.md),
-[Go toolchain pinning](docs/development/go-toolchain-pinning.md),
-[the Sentry vitest alias](docs/development/sentry-vitest-alias.md) and
+[Go toolchain pinning](docs/development/go-toolchain-pinning.md) and
 [dependency drift](docs/development/dependency-drift.md).
 
 ## CI and release verification
@@ -151,7 +152,7 @@ GitHub auto-fills the body from
 tick the boxes that apply and remove rows that don't.
 
 - Keep PR titles under 70 characters; put the why in the body.
-- Reference the issue in the PR body (`Fixes #123`, `Refs #123`).
+- Reference the issue, if any, in the PR body (`Fixes #123`, `Refs #123`).
 - Update or add tests when behaviour changes.
 - Update this file when you change something a future contributor would
   otherwise have to re-discover.
@@ -330,6 +331,10 @@ scripts/claim-issue.sh --list               # every open claim in the repo
 scripts/claim-issue.sh 1488 --release "hypothesis unconfirmed, see above"
 ```
 
+Shared-account sessions must use the script. External contributors can post
+the same details manually, identifying their fork as the clone. A claim
+coordinates work and has no effect on copyright.
+
 Claiming checks before it posts (exit 3 = held by another session). Failure
 modes — stale claims, claims with nobody behind them, partial-scope claims,
 identity guessing in fresh worktrees — are documented in
@@ -343,16 +348,18 @@ Crewship is maintained by **Unify Technology, s.r.o.** (Czech Republic,
 Company ID: 17266637). See [GOVERNANCE.md](GOVERNANCE.md) for project stewardship
 and [NOTICE](NOTICE) for company identification.
 
-The project ships under [Apache License 2.0](LICENSE). Contributions are
-accepted under the same terms — by opening a PR you agree that:
+Submit only work you are authorized to license on the applicable terms.
+Check employer and third-party rights, identify borrowed material and include
+its license and required notices.
 
-- Your contribution is your own original work, or you have explicit
-  permission to submit it under Apache-2.0.
-- You grant the project's users a perpetual, worldwide, royalty-free
-  license to use, modify, and redistribute the contribution, including
-  the patent grant in section 3 of the license.
-- You retain copyright on your contribution; the license is what
-  governs use.
+- **Core.** We accept contributions under the same [Apache License 2.0](LICENSE)
+  that covers the core. See sections 2, 3 and 5 for copyright and patent grants
+  and submission terms. No CLA or DCO sign-off is currently required.
+- **[Enterprise](ee/README.md).** Discuss changes to `ee/` with maintainers in
+  an issue first. The module license is separate. We require a signed
+  enterprise contributor license agreement (CLA) before acceptance.
 
-We do not currently require a CLA or DCO sign-off. If that changes,
-we will say so here and in the PR template.
+Contributors retain their rights. Contributing does not transfer copyright
+to the company or confer a governance role or ownership stake. We will
+announce any future changes here and in the PR template before they take
+effect. No new CLA applies retroactively.

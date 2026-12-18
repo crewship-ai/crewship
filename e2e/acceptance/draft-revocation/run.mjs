@@ -113,7 +113,11 @@ try {
   throwaway("start", NAME, "--binary", args.binary, "--port", String(server), "--page-projects",
     "--env", `CREWSHIP_NEXTJS_URL=http://127.0.0.1:${origin}`, "--env", "CREWSHIP_SKIP_SIDECAR=1", "--env", "CREWSHIP_RATELIMIT_DISABLED=1", ...nativeFlags)
   const instance = path.join(stateDir, NAME)
-  const seedEnv = { ...process.env, CREWSHIP_SERVER: `http://127.0.0.1:${server}`, CREWSHIP_CONFIG: path.join(instance, "cli-config.yaml") }
+  const data = path.join(instance, "data")
+  const seedEnv = {
+    ...process.env, CREWSHIP_SERVER: `http://127.0.0.1:${server}`, CREWSHIP_CONFIG: path.join(instance, "cli-config.yaml"),
+    CREWSHIP_HOME: data, CREWSHIP_DATA_DIR: data,
+  }
   for (let attempt = 1; ; attempt++) {
     const seeded = spawnSync(args.binary, ["seed", "--offline-demo", "--server", seedEnv.CREWSHIP_SERVER], { env: seedEnv, stdio: ["ignore", log, log] })
     if (seeded.status === 0) break

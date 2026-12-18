@@ -111,7 +111,7 @@ func stamped(v string) string {
 // on GET /api/v1/system/version is resolved inside internal/api, which has no
 // main package to inject into, so a parameter would need plumbing through
 // every caller to reach the one place it matters. Same shape as
-// internal/license.publicKey and internal/crashreport.DSN.
+// internal/license.publicKey.
 var buildDirty string
 
 // Resolve merges the ldflags-injected strings with this binary's embedded

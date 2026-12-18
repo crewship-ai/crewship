@@ -216,10 +216,10 @@ describe("onboarding resume never invents a fresh account", () => {
 })
 
 describe("step 2 asks one question, then its consequence", () => {
-  /** The JSX of step 2, from its guard to the telemetry block. */
+  /** The JSX of step 2, from its guard to the crew template step. */
   function stepTwo(): string {
     const from = PAGE.indexOf("step === 2 && (")
-    const to = PAGE.indexOf("TELEMETRY CONSENT")
+    const to = PAGE.indexOf("{crewStep &&", from)
     expect(from, "step 2 guard moved").toBeGreaterThan(-1)
     expect(to).toBeGreaterThan(from)
     return PAGE.slice(from, to)

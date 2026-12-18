@@ -93,7 +93,7 @@ export interface ChatStartRequest {
   send: boolean
   /** Message metadata, validated by the server like a socket send's. */
   metadata?: Record<string, unknown>
-  /** Files stored on the chat. Up to 32 MiB each and 64 MiB combined. */
+  /** Files stored on the chat. Up to the instance upload limit each (at most 80 MiB) and two such files combined. */
   files?: File[]
   signal?: AbortSignal
 }

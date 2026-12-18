@@ -482,9 +482,7 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	mainHandler = nativeCraftCredentialGate(cfg, s.craft, editor, editororigin.Gate(editor, mainHandler))
 	// Panic recovery is the OUTERMOST wrapper so it also catches panics
 	// inside securityHeadersMiddleware itself (rare but possible if a
-	// future header derivation path-traverses a nil request). Forwards
-	// the panic to crashreport so the maintainer gets a Sentry signal
-	// without depending on users to ship logs.
+	// future header derivation path-traverses a nil request).
 	mainHandler = panicRecoveryMiddleware(logger, mainHandler)
 
 	s.httpServer = &http.Server{
@@ -1243,47 +1241,15 @@ func (s *Server) mountAPIRouter(
 			apiRouter.PipelinesHandler.SetJournal(s.journalWriter)
 		}
 
-		// Arm the bootstrap window. There is NO setup token: the
-		// one-shot X-Setup-Token gate was removed with the first-run
-		// UX rework, and /api/v1/bootstrap checks no secret. While the
-		// users table is empty, whoever reaches the port first and
-		// POSTs /api/v1/bootstrap becomes the first OWNER and gets a
-		// CLI token. The only limits are the empty users table and,
-		// when CREWSHIP_BOOTSTRAP_WINDOW is set, a finite window after
-		// startup. Operators who expose the port before finishing
-		// setup should set that window or keep the port private until
-		// the first admin exists.
-		//
-		// Best-effort: a DB error here is logged but doesn't block
-		// startup. The handler then refuses Bootstrap (fails closed)
-		// until the DB recovers and the server is restarted.
+		// Generate a one-use code before serving requests on a fresh install.
+		// If setup is unavailable, the rest of the server can still start.
 		if authH := apiRouter.AuthHandler(); authH != nil {
-			// Open the deploy-race bootstrap window. When the users
-			// table is empty at startup the Bootstrap handler stays
-			// open until the first admin exists — no deadline, the
-			// empty users table is the gate (cfg.Auth.BootstrapWindow
-			// is zero unless CREWSHIP_BOOTSTRAP_WINDOW is set; see
-			// ArmDeployRaceWindow in auth.go). A positive value opts
-			// into a finite window, after which the handler refuses
-			// with 410 until the server is restarted.
-			// Operator-driven flow: open /bootstrap, submit name +
-			// email + password, Continue.
-			//
-			// 5s budget for the empty-DB probe so a wedged SQLite
-			// can't block server boot. A failure here is logged
-			// loudly AND records the error on the handler — the
-			// bootstrap path then fails closed (503) until the DB
-			// recovers and the server is restarted. See
-			// bootstrapArmingFailed in auth.go.
-			func() {
-				armCtx, armCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer armCancel()
-				if err := authH.ArmDeployRaceWindow(armCtx, cfg.Auth.BootstrapWindow); err != nil {
-					logger.Error("bootstrap: deploy-race window arm failed",
-						"error", err,
-						"impact", "fail-closed: /api/v1/bootstrap returns 503 via bootstrapArmingFailed() until the database is reachable and the server is restarted")
-				}
-			}()
+			armCtx, armCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := authH.ArmDeployRaceWindow(armCtx, cfg.Auth.BootstrapDataDir, cfg.Auth.BootstrapWindow)
+			armCancel()
+			if err != nil {
+				logger.Error("first-admin setup unavailable, correct the installation and restart", "error", err)
+			}
 		}
 	}
 

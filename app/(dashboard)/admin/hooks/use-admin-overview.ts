@@ -6,7 +6,7 @@ import { apiFetch } from "@/lib/api-fetch"
 
 import type {
   AdminHealth, AgentsStatus, AuxStatus, DaemonStatus, JournalIntegrity, KeeperHealth,
-  LicenseInfo, SecurityPosture, TelemetryInfo, TimeseriesPoint, VersionInfo,
+  LicenseInfo, SecurityPosture, TimeseriesPoint, VersionInfo,
 } from "../types"
 
 /**
@@ -25,7 +25,6 @@ export interface AdminOverviewData {
   version: VersionInfo | null
   health: AdminHealth | null
   license: LicenseInfo | null
-  telemetry: TelemetryInfo | null
   posture: SecurityPosture | null
   daemon: DaemonStatus | null
   aux: AuxStatus | null
@@ -39,7 +38,7 @@ export interface AdminOverviewData {
 }
 
 const EMPTY: AdminOverviewData = {
-  version: null, health: null, license: null, telemetry: null, posture: null, daemon: null,
+  version: null, health: null, license: null, posture: null, daemon: null,
   aux: null, agents: null, keeperHealth: null, runs: null, cost: null, journal: null, settled: {},
 }
 
@@ -78,7 +77,6 @@ export function useAdminOverview(workspaceId: string | null, enabled: boolean): 
       read("version", "/api/v1/system/version"),
       read("health", `/api/v1/admin/health${q}`),
       read("license", `/api/v1/system/license${q}`),
-      read("telemetry", "/api/v1/system/telemetry"),
       read("posture", `/api/v1/admin/security-posture${q}`),
       read("aux", `/api/v1/system/aux-status${q}`),
     ]

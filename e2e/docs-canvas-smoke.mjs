@@ -18,6 +18,7 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { chromium } from 'playwright'
 import * as Y from 'yjs'
+import { readThrowawaySetupToken } from './setup-token.mjs'
 
 const base = process.env.CREWSHIP_SERVER
 const manifestPath = process.env.CREWSHIP_THROWAWAY_MANIFEST
@@ -52,7 +53,10 @@ try {
   const viewport = { width: 1440, height: 1000 }
   const video = { dir: join(output, 'video'), size: viewport }
   const owner = await browser.newContext({ viewport, reducedMotion: 'reduce', recordVideo: video })
-  const bootstrap = await owner.request.post(`${base}/api/v1/bootstrap`, { data: { full_name: 'Canvas Editor', email: 'canvas-editor@example.invalid', password: 'disposable-canvas-editor-password' } })
+  const bootstrap = await owner.request.post(`${base}/api/v1/bootstrap`, {
+    maxRedirects: 0,
+    data: { setup_token: await readThrowawaySetupToken(base, manifest, ownRoot), full_name: 'Canvas Editor', email: 'canvas-editor@example.invalid', password: 'disposable-canvas-editor-password' },
+  })
   assert.equal(bootstrap.status(), 201, 'fresh disposable bootstrap')
   const { workspace_id: workspace } = await bootstrap.json()
   const q = `workspace_id=${encodeURIComponent(workspace)}`

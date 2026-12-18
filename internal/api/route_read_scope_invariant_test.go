@@ -148,7 +148,6 @@ var readRoutesWithoutWorkspace = map[string]string{
 	"GET /api/v1/auth/google/status": "pre-auth: the login page renders its Google button from this",
 	"GET /api/v1/system/setup-status": "pre-auth: decides whether to redirect a visitor to /bootstrap " +
 		"on an empty database",
-	"GET /api/v1/system/telemetry": "pre-auth read-only consent state; consent is flipped via the CLI, not HTTP",
 
 	// Token-scoped: the credential IS the scope.
 	//

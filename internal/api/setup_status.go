@@ -33,7 +33,7 @@ type setupStatusResponse struct {
 	// frontend routes the visitor to /bootstrap in that state
 	// instead of /login.
 	NeedsBootstrap bool `json:"needs_bootstrap"`
-	// AllowSignup mirrors the server flag — when false, /login
+	// AllowSignup reports whether public signup is available after setup — when false, /login
 	// hides the "Sign up" link because /api/v1/auth/signup would
 	// reject the call anyway.
 	AllowSignup bool `json:"allow_signup"`
@@ -51,11 +51,11 @@ func (h *SetupStatusHandler) Status(w http.ResponseWriter, r *http.Request) {
 	var count int
 	if err := h.db.QueryRowContext(r.Context(), "SELECT COUNT(*) FROM users").Scan(&count); err != nil {
 		h.logger.Error("setup-status: count users", "error", err)
-		writeJSON(w, http.StatusOK, setupStatusResponse{NeedsBootstrap: false, AllowSignup: h.allowSignup})
+		writeJSON(w, http.StatusOK, setupStatusResponse{})
 		return
 	}
 	writeJSON(w, http.StatusOK, setupStatusResponse{
 		NeedsBootstrap: count == 0,
-		AllowSignup:    h.allowSignup,
+		AllowSignup:    count > 0 && h.allowSignup,
 	})
 }

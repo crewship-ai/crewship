@@ -96,7 +96,7 @@ func remainingAdminSystemSchemaCatalogV2() map[string]DomainSchema {
 		"detail": str(), "reachable": boolean(), "reach_detail": str(),
 	}))})
 	setup := obj(map[string]any{"needs_bootstrap": boolean(), "allow_signup": boolean()})
-	telemetry := obj(map[string]any{"enabled": boolean(), "install_id": str()})
+	diagnostics := obj(map[string]any{"configured": boolean(), "consent": map[string]any{"type": "string", "enum": []string{"off", "reconfirm", "confirmed"}}, "active": boolean()}, "configured", "consent", "active")
 	integrity := obj(map[string]any{
 		"workspace_id": str(), "ok": boolean(), "count": integer(), "checkpoints": integer(),
 		"broken_seq": integer(), "broken_id": str(), "reason": str(),
@@ -171,7 +171,11 @@ func remainingAdminSystemSchemaCatalogV2() map[string]DomainSchema {
 		"POST /api/v1/admin/prune-crew-runtimes":       {Response: prune},
 		"POST /api/v1/admin/reap-orphan-containers":    {Response: reap},
 		"GET /api/v1/system/setup-status":              {Response: setup},
-		"GET /api/v1/system/telemetry":                 {Response: telemetry},
+
+		"GET /api/v1/admin/instance/diagnostics":         {Response: diagnostics},
+		"PUT /api/v1/admin/instance/diagnostics":         {Request: obj(map[string]any{"enabled": boolean()}, "enabled"), Response: diagnostics},
+		"GET /api/v1/admin/instance/diagnostics/preview": {Response: obj(map[string]any{"preview": str()}, "preview")},
+
 		// GET /api/v1/system/runtime was declared here too, with a `runtimes`
 		// item shape that had drifted from the one in
 		// schemas_observability_payments.go. routeSchemaCatalog merges

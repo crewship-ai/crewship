@@ -2,10 +2,10 @@
  * Escalation + Credential Files + Manifest E2E Test
  *
  * Tests CRE-9, CRE-21, CRE-41 against a running crewship instance.
- * Requires a fresh DB (script nukes and re-bootstraps).
+ * Requires a fresh disposable server and its setup token file.
  *
  * Usage:
- *   node tests/escalation-e2e-test.cjs
+ *   CREWSHIP_SETUP_TOKEN_FILE=/path/to/bootstrap-token node tests/escalation-e2e-test.cjs
  *
  * Environment:
  *   PORT  Go server port (default: 8080)
@@ -59,13 +59,15 @@ async function run() {
 
   // -- 1. Bootstrap --
   console.log('1. Bootstrap');
+  const { readSetupToken } = await import('../e2e/setup-token.mjs');
   const boot = await req('POST', '/api/v1/bootstrap', {
+    setup_token: await readSetupToken(),
     email: 'e2e@crewship.test',
     password: 'TestPass123!',
     full_name: 'E2E Tester',
   });
   if (boot.status !== 201) {
-    console.error(`  Bootstrap failed (status=${boot.status}). DB must be fresh. Run: rm crewship.db* && ./dev.sh restart`);
+    console.error(`  Bootstrap failed (status=${boot.status}). Check the disposable server and its setup token file.`);
     process.exit(1);
   }
   const cliToken = boot.body.cli_token;

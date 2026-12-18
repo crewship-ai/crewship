@@ -21,9 +21,7 @@ import (
 // is the last line of defence; individual handlers should still fail
 // gracefully on their own.
 //
-// Panics are forwarded to crashreport (Sentry when consent + DSN are present;
-// no-op otherwise) so the maintainer gets a signal without depending on
-// users to file logs by hand. WebSocket upgrade paths (/ws, /ws/terminal)
+// Count recovered panics by area for local diagnostics. WebSocket upgrade paths (/ws, /ws/terminal)
 // are excluded because once Hijack() runs, the ResponseWriter contract no
 // longer guarantees Write() works — emitting an HTTP 500 there could
 // corrupt the in-flight frame stream.
@@ -49,18 +47,13 @@ func panicRecoveryMiddleware(logger *slog.Logger, next http.Handler) http.Handle
 				route = "unmatched"
 			}
 			panicType := fmt.Sprintf("%T", rec)
-			err := fmt.Errorf("panic in HTTP handler %s %s (panic type %s)", r.Method, route, panicType)
 			logger.Error("HTTP handler panic recovered",
 				"method", r.Method,
 				"path", route,
 				"panic", panicType,
 				"stack", string(stack),
 			)
-			crashreport.Capture(err, map[string]string{
-				"surface": "http_handler",
-				"method":  r.Method,
-				"path":    route,
-			})
+			crashreport.RecordPanic(route)
 			if isWebSocketUpgrade(r) {
 				return
 			}

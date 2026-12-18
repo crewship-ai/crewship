@@ -21,11 +21,10 @@ def bootstrap(directory):
     if server != os.environ["CREWSHIP_SERVER"] or directory / "data" != Path(manifest["data_dir"]):
         raise ValueError("unexpected throwaway target")
     headers = {"Content-Type": "application/json"}
-    setup = directory / "data/initial_setup_token"
-    if setup.exists():
-        headers["X-Setup-Token"] = next(line for line in setup.read_text().splitlines()
-                                        if line and not line.startswith("#"))
-    data = json.dumps(dict(email="retry@example.test", full_name="Chat Retry",
+    setup = (directory / "data/bootstrap-token").read_text().strip()
+    if not re.fullmatch(r"[a-fA-F0-9]{64}", setup):
+        raise ValueError("invalid setup token file")
+    data = json.dumps(dict(setup_token=setup, email="retry@example.test", full_name="Chat Retry",
                            password=secrets.token_hex(24))).encode()
     http = urllib.request.build_opener(urllib.request.ProxyHandler({}))
     request = urllib.request.Request(server + "/api/v1/bootstrap", data=data, headers=headers)

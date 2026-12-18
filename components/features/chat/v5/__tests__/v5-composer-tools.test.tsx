@@ -227,10 +227,10 @@ describe("V5Composer paste and drop (C3)", () => {
   it("a dropped file over the limit is an inline chip with the reason, not a toast; the text stays", async () => {
     mount()
     fireEvent.change(box(), { target: { value: "Look at this" } })
-    act(() => { box().dispatchEvent(dragEvent("drop", [sized("huge.mov", 33 * 1024 * 1024, "video/quicktime")])) })
+    act(() => { box().dispatchEvent(dragEvent("drop", [sized("huge.mov", 81 * 1024 * 1024, "video/quicktime")])) })
     const chip = await screen.findByTestId("v5-attachment-failed")
     expect(chip).toHaveTextContent("huge.mov")
-    expect(chip).toHaveTextContent("Larger than 32 MB")
+    expect(chip).toHaveTextContent("Larger than 80 MB")
     expect(toasts.error).not.toHaveBeenCalled()
     expect(box().value).toBe("Look at this")
     fireEvent.click(within(chip).getByRole("button", { name: "Remove huge.mov" }))

@@ -149,11 +149,11 @@ echo "ok  reviewed provider-utils notice and unreviewed version refusal"
 if [ -d "$REPO_ROOT/node_modules/.pnpm" ] && command -v pnpm >/dev/null 2>&1; then
   OUT="$TMP/real"
   ( cd "$REPO_ROOT" && node "$GEN" "$OUT" ) > "$TMP/log4" 2>&1
-  for want in "@radix-ui/" "@sentry/" "@tanstack/"; do
+  for want in "@radix-ui/" "@dicebear/" "@tanstack/"; do
     grep -q -F "\"name\": \"$want" "$OUT/npm-licenses.json" || {
       echo "TEST FAIL: real inventory missing $want* packages" >&2; exit 1; }
   done
-  echo "ok  real repo inventory contains @radix-ui/@sentry/@tanstack packages"
+  echo "ok  real repo inventory contains @radix-ui/@dicebear/@tanstack packages"
 else
   echo "ok  real-repo inventory check skipped (no node_modules)"
 fi

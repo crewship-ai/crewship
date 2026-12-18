@@ -16,7 +16,7 @@ import (
 
 // auth.go coverage top-up. The handlers live in auth.go: Signup,
 // Bootstrap, WsToken, plus the deploy-race window helpers
-// (ArmDeployRaceWindow / bootstrapWindowOpen / bootstrapArmingFailed).
+// (ArmDeployRaceWindow / bootstrap.active).
 // Login / logout are NOT in auth.go — they are CallbackCredentials /
 // SignOut in nextauth.go, so they are out of scope for this file and
 // covered by lockout_test.go / signout_test.go instead.
@@ -24,7 +24,7 @@ import (
 // These tests target the uncovered error/edge branches the existing
 // auth_test.go and auth_extra_test.go leave behind:
 //   - ArmDeployRaceWindow: DB-error (fail-closed) and count>0 (consumed)
-//   - bootstrapWindowOpen: armed=true + zero deadline (consumed)
+//   - bootstrap.active: armed=true + zero deadline (consumed)
 //   - Bootstrap: arming-failed → 503, session-pending → 200, count>0 → 410
 //   - WsToken: nil validator → 500
 //   - setSessionCookies via Signup: nil store rollback already in
@@ -46,7 +46,7 @@ func covAuthHandler(t *testing.T, allowSignup bool) (*AuthHandler, *sql.DB, *aut
 // TestCovAuthArmWindow_DBError forces the COUNT(*) probe to fail by
 // dropping the users table, then asserts the fail-closed contract:
 // arming returns the error, the window is not armed, and
-// bootstrapArmingFailed() flips true so Bootstrap can surface a 503.
+// bootstrap.armed stays false so Bootstrap can surface a 503.
 func TestCovAuthArmWindow_DBError(t *testing.T) {
 	t.Parallel()
 	h, db, _ := covAuthHandler(t, false)
@@ -55,55 +55,53 @@ func TestCovAuthArmWindow_DBError(t *testing.T) {
 		t.Fatalf("drop users: %v", err)
 	}
 
-	err := h.ArmDeployRaceWindow(context.Background(), time.Hour)
+	err := h.ArmDeployRaceWindow(context.Background(), t.TempDir(), time.Hour)
 	if err == nil {
 		t.Fatal("ArmDeployRaceWindow should return error when users table is gone")
 	}
-	if h.bootstrapWindowOpen() {
+	if h.bootstrap.active() {
 		t.Error("window must not be open after arming failure")
 	}
-	if !h.bootstrapArmingFailed() {
-		t.Error("bootstrapArmingFailed() should be true after a DB-error arm")
+	if h.bootstrap.armed {
+		t.Error("bootstrap.armed should be false after a DB-error arm")
 	}
 }
 
 // TestCovAuthArmWindow_AlreadyBootstrapped covers the count>0 branch:
 // when a user already exists, arming is a no-op that marks armed=true
-// with a zero deadline, so bootstrapWindowOpen() returns false
-// ("consumed") rather than the dev "never armed" fall-through.
+// with a zero deadline, so bootstrap.active() returns false
+// ("consumed").
 func TestCovAuthArmWindow_AlreadyBootstrapped(t *testing.T) {
 	t.Parallel()
 	h, db, _ := covAuthHandler(t, false)
 	seedTestUser(t, db)
 
-	if err := h.ArmDeployRaceWindow(context.Background(), time.Hour); err != nil {
+	if err := h.ArmDeployRaceWindow(context.Background(), t.TempDir(), time.Hour); err != nil {
 		t.Fatalf("arm on populated DB should be a no-op, got: %v", err)
 	}
-	if h.bootstrapWindowOpen() {
+	if h.bootstrap.active() {
 		t.Error("window must be closed (consumed) when users already exist")
 	}
-	if h.bootstrapArmingFailed() {
-		t.Error("arming did not fail — bootstrapArmingFailed() should be false")
+	if !h.bootstrap.armed {
+		t.Error("arming did not fail — bootstrap.armed should be true")
 	}
 }
 
-// TestCovAuthArmWindow_NonPositiveDurationDefaults exercises the
-// window<=0 default (no-expiry mode) on an empty DB — the resulting
-// window must be open (and stays open until the first admin exists;
-// see TestAuthBootstrap_NoExpiryDefault).
+// A non-positive window always selects the finite default.
 func TestCovAuthArmWindow_NonPositiveDurationDefaults(t *testing.T) {
 	t.Parallel()
 	h, _, _ := covAuthHandler(t, false)
 
-	if err := h.ArmDeployRaceWindow(context.Background(), 0); err != nil {
+	before := time.Now()
+	if err := h.ArmDeployRaceWindow(context.Background(), t.TempDir(), 0); err != nil {
 		t.Fatalf("arm with zero duration: %v", err)
 	}
-	if !h.bootstrapWindowOpen() {
-		t.Error("window should be open after arming on an empty DB with default duration")
+	if h.bootstrap.deadline.Before(before.Add(30*time.Minute)) || h.bootstrap.deadline.After(time.Now().Add(30*time.Minute)) {
+		t.Error("expected a 30-minute default setup window")
 	}
 }
 
-// --- bootstrapWindowOpen consumed branch ---
+// --- bootstrap.active consumed branch ---
 
 // TestCovAuthBootstrapWindow_ConsumedAfterSuccess drives the
 // armed=true + zero-deadline branch directly via closeBootstrapWindow.
@@ -111,11 +109,11 @@ func TestCovAuthBootstrapWindow_ConsumedAfterSuccess(t *testing.T) {
 	t.Parallel()
 	h, _, _ := covAuthHandler(t, false)
 	armBootstrapForTest(t, h)
-	if !h.bootstrapWindowOpen() {
+	if !h.bootstrap.active() {
 		t.Fatal("precondition: window should be open right after arming")
 	}
 	h.closeBootstrapWindow()
-	if h.bootstrapWindowOpen() {
+	if h.bootstrap.active() {
 		t.Error("window should report closed after closeBootstrapWindow (zero deadline)")
 	}
 }
@@ -124,7 +122,7 @@ func TestCovAuthBootstrapWindow_ConsumedAfterSuccess(t *testing.T) {
 
 // TestCovAuthBootstrap_ArmingFailed503 covers the fail-closed 503: an
 // arming failure (DB unreachable at startup) makes Bootstrap refuse
-// with 503 rather than falling through to the dev "never armed" allow.
+// with 503, just like an unarmed handler.
 // We DROP and recreate users so the pre-tx existing-user probe (which
 // runs first) finds an empty table and falls through to the
 // arming-failed check.
@@ -133,15 +131,15 @@ func TestCovAuthBootstrap_ArmingFailed503(t *testing.T) {
 	h, db, _ := covAuthHandler(t, false)
 
 	// Drop users to force the arm-time COUNT(*) to error, setting
-	// the fail-closed armingErr state.
+	// the fail-closed state.
 	if _, err := db.Exec(`DROP TABLE users`); err != nil {
 		t.Fatalf("drop users: %v", err)
 	}
-	if err := h.ArmDeployRaceWindow(context.Background(), time.Hour); err == nil {
+	if err := h.ArmDeployRaceWindow(context.Background(), t.TempDir(), time.Hour); err == nil {
 		t.Fatal("expected arm error after dropping users")
 	}
 	// Recreate users so Bootstrap's pre-tx existing-user probe succeeds
-	// (empty table) and reaches the bootstrapArmingFailed() gate.
+	// (empty table) and reaches the unarmed gate.
 	if _, err := db.Exec(`CREATE TABLE users (
 		id TEXT PRIMARY KEY,
 		full_name TEXT,
@@ -173,9 +171,9 @@ func TestCovAuthBootstrap_SessionPending(t *testing.T) {
 	db := setupTestDB(t)
 	// nil sessions store → setSessionCookies returns errSessionsStoreUnconfigured.
 	h := NewAuthHandler(db, newTestLogger(), newTestJWTValidator(t), nil, false)
-	armBootstrapForTest(t, h)
+	code := armBootstrapForTest(t, h)
 
-	body := bytes.NewBufferString(`{"full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
+	body := bytes.NewBufferString(`{"setup_token":"` + code + `","full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
 	req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body)
 	rr := httptest.NewRecorder()
 	h.Bootstrap(rr, req)
@@ -215,24 +213,16 @@ func TestCovAuthBootstrap_AlreadyInitialized410(t *testing.T) {
 	}
 }
 
-// TestCovAuthBootstrap_NeverArmedFallsThrough documents the dev/test
-// fall-through: a handler that was never armed (bootstrapArmed=false,
-// no armingErr) does NOT refuse — production always arms, so an
-// unarmed state in tests must let Bootstrap succeed.
-func TestCovAuthBootstrap_NeverArmedFallsThrough(t *testing.T) {
+// A handler that never received a code must also refuse first-admin setup.
+func TestCovAuthBootstrap_NeverArmed503(t *testing.T) {
 	t.Parallel()
 	h, _, _ := covAuthHandler(t, false)
-	// Deliberately do NOT arm.
-	if h.bootstrapArmingFailed() {
-		t.Fatal("precondition: never-armed handler should not report arming failure")
-	}
-
 	body := bytes.NewBufferString(`{"full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
 	req := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", body)
 	rr := httptest.NewRecorder()
 	h.Bootstrap(rr, req)
-	if rr.Code != http.StatusCreated {
-		t.Fatalf("status = %d, want 201 (never-armed dev fall-through), body=%s", rr.Code, rr.Body.String())
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 (unarmed), body=%s", rr.Code, rr.Body.String())
 	}
 }
 
@@ -265,7 +255,8 @@ func TestCovAuthSignup_DBErrorOnExistingCheck(t *testing.T) {
 // addresses is the same oracle the 409 was.
 func TestCovAuthSignup_HappyPathIsGenericAndCookieless(t *testing.T) {
 	t.Parallel()
-	h, _, _ := covAuthHandler(t, true)
+	h, db, _ := covAuthHandler(t, true)
+	seedTestUser(t, db)
 
 	body := bytes.NewBufferString(`{"full_name":"Carol Smith","email":"carol@example.com","password":"longenough"}`)
 	req := httptest.NewRequest("POST", "/api/v1/auth/signup", body)

@@ -13,11 +13,9 @@ conversation search — shipped with no measurement at all. This page is
 the vocabulary that fixes that, and the rules it is held to.
 
 <Note>
-This is **not** crash reporting. `crewship telemetry on|off` and the
-[Telemetry](/guides/telemetry) guide are about anonymous Sentry crash
-reports, which leave your machine when you allow them. Chat interaction
-events never leave: `lib/telemetry.ts` has no network transport, and no
-`fetch` call exists anywhere in it. Same English word, different concern.
+[Optional customer Sentry reports](/guides/telemetry) cover only recovered
+server panics after explicit approval. Chat interaction
+events use an in-memory buffer with no built-in network transport. Review any custom sink you register.
 </Note>
 
 ## Why these are not journal entries
@@ -50,8 +48,8 @@ is answered structurally below rather than by policy.
 
 ## The privacy rule, and why it is not a promise
 
-`PRIVACY.md` says the install sends **no usage analytics or product metrics**.
-That is kept by construction: this module cannot make a network request.
+The default chat event buffer stays in the browser. The crash reporting
+setting does not control custom sinks.
 
 Within the payload, the guarantee is that a value can only be
 

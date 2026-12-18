@@ -79,7 +79,11 @@ func newOwnerCreationFixture(t *testing.T, door string, decorate ...func(*journa
 		}
 	}
 	if door == "bootstrap" {
-		armBootstrapForTest(t, f.router.authHandler)
+		code := armBootstrapForTest(t, f.router.authHandler)
+		f.body = `{"setup_token":"` + code + `","full_name":"Owner target","email":"owner-target@example.invalid","password":"owner-creation-test-password"}`
+	}
+	if door == "signup" {
+		seedTestUser(t, f.db)
 	}
 	return f
 }

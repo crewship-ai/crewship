@@ -32,12 +32,8 @@ hint text in the second column is the remediation.
 - **Database file permissions** — confirms `~/.crewship/crewship.db`
   is `0600` (owner-only). Drift here usually means a backup was
   restored via `tar` without preserving the mode bit.
-- **Telemetry status** — shows current opt-in state and resolved
-  endpoint host (vendor default vs `CREWSHIP_SENTRY_DSN` override).
-- **DSN reachability** — best-effort TCP connect to the Sentry
-  endpoint:443 (5s timeout). Sentry being unreachable is **not** a
-  Crewship health signal — WARN here just informs you that crashes
-  won't ship until the network heals.
+- **Telemetry status** — local consent and customer destination configuration.
+  Use `crewship diagnostics status` for the running service.
 - **Update available** — checks GitHub Releases API for a newer
   version. WARN if a stable release is newer than your installed
   build.
@@ -693,22 +689,10 @@ recovery-failures apart from real agent failures.
 
 </Accordion>
 
-<Accordion title='"Sentry endpoint unreachable" in doctor'>
-
-WARN, not FAIL. Telemetry won't ship until the network heals; nothing
-else breaks. If you want to silence the warning:
-
-```bash
-crewship telemetry off
-```
-
-Or redirect to a Sentry instance you can reach:
-
-```bash
-export CREWSHIP_SENTRY_DSN=https://<key>@self-hosted-sentry.example/1
-crewship start
-```
-
+<Accordion title="Customer Sentry reporting is inactive">
+  Check `crewship diagnostics status`. The server needs a valid customer HTTPS
+  DSN and explicit approval for that destination. Old enabled settings
+  require confirmation. See [diagnostics](/guides/telemetry).
 </Accordion>
 
 <Accordion title="A freshly recreated routine shows old FAILED invocation history">
@@ -735,18 +719,13 @@ If `crewship doctor` is green and you still hit issues:
 
 <CardGroup cols={2}>
   <Card title="Open a GitHub issue" icon="github" href="https://github.com/crewship-ai/crewship/issues/new/choose">
-    Attach `crewship doctor --no-color` output and the relevant log
-    section.
+    Share a minimal reproduction with synthetic data. Keep logs and support files private.
   </Card>
   <Card title="Discord community" icon="discord" href="https://crewship.ai">
     Real-time help, especially for "is this expected?" questions.
   </Card>
-  <Card title="Crash-report dashboard" icon="bug" href="/guides/telemetry">
-    If telemetry is enabled and the crash has a Sentry event ID,
-    paste it into the issue — the maintainer can correlate immediately.
-  </Card>
-  <Card title="Source-map view" icon="code">
-    For frontend issues, the Sentry stack trace has a "View on GitHub"
-    link per frame — useful screenshots to attach to reports.
+  <Card title="Local support file" icon="bug" href="/guides/telemetry">
+    Review the preview in Admin → Runtime. Send the downloaded file only
+    through a trusted private channel.
   </Card>
 </CardGroup>

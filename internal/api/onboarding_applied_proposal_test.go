@@ -7,7 +7,7 @@ package api
 // single-agent deploy path and created a second crew+agent alongside the one
 // the proposal already made real. These tests pin that Setup now (a) trusts
 // an applied_proposal_id only after verifying it, and (b) when it's valid,
-// persists prefs/telemetry/completion WITHOUT deploying anything.
+// persists prefs/completion WITHOUT deploying anything.
 
 import (
 	"database/sql"
@@ -21,7 +21,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/services"
 )
 
-// ---- valid applied proposal: no second crew, prefs + telemetry persisted,
+// ---- valid applied proposal: no second crew, prefs persisted,
 //      onboarding completed ----
 
 func TestOnboardingSetup_AppliedProposalID_Valid_SkipsSecondDeployPersistsPrefs(t *testing.T) {
@@ -74,7 +74,7 @@ func TestOnboardingSetup_AppliedProposalID_Valid_SkipsSecondDeployPersistsPrefs(
 		t.Errorf("crew count = %d, want 1 (Setup must not deploy a second crew)", crewCount)
 	}
 
-	// Prefs + telemetry + completion — persisted exactly as the other two
+	// Prefs + completion — persisted exactly as the other two
 	// branches persist them. Silently dropping the consent choice here is
 	// the failure mode the naive fix (calling /onboarding/complete instead)
 	// would have produced.
@@ -92,12 +92,9 @@ func TestOnboardingSetup_AppliedProposalID_Valid_SkipsSecondDeployPersistsPrefs(
 	if wsName != "Renamed WS" {
 		t.Errorf("workspace name = %q, want Renamed WS", wsName)
 	}
-	var telemetryVal string
-	if err := oph.db.QueryRow(`SELECT value FROM app_settings WHERE key = 'telemetry_opt_in'`).Scan(&telemetryVal); err != nil {
-		t.Fatalf("read telemetry_opt_in: %v", err)
-	}
-	if telemetryVal != "1" {
-		t.Errorf("telemetry_opt_in = %q, want 1", telemetryVal)
+	var n int
+	if err := oph.db.QueryRow("SELECT COUNT(*) FROM app_settings WHERE key='telemetry_opt_in'").Scan(&n); err != nil || n != 0 {
+		t.Fatalf("wizard changed consent: %d %v", n, err)
 	}
 	var completed bool
 	if err := oph.db.QueryRow(`SELECT onboarding_completed FROM users WHERE id = ?`, userID).Scan(&completed); err != nil {

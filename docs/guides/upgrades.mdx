@@ -15,6 +15,17 @@ step (`self-update` keeps a `.bak`), but once migrations have run, recovery
 **also** requires restoring that pre-migration snapshot — see
 [Rollback / downgrade](#rollback-downgrade) below.
 
+## Diagnostics after upgrading
+
+The public consent endpoint and browser reporter have been removed. Reload
+open browser tabs to replace an older client. Existing off choices stay off.
+A legacy enabled value may have been automatic, so reporting remains inactive
+until an administrator approves a customer project. No historical events
+are sent. Verify with `crewship diagnostics status`. Review
+[the reporting guide](/guides/telemetry) before enabling. Older binaries
+and snapshots can restore older defaults, so check the policies of any
+version you roll back to.
+
 ## Upgrade: `crewship self-update`
 
 One command on macOS and Linux (on **Windows**, `self-update` is disabled —

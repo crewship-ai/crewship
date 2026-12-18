@@ -76,8 +76,9 @@ func TestChatUploadRouterLimits(t *testing.T) {
 	}
 	base := "/api/v1/agents/" + agent + "/chats/"
 	const mib = 1 << 20
-	data := make([]byte, 32*mib+1)
-	for _, n := range []int{20_000_000, 30_000_000, 30 * mib, 32 * mib} {
+	const limit = int(maxChatAttachmentBytes)
+	data := make([]byte, limit+1)
+	for _, n := range []int{20_000_000, 30_000_000, 30 * mib, limit} {
 		data[n-1] = 42
 	}
 	for _, tc := range []struct {
@@ -88,11 +89,11 @@ func TestChatUploadRouterLimits(t *testing.T) {
 		{"twenty", []int{20_000_000}, 201},
 		{"thirty", []int{30_000_000}, 201},
 		{"thirtyMiB", []int{30 * mib}, 201},
-		{"limit", []int{32 * mib}, 201},
-		{"over", []int{32*mib + 1}, 413},
-		{"batch", []int{32 * mib, 32 * mib}, 201},
-		{"batchOver", []int{32 * mib, 32 * mib, 1}, 413},
-		{"badSecond", []int{1, 32*mib + 1}, 413},
+		{"limit", []int{limit}, 201},
+		{"over", []int{limit + 1}, 413},
+		{"batch", []int{limit, limit}, 201},
+		{"batchOver", []int{limit, limit, 1}, 413},
+		{"badSecond", []int{1, limit + 1}, 413},
 	} {
 		for _, route := range []string{"start", chat + "/attachments"} {
 			if len(tc.sizes) > 1 && route != "start" {

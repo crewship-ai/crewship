@@ -39,7 +39,11 @@ import (
 // stays half made.
 
 const (
-	crewSharedDocumentMaxBytes = maxChatAttachmentBytes
+	// A document made from a shared file is a native Sheet or Word document,
+	// whose own limit is 32 MiB, whatever a chat attachment may be.
+	crewSharedDocumentMaxBytes = 32 << 20
+	// A shared file itself is served whole, checked against its digest first.
+	crewSharedFileMaxBytes = maxChatAttachmentBytes
 	// crewSharedDocumentStale is how long a document being made is left to
 	// its request before the uploader's next request makes it again.
 	crewSharedDocumentStale = 2 * time.Minute

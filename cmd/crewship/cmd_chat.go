@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path/filepath"
 	"strings"
 	"time"
@@ -1136,8 +1137,21 @@ func postMultipart(ctx context.Context, client *cli.Client, path, contentType st
 		return nil, err
 	}
 	req.Header.Set("Content-Type", contentType)
-	return client.HTTPClient.Do(req)
+	return uploadHTTPClient(client).Do(req)
 }
+
+// uploadHTTPClient is the client's HTTP client with room for a large upload
+// over a slow link: the server accepts an upload for up to 15 minutes. An
+// explicit CREWSHIP_HTTP_TIMEOUT still wins.
+func uploadHTTPClient(client *cli.Client) *http.Client {
+	c := *client.HTTPClient
+	if os.Getenv("CREWSHIP_HTTP_TIMEOUT") == "" && c.Timeout < cliUploadTimeout {
+		c.Timeout = cliUploadTimeout
+	}
+	return &c
+}
+
+const cliUploadTimeout = 16 * time.Minute
 
 // chatParticipantsCmd groups the group-chat membership subcommands. CLI
 // parity for the /api/v1/chats/{chatId}/participants endpoints. Adding the

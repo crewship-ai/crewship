@@ -18,7 +18,6 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/cli"
-	"github.com/crewship-ai/crewship/internal/crashreport"
 	"github.com/crewship-ai/crewship/internal/database"
 	"github.com/crewship-ai/crewship/internal/preflight"
 )
@@ -345,16 +344,8 @@ func TestRunCheckTelemetryWrappers_FreshDataDir(t *testing.T) {
 
 	// openLocalDB migrates the fresh DB; consent is unset → "not asked".
 	r := runCheckTelemetryStatus(ctx)
-	if r.status != "WARN" || !strings.Contains(r.detail, "telemetry not yet configured") {
+	if r.status != "INFO" || !strings.Contains(r.detail, "not yet configured") {
 		t.Errorf("telemetry status: got %+v", r)
-	}
-	r2 := runCheckSentryDSNWiring(ctx)
-	if r2.status != "INFO" || !strings.Contains(r2.detail, "not yet configured") {
-		t.Errorf("dsn wiring: got %+v", r2)
-	}
-	r3 := runCheckDsnReachability(ctx)
-	if r3.status != "INFO" || !strings.Contains(r3.detail, "skipped") {
-		t.Errorf("dsn reachability: got %+v", r3)
 	}
 }
 
@@ -364,43 +355,6 @@ func TestRunCheckTelemetryWrappers_BrokenDataDir(t *testing.T) {
 
 	if r := runCheckTelemetryStatus(ctx); r.status != "WARN" || !strings.Contains(r.detail, "could not open local DB") {
 		t.Errorf("telemetry status: got %+v", r)
-	}
-	if r := runCheckSentryDSNWiring(ctx); r.status != "INFO" || !strings.Contains(r.detail, "skipped") {
-		t.Errorf("dsn wiring: got %+v", r)
-	}
-	if r := runCheckDsnReachability(ctx); r.status != "INFO" || !strings.Contains(r.detail, "skipped (local DB unavailable)") {
-		t.Errorf("dsn reachability: got %+v", r)
-	}
-}
-
-func TestCheckDsnReachability_EnabledBranches(t *testing.T) {
-	db := openTestDB(t)
-	ctx := context.Background()
-	if _, _, err := crashreport.SetOptIn(ctx, db.DB, true); err != nil {
-		t.Fatalf("SetOptIn: %v", err)
-	}
-
-	// DSN without an @ → host parse failure.
-	r := checkDsnReachability(ctx, db.DB, "https://no-at-sign.example/1")
-	if r.status != "WARN" || !strings.Contains(r.detail, "could not parse DSN host") {
-		t.Errorf("unparseable: got %+v", r)
-	}
-
-	// Loopback host: either nothing listens on :443 (WARN dial) or some
-	// local proxy answers (PASS). Both are real outcomes of the probe;
-	// assert the row stays consistent with whichever happened.
-	r2 := checkDsnReachability(ctx, db.DB, "https://key@127.0.0.1/42")
-	switch r2.status {
-	case "WARN":
-		if !strings.Contains(r2.detail, "dial 127.0.0.1:443") {
-			t.Errorf("dial WARN detail = %q", r2.detail)
-		}
-	case "PASS":
-		if r2.detail != "TCP 127.0.0.1:443 ok" {
-			t.Errorf("dial PASS detail = %q", r2.detail)
-		}
-	default:
-		t.Errorf("unexpected status %+v", r2)
 	}
 }
 
@@ -678,16 +632,8 @@ func TestTelemetryChecks_ClosedDBSurfaceReadErrors(t *testing.T) {
 	db.Close() // force "read consent" errors
 	ctx := context.Background()
 
-	r := checkTelemetryStatus(ctx, sqlDB, "")
+	r := checkTelemetryStatus(ctx, sqlDB)
 	if r.status != "WARN" || !strings.Contains(r.detail, "read consent") {
 		t.Errorf("telemetry status: got %+v", r)
-	}
-	r2 := checkSentryDSNWiring(ctx, sqlDB, "")
-	if r2.status != "INFO" || !strings.Contains(r2.detail, "could not read consent") {
-		t.Errorf("dsn wiring: got %+v", r2)
-	}
-	r3 := checkDsnReachability(ctx, sqlDB, "")
-	if r3.status != "INFO" || !strings.Contains(r3.detail, "skipped (telemetry off)") {
-		t.Errorf("dsn reachability: got %+v", r3)
 	}
 }

@@ -172,9 +172,15 @@ class RetryFixture(unittest.TestCase):
             path = Path(temp)
             url = "http://127.0.0.1:9999"
             (path / "manifest.json").write_text(json.dumps(dict(port=9999, data_dir=str(path / "data"))))
+            (path / "data").mkdir()
+            (path / "data/bootstrap-token").write_text("a" * 64 + "\n")
             http.return_value.open.return_value = io.BytesIO(b'{"workspace_id":"ws","cli_token":"fixture"}')
             with patch.dict(probe.os.environ, CREWSHIP_SERVER=url):
                 probe.bootstrap(path)
+            req = http.return_value.open.call_args.args[0]
+            self.assertEqual(req.full_url, url + "/api/v1/bootstrap")
+            self.assertEqual(json.loads(req.data)["setup_token"], "a" * 64)
+            self.assertNotIn("a" * 64, str(req.header_items()))
             config = path / "cli-config.yaml"
             self.assertEqual(config.stat().st_mode & 0o777, 0o600)
             self.assertEqual(json.loads(config.read_text()), dict(server=url, workspace="ws", token="fixture"))

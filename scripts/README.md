@@ -156,7 +156,6 @@ instance; resetting a shared developer database is not test setup.
 | [install.sh](install.sh) | Downloads/installs the product; inspect installation options |
 | [install-hooks.sh](install-hooks.sh) | Installs local Git hooks |
 | [install-backup-timer.sh](install-backup-timer.sh) | Installs systemd backup/rotation timers |
-| [sentry-bootstrap.sh](sentry-bootstrap.sh), [sentry-setup-alerts.sh](sentry-setup-alerts.sh) | Changes Sentry configuration; bootstrap also writes GitHub Actions secrets |
 
 ## Adding or moving a script
 

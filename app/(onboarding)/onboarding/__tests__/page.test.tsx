@@ -268,14 +268,15 @@ it.each(["other-workspace", "other-provider", "missing", "failed"])("does not ac
   await act(async () => { await vi.advanceTimersByTimeAsync(2500) })
   expect(screen.getByRole("button", { name: "Continue" })).toBeEnabled()
 })
-it("keeps telemetry choice in the final request with reduced motion enabled", async () => {
+it("omits telemetry consent in the final request with reduced motion enabled", async () => {
   mocks.reducedMotion = true
   await open(3); click("Back"); await screen.findByLabelText("Claude Code CLI token")
-  fireEvent.click(screen.getByRole("checkbox")); click("Continue")
+  expect(screen.queryByRole("checkbox")).toBeNull()
+  click("Continue")
   await screen.findByRole("region", { name: "Guide" }); click("Apply proposal"); click("Prepare proposal")
   expect(await screen.findByText(/one more waiting/)).toBeInTheDocument()
   click("Launch"); await screen.findByRole("heading", { name: "Your crew is ready" })
-  expect(posted("/api/v1/onboarding/setup")).toMatchObject({ telemetry_opt_in: true })
+  expect(posted("/api/v1/onboarding/setup")).not.toHaveProperty("telemetry_opt_in")
 })
 it("expires pairing locally, copies the complete command, and stops polling in browser mode", async () => {
   const clipboard = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue(undefined)

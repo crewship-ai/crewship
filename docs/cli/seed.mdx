@@ -16,7 +16,7 @@ The content is one fictional small business — **Harbor Goods** — told as fou
 crewship seed --server <url> [flags]
 ```
 
-On a fresh database, seed bootstraps the admin user (`demo@crewship.ai`) itself. On an existing database, it requires authentication (run `crewship login` first) and a selected workspace.
+On a fresh database, seed creates the admin user (`demo@crewship.ai`) using the one-time setup code. For a loopback server the CLI checks the local installation directory for `bootstrap-token`. Use `--setup-token-file <path>` to specify a private file for a different installation. On an existing database, it requires authentication (run `crewship login` first) and a selected workspace.
 
 The server target must be explicit; seed does not infer it from `.env.local`,
 the working directory or an active default profile. Export a provider credential

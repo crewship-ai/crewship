@@ -13,6 +13,7 @@ import { readApiError } from "@/lib/api-error"
 import { cn } from "@/lib/utils"
 import type { AgentsStatus, DaemonStatus } from "../types"
 import { formatUptime, goDurationSeconds } from "./overview-tab"
+import { DiagnosticsCard } from "./diagnostics-card"
 import { AdminStrip } from "./admin-kit"
 
 /** One crew hardening control the runtime in use is measured not to deliver. */
@@ -258,6 +259,7 @@ export const RuntimeTab = React.memo(function RuntimeTab(props: RuntimeTabProps)
       ]} />
 
       <RuntimeInventory {...props} />
+      <DiagnosticsCard />
 
       <LoggingCard workspaceId={workspaceId} state={log.data} onChange={log.set} />
       <MaintenanceCard workspaceId={workspaceId} />

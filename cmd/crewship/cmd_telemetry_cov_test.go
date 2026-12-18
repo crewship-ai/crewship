@@ -3,269 +3,138 @@
 package main
 
 import (
-	"context"
+	"bytes"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 
-	"github.com/crewship-ai/crewship/internal/crashreport"
-	"github.com/crewship-ai/crewship/internal/database"
+	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/cli/clitest"
 	"github.com/crewship-ai/crewship/internal/testutil"
+	"github.com/spf13/cobra"
 )
 
-// telemetryDBFixture supplies an isolated current schema. Fresh bootstrap and
-// refusal to upgrade old schemas are covered in cmd_telemetry_migrate_guard_test.
-func telemetryDBFixture(t *testing.T) {
-	t.Helper()
-	t.Setenv("CREWSHIP_DATA_DIR", t.TempDir())
-	dir, err := database.DefaultDataDir()
-	if err != nil {
-		t.Fatal(err)
-	}
-	db := testutil.MigratedDBAt(t, dir.DatabasePath())
-	if err := db.Close(); err != nil {
-		t.Fatal(err)
-	}
-}
-
-func TestDsnEndpointHostCov(t *testing.T) {
-	cases := []struct {
-		name string
-		dsn  string
-		want string
-	}{
-		{"full dsn", "https://abc123@o450.ingest.sentry.io/123456", "o450.ingest.sentry.io"},
-		{"no project path", "https://abc123@sentry.example.com", "sentry.example.com"},
-		{"no at sign", "https://sentry.example.com/1", "unknown"},
-		{"empty", "", "unknown"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			if got := dsnEndpointHost(tc.dsn); got != tc.want {
-				t.Errorf("dsnEndpointHost(%q) = %q, want %q", tc.dsn, got, tc.want)
-			}
-		})
-	}
-}
-
-// TestSetTelemetry_RoundTrip drives setTelemetry against a throwaway
-// data dir (CREWSHIP_DATA_DIR override) with a current isolated schema.
-// The consent flag is written and read back via
-// crashreport.Status, proving the on/off path actually persists.
-func TestSetTelemetry_RoundTrip(t *testing.T) {
-	telemetryDBFixture(t)
-	t.Setenv("CREWSHIP_SENTRY_DSN", "https://key@host.example/1")
-	ctx := context.Background()
-
-	// Enable — prints success + endpoint host.
-	stderr, err := captureStderrCov(t, func() error {
-		_, e := captureStdoutCovCli10(t, func() error {
-			return setTelemetry(ctx, true)
-		})
-		return e
-	})
-	if err != nil {
-		t.Fatalf("setTelemetry(true): %v", err)
-	}
-	if !strings.Contains(stderr, "Telemetry enabled") {
-		t.Errorf("enable message missing: %q", stderr)
-	}
-
-	// State must persist in the same data dir.
-	db, err := openLocalDB(ctx)
-	if err != nil {
-		t.Fatalf("openLocalDB: %v", err)
-	}
-	enabled, asked, installID, err := crashreport.Status(ctx, db.DB)
+func TestTelemetryLocalTarget(t *testing.T) {
+	prev := cliCfg
+	cliCfg = &cli.CLIConfig{}
+	defer func() { cliCfg = prev }()
+	t.Setenv("CREWSHIP_SERVER", "")
+	t.Setenv("CREWSHIP_PROFILE", "")
+	home := t.TempDir()
+	t.Setenv("CREWSHIP_DATA_DIR", home)
+	real := filepath.Join(t.TempDir(), "custom.db")
+	t.Setenv("DATABASE_URL", "file:"+real)
+	t.Setenv("CREWSHIP_SENTRY_DSN", "https://private@customer.example/42")
+	decoy := testutil.MigratedDBAt(t, filepath.Join(home, "crewship.db"))
+	db := testutil.MigratedDBAt(t, real)
 	db.Close()
-	if err != nil {
-		t.Fatalf("Status: %v", err)
+	for _, action := range []string{"on", "off"} {
+		cmd := &cobra.Command{Use: action}
+		cmd.SetContext(t.Context())
+		if err := setTelemetry(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		var out bytes.Buffer
+		status := &cobra.Command{Use: "status"}
+		status.SetContext(t.Context())
+		status.SetOut(&out)
+		if err := telemetryStatusCmd.RunE(status, nil); err != nil {
+			t.Fatal(err)
+		}
+		if strings.Contains(out.String(), "confirmed") != (action == "on") || !strings.Contains(out.String(), real) || strings.Contains(out.String(), "private") {
+			t.Fatal(out.String())
+		}
 	}
-	if !enabled || !asked {
-		t.Errorf("after enable: enabled=%v asked=%v, want true/true", enabled, asked)
+	var count int
+	if err := decoy.QueryRow("SELECT COUNT(*) FROM app_settings WHERE key='telemetry_opt_in'").Scan(&count); err != nil || count != 0 {
+		t.Fatal("wrote to wrong database", err)
 	}
-	if installID == "" {
-		t.Error("install id should be generated on opt-in")
-	}
-
-	// Disable flips the flag.
-	stderr, err = captureStderrCov(t, func() error {
-		return setTelemetry(ctx, false)
-	})
-	if err != nil {
-		t.Fatalf("setTelemetry(false): %v", err)
-	}
-	if !strings.Contains(stderr, "Telemetry disabled") {
-		t.Errorf("disable message missing: %q", stderr)
-	}
-	db2, err := openLocalDB(ctx)
-	if err != nil {
-		t.Fatalf("openLocalDB: %v", err)
-	}
-	enabled, _, _, err = crashreport.Status(ctx, db2.DB)
-	db2.Close()
-	if err != nil {
-		t.Fatalf("Status after disable: %v", err)
-	}
-	if enabled {
-		t.Error("telemetry should be disabled after setTelemetry(false)")
+	t.Setenv("CREWSHIP_SERVER", "https://other.example")
+	if err := setTelemetry(&cobra.Command{Use: "on"}, nil); err == nil {
+		t.Fatal("remote selection ignored")
 	}
 }
 
-// TestTelemetryStatusRunE covers the status subcommand's three display
-// branches against the same temp data dir.
-func TestTelemetryStatusRunE(t *testing.T) {
-	telemetryDBFixture(t)
-	t.Setenv("CREWSHIP_SENTRY_DSN", "https://key@host.example/1")
-	ctx := context.Background()
-	// RunE consults cmd.Context(), which is nil unless Execute() ran.
-	telemetryStatusCmd.SetContext(ctx)
-
-	// Fresh DB → "not yet configured" branch.
-	out, err := captureStdoutCovCli10(t, func() error {
-		return telemetryStatusCmd.RunE(telemetryStatusCmd, nil)
-	})
-	if err != nil {
-		t.Fatalf("status (unconfigured): %v", err)
+func TestDiagnosticsCLIStatusAndWrites(t *testing.T) {
+	stub := clitest.NewStubServer()
+	defer stub.Close()
+	setupStubCLICov(t, stub)
+	cliCfg.Workspace = ""
+	status := reportingStatus{Consent: "off", Configured: true}
+	stub.OnGet(diagnosticsPath, clitest.JSONResponse(200, status))
+	stub.OnPut(diagnosticsPath, clitest.JSONResponse(200, status))
+	for _, action := range []string{"status", "on", "off"} {
+		cmd := &cobra.Command{Use: action}
+		cmd.SetContext(t.Context())
+		var out bytes.Buffer
+		cmd.SetOut(&out)
+		if err := diagnosticsSetting(cmd, nil); err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(out.String(), "Reporting active: false") {
+			t.Fatal(out.String())
+		}
 	}
-	if !strings.Contains(out, "not yet configured") {
-		t.Errorf("unconfigured branch missing: %q", out)
+	calls := stub.CallsFor("PUT", diagnosticsPath)
+	if len(calls) != 2 {
+		t.Fatalf("wrong number of setting changes: %d", len(calls))
 	}
-
-	// Opt in → ENABLED branch with endpoint host + env-override source.
-	if err := setTelemetry(ctx, true); err != nil {
-		t.Fatalf("setTelemetry: %v", err)
+	for i, c := range calls {
+		var body map[string]bool
+		clitest.MustDecodeJSONBody(c.Body, &body)
+		if v, ok := body["enabled"]; !ok || v != (i == 0) || len(body) != 1 {
+			t.Fatalf("unexpected request %v", body)
+		}
 	}
-	out, err = captureStdoutCovCli10(t, func() error {
-		return telemetryStatusCmd.RunE(telemetryStatusCmd, nil)
-	})
-	if err != nil {
-		t.Fatalf("status (enabled): %v", err)
-	}
-	if !strings.Contains(out, "Telemetry: ENABLED") {
-		t.Errorf("enabled branch missing: %q", out)
-	}
-	if !strings.Contains(out, "host.example") || !strings.Contains(out, "CREWSHIP_SENTRY_DSN env override") {
-		t.Errorf("endpoint/source line missing: %q", out)
-	}
-	if !strings.Contains(out, "install_id:") {
-		t.Errorf("install id missing: %q", out)
-	}
-
-	// Opt out → DISABLED branch.
-	if err := setTelemetry(ctx, false); err != nil {
-		t.Fatalf("setTelemetry off: %v", err)
-	}
-	out, err = captureStdoutCovCli10(t, func() error {
-		return telemetryStatusCmd.RunE(telemetryStatusCmd, nil)
-	})
-	if err != nil {
-		t.Fatalf("status (disabled): %v", err)
-	}
-	if !strings.Contains(out, "Telemetry: DISABLED") {
-		t.Errorf("disabled branch missing: %q", out)
+	stub.OnPut(diagnosticsPath, clitest.ErrorResponse(403, "forbidden"))
+	cmd := &cobra.Command{Use: "on"}
+	cmd.SetContext(t.Context())
+	if err := diagnosticsSetting(cmd, nil); err == nil {
+		t.Fatal("missing server rejection")
 	}
 }
 
-// TestOpenLocalDB_UnwritableDataDir drives the openLocalDB error path:
-// CREWSHIP_DATA_DIR points below a read-only directory so the data-dir
-// bootstrap (MkdirAll) fails. Both setTelemetry and the status RunE
-// must surface that instead of panicking.
-func TestOpenLocalDB_UnwritableDataDir(t *testing.T) {
-	parent := t.TempDir()
-	if err := os.Chmod(parent, 0o500); err != nil {
-		t.Fatalf("chmod: %v", err)
+func TestDiagnosticsCLIExport(t *testing.T) {
+	stub := clitest.NewStubServer()
+	defer stub.Close()
+	setupStubCLICov(t, stub)
+	const preview = "{\n  \"schema\": 1\n}\n"
+	stub.OnGet(diagnosticsPath+"/preview", clitest.JSONResponse(200, map[string]string{"preview": preview}))
+	path := filepath.Join(t.TempDir(), "support.json")
+	cmd := &cobra.Command{Use: "export"}
+	cmd.SetContext(t.Context())
+	var out bytes.Buffer
+	cmd.SetOut(&out)
+	cmd.SetIn(strings.NewReader("no\n"))
+	if err := diagnosticsPreview(cmd, []string{path}); err == nil {
+		t.Fatal("missing confirmation")
 	}
-	t.Cleanup(func() { _ = os.Chmod(parent, 0o700) })
-	t.Setenv("CREWSHIP_DATA_DIR", filepath.Join(parent, "nested", "data"))
-
-	if _, err := openLocalDB(context.Background()); err == nil {
-		t.Error("openLocalDB: expected error for unwritable data dir")
+	if _, err := os.Stat(path); !os.IsNotExist(err) {
+		t.Fatal("created unconfirmed file")
 	}
-	if err := setTelemetry(context.Background(), true); err == nil {
-		t.Error("setTelemetry: expected error for unwritable data dir")
+	out.Reset()
+	cmd.SetIn(strings.NewReader("yes\n"))
+	if err := diagnosticsPreview(cmd, []string{path}); err != nil {
+		t.Fatal(err)
 	}
-	telemetryStatusCmd.SetContext(context.Background())
-	if err := telemetryStatusCmd.RunE(telemetryStatusCmd, nil); err == nil {
-		t.Error("status: expected error for unwritable data dir")
+	data, err := os.ReadFile(path)
+	if err != nil || string(data) != preview || out.String() != preview {
+		t.Fatal("not the exact preview", err)
 	}
-}
-
-// TestTelemetryStatusRunE_StableBuildUnconfiguredMessage flips the
-// build version to a stable tag so the "DISABLED until you opt in"
-// variant of the unconfigured branch renders.
-func TestTelemetryStatusRunE_StableBuildUnconfiguredMessage(t *testing.T) {
-	t.Setenv("CREWSHIP_DATA_DIR", t.TempDir())
-	origVersion := version
-	version = "1.2.3"
-	t.Cleanup(func() { version = origVersion })
-	telemetryStatusCmd.SetContext(context.Background())
-
-	out, err := captureStdoutCovCli10(t, func() error {
-		return telemetryStatusCmd.RunE(telemetryStatusCmd, nil)
-	})
-	if err != nil {
-		t.Fatalf("status: %v", err)
+	info, err := os.Stat(path)
+	if err != nil || info.Mode().Perm() != 0600 {
+		t.Fatal("permissions", err)
 	}
-	if !strings.Contains(out, "stable build keeps telemetry DISABLED") {
-		t.Errorf("stable-build message missing: %q", out)
+	cmd.Flags().String("format", "", "")
+	if err := cmd.Flags().Set("format", "yaml"); err != nil {
+		t.Fatal(err)
 	}
-}
-
-// TestTelemetryStatusRunE_EnabledWithoutDSNWarns covers the enabled
-// branch when no DSN is available (test builds compile none in and the
-// env override is empty) — consent recorded, nothing would be sent.
-func TestTelemetryStatusRunE_EnabledWithoutDSNWarns(t *testing.T) {
-	telemetryDBFixture(t)
-	t.Setenv("CREWSHIP_SENTRY_DSN", "")
-	ctx := context.Background()
-	telemetryStatusCmd.SetContext(ctx)
-	if _, err := captureStderrCov(t, func() error {
-		return setTelemetry(ctx, true)
-	}); err != nil {
-		t.Fatalf("setTelemetry: %v", err)
+	out.Reset()
+	if err := diagnosticsPreview(cmd, nil); err != nil || out.String() != "schema: 1\n" {
+		t.Fatalf("YAML preview %q, err %v", out.String(), err)
 	}
-
-	var stderr string
-	stdout, err := captureStdoutCovCli10(t, func() error {
-		var runErr error
-		stderr, runErr = captureStderrCov(t, func() error {
-			return telemetryStatusCmd.RunE(telemetryStatusCmd, nil)
-		})
-		return runErr
-	})
-	if err != nil {
-		t.Fatalf("status: %v", err)
-	}
-	if !strings.Contains(stdout, "Telemetry: ENABLED") {
-		t.Errorf("enabled banner missing: %q", stdout)
-	}
-	if !strings.Contains(stderr, "no events are sent") {
-		t.Errorf("no-DSN warning missing: %q", stderr)
-	}
-}
-
-// TestTelemetryOnOffCmds drives the `on` / `off` RunE wrappers.
-func TestTelemetryOnOffCmds(t *testing.T) {
-	telemetryDBFixture(t)
-	t.Setenv("CREWSHIP_SENTRY_DSN", "")
-	telemetryOnCmd.SetContext(context.Background())
-	telemetryOffCmd.SetContext(context.Background())
-	stderr, err := captureStderrCov(t, func() error {
-		_, e := captureStdoutCovCli10(t, func() error {
-			return telemetryOnCmd.RunE(telemetryOnCmd, nil)
-		})
-		return e
-	})
-	if err != nil {
-		t.Fatalf("telemetry on: %v", err)
-	}
-	// No DSN compiled into test builds and env empty → warning branch.
-	if !strings.Contains(stderr, "Telemetry enabled") {
-		t.Errorf("enable message missing: %q", stderr)
-	}
-	if err := telemetryOffCmd.RunE(telemetryOffCmd, nil); err != nil {
-		t.Fatalf("telemetry off: %v", err)
+	if saveDiagnostics(path, "other") == nil {
+		t.Fatal("overwrote a file")
 	}
 }

@@ -9,6 +9,7 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
 	"path"
 	"strings"
 
@@ -89,6 +90,21 @@ func (h *ProxyHandler) ipcDo(ctx context.Context, method, p string, body io.Read
 	if err != nil {
 		return nil, err
 	}
+	for _, name := range headers {
+		if v := r.Header.Get(name); v != "" {
+			req.Header.Set(name, v)
+		}
+	}
+	return h.client.Do(req)
+}
+
+// ipcDoSized is ipcDo with a body of known length.
+func (h *ProxyHandler) ipcDoSized(ctx context.Context, method, p string, body io.Reader, size int64, r *http.Request, headers ...string) (*http.Response, error) {
+	req, err := http.NewRequestWithContext(ctx, method, "http://crewshipd"+p, body)
+	if err != nil {
+		return nil, err
+	}
+	req.ContentLength = size
 	for _, name := range headers {
 		if v := r.Header.Get(name); v != "" {
 			req.Header.Set(name, v)
@@ -642,13 +658,22 @@ func (h *ProxyHandler) saveWithEvent(w http.ResponseWriter, r *http.Request, cre
 	if h.replayed(w, r, crewID) {
 		return
 	}
-	resp, err := h.ipcDo(r.Context(), http.MethodPut, ipcURL, r.Body, r, "If-Match", "If-None-Match", "Content-Type")
+	spool, size, err := spoolFileSave(w, r)
 	if err != nil {
-		var tooLarge *http.MaxBytesError
-		if errors.As(err, &tooLarge) {
+		if isBodyTooLarge(err) {
 			replyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("file exceeds %d MiB", uploadLimit(r)>>20))
 			return
 		}
+		h.logger.Warn("receive file upload", "crew_id", crewID, "error", err)
+		replyError(w, http.StatusBadRequest, "The upload did not arrive whole")
+		return
+	}
+	defer func() {
+		_ = spool.Close()
+		_ = os.Remove(spool.Name())
+	}()
+	resp, err := h.ipcDoSized(r.Context(), http.MethodPut, ipcURL, spool, size, r, "If-Match", "If-None-Match", "Content-Type")
+	if err != nil {
 		replyError(w, http.StatusBadGateway, "Failed to save file")
 		return
 	}

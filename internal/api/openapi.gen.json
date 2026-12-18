@@ -13804,12 +13804,18 @@
           },
           "password": {
             "type": "string"
+          },
+          "setup_token": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string",
+            "writeOnly": true
           }
         },
         "required": [
           "full_name",
           "email",
-          "password"
+          "password",
+          "setup_token"
         ],
         "type": "object"
       },
@@ -45375,6 +45381,353 @@
         "x-crewship-read-only": false
       }
     },
+    "/api/v1/admin/instance/diagnostics": {
+      "get": {
+        "description": "List admin instance diagnostics (GET /api/v1/admin/instance/diagnostics).",
+        "operationId": "get_api_v1_admin_instance_diagnostics",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "consent": {
+                      "enum": [
+                        "off",
+                        "reconfirm",
+                        "confirmed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "consent",
+                    "active"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "List admin instance diagnostics",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": true
+      },
+      "put": {
+        "description": "Update admin instance diagnostics (PUT /api/v1/admin/instance/diagnostics).",
+        "operationId": "put_api_v1_admin_instance_diagnostics",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "properties": {
+                  "enabled": {
+                    "type": "boolean"
+                  }
+                },
+                "required": [
+                  "enabled"
+                ],
+                "type": "object"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "active": {
+                      "type": "boolean"
+                    },
+                    "configured": {
+                      "type": "boolean"
+                    },
+                    "consent": {
+                      "enum": [
+                        "off",
+                        "reconfirm",
+                        "confirmed"
+                      ],
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "configured",
+                    "consent",
+                    "active"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "400": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Bad Request"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Update admin instance diagnostics",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": false
+      }
+    },
+    "/api/v1/admin/instance/diagnostics/preview": {
+      "get": {
+        "description": "Get admin instance diagnostics preview (GET /api/v1/admin/instance/diagnostics/preview).",
+        "operationId": "get_api_v1_admin_instance_diagnostics_preview",
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "preview": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "preview"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "OK"
+          },
+          "401": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Unauthorized"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "500": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Internal Server Error"
+          }
+        },
+        "security": [
+          {
+            "bearerAuth": []
+          },
+          {
+            "sessionCookie": []
+          },
+          {
+            "secureSessionCookie": []
+          }
+        ],
+        "summary": "Get admin instance diagnostics preview",
+        "tags": [
+          "admin"
+        ],
+        "x-crewship-read-only": true
+      }
+    },
     "/api/v1/admin/instance/holds": {
       "get": {
         "description": "List admin instance holds (GET /api/v1/admin/instance/holds).",
@@ -76372,6 +76725,42 @@
               }
             },
             "description": "Bad Request"
+          },
+          "403": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Forbidden"
+          },
+          "410": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "properties": {
+                    "error": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "error"
+                  ],
+                  "type": "object"
+                }
+              }
+            },
+            "description": "Gone"
           },
           "500": {
             "content": {
@@ -143923,10 +144312,6 @@
                   "preferred_language": {
                     "type": "string"
                   },
-                  "telemetry_opt_in": {
-                    "nullable": true,
-                    "type": "boolean"
-                  },
                   "workspace_name": {
                     "type": "string"
                   }
@@ -196877,38 +197262,6 @@
         },
         "security": [],
         "summary": "Get system setup status",
-        "tags": [
-          "system"
-        ],
-        "x-crewship-read-only": true
-      }
-    },
-    "/api/v1/system/telemetry": {
-      "get": {
-        "description": "Get system telemetry (GET /api/v1/system/telemetry).",
-        "operationId": "get_api_v1_system_telemetry",
-        "responses": {
-          "200": {
-            "content": {
-              "application/json": {
-                "schema": {
-                  "properties": {
-                    "enabled": {
-                      "type": "boolean"
-                    },
-                    "install_id": {
-                      "type": "string"
-                    }
-                  },
-                  "type": "object"
-                }
-              }
-            },
-            "description": "OK"
-          }
-        },
-        "security": [],
-        "summary": "Get system telemetry",
         "tags": [
           "system"
         ],

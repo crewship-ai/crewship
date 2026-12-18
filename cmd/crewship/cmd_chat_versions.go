@@ -31,9 +31,11 @@ import (
 	"github.com/crewship-ai/crewship/internal/cli"
 )
 
-// Keep the in-memory multipart builder within the chat upload budgets.
+// Keep the in-memory multipart builder within the chat upload budgets: the
+// server's ceiling per file (ratelimitcfg.MaxUploadFileMiB) and two such files
+// per start. An instance may set a lower limit; the server then refuses.
 const (
-	chatStartFileLimit  int64 = 32 << 20
+	chatStartFileLimit  int64 = 80 << 20
 	chatStartBatchLimit       = 2 * chatStartFileLimit
 )
 

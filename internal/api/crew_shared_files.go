@@ -214,9 +214,9 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 	filename, contentType, digest := f.filename, f.contentType, f.digest
 	// An output-tree file sits in the agent's folder, which the agent can
 	// write: serve it only while it is still what its uploader shared. Chat
-	// attachments are at most 32 MiB, so it is checked whole before anything
-	// is sent.
-	data, status, err := h.crewSharedFileBytes(r.Context(), crewID, workspaceID, f, crewSharedDocumentMaxBytes)
+	// attachments are at most crewSharedFileMaxBytes, so it is checked whole
+	// before anything is sent.
+	data, status, err := h.crewSharedFileBytes(r.Context(), crewID, workspaceID, f, crewSharedFileMaxBytes)
 	if err != nil {
 		switch status {
 		case http.StatusNotFound:
@@ -230,7 +230,7 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
-	if sum := sha256.Sum256(data); len(data) > crewSharedDocumentMaxBytes || hex.EncodeToString(sum[:]) != digest {
+	if sum := sha256.Sum256(data); len(data) > crewSharedFileMaxBytes || hex.EncodeToString(sum[:]) != digest {
 		replyCode(w, http.StatusConflict, "source_changed", "The stored file no longer matches what was shared.")
 		return
 	}

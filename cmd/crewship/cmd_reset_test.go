@@ -256,7 +256,7 @@ func TestResetRejectsRelativeLegacyRoot(t *testing.T) {
 
 func TestResetPreservesManagementFilesAndConfigAliases(t *testing.T) {
 	root, _ := resetFixture(t)
-	for _, name := range []string{"secrets.env", "initial_setup_token", "cli-config.yaml"} {
+	for _, name := range []string{"secrets.env", "initial_setup_token", "bootstrap-token", "cli-config.yaml"} {
 		path := filepath.Join(root, name)
 		if err := os.WriteFile(path, []byte("preserve"), 0600); err != nil {
 			t.Fatal(err)

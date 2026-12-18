@@ -11,7 +11,6 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
-	"strings"
 
 	"github.com/crewship-ai/crewship/internal/cli"
 	"github.com/crewship-ai/crewship/internal/crashreport"
@@ -19,257 +18,85 @@ import (
 	"github.com/spf13/cobra"
 )
 
-// telemetryCmd manages the crash-reporting consent state stored in the
-// app_settings table. The operator can flip it at any time; the running
-// server picks the new value up on its next start.
-//
-// `crewship telemetry on`  — opt in to crash reports
-// `crewship telemetry off` — opt out
-// `crewship telemetry status` — show current state + install ID
+// Offline settings are for operators with direct access to the database.
 var telemetryCmd = &cobra.Command{
-	Use:   "telemetry",
-	Short: "Manage anonymous crash reporting",
-	Long: `Crewship sends anonymous crash reports to the project maintainer's Sentry
-to help diagnose bugs. Manage the consent state any time with:
-
-  crewship telemetry off
-  crewship telemetry on        # re-enable
-  crewship telemetry status    # show current state, endpoint, install ID
-
-The default depends on the build (decided by version, see
-internal/crashreport.DefaultOptIn):
-
-  - prerelease builds (-beta / -rc) and dev builds: ENABLED by default,
-    so the maintainer has crash signal while a release is still baking
-  - stable release versions: DISABLED by default — strictly opt-in
-
-Your explicit choice (this command, or the consent step in onboarding)
-is sticky and always wins over the default. Documented in README and
-docs/guides/telemetry.
-
-Routing override:
-  Set CREWSHIP_SENTRY_DSN to your own Sentry DSN to redirect events to a
-  project you control instead of the maintainer's. Useful for enterprise
-  self-hosters and regulated environments. Empty/unset = vendor default.
-
-What is sent (when enabled):
-  - Go stack traces and error messages
-  - Crewship version, commit, OS/architecture
-  - An anonymous install ID generated locally
-  - Sentry "environment" derived from the version tag (beta / production)
-
-What is NEVER sent:
-  - Workspace, user, or credential data
-  - HTTP request bodies
-  - Authorization headers, cookies, or query-string secrets
-  - Environment variables
-  - Hostname (ServerName is overridden with the install ID)`,
+	Use: "telemetry", Short: "Inspect or change offline customer Sentry consent",
+	Long: "Local database only. Stop the service before writing. For the running instance use crewship diagnostics. Reporting is off by default on every build.",
 }
 
-var telemetryOnCmd = &cobra.Command{
-	Use:   "on",
-	Short: "Opt in to anonymous crash reporting",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return setTelemetry(cmd.Context(), true)
-	},
-}
-
-var telemetryOffCmd = &cobra.Command{
-	Use:   "off",
-	Short: "Opt out of anonymous crash reporting",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		return setTelemetry(cmd.Context(), false)
-	},
+type telemetryStatusResult struct {
+	State          string `json:"state" yaml:"state"`
+	DSNConfigured  bool   `json:"dsn_configured" yaml:"dsn_configured"`
+	Database       string `json:"database" yaml:"database"`
+	DatabaseOrigin string `json:"database_origin" yaml:"database_origin"`
 }
 
 var telemetryStatusCmd = &cobra.Command{
 	Use:   "status",
-	Short: "Show current telemetry consent state",
-	RunE: func(cmd *cobra.Command, args []string) error {
-		// `status` reports; it does not provision. It takes the read-only
-		// route for the same reason `doctor` does (B-02): a query about
-		// consent that materialises a migrated database as a side effect is
-		// answering a different question than the one asked. `on` and `off`
-		// still create-and-init through openLocalDB — they have consent to
-		// write, and somewhere to write it is the point.
-		var enabled, asked bool
-		var installID string
-		db, err := openLocalDBReadOnly(cmd.Context())
-		switch {
-		case errors.Is(err, errNoLocalDB):
-			// No database means no app_settings row, which is exactly the
-			// "not yet configured" state printed below — zero values already
-			// say so, so fall through with them.
-		case err != nil:
+	Short: "Show local settings without contacting Sentry",
+	Args:  cobra.NoArgs,
+	RunE:  showOfflineTelemetry,
+}
+
+func showOfflineTelemetry(cmd *cobra.Command, _ []string) error {
+	target, err := requireLocalDB(cmd, "crewship telemetry status", "crewship diagnostics status")
+	if err != nil {
+		return err
+	}
+	result := telemetryStatusResult{Database: target.Path, DatabaseOrigin: target.Origin, State: "off"}
+	db, err := openLocalDBReadOnly(cmd.Context())
+	if err == nil {
+		defer db.Close()
+		st, err := crashreport.ReadStatus(cmd.Context(), db)
+		if err != nil {
 			return err
-		default:
-			defer db.Close()
-			enabled, asked, installID, err = crashreport.Status(cmd.Context(), db)
-			if err != nil {
-				return fmt.Errorf("read telemetry status: %w", err)
-			}
 		}
-		// Resolved DSN tells the operator WHERE events would route — important
-		// when CREWSHIP_SENTRY_DSN is set and we're not using the vendor
-		// default. We never print the raw URL (it would still leak the public
-		// key into terminal scrollback) — just the host portion.
-		dsn := crashreport.ResolveDSN()
-		dsnSource := "vendor default (compiled in)"
-		if os.Getenv("CREWSHIP_SENTRY_DSN") != "" {
-			dsnSource = "CREWSHIP_SENTRY_DSN env override"
-		}
-
-		// `state` collapses the two booleans into the single value a caller
-		// actually branches on. "unconfigured" is not the same as "disabled":
-		// on a prerelease build it means telemetry is about to turn ITSELF on,
-		// which is precisely the state an operator automating a fleet needs to
-		// be able to detect.
-		state := "disabled"
-		switch {
-		case !asked:
-			state = "unconfigured"
-		case enabled:
-			state = "enabled"
-		}
-		// Consent is a row in a database, so the answer above is only as
-		// meaningful as the file it came from. Say which file, and how it was
-		// resolved — the read-only route has no gate to refuse with, so naming
-		// is the whole guard against reporting a stale decoy (#2086). Reported
-		// even when there is no database: "which file is missing" is exactly
-		// what the "not yet configured" line leaves open.
-		//
-		// It is a pair of FIELDS as well as a printed line: a caller comparing
-		// two machines' telemetry state needs to know they answered from the
-		// same file, and that is not something to make it parse back out of
-		// prose.
-		var dbPath, dbOrigin string
-		if target, terr := resolveLocalDBTarget(); terr == nil {
-			dbPath, dbOrigin = target.Path, target.Origin
-		}
-
-		result := telemetryStatusResult{
-			Database:       dbPath,
-			DatabaseOrigin: dbOrigin,
-			State:          state,
-			Enabled:        asked && enabled,
-			Configured:     asked,
-			DefaultOptIn:   crashreport.DefaultOptIn(version),
-			InstallID:      installID,
-			EndpointHost:   dsnEndpointHost(dsn),
-			EndpointSource: dsnSource,
-			// A recorded consent with nowhere to send events is a silent
-			// no-op, so it is a field rather than only a printed warning.
-			DSNConfigured: dsn != "",
-		}
-
-		return resolvedFormatter(cmd).AutoHuman(result, func() {
-			switch {
-			case !asked:
-				// Prerelease/dev builds settle the default on first
-				// `crewship start`, so this branch is mostly seen on stable
-				// builds (default-off writes nothing) and on DBs that have
-				// never booted the server.
-				if crashreport.DefaultOptIn(version) {
-					fmt.Println("Telemetry: not yet configured. This prerelease/dev build defaults to ENABLED on the next `crewship start` — opt out now with `crewship telemetry off`.")
-				} else {
-					fmt.Println("Telemetry: not yet configured. This stable build keeps telemetry DISABLED until you opt in with `crewship telemetry on`.")
-				}
-			case enabled:
-				fmt.Println("Telemetry: ENABLED")
-				if installID != "" {
-					fmt.Printf("  install_id: %s\n", installID)
-				}
-				if dsn == "" {
-					cli.PrintWarning("No DSN compiled in and CREWSHIP_SENTRY_DSN is not set — consent is recorded but no events are sent.")
-				} else {
-					fmt.Printf("  endpoint:   %s (%s)\n", dsnEndpointHost(dsn), dsnSource)
-				}
-				fmt.Println("  to disable: crewship telemetry off")
-			default:
-				fmt.Println("Telemetry: DISABLED")
-				fmt.Println("  to enable:  crewship telemetry on")
-			}
-			if dbPath != "" {
-				fmt.Printf("  database:   %s (%s)\n", dbPath, dbOrigin)
-			}
-		})
-	},
-}
-
-// telemetryStatusResult is the machine-readable form of `telemetry status`.
-//
-// The endpoint is the DSN's HOST only, never the DSN — the full URL embeds a
-// public key, and the human path has always withheld it for the same reason.
-type telemetryStatusResult struct {
-	State          string `json:"state" yaml:"state"` // enabled | disabled | unconfigured
-	Enabled        bool   `json:"enabled" yaml:"enabled"`
-	Configured     bool   `json:"configured" yaml:"configured"`
-	DefaultOptIn   bool   `json:"default_opt_in" yaml:"default_opt_in"`
-	InstallID      string `json:"install_id,omitempty" yaml:"install_id,omitempty"`
-	EndpointHost   string `json:"endpoint_host,omitempty" yaml:"endpoint_host,omitempty"`
-	EndpointSource string `json:"endpoint_source,omitempty" yaml:"endpoint_source,omitempty"`
-	DSNConfigured  bool   `json:"dsn_configured" yaml:"dsn_configured"`
-	// Which database answered, and how that path was resolved (#2109). A
-	// consent state is only as meaningful as the file it was read from.
-	Database       string `json:"database,omitempty" yaml:"database,omitempty"`
-	DatabaseOrigin string `json:"database_origin,omitempty" yaml:"database_origin,omitempty"`
-}
-
-// dsnEndpointHost extracts the host portion of a Sentry DSN
-// (https://<key>@<host>/<project_id>) so we can show the operator where
-// telemetry routes without printing the full URL into terminal scrollback.
-// Mirrors internal/crashreport.dsnEndpoint but kept local to avoid
-// exporting a near-trivial helper.
-func dsnEndpointHost(dsn string) string {
-	at := strings.Index(dsn, "@")
-	if at < 0 {
-		return "unknown"
+		result.State = st.Consent
+		result.DSNConfigured = st.Configured
+	} else if !errors.Is(err, errNoLocalDB) {
+		return err
 	}
-	rest := dsn[at+1:]
-	if slash := strings.Index(rest, "/"); slash >= 0 {
-		return rest[:slash]
+	return resolvedFormatter(cmd).AutoHuman(result, func() {
+		fmt.Fprintf(cmd.OutOrStdout(), "Local consent: %s\nCustomer Sentry configured in this environment: %t\nDatabase: %s (%s)\nUse crewship diagnostics status to check live reporting.\n", result.State, result.DSNConfigured, result.Database, result.DatabaseOrigin)
+	})
+}
+
+func setTelemetry(cmd *cobra.Command, _ []string) error {
+	var target localDBTarget
+	var err error
+	if cmd.Name() == "on" {
+		target, err = requireLocalDB(cmd, "crewship telemetry on", "crewship diagnostics on")
+	} else {
+		target, err = requireLocalDB(cmd, "crewship telemetry off", "crewship diagnostics off")
 	}
-	return rest
-}
-
-func init() {
-	telemetryCmd.AddCommand(telemetryOnCmd)
-	telemetryCmd.AddCommand(telemetryOffCmd)
-	telemetryCmd.AddCommand(telemetryStatusCmd)
-}
-
-// setTelemetry is shared by `on` and `off`. It opens the local DB the same
-// way `crewship start` does so the consent state lives next to the data,
-// not in a separate config file the user has to keep in sync. ctx comes
-// from cmd.Context() so Ctrl-C / SIGTERM during the brief migrate+UPSERT
-// window actually aborts — pre-fix the helpers used context.Background()
-// and would keep running past cancellation. CodeRabbit caught this.
-func setTelemetry(ctx context.Context, enabled bool) error {
-	db, err := openLocalDB(ctx)
+	if err != nil {
+		return err
+	}
+	var db *database.DB
+	if target.Origin == "DATABASE_URL" {
+		if err := target.mustExist("DATABASE_URL must name an existing database"); err != nil {
+			return err
+		}
+		db, err = openLocalDBAt(cmd.Context(), target.DSN)
+	} else {
+		db, err = openLocalDB(cmd.Context())
+	}
 	if err != nil {
 		return err
 	}
 	defer db.Close()
-
-	on, installID, err := crashreport.SetOptIn(ctx, db.DB, enabled)
-	if err != nil {
-		return fmt.Errorf("write telemetry setting: %w", err)
+	if err := crashreport.SetOptIn(cmd.Context(), db.DB, cmd.Name() == "on"); err != nil {
+		return err
 	}
-	if on {
-		cli.PrintSuccess("Telemetry enabled. Crash reports will be sent on the next server start.")
-		if installID != "" {
-			fmt.Printf("  install_id: %s\n", installID)
-		}
-		dsn := crashreport.ResolveDSN()
-		if dsn == "" {
-			cli.PrintWarning("No DSN compiled in and CREWSHIP_SENTRY_DSN is not set — consent recorded but no events will be sent until you install a release binary or set CREWSHIP_SENTRY_DSN.")
-		} else {
-			fmt.Printf("  endpoint:   %s\n", dsnEndpointHost(dsn))
-		}
-		return nil
-	}
-	cli.PrintSuccess("Telemetry disabled. No crash reports will be sent.")
+	cli.PrintSuccess("Local consent saved. Check live status with crewship diagnostics after starting the service.")
 	return nil
+}
+
+func init() {
+	telemetryCmd.PersistentFlags().Bool("local", false, localOnlyFlagHelp)
+	telemetryCmd.AddCommand(telemetryStatusCmd,
+		&cobra.Command{Use: "on", Short: "Approve future server panic reports to this host's CREWSHIP_SENTRY_DSN", Args: cobra.NoArgs, RunE: setTelemetry},
+		&cobra.Command{Use: "off", Short: "Disable server panic reports in the local database", Args: cobra.NoArgs, RunE: setTelemetry})
 }
 
 // openLocalDB opens the database at the same path `crewship start` uses
@@ -289,7 +116,10 @@ func openLocalDB(ctx context.Context) (*database.DB, error) {
 	if err != nil {
 		return nil, fmt.Errorf("resolve data directory: %w", err)
 	}
-	db, err := database.Open(dataDir.DatabaseURL(), database.WithExclusiveWriter())
+	return openLocalDBAt(ctx, dataDir.DatabaseURL())
+}
+func openLocalDBAt(ctx context.Context, dsn string) (*database.DB, error) {
+	db, err := database.Open(dsn, database.WithExclusiveWriter())
 	if err != nil {
 		return nil, fmt.Errorf("open database: %w", err)
 	}

@@ -566,6 +566,7 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('nextjs-static-export', self.job(ci, 'playwright-pr'))
         self.assertIn('path: out', self.job(ci, 'playwright-pr'))
         self.assertIn('needs_bootstrap', self.job(ci, 'onboarding-journey'))
+        self.assertIn('CREWSHIP_SETUP_TOKEN_FILE=', self.job(ci, 'onboarding-journey'))
 
     def test_throwaway_chat_specs_have_a_real_isolated_runner(self):
         text = self.text('nightly-e2e.yml')
@@ -578,6 +579,7 @@ class WorkflowContracts(unittest.TestCase):
                             'scripts/throwaway-server.sh run', '--binary "$PWD/crewship"',
                             'seed --offline-demo', 'CREWSHIP_THROWAWAY_MANIFEST',
                             'export E2E_CREWSHIP_DATA_DIR=', 'export PLAYWRIGHT_BASE_URL="$CREWSHIP_SERVER"',
+                            'CREWSHIP_HOME="$E2E_CREWSHIP_DATA_DIR" CREWSHIP_DATA_DIR="$E2E_CREWSHIP_DATA_DIR"',
                             '--workers=1', '--retries=0', '.stats.expected > 0', '.stats.skipped == 0',
                             'cp playwright-nightly-report.json test-results/gate/report.json'):
             self.assertIn(requirement, lane)

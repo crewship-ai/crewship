@@ -1,1 +1,1 @@
-- **Large files could fail to attach to a new or existing chat.** Chat now accepts up to 32 MiB per file and 64 MiB combined across up to eight files. Shared downloads preserve the entire file, and Add to chat no longer reports success before the upload finishes.
+- **Large files could fail to attach to a new or existing chat.** Chat now accepts up to 80 MiB per file and 160 MiB combined across up to eight files. Shared downloads preserve the entire file, and Add to chat no longer reports success before the upload finishes.

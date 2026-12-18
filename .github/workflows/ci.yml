@@ -1427,7 +1427,7 @@ jobs:
         timeout-minutes: 10
         env:
           PLAYWRIGHT_BASE_URL: http://localhost:8080
-        run: pnpm exec playwright test --config=playwright.fresh.config.ts
+        run: CREWSHIP_SETUP_TOKEN_FILE="$HOME/.crewship/bootstrap-token" pnpm exec playwright test --config=playwright.fresh.config.ts
 
       - name: Dump server log on failure
         if: failure()

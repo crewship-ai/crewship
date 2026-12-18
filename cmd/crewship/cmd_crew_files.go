@@ -300,7 +300,7 @@ func putBytes(ctx context.Context, client *cli.Client, path string, body io.Read
 	}
 	req.Header.Set("Content-Type", "application/octet-stream")
 
-	resp, err := client.HTTPClient.Do(req)
+	resp, err := uploadHTTPClient(client).Do(req)
 	if err != nil {
 		return fmt.Errorf("request failed: %w", err)
 	}

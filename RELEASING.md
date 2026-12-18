@@ -41,6 +41,10 @@ Before tagging, verify:
 - [ ] `package.json` `version` matches the target tag (without the `v`
       prefix; `0.1.0-beta.1` for tag `v0.1.0-beta.1`).
 - [ ] No unresolved major review findings on the release PR; follow [Review before merge](CONTRIBUTING.md#review-before-merge).
+- [ ] Review the [beta commitments](GOVERNANCE.md#commercial-direction),
+      [redistribution checklist](#redistribution-review) and [reporting
+      destinations](#verify-local-diagnostics) for this candidate.
+      Confirm release notes and any required in-app privacy notice.
 - [ ] Goreleaser dry-run passes:
       `goreleaser release --parallelism 2 --snapshot --clean --skip=publish,sign,sbom,homebrew`.
 - [ ] The `release` branch is at most a few commits behind `main`
@@ -136,14 +140,62 @@ Package signing credentials are required; a missing key stops publication.
 See [the CI/CD runbook](docs/runbooks/ci-cd-implementation-2026-09-11.md)
 for exact identity checks and rollout requirements.
 
+## Redistribution review
+
+Review the exact files being distributed, including commercial bundles.
+Record the commit, tag, platform, artifact hashes and image digests. A
+matching manifest proves file integrity only. It cannot establish complete
+coverage, source availability or permission to redistribute.
+
+- [ ] Compare archives, DEB, RPM and each final image against their SBOMs,
+      [NOTICE](NOTICE), [third-party notices](THIRD-PARTY-NOTICES.md) and
+      shipped Go and frontend manifests. Check the actual embedded UI,
+      companion binaries, base packages, third-party tools and any separately
+      downloaded components. Distinguish build inputs from shipped files.
+      Reconcile aliases, missing texts and every `EXCEPTION-NOTICE`.
+- [ ] Record the selected license for each alternative, satisfy cumulative
+      requirements and retain copyright and attribution notices. Follow
+      [Apache-2.0 §4](LICENSE) for license copies, notices and marking changes.
+      Verify that any additional terms preserve downstream rights.
+- [ ] Check the Rust and native inventories in [Mooring](mooring/licenses/inventory.json)
+      and [WordCraft](tools/wordcraft-mooring-native/license-inventory.json)
+      against the bundled versions, patches and actual license texts.
+      Review fonts, icons and avatar artwork separately. Retain the
+      [OFL texts](https://openfontlicense.org/open-font-license-official-text/)
+      and copyright notices with the fonts. Check reserved names when
+      modifying fonts and keep the separate [Go Regular notice](public/fonts/go-regular/LICENSE.txt).
+- [ ] For shipped [MPL-2.0](https://www.mozilla.org/en-US/MPL/2.0/) code,
+      including covered modifications, preserve notices and tell recipients
+      how to obtain the corresponding covered source under MPL terms.
+      Check Lightning CSS and the license selected for DOMPurify.
+- [ ] If shipping libvips, check corresponding source, notices, license
+      copies, modification and relinking rights and installation information
+      where required. For combined works, verify the applicable
+      [LGPL-3.0 §4](https://spdx.org/licenses/LGPL-3.0-only.html) mechanism.
+      A replaceable build dependency alone does not establish runtime
+      replaceability.
+- [ ] Inspect the restricted native image for the modified bubblewrap package
+      and its [build recipe](cmd/crewship-restricted-native-runner/Dockerfile).
+      Check LGPL-2.0-or-later notices, dated changes and that
+      `/usr/share/doc/bubblewrap/crewship-source.tar.xz` contains the matching
+      patched source, header, Debian packaging and build instructions.
+      Verify the archive against the installed package before redistribution.
+
+Resolve missing evidence with the applicable rights holders and legal
+reviewers before distributing affected components. The Go notice generator
+writes the whole file and omits manually maintained sections. Preserve those
+sections and review the diff before accepting regenerated output.
+
 ## After the release lands
 
 - [ ] Install the binary from the release artifact and run
       `crewship version` — confirm the tag, commit SHA, and build date
       look right.
-- [ ] `brew tap crewship-ai/tap && brew install crewship` on a clean
-      Mac and run `crewship version` — same check, plus the formula
-      published cleanly.
+- [ ] Compare the pinned installer, published archive and image with the
+      same candidate tag, commit and digests. For stable releases also
+      check GitHub's latest endpoint and both Homebrew formulas, including
+      their archive hashes. For a beta or RC confirm that stable aliases
+      did not move. Document any lag or unavailable channel.
 - [ ] Promote the GitHub Release notes (auto-generated from the
       changelog block + commit history) — re-edit if anything reads
       poorly.
@@ -156,59 +208,35 @@ for exact identity checks and rollout requirements.
 
 ## Recovery
 
-**Tag pushed too early / wrong commit.** Delete the remote tag, fix the
-issue, retag the right commit:
+**Wrong tag, commit or published asset.** Never move, delete or reuse a
+published tag or replace its artifacts. Identify affected versions, state
+the impact and publish a new version from a corrected, verified commit.
+Give users upgrade instructions, including any backup or migration steps.
+Coordinate security disclosures under [SECURITY.md](SECURITY.md).
 
-```bash
-git push --delete origin v0.1.0-beta.1
-git tag -d v0.1.0-beta.1
-# Fix things, then retag from the corrected SHA
-```
-
-If goreleaser already produced a GitHub Release for the bad tag, delete
-it via the UI before retagging — otherwise the next run errors on the
-existing draft.
-
-**Goreleaser fails mid-flight.** Re-run the workflow from the Actions
-tab. The build is reproducible (`-trimpath`, fixed `GOFLAGS`), so a
-re-run from the same commit produces identical bytes; cosign keyless
-signing is the only step that's not perfectly idempotent (it generates
-a fresh certificate against the same identity), but that's fine.
+**Interrupted build.** Check the release, assets and digests before retrying.
+Retry an unpublished step only if it preserves published artifacts. Treat a
+change in contents as a new version.
 
 **Homebrew formula push fails (403 / permissions).** Check that the
-`HOMEBREW_TAP_TOKEN` repo secret has not expired. Goreleaser writes
-the formula to a separate repo, so the main release is unaffected —
-re-run only the Homebrew step manually if needed.
+`HOMEBREW_TAP_TOKEN` repo secret has not expired. The workflow publishes
+both stable formulas together. Retry that job with the verified release
+inputs and confirm the resulting URLs and hashes.
 
-**Binary doesn't run on a user's machine.** Common causes:
-
-- *macOS Gatekeeper* — binaries are signed but not notarized in v0.1;
-  users must `xattr -d com.apple.quarantine ./crewship` after download.
-  Documented in the Quick Start.
-- *Linux missing glibc* — Crewship is built `CGO_ENABLED=0` so a static
-  binary works on any modern distro. If the user is on
-  Alpine + musl, the static build still runs.
+**Binary fails to start.** Check the target OS and architecture, archive
+contents, platform signing status and checksums. Direct users to the
+[installation guide](docs/guides/install.mdx) and collect a redacted
+error report if the verified binary still fails.
 
 ## Hotfix workflow
 
 When a P0 / data-loss bug lands in a released version, ship a patch
 without waiting for the next planned release.
 
-```bash
-# 1. Branch from the existing release tag (NOT main — main may have
-#    incompatible changes that you don't want in the hotfix).
-git checkout -b hotfix/v0.1.1 v0.1.0
-
-# 2. Cherry-pick the fix from main, or write the minimal fix directly
-#    on this branch. Keep scope tight — a hotfix is "patch the bug",
-#    not "while we're here, also...".
-git cherry-pick <sha-of-fix-on-main>
-
-# 3. Tag and push. The release workflow fires off this tag exactly
-#    like a normal release.
-git tag -a v0.1.1 -m "v0.1.1: hotfix for <one-line summary>"
-git push origin hotfix/v0.1.1 v0.1.1
-```
+Land the smallest safe change through review and the merge queue. Choose
+a corrected commit on `main` with the required successful main-push checks.
+Review the full delta from the affected release, including any migrations.
+Cut a new version following [the tag procedure](#cutting-the-tag).
 
 Criteria for a hotfix (otherwise wait for the next regular release):
 
@@ -217,29 +245,20 @@ Criteria for a hotfix (otherwise wait for the next regular release):
 - Security vulnerability (CVE-grade or equivalent).
 - Server fails to start on a version's own DB after a clean install.
 
-After shipping, forward-port the fix to `main` if it wasn't cherry-picked
-from there to begin with — otherwise the next regular release ships
-the bug again.
-
-**If the hotfix itself breaks something:** retag `v0.1.2` with a
-fix-of-the-hotfix. Don't try to "untag" v0.1.1 — once a tag is in
-the public release feed, customers have already pulled it. The fix-
-forward path is always cheaper than the rollback path.
+If the hotfix needs a correction, publish another new version and update
+the upgrade guidance.
 
 ## Distribution channels
 
-Three concurrent channels serve different audiences:
+| Channel | How to select it | What to check |
+| --- | --- | --- |
+| Stable | Clean `vX.Y.Z` release | Only stable tags update the Homebrew formulas and image aliases `:vX.Y` and `:latest`. The unpinned installer queries GitHub's latest stable release and can fail if none exists. |
+| Beta or RC | Exact prerelease tag | Use the [pinned installer](docs/guides/install.mdx#pinning-a-version), release archive or matching versioned image. An existing tap formula can lag behind. |
+| Nightly | Exact `nightly-YYYYMMDD-rN` prerelease | Test builds from main. The installer requires cosign for these tags. See the [security support policy](SECURITY.md#supported-versions). |
 
-| Channel | Trigger | Docker tag | Binary | Use case |
-|---|---|---|---|---|
-| **stable** | clean semver tag (`v0.1.0`) | `:vX.Y.Z`, `:vX.Y`, `:latest` | GitHub Release, Homebrew | Production / default `brew install crewship` |
-| **beta** | pre-release tag (`v0.1.0-beta.1`) | `:vX.Y.Z-beta.N` | GitHub Pre-release | Opt-in beta testers (`brew install crewship@0.1.0-beta.1` or `docker pull :vX.Y.Z-beta.N`) |
-| **nightly** | successful verified main CI + daily schedule | `:nightly`, `:main-<sha>` | Immutable `nightly-YYYYMMDD-rN` GH pre-release | Internal CI, brave testers wanting trunk |
-
-The `:latest` Docker tag only moves on clean semver tags — pre-releases
-must never overwrite `:latest`, or `docker pull crewship` would silently
-hand beta to users expecting stable. See `.github/workflows/release.yml`
-for the gating logic.
+Check [image promotion](scripts/ci/release-image-tags.sh) and
+[Homebrew publication](scripts/ci/publish-homebrew.py) against the release
+workflow before announcing availability.
 
 ## Migration safety
 
@@ -269,121 +288,25 @@ production data and a bad one is hard to undo. Guardrails:
    bundle into a newer schema, every migration between source and
    target gets a chance to populate any new columns.
 
-## Telemetry (crash reporting) — Sentry setup
+## Verify local diagnostics
 
-Crewship ships with Sentry-backed crash reporting on both sides of the
-stack:
+The release operator checks the same policy for development, nightly,
+prerelease and stable outputs. Never supply a reporting endpoint as a build
+argument, linker flag, browser variable or release secret. There is no
+maintainer project to provision or browser source map upload.
 
-- **Backend (Go):** wired through `internal/crashreport`, baked into
-  the binary at build time via `-ldflags="-X ...DSN=$SENTRY_DSN"`.
-- **Frontend (Next.js):** wired through `sentry.client.config.ts` (+
-  `.server.ts` / `.edge.ts`), baked into the static export via the
-  `NEXT_PUBLIC_SENTRY_DSN` env var that `pnpm build` consumes.
-
-Both streams route to the **same Sentry project** (`your-sentry-org/crewship-backend`)
-with a shared DSN secret. The Go events tag `ServerName` with the
-anonymous install ID; the JS events read that same install ID from
-`GET /api/v1/system/telemetry` so a backend error and a browser error
-from the same install group together in the Sentry UI.
-
-The frontend gates `Sentry.init` on the same `app_settings.telemetry_opt_in`
-row the Go side reads — when the operator runs `crewship telemetry off`,
-the next browser page load fetches `enabled: false` and skips init
-entirely. No client-side persistence, no separate browser-side consent
-prompt; the CLI is the single control surface. Any fetch failure on
-the consent endpoint defaults to NOT initialising (privacy bias).
-
-The runtime default is decided by build flavour
-(`crashreport.DefaultOptIn`, keyed on the version stamped at build
-time):
-
-- **Pre-release (-beta/-rc) and dev builds: default ENABLED.** There is
-  no first-run prompt on `crewship start` — a deterministic default-on
-  means a non-interactive deployment (Docker, systemd, CI) doesn't end
-  up silently telemetry-less while a release is still baking. On first
-  start, if no consent row exists in `app_settings`,
-  `crashreport.Init` writes `"1"` and brings the Sentry client up.
-- **Stable release versions: default DISABLED, strictly opt-in.** Init
-  writes nothing; telemetry stays off until the operator consents via
-  the onboarding step (web wizard checkbox / `crewship setup` prompt /
-  `--telemetry` flag) or `crewship telemetry on`.
-- **Explicit choices are sticky in both directions.** Once a consent
-  row exists in `app_settings.telemetry_opt_in` ("1" or "0"), Init
-  treats it as the operator's decision and no version default ever
-  flips it, including across upgrades.
-- **Status visible any time** via `crewship telemetry status` — shows
-  enabled/disabled, install ID, and the resolved DSN endpoint host.
-
-### Routing override
-
-Operators who want to route crash data to their own Sentry (or a
-self-hosted instance) set the `CREWSHIP_SENTRY_DSN` env var:
-
-```bash
-CREWSHIP_SENTRY_DSN=https://<key>@<org>.ingest.sentry.io/<project> crewship start
+```sh
+pnpm exec vitest run lib/__tests__/sentry-config-privacy.test.ts
+go test ./internal/crashreport -count=1
+go test ./internal/api -run '^TestDiagnosticsInstanceGateAndPreview$' -count=1
 ```
 
-`crashreport.ResolveDSN()` prefers the env value over the ldflag-baked
-default. `crewship telemetry status` shows the resolved endpoint host
-+ which source the DSN came from. Empty/unset env = vendor default.
-
-### One-time project setup
-
-1. Create a Sentry project (Platform: Go, or "Multi-stack" — the same
-   project ingests both the Go SDK and the @sentry/nextjs browser SDK).
-   Note its DSN.
-2. Add `SENTRY_DSN` to the repo's GitHub Actions secrets. The
-   `release.yml` and `nightly.yml` workflows pass it BOTH as a build-arg
-   to goreleaser / the Docker image build (Go side) AND as the
-   `NEXT_PUBLIC_SENTRY_DSN` env in `pnpm build` (frontend side). Local
-   `go build` and PRs from forks leave the DSN empty, so they ship
-   telemetry-disabled — same defense-in-depth applies to the JS bundle.
-3. **Configure server-side data-scrubbing rules in the Sentry UI.**
-   The client-side BeforeSend hook in `sentry_adapter.go` scrubs
-   request headers, query strings, request bodies, the User field,
-   and several context maps. It cannot reliably scrub free-form
-   strings that *we* generate, e.g.
-   `fmt.Errorf("auth failed for %s", userEmail)`. The only sound
-   defense for that class of leak is regex-based scrubbing at the
-   Sentry server.
-
-   Project Settings → Security & Privacy → Data Scrubbing → add:
-   - `@email-pattern`     — emails in messages, breadcrumbs, exception values
-   - `@password-pattern`  — Sentry built-in
-   - `@creditcard-pattern` — Sentry built-in
-   - Custom rule: `[Mask] [Message] [^Bearer\s+\S+]` — bearer tokens
-   - Custom rule: `[Mask] [Message] [^sk-[A-Za-z0-9]{20,}]` — OpenAI/Anthropic-style keys
-
-   These rules run inside Sentry before the event is persisted; if
-   the regex matches, the matched substring is replaced with
-   `[Filtered]`. Verify by raising a test error containing the
-   pattern and checking the resulting event in the UI.
-
-### What gets sent
-
-Stack traces, exception messages (subject to server-side scrubbing
-above), Crewship version + commit, OS name, an anonymous install ID
-(random 32-hex, generated on first opt-in, stable across
-opt-out/opt-in cycles).
-
-### What is never sent
-
-Workspace data, credential values, request bodies, Authorization
-or Cookie headers, query-string secrets, environment variables, the
-user's hostname (`ServerName` is overridden with the anonymous
-install ID), the Go module list, or any of the runtime/device/culture
-contexts that sentry-go's default integrations would normally attach.
-See `internal/crashreport/sentry_adapter.go::scrubEvent` for the
-backend filter and `crashreport_test.go::TestScrubEvent_DropsLeakyContexts`
-for the pinning test.
-
-The **frontend mirrors the same scrubbing posture** in
-`sentry.client.config.ts::scrubEvent`: device/runtime/culture contexts
-dropped, User cleared, Breadcrumbs.data cleared, Modules cleared. The
-pinning test lives in `lib/__tests__/sentry-scrub.test.ts` and runs in
-the standard `pnpm test` flow — a future @sentry/nextjs upgrade that
-silently un-scrubs one of these fields fails CI rather than leaking
-quietly into production events.
+The tests check build inputs, fresh and upgraded settings, the exact event
+sent to a local TLS receiver, and access to previews. For a release smoke
+test follow [Verify the boundary](docs/guides/telemetry.mdx#verify-the-boundary).
+Check a fresh instance and an upgrade from a legacy enabled setting before
+approving a release. Neither should have an active destination. The same
+guide lists excluded headers and optional customer-side scrubbing patterns.
 
 ## Branch protection
 

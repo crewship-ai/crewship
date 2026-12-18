@@ -52,12 +52,6 @@ builds:
       - -X main.version={{ if index .Env "CREWSHIP_NIGHTLY_VERSION" }}{{ .Env.CREWSHIP_NIGHTLY_VERSION }}{{ else }}{{ .Version }}{{ end }}
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
-      # Sentry DSN injected from the SENTRY_DSN GitHub Actions secret.
-      # When unset (local goreleaser snapshot runs), the variable expands to
-      # an empty string and the crashreport package short-circuits Init() —
-      # consent state is still recorded but no events are sent. Production
-      # release builds must set this secret to enable crash visibility.
-      - -X github.com/crewship-ai/crewship/internal/crashreport.DSN={{ envOrDefault "SENTRY_DSN" "" }}
       # The Word and Sheet packages this release trusts (manifest digests from
       # scripts/build-craft-components.py) and where they are published next
       # to the archives (#5315). Unset in snapshots: no package is trusted. A
@@ -88,7 +82,6 @@ builds:
       - -X main.version={{ if index .Env "CREWSHIP_NIGHTLY_VERSION" }}{{ .Env.CREWSHIP_NIGHTLY_VERSION }}{{ else }}{{ .Version }}{{ end }}
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
-      - -X github.com/crewship-ai/crewship/internal/crashreport.DSN={{ envOrDefault "SENTRY_DSN" "" }}
       # The Word and Sheet packages this release trusts (manifest digests from
       # scripts/build-craft-components.py) and where they are published next
       # to the archives (#5315). Unset in snapshots: no package is trusted. A
@@ -118,7 +111,6 @@ builds:
       - -X main.version={{ if index .Env "CREWSHIP_NIGHTLY_VERSION" }}{{ .Env.CREWSHIP_NIGHTLY_VERSION }}{{ else }}{{ .Version }}{{ end }}
       - -X main.commit={{.Commit}}
       - -X main.date={{.Date}}
-      - -X github.com/crewship-ai/crewship/internal/crashreport.DSN={{ envOrDefault "SENTRY_DSN" "" }}
       # The Word and Sheet packages this release trusts (manifest digests from
       # scripts/build-craft-components.py) and where they are published next
       # to the archives (#5315). Unset in snapshots: no package is trusted. A

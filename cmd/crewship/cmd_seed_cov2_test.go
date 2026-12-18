@@ -408,24 +408,13 @@ func TestCreateOrResolveCov2_BadJSON(t *testing.T) {
 	}
 }
 
-func TestReadSetupTokenFileCov2_OverlongLineWarns(t *testing.T) {
-	dir := t.TempDir()
-	long := strings.Repeat("y", 80*1024)
-	if err := os.WriteFile(filepath.Join(dir, "initial_setup_token"),
-		[]byte(long+"\n"), 0o600); err != nil {
+func TestReadSetupTokenFileCov2_RejectOverlongFile(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "bootstrap-token")
+	if err := os.WriteFile(path, []byte(strings.Repeat("a", 80*1024)), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CREWSHIP_STORAGE_BASE_PATH", dir)
-	t.Setenv("HOME", t.TempDir())
-
-	out, _ := covCaptureStdout(t, func() error {
-		if got := readSetupTokenFile(); got != "" {
-			t.Errorf("token = %q, want empty on scanner failure", got)
-		}
-		return nil
-	})
-	if !strings.Contains(out, "warning: failed reading") {
-		t.Errorf("want scanner warning; got %q", out)
+	if _, err := bootstrapCodeForServer("http://localhost", path); err == nil {
+		t.Fatal("accepted an overlong setup file")
 	}
 }
 
@@ -459,8 +448,51 @@ func TestSeedBootstrapCov2_CanceledContext(t *testing.T) {
 	cliCfg = &cli.CLIConfig{}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, _, err := seedBootstrap(ctx, "pw"); err == nil {
+	if _, _, err := seedBootstrap(ctx, "pw", ""); err == nil {
 		t.Error("want context error; got nil")
+	}
+}
+
+func TestSeedBootstrapRequiresExplicitSetupState(t *testing.T) {
+	saveCLIState(t)
+	covSeedEnv(t)
+	s := clitest.NewStubServer()
+	defer s.Close()
+	s.OnGet(setupStatusPath, clitest.JSONResponse(200, map[string]bool{"allow_signup": false}))
+	flagServer = s.URL()
+	cliCfg = &cli.CLIConfig{}
+	_, _, err := seedBootstrap(context.Background(), "pw", filepath.Join(t.TempDir(), "missing"))
+	if err == nil || !strings.Contains(err.Error(), "missing first-admin setup status") {
+		t.Fatalf("expected missing setup status before reading a setup file, got %v", err)
+	}
+	if len(s.CallsFor("POST", "/api/v1/bootstrap")) != 0 {
+		t.Fatal("seed tried to initialize an installation without a setup status")
+	}
+}
+
+func TestSeedBootstrapAfterSetupFileConsumed(t *testing.T) {
+	saveCLIState(t)
+	covSeedEnv(t)
+	s := clitest.NewStubServer()
+	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": false}))
+	flagServer = s.URL()
+	cliCfg = &cli.CLIConfig{}
+	t.Setenv("CREWSHIP_TOKEN", "")
+	root := t.TempDir()
+	t.Setenv("CREWSHIP_HOME", root)
+	t.Setenv("CREWSHIP_DATA_DIR", "")
+	if err := os.Mkdir(filepath.Join(root, "bootstrap-token"), 0700); err != nil {
+		t.Fatal(err)
+	}
+	for _, file := range []string{"", filepath.Join(root, "consumed")} {
+		_, _, err := seedBootstrap(context.Background(), "pw", file)
+		if err == nil || !strings.Contains(err.Error(), "already initialized") {
+			t.Fatalf("expected normal authentication, got %v", err)
+		}
+	}
+	if len(s.CallsFor("POST", "/api/v1/bootstrap")) != 0 {
+		t.Fatal("seed tried to initialize an existing account")
 	}
 }
 
@@ -469,30 +501,32 @@ func TestSeedBootstrapCov2_ForwardsSetupToken(t *testing.T) {
 	covSeedEnv(t)
 	tokenDir := t.TempDir()
 	token := strings.Repeat("f00d", 16)
-	if err := os.WriteFile(filepath.Join(tokenDir, "initial_setup_token"),
-		[]byte("# header\n"+token+"\n"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(tokenDir, "bootstrap-token"),
+		[]byte(token+"\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CREWSHIP_STORAGE_BASE_PATH", tokenDir)
+	t.Setenv("CREWSHIP_HOME", tokenDir)
+	t.Setenv("CREWSHIP_DATA_DIR", "")
 
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{
 		"user_id": covSeedUserID, "workspace_id": covSeedWSID, "cli_token": "tok-x",
 	}))
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
 
-	_, userID, err := seedBootstrap(context.Background(), "pw")
+	_, userID, err := seedBootstrap(context.Background(), "pw", "")
 	if err != nil {
 		t.Fatalf("seedBootstrap: %v", err)
 	}
 	if userID != covSeedUserID {
 		t.Errorf("userID = %q", userID)
 	}
-	got := s.CallsFor("POST", "/api/v1/bootstrap")[0].Headers.Get("X-Setup-Token")
-	if got != token {
-		t.Errorf("X-Setup-Token = %q, want token from storage path", got)
+	call := s.CallsFor("POST", "/api/v1/bootstrap")[0]
+	if call.Headers.Get("X-Setup-Token") != "" || !strings.Contains(string(call.Body), `"setup_token":"`+token+`"`) {
+		t.Error("seed must send the setup code in the request body only")
 	}
 }
 
@@ -503,6 +537,7 @@ func TestSeedBootstrapCov2_FreshNamesTheDemoWorkspace(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{
 		"user_id": covSeedUserID, "workspace_id": covSeedWSID, "cli_token": "tok-x",
 	}))
@@ -510,7 +545,7 @@ func TestSeedBootstrapCov2_FreshNamesTheDemoWorkspace(t *testing.T) {
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
 
-	if _, _, err := seedBootstrap(context.Background(), "pw"); err != nil {
+	if _, _, err := seedBootstrap(context.Background(), "pw", ""); err != nil {
 		t.Fatalf("seedBootstrap: %v", err)
 	}
 	calls := s.CallsFor("PATCH", "/api/v1/workspaces/"+covSeedWSID)
@@ -524,11 +559,12 @@ func TestSeedBootstrapCov2_FreshButBadJSON(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.TextResponse(201, "not json"))
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
 
-	_, _, err := seedBootstrap(context.Background(), "pw")
+	_, _, err := seedBootstrap(context.Background(), "pw", "")
 	if err == nil || !strings.Contains(err.Error(), "read bootstrap response") {
 		t.Errorf("want decode error; got %v", err)
 	}
@@ -546,13 +582,14 @@ func TestSeedBootstrapCov2_SaveConfigFailureIsNonFatal(t *testing.T) {
 
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.JSONResponse(201, map[string]string{
 		"user_id": covSeedUserID, "workspace_id": covSeedWSID, "cli_token": "tok-x",
 	}))
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
 
-	_, userID, err := seedBootstrap(context.Background(), "pw")
+	_, userID, err := seedBootstrap(context.Background(), "pw", "")
 	if err != nil {
 		t.Fatalf("save-config failure must not abort bootstrap: %v", err)
 	}
@@ -566,12 +603,13 @@ func TestSeedBootstrapCov2_ConflictWithTokenButNoWorkspace(t *testing.T) {
 	covSeedEnv(t)
 	s := clitest.NewStubServer()
 	defer s.Close()
+	s.OnGet("/api/v1/system/setup-status", clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true}))
 	s.OnPost("/api/v1/bootstrap", clitest.ErrorResponse(http.StatusConflict, "exists"))
 	flagServer = s.URL()
 	flagWorkspace = ""
 	cliCfg = &cli.CLIConfig{Token: "tok"} // auth passes, workspace missing
 
-	_, _, err := seedBootstrap(context.Background(), "pw")
+	_, _, err := seedBootstrap(context.Background(), "pw", "")
 	if err == nil || !strings.Contains(err.Error(), "DB already initialized") ||
 		!strings.Contains(err.Error(), "workspace") {
 		t.Errorf("want workspace-missing error; got %v", err)

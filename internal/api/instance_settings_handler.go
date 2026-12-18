@@ -124,6 +124,13 @@ func writeProblemContentType(w http.ResponseWriter, r *http.Request, status int,
 	})
 }
 
+// Consent belongs to the instance diagnostics gate. Generic settings
+// must neither expose a historical installation ID or approval fingerprint
+// nor allow a write that bypasses live activation and revocation.
+func diagnosticsKey(key string) bool {
+	return key == "telemetry_opt_in" || key == "telemetry_install_id"
+}
+
 // instanceSetting is the wire shape for one key/value entry.
 type instanceSetting struct {
 	Key       string `json:"key"`
@@ -168,6 +175,9 @@ func (h *InstanceSettingsHandler) List(w http.ResponseWriter, r *http.Request) {
 			internalError(w, r, h.logger, "scan app_setting", err)
 			return
 		}
+		if diagnosticsKey(s.Key) {
+			continue
+		}
 		if isSensitiveKey(s.Key) {
 			s.Value = sensitiveRedaction
 		}
@@ -191,6 +201,10 @@ func (h *InstanceSettingsHandler) Get(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := r.PathValue("key")
+	if diagnosticsKey(key) {
+		writeProblem(w, r, http.StatusForbidden, "Use the instance diagnostics settings")
+		return
+	}
 	if key == "" {
 		writeProblem(w, r, http.StatusBadRequest, "key is required")
 		return
@@ -227,6 +241,10 @@ func (h *InstanceSettingsHandler) Put(w http.ResponseWriter, r *http.Request) {
 	}
 
 	key := r.PathValue("key")
+	if diagnosticsKey(key) {
+		writeProblem(w, r, http.StatusForbidden, "Use the instance diagnostics settings")
+		return
+	}
 	if key == "" {
 		writeProblem(w, r, http.StatusBadRequest, "key is required")
 		return
@@ -290,6 +308,10 @@ func (h *InstanceSettingsHandler) Delete(w http.ResponseWriter, r *http.Request)
 	}
 
 	key := r.PathValue("key")
+	if diagnosticsKey(key) {
+		writeProblem(w, r, http.StatusForbidden, "Use the instance diagnostics settings")
+		return
+	}
 	if key == "" {
 		writeProblem(w, r, http.StatusBadRequest, "key is required")
 		return

@@ -7,6 +7,7 @@ import { readFile, mkdtemp, open, stat } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { chromium } from 'playwright'
+import { readThrowawaySetupToken } from './setup-token.mjs'
 
 const base = process.env.CREWSHIP_SERVER
 const manifestPath = process.env.CREWSHIP_THROWAWAY_MANIFEST
@@ -35,7 +36,10 @@ let browser
 try {
   browser = await chromium.launch({headless:true})
   const context = await browser.newContext({viewport:{width:1440,height:1000},reducedMotion:'reduce'})
-  const bootstrap = await context.request.post(`${base}/api/v1/bootstrap`, {data:{full_name:'Document Browser',email:'document-browser@example.invalid',password:'disposable-document-browser-password'}})
+  const bootstrap = await context.request.post(`${base}/api/v1/bootstrap`, {
+    maxRedirects: 0,
+    data: { setup_token: await readThrowawaySetupToken(base, manifest, ownRoot), full_name: 'Document Browser', email: 'document-browser@example.invalid', password: 'disposable-document-browser-password' },
+  })
   assert.equal(bootstrap.status(), 201, 'fresh disposable bootstrap')
   const {workspace_id:workspace} = await bootstrap.json()
   assert.equal(typeof workspace, 'string')

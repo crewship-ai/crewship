@@ -16,10 +16,6 @@
     "reason": "Existing host path resolution; migrate through the shared installation resolver in a scoped follow-up."
   },
   {
-    "key": "cmd/crewship/cmd_seed.go|readSetupTokenFile|os-root|UserHomeDir|1",
-    "reason": "Existing host path resolution; migrate through the shared installation resolver in a scoped follow-up."
-  },
-  {
     "key": "cmd/crewship/cmd_seed_codex.go|resolveSeedCodexLogin|os-root|Getwd|1",
     "reason": "Existing host path resolution; migrate through the shared installation resolver in a scoped follow-up."
   },

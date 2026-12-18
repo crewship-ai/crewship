@@ -264,7 +264,6 @@ function AdminConsole() {
           runtimeInfo={runtimeInfo}
           health={overview.health}
           license={overview.license}
-          telemetry={overview.telemetry}
           version={overview.version}
           posture={overview.posture}
           journal={overview.journal}
