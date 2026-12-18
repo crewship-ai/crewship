@@ -718,7 +718,8 @@ func (h *InstanceAdminHandler) RemoveMembership(w http.ResponseWriter, r *http.R
 	audit := func(tx *sql.Tx) error {
 		return auditInstance(ctx, r, tx, "instance.member_removed", "workspace_member", userID, wsID, map[string]any{"role": role})
 	}
-	if err := departWorkspaceAuthorized(ctx, h.db, h.journal, actorID, wsID, userID, authorize, audit); err != nil {
+	guestEnded, err := departWorkspaceAuthorized(ctx, h.db, h.journal, actorID, wsID, userID, authorize, audit)
+	if err != nil {
 		switch {
 		case errors.Is(err, errDenied):
 			replyError(w, http.StatusForbidden, errDenied.Error())
@@ -743,6 +744,9 @@ func (h *InstanceAdminHandler) RemoveMembership(w http.ResponseWriter, r *http.R
 		return
 	}
 	h.presence.memberAccessChanged(wsID, userID)
+	if guestEnded {
+		announceGuestAccountEnded(h.sessions, h.streams, userID)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -811,7 +815,7 @@ func (h *InstanceAdminHandler) CreateWorkspace(w http.ResponseWriter, r *http.Re
 	}
 	var taken string
 	if err := tx.QueryRowContext(ctx, `SELECT id FROM workspaces WHERE slug = ?`, req.Slug).Scan(&taken); err == nil {
-		replyError(w, http.StatusConflict, "Workspace slug already taken")
+		replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
 		return
 	} else if !errors.Is(err, sql.ErrNoRows) {
 		replyInternalError(w, h.logger, "create workspace: slug", err)
@@ -822,6 +826,10 @@ func (h *InstanceAdminHandler) CreateWorkspace(w http.ResponseWriter, r *http.Re
 	if _, err := tx.ExecContext(ctx,
 		`INSERT INTO workspaces (id, name, slug, preferred_language, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)`,
 		wsID, req.Name, req.Slug, req.PreferredLanguage, now, now); err != nil {
+		if isUniqueViolationOn(err, "workspaces.slug") {
+			replyErrorCode(w, http.StatusConflict, "Workspace slug already taken", errCodeWorkspaceSlugTaken, "slug")
+			return
+		}
 		replyInternalError(w, h.logger, "create workspace: insert", err)
 		return
 	}
@@ -1064,9 +1072,23 @@ func (h *InstanceAdminHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Re
 		return
 	}
 	defer tx.Rollback() //nolint:errcheck
+	guests, err := workspaceGuestsTx(ctx, tx, wsID)
+	if err != nil {
+		replyInternalError(w, h.logger, "delete workspace: snapshot guests", err)
+		return
+	}
 	crewIDs, err := softDeleteWorkspaceTx(ctx, tx, wsID, time.Now().UTC().Format(time.RFC3339))
 	if err != nil {
 		replyInternalError(w, h.logger, "delete workspace", err)
+		return
+	}
+	actorID := ""
+	if a := UserFromContext(ctx); a != nil {
+		actorID = a.ID
+	}
+	endedGuests, err := endWorkspaceGuestsTx(ctx, tx, actorID, guests)
+	if err != nil {
+		replyInternalError(w, h.logger, "delete workspace: end guests", err)
 		return
 	}
 	if err := auditInstance(ctx, r, tx, "instance.workspace_deleted", "workspace", wsID, wsID, map[string]any{
@@ -1084,6 +1106,9 @@ func (h *InstanceAdminHandler) DeleteWorkspace(w http.ResponseWriter, r *http.Re
 	}
 	broadcastWorkspaceEvent(h.hub, wsID, "workspace.deleted", map[string]string{"id": wsID, "slug": slug})
 	h.presence.workspaceGone(wsID)
+	for _, guest := range endedGuests {
+		announceGuestAccountEnded(h.sessions, h.streams, guest)
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

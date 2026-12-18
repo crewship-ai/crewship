@@ -127,10 +127,21 @@ func (h *WorkspaceHandler) Delete(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	guests, err := workspaceGuestsTx(r.Context(), tx, workspaceID)
+	if err != nil {
+		replyInternalError(w, h.logger, "snapshot workspace guests for deletion", err)
+		return
+	}
 	crewIDs, err := softDeleteWorkspaceTx(r.Context(), tx, workspaceID, now)
 	if err != nil {
 		h.logger.Error("delete workspace", "error", err)
 		writeProblemContentType(w, r, http.StatusInternalServerError, "Internal server error")
+		return
+	}
+	// A Guest who belonged only here loses their account with the workspace.
+	endedGuests, err := endWorkspaceGuestsTx(r.Context(), tx, user.ID, guests)
+	if err != nil {
+		replyInternalError(w, h.logger, "end workspace guests", err)
 		return
 	}
 
@@ -171,6 +182,9 @@ func (h *WorkspaceHandler) Delete(w http.ResponseWriter, r *http.Request) {
 	})
 
 	h.presence.workspaceGone(workspaceID)
+	for _, guest := range endedGuests {
+		announceGuestAccountEnded(h.sessions, h.streams, guest)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 

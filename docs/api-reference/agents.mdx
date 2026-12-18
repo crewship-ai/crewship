@@ -1398,10 +1398,15 @@ and by the CLI before it sends anything:
   crews are left as they were. Restoring a backup taken before the upgrade
   applies the same pin to the restored agents. Those agents now show
   **Bottts Neutral** in the picker instead of "Follow the crew".
-- **Voxel Bot and Voxel Art move.** They come from DiceBear 10 (pinned exactly,
-  loaded beside the 9.4 library the other 25 styles keep using, because 10.x
-  draws a different face for the same seed). Drawn at 32 px or larger, they
-  blink and stretch now and then; smaller, they are still. They are still too
+- **All 27 styles use DiceBear 11.2.0.** Generated faces may differ from
+  earlier releases. Existing stored SVGs remain unchanged. For static styles
+  the client inlines local component references before uploading the SVG,
+  and drops SVG filters, which the allowlist refuses: a stored Bottts with a
+  glowing bulb keeps the bulb without its glow. A render that cannot be
+  converted within the storage cap is not uploaded and stays drawn live.
+- **Voxel Bot and Voxel Art move.** Drawn at 32 px or larger, they
+  blink about every 6 seconds and stretch about every 9; smaller, they are
+  still. They are still too
   when the viewer's Reduce motion is On, when their **Animated avatars** switch
   is off ([Settings → Appearance](/guides/account-and-top-bar)),
   or when the operating system asks for reduced motion and Reduce motion is
@@ -1410,9 +1415,8 @@ and by the CLI before it sends anything:
   `@media (prefers-reduced-motion: no-preference)`.
   Motion never stands for anything: an agent's state always has its own
   label or badge.
-- **Voxel avatars are never stored.** DiceBear 10's markup uses `<use href>`
-  and an XML comment, which the stored-avatar allowlist refuses, and a stored
-  render would freeze the motion. They are always drawn live (`avatar_url`
+- **Voxel avatars are never stored.** A stored avatar is a static image, so a
+  stored render would freeze the motion. They are always drawn live (`avatar_url`
   stays `null`), and the backfill counts them as drawn live rather than
   missing. Their faces are pinned by the exact package versions and by golden
   hashes in the test suite.

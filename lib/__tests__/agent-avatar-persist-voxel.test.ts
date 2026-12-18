@@ -1,9 +1,9 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 
-// #3789 — voxel agents never store a render. DiceBear 10 emits markup the
+// #3789 — voxel agents never store a render. DiceBear 11 emits markup the
 // server's stored-avatar allowlist refuses (an XML comment and <use href>),
 // and a stored <img> render would freeze the animation. They are always drawn
-// live from the exactly pinned DiceBear 10 packages instead, so the store and
+// live from the exactly pinned DiceBear 11 packages instead, so the store and
 // the backfill skip them without a request and without counting a failure.
 
 vi.mock("@/lib/api-fetch", () => ({ apiFetch: vi.fn() }))
