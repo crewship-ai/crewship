@@ -123,14 +123,13 @@ func TestCheckDBMigrationVersion_ReadsTheLedgerAsASet(t *testing.T) {
 	}
 
 	// Every known migration plus one unknown version below the max: newer.
-	unknown := gap + 1
-	for _, v := range known {
-		if v == unknown {
-			t.Fatalf("v%d is a known migration; pick another stand-in", unknown)
-		}
+	// Consecutive stamps and superseded versions are both known.
+	unknown := latest - 1
+	for unknown > known[0] && len(database.UnknownVersions([]int{unknown})) == 0 {
+		unknown--
 	}
-	if unknown >= latest {
-		t.Fatalf("stand-in v%d is not below the max v%d", unknown, latest)
+	if unknown <= known[0] {
+		t.Fatal("no unknown migration below the maximum")
 	}
 	setLedger(t, db, append(append([]int{}, known...), unknown))
 	r = checkDBMigrationVersion(ctx)

@@ -19,11 +19,16 @@ func unknownBelowMax(t *testing.T) int {
 	if len(known) < 2 {
 		t.Fatalf("registry has %d migrations — too few for a gap", len(known))
 	}
-	candidate := known[len(known)-2] + 1
-	if knownMigrationVersionSet()[candidate] || candidate >= known[len(known)-1] {
-		t.Fatalf("v%d is not an unknown version below the max — pick another stand-in", candidate)
+	// Adjacent timestamps can be consecutive. Skip adopted versions too,
+	// without using UnknownVersions to choose its own test input.
+	registered := knownMigrationVersionSet()
+	for v := known[len(known)-1] - 1; v > known[0]; v-- {
+		if !registered[v] {
+			return v
+		}
 	}
-	return candidate
+	t.Fatal("no unknown migration below the maximum")
+	return 0
 }
 
 func TestUnknownVersions(t *testing.T) {
