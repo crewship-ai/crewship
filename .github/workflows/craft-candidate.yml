@@ -124,7 +124,7 @@ jobs:
           done
           export GRIDCRAFT_ENGINE_WASM="$RUNNER_TEMP/gridcraft.wasm"
           export WORDCRAFT_AGENT_TEST_WASM="$RUNNER_TEMP/wordcraft.wasm"
-          go test -count=1 -v -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraft(NativeMCP|MCPWriteTransaction|MCPReplaceTransaction|MCPClearTransaction|WritesNumericInputsToExistingRow|StructuralRoundTrip)$'
+          go test -count=1 -v -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraft(NativeMCP|MCPWriteTransaction|MCPReplaceTransaction|MCPClearTransaction|WritesNumericInputsToExistingRow|StructuralRoundTrip|ChartOnNewSheet)$'
           go test -count=1 -v ./internal/craftagent/wordcraft -run '^TestEveryWriteToolKeepsTheRestOfARichDocument$'
       - uses: ./.github/actions/setup-node-pnpm
         with:

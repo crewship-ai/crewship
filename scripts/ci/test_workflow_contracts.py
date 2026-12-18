@@ -968,6 +968,19 @@ class WorkflowContracts(unittest.TestCase):
         self.assertIn('cosign verify --certificate-identity', smoke)
         self.assertNotIn('docker pull "ghcr.io/$OWNER/crewship:nightly"', smoke)
 
+    def test_candidate_workbook_gate_covers_charts_on_new_sheets(self):
+        import shlex
+        import yaml
+        steps = yaml.safe_load(self.text('craft-candidate.yml'))['jobs']['qualify']['steps']
+        step, = [s for s in steps if 'real_gridcraft_engine' in s.get('run', '')]
+        self.assertNotIn('continue-on-error', step)
+        self.assertIn('export GRIDCRAFT_ENGINE_WASM="$RUNNER_TEMP/gridcraft.wasm"', step['run'])
+        command, = [shlex.split(line) for line in step['run'].splitlines() if 'real_gridcraft_engine' in line]
+        self.assertIn('./internal/api', command)
+        selector = command[command.index('-run') + 1]
+        for name in ('TestHostedGridcraftStructuralRoundTrip', 'TestHostedGridcraftChartOnNewSheet'):
+            self.assertRegex(name, selector)
+
     def test_craft_cache_reuses_only_the_build_before_ci_result(self):
         import yaml
         jobs = yaml.safe_load(self.text('ci.yml'))['jobs']
