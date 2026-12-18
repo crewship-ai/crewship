@@ -16,7 +16,7 @@ import (
 // `crewship agent craft …` — run INSIDE an agent run. The native tools of a
 // Craft document of the run's chat (Sheet, Word, CAD, FigCraft, PDF), through
 // the same host route as the craft_documents / craft_tools / craft_call / craft_undo MCP
-// tools (craft-native/KONTRAKT.md). The server binds the document, the
+// tools (docs/specs/craft-native.md). The server binds the document, the
 // person's consent and the application's catalog; the CLI only sends.
 var agentCraftCmd = &cobra.Command{
 	Use:   "craft",

@@ -32,7 +32,7 @@ type CraftNativeHTTPConfig struct {
 	GridCraftMCPPilot      func(context.Context, string, string) bool
 	GridCraftMCPWritePilot func(context.Context, *sql.Tx, string, string) bool
 	// CraftAgents holds the craftagent adapters of the applications other
-	// than GridCraft (KONTRAKT.md). Nil or an empty registry binds Sheets only.
+	// than GridCraft (docs/specs/craft-native.md). Nil or an empty registry binds Sheets only.
 	CraftAgents *craftagent.Registry
 	// SheetComputed records a Sheet document the server's own engine wrote
 	// with every value recalculated (a finished import), so the engine session

@@ -1,4 +1,4 @@
-// WordCraft's side of the Craft agent tools hand-off (craft-native/KONTRAKT.md §8,
+// WordCraft's side of the Craft agent tools hand-off (docs/specs/craft-native.md,
 // Go: internal/craftagent/wordcraft). WordCraft's editor cannot merge another
 // writer's change into unsaved work, so its mode is lease_handoff: the agent
 // writes only while it holds the edit lease, and the open editor takes an agent

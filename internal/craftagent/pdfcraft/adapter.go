@@ -1,5 +1,5 @@
 // Package pdfcraft is the PdfCraft adapter of the Craft agent tools
-// (craft-native/KONTRAKT.md). It runs the pinned PdfCraft engine's own
+// (docs/specs/craft-native.md). It runs the pinned PdfCraft engine's own
 // automation tools (pdfcraft-cli run --script, the same tool table as its MCP
 // server) on one private copy of the document and never reimplements PDF.
 //

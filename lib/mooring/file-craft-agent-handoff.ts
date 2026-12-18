@@ -1,5 +1,5 @@
 // How the editor of a Craft file application (PDF, CAD, FigCraft) takes a version an agent saved
-// (craft-native/KONTRAKT.md, mode lease_handoff). The app cannot merge another writer's file into
+// (docs/specs/craft-native.md, mode lease_handoff). The app cannot merge another writer's file into
 // its own unsaved work, so the editor only ever shows a newer saved version whole, and never while
 // the person has changes the app has not saved or a save is on its way.
 

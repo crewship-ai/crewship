@@ -1,5 +1,5 @@
 // Package wordcraft is the WordCraft adapter of the Craft agent tools
-// (craft-native/KONTRAKT.md). Every operation is a sequence of WordCraft's own
+// (docs/specs/craft-native.md). Every operation is a sequence of WordCraft's own
 // registry commands, run by the pinned engine on the document's native JSON
 // (`wordcraft-cli run --file document.json --cmd … --save result.json`), the
 // same engine and storage the editor and the server's save validation use.

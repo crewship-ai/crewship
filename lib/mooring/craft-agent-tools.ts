@@ -1,4 +1,4 @@
-// The editor side of the Craft agent tools contract (craft-native/KONTRAKT.md,
+// The editor side of the Craft agent tools contract (docs/specs/craft-native.md,
 // Go: internal/craftagent). After an agent saved a version through craft_call,
 // the open editor of that document receives one CraftAgentVersionEvent: from
 // the craft_call tool result the chat card shows, and from the document's

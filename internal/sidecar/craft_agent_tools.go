@@ -8,7 +8,7 @@ import (
 )
 
 // Native tools of every Craft application through one compact surface
-// (craft-native/KONTRAKT.md): craft_documents, craft_tools, craft_call and craft_undo as
+// (docs/specs/craft-native.md): craft_documents, craft_tools, craft_call and craft_undo as
 // MCP tools, and POST /craft/agent-tools for "crewship agent craft". The
 // sidecar only proves which run asks and forwards a bounded request; the host
 // binds the document, the person's consent and the application's catalog.

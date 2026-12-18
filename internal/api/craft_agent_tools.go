@@ -19,7 +19,7 @@ import (
 )
 
 // Native Craft tools for an agent run through the one craftagent layer
-// (craft-native/KONTRAKT.md). The sidecar forwards craft_documents,
+// (docs/specs/craft-native.md). The sidecar forwards craft_documents,
 // craft_tools and craft_call here, and the CLI's "crewship agent craft"
 // reaches the same route through the sidecar. Nothing about the document
 // comes from the agent beyond naming one the run is already bound to.
@@ -172,10 +172,7 @@ func (m *craftNativeAgentManager) craftAgentTools(w http.ResponseWriter, r *http
 	}
 }
 
-// bindCraftAgent resolves the run's bound document and its adapter. Today it
-// reuses the chat run binding of the attached Sheet (bindChatRun); the
-// generic binding of every application's chat document replaces this in
-// phase 2 (KONTRAKT.md, Binding).
+// bindCraftAgent resolves the run's bound document and its adapter.
 // bindCraftAgent also returns the context every later call of this request
 // runs under. For a document other than a Sheet it is the bound chat run's
 // context (it carries the agent call), so the host's store reads and saves

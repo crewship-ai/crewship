@@ -1,4 +1,4 @@
-// GridCraft's side of the Craft agent tools hand-off (craft-native/KONTRAKT.md §8,
+// GridCraft's side of the Craft agent tools hand-off (docs/specs/craft-native.md,
 // Go: internal/api/craft_native_gridcraft_structural.go). A cell change of the
 // agent is replayed over the person's work (mode replay, the existing realtime
 // catch-up). A structural change (a chart, a column width, a row height) comes as

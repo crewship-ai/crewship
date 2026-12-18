@@ -909,8 +909,7 @@ metadata remain in VersionStore. Existing documents are never migrated.
 
 ## Craft agent tools (craftagent)
 
-One layer serves the native tools of every Craft application to an agent run
-(`internal/craftagent`; contract `craft-native/KONTRAKT.md`).
+The `internal/craftagent` package serves native tools from every Craft application to an agent run.
 
 - **Provisioning**. On a new installation the five native tool flags and
   the GridCraft structural flag start enabled. Existing workspaces retain

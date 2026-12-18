@@ -1032,6 +1032,7 @@ crewship agent craft tools --tool set_cell
 | `--search` | string | | Words that must occur in a tool's name, class or description. |
 | `--tool` | string | | Show this one tool with its input schema. |
 | `--limit` | int | `12` | Most tools to list (1-50). |
+| `--offset` | int | `0` | Skip this many matching tools. Use `--offset 12` for the second page at the default limit. |
 | `--withheld` | bool | `false` | Also count the declared tools this document does not offer, by reason. |
 
 Uses the sidecar route `POST /craft/agent-tools` (`op: tools`); the MCP tool is `craft_tools`.
@@ -1068,6 +1069,27 @@ crewship agent craft call set_cell --params '{"cell":"B2","input":5}' --base 6 -
 | `--confirmation` | string | | Repeat a `needs_confirmation` call after the person confirmed it, with the confirmation's id. |
 
 Uses the sidecar route `POST /craft/agent-tools` (`op: call`); the MCP tool is `craft_call`.
+
+---
+
+## `crewship agent craft undo`
+
+Undo the agent's latest Craft edit in this chat. The server saves the
+preceding document as a new version. Use the page ID and saved version from
+`crewship agent craft documents`. Omit the page ID when the run has one
+document. For Sheet cell edits, use the Sheet undo tool.
+
+```bash
+crewship agent craft undo --version 7 --request-id undo-7
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--version` | int | | Required. The saved version to undo, at least 2. |
+| `--request-id` | string | | Required. A new ID of up to 128 bytes. Reuse it only to retry the same undo. |
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin, loopback only. |
+
+The command uses `POST /craft/agent-tools` with `op: undo`. The MCP tool is `craft_undo`.
 
 ---
 

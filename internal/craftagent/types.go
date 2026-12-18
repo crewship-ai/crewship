@@ -2,7 +2,7 @@
 // uses the native tools of a Craft application (GridCraft, WordCraft,
 // CadCraft, FigCraft, PdfCraft) on a document of its chat.
 //
-// The split is fixed (craft-native/KONTRAKT.md):
+// The split is fixed (docs/specs/craft-native.md):
 //
 //   - The Craft application owns what the document means: its own tool
 //     registry and schemas, executing a tool on document bytes, saving in its

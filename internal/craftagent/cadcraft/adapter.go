@@ -1,5 +1,5 @@
 // Package cadcraft is the CadCraft adapter of the Craft agent tools
-// (craft-native/KONTRAKT.md): the agent's native CAD tools are commands of
+// (docs/specs/craft-native.md): the agent's native CAD tools are commands of
 // CADCraft's own command registry, run by the pinned engine (cadcraft-cli,
 // WASI) on the document's DXF bytes.
 //
