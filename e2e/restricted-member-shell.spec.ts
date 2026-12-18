@@ -641,14 +641,10 @@ for (const width of [1280, 390]) {
   })
 }
 
-// #5132: a restricted member's Page actions catalog is their Artifacts screen,
-// with EXACTLY the rights they had on /pages. BEFORE is what ccf155788 showed
-// on every /pages address: one catalog read and one option per declared
-// action. After the move /artifacts shows the same items, an old /pages link
-// lands on the matching /artifacts address, and anything the catalog does not
-// grant is the access gate without its title. No request beyond BEFORE.
-const RESTRICTED_BEFORE = {
-  requests: ["GET /api/v1/workspaces/ws-a/restricted-pages"],
+// #5132: Artifacts and old Pages links use the same ID-free catalog request.
+// Shared versions are opt-in. The original action grants stay unchanged.
+const EXPECTED_CATALOG = {
+  requests: ["GET /api/v1/workspaces/ws-a/restricted-pages?include_shared=true"],
   items: ["Brief — Archive", "Brief — Publish", "Launch plan — Notify"],
 }
 const RESTRICTED_CATALOG = [
@@ -659,27 +655,43 @@ const RESTRICTED_CATALOG = [
   { id: "page-launch", slug: "launch", name: "Launch plan", actions: [{ intent_hash: "i3", panel_id: "q", id: "notify", label: "Notify", inputs: [] }] },
   { id: "page-silent", slug: "silent", name: "Silent draft", actions: [] },
 ]
-async function installRestrictedArtifactCatalog(page: Page) {
+async function installRestrictedArtifactCatalog(page: Page, includePin = false) {
   const forbidden: string[] = []
   const seen = new Set<string>()
   await page.route("**/api/**", async (route) => {
     const request = route.request()
-    const path = new URL(request.url()).pathname
+    const { pathname: path, search } = new URL(request.url())
     const key = `${request.method()} ${path}`
     if (!ALLOWED.some((re) => re.test(key))) {
       forbidden.push(key)
       return route.fulfill({ status: 404, contentType: "application/json", body: JSON.stringify({ error: "Resource not found" }) })
     }
-    if (path.startsWith("/api/v1/workspaces/")) seen.add(key)
+    if (path.startsWith("/api/v1/workspaces/")) seen.add(key + search)
     let body: unknown = []
     if (path === "/api/auth/session") body = { user: { id: "u-r", name: "Rita", email: "rita@example.test" }, expires: "2099-01-01T00:00:00Z" }
     else if (path === "/api/auth/csrf") body = { csrfToken: "t" }
     else if (path === "/api/v1/workspaces") body = ROWS
-    else if (path === "/api/v1/workspaces/ws-a/restricted-pages") body = RESTRICTED_CATALOG
+    else if (path === "/api/v1/workspaces/ws-a/restricted-pages") {
+      body = includePin && search === "?include_shared=true"
+        ? [...RESTRICTED_CATALOG, { id: "page-design", slug: "design", name: "Brand guide", shared_version: 2, actions: [] }]
+        : RESTRICTED_CATALOG
+    }
     await route.fulfill({ status: 200, contentType: "application/json", body: JSON.stringify(body) })
   })
   return { forbidden, seen, main: page.locator("main, [data-slot=content-column]").first() }
 }
+
+test("restricted member's Artifacts lists the shared version without fetching its content", async ({ page }) => {
+  const { forbidden, seen } = await installRestrictedArtifactCatalog(page, true)
+  await page.goto("/artifacts?workspace_id=ws-a")
+  const home = page.getByRole("region", { name: "Shared with me" })
+  await expect(home.getByRole("link", { name: /Brand guide.*Read only.*Version 2/ })).toHaveAttribute("href", "/artifacts/page-design?workspace_id=ws-a")
+  await expect(home.getByRole("link")).toHaveCount(1)
+  await expect(page.getByRole("region", { name: /Available actions/ }).getByRole("link")).toHaveCount(2)
+  await expect(page.getByText("Silent draft")).toHaveCount(0)
+  expect([...seen]).toEqual(EXPECTED_CATALOG.requests)
+  expect(forbidden).toEqual([])
+})
 
 test("restricted member's Artifacts shows exactly their old Pages catalog and authorized links", async ({ page }) => {
   const { forbidden, seen, main } = await installRestrictedArtifactCatalog(page)
@@ -698,7 +710,7 @@ test("restricted member's Artifacts shows exactly their old Pages catalog and au
     await expect(select).toBeVisible()
     for (const label of await select.locator("option:not([value=''])").allTextContents()) items.push(`${name} — ${label}`)
   }
-  expect(items.sort()).toEqual(RESTRICTED_BEFORE.items)
+  expect(items.sort()).toEqual(EXPECTED_CATALOG.items)
 
   // Old links move to the matching /artifacts address and show it.
   for (const [link, landing] of [
@@ -727,7 +739,7 @@ test("restricted member's Artifacts shows exactly their old Pages catalog and au
   }
 
   await page.waitForTimeout(500)
-  expect([...seen].sort()).toEqual(RESTRICTED_BEFORE.requests)
+  expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
   expect(forbidden).toEqual([])
 })
 
@@ -755,10 +767,10 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
   for (const id of ["page-secret", "page-never-existed", "page-deleted", "page-silent"]) {
     const sent: string[] = []
     const api: string[] = []
-    const record = (request: { url: () => string }) => {
+    const record = (request: { url: () => string; method: () => string }) => {
       const url = new URL(request.url())
       if (url.pathname.startsWith("/api/")) api.push(url.pathname + url.search)
-      if (url.pathname.startsWith("/api/v1/workspaces/")) sent.push(url.pathname + url.search)
+      if (url.pathname.startsWith("/api/v1/workspaces/")) sent.push(`${request.method()} ${url.pathname}${url.search}`)
     }
     page.on("request", record)
     await page.goto(`/artifacts/${id}?workspace_id=ws-a`)
@@ -766,13 +778,13 @@ test("restricted member's Artifacts hides ungranted items and preserves the side
     await page.waitForTimeout(300)
     page.off("request", record)
     expect(api.some(url => url.includes(id)), id).toBe(false)
-    expect([...new Set(sent)].map(url => `GET ${url}`), id).toEqual(RESTRICTED_BEFORE.requests)
+    expect([...new Set(sent)], id).toEqual(EXPECTED_CATALOG.requests)
     gates.push(await main.innerHTML())
   }
   for (const gate of gates) expect(gate).toBe(gates[0])
 
   await page.waitForTimeout(500)
-  expect([...seen].sort()).toEqual(RESTRICTED_BEFORE.requests)
+  expect([...seen].sort()).toEqual(EXPECTED_CATALOG.requests)
   expect(forbidden).toEqual([])
 
   // The sidebar's Artifacts row is /artifacts, never /pages.
