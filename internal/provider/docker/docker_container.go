@@ -1412,6 +1412,7 @@ func (p *Provider) ociRuntime() string {
 // created (mount roots and crewPath subdirs), in creation order.
 type crewDirs struct {
 	contractSnapshot bool // canonical paths for digest generation only
+	crewID           string
 	output           string
 	workspace        string
 	crew             string
@@ -1423,35 +1424,25 @@ type crewDirs struct {
 func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 	p.logger.Debug("image ok, creating dirs")
 
-	// Build every host path through safepath.JoinUnder rather than
-	// filepath.Join. EnsureCrewRuntime already runs the same
-	// safepath.ValidateComponent over team.ID before it gets here, so this is
-	// not closing a live hole — it keeps the barrier next to the join, where a
-	// future caller of this helper cannot skip it, and it is what the
-	// filesystem sinks below (RemoveAll/MkdirAll/Chown/Chmod) are reached
-	// through.
-	join := func(components ...string) (string, error) {
-		return safepath.JoinUnder(p.cfg.OutputBasePath, components...)
-	}
-	outputPath, err := join(team.ID)
+	dirs, err := crewBindLayout(p.cfg.OutputBasePath, team.ID)
 	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew output dir: %w", err)
+		return crewDirs{}, err
 	}
-	workspacePath, err := join("workspaces", team.ID)
+	if err := os.MkdirAll(p.cfg.OutputBasePath, 0755); err != nil {
+		return crewDirs{}, err
+	}
+	pinned, err := p.pinCrewBinds(dirs, true)
 	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew workspace dir: %w", err)
+		return crewDirs{}, err
 	}
-	crewPath, err := join("crews", team.ID)
-	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew shared dir: %w", err)
-	}
+	defer pinned.close()
 
 	// /secrets is an in-memory tmpfs now (see secretsTmpfsSpec) — no host
 	// dir. Earlier versions bind-mounted OutputBasePath/secrets/<crew-id>,
 	// which persisted cleartext credentials on the host disk; scrub any
 	// leftover from that era so old secrets don't outlive the fix.
 	// Best-effort: a failed removal is only the pre-existing exposure.
-	legacySecretsPath, err := join("secrets", team.ID)
+	legacySecretsPath, err := safepath.JoinUnder(p.cfg.OutputBasePath, "secrets", team.ID)
 	if err != nil {
 		return crewDirs{}, fmt.Errorf("legacy secrets dir: %w", err)
 	}
@@ -1460,33 +1451,7 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 			"path", legacySecretsPath, "error", err)
 	}
 
-	sharedPath, err := join("crews", team.ID, "shared")
-	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew shared subdir: %w", err)
-	}
-	agentsPath, err := join("crews", team.ID, "agents")
-	if err != nil {
-		return crewDirs{}, fmt.Errorf("crew agents subdir: %w", err)
-	}
-
-	allDirs := []string{
-		outputPath,
-		workspacePath,
-		crewPath,
-		sharedPath,
-		agentsPath,
-	}
-	for _, dir := range allDirs {
-		if err := os.MkdirAll(dir, 0755); err != nil {
-			return crewDirs{}, fmt.Errorf("create dir %s: %w", dir, err)
-		}
-	}
-	return crewDirs{
-		output:    outputPath,
-		workspace: workspacePath,
-		crew:      crewPath,
-		all:       allDirs,
-	}, nil
+	return dirs, nil
 }
 
 // fixBindMountOwnership fixes ownership of the bind-mount dirs for the
@@ -1520,10 +1485,15 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 // the files inside were written by the agent already. A recursive chown
 // of a 1.6 GB /home/agent on every create would cost seconds for nothing.
 func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage string, dirs crewDirs, volumes []string) error {
+	pinned, err := p.pinCrewBinds(dirs, false)
+	if err != nil {
+		return fmt.Errorf("pin crew ownership directories: %w", err)
+	}
+	defer pinned.close()
 	needsDockerChown := goruntime.GOOS == "windows" || len(volumes) > 0 || p.relabelCrewBinds()
 	if !needsDockerChown {
-		for _, dir := range dirs.all {
-			if err := os.Chown(dir, 1001, 1001); err != nil {
+		for _, dir := range pinned {
+			if err := dir.Chown(".", 1001, 1001); err != nil {
 				needsDockerChown = true
 				break
 			}
@@ -1542,6 +1512,9 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 		helperImage, helperEnv, err := p.privilegedHelperImage(ctx, runtimeImage)
 		if err != nil {
 			return fmt.Errorf("crew bind preparation: %w", err)
+		}
+		if err := p.checkCrewBinds(dirs, pinned); err != nil {
+			return err
 		}
 		spans := phasetime.From(ctx)
 		spans.Mark("ownership_prepare")
@@ -1592,14 +1565,20 @@ func (p *Provider) fixBindMountOwnership(ctx context.Context, runtimeImage strin
 			if initErr != nil && p.detected.Runtime == "podman" {
 				return fmt.Errorf("finish Podman crew bind preparation: %w", initErr)
 			}
+			if err := p.checkCrewBinds(dirs, pinned); err != nil {
+				return err
+			}
 			p.logger.Debug("init container fixed bind-mount ownership")
 		} else {
 			if p.detected.Runtime == "podman" {
 				return fmt.Errorf("prepare Podman crew binds: %w", initErr)
 			}
+			if err := p.checkCrewBinds(dirs, pinned); err != nil {
+				return err
+			}
 			p.logger.Warn("init container chown failed, falling back to 0777", "error", initErr)
-			for _, dir := range dirs.all {
-				os.Chmod(dir, 0777) //nolint:errcheck
+			for _, dir := range pinned {
+				_ = dir.Chmod(".", 0777)
 			}
 		}
 	}
