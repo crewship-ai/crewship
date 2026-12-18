@@ -236,19 +236,22 @@ func ensureInstanceAdminBootstrap(ctx context.Context, db *sql.DB) (map[string]b
 var errLastInstanceAdmin = errors.New("this is the last active instance administrator; name another one first")
 
 // lastActiveInstanceAdminTx reports whether taking targetID's instance power
-// away would leave nobody who can administer the instance: no other named,
-// unsuspended admin and no env owner. Run it in the change's transaction, so
+// away would leave nobody who can administer the instance. Both role and
+// owner access require an active account. Run it in the change's transaction so
 // two admins removing each other at once cannot both pass it.
 func lastActiveInstanceAdminTx(ctx context.Context, tx *sql.Tx, targetID string) (bool, error) {
-	if backup.InstanceOwnerConfigured() {
-		return false, nil
-	}
-	var others int
-	if err := tx.QueryRowContext(ctx, `
-		SELECT COUNT(*) FROM users WHERE instance_role = 'ADMIN' AND suspended_at IS NULL AND id != ?`, targetID).Scan(&others); err != nil {
+	owner, err := instanceOwnerID(ctx, tx)
+	if err != nil {
 		return false, err
 	}
-	return others == 0, nil
+	var last bool
+	err = tx.QueryRowContext(ctx, `
+		SELECT NOT EXISTS (
+			SELECT 1 FROM users
+			WHERE id != ? AND suspended_at IS NULL
+			  AND (instance_role = 'ADMIN' OR id = NULLIF(?, ''))
+		)`, targetID, owner).Scan(&last)
+	return last, err
 }
 
 // administersInstance reports whether the account userID administers the

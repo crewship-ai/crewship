@@ -138,9 +138,31 @@ func TestTheLastActiveInstanceAdminStays(t *testing.T) {
 		t.Fatal("bob is the last active admin once ann is suspended")
 	}
 	t.Setenv(backup.InstanceOwnerEmailEnv, "owner@ex.com")
+	if !check("bob") {
+		t.Error("an unclaimed owner address cannot administer the instance")
+	}
 	seedInstanceUser(t, db, "owner", "owner@ex.com", "", "")
 	if check("bob") {
 		t.Fatal("the env owner is an admin too; bob is not the last")
+	}
+	mustExec(t, db, `UPDATE users SET suspended_at = '2026-09-30' WHERE id = 'owner'`)
+	if !check("bob") {
+		t.Error("a suspended owner cannot administer the instance")
+	}
+	t.Setenv(backup.InstanceOwnerEmailEnv, "bob@ex.com")
+	if !check("bob") {
+		t.Error("the target cannot count as a second administrator")
+	}
+	mustExec(t, db, `UPDATE users SET suspended_at = NULL WHERE id = 'owner'`)
+	mustExec(t, db, `DROP INDEX IF EXISTS idx_users_email_nocase`)
+	seedInstanceUser(t, db, "twin", "Owner@Ex.com", "", "")
+	t.Setenv(backup.InstanceOwnerEmailEnv, "OWNER@EX.COM")
+	if !check("bob") {
+		t.Error("an ambiguous address cannot administer the instance")
+	}
+	t.Setenv(backup.InstanceOwnerEmailEnv, "Owner@Ex.com")
+	if check("bob") {
+		t.Error("an exact match identifies a second active administrator")
 	}
 }
 
