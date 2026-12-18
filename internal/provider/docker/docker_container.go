@@ -1429,11 +1429,11 @@ func (p *Provider) prepareCrewDirs(team provider.CrewConfig) (crewDirs, error) {
 		return crewDirs{}, err
 	}
 	if err := os.MkdirAll(p.cfg.OutputBasePath, 0755); err != nil {
-		return crewDirs{}, err
+		return crewDirs{}, fmt.Errorf("create dir %s: %w", p.cfg.OutputBasePath, err)
 	}
 	pinned, err := p.pinCrewBinds(dirs, true)
 	if err != nil {
-		return crewDirs{}, err
+		return crewDirs{}, fmt.Errorf("create crew bind directories: %w", err)
 	}
 	defer pinned.close()
 
