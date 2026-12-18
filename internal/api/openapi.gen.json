@@ -17806,6 +17806,29 @@
             ],
             "type": "string"
           },
+          "importDropped": {
+            "description": "Word document parts and markup namespaces omitted during import.",
+            "items": {
+              "additionalProperties": false,
+              "properties": {
+                "namespaces": {
+                  "items": {
+                    "type": "string"
+                  },
+                  "type": "array"
+                },
+                "part": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "part",
+                "namespaces"
+              ],
+              "type": "object"
+            },
+            "type": "array"
+          },
           "legacySource": {
             "description": "The original native Sheet remains available for download.",
             "type": "boolean"

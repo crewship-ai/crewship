@@ -14,6 +14,16 @@ func TestCraftNativeDocumentsHaveConcreteNativeBindingsAndStringVersions(t *test
 		t.Fatal("document read has no concrete wire schema")
 	}
 	schemas := doc["components"].(map[string]any)["schemas"].(map[string]any)
+	document := schemas["NativeCraftDocument"].(map[string]any)
+	losses := document["properties"].(map[string]any)["importDropped"].(map[string]any)
+	item := losses["items"].(map[string]any)
+	fields := item["properties"].(map[string]any)
+	namespaces := fields["namespaces"].(map[string]any)
+	if losses["type"] != "array" || item["type"] != "object" || fields["part"].(map[string]any)["type"] != "string" ||
+		namespaces["type"] != "array" || namespaces["items"].(map[string]any)["type"] != "string" ||
+		!reflect.DeepEqual(item["required"], []string{"part", "namespaces"}) {
+		t.Fatalf("unexpected Word import loss schema: %v", losses)
+	}
 	request, ok := schemas["NativeCraftSnapshotRequest"].(map[string]any)
 	if !ok {
 		t.Fatal("native request binding absent")
