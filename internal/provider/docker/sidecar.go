@@ -344,32 +344,6 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 			"with the same crew slug never share one")
 	}
 
-	// All sidecars share the agent's bridge network so DNS resolves
-	// service names without exposing host ports. ensureNetwork is
-	// the same call EnsureCrewRuntime already makes.
-	// Services join the network the crew's runtime container is ACTUALLY on
-	// (#2240): a crew listed for its own network while its runtime still
-	// runs on the shared one keeps its services there until the runtime is
-	// recreated, so the crew and its database are never split.
-	svcNet, err := p.serviceNetworkFor(ctx, team.ID, team.Slug)
-	if err != nil {
-		return nil, fmt.Errorf("ensure network for services: %w", err)
-	}
-	// On the crew's own network every service has a fixed address
-	// (serviceAddrs); elsewhere Docker assigns one.
-	var fixedAddrs map[string]netip.Addr
-	if svcNet == p.crewNetworkName(team.ID) {
-		subnet, ok, err := p.crewSubnet(ctx, team.ID, team.Slug)
-		if err != nil {
-			return nil, fmt.Errorf("crew network for services: %w", err)
-		}
-		if ok {
-			if fixedAddrs, err = serviceAddrs(subnet, serviceNames(team)); err != nil {
-				return nil, err
-			}
-		}
-	}
-
 	// Registry IO is preparation, not a service mutation. Keep it outside the
 	// bounded operation lease so cold pulls do not consume its safety budget.
 	existing, err := p.client.ContainerList(ctx, client.ContainerListOptions{All: true})
@@ -407,6 +381,15 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 	opCtx, cancel := context.WithTimeout(ctx, 90*time.Second)
 	defer cancel()
 	ctx = opCtx
+	// Runtime replacement uses the same crew lock. A cold pull may have
+	// spanned the move, so resolve the actual attachment only now.
+	if err := p.preflightFenceServices(ctx, team); err != nil {
+		return nil, fmt.Errorf("egress fence before services: %w", err)
+	}
+	svcNet, fixedAddrs, err := p.serviceAttachmentFor(ctx, team)
+	if err != nil {
+		return nil, fmt.Errorf("ensure network for services: %w", err)
+	}
 	if gate := p.serviceGate(); gate != nil {
 		release, err := gate(ctx, team.ID)
 		if err != nil {
@@ -450,7 +433,8 @@ func (p *Provider) EnsureCrewServices(ctx context.Context, team provider.CrewCon
 	// Addresses follow the sorted service names, so declaring a service
 	// shifts the others: free every fixed address another service holds
 	// before any service claims its own.
-	if err := p.releaseServiceAddrs(ctx, team.ID, svcNet, fixedAddrs); err != nil {
+	canReassign := team.DeclaredServiceNames == nil && p.crewNetworkWanted(team.ID, team.Slug)
+	if err := p.releaseServiceAddrs(ctx, team.ID, svcNet, fixedAddrs, canReassign); err != nil {
 		return nil, err
 	}
 

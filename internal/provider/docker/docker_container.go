@@ -611,7 +611,7 @@ func (p *Provider) reconcileCrewRuntime(ctx context.Context, team provider.CrewC
 
 	p.logger.Debug("EnsureCrewRuntime", "crew_id", team.ID, "crew_slug", team.Slug)
 	// Ensure the crew's network exists (auto-recreate if deleted at runtime):
-	// its own when listed (#2240), the instance network otherwise.
+	// its own when selected (#2240), the instance network otherwise.
 	*path = "created"
 	if _, err := p.ensureCrewNetwork(ctx, team.ID, team.Slug); err != nil {
 		return "", fmt.Errorf("ensure network: %w", err)
@@ -1102,18 +1102,15 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 				// stopped container is rebuilt, a running one is reported and
 				// left serving. See crew_resource_drift.go for why this is an
 				// observation of the container rather than a second digest.
-				// Network drift (#2240): the crew was listed for, or removed
-				// from, its own network. The build-wide runtime contract
+				// Network drift (#2240): the crew was opted into or out of
+				// its own network. The build-wide runtime contract
 				// cannot see a per-crew choice, so check it here, with the
 				// same stopped-recreate / running-report rule as resources.
-				// Only crews this feature touches: listed now, or still on their
-				// own network after being delisted. An unlisted crew on the
+				// Only crews this feature touches: selected now, or still on their
+				// own network after rollback. An unselected crew on the
 				// instance network is never examined, so a runtime that reports
 				// NetworkMode differently (Podman's "bridge") is not churned.
-				haveNet := ""
-				if inspect.HostConfig != nil {
-					haveNet = string(inspect.HostConfig.NetworkMode)
-				}
+				haveNet := p.inspectedCrewNetwork(inspect, team.ID)
 				// Same rule for the service host entries: they are fixed at
 				// create time, so a changed service list needs a recreate.
 				hostsDrift := false
@@ -1122,8 +1119,14 @@ func (p *Provider) reconcileExistingContainer(ctx context.Context, team provider
 						hostsDrift = !sameServiceHosts(inspect.HostConfig.ExtraHosts, wantHosts)
 					}
 				}
+				hasDedicated := haveNet == p.crewNetworkName(team.ID)
+				if ns := inspect.NetworkSettings; ns != nil && len(ns.Networks) > 1 {
+					if _, attached := ns.Networks[p.crewNetworkName(team.ID)]; attached {
+						hasDedicated, haveNet = true, ""
+					}
+				}
 				if want := p.crewNetworkFor(team.ID, team.Slug); want != "" && (haveNet != want || hostsDrift) &&
-					(p.crewNetworkWanted(team.ID, team.Slug) || haveNet == p.crewNetworkName(team.ID)) {
+					(p.crewNetworkWanted(team.ID, team.Slug) || hasDedicated) {
 					if crewContainerHoldsNoProcesses(c.State) {
 						p.logger.Info("recreating stopped container (crew network changed)",
 							"container", containerName, "crew_id", team.ID,
@@ -1875,6 +1878,13 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 	// be derived from the same budget rather than set as free-standing
 	// constants. crewTmpfsSizes owns the arithmetic and the reasoning.
 	shmSize, tmpTmpfsSize := crewTmpfsSizes(memoryBytes)
+	// The contract snapshot represents the instance. Keep the synthetic
+	// crew out of network selection so a rollout or rollback only triggers
+	// the per-crew network drift check above.
+	networkName := p.cfg.Network
+	if !dirs.contractSnapshot {
+		networkName = p.crewNetworkFor(team.ID, team.Slug)
+	}
 	hostConfig := &container.HostConfig{
 		Runtime:        runtime,
 		ReadonlyRootfs: readonlyRoot,
@@ -1936,7 +1946,7 @@ func (p *Provider) assembleCrewSpec(team provider.CrewConfig, runtimeImage, runt
 			// runtime-aware — see secretsTmpfsSpecFor and secretsTmpfsSpecPodman.
 			"/secrets": secretsTmpfsSpecFor(p.detected.Runtime),
 		},
-		NetworkMode: container.NetworkMode(p.crewNetworkFor(team.ID, team.Slug)),
+		NetworkMode: container.NetworkMode(networkName),
 	}
 	return containerCfg, hostConfig, nil
 }

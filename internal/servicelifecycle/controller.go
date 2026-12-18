@@ -8,6 +8,7 @@ import (
 	"database/sql"
 	"encoding/hex"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
 
@@ -175,6 +176,16 @@ func FilterServices(ctx context.Context, db *sql.DB, cfg provider.CrewConfig) (p
 	for _, svc := range cfg.Services {
 		if !managed[svc.Name] {
 			services = append(services, svc)
+		}
+	}
+	// A managed service still occupies its slot on a dedicated bridge and
+	// must be in the runtime's hosts file even when started independently.
+	if len(services) != len(cfg.Services) && cfg.DeclaredServiceNames == nil {
+		cfg.DeclaredServiceNames = make([]string, len(cfg.Services))
+		cfg.DeclaredServicePorts = make(map[string][]string, len(cfg.Services))
+		for i := range cfg.Services {
+			cfg.DeclaredServiceNames[i] = cfg.Services[i].Name
+			cfg.DeclaredServicePorts[cfg.Services[i].Name] = slices.Clone(cfg.Services[i].Ports)
 		}
 	}
 	cfg.Services = services

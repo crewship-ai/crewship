@@ -174,8 +174,10 @@ type ContainerConfig struct {
 	// egress fence (#1368, pilot). Empty = off for every crew. Applies only to
 	// restricted, non-privileged crews on the runc runtime.
 	EgressFenceCrews []string `yaml:"egress_fence_crews"`
-	// CrewNetworkCrews opts named crews (slug or id) into their own Docker
-	// network (#2240, first stage). Empty = every crew stays on Network.
+	// CrewNetworkAll opts every crew into a separate Docker bridge. Turning
+	// it off restores the selections in CrewNetworkCrews.
+	CrewNetworkAll bool `yaml:"crew_network_all"`
+	// CrewNetworkCrews opts named crews (slug or id) into their own bridge.
 	CrewNetworkCrews []string `yaml:"crew_network_crews"`
 	// CrewNetworkPool is the IPv4 range crew networks take small (/27)
 	// subnets from. It must not overlap a host route.
@@ -729,6 +731,9 @@ func applyEnvOverrides(cfg *Config) {
 				cfg.Container.EgressFenceCrews = append(cfg.Container.EgressFenceCrews, c)
 			}
 		}
+	}
+	if v, ok := envBool("CREWSHIP_CREW_NETWORK_ALL"); ok {
+		cfg.Container.CrewNetworkAll = v
 	}
 	if v, ok := os.LookupEnv("CREWSHIP_CREW_NETWORK_CREWS"); ok {
 		cfg.Container.CrewNetworkCrews = nil

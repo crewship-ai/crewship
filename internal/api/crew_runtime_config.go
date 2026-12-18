@@ -498,11 +498,14 @@ func (c *CrewConfigCompleter) FilterServices(ctx context.Context, cfg provider.C
 // ResolveManagedService resolves credentials again after restart. Missing refs
 // block startup; services never fall back to an empty/default account.
 func ResolveManagedService(ctx context.Context, db *sql.DB, crewID, wsID, name string) (provider.CrewConfig, error) {
+	// Read the policy and the service endpoints from the same crew revision.
 	var slug, body string
-	if err := db.QueryRowContext(ctx, `SELECT slug,COALESCE(services_json,'') FROM crews WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, wsID).Scan(&slug, &body); err != nil {
+	var networkMode sql.NullString
+	if err := db.QueryRowContext(ctx, `SELECT slug, network_mode, COALESCE(services_json,'') FROM crews
+		WHERE id=? AND workspace_id=? AND deleted_at IS NULL`, crewID, wsID).Scan(&slug, &networkMode, &body); err != nil {
 		return provider.CrewConfig{}, err
 	}
-	specs, err := loadServiceDeclarations(ctx, db, crewID, wsID)
+	specs, err := decodeServiceDeclarations(body)
 	if err != nil {
 		return provider.CrewConfig{}, err
 	}
@@ -532,7 +535,16 @@ func ResolveManagedService(ctx context.Context, db *sql.DB, crewID, wsID, name s
 		for i := range services {
 			services[i].ControllerManaged = true
 		}
-		return provider.CrewConfig{ID: crewID, Slug: slug, Services: services}, nil
+		names := make([]string, len(specs))
+		ports := make(map[string][]string, len(specs))
+		for i := range specs {
+			names[i] = specs[i].Name
+			ports[specs[i].Name] = specs[i].Ports
+		}
+		return provider.CrewConfig{
+			ID: crewID, Slug: slug, NetworkMode: networkMode.String, Services: services,
+			DeclaredServiceNames: names, DeclaredServicePorts: ports,
+		}, nil
 	}
 	return provider.CrewConfig{}, fmt.Errorf("service no longer declared")
 }

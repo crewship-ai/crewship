@@ -130,7 +130,7 @@ Containers are created with these security measures (`internal/provider/docker/d
 - **PID limit: 200:** Prevents fork bomb attacks (`PidsLimit: 200`)
 - **Memory limits:** Configurable per-crew (`default_memory_mb`, default 8192 MB / 8 GiB)
 - **CPU limits:** Configurable per-crew (`default_cpus`, default 2.0)
-- **Shared network, restricted egress:** every crew's container joins one
+- **Shared network, restricted egress:** by default every crew's container joins one
   Docker bridge network (`crewship-agents` by default) — crews are not
   network-isolated from each other on that bridge. Outbound access is
   controlled per crew by egress policy enforced by the sidecar proxy
@@ -139,7 +139,7 @@ Containers are created with these security measures (`internal/provider/docker/d
   22.21+ and 24+) — it filters only traffic actually routed through it. A raw socket, or a tool pointed past
   the proxy (`curl --noproxy '*'`), reaches the bridge directly: the shared
   bridge itself carries no network-layer isolation to fall back on. A crew
-  listed in `container.crew_network_crews` gets its own bridge instead
+  selected by `container.crew_network_crews` or `container.crew_network_all` gets its own bridge
   (IPv4 only, a `/27` from `container.crew_network_pool`): containers of
   other crews, on their own networks or on the shared one, cannot reach it,
   and its `services:` aliases (`postgres`, `redis`) resolve to its own
@@ -148,12 +148,55 @@ Containers are created with these security measures (`internal/provider/docker/d
   Port-expose only publishes containers of the requesting crew. Crew
   networks need crewshipd running on the Docker host itself, with a local
   daemon: a containerised crewshipd (the production compose file) is not
-  attached to crew networks, so a listed crew there fails to start with
+  attached to crew networks, so a selected crew there fails to start with
   `crew networks unsupported here` instead of running unable to reach
   Crewship. If the instance network does not exist, a crew network is
   refused rather than created with weaker isolation.
 - **ExtraHosts:** `host.docker.internal:host-gateway` enables container-to-host communication
 - **Named volumes:** `crewship-home-{slug}-{crewID}` and `crewship-tools-{slug}-{crewID}` for persistent home and tools directories (namespaced by crew ID to prevent cross-tenant collisions)
+
+### Roll out per-crew networks
+
+The Docker provider supports a pilot list and an instance-wide opt-in.
+Both are off by default. Separate bridges change how crews and their services
+reach each other. They leave the sidecar egress policy, egress fence selection
+and private endpoint permissions unchanged. Check for dependencies on another
+crew's service alias or direct container address before switching.
+
+**Before enabling**, run crewshipd natively with a local Docker daemon and a
+named instance bridge (default `crewship-agents`). Remote daemons, the TCP
+socket proxy and containerised servers cannot provision these bridges. The
+Apple provider does not implement this setting. Check that the instance bridge
+exists and has the intended `Internal` setting. An internal instance bridge
+also makes new crew bridges internal.
+
+Budget one free IPv4 `/27` per crew and at most 12 services per crew. The
+default pool is `10.231.0.0/16`. Choose a `container.crew_network_pool` between
+`/16` and `/27` that avoids other networks and host routes, including VPNs.
+When Crewship cannot verify the daemon host's routes, as on Docker Desktop,
+set the pool explicitly after checking it on that host. An unusable or full
+pool blocks provisioning for crews needing a new bridge.
+
+1. **Pilot.** Set `container.crew_network_crews` to a list of crew IDs or
+   slugs and restart crewshipd. Prefer IDs so renaming a crew keeps the same
+   selection. Check that an idle pilot crew can start and use its services.
+2. **Expand.** Keep the pilot list. Set `container.crew_network_all: true`
+   in YAML or `CREWSHIP_CREW_NETWORK_ALL=true` in the server environment and
+   restart crewshipd. The environment value takes precedence.
+3. **Complete the move.** A running crew stays on its current bridge with its
+   services until Crewship recreates the runtime. Allow idle runtimes to stop
+   naturally or run `crewship crew restart-agents <slug-or-id>` when a crew is
+   idle. The next agent execution creates the replacement. Existing service
+   containers move with it and keep their data. Open connections need to
+   reconnect. Confirm the runtime and its services share the crew's bridge
+   (`<instance-network>-crew-<crew-id>`) before relying on isolation.
+
+**Rollback.** Set `CREWSHIP_CREW_NETWORK_ALL=false` or remove the environment
+override and set `container.crew_network_all` to `false`. Keep crews that need
+a dedicated network, including fenced crews with services, in
+`container.crew_network_crews`. Restart crewshipd and follow the same idle
+replacement process. Unlisted crews return to the shared bridge. Changing
+this setting leaves existing bridges in place.
 
 ### Run HOME and persistent crew volumes
 
@@ -435,7 +478,7 @@ Limits of the pilot:
 | `restricted`, privileged | any | **Refused**: the container is stopped, not run unfenced |
 | `free` | any | **Refused** when listed: there is no allowlist to enforce |
 | `restricted` | `runsc` (gVisor), `kata-runtime`, `sysbox-runc` | **Refused**: their traffic bypasses the namespace's netfilter hooks |
-| `restricted` with declared `services:`, on its own network (`crew_network_crews`) | `runc` | Fenced, with a narrow path to its own services (below) |
+| `restricted` with declared `services:`, on its own network (`crew_network_crews` or `crew_network_all`) | `runc` | Fenced, with a narrow path to its own services (below) |
 | `restricted` with declared `services:`, on the shared network | any | **Refused**: its services' addresses could be reused by another crew's container |
 | not listed | any | Unchanged behaviour, no fence |
 
@@ -449,6 +492,7 @@ A fenced crew on its own network reaches its declared `services:` and nothing el
 - **Exact endpoints.** The fence accepts packets to each service's address on its declared ports and the ports its image exposes, by protocol. Not the subnet, not other ports, not the host.
 - **Names without DNS.** The agent cannot query DNS under the fence. Service names are written into the runtime container's `/etc/hosts` when it is created, so `postgres:5432` or `redis:6379` resolve. Adding or renaming a service therefore takes effect when the crew's container is next recreated (after a stop; a running container is not recreated under the agent).
 - **Kept current.** After the crew's services are ensured, the fence is re-checked and re-installed in one atomic swap if their endpoints changed (for example a newly exposed port). This also happens when ensuring the services fails part-way, so the fence always matches the declared services and never keeps the address a moved service left.
+- **Independent service restarts.** The controller checks every declared endpoint against the running crew's host entries before changing one service. If the set is incomplete or an address conflicts, the controller leaves the running crew and its fence in place. Correct the declaration and let the crew restart when idle to refresh its host entries.
 - **Address changes.** Because addresses follow the sorted names, declaring a service can shift the address of an existing one. The shifted service is detached and attached again at its new address; the old address closes in the fence. Until the crew's container is recreated, its `/etc/hosts` still names the old address, where the port is closed: the service is unreachable by name, never reachable through another service.
 - **Failures close the path.** A service that is down, cannot start, or whose move between networks fails is unreachable; the crew stays fenced and gains no other destination.
 

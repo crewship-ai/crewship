@@ -72,6 +72,11 @@ container:
                                 # runc only; a listed crew that cannot be fenced
                                 # does not start. Empty = off.
                                 # Env override: CREWSHIP_EGRESS_FENCE_CREWS (comma list)
+  crew_network_all: false       # Give each crew its own Docker bridge. Turning this
+                                # off restores crew_network_crews. Requires native
+                                # crewshipd and a local daemon. Running crews move
+                                # on runtime replacement in either direction.
+                                # Env override: CREWSHIP_CREW_NETWORK_ALL
   crew_network_crews: []        # Crews (slug or id) that get their own Docker network
                                 # instead of the shared one: other crews cannot reach
                                 # them and their service aliases are their own. Takes
@@ -80,7 +85,8 @@ container:
                                 # container and data; open connections to them drop).
                                 # Needs crewshipd on the Docker host with a local
                                 # daemon; elsewhere a listed crew does not start.
-                                # Empty = off. Env override: CREWSHIP_CREW_NETWORK_CREWS
+                                # Empty = off when crew_network_all is false.
+                                # Env override: CREWSHIP_CREW_NETWORK_CREWS
   crew_network_pool: "10.231.0.0/16"  # IPv4 range (/16 to /27) crew networks take /27
                                 # subnets from; must not overlap a host route (LAN,
                                 # VPN). Crewship checks host routes only when it can

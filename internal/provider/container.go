@@ -129,6 +129,12 @@ type CrewConfig struct {
 	// log + ignore — the orchestrator surfaces a warning to the
 	// user through the manifest-apply path.
 	Services []CrewService
+
+	// A partial restore may start only Services, but the runtime still needs
+	// every service's address slot and declared ports for its egress fence.
+	// Include even portless services in both, without sibling credentials.
+	DeclaredServiceNames []string            `json:"-" yaml:"-"`
+	DeclaredServicePorts map[string][]string `json:"-" yaml:"-"`
 }
 
 // CrewService is one sidecar container declaration. Mirrors the

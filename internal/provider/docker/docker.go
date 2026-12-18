@@ -97,8 +97,10 @@ type Config struct {
 	// EgressFenceCrews lists crews (slug or id) that get the network-layer
 	// egress fence (#1368, pilot). Empty disables it everywhere.
 	EgressFenceCrews []string
+	// CrewNetworkAll extends per-crew networking to every crew (#2240).
+	CrewNetworkAll bool
 	// CrewNetworkCrews lists crews (slug or id) that get their own network
-	// (#2240, first stage). Empty keeps every crew on Network.
+	// even when CrewNetworkAll is off.
 	CrewNetworkCrews []string
 	// CrewNetworkPool is the IPv4 range crew-network subnets come from;
 	// empty means defaultCrewNetworkPool.

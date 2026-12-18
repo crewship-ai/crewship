@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -95,29 +96,95 @@ func (p *Provider) ensureEgressFence(ctx context.Context, team provider.CrewConf
 	return p.installEgressFence(ctx, team, containerID)
 }
 
+// fenceConfig projects the whole crew's network declaration. A service
+// controller owns one service, but a rule swap replaces the entire fence.
+// The long-lived exec guard also needs only these fields after a restart.
+func fenceConfig(team provider.CrewConfig) (provider.CrewConfig, error) {
+	cfg := provider.CrewConfig{ID: team.ID, Slug: team.Slug, NetworkMode: team.NetworkMode, Privileged: team.Privileged}
+	if team.DeclaredServiceNames == nil {
+		for _, svc := range team.Services {
+			if svc.ControllerManaged {
+				return cfg, errors.New("managed service lacks the full fence declaration")
+			}
+			cfg.Services = append(cfg.Services, provider.CrewService{Name: svc.Name, Ports: slices.Clone(svc.Ports)})
+		}
+		return cfg, nil
+	}
+	if len(team.DeclaredServiceNames) == 0 || len(team.DeclaredServicePorts) != len(team.DeclaredServiceNames) {
+		return cfg, errors.New("incomplete service declaration for the egress fence")
+	}
+	cfg.DeclaredServiceNames = slices.Clone(team.DeclaredServiceNames)
+	cfg.DeclaredServicePorts = make(map[string][]string, len(cfg.DeclaredServiceNames))
+	for _, name := range cfg.DeclaredServiceNames {
+		ports, ok := team.DeclaredServicePorts[name]
+		_, duplicate := cfg.DeclaredServicePorts[name]
+		if !ok || name == "" || duplicate {
+			return cfg, errors.New("ambiguous service declaration for the egress fence")
+		}
+		cfg.DeclaredServicePorts[name] = slices.Clone(ports)
+		cfg.Services = append(cfg.Services, provider.CrewService{Name: name, Ports: cfg.DeclaredServicePorts[name]})
+	}
+	for _, svc := range team.Services {
+		if ports, ok := cfg.DeclaredServicePorts[svc.Name]; !ok || !slices.Equal(svc.Ports, ports) {
+			return cfg, fmt.Errorf("service %q disagrees with the egress fence declaration", svc.Name)
+		}
+	}
+	return cfg, nil
+}
+
+type fencePlan struct {
+	team    provider.CrewConfig
+	runtime container.InspectResponse
+	targets serviceTargets
+}
+
+// planEgressFence is read-only so a partial service refresh can check the
+// entire topology before touching any existing network or container.
+func (p *Provider) planEgressFence(ctx context.Context, team provider.CrewConfig, containerID string) (fencePlan, error) {
+	team, err := fenceConfig(team)
+	if err != nil {
+		return fencePlan{}, err
+	}
+	if err := p.egressFenceApplicable(team); err != nil {
+		return fencePlan{}, err
+	}
+	inspect, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
+	if err != nil {
+		return fencePlan{}, fmt.Errorf("egress fence: inspect crew container: %w", err)
+	}
+	var hosts []string
+	if team.DeclaredServiceNames != nil {
+		hc := inspect.Container.HostConfig
+		if hc == nil || hc.Privileged || (hc.Runtime != "" && hc.Runtime != "runc") ||
+			p.inspectedCrewNetwork(inspect.Container, team.ID) != p.crewNetworkName(team.ID) {
+			return fencePlan{}, errors.New("cannot confirm the fenced runtime's service network")
+		}
+		hosts = hc.ExtraHosts
+	}
+	targets, err := p.crewServiceTargets(ctx, team, hosts)
+	if err != nil {
+		return fencePlan{}, fmt.Errorf("egress fence: %w", err)
+	}
+	return fencePlan{team, inspect.Container, targets}, nil
+}
+
 // installEgressFence installs the fence for team on containerID unless it is
 // already confirmed for the container's current start. It does not ask
 // whether the crew is on the list: the exec guard calls it for a container
 // this provider fenced before, whatever the list or labels say now.
 func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewConfig, containerID string) error {
-	if err := p.egressFenceApplicable(team); err != nil {
+	plan, err := p.planEgressFence(ctx, team, containerID)
+	if err != nil {
 		return err
 	}
-	inspect, err := p.client.ContainerInspect(ctx, containerID, client.ContainerInspectOptions{})
-	if err != nil {
-		return fmt.Errorf("egress fence: inspect crew container: %w", err)
-	}
-	containerID = inspect.Container.ID // canonical: callers may pass a name
-	startedAt := containerStartedAt(inspect.Container.State)
-	targets, err := p.crewServiceTargets(ctx, team)
-	if err != nil {
-		return fmt.Errorf("egress fence: %w", err)
-	}
-	key := targets.key()
+	team = plan.team
+	containerID = plan.runtime.ID // canonical: callers may pass a name
+	startedAt := containerStartedAt(plan.runtime.State)
+	key := plan.targets.key()
 	if p.fenceCurrent(containerID, startedAt, key) {
 		return nil
 	}
-	if cfg := inspect.Container.Config; cfg != nil {
+	if cfg := plan.runtime.Config; cfg != nil {
 		if err := dockerutil.CheckConfinedExecContainerEnv(cfg.Env); err != nil {
 			return fmt.Errorf("egress fence: %w", err)
 		}
@@ -132,22 +199,20 @@ func (p *Provider) installEgressFence(ctx context.Context, team provider.CrewCon
 		return nil
 	}
 	began := time.Now()
-	if inspect.Container.Image == "" {
+	if plan.runtime.Image == "" {
 		return errors.New("egress fence: crew container inspect has no image ID")
 	}
-	image, helperEnv, err := p.privilegedHelperImage(ctx, inspect.Container.Image)
+	image, helperEnv, err := p.privilegedHelperImage(ctx, plan.runtime.Image)
 	if err != nil {
 		return fmt.Errorf("egress fence: %w", err)
 	}
-	out, err := p.runFenceHelper(ctx, team, containerID, image, helperEnv, targets.dests)
+	out, err := p.runFenceHelper(ctx, team, containerID, image, helperEnv, plan.targets.dests)
 	if err != nil {
 		return fmt.Errorf("egress fence: %w", err)
 	}
 	p.fenceDests.Store(containerID, key)
 	p.fenced.Store(containerID, startedAt)
 	p.fencedCrew.Store(containerID, team.ID)
-	// A fence record outlives the request and its chat stream.
-	team.ProvisionSink = nil
 	p.fenceTeams.Store(team.ID, team)
 	p.logger.Info("egress fence installed",
 		"crew_id", team.ID,
@@ -517,7 +582,7 @@ func (p *Provider) fenceCurrent(containerID, startedAt, key string) bool {
 // (serviceAddrs), with its declared ports plus, once the service runs, the
 // ports its image exposes. Fixed addresses are never handed to another
 // container (dynamic allocation is limited to the upper half of the subnet).
-func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewConfig) (serviceTargets, error) {
+func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewConfig, hosts []string) (serviceTargets, error) {
 	t := serviceTargets{}
 	if len(team.Services) == 0 {
 		return t, nil
@@ -529,9 +594,20 @@ func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewCon
 	if !ok {
 		return t, fmt.Errorf("crew declares services but is not on its own network")
 	}
-	addrs, err := serviceAddrs(subnet, serviceNames(team))
+	// A partial restore cannot update the runtime's hosts file. Require a
+	// complete match, preserving all live pins even if their order changed.
+	addrs, err := addressesForServices(subnet, team, hosts)
 	if err != nil {
 		return t, err
+	}
+	if team.DeclaredServiceNames != nil {
+		want := make([]string, 0, len(addrs))
+		for name, addr := range addrs {
+			want = append(want, name+":"+addr.String())
+		}
+		if !sameServiceHosts(hosts, want) {
+			return t, errors.New("fenced service topology requires a runtime replacement")
+		}
 	}
 	seen := map[string]bool{}
 	add := func(d egressfence.Dest) {
@@ -544,6 +620,8 @@ func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewCon
 		for _, raw := range svc.Ports {
 			if port, err := dockernetwork.ParsePort(raw); err == nil {
 				add(egressfence.Dest{Addr: addrs[svc.Name], Port: port.Num(), Proto: string(port.Proto())})
+			} else if team.DeclaredServiceNames != nil {
+				return t, fmt.Errorf("invalid fence port for service %q", svc.Name)
 			}
 		}
 	}
@@ -564,7 +642,17 @@ func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewCon
 		if err != nil {
 			return t, fmt.Errorf("inspect service %q: %w", name, err)
 		}
+		if ns := insp.Container.NetworkSettings; team.DeclaredServiceNames != nil && ns != nil {
+			// A service still on the old bridge can migrate independently.
+			// A conflicting live pin on this bridge requires a full reconcile.
+			if ep := ns.Networks[p.crewNetworkName(team.ID)]; ep != nil && !endpointAt(ep, addr) {
+				return t, fmt.Errorf("service %q disagrees with its runtime address", name)
+			}
+		}
 		if insp.Container.Config == nil {
+			if team.DeclaredServiceNames != nil {
+				return t, fmt.Errorf("cannot confirm exposed ports for service %q", name)
+			}
 			continue
 		}
 		for port := range insp.Container.Config.ExposedPorts {
@@ -573,6 +661,23 @@ func (p *Provider) crewServiceTargets(ctx context.Context, team provider.CrewCon
 	}
 	sort.Slice(t.dests, func(i, j int) bool { return t.dests[i].String() < t.dests[j].String() })
 	return t, nil
+}
+
+// Reject incomplete managed restores before the first mutation. Once a
+// service changes, the normal fail-closed refresh still runs on every exit.
+func (p *Provider) preflightFenceServices(ctx context.Context, team provider.CrewConfig) error {
+	if !p.egressFenceWanted(team) {
+		return nil
+	}
+	if team.DeclaredServiceNames == nil && !slices.ContainsFunc(team.Services, func(s provider.CrewService) bool { return s.ControllerManaged }) {
+		return nil
+	}
+	cid, running, err := p.FindCrewContainer(ctx, team.ID, team.Slug)
+	if err != nil || cid == "" || !running {
+		return err
+	}
+	_, err = p.planEgressFence(ctx, team, cid)
+	return err
 }
 
 // refreshFenceServices re-reads a fenced crew's services after they were
