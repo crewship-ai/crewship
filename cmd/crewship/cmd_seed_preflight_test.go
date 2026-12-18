@@ -211,7 +211,7 @@ func TestSeedOfflineDemoRejectsExecutionFlags(t *testing.T) {
 func TestSeedUsersWithDisabledSignup(t *testing.T) {
 	s := covSeedStub(t)
 	covSetupRunSeed(t, s)
-	s.OnGet(setupStatusPath, clitest.JSONResponse(200, map[string]bool{"allow_signup": false}))
+	s.OnGet(setupStatusPath, clitest.JSONResponse(200, map[string]bool{"needs_bootstrap": true, "allow_signup": false}))
 	stubSeedUserProvision(s, "/api/v1/workspaces/"+covSeedWSID+"/members/provision")
 	s.OnGet(adminUsers, clitest.JSONResponse(200, fixtureRoster()))
 	covSetFlag(t, seedCmd, "with-users", "true")

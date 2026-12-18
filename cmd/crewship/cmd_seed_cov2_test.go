@@ -453,6 +453,23 @@ func TestSeedBootstrapCov2_CanceledContext(t *testing.T) {
 	}
 }
 
+func TestSeedBootstrapRequiresExplicitSetupState(t *testing.T) {
+	saveCLIState(t)
+	covSeedEnv(t)
+	s := clitest.NewStubServer()
+	defer s.Close()
+	s.OnGet(setupStatusPath, clitest.JSONResponse(200, map[string]bool{"allow_signup": false}))
+	flagServer = s.URL()
+	cliCfg = &cli.CLIConfig{}
+	_, _, err := seedBootstrap(context.Background(), "pw", filepath.Join(t.TempDir(), "missing"))
+	if err == nil || !strings.Contains(err.Error(), "missing first-admin setup status") {
+		t.Fatalf("expected missing setup status before reading a setup file, got %v", err)
+	}
+	if len(s.CallsFor("POST", "/api/v1/bootstrap")) != 0 {
+		t.Fatal("seed tried to initialize an installation without a setup status")
+	}
+}
+
 func TestSeedBootstrapAfterSetupFileConsumed(t *testing.T) {
 	saveCLIState(t)
 	covSeedEnv(t)
