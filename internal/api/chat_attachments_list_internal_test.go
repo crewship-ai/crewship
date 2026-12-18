@@ -8,6 +8,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/chataudience"
 	"github.com/crewship-ai/crewship/internal/runauthority"
 )
@@ -113,6 +114,33 @@ func TestInternalChatAttachmentList_PrivateChatListsItsOwnFiles(t *testing.T) {
 	}
 	if got := decodeChatAttachmentList(t, newChatAttachmentDoor(otherAgent, door).list(t, "")); chatAttachmentListIDs(got) != "lst-c" {
 		t.Fatalf("another agent's chat: %+v", got)
+	}
+
+	// Keep the run and its files valid while varying one binding at a time.
+	injected := ownDoor
+	injected.queryWS = ""
+	if ids := chatAttachmentListIDs(decodeChatAttachmentList(t, injected.list(t, ""))); ids != chatAttachmentListIDs(got) {
+		t.Fatalf("omitted workspace did not use the token binding: %s", ids)
+	}
+	wrongWS := ownDoor
+	wrongWS.queryWS = "other-workspace"
+	wrongCrew := ownDoor
+	wrongCrew.internalTok = internaltoken.DeriveCrewToken(inboxTestMaster, ws, "other-crew")
+	wrongKey := ownDoor
+	key := internaltoken.DeriveAgentRunKey(inboxTestMaster, ws, "other-crew")
+	wrongKey.runTok = internaltoken.DeriveAgentRunToken(key, ws, lead, own.run)
+	for _, tc := range []struct {
+		name    string
+		request chatAttachmentDoor
+		want    int
+	}{
+		{"workspace mismatch", wrongWS, http.StatusForbidden},
+		{"crew mismatch", wrongCrew, http.StatusNotFound},
+		{"run signed by another crew", wrongKey, http.StatusNotFound},
+	} {
+		if rr := tc.request.list(t, ""); rr.Code != tc.want || strings.Contains(rr.Body.String(), "lst-") {
+			t.Errorf("%s: %d %s", tc.name, rr.Code, rr.Body.String())
+		}
 	}
 
 	// A forged run proof lists nothing and says nothing.

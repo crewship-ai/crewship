@@ -44,7 +44,7 @@ var rawWorkspaceReadAllowlist = map[string]string{
 	"audit_head.go:auditHead":                                     "auditResealAuthority checks the caller's authority over the named workspace",
 	"agent_config.go:loadAgentData":                               internalTokenBound,
 	"assignments.go:Get":                                          internalTokenBound,
-	"chat_attachments_internal.go:authorizeRunRead":               internalTokenBound,
+	"chat_attachments_internal.go:authorizeRun":                   internalTokenBound,
 	"credential_grant_snapshot.go:CredentialGrants":               internalTokenBound,
 	"internal.go:requireInternal":                                 internalTokenBound,
 	"internal_credentials.go:ListCredentials":                     internalTokenBound,
