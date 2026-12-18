@@ -124,7 +124,7 @@ func (h *ProxyHandler) ListCrewSharedFiles(w http.ResponseWriter, r *http.Reques
 		if doc.PageID != "" && (doc.State == "ready" || uploader == userID && userID != "") {
 			f.Document = &doc
 		}
-		f.CanOpen = crewSharedApplication(f.Filename) == "gridcraft" && (doc.State == "ready" || uploader == userID && userID != "")
+		f.CanOpen = crewSharedApplication(f.Filename) != "" && (doc.State == "ready" || uploader == userID && userID != "")
 		out = append(out, f)
 	}
 	if err := rows.Err(); err != nil {

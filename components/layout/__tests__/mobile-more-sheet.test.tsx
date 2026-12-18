@@ -23,6 +23,7 @@ vi.mock("@/hooks/use-access-mode", () => ({
   useTrustedWorkspaceId: () => (ctx.surfaces ? null : "ws-test"),
 }))
 vi.mock("@/hooks/use-inbox", () => ({ useInboxUnreadCount: () => ctx.unread }))
+vi.mock("@/hooks/use-inbox-badge", () => ({ useInboxBadge: () => { const count = ctx.unread; return { count, tone: "active", label: `${count} unread` } } }))
 vi.mock("@/hooks/use-live-run-count", () => ({ useLiveRunCount: () => ctx.live }))
 vi.mock("@/lib/store", () => ({
   useAppStore: (selector: (s: Record<string, unknown>) => unknown) =>
@@ -60,7 +61,10 @@ describe("the phone More sheet grid", () => {
   it("draws a concept tile per destination and no group headings", () => {
     render(<MobileMoreSheet />)
     for (const a of within(grid()).getAllByRole("link")) {
-      expect(a.querySelector('[data-slot="concept-tile"]'), `no tile on ${a.textContent}`).toBeTruthy()
+      const tile = a.querySelector<HTMLElement>('[data-slot="concept-tile"]')
+      expect(tile, `no tile on ${a.textContent}`).toBeTruthy()
+      // Harbor 4 rule 5: neutral tiles; colour only on the unread count.
+      expect(tile!.dataset.neutral, `coloured tile on ${a.textContent}`).toBe("true")
     }
     expect(screen.queryByText("Work")).toBeNull()
     expect(screen.queryByText("Build")).toBeNull()

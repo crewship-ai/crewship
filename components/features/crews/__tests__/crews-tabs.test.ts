@@ -6,9 +6,9 @@ import { restartsContainer } from "@/components/features/crews/crew-environment"
 import { crewCommands } from "@/components/features/crews/crew-settings"
 
 describe("crew and agent tabs", () => {
-  it("are the Harbor 2 sets, in order", () => {
+  it("are the Harbor 4 sets, in order (an agent has Files after Overview)", () => {
     expect(CREW_TABS.map((t) => t.label)).toEqual(["Overview", "Team", "Tools and access", "Environment", "Memory", "Settings"])
-    expect(AGENT_TABS.map((t) => t.label)).toEqual(["Overview", "Instructions", "Model and limits", "Tools and access", "Memory", "Settings"])
+    expect(AGENT_TABS.map((t) => t.label)).toEqual(["Overview", "Files", "Instructions", "Model and limits", "Tools and access", "Memory", "Settings"])
   })
 
   it("?tab= opens the named tab; legacy values land where their content went", () => {
@@ -26,14 +26,19 @@ describe("crew and agent tabs", () => {
     expect(agentTabFromParam("settings")).toBe("settings")
   })
 
-  it("Files is the dock, not a tab: ?tab=files opens the dock and the page stays on Overview", () => {
+  it("a crew's Files is the dock; an agent's Files is a tab (Harbor 4)", () => {
     expect(opensFilesDock("files")).toBe(true)
     expect(opensFilesDock("shared")).toBe(true)
     expect(opensFilesDock("output")).toBe(true)
     expect(opensFilesDock("settings")).toBe(false)
     expect(opensFilesDock(null)).toBe(false)
     expect(crewTabFromParam("files")).toBe("overview")
-    expect(agentTabFromParam("files")).toBe("overview")
+    // On an agent page ?tab=files stays a tab; the older ?tab=output lands there too.
+    expect(opensFilesDock("files", true)).toBe(false)
+    expect(opensFilesDock("output", true)).toBe(false)
+    expect(opensFilesDock("shared", true)).toBe(true)
+    expect(agentTabFromParam("files")).toBe("files")
+    expect(agentTabFromParam("output")).toBe("files")
   })
 
   it("Overview stays out of the URL", () => {

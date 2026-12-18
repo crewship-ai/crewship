@@ -54,22 +54,26 @@ describe("SheetFromFileRow", () => {
   type Prepare = { prepareImport: (id: string) => Promise<() => Promise<Response>> }
   const throughUpload = () => h.mutateAsync.mockImplementation(async (input: Prepare) => { await (await input.prepareImport("pg_9"))(); return { slug: "s", nativePageId: "pg_9" } })
 
-  // With workbook Sheets an Excel file opens as a Sheet at once, and only one row stays.
-  it("on a workbook server opens an .xlsx or .xlsm as a Sheet at once, without a button to press", async () => {
+  // An attached workbook is no artifact until the person asks for one (owner decision 2026-12-16).
+  it("on a workbook server makes no Sheet on its own, only when Open as a Sheet is pressed", async () => {
     h.workbook = true
     h.initializeNativeWorkbook.mockResolvedValue(new Response("{}"))
     throughUpload()
     const { onOpen } = row({ file: xlsx("Budget.xlsm") })
+    await act(async () => {})
+    expect(h.mutateAsync).not.toHaveBeenCalled()
+    expect(onOpen).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole("button", { name: "Open Budget.xlsm as a Sheet" }))
     // onOpen also names the chat the Sheet was tied to (987c19b6c); this row has none.
     await waitFor(() => expect(onOpen).toHaveBeenCalledWith("pg_9", undefined))
     expect(h.mutateAsync).toHaveBeenCalledTimes(1)
-    expect(screen.queryByRole("button", { name: /as a Sheet/ })).toBeNull()
   })
   it("once open beside the chat, leaves the Sheet's own chip as the only row for the file", async () => {
     h.workbook = true
     h.initializeNativeWorkbook.mockResolvedValue(new Response("{}"))
     throughUpload()
     const { onOpen } = row({ sideBySide: true })
+    fireEvent.click(await screen.findByRole("button", { name: /Open Budget.xlsx as a Sheet/ }))
     await waitFor(() => expect(onOpen).toHaveBeenCalled())
     expect(screen.queryByTestId("sheet-from-file")).toBeNull()
     expect(screen.queryByText("Opened beside the chat.")).toBeNull()

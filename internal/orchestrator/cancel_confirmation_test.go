@@ -347,3 +347,38 @@ func TestRunAgentCancellationReleasesHoldsWhenContainerIsRemoved(t *testing.T) {
 		t.Fatal("removed container left its HOME registration")
 	}
 }
+
+type transientStopContainer struct {
+	*covContainer
+	probes int
+}
+
+func (c *transientStopContainer) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	c.probes++
+	if c.probes == 2 {
+		c.setTmuxStop("ABSENT")
+	}
+	return c.covContainer.Exec(ctx, cfg)
+}
+
+func TestCancellationRetriesTransientUnknownStop(t *testing.T) {
+	c := &transientStopContainer{covContainer: covNewRunContainer(covRunOpts{tmuxStopOut: "UNKNOWN", agentExit: 143})}
+	o := New(c, newMemState(), covQuietLogger())
+	ctx, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+	defer cancel()
+	stopped, code, err := o.confirmLegacyRunStop(ctx, RunLocation{ContainerID: "container-original", AgentSlug: "original", RunID: "run-original"}, "agent-exec")
+	if !stopped || err != nil || code != 143 || c.probes != 2 {
+		t.Fatalf("stopped=%v code=%d probes=%d err=%v", stopped, code, c.probes, err)
+	}
+}
+
+func TestCancellationPersistentUnknownRetainsOwnership(t *testing.T) {
+	c := covNewRunContainer(covRunOpts{tmuxStopOut: "UNKNOWN", agentExit: 143})
+	o := New(c, newMemState(), covQuietLogger())
+	ctx, cancel := context.WithTimeout(t.Context(), 250*time.Millisecond)
+	defer cancel()
+	stopped, _, err := o.confirmLegacyRunStop(ctx, RunLocation{ContainerID: "container-original", AgentSlug: "original", RunID: "run-original"}, "agent-exec")
+	if stopped || !errors.Is(err, context.DeadlineExceeded) || !errors.Is(err, errStopProbeUnknown) {
+		t.Fatalf("stopped=%v err=%v", stopped, err)
+	}
+}

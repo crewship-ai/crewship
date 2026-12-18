@@ -5,6 +5,7 @@ import { Clock } from "lucide-react"
 import type { TurnPart } from "@/hooks/use-chat"
 import type { DecisionRef } from "@/lib/chat-e2-cards"
 import { ArtifactToolCard } from "../../artifact-context/projects/artifact-tool-card"
+import { CraftConfirmationCard, craftConfirmationOfTool } from "../../artifact-context/craft/craft-confirmation-card"
 import { isArtifactToolName } from "../../artifact-context/projects/tool-result"
 import { isGridCraftWriteToolName, isSheetApplyToolName } from "../../artifact-context/sheet/sheet-tool-result"
 import { V5ApprovalCardContainer } from "./approval-card-container"
@@ -75,6 +76,10 @@ export function renderV5Card(part: TurnPart, ctx: V5CardContext, opts: RenderV5C
     const running = !opts.result && (!part.activity || part.activity.state === "running" || part.activity.state === "input_streaming")
     // The saved card comes from <V5TurnCards>; the call itself only says "Drafting…".
     return running && ctx.turnStreaming ? <V5ResultCard key={part.id} title={draftingDocumentTitle(part)} drafting /> : null
+  }
+  if (ctx.agentId) {
+    const confirmation = craftConfirmationOfTool(part, opts.result)
+    if (confirmation) return <CraftConfirmationCard key={part.id} confirmation={confirmation} workspaceId={ctx.workspaceId} agentId={ctx.agentId} chatId={ctx.chatId} />
   }
   if (isSheetApplyToolName(name) || isGridCraftWriteToolName(name) || isArtifactToolName(name)) {
     return <ArtifactToolCard key={part.id} call={part} result={opts.result} turnStreaming={ctx.turnStreaming ?? false} />

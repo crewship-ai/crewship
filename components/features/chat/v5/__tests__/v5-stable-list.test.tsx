@@ -71,5 +71,9 @@ describe("V12 the virtual list at send", () => {
     rerender(make(2001), 1, "t2000")
     await settle()
     expect(drawn()).toContain("t2000")
+    // More rows arrive after the send without another user action.
+    rerender(make(2050), 1, "t2000")
+    await settle()
+    expect(drawn()).toContain("t2049")
   })
 })

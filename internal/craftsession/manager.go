@@ -31,6 +31,10 @@ type Config struct {
 	WorkerBudget *WorkerBudget
 	// HostedGridcraft selects the restricted GridCraft workbook RPC profile.
 	HostedGridcraft bool
+	// HostedGridcraftStructural adds the profile's structural tools (variant C2): official
+	// commands whose change the engine's preserving writer saves in place (charts, column
+	// widths, row heights). The engine lists only those; it needs a build with the profile.
+	HostedGridcraftStructural bool
 	// TempRoot holds one private directory per open document ("" uses the system temp directory).
 	TempRoot string
 	// MaxSessions caps open documents at once (default 2). A document held
@@ -280,6 +284,9 @@ func (m *Manager) openSession(ctx context.Context, key string, load func() ([]by
 	args := []string{"mcp", "--in", craftengine.GuestRoot + "/" + name}
 	if m.cfg.HostedGridcraft {
 		args = append(args, "--crewship-hosted")
+		if m.cfg.HostedGridcraftStructural {
+			args = append(args, "--crewship-structural")
+		}
 	}
 	saved := format == "" && m.cfg.OpenSavedValues && m.isComputed(doc)
 	if saved {

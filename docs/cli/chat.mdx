@@ -41,6 +41,9 @@ The version 1 envelope identifies the workspace, source kind, source ID and orig
 | `chat attachments list <chat-id>` | List the files attached to a chat: id, name, size, checksum and the path the agent reads. Alias: `attachment`. |
 | `crewship chat attachments get <chat-id> <attachment-id>` | Download one attachment to a file (`--out`, default its own name) or to standard output (`--out -`). Alias: `download`. |
 | `chat attachments delete <chat-id> <attachment-id>` | Remove one attachment — the row and the stored bytes. Idempotent. Aliases: `rm` / `remove`. |
+| `chat attachments open-document <chat-id> <attachment-id>` | Open a workbook, drawing or `.figcraft` file as the chat's own Craft document (`--yes`). |
+| `chat attachments share-document <chat-id> <attachment-id>` | Put that document into the Artifacts library, like the chat's Share as artifact button (`--yes`). |
+| `chat craft-confirmation <chat-id> <confirmation-id>` | Show, confirm (`--confirm`) or cancel (`--cancel`) an agent's change that alters a Craft document's original content. |
 | `chat artifacts-audience <chat-id>` | Whether what the agent makes in this chat stays with the people in it, and why not. |
 | `chat react add <chat-id> <msg-id> <emoji>` | Add an emoji reaction to a single message. |
 | `chat react remove <chat-id> <msg-id> <emoji>` | Remove your reaction (`rm` / `delete` aliases). |
@@ -200,6 +203,38 @@ Calls `GET /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. 
 Calls `DELETE /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}`. Removes the stored file and then the metadata row.
 
 Idempotent: deleting an attachment that is already gone succeeds, because what you asked for is already true. This is the only way to reclaim a chat attachment's bytes short of deleting the whole chat — chat blobs are not content-addressed (the path is what the agent is told to open), so they sit outside the background reclaim sweep that collects issue attachments.
+
+### `chat attachments open-document <chat-id> <attachment-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--yes` | `false` | Confirm. The first open creates a document, so the command refuses without it. |
+
+Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document`. A workbook (`.xlsx`, `.xlsm`) opens in Sheet, a Word file (`.docx`, `.doc`) in Word, a drawing (`.dxf`) in CAD and a `.figcraft` file in FigCraft; any other file is refused with `unsupported`. The first open makes one document per attachment, owned by the person who started the chat and kept with the chat. Later opens return the same document. Only the person who started the chat can make it (`chat_owner_only`). A `409 preparing` means another open is still making it; try again in a moment.
+
+Prints `Opened <slug> (<application>, <state>).`; with `--format json` it prints `{page_id, slug, application, state, shared}`. The editor session the first open returns is never printed. The document stays out of the Artifacts library until `share-document`.
+
+### `chat attachments share-document <chat-id> <attachment-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--yes` | `false` | Confirm putting the document into the Artifacts library. |
+
+Calls `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share`. Only the person who opened the file can share it. From then on it follows the library's own sharing like any Page. Sharing again changes nothing. A file that was never opened, or whose document is still being made, answers `404`.
+
+### `chat craft-confirmation <chat-id> <confirmation-id>`
+
+| Flag | Default | Effect |
+| --- | --- | --- |
+| `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent (same lookup as `chat attach`). |
+| `--confirm` | `false` | Confirm the change. The agent may then run exactly that call once. |
+| `--cancel` | `false` | Decline the change. |
+
+An agent's Craft tool call that changes a document's original content (deleting PDF pages, replacing or redacting text) answers `needs_confirmation`, and the chat asks the person with Confirm / Cancel. Without a flag this command calls `GET /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}` and prints the question and its state (`pending`, `confirmed`, `declined`, `used`, `expired`). With `--confirm` or `--cancel` it calls `POST` on the same path. Only the person whose message started the run sees or answers it; anyone else gets `404`. A question expires after ten minutes (`409 confirmation_expired`); answering the other way after an answer is `409 confirmation_answered`.
+
+Prints `<id>: <summary> (<state>, expires <time>).`; with `--format json` it prints `{id, page_id, app, tool, base_version, summary, state, expires_at}`.
 
 Like the upload, the removal goes through the crew container, so **a stopped crew refuses it** with `failed to delete attachment: …`. Nothing is lost — the row is kept and re-running the command after starting the crew completes the deletion.
 
@@ -1113,6 +1148,19 @@ crewship chat attachments delete c_abc123 cml9x2k4p0001qz8f --yes
 Two files with the same name are two attachments with two checksums and two paths — which is the point of the id segment. Use `--format json` when you want the full digest to compare against what an agent reported reading.
 
 Pass `--agent` when the auto-lookup is ambiguous (the chat lives on more than one agent in your visible set) or when you've already pre-resolved the slug.
+
+### Open a chat file as a document
+
+```bash
+crewship chat attachments open-document c_abc123 cml9x8b2r0002qz8f --yes
+# Opened chat-cmla0f3q20004qz8f (gridcraft, ready).
+
+crewship chat attachments share-document c_abc123 cml9x8b2r0002qz8f --yes
+# Shared chat-cmla0f3q20004qz8f (gridcraft, ready).
+
+crewship chat craft-confirmation c_abc123 cfm_0123abcd --confirm
+# cfm_0123abcd: Delete pages 3-5 of Contract.pdf (confirmed, expires 2026-12-17T21:40:00Z).
+```
 
 ### React to a message
 

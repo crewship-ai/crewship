@@ -1,0 +1,412 @@
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import type { MutableRefObject } from "react"
+import type { NativeCraftHostStatus, NativeLeaveOutcome } from "../native-craft-editor-host"
+
+// A Craft file application (CAD here) reports its save and lock state and answers Back the way Sheet and Word
+// do: nothing unsaved in the app leaves the editor without the person's choice.
+const m = vi.hoisted(() => ({ client: undefined as unknown as Record<string, ReturnType<typeof vi.fn>>, confirmStop: vi.fn<() => Promise<boolean>>(), confirmTake: vi.fn<(version: string) => Promise<boolean>>() }))
+vi.mock("@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet", () => ({ confirmStopEditingUnsaved: m.confirmStop, confirmTakeOverUnsaved: m.confirmTake }))
+vi.mock("@/lib/mooring/native-document-client", () => ({ createNativeDocumentClient: () => m.client }))
+vi.mock("@/lib/mooring/channel", () => ({ verifyEditorHello: () => "accept" }))
+vi.mock("@/lib/mooring/craft-apps", () => ({
+  craftApp: () => ({ format: "file", label: "CAD" }),
+  craftFileKind: () => ({ extension: "dxf", mediaType: "image/vnd.dxf" }),
+}))
+vi.mock("../native-craft-editor-host", () => ({ nativeCraftFrameURL: () => "https://editor.test/b/x/index.html" }))
+vi.mock("../workbook-editor-host", () => ({
+  createEditorFrame: () => {
+    // A stand-in element: the test environment loads no frame pages.
+    const frame = document.createElement("div")
+    frame.dataset.frame = ""
+    Object.defineProperty(frame, "contentWindow", { value: { postMessage: vi.fn() } })
+    return frame
+  },
+}))
+
+import { FileCraftEditorHost } from "../file-craft-editor-host"
+import { routeCraftAgentStreamEvent } from "@/lib/mooring/craft-agent-tools"
+import { publishAgentVersion } from "@/lib/mooring/native-agent-version"
+
+const lease = (mine: boolean) => ({ can_edit: true, mine, can_write: mine, generation: mine ? "5" : null, holder: mine ? { display_name: "Me", kind: "human" } : null })
+let port: { onmessage: ((event: { data: unknown }) => void) | null; postMessage: ReturnType<typeof vi.fn>; start: () => void; close: () => void }
+let windowMessage: ((event: unknown) => void) | undefined
+// The document stream's callback: "lease" makes the host read the lease again.
+let events: ((event: string, value?: unknown) => void) | undefined
+
+beforeEach(() => {
+  m.client = {
+    open: vi.fn(async () => ({ applicationId: "cadcraft", sessionId: "s1" })),
+    read: vi.fn(async () => ({ version: "1", bytes: new Uint8Array([48]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })),
+    lease: vi.fn(async () => lease(true)),
+    leaseAction: vi.fn(async () => lease(false)),
+    events: vi.fn((_signal: unknown, onEvent: (event: string, value?: unknown) => void) => { events = onEvent; return new Promise(() => {}) }),
+    reauthorize: vi.fn(async () => ({})),
+    save: vi.fn(async () => ({ version: "2" })),
+    close: vi.fn(),
+    releaseOnExit: vi.fn(() => true),
+  }
+  m.confirmStop.mockReset()
+  port = { onmessage: null, postMessage: vi.fn(), start: () => {}, close: () => {} }
+  vi.stubGlobal("MessageChannel", class { port1 = port; port2 = {} })
+  const add = window.addEventListener.bind(window)
+  vi.spyOn(window, "addEventListener").mockImplementation(((type: string, fn: (event: unknown) => void, options?: unknown) => {
+    if (type === "message") windowMessage = fn
+    else add(type, fn as EventListener, options as AddEventListenerOptions)
+  }) as typeof window.addEventListener)
+})
+afterEach(() => { cleanup(); vi.restoreAllMocks(); vi.unstubAllGlobals() })
+
+async function mounted(editing = true) {
+  const statuses: NativeCraftHostStatus[] = []
+  const leaveRef: MutableRefObject<(() => Promise<NativeLeaveOutcome>) | null> = { current: null }
+  const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" onStatus={s => statuses.push(s)} leaveRef={leaveRef} />)
+  const frame = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
+  act(() => windowMessage!({ source: frame.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
+  const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
+  send({ type: "ready" })
+  await waitFor(() => expect(statuses.at(-1)).toMatchObject(editing ? { ready: true, holderIsMe: true, editing: true, dirty: false, version: "1" } : { ready: true, dirty: false, version: "1" }))
+  return { statuses, leaveRef, send }
+}
+const leaveWarns = () => { const e = new Event("beforeunload", { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented }
+
+describe("the editor of a Craft file application", () => {
+  it("reports changes not saved in the app as dirty, and a confirmed save as clean with its version", async () => {
+    const { statuses, send } = await mounted()
+    expect(leaveWarns()).toBe(false)
+    send({ type: "dirty", dirty: true })
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: true, holderIsMe: true }))
+    expect(leaveWarns()).toBe(true)
+    send({ type: "save", bytes: new Uint8Array([48, 49]).buffer, id: "s1" })
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, savedVersion: "2", version: "2" }))
+    expect(m.client.save).toHaveBeenCalledOnce()
+    expect(leaveWarns()).toBe(false)
+  })
+
+  it("says in the bar that changes are not saved yet, and Saved once a save holds them", async () => {
+    const { send } = await mounted()
+    expect(screen.getByTestId("craft-status-bar")).toHaveTextContent("Editing · save in the app to keep a version")
+    // The state text is the editor's one status region (the package gate reads it by role).
+    expect(screen.getByRole("status")).toHaveTextContent(/^Editing · save in the app to keep a version$/)
+    send({ type: "dirty", dirty: true })
+    await waitFor(() => expect(screen.getByTestId("craft-status-bar")).toHaveTextContent("Unsaved changes · save in the app"))
+    expect(screen.getByTestId("craft-status-bar")).toHaveAttribute("data-tone", "editing")
+    send({ type: "save", bytes: new Uint8Array([48, 49]).buffer, id: "s1" })
+    await waitFor(() => expect(screen.getByTestId("craft-status-bar")).toHaveTextContent("Saved"))
+    expect(screen.getByRole("status")).toHaveTextContent(/^Saved$/)
+    expect(screen.getByTestId("craft-status-bar")).not.toHaveTextContent("Unsaved")
+  })
+
+  it("keeps the editor and the lease on Back while the app holds unsaved changes", async () => {
+    const { leaveRef, send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
+    expect(m.client.leaseAction).not.toHaveBeenCalledWith("release", expect.anything(), expect.anything())
+  })
+
+  it("keeps the changes unsaved when the server refused the save", async () => {
+    const { leaveRef, send } = await mounted()
+    m.client.save.mockRejectedValueOnce(Error("conflict"))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([48]).buffer })
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "unsaved", reason: "not-saved-in-app" })
+  })
+
+  it("finishes a save on its way, then gives the lease back and answers released", async () => {
+    const { leaveRef, statuses, send } = await mounted()
+    let finish!: (value: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([48]).buffer })
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    const leaving = leaveRef.current!()
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(m.client.leaseAction).not.toHaveBeenCalledWith("release", expect.anything(), expect.anything())
+    await act(async () => finish({ version: "2" }))
+    await expect(leaving).resolves.toEqual({ state: "released" })
+    expect(m.client.leaseAction).toHaveBeenCalledWith("release", { generation: "5" }, expect.anything())
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: false, editing: false, dirty: false }))
+  })
+
+  it("closes with the release left to a keepalive when the server did not confirm it", async () => {
+    const { leaveRef } = await mounted()
+    m.client.leaseAction.mockRejectedValue(Error("offline"))
+    await expect(leaveRef.current!()).resolves.toEqual({ state: "release-unconfirmed" })
+    expect(m.client.releaseOnExit).toHaveBeenCalledWith("5")
+  })
+
+  const released = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "release")
+  const opens = () => port.postMessage.mock.calls.filter(c => (c[0] as { type: string }).type === "open").length
+
+  it("Stop editing with changes not saved in the app asks first and keeps editing on No", async () => {
+    const { statuses, send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    m.confirmStop.mockResolvedValue(false)
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await waitFor(() => expect(m.confirmStop).toHaveBeenCalledOnce())
+    await waitFor(() => expect(screen.getByRole("button", { name: "Stop editing" })).toBeEnabled())
+    expect(released()).toHaveLength(0)
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, holderIsMe: true })
+  })
+
+  it("Stop editing without saving, once confirmed, gives the lease back and shows the saved version again", async () => {
+    const { statuses, send } = await mounted()
+    const first = document.querySelector("[data-frame]")
+    send({ type: "dirty", dirty: true })
+    const before = opens()
+    m.confirmStop.mockResolvedValue(true)
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await waitFor(() => expect(released()).toEqual([["release", { generation: "5" }, expect.anything()]]))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ dirty: false, holderIsMe: false, editing: false }))
+    // The saved version goes to a fresh editor, never as a second open into the app that holds the given-up
+    // changes (CAD would add a second drawing beside them).
+    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBe(first); return f! })
+    expect(document.querySelectorAll("[data-frame]")).toHaveLength(1)
+    expect(opens()).toBe(before)
+    act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
+    send({ type: "ready" })
+    expect(opens()).toBe(before + 1)
+    expect(leaveWarns()).toBe(false)
+  })
+
+  it("Stop editing waits for a save on its way and then releases without asking", async () => {
+    const { send } = await mounted()
+    let finish!: (value: unknown) => void
+    m.client.save.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+    send({ type: "dirty", dirty: true })
+    send({ type: "save", bytes: new Uint8Array([48]).buffer })
+    await waitFor(() => expect(m.client.save).toHaveBeenCalledOnce())
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await new Promise(resolve => setTimeout(resolve, 150))
+    expect(released()).toHaveLength(0)
+    await act(async () => finish({ version: "2" }))
+    await waitFor(() => expect(released()).toHaveLength(1))
+    expect(m.confirmStop).not.toHaveBeenCalled()
+  })
+
+  it("Stop editing of a clean editor releases without asking", async () => {
+    await mounted()
+    fireEvent.click(screen.getByRole("button", { name: "Stop editing" }))
+    await waitFor(() => expect(released()).toHaveLength(1))
+    expect(m.confirmStop).not.toHaveBeenCalled()
+  })
+})
+
+// An agent asks for the lease while the person edits: "Riley wants to edit", as in the Word editor. The person's
+// work is never given up for it: with changes not saved in the app the hand-over waits for the app's save.
+describe("an agent waiting for the lease of a Craft file editor", () => {
+  const asking = () => ({ ...lease(true), handoff_requested_by: [{ request_id: "r1", actor_id: "agent:a", display_name: "Riley", kind: "agent" }] })
+  const handoffs = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "handoff")
+
+  it("hands over at once from a clean editor, without asking (the clean-editor rule)", async () => {
+    m.client.lease.mockResolvedValue(asking())
+    await mounted(false)
+    await waitFor(() => expect(handoffs()).toEqual([["handoff", { generation: "5", request_id: "r1" }, expect.anything()]]))
+    expect(screen.queryByTestId("craft-agent-handover")).toBeNull()
+  })
+
+  it("waits for the app's save when changes are not saved yet, then hands over", async () => {
+    const { send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    m.client.lease.mockResolvedValue(asking())
+    events!("lease")
+    await waitFor(() => expect(screen.getByTestId("craft-agent-handover")).toHaveTextContent("Riley wants to edit"))
+    fireEvent.click(screen.getByRole("button", { name: "Save and hand over" }))
+    await waitFor(() => expect(screen.getByTestId("craft-agent-handover")).toHaveTextContent("Save in the app to hand over"))
+    expect(handoffs()).toHaveLength(0)
+    send({ type: "save", bytes: new Uint8Array([48, 49]).buffer, id: "s1" })
+    await waitFor(() => expect(handoffs()).toEqual([["handoff", { generation: "5", request_id: "r1" }, expect.anything()]]))
+    expect(m.client.save).toHaveBeenCalledOnce()
+  })
+
+  it("Keep editing answers this request and keeps the lease", async () => {
+    const { send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    m.client.lease.mockResolvedValue(asking())
+    events!("lease")
+    await waitFor(() => expect(screen.getByTestId("craft-agent-handover")).toBeTruthy())
+    fireEvent.click(screen.getByRole("button", { name: "Keep editing" }))
+    await waitFor(() => expect(screen.queryByTestId("craft-agent-handover")).toBeNull())
+    expect(handoffs()).toHaveLength(0)
+  })
+
+  it("shows nothing while a person, not an agent, asks or the editor only views", async () => {
+    m.client.lease.mockResolvedValue({ ...lease(true), handoff_requested_by: [{ request_id: "r2", actor_id: "user:b", display_name: "Bo", kind: "human" }] })
+    await mounted()
+    expect(screen.queryByTestId("craft-agent-handover")).toBeNull()
+  })
+})
+
+// An agent's version (lease hand-off). A file app opens bytes as a new document each time it is given
+// some (PdfCraft adds a tab, CAD a drawing), so the version always goes to a fresh editor instance
+// that receives exactly one open, and never while the app holds unsaved changes.
+describe("an agent's version in the editor of a Craft file application", () => {
+  const opens = () => port.postMessage.mock.calls.filter(c => (c[0] as { type: string }).type === "open")
+  const agentVersion = () => m.client.read.mockResolvedValue({ version: "2", bytes: new Uint8Array([49]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+
+  it("opens the newer version in a fresh editor that gets one open", async () => {
+    const { statuses, send } = await mounted()
+    const first = document.querySelector("[data-frame]")
+    const before = opens().length
+    agentVersion()
+    act(() => publishAgentVersion({ pageId: "p", version: "2" }))
+    const second = await waitFor(() => { const f = document.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBe(first); return f! })
+    expect(document.querySelectorAll("[data-frame]")).toHaveLength(1)
+    expect(opens()).toHaveLength(before)
+    act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
+    send({ type: "ready" })
+    expect(opens()).toHaveLength(before + 1)
+    expect(new Uint8Array((opens().at(-1)![0] as { bytes: ArrayBuffer }).bytes)).toEqual(new Uint8Array([49]))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ version: "2" }))
+  })
+
+  it("keeps unsaved changes and shows the version once they are saved", async () => {
+    const { send } = await mounted()
+    const first = document.querySelector("[data-frame]")
+    send({ type: "dirty", dirty: true })
+    agentVersion()
+    act(() => publishAgentVersion({ pageId: "p", version: "3" }))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(document.querySelector("[data-frame]")).toBe(first)
+    expect(m.client.read).toHaveBeenCalledTimes(1)
+    // The person saves (v2 on the server); the agent's v3 then goes to a fresh editor.
+    m.client.read.mockResolvedValue({ version: "3", bytes: new Uint8Array([50]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    send({ type: "save", bytes: new Uint8Array([51]).buffer, id: "s" })
+    await waitFor(() => expect(document.querySelector("[data-frame]")).not.toBe(first))
+  })
+
+  it("ignores a version it already shows", async () => {
+    await mounted()
+    const first = document.querySelector("[data-frame]")
+    act(() => publishAgentVersion({ pageId: "p", version: "1" }))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(document.querySelector("[data-frame]")).toBe(first)
+    expect(m.client.read).toHaveBeenCalledTimes(1)
+  })
+})
+
+// The document stream (core): agent_waiting_for_lease and agent_version, as native-document-client routes them.
+describe("the document stream's agent events in a Craft file editor", () => {
+  const waiting = (until = Date.now() + 15_000) => ({ type: "craft.agent_waiting_for_lease", page_id: "p", agent_id: "agent-1", agent_name: "Riley", run_id: "run-1", generation: "5", until: new Date(until).toISOString() })
+  const version = (v: string) => ({ type: "craft.agent_version", app: "cadcraft", page_id: "p", version: v, base_version: String(Number(v) - 1), content_hash: "sha256:ab", mode: "lease_handoff", tool: "stretch", request_id: "door-2", agent_id: "agent-1", run_id: "run-1" })
+  const releases = () => m.client.leaseAction.mock.calls.filter(c => c[0] === "release")
+
+  it("a clean editor releases the lease to the waiting agent at once", async () => {
+    await mounted()
+    act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", waiting()) })
+    await waitFor(() => expect(releases()).toEqual([["release", { generation: "5" }, expect.anything()]]))
+    expect(screen.queryByTestId("craft-agent-handover")).toBeNull()
+  })
+
+  it("an editor with unsaved changes asks, keeps the lease, and takes the prompt down when the agent stops waiting", async () => {
+    const { send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", waiting(Date.now() + 300)) })
+    await waitFor(() => expect(screen.getByTestId("craft-agent-handover")).toHaveTextContent("Riley wants to edit"))
+    expect(releases()).toHaveLength(0)
+    await waitFor(() => expect(screen.queryByTestId("craft-agent-handover")).toBeNull(), { timeout: 2000 })
+    expect(releases()).toHaveLength(0)
+  })
+
+  it("Save and hand over after the agent asked over the stream: released once the app's save is in", async () => {
+    const { send } = await mounted()
+    send({ type: "dirty", dirty: true })
+    act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", waiting()) })
+    await waitFor(() => expect(screen.getByTestId("craft-agent-handover")).toBeTruthy())
+    fireEvent.click(screen.getByRole("button", { name: "Save and hand over" }))
+    expect(releases()).toHaveLength(0)
+    send({ type: "save", bytes: new Uint8Array([48, 49]).buffer, id: "s1" })
+    await waitFor(() => expect(releases()).toEqual([["release", { generation: "5" }, expect.anything()]]))
+  })
+
+  it("ignores a request for another lease generation", async () => {
+    await mounted()
+    act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", { ...waiting(), generation: "4" }) })
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(releases()).toHaveLength(0)
+  })
+
+  it("opens agent_version from the stream in a fresh editor and shows that it did", async () => {
+    m.client.lease.mockResolvedValue(lease(false))
+    m.client.leaseAction.mockResolvedValue(lease(false))
+    const statuses: NativeCraftHostStatus[] = []
+    const view = render(<FileCraftEditorHost workspaceId="w" pageId="p" applicationId="cadcraft" onStatus={s => statuses.push(s)} />)
+    const first = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBeNull(); return f! })
+    act(() => windowMessage!({ source: first.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
+    const send = (data: Record<string, unknown>) => act(() => port.onmessage!({ data: { protocol: 1, ...data } }))
+    send({ type: "ready" })
+    const editor = screen.getByTestId("file-craft-editor")
+    await waitFor(() => expect(editor).toHaveAttribute("data-shown-version", "1"))
+    m.client.read.mockResolvedValue({ version: "2", bytes: new Uint8Array([49]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    act(() => { routeCraftAgentStreamEvent("p", "agent_version", version("2")) })
+    const second = await waitFor(() => { const f = view.container.querySelector<HTMLElement & { contentWindow: unknown }>("[data-frame]"); expect(f).not.toBe(first); return f! })
+    act(() => windowMessage!({ source: second.contentWindow, origin: "null", data: { type: "cadcraft:hello" } }))
+    send({ type: "ready" })
+    await waitFor(() => expect(editor).toHaveAttribute("data-shown-version", "2"))
+    const opened = port.postMessage.mock.calls.map(c => c[0] as { type: string; bytes?: ArrayBuffer }).filter(x => x.type === "open")
+    expect(new Uint8Array(opened.at(-1)!.bytes!)).toEqual(new Uint8Array([49]))
+    expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Showing the agent's version 2")
+    expect(statuses.at(-1)).toMatchObject({ version: "2", savedVersion: "2" })
+  })
+
+  it("after handing over, takes the lease back with the agent's version", async () => {
+    await mounted()
+    m.client.leaseAction.mockImplementation(async (action: string) => action === "acquire" ? lease(true) : lease(false))
+    act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", waiting()) })
+    await waitFor(() => expect(releases()).toHaveLength(1))
+    m.client.read.mockResolvedValue({ version: "2", bytes: new Uint8Array([49]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    act(() => { routeCraftAgentStreamEvent("p", "agent_version", version("2")) })
+    await waitFor(() => expect(m.client.leaseAction.mock.calls.filter(c => c[0] === "acquire")).toHaveLength(1))
+  })
+})
+
+// Review M7: changes typed while an automatic hand-over was on its way are never dropped by Take over.
+describe("changes typed during an automatic hand-over", () => {
+  const waiting = () => ({ type: "craft.agent_waiting_for_lease", page_id: "p", agent_id: "agent-1", agent_name: "Riley", run_id: "run-1", generation: "5", until: new Date(Date.now() + 15_000).toISOString() })
+  const frames = () => document.querySelectorAll("[data-frame]")
+  async function handedOverWhileTyping() {
+    const { statuses, send } = await mounted()
+    const first = frames()[0]
+    let release!: (value: unknown) => void
+    m.client.leaseAction.mockImplementation((action: string) => action === "release" ? new Promise(resolve => { release = resolve }) : Promise.reject(Error("busy")))
+    act(() => { routeCraftAgentStreamEvent("p", "agent_waiting_for_lease", waiting()) })
+    await waitFor(() => expect(release).toBeTypeOf("function"))
+    send({ type: "dirty", dirty: true })
+    await act(async () => release({ can_edit: true, mine: false, can_write: false, generation: null, holder: { display_name: "Riley", kind: "agent" } }))
+    // The agent already holds the lease: the editor says the changes are not saved; nothing is dropped.
+    await waitFor(() => expect(screen.getByTestId("craft-agent-version-note")).toHaveTextContent("Changes made during the hand-over are not saved yet"))
+    expect(statuses.at(-1)).toMatchObject({ dirty: true, holderIsMe: false })
+    return { statuses, first }
+  }
+
+  it("Take over keeps them when the document did not move", async () => {
+    const { statuses, first } = await handedOverWhileTyping()
+    m.client.leaseAction.mockImplementation(async (action: string) => action === "acquire" ? lease(true) : lease(false))
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }))
+    await waitFor(() => expect(statuses.at(-1)).toMatchObject({ holderIsMe: true, dirty: true }))
+    expect(m.confirmTake).not.toHaveBeenCalled()
+    expect(frames()[0]).toBe(first)
+  })
+
+  it("Take over asks before a newer version replaces them, and keeps them on No", async () => {
+    const { statuses, first } = await handedOverWhileTyping()
+    m.client.read.mockResolvedValue({ version: "2", bytes: new Uint8Array([49]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    m.confirmTake.mockResolvedValue(false)
+    m.client.leaseAction.mockClear()
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }))
+    await waitFor(() => expect(m.confirmTake).toHaveBeenCalledWith("2"))
+    await new Promise(resolve => setTimeout(resolve, 20))
+    expect(m.client.leaseAction).not.toHaveBeenCalled()
+    expect(frames()[0]).toBe(first)
+    expect(statuses.at(-1)).toMatchObject({ dirty: true })
+  })
+
+  it("Take over opens the newer version once the person said yes", async () => {
+    const { first } = await handedOverWhileTyping()
+    m.client.read.mockResolvedValue({ version: "2", bytes: new Uint8Array([49]), fileFormat: "dxf", editorBundle: "a".repeat(64), editorURL: "/b/x/index.html", enginePin: "pin" })
+    m.confirmTake.mockResolvedValue(true)
+    m.client.leaseAction.mockImplementation(async (action: string) => action === "acquire" ? lease(true) : lease(false))
+    fireEvent.click(screen.getByRole("button", { name: "Take over" }))
+    await waitFor(() => expect(frames()[0]).not.toBe(first))
+  })
+})

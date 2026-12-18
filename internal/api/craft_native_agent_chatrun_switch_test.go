@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/crewship-ai/crewship/internal/chatbridge"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
 
@@ -31,11 +32,14 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 		attached, unattached = true, false
 	)
 	for name, tc := range map[string]struct {
-		agents bool
-		flag   string
-		policy string
-		attach bool
-		reason string // "" means the agent may change the Sheet
+		// agents: on by default (no stored choice, as a fresh install since
+		// 16 Dec 2026); stored: an administrator turned them on; adminOff:
+		// on by default but an administrator turned them off.
+		agents, stored, adminOff bool
+		flag                     string
+		policy                   string
+		attach                   bool
+		reason                   string // "" means the agent may change the Sheet
 	}{
 		"agents off, nothing configured":             {flag: flagNoOverride, policy: policyNone, attach: attached, reason: CraftSheetReasonFeatureOff},
 		"agents off, flag on, no saved policy":       {flag: flagWorkspaceOn, policy: policyNone, attach: attached, reason: CraftSheetReasonAgentPolicy},
@@ -48,6 +52,8 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 		"agents on, saved disabled policy":           {agents: true, flag: flagNoOverride, policy: policyDisabled, attach: attached, reason: CraftSheetReasonAgentPolicy},
 		"agents on, saved policy with the crew":      {agents: true, flag: flagNoOverride, policy: policyWithCrew, attach: attached},
 		"agents on, flag override off, saved policy": {agents: true, flag: flagWorkspaceOff, policy: policyWithCrew, attach: attached, reason: CraftSheetReasonFeatureOff},
+		"agents turned on by an administrator":       {stored: true, flag: flagNoOverride, policy: policyNone, attach: attached},
+		"agents on by default, administrator off":    {agents: true, adminOff: true, flag: flagNoOverride, policy: policyNone, attach: attached, reason: CraftSheetReasonFeatureOff},
 	} {
 		t.Run(name, func(t *testing.T) {
 			s := newChatRunScenario(t, tc.flag == flagWorkspaceOn)
@@ -66,7 +72,13 @@ func TestChatRunSheetScenarioOneInstanceSwitch(t *testing.T) {
 			}
 			policy := &craftapps.Policy{}
 			if tc.agents {
-				if _, _, err := policy.Set(t.Context(), db, craftapps.Agents, craftapps.Enabled, "admin", 0); err != nil {
+				policy.DefaultOn = map[string]bool{craftapps.Agents: true}
+			}
+			for desired, set := range map[craftapps.Desired]bool{craftapps.Enabled: tc.stored, craftapps.Disabled: tc.adminOff} {
+				if !set {
+					continue
+				}
+				if _, _, err := policy.Set(t.Context(), db, craftapps.Agents, desired, "admin", 0); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -109,8 +121,8 @@ func enableInstanceAgents(t *testing.T, db *sql.DB, h *PageHandler) *craftapps.P
 	return policy
 }
 
-// With the switch on and the stored flag off, a chat message whose
-// references are not all Sheets is ignored as before: nothing is recorded,
+// With Word tools explicitly disabled, unversioned references including
+// a Word document are ignored as before: nothing is recorded,
 // the run starts the ordinary way and its agent reaches no Sheet.
 func TestChatRunSheetScenarioSwitchIgnoresOtherArtifacts(t *testing.T) {
 	for name, refs := range map[string][]string{
@@ -124,6 +136,7 @@ func TestChatRunSheetScenarioSwitchIgnoresOtherArtifacts(t *testing.T) {
 			mustExec(t, db, `DELETE FROM workspace_artifact_creation_policy WHERE workspace_id=?`, workspace)
 			mustExec(t, db, `INSERT INTO pages(id,workspace_id,slug,name,owner_user_id,spec_json,private_audience) VALUES('doc-own',?,'doc-own','doc-own',?,'{}',1)`, workspace, s.f.a.HumanUserID)
 			mustExec(t, db, `INSERT INTO craft_native_documents(page_id,workspace_id,application_id,engine_revision,engine_sha256,editor_bundle) VALUES('doc-own',?,'wordcraft',?,?,?)`, workspace, strings.Repeat("a", 40), strings.Repeat("b", 64), strings.Repeat("c", 64))
+			mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('word-off','ff_craft_agent_tools_wordcraft',?,0)`, workspace)
 			policy := enableInstanceAgents(t, db, s.f.pages)
 			s.resolver.internal.instanceAgents = policy
 			if err := s.trySend("Change the number in Data A1 to 25", refs...); !errors.Is(err, errScenarioModel) {
@@ -154,6 +167,11 @@ func TestChatSheetSwitchKeepsOtherSurfacesOnTheStoredFlag(t *testing.T) {
 	enableInstanceAgents(t, db, f.pages)
 	ctx := t.Context()
 
+	if !f.pages.chatSheetModesOn(ctx, ws, "switch-doc") {
+		t.Fatal("Word should be available on upgrade without a workspace override")
+	}
+	// The workspace can still turn Word off without disabling Sheets.
+	mustExec(t, db, `INSERT INTO feature_flag_overrides(id,flag_id,workspace_id,enabled) VALUES('word-off','ff_craft_agent_tools_wordcraft',?,0)`, ws)
 	if f.pages.artifactRunModesOn(ctx, ws) {
 		t.Fatal("the switch turned the workspace flag on")
 	}
@@ -237,5 +255,13 @@ func TestChatRunSheetSwitchKeepsAgentFilesOnTheSavedPolicy(t *testing.T) {
 	}
 	if json.Unmarshal([]byte(text), &answer) != nil || !isError || answer.Reason != CraftSheetReasonAgentPolicy {
 		t.Fatalf("acquire through agent_files: error=%v %s, want reason %q", isError, text, CraftSheetReasonAgentPolicy)
+	}
+}
+
+func TestCraftVersionedConsentNeverSilentlyDowngraded(t *testing.T) {
+	s := newChatRunScenario(t, false)
+	s.f.pages.SetInstanceAgents(&craftapps.Policy{})
+	if err, _ := s.sendSeen("1"); !errors.Is(err, chatbridge.ErrArtifactRefUnavailable) {
+		t.Fatalf("disabled edit request reached the read-only path: %v", err)
 	}
 }

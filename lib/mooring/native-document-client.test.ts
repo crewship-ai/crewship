@@ -395,8 +395,29 @@ describe("workbook Sheet transport",()=>{
   const send=vi.fn(async(url:RequestInfo|URL)=>{if(String(url).includes("sessions"))return opened();return answers.shift()!})
   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send as unknown as typeof fetch});await client.open(signal())
   const save:NativeSaveRequest={workspaceId:"ws",pageId:"page",applicationId:"gridcraft",enginePin:"e".repeat(64),baseVersion:"3",generation:"2",sessionId:"public-session",editorRevision:"doc-1:7",contentHash:await hash(file),attemptId:"att-1",format:"xlsm",bytes:file}
-  await expect(client.save(save,signal())).rejects.toMatchObject({reason:"fidelity_loss"})
+  await expect(client.save(save,signal())).rejects.toMatchObject({reason:"fidelity_loss",parts:[{code:"vba",count:1}]})
   await expect(client.save(save,signal()),"another 422 is not called a loss of parts").rejects.not.toMatchObject({reason:"fidelity_loss"})
+ })
+ // D11: the server's reason comes with the refusal (codes, counts and checks only), so the editor can name it.
+ it("carries the parts a fidelity refusal names, and none that are malformed",async()=>{
+  const answers=[new Response(JSON.stringify({code:"fidelity_loss",parts:[{code:"worksheet",count:1,part:"worksheet",element:"worksheet",check:"outside_edit_scope"}]}),{status:422}),new Response(JSON.stringify({code:"fidelity_loss",parts:[{code:"Bad Code",count:1}]}),{status:422})]
+  const send=vi.fn(async(url:RequestInfo|URL)=>{if(String(url).includes("sessions"))return opened();return answers.shift()!})
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send as unknown as typeof fetch});await client.open(signal())
+  const save:NativeSaveRequest={workspaceId:"ws",pageId:"page",applicationId:"gridcraft",enginePin:"e".repeat(64),baseVersion:"3",generation:"2",sessionId:"public-session",editorRevision:"doc-1:7",contentHash:await hash(file),format:"xlsx",bytes:file}
+  await expect(client.save(save,signal())).rejects.toMatchObject({reason:"fidelity_loss",parts:[{code:"worksheet",count:1,part:"worksheet",element:"worksheet",check:"outside_edit_scope"}]})
+  await expect(client.save(save,signal())).rejects.toMatchObject({reason:"fidelity_loss",parts:undefined})
+ })
+ // D11: a draft restored over a newer version names its cells from the version it was made on.
+ it("sends X-Craft-Touched-Base only with a list of cells counted from an older version, never in the body",async()=>{
+  const seen:Array<{base:string|null;body:Record<string,unknown>}>=[]
+  const send=vi.fn(async(url:RequestInfo|URL,init?:RequestInit)=>{if(String(url).includes("sessions"))return opened();seen.push({base:new Headers(init?.headers).get("X-Craft-Touched-Base"),body:JSON.parse(String(init?.body))});return new Response(JSON.stringify({version:"4"}),{status:200})})
+  const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send as unknown as typeof fetch});await client.open(signal())
+  const save:NativeSaveRequest={workspaceId:"ws",pageId:"page",applicationId:"gridcraft",enginePin:"e".repeat(64),baseVersion:"3",generation:"2",sessionId:"public-session",editorRevision:"doc-1:7",contentHash:await hash(file),format:"xlsx",bytes:file}
+  await client.save({...save,touched:["'L'!B2"],touchedBase:"2"},signal())
+  await client.save({...save,touched:"unknown",touchedBase:"2"},signal())
+  await client.save({...save,touched:["'L'!B2"]},signal())
+  expect(seen.map(s=>s.base)).toEqual(["2",null,null])
+  expect(seen.every(s=>!("touched" in s.body)&&!("touchedBase" in s.body))).toBe(true)
  })
  // A save refused because the Sheet moved on is told apart; Keep mine says so in a header.
  it("tells a save refused because the Sheet moved on from other conflicts, and marks a Keep mine save",async()=>{

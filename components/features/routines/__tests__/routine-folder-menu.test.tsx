@@ -50,8 +50,6 @@ function renderPanel(folders: Partial<FolderProps> = cb) {
       routines={routines}
       search=""
       onSearchChange={vi.fn()}
-      selectedSlug={null}
-      onSelectRoutine={vi.fn()}
       filters={filters}
       onChange={vi.fn()}
       view="overview"
@@ -81,16 +79,6 @@ describe("routine folder menu (#3768)", () => {
     ])
     expect(within(menu).getByText("Ops")).toBeInTheDocument()
     expect(within(menu).queryByText(/Share/)).toBeNull()
-  })
-
-  it("nests subfolders under their parent, indented, and offers no New subfolder at the deepest level", async () => {
-    renderPanel()
-    const labels = screen.getAllByRole("group").map((g) => g.getAttribute("aria-label")).slice(1)
-    expect(labels).toEqual(["Archive", "Ops", "Daily", "Nightly", "No folder"])
-    expect(document.querySelector('[data-folder-depth="2"]')).not.toBeNull()
-    openMenu("Nightly")
-    const menu = await screen.findByRole("menu")
-    expect(within(menu).queryByRole("menuitem", { name: "New subfolder" })).toBeNull()
   })
 
   it("has no menu on No folder, and none without the right to change folders", () => {

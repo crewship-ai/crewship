@@ -697,6 +697,11 @@ const (
 	// EntryArtifactSheetRead records an agent reading its linked Sheet.
 	EntryArtifactSheetRead EntryType = "artifact.sheet_read"
 
+	// EntryCraftAgentTool records one native Craft tool call of an agent run
+	// through the craftagent layer (any application): tool, class, status,
+	// refusal reason, versions. Never document content.
+	EntryCraftAgentTool EntryType = "craft.agent_tool"
+
 	// EntryPagePanelUpdated is emitted on every successful panel push
 	// (§5) and doubles as the realtime broadcast type consumed by
 	// hooks/use-realtime.tsx's VALID_REALTIME_TYPES allowlist.

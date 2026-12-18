@@ -53,7 +53,7 @@ describe("SkillsExplorer", () => {
 
   it("lists the v67 views with counts, Proposed only for reviewers", () => {
     renderExplorer()
-    const views = screen.getByRole("navigation", { name: "Skill views" })
+    const views = screen.getByRole("tablist", { name: "Skills" })
     expect(views.textContent).toMatch(/Library3On agents2Not on any agent1Needs attention0Proposed by agents1Archived0/)
     cleanup()
     renderExplorer({}, false)
@@ -65,25 +65,26 @@ describe("SkillsExplorer", () => {
     const expected = ["Library", "On agents", "Not on any agent", "Needs attention", "Proposed by agents", "Archived"]
     expected.forEach((label, i) => {
       // The hint belongs to the row you press, not to the text inside it.
-      const hint = screen.getByRole("button", { name: new RegExp(`^${label}`) })
+      const hint = screen.getByRole("tab", { name: new RegExp(`^${label}`) })
       expect(hint).toHaveAttribute("data-testid", expect.stringMatching(/^skills-view-/))
-      expect(hint).toHaveAttribute("title", `${label} · press ${i + 1}`)
+      expect(hint).toHaveAttribute("title", `${label} · ${i + 1}`)
       expect(hint).toHaveAttribute("aria-keyshortcuts", String(i + 1))
     })
     cleanup()
     // Without Proposed the keys close up, as the keyboard handler does.
     renderExplorer({}, false)
-    const archived = screen.getByRole("button", { name: /^Archived/ })
-    expect(archived).toHaveAttribute("title", "Archived · press 5")
+    const archived = screen.getByRole("tab", { name: /^Archived/ })
+    expect(archived).toHaveAttribute("title", "Archived · 5")
     expect(archived).toHaveAttribute("aria-keyshortcuts", "5")
   })
 
-  it("orders the panel: active filters, then Views, then the facets", () => {
+  it("orders the panel: the views' card, then active filters, then the facets", () => {
     renderExplorer({ agentId: "a-riley" })
-    expect((document.body.textContent ?? "").indexOf("Agent: Riley")).toBeLessThan((document.body.textContent ?? "").indexOf("Views"))
+    // The section's card comes first (Harbor 4, as Artifacts).
+    expect((document.body.textContent ?? "").indexOf("Archived")).toBeLessThan((document.body.textContent ?? "").indexOf("Agent: Riley"))
     openFilter()
     const text = document.body.textContent ?? ""
-    expect(text.indexOf("Views")).toBeLessThan(text.indexOf("Source"))
+    expect(text.indexOf("Archived")).toBeLessThan(text.indexOf("Source"))
     for (const facet of ["Source", "Domain", "Trust", "Status", "Used by crew"]) expect(screen.getByText(facet)).toBeInTheDocument()
     expect(screen.queryByText("Crews & agents")).not.toBeInTheDocument()
     expect(screen.queryByText("Folders")).not.toBeInTheDocument()
@@ -111,5 +112,48 @@ describe("SkillsExplorer", () => {
     // The facet row; the active chip gives way to the open block (v67).
     expect(screen.getAllByText("acme/skills")).toHaveLength(1)
     expect(screen.getByText("Crewship built-in")).toBeInTheDocument()
+  })
+})
+
+// Harbor 4: the panel is a stack. The root names the section; an open skill
+// is the next level with its sections and the list's other skills.
+describe("SkillsExplorer levels (Harbor 4)", () => {
+  it("the root is the Skills level and its view icons are neutral", () => {
+    renderExplorer()
+    expect(screen.getByRole("heading", { level: 2, name: "Skills" })).toBeInTheDocument()
+    expect(document.querySelector('[data-testid="skills-view-attention"] svg')).not.toHaveClass("text-warn")
+    expect(screen.queryByRole("button", { name: /^Back to/ })).not.toBeInTheDocument()
+  })
+
+  it("an open skill is a level: back to its list, its sections, then the list's other skills", () => {
+    const onTab = vi.fn(), onBack = vi.fn(), onOpen = vi.fn()
+    render(
+      <SkillsExplorer
+        skills={skills}
+        agents={agents}
+        crews={crews}
+        proposedCount={0}
+        canReview
+        filters={EMPTY_SKILL_FILTERS}
+        onChange={vi.fn()}
+        skillOpen
+        level={{ skill: skills[0], listLabel: "Coding", siblings: skills, tab: "overview", onTab, onBack, onOpen }}
+      />,
+    )
+    expect(screen.getByRole("heading", { level: 2, name: "s1" })).toBeInTheDocument()
+    // Rule 5: the source mark is a neutral tile, not the coloured icon tile.
+    expect(document.querySelector("[data-skills-level=skill] [data-source-kind]")).not.toHaveClass("icon-tile")
+    expect(screen.queryByRole("navigation", { name: "Skill views" })).not.toBeInTheDocument()
+    const sections = screen.getByRole("group", { name: "s1 sections" })
+    expect(sections.textContent).toContain("Overview")
+    expect(screen.getByTestId("skills-level-used").textContent).toContain("2")
+    fireEvent.click(screen.getByTestId("skills-level-md"))
+    expect(onTab).toHaveBeenCalledWith("md")
+    const list = screen.getByRole("navigation", { name: "Skills in Coding" })
+    expect(list.querySelector("[aria-current=page]")?.textContent).toContain("s1")
+    fireEvent.click(screen.getByText("s3"))
+    expect(onOpen).toHaveBeenCalledWith("s3")
+    fireEvent.click(screen.getByRole("button", { name: "Back to Coding" }))
+    expect(onBack).toHaveBeenCalled()
   })
 })

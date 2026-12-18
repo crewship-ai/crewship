@@ -85,23 +85,103 @@ afterEach(() => {
 
 async function ready() {
   render(<IssuePageClient />)
-  await waitFor(() => expect(screen.getByText(/Fetch current weather data/)).toBeInTheDocument(), { timeout: 3000 })
+  await waitFor(() => expect(screen.getAllByText(/Fetch current weather data/)[0]).toBeInTheDocument(), { timeout: 3000 })
 }
 
-describe("/issues/<id> — the Issues panel (ISS-02)", () => {
-  it("shows the Issues panel with its views and projects", async () => {
+// Harbor 4 round 79 (issvar.js): the panel is this issue's level in the
+// tree, not a second copy of the Issues views.
+describe("/issues/<id> — the issue's level in the panel (Harbor 4)", () => {
+  const panel = () => document.querySelector("[data-slot=secondary-panel][data-panel-id=issues]") as HTMLElement
+
+  it("names the issue by its status mark and title under ‹ Issues, with its ancestors as the path, and no Issues views", async () => {
     await ready()
-    const panel = document.querySelector("[data-slot=secondary-panel][data-panel-id=issues]") as HTMLElement
-    expect(panel).not.toBeNull()
-    await waitFor(() => expect(within(panel).getByText("Launch v2")).toBeInTheDocument())
-    expect(within(panel).getByText("All issues")).toBeInTheDocument()
+    const p = panel()
+    expect(p).not.toBeNull()
+    expect(within(p).getByRole("button", { name: "Back to Issues" })).toBeInTheDocument()
+    await waitFor(() => expect(within(p).getByRole("heading", { level: 2, name: "Fetch current weather data from wttr.in" })).toBeInTheDocument())
+    // Round 83: the code is said once, above the title in the content, not in the panel.
+    expect(within(p).queryByText("OPS-4")).toBeNull()
+    expect(within(p).getByRole("group", { name: "Path" })).toHaveTextContent(/^All issues$/)
+    expect(within(p).queryByText("Views")).toBeNull()
+    expect(screen.getByRole("heading", { level: 1, name: "Fetch current weather data from wttr.in" })).toBeInTheDocument()
+    expect(screen.getAllByText("OPS-4").length).toBeGreaterThan(0)
   })
 
-  it("a project picked in the panel opens it on /issues", async () => {
+  it("‹ Issues goes back to the list the reader came from", async () => {
+    at("?from=%2Fissues%3Fview%3Dmine&fromLabel=Issues")
     await ready()
-    const panel = document.querySelector("[data-slot=secondary-panel][data-panel-id=issues]") as HTMLElement
-    fireEvent.click(await within(panel).findByText("Launch v2"))
-    await waitFor(() => expect(push).toHaveBeenCalledWith("/issues?project=p1"))
+    fireEvent.click(within(panel()).getByRole("button", { name: "Back to Issues" }))
+    expect(push).toHaveBeenCalledWith("/issues?view=mine")
+  })
+
+  it("lists sub-issues with done/total, Blocked by / Blocks / Related, and Move; every row opens its page", async () => {
+    const SUBS = [
+      { ...base, id: "s1", identifier: "OPS-41", title: "Public endpoints", status: "DONE" },
+      { ...base, id: "s2", identifier: "OPS-42", title: "Internal API", status: "IN_PROGRESS" },
+    ]
+    const RELS = [
+      { id: "r1", source_id: "i4", target_id: "i9", relation_type: "blocked_by", target_identifier: "OPS-9", target_title: "Replace token", target_status: "IN_PROGRESS", created_at: "" },
+      { id: "r2", source_id: "i4", target_id: "i8", relation_type: "blocks", target_identifier: "OPS-8", target_title: "Retry policy", target_status: "TODO", created_at: "" },
+      { id: "r3", source_id: "i4", target_id: "i7", relation_type: "relates_to", target_identifier: "OPS-7", target_title: "Pricing FAQ", target_status: "REVIEW", created_at: "" },
+    ]
+    global.fetch = vi.fn((url: string) => {
+      const u = String(url)
+      if (u.includes("/subtasks")) return json(SUBS)
+      if (u.includes("/relations")) return json(RELS)
+      if (u.includes("/api/v1/issues/OPS-4")) return json(ISSUE)
+      if (/\/api\/v1\/issues\?/.test(u)) return json(LIST)
+      if (u.includes("/api/v1/projects?")) return json(PROJECTS)
+      return json([])
+    }) as unknown as typeof fetch
+    await ready()
+    const p = panel()
+    const subs = await within(p).findByRole("group", { name: "Sub-issues" })
+    expect(within(p).getByText("1/2")).toBeInTheDocument()
+    expect(within(subs).getAllByRole("button").map((b) => b.textContent)).toEqual(["Public endpoints41", "Internal API42"])
+    expect(within(p).getByRole("group", { name: "Blocked by" })).toHaveTextContent("Replace token")
+    expect(within(p).getByRole("group", { name: "Blocks" })).toHaveTextContent("Retry policy")
+    expect(within(p).getByRole("group", { name: "Related" })).toHaveTextContent("Pricing FAQ")
+    fireEvent.click(within(p).getByText("Replace token"))
+    expect(push).toHaveBeenLastCalledWith("/issues/OPS-9")
+    fireEvent.click(within(subs).getByText("Internal API"))
+    expect(push).toHaveBeenLastCalledWith("/issues/OPS-42")
+    fireEvent.click(within(p).getByRole("button", { name: "Next issue: Fifth" }))
+    expect(push).toHaveBeenLastCalledWith("/issues/OPS-5")
+  })
+
+  it("an issue in a project: Path and the crumb lead to the project; Also in <project> lists the others", async () => {
+    const inProject = { ...ISSUE, project_id: "p1" }
+    const list = LIST.map((i) => (i.id === "i3" || i.id === "i4" ? { ...i, project_id: "p1" } : i))
+    global.fetch = vi.fn((url: string) => {
+      const u = String(url)
+      if (u.includes("/api/v1/issues/OPS-4")) return json(inProject)
+      if (/\/api\/v1\/issues\?/.test(u)) return json(list)
+      if (u.includes("/api/v1/projects?")) return json(PROJECTS)
+      return json([])
+    }) as unknown as typeof fetch
+    await ready()
+    const p = panel()
+    const also = await within(p).findByRole("group", { name: "Also in Launch v2" })
+    expect(within(also).getAllByRole("button").map((b) => b.textContent)).toEqual(["Third3"])
+    fireEvent.click(within(within(p).getByRole("group", { name: "Path" })).getByText("Launch v2"))
+    expect(push).toHaveBeenLastCalledWith("/issues?project=p1")
+  })
+
+  it("Also in <project> leaves out what the panel already lists as a sub-issue", async () => {
+    const inProject = { ...ISSUE, project_id: "p1" }
+    const list = LIST.map((i) => (i.id === "i3" || i.id === "i4" ? { ...i, project_id: "p1" } : i))
+    global.fetch = vi.fn((url: string) => {
+      const u = String(url)
+      if (u.includes("/subtasks")) return json([list[0]])
+      if (u.includes("/api/v1/issues/OPS-4")) return json(inProject)
+      if (/\/api\/v1\/issues\?/.test(u)) return json(list)
+      if (u.includes("/api/v1/projects?")) return json(PROJECTS)
+      return json([])
+    }) as unknown as typeof fetch
+    await ready()
+    const p = panel()
+    await within(p).findByRole("group", { name: "Sub-issues" })
+    expect(within(p).queryByRole("group", { name: "Also in Launch v2" })).toBeNull()
   })
 })
 

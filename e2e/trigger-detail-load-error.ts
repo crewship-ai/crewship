@@ -29,7 +29,8 @@ export async function triggerDetailLoadErrorFlow(page: Page, triggerID: string, 
         alert.getByRole("button", { name: "Retry", exact: true }).click(),
       ])
       expect(recovered.status()).toBe(200)
-      await expect(page.getByRole("heading", { name, exact: true })).toBeVisible()
+      // Harbor 4: on a desktop the path names the trigger (its h1 is for screen readers).
+      await expect(page.locator("[data-slot=sub-bar-crumb]").last()).toHaveText(name)
       await expect(alert).toHaveCount(0)
     } finally {
       await page.unroute(pattern, intercept)

@@ -6,9 +6,11 @@ stability: experimental
 tag: Experimental
 ---
 
-A clean install has every switch on this page **off**. For a Sheet in chat,
-one switch is enough: when the instance administrator turns on **agents in
-Word and Sheet** (step 3), any agent may change a Sheet that a person
+A clean install of an official release has Sheet and **agents in Word and
+Sheet** (step 3) **on**: Crewship downloads Sheet at startup, and an
+administrator who does not want agents in Sheets turns them off. For a Sheet in
+chat, that one switch is enough: while agents in Word and Sheet are on, any
+agent may change a Sheet that a person
 attached to a message in their own private chat with it, in every
 workspace. The switch covers only that: Sheets attached in a person's own
 chat. Steps 4 and 5 are optional and only **narrow** it. When the last step shows
@@ -59,9 +61,10 @@ in front of Crewship must allow it:
 Give the server at least **6 GiB** of memory if people will open workbooks
 of tens of MB.
 
-## 3. Turn on Sheet and agents for the instance
+## 3. Check Sheet and agents for the instance
 
-An instance administrator:
+Both are on by default. If an administrator turned them off, an instance
+administrator turns them on again:
 
 ```bash
 crewship admin instance applications enable sheet

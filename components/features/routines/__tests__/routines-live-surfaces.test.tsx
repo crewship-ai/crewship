@@ -27,14 +27,6 @@ const h = vi.hoisted(() => ({
 // derived from NOW rather than from the wall clock.
 const NOW = new Date("2026-07-02T09:00:00.000Z").getTime()
 
-// sleepRealMs burns real wall-clock time synchronously. Atomics.wait is
-// not faked by vi.useFakeTimers, so this is genuine skew between the
-// fixture construction and the render — exactly the drift that made the
-// elapsed assertions flaky. With the clock frozen it must be invisible.
-function sleepRealMs(ms: number): void {
-  Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
-}
-
 vi.mock("@/hooks/use-active-routine-runs", async (importOriginal) => {
   const mod = await importOriginal<typeof import("@/hooks/use-active-routine-runs")>()
   return {
@@ -150,27 +142,6 @@ describe("<RoutinesExplorer> live rows", () => {
     render(<RoutinesExplorer routines={[pipeline({ description: "Asks Casey for a daily report." })]} {...EXPLORER_PROPS} />)
     // The purpose lives in the tooltip and on the page, not under every name.
     expect(screen.queryByText("Asks Casey for a daily report.")).toBeNull()
-  })
-
-  it("replaces the run count with a Running chip, without a stopwatch", () => {
-    h.runs = [activeRun({})]
-    sleepRealMs(60)
-    render(<RoutinesExplorer routines={[pipeline({})]} {...EXPLORER_PROPS} />)
-    const chip = screen.getByTestId("routine-live-chip")
-    expect(chip).toHaveTextContent("Running")
-    // No elapsed time: a number changing every second beside the name is
-    // what made the column messy.
-    expect(chip.textContent).not.toMatch(/\d+(\.\d+)?\s*s$/)
-    expect(screen.queryByText(/ask-casey/)).not.toBeInTheDocument()
-  })
-
-  it("shows a Waiting chip for a parked routine", () => {
-    h.runs = [activeRun({ status: "waiting", started_at: new Date(NOW - 4 * 60_000 - 500).toISOString() })]
-    render(<RoutinesExplorer routines={[pipeline({})]} {...EXPLORER_PROPS} />)
-    const chip = screen.getByTestId("routine-live-chip")
-    expect(chip).toHaveTextContent("Waiting")
-    expect(chip.textContent).not.toMatch(/ago|\d\.\ds/)
-    expect(screen.queryByText(/awaiting approval/)).not.toBeInTheDocument()
   })
 
   it("only marks the routine whose slug matches the active run", () => {

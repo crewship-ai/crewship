@@ -407,7 +407,8 @@ func TestSheetITChatRangeReplaceAcrossFormulaCacheTypes(t *testing.T) {
 		{"stale numeric cache", "=1+1|3", "n", "Item_", float64(2)},
 		{"text formula and cache", `="A_formula"|A_formula`, "str", "Item_", "A_formula"},
 		{"no formula", "", "", "Item_", nil},
-		{"error cache must not publish", "=1+1|#VALUE!", "e", "Item_", nil},
+		// The engine calculates 1+1 itself, so its result replaces the stored error.
+		{"error cache turns into a number", "=1+1|#VALUE!", "e", "Item_", float64(2)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			base := realSheetTestNamedWorkbook(t, "Data", sitCells{
@@ -432,13 +433,6 @@ func TestSheetITChatRangeReplaceAcrossFormulaCacheTypes(t *testing.T) {
 					"sheet": "Data", "range": "A1:A6", "find": "A_", "replace": tc.replace, "match": "prefix",
 				})),
 			})
-			if tc.cacheType == "e" {
-				if !refused || !strings.Contains(result, "formula_cache_type") || s.head() != 1 ||
-					len(s.opsRows()) != 0 || !bytes.Equal(s.stored(1), base) {
-					t.Fatalf("refusal published or lost the reason: refused=%t head=%d result=%s", refused, s.head(), result)
-				}
-				return
-			}
 			var receipt craftNativeChatApplyResult
 			if refused || json.Unmarshal([]byte(result), &receipt) != nil || receipt.Version != 2 ||
 				receipt.ChangedCells != 3 || !receipt.Undoable || s.head() != 2 {

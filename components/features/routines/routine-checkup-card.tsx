@@ -41,7 +41,20 @@ function CheckRow({ check, onTab }: { check: Check; onTab: (tab: Tab) => void })
   )
 }
 
-export function RoutineCheckupCard({ routine, runs, onTab, workspaceId }: { routine: HealthRoutine; runs: HealthRun[]; onTab: (tab: Tab) => void; workspaceId?: string }) {
+export function RoutineCheckupCard({
+  routine,
+  runs,
+  onTab,
+  workspaceId,
+  problemAbove,
+}: {
+  routine: HealthRoutine
+  runs: HealthRun[]
+  onTab: (tab: Tab) => void
+  workspaceId?: string
+  /** The page already shows the failure above (v81): say the count once and keep the list behind "Show all checks". */
+  problemAbove?: boolean
+}) {
   const local = React.useMemo(() => routineChecks({ routine, runs }), [routine, runs])
   const server = useRoutineCheckup(workspaceId, routine.slug, `${runs[0]?.id ?? ""}:${routine.status ?? ""}:${routine.draft?.revision ?? ""}`)
   const checks = server && server.length > 0 ? server : local
@@ -50,6 +63,18 @@ export function RoutineCheckupCard({ routine, runs, onTab, workspaceId }: { rout
   const issues = checks.filter((c) => c.tone !== "ok")
   const passed = checks.filter((c) => c.tone === "ok")
   const tone = n.bad ? "var(--destructive)" : n.warn ? "var(--warn)" : "var(--success)"
+  const [showAll, setShowAll] = React.useState(false)
+  if (problemAbove && !showAll)
+    return (
+      <DetailCard title="Checkup" icon={CheckCircle2}>
+        <p className="text-xs text-muted-foreground" data-testid="checkup-note">
+          {n.ok} of {n.all} checks pass. The problem is described above.{" "}
+          <button type="button" className="text-primary-hover hover:underline coarse:min-h-[44px]" onClick={() => setShowAll(true)}>
+            Show all checks
+          </button>
+        </p>
+      </DetailCard>
+    )
   return (
     <DetailCard title="Checkup" icon={CheckCircle2}>
       <div data-testid="checkup" className="flex flex-col gap-1">

@@ -43,6 +43,9 @@ interface Application {
     detail?: string
     version?: string
     runtime?: string
+    cli_package?: string
+    manifest_sha256?: string
+    package_source?: "offline" | "release" | "operator"
   }
 }
 
@@ -239,6 +242,9 @@ function ApplicationCard({ app, busy, pending, diagnostic, diagnosing, diagnosti
   const status = installing ? { tone: "blue", label: "Installing" } as const : STATUS[app.state]
   const drainUntil = app.state === "draining" && app.drain_until ? new Date(app.drain_until) : null
   const toggle = app.desired === "enabled" ? "Turn off" : "Turn on"
+  // A pinned application, and agents in them, are on until an administrator chooses otherwise.
+  const onByDefault = app.source === "default" && app.desired === "enabled"
+  const failed = (app.component?.reason ?? app.reason) === "component_install_failed"
   let progress = installing ? `Installing ${app.label}…` : undefined
   if (pending && "desired" in pending && !installing) {
     progress = pending.desired === "enabled" ? `Turning on ${app.label}…` : `Turning off ${app.label}…`
@@ -252,12 +258,20 @@ function ApplicationCard({ app, busy, pending, diagnostic, diagnosing, diagnosti
           {`${toggle} ${app.label}`}
         </Button>
       </SettingsRow>
-      {(message || drainUntil || app.documents !== undefined || app.component?.version) && (
+      {(onByDefault || message || drainUntil || app.documents !== undefined || app.component?.version) && (
         <div className="space-y-1 border-t border-border px-4 py-3 text-label text-muted-foreground" aria-live="polite">
+          {onByDefault && <p>On by default. Turning it off keeps it off, also after upgrades.</p>}
           {message && <p>{message}</p>}
           {drainUntil && <p>Open editors can save until <time dateTime={app.drain_until}>{drainUntil.toLocaleString()}</time>.</p>}
           {app.documents !== undefined && <p>{app.documents} {app.documents === 1 ? "document" : "documents"}</p>}
-          {app.component?.version && <p>Installed version {app.component.version}{app.component.runtime && ` · ${app.component.runtime}`}</p>}
+          {app.component?.version && <p>{app.component.available ? "Installed version" : "Catalog version"} {app.component.version}{app.component.runtime && ` · ${app.component.runtime}`}</p>}
+          {app.component?.cli_package && (
+            <p>
+              {app.component.package_source === "offline" ? "Offline catalog" : app.component.package_source === "operator" ? "Operator catalog" : "Release catalog"}
+              {" · "}{app.component.cli_package}
+              {app.component.manifest_sha256 && <code title={app.component.manifest_sha256}> · {app.component.manifest_sha256.slice(0, 12)}</code>}
+            </p>
+          )}
         </div>
       )}
       {app.component?.detail && <p className="break-words border-t border-border px-4 py-3 text-label text-muted-foreground">{app.component.detail}</p>}
@@ -266,7 +280,7 @@ function ApplicationCard({ app, busy, pending, diagnostic, diagnosing, diagnosti
         <div className="flex flex-wrap gap-2 border-t border-border px-4 py-3">
           {installable && (
             <>
-              <Button size="sm" variant="outline" disabled={busy} onClick={() => onInstall()}>Install {app.label}</Button>
+              <Button size="sm" variant="outline" disabled={busy} onClick={() => onInstall()}>{failed ? `Retry installing ${app.label}` : `Install ${app.label}`}</Button>
               <Button size="sm" variant="ghost" disabled={busy} onClick={() => fileInput.current?.click()}>Install {app.label} from file</Button>
               <input
                 ref={fileInput}

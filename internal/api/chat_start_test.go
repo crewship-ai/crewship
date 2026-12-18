@@ -515,7 +515,7 @@ func TestChatStart_SendIsBoundToTheSession(t *testing.T) {
 	if rr.Code != http.StatusCreated {
 		t.Fatalf("status %d: %s", rr.Code, rr.Body.String())
 	}
-	if got := fake.lastOpt.Load(); got == nil || got.OriginalCredential != source {
+	if got := fake.lastOpt.Load(); got == nil || got.ReceivedAt.IsZero() || got.OriginalCredential != source {
 		t.Fatalf("send carried %+v, want the session credential %+v", got, source)
 	}
 }

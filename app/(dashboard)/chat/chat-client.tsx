@@ -35,8 +35,8 @@ import { deriveSessionTitle } from "@/lib/chat-title"
 import { useComposerStore } from "@/stores/composer-store"
 import { useArtifactStore } from "@/stores/artifact-store"
 import { emitChatEvent } from "@/lib/telemetry"
-import { useAppStore } from "@/lib/store"
-import { chatBreadcrumbs, chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
+import type { BreadcrumbItem } from "@/lib/store"
+import { chatSubbarDescription } from "@/components/features/chat/chat-breadcrumbs"
 import { useRealtimeEventSafe } from "@/hooks/use-realtime"
 import { useWorkspace } from "@/hooks/use-workspace"
 import { apiFetch } from "@/lib/api-fetch"
@@ -437,13 +437,10 @@ function ChatClientBody() {
     return row && live && live !== row.status ? { ...row, status: live } : row
   }, [tree.roster, agentSlug, statusOverrides])
 
-  // The toolbar's path back out of the conversation, by NAME. The toolbar
-  // only has the URL, and the URL carries the slug; this page has the roster.
-  const setBreadcrumbs = useAppStore((s) => s.setBreadcrumbs)
-  useEffect(() => {
-    setBreadcrumbs(chatBreadcrumbs(!humanConversationId && agent ? { name: agent.name, slug: agent.slug, crew: agent.crew ?? null } : null))
-    return () => setBreadcrumbs([])
-  }, [agent, setBreadcrumbs, humanConversationId])
+  // Harbor 4 (rule 2): the path after the area, by NAME (Agents › Scout ›
+  // session), every crumb a link to its panel level. The list owns the
+  // levels, so it reports the path and the sub-bar draws it.
+  const [chatPath, setChatPath] = useState<BreadcrumbItem[]>([])
 
   /**
    * The fetched lists with this page's read overrides applied.
@@ -974,6 +971,7 @@ function ChatClientBody() {
       collapsed={false}
       onToggleCollapse={isMobile ? () => setLeftCollapsed((c) => !c) : undefined}
       layout={isPhone ? "phone" : "desktop"}
+      onPathChange={setChatPath}
     />
   )
   // Wait for the roster: the page preselects the agent the URL names from it.
@@ -1025,6 +1023,7 @@ function ChatClientBody() {
       onCollapsedChange={setLeftCollapsed}
       threadTitle={newChatPage ? "New chat" : agent?.name}
       phone={isPhone}
+      path={newChatPage ? [{ label: "New chat" }] : chatPath}
     />
   )
 }

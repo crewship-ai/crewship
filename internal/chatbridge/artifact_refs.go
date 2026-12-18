@@ -135,6 +135,56 @@ func AttachedSheetRun(message string, pageIDs []string, gridCraftAdmitted bool) 
 	return attachedSheetRunPrompt(message, pageIDs), false
 }
 
+// AttachedCraftRun is AttachedSheetRun for attachments whose Craft
+// application is known (apps[i] for pageIDs[i], "" when unknown). A message
+// whose attachments are all native documents of another Craft application
+// (FigCraft, CadCraft, WordCraft, PdfCraft) is described as what it is and
+// worked on with the craft_* tools: never as a Sheet, and the GridCraft
+// tools are not offered for it (QA D19). Anything else keeps the Sheet path.
+func AttachedCraftRun(message string, pageIDs, apps []string, gridCraftAdmitted bool) (string, bool) {
+	other := len(pageIDs) != 0 && len(apps) == len(pageIDs)
+	for _, app := range apps {
+		if app == "" || app == "gridcraft" {
+			other = false
+		}
+	}
+	if !other {
+		prompt, grid := AttachedSheetRun(message, pageIDs, gridCraftAdmitted)
+		if grid {
+			// Structural edits use the shared Craft interface, outside the
+			// GridCraft MCP server's cell-only tools/list.
+			prompt += "\n\nWhen asked what you can do, or for charts or dimensions, if craft_documents is offered, start with craft_documents before any gridcraft call. Check craft_tools for this workbook before describing capabilities. Only advertise operations that are available. Look up insert_chart, insert_sheet, set_column_width or set_row_height with craft_tools, then use craft_call with the current base_version and a unique request_id. The cell command list omits these operations." +
+				" For a chart on a new sheet, treat the name after the dash as the destination. Check both insert_sheet and insert_chart before writing. Use insert_sheet only for a requested new sheet. Verify its saved version with inspect_workbook before filling it. Keep source labels and units. Never invent missing data. For an existing destination, verify it and insert_chart before writing any cells. If either is missing, stop and explain which prerequisite is missing. A new sheet visible only in the editor may not have been saved yet. Do not resume a previous edit or clean up unrelated data unless asked."
+		}
+		return prompt, grid
+	}
+	refs := make([]string, len(pageIDs))
+	for i, id := range pageIDs {
+		refs[i] = "@" + id + " (" + craftAppNoun(apps[i]) + ")"
+	}
+	hint := ""
+	if len(apps) == 1 && apps[0] == "pdfcraft" {
+		hint = "For a PDF highlight, use text_extract to read the whole target sentence. Pass its exact text including punctuation as find to comment_add with the page and type highlight. Never use a keyword match's quads for an entire sentence. "
+	}
+	return message + "\n\nThe person attached " + strings.Join(refs, ", ") + " to this message; it is open beside the chat, where they see it. " + hint +
+		"It is not a spreadsheet. Find it with craft_documents, look up its tools with craft_tools and edit it with craft_call. Use craft_undo when asked to undo your last edit. The same operations are available through crewship agent craft documents|tools|call|undo. " +
+		"Do not open or change a copy of the file in your working directory with any other tool. If a tool refuses, tell the person what it said and stop.", false
+}
+
+func craftAppNoun(app string) string {
+	switch app {
+	case "figcraft":
+		return "a FigCraft design"
+	case "cadcraft":
+		return "a CadCraft drawing"
+	case "wordcraft":
+		return "a WordCraft document"
+	case "pdfcraft":
+		return "a PdfCraft PDF"
+	}
+	return "a Craft document"
+}
+
 // attachedSheetRunPrompt tells the run which attached pages are open beside the chat.
 // The person sees the Sheet next to the conversation; the uploaded file in the working directory
 // is only the copy it was opened from, and changing that copy changes nothing they see.
@@ -161,6 +211,7 @@ func attachedGridCraftRunPrompt(content, pageID string) string {
 		"Use inspect_workbook for sheet names and read_range with formulas:true to read formulas. " +
 		"If the person requested an edit and write_range or set_cell is offered, use the appropriate tool with the read_receipt from the target read and check the save result. " +
 		"If replace_in_range is offered and the edit changes a text prefix in many cells or formula literals, send one replace_in_range call with the read_receipt instead of rewriting each cell. " +
+		"Never issue parallel writes to the same workbook. A save changes the version and invalidates earlier read receipts. " +
 		"The server checks consent and permissions. If no write tool is offered or the server refuses the edit, tell the person why. " +
 		"Keep the work on the attached Sheet and do not open or edit a copy."
 }

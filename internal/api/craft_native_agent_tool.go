@@ -264,6 +264,7 @@ func (m *craftNativeAgentManager) serveToolCall(w http.ResponseWriter, r *http.R
 	cfg.Enabled = m.human.enabled
 	cfg.Leases = m.human.leases
 	cfg.Authorize = m.human.authorizeNative
+	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	switch input.Operation {
 	case "acquire":
@@ -579,7 +580,8 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	}
 	// A co-write is replayed by the person's editor over their work: only commands it can replay.
 	// Server-side replacement is expanded to replayable writes against the fenced head below.
-	if replacement == nil && !hosted.unchanged && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
+	// A structural version is adopted (or reloaded) by the editor, never replayed.
+	if replacement == nil && !hosted.unchanged && hosted.structural == nil && e.tool.lease.CoWrite != (mooring.EditLeasePrincipal{}) {
 		if _, replayable := craftNativeAgentResolvedOps(input.Commands); !replayable {
 			return zero, mooring.ErrEditLeaseBusy
 		}
@@ -685,7 +687,8 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		active = upload.Context(active)
 	}
 	craftsession.RecordWritePhase(active, "prep", 1, time.Since(started))
-	undoable := store.Workbook() && len(commands) > 0
+	// A structural change has no cell inverse: its undo restores the version before it.
+	undoable := store.Workbook() && len(commands) > 0 && hosted.structural == nil
 	var ops, inverse json.RawMessage
 	if undoable {
 		defer m.sheetPresence(active, e, craftSheetPresenceWrite, craftSheetPresenceWriteRanges(commands)).end()
@@ -772,6 +775,9 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		if !undoable {
 			candidate = native
 		}
+	} else if hosted.structural != nil {
+		f := hosted.structural.footprint
+		attempt.replacementSummary = &craftNativeChangeSummary{Sheets: []string{f.Sheet}, Ranges: []string{f.Range}}
 	} else if strictBase {
 		summary := nativeAgentChangeSummary(commands)
 		attempt.replacementSummary = &summary
@@ -789,6 +795,13 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 	if audit, ok := ctx.Value(sheetApplyAuditKey{}).(sheetApplyAudit); ok {
 		noOpRecord = audit.record(e, store, input, attempt, store.Workbook() && craftWorkbookSigned(native))
 		record = appendSheetApplyRecord(record, noOpRecord)
+	}
+	if hosted.structural != nil && hosted.structural.saved != nil {
+		// The craft_call ledger row is finished in the same transaction that saves the version.
+		saved, hash := hosted.structural.saved, attempt.hash
+		record = appendSheetApplyRecord(record, func(ctx context.Context, tx *sql.Tx, committed artifacts.VersionReceipt, _ []byte) error {
+			return saved(ctx, tx, committed.Version, hash)
+		})
 	}
 	// Re-check the Q16 mandate in the transaction that can publish a version.
 	publishing := context.WithValue(active, craftNativeAgentDirectWriteKey{}, true)

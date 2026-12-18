@@ -20,12 +20,15 @@ func (o *Orchestrator) confirmLegacyRunStop(ctx context.Context, location RunLoc
 	defer ticker.Stop()
 	for {
 		stopped, code, err := o.legacyRunStoppedOnce(ctx, location, execID)
-		if err != nil || stopped {
+		// A group leader can exit before the last child. During that gap
+		// the managed probe reports UNKNOWN. Keep the same bounded stop
+		// context and require both proofs again before releasing the chat.
+		if stopped || (err != nil && !errors.Is(err, errStopProbeUnknown)) {
 			return stopped, code, err
 		}
 		select {
 		case <-ctx.Done():
-			return false, 0, ctx.Err()
+			return false, 0, errors.Join(ctx.Err(), err)
 		case <-ticker.C:
 		}
 	}

@@ -151,10 +151,13 @@ func TestCraftComponentSettingsFromYAMLAndEnv(t *testing.T) {
 		t.Fatalf("YAML = %+v", c)
 	}
 	t.Setenv("CREWSHIP_CRAFT_COMPONENTS_DIR", "/data/craft")
+	t.Setenv("CREWSHIP_CRAFT_CATALOG_DIR", "/data/offline")
+	t.Setenv("CREWSHIP_CRAFT_CATALOG_SHA256", "digest")
+	t.Setenv("CREWSHIP_CRAFT_CATALOG_APPS", "wordcraft")
 	t.Setenv("CREWSHIP_CRAFT_COMPONENT_PINS", "")
 	t.Setenv("CREWSHIP_CRAFT_COMPONENT_URL", "https://other.example/")
 	applyCraftNativeEnv(&c)
-	if c.ComponentsDir != "/data/craft" || c.ComponentPins != "" || c.ComponentURL != "https://other.example/" {
+	if c.CatalogDir != "/data/offline" || c.CatalogSHA256 != "digest" || c.CatalogApps != "wordcraft" || c.ComponentsDir != "/data/craft" || c.ComponentPins != "" || c.ComponentURL != "https://other.example/" {
 		t.Fatalf("env = %+v", c)
 	}
 	if d := Default().CraftNative; d.ComponentsDir != "" || d.ComponentPins != "" || d.ComponentURL != "" || d.Enabled {

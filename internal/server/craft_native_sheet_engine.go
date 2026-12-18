@@ -34,13 +34,26 @@ func (s *sheetSessions) manager(profile goapi.CraftNativeDocumentProfile) *craft
 func (s *sheetSessions) hostedGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
 	engine := profile.CLISHA256
 	if profile.Application != "gridcraft" || !profile.Workbook ||
-		(engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256 && engine != hostedGridCraftPreserveLayoutEngineSHA256 && engine != hostedGridCraft020EngineSHA256) {
+		(!profile.GridCraftStructural && engine != hostedGridCraftEngineSHA256 && engine != hostedGridCraftClearEngineSHA256 && engine != hostedGridCraftPreserveLayoutEngineSHA256 && engine != hostedGridCraft020EngineSHA256 && engine != hostedGridCraft020FormulaCacheEngineSHA256) {
 		return nil
 	}
 	return s.managerMode(profile, true)
 }
 
+// structuralGridCraftManager opens the hosted worker with the structural profile, only for an
+// engine module known to carry it.
+func (s *sheetSessions) structuralGridCraftManager(profile goapi.CraftNativeDocumentProfile) *craftsession.Manager {
+	if profile.Application != "gridcraft" || !profile.Workbook || !profile.GridCraftStructural || !profile.Bundled || profile.ChatSheetPreviewOnly {
+		return nil
+	}
+	return s.managerKind(profile, true, true)
+}
+
 func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, hosted bool) *craftsession.Manager {
+	return s.managerKind(profile, hosted, false)
+}
+
+func (s *sheetSessions) managerKind(profile goapi.CraftNativeDocumentProfile, hosted, structural bool) *craftsession.Manager {
 	if profile.CLISHA256 == "" {
 		return nil
 	}
@@ -52,6 +65,9 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 	key := profile.CLISHA256
 	if hosted {
 		key = "hosted:" + key
+	}
+	if structural {
+		key = "structural:" + key
 	}
 	if s.managers == nil {
 		s.managers = map[string]*craftsession.Manager{}
@@ -82,8 +98,9 @@ func (s *sheetSessions) managerMode(profile goapi.CraftNativeDocumentProfile, ho
 	m := craftsession.NewManager(craftsession.Config{
 		Launch: craftsession.ExecLauncher("gridcraft", path, profile.CLISHA256, 4096),
 		// Share one worker across the hosted and legacy paths and all pins.
-		HostedGridcraft: hosted,
-		WorkerBudget:    &s.budget,
+		HostedGridcraft:           hosted,
+		HostedGridcraftStructural: structural,
+		WorkerBudget:              &s.budget,
 		// Formulas stay off until the owner enables them: the policy is the
 		// same rule the command validation applies, a second line of defence.
 		InputPolicy: craftsession.InputPolicy(goapi.CraftNativeAgentInputPolicy(false)),

@@ -67,6 +67,7 @@ export function checkProfile(profile: BuildProfile, { targetsMain }: { targetsMa
   if (targetsMain && profile.name !== "main") errors.push(`code bound for main must carry the main profile, not ${profile.name}`)
   if (env.NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK === "true") errors.push("NEXT_PUBLIC_ARTIFACTS_SHARING_MOCK must never be on")
   if (profile.name === "main" || profile.name === "release") {
+    if (env.NEXT_PUBLIC_CHAT_FILES_REALTIME_SHEET === "false") errors.push("Private chat Files must support live Sheets in main and release")
     for (const flag of RELEASE_FLAGS) if ((env[flag] === "true") !== (profile.name === "release")) errors.push(`${flag} must be ${profile.name === "release" ? "on" : "off"} in ${profile.name}`)
     for (const flag of UNACCEPTED_FLAGS) if (env[flag] === "true") errors.push(`${flag} must be off in ${profile.name}`)
     return errors

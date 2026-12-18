@@ -11,7 +11,7 @@ import { pause } from "./drafts-crash/crash"
 import { expect, prdRequirement, test } from "./fixtures"
 import { lockButton } from "./craft-session/frame"
 
-const TAKE = "Take over editing"
+const TAKE = "Edit"
 const REFUSED = "The editor did not connect safely"
 
 /** Holds the engine's document, as a slow network or a loaded machine would. */

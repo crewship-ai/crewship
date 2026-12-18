@@ -1,5 +1,7 @@
 "use client"
 
+import { cn } from "@/lib/utils"
+
 import { useState } from "react"
 import { Loader2, ShieldCheck } from "lucide-react"
 
@@ -79,9 +81,37 @@ export function useJournalIntegrity(workspaceId: string) {
 }
 
 /** The quiet line in the page head, and Check now beside it. */
-export function JournalIntegrityLine({ integrity }: { integrity: ReturnType<typeof useJournalIntegrity> }) {
+export function JournalIntegrityLine({ integrity, quiet = false }: { integrity: ReturnType<typeof useJournalIntegrity>; quiet?: boolean }) {
   const { state, setOpen, check } = integrity
   const running = state.kind === "running"
+  if (quiet) {
+    // Harbor 4 v76: the check sits in the list's summary line as a state dot,
+    // its words and a "Check now" link — the dot is the only colour.
+    const words =
+      state.kind === "ok" ? `Record intact · checked ${clock(state.at)}`
+      : state.kind === "broken" ? `Record broken${state.result.broken_seq ? ` at entry ${state.result.broken_seq}` : ""} · checked ${clock(state.at)}`
+      : state.kind === "error" ? "Couldn’t check the record"
+      : running ? "Checking the record…"
+      : "Record not checked yet"
+    const dot = state.kind === "ok" ? "bg-success" : state.kind === "broken" ? "bg-destructive" : state.kind === "error" ? "bg-warn" : "bg-muted-foreground-soft"
+    const found = state.kind === "ok" || state.kind === "broken" || state.kind === "error"
+    return (
+      <span data-slot="journal-integrity" data-state={state.kind} className="inline-flex flex-wrap items-center gap-2 text-label text-muted-foreground">
+        <span aria-hidden className={cn("size-2 shrink-0 rounded-full", dot)} />
+        {found ? (
+          <button type="button" onClick={() => setOpen(true)} title="Each entry is chained to the one before it. Show what the check found." className="hover:text-foreground hover:underline">
+            {words}
+          </button>
+        ) : (
+          <span role="status" title="Each entry is chained to the one before it; crewship journal verify">{words}</span>
+        )}
+        <button type="button" onClick={() => void check()} disabled={running} className="inline-flex items-center gap-1 font-medium text-primary hover:underline disabled:opacity-50 coarse:min-h-[44px]">
+          {running && <Loader2 className="h-3 w-3 animate-spin" aria-hidden />}
+          Check now
+        </button>
+      </span>
+    )
+  }
   const pill =
     state.kind === "ok" ? <StatusPill tone="success" label={`Record intact · checked ${clock(state.at)}`} />
     : state.kind === "broken" ? <StatusPill tone="danger" label={`Record broken${state.result.broken_seq ? ` at entry ${state.result.broken_seq}` : ""} · checked ${clock(state.at)}`} />

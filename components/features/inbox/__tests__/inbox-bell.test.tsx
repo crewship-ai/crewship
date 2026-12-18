@@ -30,7 +30,7 @@ vi.mock("@/hooks/use-inbox", async (importOriginal) => {
     ...actual,
     useInbox: (_ws: string, state?: string) => {
       stateFilterSeen = state
-      return { items: ITEMS, unreadCount: 0, loading: false, error: null, patch: vi.fn(), refresh }
+      return { items: ITEMS, unreadCount: ITEMS.filter((i) => i.state === "unread").length, loading: false, error: null, patch: vi.fn(), refresh }
     },
   }
 })

@@ -185,7 +185,8 @@ describe("Files (P9, D4)", () => {
     // An attachment's id folder is storage layout, not something to read.
     expect(screen.queryByText("att9")).toBeNull()
     expect(api.fetch.mock.calls.map(([url]) => String(url)).some(url => url.includes("subdir=sam%2Fattachments%2Fchat1") && url.includes("recursive=true"))).toBe(true)
-    expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["home", "shared", "chat"])
+    // Harbor 4: This chat first, then the agent's files by origin, then Crew shared.
+    expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["chat", "home", "shared"])
     expect(screen.getByTestId("crew-files-audience-chat").textContent).toBe("Visible to chat participants")
     expect(screen.getByTestId("crew-files-audience-home").textContent).toBe("Visible to Research crew members")
     expect(screen.getByTestId("crew-files-audience-shared").textContent).toBe("Visible to everyone in Research crew")
@@ -194,12 +195,14 @@ describe("Files (P9, D4)", () => {
     expect(screen.queryByRole("button", { name: "New folder" })).toBeNull()
   })
 
-  it("leaves This chat out while nothing is attached to the chat", async () => {
+  it("keeps This chat in view while nothing is attached, and says what will show up there", async () => {
     server({ attachments: [] })
     render(<V5FilesTab agentId="a1" workspaceId="ws" chatId="chat1" onAddFileToMessage={vi.fn()} />)
     expect(await screen.findByText("notes.md")).toBeTruthy()
     expect(await screen.findByText("team.csv")).toBeTruthy()
-    expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["home", "shared"])
+    expect([...document.querySelectorAll("[data-section]")].map(el => el.getAttribute("data-section"))).toEqual(["chat", "home", "shared"])
+    expect(await screen.findByText("Files sent in this chat show up here.")).toBeTruthy()
+    expect(screen.getByRole("treeitem", { name: /Runs in this chat/ })).toBeTruthy()
   })
 
   it("keeps attachments, runs and dot-folders out of the agent's files; a click selects, and the card below adds or opens the file", async () => {
@@ -236,7 +239,8 @@ describe("Files (P9, D4)", () => {
     fireEvent.click(folder)
     expect(await screen.findByText("Loan book.xlsx")).toBeTruthy()
     expect(folder.getAttribute("aria-expanded")).toBe("true")
-    expect(screen.getByRole("treeitem", { name: /Loan book/ }).getAttribute("aria-level")).toBe("2")
+    // Loose files is level 1, its folders level 2, what they hold level 3.
+    expect(screen.getByRole("treeitem", { name: /Loan book/ }).getAttribute("aria-level")).toBe("3")
     expect(screen.getByText("notes.md")).toBeTruthy()
   })
 

@@ -36,6 +36,11 @@ export interface ConceptIconProps {
   accent?: AccentName
   /** `chip` draws the tinted square; `bare` is the glyph alone. */
   variant?: "bare" | "chip"
+  /**
+   * Harbor 4 (rule 5): a chip in the text colour on the card surface, with no
+   * concept tint. Colour is kept for state dots, "needs you" badges and avatars.
+   */
+  neutral?: boolean
   /** Chip edge length. The glyph scales with it. */
   size?: "sm" | "md" | "lg"
   className?: string
@@ -59,6 +64,7 @@ export function ConceptIcon({
   accent,
   variant = "bare",
   size = "md",
+  neutral = false,
   className,
 }: ConceptIconProps) {
   const Glyph: SurfaceIconComponent | undefined =
@@ -68,7 +74,19 @@ export function ConceptIcon({
   if (!Glyph) return null
 
   if (variant === "bare") {
-    return <Glyph className={cn(GLYPH_SIZE[size], tone.fg, className)} />
+    return <Glyph className={cn(GLYPH_SIZE[size], neutral ? "text-muted-foreground" : tone.fg, className)} />
+  }
+
+  if (neutral) {
+    return (
+      <span
+        data-slot="concept-tile"
+        data-neutral="true"
+        className={cn("inline-flex shrink-0 items-center justify-center border border-border bg-card text-muted-foreground", CHIP_SIZE[size], className)}
+      >
+        <Glyph className={GLYPH_SIZE[size]} />
+      </span>
+    )
   }
 
   return (

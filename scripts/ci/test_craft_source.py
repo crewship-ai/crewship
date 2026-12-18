@@ -35,7 +35,7 @@ class Fixture:
         self.dir.mkdir()
         versions = versions or {"gridcraft": "1.0.0", "wordcraft": "2.0.0"}
         archives, pins, lines = {}, [], []
-        for app in APPS:
+        for app in sorted(versions):
             data, manifest_sha = package(app, versions[app])
             name = f"crewship-craft-{app}.craftpkg"
             (self.dir / name).write_bytes(data)
@@ -86,6 +86,27 @@ class VerifyCraftSource(unittest.TestCase):
                          [f"crewship-craft-{a}.craftpkg" for a in APPS])
         receipt = json.loads(self.f.receipt.read_text())
         self.assertEqual((receipt["source_tag"], receipt["source_commit"]), (TAG, COMMIT))
+
+    def test_all_five_apps_must_match_the_release_catalog(self):
+        apps = ("cadcraft", "figcraft", "gridcraft", "pdfcraft", "wordcraft")
+        versions = {app: f"1.{i}.0" for i, app in enumerate(apps)}
+        root = Path(self._tmp.name) / "all"
+        root.mkdir()
+        release = Fixture(root, versions)
+        result = release.run()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(sorted(p.name for p in release.out.iterdir()),
+                         [f"crewship-craft-{app}.craftpkg" for app in apps])
+
+        # An older complete signed release cannot satisfy a new five-app catalog.
+        old = Path(self._tmp.name) / "old"
+        old.mkdir()
+        previous = Fixture(old, {k: v for k, v in versions.items() if k != "pdfcraft"})
+        previous.catalog.write_bytes(release.catalog.read_bytes())
+        result = previous.run()
+        self.assertNotEqual(result.returncode, 0)
+        self.assertIn("no package for pin pdfcraft", result.stderr)
+        self.assertFalse(previous.out.exists())
 
     def test_a_missing_file_fails(self):
         (self.f.dir / "crewship-craft-wordcraft.craftpkg").unlink()

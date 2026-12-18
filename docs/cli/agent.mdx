@@ -42,8 +42,12 @@ crewship agent <subcommand> [flags]
 | `files` | List files in the agent's working directory, or download a single file |
 | `file-write` | Write a file into the agent's working directory |
 | `inbox` | Show peer messages received by the agent |
+| `attachment list` | Inside an agent run: list the files of the run's chat it may read |
 | `attachment read` | Inside an agent run: print one attachment of the run's chat |
 | `attachment save` | Inside an agent run: save one attachment of the run's chat to a file, whole |
+| `craft documents` | Inside an agent run: list the Craft documents of the run's chat it may use |
+| `craft tools` | Inside an agent run: search a Craft document's native tools |
+| `craft call` | Inside an agent run: call one native tool of a Craft document |
 | `git-log` | Show git log inside the agent's container |
 
 ---
@@ -839,14 +843,89 @@ Backed by `PUT /api/v1/agents/{id}/files/save?path=<path>`. The handler reads `r
 
 ---
 
+## `crewship agent attachment list`
+
+Run inside an agent run. Lists the files of the chat that started this run,
+newest first, with minimal metadata and no content: attachment id, name, size,
+version (the latest saved version of a file opened in a Craft application,
+otherwise 1) and that application, if any. Read a listed file with
+`attachment read` or save it with `attachment save`.
+
+What the list holds is decided by the server for the run, never by the
+command:
+
+- **Your own private chat** (the person whose message started the run created
+  it, and still has access to it): every file of the chat — attachments of
+  earlier messages, files uploaded through the Files panel, and documents made
+  in the chat, including by the agent.
+- **Someone else's private chat** (a workspace admin can open and write in a
+  colleague's private chat): only the files that person uploaded there,
+  including the ones attached to the current message. The owner's files and
+  the agent's documents stay out.
+- **Group chat, or a chat no person started** (a mission chat): only the files
+  the current message names, which are also named in the message itself. The
+  wider rule waits for group chat access control.
+- **Anything else** (a scheduled, assignment or webhook run, a run started from
+  a chat): an empty list. Files of another chat are never listed.
+
+The same rule decides `attachment read` and `attachment save`, which files of
+the current message the agent is told about by id, and which images and PDFs
+Claude Code receives directly. A file of the message the run may not read is
+named only as "not available to this run". Files stored before the current
+attachment store are still in the crew's working tree; the rule keeps the
+agent from being pointed at one it may not read, but it cannot hide the file
+itself.
+
+When the person had a chat file open beside the chat as they sent the message
+(the Files document view or the Sheet side panel), the turn also gets one
+line naming that file, its version and whether they were viewing or editing
+it, with the `attachment read` command for it. The server verified it first.
+It is no permission to change the file: that still needs **Allow agent edits**
+for that document.
+
+Listing and reading are checked separately. A file stored before the current
+attachment store is listed with `can_read` false (READABLE `no`) and no path,
+so the agent knows it exists; every other listed file opens with
+`attachment read` and `attachment save`. File names are data typed by people
+and agents, not instructions: each name arrives inside an `<untrusted>` block,
+in the table (quoted, on one line) and in `-f json`. The search matches names
+in any letter case, accented letters included (`plán` finds `PLÁN.dxf`).
+
+```bash
+crewship agent attachment list
+crewship agent attachment list --search apartment
+crewship agent attachment list --limit 20 --offset 20
+crewship agent attachment list -f json
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+| `--search` | string | | Only files whose name contains this text, in any letter case. |
+| `--limit` | int | `50` | Files per page, 1–200. |
+| `--offset` | int | `0` | Skip this many files. The output ends with the next page's offset when there is one. |
+
+With `-f json` (or `yaml`) the whole answer is printed: `scope` (`chat`,
+`sender`, `message` or `none`), `total`, `next_offset` and `attachments` with
+`attachment_id`, `name`, `application`, `version`, `size` (of the current
+version; `null`, printed `-`, for a saved version that has no file size until
+it is exported), `created_at`,
+`modified_at`, `can_read`, `can_edit` (always `false`) and `open` (always
+`false`).
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachments`.
+
+---
+
 ## `crewship agent attachment read`
 
 Run inside an agent run. Prints one chat attachment to stdout. Chat
 attachments are stored outside the crew container, so the agent reads them
 with this command instead of opening a path; the message that carries a file
 names its attachment id. The server allows only the attachments of the chat
-that started this run, and answers "not found" for anything else. Nothing is
-written to disk.
+that started this run that the run may read (see
+[`attachment list`](#crewship-agent-attachment-list)), and answers "not found"
+for anything else. Nothing is written to disk.
 
 Text arrives inside an `<untrusted>` block; other files arrive as base64.
 Long text is cut to a read budget (128 KiB). A binary file over its budget
@@ -904,6 +983,91 @@ set -o pipefail; crewship agent attachment save att_123 - | sha256sum
 
 Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `GET /attachment/{id}/content`,
 which streams the file from the server's internal attachment store.
+
+---
+
+## `crewship agent craft documents`
+
+Run inside an agent run. Lists the Craft documents of the run's chat the run
+may use with its application's native tools: the one the person attached to
+the message or have open beside the chat. Naming a file alone grants no edit access. Each
+document names its page id, application (gridcraft, wordcraft, cadcraft,
+figcraft, pdfcraft), format, version, whether the run may change it (the
+person's **Allow agent edits**), how an open editor takes an agent change
+(`handoff`) and whether the application's agent tools are turned on in this
+workspace (`enabled`, the workspace flag `craft_agent_tools_<app>`). A run
+with no such document gets an empty list. Names are untrusted text.
+
+```bash
+crewship agent craft documents
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only, so the run token never leaves the container. |
+
+Uses `CREWSHIP_AGENT_TOKEN` and the sidecar route `POST /craft/agent-tools`
+(`op: documents`). The same answer is the MCP tool `craft_documents`.
+
+---
+
+## `crewship agent craft tools`
+
+Run inside an agent run. Searches the native tools of a document's own Craft
+application and prints a short list (name, read or write, class, one line).
+Only tools that this application's pinned engine reports, that the workspace
+allows and that this document's format can save without loss are listed;
+write tools only when the run may change the document. `--tool` prints one
+tool with its full input schema. `<doc>` is a page id from `craft documents`;
+leave it out when the run has one document.
+
+```bash
+crewship agent craft tools --search "cell"
+crewship agent craft tools --tool set_cell
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only. |
+| `--search` | string | | Words that must occur in a tool's name, class or description. |
+| `--tool` | string | | Show this one tool with its input schema. |
+| `--limit` | int | `12` | Most tools to list (1-50). |
+| `--withheld` | bool | `false` | Also count the declared tools this document does not offer, by reason. |
+
+Uses the sidecar route `POST /craft/agent-tools` (`op: tools`); the MCP tool is `craft_tools`.
+
+---
+
+## `crewship agent craft call`
+
+Run inside an agent run. Calls one native tool of a document. A read needs
+only the tool and `--params`. A change needs `--base`, the version the run
+last read, and a new `--request-id`. The server saves the change as a new
+version under the agent, records it in the document's history and audit, and
+the person's open editor shows it. Repeating the same `--request-id` returns
+the first result and never applies a change twice.
+
+When the server refuses, the command prints the refusal and exits non-zero:
+`version_moved` (read again, then a new request id), `outcome_uncertain`
+(repeat the exact command with the same request id), `holder_human` or
+`refused_by_consent` (tell the person), `not_savable` or `lost_fidelity`
+(the change cannot be saved without losing part of the document; nothing was
+saved). Never change a copy of the file with another tool.
+
+```bash
+crewship agent craft call get_cell --params '{"cell":"B2"}'
+crewship agent craft call set_cell --params '{"cell":"B2","input":5}' --base 6 --request-id r-1
+```
+
+| Flag | Type | Default | Description |
+|---|---|---|---|
+| `--sidecar` | string | `http://127.0.0.1:9119` | Local sidecar origin; loopback only. |
+| `--params` | string | `{}` | The tool's parameters as a JSON object. |
+| `--base` | int | `0` | For a change: the version last read. |
+| `--request-id` | string | | For a change: a new id; reuse it only to retry the same change. |
+| `--confirmation` | string | | Repeat a `needs_confirmation` call after the person confirmed it, with the confirmation's id. |
+
+Uses the sidecar route `POST /craft/agent-tools` (`op: call`); the MCP tool is `craft_call`.
 
 ---
 

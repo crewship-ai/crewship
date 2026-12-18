@@ -602,6 +602,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		msgOpt = opts[0]
 	}
 
+	if msgOpt.ReceivedAt.IsZero() {
+		msgOpt.ReceivedAt = time.Now()
+	}
+
 	// Resolve chat BEFORE persisting user message so we can fail-fast on
 	// config errors (e.g. unprovisioned devcontainer) without polluting
 	// conversation history.
@@ -678,6 +682,16 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			// Resolved again below with a new send's access checks.
 			msgOpt.Metadata = map[string]any{"page_context": map[string]any{"slug": rerun.pageSlug}}
 		}
+		// The document the message was sent beside stays its document,
+		// verified again like a new send's.
+		if meta, ok := rerun.user.Metadata.(map[string]any); ok {
+			if claim, ok := savedOpenDocumentClaim(meta[OpenDocumentMetadataKey]); ok {
+				if msgOpt.Metadata == nil {
+					msgOpt.Metadata = map[string]any{}
+				}
+				msgOpt.Metadata[OpenDocumentMetadataKey] = claim
+			}
+		}
 	}
 	// "Send again" of a message saved as not run (agent busy elsewhere): the saved turn runs, with
 	// only its Sheet references from the client, which are checked again below.
@@ -745,6 +759,14 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		refsErr = ErrArtifactRefUnavailable
 	}
 	artifactRefVersions := requestedArtifactRefVersions(msgOpt.Metadata)
+	// A versioned edit request must never silently become a read-only turn
+	// if the administrator closes access between viewing and sending.
+	if !hasArtifactRefs && len(artifactRefVersions) > 0 && refsErr == nil {
+		streamFn(ws.ChatEvent{Type: "error", Content: "Agent edits are unavailable for this document. Check workspace settings or turn off Allow agent edits to send a read-only message."})
+		return ErrArtifactRefUnavailable
+	}
+	// A file name alone can only identify a document for reading.
+	namedDocument := b.namedCraftDocument(ctx, info, content, msgOpt.Metadata, hasArtifactRefs || refsErr != nil || hasPage || resend)
 	if refsErr == nil && hasArtifactRefs {
 		refsErr = b.artifactRefRecorder.CheckArtifactRefVersions(ctx, info.HumanAuthority, artifactRefs, artifactRefVersions)
 	}
@@ -859,6 +881,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		}
 		content += block
 	}
+	// P1b: the document the person has open beside the chat, verified and
+	// pinned to this message and its run. Read-only context: it never grants
+	// a write, and an invalid claim is dropped, never failing the send.
+	openDocument := b.openDocumentFor(ctx, info, userID, chatID, msgOpt.Metadata)
 
 	// PR-D F5: refuse to start an agent whose hire is still awaiting
 	// operator approval (guided autonomy lands the row with
@@ -885,6 +911,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			userMsgMetadata = map[string]any{}
 		}
 		userMsgMetadata.(map[string]any)["page_context"] = pageContext
+	}
+
+	if openDocument != nil {
+		if userMsgMetadata == nil {
+			userMsgMetadata = map[string]any{}
+		}
+		userMsgMetadata.(map[string]any)[OpenDocumentMetadataKey] = *openDocument
 	}
 
 	if documentCreation != nil {
@@ -986,6 +1019,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				return ErrArtifactRefUnavailable
 			}
 		}
+		b.recordCraftMessageDocument(ctx, info, triggerMessageID, openDocument, openDocumentClaim(msgOpt.Metadata), namedDocument)
 		if artifactProject != nil {
 			return b.artifactProjectIntentRecorder.RecordArtifactProjectIntent(ctx, info.HumanAuthority, triggerMessageID, *artifactProject)
 		}
@@ -1252,7 +1286,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// gave us, exactly as before.
 	needsProvision := (info.DevcontainerConfig != "" && devcontainerNeedsProvision(info.DevcontainerConfig, info.MiseConfig)) ||
 		(b.provisioning != nil && adapterNeedsImage(info.CLIAdapter))
-	cachedImageMissing := false
+	cachedImageMissing, cachedImagePresent := false, false
 	if needsProvision && info.CachedImage != "" {
 		if checker, ok := b.container.(imagePresenceChecker); ok {
 			present, err := checker.ImagePresentLocally(ctx, info.CachedImage)
@@ -1264,6 +1298,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 					"crew_slug", info.CrewSlug, "image", info.CachedImage, "error", err)
 			} else if !present {
 				cachedImageMissing = true
+			} else {
+				cachedImagePresent = true
 			}
 		}
 	}
@@ -1272,6 +1308,24 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// any path) after the last build, or the build predates verification.
 	adapterUncovered := b.provisioning != nil && needsProvision && info.CachedImage != "" && !cachedImageMissing &&
 		!devcontainer.ImageCoversAdapter(info.CachedRequirements, info.CLIAdapter)
+	launch := chatLaunch{logger: b.logger, receivedAt: msgOpt.ReceivedAt, crewID: info.CrewID, messageID: triggerMessageID}
+	if !msgOpt.ImageCheckRecorded {
+		state := "unknown"
+		switch {
+		case !needsProvision:
+			state = "not_required"
+		case info.CachedImage == "":
+			state = "unassigned"
+		case cachedImageMissing:
+			state = "missing"
+		case adapterUncovered:
+			state = "adapter_uncovered"
+		case cachedImagePresent && devcontainer.ImageCoversAdapter(info.CachedRequirements, info.CLIAdapter):
+			state = "ready"
+		}
+		launch.mark("image_check", "image_state", state)
+		msgOpt.ImageCheckRecorded = true
+	}
 	if needsProvision && (info.CachedImage == "" || cachedImageMissing || adapterUncovered) {
 		if rerun != nil {
 			// A rerun is never queued behind a build: the older version
@@ -1291,7 +1345,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		var (
 			status     string
 			enqErr     error
-			alreadyJob bool
+			queueState = "unknown"
 		)
 		if b.provisioning != nil {
 			res, e := b.provisioning.EnqueueForCrew(ctx, info.CrewID, info.WorkspaceID)
@@ -1300,12 +1354,15 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Warn("auto-provision enqueue failed",
 					"crew_slug", info.CrewSlug, "error", enqErr)
 				status = "failed"
+				queueState = "failed"
 			} else if res.AlreadyRunning {
 				status = "running"
-				alreadyJob = true
+				queueState = "already_running"
 			} else if res.Started {
 				status = "pending"
+				queueState = "started"
 			}
+			launch.mark("provision_queue", "queue_state", queueState)
 		} else {
 			// No provisioner wired (e.g. server started without Docker).
 			// Fall back to the original "run the CLI" hint so the user has
@@ -1391,7 +1448,6 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		if enqErr != nil {
 			return enqRefusal
 		}
-		_ = alreadyJob
 
 		// Attach the deferred message to the job so the SERVER resumes it —
 		// exactly once — when the build finishes, instead of relying on a
@@ -1479,7 +1535,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				b.logger.Info("queue_if_busy could not queue", "chat_id", chatID, "error", err)
 			}
 		}
-		refusal, _ := keepNotRun(fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy), "agent_busy_chat", notRunBusyChatReason)
+		refusal, _ := keepNotRun(fmt.Errorf("chat %s: %w", chatID, ws.ErrAgentBusy), "agent_busy_chat", busyMessageReason(notRunBusyChatReason, hasArtifactRefs))
 		return refusal
 	}
 	defer b.markRunEnd(chatID)
@@ -1572,7 +1628,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w: %w", info.AgentID, ws.ErrServerCapacity, ErrAgentBusyElsewhere, ws.ErrAgentBusy), ws.ServerCapacityCode, notRunServerCapacityReason)
 			return refusal
 		}
-		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
+		refusal, _ := keepNotRun(fmt.Errorf("agent %s: %w: %w", info.AgentID, ErrAgentBusyElsewhere, ws.ErrAgentBusy), "agent_busy", busyMessageReason(notRunAgentBusyReason, hasArtifactRefs))
 		return refusal
 	}
 	// The pump runs AFTER End releases the lock (not before — a pump while
@@ -1925,8 +1981,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 
 	// The files this turn names, resolved against the chat's stored uploads:
 	// the agent text needs it to tell blob attachments by id, and B8 to pass
-	// them natively.
-	turnStored := b.storedTurnAttachments(ctx, info, chatID, originalContent)
+	// them natively. A file the run may not read (chatqueue.RunFileAudience,
+	// the server doors' rule) is named only as unavailable and never read.
+	turnStored := b.withholdUnreadable(ctx, info, userID, chatID, b.storedTurnAttachments(ctx, info, chatID, originalContent))
 	req := info.ToAgentRunRequest(AgentRunOverrides{
 		ChatID:      chatID,
 		ContainerID: containerID,
@@ -1937,6 +1994,13 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		CPUs:        cpuVal,
 		MaxTurns:    msgOpt.MaxTurns,
 	})
+	// P1a: a private chat's turn is told how many files the chat has and the
+	// command that lists them — a count, never names or content.
+	req.ChatFileCount = b.privateChatFileCount(ctx, info, userID, chatID)
+	// P1b: one line naming the document open beside the chat when this
+	// message was sent. Built from the pinned copy, so opening another
+	// document during the run does not change it.
+	req.OpenDocumentLine = openDocumentLine(openDocument)
 	// B8: the files this turn names, verified against the chat's stored
 	// uploads, for adapters that take them as native arguments.
 	if msgOpt.NativeAttachments {
@@ -2013,6 +2077,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	turnCounts := &turnStepCounter{}
 	contextCompacted := false
 	var lastTextAt time.Time
+	firstTextSent := false
 	handler := func(event orchestrator.AgentEvent) {
 		// B5/V14: what the runtime reports the model read replaces nothing in
 		// the estimate; it rides beside it on the context report.
@@ -2068,6 +2133,10 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 			Content:  event.Content,
 			Metadata: event.Metadata,
 		})
+		if !firstTextSent && event.Type == "text" && strings.TrimSpace(event.Content) != "" {
+			firstTextSent = true
+			launch.mark("first_text", "run_id", runID)
+		}
 		// Assemble the structured parts for faithful re-rendering. The
 		// accumulator itself decides which event types are content parts
 		// (text/thinking/tool_call/tool_result/image) and ignores transport
@@ -2093,7 +2162,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// concurrent routine/webhook run of the same agent no longer share them.
 	if hasArtifactRefs {
 		admitted := len(artifactRefs) == 1 && b.orch.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter)
-		req.UserMessage, req.GridCraftMCPRead = AttachedSheetRun(req.UserMessage, artifactRefs, admitted)
+		req.UserMessage, req.GridCraftMCPRead = AttachedCraftRun(req.UserMessage, artifactRefs, b.craftAttachedApps(ctx, info, artifactRefs), admitted)
 	}
 	if documentCreation != nil {
 		req.UserMessage = documentCreationRunPrompt(content, documentCreation)
@@ -2185,7 +2254,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 				streamFn(ws.ChatEvent{Type: "error", Content: "The server has no free place to run agents right now, so this message did not run. Send it again in a moment.", Metadata: withNotRun(map[string]any{"code": ws.ServerCapacityCode}, kept)})
 				return refusal
 			}
-			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", notRunAgentBusyReason)
+			refusal, kept := keepNotRun(fmt.Errorf("create durable run: %w: %w", err, ws.ErrAgentBusy), "agent_busy", busyMessageReason(notRunAgentBusyReason, hasArtifactRefs))
 			if errors.Is(refusal, ErrArtifactConsentStale) {
 				return refusal
 			}
@@ -2218,6 +2287,9 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	var observedTerminalAfterStop bool
 	req.ObservedTerminalAfterStop = func() { observedTerminalAfterStop = true }
 	req.CapturedExit = func(at string) { capturedCompletedAt = at }
+	// OnExecStarted runs only after a successful provider exec. This measures
+	// transport startup, not the CLI inside a possible shell wrapper.
+	req.OnExecStarted = func(string) { launch.mark("exec_started", "run_id", runID) }
 	runCtx, chatWork := b.bindHostChatWork(ctx, &req, runID)
 	defer chatWork.Close()
 	auditEnabled, auditErr := b.convStore.BeginRunAuditWithPrivacy(runCtx, chatID, runID, req.StrictContentPrivacyEnabled())

@@ -10,6 +10,7 @@ import { encodeApiPathSegment, requireApiPathSegment } from "@/lib/api-path-segm
 import { loadChatHistory } from "@/hooks/use-chat-history"
 import { apiFetch, AUTH_EVENT, tryRefresh } from "@/lib/api-fetch"
 import { projectInputVersionIds } from "@/components/features/chat/files/project-input-metadata"
+import { hasSendMetadata } from "@/components/features/chat/artifact-context/open-document"
 import { isNativeCraftInstruction, NATIVE_CRAFT_INSTRUCTION_REFUSAL } from "@/lib/native-craft-instruction"
 import { AskSubmissionError, askSubmissionError } from "@/lib/ask-submission-error"
 import { ASK_SUBMISSION_METADATA_KEY } from "@/components/features/chat/asks/ask-envelope"
@@ -2203,7 +2204,7 @@ export function useChat({ sendOptIns, canSend = true, realtimeEnabled = true, ws
       const receiptId = refreshedSheet ? uuid() : undefined
       // An opted-in plain send may be queued instead of run; its receipt ties
       // the private message_queued ack to this optimistic turn.
-      const queueReceiptId = !receiptId && !metadata && sendOptIns?.queue_if_busy ? uuid() : undefined
+      const queueReceiptId = !receiptId && !hasSendMetadata(metadata) && sendOptIns?.queue_if_busy ? uuid() : undefined
       const clientMessageId = queueReceiptId ? clientMessageIdsRef.current?.idFor(sessionId, content.trim()) : undefined
       let confirmation: Promise<boolean> | undefined
       if (submissionId) {

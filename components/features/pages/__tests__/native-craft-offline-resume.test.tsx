@@ -1,0 +1,352 @@
+// D3: a lost network keeps the editor on screen, read-only, and puts what was written back once the
+// connection returns; kept drafts are said in the bar without Edit first. The real document client runs
+// against a scripted server; the journal and its read-only peek are scripted.
+import {webcrypto} from 'node:crypto'
+import {act,cleanup,fireEvent,render,screen} from '@testing-library/react'
+import {afterEach,beforeEach,describe,expect,it,vi,type Mock} from 'vitest'
+import type {NativeDraft,NativeDraftJournal,NativeRecovery} from '@/lib/mooring/native-draft'
+import type {NativeEditorPortOptions} from '@/lib/mooring/native-editor-port'
+import {NativeCraftEditorHost} from '../native-craft-editor-host'
+
+type Route='sessions'|'reauthorize'|'lease'|'document'|'save'|'events'|'action'|'draft-key'|'proposals'|'other'
+const m=vi.hoisted(()=>({server:undefined as unknown as (input:string,init:RequestInit)=>Promise<Response>,port:vi.fn(),journal:vi.fn(),capture:vi.fn(),purge:vi.fn(),peek:vi.fn(),confirmNewer:vi.fn()}))
+vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:string,init:RequestInit)=>m.server(input,init),tryRefresh:async()=>'ok',AUTH_EVENT:'unit-native-auth-retired'}))
+vi.mock('@/lib/server-base',async()=>({...await vi.importActual('@/lib/server-base'),getAuthMode:()=>'bearer'}))
+vi.mock('@/lib/mooring/native-editor-port',async()=>({
+ ...await vi.importActual<typeof import('@/lib/mooring/native-editor-port')>('@/lib/mooring/native-editor-port'),
+ createNativeEditorPort:m.port,
+}))
+vi.mock('@/lib/mooring/native-draft',async()=>({...await vi.importActual('@/lib/mooring/native-draft'),openNativeDraftJournal:m.journal,peekNativeRecovery:m.peek}))
+vi.mock('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet',async()=>({...await vi.importActual('@/components/features/chat/artifact-context/sheet/confirm-unsaved-sheet'),confirmRestoreOverNewer:m.confirmNewer}))
+vi.mock('@/lib/artifact-drafts',async()=>({...await vi.importActual('@/lib/artifact-drafts'),captureLocalDraftPage:m.capture,purgeLocalDraftPage:m.purge}))
+vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
+vi.mock('../native-craft-agent-task-status',()=>({NativeCraftAgentTaskStatus:()=>null}))
+vi.mock('../native-craft-version-history',()=>({NativeCraftVersionHistory:()=>null}))
+vi.mock('../workbook-editor-host',()=>({editorFrameSupported:()=>true,createEditorFrame:(doc:Document,src:string,onLoad:()=>void)=>{const f=doc.createElement('iframe');f.srcdoc='';f.src=src;queueMicrotask(onLoad);return f}}))
+
+const holder={actor_id:'user:human',display_name:'Pavel',kind:'human'}
+let leaseDurationMs=15_000,docVersion='1'
+const mineLease=()=>({can_edit:true,holder,mine:true,generation:'7',can_write:true,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+leaseDurationMs).toISOString(),handoff_requested_by:[]})
+const vacant=()=>({can_edit:true,holder:null,mine:false,generation:null,can_write:false,acquired_at:null,expires_at:null,handoff_requested_by:[]})
+const jana=()=>({can_edit:true,holder:{actor_id:'user:jana',display_name:'Jana',kind:'human',live:true},mine:false,generation:'9',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(Date.now()+15_000).toISOString(),handoff_requested_by:[]})
+/** What the lease route answers; a take-over always answers ours. */
+let leaseNow:()=>unknown=mineLease
+/** What a take-over answers; by default it is granted. */
+let actionNow:()=>Response=()=>json(mineLease())
+const bundle='b'.repeat(64)
+const bytes=btoa('{"body":[]}')
+const json=(value:unknown,status=200)=>new Response(JSON.stringify(value),{status})
+const encoder=new TextEncoder()
+function route(url:string):Route{
+ if(url.includes('/draft-key'))return 'draft-key'
+ if(url.includes('sessions/reauthorize'))return 'reauthorize'
+ if(url.includes('craft/sessions'))return 'sessions'
+ if(url.includes('craft/lease/'))return 'action'
+ if(url.includes('craft/lease'))return 'lease'
+ if(url.includes('craft/events'))return 'events'
+ if(url.includes('craft/proposals'))return 'proposals'
+ if(url.includes('craft/document/'))return 'save'
+ if(url.includes('craft/document'))return 'document'
+ return 'other'
+}
+/** One scripted server. `reachable` is the browser's network, `state` the server's truth. */
+function scriptedServer(){
+ const s={
+  reachable:true,
+  state:'readable' as 'readable'|'read-lost'|'comment-only'|'signed-out'|'reader',
+  proofDelay:0,
+  stall:new Set<Route>(),
+  calls:[] as Route[],
+  stream:undefined as ReadableStreamDefaultController<Uint8Array>|undefined,
+  probes:[] as AbortSignal[],
+  retiredPush:0,
+  push(event:string,value:unknown){s.stream!.enqueue(encoder.encode(`event: ${event}\ndata: ${JSON.stringify(value)}\n\n`))},
+  dropStream(){s.stream?.error(TypeError('network down'));s.stream=undefined},
+  count(name:Route){return s.calls.filter(call=>call===name).length},
+ }
+ m.server=async(input,init)=>{
+  const name=route(String(input));s.calls.push(name)
+  if(name==='draft-key'&&init.signal)s.probes.push(init.signal)
+  if(!s.reachable)throw TypeError('Failed to fetch')
+  // The server decides when the request arrives; a delay only holds the answer.
+  const state=s.state
+  if(s.stall.has(name))return new Promise<Response>((_,reject)=>init.signal?.addEventListener('abort',()=>reject(init.signal!.reason),{once:true}))
+  if(name==='draft-key'){
+   if(s.proofDelay)await new Promise(resolve=>setTimeout(resolve,s.proofDelay))
+   // The real route: draft-key asks canonical Page read, which Comment passes.
+   if(state==='comment-only')return json({readable:true})
+   if(state==='signed-out')return json({error:'fresh human authentication required'},401)
+   if(state==='read-lost')return json({error:'current Page read access is required',code:'draft_read_revoked'},403)
+   return json({readable:true})
+  }
+  if(s.state==='signed-out')return json({error:'authentication required'},401)
+  if(s.state==='read-lost'||s.state==='comment-only')return json({error:'native Craft access denied'},403)
+  // Read: admitted, and refused the latest content. The shared version is elsewhere.
+  if(s.state==='reader'&&name==='document')return json({error:'latest content refused'},403)
+  switch(name){
+   case 'sessions':return json({session_token:'a'.repeat(64),session_id:'private-session',application_id:'wordcraft',page_id:'p'},201)
+   case 'reauthorize':return json({renewed:false})
+   case 'lease':return json(leaseNow())
+   case 'action':return actionNow()
+   case 'save':{const request=JSON.parse(String(init.body));return json({...request,bytes:undefined,version:String(BigInt(request.baseVersion)+1n),candidateHash:request.contentHash,durability:'node',issuedBy:'crewship',phase:'committed'})}
+   case 'proposals':return json({proposals:[]})
+   case 'document':return json({version:docVersion,bytes,applicationId:'wordcraft',enginePin:'a'.repeat(64),editorBundle:bundle,editorURL:`https://editor.example/b/${bundle}/index.html`,quota:{usedBytes:'1',limitBytes:'100',warning:false,retention:'all'}})
+   case 'events':{
+    const body=new ReadableStream<Uint8Array>({start(controller){s.stream=controller}})
+    return new Response(body,{headers:{'Content-Type':'text/event-stream'}})
+   }
+   default:return json({})
+  }
+ }
+ return s
+}
+
+let server:ReturnType<typeof scriptedServer>,options:NativeEditorPortOptions[],online=true
+let journal:{persist:Mock<NativeDraftJournal['persist']>,confirm:Mock,recovery:Mock,discardRecovered:Mock,onRetire:Mock,close:Mock,revokeRead:Mock,eraseOwnRow:Mock}
+const frame=()=>document.querySelector('iframe') as HTMLIFrameElement|null
+const contentVisible=()=>{const f=frame();return Boolean(f&&f.style.visibility!=='hidden'&&f.style.opacity!=='0')}
+const barText=()=>[...document.querySelectorAll('[data-slot="craft-status-text"],[role="status"]')].map(node=>node.textContent??'').join(' | ')
+async function advance(ms:number){let left=ms;while(left>0){const step=Math.min(250,left);await act(async()=>{await vi.advanceTimersByTimeAsync(step)});left-=step}}
+const realTimeout=globalThis.setTimeout
+async function settle(ready:()=>boolean,rounds=300){for(let i=0;i<rounds&&!ready();i++){await advance(20);await new Promise(resolve=>realTimeout(resolve,5))}}
+const kept=(draft:Partial<NativeDraft>={},savedAt=Date.now()-60_000):NativeRecovery=>({draft:{applicationId:'wordcraft',enginePin:'a'.repeat(64),sessionId:'earlier',generation:'5',baseVersion:'1',editorRevision:'r-earlier',bytes:encoder.encode('{"body":["kept"]}'),...draft},actions:['compare','copy'],source:{id:'row-1',snapshot:'s'},savedAt})
+function show(){render(<NativeCraftEditorHost workspaceId="w" pageId="p" humanId="human" enabled/>)}
+async function edit(){
+ show()
+ await advance(50)
+ server.push('lease',mineLease());await advance(50)
+ fireEvent.click(screen.getByRole('button',{name:/^(Take over editing|Edit)$/}))
+ await settle(()=>contentVisible()&&server.count('action')>0&&!screen.queryByRole('button',{name:/^(Take over editing|Edit)$/}))
+ expect(contentVisible()).toBe(true)
+}
+/** The network goes: the browser says so, nothing reaches the server, the stream breaks. */
+async function goOffline(){
+ online=false;server.reachable=false;server.dropStream()
+ act(()=>{window.dispatchEvent(new Event('offline'))})
+}
+/** The stream gives up after its retries and the editor stops writing, staying on screen. */
+async function untilKept(){
+ const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
+ for(let i=0;i<40&&!(readOnly()&&!screen.queryByRole('button',{name:/^(Stop editing|Done)$/})&&barText().includes('Offline · your changes are kept in this browser'));i++)await settle(()=>false,25)
+}
+async function comeBack(){
+ online=true;server.reachable=true
+ act(()=>{window.dispatchEvent(new Event('online'))})
+}
+const saves=()=>server.count('save')
+
+beforeEach(()=>{
+ leaseDurationMs=15_000;docVersion='1';leaseNow=mineLease;actionNow=()=>json(mineLease());online=true
+ vi.useFakeTimers({shouldAdvanceTime:false})
+ vi.stubGlobal('crypto',webcrypto)
+ Object.defineProperty(window.navigator,'onLine',{configurable:true,get:()=>online})
+ server=scriptedServer();options=[]
+ journal={persist:vi.fn<NativeDraftJournal['persist']>().mockResolvedValue(undefined),confirm:vi.fn().mockResolvedValue(undefined),recovery:vi.fn().mockResolvedValue([]),discardRecovered:vi.fn().mockResolvedValue(undefined),onRetire:vi.fn(()=>()=>{}),close:vi.fn().mockResolvedValue(undefined),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn().mockResolvedValue(undefined)}
+ m.journal.mockResolvedValue(journal);m.peek.mockResolvedValue([]);m.confirmNewer.mockResolvedValue(false)
+ m.capture.mockResolvedValue({local:[],artifacts:[],documents:[]});m.purge.mockResolvedValue(undefined)
+ m.port.mockImplementation((o:NativeEditorPortOptions)=>{options.push(o);queueMicrotask(()=>o.onReady?.('qualified'));return {loaded:vi.fn(),handleWindowMessage:vi.fn(),bootstrap:vi.fn().mockResolvedValue({bytes:encoder.encode('{"body":[1]}'),editorRevision:'initial',documentId:'doc'}),snapshot:vi.fn().mockResolvedValue({bytes:encoder.encode('{"body":[1]}'),editorRevision:'typed',documentId:'doc'}),validate:vi.fn().mockResolvedValue(undefined),ack:vi.fn().mockResolvedValue(true),saveFailed:vi.fn(),setReadOnly:vi.fn(async(v:boolean)=>v),close:vi.fn()}})
+})
+afterEach(()=>{cleanup();vi.useRealTimers();vi.unstubAllGlobals();vi.clearAllMocks();delete (window.navigator as {onLine?:boolean}).onLine})
+
+describe('after a reload, in View only',()=>{
+ it('says at once that this browser keeps unsaved changes, with when, and offers Restore',async()=>{
+  leaseNow=vacant;m.peek.mockResolvedValue([kept()])
+  show()
+  await settle(()=>barText().includes('You have unsaved changes from'))
+  expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/)
+  expect(screen.getByRole('button',{name:'Restore'})).toBeEnabled()
+  expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  // Nothing was opened for writing, and nothing erased.
+  expect(m.journal).not.toHaveBeenCalled();expect(journal.discardRecovered).not.toHaveBeenCalled()
+ })
+ it('says nothing for a kept draft the server already holds',async()=>{
+  leaseNow=vacant;m.peek.mockResolvedValue([kept({bytes:Uint8Array.from(atob(bytes),c=>c.charCodeAt(0))})])
+  show()
+  await advance(2_000);await settle(()=>false,40)
+  expect(barText()).not.toContain('unsaved changes')
+ })
+ it('a session whose lease went to someone else says who edits now and that the changes are kept',async()=>{
+  leaseNow=jana;m.peek.mockResolvedValue([kept()])
+  show()
+  await settle(()=>barText().includes('Jana is editing now · your changes are kept'))
+  expect(barText()).toContain('Jana is editing now · your changes are kept')
+  expect(screen.getByRole('button',{name:'Restore my changes'})).toBeDisabled()
+  expect(screen.queryByRole('button',{name:'Restore'})).toBeNull()
+ })
+})
+describe('Restore',()=>{
+ it('on the same base version opens the draft in the editor and saves it',async()=>{
+  leaseNow=vacant;const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  leaseNow=mineLease
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
+  expect(m.confirmNewer).not.toHaveBeenCalled()
+  // The editor opened on the kept bytes, not the server's.
+  expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
+  await settle(()=>/Saved/.test(barText()))
+  expect(barText()).toMatch(/Saved/)
+ })
+ it('over a newer version asks first; No keeps the draft and saves nothing, Yes saves it on top',async()=>{
+  leaseNow=vacant;docVersion='2';const row=kept();m.peek.mockResolvedValue([row]);journal.recovery.mockResolvedValue([row])
+  show()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore'})))
+  fireEvent.click(screen.getByRole('button',{name:'Restore'}))
+  await advance(2_000)
+  expect(m.confirmNewer).toHaveBeenCalledWith('1','2');expect(saves()).toBe(0);expect(server.count('action')).toBe(0)
+  expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  m.confirmNewer.mockResolvedValue(true);leaseNow=mineLease
+  fireEvent.click(screen.getByRole('button',{name:'Restore my changes'}))
+  await settle(()=>saves()>0&&journal.discardRecovered.mock.calls.length>0)
+  expect(saves()).toBe(1);expect(journal.discardRecovered).toHaveBeenCalledWith(row)
+ })
+})
+describe('a lost network',()=>{
+ it('keeps the editor on screen read-only with the offline bar, and on reconnect re-saves the change',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  await goOffline()
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+  await untilKept()
+  expect(barText()).toContain('Offline · your changes are kept in this browser')
+  expect(barText()).not.toContain('Not connected')
+  // Still on screen; the editor itself is read-only.
+  const port=m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}
+  expect(contentVisible()).toBe(true);expect(port.setReadOnly.mock.calls.at(-1)?.[0]).toBe(true)
+  const offlineSaves=saves()
+  // While away the lease lapsed; nobody took it.
+  leaseNow=vacant
+  await comeBack()
+  leaseNow=mineLease
+  await settle(()=>saves()>offlineSaves&&/Saved/.test(barText()),600)
+  expect(saves()).toBeGreaterThan(offlineSaves)
+  // A fresh take-over that opened the kept draft (read from the journal before mounting), then saved it.
+  expect(server.count('action')).toBe(2);expect(journal.recovery).toHaveBeenCalledTimes(2)
+  expect(barText()).toMatch(/Saved/);expect(barText()).not.toContain('Offline')
+  expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
+ })
+ it('when someone saved meanwhile keeps the draft and offers Restore my changes instead of saving',async()=>{
+  await edit()
+  journal.recovery.mockImplementation(async()=>journal.persist.mock.calls.map(([draft]):NativeRecovery=>({draft,actions:['compare','copy'],source:{id:'own',snapshot:'s'},savedAt:Date.now()})).slice(-1))
+  await goOffline()
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+  await untilKept()
+  expect(contentVisible()).toBe(true)
+  const offlineSaves=saves()
+  leaseNow=vacant;docVersion='2'
+  await comeBack()
+  await settle(()=>Boolean(screen.queryByRole('button',{name:'Restore my changes'})),600)
+  expect(screen.getByRole('button',{name:'Restore my changes'})).toBeInTheDocument()
+  await advance(5_000)
+  expect(saves()).toBe(offlineSaves);expect(journal.discardRecovered).not.toHaveBeenCalled();expect(server.count('action')).toBe(1)
+  expect(barText()).toMatch(/You have unsaved changes from \d{1,2}:\d{2}/);expect(barText()).not.toContain('Offline')
+ })
+})
+// D14 (2026-12-17, round 5): after an outage with nothing unsaved, a tab that was editing edits again,
+// when the document is still on that version and nobody else took it; otherwise it stays plainly view only.
+describe('back after a lost network with nothing unsaved',()=>{
+ // The editor renders exactly the server version and nothing was typed: its capture is that version.
+ beforeEach(()=>{
+  const base=m.port.getMockImplementation()!,server=Uint8Array.from(atob(bytes),c=>c.charCodeAt(0))
+  m.port.mockImplementation((o:NativeEditorPortOptions)=>{const p=base(o) as {bootstrap:Mock;snapshot:Mock};const clean={bytes:server,editorRevision:'initial',documentId:'doc',nativeState:'n1'};p.bootstrap.mockResolvedValue(clean);p.snapshot.mockResolvedValue(clean);return p})
+ })
+ async function offlineClean(){
+  await goOffline()
+  const readOnly=()=>(m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]===true
+  for(let i=0;i<40&&!(readOnly()&&barText().includes('Offline · reconnecting when the network is back'));i++)await settle(()=>false,25)
+  expect(barText()).toContain('Offline · reconnecting when the network is back')
+ }
+ it('reopens a Word reader after a lease event needs a read while offline',async()=>{
+  leaseNow=vacant
+  show()
+  await settle(()=>contentVisible()&&Boolean(server.stream))
+  expect(contentVisible()).toBe(true)
+  const opened=server.count('sessions'),reads=server.count('document')
+  // An agent takes the lease. Its event is already buffered but the read fails.
+  online=false;server.reachable=false
+  server.push('lease',vacant())
+  await settle(()=>server.count('document')>reads)
+  expect(server.count('document')).toBeGreaterThan(reads)
+  act(()=>{window.dispatchEvent(new Event('offline'))})
+  await advance(200)
+  docVersion='2'
+  await comeBack()
+  await settle(()=>server.count('sessions')>opened&&contentVisible()&&options.at(-1)?.scope.baseVersion==='2')
+  expect(server.count('sessions')).toBeGreaterThan(opened)
+  expect(contentVisible()).toBe(true)
+  expect(options.at(-1)?.scope.baseVersion).toBe('2')
+  expect(saves()).toBe(0)
+ })
+ it('takes the editing back by itself, without a save',async()=>{
+  await edit()
+  await offlineClean()
+  leaseNow=vacant
+  await comeBack()
+  leaseNow=mineLease
+  await settle(()=>server.count('action')>1&&Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),600)
+  expect(server.count('action')).toBe(2)
+  expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
+  expect((m.port.mock.results.at(-1)!.value as {setReadOnly:Mock}).setReadOnly.mock.calls.at(-1)?.[0]).toBe(false)
+  expect(saves()).toBe(0)
+ })
+ // D15: the lease is still this tab's earlier session's (its stream closed with the network) until it lapses,
+ // and the server refuses a take-over before then. The bar says editing is being resumed, and nothing is
+ // asked before the lapse, so nothing is refused.
+ it('while the earlier session lapses says it is resuming, and takes it back at the lapse without a refusal',async()=>{
+  await edit()
+  await offlineClean()
+  const lapse=Date.now()+10_000
+  const ended=()=>({can_edit:true,holder:{...holder,live:false},mine:false,generation:'7',can_write:false,acquired_at:new Date().toISOString(),expires_at:new Date(lapse).toISOString(),handoff_requested_by:[]})
+  let refused=0,taken=false
+  leaseNow=()=>taken?mineLease():Date.now()<lapse?ended():vacant()
+  actionNow=()=>{if(Date.now()<lapse){refused++;return json({error:'native editor lease changed'},409)}taken=true;return json(mineLease())}
+  const actions=server.count('action')
+  await comeBack()
+  await settle(()=>barText().includes('Reconnecting · resuming editing…'),300)
+  expect(barText()).toContain('Reconnecting · resuming editing…')
+  expect(barText()).not.toContain('View only')
+  expect(screen.queryByText(/Your earlier session ends in a moment/)).toBeNull()
+  expect(screen.queryByRole('button',{name:/^(Take over editing|Edit)$/})??{disabled:true}).toHaveProperty('disabled',true)
+  await settle(()=>Boolean(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})),1_200)
+  expect(screen.getByRole('button',{name:/^(Stop editing|Done)$/})).toBeInTheDocument()
+  expect(refused,'nothing is asked before the earlier session lapsed').toBe(0)
+  expect(server.count('action')-actions).toBe(1)
+  expect(barText()).not.toContain('Reconnecting')
+  expect(saves()).toBe(0)
+ })
+ it('stays view only when the document moved on meanwhile',async()=>{
+  await edit()
+  await offlineClean()
+  leaseNow=vacant;docVersion='2'
+  await comeBack()
+  await settle(()=>false,200)
+  expect(server.count('action')).toBe(1)
+  expect(screen.queryByRole('button',{name:/^(Stop editing|Done)$/})).toBeNull()
+  expect(barText()).not.toContain('Offline')
+ })
+ it('stays view only when someone else took the editing meanwhile',async()=>{
+  await edit()
+  await offlineClean()
+  leaseNow=jana
+  await comeBack()
+  await settle(()=>false,200)
+  expect(server.count('action')).toBe(1)
+  expect(barText()).toContain('Jana')
+ })
+})
+// D13 (2026-12-17, round 5): a slow save says "saving…" until it is answered, also when the person types on.
+describe('a save still on its way',()=>{
+ it('keeps saying saving… while it runs, through a further edit',async()=>{
+  vi.stubGlobal('XMLHttpRequest',undefined)
+  await edit()
+  server.stall.add('save')
+  act(()=>options.at(-1)!.onChanged('typed','doc'))
+  await settle(()=>barText().includes('Editing · saving…'),100)
+  expect(barText()).toContain('Editing · saving…')
+  act(()=>options.at(-1)!.onChanged('typed-more','doc'))
+  await advance(3_000)
+  expect(barText()).toContain('Editing · saving…')
+  expect(barText()).not.toContain('not saved yet')
+ })
+})

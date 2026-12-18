@@ -1,4 +1,4 @@
-//go:build linux && real_gridcraft_engine
+//go:build (linux || darwin) && real_gridcraft_engine
 
 package api
 

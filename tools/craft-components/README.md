@@ -190,3 +190,9 @@ These artifacts are unsigned. Use them for qualification only. The workflow
 cannot publish a release or change the active pins. Promotion requires
 the usual release recipe, reproducibility checks, server and browser gates,
 and a verified signed release for the nightly source.
+
+The active release includes Word, Sheet, CAD and FigCraft. The candidate adds
+PdfCraft and tests the newer workbook operations. Its qualification job
+reassembles the five archives, compares both catalogs and package checksums,
+runs the server and agent tests, and opens the editors through the browser gate.
+The release jobs continue to compare their own packages to the committed pins.

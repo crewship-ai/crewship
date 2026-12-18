@@ -103,19 +103,19 @@ test.describe("craft-agent-ui", () => {
           page.setDefaultTimeout(60_000)
           await page.goto(doc.editorPath())
           const bar = await lockControls(page, 90_000)
-          await expect(bar).toContainText("Free", { timeout: 90_000 })
+          await expect(bar).toContainText("View only", { timeout: 90_000 })
           await watchBar(page)
 
           const { workId, held } = await startFromControl(page, agent, instruct(marker))
           const task = await waitForTask(doc, workId)
           const after = await doc.head()
           const events = eventsOf(task)
-          await expect(bar, "the document is free again").toContainText("Free", { timeout: 60_000 })
+          await expect(bar, "the document is free again").toContainText("View only", { timeout: 60_000 })
           const seen = await barSeen(page)
           const panel = await taskPanel(page, "Agent task finished")
           await prd.evidence(`${app}-after-agent.png`, await page.screenshot({ fullPage: true }))
           const shown = await reloadAndRead(page, app, carries(marker))
-          await expect(bar).toContainText("Free", { timeout: 90_000 })
+          await expect(bar).toContainText("View only", { timeout: 90_000 })
           const alerts = await alertsOn(page)
           await prd.evidence(`${app}-reloaded.png`, await page.screenshot({ fullPage: true }))
           await prd.evidence(`${app}-free.json`, redact({
@@ -167,7 +167,7 @@ test.describe("craft-agent-ui", () => {
           await page.goto(doc.editorPath())
           const status = (text: string) => page.getByRole("status").filter({ hasText: text })
           await status("Read-only").waitFor({ timeout: 90_000 })
-          await (await lockButton(page, "Take over editing")).click()
+          await (await lockButton(page, "Edit")).click()
           await status("Ready to edit").waitFor()
 
           const before = await doc.head()
@@ -221,7 +221,7 @@ test.describe("craft-agent-ui", () => {
           expect(panel.alerts.join(" | "), "the page shows no alert about the finished task").toBe("")
           expect(panel.text, "the page says the agent prepared a proposal").toContain("The agent prepared a proposal for review")
         } finally {
-          const release = await lockButton(page, "Hand back", 5_000)
+          const release = await lockButton(page, "Stop editing", 5_000)
           if (await release.count().catch(() => 0)) await release.click().catch(() => {})
           await page.goto("about:blank").catch(() => {})
           const status = await deletePage(request, agent.workspaceId, doc.pageId)
@@ -273,7 +273,7 @@ test.describe("craft-agent-ui", () => {
         await expect((await agentControl(writerPage, 60_000)).getByRole("combobox", { name: "Agent" }), "the write grantee has the control, so its absence below means something").toBeVisible({ timeout: 60_000 })
 
         const published = await controlsOn(readerPage)
-        const takes = await (await lockButton(readerPage, "Take over editing", 10_000)).count()
+        const takes = await (await lockButton(readerPage, "Edit", 10_000)).count()
         const access = { writer: await availability(writerPage), reader: await availability(readerPage) }
         await prd.evidence(`${app}-read.png`, await readerPage.screenshot({ fullPage: true }))
         await prd.evidence(`${app}-edit.png`, await writerPage.screenshot({ fullPage: true }))

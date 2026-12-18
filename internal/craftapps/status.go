@@ -51,11 +51,11 @@ func (r Reason) Message() string {
 	case ReasonComponentIntegrity:
 		return "The installed application does not match the package this release trusts. Install it again."
 	case ReasonNotInstalled:
-		return "Not installed. Turning it on downloads and verifies it; offline, install it from a file."
+		return "Not installed. While it is on, Crewship downloads and verifies it; offline, install it from a file."
 	case ReasonInstalling:
 		return "Downloading and verifying the application."
 	case ReasonInstallFailed:
-		return "The download or its verification failed. Try again, or install it from a file."
+		return "The download or its verification failed. Crewship tries again on its own; retry now, or install it from a file."
 	case ReasonPlatformUnsupported:
 		return "The application does not run on this operating system or processor yet."
 	case ReasonClockUnsupported:
@@ -90,6 +90,9 @@ type Component struct {
 	// rather than the release itself.
 	Development    bool   `json:"development"`
 	Version        string `json:"version,omitempty"`
+	PackageSource  string `json:"package_source,omitempty"`
+	ManifestSHA256 string `json:"manifest_sha256,omitempty"`
+	CLI            string `json:"cli_package,omitempty"`
 	EngineRevision string `json:"engine_revision,omitempty"`
 	EngineSHA256   string `json:"engine_sha256,omitempty"`
 	EditorBundle   string `json:"editor_bundle,omitempty"`

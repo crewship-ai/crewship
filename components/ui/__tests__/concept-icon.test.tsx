@@ -55,4 +55,13 @@ describe("ConceptIcon", () => {
     expect(container.querySelector("span")!.getAttribute("class")).toContain("h-10")
     expect(container.querySelector("svg")!.getAttribute("class")).toContain("h-5")
   })
+
+  it("draws a neutral chip with no concept tint (Harbor 4 rule 5)", () => {
+    const { container } = render(<ConceptIcon concept="inbox" variant="chip" neutral />)
+    const tile = container.querySelector('[data-slot="concept-tile"]') as HTMLElement
+    expect(tile.dataset.neutral).toBe("true")
+    expect(tile.getAttribute("class")).toContain("text-muted-foreground")
+    expect(tile.getAttribute("class")).not.toContain("icon-tile")
+    expect(tile.style.getPropertyValue("--ic")).toBe("")
+  })
 })

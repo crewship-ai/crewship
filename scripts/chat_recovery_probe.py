@@ -46,6 +46,17 @@ def diagnostic(stderr):
         detail = error.get("detail", "")
     except (ValueError, KeyError, TypeError):
         return "stage=cli http=unknown"
+    # cli.CheckError reads at most 4096 bytes. A Docker build tail can
+    # already fill that budget before replyError adds its JSON wrapper.
+    # On a failed decode the CLI uses the raw prefix as detail. Recognize
+    # only the canonical opening and never emit any of the response text.
+    if not isinstance(detail, str):
+        detail = ""
+    opening = '{"error":"'
+    source = ""
+    if status == 502 and detail.startswith(opening):
+        detail = detail[len(opening):]
+        source = " source=body-prefix"
     stages = {
         "preparing the crew container image failed: trigger provisioning:": "enqueue",
         "preparing the crew container image failed:": "provision",
@@ -53,9 +64,12 @@ def diagnostic(stderr):
         "the crew container did not come up": "running-check",
         "no container runtime is configured": "runtime",
     }
-    stage = next((name for prefix, name in stages.items()
-                  if isinstance(detail, str) and detail.startswith(prefix)), "api")
-    return f"stage={stage} http={status}"
+    stage = next((name for prefix, name in stages.items() if detail.startswith(prefix)), "api")
+    if stage == "provision" and re.match(
+            r"preparing the crew container image failed: provisioning crew [A-Za-z0-9_-]+ failed: "
+            r"provision: building feature image: docker build failed for ", detail):
+        stage = "docker-build"
+    return f"stage={stage} http={status}{source}"
 
 
 def verify_image(directory, slug, started):

@@ -46,3 +46,42 @@ func TestAttachedGridCraftRunPromptUsesCurrentWriteTools(t *testing.T) {
 		}
 	}
 }
+
+func TestAttachedCraftRunExplainsChartDiscovery(t *testing.T) {
+	prompt, grid := AttachedCraftRun("Add a chart", []string{"page_1"}, []string{"gridcraft"}, true)
+	if !grid || !strings.Contains(prompt, "before describing capabilities") || !strings.Contains(prompt, "start with craft_documents") || !strings.Contains(prompt, "insert_chart") || !strings.Contains(prompt, "craft_tools") || !strings.Contains(prompt, "craft_call") {
+		t.Fatal(prompt)
+	}
+}
+
+func TestAttachedCraftRunChartPreflight(t *testing.T) {
+	prompt, grid := AttachedCraftRun("Use Graf", []string{"page_1"}, []string{"gridcraft"}, true)
+	for _, instruction := range []string{"before writing any cells", "If either is missing, stop", "Do not resume a previous edit", "Never issue parallel writes"} {
+		if !grid || !strings.Contains(prompt, instruction) {
+			t.Errorf("missing %q", instruction)
+		}
+	}
+}
+
+func TestAttachedCraftRunPDFHighlight(t *testing.T) {
+	prompt, grid := AttachedCraftRun("Highlight the sentence", []string{"p"}, []string{"pdfcraft"}, true)
+	if grid || !strings.Contains(prompt, "text_extract") || !strings.Contains(prompt, "find to comment_add") {
+		t.Fatal(prompt)
+	}
+	word, _ := AttachedCraftRun("Highlight the sentence", []string{"p"}, []string{"wordcraft"}, true)
+	if strings.Contains(word, "comment_add") {
+		t.Fatal(word)
+	}
+}
+
+func TestAttachedCraftBusyMessageExplainsWhyNoReplyWillFollow(t *testing.T) {
+	for _, reason := range []string{notRunAgentBusyReason, notRunBusyChatReason} {
+		if busyMessageReason(reason, false) != reason {
+			t.Fatal("ordinary busy send changed")
+		}
+		note := busyMessageReason(reason, true)
+		if !strings.Contains(note, "cannot queue automatically") || !strings.Contains(note, "send your request again") {
+			t.Fatal(note)
+		}
+	}
+}

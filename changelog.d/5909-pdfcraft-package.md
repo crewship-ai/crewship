@@ -1,0 +1,1 @@
+- **PDF attachments can open in PdfCraft.** When an operator installs and enables the qualified PdfCraft package, an attached PDF opens as a chat document. The active release still uses the PDF viewer by default. PdfCraft is available for testing in the candidate catalog.

@@ -5,6 +5,9 @@ on:
     paths:
       - '.github/workflows/craft-candidate.yml'
       - 'tools/craft-components/candidate/**'
+      - 'scripts/build-craft-components.py'
+      - 'scripts/ci/craft-package-gate.sh'
+      - 'e2e/craft-packages/**'
   workflow_dispatch: {}
 
 permissions:
@@ -73,3 +76,99 @@ jobs:
           path: build/craft-candidate/dist/
           if-no-files-found: error
           retention-days: 2
+
+  qualify:
+    needs: catalog
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CREWSHIP_CRAFT_TEST_PACKAGES: ${{ github.workspace }}/build/craft-candidate/dist
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          pattern: candidate-package-*
+          merge-multiple: true
+          path: build/craft-candidate/dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+        with:
+          name: candidate-catalog-${{ github.sha }}
+          path: build/craft-candidate/catalog
+      - name: Reassemble exactly the qualified candidate
+        run: |
+          set -euo pipefail
+          python3 scripts/build-craft-components.py --assemble-candidate
+          for file in catalog.txt qualification.json; do
+            cmp "build/craft-candidate/dist/$file" "build/craft-candidate/catalog/$file"
+          done
+          cd build/craft-candidate/dist
+          sha256sum --check ../catalog/package-sha256.txt
+      - uses: ./.github/actions/setup-go-embed
+        with:
+          go-version-file: go.mod
+          prime-modules: 'true'
+      - name: Install, reopen and run all five candidate packages
+        run: go test -tags craftpackages -count=1 -timeout 15m -run CandidateCraftPackages -v ./internal/server/
+      - name: Exercise packaged workbook and document tools
+        timeout-minutes: 15
+        run: |
+          set -euo pipefail
+          for app in gridcraft wordcraft; do
+            package="build/craft-candidate/dist/crewship-craft-$app.craftpkg"
+            module="$RUNNER_TEMP/$app.wasm"
+            tar -xOf "$package" "$app/engine.wasm.zst" | zstd -dc > "$module"
+            digest="$(tar -xOf "$package" manifest.json | jq -er '.component.engine.sha256')"
+            echo "$digest  $module" | sha256sum --check
+          done
+          export GRIDCRAFT_ENGINE_WASM="$RUNNER_TEMP/gridcraft.wasm"
+          export WORDCRAFT_AGENT_TEST_WASM="$RUNNER_TEMP/wordcraft.wasm"
+          go test -count=1 -v -tags real_gridcraft_engine ./internal/api -run '^TestHostedGridcraft(NativeMCP|MCPWriteTransaction|MCPReplaceTransaction|MCPClearTransaction|WritesNumericInputsToExistingRow|StructuralRoundTrip)$'
+          go test -count=1 -v ./internal/craftagent/wordcraft -run '^TestEveryWriteToolKeepsTheRestOfARichDocument$'
+      - uses: ./.github/actions/setup-node-pnpm
+        with:
+          node-version: '22'
+      - run: make build
+      - name: Install Playwright Chromium (cached)
+        timeout-minutes: 14
+        uses: ./.github/actions/setup-playwright-browser
+        with:
+          browser: chromium
+      - name: Install xvfb
+        timeout-minutes: 4
+        run: command -v xvfb-run || { sudo apt-get update -q && sudo apt-get install -y -q xvfb; }
+      - name: Install cosign for historical WordCraft verification
+        uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab
+        with:
+          cosign-release: v2.6.3
+      - name: Fetch the retained WordCraft release for the two-profile gate
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          source=tools/craft-components/retained-word-source.json
+          retain="$(jq -er .pin "$source")"
+          pins="$(cat build/craft-candidate/dist/catalog.txt)"
+          if [[ ",$pins," != *",$retain,"* ]]; then
+            mkdir -p "$RUNNER_TEMP/craft-retained-word"
+            gh release download "$(jq -er .tag "$source")" --repo "$(jq -er .repository "$source")" \
+              --pattern checksums.txt --pattern checksums.txt.pem --pattern checksums.txt.sig \
+              --pattern crewship-craft-wordcraft.craftpkg --dir "$RUNNER_TEMP/craft-retained-word"
+            echo "CRAFT_GATE_RETAINED_WORD_DIR=$RUNNER_TEMP/craft-retained-word" >> "$GITHUB_ENV"
+          fi
+      - name: Qualify agent writes with both WordCraft WASI engines
+        if: env.CRAFT_GATE_RETAINED_WORD_DIR != ''
+        timeout-minutes: 12
+        env:
+          CREWSHIP_CRAFT_TEST_PACKAGES: ${{ github.workspace }}/build/craft-candidate/dist
+        run: |
+          set -euo pipefail
+          python3 scripts/ci/verify-retained-word.py "$CRAFT_GATE_RETAINED_WORD_DIR"
+          go test -tags craftpackages -count=1 -timeout 10m -run '^TestReleaseCraftPackagesWordAgentProfiles$' -v ./internal/api/
+      # Word and Sheet in one headed Chromium under xvfb, software WebGL.
+      - name: Browser gate (open, edit, save, reopen through the real host)
+        timeout-minutes: 15
+        env:
+          CI: "1"
+        run: bash scripts/ci/craft-package-gate.sh ./crewship build/craft-candidate/dist craft-gate-results

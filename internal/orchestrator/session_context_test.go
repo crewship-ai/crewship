@@ -91,7 +91,7 @@ func TestBuildNudgeBlock_PointsAtMemoryToolNotTheFile(t *testing.T) {
 			}
 			continue
 		}
-		if !strings.Contains(nudge, "memory.write") {
+		if !strings.Contains(nudge, "memory.write") || !strings.Contains(nudge, "if available") || !strings.Contains(nudge, "Do not edit memory files directly") {
 			t.Errorf("%s: nudge must direct the agent to the memory.write tool, got %q", name, nudge)
 		}
 		if strings.Contains(nudge, "~/.memory") {

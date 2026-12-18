@@ -52,7 +52,9 @@ describe("Issues v67 details", () => {
     expect(within(group).getByRole("radio", { name: "List" })).toHaveAttribute("aria-checked", "true")
   })
 
-  it("PAR-040: inside the secondary panel the Filter button shows its word next to the funnel", () => {
+  // Harbor 4 (area 1, 98742024b): in the panel the Filter button is the funnel
+  // and its count; the word stays its accessible name and tooltip.
+  it("PAR-040: inside the secondary panel the Filter button is the funnel, named Filter", () => {
     const props: IssuesPanelProps = {
       issues: [], quickCounts: { mine: 0, reply: 0, working: 0, review: 0, blocked: 0, all: 0 }, projects: [], savedViews: [], crews: [], search: "", onSearchChange: vi.fn(),
       filters: NO_FILTERS, onFilters: vi.fn(), onClearFilters: vi.fn(), selection: null, onSelect: vi.fn(), onNewProject: vi.fn(),
@@ -63,7 +65,8 @@ describe("Issues v67 details", () => {
       </SecondaryPanelContext.Provider>,
     )
     const button = screen.getByRole("button", { name: "Filter issues" })
-    expect(button).toHaveTextContent("Filter")
-    expect(button.querySelector(".sr-only")).toBeNull()
+    // The word is only for assistive technology; the funnel is what shows.
+    expect(button.querySelector(".sr-only")).toHaveTextContent("Filter")
+    expect(button).toHaveAttribute("title", "Filter")
   })
 })

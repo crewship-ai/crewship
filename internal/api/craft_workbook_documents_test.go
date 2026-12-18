@@ -19,12 +19,17 @@ import (
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
-// craftTestWorkbook is a minimal xlsx or xlsm archive whose one cell holds marker.
-func craftTestWorkbook(t *testing.T, format, marker string) []byte {
+// craftTestWorkbook is a minimal xlsx or xlsm archive whose cell A1 holds marker, and B1, C1… the
+// further values, when given.
+func craftTestWorkbook(t *testing.T, format, marker string, more ...string) []byte {
 	t.Helper()
 	main := "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"
 	if format == "xlsm" {
 		main = "application/vnd.ms-excel.sheet.macroEnabled.main+xml"
+	}
+	cells := ""
+	for i, value := range more {
+		cells += `<c r="` + string(rune('B'+i)) + `1" t="inlineStr"><is><t>` + value + `</t></is></c>`
 	}
 	var buf bytes.Buffer
 	zw := zip.NewWriter(&buf)
@@ -32,7 +37,7 @@ func craftTestWorkbook(t *testing.T, format, marker string) []byte {
 		{"[Content_Types].xml", `<Types><Override PartName="/xl/workbook.xml" ContentType="` + main + `"/></Types>`},
 		{"xl/workbook.xml", `<workbook xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main" xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships"><sheets><sheet name="L" sheetId="1" r:id="rId1"/></sheets></workbook>`},
 		{"xl/_rels/workbook.xml.rels", `<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`},
-		{"xl/worksheets/sheet1.xml", `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>` + marker + `</t></is></c></row></sheetData></worksheet>`},
+		{"xl/worksheets/sheet1.xml", `<worksheet xmlns="http://schemas.openxmlformats.org/spreadsheetml/2006/main"><sheetData><row r="1"><c r="A1" t="inlineStr"><is><t>` + marker + `</t></is></c>` + cells + `</row></sheetData></worksheet>`},
 	} {
 		w, _ := zw.Create(part[0])
 		_, _ = w.Write([]byte(part[1]))
@@ -64,6 +69,8 @@ type workbookRig struct {
 	ws       string
 	rebase   string
 	touched  *string // X-Craft-Touched of the next save, when set
+	// X-Craft-Touched-Base of the next save, when set
+	touchedBase string
 }
 
 // workbookDocumentsFixture: a gridcraft page that keeps workbook files, version 1 the uploaded
@@ -138,6 +145,9 @@ func (rig *workbookRig) saveAttempt(body []byte, base, hash, revision, attempt s
 	}
 	if rig.touched != nil {
 		r.Header.Set("X-Craft-Touched", *rig.touched)
+	}
+	if rig.touchedBase != "" {
+		r.Header.Set("X-Craft-Touched-Base", rig.touchedBase)
 	}
 	w := httptest.NewRecorder()
 	rig.d.saveSnapshot(w, r)
@@ -300,5 +310,53 @@ func TestWorkbookSheetVersionsNameAndServeTheirFiles(t *testing.T) {
 	if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &doc) != nil || !bytes.Equal(doc.Bytes, rig.original) ||
 		doc.Version != "1" || doc.CurrentVersion != "2" || doc.Current || doc.Format != "xlsm" {
 		t.Fatalf("version read %d: version=%q format=%q", w.Code, doc.Version, doc.Format)
+	}
+}
+
+// A draft restored over a newer version (D3): its touched cells count from the version it was made
+// on. Without X-Craft-Touched-Base the newer version's own change lies outside them and the save is
+// refused; with it, the file is checked against that version, just as strictly, and saved on top.
+func TestWorkbookRestoredDraftSavesOverANewerVersionAgainstItsOwnBase(t *testing.T) {
+	rig := workbookDocumentsFixture(t, craftTestWorkbook(t, "xlsm", "original", "b0"))
+	only := func(addresses string) *string { return &addresses }
+	// Version 2: someone else changed B1.
+	rig.touched = only(`["'L'!B1"]`)
+	theirs := craftTestWorkbook(t, "xlsm", "original", "theirs")
+	if w := rig.saveAttempt(theirs, "1", workbookHash(theirs), "doc-1:7", ""); w.Code != 200 {
+		t.Fatalf("their save %d %s", w.Code, w.Body)
+	}
+	// The person's draft, made on version 1: A1 changed, B1 as version 1 had it.
+	mine := craftTestWorkbook(t, "xlsm", "mine", "b0")
+	rig.touched = only(`["'L'!A1"]`)
+	if w := rig.saveAttempt(mine, "2", workbookHash(mine), "doc-1:8", ""); w.Code != 422 || !strings.Contains(w.Body.String(), "outside_edit_scope") {
+		t.Fatalf("against version 2 the draft changes B1 outside its edits: %d %s", w.Code, w.Body)
+	}
+	for _, bad := range []string{"0", "3", "01", "x", "-1"} {
+		rig.touchedBase = bad
+		if w := rig.saveAttempt(mine, "2", workbookHash(mine), "doc-1:8", ""); w.Code != 400 {
+			t.Errorf("X-Craft-Touched-Base %q: %d %s", bad, w.Code, w.Body)
+		}
+	}
+	// Checked against version 1, a change outside the touched cells is still refused.
+	sneaky := craftTestWorkbook(t, "xlsm", "mine", "sneaky")
+	rig.touchedBase = "1"
+	if w := rig.saveAttempt(sneaky, "2", workbookHash(sneaky), "doc-1:8", ""); w.Code != 422 || !strings.Contains(w.Body.String(), "outside_edit_scope") {
+		t.Fatalf("a change outside the touched cells against version 1: %d %s", w.Code, w.Body)
+	}
+	if w := rig.saveAttempt(mine, "2", workbookHash(mine), "doc-1:8", ""); w.Code != 200 || !strings.Contains(w.Body.String(), `"version":"3"`) {
+		t.Fatalf("the restored draft over version 2: %d %s", w.Code, w.Body)
+	}
+	if doc := workbookRead(t, rig.read(nil)); doc.Version != "3" || !bytes.Equal(doc.Bytes, mine) {
+		t.Fatalf("head after the restore: version %s", doc.Version)
+	}
+	var touched string
+	if err := rig.db.QueryRow(`SELECT json_extract(ops,'$[0].params.range') FROM craft_version_ops WHERE workspace_id=? AND page_id='native-page' AND version=3`, rig.ws).Scan(&touched); err != nil || touched != "*" {
+		t.Fatalf("version 3 replaced version 2's change too, so every cell is touched for Undo; got %q: %v", touched, err)
+	}
+	// Without the header a save counts from its own base, as before.
+	rig.touchedBase = ""
+	next := craftTestWorkbook(t, "xlsm", "next", "b0")
+	if w := rig.saveAttempt(next, "3", workbookHash(next), "doc-1:9", ""); w.Code != 200 {
+		t.Fatalf("a save on its own base: %d %s", w.Code, w.Body)
 	}
 }

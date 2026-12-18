@@ -86,7 +86,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	}
 	refuse := func(reason string) {
 		if req.Method == "tools/call" {
-			text, _ := json.Marshal(map[string]string{"reason": reason})
+			text := gridCraftStructuralUnavailableText(reason, req.Params)
 			reply(map[string]any{"isError": true, "content": []map[string]string{{"type": "text", "text": string(text)}}}, nil)
 			return
 		}
@@ -137,6 +137,7 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 	}
 	cfg := qualified.application.Store
 	cfg.Enabled, cfg.Leases, cfg.Authorize = m.human.enabled, m.human.leases, m.human.authorizeNative
+	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	writePilot := m.gridCraftMCPWriteAllowed(ctx, nil, a)
 	var proof gridCraftMCPReadProof
@@ -189,54 +190,9 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 		return
 	}
 
-	state, err := store.Read(ctx, e.grant.Scope)
-	if err != nil {
-		refuse(CraftSheetReasonEngineFailed)
-		return
-	}
-	key := craftsession.HostedWorkbookKey{
-		WorkspaceID: a.WorkspaceID, PageID: e.grant.Scope.ArtifactID,
-		Version: state.LatestVersion, EnginePin: store.EnginePin(),
-	}
-	ctx, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
-	defer cancel()
-	reader, release, err := manager.AcquireHostedReader(ctx, key, func() ([]byte, error) {
-		return nativeAgentDocumentBytes(state)
-	})
-	if errors.Is(err, craftsession.ErrBusy) {
-		refuse(CraftSheetReasonBusy)
-		return
-	}
-	if err != nil {
-		refuse(CraftSheetReasonEngineFailed)
-		return
-	}
-	defer release()
-	info, err := reader.HostedCall(ctx, "crewship.info", struct{}{})
-	var profile struct {
-		Profile string `json:"profile"`
-	}
-	if err != nil || json.Unmarshal(info, &profile) != nil || profile.Profile != craftsession.HostedGridcraftProfile {
-		refuse(gridCraftMCPCapabilityUnavailable)
-		return
-	}
-	result, reason := gridCraftMCPReadResult(ctx, reader, req.Method, call, resource.URI, writeSession || writePilot && req.Method == "initialize")
-	// Workbook content might have taken a long time to read. Release it only
-	// while the original principal can still read this attachment.
-	if m.toolAuthority(ctx, e) != nil {
-		refuse(m.gridCraftMCPCredentialRefusal(ctx, a))
-		return
-	}
-	if !m.config.GridCraftMCPPilot(ctx, a.AgentID, a.CrewID) {
-		refuse(CraftSheetReasonFeatureOff)
-		return
-	}
+	result, version, reason := m.gridCraftHostedRead(ctx, e, store, manager, req.Method, call, resource.URI, writeSession || writePilot && req.Method == "initialize")
 	if reason != "" {
 		refuse(reason)
-		return
-	}
-	if req.Method == "tools/call" && !m.auditGridCraftMCPRead(ctx, e, key.Version, call, result) {
-		refuse(CraftSheetReasonEngineFailed)
 		return
 	}
 	if writePilot && m.gridCraftMCPWriteAllowed(ctx, nil, a) {
@@ -244,8 +200,11 @@ func (m *craftNativeAgentManager) gridCraftMCP(w http.ResponseWriter, r *http.Re
 			w.Header().Set("Mcp-Session-Id", proof.session)
 		}
 		if writeSession && (call.Name == "read_range" || call.Name == "get_cell") {
-			result = gridCraftMCPAddReadReceipt(result, proof.receipt(key.Version))
+			result = gridCraftMCPAddReadReceipt(result, proof.receipt(version))
 		}
+	}
+	if req.Method == "tools/call" && (call.Name == "list_commands" || call.Name == "inspect_workbook") {
+		result = gridCraftMCPAddWithheld(result, m.gridCraftStructuralReady(ctx, a.WorkspaceID, qualified))
 	}
 	reply(result, nil)
 }
@@ -375,10 +334,14 @@ func gridCraftMCPListedTools(catalog []json.RawMessage, writeEnabled bool) []jso
 	return tools
 }
 
+// gridCraftEngineCatalogMethod asks gridCraftMCPReadResult for the engine's
+// whole tool catalog (craftagent adapter only; never an MCP method).
+const gridCraftEngineCatalogMethod = "craftagent/catalog"
+
 func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedReader, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, string) {
 	const maxResult = 1 << 20
 	switch method {
-	case "initialize", "tools/list", "resources/list":
+	case "initialize", "tools/list", "resources/list", gridCraftEngineCatalogMethod:
 		raw, err := reader.HostedCall(ctx, "crewship.catalog", struct{}{})
 		var catalog struct {
 			Tools        []json.RawMessage `json:"tools"`
@@ -389,6 +352,9 @@ func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedRead
 			return nil, CraftSheetReasonEngineFailed
 		}
 		switch method {
+		case gridCraftEngineCatalogMethod:
+			// The engine's own list, uncut: craftagent cuts it to the policy.
+			return catalog.Tools, ""
 		case "tools/list":
 			return map[string]any{"tools": gridCraftMCPListedTools(catalog.Tools, writeEnabled)}, ""
 		case "resources/list":
@@ -440,4 +406,55 @@ func gridCraftMCPReadResult(ctx context.Context, reader *craftsession.HostedRead
 	default:
 		return nil, CraftSheetReasonEngineFailed
 	}
+}
+
+// gridCraftHostedRead runs one read on the hosted GridCraft engine at the
+// document's head and releases the answer only while the run may still read
+// it: the MCP receiver and the craftagent GridCraft adapter share it. A
+// tools/call read is audited; an unaudited read is refused.
+func (m *craftNativeAgentManager) gridCraftHostedRead(ctx context.Context, e *craftNativeAgentEntry, store *mooring.NativeStore, manager *craftsession.Manager, method string, call gridCraftMCPToolCall, uri string, writeEnabled bool) (any, int64, string) {
+	a := &e.chat.authority
+	state, err := store.Read(ctx, e.grant.Scope)
+	if err != nil {
+		return nil, 0, CraftSheetReasonEngineFailed
+	}
+	key := craftsession.HostedWorkbookKey{
+		WorkspaceID: a.WorkspaceID, PageID: e.grant.Scope.ArtifactID,
+		Version: state.LatestVersion, EnginePin: store.EnginePin(),
+	}
+	ctx, cancel := context.WithTimeout(ctx, craftNativeChatRunEngineWindow)
+	defer cancel()
+	reader, release, err := manager.AcquireHostedReader(ctx, key, func() ([]byte, error) {
+		return nativeAgentDocumentBytes(state)
+	})
+	if errors.Is(err, craftsession.ErrBusy) {
+		return nil, 0, CraftSheetReasonBusy
+	}
+	if err != nil {
+		return nil, 0, CraftSheetReasonEngineFailed
+	}
+	defer release()
+	info, err := reader.HostedCall(ctx, "crewship.info", struct{}{})
+	var profile struct {
+		Profile string `json:"profile"`
+	}
+	if err != nil || json.Unmarshal(info, &profile) != nil || profile.Profile != craftsession.HostedGridcraftProfile {
+		return nil, 0, gridCraftMCPCapabilityUnavailable
+	}
+	result, reason := gridCraftMCPReadResult(ctx, reader, method, call, uri, writeEnabled)
+	// Workbook content might have taken a long time to read. Release it only
+	// while the original principal can still read this attachment.
+	if m.toolAuthority(ctx, e) != nil {
+		return nil, 0, m.gridCraftMCPCredentialRefusal(ctx, a)
+	}
+	if !m.config.GridCraftMCPPilot(ctx, a.AgentID, a.CrewID) {
+		return nil, 0, CraftSheetReasonFeatureOff
+	}
+	if reason != "" {
+		return nil, 0, reason
+	}
+	if method == "tools/call" && !m.auditGridCraftMCPRead(ctx, e, key.Version, call, result) {
+		return nil, 0, CraftSheetReasonEngineFailed
+	}
+	return result, key.Version, ""
 }

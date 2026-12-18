@@ -77,6 +77,11 @@ func TestChatAttachmentContentStreamsWithRunProof(t *testing.T) {
 			q.Get("workspace_id") != "ws-1" || q.Get("agent_id") != "agent-peer" || q.Get("run_id") != "attach-run" {
 			t.Errorf("request lost the run's identity: %s", r.URL.String())
 		}
+		if want := map[bool]string{true: "original"}[calls.Load() == 2]; q.Get("version") != want || q.Has("other") {
+			t.Errorf("version %q forwarded, want %q (%s)", q.Get("version"), want, r.URL.String())
+		}
+		w.Header().Set("X-Crewship-Attachment-Source", "document")
+		w.Header().Set("X-Crewship-Attachment-Version", "4")
 		w.Header().Set("X-Crewship-Attachment-Size", "15728640")
 		w.Header().Set("X-Crewship-Attachment-Sha256", "abc")
 		w.Header().Set("Set-Cookie", "must-not-pass=1")
@@ -85,8 +90,12 @@ func TestChatAttachmentContentStreamsWithRunProof(t *testing.T) {
 	defer host.Close()
 	s.ipc.BaseURL = host.URL
 
-	get := func(bearer string) *httptest.ResponseRecorder {
-		req := httptest.NewRequest(http.MethodGet, "/attachment/att-1/content", nil)
+	get := func(bearer string, query ...string) *httptest.ResponseRecorder {
+		target := "/attachment/att-1/content"
+		if len(query) > 0 {
+			target += "?" + query[0]
+		}
+		req := httptest.NewRequest(http.MethodGet, target, nil)
 		if bearer != "" {
 			req.Header.Set("Authorization", "Bearer "+bearer)
 		}
@@ -101,13 +110,20 @@ func TestChatAttachmentContentStreamsWithRunProof(t *testing.T) {
 	if rec.Header().Get("X-Crewship-Attachment-Size") != "15728640" || rec.Header().Get("X-Crewship-Attachment-Sha256") != "abc" {
 		t.Errorf("check headers not forwarded: %v", rec.Header())
 	}
+	if rec.Header().Get("X-Crewship-Attachment-Source") != "document" || rec.Header().Get("X-Crewship-Attachment-Version") != "4" {
+		t.Errorf("source headers not forwarded: %v", rec.Header())
+	}
 	if rec.Header().Get("Set-Cookie") != "" {
 		t.Errorf("an unlisted header was forwarded")
+	}
+	// Only version=original is passed on; nothing else of the caller's query.
+	if rec := get(token, "version=original&other=1"); rec.Code != http.StatusOK {
+		t.Fatalf("original: %d", rec.Code)
 	}
 	if rec := get("forged"); rec.Code != http.StatusForbidden {
 		t.Fatalf("forged token: %d", rec.Code)
 	}
-	if got := calls.Load(); got != 1 {
+	if got := calls.Load(); got != 2 {
 		t.Fatalf("server reached %d times, want 1", got)
 	}
 }

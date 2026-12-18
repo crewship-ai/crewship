@@ -94,9 +94,12 @@ test("New Agent dialog has no critical a11y violations", async ({ page }, testIn
   await page.goto("/crews")
   await page.waitForLoadState("networkidle")
 
-  // Harbor 2 replaced the sub-bar "+ Agent" CTA with New ▾ (crews K01): on a
-  // desktop /crews opens the last crew, and New agent opens CreateAgentDialog
-  // for it. The scan must run against that dialog, not just any overlay.
+  // Harbor 2 replaced the sub-bar "+ Agent" CTA with New ▾ (crews K01); since
+  // Harbor 4 /crews opens its first list, so open a crew from the first row's
+  // detail, then New agent opens CreateAgentDialog for it. The scan must run
+  // against that dialog, not just any overlay.
+  await page.locator("[data-crew-row]").first().click()
+  await page.locator("[data-slot=quiet-row-detail]").getByRole("button", { name: /^Open / }).click()
   const newMenu = page.getByRole("button", { name: "New", exact: true })
   await expect(newMenu).toBeVisible({ timeout: 15_000 })
   await newMenu.click()

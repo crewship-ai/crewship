@@ -1136,6 +1136,9 @@ func (s *Server) mountAPIRouter(
 		nativeConfig.GridCraftMCPPilot = gridCraftMCPPilot(s.db, nativeConfig.Policy)
 		nativeConfig.GridCraftMCPWritePilot = gridCraftMCPWritePilot(s.db, nativeConfig.Policy)
 	}
+	if nativeConfig.AgentsEnabled {
+		nativeConfig.CraftAgents = craftAgentRegistry(nativeConfig, logger)
+	}
 	opts = append(opts, goapi.WithCraftNativeHTTP(nativeConfig))
 	// The tools are listed only where native documents and agents are on; each
 	// call is still refused by the host unless a Sheet is attached to its run.
@@ -1154,6 +1157,8 @@ func (s *Server) mountAPIRouter(
 		}
 	} else {
 		s.apiRouter = apiRouter
+		// Applications that are on but not installed download in the background.
+		apiRouter.StartCraftInstalls()
 		apiRouter.RegisterSlidesHuman(cfg.Slides.Enabled)
 		if cfg.GridCraft.Enabled {
 			runner, err := appengine.NewWorkerClient(cfg.GridCraft.ServiceSocket, cfg.GridCraft.ServiceTokenFile)

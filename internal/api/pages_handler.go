@@ -471,7 +471,10 @@ type pageWriteRequest struct {
 // ── Internal records ───────────────────────────────────────────────────────
 
 type pageRecord struct {
-	CreatedByTest          bool
+	CreatedByTest bool
+	// InChatOnly: a chat file's document not shared as an artifact; the
+	// library leaves it out (chat_attachment_documents).
+	InChatOnly             bool
 	ArchivedAt             string
 	NativeCraftApplication string
 	PrivateAudience        bool
@@ -756,7 +759,8 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
  EXISTS(SELECT 1 FROM gridcraft_heads WHERE page_id=p.id), EXISTS(SELECT 1 FROM mooring_documents WHERE page_id=p.id), EXISTS(SELECT 1 FROM mooring_collab_documents WHERE page_id=p.id), COALESCE((SELECT format_profile FROM mooring_collab_documents WHERE page_id=p.id),''),
  EXISTS(SELECT 1 FROM slides_heads WHERE page_id=p.id AND workspace_id=p.workspace_id), COALESCE((SELECT schema_version FROM slides_heads WHERE page_id=p.id AND workspace_id=p.workspace_id),0),
  COALESCE(h.content_type,''), COALESCE(h.shared_version,0), COALESCE(ab.content,''),COALESCE(sb.content,''), CASE WHEN ?=1 AND length(CAST(av.manifest_json AS BLOB))<=131072 THEN CAST(av.manifest_json AS BLOB) ELSE '' END, `+artifactProfileSQL("av", "h.content_type")+`,
- COALESCE((SELECT application_id FROM craft_native_documents WHERE page_id=p.id AND workspace_id=p.workspace_id),''), p.created_by_test, COALESCE(p.archived_at,'')
+ COALESCE((SELECT application_id FROM craft_native_documents WHERE page_id=p.id AND workspace_id=p.workspace_id),''), p.created_by_test, COALESCE(p.archived_at,''),
+ EXISTS(SELECT 1 FROM chat_attachment_documents cd WHERE cd.page_id=p.id AND cd.workspace_id=p.workspace_id AND cd.shared_at IS NULL)
 		FROM pages p LEFT JOIN page_project_live l ON l.page_id=p.id
 		LEFT JOIN artifact_version_heads h ON h.workspace_id=p.workspace_id AND h.page_id=p.id
  LEFT JOIN artifact_versions av ON av.workspace_id=h.workspace_id AND av.page_id=h.page_id AND av.version=CASE WHEN p.owner_user_id=? THEN h.latest_version ELSE h.shared_version END
@@ -775,7 +779,7 @@ func (h *PageHandler) loadPageIndex(ctx context.Context, wsID string, viewer *pa
 		if err := rows.Scan(&p.ID, &p.Slug, &p.Name, &p.Description,
 			&p.OwnerUserID, &p.OwnerCrewID, &p.FolderID, &p.PagesVersion,
 			&p.Icon, &p.Color,
-			&p.CreatedAt, &p.UpdatedAt, &p.HasProject, &p.HasApplication, &p.PublicationVersion, &p.HasDocument, &p.PrivateAudience, &p.HasWorkbook, &p.HasMooring, &p.HasCollaboration, &p.CollaborationFormat, &p.HasSlides, &p.SlidesSchema, &p.ArtifactContentType, &p.ArtifactSharedVersion, &p.ArtifactDashboardDeclaration, &p.ArtifactSlidesDeclaration, &p.ArtifactSelectedManifest, &p.ArtifactProfile, &p.NativeCraftApplication, &p.CreatedByTest, &p.ArchivedAt); err != nil {
+			&p.CreatedAt, &p.UpdatedAt, &p.HasProject, &p.HasApplication, &p.PublicationVersion, &p.HasDocument, &p.PrivateAudience, &p.HasWorkbook, &p.HasMooring, &p.HasCollaboration, &p.CollaborationFormat, &p.HasSlides, &p.SlidesSchema, &p.ArtifactContentType, &p.ArtifactSharedVersion, &p.ArtifactDashboardDeclaration, &p.ArtifactSlidesDeclaration, &p.ArtifactSelectedManifest, &p.ArtifactProfile, &p.NativeCraftApplication, &p.CreatedByTest, &p.ArchivedAt, &p.InChatOnly); err != nil {
 			return nil, err
 		}
 		p.ArtifactSlidesEnabled = slidesEnabled

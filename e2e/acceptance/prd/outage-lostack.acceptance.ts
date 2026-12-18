@@ -381,7 +381,7 @@ test.describe("outage and lost acknowledgement", () => {
           await N.openEditor(page, ref)
           await N.frameOf(page, app)
           await N.pause(1_500)
-          const take = await lockButton(page, "Take over editing", 5_000)
+          const take = await lockButton(page, "Edit", 5_000)
           if (await take.count()) {
             await take.click()
             await page.getByRole("status").filter({ hasText: "Ready to edit" }).first().waitFor({ timeout: 30_000 }).catch(() => {})

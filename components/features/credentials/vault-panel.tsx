@@ -16,6 +16,8 @@ import * as React from "react"
 import type { LucideIcon } from "lucide-react"
 import { AlertTriangle, Clock, CircleDashed, Folder, FolderCog, FolderPlus, KeyRound, PackageX, Sparkles } from "lucide-react"
 
+import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import {
   SidebarActiveChip,
   SidebarActiveChips,
@@ -29,7 +31,7 @@ import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/compo
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { CrewIcon } from "@/components/ui/crew-icon"
 import type { CredentialCrewRef } from "@/hooks/use-credential-readiness"
-import { getBrand, brandColor } from "@/lib/credential-providers/registry"
+import { getBrand } from "@/lib/credential-providers/registry"
 import { buildFolderTree, type CredentialFolder } from "@/lib/credentials/folders"
 import {
   CLASSIFICATIONS,
@@ -78,18 +80,18 @@ export function VaultSpaces({
 }) {
   if (!showProviders) return null
   return (
-    <nav aria-label="Vault spaces" className="border-b border-foreground/[0.06] pb-1.5 pt-1.5">
-      <SidebarRow selected={space === "secrets"} onSelect={() => onSpace("secrets")} aria-current={space === "secrets" ? "page" : undefined}>
-        <KeyRound className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">Secrets</span>
-        {meta(counts.secrets)}
-      </SidebarRow>
-      <SidebarRow selected={space === "providers"} onSelect={() => onSpace("providers")} aria-current={space === "providers" ? "page" : undefined}>
-        <Sparkles className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-        <span className="min-w-0 flex-1 truncate">AI providers</span>
-        {meta(counts.providers)}
-      </SidebarRow>
-    </nav>
+    // The section's spaces sit in one card (Harbor 4, as Artifacts). The page
+    // binds 1 / 2 to them itself.
+    <PanelSpaces<VaultSpace>
+      label="Vault spaces"
+      keys="page"
+      value={space}
+      onChange={onSpace}
+      items={[
+        { key: "secrets", label: "Secrets", icon: KeyRound, count: counts.secrets },
+        { key: "providers", label: "AI providers", icon: Sparkles, count: counts.providers },
+      ]}
+    />
   )
 }
 
@@ -160,7 +162,7 @@ export function VaultPanel({
       mark: (o) => {
         const b = getBrand(o.value)
         const Icon = b.Icon
-        return <Icon className="size-3.5 shrink-0" style={{ color: brandColor(b) }} aria-hidden />
+        return <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
       },
     },
     { key: "crew", title: "Used by crew", reset: "Any crew", options: crews, mark: (o) => crewMark(o.value) },
@@ -177,6 +179,8 @@ export function VaultPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* The panel's root level (Harbor 4); the open credential is the level below it. */}
+      <PanelLevelHeader icon={KeyRound} title="Vault" />
       <SidebarToolbar>
         <div className="min-w-0 flex-1" data-vault-search>
           <SidebarSearch

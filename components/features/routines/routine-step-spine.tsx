@@ -61,18 +61,21 @@ import type { StepExecutionSummary } from "@/hooks/use-run-executions"
 // that stays visible on the row as a chip. A step with no recorded execution
 // says so rather than reading as skipped.
 
+// Harbor 4 rule 5: a step kind is an icon and a word, never a colour.
+const NEUTRAL_STEP = "bg-foreground/[0.05] text-muted-foreground"
+
 const STEP_VISUALS: Record<string, { icon: LucideIcon; label: string; tone: string }> = {
-  agent_run: { icon: Bot, label: "Agent", tone: "bg-purple/10 text-purple" },
-  script: { icon: FileCode2, label: "Script", tone: "bg-info/10 text-info" },
-  transform: { icon: ArrowLeftRight, label: "Prepare data", tone: "bg-success/10 text-success" },
-  http: { icon: Globe, label: "Call a service", tone: "bg-info/10 text-info" },
-  wait: { icon: Clock, label: "A person", tone: "bg-warn/10 text-warn" },
-  code: { icon: Braces, label: "Run code", tone: "bg-warn/10 text-warn" },
-  notify: { icon: Bell, label: "Notification", tone: "bg-purple/10 text-purple" },
-  query: { icon: Database, label: "Read stored data", tone: "bg-info/10 text-info" },
-  foreach: { icon: Repeat2, label: "For each item", tone: "bg-purple/10 text-purple" },
-  call_pipeline: { icon: ScrollText, label: "Run another routine", tone: "bg-purple/10 text-purple" },
-  crewship: { icon: PenSquare, label: "Crewship action", tone: "bg-warn/10 text-warn" },
+  agent_run: { icon: Bot, label: "Agent", tone: NEUTRAL_STEP },
+  script: { icon: FileCode2, label: "Script", tone: NEUTRAL_STEP },
+  transform: { icon: ArrowLeftRight, label: "Prepare data", tone: NEUTRAL_STEP },
+  http: { icon: Globe, label: "Call a service", tone: NEUTRAL_STEP },
+  wait: { icon: Clock, label: "A person", tone: NEUTRAL_STEP },
+  code: { icon: Braces, label: "Run code", tone: NEUTRAL_STEP },
+  notify: { icon: Bell, label: "Notification", tone: NEUTRAL_STEP },
+  query: { icon: Database, label: "Read stored data", tone: NEUTRAL_STEP },
+  foreach: { icon: Repeat2, label: "For each item", tone: NEUTRAL_STEP },
+  call_pipeline: { icon: ScrollText, label: "Run another routine", tone: NEUTRAL_STEP },
+  crewship: { icon: PenSquare, label: "Crewship action", tone: NEUTRAL_STEP },
 }
 
 /** How a recorded status reads on the row. Unknown values keep their own word.

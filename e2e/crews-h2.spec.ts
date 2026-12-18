@@ -1,6 +1,10 @@
 import { test, expect, type Page } from "@playwright/test"
 
-// Harbor 2 acceptance for the Crews area (#3398, part of #3366 / #3350).
+// Harbor 2 acceptance for the Crews area (#3398, part of #3366 / #3350), kept
+// current with Harbor 4: /crews opens the list of crews (no crew opened for
+// you), the open crew and agent are panel levels whose rows are the sections
+// on a tablet and desktop (the content's tabs are phone-only), and the name is
+// in the top bar's path. e2e/harbor4/crews.spec.ts walks that flow.
 // Runs against a deployed environment with the demo seed (global-setup logs in).
 
 const PINNED = { crewship_sidebar_mode: "pinned", "crewship-appearance-sync": "0" }
@@ -11,16 +15,10 @@ async function seed(page: Page) {
   }, PINNED)
 }
 
-/**
- * The first crew the panel lists, and one of its agents. At tablet width
- * (768-1279) the panel starts closed and opens from the toolbar
- * (components/layout/secondary-panel.tsx), so it is opened first.
- */
+/** The first crew the list on /crews shows, and one of its agents. */
 async function firstCrew(page: Page): Promise<string> {
   await page.goto("/crews")
-  const width = page.viewportSize()?.width ?? 1440
-  if (width >= 768 && width < 1280) await page.getByRole("button", { name: "Crews and agents" }).click()
-  const row = page.locator("[data-crew-row]").first()
+  const row = page.getByTestId("crews-root-list").locator("[data-crew-row]").first()
   await expect(row).toBeVisible()
   return (await row.getAttribute("data-crew-row"))!
 }
@@ -42,7 +40,7 @@ async function openGiveSkills(page: Page) {
   const crew = await firstCrew(page)
   const agent = await firstAgentOf(page, crew)
   await page.goto(`/crews?agent=${agent}&tab=tools`)
-  await page.getByRole("tabpanel", { name: "Tools and access" }).getByRole("button", { name: "Manage skills" }).click()
+  await page.getByRole("button", { name: "Manage skills" }).click()
   const manager = page.getByRole("dialog", { name: "Skills" })
   await expect(manager).toBeVisible()
   await manager.getByRole("button", { name: "Add skill" }).click()
@@ -55,14 +53,20 @@ async function openGiveSkills(page: Page) {
   return dialog
 }
 
+/**
+ * The open crew's or agent's section: a panel-level row on a tablet and
+ * desktop (aria-pressed); the content's tabs are phone-only.
+ */
+const section = (page: Page, id: string) => page.locator("[data-slot=secondary-panel]").getByTestId(`crews-level-${id}`)
+
 test.describe("desktop", () => {
   test.use({ viewport: { width: 1440, height: 1000 } })
   test.beforeEach(async ({ page }) => seed(page))
 
-  test("K01 /crews without selection opens the last crew on desktop and the list on phone", async ({ page }) => {
+  test("K01 /crews without selection opens the list of crews, not a crew", async ({ page }) => {
     await page.goto("/crews")
-    await expect(page).toHaveURL(/[?&]crew=/)
-    await expect(page.getByTestId("crew-header")).toBeVisible()
+    await expect(page.getByTestId("crews-root-list")).toBeVisible()
+    await expect(page).not.toHaveURL(/[?&]crew=/)
   })
 
   test("K01 New ▾ offers crew paths and agent paths for the open crew; C and A keys open the dialogs", async ({ page }) => {
@@ -84,26 +88,18 @@ test.describe("desktop", () => {
 
   test("K01 no catalog grid is rendered", async ({ page }) => {
     await page.goto("/crews")
-    await expect(page.getByTestId("crew-header")).toBeVisible()
+    await expect(page.getByTestId("crews-root-list")).toBeVisible()
     await expect(page.getByText("Workspace agents")).toHaveCount(0)
     await expect(page.getByRole("heading", { name: "Crews & agents" })).toHaveCount(0)
   })
 
-  test("K01 panel 272/44 and toolbar 48 at 1440", async ({ page }) => {
-    await page.goto("/crews")
-    const panel = page.locator("[data-slot=secondary-panel][data-panel-id=crews]")
-    await expect(panel).toBeVisible()
-    expect(Math.round((await panel.boundingBox())!.width)).toBe(272)
-    expect(Math.round((await page.locator("header").first().boundingBox())!.height)).toBe(48)
-    await panel.getByRole("button", { name: /Hide Crews and agents/ }).click()
-    expect(Math.round((await panel.boundingBox())!.width)).toBe(44)
-    await panel.getByRole("button", { name: /Show Crews and agents/ }).click()
-  })
+  // K01's 272/44 panel and 48 px toolbar measured the Harbor 2 tree panel; the
+  // collapse button now sits in each panel level's header (harbor4-crews).
 
   test("K02 ?status=needs&group=name survives reload and old ?group=crew&details=off still loads", async ({ page }) => {
     await page.goto("/crews?status=needs&group=name")
     await page.reload()
-    await expect(page.getByTestId("crews-view-needs")).toHaveAttribute("aria-pressed", "true")
+    await expect(page.getByTestId("crews-view-needs")).toHaveAttribute("aria-selected", "true")
     await expect(page.getByRole("radio", { name: "A–Z" })).toHaveAttribute("aria-checked", "true")
     await page.goto("/crews?group=crew&details=off")
     await expect(page.getByRole("radio", { name: "Status" })).toHaveAttribute("aria-checked", "true")
@@ -130,14 +126,14 @@ test.describe("desktop", () => {
   test("K05 legacy ?crew=x&tab=work opens Overview at Works on", async ({ page }) => {
     const crew = await firstCrew(page)
     await page.goto(`/crews?crew=${crew}&tab=work`)
-    await expect(page.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
+    await expect(section(page, "overview")).toHaveAttribute("aria-pressed", "true")
     await expect(page.getByTestId("crew-works-on")).toBeVisible()
   })
 
   test("K07 there is no Crew administration dialog; ?tab=settings opens Settings", async ({ page }) => {
     const crew = await firstCrew(page)
     await page.goto(`/crews?crew=${crew}&tab=settings`)
-    await expect(page.getByRole("tab", { name: "Settings" })).toHaveAttribute("aria-selected", "true")
+    await expect(section(page, "settings")).toHaveAttribute("aria-pressed", "true")
     await expect(page.getByTestId("crew-settings")).toBeVisible()
     await expect(page.getByRole("dialog", { name: /Crew administration/ })).toHaveCount(0)
   })
@@ -146,7 +142,7 @@ test.describe("desktop", () => {
     const crew = await firstCrew(page)
     const agent = await firstAgentOf(page, crew)
     await page.goto(`/crews?agent=${agent}&crew=${crew}&tab=persona`)
-    await expect(page.getByRole("tab", { name: "Instructions" })).toHaveAttribute("aria-selected", "true")
+    await expect(section(page, "persona")).toHaveAttribute("aria-pressed", "true")
     const activity = page.locator("header").first().getByRole("link", { name: "Activity" })
     // The link names the agent by id; the Activity page may rewrite it to its
     // own canonical filter (?agent=<id>), which must still be this agent.
@@ -162,7 +158,7 @@ test.describe("desktop", () => {
     const agent = await firstAgentOf(page, crew)
     for (const legacy of ["skills", "credentials"]) {
       await page.goto(`/crews?agent=${agent}&tab=${legacy}`)
-      await expect(page.getByRole("tab", { name: "Tools and access" })).toHaveAttribute("aria-selected", "true")
+      await expect(section(page, "tools")).toHaveAttribute("aria-pressed", "true")
     }
   })
 
@@ -221,7 +217,7 @@ test.describe("desktop", () => {
     await expect(page).toHaveURL(new RegExp(`crew=${slug}`))
     // The canvas opens the crew just created, not the one /crews had opened.
     await expect(page.getByTestId("crew-header").getByRole("heading", { level: 1 })).toHaveText(slug)
-    await page.getByRole("tab", { name: /Team/ }).click()
+    await section(page, "team").click()
     await expect(page.locator("[data-agent-row]").first()).toBeVisible()
   })
 
@@ -339,15 +335,15 @@ test.describe("desktop", () => {
     const prompt = page.getByRole("textbox", { name: "Agent system prompt" })
     const before = await prompt.inputValue()
     await prompt.fill(`${before}\nprobe`)
-    await page.getByRole("tab", { name: "Overview" }).click()
+    await section(page, "overview").click()
     const ask = page.getByRole("alertdialog")
     await expect(ask.getByText(/Leave with 1 unsaved change/)).toBeVisible()
     await ask.getByRole("button", { name: "Stay" }).click()
-    await expect(page.getByRole("tab", { name: "Instructions" })).toHaveAttribute("aria-selected", "true")
+    await expect(section(page, "persona")).toHaveAttribute("aria-pressed", "true")
     await expect(prompt).toHaveValue(`${before}\nprobe`)
-    await page.getByRole("tab", { name: "Overview" }).click()
+    await section(page, "overview").click()
     await page.getByRole("alertdialog").getByRole("button", { name: "Discard" }).click()
-    await expect(page.getByRole("tab", { name: "Overview" })).toHaveAttribute("aria-selected", "true")
+    await expect(section(page, "overview")).toHaveAttribute("aria-pressed", "true")
   })
 
   test("Z01 /agents?agent=x lands on /crews?agent=x", async ({ page }) => {
@@ -383,9 +379,9 @@ test.describe("phone", () => {
   test.use({ viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true })
   test.beforeEach(async ({ page }) => seed(page))
 
-  test("K01 /crews without selection opens the last crew on desktop and the list on phone", async ({ page }) => {
+  test("K01 /crews without selection opens the list on a phone too", async ({ page }) => {
     await page.goto("/crews")
-    await expect(page.locator("[data-slot=secondary-panel][data-phone=inline]")).toBeVisible()
+    await expect(page.getByTestId("crews-root-list")).toBeVisible()
     await expect(page).not.toHaveURL(/[?&]crew=/)
   })
 
@@ -494,20 +490,13 @@ for (const vp of [{ width: 1440, height: 1000 }, { width: 1024, height: 900 }, {
     test.use({ viewport: vp })
     test.beforeEach(async ({ page }) => seed(page))
 
-    test("PAR-065 the crew head is a 48 px solid tile; PAR-069 panel rows are 30 px with 20 px tiles", async ({ page }) => {
+    // PAR-069 measured the crew rows of the Harbor 2 tree panel; the crews
+    // are now rows of the list on /crews (harbor4-crews.spec.ts).
+    test("PAR-065 the crew head is a 48 px solid tile", async ({ page }) => {
       const crew = await firstCrew(page)
       await page.goto(`/crews?crew=${crew}`)
-      const tile = page.getByTestId("crew-header").locator("[data-slot=crew-tile]")
-      const box = await tile.boundingBox()
+      const box = await page.getByTestId("crew-header").locator("[data-slot=crew-tile]").boundingBox()
       expect(Math.round(box!.width)).toBe(48)
-      if (vp.width >= 1024) {
-        // COM-05: on a tablet the panel starts closed; its button opens it.
-        if (vp.width < 1280) await page.getByTestId("secondary-panel-button").click()
-        const row = page.locator(`[data-crew-row="${crew}"] [role=button], [data-crew-row="${crew}"] > div`).first()
-        expect(Math.round((await row.boundingBox())!.height)).toBeGreaterThanOrEqual(30)
-        const small = await page.locator(`[data-crew-row="${crew}"] [data-slot=crew-tile]`).boundingBox()
-        expect(Math.round(small!.width)).toBe(20)
-      }
     })
 
     test("PAR-067 Works on shows chips or one compact line, never two Open rows", async ({ page }) => {

@@ -46,28 +46,31 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
-describe("/crews without a selection", () => {
-  it("opens the first crew on a desktop", async () => {
+describe("/crews without a selection (Harbor 4: the first list, no crew opened for you)", () => {
+  it("shows All crews as quiet rows on a desktop and opens a crew from the row's detail", async () => {
     setWidth(1440)
     renderLayout()
-    await waitFor(() => expect(new URLSearchParams(window.location.search).get("crew")).toBe("ops"))
+    expect(new URLSearchParams(window.location.search).has("crew")).toBe(false)
+    expect(screen.getByTestId("crews-root-list")).toBeInTheDocument()
+    fireEvent.click(screen.getByRole("button", { name: /Ops/, expanded: false }))
+    fireEvent.click(screen.getByRole("button", { name: "Open Ops" }))
+    await waitFor(() => expect(screen.getByTestId("crew-canvas").textContent).toBe("ops"))
+    expect(new URLSearchParams(window.location.search).get("crew")).toBe("ops")
   })
 
-  it("shows the list on a phone, and does not open a crew before the width is known", async () => {
+  it("shows the list on a phone too, without opening a crew", async () => {
     setWidth(390)
     const view = renderLayout()
-    await waitFor(() => expect(view.container.querySelector("[data-slot=secondary-panel][data-phone=inline]")).not.toBeNull())
+    await waitFor(() => expect(view.container.querySelector("[data-crew-row=ops]")).not.toBeNull())
     expect(new URLSearchParams(window.location.search).has("crew")).toBe(false)
-    expect(view.container.querySelector("[data-crew-row=ops]")).not.toBeNull()
   })
 })
 
 describe("/crews after New crew", () => {
-  it("opens the crew just created, not the one auto-opened on load, while the list does not have it yet", async () => {
+  it("opens the crew just created while the list does not have it yet", async () => {
     setWidth(1440)
     const onRefresh = vi.fn()
     const view = render(<CrewsLayout crews={crews} agents={[]} missions={[]} workspaceId="ws" loaded onRefresh={onRefresh} />)
-    await waitFor(() => expect(screen.getByTestId("crew-canvas").textContent).toBe("ops"))
 
     fireEvent.click(screen.getByRole("button", { name: "submit-new-crew" }))
     view.rerender(<CrewsLayout crews={crews} agents={[]} missions={[]} workspaceId="ws" loaded onRefresh={onRefresh} />)

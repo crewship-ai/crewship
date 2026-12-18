@@ -36,6 +36,8 @@ import { groupTurnParts } from "./turn-grouping"
 import { useArtifactToolCardsEnabled } from "./artifact-context/projects/artifact-viewer-context"
 import { useSheetRunAudit } from "./artifact-context/sheet/sheet-run-audit"
 import { SheetChatCard } from "./artifact-context/sheet/sheet-chat-card"
+import { CraftConfirmationCard, craftConfirmationOfTool } from "./artifact-context/craft/craft-confirmation-card"
+import { useCraftAgentVersions } from "./artifact-context/craft/use-craft-agent-versions"
 import { useSheetCardsWorkspace } from "./artifact-context/sheet/sheet-panel-context"
 import { ArtifactToolCard, liftArtifactToolNodes, sheetActivityOfTool, sheetRequestKey } from "./artifact-context/projects/artifact-tool-card"
 import {
@@ -561,6 +563,15 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
   // Every tool step, the ones lifted into cards included, counts in the line
   // and is listed in its dialog; questions and approvals are their own parts.
   const turnTools = grouped.flatMap((node) => node.kind === "activity" ? node.tools : [])
+  // A craft_call that saved a version reaches the open editor of that document.
+  useCraftAgentVersions(turnTools)
+  // A Craft change the person must confirm first (craft_call needs_confirmation) is a card below the activity line.
+  const confirmationCards = workspaceId && agentId && chatId
+    ? turnTools.flatMap((t) => {
+        const confirmation = craftConfirmationOfTool(t.call, t.result)
+        return confirmation ? [<CraftConfirmationCard key={`confirm-${confirmation.id}`} confirmation={confirmation} workspaceId={workspaceId} agentId={agentId} chatId={chatId} />] : []
+      })
+    : []
   const nodes = liftArtifactToolNodes(grouped, { projects: artifactCards, sheets: sheetCards || artifactCards })
   const activityAt = turnTools.length > 0 ? nodes.findIndex((node) => node.kind === "activity" || node.kind === "artifact") : -1
   const audit = useSheetRunAudit(sheetCards && !turn.isStreaming ? workspaceId : undefined, chatId, turn.runId)
@@ -574,7 +585,7 @@ export function AssistantTurn({ turn, onCopy, onFileClick, agentId, chatId, work
         // The turn's tool steps are one activity line, at the place of the
         // first of them; the steps themselves open in its dialog. A Sheet or
         // artifact card is a result the person needs and stays in place.
-        const activity = index === activityAt ? <TurnActivity key="turn-activity" tools={turnTools} turn={turn} order={orderOf} onCopy={onCopy} /> : null
+        const activity = index === activityAt ? [<TurnActivity key="turn-activity" tools={turnTools} turn={turn} order={orderOf} onCopy={onCopy} />, ...confirmationCards] : null
         if (node.kind === "artifact") {
           const shown = sheetActivityOfTool(node.tool)
           const key = audit.length > 0 ? sheetRequestKey(node.tool.call) : undefined

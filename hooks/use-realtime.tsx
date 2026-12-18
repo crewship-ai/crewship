@@ -19,6 +19,8 @@ import { apiFetch } from "@/lib/api-fetch"
 export type RealtimeEventType =
   | "chat.entity_refs_changed"
   | "issue.revision_changed"
+  // A chat file was saved in its Craft application (chat-hints / session channel).
+  | "chat.attachments_changed"
   | "conversation.updated"
   | "run.started"
   | "run.completed"
@@ -274,6 +276,7 @@ interface RealtimeContextValue {
 export const VALID_REALTIME_TYPES: Set<string> = new Set([
   "chat.entity_refs_changed",
   "issue.revision_changed",
+  "chat.attachments_changed",
   "conversation.updated",
   "run.started", "run.completed", "run.failed",
   "agent.status", "agent.created", "agent.updated", "agent.deleted",
@@ -407,7 +410,9 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
   const { data: session } = useSessionSafe()
   const userId = session?.user.id
   const listenersRef = useRef<Map<string, Set<EventCallback>>>(new Map())
-  const activeChannelsRef = useRef<Set<string>>(new Set())
+  // Channel -> how many mounted components hold it. Several hooks share one
+  // channel (chat-hints:{chatId}); the last one to let go unsubscribes.
+  const activeChannelsRef = useRef<Map<string, number>>(new Map())
   const statusRef = useRef<string>("disconnected")
 
   const getToken = useCallback(async (): Promise<string | null> => {
@@ -517,7 +522,7 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
     if (status !== "connected" || !workspaceId) return
     send({ type: "subscribe", channel: `workspace:${workspaceId}` })
     // Re-subscribe any component-registered channels after reconnect
-    for (const ch of activeChannelsRef.current) {
+    for (const ch of activeChannelsRef.current.keys()) {
       send({ type: "subscribe", channel: ch })
     }
     return () => {
@@ -536,12 +541,21 @@ export function RealtimeProvider({ children }: { children: React.ReactNode }) {
 
   const subscribeChannel = useCallback(
     (channel: string): (() => void) => {
-      activeChannelsRef.current.add(channel)
+      const held = activeChannelsRef.current
+      held.set(channel, (held.get(channel) ?? 0) + 1)
       if (status === "connected") {
         send({ type: "subscribe", channel })
       }
+      let released = false
       return () => {
-        activeChannelsRef.current.delete(channel)
+        if (released) return
+        released = true
+        const left = (held.get(channel) ?? 1) - 1
+        if (left > 0) {
+          held.set(channel, left)
+          return
+        }
+        held.delete(channel)
         if (statusRef.current === "connected") {
           send({ type: "unsubscribe", channel })
         }

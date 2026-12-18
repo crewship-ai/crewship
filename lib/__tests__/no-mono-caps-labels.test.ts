@@ -24,8 +24,6 @@ const BASELINE: Record<string, number> = {
   "components/admin/member-capabilities.tsx": 1,
   "components/features/chat/right-panel-tabs/agent-artifacts-tab.tsx": 1,
   "components/features/journal/journal-entry-card.tsx": 1,
-  "components/features/journal/runs-view.tsx": 2,
-  "components/features/logs/logs-panel.tsx": 1,
   "components/features/logs/logs-toolbar.tsx": 1,
   "components/features/paymaster/time-range-picker.tsx": 1,
   "components/features/paymaster/top-spenders-table.tsx": 1,

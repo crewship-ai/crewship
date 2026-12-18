@@ -29,6 +29,9 @@ type gridCraftMCPWriteEngine struct {
 	// unchanged is a replace_in_range that matched no cell: nothing is
 	// written, and the save records a no-op without a new version.
 	unchanged bool
+	// structural is a C2 structural write: no cell inverse, no replay by a co-writer; the
+	// editor adopts or reloads the version, and undo restores the version before.
+	structural *gridCraftStructuralRun
 }
 
 type gridCraftMCPPreparedWrite struct {
@@ -40,8 +43,9 @@ type gridCraftMCPPreparedWrite struct {
 // gridCraftMCPWrite receives the observed revision and invocation identity from
 // the authenticated receiver. Neither value comes from the workbook tool args.
 func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craftNativeAgentEntry, qualified qualifiedNativeDocumentProfile, manager *craftsession.Manager, call gridCraftMCPToolCall, base int64, invocationID string) (any, string) {
+	_, structural := ctx.Value(gridCraftStructuralKey{}).(*gridCraftStructuralRun)
 	if manager == nil || e == nil || e.chat == nil || e.chat.viaAgentFiles ||
-		qualified.application.Store.Format != mooring.NativeFormatWorkbook || gridCraftMCPAccess(call.Name) != gridCraftMCPWrite || invocationID == "" || len(invocationID) > 1024 {
+		qualified.application.Store.Format != mooring.NativeFormatWorkbook || !structural && gridCraftMCPAccess(call.Name) != gridCraftMCPWrite || invocationID == "" || len(invocationID) > 1024 {
 		return nil, gridCraftMCPCapabilityUnavailable
 	}
 	e.callMu.Lock()
@@ -54,6 +58,7 @@ func (m *craftNativeAgentManager) gridCraftMCPWrite(ctx context.Context, e *craf
 	}
 	cfg := qualified.application.Store
 	cfg.Enabled, cfg.Leases, cfg.Authorize = m.human.enabled, m.human.leases, m.human.authorizeNative
+	cfg.Published = m.human.versionPublished()
 	store := mooring.NewNativeStore(m.human.pages.db, cfg)
 	callJSON, err := json.Marshal(call)
 	if err != nil {
@@ -220,6 +225,15 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	defer closeSession()
 	started = time.Now()
 	var unchanged bool
+	structural, _ := ctx.Value(gridCraftStructuralKey{}).(*gridCraftStructuralRun)
+	if structural != nil {
+		plan, err := gridCraftStructuralPlan(active, session, call, structural)
+		craftsession.RecordWritePhase(active, "hosted_plan", 1, time.Since(started))
+		if err != nil {
+			return zero, sheetApplyPhase(active, sheetApplyPlan, err)
+		}
+		return m.saveGridCraftMCPWrite(ctx, active, e, store, profile, session, closeSession, call, plan, base, requestID, slug, audit, structural, false)
+	}
 	if call.Name == gridCraftMCPReplaceTool {
 		// The replacement becomes one ordinary write_range over the cells it
 		// changes, resolved on this session's base, before the worker plans it.
@@ -241,6 +255,13 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if err != nil {
 		return zero, sheetApplyPhase(active, sheetApplyPlan, err)
 	}
+	return m.saveGridCraftMCPWrite(ctx, active, e, store, profile, session, closeSession, call, plan, base, requestID, slug, audit, nil, unchanged)
+}
+
+// saveGridCraftMCPWrite takes the lease and saves the planned write through applyTool (CAS,
+// ledger, audit), applying it in the hosted worker and proving the candidate on the way.
+func (m *craftNativeAgentManager) saveGridCraftMCPWrite(ctx, active context.Context, e *craftNativeAgentEntry, store *mooring.NativeStore, profile CraftNativeDocumentProfile, session *craftsession.HostedWriter, closeSession func(), call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite, base int64, requestID, slug string, audit sheetApplyAudit, structural *gridCraftStructuralRun, unchanged bool) (craftNativeChatApplyResult, error) {
+	var zero craftNativeChatApplyResult
 	if e.tool == nil {
 		e.tool = &craftNativeAgentToolState{requests: make(map[string]*craftNativeAgentToolAttempt)}
 	}
@@ -268,19 +289,29 @@ func (m *craftNativeAgentManager) runGridCraftMCPWrite(ctx context.Context, e *c
 	if call.Name == "clear_range" {
 		clearAddress = plan.address
 	}
+	var notes craftsession.SnapshotNotes
+	apply := func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
+		return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan, &notes)
+	}
+	if structural != nil {
+		apply = func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
+			return gridCraftStructuralApply(ctx, session, closeSession, base, call, plan, structural, &notes)
+		}
+	}
 	active = context.WithValue(active, gridCraftMCPWriteKey{}, gridCraftMCPWriteEngine{
-		apply: func(ctx context.Context, _ CraftNativeDocumentProfile, base []byte, _ json.RawMessage) ([]byte, error) {
-			return gridCraftMCPApplyPlan(ctx, session, closeSession, base, call, plan)
-		},
+		apply:        apply,
 		inspect:      gridCraftMCPUndoReader{session}.inspect,
 		clearAddress: clearAddress,
 		unchanged:    unchanged,
+		structural:   structural,
 	})
 	receipt, err := m.applyTool(active, e, store, profile, input)
 	if err != nil {
 		return zero, err
 	}
-	return buildChatApplyResult(e, input, receipt, e.tool.requests[requestID], slug, false), nil
+	result := buildChatApplyResult(e, input, receipt, e.tool.requests[requestID], slug, false)
+	result.Warnings = craftUnrefreshedChartWarnings(notes)
+	return result, nil
 }
 
 func (m *craftNativeAgentManager) gridCraftMCPLease(ctx context.Context, e *craftNativeAgentEntry, principal mooring.EditLeasePrincipal, prior mooring.EditLease) (mooring.EditLease, error) {
@@ -326,6 +357,12 @@ func gridCraftMCPWriteReason(err error) (string, []craftsession.FidelityPart) {
 		return CraftSheetReasonLeaseExpired, nil
 	case errors.Is(err, errCraftNativeAgentFormula):
 		return CraftSheetReasonFormula, nil
+	// Publication rechecks access after the workbook has been calculated.
+	// Keep the binding opaque and never attribute an access denial to the engine.
+	case errors.Is(err, errCraftNativeAgentDenied), errors.Is(err, mooring.ErrEditLeaseDenied):
+		return CraftSheetReasonNotAttached, nil
+	case errors.Is(err, artifacts.ErrVersionQuota):
+		return CraftSheetReasonTooLarge, nil
 	case errors.Is(err, storageheadroom.ErrInsufficient):
 		return artifactStorageHeadroomCode, nil
 	default:
@@ -481,35 +518,16 @@ func gridCraftMCPMatchingJSON(left, right []byte) bool {
 	return errA == nil && errB == nil && bytes.Equal(a, b)
 }
 
-func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite) ([]byte, error) {
-	started := time.Now()
-	raw, err := session.HostedCall(ctx, "crewship.apply", map[string]any{"name": call.Name, "arguments": call.Arguments, "plan": plan.worker})
-	craftsession.RecordWritePhase(ctx, "wasi_apply_and_recalc", 1, time.Since(started))
-	reply, err := gridCraftMCPWorkerResult(raw, err)
-	var result struct {
-		IsError *bool `json:"isError"`
-	}
+func gridCraftMCPApplyPlan(ctx context.Context, session *craftsession.HostedWriter, closeSession func(), base []byte, call gridCraftMCPToolCall, plan gridCraftMCPPreparedWrite, notes *craftsession.SnapshotNotes) ([]byte, error) {
+	candidate, err := gridCraftMCPRunAndSnapshot(ctx, session, closeSession, call, plan, notes)
 	if err != nil {
-		return nil, sheetApplyPhase(ctx, sheetApplyWrite, err)
-	}
-	if json.Unmarshal(reply.Result, &result) != nil || result.IsError == nil {
-		return nil, sheetApplyPhase(ctx, sheetApplyWrite, craftsession.ErrInvalidOutput)
-	}
-	if *result.IsError {
-		return nil, sheetApplyPhase(ctx, sheetApplyWrite, craftsession.ErrRefused)
-	}
-	started = time.Now()
-	candidate, err := session.Snapshot(ctx)
-	craftsession.RecordWritePhase(ctx, "export", 1, time.Since(started))
-	closeSession()
-	if err != nil {
-		return nil, sheetApplyPhase(ctx, sheetApplySnapshot, err)
+		return nil, err
 	}
 	var edits craftWorkbookEdits
 	if !edits.add(plan.address) {
 		return nil, sheetApplyPhase(ctx, sheetApplyVerify, craftsession.ErrInvalidOutput)
 	}
-	started = time.Now()
+	started := time.Now()
 	lost := craftWorkbookPartsLost(ctx, base, candidate, edits)
 	craftsession.RecordWritePhase(ctx, "package_fidelity", 1, time.Since(started))
 	if len(lost) != 0 {

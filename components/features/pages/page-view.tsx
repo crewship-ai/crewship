@@ -418,6 +418,7 @@ export function PageView({
             workspaceId={workspaceId}
             mayEditAvatar={mayEditAvatar}
             artifactKind={artifactKind ?? page?.artifactKind}
+            hosted={hosted}
             tabs={tabs}
             activeTab={activeTab}
             tabIdScope={tabIdScope}
@@ -481,6 +482,7 @@ function PageBody({
   workspaceId,
   mayEditAvatar = false,
   artifactKind,
+  hosted = false,
   tabs,
   activeTab,
   tabIdScope,
@@ -535,14 +537,16 @@ function PageBody({
       <div className="flex items-start justify-between gap-4">
         {/* The page's avatar (#2563) beside the title, and the freshness
             word on the right as before: two facts, two places. */}
-        <PageAvatarPopover
+        {/* Hosted in the Artifacts frame, the name and its glyph are the last crumb of the path
+            (Harbor 4, rule 1): the heading stays for assistive technology and focus only. */}
+        {!hosted && <PageAvatarPopover
           workspaceId={workspaceId ?? ""}
           slug={slug}
           icon={page.icon}
           color={page.color}
           mayEdit={mayEditAvatar}
           className="mt-0.5"
-        />
+        />}
         <div className="min-w-0 flex-1">
           {/* Focusable so the editor has somewhere real to hand focus back
               to on the way out: leaving unmounts the button that had it, and
@@ -556,7 +560,7 @@ function PageBody({
           <h1
             ref={headingRef}
             tabIndex={-1}
-            className="truncate rounded-sm text-lg font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background"
+            className={cn(hosted ? "sr-only" : "truncate rounded-sm text-lg font-semibold tracking-tight outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background")}
           >
             {page.name}
           </h1>

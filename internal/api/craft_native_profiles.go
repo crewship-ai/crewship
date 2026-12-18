@@ -49,6 +49,8 @@ type CraftNativeDocumentProfile struct {
 	File bool
 	// ChatSheetPreviewOnly is set by the bundled release until its exact editor and engine are qualified for concurrent chat editing.
 	ChatSheetPreviewOnly bool
+	// GridCraftStructural is set only for a verified hosted engine/editor pair.
+	GridCraftStructural bool
 }
 
 // craftNativeDocumentPin is the stored part of a document profile. The application

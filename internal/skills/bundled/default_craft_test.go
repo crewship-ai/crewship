@@ -50,8 +50,8 @@ func TestAssignDefaultCraftSkill_SkipsAnOptionalPlaybookFromAnotherSource(t *tes
 		got = append(got, slug)
 	}
 	rows.Close()
-	if len(got) != 2 || got[0] != "crewship-artifacts" || got[1] != "crewship-craft" {
-		t.Fatalf("attached %v, want crewship-artifacts and crewship-craft", got)
+	if len(got) != 3 || got[0] != "crewship-artifacts" || got[1] != "crewship-craft" || got[2] != "crewship-excel" {
+		t.Fatalf("attached %v, want crewship-artifacts, crewship-craft and crewship-excel", got)
 	}
 
 	if _, err := db.Exec(`UPDATE skills SET source = 'IMPORTED' WHERE vendor = 'crewship' AND slug = 'crewship-craft'`); err != nil {

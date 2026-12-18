@@ -4,6 +4,7 @@ import { ChevronLeft, MessageSquare, Plus, SquarePen } from "lucide-react"
 import { SubBar, SubBarBack } from "@/components/layout/sub-bar"
 import { SecondaryPanel } from "@/components/layout/secondary-panel"
 import { Button } from "@/components/ui/button"
+import type { BreadcrumbItem } from "@/lib/store"
 import { useNewChatHotkey } from "./new-chat/v5-new-chat-page"
 
 export interface ChatV5LayoutProps {
@@ -32,6 +33,8 @@ export interface ChatV5LayoutProps {
    * the thread's own header is the agent row under it. No second back row.
    */
   phone?: boolean
+  /** Desktop: the path after the area in the top bar (Agents › Scout › session). */
+  path?: BreadcrumbItem[]
 }
 
 /**
@@ -40,7 +43,7 @@ export interface ChatV5LayoutProps {
  * list and the thread are two steps of one navigation: list → thread, with a
  * back control to the list.
  */
-export function ChatV5Layout({ list, conversation, onNewChat, description, compact, step, onStepChange, collapsed, onCollapsedChange, threadTitle, phone = false }: ChatV5LayoutProps) {
+export function ChatV5Layout({ list, conversation, onNewChat, description, compact, step, onStepChange, collapsed, onCollapsedChange, threadTitle, phone = false, path }: ChatV5LayoutProps) {
   useNewChatHotkey(onNewChat)
 
   const phoneThread = phone && compact && step === "thread"
@@ -66,7 +69,8 @@ export function ChatV5Layout({ list, conversation, onNewChat, description, compa
         // also draw a second row with the same name under the bar.
         section={phoneThread && threadTitle ? threadTitle : undefined}
         sectionText={phoneThread && threadTitle ? threadTitle : undefined}
-        description={description}
+        path={phone ? undefined : path}
+        description={path && path.length > 0 ? undefined : description}
         ariaLabel="Chat"
         leading={phoneThread ? <SubBarBack label="Back to conversations" onClick={() => onStepChange("list")} /> : undefined}
         actions={newChatButton}

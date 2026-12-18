@@ -261,3 +261,51 @@ describe("history keeps archived noise out of the decision list", () => {
     })
   })
 })
+
+describe("Harbor 4 panel levels", () => {
+  it("the root lists the places with their status and the decisions to take first", () => {
+    const onLevel = vi.fn()
+    const { props } = renderExplorer({ level: "root", onLevel, needsFirst: FEED.slice(0, 2), spaceMeta: { action: "1 expire soon", updates: "2 new" } })
+    expect(screen.getByRole("heading", { name: "Inbox" })).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /Back to/ })).toBeNull()
+    const places = within(screen.getByRole("tablist", { name: "Inbox spaces" })).getAllByRole("tab")
+    expect(places.map((tab) => tab.textContent)).toEqual(["To handle1 expire soon", "Updates2 new", "History"])
+    places.forEach((tab) => expect(tab).toHaveAttribute("aria-selected", "false"))
+    const first = screen.getByRole("region", { name: "Needs you first" })
+    expect(within(first).getAllByTestId("inbox-row")).toHaveLength(2)
+    fireEvent.click(places[1])
+    expect(props.onView).toHaveBeenCalledWith("updates")
+    fireEvent.click(within(first).getByRole("button", { name: /All/ }))
+    expect(props.onView).toHaveBeenCalledWith("action")
+    fireEvent.click(within(first).getByText("Approve the hire"))
+    expect(props.onOpen).toHaveBeenCalledWith(FEED[1])
+  })
+
+  it("the root says so when nothing waits, and a search opens the list level", () => {
+    const onLevel = vi.fn()
+    const { onFilters } = renderExplorer({ level: "root", onLevel, needsFirst: [] })
+    expect(screen.getByTestId("inbox-root-empty")).toHaveTextContent("Nothing waits for you.")
+    fireEvent.change(screen.getByRole("textbox"), { target: { value: "deploy" } })
+    expect(onFilters).toHaveBeenCalledWith(expect.objectContaining({ search: "deploy" }))
+    expect(onLevel).toHaveBeenCalledWith("list")
+  })
+
+  it("a list level is one place under ‹ Inbox, without the places or an Overview row", () => {
+    const onLevel = vi.fn()
+    renderExplorer({ level: "list", onLevel })
+    expect(screen.getByRole("heading", { name: "To handle" })).toBeInTheDocument()
+    expect(screen.queryByRole("tablist", { name: "Inbox spaces" })).toBeNull()
+    expect(screen.queryByRole("button", { name: "Overview" })).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Back to Inbox" }))
+    expect(onLevel).toHaveBeenCalledWith("root")
+  })
+
+  it("a root that could not load says so with Retry, never 'nothing waits'", () => {
+    const onRetry = vi.fn()
+    renderExplorer({ level: "root", onLevel: vi.fn(), error: "boom", onRetry, entries: [], visible: [] })
+    expect(screen.getByTestId("inbox-list-error")).toHaveTextContent("could not load")
+    expect(screen.queryByTestId("inbox-root-empty")).toBeNull()
+    fireEvent.click(screen.getByRole("button", { name: "Retry" }))
+    expect(onRetry).toHaveBeenCalled()
+  })
+})

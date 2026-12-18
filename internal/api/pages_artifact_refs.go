@@ -148,11 +148,21 @@ func (h *PageHandler) admitArtifactRefs(ctx context.Context, receipt *chataudien
 		}
 		var consent sql.NullInt64
 		var head int64
-		switch err = tx.QueryRowContext(ctx, `SELECT latest_version FROM artifact_version_heads WHERE workspace_id=? AND page_id=? AND content_type='gridcraft'`, receipt.WorkspaceID, id).Scan(&head); {
+		var contentType string
+		// A native Craft document (Sheet, Word, CAD, FigCraft, PDF) records the
+		// revision the person saw as the consent revision.
+		switch err = tx.QueryRowContext(ctx, `SELECT latest_version, content_type FROM artifact_version_heads WHERE workspace_id=? AND page_id=? AND content_type GLOB '[a-z]*craft'`, receipt.WorkspaceID, id).Scan(&head, &contentType); {
 		case errors.Is(err, sql.ErrNoRows):
-			// Not a native Sheet: no consent revision.
+			// Not a native Craft document: no consent revision.
 		case err != nil:
 			return err
+		case contentType != "gridcraft":
+			// Only the revision the person saw; the agent's own later versions
+			// are followed for a Sheet only (sheetConsentFollowsAgentWrites).
+			if seen, given := versions[id]; given && seen != head {
+				return errArtifactConsentStale
+			}
+			consent = sql.NullInt64{Int64: head, Valid: true}
 		default:
 			if seen, given := versions[id]; given && seen != head {
 				sameAgent, err := sheetConsentFollowsAgentWrites(ctx, tx, receipt, id, seen, head)
@@ -392,8 +402,14 @@ func (h *InternalHandler) plainChatRunRecordsHuman(ctx context.Context, triggerT
 		return false, nil
 	}
 	on, err := featureflags.IsEnabledWith(ctx, h.db, workspace, ArtifactAgentAccessModesFlag)
-	if err != nil || !on {
+	if err != nil {
 		return false, err
+	}
+	// With the flag off, a message about a Craft document (open beside the
+	// chat or named, KONTRAKT 6b) whose application the switch opens still
+	// records its human, so the run may read that document.
+	if !on && !messageHasCraftDocument(ctx, h.db, h.instanceAgents, workspace, receipt.ChatID, receipt.UserID, message) {
+		return false, nil
 	}
 	var own int
 	err = h.db.QueryRowContext(ctx, `SELECT count(*) FROM chats c JOIN conversation_messages m ON m.session_id=c.id AND m.id=? AND m.author_user_id=c.created_by AND m.agent_id=c.agent_id AND m.role='user'
@@ -430,6 +446,9 @@ func (h *InternalHandler) admitArtifactChatRunStart(r *http.Request, entry journ
 		if enabled, err = messageSheetRefsOpen(ctx, tx, h.instanceAgents, receipt.WorkspaceID, message); err != nil {
 			return http.StatusInternalServerError, err
 		}
+	}
+	if !enabled && !requireRefs {
+		enabled = messageHasCraftDocument(ctx, tx, h.instanceAgents, receipt.WorkspaceID, receipt.ChatID, receipt.UserID, message)
 	}
 	if !enabled {
 		return 0, errArtifactRefsDisabled

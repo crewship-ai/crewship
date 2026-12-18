@@ -7,7 +7,7 @@ import { useRouter } from "next/navigation"
 import { cn } from "@/lib/utils"
 import { toast } from "@/lib/toast"
 import { getIssueWorker } from "@/lib/issue-execution"
-import { getCrewIconDef, iconColorProps } from "@/lib/entities"
+import { getCrewIconDef } from "@/lib/entities"
 import { AgentAvatar } from "@/components/ui/agent-avatar"
 import { Button } from "@/components/ui/button"
 import {
@@ -26,6 +26,9 @@ import {
   SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
 import { SidebarFacetBlock, SidebarInlineFacet, useSidebarFacets } from "@/components/layout/sidebar-facets"
+import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
+import { CONCEPT_ICON } from "@/lib/concept-icons"
 import { PriorityIcon } from "@/components/features/issues/priority-icon"
 import { StatusIcon } from "@/components/features/issues/status-icon"
 import { PRIORITY_TEXT, QUICK_VIEWS, STATUS_TEXT, normalStatus, type QuickView } from "@/components/features/issues/issues-view-model"
@@ -163,6 +166,8 @@ export function IssuesPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* The section's root names itself, as every section does (round 83, variant A). */}
+      <PanelLevelHeader icon={CONCEPT_ICON.issues} title="Issues" />
       <SidebarToolbar>
         {/* data-issues-search keeps the `/` shortcut's target. */}
         <div data-issues-search className="min-w-0 flex-1">
@@ -237,9 +242,9 @@ export function IssuesPanel({
           <SidebarInlineFacet
             label="Crew"
             values={crews.map((c) => {
+              // Neutral icons (Harbor 4, rule 5): the crew's glyph, not its colour.
               const Icon = getCrewIconDef(c.icon || "users").icon
-              const color = iconColorProps(c.color)
-              return { value: c.id, label: c.name, text: c.name, count: facets_.crew.get(c.id) ?? 0, icon: <Icon className={cn("size-3.5 shrink-0", color.className)} style={color.style} /> }
+              return { value: c.id, label: c.name, text: c.name, count: facets_.crew.get(c.id) ?? 0, icon: <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden /> }
             })}
             selected={filters.crewId}
             onToggle={(v) => onFilters({ crewId: filters.crewId === v ? null : v })}
@@ -249,7 +254,16 @@ export function IssuesPanel({
       </SidebarFacetBlock>
 
       <div className="min-h-0 flex-1 overflow-y-auto pb-2">
-        {!facets.open && <SidebarActiveChips className="pt-1">
+        {/* The section's top choice sits in one card (Harbor 4, as Artifacts). The
+            page binds 1–9 to the views, projects and saved views itself. */}
+        <PanelSpaces<QuickView>
+          label="Issues"
+          keys="page"
+          value={selection?.kind === "quick" ? selection.id : null}
+          onChange={(id) => onSelect({ kind: "quick", id })}
+          items={QUICK_VIEWS.map((v) => ({ key: v.id, label: v.label, icon: QUICK_ICON[v.id], count: quickCounts[v.id] }))}
+        />
+        {!facets.open && <SidebarActiveChips className="pt-2">
           {filters.statuses.map((s) => (
             <SidebarActiveChip key={s} onRemove={() => toggleStatus(s)}>Status: {STATUS_TEXT[s] ?? s}</SidebarActiveChip>
           ))}
@@ -260,19 +274,6 @@ export function IssuesPanel({
           {filters.label && <SidebarActiveChip onRemove={() => onFilters({ label: null })}>Label: {filters.label}</SidebarActiveChip>}
           {filters.crewId && <SidebarActiveChip onRemove={() => onFilters({ crewId: null })}>Crew: {nameOf.crew(filters.crewId)}</SidebarActiveChip>}
         </SidebarActiveChips>}
-
-        <SidebarSection label="Views" />
-        {QUICK_VIEWS.map((v) => {
-          const s: IssuesPanelSelection = { kind: "quick", id: v.id }
-          const Icon = QUICK_ICON[v.id]
-          return (
-            <SidebarRow key={v.id} selected={isOn(s)} onSelect={() => onSelect(s)} as="div">
-              <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
-              <span className="min-w-0 flex-1 truncate">{v.label}</span>
-              {meta(quickCounts[v.id])}
-            </SidebarRow>
-          )
-        })}
 
         <SidebarSection
           label="Projects"
@@ -289,7 +290,6 @@ export function IssuesPanel({
         {projects.map((p) => {
           const s: IssuesPanelSelection = { kind: "project", id: p.id }
           const Icon = getCrewIconDef(p.icon || "folder").icon
-          const color = iconColorProps(p.color)
           // done over total, as v67's bar; a project with no issues has nothing to measure, so no bar.
           const total = p.issue_count || 0
           const done = Math.min(total, p.done_count || 0)
@@ -298,9 +298,7 @@ export function IssuesPanel({
             <div key={p.id} className="group/proj">
               <div className="flex items-center">
                 <SidebarRow selected={isOn(s)} onSelect={() => onSelect(s)} as="div" className="min-w-0 flex-1">
-                  <span className="grid size-[18px] shrink-0 place-items-center rounded-md bg-foreground/[0.05]">
-                    <Icon className={cn("size-3", color.className)} style={color.style} />
-                  </span>
+                  <Icon className="size-3.5 shrink-0 text-muted-foreground" aria-hidden />
                   <span className="min-w-0 flex-1 truncate">{p.name}</span>
                   <span
                     aria-label={`Health: ${p.health.replace("_", " ")}`}

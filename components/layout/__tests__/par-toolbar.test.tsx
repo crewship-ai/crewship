@@ -22,6 +22,7 @@ vi.mock("@/hooks/use-realtime", () => ({ useRealtime: () => ({ status: "disconne
 vi.mock("@/hooks/use-engine-status", () => ({ useEngineStatus: () => ({ status: "offline" }) }))
 vi.mock("@/hooks/use-crews-status", () => ({ useCrewsStatus: () => null }))
 vi.mock("@/hooks/use-inbox", () => ({ useInboxUnreadCount: () => 0 }))
+vi.mock("@/hooks/use-inbox-badge", () => ({ useInboxBadge: () => { const count = 0; return { count, tone: "active", label: `${count} unread` } } }))
 vi.mock("@/hooks/use-live-run-count", () => ({ useLiveRunCount: () => 0 }))
 vi.mock("@/hooks/use-provisioning-status", () => ({
   useProvisioningStatus: () => ({

@@ -35,6 +35,22 @@ describe("ActivityRange", () => {
 })
 
 describe("RangePicker", () => {
+  it("lists a page's extra presets in order and only there; All time keeps its name", () => {
+    const onApply = vi.fn()
+    const { unmount } = render(<RangePicker value={{ key: "all" }} now={NOW} onApply={onApply} onCancel={vi.fn()} extra={["5m", "15m", "90d", "all"]} />)
+    const names = screen.getAllByRole("option").map((o) => o.textContent ?? "")
+    expect(names[0]).toMatch(/^Last 5 minutes/)
+    expect(names[1]).toMatch(/^Last 15 minutes/)
+    expect(names[names.length - 1]).toMatch(/^All time/)
+    expect(screen.getByRole("option", { name: /All time/ })).toHaveAttribute("aria-selected", "true")
+    fireEvent.click(screen.getByRole("option", { name: /Last 90 days/ }))
+    expect(onApply).toHaveBeenCalledWith({ key: "90d" })
+    unmount()
+    render(<RangePicker value={{ key: "7d" }} now={NOW} onApply={vi.fn()} onCancel={vi.fn()} />)
+    expect(screen.queryByRole("option", { name: /All time/ })).toBeNull()
+    expect(screen.queryByRole("option", { name: /5 minutes/ })).toBeNull()
+  })
+
   it("applies a preset on click and on its key", () => {
     const onApply = vi.fn()
     render(<RangePicker value={{ key: "7d" }} now={NOW} onApply={onApply} onCancel={vi.fn()} />)

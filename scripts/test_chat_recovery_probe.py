@@ -198,6 +198,27 @@ class RetryFixture(unittest.TestCase):
         for raw in (b"private", b'{"error":{"status":"private"}}', b'{"error":{"status":600}}'):
             self.assertEqual(probe.diagnostic(raw), "stage=cli http=unknown")
 
+    def test_crew_start_clipped_cli_detail(self):
+        # CheckError reads 4096 bytes of replyError's compact JSON. When
+        # that is incomplete, the CLI keeps those bytes as error.detail.
+        for prefix, stage in (
+            ("preparing the crew container image failed: provisioning crew fixture failed: "
+             "provision: building feature image: docker build failed for ", "docker-build"),
+            ("preparing the crew container image failed: trigger provisioning: ", "enqueue"),
+            ("preparing the crew container image failed: ", "provision"),
+            ("starting the crew container failed: ", "container-start"),
+            ("unrecognized error mentioning starting the crew container failed: ", "api"),
+        ):
+            with self.subTest(stage=stage):
+                body = json.dumps({"error": prefix + "private" * 800}, separators=(",", ":"))
+                detail = body.encode()[:4096].decode()
+                with self.assertRaises(json.JSONDecodeError):
+                    json.loads(detail)
+                envelope = dict(error=dict(status=502, exit_code=7, detail=detail,
+                                           message="API error (502): " + detail))
+                raw = "Starting crew…\n" + json.dumps(envelope, indent=2)
+                self.assertEqual(probe.diagnostic(raw.encode()), f"stage={stage} http=502 source=body-prefix")
+
     def test_adapter_evidence(self):
         image = "sha256:" + "a" * 64
         verified = json.dumps(dict(adapterBinaries=["claude"], adapterReleasePolicy={"claude": "2.1.346"}))

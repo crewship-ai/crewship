@@ -21,11 +21,16 @@ var craftXMLSpace = xml.Name{Space: "http://www.w3.org/XML/1998/namespace", Loca
 var errCraftWorksheetXML = errors.New("cannot prove the worksheet's structure and cells")
 
 type craftWorkbookEdits struct {
+	allowSheetInsert  bool
 	cells             map[string][]nativeAgentEngineArea
 	allowScalarValues bool // a human save may lack a precise list of edited values
 	observe           func(string, int, int, [32]byte) error
 	observeFormula    func(string, int, int, craftCellXML) error
 	sharedString      func(int) (string, error)
+	// namesComputed says every defined name of the workbook calls only functions the engine
+	// calculates (craftWorkbookNamesComputed). Without it, a formula that reads a name keeps
+	// its cached result.
+	namesComputed bool
 }
 
 func (e *craftWorkbookEdits) add(address string) bool {
@@ -97,7 +102,7 @@ func craftWorksheetProjection(part *zip.File, sheet string, edits craftWorkbookE
 
 func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edits craftWorkbookEdits, checkFormulas, allowCacheRetype bool) (craftWorksheetState, error) {
 	sheetKey := strings.ToLower(sheet)
-	var sharedCaches map[craftFormulaCell]bool
+	var sharedCaches map[craftFormulaCell]string
 	if allowCacheRetype {
 		var err error
 		sharedCaches, err = craftSharedFormulaCacheMembers(part)
@@ -201,7 +206,8 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 				if addressed && edits.observeFormula != nil {
 					observeFormula = func(formula craftCellXML) error { return edits.observeFormula(sheet, col, row, formula) }
 				}
-				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCaches[craftFormulaCell{col, row}], observeFormula)
+				sharedText, sharedCache := sharedCaches[craftFormulaCell{col, row}]
+				cell, keep, err := craftWorksheetCell(d, el, addressed, edits.allowScalarValues, formulas, observe, edits.sharedString, allowCacheRetype, sharedCache, sharedText, edits.namesComputed, observeFormula)
 				if err != nil {
 					return craftWorksheetState{}, err
 				}
@@ -246,7 +252,8 @@ func craftWorksheetProjectionWithScalarCaches(part *zip.File, sheet string, edit
 // A simple cell has a known scalar type, optional style, a plain formula or
 // value, and no unknown attributes or child elements. An edit can replace its
 // content, while its style and address stay in the projection.
-func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, observeFormula func(craftCellXML) error) ([32]byte, bool, error) {
+// sharedText is the formula text of the shared group a verified member belongs to.
+func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowScalar bool, formulas craftWorksheetHash, observe func([32]byte) error, sharedString func(int) (string, error), allowCacheRetype, sharedCache bool, sharedText string, namesComputed bool, observeFormula func(craftCellXML) error) ([32]byte, bool, error) {
 	cellType := craftWorkbookAttr(el, "t")
 	simple := true
 	switch cellType {
@@ -279,7 +286,9 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		}
 		cache := allowCacheRetype && simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
 			child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "v"})
-		node, err := craftReadCellXML(d, child, observe != nil || observeFormula != nil || cache)
+		// A formula's text decides whether its cached result may change.
+		isFormula := child.Name == (xml.Name{Space: craftSpreadsheetNS, Local: "f"})
+		node, err := craftReadCellXML(d, child, observe != nil || observeFormula != nil || cache || isFormula)
 		if err != nil {
 			return [32]byte{}, false, err
 		}
@@ -301,8 +310,9 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		}
 		simple = false
 	}
+	// An empty text result (<v></v> of t="str") is a valid cache too.
 	scalarCacheCell := simple && (formula.plain && formula.nonempty || sharedCache && formula.present) &&
-		value.plain && value.nonempty && !inline.present
+		value.plain && (value.nonempty || cellType == "str") && !inline.present
 	simple = simple && (!formula.present || formula.plain && formula.nonempty) &&
 		(!value.present || value.plain) && (!inline.present || inline.plain && !formula.present && !value.present)
 	if simple && addressed && formula.present && formulas.Hash != nil {
@@ -333,7 +343,14 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		edited.field(style)
 		return edited.sum(), true, nil
 	}
-	if allowCacheRetype && scalarCacheCell &&
+	// A new cached result is accepted only for a formula the engine calculates itself;
+	// any other formula keeps its cached bytes (a held or stand-in result is never replaced).
+	formulaText := formula.text
+	if sharedCache {
+		formulaText = sharedText
+	}
+	computed := formula.present && craftFormulaComputed(formulaText, namesComputed)
+	if allowCacheRetype && scalarCacheCell && computed &&
 		craftValidFormulaCache(cellType, value.text) && craftUniqueFormulaCacheAttrs(el.Attr) {
 		// Both packages must independently prove the same formula and, for shared formulas, its group.
 		// Only the result's type and value are omitted from this projection.
@@ -349,7 +366,7 @@ func craftWorksheetCell(d *xml.Decoder, el xml.StartElement, addressed, allowSca
 		_, _ = meta.Write(formula.digest[:])
 	} else {
 		meta.token(el)
-		if simple && formula.present && value.nonempty && cellType != "e" {
+		if simple && formula.present && value.nonempty && cellType != "e" && computed {
 			meta.field("recalculated formula")
 			_, _ = meta.Write(formula.digest[:])
 		} else {
@@ -385,9 +402,11 @@ func craftValidFormulaCache(kind, value string) bool {
 		number, err := strconv.ParseFloat(value, 64)
 		return err == nil && !math.IsNaN(number) && !math.IsInf(number, 0)
 	case "str":
-		return value != ""
+		return true // an empty text result (Excel writes ="" so) is valid
 	case "b":
 		return value == "0" || value == "1"
+	case "e":
+		return craftFormulaCacheErrors[value]
 	default:
 		return false
 	}

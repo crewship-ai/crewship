@@ -7,6 +7,7 @@ import (
 	"net/http"
 
 	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/craftsession"
 	"github.com/crewship-ai/crewship/internal/mooring"
@@ -24,9 +25,15 @@ type CraftNativeHTTPConfig struct {
 	AgentApply               CraftNativeAgentApply
 	AgentInspect             CraftNativeAgentInspect
 	// GridCraftMCPReader opens a qualified hosted worker by trusted document profile.
-	GridCraftMCPReader     func(CraftNativeDocumentProfile) *craftsession.Manager
+	GridCraftMCPReader func(CraftNativeDocumentProfile) *craftsession.Manager
+	// GridCraftMCPStructural opens the hosted worker with the structural profile (variant C2)
+	// for an engine module that carries it, else nil: no structural tool is then offered.
+	GridCraftMCPStructural func(CraftNativeDocumentProfile) *craftsession.Manager
 	GridCraftMCPPilot      func(context.Context, string, string) bool
 	GridCraftMCPWritePilot func(context.Context, *sql.Tx, string, string) bool
+	// CraftAgents holds the craftagent adapters of the applications other
+	// than GridCraft (KONTRAKT.md). Nil or an empty registry binds Sheets only.
+	CraftAgents *craftagent.Registry
 	// SheetComputed records a Sheet document the server's own engine wrote
 	// with every value recalculated (a finished import), so the engine session
 	// that later opens exactly those bytes keeps their values. Nil does nothing.
@@ -43,6 +50,9 @@ type CraftNativeHTTPConfig struct {
 	// archive is nil) and returns its profile, ready to run. Nil means
 	// applications cannot be installed while the server runs.
 	Install CraftComponentInstall
+	// AutoInstall lets Router.StartCraftInstalls download, in the background,
+	// every application that is on and not installed yet (with Install).
+	AutoInstall bool
 	// Package-private trusted clock injection; server configuration uses the native boot clock.
 	newOwnerClock func() (mooring.OwnerClock, error)
 }
@@ -174,8 +184,21 @@ func (r *Router) registerCraftNativeRoutes() {
 		socketPath = config.DefaultSocketPath()
 	}
 	d.sharedFiles = r.crewSharedFilesReader(socketPath)
+	d.sharedFiles.chatDocumentExport = d.chatDocumentExport
 	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
 	r.authedMut("POST", "/api/v1/crews/{crewId}/shared-files/{attachmentId}/document", roleSelf, d.crewSharedDocument)
+	// A chat's file opened in its Craft application: the chat's own document,
+	// out of the Artifacts library until it is shared as an artifact.
+	// openapi: responses 200,201,401,403,404,409,413,422,502,503,507
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document", roleSelf, d.chatAttachmentDocument)
+	// openapi: responses 200,401,403,404,503
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/attachments/{attachmentId}/document/share", roleSelf, d.chatAttachmentDocumentShare)
+	// The person's answer to an agent write that changes a document's original
+	// content (craft_call needs_confirmation).
+	// openapi: responses 200,401,403,404
+	r.mux.Handle("GET /api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(m.agents.confirmation)))))
+	// openapi: responses 200,400,401,403,404,409
+	r.authedMut("POST", "/api/v1/agents/{agentId}/chats/{chatId}/craft-confirmations/{confirmationId}", roleSelf, m.agents.confirmation)
 	// openapi: responses 200,401,403,404,503
 	r.mux.Handle("GET /api/v1/pages/{slug}/craft/import/{id}", authed(wsCtx(r.providerAccountPolicy(http.HandlerFunc(d.importStatus)))))
 	// openapi: responses 201,401,403,404,409,413,422,503,507

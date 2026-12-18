@@ -12,8 +12,9 @@
 
 import * as React from "react"
 import type { LucideIcon } from "lucide-react"
-import { AlertTriangle, CircleDashed, FolderPlus, Layers, Lock, Sparkles, UserRound } from "lucide-react"
+import { AlertTriangle, CircleDashed, FolderPlus, KeyRound, Layers, Lock, Sparkles, UserRound } from "lucide-react"
 
+import { PanelLevelHeader } from "@/components/layout/panel-level"
 import {
   SidebarActiveChip,
   SidebarActiveChips,
@@ -106,6 +107,8 @@ export function ProvidersPanel({
 
   return (
     <div className="flex h-full min-h-0 flex-col">
+      {/* The panel's root level (Harbor 4); the open credential is the level below it. */}
+      <PanelLevelHeader icon={KeyRound} title="Vault" />
       <SidebarToolbar>
         <div className="min-w-0 flex-1">
           <SidebarSearch

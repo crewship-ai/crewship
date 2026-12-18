@@ -1,1 +1,0 @@
-- Activity and the Audit log share one time range control: the arrows, the range and a calendar with From / To. The Audit log adds Today, Yesterday and This week, and keeps 90 days and All time. Activity shows its list in one card with the same histogram as the Audit log; a bar or a dragged slice narrows the list.

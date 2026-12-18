@@ -20,6 +20,16 @@ describe("SheetMessageChip", () => {
     expect(screen.queryByText(/in this message only/)).toBeNull()
   })
 
+  it("offline keeps showing the person's choice, disabled, never as turned off (I)", () => {
+    // Offline the editor names no version, so the choice cannot apply now; it is still on.
+    const { onAllowedChange } = chip({ allowed: false, chosen: true, offline: true, standing: true, refusal: "Could not check" })
+    const choice = screen.getByRole("switch", { name: /Allow agent edits/ })
+    expect(choice).toBeChecked()
+    expect(choice).toBeDisabled()
+    expect(choice).toHaveAccessibleDescription(/Offline/)
+    expect(onAllowedChange).not.toHaveBeenCalled()
+  })
+
   it("names the Sheet and says the agent gets nothing while the choice is off", () => {
     chip()
     expect(screen.getByRole("group", { name: "Sheet for this message" })).toHaveTextContent("Quarterly plan")

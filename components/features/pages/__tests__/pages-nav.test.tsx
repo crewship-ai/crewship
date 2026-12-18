@@ -32,6 +32,7 @@ vi.mock("@/hooks/use-workspace", async (importOriginal) => ({
 }))
 vi.mock("@/hooks/use-abilities", () => ({ useAbilities: () => ({ role: "OWNER" }) }))
 vi.mock("@/hooks/use-inbox", () => ({ useInboxUnreadCount: () => 0 }))
+vi.mock("@/hooks/use-inbox-badge", () => ({ useInboxBadge: () => { const count = 0; return { count, tone: "active", label: `${count} unread` } } }))
 vi.mock("@/components/layout/workspace-switcher", () => ({ WorkspaceSwitcher: () => null }))
 
 import { AppSidebar, NAV_ICONS } from "@/components/layout/app-sidebar"

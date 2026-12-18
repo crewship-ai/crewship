@@ -41,6 +41,9 @@ const MaxCompileCacheEntry = 256 << 20
 
 // CompileCache is the server's directory of compiled engine modules.
 type CompileCache struct {
+	// Serialize cold builds across applications. A Word or PDF compiler can
+	// otherwise overlap another compiler's temporary allocations.
+	compile sync.Mutex
 	root    string
 	mu      sync.Mutex
 	entries map[string]*compileEntry
@@ -141,12 +144,22 @@ func (c *CompileCache) entry(moduleSHA, modulePath string) (path, rel, hash stri
 // fill compiles the module with wazero's file cache in a fresh directory and keeps the one
 // entry it wrote. Any failure leaves no entry (workers then compile on their own).
 func (c *CompileCache) fill(key, moduleSHA, modulePath string) (string, string, string) {
+	c.compile.Lock()
+	defer c.compile.Unlock()
 	module, err := os.ReadFile(modulePath)
 	if err != nil {
 		return "", "", ""
 	}
 	if sum := sha256.Sum256(module); hex.EncodeToString(sum[:]) != moduleSHA {
 		return "", "", ""
+	}
+	// Large modules leave a compiler heap many times the size of their
+	// input. Return it before the worker starts in the same service cgroup.
+	// Cache hits never enter fill.
+	if len(module) >= 16<<20 {
+		// Reclaim prior imports before the compiler allocates its working set.
+		debug.FreeOSMemory()
+		defer debug.FreeOSMemory()
 	}
 	dir := filepath.Join(c.root, key)
 	_ = os.RemoveAll(dir)

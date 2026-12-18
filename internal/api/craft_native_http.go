@@ -44,11 +44,21 @@ type craftNativeHTTP struct {
 	sessionsByID   map[string]*craftNativeSession
 	requests       map[string]craftNativeRequest
 	live           map[string]bool
-	sheetPresence  craftSheetPresence
+	// streamed records the sessions that opened their event stream at least
+	// once. Together with live it tells an editor whose stream closed
+	// (streamed, no longer live) from one still connecting (never streamed).
+	streamed      map[string]bool
+	sheetPresence craftSheetPresence
+	// agentVersions wakes a document's open event streams when an agent
+	// saves a version through the Craft agent tools (craft_agent_events.go).
+	agentVersions craftAgentVersionSignal
+	// agentWaiting names the agent waiting for a person's lease on a document
+	// (craft_agent_lease_wait.go); the holder's stream announces it.
+	agentWaiting craftAgentWaiting
 }
 
 func newCraftNativeHTTP(pages *PageHandler, enabled bool, clock mooring.OwnerClock) *craftNativeHTTP {
-	m := &craftNativeHTTP{pages: pages, enabled: enabled, clock: clock, sessionsByHash: make(map[[sha256.Size]byte]*craftNativeSession), sessionsByID: make(map[string]*craftNativeSession), requests: make(map[string]craftNativeRequest), live: make(map[string]bool)}
+	m := &craftNativeHTTP{pages: pages, enabled: enabled, clock: clock, sessionsByHash: make(map[[sha256.Size]byte]*craftNativeSession), sessionsByID: make(map[string]*craftNativeSession), requests: make(map[string]craftNativeRequest), live: make(map[string]bool), streamed: make(map[string]bool)}
 	if pages != nil {
 		m.leases = mooring.NewEditLeaseStore(pages.db, mooring.EditLeaseConfig{Enabled: enabled, Clock: clock, TTL: 15 * time.Second, Authority: m.leaseAuthority})
 	}
@@ -67,4 +77,45 @@ func (m *craftNativeHTTP) reauthorize(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, 200, craftNativeRenewalResponse{Renewed: renewed})
+}
+
+// sessionGone says whether a lease holder's editor session provably ended on
+// this server: its admission is no longer registered, or it expired or belongs
+// to an earlier boot. Only then may the same person take the lease over before
+// it lapses. A closed event stream alone is NOT proof: a short network drop
+// closes it too, and taking over then would interrupt active work on another
+// machine. Such a lease is not renewed without its stream, so it lapses at its
+// expires_at and an ordinary acquire takes it then.
+func (m *craftNativeHTTP) sessionGone(holder mooring.EditLeasePrincipal) bool {
+	m.mu.Lock()
+	entry := m.sessionsByID[holder.SessionID]
+	live := m.live[holder.SessionID]
+	m.mu.Unlock()
+	if live {
+		return false
+	}
+	if entry == nil {
+		return true
+	}
+	if m.clock == nil {
+		return false
+	}
+	boot, now, err := m.clock.Now()
+	if err != nil || boot == "" {
+		return false
+	}
+	return entry.boot != boot || now >= entry.deadline
+}
+
+// sessionConnected says whether a lease holder's editor session has its event
+// stream open, or has not opened it yet (a tab still loading). False means the
+// stream closed: the session may come back after a short drop, or its lease
+// lapses at expires_at.
+func (m *craftNativeHTTP) sessionConnected(holder mooring.EditLeasePrincipal) bool {
+	if m.sessionGone(holder) {
+		return false
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.live[holder.SessionID] || !m.streamed[holder.SessionID]
 }

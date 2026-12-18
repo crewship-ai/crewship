@@ -85,6 +85,12 @@ func (d *craftNativeDocumentsHTTP) saveRealtimeWorkbook(ctx context.Context, s *
 		return nil, err
 	}
 	touched = craftWorkbookTouchedSheets(touched, baseFile.Content, submitted)
+	// A structural save is a whole-workbook barrier for undo and merge.
+	if old, ok := craftWorkbookSheetNames(baseFile.Content); ok {
+		if next, valid := craftWorkbookSheetNames(submitted); valid && len(next) != len(old) {
+			touched = craftWorkbookTouchedUnknown()
+		}
+	}
 	edits := craftWorkbookHumanEdits(touched)
 	if lost := craftWorkbookPartsLost(ctx, baseFile.Content, submitted, edits); lost != nil {
 		return nil, &craftsession.FidelityLossError{Parts: lost}

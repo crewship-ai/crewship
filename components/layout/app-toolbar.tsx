@@ -5,10 +5,10 @@ import { useEffect, useState } from "react"
 import Link from "next/link"
 import { ChevronRight, PanelLeft, Search } from "lucide-react"
 
-import { areaOf } from "@/lib/nav-sections"
+import { areaLinkAllowed, areaOf } from "@/lib/nav-sections"
 import { SAIL_PATH } from "@/components/branding/crewship-logo"
 import { Button } from "@/components/ui/button"
-import { useAccessMode } from "@/hooks/use-access-mode"
+import { useAccessMode, useRestrictedSurfaces } from "@/hooks/use-access-mode"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { CommandPalette } from "@/components/command-palette"
 import { InboxBell } from "@/components/features/inbox/inbox-bell"
@@ -133,11 +133,11 @@ export function AppToolbar() {
   }, [setCmdkOpen])
 
 
-  const chatMatch = pathname.match(/^\/chat\/([^/]+)/)
-  const isChatPage = Boolean(chatMatch)
-  const chatAgentSlug = chatMatch?.[1] ? decodeURIComponent(chatMatch[1]) : null
-
   const area = areaOf(pathname)
+  // A restricted session gets the area as a link only when its first list is
+  // part of the session's access (#2861); otherwise the name is plain text.
+  const surfaces = useRestrictedSurfaces()
+  const areaLinked = area ? areaLinkAllowed(area, surfaces) : false
 
   function renderBreadcrumbs() {
     // Chat page: a path back out of the conversation — Crews / <crew> /
@@ -146,40 +146,28 @@ export function AppToolbar() {
     // slug from the URL is only the fallback while that is in flight, and it
     // is never shown for the onboarding Guide, whose slug is an internal
     // identifier (docs/ux/audit-conversations.md P1-7).
-    if (isChatPage && chatAgentSlug) {
-      const path = breadcrumbs.length > 0
-        ? breadcrumbs
-        : [{ label: "Crews", href: "/crews" }, ...(chatAgentSlug.startsWith("_") ? [] : [{ label: chatAgentSlug, href: `/crews?agent=${encodeURIComponent(chatAgentSlug)}` }])]
-      // Marked as the area crumb, so on a phone it gives way to the page's
-      // own back control and title like every other area's does (#3871).
-      return (
-        <div className="flex min-w-0 items-center gap-1.5" data-slot="area-crumb">
-          {path.map((item, i) => (
-            <span key={`${item.label}-${i}`} className="flex min-w-0 items-center gap-1.5">
-              {item.href ? (
-                <Link href={item.href} className="truncate text-sm text-muted-foreground transition-colors hover:text-foreground">
-                  {item.label}
-                </Link>
-              ) : (
-                <span className="truncate text-sm text-muted-foreground">{item.label}</span>
-              )}
-              <span className="shrink-0 text-sm text-muted-foreground-soft">/</span>
-            </span>
-          ))}
-          <span className="text-sm font-semibold">Chat</span>
-        </div>
-      )
-    }
-
     return (
       <div className="flex items-center gap-1.5 min-w-0" data-slot="area-crumb">
         {area ? (
           <>
             {isMobile && pilotSail(pathname) ? <PhoneSail /> : <span className="area-tile" aria-hidden><area.icon /></span>}
-            {breadcrumbs.length > 0 ? (
-              <Link href={area.href} className="truncate text-sm text-muted-foreground transition-colors hover:text-foreground">{area.title}</Link>
+            {/* Harbor 4 (rule 2): the area is always a working link to its
+                first list; it is bold while nothing follows it. */}
+            {areaLinked ? (
+              <Link
+                href={area.href}
+                data-slot="area-crumb-link"
+                className={cn(
+                  "truncate text-sm transition-colors hover:text-foreground",
+                  breadcrumbs.length > 0 ? "text-muted-foreground" : "font-semibold text-foreground",
+                )}
+              >
+                {area.title}
+              </Link>
             ) : (
-              <span className="truncate text-sm font-semibold">{area.title}</span>
+              <span className={cn("truncate text-sm", breadcrumbs.length > 0 ? "text-muted-foreground" : "font-semibold text-foreground")}>
+                {area.title}
+              </span>
             )}
           </>
         ) : (

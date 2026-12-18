@@ -13,12 +13,7 @@
  *   - the crews / credentials / keeper trails filter by date only;
  *   - created_at is compared as text, so date_to is exclusive-by-day unless the
  *     end is sent as the start of the following day.
- *
- * The time range is Activity's (lib/activity-feed): the same presets, the same
- * picker, plus 90 days and all time, so every log reads time the same way.
  */
-
-import { LEDGER_RANGE_PRESETS, rangeBounds as feedBounds, type TimeRange } from "@/lib/activity-feed"
 
 export const AUDIT_SOURCES = [
   { value: "workspace", label: "All changes", hint: "Settings, people, crews, agents and runs" },
@@ -51,16 +46,22 @@ export const AUDIT_RESULTS = [
 ] as const
 export type AuditResult = (typeof AUDIT_RESULTS)[number]["value"]
 
-export type AuditRange = (typeof LEDGER_RANGE_PRESETS)[number]["key"] | "custom"
-export const AUDIT_RANGES: readonly { value: Exclude<AuditRange, "custom">; label: string }[] = LEDGER_RANGE_PRESETS.map((p) => ({ value: p.key, label: p.label }))
+export const AUDIT_RANGES = [
+  { value: "1h", label: "Last hour", ms: 3_600_000 },
+  { value: "24h", label: "Last 24 hours", ms: 86_400_000 },
+  { value: "7d", label: "Last 7 days", ms: 7 * 86_400_000 },
+  { value: "30d", label: "Last 30 days", ms: 30 * 86_400_000 },
+  { value: "90d", label: "Last 90 days", ms: 90 * 86_400_000 },
+  { value: "all", label: "All time", ms: null },
+] as const
+export type AuditRange = (typeof AUDIT_RANGES)[number]["value"] | "custom"
 
 export interface AuditFilters {
   source: AuditSource
   /** entity_type, or "all". Workspace trail only. */
   category: string
   range: AuditRange
-  /** Custom range: two ISO instants from the picker, or (older links) two
-   *  YYYY-MM-DD UTC days, inclusive on both ends. */
+  /** Custom range, as YYYY-MM-DD (inclusive on both ends). */
   from: string
   to: string
   /** Server-side search. Workspace trail only. */
@@ -112,37 +113,18 @@ export function rangeBounds(filters: AuditFilters, now: Date): { from?: string; 
   return windowBounds(filters, now)
 }
 
-/** A custom end as an instant: an ISO instant as is, a day from its start
- *  (`from`) or up to the start of the next one (`to`). */
-function customAt(v: string, end: boolean): string | undefined {
-  if (isInstant(v)) return new Date(v).toISOString()
-  if (isDay(v)) return end ? new Date(Date.parse(dayStart(v)) + DAY_MS).toISOString() : dayStart(v)
-  return undefined
-}
-
 /** The range the picker chose, ignoring a slice picked on the chart — what
  *  the chart itself spans. */
 export function windowBounds(filters: AuditFilters, now: Date): { from?: string; to?: string } {
-  if (filters.range === "custom") return { from: customAt(filters.from, false), to: customAt(filters.to, true) }
-  if (filters.range === "all") return { from: undefined, to: undefined }
-  const b = feedBounds({ key: filters.range }, now.getTime())
-  return { from: new Date(b.since).toISOString(), to: b.until != null ? new Date(b.until).toISOString() : undefined }
-}
-
-/** The filters' range as the shared picker's value. */
-export function toTimeRange(filters: AuditFilters, now: Date): TimeRange {
-  if (filters.range !== "custom") return { key: filters.range }
-  const w = windowBounds(filters, now)
-  return { key: "custom", from: w.from ? Date.parse(w.from) : undefined, to: w.to ? Date.parse(w.to) : now.getTime() }
-}
-
-/** What picking a range in the shared picker changes; a new range drops a
- *  slice picked on the chart. */
-export function fromTimeRange(r: TimeRange): Partial<AuditFilters> {
-  const iso = (ms: number | undefined) => (ms == null ? "" : new Date(ms).toISOString())
-  return r.key === "custom"
-    ? { range: "custom", from: iso(r.from), to: iso(r.to), sliceFrom: "", sliceTo: "" }
-    : { range: r.key, from: "", to: "", sliceFrom: "", sliceTo: "" }
+  if (filters.range === "custom") {
+    return {
+      from: isDay(filters.from) ? dayStart(filters.from) : undefined,
+      to: isDay(filters.to) ? new Date(Date.parse(dayStart(filters.to)) + DAY_MS).toISOString() : undefined,
+    }
+  }
+  const preset = AUDIT_RANGES.find((r) => r.value === filters.range)
+  if (!preset || preset.ms == null) return { from: undefined, to: undefined }
+  return { from: new Date(now.getTime() - preset.ms).toISOString(), to: undefined }
 }
 
 /** The /api/v1/audit query for one page. The only place it is built. */
@@ -201,8 +183,8 @@ export function filtersFromSearch(search: string): AuditFilters {
     source,
     category,
     range,
-    from: range === "custom" && (isDay(get("from")) || isInstant(get("from"))) ? get("from") : "",
-    to: range === "custom" && (isDay(get("to")) || isInstant(get("to"))) ? get("to") : "",
+    from: range === "custom" && isDay(get("from")) ? get("from") : "",
+    to: range === "custom" && isDay(get("to")) ? get("to") : "",
     q: get("q"),
     userId: get("userId"),
     result: AUDIT_RESULTS.some((x) => x.value === get("result")) ? (get("result") as AuditResult) : "",
@@ -222,36 +204,18 @@ export function formatDay(day: string): string {
   return `${d} ${MONTHS[m - 1]} ${y}`
 }
 
-/** "1 Sep 2026" for a day; "1 Sep 2026 14:05" for an instant that is not a
- *  midnight (an end at the next midnight reads as the day before). */
-function formatEnd(v: string, end: boolean): string {
-  if (isDay(v)) return formatDay(v)
-  if (!isInstant(v)) return ""
-  const d = new Date(Date.parse(v) - (end ? 1 : 0))
-  const p = (n: number) => String(n).padStart(2, "0")
-  const day = `${d.getDate()} ${MONTHS[d.getMonth()]} ${d.getFullYear()}`
-  const midnight = new Date(v).getHours() === 0 && new Date(v).getMinutes() === 0
-  const endOfDay = end && d.getHours() === 23 && d.getMinutes() === 59
-  return midnight || endOfDay ? day : `${day} ${p(d.getHours())}:${p(d.getMinutes())}`
-}
-
 export function rangeLabel(filters: AuditFilters): string {
   if (filters.range !== "custom") return AUDIT_RANGES.find((r) => r.value === filters.range)?.label ?? ""
-  const from = formatEnd(filters.from, false)
-  const to = formatEnd(filters.to, true)
-  if (from && to) return from === to ? from : `${from} – ${to}`
-  if (from) return `Since ${from}`
-  if (to) return `Until ${to}`
+  if (filters.from && filters.to) return `${formatDay(filters.from)} – ${formatDay(filters.to)}`
+  if (filters.from) return `Since ${formatDay(filters.from)}`
+  if (filters.to) return `Until ${formatDay(filters.to)}`
   return "Custom range"
 }
 
-const SHORT_WORDS: Partial<Record<AuditRange, string>> = { today: "today", yday: "yesterday", week: "this week", all: "all time" }
-
-/** v67's one-line range for a card header: "last 7 d", "today", "all time", or the custom days. */
+/** v67's one-line range for a card header: "last 7 d", "all time", or the custom days. */
 export function shortRangeLabel(filters: AuditFilters): string {
   if (filters.range === "custom") return rangeLabel(filters)
-  const word = SHORT_WORDS[filters.range]
-  if (word) return word
+  if (filters.range === "all") return "all time"
   const preset = AUDIT_RANGES.find((r) => r.value === filters.range)
   const m = /^(\d+)([hd])$/.exec(filters.range)
   return preset && m ? `last ${m[1]} ${m[2]}` : (preset?.label ?? "").toLowerCase()

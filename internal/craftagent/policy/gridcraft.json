@@ -1,0 +1,28 @@
+{
+  "app": "gridcraft",
+  "flag": "craft_agent_tools_gridcraft",
+  "handoff": "replay",
+  "tools": [
+    {"name": "read_range", "access": "read", "class": "read"},
+    {"name": "inspect_workbook", "access": "read", "class": "read"},
+    {"name": "get_cell", "access": "read", "class": "read"},
+    {"name": "list_commands", "access": "read", "class": "read"},
+    {"name": "list_functions", "access": "read", "class": "read"},
+    {"name": "evaluate_formula", "access": "read", "class": "read"},
+    {"name": "write_range", "access": "write", "class": "content", "formats": ["xlsx", "xlsm"]},
+    {"name": "set_cell", "access": "write", "class": "content", "formats": ["xlsx", "xlsm"]},
+    {"name": "clear_range", "access": "write", "class": "content", "formats": ["xlsx", "xlsm"]},
+    {"name": "replace_in_range", "access": "write", "class": "content", "formats": ["xlsx", "xlsm"], "host": true,
+     "note": "host tool: resolved on the base to one engine write_range"},
+    {"name": "insert_chart", "access": "write", "class": "structure", "formats": ["xlsx"],
+     "note": "variant C2: the structural worker (Allow::STRUCTURAL add_charts) and the host's craftWorkbookChartAddLost; ARCHITEKTURA-craft-nastroje.md 11.5"},
+    {"name": "set_column_width", "upstream": "home.columnWidth", "access": "write", "class": "structure", "formats": ["xlsx", "xlsm"],
+     "note": "variant C2: the structural worker (Allow::STRUCTURAL lines) and the host's craftWorkbookLinesLost"},
+    {"name": "set_row_height", "upstream": "home.rowHeight", "access": "write", "class": "structure", "formats": ["xlsx", "xlsm"],
+     "note": "variant C2: the structural worker (Allow::STRUCTURAL lines) and the host's craftWorkbookLinesLost"},
+    {"name": "insert_sheet", "upstream": "home.insertSheet", "access": "write", "class": "structure", "formats": ["xlsx"]},
+    {"name": "format_range", "access": "write", "class": "format", "formats": ["xlsx"],
+     "blocked": "the preserving package writer has no styles class yet",
+     "note": "ARCHITEKTURA-craft-nastroje.md 10.5"}
+  ]
+}

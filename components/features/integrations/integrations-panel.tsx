@@ -17,6 +17,7 @@ import {
   Mail,
   MessageSquare,
   Pause,
+  Plug,
   Play,
   Send,
   Server,
@@ -37,6 +38,8 @@ import {
   SidebarToolbar,
 } from "@/components/layout/sidebar-kit"
 import { useCloseSecondaryPanelSheet } from "@/components/layout/secondary-panel"
+import { PanelLevelHeader } from "@/components/layout/panel-level"
+import { PanelSpaces } from "@/components/layout/panel-spaces"
 import { cn } from "@/lib/utils"
 import type { IncomingKind } from "./incoming-model"
 import type { IntegrationsSpace } from "./spaces"
@@ -70,7 +73,7 @@ function Row({ icon: Icon, label, count, selected, onSelect, locked }: { icon: L
   )
 }
 
-/** The four spaces, at the top of the panel; 1–4 switch between them. */
+/** The four spaces, first in the panel (or segmented above a phone page); 1–4 switch between them. */
 export function SpaceSwitcher({ space, counts, onSpace, segmented = false }: { space: IntegrationsSpace; counts: Partial<Record<IntegrationsSpace, React.ReactNode>>; onSpace: (s: IntegrationsSpace) => void; segmented?: boolean }) {
   if (segmented) {
     return (
@@ -90,28 +93,16 @@ export function SpaceSwitcher({ space, counts, onSpace, segmented = false }: { s
       </div>
     )
   }
+  // In the panel the spaces sit in the section's card (Harbor 4, as Artifacts).
+  // integrations-layout binds 1–4 to them itself.
   return (
-    <div role="tablist" aria-label="Spaces" aria-orientation="vertical" className="mx-1.5 mt-2 grid gap-0.5 rounded-lg border border-border bg-surface-subtle p-1" data-slot="integrations-spaces">
-      {SPACE_ORDER.map((s, i) => {
-        const Icon = SPACE_META[s].icon
-        const on = space === s
-        return (
-          <button
-            key={s}
-            type="button"
-            role="tab"
-            aria-selected={on}
-            title={`${SPACE_META[s].label} · ${i + 1}`}
-            onClick={() => onSpace(s)}
-            className={cn("kit-tap flex h-8 items-center gap-2 rounded-md px-2 text-body transition-colors", on ? "bg-card font-semibold text-foreground shadow-[0_0_0_1px_var(--border)]" : "text-muted-foreground hover:text-foreground")}
-          >
-            <Icon className={cn("size-[15px] shrink-0", on && "text-primary-hover")} aria-hidden />
-            <span className="min-w-0 flex-1 truncate text-left">{SPACE_META[s].label}</span>
-            {counts[s] != null && <span className="text-micro tabular-nums text-muted-foreground">{counts[s]}</span>}
-          </button>
-        )
-      })}
-    </div>
+    <PanelSpaces<IntegrationsSpace>
+      label="Integrations"
+      keys="page"
+      value={space}
+      onChange={onSpace}
+      items={SPACE_ORDER.map((s) => ({ key: s, label: SPACE_META[s].label, icon: SPACE_META[s].icon, count: counts[s] }))}
+    />
   )
 }
 
@@ -275,12 +266,15 @@ export function IntegrationsPanel(p: IntegrationsPanelProps) {
 
   return (
     <div className="flex min-h-0 flex-1 flex-col">
+      <PanelLevelHeader icon={Plug} title="Integrations" />
       <SidebarToolbar>
         <SidebarSearch value={p.search} onValueChange={p.onSearch} placeholder={SPACE_META[p.space].search} aria-label={SPACE_META[p.space].search.replace("…", "")} />
       </SidebarToolbar>
-      <SidebarActiveChips className="pt-2">{chips}</SidebarActiveChips>
-      <SpaceSwitcher space={p.space} counts={p.spaceCounts} onSpace={(s) => { p.onSpace(s); closeSheet() }} />
-      <div className="min-h-0 flex-1 overflow-y-auto pb-3">{body}</div>
+      <div className="min-h-0 flex-1 overflow-y-auto pb-3">
+        <SpaceSwitcher space={p.space} counts={p.spaceCounts} onSpace={(s) => { p.onSpace(s); closeSheet() }} />
+        <SidebarActiveChips className="pt-2">{chips}</SidebarActiveChips>
+        {body}
+      </div>
     </div>
   )
 }

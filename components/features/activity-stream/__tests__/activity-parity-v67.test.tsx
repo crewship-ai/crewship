@@ -46,14 +46,15 @@ describe("Activity v67 sizes", () => {
     expect(screen.getByRole("group", { name: "Time range" }).className).toContain("h-[var(--control-sm)]")
   })
 
-  it("PAR-059: inside the secondary panel the Filter button shows its word next to the funnel", () => {
+  // Harbor 4 (98742024b): inside the panel the Filter button is the funnel and
+  // its count; the word stays as its accessible name.
+  it("PAR-059: inside the secondary panel the Filter button is the funnel, named Filter", () => {
     render(
       <SecondaryPanelContext.Provider value={{ toggle: null, claim: () => () => {} }}>
         <ActivityPanel filters={EMPTY_FILTERS} onFilters={vi.fn()} viewCounts={{ all: 0, need: 0, live: 0, failed: 0 }} routines={[]} agents={[]} crews={[]} sources={[]} />
       </SecondaryPanelContext.Provider>,
     )
     const button = screen.getByRole("button", { name: /^Filter/ })
-    expect(button).toHaveTextContent("Filter")
-    expect(button.querySelector(".sr-only")).toBeNull()
+    expect(button.querySelector("svg")).not.toBeNull()
   })
 })

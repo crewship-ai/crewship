@@ -52,6 +52,22 @@ beforeEach(() => {
 })
 afterEach(cleanup)
 
+/** A quiet row's disclosure button (Harbor 4): its name starts with the title (after the state word, "Problem: "). */
+const rowOf = (title: string) => screen.findByRole("button", { name: new RegExp(`(^|: )${title.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`) })
+
+/** The top bar's slot, where a desktop SubBar draws its path (AppToolbar provides it in the app). */
+function withSlot() {
+  const slot = document.createElement("div")
+  slot.dataset.areaTitle = "Integrations"
+  document.body.appendChild(slot)
+  act(() => useAppStore.getState().setPageBarSlot(slot))
+  return () => {
+    act(() => useAppStore.getState().setPageBarSlot(null))
+    slot.remove()
+  }
+}
+const crumbs = () => [...document.querySelectorAll("[data-slot=sub-bar-path] [data-slot=sub-bar-crumb]")].map((c) => c.textContent)
+
 beforeEach(() => {
   try { window.localStorage.removeItem("crewship.pref.integrations.space") } catch { /* no storage */ }
 })
@@ -68,7 +84,7 @@ describe("Integrations on four spaces", () => {
     window.history.replaceState({}, "", "/integrations?tab=notifications&section=connections")
     render(<IntegrationsLayout workspaceId="ws" />)
     expect(await screen.findByRole("heading", { level: 1, name: "Channels" })).toBeInTheDocument()
-    expect(await screen.findByRole("row", { name: "Open team@example.test" })).toBeInTheDocument()
+    expect(await rowOf("team@example.test")).toHaveAttribute("aria-expanded", "false")
     expect(screen.getByRole("button", { name: "Add channel" })).toBeInTheDocument()
     const url = new URL(window.location.href)
     expect(url.searchParams.get("space")).toBe("channels")
@@ -86,11 +102,11 @@ describe("Integrations on four spaces", () => {
     mocks.channels.push(channel({ id: "wh", type: "webhook", url: "https://example.test/hook", to: undefined }))
     window.history.replaceState({}, "", "/integrations?space=channels")
     render(<IntegrationsLayout workspaceId="ws" />)
-    await screen.findByRole("row", { name: "Open team@example.test" })
-    expect(screen.queryByRole("row", { name: "Open example.test/hook" })).not.toBeInTheDocument()
+    await rowOf("team@example.test")
+    expect(screen.queryByRole("button", { name: /^example\.test\/hook/ })).not.toBeInTheDocument()
     fireEvent.click(screen.getByRole("tab", { name: /Webhooks/ }))
-    expect(await screen.findByRole("row", { name: "Open example.test/hook" })).toBeInTheDocument()
-    expect(screen.queryByRole("row", { name: "Open team@example.test" })).not.toBeInTheDocument()
+    expect(await rowOf("example.test/hook")).toBeInTheDocument()
+    expect(screen.queryByRole("button", { name: /^team@example\.test/ })).not.toBeInTheDocument()
     expect(screen.getByRole("button", { name: "Add webhook" })).toBeInTheDocument()
   })
 
@@ -101,15 +117,20 @@ describe("Integrations on four spaces", () => {
     view.unmount()
     render(<IntegrationsLayout workspaceId="ws" />)
     expect(await screen.findByRole("heading", { level: 1, name: "team@example.test" })).toBeInTheDocument()
-    fireEvent.click(screen.getByRole("button", { name: "Channels" }))
-    expect(await screen.findByRole("row", { name: "Open team@example.test" })).toBeInTheDocument()
+    // The open channel is a level of the panel: "‹ Channels" goes back to the list.
+    fireEvent.click(screen.getByRole("button", { name: "Back to Channels" }))
+    expect(await rowOf("team@example.test")).toBeInTheDocument()
     expect(new URL(window.location.href).searchParams.get("id")).toBeNull()
   })
 
   it("opening a row puts the channel in the URL", async () => {
     window.history.replaceState({}, "", "/integrations?space=channels")
     render(<IntegrationsLayout workspaceId="ws" />)
-    fireEvent.click(await screen.findByRole("row", { name: "Open team@example.test" }))
+    fireEvent.click(await rowOf("team@example.test"))
+    // The detail opens under the row; Open is its main action.
+    const detail = await screen.findByRole("region", { name: "team@example.test" })
+    expect(detail).toHaveTextContent("Workspace")
+    fireEvent.click(within(detail).getByRole("button", { name: "Open" }))
     await screen.findByRole("heading", { level: 1, name: "team@example.test" })
     expect(new URL(window.location.href).searchParams.get("id")).toBe("email")
   })
@@ -179,7 +200,7 @@ describe("Integrations on four spaces", () => {
     expect(screen.getByText(/Ask an admin to add the workspace's Composio API key/)).toBeInTheDocument()
   })
 
-  it("PAR-083: with accounts the KPI strip and the table carry real figures", async () => {
+  it("PAR-083: with accounts only what is wrong gets a tile, and apps are quiet rows, not a table", async () => {
     mocks.configured = true
     mocks.accounts = [
       { id: "ca_1", user_id: "me", status: "ACTIVE", toolkit: { slug: "github" } },
@@ -187,32 +208,97 @@ describe("Integrations on four spaces", () => {
     ]
     render(<IntegrationsLayout workspaceId="ws" />)
     const strip = await screen.findByRole("group", { name: "Tools at a glance" })
-    expect(within(strip).getByText("Connected apps").closest("button")).toHaveTextContent("2")
     expect(within(strip).getByText("Signed out").closest("button")).toHaveTextContent("1")
-    expect(screen.getByText("2 apps")).toBeInTheDocument()
-    const head = screen.getAllByRole("columnheader").map((c) => c.textContent)
-    expect(head).toEqual(["App", "Account", "Access", "State"])
+    // The counts are the panel's views (rule 1), not a second copy in the content.
+    expect(within(strip).queryByText("Connected apps")).toBeNull()
+    expect(screen.queryAllByRole("columnheader")).toHaveLength(0)
+    expect(screen.getByRole("list", { name: "Connected apps" })).toBeInTheDocument()
+    expect(await rowOf("Slack")).toHaveTextContent("Signed out")
+    // The state is a dot: the name says it for a screen reader.
+    expect(await rowOf("Github")).toHaveTextContent("Not given to any agent")
   })
 
-  it("PAR-084: the breadcrumb's space is a dropdown that switches space", async () => {
+  it("Harbor 4: the path is Tools › view › app, every crumb before the last a link", async () => {
+    mocks.configured = true
+    mocks.accounts = [{ id: "ca_2", user_id: "me", status: "EXPIRED", toolkit: { slug: "slack" } }]
+    window.history.replaceState({}, "", "/integrations?space=tools&view=attention")
+    const done = withSlot()
     render(<IntegrationsLayout workspaceId="ws" />)
-    await screen.findByRole("heading", { level: 1, name: "Tools" })
-    const trigger = screen.getByRole("button", { name: "Integrations space: Tools" })
-    fireEvent.pointerDown(trigger, { button: 0, ctrlKey: false })
-    fireEvent.click(trigger)
-    const items = await screen.findAllByRole("menuitemradio")
-    expect(items.map((i) => i.textContent)).toEqual(["Tools", "Triggers", "Channels", "Webhooks"])
-    fireEvent.click(items[2])
-    expect(await screen.findByRole("heading", { level: 1, name: "Channels" })).toBeInTheDocument()
-    expect(screen.getByRole("button", { name: "Integrations space: Channels" })).toBeInTheDocument()
+    await rowOf("Slack")
+    expect(crumbs()).toEqual(["Tools", "Needs attention"])
+    fireEvent.click(await rowOf("Slack"))
+    fireEvent.click(within(await screen.findByRole("region", { name: "Slack" })).getByRole("button", { name: "Open" }))
+    await waitFor(() => expect(crumbs()).toEqual(["Tools", "Needs attention", "Slack"]))
+    const links = [...document.querySelectorAll<HTMLElement>("[data-slot=sub-bar-path] [data-slot=sub-bar-crumb]")]
+    expect(links[0].tagName).toBe("BUTTON")
+    expect(links[2]).toHaveAttribute("aria-current", "page")
+    // The view crumb closes the app and keeps the view.
+    fireEvent.click(links[1])
+    await waitFor(() => expect(crumbs()).toEqual(["Tools", "Needs attention"]))
+    expect(new URL(window.location.href).searchParams.get("id")).toBeNull()
+    expect(new URL(window.location.href).searchParams.get("view")).toBe("attention")
+    // The space crumb goes to the space's first list.
+    fireEvent.click(document.querySelector<HTMLElement>("[data-slot=sub-bar-path] [data-slot=sub-bar-crumb]")!)
+    await waitFor(() => expect(crumbs()).toEqual(["Tools"]))
+    done()
+  })
+
+  it("Harbor 4: the open app is a panel level with its sections and the other apps of the list", async () => {
+    mocks.configured = true
+    mocks.accounts = [
+      { id: "ca_1", user_id: "me", status: "ACTIVE", toolkit: { slug: "github" } },
+      { id: "ca_2", user_id: "me", status: "EXPIRED", toolkit: { slug: "slack" } },
+    ]
+    window.history.replaceState({}, "", "/integrations?space=tools&id=ca_1")
+    render(<IntegrationsLayout workspaceId="ws" />)
+    const level = await waitFor(() => document.querySelector<HTMLElement>("[data-slot=integrations-level]")!)
+    expect(within(level).getByRole("heading", { name: "Github" })).toBeInTheDocument()
+    const sections = within(level).getByRole("group", { name: "Github sections" })
+    expect(within(sections).getAllByRole("button").map((b) => b.textContent)).toEqual(["Overview", "Access", "Tools", "Triggers", "Settings"])
+    expect(within(level).getByTestId("integrations-level-overview")).toHaveAttribute("aria-current", "page")
+    fireEvent.click(within(level).getByTestId("integrations-level-access"))
+    await waitFor(() => expect(new URL(window.location.href).searchParams.get("pane")).toBe("access"))
+    expect(within(level).getByTestId("integrations-level-access")).toHaveAttribute("aria-current", "page")
+    // Siblings: the other app is one click away.
+    fireEvent.click(within(within(level).getByRole("navigation", { name: "In Tools" })).getByRole("button", { name: "Slack" }))
+    await waitFor(() => expect(new URL(window.location.href).searchParams.get("id")).toBe("ca_2"))
+    fireEvent.click(screen.getByRole("button", { name: "Back to Tools" }))
+    await waitFor(() => expect(new URL(window.location.href).searchParams.get("id")).toBeNull())
+    expect(document.querySelector("[data-slot=integrations-level]")).toBeNull()
+  })
+
+  it("Harbor 4: a channel's detail under the row sends a test and opens its Deliveries", async () => {
+    window.history.replaceState({}, "", "/integrations?space=channels")
+    render(<IntegrationsLayout workspaceId="ws" />)
+    fireEvent.click(await rowOf("team@example.test"))
+    const detail = await screen.findByRole("region", { name: "team@example.test" })
+    fireEvent.click(within(detail).getByRole("button", { name: "Send test" }))
+    await waitFor(() => expect(mocks.success).toHaveBeenCalledWith("Test sent", { description: "to team@example.test" }))
+    fireEvent.click(within(detail).getByRole("button", { name: "Deliveries" }))
+    await waitFor(() => expect(new URL(window.location.href).searchParams.get("pane")).toBe("deliveries"))
+    expect(new URL(window.location.href).searchParams.get("id")).toBe("email")
+  })
+
+  it("Harbor 4: a member cannot send a test from a workspace channel's row", async () => {
+    mocks.admin = false
+    window.history.replaceState({}, "", "/integrations?space=channels")
+    render(<IntegrationsLayout workspaceId="ws" />)
+    fireEvent.click(await rowOf("team@example.test"))
+    const detail = await screen.findByRole("region", { name: "team@example.test" })
+    expect(within(detail).getByRole("button", { name: "Open" })).toBeInTheDocument()
+    expect(within(detail).queryByRole("button", { name: "Send test" })).toBeNull()
   })
 
   it("lists connected accounts with per-agent access", async () => {
     mocks.configured = true
     mocks.accounts = [{ id: "ca_1", user_id: "me", status: "ACTIVE", toolkit: { slug: "github" } }]
     render(<IntegrationsLayout workspaceId="ws" />)
-    expect(await screen.findByRole("row", { name: "Open Github" })).toHaveTextContent("Not given to any agent")
-    fireEvent.click(screen.getByRole("row", { name: "Open Github" }))
+    expect(await rowOf("Github")).toHaveTextContent("Not given to any agent")
+    fireEvent.click(await rowOf("Github"))
+    const detail = await screen.findByRole("region", { name: "Github" })
+    expect(detail).toHaveTextContent("Tools only, never the token")
+    expect(within(detail).getByRole("button", { name: /Give to agents/ })).toBeInTheDocument()
+    fireEvent.click(within(detail).getByRole("button", { name: "Open" }))
     expect(await screen.findByRole("heading", { level: 1, name: "Github" })).toBeInTheDocument()
   })
 
@@ -232,7 +318,7 @@ describe("Integrations on four spaces", () => {
       return base(input, init)
     })
     render(<IntegrationsLayout workspaceId="ws" />)
-    await screen.findByRole("row", { name: "Open Github" })
+    await rowOf("Github")
     fireEvent.change(screen.getByLabelText("Search apps and tools"), { target: { value: "pull request" } })
     fireEvent.click(await screen.findByRole("button", { name: "Open GITHUB_CREATE_PULL_REQUEST in Github" }))
     expect(await screen.findByRole("heading", { level: 1, name: "Github" })).toBeInTheDocument()
@@ -259,7 +345,7 @@ describe("Integrations on four spaces", () => {
     render(<IntegrationsLayout workspaceId="ws" />)
     const panel = await waitFor(() => document.querySelector<HTMLElement>("[data-slot=secondary-panel]")!)
     expect(panel).toHaveAttribute("data-panel-id", "integrations")
-    const spaces = within(panel).getByRole("tablist", { name: "Spaces" })
+    const spaces = within(panel).getByRole("tablist", { name: "Integrations" })
     expect(within(spaces).getAllByRole("tab").map((t) => t.textContent?.replace(/\d+$/, ""))).toEqual(["Tools", "Triggers", "Channels", "Webhooks"])
   })
 
@@ -287,9 +373,12 @@ describe("Integrations on four spaces", () => {
     mocks.targets = [{ id: "pg1", slug: "pricing", name: "Pricing", kind: "page" }]
     window.history.replaceState({}, "", "/integrations?space=triggers")
     render(<IntegrationsLayout workspaceId="ws" />)
-    const row = await screen.findByRole("row", { name: "Open webhooks of Pricing" })
+    const row = await rowOf("Pricing")
     expect(row).toHaveTextContent("Artifact")
     expect(row).toHaveTextContent("Token in the URL")
+    fireEvent.click(row)
+    fireEvent.click(within(await screen.findByRole("region")).getByRole("button", { name: "Open webhooks" }))
+    expect(await screen.findByText("Selected incoming: pg1")).toBeInTheDocument()
     expect(screen.queryByText(/webhooks are kept per artifact/)).toBeNull()
   })
 

@@ -271,7 +271,20 @@ func (e *queueRefusal) QueueRefusal() string { return e.text }
 // artifact intents, Sheet references, "Send again") is checked against live
 // state when it runs and keeps today's refusal instead.
 func queueable(opt ws.ChatMessageOption, resend bool) bool {
-	return !resend && !opt.HumanResume && opt.QueuedItemID == "" && opt.Rerun == nil && len(opt.Metadata) == 0
+	return !resend && !opt.HumanResume && opt.QueuedItemID == "" && opt.Rerun == nil && !hasMetadataBeyondOpenDocument(opt.Metadata)
+}
+
+// hasMetadataBeyondOpenDocument reports send metadata other than the
+// open_document hint. That hint alone keeps a send queueable; a queued item
+// keeps no metadata, so the message then runs without it. A Craft document
+// open in such a send is recorded at once as "sent with Allow agent edits
+// off" (recordQueuedConsentOff), so a consent given earlier stops carrying.
+func hasMetadataBeyondOpenDocument(metadata map[string]any) bool {
+	_, open := metadata[OpenDocumentMetadataKey]
+	if open {
+		return len(metadata) > 1
+	}
+	return len(metadata) > 0
 }
 
 // EnqueueIfBusy implements ws.ChatQueuer for send_message.queue_if_busy.
@@ -300,6 +313,9 @@ func (b *Bridge) EnqueueIfBusy(ctx context.Context, userID, chatID, content stri
 	queued, err := b.enqueueMessage(ctx, userID, chatID, info.AgentID, content, opt, false)
 	if err != nil {
 		return nil, err
+	}
+	if queued != nil {
+		b.recordQueuedConsentOff(ctx, info, userID, chatID, queued.ItemID, opt.Metadata)
 	}
 	return queued, nil
 }
@@ -1381,6 +1397,53 @@ func (b *Bridge) storedTurnAttachments(ctx context.Context, info *ChatInfo, chat
 	return stored
 }
 
+// withholdUnreadable marks the files of stored that the run this turn starts
+// may not read (chatqueue.RunFileAudience, the rule the server's doors apply):
+// the agent is told only that such a file is not available, and its bytes are
+// never read on the host. userID is the sender, whose authority the run
+// carries. A failed check withholds every file: the rule fails closed.
+func (b *Bridge) withholdUnreadable(ctx context.Context, info *ChatInfo, userID, chatID string, stored []chatqueue.StoredAttachment) []chatqueue.StoredAttachment {
+	if len(stored) == 0 || b.attachmentLookup == nil || info == nil {
+		return stored
+	}
+	ids := make([]string, 0, len(stored))
+	for _, a := range stored {
+		ids = append(ids, a.ID)
+	}
+	readable, err := b.attachmentLookup.RunReadableAttachments(ctx, info.WorkspaceID, runFileReader(info, userID, chatID), ids)
+	if err != nil {
+		b.logger.Warn("cannot check turn attachments for the run; withholding them", "chat_id", chatID, "error", err)
+		readable = nil
+	}
+	out := make([]chatqueue.StoredAttachment, len(stored))
+	for i, a := range stored {
+		a.Withheld = !readable[a.ID]
+		out[i] = a
+	}
+	return out
+}
+
+// runFileReader is a chat turn's run as chatqueue.RunFileAudience sees it. A
+// turn sent in the chat is never a derived run.
+func runFileReader(info *ChatInfo, userID, chatID string) chatqueue.RunFileReader {
+	return chatqueue.RunFileReader{ChatID: chatID, AgentID: info.AgentID, PersonID: userID}
+}
+
+// privateChatFileCount is the number of files `crewship agent attachment list`
+// shows this turn: only in a private chat a person started, under the same
+// rule as every other run file path. A failure only leaves the hint out.
+func (b *Bridge) privateChatFileCount(ctx context.Context, info *ChatInfo, userID, chatID string) int {
+	if b.attachmentLookup == nil || info == nil || info.Visibility == "group" {
+		return 0
+	}
+	n, err := b.attachmentLookup.PrivateChatFileCount(ctx, info.WorkspaceID, runFileReader(info, userID, chatID))
+	if err != nil {
+		b.logger.Warn("cannot count chat files", "chat_id", chatID, "error", err)
+		return 0
+	}
+	return n
+}
+
 // claudeBlobReadLimit bounds the host read of a blob attachment for a native
 // Claude Code block. It matches the adapter's per-block ceiling; anything
 // larger stays on the attachment tool path.
@@ -1394,6 +1457,10 @@ const claudeBlobReadLimit = 3_700_000
 func (b *Bridge) turnAttachments(info *ChatInfo, stored []chatqueue.StoredAttachment) []orchestrator.RunAttachment {
 	out := make([]orchestrator.RunAttachment, 0, len(stored))
 	for _, a := range stored {
+		if a.Withheld {
+			// Not this run's to read: no bytes, no path.
+			continue
+		}
 		if a.Storage == chatqueue.StorageBlob {
 			ra := orchestrator.RunAttachment{ID: a.ID, Filename: a.Filename, ContentType: a.ContentType, Size: a.Size}
 			if info.CLIAdapter == "CLAUDE_CODE" && nativeBlobCandidate(a) {
@@ -1527,8 +1594,12 @@ func agentTurnContentWith(content, original, agentSlug string, stored []chatqueu
 		return content
 	}
 	blobs := map[string]chatqueue.StoredAttachment{}
+	withheld := map[string]chatqueue.StoredAttachment{}
 	for _, a := range stored {
-		if a.Storage == chatqueue.StorageBlob {
+		switch {
+		case a.Withheld:
+			withheld[a.RelPath] = a
+		case a.Storage == chatqueue.StorageBlob:
 			blobs[a.RelPath] = a
 		}
 	}
@@ -1536,7 +1607,7 @@ func agentTurnContentWith(content, original, agentSlug string, stored []chatqueu
 	if len(files) > 1 {
 		lead = fmt.Sprintf("I've attached %d files to this message. Their full paths:", len(files))
 	}
-	if len(blobs) > 0 {
+	if len(blobs)+len(withheld) > 0 {
 		lead = "I've attached a file to this message:"
 		if len(files) > 1 {
 			lead = fmt.Sprintf("I've attached %d files to this message:", len(files))
@@ -1544,6 +1615,10 @@ func agentTurnContentWith(content, original, agentSlug string, stored []chatqueu
 	}
 	lines := make([]string, 0, len(files))
 	for _, f := range files {
+		if a, ok := withheld[f]; ok {
+			lines = append(lines, "- "+path.Base(a.RelPath)+" (not available to this run)")
+			continue
+		}
 		if a, ok := blobs[f]; ok {
 			lines = append(lines, blobAttachmentLine(a))
 			continue

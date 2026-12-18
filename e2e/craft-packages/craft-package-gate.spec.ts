@@ -1,8 +1,8 @@
 // Craft package gate (tools/craft-components/README.md, "Browser gate"):
-// a Word, Sheet, CAD or FigCraft package may be pinned only when its editor works with the real
+// a Craft package may be pinned only when its editor works with the real
 // host. scripts/ci/craft-package-gate.sh starts a throwaway server that trusts
 // the freshly built packages, installs them through the CLI and runs this spec in
-// full Chromium. Each application goes through: open, edit, save, reopen, edit,
+// full Chromium. The PDF sample checks editor activation and original bytes. Other applications go through: open, edit, save, reopen, edit,
 // save. The server's head must hold both markers, so the reopened editor started
 // from the saved document rather than a blank one.
 import { execFileSync } from "node:child_process"
@@ -148,7 +148,9 @@ test("WordCraft upgrade: old editor stays on its profile across live default act
       const frame = await N.acquire(page, "wordcraft")
       expect(frame.url()).toContain(`/b/${oldBundle}/index.html`)
       const previewURL = `/api/v1/pages/${encodeURIComponent("@" + ref.pageId)}/craft/preview?workspace_id=${encodeURIComponent(WORKSPACE)}`
-      await page.getByRole("button", { name: "Publish preview" }).click()
+      // Publish preview is an item of the Craft status bar's More menu.
+      await page.getByTestId("craft-status-bar").getByRole("button", { name: "More", exact: true }).click()
+      await page.getByRole("menuitem", { name: "Publish preview" }).click()
       await expect.poll(async () => (await api.get(previewURL)).status(), { timeout: 30_000 }).toBe(200)
       return { heading, table, media, image, original, ref, page, frame, previewURL }
     }, async () => {
@@ -528,8 +530,8 @@ for (const [app, sample] of [["cadcraft", "apartment.dxf"], ["figcraft", "glass-
   })
 }
 
-test("Artifacts creates and opens installed CAD and FigCraft samples in the workspace", async ({ browser }) => {
-  // The gate discards its isolated instance and both new pages on exit.
+test("Artifacts creates and opens installed CAD, FigCraft and PDF samples in the workspace", async ({ browser }) => {
+  // The gate discards its isolated instance and the new pages on exit.
   const context = await browser.newContext({ baseURL: ORIGIN, storageState: await loginStorageState(ORIGIN, ACCOUNT), viewport: N.VIEWPORT })
   try {
     const page = await context.newPage()
@@ -542,12 +544,15 @@ test("Artifacts creates and opens installed CAD and FigCraft samples in the work
       page.goto(`/artifacts?workspace_id=${encodeURIComponent(WORKSPACE)}`),
     ])
     expect(status.status()).toBe(200)
-    expect(await status.json()).toMatchObject({ craft_files: { cadcraft: true, figcraft: true } })
+    const pins = await readFile(process.env.CRAFT_GATE_CATALOG!, "utf8")
+    const hasPDF = pins.split(",").some(pin => pin.startsWith("pdfcraft="))
+    expect(await status.json()).toMatchObject({ craft_files: { cadcraft: true, figcraft: true, ...(hasPDF ? { pdfcraft: true } : {}) } })
 
     const menu = page.getByRole("dialog", { name: "New artifact menu", exact: true })
     const dialog = page.getByRole("dialog", { name: /New artifact$/ })
     const createdIds = new Set<string>()
     for (const [label, kind, app, format, sample] of [
+      ...(hasPDF ? [["PDF", "pdf", "pdfcraft", "pdf", "form.pdf"] as const] : []),
       ["CAD", "cad", "cadcraft", "dxf", "apartment.dxf"],
       ["FigCraft", "fig", "figcraft", "figcraft", "glass-and-vectors.figcraft"],
     ] as const) {

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 
+	"github.com/crewship-ai/crewship/internal/craftagent"
 	"github.com/crewship-ai/crewship/internal/craftapps"
 	"github.com/crewship-ai/crewship/internal/featureflags"
 )
@@ -36,15 +37,25 @@ func chatSheetSwitchOpen(ctx context.Context, q featureflags.RowQuerier, agents 
 
 // chatSheetAgentsOpen is chatSheetSwitchOpen for one page that is a native
 // GridCraft Sheet (its native document is gridcraft, as the craft authority
-// reads it). Any other page is never opened by the switch.
+// reads it), or a native document of another Craft application whose agent
+// tools are turned on for the workspace (craft_agent_tools_<app>, KONTRAKT 10):
+// the one "Allow agent edits" switch then works for every Craft document a
+// person opened in their own chat. Any other page is never opened by the switch.
 func chatSheetAgentsOpen(ctx context.Context, q featureflags.RowQuerier, agents *craftapps.Policy, workspace, page string) bool {
 	if page == "" || !chatSheetSwitchOpen(ctx, q, agents, workspace) {
 		return false
 	}
-	var sheet int
-	err := q.QueryRowContext(ctx, `SELECT count(*) FROM craft_native_documents d JOIN pages p ON p.id=d.page_id AND p.workspace_id=d.workspace_id
-WHERE d.workspace_id=? AND d.page_id=? AND d.application_id='gridcraft'`, workspace, page).Scan(&sheet)
-	return err == nil && sheet == 1
+	var app string
+	err := q.QueryRowContext(ctx, `SELECT d.application_id FROM craft_native_documents d JOIN pages p ON p.id=d.page_id AND p.workspace_id=d.workspace_id
+WHERE d.workspace_id=? AND d.page_id=?`, workspace, page).Scan(&app)
+	if err != nil {
+		return false
+	}
+	if app == craftapps.Sheet {
+		return true
+	}
+	on, err := featureflags.IsEnabledWith(ctx, q, workspace, craftagent.FlagKey(app))
+	return err == nil && on
 }
 
 // chatSheetRefsOpen: every referenced page is a Sheet the switch opens. A set

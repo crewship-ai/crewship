@@ -210,11 +210,9 @@ async function openEditor(page: Page) {
 }
 
 async function editCell(page: Page, frame: Frame, value: string, cell: "A3" | "B2" | "C2") {
-  const position = cell === "A3" ? { x: 54, y: 255 } : { x: cell === "B2" ? 104 : 154, y: 239 }
-  await frame.locator("canvas").first().click({ position })
-  await page.keyboard.type(value)
-  await frame.waitForFunction(() => document.activeElement?.tagName === "INPUT", {}, { timeout: 5_000 })
-  await page.keyboard.press("Enter")
+  // The chat panel can resize while the agent status changes. Select by
+  // address so a repeated edit cannot land one row below the intended cell.
+  await native.typeMarker(page, frame, "gridcraft", value, cell)
   await expect(page.getByTestId("sheet-panel-state")).toHaveAttribute("data-dirty", "true")
 }
 
@@ -284,7 +282,7 @@ async function watchEditor(page: Page) {
 
 const cellSet = (cell: string, input: string) => ({ command: "cell.set", params: { cell, input } })
 
-for (const race of ["saved revision", "same cell", "other cell", "other sheet", "after local captures", "worker busy", "slow save during reauthorization", "head-only change", "late head-only edit", "undeclared head edit"] as const) {
+for (const race of ["saved revision", "same cell", "other cell", "other sheet", "after local captures", "worker busy", "edit during busy", "slow save during reauthorization", "head-only change", "late head-only edit", "undeclared head edit"] as const) {
   test(`Sheet adopts canonical bytes for ${race}`, async ({ browser }) => {
     const context = await browser.newContext({ baseURL: origin, storageState: await loginStorageState(origin, account), viewport: native.VIEWPORT, acceptDownloads: true })
     try {
@@ -322,6 +320,8 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       const agentFootprints = new Map<number, { sheet: string; a1: string }>()
       const headFootprints = new Map<number, { sheet: string; a1: string }>()
       const headOnly = race === "head-only change" || race === "late head-only edit" || race === "undeclared head edit"
+      const lateEdit = race === "edit during busy"
+      const busy = race === "worker busy" || lateEdit
       const slowSave = race === "slow save during reauthorization"
       let receivedStaleSave!: () => void, releaseStaleSave!: () => void
       const receivedCapture = new Promise<void>(resolve => { receivedStaleSave = resolve })
@@ -359,20 +359,24 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       const busyAttempts: string[] = []
       let reconciles = 0
       let capturesBeforeBusy = 0
-      if (race === "worker busy") {
+      if (busy) {
         page.on("request", request => {
           if (new URL(request.url()).pathname.endsWith("/craft/document/reconcile")) reconciles++
         })
       }
-      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || race === "after local captures" || race === "worker busy" || slowSave || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
+      const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || race === "after local captures" || busy || slowSave || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
       await page.route("**/craft/document/save?**", async route => {
         const request = route.request().postDataJSON() as typeof binding & {
           attemptId: string; baseVersion: string; editorRevision: string; contentHash: string; bytes: string
         }
         const head = await readWorkbook(context.request, craft)
         if (head.version === request.baseVersion) return route.continue()
-        if (race === "worker busy" && busyAttempts.length < 6) {
+        if (busy && busyAttempts.length < 6) {
           busyAttempts.push(JSON.stringify([request.attemptId, request.baseVersion, request.editorRevision, request.contentHash, request.bytes]))
+          if (lateEdit && busyAttempts.length === 2) {
+            receivedStaleSave()
+            await holdResponse
+          }
           // Exercise more refusals than the editor can hold export tickets.
           if (busyAttempts.length <= 5) return route.fulfill({ status: 503, json: { reason: "busy" } })
         }
@@ -381,6 +385,9 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         if (race === "late head-only edit" || slowSave) { receivedStaleSave(); await holdResponse }
         if (slowSave && failedSaves.length > 0) return
         const captured = await workbookCell(page, Buffer.from(request.bytes, "base64"), "Data", "B2")
+        if (busy || race === "after local captures") {
+          expect(captured.value, "the submitted workbook includes the replacement edit").toBe("human")
+        }
         const human = captured.value === "human"
         const overlap = human ? agentRanges.filter(range => range.sheet === "Data" && range.a1 === "B2") : []
         let canonical = head.bytes, version = head.version
@@ -406,7 +413,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         } })
       })
 
-      if (race === "after local captures" || race === "worker busy") {
+      if (race === "after local captures" || busy) {
         await editCell(page, frame, "draft before the agent starts", "B2")
         const captures = () => page.evaluate(() => window.sheetTestFiles.length)
         const before = await captures()
@@ -458,6 +465,13 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         await editCell(page, frame, "human", "B2")
         await page.evaluate(() => window.sheetTestReleasePaint())
       }
+      if (lateEdit) {
+        // The retry must send the original bytes. A new edit made after the
+        // first refusal must survive adoption and publish as another version.
+        await receivedCapture
+        try { await editCell(page, frame, "newer", "B2") }
+        finally { releaseStaleSave() }
+      }
       if (race === "undeclared head edit") {
         await expect.poll(async () => (await adoptions()).at(-1)).toMatchObject({ code: "stale_base" })
         await expect(panel.getByText("Review changes", { exact: true })).toBeVisible()
@@ -469,31 +483,39 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       }
       if (slowSave) expect(failedSaves).toEqual([])
       const overlaps = race === "saved revision" || race === "same cell"
-      const finalVersion = String(base + (race === "same cell" ? 1 : 2))
-      await expect.poll(async () => (await adoptions()).at(-1), { timeout: race === "worker busy" || slowSave ? 15_000 : 5_000 }).toMatchObject({ version: finalVersion, dirty: false })
+      const mergedVersion = String(base + (race === "same cell" ? 1 : 2))
+      await expect.poll(async () => (await adoptions()).at(-1), { timeout: busy || slowSave ? 15_000 : 5_000 }).toMatchObject({ version: mergedVersion, dirty: lateEdit })
+      const finalVersion = lateEdit ? String(base + 3) : mergedVersion
+      if (lateEdit) {
+        await page.keyboard.press("Control+s")
+        await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion, { timeout: 15_000 })
+      }
+      const expectedHuman = lateEdit ? "newer" : "human"
       const head = await readWorkbook(context.request, craft)
       expect(head.version).toBe(finalVersion)
-      expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe(overlaps ? "agent" : "human")
+      expect((await workbookCell(page, head.bytes, "Data", "B2")).value).toBe(overlaps ? "agent" : expectedHuman)
       const [, sheet, address] = /^'([^']+)'!([A-Z]+\d+)$/.exec(operation.params.cell)!
       expect((await workbookCell(page, head.bytes, sheet, address)).value).toBe("agent")
-      if (race === "worker busy") {
+      if (busy) {
         expect(busyAttempts).toHaveLength(6)
         expect(new Set(busyAttempts).size).toBe(1)
         expect(reconciles).toBe(0)
-        expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(capturesBeforeBusy + 1)
+        if (!lateEdit) expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(capturesBeforeBusy + 1)
       }
-      if (headOnly || race === "after local captures" || race === "worker busy" || slowSave) {
+      if (headOnly || race === "after local captures" || busy || slowSave) {
         await panel.getByRole("button", { name: "Close Sheet" }).click()
         await page.getByTestId("sheet-chat-card").getByRole("button", { name: `Open ${name}`, exact: true }).click()
         await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", finalVersion)
         const reopened = await readWorkbook(context.request, craft)
-        expect((await workbookCell(page, reopened.bytes, "Data", "B2")).value).toBe("human")
+        expect((await workbookCell(page, reopened.bytes, "Data", "B2")).value).toBe(expectedHuman)
         expect((await workbookCell(page, reopened.bytes, "Data", "C2")).value).toBe("agent")
       }
       if (overlaps) {
-        await expect(panel.getByText("Agent edited Data!B2. Your copy is saved in this browser.")).toBeVisible()
+        // The overlap is a Conflict with Compare (P2a): the person's values are kept, never shown as Saved.
+        const conflict = panel.getByTestId("sheet-agent-conflict")
+        await expect(conflict).toHaveText(/changed cells you also edited \(Data!B2\)\. Your changes are kept\./)
         const download = page.waitForEvent("download")
-        await panel.getByRole("button", { name: "Download my copy" }).click()
+        await conflict.getByRole("button", { name: "Download my copy" }).click()
         const stream = await (await download).createReadStream()
         const copy = Buffer.concat(await stream.toArray())
         expect((await workbookCell(page, copy, "Data", "B2")).value).toBe("human")
@@ -531,21 +553,17 @@ for (const transition of ["switch chat", "narrow window"] as const) {
         await page.setViewportSize(native.VIEWPORT)
       }
 
+      // The edit made inside the autosave wait is saved, not left behind as a local draft (P2a): leaving the
+      // realtime Sheet saves it at once, and a kept draft still on its version is saved when the Sheet is back.
+      const savedVersion = String(Number(ref.initVersion) + 1)
+      await expect.poll(async () => (await readWorkbook(context.request, craft)).version, { timeout: 30_000 }).toBe(savedVersion)
       const stored = await readWorkbook(context.request, craft)
-      expect(stored.version).toBe(ref.initVersion)
       expect(hasValue(stored.bytes, "saved base")).toBe(true)
-      expect(hasValue(stored.bytes, marker)).toBe(false)
+      expect(hasValue(stored.bytes, marker), "the edit made before autosave is on the server").toBe(true)
       await expect(panel.filter({ visible: true }).or(open.filter({ visible: true })).first()).toBeVisible({ timeout: 30_000 })
       if (await open.isVisible()) await open.click({ timeout: 30_000 })
       await openEditor(page)
-      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", ref.initVersion)
-      const copy = panel.getByRole("button", { name: "Keep a copy", exact: true })
-      await expect(copy, "the edit before autosave is available as a local draft").toBeVisible()
-      const downloading = page.waitForEvent("download")
-      await copy.click()
-      const download = await downloading
-      const stream = await download.createReadStream()
-      expect(hasValue(Buffer.concat(await stream.toArray()), marker)).toBe(true)
+      await expect(panel.getByTestId("sheet-panel-state")).toHaveAttribute("data-version", savedVersion)
     } finally {
       await context.close()
     }

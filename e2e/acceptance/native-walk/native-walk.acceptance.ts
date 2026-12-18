@@ -404,7 +404,7 @@ for (const scenario of SCENARIOS) {
           check(h1.version === h0.version && h1.hash === h0.hash, `reload changed the server document: v${h0.version} to v${h1.version}`)
           checkContent(h1, "after reload")
           // The closed page's lease outlives it for up to its TTL; the lease bar says so while it counts down.
-          const take = await lockButton(page, "Take over editing", 10_000)
+          const take = await lockButton(page, "Edit", 10_000)
           const waiting = page.getByRole("status").filter({ hasText: /If you closed or reloaded it|Waiting for the other tab/ })
           const ready = () => page.getByRole("status").filter({ hasText: /^Ready to edit/ }).count()
           for (const end = Date.now() + LEASE_MS; Date.now() < end && !(await ready()) && ((await waiting.count()) > 0 || !(await take.count())); ) await N.pause(200)

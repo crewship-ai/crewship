@@ -8,8 +8,8 @@ describe("native Craft lease controls",()=>{
   render(<NativeCraftLeaseBar variant="popover" view={{...view,acquired_at:"2026-11-08T10:20:00Z"}} mayEdit onAction={onAction}/>)
   const bar=screen.getByRole("toolbar",{name:"Document editing"})
   expect(bar.className).not.toMatch(/border-b/)
-  expect(bar).toHaveTextContent(/Pavel is editing · since/)
-  fireEvent.click(screen.getByRole("button",{name:"Request edit"}))
+  expect(bar).toHaveTextContent(/Pavel is editing · view only · since/)
+  fireEvent.click(screen.getByRole("button",{name:"Ask to take over"}))
   expect(onAction).toHaveBeenCalledWith("request-handoff",{})
  })
  it('updates an existing polite status node when a human handoff request is confirmed',()=>{
@@ -29,14 +29,14 @@ describe("native Craft lease controls",()=>{
   render(<NativeCraftLeaseBar view={{...view,holder:{actor_id:'agent:actual',display_name:'Jamie',kind:'agent'},can_stop_agent:canStop}} mayEdit requested onAction={vi.fn()} onStopAgent={vi.fn()}/>)
   expect(screen.getByRole('status')).toHaveTextContent('Request recorded. An agent does not hand over editing by itself.')
   expect(screen.getByRole('status')).not.toHaveTextContent('Waiting for the handover')
-  expect(screen.queryByRole('button',{name:'Stop agent'})!==null).toBe(canStop)
+  expect(screen.queryByRole('button',{name:'Stop Jamie'})!==null).toBe(canStop)
  })
 
  it("shows another holder and requests handoff without granting a write",()=>{
   const onAction=vi.fn();render(<NativeCraftLeaseBar view={view} mayEdit onAction={onAction}/>)
   expect(screen.getByText(/Pavel is editing/)).toBeInTheDocument()
-  expect(screen.queryByRole("button",{name:/Hand back|Take over editing/i})).not.toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button",{name:"Request edit"}))
+  expect(screen.queryByRole("button",{name:/^(Stop editing|Edit)$/})).not.toBeInTheDocument()
+  fireEvent.click(screen.getByRole("button",{name:"Ask to take over"}))
   expect(onAction).toHaveBeenCalledWith("request-handoff",{})
   expect(screen.queryByText(/private-id/)).not.toBeInTheDocument()
  })
@@ -44,23 +44,23 @@ describe("native Craft lease controls",()=>{
   const onAction=vi.fn();render(<NativeCraftLeaseBar view={{...view,mine:true,can_write:true,handoff_requested_by:[{request_id:"public-request",display_name:"Alice",kind:"human"}]}} mayEdit onAction={onAction}/>)
   fireEvent.click(screen.getByRole("button",{name:"Hand over to Alice"}))
   expect(onAction).toHaveBeenCalledWith("handoff",{generation:"9007199254740995",request_id:"public-request"})
-  fireEvent.click(screen.getByRole("button",{name:"Hand back"}))
+  fireEvent.click(screen.getByRole("button",{name:"Stop editing"}))
   expect(onAction).toHaveBeenLastCalledWith("release",{generation:"9007199254740995"})
  })
  it("keeps a read-only viewer from invoking editing actions",()=>{
   render(<NativeCraftLeaseBar view={{...view,holder:null,generation:null}} mayEdit={false} onAction={vi.fn()}/>)
-  expect(screen.getByText("Read-only")).toBeInTheDocument()
+  expect(screen.getByText("View only")).toBeInTheDocument()
   expect(screen.queryByRole("button")).not.toBeInTheDocument()
  })
  // Each editing control says in one sentence what it does, on hover and on keyboard focus.
- it("explains Take over editing in one sentence, on keyboard focus",()=>{
+ it("explains Edit in one sentence, on keyboard focus",()=>{
   render(<NativeCraftLeaseBar variant="inline" view={{...view,holder:null,generation:null}} mayEdit onAction={vi.fn()}/>)
-  act(()=>screen.getByRole("button",{name:"Take over editing"}).focus())
+  act(()=>screen.getByRole("button",{name:"Edit"}).focus())
   expect(screen.getByRole("tooltip")).toHaveTextContent("You start editing the workbook; the agent does not write to it meanwhile.")
  })
- it("explains Hand back in one sentence, on keyboard focus",()=>{
+ it("explains Stop editing in one sentence, on keyboard focus",()=>{
   render(<NativeCraftLeaseBar variant="inline" view={{...view,mine:true,can_write:true}} mayEdit onAction={vi.fn()}/>)
-  act(()=>screen.getByRole("button",{name:"Hand back"}).focus())
+  act(()=>screen.getByRole("button",{name:"Stop editing"}).focus())
   expect(screen.getByRole("tooltip")).toHaveTextContent("You stop editing and the agent may change the workbook again.")
  })
 })

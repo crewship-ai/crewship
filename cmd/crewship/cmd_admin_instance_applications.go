@@ -27,6 +27,9 @@ type adminCraftComponent struct {
 	Reason         string `json:"reason,omitempty" yaml:"reason,omitempty"`
 	Development    bool   `json:"development,omitempty" yaml:"development,omitempty"`
 	Version        string `json:"version,omitempty" yaml:"version,omitempty"`
+	PackageSource  string `json:"package_source,omitempty" yaml:"package_source,omitempty"`
+	ManifestSHA256 string `json:"manifest_sha256,omitempty" yaml:"manifest_sha256,omitempty"`
+	CLI            string `json:"cli_package,omitempty" yaml:"cli_package,omitempty"`
 	EngineRevision string `json:"engine_revision,omitempty" yaml:"engine_revision,omitempty"`
 	EngineSHA256   string `json:"engine_sha256,omitempty" yaml:"engine_sha256,omitempty"`
 	EditorBundle   string `json:"editor_bundle,omitempty" yaml:"editor_bundle,omitempty"`
@@ -111,7 +114,9 @@ var adminInstanceApplicationsCmd = &cobra.Command{
 	Short:   "Word, Sheet and agents in them, for the whole instance",
 	Long: `The Word and Sheet applications are part of Crewship. An instance
 administrator turns each one on or off for every workspace, and separately
-allows agents to work in them. Both applications and agents start off.
+allows agents to work in them. Every application this release trusts a
+package of starts on and is downloaded at startup, and agents in them start
+on too; turning either off is kept across upgrades.
 
 Allowing agents is the one switch an agent needs to change a Sheet that a
 person attached to a message in their own private chat with it, in every
@@ -174,13 +179,19 @@ func printAdminApplications(cmd *cobra.Command, out adminCraftApplications) erro
 			if c := a.Component; c != nil && c.Available {
 				kind := "installed"
 				if c.Development {
-					kind = "development override"
+					kind = "operator override"
+				}
+				if c.PackageSource == "offline" {
+					kind = "offline catalog"
 				}
 				version := c.Version
 				if version == "" {
 					version = c.EngineRevision
 				}
 				fmt.Fprintf(w, "  %s, %s %s\n", kind, c.Runtime, version)
+				if c.CLI != "" {
+					fmt.Fprintf(w, "  %s · manifest %s\n", c.CLI, c.ManifestSHA256)
+				}
 			}
 			if c := a.Component; c != nil && c.Detail != "" {
 				fmt.Fprintf(w, "  last error: %s\n", c.Detail)

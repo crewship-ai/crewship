@@ -317,6 +317,10 @@ var restoreReplayExemptions = map[int]string{
 	20261206165000: "crew_network_requests and this backfill shipped in the same release (rc.4, from 20261206162126); " +
 		"no released bundle holds that table without this migration",
 	20261209210437: "fills NULL agent_credentials.id; the AFTER INSERT trigger it creates fills restored rows the same way",
+	20261218140802: "seeds the global craft_agent_tools_<app> feature_flags rows; global flag defaults are not part of a workspace bundle",
+	20261218140810: "updates only untouched global Craft flags outside workspace bundles",
+	20261218140808: "global Craft tool defaults for an empty installation are outside workspace bundles",
+	20261218140805: "rebuilds craft_agent_message_documents to add its keys; the table is excluded from bundles (IntentExcludeRuntime), so a restore brings no rows to rewrite",
 }
 
 var (

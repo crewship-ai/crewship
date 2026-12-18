@@ -1,0 +1,22 @@
+{
+  "app": "wordcraft",
+  "flag": "craft_agent_tools_wordcraft",
+  "handoff": "lease_handoff",
+  "tools": [
+    {"name": "read_document", "upstream": "document.inspect", "access": "read", "class": "read",
+     "note": "the engine's own block list: index, type, style, text"},
+    {"name": "replace_text", "upstream": "edit.replaceAll", "access": "write", "class": "content", "formats": ["docx"],
+     "note": "literal (special false); also headers, footers, notes and text boxes"},
+    {"name": "rewrite_paragraph", "upstream": "text.insert", "access": "write", "class": "content", "formats": ["docx"],
+     "note": "select.range over one body paragraph + text.insert; refused on a paragraph with objects or tracked changes"},
+    {"name": "insert_paragraph", "upstream": "text.newParagraph", "access": "write", "class": "structure", "formats": ["docx"],
+     "note": "caret.set at the end of a body paragraph + text.newParagraph + text.insert (+ para.style)"},
+    {"name": "set_paragraph_style", "upstream": "para.style", "access": "write", "class": "format", "formats": ["docx"]},
+    {"name": "format_text", "upstream": "format.set", "access": "write", "class": "format", "formats": ["docx"],
+     "note": "select.range in one body paragraph + format.set with explicit values (no toggles)"},
+    {"name": "set_list", "upstream": "para.bullets", "access": "write", "class": "format", "formats": ["docx"],
+     "note": "para.bullets / para.numbering on one body paragraph"},
+    {"name": "insert_table", "upstream": "insert.spreadsheet", "access": "write", "class": "structure", "formats": ["docx"],
+     "note": "until the admin rebuild (patch 58d51a54) the engine refuses its default table style in a file that lacks it; the adapter then names Table Grid when the file has it"}
+  ]
+}

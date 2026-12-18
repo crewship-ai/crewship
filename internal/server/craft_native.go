@@ -66,11 +66,13 @@ func nativeCraftHTTPConfigWith(cfg *config.Config, craft *craftApps, editor *edi
 	}
 	if craft.installable() && editor != nil {
 		out.Install = craft.installer(editor)
+		out.AutoInstall = craft.autoInstall()
 	}
 	out.Enabled = len(out.Profiles) > 0 || len(out.RetainedWordProfiles) > 0 || out.Install != nil
 	out.AgentsEnabled = out.Enabled
 	if out.AgentsEnabled {
 		out.GridCraftMCPReader = sessions.hostedGridCraftManager
+		out.GridCraftMCPStructural = sessions.structuralGridCraftManager
 	}
 	if !out.Enabled {
 		out.AgentApply, out.AgentInspect = nil, nil
@@ -88,9 +90,11 @@ type gridCraftMCPSettingsReader interface {
 // The existing instance-admin settings API can change this selector without
 // restarting the server or its sidecars. A present row narrows the pilot to
 // its agent and crew; a malformed or oversized present row is off. A missing
-// row is off, unless the instance administrator has turned on agents in Word
-// and Sheet (craftapps.AgentsOpen, read through the same reader): then every
-// agent is in (owner decision, 7 Dec 2026).
+// row is off, unless agents in Word and Sheet are on (craftapps.AgentsOpen,
+// read through the same reader): then every agent is in (owner decision, 7 Dec
+// 2026). Since 16 Dec 2026 that switch is on by default wherever an
+// application is trusted, so a missing row admits every agent until an
+// administrator turns agents off or a row narrows it.
 func gridCraftMCPPilot(db *sql.DB, agents *craftapps.Policy) func(context.Context, string, string) bool {
 	if db == nil {
 		return nil

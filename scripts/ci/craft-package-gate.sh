@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Craft package gate: a Word, Sheet, CAD or FigCraft package may be pinned only when its editor
+# Craft package gate: a Craft package may be pinned only when its editor
 # works with the real host (tools/craft-components/README.md, "Browser gate").
 #
 #   scripts/ci/craft-package-gate.sh <crewship binary with embedded UI> <package dir> <output dir>
@@ -9,7 +9,7 @@
 # HOME and port, nothing shared) trusts exactly those pins, the packages are
 # installed and turned on through the CLI, and playwright.craft-packages.config.ts
 # runs under xvfb: open, edit, save, reopen for Word, CAD, FigCraft, Sheet and a converted legacy
-# Sheet. Exit status is the test result. CRAFT_GATE_PORT picks the port (default 18480).
+# Sheet, plus opening and verifying the PDF sample. Exit status is the test result. CRAFT_GATE_PORT picks the port (default 18480).
 set -euo pipefail
 
 binary="$(realpath "$1")"
@@ -23,7 +23,16 @@ root="$(cd "$(dirname "$0")/../.." && pwd)"
 [ -x "$binary" ] || { echo "no server binary at $binary" >&2; exit 2; }
 pins="$(tr -d '\n' < "$packages/catalog.txt")"
 [[ "$pins" =~ ^[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64}(,[a-z]+=[A-Za-z0-9.+_-]+=[0-9a-f]{64})*$ ]] || { echo "bad catalog: $pins" >&2; exit 2; }
-for app in wordcraft gridcraft cadcraft figcraft; do [ -f "$packages/crewship-craft-$app.craftpkg" ] || { echo "missing $app package" >&2; exit 2; }; done
+apps=(word:wordcraft sheet:gridcraft cad:cadcraft fig:figcraft)
+if [[ ",$pins," == *,pdfcraft=* ]]; then
+  apps+=(pdf:pdfcraft)
+else
+  # Only the exact active release can lack PDF. A candidate needs all five.
+  cmp "$packages/catalog.txt" "$root/tools/craft-components/catalog.txt"
+fi
+for app in "${apps[@]}"; do
+  [ -f "$packages/crewship-craft-${app#*:}.craftpkg" ] || { echo "missing $app package" >&2; exit 2; }
+done
 
 retained_source="$root/tools/craft-components/retained-word-source.json"
 retained_pin="$(jq -er .pin "$retained_source")"
@@ -109,7 +118,7 @@ run_crewship admin ratelimits set http.api_per_min 1000 --server "$origin" >/dev
 cli_extra=()
 
 # The real install path: upload, verify against the pin, start without a restart.
-for app in word:wordcraft sheet:gridcraft cad:cadcraft fig:figcraft; do
+for app in "${apps[@]}"; do
   if [ -n "$retained_archive" ] && [ "$app" = word:wordcraft ]; then continue; fi
   run_crewship admin instance applications install "${app%%:*}" --file "$packages/crewship-craft-${app#*:}.craftpkg" --server "$origin"
   if [ -z "$retained_archive" ]; then
@@ -119,7 +128,7 @@ done
 run_crewship admin instance applications --server "$origin" | tee "$output/applications.txt"
 
 cd "$root"
-CRAFT_GATE_ORIGIN="$origin" CRAFT_GATE_WORKSPACE="$workspace" CRAFT_GATE_LEGACY_DB="$state/data/crewship.db" \
+CRAFT_GATE_CATALOG="$packages/catalog.txt" CRAFT_GATE_ORIGIN="$origin" CRAFT_GATE_WORKSPACE="$workspace" CRAFT_GATE_LEGACY_DB="$state/data/crewship.db" \
 CRAFT_GATE_RETAINED_WORD_BUNDLE="${retained_archive:+$retained_bundle}" \
 CRAFT_GATE_NEW_WORD_PACKAGE="$packages/crewship-craft-wordcraft.craftpkg" \
 CRAFT_GATE_EMAIL=demo@crewship.ai CRAFT_GATE_PASSWORD=password123 CRAFT_GATE_OUTPUT="$output" \

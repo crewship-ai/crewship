@@ -5,6 +5,7 @@ import Link from "next/link"
 import { Pencil, Upload } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { toast } from "@/lib/toast"
+import { cn } from "@/lib/utils"
 import { apiFetch } from "@/lib/api-fetch"
 import { CrewIconPopover } from "@/components/crew-icon-popover"
 import { CrewIcon } from "@/components/ui/crew-icon"
@@ -48,8 +49,11 @@ export function RoutineIdentityHeader({
   primary,
   actions,
   runUses = false,
+  nameInPath = false,
   children,
 }: {
+  /** The path in the top bar names the routine (Harbor 4): no glyph, no h1. */
+  nameInPath?: boolean
   routine: RoutineIdentity
   workspaceId: string
   onChanged?: () => void
@@ -89,8 +93,8 @@ export function RoutineIdentityHeader({
   return <DetailCard><div className="space-y-3">
     <div className="flex flex-wrap items-start justify-between gap-3">
       <div className="flex min-w-0 items-start gap-3">
-        {manager && published ? <div aria-busy={saving} className={saving ? "pointer-events-none opacity-70" : ""}><CrewIconPopover {...appearance} size="lg" onIconChange={icon => void save({ icon })} onColorChange={color => void save({ color })} /></div> : <CrewIcon {...appearance} size="lg" />}
-        <div className="min-w-0"><h1 className="break-words text-lg font-semibold tracking-tight">{routine.name || routine.slug}</h1><div data-testid="routine-state-line" className="mt-1 flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground">
+        {nameInPath ? null : manager && published ? <div aria-busy={saving} className={saving ? "pointer-events-none opacity-70" : ""}><CrewIconPopover {...appearance} size="lg" onIconChange={icon => void save({ icon })} onColorChange={color => void save({ color })} /></div> : <CrewIcon {...appearance} size="lg" />}
+        <div className="min-w-0">{!nameInPath && <h1 className="break-words text-lg font-semibold tracking-tight">{routine.name || routine.slug}</h1>}<div data-testid="routine-state-line" className={cn("flex flex-wrap items-center gap-2 text-[11px] text-muted-foreground", !nameInPath && "mt-1")}>
           {published ? <StatusPill size="md" tone="success" label={`Published v${routine.head_version}`} /> : <StatusPill size="md" tone="muted" label="Not published" />}
           {draft && <StatusPill size="md" tone="purple" data-testid="routine-draft-pill" label={`Draft r${draft.revision} · ${draftAuthorLabel(draft.updated_by, session?.user?.id)} · ${relTime(draft.updated_at)}`} />}
           {runUses && (published

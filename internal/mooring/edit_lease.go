@@ -210,7 +210,23 @@ func (s *EditLeaseStore) install(ctx context.Context, tx *sql.Tx, scope EditLeas
 	}
 	return presentEditLease(l, expires, now), err
 }
-func (s *EditLeaseStore) Acquire(ctx context.Context, scope EditLeaseScope, p EditLeasePrincipal) (result EditLease, err error) {
+func (s *EditLeaseStore) Acquire(ctx context.Context, scope EditLeaseScope, p EditLeasePrincipal) (EditLease, error) {
+	return s.acquire(ctx, scope, p, nil)
+}
+
+// AcquireReplacingGone is Acquire that may also take a live lease held by the
+// SAME actor in ANOTHER session, but only when gone reports that session
+// provably ended (the host knows the session's admission is gone). The same
+// person can have two live editors with unsaved work on two machines, so a
+// matching actor alone never grants anything. The takeover installs the next
+// generation, so every later write, renewal or release of the old session is
+// refused as stale. gone runs inside the lease transaction and must not touch
+// the database.
+func (s *EditLeaseStore) AcquireReplacingGone(ctx context.Context, scope EditLeaseScope, p EditLeasePrincipal, gone func(EditLeasePrincipal) bool) (EditLease, error) {
+	return s.acquire(ctx, scope, p, gone)
+}
+
+func (s *EditLeaseStore) acquire(ctx context.Context, scope EditLeaseScope, p EditLeasePrincipal, gone func(EditLeasePrincipal) bool) (result EditLease, err error) {
 	err = s.transaction(ctx, func(tx *sql.Tx) error {
 		if e := s.authorize(ctx, tx, scope, p, "acquire"); e != nil {
 			return e
@@ -224,8 +240,17 @@ func (s *EditLeaseStore) Acquire(ctx context.Context, scope EditLeaseScope, p Ed
 			return err
 		}
 		if e == nil && editLeaseLive(old, oldBoot, expires, boot, now) {
-			if old.Holder != p {
+			if old.Holder != p && !(gone != nil && old.Holder.ActorID == p.ActorID && old.Holder.SessionID != p.SessionID && gone(old.Holder)) {
 				return ErrEditLeaseBusy
+			}
+			if old.Holder != p {
+				// The same actor's ended session: the next generation fences it out.
+				result, e = s.install(ctx, tx, scope, p, old.Generation, boot, now)
+				if e != nil {
+					return e
+				}
+				_, _, e = s.check(ctx, tx, result, "acquire")
+				return e
 			}
 			result = presentEditLease(old, expires, now)
 			_, _, e = s.check(ctx, tx, result, "acquire")

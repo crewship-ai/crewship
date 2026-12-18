@@ -30,6 +30,9 @@ import (
 type ChatMessageOption struct {
 	// Server-owned fields. The WS decoder constructs only MaxTurns, Metadata,
 	// ClientMessageID and the Chat v5 opt-ins.
+	// Preserve the original send across in-memory provisioning retries.
+	ReceivedAt               time.Time                  `json:"-"`
+	ImageCheckRecorded       bool                       `json:"-"`
 	HumanAuthority           *chataudience.Receipt      `json:"-"`
 	OriginalCredential       auth.OriginalCredential    `json:"-"`
 	HumanResume              bool                       `json:"-"`

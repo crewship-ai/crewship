@@ -10,13 +10,14 @@ this page narrows in on custody and does not repeat them.
 
 ## Availability and switches
 
-Everything here is off by default.
+Everything here is off by default, except the Admin application setting:
+an application the build trusts a package of, and agents in them, start on.
 
 | Switch | Kind | Default | Effect |
 |---|---|---|---|
-| Admin › Artifacts › Applications (`craft_application_settings`) | Instance setting, read per request | off | Word, Sheet and agents in them. Off refuses new documents and new editing; draining still lets the holder renew and save. See craft-native.md. |
+| Admin › Artifacts › Applications (`craft_application_settings`) | Instance setting, read per request | on for every application the build trusts a package of, and for agents in them | Word, Sheet and agents in them. Off refuses new documents and new editing; draining still lets the holder renew and save. See craft-native.md. |
 | `craft_native.enabled` / `CREWSHIP_CRAFT_NATIVE_ENABLED=true` | Instance config, read at startup; fixes the Admin setting | off | Serves the human session and lease API. When off, lease mutations return 503 and lease reads return 403. Requires a Linux boot-aware clock. The lease API registers without a profile, but a usable editor needs at least one qualified Word or Sheet profile. |
-| `craft_native.agents_enabled` / `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true` | Instance config, read at startup | off | Lets an explicitly consented agent task take the lease. Enabling the human editor alone grants agents nothing. |
+| `craft_native.agents_enabled` / `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` | Instance config, read at startup; fixes the Admin agents setting | unset (the Admin setting decides) | `true` or `false` locks agents in Word and Sheet on or off. An explicitly consented agent task takes the lease only while the switch is on. |
 | `NEXT_PUBLIC_CHAT_CRAFT_LEASE=true` | Frontend build variable | `false` in the production build | Shows the lease bar (who is editing, request handoff) for a Craft artifact opened from chat. |
 
 There is no workspace feature flag for native Craft. Restarting the server with
@@ -35,7 +36,19 @@ time; everyone else with access reads.
 - **Holder.** A holder is an actor plus a session. A human holder is
   `user:<user-id>` bound to one Craft admission (one `X-Craft-Session` token).
   Two browser tabs of the same person are two different sessions, so the second
-  tab cannot write while the first holds the lease. An agent holder is
+  tab cannot write while the first holds the lease. A matching user alone
+  never grants the lease: the same person may have two live editors with
+  unsaved work. Only a holding session that provably ended (its admission is gone,
+  expired or from an earlier boot) is replaced by the same person's acquire
+  before expiry, and the next generation fences out its later writes. A
+  closed event stream is not such proof: a two-second network drop closes it
+  too, and taking over then would interrupt work on another machine. That
+  lease is not renewed without its stream, so it lapses at `expires_at`
+  (at most fifteen seconds later) and an ordinary acquire takes it then, also
+  at the next generation. The lease status reports `holder.live: false` once
+  the other session's stream closed, `true` while it is open or still
+  opening.
+  An agent holder is
   `agent:<agent-id>` with the session `native-agent:<run-id>`.
 - **Generation.** A positive 64-bit integer, sent and returned as a canonical
   decimal **string** (`"1"`, never `1`, `"01"` or `"+1"`). It is the fencing
@@ -56,6 +69,8 @@ time; everyone else with access reads.
 |---|---|---|
 | Acquire when the lease is free or expired | previous + 1 (first acquisition: 1) | caller |
 | Acquire again by the current holder session | unchanged | caller |
+| Acquire by the same person in another session, while the holding session's admission ended (gone, expired or from an earlier boot) | previous + 1 | caller |
+| Acquire by the same person while the holding session's stream only closed (ambiguous disconnect) | busy until `expires_at`, then as free or expired | caller after expiry |
 | Renew | unchanged | caller; expiry moves forward |
 | Release | unchanged | none |
 | Handoff to a requester | previous + 1 | requester |

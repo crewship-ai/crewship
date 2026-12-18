@@ -754,9 +754,27 @@ func (h *AgentHandler) ListRuns(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// chat_id narrows the list to one chat's runs (the chat Files panel's
+	// "Runs in this chat"). A chat the caller may not read answers 404, the
+	// same answer as a chat that does not exist, so the filter never says
+	// more about a chat than the chat routes do.
+	chatID := strings.TrimSpace(r.URL.Query().Get("chat_id"))
+	if chatID != "" {
+		allowed, err := newAttachmentGate(r, h.db).allowsChatOf(chatID, agentID)
+		if err != nil {
+			replyInternalError(w, h.logger, "check chat audience for runs", err)
+			return
+		}
+		if !allowed {
+			replyError(w, http.StatusNotFound, "Chat not found")
+			return
+		}
+	}
+
 	aggregated, _, err := journal.ListRuns(r.Context(), h.db, journal.RunsQuery{
 		WorkspaceID: workspaceID,
 		AgentID:     agentID,
+		ChatID:      chatID,
 		Limit:       100,
 	})
 	if err != nil {

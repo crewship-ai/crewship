@@ -73,7 +73,10 @@ export const JOURNAL_URL_KEYS = [
 
 export type JournalUrlKey = (typeof JOURNAL_URL_KEYS)[number]
 
-const TIME_RANGES: readonly string[] = ["5m", "15m", "1h", "24h", "7d", "30d", "all", "custom"]
+const TIME_RANGES: readonly string[] = ["5m", "15m", "1h", "24h", "today", "yday", "7d", "week", "30d", "90d", "all", "custom"]
+
+/** The Journal's time words: the logs picker's, plus Activity's calendar presets (today, yesterday, this week). */
+export type JournalTimeRange = TimeRange | "today" | "yday" | "week"
 const SEVERITIES: readonly string[] = ["info", "notice", "warn", "error"]
 const TABS: readonly string[] = ["timeline", "runs", "spend"]
 export const RUN_STATUSES: readonly string[] = [
@@ -96,7 +99,7 @@ export const RUN_TRIGGERS: readonly string[] = [
 export interface JournalUrlState {
   /** The tab named by the URL, before any RBAC clamp. */
   tab: JournalTab
-  timeRange: TimeRange
+  timeRange: JournalTimeRange
   customRange: CustomRange | null
   crewId: string
   agentId: string
@@ -128,7 +131,7 @@ export function parseJournalUrl(sp: ParamReader): JournalUrlState {
   const tab = (TABS.includes(rawTab ?? "") ? rawTab : "timeline") as JournalTab
 
   const rawTime = sp.get("time")
-  const timeRange = (TIME_RANGES.includes(rawTime ?? "") ? rawTime : "24h") as TimeRange
+  const timeRange = (TIME_RANGES.includes(rawTime ?? "") ? rawTime : "24h") as JournalTimeRange
 
   let customRange: CustomRange | null = null
   const from = Number(sp.get("from"))

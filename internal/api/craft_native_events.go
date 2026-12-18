@@ -85,6 +85,10 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	m.live[entry.id] = true
+	if m.streamed == nil {
+		m.streamed = make(map[string]bool)
+	}
+	m.streamed[entry.id] = true
 	m.mu.Unlock()
 	defer func() { m.mu.Lock(); delete(m.live, entry.id); m.mu.Unlock() }()
 	controller := http.NewResponseController(w)
@@ -118,8 +122,9 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		defer ticker.Stop()
 		ticks = ticker.C
 	}
+	agentVersions := m.agentVersionCursor(r.Context(), entry.scope, craftNativePrincipal(entry))
 	if entry.chatID != "" {
-		m.streamSheetPresence(r, entry, ticks, send, retire)
+		m.streamSheetPresence(r, entry, ticks, send, retire, agentVersions)
 		return
 	}
 	for {
@@ -163,10 +168,14 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 		if !send("lease", view) {
 			return
 		}
+		if !agentVersions.announce(r.Context(), send) {
+			return
+		}
 		select {
 		case <-r.Context().Done():
 			return
 		case <-ticks:
+		case <-agentVersions.wake():
 		}
 	}
 }
@@ -174,7 +183,7 @@ func (m *craftNativeHTTP) eventsOnTick(w http.ResponseWriter, r *http.Request, t
 // streamSheetPresence runs only for admissions with verified private read of
 // the page and its chat. It uses the heartbeat to repeat both reader and run
 // authorization and to refresh the expiry displayed in a connected editor.
-func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativeSession, ticks <-chan time.Time, send func(string, any) bool, retire func()) {
+func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativeSession, ticks <-chan time.Time, send func(string, any) bool, retire func(), agentVersions *craftAgentVersionCursor) {
 	scope := craftSheetPresenceScope{page: entry.scope, chat: entry.chatID}
 	var previous map[string]craftSheetPresenceEvent
 	var announced int64
@@ -242,11 +251,15 @@ func (m *craftNativeHTTP) streamSheetPresence(r *http.Request, entry *craftNativ
 			announced = committed
 		}
 		previous = current
+		if !agentVersions.announce(r.Context(), send) {
+			return
+		}
 		select {
 		case <-r.Context().Done():
 			return
 		case <-ticks:
 		case <-wake:
+		case <-agentVersions.wake():
 		}
 	}
 }

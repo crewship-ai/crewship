@@ -93,11 +93,14 @@ describe("AppToolbar — the top bar names the area (Harbor 2, #3350)", () => {
   // Deep pages are the exception: their top-bar text is a *breadcrumb*, a
   // click-path back out of the detail view, not a restatement of the sub-bar.
   // Removing it would strand the user, so it stays.
-  it("keeps the chat breadcrumb pointing back at the agent's crew", () => {
+  // Harbor 4: a chat names its area like every other page ("Chat", a link to
+  // the first list); the chat page draws its own path after it (Agents ›
+  // Scout), so the toolbar never prints the URL slug.
+  it("names the Chat area on a chat route, as a link, and never the slug", () => {
     const header = renderToolbarAt("/chat/riley")
-    expect(header).toHaveTextContent("Crews")
-    expect(header).toHaveTextContent("riley")
     expect(header).toHaveTextContent("Chat")
+    expect(header).not.toHaveTextContent("riley")
+    expect(header.querySelector("[data-slot=area-crumb-link]")?.getAttribute("href")).toBe("/chat")
   })
 
   // The toolbar used to carry a second breadcrumb branch, keyed on a

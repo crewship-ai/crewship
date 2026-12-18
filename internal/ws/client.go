@@ -713,6 +713,7 @@ func (c *Client) handleResume(msg ClientMessage) {
 }
 
 func (c *Client) handleSendMessage(msg ClientMessage) {
+	receivedAt := time.Now()
 	c.hub.logger.Debug("handleSendMessage", "user_id", c.userID, "payload_len", len(msg.Payload))
 
 	var payload sendMessagePayload
@@ -953,6 +954,7 @@ func (c *Client) handleSendMessage(msg ClientMessage) {
 			payload.Content,
 			streamFn,
 			ChatMessageOption{
+				ReceivedAt:               receivedAt,
 				OriginalCredential:       originalCredential,
 				MaxTurns:                 clampMaxTurns(payload.MaxTurns),
 				Metadata:                 payload.Metadata,

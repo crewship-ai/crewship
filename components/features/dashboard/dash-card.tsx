@@ -9,7 +9,7 @@ import { cn } from "@/lib/utils"
 
 /**
  * The Harbor 2 Dashboard card: a hairline surface, radius 10, no shadow, a
- * header with the concept's tile, the title and one grey link. Rows inside
+ * header with the concept's neutral tile (Harbor 4), the title and one grey link. Rows inside
  * run edge to edge with a hairline between them (DashLine), so a card with
  * two rows is two rows tall rather than a fixed pane with blank space.
  *
@@ -54,7 +54,7 @@ export function DashCard({
           (3.3654rem) around a 28 px tile (1.8846rem), 8 px above and below. */}
       <header className="flex min-h-[3.3654rem] items-center gap-2.5 px-4 py-[0.5385rem]">
         {(concept || icon) && (
-          <ConceptIcon concept={concept} icon={icon} accent="blue" variant="chip" className="size-[1.8846rem] rounded-md" />
+          <ConceptIcon concept={concept} icon={icon} neutral variant="chip" className="size-[1.8846rem] rounded-md" />
         )}
         <h2 className="shrink-0 text-control font-semibold text-foreground">{title}</h2>
         {meta != null && (

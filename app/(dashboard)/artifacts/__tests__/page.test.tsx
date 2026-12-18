@@ -70,7 +70,7 @@ it("opens a link from before IDs, /artifacts?item=<slug>, by slug and then moves
   render(<ArtifactsPage />)
   expect(screen.getByTestId("library").dataset).toMatchObject({ item: "brief", bySlug: "true" })
   fireEvent.click(screen.getByText("resolved"))
-  expect(nav.replace).toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1&view=all")
+  expect(nav.replace).toHaveBeenCalledWith("/artifacts/page-brief?workspace_id=ws1")
 })
 
 it("keeps the slug address for an artifact without an immutable ID", () => {
@@ -84,7 +84,7 @@ it("keeps the view and filters in the URL and replaces the entry while filtering
   render(<ArtifactsPage />)
   expect([screen.getByTestId("library").dataset.view, screen.getByTestId("library").dataset.q]).toEqual(["attention", "brief"])
   fireEvent.click(screen.getByText("search"))
-  expect(nav.replace).toHaveBeenCalledWith("/artifacts?workspace_id=ws1&view=all&q=kind%3Aword")
+  expect(nav.replace).toHaveBeenCalledWith("/artifacts?workspace_id=ws1&q=kind%3Aword")
   fireEvent.click(screen.getByText("pick"))
   expect(nav.push).toHaveBeenCalledWith("/artifacts/page-site?workspace_id=ws1&view=attention&q=brief")
 })

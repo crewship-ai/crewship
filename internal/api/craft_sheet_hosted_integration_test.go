@@ -1,4 +1,4 @@
-//go:build linux && real_gridcraft_engine
+//go:build (linux || darwin) && real_gridcraft_engine
 
 package api
 
@@ -13,6 +13,7 @@ import (
 	"io"
 	"net/http"
 	"os"
+	"runtime"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -319,6 +320,9 @@ func TestHostedGridcraftMCPAttachedReceiver(t *testing.T) {
 }
 
 func TestHostedGridcraftWorkerBudgetReal(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("worker RSS assertions require Linux /proc")
+	}
 	engine := os.Getenv("GRIDCRAFT_ENGINE_WASM")
 	module, err := os.ReadFile(engine)
 	if err != nil {
@@ -516,5 +520,137 @@ func TestHostedGridcraftHandoffDiscardsCanceledMutation(t *testing.T) {
 	cell, err := reopened.GetCell(ctx, "L!B8")
 	if err != nil || launched != 2 || cell.Value != "old" {
 		t.Fatal("next read inherited an unpublished mutation")
+	}
+}
+
+// Exercise the three structural operations against the same hosted worker
+// and package validators used by the agent. Each save becomes the next base.
+func TestHostedGridcraftStructuralRoundTrip(t *testing.T) {
+	path := os.Getenv("GRIDCRAFT_ENGINE_WASM")
+	module, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(module)
+	pin := hex.EncodeToString(digest[:])
+	m := craftsession.NewManager(craftsession.Config{Launch: craftsession.ExecLauncher("gridcraft", path, pin, 1024), HostedGridcraft: true, HostedGridcraftStructural: true})
+	defer m.Close()
+	base := realSheetTestNamedWorkbook(t, "Sales", sitCells{"A1": "Country", "B1": "Q1", "C1": "Q2", "D1": "Q3", "A2": "Czech", "B2": "10", "C2": "20", "D2": "30", "A3": "Poland", "B3": "11", "C3": "21", "D3": "31", "A4": "Austria", "B4": "12", "C4": "22", "D4": "32", "A5": "Germany", "B5": "13", "C5": "23", "D5": "33"})
+	for i, step := range []struct{ tool, params, marker string }{
+		{"insert_chart", `{"range":"Sales!A1:D5","type":"column","title":"Revenue"}`, "<drawing"},
+		{"home.columnWidth", `{"cols":"B:B","width":140}`, "customWidth"},
+		{"home.rowHeight", `{"rows":"2:2","height":40}`, "customHeight"},
+		{"home.insertSheet", `{"name":"Graf"}`, "Graf"},
+	} {
+		key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "sales", Version: int64(i + 1), EnginePin: pin}
+		writer, release, err := m.OpenHostedWrite(t.Context(), key, func() ([]byte, error) { return base, nil })
+		if err != nil {
+			t.Fatalf("%s open: %v", step.tool, err)
+		}
+		defer release()
+		run := &gridCraftStructuralRun{op: gridCraftStructuralOps[step.tool]}
+		call, err := gridCraftStructuralEngineCall(run.op, json.RawMessage(step.params))
+		if err != nil {
+			t.Fatal(err)
+		}
+		plan, err := gridCraftStructuralPlan(t.Context(), writer, call, run)
+		if err != nil {
+			t.Fatalf("%s prepare: %v", step.tool, err)
+		}
+		candidate, err := gridCraftStructuralApply(t.Context(), writer, release, base, call, plan, run, nil)
+		if err != nil {
+			t.Fatalf("%s save: %v", step.tool, err)
+		}
+		parts := sitParts(t, candidate)
+		target := parts["xl/worksheets/sheet1.xml"]
+		if step.tool == "home.insertSheet" {
+			target = parts["xl/workbook.xml"]
+			if string(parts["xl/worksheets/sheet2.xml"]) != craftBlankSheet {
+				t.Fatal("missing blank sheet")
+			}
+		}
+		if !bytes.Contains(parts["xl/charts/chart1.xml"], []byte("Revenue")) || !bytes.Contains(target, []byte(step.marker)) {
+			t.Fatalf("%s missing changes or lost chart", step.tool)
+		}
+		base = candidate
+	}
+
+	// An ordinary cell edit after structural saves must preserve the chart.
+	key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "sales", Version: 5, EnginePin: pin}
+	writer, release, err := m.OpenHostedWrite(t.Context(), key, func() ([]byte, error) { return base, nil })
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer release()
+	call := gridCraftMCPToolCall{Name: "set_cell", Arguments: json.RawMessage(`{"cell":"Sales!B2","input":"999"}`)}
+	plan, err := gridCraftMCPPlan(t.Context(), writer, call)
+	if err != nil {
+		t.Fatal(err)
+	}
+	candidate, err := gridCraftMCPApplyPlan(t.Context(), writer, release, base, call, plan, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	parts := sitParts(t, candidate)
+	if !bytes.Contains(parts["xl/workbook.xml"], []byte("Graf")) || !bytes.Contains(parts["xl/charts/chart1.xml"], []byte(">999<")) || !bytes.Contains(parts["xl/worksheets/sheet1.xml"], []byte(">999<")) {
+		t.Fatal("set_cell did not update both the sheet and chart cache")
+	}
+}
+
+// Exercise the three separate commits needed for "graf na novém listu - ceny".
+// Each step reopens the bytes produced by its predecessor.
+func TestHostedGridcraftChartOnNewSheet(t *testing.T) {
+	path := os.Getenv("GRIDCRAFT_ENGINE_WASM")
+	module, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	digest := sha256.Sum256(module)
+	pin := hex.EncodeToString(digest[:])
+	m := craftsession.NewManager(craftsession.Config{Launch: craftsession.ExecLauncher("gridcraft", path, pin, 1024), HostedGridcraft: true, HostedGridcraftStructural: true})
+	defer m.Close()
+	base := realSheetTestNamedWorkbook(t, "Sales", sitCells{"A1": "Region", "B1": "Q1", "A2": "North", "B2": "120", "A3": "South", "B3": "85"})
+	original := sitParts(t, base)["xl/worksheets/sheet1.xml"]
+	for i, step := range []struct{ tool, params string }{
+		{"home.insertSheet", `{"name":"ceny"}`},
+		{"write_range", `{"range":"ceny!A1","values":[["Region","Q1"],["North","120"],["South","85"]]}`},
+		{"insert_chart", `{"range":"ceny!A1:B3","type":"column","title":"Q1"}`},
+	} {
+		key := craftsession.HostedWorkbookKey{WorkspaceID: "workspace", PageID: "ceny", Version: int64(i + 1), EnginePin: pin}
+		writer, release, err := m.OpenHostedWrite(t.Context(), key, func() ([]byte, error) { return base, nil })
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer release()
+		if step.tool == "write_range" {
+			call := gridCraftMCPToolCall{Name: step.tool, Arguments: json.RawMessage(step.params)}
+			plan, e := gridCraftMCPPlan(t.Context(), writer, call)
+			if e != nil {
+				t.Fatal(e)
+			}
+			base, err = gridCraftMCPApplyPlan(t.Context(), writer, release, base, call, plan, nil)
+		} else {
+			run := &gridCraftStructuralRun{op: gridCraftStructuralOps[step.tool]}
+			call, e := gridCraftStructuralEngineCall(run.op, json.RawMessage(step.params))
+			if e != nil {
+				t.Fatal(e)
+			}
+			plan, e := gridCraftStructuralPlan(t.Context(), writer, call, run)
+			if e != nil {
+				t.Fatalf("%s prepare: %v", step.tool, e)
+			}
+			base, err = gridCraftStructuralApply(t.Context(), writer, release, base, call, plan, run, nil)
+		}
+		if err != nil {
+			t.Fatalf("%s save: %v", step.tool, err)
+		}
+		if !bytes.Equal(original, sitParts(t, base)["xl/worksheets/sheet1.xml"]) {
+			t.Fatalf("%s changed Sales", step.tool)
+		}
+	}
+	parts := sitParts(t, base)
+	chart := parts["xl/charts/chart1.xml"]
+	if !bytes.Contains(parts["xl/worksheets/sheet2.xml"], []byte("<drawing")) || !bytes.Contains(chart, []byte("ceny")) || !bytes.Contains(chart, []byte(">120<")) || !bytes.Contains(chart, []byte(">85<")) {
+		t.Fatal("missing chart on ceny or wrong source data")
 	}
 }

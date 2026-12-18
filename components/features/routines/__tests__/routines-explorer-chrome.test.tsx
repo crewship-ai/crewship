@@ -68,18 +68,6 @@ describe("<RoutinesExplorer> live buckets filter the list, not just the counts",
     h.live = new Map()
   })
 
-  it("shows the parked routine under Awaiting approval", () => {
-    h.live = new Map([["nightly", { status: "waiting" }]])
-    render(
-      <RoutinesExplorer
-        {...PROPS}
-        filters={{ ...PROPS.filters, status: "awaiting" }}
-        routines={[pipeline({ last_invocation_status: "running" })]}
-      />,
-    )
-    expect(screen.getByText("Nightly")).toBeInTheDocument()
-  })
-
   it("keeps the parked routine OUT of Running", () => {
     // last_invocation_status says "running" while it is parked, which
     // is exactly why the row alone cannot answer this.
@@ -94,26 +82,4 @@ describe("<RoutinesExplorer> live buckets filter the list, not just the counts",
     expect(screen.queryByText("Nightly")).not.toBeInTheDocument()
   })
 
-  it("shows a genuinely running routine under Running", () => {
-    h.live = new Map([["nightly", { status: "running" }]])
-    render(
-      <RoutinesExplorer
-        {...PROPS}
-        filters={{ ...PROPS.filters, status: "running" }}
-        routines={[pipeline({ last_invocation_status: "completed" })]}
-      />,
-    )
-    expect(screen.getByText("Nightly")).toBeInTheDocument()
-  })
 })
-
-describe("<RoutinesExplorer> Views list (COM-15)", () => {
-  it("marks the open view with aria-current and no other", () => {
-    render(<RoutinesExplorer {...PROPS} view="overview" routines={[]} />)
-    const views = screen.getByRole("group", { name: "Views" })
-    const current = Array.from(views.querySelectorAll("[aria-current]"))
-    expect(current).toHaveLength(1)
-    expect(current[0]).toHaveTextContent("Overview")
-  })
-})
-

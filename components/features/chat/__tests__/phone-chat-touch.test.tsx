@@ -53,10 +53,12 @@ describe("#3883 Copy link on a phone", () => {
 })
 
 describe("#3871 chat header on a phone", () => {
-  it("marks the Crews path as the area crumb, which a phone hides next to a back control", () => {
+  // Harbor 4: the chat page has no path of its own any more; its crumbs go
+  // through the one area crumb every section uses, which a phone hides.
+  it("marks the chat path as the area crumb, which a phone hides next to a back control", () => {
     const toolbar = src("components/layout/app-toolbar.tsx")
-    const chat = toolbar.slice(toolbar.indexOf("if (isChatPage && chatAgentSlug)"), toolbar.indexOf("if (isChatPage && chatAgentSlug)") + 1800)
-    expect(chat).toMatch(/data-slot="area-crumb"/)
+    expect(toolbar).not.toMatch(/isChatPage/)
+    expect(toolbar).toMatch(/data-slot="area-crumb"/)
     expect(src("app/globals.css")).toMatch(/header:has\(\[data-phone-back\]\) \[data-slot="area-crumb"\] \{ display: none; \}/)
   })
 })

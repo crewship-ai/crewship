@@ -136,8 +136,7 @@ audit row `memory.entry_removed`. CLI: `crewship memory delete`. The classic cha
 ## Attachments (V15)
 
 A tile of a file the person sent opens it on top of the panel (`attachment-preview.tsx`): ChatPanel finds the saved
-message's attachment (`findAttachmentTarget`) and shows its permission-checked `preview_url` (images and PDFs inline,
-anything else Download). The viewers under it stay mounted. A tile whose message is not saved yet opens Files.
+message's attachment (`findAttachmentTarget`). In direct chats supported documents including PDFs use the same Craft editor as Files. Other attachments use the permission-checked preview or download. The viewers under it stay mounted. A tile whose message is not saved yet opens Files.
 
 ## Drafting… (P6)
 

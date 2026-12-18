@@ -19,19 +19,19 @@ const agent = (p: Partial<PanelAgent> & { id: string; crew_id: string | null }):
 
 describe("panel URL state", () => {
   it("reads ?status= and ?group=, defaults when absent", () => {
-    expect(panelStateFromParams(new URLSearchParams(""))).toEqual({ view: "all", group: "status" })
-    expect(panelStateFromParams(new URLSearchParams("status=needs&group=name"))).toEqual({ view: "needs", group: "name" })
+    expect(panelStateFromParams(new URLSearchParams(""))).toEqual({ view: "all", group: "status", list: "crews" })
+    expect(panelStateFromParams(new URLSearchParams("status=needs&group=name"))).toEqual({ view: "needs", group: "name", list: "crews" })
   })
 
   it("old links still load: expired → Temporary hires, group=crew → status, none → A–Z, unknown → default", () => {
-    expect(panelStateFromParams(new URLSearchParams("status=expired"))).toEqual({ view: "temp", group: "status" })
-    expect(panelStateFromParams(new URLSearchParams("group=crew&details=off"))).toEqual({ view: "all", group: "status" })
-    expect(panelStateFromParams(new URLSearchParams("group=none"))).toEqual({ view: "all", group: "name" })
-    expect(panelStateFromParams(new URLSearchParams("status=banana"))).toEqual({ view: "all", group: "status" })
+    expect(panelStateFromParams(new URLSearchParams("status=expired"))).toEqual({ view: "temp", group: "status", list: "crews" })
+    expect(panelStateFromParams(new URLSearchParams("group=crew&details=off"))).toEqual({ view: "all", group: "status", list: "crews" })
+    expect(panelStateFromParams(new URLSearchParams("group=none"))).toEqual({ view: "all", group: "name", list: "crews" })
+    expect(panelStateFromParams(new URLSearchParams("status=banana"))).toEqual({ view: "all", group: "status", list: "crews" })
   })
 
   it("writes only what differs from the default and drops the old facets", () => {
-    const p = panelStateToParams({ view: "needs", group: "status" })
+    const p = panelStateToParams({ view: "needs", group: "status", list: "crews" })
     expect(p.status).toBe("needs")
     expect(p.group).toBeNull()
     for (const k of ["role", "model", "runtime", "hire", "activity", "health", "sort", "details"]) expect(p[k]).toBeNull()
@@ -66,14 +66,14 @@ describe("buildPanel", () => {
 
   it.each(["constructor", "toString", "__proto__"])("rejects a runtime view key %s rather than invoking object members", (view) => {
     // Runtime URL/storage data can violate the TypeScript contract.
-    const model = buildPanel({ crews, agents, state: { view: view as CrewView, group: "status" } })
+    const model = buildPanel({ crews, agents, state: { view: view as CrewView, group: "status", list: "crews" } })
     expect(model.shown).toBe(0)
     expect(model.sections).toEqual([])
     expect(model.unassigned).toEqual([])
   })
 
   it("groups crews Needs you → Working → Idle and counts every view", () => {
-    const m = buildPanel({ crews, agents, state: { view: "all", group: "status" } })
+    const m = buildPanel({ crews, agents, state: { view: "all", group: "status", list: "crews" } })
     expect(m.sections.map((s) => [s.label, s.rows.map((r) => r.crew.slug)])).toEqual([
       ["Needs you", ["ops"]],
       ["Working", ["research"]],
@@ -85,20 +85,35 @@ describe("buildPanel", () => {
   })
 
   it("A–Z is one list without a heading", () => {
-    const m = buildPanel({ crews, agents, state: { view: "all", group: "name" } })
+    const m = buildPanel({ crews, agents, state: { view: "all", group: "name", list: "crews" } })
     expect(m.sections).toHaveLength(1)
     expect(m.sections[0].label).toBe("")
     expect(m.sections[0].rows.map((r) => r.crew.name)).toEqual(["Finance", "Ops", "Research"])
   })
 
   it("Temporary hires includes crews whose hire has expired", () => {
-    const m = buildPanel({ crews, agents, state: { view: "temp", group: "status" } })
+    const m = buildPanel({ crews, agents, state: { view: "temp", group: "status", list: "crews" } })
     expect(m.sections.flatMap((s) => s.rows.map((r) => r.crew.slug))).toEqual(["finance"])
     expect(m.unassigned).toEqual([])
   })
 
+  it("the Agents list: every agent, grouped by its own state, counted per view", () => {
+    const m = buildPanel({ crews, agents, state: { view: "all", group: "status", list: "agents" } })
+    expect(m.agentCounts.all).toBe(4)
+    expect(m.agentCounts.needs).toBe(1)
+    expect(m.agentCounts.working).toBe(1)
+    expect(m.agentCounts.temp).toBe(1)
+    expect(m.agentSections.map((s) => [s.key, s.agents.map((a) => a.id)])).toEqual([
+      ["needs", ["opsy"]],
+      ["working", ["scout"]],
+      ["idle", ["concierge", "nightwatch"]],
+    ])
+    expect(panelStateFromParams(new URLSearchParams("list=agents")).list).toBe("agents")
+    expect(panelStateToParams({ view: "all", group: "status", list: "agents" }).list).toBe("agents")
+  })
+
   it("search matches crew names and agent names", () => {
-    const m = buildPanel({ crews, agents, state: { view: "all", group: "status" }, search: "scout" })
+    const m = buildPanel({ crews, agents, state: { view: "all", group: "status", list: "crews" }, search: "scout" })
     expect(m.shown).toBe(1)
     expect(m.sections[0].rows[0].crew.slug).toBe("research")
   })

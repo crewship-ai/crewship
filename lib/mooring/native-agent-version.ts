@@ -1,6 +1,7 @@
 import { applyAgentVersion, type LiveApplyTargets } from "./native-live-apply"
 import { NATIVE_EXECUTE_COMMANDS, NATIVE_EXECUTE_MAX_COMMANDS, type NativeExecuteCommand } from "./native-editor-port"
 import type { RebaseOutcome } from "./native-rebase"
+import type { CraftAgentVersionEvent } from "./craft-agent-tools"
 
 /** An agent's saved version of the open Sheet, as its tool result reports it. */
 export interface AgentVersionEvent {
@@ -10,6 +11,13 @@ export interface AgentVersionEvent {
   baseVersion?: string
   commands?: NativeExecuteCommand[]
   commandsOmitted?: boolean
+  /**
+   * The Craft agent tools' own event (stream agent_version or craft_call result; publishCraftAgentVersion in
+   * craft-agent-tools.ts), when the version came from one.
+   * The editor host hands it to that app's CraftAgentEditorTarget; without one (or without a target
+   * for the app) the version takes the path above.
+   */
+  craft?: CraftAgentVersionEvent
 }
 
 const VERSION = /^[1-9][0-9]*$/

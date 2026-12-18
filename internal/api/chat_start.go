@@ -141,6 +141,7 @@ type chatStartInput struct {
 
 // Start handles POST /api/v1/agents/{agentId}/chats/start.
 func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
+	receivedAt := time.Now()
 	agentID := r.PathValue("agentId")
 	workspaceID := WorkspaceIDFromContext(r.Context())
 	user := UserFromContext(r.Context())
@@ -276,7 +277,8 @@ func (h *ChatStartHandler) Start(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), h.wait)
 	defer cancel()
 	opt := ws.ChatMessageOption{
-		Metadata: in.metadata,
+		ReceivedAt: receivedAt,
+		Metadata:   in.metadata,
 		// Only the Chat v5 new-chat page calls this route; it opts into the
 		// v5 run behaviour a socket client asks for per send_message.
 		DeferOnMissingCredential: true,

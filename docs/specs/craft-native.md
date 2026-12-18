@@ -5,8 +5,10 @@ document engine is a WebAssembly module run inside the server by wazero, each
 editor a pinned bundle served by the editor origin. They are not part of the
 binary. A release binary carries a catalog: for each application the version and
 the SHA-256 of its package's `manifest.json` (`craftassets.releaseCatalog`, set
-at build time), and the address the packages are published at. When an
-administrator turns an application on, Crewship downloads
+at build time), and the address the packages are published at. Every
+application the release trusts a package of is on by default, so at startup,
+in the background, and whenever an administrator turns an application on,
+Crewship downloads
 `crewship-craft-<application>.craftpkg`, unpacks only regular files with valid
 names, accepts it only if its manifest matches the pin and every file matches
 the manifest, and moves it into `<data directory>/craft-components/<application>/<pin>/`
@@ -23,8 +25,21 @@ the components report `development: true`), and name a mirror with
 On a system without a suspend-aware clock (today: not Linux) the server starts
 and both applications report `clock_unsupported`. Whether people may use an application is the instance
 administrator's setting (`craft_application_settings`, Admin › Artifacts ›
-Applications, `crewship admin instance applications`); Word, Sheet and agents
-start **off**. The setting is applied per request:
+Applications, `crewship admin instance applications`). Every application this
+build trusts a package of starts **on** until an administrator chooses; that
+choice is stored and kept across upgrades, so an application turned off stays
+off. Agents in them start **on** too wherever an application is trusted (owner
+decision, 16 Dec 2026), with the same rules: an administrator's off is kept and
+`CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` locks the switch either way. With it on,
+agents may change a Sheet attached in a person's own private chat in every
+workspace; the workspace flag override, a saved artifact policy and the
+GridCraft MCP pilot rows still narrow that, and the person still consents per
+message. An application without a package (today PDF) starts **off**. A
+failed startup download (offline) never delays the start: Admin shows
+`component_install_failed` with the error and a retry, and the server retries
+on its own with a growing delay (1 minute up to 1 hour). Pins without a
+download address (operator pins and no `CREWSHIP_CRAFT_COMPONENT_URL`) are
+installed only by an administrator. The setting is applied per request:
 
 | Mode | Allowed |
 |---|---|
@@ -202,7 +217,7 @@ numbers. Before the first acquisition, the status generation is `null`.
 
 A lease status has `holder: {actor_id, display_name, kind} | null`, `mine`,
 `generation`, `expires_at`, `can_write`, `can_edit`, `acquired_at`,
-`handoff_requested_kind`, `handoff_requested_by`, and `can_stop_agent`. An agent holder also has public `agent_id` and `run_id`; its `kind` is `agent`. Requests are an **array**
+`handoff_requested_kind`, `handoff_requested_by`, and `can_stop_agent`. An agent holder also has public `agent_id` and `run_id`; its `kind` is `agent`. When the holder is the caller in another editor session, the holder also has `live`: `true` while that session's event stream is open or still opening, which stays a conflict; `false` once that stream closed or the session ended. A closed stream alone is not proof the session ended (a short network drop closes it too): lease acquire stays a conflict until `expires_at` passes, then takes the lapsed lease at the next generation. Only an ended admission (gone, expired or from an earlier boot) is taken over before expiry. Requests are an **array**
 of `{request_id, actor_id, display_name, kind}`, visible to the holder. Current
 editor admissions are human-only; an agent uses the separate confirmed task binding below. `acquired_at` is presently `null`: the lease does not
 persist acquisition wall time, and renewal time must not impersonate it.
@@ -692,9 +707,10 @@ ends the stream and leaves recovery to the existing draft policy.
 
 ## Native agent tasks
 
-`craft_native.agents_enabled` or `CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED=true`
-separately enables this pilot. Both native documents and agent tasks are off by
-default. Enabling the human editor alone grants no agent access. The operator
+The instance agents switch (Admin › Artifacts › Applications) admits these
+tasks. It starts on wherever an application is trusted, until an administrator
+turns it off; `craft_native.agents_enabled` or
+`CREWSHIP_CRAFT_NATIVE_AGENTS_ENABLED` fixes it on or off instead. The operator
 must configure the qualified original CLI and the supported private Claude Code
 runtime with its current sidecar. Unsupported or unavailable runtimes refuse
 admission before accepting work.
@@ -890,6 +906,54 @@ authority. The private status timeline retains the last 64 actual completed tool
 responses and is explicitly `current-host-only`; a restart cannot reconstruct a
 grant or its timeline from SQL. Durable native versions and original receipt
 metadata remain in VersionStore. Existing documents are never migrated.
+
+## Craft agent tools (craftagent)
+
+One layer serves the native tools of every Craft application to an agent run
+(`internal/craftagent`; contract `craft-native/KONTRAKT.md`).
+
+- **Provisioning**. On a new installation the five native tool flags and
+  the GridCraft structural flag start enabled. Existing workspaces retain
+  their settings. The server registers adapters before downloading packages
+  and resolves a qualified engine on each call. A missing package cannot
+  serve requests. New agents receive the bundled Crewship Craft and Excel
+  guides. Existing agent skill choices are preserved. Private direct chats
+  open live Sheets from Files by default.
+- **What may be offered** is declared once per application in
+  `internal/craftagent/policy/<app>.json` (name, read or write, class, formats,
+  blocked with a reason). The catalog an agent sees is that policy cut to what
+  the pinned engine itself reports, to the document's format and to what this
+  engine, host and format can save without loss (`Adapter.Savable`); write
+  tools only while the person's **Allow agent edits** holds. The GridCraft MCP
+  allowlist is derived from the same file. Every layer still checks calls
+  itself.
+- **Surface**: MCP tools `craft_documents`, `craft_tools` (compact search,
+  `tool` for one schema) `craft_call` and `craft_undo`, and `crewship agent craft documents|tools|call|undo`,
+  all through the internal host route `craft-native/agent-tools` (sidecar token only).
+  The bundled guides prefer MCP for interactive work and the CLI for scripts.
+  Both follow `next_offset` through the same catalog. A host operation may map
+  to a native command or a sequence of calls. Native command counts alone
+  cannot establish support. PdfCraft bookmark paths are one-based indexes
+  within the bound document. The host supplies the engine document ID.
+- **Binding**: the host derives the document from the run on every call (the
+  chat run binding of `artifact_run_scope`); the agent only names a bound
+  document. An application other than GridCraft binds only with a registered
+  adapter and its workspace flag `craft_agent_tools_<app>` on (missing = off).
+  Fresh installs and upgrades enable the five seeded tool flags and the
+  qualified GridCraft structural flag by default. Existing administrator
+  choices and workspace overrides still apply. A versioned edit request
+  rejected at send time must not silently become a read-only turn.
+- **Writes**: `base_version` and `request_id` are required. The Service checks
+  the head (`version_moved`), the consent version (`consent_stale`), takes
+  the agent's edit lease (a person's lease refuses `holder_human`), runs the
+  adapter on the base bytes, refuses any engine-reported loss or failed host
+  verification (`lost_fidelity`), saves through the NativeStore's compare and
+  swap, writes a `craft.agent_tool` journal line and returns the editor
+  hand-off event (`craft.agent_version`: mode `replay`, `adopt_bytes`,
+  `lease_handoff` or `reload`). GridCraft keeps its hardened chat-run save
+  path (`Committer`). A request id is idempotent within the server process.
+- **Undo** of an agent version saves a new version with the bytes of the
+  version before it; after a later human save it refuses `compare_required`.
 
 ## Current implementation boundary
 

@@ -226,6 +226,7 @@ function RoutinePageBody({
           setTab("versions")
         }}
         pills={pills}
+        nameInPath={actionsInBar}
       />
       <RoutineDraftBar
         routine={routine}

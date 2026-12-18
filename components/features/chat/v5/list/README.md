@@ -40,7 +40,7 @@ Channels and People read `useUnifiedConversations()`, so the list must sit insid
 
 ## Behaviour
 
-- **L1** `SidebarSpaces` (shared with Inbox): Channels · People · Agents with
+- **L1** `PanelSpaces` (the section card, as in Artifacts and Inbox): Channels · People · Agents with
   unread counts (Agents shows "N working" while any agent runs). The choice is
   kept per workspace and person in `localStorage`
   (`crewship.chat-v5.space:<workspace>:<user>`), defaulting to Agents.

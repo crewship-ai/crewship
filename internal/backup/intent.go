@@ -54,6 +54,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"artifact_project_run_consents":    IntentExcludeRuntime,
 	"artifact_project_message_intents": IntentExcludeRuntime,
 	"artifact_chat_refs":               IntentExcludeRuntime, // private chat references require fresh admission after a portable restore
+	"chat_attachment_documents":        IntentExcludeRuntime, // a chat file's document is made again from the restored attachment
 	"agent_files":                      IntentExcludeRuntime, // fresh attachment required for agent access on a target
 	"artifact_message_refs":            IntentExcludeRuntime, // checked chat references must be re-admitted after restore, never replayed
 
@@ -95,6 +96,7 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	"craft_version_signature_breaks": IntentInclude,        // signature warnings for saved versions
 	"craft_workbook_migrations":      IntentInclude,        // durable Sheet conversion and exact source references
 	"craft_native_documents":         IntentInclude,        // immutable native compatibility pins, never runtime authority
+	"craft_native_import_losses":     IntentInclude,        // what a Word import left out, the page's lasting record
 	"crew_shared_documents":          IntentInclude,        // the crew's content access to a shared chat file's document
 	"craft_native_proposals":         IntentInclude,        // reviewable document DATA; accept re-checks live rights and lease
 	"craft_native_retired_attempts":  IntentExcludeRuntime, // fences in-flight save attempts of live admissions; never portable
@@ -369,6 +371,15 @@ var BackupTableIntent = map[string]ScopedTableIntent{
 	// Idempotency answers for Answer again / edit last message expire after a
 	// day and name a person's request on this instance only.
 	"chat_rerun_requests": IntentExcludeRuntime,
+	// Idempotency answers of agent writes through the Craft agent tools; a
+	// request id names one run's call on this instance only.
+	"craft_agent_requests": IntentExcludeRuntime,
+	// Ten-minute questions to the person about one agent call.
+	"craft_agent_confirmations": IntentExcludeRuntime,
+	// What one chat message was about (open or named document), read-only;
+	// a restore must not hand an old message a document again.
+	"craft_agent_message_documents": IntentExcludeRuntime,
+	"craft_agent_consent_off":       IntentExcludeRuntime,
 	// Derived from the transcript by the next run's context build.
 	"chat_context_summaries": IntentExcludeRuntime,
 	"backup_locks":           IntentExcludeOperational,

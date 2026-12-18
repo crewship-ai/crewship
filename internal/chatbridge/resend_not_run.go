@@ -39,6 +39,15 @@ const (
 	notRunProvisionReason      = "Your message was saved but did not run: the agent's environment could not be built. Send it again."
 )
 
+// A queued item cannot carry version-bound artifact references. Explain why
+// a send with a document needs attention even after the agent becomes free.
+func busyMessageReason(reason string, hasRefs bool) string {
+	if hasRefs {
+		return "The agent is busy. Your message was saved but did not run. Messages with document access cannot queue automatically. When the agent is free, check the open document and send your request again."
+	}
+	return reason
+}
+
 // resendNotRun finds the message a "Send again" names. Only the author's own message in a
 // private chat that was recorded as not run and has no later agent answer qualifies.
 func (b *Bridge) resendNotRun(ctx context.Context, info *ChatInfo, userID, chatID string, metadata map[string]any) (conversation.Message, bool, any, error) {

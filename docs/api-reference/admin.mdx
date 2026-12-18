@@ -1119,8 +1119,9 @@ disabled origin is enabled again after three consecutive passing checks;
 
 Word (`wordcraft`), Sheet (`gridcraft`) and agents in them, for the whole
 instance (#5315). Each release trusts one package of each application,
-downloaded when an administrator turns it on or installed from a file; each
-application and agents start off. For each application: the setting (`desired`: `enabled` or
+downloaded at startup while it is on or installed from a file. An application
+with a trusted package, and agents in them, start on (`source` `default`)
+until an administrator chooses. For each application: the setting (`desired`: `enabled` or
 `disabled`; `source`: `default`, `admin` or `server_config`; `locked` when the
 server configuration fixes it), the resulting `state` (`ready`, `draining`,
 `disabled`, `unavailable`) with `reason` and `message`, `drain_until` while

@@ -70,6 +70,15 @@ describe("Admin artifact applications", () => {
     expect(screen.getByRole("button", { name: "Turn on Word" })).toBeInTheDocument()
   })
 
+  it("shows a verified offline application and its bundled CLI", async () => {
+    mocks.apiFetch.mockResolvedValue(response(settings({
+      ...word, component: { ...word.component, package_source: "offline", cli_package: "wordcraft-cli", manifest_sha256: "a".repeat(64) },
+    })))
+    view()
+    expect(await screen.findByText(/Offline catalog · wordcraft-cli/)).toBeInTheDocument()
+    expect(screen.getByTitle("a".repeat(64))).toHaveTextContent("a".repeat(12))
+  })
+
   it("explains why a build without a trusted package cannot turn Word on", async () => {
     mocks.apiFetch.mockResolvedValue(response(settings({
       ...word, desired: "disabled", state: "unavailable", reason: "component_missing",
@@ -125,6 +134,27 @@ describe("Admin artifact applications", () => {
     await waitFor(() => expect(screen.getByText("Verifying the uploaded package.")).toBeVisible(), { timeout: 5000 })
     await act(async () => { finishUpload(response(settings())) })
     await waitFor(() => expect(screen.queryByText("Uploading and verifying Word…")).not.toBeInTheDocument())
+  })
+
+  it("says a pinned application and agents are on by default and offers a retry after a failed download", async () => {
+    const failed = {
+      ...word, source: "default", state: "unavailable", reason: "component_install_failed",
+      message: "The download or its verification failed. Crewship tries again on its own; retry now, or install it from a file.",
+      component: { available: false, reason: "component_install_failed", detail: "dial tcp: network is unreachable" },
+    }
+    mocks.apiFetch.mockResolvedValue(response({ ...settings(failed), agents: { ...agents, source: "default" } }))
+    view()
+    const wordCard = await screen.findByRole("region", { name: "Word" })
+    expect(within(wordCard).getByText(/On by default/)).toBeVisible()
+    expect(within(wordCard).getByText("dial tcp: network is unreachable")).toBeVisible()
+    expect(within(wordCard).getByRole("button", { name: "Turn off Word" })).toBeEnabled()
+    fireEvent.click(within(wordCard).getByRole("button", { name: "Retry installing Word" }))
+    await waitFor(() => expect(mocks.apiFetch).toHaveBeenCalledWith(`${PATH}/wordcraft/install`, { method: "POST" }))
+    const agentsCard = screen.getByRole("region", { name: "Agents in Word and Sheet" })
+    expect(within(agentsCard).getByText(/On by default/)).toBeVisible()
+    expect(within(agentsCard).getByRole("button", { name: "Turn off Agents in Word and Sheet" })).toBeEnabled()
+    // A choice an administrator stored is not called a default.
+    expect(within(screen.getByRole("region", { name: "Sheet" })).queryByText(/On by default/)).not.toBeInTheDocument()
   })
 
   it("shows progress when enabling an application starts a download", async () => {

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
 )
@@ -43,6 +44,8 @@ type NativeStoreConfig struct {
 	MaxHistoryBytes          int64
 	MaxProposalBytes         int64 // trusted per-Page retained proposal budget, separate from human history
 	MaxWorkspaceHistoryBytes int64 // aggregate workspace ceiling shared by every artifact family
+	// Published runs after every committed version (artifacts.VersionOptions.Published).
+	Published func(context.Context, artifacts.VersionKey, artifacts.VersionReceipt)
 }
 
 // NativeStore wraps the existing manifest VersionStore. It owns no parallel
@@ -71,7 +74,7 @@ func NewNativeStore(db *sql.DB, c NativeStoreConfig) *NativeStore {
 	if c.MaxHistoryBytes <= 0 {
 		c.MaxHistoryBytes = DefaultNativeHistoryBytes
 	}
-	return &NativeStore{db: db, config: c, versions: artifacts.NewVersionStore(db, artifacts.VersionOptions{Enabled: c.Enabled, ContentType: c.Application, MaxHistoryBytes: c.MaxHistoryBytes, MaxVersionBytes: maxVersionBytes(c), MaxWorkspaceHistoryBytes: c.MaxWorkspaceHistoryBytes})}
+	return &NativeStore{db: db, config: c, versions: artifacts.NewVersionStore(db, artifacts.VersionOptions{Enabled: c.Enabled, ContentType: c.Application, MaxHistoryBytes: c.MaxHistoryBytes, MaxVersionBytes: maxVersionBytes(c), MaxWorkspaceHistoryBytes: c.MaxWorkspaceHistoryBytes, Published: c.Published})}
 }
 func nativeHex(value string, n int) bool {
 	if len(value) != n {
@@ -295,6 +298,9 @@ func (s *NativeStore) InitializeRecorded(ctx context.Context, k EditLeaseScope, 
 		if err != nil {
 			return "", err
 		}
+		if err = s.recordImportLoss(ctx, tx, k, b); err != nil {
+			return "", err
+		}
 		initialized = true
 		return actor, nil
 	}
@@ -306,7 +312,70 @@ func (s *NativeStore) InitializeRecorded(ctx context.Context, k EditLeaseScope, 
 	}
 	return l, r, nil
 }
+
+// recordImportLoss keeps what a Word document's import left out (its first
+// version's importDropped) as the page's own record, on the transaction that
+// creates the document: a later save by an editor or engine that drops the
+// field does not drop the record (ImportLoss).
+func (s *NativeStore) recordImportLoss(ctx context.Context, tx *sql.Tx, k EditLeaseScope, first []byte) error {
+	if s.config.Application != "wordcraft" {
+		return nil
+	}
+	dropped, err := WordImportDropped(first)
+	if err != nil || len(dropped) == 0 {
+		return nil
+	}
+	raw, err := json.Marshal(dropped)
+	if err != nil {
+		return err
+	}
+	_, err = tx.ExecContext(ctx, `INSERT INTO craft_native_import_losses(page_id,workspace_id,record_json,created_at) VALUES(?,?,?,?)`, k.ArtifactID, k.WorkspaceID, string(raw), time.Now().UTC().Format(time.RFC3339Nano))
+	return err
+}
+
+// ImportLoss is what the Word document's import left out, as recorded when it
+// was created (none for a document made here or imported whole). The caller
+// has already authorized its read of the document.
+func (s *NativeStore) ImportLoss(ctx context.Context, k EditLeaseScope) ([]WordDroppedMarkup, error) {
+	if s.config.Application != "wordcraft" {
+		return nil, nil
+	}
+	var raw string
+	err := s.db.QueryRowContext(ctx, `SELECT record_json FROM craft_native_import_losses WHERE page_id=? AND workspace_id=?`, k.ArtifactID, k.WorkspaceID).Scan(&raw)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []WordDroppedMarkup
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		return nil, err
+	}
+	return out, nil
+}
+
+// WithImportLoss is native as an agent or editor reads it: with the page's
+// import record (importDropped) when the document itself no longer carries it.
+func WithImportLoss(native []byte, recorded []WordDroppedMarkup) ([]byte, error) {
+	if len(recorded) == 0 {
+		return native, nil
+	}
+	if own, err := WordImportDropped(native); err != nil || len(own) > 0 {
+		return native, err
+	}
+	return withImportDropped(native, recorded)
+}
+
 func (s *NativeStore) Save(ctx context.Context, l EditLease, base int64, raw []byte) (artifacts.VersionReceipt, error) {
+	return s.SaveRecorded(ctx, l, base, raw, nil)
+}
+
+// SaveRecorded is Save with a NativeRecord that runs on the saving transaction
+// after the new version is inserted: what it writes (an audit line, an
+// idempotency answer) commits with the version or not at all, and its error
+// rolls the version back.
+func (s *NativeStore) SaveRecorded(ctx context.Context, l EditLease, base int64, raw []byte, record NativeRecord) (artifacts.VersionReceipt, error) {
 	if err := s.ready(); err != nil {
 		return artifacts.VersionReceipt{}, err
 	}
@@ -318,7 +387,9 @@ func (s *NativeStore) Save(ctx context.Context, l EditLease, base int64, raw []b
 	if err != nil {
 		return artifacts.VersionReceipt{}, err
 	}
-	return s.versions.Apply(ctx, nativeVersionKey(l.Scope), s.manifest(base, b), a)
+	m := s.manifest(base, b)
+	m.Record = record.of(b)
+	return s.versions.Apply(ctx, nativeVersionKey(l.Scope), m, a)
 }
 func (s *NativeStore) Read(ctx context.Context, k EditLeaseScope) (artifacts.VersionState, error) {
 	if err := s.ready(); err != nil {

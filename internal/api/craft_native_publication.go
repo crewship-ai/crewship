@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"net/http"
 
+	"github.com/crewship-ai/crewship/internal/artifacts"
 	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
@@ -75,4 +76,14 @@ func (m *craftNativeHTTP) boundNativeRequest(r *http.Request) (*http.Request, er
 		return nil, err
 	}
 	return r.WithContext(context.WithValue(r.Context(), craftNativeContextKey{}, entry)), nil
+}
+
+// versionPublished is the Published hook every writing Craft store carries:
+// a committed version of a chat file's document refreshes that chat's
+// attachments list for its audience (chatAttachmentVersionPublished).
+func (m *craftNativeHTTP) versionPublished() func(context.Context, artifacts.VersionKey, artifacts.VersionReceipt) {
+	if m == nil || m.pages == nil {
+		return nil
+	}
+	return chatAttachmentVersionPublished(m.pages.db, m.pages.hub)
 }

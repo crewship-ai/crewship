@@ -2,12 +2,14 @@
 
 // /activity — one list of work and changes (Harbor 2, #3389).
 //
-//   panel      SecondaryPanel: search, Filter, Views with counts, Ledgers
-//   top bar    Activity › {view}, the time range, Export
-//   content    heading, then one log card like the Audit log's: the summary
-//              line + Display, the histogram over the range (a bar or a drag
-//              narrows the list to that slice), the table (grouped), Load more
-//   Peek       the row's story on the right; its own page one click away
+//   panel      SecondaryPanel: search, Filter, Views with counts, What, Ledgers
+//   top bar    Activity › {view} (every crumb a link), the time range, Export
+//   content    time strip (drag to narrow), summary line + Display, the quiet
+//              list (grouped), Load more
+//   detail     opens UNDER the row (Harbor 4 v76); its own page one click away
+//
+// No h1 in the content: the top bar's path is the page's heading (Harbor 4
+// rule 1, the title would only repeat the last crumb).
 //
 // The list is built from two sources and merged by time (lib/activity-feed):
 // the chain index for WORK — a routine run and what it caused, agent work on
@@ -22,11 +24,12 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
-import { Activity, ChevronLeft, ChevronRight, CircleDot, Download, ExternalLink, Filter, List, Workflow, X } from "lucide-react"
+import { Activity, ChevronLeft, Download, ExternalLink, Filter, List, Workflow } from "lucide-react"
 import Link from "next/link"
 
-import { SubBar } from "@/components/layout/sub-bar"
+import { SubBar, SubBarBack } from "@/components/layout/sub-bar"
 import { SecondaryPanel } from "@/components/layout/secondary-panel"
+import { EventHistogram } from "@/components/layout/event-histogram"
 import { OfflineBanner, PageEmpty, PageError, PageLoading, PageNoResults, PageNotFound, StaleData } from "@/components/layout/page-state"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
@@ -74,25 +77,25 @@ import {
   type FeedItem,
   type GroupBy,
   type TimeRange,
+  type WhatFilter,
   type WorkItem,
   type WorkSource,
 } from "@/lib/activity-feed"
 import { runTone } from "@/lib/activity-run"
 import { ACTIVITY_HOME, activityTrail, backFrom, currentStop, jumpTo, openStop, selectStop, type ActivityPath, type ActivityStop } from "@/lib/activity-selection"
 import { NOISE_ENTRY_TYPES, shortId, type SpineLabels } from "@/lib/activity-stream"
+import { workflowHandle } from "@/lib/activity-lenses"
 import { activityUrlParams, parseActivityUrl } from "@/lib/activity-url"
 import { lookupResolvers } from "@/lib/journal-redirect"
 import { useAppStore } from "@/lib/store"
 import { toast } from "@/lib/toast"
 import type { JournalEntry } from "@/lib/types/journal"
 import { cn } from "@/lib/utils"
-import { EventHistogram } from "@/components/features/logs/event-histogram"
-import type { BucketRange } from "@/components/features/logs/logs-histogram"
 
 import { ActivityDetail } from "./activity-detail"
-import { FeedTable, RunHistoryStrip, type AgentResolver } from "./activity-feed-table"
+import { RunHistoryStrip, type AgentResolver } from "./activity-feed-table"
 import { ActivityPanel, type LedgerSection } from "./activity-panel"
-import { ActivityPeek } from "./activity-peek"
+import { ActivityQuietList } from "./activity-quiet-list"
 import { ActivityRange } from "./activity-range"
 import { ActivityRunPage } from "./activity-run-page"
 import { ActivityWorkPage } from "./activity-work-page"
@@ -148,15 +151,6 @@ function applyStop(f: FeedFilters, s: ActivityStop): boolean {
   else if (s.kind === "skill") f.skill = s.id
   else return false
   return true
-}
-
-/** "15 Oct 14:05 – 16:40", or with both days when the slice crosses one. */
-function sliceText(s: BucketRange): string {
-  const f = new Date(s.fromMs)
-  const t = new Date(s.toMs)
-  const clock = (d: Date) => d.toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit", hour12: false })
-  const day = (d: Date) => d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })
-  return f.toDateString() === t.toDateString() ? `${day(f)} ${clock(f)} – ${clock(t)}` : `${day(f)} ${clock(f)} – ${day(t)} ${clock(t)}`
 }
 
 /** Connection state as a word beside the counts. */
@@ -410,20 +404,7 @@ export function ActivityStreamView({
     )
     return bundle ? fold(merged) : merged
   }, [allWork, allChanges, effective, filterCtx, bundle, fold])
-  // A slice of the range picked on the histogram narrows the list, not the range.
-  const [slice, setSlice] = React.useState<BucketRange | null>(null)
-  React.useEffect(() => setSlice(null), [range])
-  React.useEffect(() => setLimit(PAGE), [slice])
-  const sliced = React.useMemo(
-    () => (slice ? feed.filter((x) => x.ts >= slice.fromMs && x.ts < slice.toMs) : feed),
-    [feed, slice],
-  )
-  const chartTimes = React.useMemo(() => feed.map((x) => x.ts), [feed])
-  const chartWindow = React.useMemo(
-    () => ({ fromMs: bounds.since, toMs: bounds.until ?? now }),
-    [bounds, now],
-  )
-  const shown = React.useMemo(() => sliced.slice(0, limit), [sliced, limit])
+  const shown = React.useMemo(() => feed.slice(0, limit), [feed, limit])
   const groups = React.useMemo(() => groupFeed(shown, group, now, { routineName }), [shown, group, now, routineName])
   const counts = React.useMemo(
     () =>
@@ -432,6 +413,50 @@ export function ActivityStreamView({
   )
 
   /* ---------------- panel options ---------------- */
+
+  // The panel's What rows: how many of each kind pass every OTHER filter (agent,
+  // crew, routine, issue, search, source, status), as if no What were picked.
+  // Work is all loaded, so it counts directly. Changes come from the journal,
+  // which the server narrows to the picked kind (and skips for Runs and agent
+  // work), so their counts are taken while no kind narrows the request and kept
+  // for as long as the other filters stay the same; the picked kind's own count
+  // is always the live one. A second unnarrowed request only to count would
+  // double the journal traffic for a number the panel already had.
+  const changeCountsKey = JSON.stringify([range, filters.issue, filters.agent, filters.crew, filters.routine, debouncedQ])
+  const unnarrowedChanges = React.useMemo(() => {
+    if (!changesWanted || changeKind || journal.loading) return null
+    const unWhat = { ...effective, what: null }
+    const out: Partial<Record<WhatFilter, number>> = { changes: 0 }
+    for (const c of allChanges) {
+      if (!changePasses(c, unWhat, filterCtx)) continue
+      out.changes = (out.changes ?? 0) + 1
+      out[c.kind] = (out[c.kind] ?? 0) + 1
+    }
+    return out
+  }, [changesWanted, changeKind, journal.loading, allChanges, effective, filterCtx])
+  const [keptChangeCounts, setKeptChangeCounts] = React.useState<{ key: string; counts: Partial<Record<WhatFilter, number>> } | null>(null)
+  React.useEffect(() => {
+    if (!unnarrowedChanges) return
+    // Same numbers, same state: a fresh array of the same entries must not re-render the page.
+    setKeptChangeCounts((cur) =>
+      cur && cur.key === changeCountsKey && JSON.stringify(cur.counts) === JSON.stringify(unnarrowedChanges)
+        ? cur
+        : { key: changeCountsKey, counts: unnarrowedChanges },
+    )
+  }, [unnarrowedChanges, changeCountsKey])
+  const whatCounts = React.useMemo(() => {
+    const out: Partial<Record<WhatFilter, number>> = {
+      work: allWork.filter((w) => workPasses(w, effective, filterCtx, ["what"])).length,
+    }
+    // Running, a source or a skill are questions about work; no change passes them.
+    if (filters.status || filters.source || filters.skill) return out
+    const kept = unnarrowedChanges ?? (keptChangeCounts?.key === changeCountsKey ? keptChangeCounts.counts : null)
+    if (kept) Object.assign(out, kept)
+    if (changeKind && changesWanted && !journal.loading) {
+      out[changeKind] = allChanges.filter((c) => changePasses(c, effective, filterCtx)).length
+    }
+    return out
+  }, [allWork, allChanges, effective, filterCtx, filters.status, filters.source, filters.skill, unnarrowedChanges, keptChangeCounts, changeCountsKey, changeKind, changesWanted, journal.loading])
 
   const panelOptions = React.useMemo(() => {
     const routines = new Map<string, number>()
@@ -543,7 +568,14 @@ export function ActivityStreamView({
       if (flat.length === 0) return
       const i = peekIndex < 0 ? (dir === 1 ? -1 : flat.length) : peekIndex
       const next = flat[Math.min(Math.max(i + dir, 0), flat.length - 1)]
-      if (next) setPeekId(next.id)
+      if (!next) return
+      setPeekId(next.id)
+      // The row J / K opened comes into view, as in Fleet runs.
+      requestAnimationFrame(() =>
+        document
+          .querySelector<HTMLElement>(`[data-slot=activity-quiet-list] [data-row-id="${CSS.escape(next.id)}"]`)
+          ?.scrollIntoView?.({ block: "nearest" }),
+      )
     },
     [flat, peekIndex],
   )
@@ -601,6 +633,8 @@ export function ActivityStreamView({
     else if (pendingEntryId) p.set("entry", pendingEntryId)
     return p.toString()
   }, [path, filters, group, bundle, range, peekId, peekItem, record, pendingEntryId])
+  // The address this list last wrote; anything else came from a link.
+  const written = React.useRef(typeof window === "undefined" ? "" : window.location.search.replace(/^\?/, ""))
   const position = `${path.stops.map((s) => s.id).join("/")}|${peekId ?? ""}|${record?.id ?? ""}`
   const lastPosition = React.useRef(position)
   React.useEffect(() => {
@@ -608,6 +642,7 @@ export function ActivityStreamView({
     const next = url ? `${window.location.pathname}?${url}` : window.location.pathname
     const moved = lastPosition.current !== position
     lastPosition.current = position
+    written.current = url
     // A move is a history entry even when the address stays the same (a
     // change's Peek → its full record are both ?entry=): an open Peek holds an
     // overlay entry of its own, and closing it unwinds that entry with Back,
@@ -617,8 +652,22 @@ export function ActivityStreamView({
     else window.history.replaceState(null, "", next)
   }, [url, position])
 
+  // A link inside the app to /activity with other words (the top bar's area
+  // crumb, a link from another page while this one is open) changes the
+  // address without remounting the list: read it like a Back would. The
+  // list's own writes land here too, and then match what it wrote.
+  const searchKey = searchParams.toString()
+  React.useEffect(() => {
+    if (typeof window === "undefined") return
+    const here = window.location.search.replace(/^\?/, "")
+    if (here === written.current) return
+    written.current = here
+    window.dispatchEvent(new PopStateEvent("popstate"))
+  }, [searchKey])
+
   React.useEffect(() => {
     const onPop = () => {
+      written.current = window.location.search.replace(/^\?/, "")
       const s = readInitial(new URLSearchParams(window.location.search))
       lastPosition.current = `${s.path.stops.map((x) => x.id).join("/")}|${s.peek ?? ""}|${s.entryId ?? ""}`
       setPath(s.path)
@@ -641,10 +690,11 @@ export function ActivityStreamView({
       const el = document.activeElement
       if (el instanceof HTMLInputElement || el instanceof HTMLTextAreaElement || (el instanceof HTMLElement && el.isContentEditable)) return
       if (e.metaKey || e.ctrlKey || e.altKey) return
-      // The Peek drives its own J / K / Enter / Esc while it is open.
-      if (peekId || document.querySelector("[data-slot=peek]")) return
+      // A dialog (Stop, Run again) drives its own keys while it is open.
+      if (document.querySelector("[role=dialog], [role=alertdialog]")) return
       if (e.key === "Escape") {
-        if (record) setRecord(null)
+        if (peekId && !record && path.stops.length === 0) setPeekId(null)
+        else if (record) setRecord(null)
         else if (path.stops.length > 0) setPath(backFrom)
         return
       }
@@ -725,14 +775,14 @@ export function ActivityStreamView({
     const el = sentinel.current
     if (!el || typeof IntersectionObserver === "undefined") return
     const io = new IntersectionObserver((xs) => {
-      if (xs.some((x) => x.isIntersecting)) setLimit((n) => (n < sliced.length ? n + PAGE : n))
+      if (xs.some((x) => x.isIntersecting)) setLimit((n) => (n < feed.length ? n + PAGE : n))
     })
     io.observe(el)
     return () => io.disconnect()
-  }, [sliced.length])
+  }, [feed.length])
 
   function exportCsv() {
-    const blob = new Blob([feedCsv(sliced)], { type: "text/csv;charset=utf-8" })
+    const blob = new Blob([feedCsv(feed)], { type: "text/csv;charset=utf-8" })
     const href = URL.createObjectURL(blob)
     const a = document.createElement("a")
     a.href = href
@@ -741,7 +791,7 @@ export function ActivityStreamView({
     a.click()
     a.remove()
     URL.revokeObjectURL(href)
-    toast.success(`Exported ${sliced.length} ${sliced.length === 1 ? "row" : "rows"} as CSV`)
+    toast.success(`Exported ${feed.length} ${feed.length === 1 ? "row" : "rows"} as CSV`)
   }
 
   const labels = React.useMemo<SpineLabels>(() => {
@@ -756,6 +806,13 @@ export function ActivityStreamView({
   const trail = activityTrail(path)
   const openChain = stop ? chainsQ.chains.find((c) => c.origin === stop.id) : undefined
 
+  // Harbor 4 rule 2: Activity › {view} › {run…}, every crumb a link to its level.
+  const crumbs = [
+    { label: title, onClick: () => { setRecord(null); setPath(ACTIVITY_HOME) } },
+    ...(record ? [{ label: "Record" }] : []),
+    ...trail.crumbs.filter((c) => c.depth > 0).map((c) => ({ label: c.label, onClick: () => setPath((p) => jumpTo(p, c.depth)) })),
+  ]
+
   /* ---------------- render ---------------- */
 
   // One h1 on every page (ACT-01). The list draws the view title as its h1.
@@ -765,35 +822,86 @@ export function ActivityStreamView({
   const pageNamesItself = useHoldsHeading(pageEl)
   const onPage = record != null || path.stops.length > 0
 
-  // The summary line: on top of the log card, or alone when nothing matches.
-  const summary = (inCard: boolean) => (
-    <div
-      className={cn("flex flex-wrap items-center gap-x-3 gap-y-2", inCard && "border-b border-border px-4 py-3")}
-      data-testid="activity-summary"
-    >
-      <span className="text-body text-muted-foreground">
-        <b className="font-semibold text-foreground">{feed.length}</b> {feed.length === 1 ? "item" : "items"}
-        {nNeed > 0 && <b className="font-semibold text-warn"> · {nNeed} need a person</b>}
-        {nFailed > 0 && <b className="font-semibold text-destructive"> · {nFailed} could not finish</b>}
-        {inCard && ` · ${rangeLabel(range).toLowerCase()}`}
-      </span>
-      <LiveState status={stream.status} />
-      {slice && (
-        <span className="inline-flex h-6 items-center gap-1 rounded-full bg-primary/10 pl-2.5 pr-1 text-micro font-medium text-primary-hover">
-          {sliceText(slice)}
+  const detailActions = React.useMemo(
+    () => ({
+      workspaceId,
+      role,
+      now,
+      routineName,
+      onOpenFull: openFull,
+      onShowRoutine: showRoutine,
+      onShowIssue: showIssue,
+      onOpenRecord: (c: ChangeItem) => {
+        setPeekId(null)
+        setRecord(c.entry)
+      },
+      onChanged: () => void chainsQ.refresh(),
+      onOpenRun: (id: string) => {
+        setPeekId(null)
+        setPath(selectStop({ kind: "run", id, label: workflowHandle(id) }))
+      },
+    }),
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- chainsQ.refresh is stable per workspace
+    [workspaceId, role, now, routineName, openFull, showRoutine, showIssue],
+  )
+
+  // The time strip: drag across the bars (or click one) to narrow the range;
+  // "Back to …" returns to the range it was narrowed from.
+  const [zoomFrom, setZoomFrom] = React.useState<TimeRange | null>(null)
+  const pickRange = React.useCallback((r: TimeRange) => {
+    setZoomFrom(null)
+    setRange(r)
+  }, [])
+  const chart = React.useMemo(() => {
+    const times: number[] = []
+    const marks: number[] = []
+    for (const x of feed) {
+      times.push(x.ts)
+      if (x.type === "work" && x.status === "failed") marks.push(x.ts)
+    }
+    return { times, marks }
+  }, [feed])
+  const chartWindow = React.useMemo(() => ({ fromMs: bounds.since, toMs: bounds.until ?? now }), [bounds.since, bounds.until, now])
+  const timeStrip = (
+    <section aria-label="Activity over time" className="rounded-lg border border-border bg-card px-3 pb-2 pt-2.5" data-testid="activity-histogram">
+      <div className="mb-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-label text-muted-foreground">
+        {/* The count is in the summary line under the strip (rule 1: once). */}
+        <span className="inline-flex items-center gap-1.5">
+          <span aria-hidden className="size-2 rounded-xs bg-destructive" />
+          Could not finish
+        </span>
+        <span className="flex-1" />
+        {zoomFrom ? (
           <button
             type="button"
-            aria-label="Show the whole range"
-            onClick={() => setSlice(null)}
-            className="grid size-4 place-items-center rounded-full hover:bg-primary/20"
+            onClick={() => {
+              setRange(zoomFrom)
+              setZoomFrom(null)
+            }}
+            className="kit-tap inline-flex items-center gap-0.5 font-medium text-primary hover:underline"
           >
-            <X className="size-3" aria-hidden />
+            <ChevronLeft className="size-3" aria-hidden />
+            Back to {rangeLabel(zoomFrom).toLowerCase()}
           </button>
-        </span>
-      )}
-      <span className="flex-1" />
-      <DisplayMenu group={group} onGroup={setGroup} bundle={bundle} onBundle={setBundle} />
-    </div>
+        ) : null}
+      </div>
+      <EventHistogram
+        times={chart.times}
+        marks={chart.marks}
+        markLabel="could not finish"
+        noun="item"
+        window={chartWindow}
+        endsToday={bounds.until == null}
+        selected={null}
+        framed={false}
+        height={56}
+        onSelect={(r) => {
+          if (!r) return
+          setZoomFrom((z) => z ?? range)
+          setRange({ key: "custom", from: Math.round(r.fromMs), to: Math.round(Math.min(r.toMs, now)) })
+        }}
+      />
+    </section>
   )
 
   const listBody = (
@@ -833,36 +941,20 @@ export function ActivityStreamView({
         />
       ) : feed.length > 0 ? (
         <StaleData stale={offline}>
-          {/* One card for the log, like the Audit log's: the summary, the
-              histogram over the range, the table. */}
-          <section data-slot="activity-log-card" aria-label="Activity log" className="overflow-hidden rounded-xl border border-border bg-card">
-            {summary(true)}
-            <EventHistogram
-              slot="activity-histogram"
-              times={chartTimes}
-              window={chartWindow}
-              endsToday={bounds.until == null}
-              selected={slice}
-              onSelect={setSlice}
-            />
-            {sliced.length > 0 ? (
-              <FeedTable bare groups={groups} now={now} selectedId={peekItem?.id ?? null} onSelect={(x) => setPeekId((cur) => (cur === x.id ? null : x.id))} resolveAgent={resolveAgent} />
-            ) : (
-              <p className="flex flex-wrap items-center gap-2 px-4 py-6 text-body text-muted-foreground">
-                Nothing in this slice of time.
-                <Button size="sm" variant="link" className="h-auto p-0" onClick={() => setSlice(null)}>
-                  Show the whole range
-                </Button>
-              </p>
-            )}
-          </section>
+          <ActivityQuietList
+            groups={groups}
+            openId={peekItem?.id ?? peekId}
+            onToggle={(x) => setPeekId((cur) => (cur === x.id ? null : x.id))}
+            resolveAgent={resolveAgent}
+            actions={detailActions}
+          />
         </StaleData>
       ) : null}
-      {sliced.length > 0 && (
+      {feed.length > 0 && (
         <div className="flex flex-wrap items-center gap-3 px-1">
-          {sliced.length > limit ? (
+          {feed.length > limit ? (
             <Button size="sm" variant="outline" onClick={() => setLimit((n) => n + PAGE)}>
-              Load {Math.min(PAGE, sliced.length - limit)} more
+              Load {Math.min(PAGE, feed.length - limit)} more
             </Button>
           ) : changesWanted && journal.nextCursor ? (
             <Button size="sm" variant="outline" disabled={journal.loadingMore} onClick={() => void journal.loadMore()}>
@@ -870,7 +962,7 @@ export function ActivityStreamView({
             </Button>
           ) : null}
           <p className="text-label text-muted-foreground">
-            Showing {Math.min(limit, sliced.length)} of {sliced.length} · {slice ? sliceText(slice) : rangeLabel(range).toLowerCase()}
+            Showing {Math.min(limit, feed.length)} of {feed.length} · {rangeLabel(range).toLowerCase()}
             {chainsQ.hasMore && ` · runs from the ${CHAIN_LIMIT} most recent workflows`}
             {chainsQ.hasUnrecordedRuns && " · older runs predate chain recording and are not listed"}
           </p>
@@ -885,14 +977,16 @@ export function ActivityStreamView({
       <SubBar
         icon={Activity}
         title="Activity"
-        section={path.stops.length > 0 ? (stop?.label ?? "Run") : title}
+        section={path.stops.length > 0 ? (stop?.label ?? "Run") : record ? "Record" : title}
+        path={crumbs}
+        leading={isMobile && onPage ? <SubBarBack label="Activity" onClick={() => { setRecord(null); setPath(ACTIVITY_HOME) }} /> : undefined}
         ariaLabel="Activity"
-        heading={onPage && !pageNamesItself}
+        heading={!(onPage && pageNamesItself)}
         actions={
           <>
             {modeSegment}
             {modeSegment && <span aria-hidden className="mx-1 h-5 w-px bg-border" />}
-            {!isMobile && <ActivityRange value={range} onChange={setRange} now={now} />}
+            {!isMobile && <ActivityRange value={range} onChange={pickRange} now={now} />}
             <Button size="icon-sm" variant="ghost" aria-label="Export CSV" title="Export CSV" onClick={exportCsv} disabled={feed.length === 0}>
               <Download className="size-4" aria-hidden />
             </Button>
@@ -912,6 +1006,7 @@ export function ActivityStreamView({
             sources={panelOptions.sources}
             onOpenLedger={onOpenSection}
             journalLedgers={journalLedgers}
+            whatCounts={whatCounts}
           />
         </SecondaryPanel>
 
@@ -942,28 +1037,6 @@ export function ActivityStreamView({
             </div>
           ) : path.stops.length > 0 ? (
             <div ref={setPageEl} className="flex min-h-0 flex-col">
-              <nav aria-label="Activity trail" className="flex shrink-0 items-center gap-1 border-b border-border bg-card/40 px-4 py-2 text-label">
-                <Button size="sm" variant="ghost" onClick={() => setPath(ACTIVITY_HOME)}>
-                  <ChevronLeft className="size-3.5" aria-hidden />
-                  Back to activity
-                </Button>
-                {trail.truncated && <span className="text-muted-foreground">…</span>}
-                {trail.crumbs
-                  .filter((c) => c.depth > 0)
-                  .map((c) => (
-                    <React.Fragment key={c.depth}>
-                      <ChevronRight aria-hidden className="size-3.5 shrink-0 text-muted-foreground-soft" />
-                      <button
-                        type="button"
-                        onClick={() => setPath((p) => jumpTo(p, c.depth))}
-                        aria-current={c.current ? "page" : undefined}
-                        className={cn("kit-tap max-w-[26ch] truncate rounded px-1.5 py-0.5 hover:bg-muted", c.current ? "font-mono text-foreground" : "text-muted-foreground")}
-                      >
-                        {c.label}
-                      </button>
-                    </React.Fragment>
-                  ))}
-              </nav>
               <div key={stop ? `${stop.kind}:${stop.id}` : "page"} className="animate-in fade-in-0 slide-in-from-right-3 duration-200 ease-out">
                 {stop?.kind === "run" ? (
                   <ActivityRunPage
@@ -1005,7 +1078,7 @@ export function ActivityStreamView({
               </div>
             </div>
           ) : (
-            <div className="mx-auto grid min-w-0 max-w-[1240px] gap-3.5 p-4 md:p-6">
+            <div className="mx-auto grid min-w-0 max-w-[1240px] grid-cols-[minmax(0,1fr)] gap-3.5 p-4 md:p-6">
               {isMobile && (
                 <div className="flex flex-wrap items-center gap-2">
                   <button
@@ -1016,39 +1089,46 @@ export function ActivityStreamView({
                     <Filter className="size-3.5" aria-hidden />
                     {title}
                   </button>
-                  <ActivityRange value={range} onChange={setRange} now={now} compact />
+                  <ActivityRange value={range} onChange={pickRange} now={now} compact />
                 </div>
               )}
 
-              <header className="flex flex-wrap items-center gap-3.5">
-                {(issueObj || routineObj) && (
-                  <span className="page-tile page-tile-40" aria-hidden>
-                    {issueObj ? <CircleDot /> : <Workflow />}
-                  </span>
-                )}
-                <div className="min-w-0 flex-1">
-                  <h1 className="text-title font-semibold tracking-tight text-balance">{title}</h1>
-                  <p className="mt-0.5 text-body text-muted-foreground">{description}</p>
+              {objectOnly && (routineObj || issueObj?.identifier) && (
+                <div className="flex flex-wrap items-center gap-3 text-body text-muted-foreground" data-testid="activity-object-line">
+                  <span className="min-w-0 flex-1">{description}</span>
+                  {routineObj && (
+                    <Button size="sm" variant="outline" asChild>
+                      <Link href={routineViewHref(routineObj.slug, "definition")}>
+                        <ExternalLink className="size-3.5" aria-hidden />
+                        Open routine
+                      </Link>
+                    </Button>
+                  )}
+                  {issueObj?.identifier && (
+                    <Button size="sm" variant="outline" asChild>
+                      <Link href={`/issues/${encodeURIComponent(issueObj.identifier)}`}>
+                        <ExternalLink className="size-3.5" aria-hidden />
+                        Open issue
+                      </Link>
+                    </Button>
+                  )}
                 </div>
-                {objectOnly && routineObj && (
-                  <Button size="sm" variant="outline" asChild>
-                    <Link href={routineViewHref(routineObj.slug, "definition")}>
-                      <ExternalLink className="size-3.5" aria-hidden />
-                      Open routine
-                    </Link>
-                  </Button>
-                )}
-                {objectOnly && issueObj?.identifier && (
-                  <Button size="sm" variant="outline" asChild>
-                    <Link href={`/issues/${encodeURIComponent(issueObj.identifier)}`}>
-                      <ExternalLink className="size-3.5" aria-hidden />
-                      Open issue
-                    </Link>
-                  </Button>
-                )}
-              </header>
+              )}
 
-              {!initialLoading && !workspaceEmpty && feed.length === 0 && summary(false)}
+              {!initialLoading && !workspaceEmpty && timeStrip}
+
+              {!initialLoading && !workspaceEmpty && (
+                <div className="flex flex-wrap items-center gap-2" data-testid="activity-summary">
+                  <span className="text-body text-muted-foreground">
+                    <b className="font-semibold text-foreground">{feed.length}</b> {feed.length === 1 ? "item" : "items"}
+                    {nNeed > 0 && <b className="font-semibold text-warn"> · {nNeed} need a person</b>}
+                    {nFailed > 0 && <b className="font-semibold text-destructive"> · {nFailed} could not finish</b>}
+                  </span>
+                  <LiveState status={stream.status} />
+                  <span className="flex-1" />
+                  <DisplayMenu group={group} onGroup={setGroup} bundle={bundle} onBundle={setBundle} />
+                </div>
+              )}
 
               {routineObj && routineHistory.bars.length > 0 && (
                 <div className="flex items-start gap-3 rounded-xl border border-border bg-card px-3.5 py-3">
@@ -1068,7 +1148,7 @@ export function ActivityStreamView({
                         durationMs: b.durationMs,
                         label: `${new Date(b.startedAt).toLocaleString("en-GB")} · ${b.status}`,
                       }))}
-                      onPick={(id) => setPeekId(id)}
+                      onPick={(id) => setPath(selectStop({ kind: "run", id, label: workflowHandle(id) }))}
                     />
                   </div>
                 </div>
@@ -1080,25 +1160,6 @@ export function ActivityStreamView({
         </main>
       </div>
 
-      <ActivityPeek
-        workspaceId={workspaceId}
-        item={record || path.stops.length > 0 ? null : peekItem}
-        onClose={() => setPeekId(null)}
-        onPrev={flat.length > 1 ? () => step(-1) : undefined}
-        onNext={flat.length > 1 ? () => step(1) : undefined}
-        now={now}
-        role={role}
-        routineName={routineName}
-        onOpenFull={openFull}
-        onPickRun={(id) => setPeekId(id)}
-        onShowRoutine={showRoutine}
-        onShowIssue={showIssue}
-        onOpenRecord={(c) => {
-          setPeekId(null)
-          setRecord(c.entry)
-        }}
-        onChanged={() => void chainsQ.refresh()}
-      />
     </div>
   )
 }
