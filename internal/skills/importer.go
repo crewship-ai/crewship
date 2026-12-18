@@ -10,7 +10,6 @@ import (
 	"io"
 	"log/slog"
 	"net/http"
-	"strings"
 	"time"
 )
 
@@ -279,6 +278,12 @@ func (imp *Importer) upsertEnriched(
 	descQuality := fields.DescriptionQuality
 	now := time.Now().UTC().Format(time.RFC3339)
 
+	// A workspace may not claim a name a bundled skill needs: the catalogue
+	// would fail to seed it for every workspace.
+	if ReservedName(slug, vendor) || ReservedName(slug, fields.Vendor) {
+		return nil, &OwnedElsewhereError{Slug: slug}
+	}
+
 	var existingID, existingSource string
 	var existingWorkspace sql.NullString
 	err = imp.db.QueryRowContext(ctx,
@@ -334,8 +339,8 @@ func (imp *Importer) upsertEnriched(
 			now, now, workspaceID,
 		)
 		if insertErr != nil {
-			if strings.Contains(insertErr.Error(), "UNIQUE constraint failed: skills.name") {
-				return nil, fmt.Errorf("a skill with name %q already exists", displayName)
+			if IsNameConflict(insertErr) {
+				return nil, &OwnedElsewhereError{Slug: slug}
 			}
 			return nil, fmt.Errorf("insert skill: %w", insertErr)
 		}
@@ -378,8 +383,8 @@ func (imp *Importer) upsertEnriched(
 		now, existingID, workspaceID,
 	)
 	if updateErr != nil {
-		if strings.Contains(updateErr.Error(), "UNIQUE constraint failed: skills.name") {
-			return nil, fmt.Errorf("a skill with name %q already exists", displayName)
+		if IsNameConflict(updateErr) {
+			return nil, &OwnedElsewhereError{Slug: slug}
 		}
 		return nil, fmt.Errorf("update skill: %w", updateErr)
 	}

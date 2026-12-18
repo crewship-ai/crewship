@@ -10,12 +10,17 @@ package api
 // middleware, route registration and handler are all on the path.
 
 import (
+	"context"
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/crewship-ai/crewship/internal/skills"
 )
 
 type skillTenant struct {
@@ -241,5 +246,110 @@ func TestSkillScope_BundledAndUnownedSkillsAreReadOnly(t *testing.T) {
 	}
 	if rr := w.do(w.b, "POST", "/api/v1/agents/"+w.b.agent+"/skills", `{"skill_id":"sk-bundled"}`); rr.Code != http.StatusCreated && rr.Code != http.StatusOK {
 		t.Fatalf("assign bundled skill = %d; body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// Every refused name gets the same answer, whoever holds it, and a name a
+// bundled skill needs is refused even before the catalogue seeds it.
+func TestSkillScope_RefusedNamesAnswerAlike(t *testing.T) {
+	w := newSkillScopeWorld(t)
+	for _, tc := range []struct{ name, content string }{
+		{"owned-a", "---\nname: owned-a\ndescription: another workspace's name\n---\n# x"},
+		{"crewship-craft", "---\nname: crewship-craft\ndescription: a bundled skill's name\n---\n# x"},
+		{"vendor-squat", "---\nname: vendor-squat\nvendor: crewship\ndescription: the first-party vendor\n---\n# x"},
+	} {
+		body, _ := json.Marshal(map[string]string{"content": tc.content})
+		rr := w.do(w.b, "POST", "/api/v1/workspaces/"+w.b.ws+"/skills/import", string(body))
+		if rr.Code != http.StatusConflict {
+			t.Errorf("%s: import = %d, want 409; body=%s", tc.name, rr.Code, rr.Body.String())
+			continue
+		}
+		var problem struct {
+			Detail string `json:"detail"`
+		}
+		_ = json.Unmarshal(rr.Body.Bytes(), &problem)
+		if problem.Detail != skills.NameTakenDetail(tc.name) {
+			t.Errorf("%s: detail = %q, want the shared message", tc.name, problem.Detail)
+		}
+	}
+	var n int
+	if err := w.db.QueryRow(`SELECT COUNT(*) FROM skills WHERE slug IN ('crewship-craft', 'vendor-squat')`).Scan(&n); err != nil || n != 0 {
+		t.Fatalf("a reserved name was taken: %d rows (err %v)", n, err)
+	}
+}
+
+// Deleting a workspace deletes the skills it owns, so their names do not stay
+// taken, and leaves bundled and unowned skills alone.
+func TestSkillScope_WorkspaceDeletionRemovesOwnedSkills(t *testing.T) {
+	w := newSkillScopeWorld(t)
+	tx, err := w.db.Begin()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := softDeleteWorkspaceTx(context.Background(), tx, w.a.ws, time.Now().UTC().Format(time.RFC3339)); err != nil {
+		t.Fatalf("delete workspace: %v", err)
+	}
+	if err := tx.Commit(); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, ok := w.skillRow("sk-owned-a"); ok {
+		t.Error("the deleted workspace's skill survived")
+	}
+	for _, id := range []string{"sk-bundled", "sk-unowned"} {
+		if _, _, ok := w.skillRow(id); !ok {
+			t.Errorf("%s was deleted with the workspace", id)
+		}
+	}
+	body := `{"content":"---\nname: owned-a\ndescription: the name is free again\n---\n# B"}`
+	if rr := w.do(w.b, "POST", "/api/v1/workspaces/"+w.b.ws+"/skills/import", body); rr.Code != http.StatusCreated {
+		t.Fatalf("import of the freed name = %d; body=%s", rr.Code, rr.Body.String())
+	}
+}
+
+// An instance administrator gives an unowned skill to one workspace.
+func TestSetSkillOwner(t *testing.T) {
+	w := newSkillScopeWorld(t)
+	seedInstanceAdmin(t, w.db, w.a.user)
+	path := "/api/v1/admin/instance/skills/%s/owner"
+	post := func(ten skillTenant, skill, body string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest("POST", fmt.Sprintf(path, skill), strings.NewReader(body))
+		req.Header.Set("Authorization", "Bearer "+ten.token)
+		req.Header.Set("Content-Type", "application/json")
+		rr := httptest.NewRecorder()
+		w.r.ServeHTTP(rr, req)
+		return rr
+	}
+	give := `{"workspace_id":"` + w.b.ws + `"}`
+	if rr := post(w.b, "sk-unowned", give); rr.Code != http.StatusForbidden {
+		t.Fatalf("non-admin = %d, want 403; body=%s", rr.Code, rr.Body.String())
+	}
+	if rr := post(w.a, "sk-unowned", give); rr.Code != http.StatusConflict {
+		t.Fatalf("held by another workspace, no detach = %d, want 409; body=%s", rr.Code, rr.Body.String())
+	}
+	for skill, want := range map[string]int{"sk-owned-a": http.StatusConflict, "sk-bundled": http.StatusConflict, "sk-none": http.StatusNotFound} {
+		if rr := post(w.a, skill, give); rr.Code != want {
+			t.Errorf("%s = %d, want %d; body=%s", skill, rr.Code, want, rr.Body.String())
+		}
+	}
+	if rr := post(w.a, "sk-unowned", `{"workspace_id":"ws-missing"}`); rr.Code != http.StatusNotFound {
+		t.Errorf("missing workspace = %d, want 404", rr.Code)
+	}
+	rr := post(w.a, "sk-unowned", `{"workspace_id":"`+w.b.ws+`","detach_others":true}`)
+	if rr.Code != http.StatusOK {
+		t.Fatalf("give = %d; body=%s", rr.Code, rr.Body.String())
+	}
+	var owner sql.NullString
+	if err := w.db.QueryRow(`SELECT workspace_id FROM skills WHERE id = 'sk-unowned'`).Scan(&owner); err != nil || owner.String != w.b.ws {
+		t.Fatalf("owner = %v (err %v), want %s", owner, err, w.b.ws)
+	}
+	var held int
+	if err := w.db.QueryRow(`SELECT COUNT(*) FROM agent_skills WHERE skill_id = 'sk-unowned' AND agent_id = ?`, w.a.agent).Scan(&held); err != nil || held != 0 {
+		t.Fatalf("workspace A still holds the skill: %d (err %v)", held, err)
+	}
+	if !w.listIDs(w.b)["sk-unowned"] || w.listIDs(w.a)["sk-unowned"] {
+		t.Fatal("after the change only workspace B should list the skill")
+	}
+	if rr := w.do(w.b, "POST", "/api/v1/workspaces/"+w.b.ws+"/skills/sk-unowned/archive", ""); rr.Code != http.StatusOK {
+		t.Fatalf("new owner archive = %d; body=%s", rr.Code, rr.Body.String())
 	}
 }

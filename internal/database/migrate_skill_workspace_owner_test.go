@@ -62,38 +62,66 @@ func seedSkillJournal(t *testing.T, db *sql.DB, id, ws, entryType, payload strin
 func TestSkillWorkspaceOwnerBackfill_MultipleWorkspaces(t *testing.T) {
 	db := openMigratedTestSQL(t)
 	seedSkillOwnerWorld(t, db, "ws-a", "ws-b")
+	mustExec(t, db, `INSERT INTO agents (id, workspace_id, name, slug, deleted_at) VALUES ('ag-dead-b', 'ws-b', 'Gone', 'gone-b', '2026-12-01T00:00:00Z')`)
+	mustExec(t, db, `INSERT INTO users (id, email, full_name) VALUES ('u-only-b', 'b@example.com', 'B'), ('u-both', 'both@example.com', 'Both')`)
+	mustExec(t, db, `INSERT INTO workspace_members (id, workspace_id, user_id, role) VALUES
+		('m1', 'ws-b', 'u-only-b', 'OWNER'), ('m2', 'ws-a', 'u-both', 'OWNER'), ('m3', 'ws-b', 'u-both', 'MEMBER')`)
 
 	seedLegacySkill(t, db, "sk-bundled", "BUNDLED", "ws-a", "ws-b")
 	seedLegacySkill(t, db, "sk-held-a", "CUSTOM", "ws-a")
 	seedLegacySkill(t, db, "sk-generated-b", "GENERATED", "ws-b")
 	seedLegacySkill(t, db, "sk-shared", "CUSTOM", "ws-a", "ws-b")
 	seedLegacySkill(t, db, "sk-journal-b", "CUSTOM")
-	seedLegacySkill(t, db, "sk-journal-both", "CUSTOM")
+	seedLegacySkill(t, db, "sk-imported-a-assigned-b", "CUSTOM")
+	seedLegacySkill(t, db, "sk-assigned-both", "CUSTOM")
+	seedLegacySkill(t, db, "sk-imported-a-held-b", "CUSTOM", "ws-b")
+	seedLegacySkill(t, db, "sk-approved-b", "GENERATED")
+	seedLegacySkill(t, db, "sk-held-a-and-dead-b", "CUSTOM", "ws-a")
+	mustExec(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id) VALUES ('as-dead', 'ag-dead-b', 'sk-held-a-and-dead-b')`)
+	seedLegacySkill(t, db, "sk-only-dead-holder", "CUSTOM")
+	mustExec(t, db, `INSERT INTO agent_skills (id, agent_id, skill_id) VALUES ('as-dead-2', 'ag-dead-b', 'sk-only-dead-holder')`)
+	seedLegacySkill(t, db, "sk-author-b", "CUSTOM")
+	mustExec(t, db, `UPDATE skills SET author_id = 'u-only-b' WHERE id = 'sk-author-b'`)
+	seedLegacySkill(t, db, "sk-author-both", "CUSTOM")
+	mustExec(t, db, `UPDATE skills SET author_id = 'u-both' WHERE id = 'sk-author-both'`)
 	seedLegacySkill(t, db, "sk-orphan", "CUSTOM")
 	seedSkillJournal(t, db, "j1", "ws-b", "skill.imported", `{"skill_id":"sk-journal-b"}`)
-	seedSkillJournal(t, db, "j2", "ws-a", "skill.imported", `{"skill_id":"sk-journal-both"}`)
-	seedSkillJournal(t, db, "j3", "ws-b", "skill.assigned", `{"skill_id":"sk-journal-both"}`)
-	seedSkillJournal(t, db, "j4", "ws-a", "skill.imported", `not json`)
+	seedSkillJournal(t, db, "j2", "ws-a", "skill.imported", `{"skill_id":"sk-imported-a-assigned-b"}`)
+	seedSkillJournal(t, db, "j3", "ws-b", "skill.assigned", `{"skill_id":"sk-imported-a-assigned-b"}`)
+	seedSkillJournal(t, db, "j4", "ws-a", "skill.assigned", `{"skill_id":"sk-assigned-both"}`)
+	seedSkillJournal(t, db, "j5", "ws-b", "skill.assigned", `{"skill_id":"sk-assigned-both"}`)
+	seedSkillJournal(t, db, "j6", "ws-a", "skill.imported", `{"skill_id":"sk-imported-a-held-b"}`)
+	seedSkillJournal(t, db, "j7", "ws-b", "memory.skill_approved", `{"skill_id":"sk-approved-b"}`)
+	seedSkillJournal(t, db, "j8", "ws-a", "skill.imported", `{"skill_id":"sk-only-dead-holder"}`)
+	seedSkillJournal(t, db, "j9", "ws-a", "skill.imported", `not json`)
 
 	mustExec(t, db, skillOwnerBackfill(t))
 
-	for id, want := range map[string]string{
-		"sk-bundled":      "<none>",
-		"sk-held-a":       "ws-a",
-		"sk-generated-b":  "ws-b",
-		"sk-shared":       "<none>",
-		"sk-journal-b":    "ws-b",
-		"sk-journal-both": "<none>",
-		"sk-orphan":       "<none>",
-	} {
-		if got := skillOwner(t, db, id); got != want {
-			t.Errorf("%s owned by %s, want %s", id, got, want)
+	want := map[string]string{
+		"sk-bundled":               "<none>",
+		"sk-held-a":                "ws-a",
+		"sk-generated-b":           "ws-b",
+		"sk-shared":                "<none>",
+		"sk-journal-b":             "ws-b",
+		"sk-imported-a-assigned-b": "ws-a", // the importer, not a later assigner
+		"sk-assigned-both":         "<none>",
+		"sk-imported-a-held-b":     "ws-a", // the journal's importer beats the current holder
+		"sk-approved-b":            "ws-b", // approved from memory
+		"sk-held-a-and-dead-b":     "ws-a", // a deleted agent holds nothing
+		"sk-only-dead-holder":      "ws-a",
+		"sk-author-b":              "ws-b", // author belongs to one workspace
+		"sk-author-both":           "<none>",
+		"sk-orphan":                "<none>",
+	}
+	for id, w := range want {
+		if got := skillOwner(t, db, id); got != w {
+			t.Errorf("%s owned by %s, want %s", id, got, w)
 		}
 	}
 	// Nothing is copied or dropped: shared rows stay one row.
 	var n int
-	if err := db.QueryRow(`SELECT COUNT(*) FROM skills WHERE id LIKE 'sk-%'`).Scan(&n); err != nil || n != 7 {
-		t.Fatalf("skills after backfill = %d (err %v), want 7", n, err)
+	if err := db.QueryRow(`SELECT COUNT(*) FROM skills WHERE id LIKE 'sk-%'`).Scan(&n); err != nil || n != len(want) {
+		t.Fatalf("skills after backfill = %d (err %v), want %d", n, err, len(want))
 	}
 }
 
@@ -149,6 +177,64 @@ func TestRestoreReplay_SkillWorkspaceOwnerScopedToRestoredWorkspace(t *testing.T
 		for _, id := range []string{"sk_b", "sk_shared", "sk_bundled"} {
 			if got := owner(id); got != "" {
 				t.Errorf("pass %d: %s owned by %q, want none", pass, id, got)
+			}
+		}
+	}
+}
+
+// Every restore settles owners the bundle cannot: a skill a fork landed on
+// that its source still owns, and an owner that does not exist here.
+func TestReconcileRestoredSkillOwners(t *testing.T) {
+	f := newReplayFixture(t)
+	for _, ws := range []string{"ws_src", "ws_fork", "ws_other"} {
+		f.exec(`INSERT INTO workspaces (id, name, slug) VALUES (?, ?, ?)`, ws, ws, strings.ReplaceAll(ws, "_", "-"))
+		f.exec(`INSERT INTO agents (id, workspace_id, name, slug) VALUES (?, ?, 'Agent', 'agent')`, "ag_"+ws, ws)
+	}
+	f.exec(`INSERT INTO skills (id, name, slug, display_name, source, workspace_id) VALUES
+		('sk_src_shared', 'a', 'a', 'A', 'CUSTOM', 'ws_src'),
+		('sk_src_only', 'b', 'b', 'B', 'CUSTOM', 'ws_src'),
+		('sk_fork_own', 'c', 'c', 'C', 'CUSTOM', 'ws_fork'),
+		('sk_missing_owner', 'd', 'd', 'D', 'CUSTOM', 'ws_elsewhere'),
+		('sk_missing_shared', 'e', 'e', 'E', 'CUSTOM', 'ws_elsewhere'),
+		('sk_bundled', 'f', 'f', 'F', 'BUNDLED', NULL)`)
+	f.exec(`INSERT INTO agent_skills (id, agent_id, skill_id) VALUES
+		('h1', 'ag_ws_src', 'sk_src_shared'), ('h2', 'ag_ws_fork', 'sk_src_shared'),
+		('h3', 'ag_ws_src', 'sk_src_only'),
+		('h4', 'ag_ws_fork', 'sk_fork_own'),
+		('h5', 'ag_ws_fork', 'sk_missing_owner'),
+		('h6', 'ag_ws_fork', 'sk_missing_shared'), ('h7', 'ag_ws_other', 'sk_missing_shared'),
+		('h8', 'ag_ws_fork', 'sk_bundled')`)
+	owner := func(id string) string {
+		var o sql.NullString
+		if err := f.conn.QueryRowContext(t.Context(), `SELECT workspace_id FROM skills WHERE id = ?`, id).Scan(&o); err != nil {
+			t.Fatal(err)
+		}
+		if !o.Valid {
+			return "<none>"
+		}
+		return o.String
+	}
+	for pass := 0; pass < 2; pass++ {
+		tx, err := f.conn.BeginTx(t.Context(), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := ReconcileRestoredSkillOwners(t.Context(), tx, []string{"ws_fork"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := tx.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		for id, want := range map[string]string{
+			"sk_src_shared":     "<none>", // the fork runs it: the source may no longer change it
+			"sk_src_only":       "ws_src", // the fork does not hold it
+			"sk_fork_own":       "ws_fork",
+			"sk_missing_owner":  "ws_fork",
+			"sk_missing_shared": "<none>",
+			"sk_bundled":        "<none>",
+		} {
+			if got := owner(id); got != want {
+				t.Errorf("pass %d: %s owned by %s, want %s", pass, id, got, want)
 			}
 		}
 	}

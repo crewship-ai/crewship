@@ -39,6 +39,34 @@ import (
 //go:embed all:anthropic all:crewship _licenses
 var bundledFS embed.FS
 
+// The slugs of every embedded skill are reserved from the moment the binary
+// starts, before the catalogue seeds them: no workspace may import a skill
+// under one of these names (skills.ReservedName).
+func init() {
+	skills.ReserveSlugs(embeddedSlugs()...)
+}
+
+// embeddedSlugs lists the <vendor>/<slug> folders that carry a SKILL.md.
+func embeddedSlugs() []string {
+	var out []string
+	vendorDirs, _ := fs.ReadDir(bundledFS, ".")
+	for _, v := range vendorDirs {
+		if !v.IsDir() || strings.HasPrefix(v.Name(), "_") {
+			continue
+		}
+		skillDirs, _ := fs.ReadDir(bundledFS, v.Name())
+		for _, d := range skillDirs {
+			if !d.IsDir() {
+				continue
+			}
+			if _, err := fs.Stat(bundledFS, path.Join(v.Name(), d.Name(), "SKILL.md")); err == nil {
+				out = append(out, d.Name())
+			}
+		}
+	}
+	return out
+}
+
 // FS exposes the embedded bundled-skill filesystem for tests / inspection.
 // Production callers use [Install] instead.
 func FS() fs.FS { return bundledFS }

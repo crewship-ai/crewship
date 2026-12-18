@@ -366,12 +366,11 @@ func (h *AdminMemorySyncHandler) readRequest(w http.ResponseWriter, r *http.Requ
 // activeWorkspaceID resolves an id or slug to the workspace's id, or ""
 // when no such workspace exists or it is soft-deleted — the same predicate
 // consolidate.ActiveWorkspaceIDs applies, so naming a workspace cannot
-// reach one the unscoped run would skip.
+// reach one the unscoped run would skip. An id match wins over a slug match,
+// as in the middleware.
 func activeWorkspaceID(ctx context.Context, db *sql.DB, idOrSlug string) (string, error) {
 	var id string
-	err := db.QueryRowContext(ctx,
-		`SELECT id FROM workspaces WHERE (id = ? OR slug = ?) AND deleted_at IS NULL LIMIT 1`,
-		idOrSlug, idOrSlug).Scan(&id)
+	err := db.QueryRowContext(ctx, workspaceRefSubquery, idOrSlug, idOrSlug, idOrSlug).Scan(&id)
 	if errors.Is(err, sql.ErrNoRows) {
 		return "", nil
 	}

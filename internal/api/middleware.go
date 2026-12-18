@@ -701,6 +701,11 @@ func (m *AuthMiddleware) OptionalWorkspaceRole(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// A URL that names two workspaces is refused here too, rather than
+		// proceeding with the role of one of them.
+		if !m.pathAndQueryWorkspaceAgree(w, r) {
+			return
+		}
 		var resolvedID, role string
 		err := m.db.QueryRowContext(r.Context(),
 			`SELECT wm.workspace_id, wm.role

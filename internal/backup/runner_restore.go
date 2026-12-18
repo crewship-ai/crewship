@@ -1482,6 +1482,11 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 				if migrationReplays, err = runRestoreReplays(ctx, tx, replayVersions, restoredWorkspaceIDs(extracted.DBDump), opts.Logger); err != nil {
 					return err
 				}
+				// Every bundle, not only older ones: a skill keeps its id
+				// across a restore, so a fork can land on its source's row.
+				if err := database.ReconcileRestoredSkillOwners(ctx, tx, restoredWorkspaceIDs(extracted.DBDump)); err != nil {
+					return errors.Join(ErrRestoreBackfillFailed, err)
+				}
 				if err := replayGuard.restore(ctx, tx); err != nil {
 					return errors.Join(ErrRestoreBackfillFailed, err)
 				}

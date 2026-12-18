@@ -421,14 +421,14 @@ func replaySkillWorkspaceOwner(ctx context.Context, tx *sql.Tx, workspaceIDs []s
 		`UPDATE skills
 		    SET workspace_id = (SELECT MIN(a.workspace_id)
 		                          FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-		                         WHERE h.skill_id = skills.id)
+		                         WHERE h.skill_id = skills.id AND a.deleted_at IS NULL)
 		  WHERE workspace_id IS NULL
 		    AND source != 'BUNDLED'
 		    AND (SELECT COUNT(DISTINCT a.workspace_id)
 		           FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-		          WHERE h.skill_id = skills.id) = 1
+		          WHERE h.skill_id = skills.id AND a.deleted_at IS NULL) = 1
 		    AND (SELECT MIN(a.workspace_id)
 		           FROM agent_skills h JOIN agents a ON a.id = h.agent_id
-		          WHERE h.skill_id = skills.id) IN (SELECT value FROM json_each(?1))`,
+		          WHERE h.skill_id = skills.id AND a.deleted_at IS NULL) IN (SELECT value FROM json_each(?1))`,
 	)
 }

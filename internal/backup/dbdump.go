@@ -511,9 +511,9 @@ func workspaceFilterSQL(table, workspaceID string) (string, []any, bool) {
 	case "agents":
 		return "crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)", []any{workspaceID}, true
 	case "skills":
-		// Skills are globally namespaced (no workspace_id column on the
-		// skills row in current production schema). Carry only the ones
-		// actually attached to an agent in this workspace — i.e.
+		// Skill names are instance-wide. Carry the ones attached to an
+		// agent in this workspace (DumpWorkspace adds the ones the
+		// workspace owns, where the schema has skills.workspace_id) — i.e.
 		// user-created custom skills the bundle would otherwise orphan
 		// when agent_skills tries to restore against a fresh target.
 		// Bundled skills (skill_coding_01 etc.) are re-seeded on every
@@ -713,6 +713,18 @@ func DumpWorkspace(ctx context.Context, db *sql.DB, workspaceID string) (*DBDump
 			if hasWorkspace {
 				where = "workspace_id = ?"
 				args = []any{workspaceID}
+			}
+		}
+		if table == "skills" {
+			// A skill the workspace owns travels with it even when no agent
+			// holds it yet (migration 20261217183356).
+			owned, err := tableHasColumn(ctx, tx, "skills", "workspace_id")
+			if err != nil {
+				return nil, err
+			}
+			if owned {
+				where = "(" + where + ") OR workspace_id = ?"
+				args = append(args, workspaceID)
 			}
 		}
 		if table == "users" {
@@ -948,6 +960,18 @@ func DumpCrew(ctx context.Context, db *sql.DB, crewID string) (*DBDump, error) {
 				// is shared across the instance (skills became global at
 				// some point). Skip silently rather than crash.
 				continue
+			}
+		}
+		if f.table == "skills" {
+			// A skill this crew's workspace owns travels with the crew even
+			// when no agent holds it yet (migration 20261217183356).
+			owned, err := tableHasColumn(ctx, tx, "skills", "workspace_id")
+			if err != nil {
+				return nil, fmt.Errorf("backup: probe column on skills: %w", err)
+			}
+			if owned {
+				f.where = "(" + f.where + ") OR workspace_id = ?"
+				f.args = append(append([]any{}, f.args...), workspaceID)
 			}
 		}
 		order, err := dumpRowOrder(ctx, tx, f.table)

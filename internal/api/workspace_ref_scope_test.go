@@ -109,24 +109,27 @@ func TestRequireWorkspace_PathAndQueryMustAgree(t *testing.T) {
 		{"same workspace, same id", wsA, wsA, http.StatusOK},
 		{"path only", wsA, "", http.StatusOK},
 	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			h := mw.RequireWorkspace(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.WriteHeader(http.StatusOK)
-			}))
-			url := "/api/v1/workspaces/" + tc.path + "/members"
-			if tc.query != "" {
-				url += "?workspace_id=" + tc.query
-			}
-			req := httptest.NewRequest("GET", url, nil)
-			req.SetPathValue("workspaceId", tc.path)
-			req = req.WithContext(withUser(req.Context(), &AuthUser{ID: userID}))
-			rr := httptest.NewRecorder()
-			h.ServeHTTP(rr, req)
-			if rr.Code != tc.want {
-				t.Fatalf("status = %d, want %d; body=%s", rr.Code, tc.want, rr.Body.String())
-			}
-		})
+	ok := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) })
+	for mwName, h := range map[string]http.Handler{
+		"RequireWorkspace":      mw.RequireWorkspace(ok),
+		"OptionalWorkspaceRole": mw.OptionalWorkspaceRole(ok),
+	} {
+		for _, tc := range cases {
+			t.Run(mwName+"/"+tc.name, func(t *testing.T) {
+				url := "/api/v1/workspaces/" + tc.path + "/members"
+				if tc.query != "" {
+					url += "?workspace_id=" + tc.query
+				}
+				req := httptest.NewRequest("GET", url, nil)
+				req.SetPathValue("workspaceId", tc.path)
+				req = req.WithContext(withUser(req.Context(), &AuthUser{ID: userID}))
+				rr := httptest.NewRecorder()
+				h.ServeHTTP(rr, req)
+				if rr.Code != tc.want {
+					t.Fatalf("status = %d, want %d; body=%s", rr.Code, tc.want, rr.Body.String())
+				}
+			})
+		}
 	}
 }
 
