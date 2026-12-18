@@ -346,7 +346,8 @@ func (h *WorkspaceHandler) RemoveMember(w http.ResponseWriter, r *http.Request) 
 		}
 		return nil
 	}
-	if err := departWorkspaceAuthorized(r.Context(), h.db, h.journal, actorID, workspaceID, memberUserID, authorize); err != nil {
+	guestEnded, err := departWorkspaceAuthorized(r.Context(), h.db, h.journal, actorID, workspaceID, memberUserID, authorize)
+	if err != nil {
 		if errors.Is(err, access.ErrDenied) {
 			replyError(w, http.StatusForbidden, "current workspace administrator and non-owner member required")
 			return
@@ -383,6 +384,9 @@ func (h *WorkspaceHandler) RemoveMember(w http.ResponseWriter, r *http.Request) 
 	// shared preview (generic frame, no page id).
 	publishUserAccessRecheck(h.hub, h.logger, []string{memberUserID}, map[string]any{})
 	h.presence.memberAccessChanged(workspaceID, memberUserID)
+	if guestEnded {
+		announceGuestAccountEnded(h.sessions, h.streams, memberUserID)
+	}
 	writeJSON(w, http.StatusOK, map[string]bool{"success": true})
 }
 
@@ -569,7 +573,7 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	err = tx.QueryRowContext(r.Context(), `
 		SELECT wm.id FROM workspace_members wm
 		JOIN users u ON u.id = wm.user_id
-		WHERE wm.workspace_id = ? AND u.email = ?
+		WHERE wm.workspace_id = ? AND lower(u.email) = lower(?)
 	`, workspaceID, req.Email).Scan(&existingMemberID)
 	if err == nil {
 		replyError(w, http.StatusConflict, "User is already a member of this workspace")
@@ -583,7 +587,7 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 	var existingInviteID string
 	err = tx.QueryRowContext(r.Context(), `
 		SELECT id FROM workspace_invitations
-		WHERE workspace_id = ? AND email = ? AND accepted_at IS NULL AND julianday(expires_at) > julianday('now')
+		WHERE workspace_id = ? AND lower(email) = lower(?) AND accepted_at IS NULL AND julianday(expires_at) > julianday('now')
 	`, workspaceID, req.Email).Scan(&existingInviteID)
 	if err == nil {
 		replyError(w, http.StatusConflict, "An active invitation already exists for this email")
@@ -651,7 +655,11 @@ func (h *WorkspaceHandler) CreateInvitation(w http.ResponseWriter, r *http.Reque
 // alsoInTx run inside the departure's transaction, before it commits; the
 // instance route writes its audit entry there so the removal and its record
 // land together.
-func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitter, actorID, workspaceID, memberUserID string, authorize func(*sql.Tx) error, alsoInTx ...func(*sql.Tx) error) error {
+//
+// guestEnded reports that the departure removed the last membership of a
+// Guest account, which ended the account (endGuestAccountTx). The caller then
+// disconnects the person's live connections after the commit.
+func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitter, actorID, workspaceID, memberUserID string, authorize func(*sql.Tx) error, alsoInTx ...func(*sql.Tx) error) (guestEnded bool, err error) {
 	// The page transfer comes first, inside the departure's transaction — a
 	// precondition, not a cleanup step, exactly as admin_gdpr.go's erasure
 	// cascade treats it. A refusal must leave the member in place:
@@ -675,18 +683,18 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 	// removals that should succeed into 409 refusals.
 	tx, err := db.BeginTx(ctx, nil)
 	if err != nil {
-		return fmt.Errorf("begin member removal tx: %w", err)
+		return false, fmt.Errorf("begin member removal tx: %w", err)
 	}
 	defer tx.Rollback()
 
 	if authorize != nil {
 		if err := authorize(tx); err != nil {
-			return err
+			return false, err
 		}
 	}
 	previous, err := memberDepartureSnapshot(ctx, tx, workspaceID, memberUserID)
 	if err != nil {
-		return fmt.Errorf("snapshot departing membership: %w", err)
+		return false, fmt.Errorf("snapshot departing membership: %w", err)
 	}
 
 	// The page transfer runs in the same transaction, first: it reads the
@@ -699,21 +707,21 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 		// departure first opens custody of the member's workbooks (see
 		// gridcraft_custody.go), after this transaction has let go.
 		_ = tx.Rollback()
-		return recordRefusedDepartureCustody(ctx, db, j, actorID, workspaceID, memberUserID, "member_removal_refused", err)
+		return false, recordRefusedDepartureCustody(ctx, db, j, actorID, workspaceID, memberUserID, "member_removal_refused", err)
 	}
 
 	removed, err := tx.ExecContext(ctx,
 		"DELETE FROM workspace_members WHERE user_id = ? AND workspace_id = ?",
 		memberUserID, workspaceID)
 	if err != nil {
-		return fmt.Errorf("delete member: %w", err)
+		return false, fmt.Errorf("delete member: %w", err)
 	}
 	removedCount, err := removed.RowsAffected()
 	if err != nil {
-		return fmt.Errorf("count removed members: %w", err)
+		return false, fmt.Errorf("count removed members: %w", err)
 	}
 	if removedCount != 1 {
-		return fmt.Errorf("member removal affected %d rows, expected one", removedCount)
+		return false, fmt.Errorf("member removal affected %d rows, expected one", removedCount)
 	}
 
 	// crew_members has no workspace_id of its own (prisma/schema.prisma:
@@ -731,14 +739,14 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 		WHERE user_id = ?
 		  AND crew_id IN (SELECT id FROM crews WHERE workspace_id = ?)
 	`, memberUserID, workspaceID); err != nil {
-		return fmt.Errorf("purge departing member's crew memberships: %w", err)
+		return false, fmt.Errorf("purge departing member's crew memberships: %w", err)
 	}
 	if err := recordMemberRemovalTx(ctx, tx, workspaceID, memberUserID, actorID); err != nil {
-		return err
+		return false, err
 	}
 	for _, f := range alsoInTx {
 		if err := f(tx); err != nil {
-			return err
+			return false, err
 		}
 	}
 	actorType := journal.ActorUser
@@ -751,7 +759,7 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 		Payload: map[string]any{"subject_user_id": memberUserID, "action": "member_removed", "previous_membership": previous},
 	})
 	if err != nil {
-		return fmt.Errorf("audit member removal: %w", err)
+		return false, fmt.Errorf("audit member removal: %w", err)
 	}
 
 	// Audit callbacks run after both deletions and can themselves write.
@@ -763,20 +771,25 @@ func departWorkspaceAuthorized(ctx context.Context, db *sql.DB, j journal.Emitte
 		OR EXISTS(SELECT 1 FROM crew_members cm JOIN crews c ON c.id=cm.crew_id
 			WHERE c.workspace_id=? AND cm.user_id=?)`,
 		workspaceID, memberUserID, workspaceID, memberUserID).Scan(&membershipRemains); err != nil {
-		return fmt.Errorf("verify member removal: %w", err)
+		return false, fmt.Errorf("verify member removal: %w", err)
 	}
 	if membershipRemains {
-		return errors.New("member removal was not preserved through audit callbacks")
+		return false, errors.New("member removal was not preserved through audit callbacks")
+	}
+	if previous["access_mode"] == "restricted" {
+		if guestEnded, err = endGuestAccountTx(ctx, tx, actorID, memberUserID); err != nil {
+			return false, fmt.Errorf("end guest account: %w", err)
+		}
 	}
 
 	if err := tx.Commit(); err != nil {
-		return fmt.Errorf("commit member removal: %w", err)
+		return false, fmt.Errorf("commit member removal: %w", err)
 	}
 	if notify != nil {
 		notify()
 	}
 	emitPageOwnerTransferJournals(ctx, j, workspaceID, actorID, memberUserID, transferred)
-	return nil
+	return guestEnded, nil
 }
 
 func marshalInvitationRights(rights []access.Right) string {

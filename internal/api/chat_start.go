@@ -9,7 +9,6 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
-	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -461,6 +460,14 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 		replyError(w, http.StatusBadRequest, "too many files in one request")
 		return in, false
 	}
+	// Refuse a bad name before the chat is claimed, so a refused upload does
+	// not leave an empty chat behind.
+	for _, fh := range in.files {
+		if _, msg := chatAttachmentFilename(fh.Filename); msg != "" {
+			replyError(w, http.StatusBadRequest, msg)
+			return in, false
+		}
+	}
 	return in, true
 }
 
@@ -592,9 +599,9 @@ func (h *ChatStartHandler) savedFirstMessage(ctx context.Context, chatID string)
 // is unique per chat, digest and name, so storing the same file again adopts
 // the existing row.
 func (h *ChatStartHandler) storeAttachment(r *http.Request, workspaceID, chatID string, scope chatAttachmentScope, fh *multipart.FileHeader) (chatStartAttachment, int, string) {
-	filename := filepath.Base(fh.Filename)
-	if filename == "" || filename == "." || filename == ".." || strings.ContainsAny(filename, "/\\") || len(filename) > 255 {
-		return chatStartAttachment{}, http.StatusBadRequest, "invalid filename"
+	filename, msg := chatAttachmentFilename(fh.Filename)
+	if msg != "" {
+		return chatStartAttachment{}, http.StatusBadRequest, msg
 	}
 	body, err := readChatUpload(fh)
 	if err != nil {

@@ -104,8 +104,8 @@ var (
 
 // Validate checks the config without touching the network. It runs the
 // endpoint through httpsafe.ValidateURLForEndpoint: https only (http too when
-// AllowPrivateNetwork), no userinfo, no localhost, no literal IP in a blocked
-// range. DNS-resolved addresses are checked again at dial time.
+// AllowPrivateNetwork), no userinfo, no localhost or literal IP in a blocked
+// range (localhost counts as loopback, so AllowPrivateNetwork admits it). DNS-resolved addresses are checked again at dial time.
 func (c S3Config) Validate() error {
 	if _, err := c.endpointURL(); err != nil {
 		return err

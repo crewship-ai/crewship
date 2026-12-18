@@ -19,6 +19,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 // `crewship admin ...` is the operator-on-the-host recovery surface.
@@ -249,13 +250,8 @@ func runAdminSessionsList(cmd *cobra.Command, _ []string) error {
 	// with email X" instead of an empty result that an operator
 	// might read as "no sessions".
 	var userID, fullName string
-	err = db.QueryRowContext(ctx,
-		"SELECT id, COALESCE(full_name, '') FROM users WHERE email = ?", email).Scan(&userID, &fullName)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("no user with email %q", email)
-	}
-	if err != nil {
-		return fmt.Errorf("look up user: %w", err)
+	if err := lookupLocalUser(ctx, db, "SELECT id, COALESCE(full_name, '') FROM users", email, &userID, &fullName); err != nil {
+		return err
 	}
 
 	// When --active-only is set, push the predicate INTO the SQL
@@ -489,13 +485,8 @@ func runAdminInvalidateSessions(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	var userID, fullName string
-	err = db.QueryRowContext(ctx,
-		"SELECT id, COALESCE(full_name, '') FROM users WHERE email = ?", email).Scan(&userID, &fullName)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("no user with email %q", email)
-	}
-	if err != nil {
-		return fmt.Errorf("look up user: %w", err)
+	if err := lookupLocalUser(ctx, db, "SELECT id, COALESCE(full_name, '') FROM users", email, &userID, &fullName); err != nil {
+		return err
 	}
 
 	now := time.Now().UTC().Format(time.RFC3339)
@@ -592,13 +583,8 @@ func runAdminResetPassword(cmd *cobra.Command, _ []string) error {
 	}
 
 	var userID, fullName string
-	err = db.QueryRowContext(ctx,
-		"SELECT id, COALESCE(full_name, '') FROM users WHERE email = ?", email).Scan(&userID, &fullName)
-	if errors.Is(err, sql.ErrNoRows) {
-		return fmt.Errorf("no user with email %q", email)
-	}
-	if err != nil {
-		return fmt.Errorf("look up user: %w", err)
+	if err := lookupLocalUser(ctx, db, "SELECT id, COALESCE(full_name, '') FROM users", email, &userID, &fullName); err != nil {
+		return err
 	}
 
 	if password == "" {
@@ -1041,11 +1027,8 @@ func runAdminPromote(cmd *cobra.Command, _ []string) error {
 	defer cancel()
 
 	var userID string
-	if err := db.QueryRowContext(ctx, "SELECT id FROM users WHERE email = ?", email).Scan(&userID); err != nil {
-		if errors.Is(err, sql.ErrNoRows) {
-			return fmt.Errorf("no user with email %q", email)
-		}
-		return fmt.Errorf("look up user: %w", err)
+	if err := lookupLocalUser(ctx, db, "SELECT id FROM users", email, &userID); err != nil {
+		return err
 	}
 
 	var workspaceID, wsName, wsSlug string
@@ -1146,4 +1129,22 @@ func promptPasswordTwice() (string, error) {
 		return "", errors.New("passwords don't match")
 	}
 	return string(pw1), nil
+}
+
+// lookupLocalUser finds the account email names in the local database by
+// the server's rule (emailidentity.Lookup) and scans selectFrom's columns
+// into dest. An address held by several older accounts in different letter
+// case, with none spelled exactly as given, is refused rather than guessed.
+func lookupLocalUser(ctx context.Context, db emailidentity.Querier, selectFrom, email string, dest ...any) error {
+	res, err := emailidentity.Lookup(ctx, db, selectFrom, email, dest...)
+	if err != nil {
+		return fmt.Errorf("look up user: %w", err)
+	}
+	switch res {
+	case emailidentity.None:
+		return fmt.Errorf("no user with email %q", email)
+	case emailidentity.Ambiguous:
+		return fmt.Errorf("more than one account has the address %q in different letter case; merge or rename them first", email)
+	}
+	return nil
 }

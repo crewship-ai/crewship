@@ -35,7 +35,7 @@ type tokenResponse struct {
 // parameter — without weakening the SSRF guard for production traffic.
 var oauthTokenClient = &http.Client{
 	Timeout:   15 * time.Second,
-	Transport: ssrfSafeTransport(),
+	Transport: outboundEndpointTransport(),
 	// A 307/308 would replay the body (client secret, refresh token, code)
 	// to wherever the endpoint points, past the approved-hosts check (#5045).
 	CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },

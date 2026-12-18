@@ -34,6 +34,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 var adminInstanceCmd = &cobra.Command{
@@ -64,10 +65,17 @@ func instanceUser(client *cli.Client, email string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	for _, u := range users {
-		if strings.EqualFold(u.Email, email) && u.ID != "" {
-			return u.ID, nil
+	addrs := make([]string, len(users))
+	for i, u := range users {
+		addrs[i] = u.Email
+	}
+	switch i, res := emailidentity.Match(addrs, email); res {
+	case emailidentity.Found:
+		if users[i].ID != "" {
+			return users[i].ID, nil
 		}
+	case emailidentity.Ambiguous:
+		return "", fmt.Errorf("more than one account has the address %s in different letter case; merge or rename them first", email)
 	}
 	return "", cli.WithExitCode(fmt.Errorf("no account %s on this instance", email), cli.ExitNotFound)
 }
@@ -484,13 +492,23 @@ func addInstanceAdminLocal(cmd *cobra.Command, email string) error {
 	defer db.Close()
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	res, err := db.ExecContext(ctx,
-		`UPDATE users SET instance_role = 'ADMIN' WHERE lower(email) = lower(?)`, strings.TrimSpace(email))
+	// The address must name exactly one account, by the same rule the
+	// server uses (emailidentity.Lookup). Older installs can hold accounts
+	// whose addresses differ only in letter case; when none is spelled
+	// exactly as given, granting one would be a guess, so the grant waits
+	// until the operator resolves them.
+	id, res, err := emailidentity.LookupID(ctx, db, email)
 	if err != nil {
 		return fmt.Errorf("grant instance admin: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	switch res {
+	case emailidentity.None:
 		return cli.WithExitCode(fmt.Errorf("no user with email %q", email), cli.ExitNotFound)
+	case emailidentity.Ambiguous:
+		return fmt.Errorf("more than one account has the address %q in different letter case; merge or rename them first", email)
+	}
+	if _, err := db.ExecContext(ctx, `UPDATE users SET instance_role = 'ADMIN' WHERE id = ?`, id); err != nil {
+		return fmt.Errorf("grant instance admin: %w", err)
 	}
 	cli.PrintSuccess(fmt.Sprintf("%s is now an instance administrator (written to the local database).", email))
 	return nil

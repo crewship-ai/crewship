@@ -29,9 +29,6 @@ import (
 // only ws_A — never ws_B / ws_C — even though the underlying counter
 // state still holds all three.
 func TestBackupMetrics_HandlerFiltersToOwnWorkspace(t *testing.T) {
-	// Make the seed user the instance owner so the IsInstanceOwner gate
-	// inside Metrics() passes.
-	t.Setenv(backup.InstanceOwnerEmailEnv, "owner@example.com")
 
 	// Seed three workspaces holding backup locks. These survive in
 	// process state until t.Cleanup releases them.
@@ -51,7 +48,9 @@ func TestBackupMetrics_HandlerFiltersToOwnWorkspace(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/backups/metrics", nil)
-	ctx := context.WithValue(req.Context(), ctxUser, &AuthUser{Email: "owner@example.com"})
+	// The route's instance gate cleared the caller.
+	ctx := context.WithValue(req.Context(), ctxUser, &AuthUser{ID: "owner", Email: "owner@example.com"})
+	ctx = context.WithValue(ctx, ctxInstanceAdmin, true)
 	ctx = context.WithValue(ctx, ctxWorkspaceID, "ws_A")
 	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()
@@ -81,7 +80,6 @@ func TestBackupMetrics_HandlerFiltersToOwnWorkspace(t *testing.T) {
 // workspace isn't currently holding a lock; the map should be empty,
 // not full of other workspaces' state.
 func TestBackupMetrics_HandlerEmptiesWhenCallerHasNoLock(t *testing.T) {
-	t.Setenv(backup.InstanceOwnerEmailEnv, "owner@example.com")
 
 	backup.ResetMetrics()
 	backup.ObserveLockAcquired("ws_B")
@@ -97,7 +95,9 @@ func TestBackupMetrics_HandlerEmptiesWhenCallerHasNoLock(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/api/v1/admin/backups/metrics", nil)
-	ctx := context.WithValue(req.Context(), ctxUser, &AuthUser{Email: "owner@example.com"})
+	// The route's instance gate cleared the caller.
+	ctx := context.WithValue(req.Context(), ctxUser, &AuthUser{ID: "owner", Email: "owner@example.com"})
+	ctx = context.WithValue(ctx, ctxInstanceAdmin, true)
 	ctx = context.WithValue(ctx, ctxWorkspaceID, "ws_A")
 	req = req.WithContext(ctx)
 	rec := httptest.NewRecorder()

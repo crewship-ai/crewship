@@ -29,6 +29,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/emailidentity"
 )
 
 // adminUserSessions mirrors internal/api's adminUserSessionsResponse.
@@ -191,15 +192,33 @@ func adminUserTarget(email string) (*cli.Client, string, error) {
 	if err != nil {
 		return nil, "", err
 	}
-	for _, u := range users {
-		if strings.EqualFold(u.Email, email) {
-			if u.ID == "" {
-				return nil, "", errors.New("the server did not return user ids; upgrade it to use 'crewship admin user'")
-			}
-			return client, u.ID, nil
-		}
+	id, err := pickAdminUser(users, email)
+	if err != nil {
+		return nil, "", err
 	}
-	return nil, "", cli.WithExitCode(
+	return client, id, nil
+}
+
+// pickAdminUser finds the account email names among users by the server's
+// address rule (emailidentity.Match): the exact spelling first, otherwise
+// the one account that matches without regard to ASCII case. An address
+// several accounts share in other letters is refused, not guessed.
+func pickAdminUser(users []adminAPIUser, email string) (string, error) {
+	addrs := make([]string, len(users))
+	for i, u := range users {
+		addrs[i] = u.Email
+	}
+	i, res := emailidentity.Match(addrs, email)
+	switch res {
+	case emailidentity.Found:
+		if users[i].ID == "" {
+			return "", errors.New("the server did not return user ids; upgrade it to use 'crewship admin user'")
+		}
+		return users[i].ID, nil
+	case emailidentity.Ambiguous:
+		return "", fmt.Errorf("more than one account has the address %s in different letter case; merge or rename them first", email)
+	}
+	return "", cli.WithExitCode(
 		fmt.Errorf("no account %s among the people you administer (members of the current workspace, or every account for an instance administrator)", email),
 		cli.ExitNotFound)
 }

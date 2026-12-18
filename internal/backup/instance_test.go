@@ -14,23 +14,17 @@ import (
 
 var instanceMemCounter atomic.Uint64
 
-func TestIsInstanceOwner_GatesOnEnv(t *testing.T) {
+func TestInstanceOwnerEmail_ReadsTheTrimmedEnv(t *testing.T) {
 	t.Setenv(InstanceOwnerEmailEnv, "")
-	if IsInstanceOwner("anyone@example.com") {
-		t.Error("empty env must block every caller")
+	if InstanceOwnerEmail() != "" || InstanceOwnerConfigured() {
+		t.Error("an empty env configures no owner")
 	}
-	t.Setenv(InstanceOwnerEmailEnv, "admin@example.com")
-	if !IsInstanceOwner("admin@example.com") {
-		t.Error("exact match should pass")
+	t.Setenv(InstanceOwnerEmailEnv, "  admin@example.com ")
+	if got := InstanceOwnerEmail(); got != "admin@example.com" {
+		t.Errorf("InstanceOwnerEmail() = %q, want the trimmed address", got)
 	}
-	if !IsInstanceOwner("ADMIN@example.com") {
-		t.Error("case-insensitive match should pass")
-	}
-	if !IsInstanceOwner(" admin@example.com ") {
-		t.Error("padded email should be trimmed")
-	}
-	if IsInstanceOwner("intruder@example.com") {
-		t.Error("different email must be rejected")
+	if !InstanceOwnerConfigured() {
+		t.Error("a set env configures an owner")
 	}
 }
 

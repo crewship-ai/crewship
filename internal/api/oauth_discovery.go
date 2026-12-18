@@ -9,8 +9,6 @@ import (
 	"net/url"
 	"strings"
 	"time"
-
-	"github.com/crewship-ai/crewship/internal/httpsafe"
 )
 
 // OAuthServerMetadata holds discovered OAuth server configuration (RFC 8414).
@@ -56,15 +54,18 @@ type DiscoveredOAuth struct {
 	Issuer string `json:"issuer,omitempty"`
 }
 
-// discoveryClient is the prod HTTP client. ssrfSafeTransport is the
-// dial-time SSRF guard (refuses private/loopback IPs at connect).
+// discoveryClient is the prod HTTP client. outboundEndpointTransport is the
+// dial-time guard (the shared httpsafe tiers, checked on the resolved
+// address), and checkOutboundEndpointRedirect re-validates every redirect hop,
+// so neither a DNS alias nor a 3xx can walk discovery onto an internal host.
 // Tests swap discoveryClient.Transport with a roundTripFunc that
 // intercepts Do() without any real network call, so URL validation
-// (inline httpsafe.ValidateURL below) can stay unconditional and
+// (inline validateOutboundEndpointURL below) can stay unconditional and
 // CodeQL go/request-forgery sees a complete sanitiser chain.
 var discoveryClient = &http.Client{
-	Timeout:   10 * time.Second,
-	Transport: ssrfSafeTransport(),
+	Timeout:       10 * time.Second,
+	Transport:     outboundEndpointTransport(),
+	CheckRedirect: checkOutboundEndpointRedirect,
 }
 
 // discoverOAuthFromMCPURL tries to discover OAuth metadata for an MCP server URL.
@@ -163,11 +164,11 @@ type DCRResponse struct {
 //
 // registrationURL is derived from oauth-authorization-server metadata
 // discovered for an MCP server — i.e. originally user-supplied via the
-// MCP install flow. httpsafe.ValidateURL keeps the safety property
+// MCP install flow. validateOutboundEndpointURL keeps the safety property
 // local to this function (matches the fetchJSON pattern) so CodeQL
 // go/request-forgery sees the sanitiser at the request entry.
 func dynamicClientRegister(ctx context.Context, registrationURL, redirectURI string) (*DCRResponse, error) {
-	if _, err := httpsafe.ValidateURL(registrationURL, "http", "https"); err != nil {
+	if _, err := validateOutboundEndpointURL(registrationURL); err != nil {
 		return nil, fmt.Errorf("DCR: %w", err)
 	}
 	reqBody := DCRRequest{
@@ -213,15 +214,16 @@ func dynamicClientRegister(ctx context.Context, registrationURL, redirectURI str
 
 // fetchJSON is a generic helper to GET a URL and decode JSON.
 //
-// httpsafe.ValidateURL is the string-level reject (scheme, userinfo,
-// literal RFC1918). discoveryClient is wired with ssrfSafeTransport so
-// the dial-time guard catches DNS aliases; the inline ValidateURL
+// validateOutboundEndpointURL is the string-level reject (scheme, userinfo,
+// literal private or internal address). discoveryClient is wired with
+// outboundEndpointTransport so the dial-time guard catches DNS aliases, and
+// its CheckRedirect repeats this check on every hop; the inline check
 // gives CodeQL go/request-forgery the local evidence that the URL is
 // sanitised before it reaches http.NewRequestWithContext. Tests swap
 // discoveryClient.Transport with a mock RoundTripper so no real
 // network call happens — the URL validation stays unconditional.
 func fetchJSON[T any](ctx context.Context, rawURL string) (*T, error) {
-	if _, err := httpsafe.ValidateURL(rawURL, "http", "https"); err != nil {
+	if _, err := validateOutboundEndpointURL(rawURL); err != nil {
 		return nil, err
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)

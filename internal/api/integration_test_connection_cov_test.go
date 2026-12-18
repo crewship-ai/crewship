@@ -2,15 +2,18 @@ package api
 
 import (
 	"context"
+	"errors"
 	"strings"
 	"testing"
+
+	"github.com/crewship-ai/crewship/internal/httpsafe"
 )
 
 // integration_test_connection_cov_test.go covers the locally reachable
 // branches of the MCP connection tester: transport dispatch, the
 // invalid-URL guard, and the SSRF dialer's address validation. The
 // post-connection response parsing branches are NOT testable here —
-// ssrfSafeTransport blocks loopback/private IPs at dial time, so an
+// outboundEndpointTransport blocks loopback/private IPs at dial time, so an
 // httptest server can never answer (documented as skipped in the
 // coverage task).
 
@@ -35,20 +38,20 @@ func TestCovITC_TestStreamableHTTP_InvalidURL(t *testing.T) {
 	}
 }
 
-func TestCovITC_TestStreamableHTTP_LoopbackBlockedBySSRFGuard(t *testing.T) {
-	// Connection attempt to loopback is blocked at dial time by the
-	// SSRF-safe transport — no listener needed, no real network I/O.
+func TestCovITC_TestStreamableHTTP_LoopbackLiteralRefused(t *testing.T) {
+	// A loopback literal is refused before any dial — no listener needed,
+	// no real network I/O — and the message names no transport detail.
 	resp := testStreamableHTTPConnection(context.Background(), "http://127.0.0.1:9/")
 	if resp.Status != "error" {
 		t.Fatalf("status = %q, want error", resp.Status)
 	}
-	if !strings.Contains(resp.Message, "Connection failed") {
-		t.Errorf("message = %q, want 'Connection failed...'", resp.Message)
+	if !strings.Contains(resp.Message, "not allowed") {
+		t.Errorf("message = %q, want the generic not-allowed message", resp.Message)
 	}
 }
 
-func TestCovITC_SSRFSafeTransport_DialContextValidation(t *testing.T) {
-	tr := ssrfSafeTransport()
+func TestCovITC_OutboundEndpointTransport_DialContextValidation(t *testing.T) {
+	tr := outboundEndpointTransport()
 
 	// Address without a port → SplitHostPort error.
 	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1"); err == nil {
@@ -57,15 +60,10 @@ func TestCovITC_SSRFSafeTransport_DialContextValidation(t *testing.T) {
 		t.Errorf("err = %v, want invalid address", err)
 	}
 
-	// Private/loopback IP literal → blocked without DNS or network.
-	if _, err := tr.DialContext(context.Background(), "tcp", "127.0.0.1:80"); err == nil {
-		t.Fatalf("dial to loopback succeeded, want SSRF block")
-	} else if !strings.Contains(err.Error(), "blocked connection to private/internal IP") {
-		t.Errorf("err = %v, want private-IP block", err)
-	}
-
-	// 169.254/16 link-local literal hits the same guard via isPrivateIP.
-	if _, err := tr.DialContext(context.Background(), "tcp", "169.254.1.2:80"); err == nil {
-		t.Fatalf("dial to link-local succeeded, want SSRF block")
+	// Private/loopback and link-local literals → blocked without DNS or network.
+	for _, addr := range []string{"127.0.0.1:80", "169.254.1.2:80"} {
+		if _, err := tr.DialContext(context.Background(), "tcp", addr); !errors.Is(err, httpsafe.ErrBlocked) {
+			t.Errorf("dial %s: err = %v, want httpsafe.ErrBlocked", addr, err)
+		}
 	}
 }

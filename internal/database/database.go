@@ -43,6 +43,8 @@ type openOptions struct {
 	busyTimeout     time.Duration
 	// sharedCheckpointer: see WithSharedCheckpointer.
 	sharedCheckpointer bool
+	// background: see OpenBackgroundWriter.
+	background bool
 	// metrics overrides the collector the options would select. Tests only.
 	metrics *handleMetrics
 }
@@ -276,6 +278,9 @@ func Open(databaseURL string, opts ...Option) (*DB, error) {
 	switch {
 	case o.managedWAL:
 		connector.metrics = mainMetrics
+	case o.background:
+		connector.metrics = backgroundMetrics
+		connector.checkpointers = checkpointersOf(path)
 	case o.sharedCheckpointer:
 		connector.metrics = acceptanceMetrics
 		connector.checkpointers = checkpointersOf(path)
@@ -349,6 +354,12 @@ func Open(databaseURL string, opts ...Option) (*DB, error) {
 	// memory becomes a real problem, the lever is cache_size or mmap_size, not
 	// connection expiry.
 	db.SetMaxIdleConns(5)
+	if o.background {
+		// See OpenBackgroundWriter: one connection, never shared with the
+		// request pool, so its writer never queues behind pooled readers.
+		db.SetMaxOpenConns(1)
+		db.SetMaxIdleConns(1)
+	}
 
 	if err := db.Ping(); err != nil {
 		db.Close()
@@ -381,6 +392,32 @@ func Open(databaseURL string, opts ...Option) (*DB, error) {
 	}
 	keepOwner = true
 	return &DB{DB: db, path: path, managedWAL: o.managedWAL, synchronous: o.synchronous, writerLease: owner}, nil
+}
+
+// OpenBackgroundWriter opens a second handle on the server's database file with
+// exactly one connection, for writers whose callers already serialise
+// themselves in process (internal/groupchat's write admission). It exists
+// because the main pool is shared by every HTTP read: under load (dev1, 500
+// users, 17 Dec 2026) 36-46 callers waited for one of its five connections on
+// average, so a writer that had already won its turn still queued behind
+// reads, and the conversation notification dispatcher fell minutes behind.
+//
+// The handle is like the acceptance handle in internal/work: FULL
+// synchronous, the default 30 s busy_timeout, and the shared checkpointer, so
+// a commit here never folds the WAL back inline while the daemon's
+// checkpointer runs. It takes no writer lease. SQLite still arbitrates the
+// write lock between this connection and the main pool exactly as it does
+// between two pooled connections, so this changes who waits for a Go
+// connection, not who may write. Its statements are reported under
+// HandleBackground.
+//
+// The caller must never hold this handle's connection while waiting for
+// another of its connections: there is only one.
+func OpenBackgroundWriter(path string) (*DB, error) {
+	if strings.TrimSpace(path) == "" {
+		return nil, fmt.Errorf("open background writer: empty database path")
+	}
+	return Open("file:"+path, func(o *openOptions) { o.background = true })
 }
 
 // Path returns the resolved filesystem path of the SQLite database file.

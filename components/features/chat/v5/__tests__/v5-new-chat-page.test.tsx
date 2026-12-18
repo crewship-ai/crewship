@@ -437,6 +437,13 @@ describe("V5NewChatPage · drop zone and starter modes (C3, C6, 08)", () => {
 })
 
 describe("SailsMark (N1)", () => {
+  it("paints the mark in the fixed brand blue, never the user's accent", () => {
+    renderPage()
+    const cls = screen.getByTestId("sails-mark").getAttribute("class") ?? ""
+    expect(cls).toContain("text-mark")
+    expect(cls).not.toContain("text-primary")
+  })
+
   it("flies each sail in from the top, staggered, before it sways, and stays still under reduced motion", () => {
     renderPage()
     const mark = screen.getByTestId("sails-mark")

@@ -444,46 +444,6 @@ func credentialTag(hashedPassword string) string {
 	return hashedPassword
 }
 
-// lookupUserByEmail scans the row for email into dest. Addresses are
-// stored lowercased, but accounts created before that was enforced may
-// still carry the case they were typed with, so an exact match falls
-// back to a case-insensitive one. The fallback only answers when it is
-// unambiguous: two legacy rows differing only in case resolve to
-// neither, never to whichever sorts first.
-//
-// The fallback cannot use the binary index on users.email and scans the
-// table. It only runs when the exact match missed, and users is small;
-// an index on email COLLATE NOCASE would make it an index lookup if that
-// ever matters.
-func lookupUserByEmail(ctx context.Context, db *sql.DB, selectFrom, email string, dest ...any) (bool, error) {
-	err := db.QueryRowContext(ctx, selectFrom+` WHERE email = ?`, email).Scan(dest...)
-	if err == nil {
-		return true, nil
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return false, err
-	}
-	rows, err := db.QueryContext(ctx, selectFrom+` WHERE email = ? COLLATE NOCASE LIMIT 2`, strings.TrimSpace(email))
-	if err != nil {
-		return false, err
-	}
-	defer rows.Close()
-	matches := 0
-	for rows.Next() {
-		matches++
-		if matches > 1 {
-			return false, nil
-		}
-		if err := rows.Scan(dest...); err != nil {
-			return false, err
-		}
-	}
-	if err := rows.Err(); err != nil {
-		return false, err
-	}
-	return matches == 1, nil
-}
-
 // Per (account, source) lockout state, where a source is a client address
 // or a login device. Kept in memory: it decides who is refused, while the
 // account-wide bound lives in the persistent users.failed_login_count, so

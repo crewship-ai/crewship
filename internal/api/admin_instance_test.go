@@ -407,7 +407,7 @@ func TestEmptySuspensionIsStillSuspended(t *testing.T) {
 	if !accountSuspended(t.Context(), f.db, "carol") {
 		t.Fatal("empty non-NULL suspension treated as active")
 	}
-	ok, _, err := instanceAdminStatus(t.Context(), f.db, "carol", "carol@ex.com")
+	ok, _, err := instanceAdminStatus(t.Context(), f.db, "carol")
 	if err != nil || ok {
 		t.Fatal("suspended instance admin admitted", ok, err)
 	}

@@ -3,6 +3,7 @@ package api
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/hex"
 	"log/slog"
 	"net/http"
@@ -51,6 +52,36 @@ func TestExtractToken(t *testing.T) {
 				t.Errorf("extractToken = %q, want %q", got, tt.want)
 			}
 		})
+	}
+}
+
+// Over HTTPS the server only issues __Secure-authjs.session-token, so an
+// unprefixed session cookie there was set by someone else (a sibling
+// subdomain, or an injected plain-HTTP response) and must never pick the
+// session, neither ahead of the real cookie nor on its own.
+func TestExtractToken_HTTPSIgnoresUnprefixedCookie(t *testing.T) {
+	t.Parallel()
+	req := httptest.NewRequest("GET", "https://studio.example/api/v1/me", nil)
+	req.TLS = &tls.ConnectionState{}
+	req.AddCookie(&http.Cookie{Name: "authjs.session-token", Value: "tossed"})
+	req.AddCookie(&http.Cookie{Name: "__Secure-authjs.session-token", Value: "real"})
+	if got := extractToken(req); got != "real" {
+		t.Fatalf("extractToken = %q, want the __Secure- cookie", got)
+	}
+
+	only := httptest.NewRequest("GET", "https://studio.example/api/v1/me", nil)
+	only.TLS = &tls.ConnectionState{}
+	only.AddCookie(&http.Cookie{Name: "authjs.session-token", Value: "tossed"})
+	if got := extractToken(only); got != "" {
+		t.Fatalf("unprefixed cookie must not authenticate over HTTPS, got %q", got)
+	}
+
+	// A TLS-terminating proxy that says https counts as HTTPS too.
+	proxied := httptest.NewRequest("GET", "http://studio.example/api/v1/me", nil)
+	proxied.Header.Set("X-Forwarded-Proto", "https")
+	proxied.AddCookie(&http.Cookie{Name: "authjs.session-token", Value: "tossed"})
+	if got := extractToken(proxied); got != "" {
+		t.Fatalf("unprefixed cookie must not authenticate behind an HTTPS proxy, got %q", got)
 	}
 }
 

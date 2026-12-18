@@ -44,6 +44,7 @@ describe("phone list header", () => {
     const { container } = render(<AppToolbar />)
     const crumb = container.querySelector("[data-slot=area-crumb]")!
     expect(crumb.querySelector("[data-slot=area-sail]")).not.toBeNull()
+    expect(crumb.querySelector("[data-slot=area-sail]")?.className).toContain("text-mark")
     expect(crumb.querySelector(".area-tile")).toBeNull()
   })
 

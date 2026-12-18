@@ -235,9 +235,10 @@ func (h *AdminMemorySyncHandler) run(w http.ResponseWriter, r *http.Request, swe
 	// named workspace is checked again against the caller's role THERE —
 	// an ADMIN of one tenant naming another gets the same 404 as an
 	// unknown slug, so the reply confirms nothing. Omitting the workspace
-	// sweeps every active tenant: that is the scheduled run, and it sits
-	// behind the same gate as the other instance-wide admin operations
-	// (reencrypt, backups, prune-legacy-resources), deliberately.
+	// sweeps every active tenant — the scheduled run — for an instance
+	// administrator only: it spends the curator's tokens and writes files in
+	// every workspace, and the reply lists them all. Anyone else omitting it
+	// sweeps the workspace they are working in.
 	var workspaces []string
 	if req.WorkspaceID != "" {
 		id, err := activeWorkspaceID(ctx, h.db, req.WorkspaceID)
@@ -260,13 +261,20 @@ func (h *AdminMemorySyncHandler) run(w http.ResponseWriter, r *http.Request, swe
 			return
 		}
 		workspaces = []string{id}
-	} else {
+	} else if isInstanceAdmin(r, h.db) {
 		var err error
 		workspaces, err = consolidate.ActiveWorkspaceIDs(ctx, h.db)
 		if err != nil {
 			replyInternalError(w, h.logger, "list workspaces for memory sweep", err)
 			return
 		}
+	} else {
+		id := WorkspaceIDFromContext(ctx)
+		if id == "" {
+			replyError(w, http.StatusBadRequest, "workspace context required")
+			return
+		}
+		workspaces = []string{id}
 	}
 
 	actor := ""

@@ -75,7 +75,7 @@ func (h *IssueHandler) CreateLabel(w http.ResponseWriter, r *http.Request) {
 		// Same reasoning as project create: a duplicate name in this
 		// workspace is a conflict the caller can act on, and the seed's
 		// idempotent re-run path keys off the 409.
-		if strings.Contains(err.Error(), "UNIQUE constraint failed") {
+		if isUniqueViolationOn(err, "labels.workspace_id", "labels.name") {
 			writeProblem(w, r, http.StatusConflict,
 				fmt.Sprintf("A label named %q already exists in this workspace", req.Name))
 			return
@@ -146,6 +146,13 @@ func (h *IssueHandler) UpdateLabel(w http.ResponseWriter, r *http.Request) {
 	args = append(args, labelID, wsID)
 	res, err := h.db.ExecContext(r.Context(), query, args...)
 	if err != nil {
+		// Renaming onto another label's name in this workspace is the
+		// caller's conflict, as on create.
+		if isUniqueViolationOn(err, "labels.workspace_id", "labels.name") {
+			writeProblem(w, r, http.StatusConflict,
+				fmt.Sprintf("A label named %q already exists in this workspace", *req.Name))
+			return
+		}
 		internalError(w, r, h.logger, "update label", err)
 		return
 	}

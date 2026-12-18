@@ -260,25 +260,6 @@ func TestScope_Valid(t *testing.T) {
 // TestScopeLevel_Valid is already covered by scope_level_test.go;
 // removed here to avoid duplicate test name.
 
-// === IsInstanceOwner ===
-
-func TestIsInstanceOwner_EmptyEnvAlwaysDenies(t *testing.T) {
-	t.Setenv("CREWSHIP_OWNER_EMAIL", "")
-	if IsInstanceOwner("anyone@example.com") {
-		t.Error("empty env should deny everyone")
-	}
-}
-
-func TestIsInstanceOwner_CaseInsensitiveMatch(t *testing.T) {
-	t.Setenv("CREWSHIP_OWNER_EMAIL", "  Admin@Example.com  ")
-	if !IsInstanceOwner("admin@example.com") {
-		t.Error("case-insensitive trimmed match should accept")
-	}
-	if IsInstanceOwner("other@example.com") {
-		t.Error("non-matching email should deny")
-	}
-}
-
 // === Test helpers ===
 
 func nonZeroTime() (t time.Time) {

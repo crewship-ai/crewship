@@ -239,7 +239,7 @@ export const OverviewTab = React.memo(function OverviewTab({
         {/* ── Identity + verdict (Harbor 2 status): the logo, the build, and
             the one-line verdict on the right. */}
         <section aria-label="Instance status" className="flex flex-wrap items-center gap-3" data-slot="admin-hero">
-          <span className="icon-tile grid h-12 w-12 shrink-0 place-items-center rounded-xl" aria-hidden>
+          <span className="icon-tile grid h-12 w-12 shrink-0 place-items-center rounded-xl" style={{ "--ic": "var(--mark)" } as CSSProperties} aria-hidden>
             <CrewshipLogo tight className="h-6 w-auto" />
           </span>
           <div className="min-w-0 flex-[1_1_16rem]">
