@@ -139,6 +139,7 @@ func (h *InternalChatAttachmentHandler) currentForRun(w http.ResponseWriter, r *
 // describe makes att describe the saved version instead of the upload: its size
 // and digest are those of the bytes handed out.
 func (c *chatAttachmentCurrent) describe(att attachmentResponse) attachmentResponse {
+	att.Filename, att.ContentType = c.fileMetadata(att.Filename, att.ContentType)
 	sum := sha256.Sum256(c.content)
 	att.SizeBytes = int64(len(c.content))
 	att.SHA256 = hex.EncodeToString(sum[:])

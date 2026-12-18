@@ -503,7 +503,11 @@ func (h *ProxyHandler) DownloadAgentChatAttachment(w http.ResponseWriter, r *htt
 			if _, ok := h.resolveChatScope(w, r, agentID, chatID, workspaceID); !ok {
 				return
 			}
-			ct, disposition := chatAttachmentDownloadFraming(contentType.String)
+			filename, mediaType := current.fileMetadata(filename, contentType.String)
+			ct, disposition := chatAttachmentDownloadFraming(mediaType)
+			if current.application == "wordcraft" {
+				ct, disposition = documentDOCXMediaType, "attachment"
+			}
 			w.Header().Set("Content-Type", ct)
 			w.Header().Set("Content-Disposition", mime.FormatMediaType(disposition, map[string]string{"filename": filename}))
 			setChatAttachmentDownloadHeaders(w)

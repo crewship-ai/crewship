@@ -7,6 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"path/filepath"
+	"strings"
 
 	"github.com/crewship-ai/crewship/internal/craftapps"
 )
@@ -49,6 +51,21 @@ type chatAttachmentCurrent struct {
 	version     int64
 	application string
 	content     []byte
+}
+
+// Word exports its saved model as DOCX even when the upload was a legacy DOC.
+func chatWordExportName(name string) string {
+	if ext := filepath.Ext(name); strings.EqualFold(ext, ".doc") {
+		return strings.TrimSuffix(name, ext) + ".docx"
+	}
+	return name
+}
+
+func (c *chatAttachmentCurrent) fileMetadata(name, mediaType string) (string, string) {
+	if c.application == craftapps.Word {
+		return chatWordExportName(name), documentDOCXMediaType
+	}
+	return name, mediaType
 }
 
 // chatAttachmentWantsOriginal reads the version a download asks for: none (or

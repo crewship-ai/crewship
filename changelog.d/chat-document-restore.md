@@ -1,0 +1,1 @@
+- **Chat documents keep their saved versions after restore.** Unshared documents stay out of Artifacts when a chat is removed. Saved Word exports use DOCX names and media types, and retrying a busy edit can reuse approval for the same request.

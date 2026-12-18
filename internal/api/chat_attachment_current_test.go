@@ -87,17 +87,26 @@ func TestChatAttachmentDownloadServesTheLatestSave(t *testing.T) {
 // the saved document, under the file's own name. When the export fails the
 // download says so and hands out nothing — never the stale upload.
 func TestChatAttachmentDownloadExportsTheSavedWordDocument(t *testing.T) {
+	for _, ext := range []string{".doc", ".docx"} {
+		t.Run(ext, func(t *testing.T) { checkChatWordDownload(t, ext) })
+	}
+}
+
+func checkChatWordDownload(t *testing.T, ext string) {
 	g := newCrewDocRig(t)
 	engine := &wordConvertEngine{model: wordChatModel}
 	g.withWord(engine)
-	docx := []byte("PK\x03\x04word meeting notes")
-	g.wordAttachment(t, "att-word", "Meeting notes.docx", docx)
+	upload := []byte("PK\x03\x04word meeting notes")
+	if ext == ".doc" {
+		upload = []byte("\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1word meeting notes")
+	}
+	g.wordAttachment(t, "att-word", "Meeting notes"+ext, upload)
 	w := g.openInChat(g.upload, "att-word")
 	var opened craftNativeInitializeResponse
 	if w.Code != http.StatusCreated || json.Unmarshal(w.Body.Bytes(), &opened) != nil {
 		t.Fatalf("open: %d %s", w.Code, w.Body)
 	}
-	expectChatDownload(t, "opened, not saved", g.downloadChatDoc(g.upload, "att-word", ""), docx, chatAttachmentSourceUpload, "")
+	expectChatDownload(t, "opened, not saved", g.downloadChatDoc(g.upload, "att-word", ""), upload, chatAttachmentSourceUpload, "")
 
 	model := `{"body":[{"kind":"para","text":"Edited notes","runs":[]}]}`
 	v := artifacts.NewVersionStore(g.f.db, artifacts.VersionOptions{Enabled: true, ContentType: "wordcraft"})
@@ -111,13 +120,20 @@ func TestChatAttachmentDownloadExportsTheSavedWordDocument(t *testing.T) {
 	if cd := w.Header().Get("Content-Disposition"); !strings.Contains(cd, "Meeting notes.docx") {
 		t.Errorf("Content-Disposition %q", cd)
 	}
+	if w.Header().Get("Content-Type") != documentDOCXMediaType {
+		t.Fatalf("export MIME: %v", w.Header())
+	}
+	original := g.downloadChatDoc(g.upload, "att-word", "version=original")
+	if !strings.Contains(original.Header().Get("Content-Disposition"), "Meeting notes"+ext+`"`) || original.Header().Get("Content-Type") != "application/octet-stream" {
+		t.Fatalf("original metadata: %v", original.Header())
+	}
 	engine.mu.Lock()
 	exports := engine.exports
 	engine.mu.Unlock()
 	if exports != 1 {
 		t.Fatalf("exports: %d", exports)
 	}
-	expectChatDownload(t, "original asked", g.downloadChatDoc(g.upload, "att-word", "version=original"), docx, chatAttachmentSourceUpload, "")
+	expectChatDownload(t, "original asked", g.downloadChatDoc(g.upload, "att-word", "version=original"), upload, chatAttachmentSourceUpload, "")
 	if w := g.downloadChatDoc(g.colleague, "att-word", ""); w.Code != http.StatusNotFound {
 		t.Fatalf("outside the private chat: %d %s", w.Code, w.Body)
 	}
@@ -208,6 +224,17 @@ func TestInternalChatAttachmentRead_LatestSavedVersion(t *testing.T) {
 	}
 	door.chatDocumentExport = func(_ context.Context, application string, native []byte) ([]byte, error) {
 		return append([]byte("PK\x03\x04"+application+":"), native...), nil
+	}
+	for _, ext := range []string{".doc", ".docx"} {
+		execOrFatal(t, db, `UPDATE attachments SET filename=?, content_type='application/msword' WHERE id='cur-word'`, "notes"+ext)
+		latest := readJSON(ownDoor.read(t, "cur-word"))
+		if !strings.Contains(latest.Filename, "notes.docx") || latest.ContentType != documentDOCXMediaType {
+			t.Fatalf("latest metadata: %+v", latest)
+		}
+		upload := readJSON(original.read(t, "cur-word"))
+		if !strings.Contains(upload.Filename, "notes"+ext) || upload.ContentType != "application/msword" {
+			t.Fatalf("original metadata: %+v", upload)
+		}
 	}
 	rr = ownDoor.content(t, "cur-word")
 	if rr.Code != http.StatusOK || rr.Body.String() != "PK\x03\x04wordcraft:{\"v\":2}" || rr.Header().Get(chatAttachmentVersionHeader) != "2" {

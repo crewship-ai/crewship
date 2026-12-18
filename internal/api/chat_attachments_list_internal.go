@@ -264,9 +264,7 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 			replyInternalError(w, h.logger, "scan chat attachment for run", err)
 			return
 		}
-		// The name is content someone chose. Fence it, like every other door
-		// that shows an agent an attachment name.
-		it.Name = untrusted.Wrap("attachment_filename", name)
+		it.Name = name
 		it.Size = &size
 		// Only a blob row opens through the read door; a legacy output row
 		// is named so the agent knows it exists, nothing more.
@@ -284,6 +282,12 @@ func (h *InternalChatAttachmentHandler) List(w http.ResponseWriter, r *http.Requ
 		return
 	}
 	for i := range out.Attachments {
+		item := &out.Attachments[i]
+		if d := docs[item.AttachmentID]; d.version > 1 && d.application == "wordcraft" {
+			item.Name = chatWordExportName(item.Name)
+		}
+		// Fence the final display name before handing it to the agent.
+		item.Name = untrusted.Wrap("attachment_filename", item.Name)
 		if d, found := docs[out.Attachments[i].AttachmentID]; found {
 			out.Attachments[i].Application = d.application
 			if d.version > 1 {

@@ -49,7 +49,8 @@ func (e *wordConvertEngine) Run(_ context.Context, dir string, args []string, st
 	switch filepath.Ext(args[1]) {
 	case ".docx", ".doc":
 		e.imports++
-		if !bytes.HasPrefix(in, []byte("PK\x03\x04word")) {
+		magic := map[string]string{".docx": "PK\x03\x04word", ".doc": "\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1word"}
+		if !bytes.HasPrefix(in, []byte(magic[filepath.Ext(args[1])])) {
 			e.mu.Unlock()
 			return fmt.Errorf("not a Word document")
 		}
