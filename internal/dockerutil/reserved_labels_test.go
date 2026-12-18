@@ -9,7 +9,6 @@ import (
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/image"
 	"github.com/moby/moby/client"
-	ocispec "github.com/opencontainers/image-spec/specs-go/v1"
 )
 
 type labelCreator struct {
@@ -27,7 +26,9 @@ func (c *labelCreator) ImageInspect(context.Context, string, ...client.ImageInsp
 	if c.inspectErr != nil {
 		return client.ImageInspectResult{}, c.inspectErr
 	}
-	return client.ImageInspectResult{InspectResponse: image.InspectResponse{Config: &dockerspec.DockerOCIImageConfig{ImageConfig: ocispec.ImageConfig{Labels: c.imageLabels}}}}, nil
+	config := &dockerspec.DockerOCIImageConfig{}
+	config.Labels = c.imageLabels
+	return client.ImageInspectResult{InspectResponse: image.InspectResponse{Config: config}}, nil
 }
 
 // An image that declares another crew's identity labels must not pass them
