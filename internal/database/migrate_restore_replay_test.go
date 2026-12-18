@@ -72,7 +72,8 @@ func (f *replayFixture) replay(version int, workspaceIDs ...string) {
 func TestRestoreReplayFor_RegistersTheFileMigrationsThatRewriteRows(t *testing.T) {
 	known := knownMigrationVersionSet()
 	for _, v := range []int{20261119163553, 20261119175019, 20261205151434, 20261205185757,
-		20261211090100, 20261211090200, 20261211090301, 20261211090401, 20261211100200} {
+		20261211090100, 20261211090200, 20261211090301, 20261211090401, 20261211100200,
+		20261217183356} {
 		if RestoreReplayFor(v) == nil {
 			t.Errorf("v%d has no restore replay", v)
 		}

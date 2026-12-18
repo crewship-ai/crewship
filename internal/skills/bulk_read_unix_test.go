@@ -24,7 +24,7 @@ func TestBulkImportRejectsOwnedFIFOWithoutWriter(t *testing.T) {
 	}
 	done := make(chan outcome, 1)
 	go func() {
-		r, e := imp.BulkImport(context.Background(), BulkImportRequest{LocalPath: root})
+		r, e := imp.BulkImport(context.Background(), BulkImportRequest{WorkspaceID: "ws", LocalPath: root})
 		done <- outcome{r, e}
 	}()
 	select {

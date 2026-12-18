@@ -176,6 +176,13 @@ var virtualForeignKeys = map[string][]foreignKeyEdge{
 		{column: "credential_id", refTable: "credentials", refColumn: "id"},
 	},
 
+	// skills.workspace_id (20261217183356) names the owning workspace with no
+	// FK on purpose (see that migration). A fork onto another instance must
+	// own its copy. On the same instance the row keeps its id (skills are in
+	// nonRemappablePKTables), the source row wins the insert, and
+	// database.ReconcileRestoredSkillOwners takes it off the fork's agents.
+	"skills": {{column: "workspace_id", refTable: "workspaces", refColumn: "id"}},
+
 	// agent_mcp_bindings.mcp_server_id is polymorphic: mcp_server_scope says
 	// whether it names a workspace_mcp_servers or a crew_mcp_servers row, and
 	// a trigger (not an FK) validates it. Both edges are listed; pass 2

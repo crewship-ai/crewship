@@ -383,6 +383,10 @@ func schemaCatalogAdminApprovalsCheckpointsCacheMemoryProjectsResources() map[st
 			Response: object(map[string]any{"id": str(), "name": str(), "slug": str(), "kind": str()}, "id", "name", "slug", "kind")},
 		"DELETE /api/v1/admin/instance/workspaces/{workspaceId}": {SuccessStatuses: []string{"204"},
 			Request: object(map[string]any{"confirm_slug": str()}, "confirm_slug")},
+		"POST /api/v1/admin/instance/skills/{skillId}/owner": {
+			Request: object(map[string]any{"workspace_id": str(), "detach_others": boolean()}, "workspace_id"),
+			Response: object(map[string]any{"skill_id": str(), "workspace_id": str(), "detached_assignments": integer()},
+				"skill_id", "workspace_id", "detached_assignments")},
 		"GET /api/v1/admin/instance/keeper/governance": {Response: object(map[string]any{
 			"defaults":   object(withProps(instanceGovSettings, map[string]any{"configured": boolean(), "effective_second_approver": anyObject()}), "configured", "enabled"),
 			"workspaces": array(object(withProps(instanceGovSettings, map[string]any{"configured": boolean(), "effective_second_approver": anyObject()}, instanceWsRef), append([]string{"configured", "enabled"}, instanceWsRequired...)...)),

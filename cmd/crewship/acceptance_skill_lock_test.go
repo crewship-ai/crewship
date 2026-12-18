@@ -31,7 +31,7 @@ func (s *lockJournalSink) Flush(context.Context) error { return nil }
 // administrator cannot lock a skill, even one only their agents hold (#5045).
 func TestAcceptance_SkillLockRefusesAWorkspaceOwner(t *testing.T) {
 	rig, db := startFidelityServer(t, "fid-ws", "fid-owner", append(append([]string{}, fidelityBaseSeed...),
-		`INSERT INTO skills(id,name,slug,display_name,source,lifecycle_state,content) VALUES('sk-lk','lk-skill','lk-skill','LK','CUSTOM','active','# original')`,
+		`INSERT INTO skills(id,name,slug,display_name,source,lifecycle_state,content,workspace_id) VALUES('sk-lk','lk-skill','lk-skill','LK','CUSTOM','active','# original','fid-ws')`,
 		`INSERT INTO agent_skills(id,agent_id,skill_id,enabled) VALUES('as-lk','fid-agent-id','sk-lk',1)`,
 		`INSERT INTO users(id,email,full_name,instance_role) VALUES('fid-boss','boss@fid.invalid','Boss','ADMIN')`,
 	))
@@ -54,7 +54,7 @@ func TestAcceptance_SkillLockRefusesAWorkspaceOwner(t *testing.T) {
 func TestAcceptance_SkillLockBlocksRewrites(t *testing.T) {
 	sink := &lockJournalSink{}
 	rig, db := startFidelityServer(t, "fid-ws", "fid-owner", append(append([]string{}, fidelityBaseSeed...),
-		`INSERT INTO skills(id,name,slug,display_name,source,lifecycle_state,content) VALUES('sk-lk','lk-skill','lk-skill','LK','CUSTOM','active','# original')`,
+		`INSERT INTO skills(id,name,slug,display_name,source,lifecycle_state,content,workspace_id) VALUES('sk-lk','lk-skill','lk-skill','LK','CUSTOM','active','# original','fid-ws')`,
 		`UPDATE users SET instance_role='ADMIN' WHERE id='fid-owner'`,
 	), api.WithJournal(sink))
 

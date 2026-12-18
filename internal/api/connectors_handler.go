@@ -437,14 +437,17 @@ func firstNonEmptyStringField(m map[string]any, keys ...string) string {
 //	    manifest.OAuth.AuthorizationURL with client_id, scopes, state;
 //	    NextStep="oauth"
 //
-// Auth: requires ?workspace_id=X and MANAGER+ role.
+// Auth: requires ?workspace_id=X and MANAGER+ role. Every row lands in the
+// workspace RequireWorkspace resolved and checked membership for, never in
+// the raw query value: that value may be a slug, and a slug is not proof of
+// which workspace the caller belongs to.
 func (h *ConnectorHandler) Install(w http.ResponseWriter, r *http.Request) {
 	user := UserFromContext(r.Context())
 	if user == nil {
 		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "Unauthorized"})
 		return
 	}
-	workspaceID := r.URL.Query().Get("workspace_id")
+	workspaceID := WorkspaceIDFromContext(r.Context())
 	if workspaceID == "" {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "workspace_id required"})
 		return

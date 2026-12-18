@@ -489,6 +489,52 @@ func (m *AuthMiddleware) RequireAuth(next http.Handler) http.Handler {
 	})
 }
 
+// workspaceRefSubquery resolves a workspace reference (its id or its slug)
+// to one live workspace id. It takes the reference three times. An id match
+// always wins over a slug match: a slug is chosen by whoever creates the
+// workspace, so a slug spelled like another workspace's id must never
+// resolve to the workspace that owns the slug instead of the one with the id.
+const workspaceRefSubquery = `SELECT w.id FROM workspaces w
+	 WHERE (w.id = ? OR w.slug = ?) AND w.deleted_at IS NULL
+	 ORDER BY (w.id = ?) DESC LIMIT 1`
+
+// pathAndQueryWorkspaceAgree refuses a request whose ?workspace_id= and
+// {workspaceId} path segment name different workspaces. The query wins the
+// membership check, so without this the URL would name one workspace while
+// the handler answered for another. Both may name the same workspace in
+// different spellings (id and slug). It writes the 404 itself and reports
+// false when the request must stop.
+func (m *AuthMiddleware) pathAndQueryWorkspaceAgree(w http.ResponseWriter, r *http.Request) bool {
+	query, path := r.URL.Query().Get("workspace_id"), r.PathValue("workspaceId")
+	if query == "" || path == "" || query == path {
+		return true
+	}
+	resolve := func(ref string) (string, error) {
+		var id string
+		err := m.db.QueryRowContext(r.Context(), workspaceRefSubquery, ref, ref, ref).Scan(&id)
+		if errors.Is(err, sql.ErrNoRows) {
+			return "", nil
+		}
+		return id, err
+	}
+	queryID, err := resolve(query)
+	if err == nil {
+		var pathID string
+		if pathID, err = resolve(path); err == nil && queryID != "" && queryID == pathID {
+			return true
+		}
+	}
+	if err != nil {
+		replyInternalError(w, m.logger, "resolve workspace reference", err)
+		return false
+	}
+	// Same answer as a workspace the caller is not a member of: the request
+	// names no single workspace it may use, and the reply says nothing about
+	// which of the two exists.
+	replyError(w, http.StatusNotFound, "Workspace not found")
+	return false
+}
+
 // RequireWorkspace returns middleware that verifies the authenticated user is a member
 // of the requested workspace and stores the workspace ID and role in the context.
 func (m *AuthMiddleware) RequireWorkspace(next http.Handler) http.Handler {
@@ -525,6 +571,9 @@ func (m *AuthMiddleware) RequireWorkspace(next http.Handler) http.Handler {
 			replyError(w, http.StatusBadRequest, "workspace_id is required")
 			return
 		}
+		if !m.pathAndQueryWorkspaceAgree(w, r) {
+			return
+		}
 
 		// Membership lookup accepts EITHER the workspace id (CUID) OR its
 		// slug as workspace_id, and always resolves to the canonical id for
@@ -540,12 +589,10 @@ func (m *AuthMiddleware) RequireWorkspace(next http.Handler) http.Handler {
 		err := m.db.QueryRowContext(r.Context(),
 			`SELECT wm.workspace_id, wm.role
 			   FROM workspace_members wm
-			   JOIN workspaces w ON w.id = wm.workspace_id
 			  WHERE wm.user_id = ?
-			    AND (w.id = ? OR w.slug = ?)
-			    AND w.deleted_at IS NULL
+			    AND wm.workspace_id = (`+workspaceRefSubquery+`)
 			  LIMIT 1`,
-			user.ID, workspaceID, workspaceID,
+			user.ID, workspaceID, workspaceID, workspaceID,
 		).Scan(&resolvedID, &role)
 		if errors.Is(err, sql.ErrNoRows) {
 			replyError(w, http.StatusForbidden, "Not a member of this workspace")
@@ -607,11 +654,14 @@ func (m *AuthMiddleware) RequireWorkspaceOrInstanceAdmin(isAdmin func(*http.Requ
 			withWorkspace.ServeHTTP(w, r)
 			return
 		}
+		if !m.pathAndQueryWorkspaceAgree(w, r) {
+			return
+		}
 		var member int
 		if err := m.db.QueryRowContext(r.Context(), `
-			SELECT COUNT(*) FROM workspace_members wm JOIN workspaces w ON w.id = wm.workspace_id
-			 WHERE wm.user_id = ? AND (w.id = ? OR w.slug = ?) AND w.deleted_at IS NULL`,
-			user.ID, workspaceID, workspaceID).Scan(&member); err == nil && member > 0 {
+			SELECT COUNT(*) FROM workspace_members wm
+			 WHERE wm.user_id = ? AND wm.workspace_id = (`+workspaceRefSubquery+`)`,
+			user.ID, workspaceID, workspaceID, workspaceID).Scan(&member); err == nil && member > 0 {
 			withWorkspace.ServeHTTP(w, r)
 			return
 		}
@@ -620,9 +670,8 @@ func (m *AuthMiddleware) RequireWorkspaceOrInstanceAdmin(isAdmin func(*http.Requ
 			return
 		}
 		var resolvedID string
-		err := m.db.QueryRowContext(r.Context(),
-			`SELECT id FROM workspaces WHERE (id = ? OR slug = ?) AND deleted_at IS NULL LIMIT 1`,
-			workspaceID, workspaceID).Scan(&resolvedID)
+		err := m.db.QueryRowContext(r.Context(), workspaceRefSubquery,
+			workspaceID, workspaceID, workspaceID).Scan(&resolvedID)
 		if err != nil {
 			replyError(w, http.StatusNotFound, "workspace not found")
 			return
@@ -661,16 +710,19 @@ func (m *AuthMiddleware) OptionalWorkspaceRole(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// A URL that names two workspaces is refused here too, rather than
+		// proceeding with the role of one of them.
+		if !m.pathAndQueryWorkspaceAgree(w, r) {
+			return
+		}
 		var resolvedID, role string
 		err := m.db.QueryRowContext(r.Context(),
 			`SELECT wm.workspace_id, wm.role
 			   FROM workspace_members wm
-			   JOIN workspaces w ON w.id = wm.workspace_id
 			  WHERE wm.user_id = ?
-			    AND (w.id = ? OR w.slug = ?)
-			    AND w.deleted_at IS NULL
+			    AND wm.workspace_id = (`+workspaceRefSubquery+`)
 			  LIMIT 1`,
-			user.ID, workspaceID, workspaceID,
+			user.ID, workspaceID, workspaceID, workspaceID,
 		).Scan(&resolvedID, &role)
 		if err != nil {
 			// Not a member / unknown workspace — proceed unprivileged rather

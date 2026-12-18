@@ -25,6 +25,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/devcontainer"
 	"github.com/crewship-ai/crewship/internal/llm"
 	"github.com/crewship-ai/crewship/internal/manifest"
+	"github.com/crewship-ai/crewship/internal/skills"
 	"github.com/crewship-ai/crewship/internal/skills/bundled"
 )
 
@@ -294,10 +295,28 @@ func ensureOnboardingSetupCrew(ctx context.Context, db *sql.DB, logger *slog.Log
 		}
 	}
 	if agentDeleted {
-		if _, err := db.ExecContext(ctx, `
-		UPDATE agents SET deleted_at = NULL, updated_at = ?
-		WHERE workspace_id = ? AND slug = ? AND deleted_at IS NOT NULL`,
-			now, workspaceID, setupAgentSlug); err != nil {
+		if err := database.WithTx(ctx, db, func(tx *sql.Tx) error {
+			// The tombstoned agent kept its skill assignments. While it was
+			// deleted, a skill it held may have gone to another workspace
+			// (the upgrade gives a skill to the one workspace whose live
+			// agents hold it), and a revived agent would run that
+			// workspace's skill. Drop every assignment the workspace cannot
+			// see. This runs before the revive, so the agent's own stale
+			// assignment does not make an unowned skill visible.
+			if _, err := tx.ExecContext(ctx, `
+			DELETE FROM agent_skills
+			 WHERE agent_id IN (SELECT id FROM agents
+			                     WHERE workspace_id = ? AND slug = ? AND deleted_at IS NOT NULL)
+			   AND skill_id NOT IN (SELECT s.id FROM skills s WHERE `+skills.VisibleSQL+`)`,
+				append([]any{workspaceID, setupAgentSlug}, skills.VisibleArgs(workspaceID)...)...); err != nil {
+				return fmt.Errorf("drop foreign skills of setup agent: %w", err)
+			}
+			_, err := tx.ExecContext(ctx, `
+			UPDATE agents SET deleted_at = NULL, updated_at = ?
+			WHERE workspace_id = ? AND slug = ? AND deleted_at IS NOT NULL`,
+				now, workspaceID, setupAgentSlug)
+			return err
+		}); err != nil {
 			return nil, fmt.Errorf("revive setup agent: %w", err)
 		}
 	}

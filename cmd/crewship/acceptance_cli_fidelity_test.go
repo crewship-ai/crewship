@@ -230,9 +230,9 @@ func TestAcceptance_CLIFidelity_SkillLifecycleAndUsage(t *testing.T) {
 		`INSERT INTO workspace_members(id,workspace_id,user_id,role) VALUES('fid-m1','fid-ws','fid-owner','OWNER')`,
 		`INSERT INTO crews(id,workspace_id,name,slug,network_mode) VALUES('fid-crew','fid-ws','Crew','fid-crew','free')`,
 		`INSERT INTO agents(id,crew_id,workspace_id,name,slug) VALUES('fid-agent','fid-crew','fid-ws','Viktor','viktor')`,
-		`INSERT INTO skills(id,name,slug,display_name,description,source,maturity,lifecycle_state,credential_requirements)
-			VALUES('sk-live','live','live-skill','Live skill','in use','CUSTOM','COMMUNITY','active','["GITHUB_TOKEN"]'),
-			      ('sk-old','old','old-skill','Old skill','nobody calls it','CUSTOM','COMMUNITY','stale','[]')`,
+		`INSERT INTO skills(id,name,slug,display_name,description,source,maturity,lifecycle_state,credential_requirements,workspace_id)
+			VALUES('sk-live','live','live-skill','Live skill','in use','CUSTOM','COMMUNITY','active','["GITHUB_TOKEN"]','fid-ws'),
+			      ('sk-old','old','old-skill','Old skill','nobody calls it','CUSTOM','COMMUNITY','stale','[]','fid-ws')`,
 		`INSERT INTO agent_skills(id,agent_id,skill_id,enabled) VALUES('fid-as1','fid-agent','sk-live',1)`,
 	})
 

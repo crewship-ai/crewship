@@ -91,6 +91,21 @@ func TestAcceptance_AdminInstanceVerbs(t *testing.T) {
 	if role("instaccws-lab", "lucie@lab.invalid") != "OWNER" || role("instaccws-lab", "carol@lab.invalid") != "ADMIN" {
 		t.Fatal("transfer did not swap owner and ADMIN")
 	}
+	// A skill the upgrade could not attribute goes to the workspace the
+	// admin names; one that already has an owner is refused.
+	if _, err := db.Exec(`INSERT INTO skills(id,name,slug,display_name,content,source) VALUES('ia-skill','legacy-skill','legacy-skill','Legacy skill','# Legacy','CUSTOM')`); err != nil {
+		t.Fatal(err)
+	}
+	if out := must("admin", "instance", "skill-owner", "ia-skill", "--workspace", "lab"); !strings.Contains(out, "Lab now owns skill ia-skill") {
+		t.Fatalf("skill-owner:\n%s", out)
+	}
+	var skillOwner string
+	if err := db.QueryRow(`SELECT COALESCE(workspace_id,'') FROM skills WHERE id = 'ia-skill'`).Scan(&skillOwner); err != nil || skillOwner != "instaccws-lab" {
+		t.Fatalf("skill-owner did not land: %q %v", skillOwner, err)
+	}
+	if out, err := run("admin", "instance", "skill-owner", "ia-skill", "--workspace", "people"); err == nil {
+		t.Fatalf("skill-owner on an owned skill succeeded:\n%s", out)
+	}
 	must("admin", "instance", "revoke", "carol@lab.invalid", "--workspace", "lab")
 	if role("instaccws-lab", "carol@lab.invalid") != "" {
 		t.Fatal("revoke did not land")

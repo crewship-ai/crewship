@@ -1482,6 +1482,17 @@ func RestoreBackup(ctx context.Context, db *sql.DB, opts RestoreOptions) (result
 				if migrationReplays, err = runRestoreReplays(ctx, tx, replayVersions, restoredWorkspaceIDs(extracted.DBDump), opts.Logger); err != nil {
 					return err
 				}
+				// Every bundle, not only older ones: a skill keeps its id
+				// across a restore, so a fork can land on its source's row.
+				detached, err := database.ReconcileRestoredSkillOwners(ctx, tx, restoredWorkspaceIDs(extracted.DBDump))
+				if err != nil {
+					return errors.Join(ErrRestoreBackfillFailed, err)
+				}
+				if detached > 0 && opts.Logger != nil {
+					opts.Logger(fmt.Sprintf("WARNING: %d skill assignment(s) of the restored agents were dropped: "+
+						"the skill belongs to another workspace on this instance (skill names are instance-wide, "+
+						"so a fork cannot hold its own copy). Import the skill under a new name in the restored workspace.", detached))
+				}
 				if err := replayGuard.restore(ctx, tx); err != nil {
 					return errors.Join(ErrRestoreBackfillFailed, err)
 				}
@@ -2098,13 +2109,13 @@ func runRestoreReplays(ctx context.Context, tx *sql.Tx, versions []int, workspac
 }
 
 // Migrations whose replay widens what a row allows rather than narrowing it:
-// the MCP binding approval marker and the routine http step approvals. Their
-// replays are scoped by workspace, so on a restore into a workspace that is
-// live here (a plain restore under the bundle's own names, or a crew bundle
-// landing in its parent) they would also reach the target's own rows.
+// the MCP binding approval marker, routine http step approvals and skill
+// ownership. Their replays are scoped by workspace, so a restore into an
+// existing workspace could also reach the target's own rows.
 const (
 	replayMCPBindingApproval   = 20261205151434
 	replayRoutineHTTPApprovals = 20261205185757
+	replaySkillOwnership       = 20261217183356
 )
 
 // restoreReplayGuard holds the target's own rows, present in a restored
@@ -2114,8 +2125,9 @@ const (
 // MANAGER binding, an approval dropped by a non-admin change); a restore of
 // an old bundle must not approve it.
 type restoreReplayGuard struct {
-	bindings  []string
-	pipelines []string
+	bindings      []string
+	pipelines     []string
+	unownedSkills []string
 }
 
 // snapshotReplayGuard records those rows. It runs inside the restore
@@ -2145,6 +2157,15 @@ func snapshotReplayGuard(ctx context.Context, tx *sql.Tx, versions []int, worksp
 			return g, fmt.Errorf("backup: record the target's unapproved routines before the restore replay: %w", err)
 		}
 	}
+	if slices.Contains(versions, replaySkillOwnership) {
+		// A restored assignment can make an existing unowned skill look
+		// like the workspace's own, even if it had no holders before the
+		// restore. Protect those rows too. The catalogue is instance-wide.
+		if g.unownedSkills, err = queryIDs(ctx, tx,
+			`SELECT id FROM skills WHERE workspace_id IS NULL AND source != 'BUNDLED'`); err != nil {
+			return g, fmt.Errorf("backup: record unowned skills before the restore replay: %w", err)
+		}
+	}
 	return g, nil
 }
 
@@ -2153,6 +2174,17 @@ func snapshotReplayGuard(ctx context.Context, tx *sql.Tx, versions []int, worksp
 // that predates the approvals table carries none, so every approval row it
 // has now came from the replay.
 func (g restoreReplayGuard) restore(ctx context.Context, tx *sql.Tx) error {
+	if len(g.unownedSkills) > 0 {
+		ids, err := json.Marshal(g.unownedSkills)
+		if err != nil {
+			return err
+		}
+		if _, err := tx.ExecContext(ctx,
+			`UPDATE skills SET workspace_id = NULL
+			  WHERE workspace_id IS NOT NULL AND id IN (SELECT value FROM json_each(?))`, string(ids)); err != nil {
+			return fmt.Errorf("backup: keep the target's unowned skills unowned after the restore replay: %w", err)
+		}
+	}
 	if len(g.bindings) > 0 {
 		ids, err := json.Marshal(g.bindings)
 		if err != nil {

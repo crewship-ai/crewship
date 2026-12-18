@@ -348,6 +348,50 @@ func TestRestore_PreRC4Bundle_ReplayLeavesTargetOwnRowsUnapproved(t *testing.T) 
 	}
 }
 
+// A legacy bundle can supply a new skill, or an assignment to an existing
+// unowned skill. Only a skill the restore actually inserts gets an owner.
+func TestRestore_SkillReplayPreservesExistingUnownedSkills(t *testing.T) {
+	ctx := context.Background()
+	db := openMigratedDBCov(t)
+	ws, _ := seedCovWorkspace(t, db, "skillguard")
+	execAll(t, db,
+		[]any{`INSERT INTO skills(id,name,slug,display_name) VALUES
+			('sk_new','new','new','New'), ('sk_existing','existing','existing','Existing')`},
+		[]any{`INSERT INTO agent_skills(id,agent_id,skill_id) VALUES
+			('as_new','a_cov_skillguard','sk_new'), ('as_existing','a_cov_skillguard','sk_existing')`},
+	)
+	dump, err := DumpWorkspace(ctx, db, ws)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, row := range dump.Tables["skills"] {
+		delete(row, "workspace_id")
+	}
+	bundle := plaintextBundleFromDump(t, dump, withoutVersions(AppliedMigrationVersions(ctx, db), replaySkillOwnership))
+	// sk_existing now has no holders. sk_local was never in the bundle,
+	// but the restored workspace alone holds it on the target.
+	execAll(t, db,
+		[]any{`DELETE FROM agent_skills WHERE id IN ('as_new','as_existing')`},
+		[]any{`DELETE FROM skills WHERE id = 'sk_new'`},
+		[]any{`INSERT INTO skills(id,name,slug,display_name) VALUES ('sk_local','local','local','Local')`},
+		[]any{`INSERT INTO agent_skills(id,agent_id,skill_id) VALUES ('as_local','a_cov_skillguard','sk_local')`},
+	)
+	res, err := RestoreBackup(ctx, db, RestoreOptions{Path: bundle, Actor: covAdminActor()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(res.MigrationReplays, []int{replaySkillOwnership}) {
+		t.Fatalf("migration replays = %v", res.MigrationReplays)
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM skills WHERE id = 'sk_new' AND workspace_id = ?`, ws); n != 1 {
+		t.Error("newly restored skill did not get its owner")
+	}
+	if n := countRows(t, db, `SELECT COUNT(*) FROM skills s JOIN agent_skills h ON h.skill_id = s.id
+		WHERE s.id IN ('sk_existing','sk_local') AND s.workspace_id IS NULL AND h.agent_id = 'a_cov_skillguard'`); n != 2 {
+		t.Errorf("existing unowned skills still held after restore = %d, want 2", n)
+	}
+}
+
 // a bundle from before 20261119175019 carries grants of tombstoned
 // agents. The restore drops them, with one REVOKE audit row each, inside the
 // restore transaction; a live agent's grant is kept.

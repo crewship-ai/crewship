@@ -100,7 +100,7 @@ CREATE TABLE skills (
     maturity TEXT, scan_status TEXT, description_quality TEXT,
     verification TEXT, pricing_tier TEXT,
     locked INTEGER NOT NULL DEFAULT 0,
-    created_at TEXT, updated_at TEXT,
+    created_at TEXT, updated_at TEXT, workspace_id TEXT,
     UNIQUE(vendor, slug)
 );`
 
@@ -212,7 +212,7 @@ func TestUpsert_InsertErrorSurfaces(t *testing.T) {
 	}
 	t.Cleanup(func() { _ = db.Close() })
 	// Table exists for the SELECT but lacks most columns → INSERT fails.
-	if _, err := db.Exec(`CREATE TABLE skills (id TEXT, vendor TEXT, slug TEXT)`); err != nil {
+	if _, err := db.Exec(`CREATE TABLE skills (id TEXT, vendor TEXT, slug TEXT, workspace_id TEXT)`); err != nil {
 		t.Fatal(err)
 	}
 	parsed := &skills.ParsedSkill{Meta: skills.SkillMeta{}, Content: "x"}

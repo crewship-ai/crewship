@@ -264,6 +264,10 @@ func (h *SkillProposedHandler) Approve(w http.ResponseWriter, r *http.Request) {
 		if refuseLockedSkill(w, r, h.journal, wsID, body.CrewID, journal.ActorUser, actorID, "proposed_approve", err) {
 			return
 		}
+		if errors.Is(err, skills.ErrSkillOwnedElsewhere) {
+			replyError(w, http.StatusConflict, err.Error())
+			return
+		}
 		// Surface the importer's own error — typically a parser
 		// validation failure (frontmatter malformed) or a license
 		// rejection. 422 because the request was well-formed but the

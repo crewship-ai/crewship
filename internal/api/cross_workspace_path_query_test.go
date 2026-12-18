@@ -78,7 +78,10 @@ func TestCrossWorkspaceFence_SkillsGenerate_PathQueryDivergence(t *testing.T) {
 	if rr.Code == http.StatusPreconditionFailed {
 		return // handler looked in the attacker's workspace — the fence held
 	}
-	t.Fatalf("LEAKED: POST /workspaces/{victim}/skills/generate?workspace_id={attacker} returned %d, want 412.\n"+
+	if rr.Code == http.StatusNotFound && strings.Contains(rr.Body.String(), "Workspace not found") {
+		return // RequireWorkspace refused the disagreement before any handler ran
+	}
+	t.Fatalf("LEAKED: POST /workspaces/{victim}/skills/generate?workspace_id={attacker} returned %d, want 412 or the path/query 404.\n"+
 		"412 means the handler looked for an Anthropic credential in the ATTACKER's workspace (there is none).\n"+
 		"Any other status means it resolved the workspace from the path and reached the VICTIM's credential.\nbody=%s",
 		rr.Code, fenceTrim(rr.Body.String()))
@@ -94,7 +97,7 @@ var pathWorkspaceAllowlist = map[string]string{
 	// below and only then written to the context.
 	"middleware.go": "the middleware that resolves and validates the workspace",
 	// Presence check only: the value is never used to scope anything (skills
-	// are instance-wide), it just rejects a malformed route match.
+	// are owned per workspace through the context), it just rejects a malformed route match.
 	"skills_bulk_import.go": "emptiness check only; the value is not used to scope any query",
 	// Equality rejection only: every query uses WorkspaceIDFromContext. The
 	// path can only deny a mismatch, never choose or widen the tenant. Covered

@@ -161,6 +161,28 @@ func (h *SkillGenerateHandler) Generate(w http.ResponseWriter, r *http.Request) 
 		model = llm.DefaultModel("anthropic")
 	}
 
+	// A name a bundled skill needs, or one a skill of another workspace
+	// uses, is refused before spending an LLM call, with the same answer
+	// either way and before the lock check, which would otherwise tell
+	// another workspace's skill apart. This workspace's own skill under the
+	// name still reaches the lock check, and the insert refuses it.
+	if skills.ReservedName(body.Slug, "") {
+		writeProblem(w, r, http.StatusConflict, skills.NameTakenDetail(body.Slug))
+		return
+	}
+	var takenBy sql.NullString
+	switch err := h.db.QueryRowContext(r.Context(),
+		`SELECT workspace_id FROM skills WHERE slug = ? OR name = ? ORDER BY workspace_id IS ? DESC LIMIT 1`,
+		body.Slug, body.Slug, wsID).Scan(&takenBy); {
+	case err == nil && takenBy.String != wsID:
+		writeProblem(w, r, http.StatusConflict, skills.NameTakenDetail(body.Slug))
+		return
+	case err != nil && !errors.Is(err, sql.ErrNoRows):
+		h.logger.Error("check generated skill name", "error", err, "slug", body.Slug)
+		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
+		return
+	}
+
 	// A locked skill is never regenerated; refuse before spending an LLM call.
 	if lockErr := skills.CheckUnlocked(r.Context(), h.db, body.Slug); lockErr != nil {
 		actor, actorID := skillWriteActor(r)
@@ -218,13 +240,13 @@ func (h *SkillGenerateHandler) Generate(w http.ResponseWriter, r *http.Request) 
 			category, source, content, tags, credential_requirements,
 			vendor, spdx_license, runtime, maturity, scan_status,
 			description_quality, license,
-			created_at, updated_at
+			created_at, updated_at, workspace_id
 		) VALUES (
 			?, ?, ?, ?, ?, ?, ?,
 			?, 'GENERATED', ?, ?, ?,
 			'workspace', NULL, 'INSTRUCTIONS', 'EXPERIMENTAL', ?,
 			?, ?,
-			?, ?
+			?, ?, ?
 		)`,
 		skillID, body.Slug, body.Slug, displayName,
 		nullableStrIfc(parsed.Meta.Description), firstNonEmpty(parsed.Meta.Version, "0.1.0"),
@@ -232,11 +254,15 @@ func (h *SkillGenerateHandler) Generate(w http.ResponseWriter, r *http.Request) 
 		firstNonEmpty(parsed.Meta.Category, "CUSTOM"), parsed.Content, tagsJSON, credReqJSON,
 		scan.Status,
 		nullableStrIfc(descQuality), nullableStrIfc(parsed.Meta.License),
-		now, now,
+		now, now, wsID,
 	)
 	if insertErr != nil {
+		if skills.IsNameConflict(insertErr) {
+			writeProblem(w, r, http.StatusConflict, skills.NameTakenDetail(body.Slug))
+			return
+		}
 		h.logger.Error("insert generated skill", "error", insertErr, "slug", body.Slug)
-		writeProblem(w, r, http.StatusConflict, "could not insert generated skill — slug may already exist: "+insertErr.Error())
+		writeProblem(w, r, http.StatusInternalServerError, "Internal server error")
 		return
 	}
 

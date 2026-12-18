@@ -242,6 +242,21 @@ func softDeleteWorkspaceTx(ctx context.Context, tx *sql.Tx, workspaceID, now str
 		"DELETE FROM workspace_members WHERE workspace_id = ?", workspaceID); err != nil {
 		return nil, fmt.Errorf("cascade delete workspace_members: %w", err)
 	}
+	// The workspace's own skills go with it: no other workspace can see or
+	// use them, and leaving them would keep their names taken for good.
+	// One an agent of another live workspace still holds (a fork landed on
+	// it) loses its owner instead, so it stays readable there and nobody
+	// can change it.
+	const heldElsewhere = `EXISTS (SELECT 1 FROM agent_skills h JOIN agents a ON a.id = h.agent_id
+		 WHERE h.skill_id = skills.id AND a.deleted_at IS NULL AND a.workspace_id != ?)`
+	if _, err := tx.ExecContext(ctx,
+		`UPDATE skills SET workspace_id = NULL WHERE workspace_id = ? AND `+heldElsewhere, workspaceID, workspaceID); err != nil {
+		return nil, fmt.Errorf("release shared workspace skills: %w", err)
+	}
+	if _, err := tx.ExecContext(ctx,
+		`DELETE FROM skills WHERE workspace_id = ? AND source != 'BUNDLED'`, workspaceID); err != nil {
+		return nil, fmt.Errorf("cascade delete workspace skills: %w", err)
+	}
 	if _, err := tx.ExecContext(ctx,
 		"UPDATE workspaces SET deleted_at = ? WHERE id = ?", now, workspaceID); err != nil {
 		return nil, fmt.Errorf("soft-delete workspace: %w", err)
