@@ -278,12 +278,6 @@ func (imp *Importer) upsertEnriched(
 	descQuality := fields.DescriptionQuality
 	now := time.Now().UTC().Format(time.RFC3339)
 
-	// A workspace may not claim a name a bundled skill needs: the catalogue
-	// would fail to seed it for every workspace.
-	if ReservedName(slug, vendor) || ReservedName(slug, fields.Vendor) {
-		return nil, &OwnedElsewhereError{Slug: slug}
-	}
-
 	var existingID, existingSource string
 	var existingWorkspace sql.NullString
 	err = imp.db.QueryRowContext(ctx,
@@ -301,6 +295,11 @@ func (imp *Importer) upsertEnriched(
 			"skill %q is BUNDLED (curated, ships with the binary); "+
 				"refusing to overwrite. Pick a different slug, or delete the bundled "+
 				"row first if this is intentional.", slug)
+	}
+	// A workspace may not claim a name a bundled skill needs, even before the
+	// catalogue seeds it: seeding would then fail for every workspace.
+	if ReservedName(slug, vendor) || ReservedName(slug, fields.Vendor) {
+		return nil, &OwnedElsewhereError{Slug: slug}
 	}
 	// Slugs are unique across the instance, but a skill belongs to one
 	// workspace: an import never rewrites a skill this workspace does not own.

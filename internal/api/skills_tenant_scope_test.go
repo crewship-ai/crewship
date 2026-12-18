@@ -253,6 +253,8 @@ func TestSkillScope_BundledAndUnownedSkillsAreReadOnly(t *testing.T) {
 // bundled skill needs is refused even before the catalogue seeds it.
 func TestSkillScope_RefusedNamesAnswerAlike(t *testing.T) {
 	w := newSkillScopeWorld(t)
+	// As before the catalogue has seeded the bundled skill.
+	execOrFatal(t, w.db, `DELETE FROM skills WHERE slug = 'crewship-craft'`)
 	for _, tc := range []struct{ name, content string }{
 		{"owned-a", "---\nname: owned-a\ndescription: another workspace's name\n---\n# x"},
 		{"crewship-craft", "---\nname: crewship-craft\ndescription: a bundled skill's name\n---\n# x"},
