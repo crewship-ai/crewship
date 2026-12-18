@@ -428,3 +428,19 @@ describe("Sheet identity", () => {
     expect(css).toContain("--color-sheet-soft: var(--sheet-soft);")
   })
 })
+
+describe("Crewship mark colour", () => {
+  // The sail is the logo: always the default blue accent, whatever accent is picked.
+  // In file order: the light :root block, the .dark block, then the print reset.
+  const marks = [...css.matchAll(/--mark:\s*(#[0-9A-Fa-f]{6});/g)].map((m) => m[1])
+  it("matches the blue accent in light and dark", () => {
+    const light = accentBlock(accentsCss, "blue", "light").get("brand")
+    expect(marks).toEqual([light, accentBlock(accentsCss, "blue", "dark").get("brand"), light])
+  })
+  it("is never set by an accent block", () => {
+    expect(accentsCss).not.toMatch(/--mark:/)
+  })
+  it("is exposed to Tailwind as fill-mark and text-mark", () => {
+    expect(css).toContain("--color-mark: var(--mark);")
+  })
+})

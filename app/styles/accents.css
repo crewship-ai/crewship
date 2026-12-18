@@ -1,6 +1,8 @@
 /* ── Accent themes ─────────────────────────────────────────────────────────
  *
- * The only place brand colours are written. app/globals.css maps these onto
+ * The only place brand colours are written, except the fixed logo blue
+ * --mark in app/globals.css (the sail never follows the accent).
+ * app/globals.css maps these onto
  * the app tokens (--primary, --ring, selection, blue chips); components never
  * name an accent. The list the picker offers is lib/theme/accents.ts.
  *

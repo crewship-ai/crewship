@@ -17,7 +17,7 @@ const SWELL_STAGGER_MS = 350
  */
 export function SailsMark({ className }: { className?: string }) {
   return (
-    <svg viewBox={`0 0 ${MARK_GEOMETRY.width} ${MARK_GEOMETRY.height}`} aria-hidden data-testid="sails-mark" className={cn("v5-sails text-primary", className)} fill="currentColor">
+    <svg viewBox={`0 0 ${MARK_GEOMETRY.width} ${MARK_GEOMETRY.height}`} aria-hidden data-testid="sails-mark" className={cn("v5-sails text-mark", className)} fill="currentColor">
       <style>{`
         @keyframes v5-sail-in { from { translate: 0 -38%; opacity: 0; } to { translate: 0 0; opacity: 1; } }
         @keyframes v5-sail-swell { 0%, 100% { transform: rotate(0deg) scaleY(1); } 50% { transform: rotate(-2.2deg) scaleY(1.025); } }

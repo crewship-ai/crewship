@@ -44,7 +44,7 @@ export function SetupFrame({ children }: { children: React.ReactNode }) {
   return (
     <div data-slot="setup-frame" className="touch-form flex min-h-dvh flex-col bg-surface-subtle">
       <div className="flex h-14 shrink-0 items-center gap-2.5 px-4 md:h-16 md:px-6">
-        <CrewshipLogo tight className="h-7 w-auto text-foreground" aria-hidden />
+        <CrewshipLogo tight className="h-7 w-auto text-mark" aria-hidden />
         <span className="text-body font-semibold tracking-tight text-foreground">Crewship</span>
         <span className="text-micro font-semibold uppercase tracking-wider text-muted-foreground-soft">Setup</span>
       </div>

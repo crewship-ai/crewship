@@ -1,0 +1,1 @@
+- The Crewship sail is now the brand blue in every place it appears: chat, new chat, phone toolbar, sign-in, setup and the admin overview.

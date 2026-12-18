@@ -40,6 +40,13 @@ describe("V4 working mark", () => {
     expect(screen.getByTestId("v5-sail").querySelectorAll("path")).toHaveLength(3)
   })
 
+  it("paints the sail in the fixed brand blue, never the user's accent", () => {
+    render(<V5Sail running />)
+    const cls = screen.getByTestId("v5-sail").getAttribute("class") ?? ""
+    expect(cls).toContain("fill-mark")
+    expect(cls).not.toContain("fill-primary")
+  })
+
   it("shows one muted status line, elapsed time and tokens; never a live region", () => {
     vi.useFakeTimers({ now: at.getTime() + 8_000 })
     state.reduced = true
