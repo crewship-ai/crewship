@@ -153,39 +153,42 @@ func TestLoadDotEnvLocalCov_NoFileStillBridges(t *testing.T) {
 	}
 }
 
-// ─── readSetupTokenFile ──────────────────────────────────────────────────
-
-func TestReadSetupTokenFileCov_StoragePathWins(t *testing.T) {
-	dir := t.TempDir()
+func TestBootstrapCodeForServer(t *testing.T) {
+	root := t.TempDir()
 	token := strings.Repeat("ab12", 16)
-	content := "# crewship: one-shot bootstrap token\n#\n\n" + token + "\n"
-	if err := os.WriteFile(filepath.Join(dir, "initial_setup_token"), []byte(content), 0o600); err != nil {
+	t.Setenv("CREWSHIP_HOME", root)
+	t.Setenv("CREWSHIP_DATA_DIR", "")
+	path := filepath.Join(root, "bootstrap-token")
+	const local = "http://127.0.0.1:8080"
+	const remote = "https://remote.example"
+	if code, err := bootstrapCodeForServer(local, ""); err != nil || code != "" {
+		t.Fatal("an initialized installation requires no local file")
+	}
+	if _, err := bootstrapCodeForServer(remote, path); err == nil {
+		t.Fatal("explicit missing setup file was ignored")
+	}
+	if err := os.WriteFile(path, []byte(token+"\n"), 0600); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CREWSHIP_STORAGE_BASE_PATH", dir)
-	if got := readSetupTokenFile(); got != token {
-		t.Errorf("readSetupTokenFile() = %q, want %q (comments skipped)", got, token)
+	for _, tc := range []struct{ server, file, want string }{
+		{local, "", token}, {"http://[::1]:8080", "", token},
+		{remote, "", ""}, {remote, path, token},
+	} {
+		got, err := bootstrapCodeForServer(tc.server, tc.file)
+		if err != nil || got != tc.want {
+			t.Errorf("wrong setup file selection for %s: %v", tc.server, err)
+		}
 	}
-}
-
-func TestReadSetupTokenFileCov_MissingEverywhere(t *testing.T) {
-	covUnsetenv(t, "CREWSHIP_STORAGE_BASE_PATH")
-	t.Setenv("HOME", t.TempDir()) // isolate ~/.crewship lookup
-	if got := readSetupTokenFile(); got != "" {
-		t.Errorf("readSetupTokenFile() = %q, want empty when no candidate files", got)
-	}
-}
-
-func TestReadSetupTokenFileCov_CommentOnlyFile(t *testing.T) {
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "initial_setup_token"),
-		[]byte("# only comments\n#\n"), 0o600); err != nil {
+	if err := os.Chmod(path, 0644); err != nil {
 		t.Fatal(err)
 	}
-	t.Setenv("CREWSHIP_STORAGE_BASE_PATH", dir)
-	t.Setenv("HOME", t.TempDir())
-	if got := readSetupTokenFile(); got != "" {
-		t.Errorf("readSetupTokenFile() = %q, want empty for comment-only file", got)
+	if _, err := bootstrapCodeForServer(local, ""); err == nil {
+		t.Fatal("accepted a public file")
+	}
+	for _, malformed := range []string{"", "# only comments", "abcd", token + "\n" + token} {
+		if _, err := parseBootstrapCode([]byte(malformed)); err == nil {
+			t.Error("accepted a malformed code")
+		}
 	}
 }
 
@@ -203,8 +206,8 @@ func TestPostBootstrapCov_Headers(t *testing.T) {
 	}
 	_ = resp.Body.Close()
 	call := s.CallsFor("POST", "/api/v1/bootstrap")[0]
-	if got := call.Headers.Get("X-Setup-Token"); got != "tok-setup-123" {
-		t.Errorf("X-Setup-Token = %q", got)
+	if call.Headers.Get("X-Setup-Token") != "" || !strings.Contains(string(call.Body), `"setup_token":"tok-setup-123"`) {
+		t.Error("expected a setup code only in the JSON body")
 	}
 	if got := call.Headers.Get("Content-Type"); got != "application/json" {
 		t.Errorf("Content-Type = %q", got)
@@ -357,7 +360,7 @@ func TestSeedBootstrapCov_Unreachable(t *testing.T) {
 	flagServer = url
 	cliCfg = &cli.CLIConfig{}
 
-	_, _, err := seedBootstrap(context.Background(), "pw")
+	_, _, err := seedBootstrap(context.Background(), "pw", "")
 	if err == nil || !strings.Contains(err.Error(), "bootstrap request failed") {
 		t.Errorf("want transport failure; got %v", err)
 	}
@@ -372,7 +375,7 @@ func TestSeedBootstrapCov_HardFailure(t *testing.T) {
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{}
 
-	_, _, err := seedBootstrap(context.Background(), "pw")
+	_, _, err := seedBootstrap(context.Background(), "pw", "")
 	if err == nil || !strings.Contains(err.Error(), "bootstrap failed: HTTP 500") {
 		t.Errorf("want hard failure; got %v", err)
 	}
@@ -388,7 +391,7 @@ func TestSeedBootstrapCov_AlreadyInitializedNoAuth(t *testing.T) {
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{} // no token → requireAuth fails
 
-	_, _, err := seedBootstrap(context.Background(), "pw")
+	_, _, err := seedBootstrap(context.Background(), "pw", "")
 	if err == nil || !strings.Contains(err.Error(), "DB already initialized") ||
 		!strings.Contains(err.Error(), "not logged in") {
 		t.Errorf("want already-initialized + login hint; got %v", err)
@@ -407,7 +410,7 @@ func TestSeedBootstrapCov_ConflictFallsBackToExistingAuth(t *testing.T) {
 	flagServer = s.URL()
 	cliCfg = &cli.CLIConfig{Token: "existing-token", Workspace: covWorkspaceIDCli1}
 
-	client, userID, err := seedBootstrap(context.Background(), "pw")
+	client, userID, err := seedBootstrap(context.Background(), "pw", "")
 	if err != nil {
 		t.Fatalf("seedBootstrap: %v", err)
 	}
@@ -618,24 +621,23 @@ func TestRunSeedCov_NukeRefusedNonInteractive(t *testing.T) {
 
 func TestReadSetupTokenInstallationHome(t *testing.T) {
 	root, legacy := t.TempDir(), t.TempDir()
-	if err := os.WriteFile(filepath.Join(root, "initial_setup_token"), []byte("new-home-token\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(legacy, "initial_setup_token"), []byte("legacy-token\n"), 0600); err != nil {
-		t.Fatal(err)
-	}
 	t.Setenv("CREWSHIP_HOME", root)
 	t.Setenv("CREWSHIP_DATA_DIR", legacy)
 	t.Setenv("CREWSHIP_STORAGE_BASE_PATH", legacy)
-	if got := readSetupTokenFile(); got != "new-home-token" {
-		t.Fatalf("home precedence: %q", got)
+	const local = "http://localhost:8080"
+	if _, err := bootstrapCodeForServer(local, ""); err == nil {
+		t.Fatal("conflicting roots were accepted")
 	}
+	t.Setenv("CREWSHIP_DATA_DIR", "")
 	t.Setenv("CREWSHIP_HOME", "relative")
-	if got := readSetupTokenFile(); got != "" {
-		t.Fatalf("relative root leaked token: %q", got)
+	if _, err := bootstrapCodeForServer(local, ""); err == nil {
+		t.Fatal("relative root was accepted")
 	}
-	t.Setenv("CREWSHIP_HOME", t.TempDir())
-	if got := readSetupTokenFile(); got != "" {
-		t.Fatalf("missing home read unrelated token: %q", got)
+	t.Setenv("CREWSHIP_HOME", root)
+	if err := os.WriteFile(filepath.Join(legacy, "bootstrap-token"), []byte(strings.Repeat("a", 64)), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if got, err := bootstrapCodeForServer(local, ""); err != nil || got != "" {
+		t.Fatal("read an unrelated installation's code")
 	}
 }

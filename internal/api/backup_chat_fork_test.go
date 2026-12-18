@@ -31,7 +31,8 @@ func TestBackupForkBootstrappedChat(t *testing.T) {
 		Workspace string `json:"workspace_id"`
 	}
 	created(auth.Bootstrap, httptest.NewRequest("POST", "/api/v1/bootstrap", jsonBody(map[string]string{
-		"email": "owner@example.test", "full_name": "Restore Owner", "password": generateCUID() + "Aa3!",
+		"setup_token": armBootstrapForTest(t, auth),
+		"email":       "owner@example.test", "full_name": "Restore Owner", "password": generateCUID() + "Aa3!",
 	})), &account)
 	owner, ws := account.User, account.Workspace
 	require.NotEmpty(t, owner)

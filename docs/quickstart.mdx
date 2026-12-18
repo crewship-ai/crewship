@@ -118,11 +118,8 @@ For pinned versions, custom install directories, and air-gapped install paths se
     <Tabs>
       <Tab title="Browser">
         1. Open **`http://localhost:8080`** — `/login` auto-redirects to `/bootstrap` on a fresh instance.
-        2. Fill in name + email + password (min 8 chars), click **Continue**.
-
-        Single-form bootstrap, no token to copy from anywhere.
-
-        **No rush by default.** The bootstrap page stays open until you create the first admin — the empty user table is the gate, so take your time (the same first-run pattern as GitLab/Grafana). Once an admin exists, `/bootstrap` is closed for good.
+        2. Open the private `bootstrap-token` file in the server's data directory. Copy its one-time code into **Setup code**.
+        3. Enter your name, email and password, confirm the password and choose **Continue**.
       </Tab>
       <Tab title="CLI / headless / CI">
         For Ansible, Terraform, GitOps, or any provisioning flow where launching a browser isn't an option:
@@ -139,7 +136,7 @@ For pinned versions, custom install directories, and air-gapped install paths se
     </Tabs>
 
     <Note>
-      **Hardening for public instances (opt-in).** If you expose a fresh instance to the internet *before* bootstrapping it, set `CREWSHIP_BOOTSTRAP_WINDOW=5m` (any Go duration) to arm a finite deploy-race window: `/bootstrap` accepts requests only for that interval after startup, then returns `410 Bootstrap window expired — restart the server to open a new one` so a scanner can't grab the admin account. Both the browser form and `crewship init` POST the same `/api/v1/bootstrap` endpoint and share the window; for unattended provisioning that lands minutes-to-hours after boot, restart the server immediately before the call so the window is fresh. Left unset (the default), bootstrap simply stays open until the first admin exists.
+      On a fresh installation the code expires after 30 minutes by default. Set `CREWSHIP_BOOTSTRAP_WINDOW` to a positive duration such as `5m` to change this. Restarting a fresh server replaces the code. The server removes the file once setup succeeds. The local CLI reads it automatically when it shares the server's installation directory. For unattended remote setup, pass `--setup-token-file` with the path to a private copy and delete the copy after setup.
     </Note>
   </Step>
 

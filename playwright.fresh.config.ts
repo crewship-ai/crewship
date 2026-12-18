@@ -19,6 +19,7 @@ import { baseURL, skipWebServer, webServerConfig } from "./playwright.shared"
  * go green.) Local devs run the same way against any freshly-started server:
  *
  *   PLAYWRIGHT_BASE_URL=http://localhost:8080 \
+ *     CREWSHIP_SETUP_TOKEN_FILE=/path/to/bootstrap-token \
  *     pnpm exec playwright test --config=playwright.fresh.config.ts
  */
 export default defineConfig({
@@ -27,7 +28,7 @@ export default defineConfig({
   // No globalSetup — see header. Each spec brings its own state.
   fullyParallel: false,
   forbidOnly: !!process.env.CI,
-  // Bootstrap is a one-shot — POST /api/v1/bootstrap returns 403 after
+  // Bootstrap is a one-shot — POST /api/v1/bootstrap returns 410 after
   // the first user exists. Retries can't help and they turn real
   // failures into 3× the noise, so disable them regardless of env.
   retries: 0,
@@ -38,10 +39,8 @@ export default defineConfig({
     baseURL,
     storageState: { cookies: [], origins: [] },
     screenshot: "only-on-failure",
-    // retries: 0 above means on-first-retry never fires; retain-on-
-    // failure keeps the trace whenever a test fails so debugging
-    // doesn't depend on a retry that won't happen.
-    trace: "retain-on-failure",
+    // A trace would persist the bootstrap request body and its setup token.
+    trace: "off",
   },
 
   projects: [{ name: "chromium", use: { ...devices["Desktop Chrome"] } }],

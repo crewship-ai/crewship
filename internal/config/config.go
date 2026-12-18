@@ -223,6 +223,9 @@ type LoggingConfig struct {
 	Format string `yaml:"format"` // "json" | "text"
 }
 
+// DefaultBootstrapWindow is the lifetime of a first-run setup code.
+const DefaultBootstrapWindow = 30 * time.Minute
+
 // AuthConfig holds authentication settings including JWT secrets, WebSocket
 // token expiry, internal token for IPC auth, and signup policy.
 type AuthConfig struct {
@@ -235,12 +238,10 @@ type AuthConfig struct {
 	GoogleClientID      string                    `yaml:"google_client_id"`
 	GoogleSecret        string                    `yaml:"google_client_secret"`
 
-	// BootstrapWindow controls the first-run /bootstrap window. Zero (the
-	// default) keeps bootstrap open until the first admin exists — the empty
-	// users table is the gate (GitLab-style first run). A positive value
-	// (env CREWSHIP_BOOTSTRAP_WINDOW=<duration>, e.g. "5m") opts into a
-	// finite deploy-race window that refuses /bootstrap after it elapses —
-	// for instances exposed to the internet before they're bootstrapped.
+	// BootstrapDataDir is the resolved installation root. Only the server
+	// startup path supplies it, independently of storage and database paths.
+	BootstrapDataDir string `yaml:"-" json:"-"`
+	// Non-positive durations use DefaultBootstrapWindow.
 	BootstrapWindow time.Duration `yaml:"bootstrap_window"`
 }
 
@@ -334,9 +335,10 @@ func Default() *Config {
 			Format: "json",
 		},
 		Auth: AuthConfig{
-			WSTokenExpiry: 5 * time.Minute,
-			NextjsURL:     "http://localhost:8080",
-			AllowSignup:   false,
+			BootstrapWindow: DefaultBootstrapWindow,
+			WSTokenExpiry:   5 * time.Minute,
+			NextjsURL:       "http://localhost:8080",
+			AllowSignup:     false,
 		},
 		LLMProxy: LLMProxyConfig{
 			Enabled:             true,
@@ -850,7 +852,7 @@ func applyEnvOverrides(cfg *Config) {
 		if d, err := time.ParseDuration(v); err == nil && d > 0 {
 			cfg.Auth.BootstrapWindow = d
 		} else {
-			slog.Warn("ignoring invalid CREWSHIP_BOOTSTRAP_WINDOW (want a positive Go duration like 5m; default keeps bootstrap open until the first admin)", "value", v, "error", err)
+			slog.Warn("ignoring invalid CREWSHIP_BOOTSTRAP_WINDOW, expected a positive Go duration such as 5m")
 		}
 	}
 	if v := os.Getenv("GOOGLE_CLIENT_ID"); v != "" {

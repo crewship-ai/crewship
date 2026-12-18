@@ -1191,6 +1191,16 @@ cmd_seed() {
   (
     cd "$PROJECT_DIR"
     # Environment was loaded once before resolving installation paths.
+    # Keep a caller-selected server or setup file independent of this checkout.
+    local arg setup_file="$DEV_HOME/bootstrap-token"
+    for arg in "$@"; do
+      case "$arg" in
+        --server|--server=*|-s*|--setup-token-file|--setup-token-file=*) setup_file="" ;;
+      esac
+    done
+    if [[ -n "$setup_file" && -f "$setup_file" ]]; then
+      set -- --setup-token-file "$setup_file" "$@"
+    fi
     "$DEV_BINARY" seed --server "http://localhost:${GO_PORT:-8080}" --with-team-chat "$@"
   )
 

@@ -44,8 +44,10 @@ if [[ "${1:-}" == "--inner" ]]; then
   trap 'kill "$docs" 2>/dev/null || true; wait "$docs" 2>/dev/null || true' EXIT
   for _ in $(seq 1 60); do [[ -S "$service_socket" ]] && break; sleep 0.5; done
   [[ -S "$service_socket" ]] || die "Docs engine did not open its socket"
+  E2E_CREWSHIP_DATA_DIR=$(field data_dir)
   for attempt in 1 2 3; do
-    if "$binary" seed --offline-demo --with-users --skip-issues --server "$CREWSHIP_SERVER"; then break; fi
+    if CREWSHIP_HOME="$E2E_CREWSHIP_DATA_DIR" CREWSHIP_DATA_DIR="$E2E_CREWSHIP_DATA_DIR" \
+      "$binary" seed --offline-demo --with-users --skip-issues --server "$CREWSHIP_SERVER"; then break; fi
     [[ $attempt -lt 3 ]] || die "seed failed"
     sleep 5
   done
@@ -53,7 +55,6 @@ if [[ "${1:-}" == "--inner" ]]; then
   CREWSHIP_WORKSPACE=$ws "$binary" admin ratelimits set http.api_per_min 1000
   docs_status=$("$binary" doc status)
   [[ $docs_status == *'"enabled":true'* ]] || die "Docs are not enabled on the throwaway server"
-  E2E_CREWSHIP_DATA_DIR=$(field data_dir)
   export PLAYWRIGHT_BASE_URL=$CREWSHIP_SERVER CREWSHIP_BIN=$binary COLLAB_THROWAWAY_NAME=$name E2E_CREWSHIP_DATA_DIR
   cd "$ROOT"
   status=0

@@ -45,6 +45,7 @@ func ResolvePaths(cfg *Config, root, databaseFlag string) (*ResolvedPaths, error
 	if !filepath.IsAbs(root) {
 		return nil, fmt.Errorf("installation data root must be absolute: %q", root)
 	}
+	cfg.Auth.BootstrapDataDir = root
 	result := &ResolvedPaths{Sources: make(map[string]string), Paths: make(map[string]string), Legacy: make(map[string]string)}
 	result.DatabaseURL = databaseFlag
 	result.Sources["database"] = "flag"

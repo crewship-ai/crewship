@@ -35,7 +35,7 @@ func TestFinalCoreRequestCatalogCoversAllRemainingGenericBodies(t *testing.T) {
 func TestFinalCoreRequestCatalogPinsHandlerFields(t *testing.T) {
 	_, components := finalRequestCrewsAgentsWorkspacesChatsSchemaCatalog()
 	checks := map[string][]string{
-		"FinalCoreBootstrapRequest":             {"full_name", "email", "password"},
+		"FinalCoreBootstrapRequest":             {"full_name", "email", "password", "setup_token"},
 		"FinalCoreAgentRehireRequest":           {"ttl_minutes", "reason"},
 		"FinalCoreWorkspaceCapabilitiesRequest": {"set", "grant", "revoke", "preset"},
 		"FinalCoreIssueReviewRequest":           {"action", "comment", "reassign_to", "revision", "brief_revision"},

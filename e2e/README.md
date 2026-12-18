@@ -6,6 +6,12 @@ authenticated-server and isolated-fixture tests.
 
 ## Suite selection
 
+For the fresh installation suite, set `PLAYWRIGHT_BASE_URL` to the disposable
+server and `CREWSHIP_SETUP_TOKEN_FILE` to the matching `bootstrap-token` file.
+Use the current file after every server restart. The suite reads it only
+when submitting the first administrator form. Leave tracing off to keep
+the setup code out of test artifacts.
+
 | Configuration | Tests and prerequisites | Caller |
 | --- | --- | --- |
 | [playwright.wordcraft-ce.config.ts](../playwright.wordcraft-ce.config.ts) | Explicit C-E native WordCraft journeys and latency; owned shared document, two writer identities and real integration observations required; missing inputs fail | [WordCraft C-E acceptance](wordcraft-ce/README.md) |

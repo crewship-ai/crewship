@@ -34,7 +34,7 @@ For one-off recovery without shell access, the in-band `/forgot` flow above is t
 
 | Term | What it means here |
 |------|-------------------|
-| **Bootstrap** | First-server-start endpoint (`POST /api/v1/bootstrap`) that creates the initial `OWNER` from a fresh database. Idempotent: refuses to mint a second admin if one already exists. The web wizard at `/bootstrap` is the human surface; CI installs hit the endpoint directly. |
+| **Bootstrap** | On a fresh database, the operator uses the one-time setup code from the server data directory to create the first `OWNER` via `/bootstrap` or `crewship init`. |
 | **Session** | A server-side row in the sessions store, identified by a cookie set on sign-in. Listable + revocable by the owning user via `GET /api/v1/auth/sessions` and `POST /api/v1/auth/sessions/{id}/revoke`. Backs every authed HTTP request. |
 | **`RequireAuth` middleware** | The mux wrapper (`r.authMw.RequireAuth`) that gates every non-public route. Reads the session cookie, hits the sessions store, attaches the user to the request context via `UserFromContext`. Endpoints below this never re-check auth. |
 | **Bcrypt hash** | The on-disk form of every **password**. Cost factor is **12**, declared once as `api.ProductionBcryptCost` (`internal/api/bcrypt_cost.go`) and read by signup, bootstrap, password reset, profile password change, public-page tokens, the signin timing equaliser, and the admin CLI's `reset-password` — so it is held constant across origins by construction and the verifier doesn't have to special-case any of them. The test binary lowers its own copy (see the guard tests in `bcrypt_cost_test.go`); a server never does. (CLI tokens are *not* bcrypt — see **CLI token** below.) |
@@ -81,15 +81,9 @@ Re-adding them through Settings → Members does *not* help: the linked provider
 
 ### 4. Bootstrap the first admin
 
-On a fresh database, the `/bootstrap` page or endpoint creates the initial `OWNER`:
+On an empty installation the server writes a one-time code to `bootstrap-token` in its data directory. Only the server account can read this file. Open `/bootstrap` over HTTPS or on the local machine and enter the code with the first administrator's name, email and password. Headless installations can use `crewship init`.
 
-```bash
-curl -X POST https://crewship.example.com/api/v1/bootstrap \
-  -H 'Content-Type: application/json' \
-  -d '{"email":"admin@example.com","password":"<strong>","full_name":"Admin"}'
-```
-
-The endpoint is idempotent — a second call against a database that already has any user returns 410 (`Already initialized — please log in at /login instead`), so re-running provisioning is safe.
+The code expires after 30 minutes by default. To issue a new code, restart the server while the database still has no users. The previous code stops working immediately. Successful setup removes the file. Further calls to [the bootstrap endpoint](/api-reference/auth#post-api-v1-bootstrap) return `410`. Public signup, when enabled, becomes available after setup.
 
 ### 5. Sign in (day-to-day)
 
@@ -378,7 +372,7 @@ Every endpoint below lives in `internal/api/router_auth.go`. There's no dedicate
 
 | Method | Path | Description |
 |--------|------|-------------|
-| `POST` | `/api/v1/bootstrap` | Create the first `OWNER` on a fresh database. Idempotent — 410 if any user exists. |
+| `POST` | `/api/v1/bootstrap` | Create the first `OWNER` with the one-time setup code. Returns 410 if any user exists. |
 | `POST` | `/api/v1/auth/signup` | Create a new user account. Gated by the `CREWSHIP_ALLOW_SIGNUP` server flag; disabled by default for self-hosted installs (returns **403** when off). **Always answers 202** with the same generic body, registered address or not (non-enumeration), and sets **no** session cookie — the client signs in afterwards. |
 | `GET`  | `/api/v1/ws-token` | Mint a short-lived WebSocket auth token for the current session. **Auth required.** |
 

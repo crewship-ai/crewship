@@ -83,6 +83,8 @@ Crewship ships as a **single binary** that embeds the Next.js frontend, SQLite d
     user** (`POST /api/v1/bootstrap`), then on to the `/onboarding` wizard
     for the initial workspace, LLM credential, and your first crew.
 
+    Enter the one-time setup code from `bootstrap-token` in the server's data directory. The file is readable only by the service account. If the code expires, restart the uninitialized server and use the replacement code.
+
     Prefer the terminal? `crewship init --email you@example.com --name "You"`
     hits the same bootstrap endpoint, and `crewship setup` mirrors the
     onboarding wizard — see the [quickstart](/quickstart) for the CLI-first

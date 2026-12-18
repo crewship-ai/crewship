@@ -1238,46 +1238,15 @@ func (s *Server) mountAPIRouter(
 			apiRouter.PipelinesHandler.SetJournal(s.journalWriter)
 		}
 
-		// Arm the bootstrap setup token (Patch C). When the users
-		// table is empty at process start, generate a one-shot
-		// X-Setup-Token and log it once — the next /api/v1/bootstrap
-		// caller must echo it back. Closes the deploy-race vector
-		// where any LAN-reachable scanner could race the operator
-		// to be the first POST on an empty DB and grab OWNER + CLI
-		// token (demonstrated against dev1 during 2026-05-21 audit).
-		//
-		// Best-effort: a DB error here is logged but doesn't block
-		// startup. The handler refuses Bootstrap when no token is
-		// armed, so the worst case is "operator can't bootstrap
-		// without fixing the DB" — strictly safer than a silent
-		// open window.
+		// Generate a one-use code before serving requests on a fresh install.
+		// If setup is unavailable, the rest of the server can still start.
 		if authH := apiRouter.AuthHandler(); authH != nil {
-			// Open the deploy-race bootstrap window. When the users
-			// table is empty at startup the Bootstrap handler stays
-			// open until the first admin exists — no deadline, the
-			// empty users table is the gate (cfg.Auth.BootstrapWindow
-			// is zero unless CREWSHIP_BOOTSTRAP_WINDOW is set; see
-			// ArmDeployRaceWindow in auth.go). A positive value opts
-			// into a finite window, after which the handler refuses
-			// with 410 until the server is restarted.
-			// Operator-driven flow: open /bootstrap, submit name +
-			// email + password, Continue.
-			//
-			// 5s budget for the empty-DB probe so a wedged SQLite
-			// can't block server boot. A failure here is logged
-			// loudly AND records the error on the handler — the
-			// bootstrap path then fails closed (503) until the DB
-			// recovers and the server is restarted. See
-			// bootstrapArmingFailed in auth.go.
-			func() {
-				armCtx, armCancel := context.WithTimeout(context.Background(), 5*time.Second)
-				defer armCancel()
-				if err := authH.ArmDeployRaceWindow(armCtx, cfg.Auth.BootstrapWindow); err != nil {
-					logger.Error("bootstrap: deploy-race window arm failed",
-						"error", err,
-						"impact", "fail-closed: /api/v1/bootstrap returns 503 via bootstrapArmingFailed() until the database is reachable and the server is restarted")
-				}
-			}()
+			armCtx, armCancel := context.WithTimeout(context.Background(), 5*time.Second)
+			err := authH.ArmDeployRaceWindow(armCtx, cfg.Auth.BootstrapDataDir, cfg.Auth.BootstrapWindow)
+			armCancel()
+			if err != nil {
+				logger.Error("first-admin setup unavailable, correct the installation and restart", "error", err)
+			}
 		}
 	}
 

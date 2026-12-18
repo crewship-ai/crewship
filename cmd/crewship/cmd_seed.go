@@ -2,7 +2,6 @@ package main
 
 import (
 	"bufio"
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
@@ -11,7 +10,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 	"time"
 
@@ -56,6 +54,7 @@ func init() {
 	seedCmd.Flags().Bool("skip-issues", false, "Skip issue/project/label seeding")
 	seedCmd.Flags().Bool("skip-showcase", false, "Skip the showcase: native Word and Sheet documents, a Slides deck, a dashboard, interactive artifacts and a Design")
 	seedCmd.Flags().Bool("with-evals", false, "Also seed model-regression routines (kept out of the normal product demo)")
+	seedCmd.Flags().String("setup-token-file", "", setupTokenUsage)
 	seedCmd.Flags().String("password", "", "Admin password for bootstrap (defaults to devDefaultPassword)")
 	seedCmd.Flags().Bool("smoke-test", false, "After seeding, send a test prompt to each agent to verify end-to-end")
 	seedCmd.Flags().Int("smoke-timeout", 60, "Per-agent timeout (seconds) for smoke test")
@@ -178,7 +177,8 @@ func runSeed(cmd *cobra.Command, args []string) error {
 		return err
 	}
 
-	client, userID, err := seedBootstrap(cmd.Context(), password)
+	setupFile, _ := cmd.Flags().GetString("setup-token-file")
+	client, userID, err := seedBootstrap(cmd.Context(), password, setupFile)
 	if err != nil {
 		return err
 	}
@@ -619,28 +619,43 @@ func nameSeedWorkspace(client *cli.Client, workspaceID string) {
 	fmt.Fprintf(os.Stderr, "  Named it %s\n", seedWorkspaceName)
 }
 
-func seedBootstrap(ctx context.Context, password string) (*cli.Client, string, error) {
+func seedBootstrap(ctx context.Context, password, setupFile string) (*cli.Client, string, error) {
 	if err := ctx.Err(); err != nil {
 		return nil, "", err
 	}
 	fmt.Fprintln(os.Stderr, "Bootstrapping...")
 	server := seedTargetServer()
 
-	// Try bootstrap (works only on empty DB). Bind ctx so Ctrl-C can
-	// interrupt the in-flight HTTP call instead of blocking on the
-	// 30 s client timeout.
-	//
-	// Fresh deployments arm a one-shot setup token at boot (GitLab
-	// `initial_root_password` convention). The token lives at
-	// <data_dir>/initial_setup_token with a comment header — read
-	// it and forward in X-Setup-Token so the bootstrap call doesn't
-	// bounce off the 403 gate.
-	setupToken := ""
-	if host := serverHost(server); host == "localhost" || host == "127.0.0.1" || host == "::1" {
-		setupToken = readSetupTokenFile()
+	// A previous attempt can finish bootstrap and consume the file before
+	// the remaining seed phases finish. In that case reuse existing auth.
+	if setupFile != "" {
+		probe := cli.NewClient(server, "", "").WithContext(ctx)
+		resp, err := probe.Get("/api/v1/system/setup-status")
+		if err != nil {
+			return nil, "", fmt.Errorf("check first-admin setup: %w", err)
+		}
+		if err := cli.CheckError(resp); err != nil {
+			return nil, "", err
+		}
+		var status struct {
+			NeedsBootstrap *bool `json:"needs_bootstrap"`
+		}
+		if err := cli.ReadJSON(resp, &status); err != nil {
+			return nil, "", err
+		}
+		if status.NeedsBootstrap == nil {
+			return nil, "", errors.New("missing first-admin setup status")
+		}
+		if !*status.NeedsBootstrap {
+			return seedExistingAccount(ctx)
+		}
 	}
-	if setupToken != "" {
-		fmt.Fprintln(os.Stderr, "  Found initial_setup_token — sending as X-Setup-Token header")
+
+	// Initialized servers still return the existing "already initialized"
+	// response when there is no local setup file, so seed can use stored auth.
+	setupToken, err := bootstrapCodeForServer(server, setupFile)
+	if err != nil {
+		return nil, "", err
 	}
 	resp, err := postBootstrap(ctx, server, setupToken, map[string]string{
 		"email":     "demo@crewship.ai",
@@ -710,7 +725,10 @@ func seedBootstrap(ctx context.Context, password string) (*cli.Client, string, e
 		resp.Body.Close()
 	}
 
-	// Already initialized — fall back to existing auth
+	return seedExistingAccount(ctx)
+}
+
+func seedExistingAccount(ctx context.Context) (*cli.Client, string, error) {
 	if cli.EnvToken() == "" && (cliCfg == nil || strings.TrimSpace(cliCfg.Token) == "") {
 		return nil, "", fmt.Errorf("DB already initialized. not logged in to the explicit seed target; run crewship login for its profile or set CREWSHIP_TOKEN")
 	}
@@ -826,82 +844,17 @@ func readBody(resp *http.Response) ([]byte, error) {
 	return io.ReadAll(resp.Body)
 }
 
-// readSetupTokenFile returns the bootstrap token written by the daemon
-// at first start (when the users table is empty). Returns "" when the
-// file doesn't exist (already-bootstrapped state) or has no value
-// line. The file format is:
-//
-//	# crewship: one-shot bootstrap token — DO NOT COMMIT, DO NOT SHARE
-//	# Use ONCE as X-Setup-Token header on POST /api/v1/bootstrap.
-//	# Auto-deleted on first successful bootstrap.
-//	#
-//	<64-hex-char token>
-//
-// We honour CREWSHIP_STORAGE_BASE_PATH (set by dev.sh per-instance) so
-// the seed CLI finds the token even when invoked alongside an unusual
-// data dir; falls back to ~/.crewship for one-host deployments.
-func readSetupTokenFile() string {
-	candidates := []string{}
-	root := strings.TrimSpace(os.Getenv("CREWSHIP_HOME"))
-	if root == "" {
-		root = strings.TrimSpace(os.Getenv("CREWSHIP_DATA_DIR"))
-	}
-	if root != "" {
-		if !filepath.IsAbs(root) {
-			return "" // never resolve bootstrap secrets relative to cwd
-		}
-		candidates = append(candidates, filepath.Join(root, "initial_setup_token"))
-	} else if base := os.Getenv("CREWSHIP_STORAGE_BASE_PATH"); base != "" {
-		candidates = append(candidates, filepath.Join(base, "initial_setup_token"))
-	}
-	if root == "" {
-		if h, err := os.UserHomeDir(); err == nil {
-			candidates = append(candidates, filepath.Join(h, ".crewship", "initial_setup_token"))
-		}
-	}
-	for _, p := range candidates {
-		f, err := os.Open(p)
-		if err != nil {
-			continue
-		}
-		defer f.Close()
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			return line
-		}
-		if err := scanner.Err(); err != nil {
-			fmt.Fprintf(os.Stderr, "warning: failed reading %s: %v\n", p, err)
-		}
-	}
-	return ""
-}
-
-// postBootstrap issues the bootstrap POST with the optional X-Setup-
-// Token header. Returns the raw *http.Response so the caller can
-// inspect StatusCode + body the same way it did before this helper.
-//
-// We don't go through cli.Client because that struct doesn't expose
-// a "headers" hook and bootstrap is the one path where we need to
-// attach a one-shot operational header before any auth flow.
+// Keep first-run credentials in the request body and never replay the POST
+// to a redirect destination. Both init and seed use this unauthenticated call.
 func postBootstrap(ctx context.Context, server, setupToken string, body map[string]string) (*http.Response, error) {
-	buf, err := json.Marshal(body)
-	if err != nil {
-		return nil, err
-	}
-	req, err := http.NewRequestWithContext(ctx, "POST", server+"/api/v1/bootstrap", bytes.NewReader(buf))
-	if err != nil {
-		return nil, err
-	}
-	req.Header.Set("Content-Type", "application/json")
 	if setupToken != "" {
-		req.Header.Set("X-Setup-Token", setupToken)
+		body["setup_token"] = setupToken
 	}
-	client := &http.Client{Timeout: 30 * time.Second}
-	return client.Do(req)
+	client := cli.NewClient(strings.TrimRight(server, "/"), "", "").WithContext(ctx)
+	client.HTTPClient.CheckRedirect = func(*http.Request, []*http.Request) error {
+		return errors.New("bootstrap requires the direct server URL")
+	}
+	return client.Post("/api/v1/bootstrap", body)
 }
 
 // applySeedCodexAuthFlag makes an explicit --codex-auth-file win over

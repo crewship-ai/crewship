@@ -13701,12 +13701,18 @@
           },
           "password": {
             "type": "string"
+          },
+          "setup_token": {
+            "pattern": "^[a-f0-9]{64}$",
+            "type": "string",
+            "writeOnly": true
           }
         },
         "required": [
           "full_name",
           "email",
-          "password"
+          "password",
+          "setup_token"
         ],
         "type": "object"
       },

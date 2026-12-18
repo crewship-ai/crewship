@@ -323,23 +323,17 @@ func TestCovARSignup_DBClosed_Returns500(t *testing.T) {
 	}
 }
 
-// Bootstrap on a closed DB: the pre-tx COUNT(*) errors. The handler treats
-// a non-nil error there as "not already initialized" (err==nil guard) and
-// falls through; the BeginTx then fails → 500. Covers the bootstrap tx
-// begin error branch.
-func TestCovARBootstrap_DBClosed_Returns500(t *testing.T) {
+// Setup cannot proceed when the server cannot confirm an empty install.
+func TestCovARBootstrap_DBClosed_Returns503(t *testing.T) {
 	db := setupTestDB(t)
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, newTestLogger(), v, sessions.NewDBStore(db), false)
-	// Never armed (test harness) → window check falls through; with no
-	// users the pre-tx COUNT would normally pass. Close the DB so the tx
-	// path errors.
 	db.Close()
 
 	req, rr := covARPost("POST", "/api/v1/auth/bootstrap", `{"full_name":"Admin User","email":"admin@example.com","password":"longenough"}`)
 	h.Bootstrap(rr, req)
-	if rr.Code != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want 500 when DB is unavailable during bootstrap", rr.Code)
+	if rr.Code != http.StatusServiceUnavailable {
+		t.Fatalf("status = %d, want 503 when DB is unavailable during bootstrap", rr.Code)
 	}
 }
 
@@ -356,16 +350,16 @@ func TestCovARBootstrap_ArmingFailed_Returns503(t *testing.T) {
 	failDB := setupTestDB(t)
 	failDB.Close()
 	failH := NewAuthHandler(failDB, newTestLogger(), v, sessions.NewDBStore(failDB), false)
-	if err := failH.ArmDeployRaceWindow(context.Background(), time.Hour); err == nil {
+	if err := failH.ArmDeployRaceWindow(context.Background(), t.TempDir(), time.Hour); err == nil {
 		t.Fatal("ArmDeployRaceWindow against closed DB should have errored")
 	}
-	if !failH.bootstrapArmingFailed() {
+	if failH.bootstrap.armed {
 		t.Fatal("precondition: arming should be marked failed")
 	}
 
 	// Re-point failH at the live db so the pre-tx COUNT(*) succeeds (0 users)
 	// and the handler reaches the arming-failed gate. failH already carries
-	// bootstrapArmed=false + bootstrapArmingErr set.
+	// the unarmed state.
 	failH.db = db
 	_ = h // keep the healthy handler reference for symmetry / clarity
 
@@ -387,9 +381,9 @@ func TestCovARBootstrap_NilStore_SessionPending200(t *testing.T) {
 	db := setupTestDB(t)
 	v := newTestJWTValidator(t)
 	h := NewAuthHandler(db, newTestLogger(), v, nil, false) // nil store
-	armBootstrapForTest(t, h)
+	code := armBootstrapForTest(t, h)
 
-	req, rr := covARPost("POST", "/api/v1/auth/bootstrap", `{"full_name":"Pending Admin","email":"pending@example.com","password":"longenough"}`)
+	req, rr := covARPost("POST", "/api/v1/auth/bootstrap", `{"setup_token":"`+code+`","full_name":"Pending Admin","email":"pending@example.com","password":"longenough"}`)
 	h.Bootstrap(rr, req)
 	if rr.Code != http.StatusOK {
 		t.Fatalf("status = %d (body %s), want 200 session_pending", rr.Code, rr.Body.String())

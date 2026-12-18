@@ -34,10 +34,7 @@ func (r *Router) registerAuthRoutes() {
 	r.authedSelfMut("POST", "/api/v1/onboarding/setup-agent/start", onboarding.StartSetupAgent)
 
 	// Auth (no auth required)
-	// Stash the handler on the Router so server.New can arm the bootstrap
-	// setup token (Patch C) against the same instance the mux dispatches
-	// to. /api/v1/bootstrap is the deploy-race vector — the token gate on
-	// that handler is the single point of defence.
+	// server.New arms the first-admin code on this same handler.
 	// One mailer for both auth surfaces: signup needs it for the
 	// "you already have an account" notice that replaced the 409,
 	// recovery for the reset link.

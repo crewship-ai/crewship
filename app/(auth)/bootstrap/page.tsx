@@ -11,33 +11,9 @@ import { Input } from "@/components/ui/input"
 import { useAuth } from "@/hooks/use-auth"
 import { serverFetch } from "@/lib/server-base"
 
-/**
- * Single-form first-run bootstrap, open until the first admin exists.
- *
- * Four input fields (name + email + password + confirmation), one
- * submit, done. No
- * setup token, no placeholder credentials, no separate profile-setup
- * step afterwards. By default there is no timer: the server keeps
- * /api/v1/bootstrap open until the users table is non-empty — the
- * empty table is the gate (the GitLab/Grafana first-run pattern) — and
- * once an admin exists it refuses with 410. Deploy-race protection is
- * opt-in: setting CREWSHIP_BOOTSTRAP_WINDOW=<duration> (e.g. "5m")
- * arms a finite window after startup so an internet-reachable instance
- * nobody bootstrapped doesn't sit open to whichever scanner finds the
- * URL first; after it elapses the endpoint refuses until the server is
- * restarted. Headless / CI provisioning uses `crewship init` against
- * the same endpoint and is bound by the same gates.
- *
- * Flow:
- *   /login  → setup-status check finds needs_bootstrap=true → /bootstrap
- *   /bootstrap → submit form → POST /api/v1/bootstrap → session set
- *                inline + redirect to /onboarding wizard.
- *
- * If the user races back here on an already-initialised server (e.g.
- * a stale bookmark) we replace to /login.
- */
-
-type BootstrapField = "full_name" | "password" | "confirm_password"
+// The server issues the setup code in its data directory on first start.
+// Only submit it in the request body to the configured server.
+type BootstrapField = "setup_token" | "full_name" | "password" | "confirm_password"
 
 /** First run is one of four setup steps; the other three live in /onboarding. */
 const SETUP_STEPS = ["Account", "Workspace", "Model", "Crew"] as const
@@ -48,6 +24,7 @@ export default function BootstrapPage() {
   const [fullName, setFullName] = useState("")
   const [email, setEmail] = useState("")
   const [password, setPassword] = useState("")
+  const [setupCode, setSetupCode] = useState("")
   const [confirmPassword, setConfirmPassword] = useState("")
   const [error, setError] = useState<string | null>(null)
   // A wrong value sits under its field; `error` is what the server refused.
@@ -92,13 +69,17 @@ export default function BootstrapPage() {
       refuse("confirm_password", "Those passwords don't match.")
       return
     }
+    if (!/^[a-f0-9]{64}$/.test(setupCode.trim())) {
+      refuse("setup_token", "Enter the 64-character setup code from the server.")
+      return
+    }
     setLoading(true)
     try {
-       
       const res = await serverFetch("/api/v1/bootstrap", {
         method: "POST",
+        redirect: "error",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ full_name: fullName, email, password }),
+        body: JSON.stringify({ full_name: fullName, email, password, setup_token: setupCode.trim() }),
       })
       if (!res.ok) {
         const data = await res.json().catch(() => ({}))
@@ -143,7 +124,7 @@ export default function BootstrapPage() {
       <AuthCard
         icon={Rocket}
         title="Create the administrator account"
-        description="This is the first sign-in for this Crewship instance. The account you create will own the workspace and can invite additional members afterwards."
+        description="To create the first administrator, use the code in the bootstrap-token file in the server’s data directory. If it expires, restart the server to get a new code."
         // The account is step one; /onboarding asks for the other three.
         steps={<AuthSteps steps={SETUP_STEPS} current={0} />}
         onSubmit={handleSubmit}
@@ -155,6 +136,24 @@ export default function BootstrapPage() {
           </Button>
         }
       >
+        <CreateSurfaceField label="Setup code" htmlFor="setup_token" error={errorFor("setup_token")}>
+          <Input
+            id="setup_token"
+            name="setup_token"
+            type="password"
+            autoComplete="one-time-code"
+            autoCapitalize="none"
+            spellCheck={false}
+            value={setupCode}
+            onChange={(e) => {
+              setSetupCode(e.target.value)
+              clearFor("setup_token")
+            }}
+            required
+            className={AUTH_INPUT}
+            {...invalid("setup_token")}
+          />
+        </CreateSurfaceField>
         <CreateSurfaceField label="Full name" htmlFor="full_name" error={errorFor("full_name")}>
           <Input
             id="full_name"
@@ -165,7 +164,6 @@ export default function BootstrapPage() {
               clearFor("full_name")
             }}
             placeholder="Alex Johnson"
-            autoFocus
             required
             className={AUTH_INPUT}
             {...invalid("full_name")}

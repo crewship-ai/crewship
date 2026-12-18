@@ -345,7 +345,7 @@ type Router struct {
 
 	// authHandler is the live AuthHandler created during route
 	// registration. Stored on the Router so server.New can call
-	// MaybeGenerateSetupToken (Patch C) on the same instance that
+	// ArmDeployRaceWindow on the same instance that
 	// /api/v1/bootstrap actually dispatches to — otherwise the armed
 	// token lives on a handler the dispatcher never reaches.
 	authHandler *AuthHandler
@@ -829,7 +829,7 @@ func (r *Router) BackupPlans() *backupplan.Service {
 }
 
 // AuthHandler returns the registered AuthHandler so server startup code can
-// call MaybeGenerateSetupToken on the same instance the /api/v1/bootstrap
+// call ArmDeployRaceWindow on the same instance the /api/v1/bootstrap
 // route dispatches to. Returns nil when registerAuthRoutes hasn't run yet
 // (handler-only tests that build a Router by hand).
 func (r *Router) AuthHandler() *AuthHandler {

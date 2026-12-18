@@ -1,6 +1,11 @@
 package main
 
 import (
+	"context"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -59,6 +64,12 @@ func TestInitRunE_HappyPathBootstrap(t *testing.T) {
 	flagServer = s.URL()
 	setFlagCovCli10(t, initCmd, "email", "admin@example.com")
 	setFlagCovCli10(t, initCmd, "name", "Admin User")
+	code := strings.Repeat("ab", 32)
+	path := filepath.Join(t.TempDir(), "bootstrap-token")
+	if err := os.WriteFile(path, []byte(code+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	setFlagCovCli10(t, initCmd, "setup-token-file", path)
 	setFlagCovCli10(t, initCmd, "password", "password123")
 
 	stderr, err := captureStderrCov(t, func() error {
@@ -72,6 +83,9 @@ func TestInitRunE_HappyPathBootstrap(t *testing.T) {
 		t.Fatalf("bootstrap calls = %d", len(calls))
 	}
 	body := string(calls[0].Body)
+	if !strings.Contains(body, `"setup_token":"`+code+`"`) || strings.Contains(stderr, code) {
+		t.Fatal("init must submit the setup code privately in the JSON body")
+	}
 	for _, want := range []string{`"email":"admin@example.com"`, `"full_name":"Admin User"`, `"password":"password123"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("bootstrap body missing %s: %s", want, body)
@@ -81,6 +95,21 @@ func TestInitRunE_HappyPathBootstrap(t *testing.T) {
 		if !strings.Contains(stderr, want) {
 			t.Errorf("init output missing %q:\n%s", want, stderr)
 		}
+	}
+}
+
+func TestPostBootstrapRefusesRedirect(t *testing.T) {
+	s := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/bootstrap" {
+			t.Error("followed a bootstrap redirect")
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		http.Redirect(w, r, "/unexpected", http.StatusTemporaryRedirect)
+	}))
+	defer s.Close()
+	if _, err := postBootstrap(context.Background(), s.URL, strings.Repeat("a", 64), map[string]string{}); err == nil {
+		t.Fatal("expected a direct URL requirement")
 	}
 }
 

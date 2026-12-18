@@ -37,8 +37,8 @@ func finalRequestCrewsAgentsWorkspacesChatsSchemaCatalog() (map[string]DomainSch
 		"FinalCoreAgentWebhookRotateRequest":     object(map[string]any{"previous_secret_ttl_seconds": integer()}),
 		"FinalCoreAgentRehireRequest":            object(map[string]any{"ttl_minutes": integer(), "reason": str()}, "reason"),
 		"FinalCoreBootstrapRequest": object(map[string]any{
-			"full_name": str(), "email": str(), "password": str(),
-		}, "full_name", "email", "password"),
+			"full_name": str(), "email": str(), "password": str(), "setup_token": map[string]any{"type": "string", "writeOnly": true, "pattern": "^[a-f0-9]{64}$"},
+		}, "full_name", "email", "password", "setup_token"),
 		"FinalCoreChatSteerRequest":       object(map[string]any{"message": str()}, "message"),
 		"FinalCoreCrewAvatarStyleRequest": object(map[string]any{"avatar_style": str(), "reset_overrides": boolean()}),
 		"FinalCoreIssueCommentRequest":    object(map[string]any{"body": str(), "guest_visible": boolean(), "expected_project_id": map[string]any{"type": "string", "description": "Required with guest_visible=true; must match the issue project observed when sharing was selected"}}, "body"),

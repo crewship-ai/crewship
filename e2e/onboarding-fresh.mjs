@@ -7,6 +7,7 @@
  *
  * Usage:
  *   ONBOARDING_URL=http://localhost:8080 \
+ *   CREWSHIP_SETUP_TOKEN_FILE=/path/to/bootstrap-token \
  *   BOOTSTRAP_EMAIL=qa-$(date +%s)@example.com \
  *   BOOTSTRAP_PASSWORD=long-enough-pw \
  *   BOOTSTRAP_NAME="QA User" \
@@ -29,6 +30,7 @@
  * ─────────────────────────────────────────────────────────────────
  */
 import pkg from "playwright"
+import { fillSetupCode } from "./setup-token.mjs"
 const { chromium } = pkg
 
 const TARGET = (process.env.ONBOARDING_URL ?? "http://localhost:3011").replace(/\/$/, "")
@@ -71,7 +73,7 @@ console.log(`Onboarding suite target: ${TARGET}`)
 console.log(`Test user: ${EMAIL}\n`)
 
 const browser = await chromium.launch({ headless: true })
-const ctx = await browser.newContext({ acceptDownloads: false, ignoreHTTPSErrors: true })
+const ctx = await browser.newContext({ acceptDownloads: false })
 const page = await ctx.newPage()
 
 page.on("pageerror", (err) => {
@@ -92,8 +94,9 @@ try {
   await expect(
     "T1 setup-status: needs_bootstrap=true on empty DB",
     statusRes.status() === 200 && status.needs_bootstrap === true,
-    `body=${JSON.stringify(status)}`,
+    `http=${statusRes.status()}`,
   )
+  if (!statusRes.ok() || status.needs_bootstrap !== true) throw new Error("Expected a fresh installation.")
 
   // ────────────────────────────────────────────────────────────────
   // T2 — root URL routes to /bootstrap on empty DB
@@ -117,18 +120,15 @@ try {
   // (a missing required field blocks nothing) and the typo protection
   // this form exists to give would be gone with no test noticing.
   const hasConfirm = await page.locator("#confirm_password").count()
+  const setup = page.locator('input[name="setup_token"]')
   await expect(
-    "T3 bootstrap form has name/email/password/confirmation",
-    hasName === 1 && hasEmail === 1 && hasPwd === 1 && hasConfirm === 1,
+    "T3 bootstrap form has name/email/password/confirmation and a masked setup token",
+    hasName === 1 && hasEmail === 1 && hasPwd === 1 && hasConfirm === 1 && (await setup.getAttribute("type")) === "password",
     `name=${hasName} email=${hasEmail} pwd=${hasPwd} confirm=${hasConfirm}`,
   )
 
-  // Initial-setup chip visible. Copy was reworded from "First-run
-  // setup" → "Initial setup" during the corporate-tone pass; this
-  // assertion has to track the live string or T4 false-fails before
-  // the real onboarding flow ever runs.
-  const chipVisible = await page.getByText(/initial setup/i).count()
-  await expect("T4 bootstrap shows 'Initial setup' chip", chipVisible >= 1)
+  const heading = page.getByRole("heading", { level: 1, name: "Create the administrator account" })
+  await expect("T4 bootstrap shows the administrator account heading", await heading.isVisible())
 
   // ────────────────────────────────────────────────────────────────
   // T4b — a mismatched confirmation is refused, and does not burn the
@@ -140,6 +140,7 @@ try {
   await page.fill("#email", EMAIL)
   await page.fill("#password", PASSWORD)
   await page.fill("#confirm_password", `${PASSWORD}-typo`)
+  await setup.fill("a".repeat(64))
   await page.click("button[type=submit]")
   const mismatchAlert = await page
     .locator('[role="alert"]:not(#__next-route-announcer__)')
@@ -158,6 +159,7 @@ try {
   await page.fill("#email", EMAIL)
   await page.fill("#password", PASSWORD)
   await page.fill("#confirm_password", PASSWORD)
+  await fillSetupCode(page, TARGET)
   await page.click("button[type=submit]")
   await page.waitForURL(/\/onboarding/, { timeout: 15000 }).catch(() => {})
   await expect(

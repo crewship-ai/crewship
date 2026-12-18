@@ -109,6 +109,7 @@ func ownedWorkspaces(t *testing.T, db *sql.DB, email string) int {
 func TestSignup_WithoutInvitation_GetsItsOwnWorkspace(t *testing.T) {
 	t.Parallel()
 	db := setupTestDB(t)
+	seedTestUser(t, db)
 	h := NewAuthHandler(db, newTestLogger(), newTestJWTValidator(t), sessions.NewDBStore(db), true)
 	if rr := signupForEnumTest(t, h, "solo@example.com"); rr.Code != http.StatusAccepted {
 		t.Fatalf("status = %d, want 202", rr.Code)

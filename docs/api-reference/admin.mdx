@@ -4545,7 +4545,7 @@ First-run gate. Returns whether the install needs to be bootstrapped (empty `use
 | Field | Type | Description |
 |---|---|---|
 | `needs_bootstrap` | boolean | `true` when `COUNT(*) FROM users = 0`. DB errors fail closed as `false` -- a transient blip won't ship the user into the bootstrap flow on a healthy install. |
-| `allow_signup` | boolean | Mirrors the `CREWSHIP_ALLOW_SIGNUP` server flag. When `false`, the login page hides the "Sign up" link. |
+| `allow_signup` | boolean | `true` when the installation has a user and `CREWSHIP_ALLOW_SIGNUP` is enabled. During first-admin setup or a database error, the login page hides the signup link. |
 
 ### GET /api/v1/system/telemetry
 

@@ -31,9 +31,9 @@ func newTokenAuditFixture(t *testing.T, door string) tokenAuditFixture {
 		f.create = true
 		f.action = "auth.cli_token_created"
 		h := NewAuthHandler(f.db, newTestLogger(), newTestJWTValidator(t), sessions.NewDBStore(f.db), false)
-		armBootstrapForTest(t, h)
+		code := armBootstrapForTest(t, h)
 		f.invoke = func() *httptest.ResponseRecorder {
-			r := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", strings.NewReader(`{"full_name":"Audit Owner","email":"audit-owner@example.com","password":"audit-password123"}`))
+			r := httptest.NewRequest("POST", "/api/v1/auth/bootstrap", strings.NewReader(`{"setup_token":"`+code+`","full_name":"Audit Owner","email":"audit-owner@example.com","password":"audit-password123"}`))
 			rr := httptest.NewRecorder()
 			h.Bootstrap(rr, r)
 			return rr

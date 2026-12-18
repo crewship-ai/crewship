@@ -282,6 +282,7 @@ func TestNew_WithJWTSecret_MountsAPI(t *testing.T) {
 	cfg.Auth.JWTSecret = "supersecretkeythatisatleast32chars!!"
 	cfg.Auth.InternalToken = "internal-tok"
 	cfg.Storage.BasePath = dir
+	cfg.Auth.BootstrapDataDir = dir
 
 	s := New(cfg, logger, &Deps{DB: db.DB})
 	t.Cleanup(func() {
@@ -297,6 +298,9 @@ func TestNew_WithJWTSecret_MountsAPI(t *testing.T) {
 	})
 	if s.apiRouter == nil {
 		t.Error("expected apiRouter mounted with JWT secret")
+	}
+	if info, err := os.Stat(filepath.Join(dir, "bootstrap-token")); err != nil || info.Mode().Perm() != 0600 {
+		t.Errorf("fresh server did not publish a private setup code: %v", err)
 	}
 }
 

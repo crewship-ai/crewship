@@ -33,6 +33,7 @@ func signupForEnumTest(t *testing.T, h *AuthHandler, email string) *httptest.Res
 func TestSignup_NewEmail_CreatesAccountAndReturnsGenericAccepted(t *testing.T) {
 	t.Parallel()
 	db := setupTestDB(t)
+	seedTestUser(t, db)
 	h := NewAuthHandler(db, newTestLogger(), newTestJWTValidator(t), sessions.NewDBStore(db), true)
 
 	rr := signupForEnumTest(t, h, "fresh@example.com")
