@@ -302,8 +302,18 @@ const REFRESH_TIMEOUT_MS = 10_000
  *    lock is released at unload, so a new document that refreshes before that
  *    response lands can still collide; the known trigger (the library opening
  *    a just-created artifact by slug, mounting the editor, then reloading as
- *    /artifacts/<id>) is removed in the library. Closing the remaining window
- *    needs the server (a bounded reuse window), an owner decision (#4902). */
+ *    /artifacts/<id>) is removed in the library.
+ *  - One refresh for all tabs: a tab that finishes a refresh says so on the
+ *    `crewship.auth.refresh` BroadcastChannel before it releases the lock. A
+ *    tab that was waiting for the lock and heard it does not rotate again —
+ *    the shared jar already holds the new tokens. Without the Locks API a tab
+ *    that hears another tab start a refresh waits for that tab's result
+ *    (bounded by REFRESH_TIMEOUT_MS) instead of sending the same token.
+ *  - What still races (no Locks and the start message not yet delivered, or a
+ *    replaced page) is covered by the server: the token the last rotation
+ *    consumed, presented again within a few seconds by the same client, is
+ *    answered with the current token instead of revoking the session
+ *    (sessions.RefreshReuseGrace). */
 export const REFRESH_LOCK = "crewship-auth-refresh"
 /** Bound on waiting for another tab's refresh; its own request aborts at REFRESH_TIMEOUT_MS. */
 const REFRESH_LOCK_WAIT_MS = 2 * REFRESH_TIMEOUT_MS
@@ -318,12 +328,116 @@ function refreshLocks(): LockManagerLike | null {
   return locks && typeof locks.request === "function" ? locks : null
 }
 
+/** Channel tabs use to share one refresh. Separate from CHANNEL_NAME so its
+ *  chatter never reaches the AuthProvider's session-end listener. */
+export const REFRESH_CHANNEL = "crewship.auth.refresh"
+
+type RefreshPeerMessage =
+  | { type: "refresh-start"; from: string }
+  | { type: "refresh-done"; from: string; result: RefreshResult }
+
+/** Identifies this document's messages, so a tab never answers itself. */
+const DOCUMENT_ID = `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`
+
+/** Successful refreshes other tabs have reported. A refresh compares it with
+ *  the value it saw when it started: only a refresh that finished WHILE this
+ *  one waited proves the shared jar already holds fresh tokens. */
+let peerOkCount = 0
+/** Other tabs' refreshes in flight (sender → give-up time), for the no-Locks fallback. */
+const peersInflight = new Map<string, number>()
+const peerDoneWaiters = new Set<() => void>()
+let refreshChannel: BroadcastChannel | null | undefined
+
+function getRefreshChannel(): BroadcastChannel | null {
+  if (refreshChannel !== undefined) return refreshChannel
+  refreshChannel = null
+  if (typeof window === "undefined" || typeof BroadcastChannel === "undefined") return null
+  try {
+    const channel = new BroadcastChannel(REFRESH_CHANNEL)
+    channel.onmessage = (ev: MessageEvent) => onPeerRefreshMessage(ev.data)
+    // Node (tests, SSR tooling) keeps the process alive for an open channel.
+    const nodeChannel: BroadcastChannel & { unref?: () => void } = channel
+    nodeChannel.unref?.()
+    refreshChannel = channel
+  } catch {
+    refreshChannel = null
+  }
+  return refreshChannel
+}
+
+function onPeerRefreshMessage(data: unknown): void {
+  const msg = data as Partial<RefreshPeerMessage> | null
+  if (!msg || typeof msg.from !== "string" || msg.from === DOCUMENT_ID) return
+  if (msg.type === "refresh-start") {
+    peersInflight.set(msg.from, Date.now() + REFRESH_TIMEOUT_MS)
+    return
+  }
+  if (msg.type === "refresh-done") {
+    peersInflight.delete(msg.from)
+    if (msg.result === "ok") peerOkCount++
+    for (const wake of [...peerDoneWaiters]) wake()
+  }
+}
+
+function postRefreshPeer(channel: BroadcastChannel | null, msg: RefreshPeerMessage): void {
+  try {
+    channel?.postMessage(msg)
+  } catch {
+    // A closed or throttled channel only costs the other tabs a redundant
+    // rotation, which the server tolerates.
+  }
+}
+
+/** Latest give-up time of another tab's refresh in flight, 0 when none. */
+function peerRefreshDeadline(): number {
+  const now = Date.now()
+  let until = 0
+  for (const [from, deadline] of peersInflight) {
+    if (deadline <= now) peersInflight.delete(from)
+    else until = Math.max(until, deadline)
+  }
+  return until
+}
+
+/** Without Web Locks, take one deadline from the peers already in flight.
+ *  Later starts cannot extend it. Any success is enough for our shared jar. */
+function waitForPeerRefreshes(until: number, peerOkAtStart: number): Promise<void> {
+  return new Promise<void>((resolve) => {
+    const done = () => {
+      clearTimeout(timer)
+      peerDoneWaiters.delete(onPeerDone)
+      resolve()
+    }
+    const onPeerDone = () => {
+      if (peerOkCount > peerOkAtStart || peerRefreshDeadline() === 0) done()
+    }
+    const timer = setTimeout(done, Math.min(REFRESH_TIMEOUT_MS, Math.max(0, until - Date.now())))
+    peerDoneWaiters.add(onPeerDone)
+  })
+}
+
 export async function tryRefresh(): Promise<RefreshResult> {
   return (await refreshShared()).result
 }
 
 function refreshShared(): Promise<RefreshOutcome> {
   if (refreshInflight) return refreshInflight
+  const channel = getRefreshChannel()
+  const peerOkAtStart = peerOkCount
+  const sharedRoundTrip = async (): Promise<RefreshOutcome> => {
+    // Another tab rotated while this one waited: its Set-Cookie is already in
+    // the shared jar, so a second rotation would only spend the token.
+    if (peerOkCount > peerOkAtStart) return { result: "ok", reason: null }
+    postRefreshPeer(channel, { type: "refresh-start", from: DOCUMENT_ID })
+    let outcome: RefreshOutcome = { result: "retryable_failed", reason: null }
+    try {
+      outcome = await roundTrip()
+      return outcome
+    } finally {
+      // Before the lock is released, so a waiting tab hears it first.
+      postRefreshPeer(channel, { type: "refresh-done", from: DOCUMENT_ID, result: outcome.result })
+    }
+  }
   const roundTrip = async (): Promise<RefreshOutcome> => {
     const controller = new AbortController()
     const timer = setTimeout(() => controller.abort(), REFRESH_TIMEOUT_MS)
@@ -355,6 +469,7 @@ function refreshShared(): Promise<RefreshOutcome> {
     }
   }
   const locks = refreshLocks()
+  const peerDeadline = locks ? 0 : peerRefreshDeadline()
   const promise: Promise<RefreshOutcome> = locks
     ? (async () => {
         // The wait for another tab is bounded separately; the round trip's
@@ -364,7 +479,7 @@ function refreshShared(): Promise<RefreshOutcome> {
         try {
           return await locks.request(REFRESH_LOCK, { mode: "exclusive", signal: wait.signal }, () => {
             clearTimeout(timer)
-            return roundTrip()
+            return sharedRoundTrip()
           })
         } catch {
           // The lock was not granted in time: nothing was sent, so the
@@ -374,7 +489,13 @@ function refreshShared(): Promise<RefreshOutcome> {
           clearTimeout(timer)
         }
       })()
-    : roundTrip()
+    : peerDeadline === 0
+      ? // Nobody else is refreshing: send now, synchronously, as before.
+        sharedRoundTrip()
+      : (async () => {
+          await waitForPeerRefreshes(peerDeadline, peerOkAtStart)
+          return sharedRoundTrip()
+        })()
   refreshInflight = promise
   promise.finally(() => {
     if (refreshInflight === promise) refreshInflight = null
@@ -387,6 +508,9 @@ function refreshShared(): Promise<RefreshOutcome> {
  *  cases so a previous test's resolution doesn't pollute the next. */
 export function _resetRefreshInflightForTesting(): void {
   refreshInflight = null
+  peerOkCount = 0
+  peersInflight.clear()
+  peerDoneWaiters.clear()
 }
 
 let authChannel: BroadcastChannel | null = null

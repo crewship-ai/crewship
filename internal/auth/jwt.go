@@ -154,6 +154,19 @@ func (v *JWTValidator) IssueRefreshToken(userID, sessionID string) (string, erro
 	return v.issue(v.refreshKey, KindRefresh, RefreshTokenTTL, userID, sessionID, "", "")
 }
 
+// ReissueRefreshToken mints a refresh token that carries an existing jti
+// instead of a fresh one. Only the refresh endpoint's reuse grace calls it
+// (nextauth.go RefreshToken): a second request that presented the token the
+// session's last rotation consumed, within sessions.RefreshReuseGrace and from
+// the same client, is answered with the session's CURRENT jti — the same
+// chain position the first request received — so the two copies converge on
+// one token and the rotation is not repeated. The store, not this method,
+// decides whether that is allowed; never call it with a jti read from a
+// request.
+func (v *JWTValidator) ReissueRefreshToken(userID, sessionID, jti string) (string, error) {
+	return v.issueWithJti(v.refreshKey, KindRefresh, RefreshTokenTTL, jti, userID, sessionID, "", "")
+}
+
 // IssueWSTicket creates the JSON-returned ticket the browser embeds in
 // the /ws upgrade URL. Validated server-side via ValidateWS at upgrade
 // time and again on the periodic revoke check tick.
@@ -263,6 +276,17 @@ func (v *JWTValidator) validate(key []byte, expectedKind, tokenStr string) (*Cla
 }
 
 func (v *JWTValidator) issue(key []byte, kind string, ttl time.Duration, userID, sessionID, name, email string, origin ...streamTicketOrigin) (string, error) {
+	jti, err := randomJti()
+	if err != nil {
+		return "", fmt.Errorf("generate jti: %w", err)
+	}
+	return v.issueWithJti(key, kind, ttl, jti, userID, sessionID, name, email, origin...)
+}
+
+func (v *JWTValidator) issueWithJti(key []byte, kind string, ttl time.Duration, jti, userID, sessionID, name, email string, origin ...streamTicketOrigin) (string, error) {
+	if jti == "" {
+		return "", errors.New("jti required")
+	}
 	if userID == "" {
 		return "", errors.New("user id required")
 	}
@@ -275,10 +299,6 @@ func (v *JWTValidator) issue(key []byte, kind string, ttl time.Duration, userID,
 		return "", errors.New("session id required")
 	}
 	now := v.nowFn()
-	jti, err := randomJti()
-	if err != nil {
-		return "", fmt.Errorf("generate jti: %w", err)
-	}
 	claims := Claims{
 		ID:    userID,
 		Name:  name,

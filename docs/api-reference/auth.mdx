@@ -50,7 +50,11 @@ Rotates the session token. The browser calls this when its short-lived access to
 
 **Auth:** the `refresh-token` cookie IS the credential (no `Authorization` header).
 
-**Behaviour:** layered CSRF defence (POST-only, path-scoped `SameSite=Lax` refresh cookie, and a same-origin `Origin`/`Referer` check). Implements refresh-token **rotation with reuse detection** — each refresh token carries a unique JTI, the session row tracks the current JTI, and a successful refresh CAS-rotates old → new. A request replaying an already-rotated JTI is treated as token theft: the **entire session is revoked** and the call returns `401`. On any failure both auth cookies are cleared so a dead token isn't resent.
+The endpoint accepts only `POST`, uses a path-scoped `SameSite=Lax` refresh cookie and checks the request's `Origin` or `Referer` for the same origin. Each refresh token has a unique identifier (JTI). A successful rotation atomically replaces the session's current JTI and checks that the session is still active.
+
+Two tabs can present the same cookie at once. For less than 5 seconds after rotation, the server accepts the JTI consumed by that rotation up to 4 more times if the user agent and client address match. The server uses forwarded addresses only behind a trusted proxy. Each such request receives `200` with the current JTI, leaves the rotation time and session expiry unchanged, and logs `refresh_reuse_grace`.
+
+Any other reuse on an active session revokes the entire session and returns `401`. Expired and revoked sessions remain inactive.
 
 | Status | Condition |
 |---|---|

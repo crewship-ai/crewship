@@ -134,3 +134,9 @@ func (s *notifyingSessionStore) RevokeSessionTx(ctx context.Context, tx *sql.Tx,
 		}
 	}, nil
 }
+
+// RotateRefreshJtiGrace forwards the refresh reuse grace to the wrapped store,
+// which the embedded interface alone would hide from sessions.RotateRefresh.
+func (s *notifyingSessionStore) RotateRefreshJtiGrace(ctx context.Context, sessionID, expectedJti, newJti, client string) (sessions.RotateOutcome, error) {
+	return sessions.RotateRefresh(ctx, s.Store, sessionID, expectedJti, newJti, client)
+}

@@ -49,6 +49,42 @@ func TestRotateRefreshJti_HappyPath(t *testing.T) {
 	}
 }
 
+func TestRotateRefreshJti_GraceWindowBounds(t *testing.T) {
+	store := NewDBStore(newTestDB(t))
+	rotated := time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC)
+	now := rotated.Add(-time.Minute)
+	store.SetClock(func() time.Time { return now })
+	sess, err := store.Create(t.Context(), "u1", "", "", time.Hour)
+	if err != nil {
+		t.Fatal(err)
+	}
+	now = rotated
+	if _, err := store.RotateRefreshJtiGrace(t.Context(), sess.ID, "initial", "current", "client"); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		elapsed  time.Duration
+		wantUses int
+	}{
+		{-time.Millisecond, 0},
+		{0, 1},
+		{RefreshReuseGrace - time.Millisecond, 2},
+		{RefreshReuseGrace, 0},
+	} {
+		now = rotated.Add(tc.elapsed)
+		got, err := store.RotateRefreshJtiGrace(t.Context(), sess.ID, "initial", "unused", "client")
+		if tc.wantUses == 0 {
+			if !errors.Is(err, ErrJTIMismatch) || got != (RotateOutcome{}) {
+				t.Fatalf("elapsed %s: got %+v, %v, want mismatch", tc.elapsed, got, err)
+			}
+			continue
+		}
+		if err != nil || got.GraceJti != "current" || got.GraceUses != tc.wantUses {
+			t.Fatalf("elapsed %s: got %+v, %v, want current after %d uses", tc.elapsed, got, err, tc.wantUses)
+		}
+	}
+}
+
 // The whole point of CAS rotation: if a request shows up carrying a
 // JTI we've already rotated past, that's a token-theft signal. The
 // store must surface ErrJTIMismatch so the caller can revoke the
