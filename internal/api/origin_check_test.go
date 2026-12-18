@@ -142,3 +142,30 @@ func TestExpectedSelfOrigin_PrefersTLS(t *testing.T) {
 	req.Host = "api.crewship.io"
 	assert.Equal(t, "http://api.crewship.io", expectedSelfOrigin(req))
 }
+
+// Port-exposed apps run in a CSP sandbox, so their own form posts and
+// fetches arrive with Origin: null. Those requests carry no Studio session
+// to the upstream, so the origin gate lets them through. A path that only
+// starts with /exposed/ but cleans to an API path gets no exemption.
+func TestEnforceOrigin_ExposedAppNullOriginPasses(t *testing.T) {
+	h := EnforceOrigin(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusOK)
+	}))
+	for _, tc := range []struct {
+		path string
+		want int
+	}{
+		{"/exposed/tok/form", http.StatusOK},
+		{"/exposed/tok", http.StatusOK},
+		{"/exposed/tok/../../api/v1/x", http.StatusForbidden},
+		{"/api/v1/exposed/x", http.StatusForbidden},
+	} {
+		req := httptest.NewRequest(http.MethodPost, "http://crewship.local/", nil)
+		req.URL.Path = tc.path
+		req.Host = "crewship.local"
+		req.Header.Set("Origin", "null")
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		assert.Equal(t, tc.want, rec.Code, tc.path)
+	}
+}

@@ -35,6 +35,27 @@ describe("safeRedirectPath", () => {
     expect(safeRedirectPath(input)).toBe(SAFE_DEFAULT)
   })
 
+  // The URL parser drops tab, CR and LF, so "/\t/evil.com" would resolve to
+  // "//evil.com" — another host — while passing a plain "//" prefix check.
+  it.each([
+    ["tab", "/\t/evil.com"],
+    ["newline", "/\n/evil.com"],
+    ["carriage return", "/\r/evil.com"],
+    ["two tabs", "/\t\t/evil.com/x"],
+    ["NUL", "/\u0000/evil.com"],
+    ["DEL", "/\u007f/evil.com"],
+    ["control char mid-path", "/workspaces/\u001b/x"],
+    ["tab then backslash", "/\t\\evil.com"],
+  ])("rejects control-character bypass (%s)", (_label, raw) => {
+    const out = safeRedirectPath(raw)
+    expect(out).toBe(SAFE_DEFAULT)
+    expect(new URL(out, "https://studio.example").origin).toBe("https://studio.example")
+  })
+
+  it("keeps query and fragment on a same-origin path", () => {
+    expect(safeRedirectPath("/chat/abc?tab=files#m1")).toBe("/chat/abc?tab=files#m1")
+  })
+
   it("still rejects /login bounce variants", () => {
     expect(safeRedirectPath("/login")).toBe(SAFE_DEFAULT)
     expect(safeRedirectPath("/login?x=1")).toBe(SAFE_DEFAULT)

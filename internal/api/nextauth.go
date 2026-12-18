@@ -154,6 +154,12 @@ func parseBoolEnv(name string) bool {
 	return b
 }
 
+// isHTTPS decides which cookie names and flags this request uses: the
+// __Secure- names and Secure over HTTPS. It is a naming choice, not a trust
+// decision. X-Forwarded-Proto is honoured from any peer here, because a
+// wrong answer only selects the other cookie name, never grants access.
+// Security decisions that depend on the scheme use RequestScheme, which
+// trusts X-Forwarded-Proto only from a trusted proxy.
 func isHTTPS(r *http.Request) bool {
 	if forceSecureCookies {
 		return true
@@ -494,20 +500,17 @@ func (h *NextAuthHandler) RefreshToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// Only the name this request would be issued is read. Over HTTPS that
+	// is the __Secure- cookie; an unprefixed refresh cookie there was not
+	// set by this server, so it must not choose the session. (The legacy
+	// unprefixed fallback for HTTPS has been retired.)
 	cookie, err := r.Cookie(refreshCookieName(r))
 	if err != nil || cookie.Value == "" {
-		// Accept the legacy cookie name for one release cycle so users
-		// don't get bounced mid-session by the deploy. Migration to
-		// the new path-scoped cookie happens on next signIn.
-		if alt, altErr := r.Cookie("authjs.refresh-token"); altErr == nil && alt.Value != "" {
-			cookie = alt
-		} else {
-			// No refresh cookie at all: a visitor who never signed in (or
-			// cleared the cookies) — nothing expired, so the frontend must
-			// not say it did.
-			writeAuthError(w, http.StatusUnauthorized, reasonNoCredentials)
-			return
-		}
+		// No refresh cookie at all: a visitor who never signed in (or
+		// cleared the cookies) — nothing expired, so the frontend must
+		// not say it did.
+		writeAuthError(w, http.StatusUnauthorized, reasonNoCredentials)
+		return
 	}
 
 	claims, err := h.validator.ValidateRefresh(cookie.Value)
@@ -759,9 +762,15 @@ func (h *NextAuthHandler) findSessionID(r *http.Request) string {
 			return claims.Sid
 		}
 	}
-	// Try both the secure and non-secure name; we may get either at
-	// signout time (HTTPS upgrade, proxy quirks, downgrade attacks).
-	for _, name := range []string{refreshCookieName(r), "authjs.refresh-token", "__Secure-authjs.refresh-token"} {
+	// Over HTTPS read only the __Secure- refresh cookie, the one this
+	// server issues there; an unprefixed one was set by someone else and
+	// must not choose the session. Plain HTTP also accepts the __Secure-
+	// name, which a browser may still hold from an HTTPS visit.
+	names := []string{"__Secure-authjs.refresh-token"}
+	if !isHTTPS(r) {
+		names = []string{"authjs.refresh-token", "__Secure-authjs.refresh-token"}
+	}
+	for _, name := range names {
 		if cookie, err := r.Cookie(name); err == nil && cookie.Value != "" {
 			if claims, err := h.validator.ValidateRefresh(cookie.Value); err == nil && claims.Sid != "" {
 				return claims.Sid

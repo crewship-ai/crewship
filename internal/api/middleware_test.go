@@ -3,6 +3,7 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -50,13 +51,14 @@ func TestSecurityHeaders_PreservesBody(t *testing.T) {
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 }
 
-// TestSecurityHeaders_ExposedPathSkipsCSP regresses the CodeRabbit round 2
-// finding on PR #236: /exposed/ is mounted on the API router but reverse-
-// proxies arbitrary upstream apps. The strict default-src 'none' would
-// break any HTML UI served through the proxy, so SecurityHeaders MUST
-// skip the CSP header on those paths while still applying every other
-// hardening header.
-func TestSecurityHeaders_ExposedPathSkipsCSP(t *testing.T) {
+// TestSecurityHeaders_ExposedPathGetsSandboxCSP: /exposed/ is mounted on
+// the API router but reverse-proxies arbitrary upstream apps. The strict
+// default-src 'none' would break any HTML UI served through the proxy, so
+// those paths get the sandbox policy instead: the app's scripts run, but
+// on an opaque origin, never on the Studio origin. allow-same-origin must
+// never appear, since it would undo the sandbox. Every other hardening
+// header still applies.
+func TestSecurityHeaders_ExposedPathGetsSandboxCSP(t *testing.T) {
 	handler := SecurityHeaders(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 	}))
@@ -65,8 +67,11 @@ func TestSecurityHeaders_ExposedPathSkipsCSP(t *testing.T) {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 
-	assert.Empty(t, rec.Header().Get("Content-Security-Policy"),
-		"CSP must not be stamped on /exposed/ responses — upstream owns its policy")
+	csp := rec.Header().Get("Content-Security-Policy")
+	assert.Equal(t, ExposedContentSecurityPolicy, csp)
+	assert.True(t, strings.HasPrefix(csp, "sandbox "), "CSP must be a sandbox policy, got %q", csp)
+	assert.NotContains(t, csp, "allow-same-origin",
+		"allow-same-origin would put the exposed app back on the Studio origin")
 	// Other hardening headers still apply.
 	assert.Equal(t, "nosniff", rec.Header().Get("X-Content-Type-Options"))
 	assert.Equal(t, "DENY", rec.Header().Get("X-Frame-Options"))
