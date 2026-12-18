@@ -1,0 +1,447 @@
+diff --git a/apps/figcraft-cli/src/files.rs b/apps/figcraft-cli/src/files.rs
+index 88431f45..2d634ecf 100644
+--- a/apps/figcraft-cli/src/files.rs
++++ b/apps/figcraft-cli/src/files.rs
+@@ -152,8 +152,14 @@ pub fn write_doc(doc: &Document, page: NodeId, out: &str, strict: bool, io: &mut
+             figcraft_engine::file_access::create_dir_all(dir).map_err(|e| CliError::Failed(e.to_string()))?;
+         }
+         let thumb = figcraft_engine::cmd::file::thumbnail(doc);
++        #[cfg(not(target_os = "wasi"))]
+         figcraft_engine::file_access::save_native_file(out, doc, thumb.as_deref(), &[], &[], &[], || Ok(()))
+             .map_err(|e| CliError::Failed(e.to_string()))?;
++        #[cfg(target_os = "wasi")]
++        {
++            let bytes = figcraft_format::save_bytes(doc, thumb.as_deref()).map_err(|e| CliError::Failed(e.to_string()))?;
++            std::fs::write(out, bytes).map_err(|e| CliError::Failed(format!("{out}: {e}")))?;
++        }
+         return Ok(());
+     }
+     let bytes = match e.as_str() {
+@@ -355,6 +361,11 @@ pub fn export(file: &str, out: &str, t: &Target, io: &mut Io) -> CliResult<i32>
+         return Ok(0);
+     }
+     let page = page_named(&doc, t.page.as_deref())?;
++    #[cfg(target_os = "wasi")]
++    if video.is_some() {
++        return Err(CliError::Failed("video encoding requires the native desktop CLI".into()));
++    }
++    #[cfg(not(target_os = "wasi"))]
+     if let Some(video) = video {
+         // A layer plays its own page's timeline; `--page` with it must be that page.
+         let (page, ids) = match t.node.as_deref() {
+diff --git a/apps/figcraft-cli/src/lib.rs b/apps/figcraft-cli/src/lib.rs
+index 2b8ee340..b5a080ac 100644
+--- a/apps/figcraft-cli/src/lib.rs
++++ b/apps/figcraft-cli/src/lib.rs
+@@ -27,7 +27,15 @@ macro_rules! errln {
+ mod args;
+ mod diff;
+ mod files;
++#[cfg(not(target_os = "wasi"))]
+ mod live;
++/// No window to reach from a WASI build: MCP runs headless.
++#[cfg(target_os = "wasi")]
++mod live {
++    pub fn allowed(_: &std::path::Path) -> bool {
++        false
++    }
++}
+ mod perf;
+
+ use std::ffi::OsString;
+@@ -182,6 +190,7 @@ enum McpPlan {
+     /// No window: `--headless`, or agents may not use FigCraft (`live::allowed`).
+     Headless(figcraft_engine::file_access::Roots),
+     /// The open window while agents may use FigCraft (`live::allowed`), otherwise headless (#2740).
++    #[cfg(not(target_os = "wasi"))]
+     Live(live::Options),
+ }
+
+@@ -195,7 +204,14 @@ fn mcp_plan(a: &McpArgs, allowed: &dyn Fn(&std::path::Path) -> bool) -> CliResul
+     }
+     // Every route needs both roots (rule 18); the window's only while its agent folders lie inside.
+     let roots = mcp_roots(&a.roots, &a.automation_allow_servers)?;
++    #[cfg(target_os = "wasi")]
++    {
++        let _ = allowed;
++        return Ok(McpPlan::Headless(roots));
++    }
++    #[cfg(not(target_os = "wasi"))]
+     let config_dir = live::settings_dir();
++    #[cfg(not(target_os = "wasi"))]
+     match config_dir {
+         Some(config_dir) if !a.headless && allowed(&config_dir) => {
+             let servers = allowed_servers(&a.automation_allow_servers)?;
+@@ -226,6 +242,7 @@ fn mcp(plan: McpPlan, io: &mut Io) -> CliResult<i32> {
+             );
+             let no_app = |e: std::io::Error| format!("can't reach the FigCraft app at {addr}: {e} (start it with `figcraft --control PORT`)");
+             let mut b = figcraft_mcp::Attached::connect(&addr).map_err(no_app)?;
++            #[cfg(not(target_os = "wasi"))]
+             if let Some(token) = attach_token(&addr, &live::control_app()) {
+                 b = b.with_token(token);
+             }
+@@ -237,6 +254,7 @@ fn mcp(plan: McpPlan, io: &mut Io) -> CliResult<i32> {
+         }
+         McpPlan::Headless(roots) => (Box::new(figcraft_mcp::Headless::new()), Some(roots)),
+         // Each route confines itself: the window by the app's own roots, a headless session by its folders.
++        #[cfg(not(target_os = "wasi"))]
+         McpPlan::Live(options) => (Box::new(live::LiveBackend::new(options)), None),
+     };
+     errln!(io, "figcraft MCP server ({}) on stdio", backend.describe());
+diff --git a/crates/doc/src/node.rs b/crates/doc/src/node.rs
+index b4c11b2d..cbf0036d 100644
+--- a/crates/doc/src/node.rs
++++ b/crates/doc/src/node.rs
+@@ -548,7 +548,7 @@ pub(crate) fn mix_seed(random: Option<[u8; 8]>, clock: u64) -> u64 {
+ /// `crypto.getRandomValues` on wasm (eight bytes make two tabs' token sequences unrelated, where
+ /// a clock alone could still collide within the same millisecond). Native builds have none here
+ /// and rely on the clock below (system time and pid), which no other process shares either.
+-#[cfg(target_arch = "wasm32")]
++#[cfg(all(target_arch = "wasm32", not(target_os = "wasi")))]
+ fn random_bytes() -> Option<[u8; 8]> {
+     let window = web_sys::window()?;
+     let crypto = window.crypto().ok()?;
+@@ -557,7 +557,7 @@ fn random_bytes() -> Option<[u8; 8]> {
+     Some(bytes)
+ }
+
+-#[cfg(not(target_arch = "wasm32"))]
++#[cfg(any(not(target_arch = "wasm32"), target_os = "wasi"))]
+ fn random_bytes() -> Option<[u8; 8]> {
+     None
+ }
+@@ -575,7 +575,12 @@ fn clock_bits() -> u64 {
+ fn clock_bits() -> u64 {
+     use std::hash::BuildHasher as _;
+     let keys = std::collections::hash_map::RandomState::new().hash_one(0u8);
+-    js_sys::Date::now().to_bits() ^ keys
++    #[cfg(not(target_os = "wasi"))]
++    let now = js_sys::Date::now().to_bits();
++    // WASI supplies the host clock and random_get for RandomState, without a browser.
++    #[cfg(target_os = "wasi")]
++    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos() as u64);
++    now ^ keys
+ }
+
+ /// SplitMix64's finalizer: a bijection on `u64` that avalanches the counter's bits.
+diff --git a/crates/engine/src/cmd/file/open.rs b/crates/engine/src/cmd/file/open.rs
+index 27f3e7db..0989aa4b 100644
+--- a/crates/engine/src/cmd/file/open.rs
++++ b/crates/engine/src/cmd/file/open.rs
+@@ -359,6 +359,15 @@ fn open_data(s: &mut Session, data: &str, p: &Value, variables: Option<&Value>)
+     let (loaded, rest, retryable) =
+         load_with(&bytes, &name, variables, &figcraft_format::rest::no_images, boolean(p, "higherFigLimits").unwrap_or(false))?;
+     let warnings = rest || matches!(ext(&name).as_str(), "svg" | "penpot");
++    let native = !rest && matches!(ext(&name).as_str(), "figcraft" | "json");
++    // As for a file opened by path: a native file that lost something, or holds content this
++    // version doesn't keep (a page host's file, say), is said in the app, not only the result.
++    if (native || warnings) && !loaded.issues.is_empty() {
++        s.message = Some(match loaded.issues.as_slice() {
++            [one] => format!("{}: {one}", file_stem(&name)),
++            more => format!("{}: {} problems were repaired or left out while opening it, e.g. {}", file_stem(&name), more.len(), more[0]),
++        });
++    }
+     let summary = import_summary(&loaded.doc);
+     s.docs.push(DocState::new(loaded.doc, None).with_versions(loaded.versions).with_branches(loaded.branches));
+     s.active = s.docs.len() - 1;
+diff --git a/crates/format/src/lib.rs b/crates/format/src/lib.rs
+index eb8963c7..61854542 100644
+--- a/crates/format/src/lib.rs
++++ b/crates/format/src/lib.rs
+@@ -56,6 +56,7 @@ pub use library::{is_valid_library_id, read_library, read_library_within};
+ pub use streaming_save::{collect_live_images, save_file_with_history};
+
+ mod compact;
++mod unkept;
+ mod density;
+
+ use std::collections::{BTreeMap, BTreeSet};
+@@ -654,6 +655,10 @@ fn load_archive<R: std::io::Read + std::io::Seek>(
+     let mut unpacked = Unpacked::new(total);
+     let text = String::from_utf8(unpacked.read(z, "document.json", limit)?).map_err(|e| FormatError::Corrupt(e.to_string()))?;
+     let (mut doc, mut issues, own_images) = parse_json(&text)?;
++    // Before repairs and image filtering below: what the file holds that saving here drops.
++    let mut unkept = unkept::unknown_members(z.names().iter().map(String::as_str));
++    unkept.extend(unkept::unknown_keys(&text, &doc));
++    issues.extend(unkept::capped(unkept));
+     let ImagesRead { images, unread, past_budget } = read_images(z, own_images.as_ref(), budget, &mut unpacked);
+     report_lost_images(&mut issues, &unread, &past_budget, own_images.as_ref(), &images);
+     let images_past_budget = past_budget.len();
+@@ -1167,6 +1172,9 @@ fn load_archive_lazy(
+     let mut unpacked = Unpacked::new(total);
+     let text = String::from_utf8(unpacked.read(&mut z, "document.json", limit)?).map_err(|e| FormatError::Corrupt(e.to_string()))?;
+     let (mut doc, mut issues, own_images) = parse_json(&text)?;
++    let mut unkept = unkept::unknown_members(z.names().iter().map(String::as_str));
++    unkept.extend(unkept::unknown_keys(&text, &doc));
++    issues.extend(unkept::capped(unkept));
+     let index_dims = read_image_index_dims(&text);
+
+     // Stream-verify each image member's ZIP integrity and actual unpacked size using one reusable
+diff --git a/crates/format/src/unkept.rs b/crates/format/src/unkept.rs
+new file mode 100644
+index 00000000..4aad8a77
+--- /dev/null
++++ b/crates/format/src/unkept.rs
+@@ -0,0 +1,192 @@
++//! What a native file holds that this version neither reads nor writes back: archive members it
++//! doesn't know and `document.json` keys its document model drops. A newer FigCraft (or another
++//! tool) may have written them; saving the file here would lose them without a word, so the loader
++//! reports them as issues and the app says so before anyone saves.
++
++use std::collections::HashSet;
++use std::hash::{DefaultHasher, Hash, Hasher};
++
++use serde_json::Value;
++
++use crate::Document;
++
++/// Most notes one file reports; the rest are counted in the last one.
++const MAX_NOTES: usize = 20;
++
++/// `document.json` past this size is not compared (the comparison holds both trees in memory).
++const MAX_COMPARED: usize = 32 * 1024 * 1024;
++
++/// Archive members this version reads and writes back.
++pub(crate) fn known_member(name: &str) -> bool {
++    matches!(name, "document.json" | "thumbnail.png")
++        || name.ends_with('/')
++        || ["images/", "versions/", "branches/", "library/"].iter().any(|p| name.starts_with(p))
++}
++
++/// Notes for the archive members `names` this version would drop on save.
++pub(crate) fn unknown_members<'a>(names: impl IntoIterator<Item = &'a str>) -> Vec<String> {
++    let mut out: Vec<&str> = names.into_iter().filter(|n| !known_member(n)).collect();
++    out.sort_unstable();
++    out.into_iter().map(|n| format!("`{n}` in the file is not kept: saving here removes it")).collect()
++}
++
++/// Notes for the keys of `text` (the file's `document.json`) that writing `doc` back leaves out.
++/// A key whose value is empty, `false`, `0` or `null` is a default this version omits, not a loss;
++/// an object or list written back elsewhere (a layer's inline `network` moved to the shared
++/// `vectors` table, say) is moved, not lost.
++pub(crate) fn unknown_keys(text: &str, doc: &Document) -> Vec<String> {
++    if text.len() > MAX_COMPARED {
++        return vec!["the document is too large to check for content this version doesn't keep".to_owned()];
++    }
++    let Ok(read) = serde_json::from_str::<Value>(text) else { return Vec::new() };
++    // The document as this version holds it, in full (a file can be written compact: a mirror
++    // layer leaves out what its source has, so its keys are compared against the full form), and
++    // the keys only the compact form has (`format`, `imageIndex`, `vectors`).
++    let Ok(mut full) = serde_json::to_value(doc) else { return Vec::new() };
++    let mut bytes = Vec::new();
++    if crate::write_json(doc, &mut bytes).is_err() {
++        return Vec::new();
++    }
++    let Ok(compact) = serde_json::from_slice::<Value>(&bytes) else { return Vec::new() };
++    if let (Value::Object(f), Value::Object(c)) = (&mut full, &compact) {
++        for (k, v) in c {
++            if !f.contains_key(k) {
++                f.insert(k.clone(), v.clone());
++            }
++        }
++    }
++    let mut moved = HashSet::new();
++    shapes(&full, &mut moved);
++    shapes(&compact, &mut moved);
++    let mut paths = Vec::new();
++    missing(&read, &full, &moved, &mut String::new(), &mut paths);
++    paths.into_iter().map(|p| format!("`{p}` in the document is not kept: saving here removes it")).collect()
++}
++
++/// Keys of a compact layer that its full form spells differently (`kind` of a mirror, `vectorRef`).
++fn compact_layer_key(path: &str, key: &str) -> bool {
++    matches!(key, "mirror" | "vectorRef" | "kind") && path.strip_prefix("nodes.").is_some_and(|id| !id.contains('.'))
++}
++
++/// The hash of `v` (numbers as `f32`, objects by key), adding every object's and list's to `into`.
++fn shapes(v: &Value, into: &mut HashSet<u64>) -> u64 {
++    let mut h = DefaultHasher::new();
++    match v {
++        Value::Null => 0u8.hash(&mut h),
++        Value::Bool(b) => (1u8, b).hash(&mut h),
++        Value::Number(n) => (2u8, (n.as_f64().unwrap_or(0.0) as f32).to_bits()).hash(&mut h),
++        Value::String(s) => (3u8, s).hash(&mut h),
++        Value::Array(a) => {
++            4u8.hash(&mut h);
++            for x in a {
++                shapes(x, into).hash(&mut h);
++            }
++        }
++        Value::Object(o) => {
++            5u8.hash(&mut h);
++            let mut keys: Vec<(&String, u64)> = o.iter().map(|(k, x)| (k, shapes(x, into))).collect();
++            keys.sort_unstable();
++            keys.hash(&mut h);
++        }
++    }
++    let out = h.finish();
++    if v.is_array() || v.is_object() {
++        into.insert(out);
++    }
++    out
++}
++
++fn missing(read: &Value, written: &Value, moved: &HashSet<u64>, path: &mut String, out: &mut Vec<String>) {
++    match (read, written) {
++        (Value::Object(r), Value::Object(w)) => {
++            for (k, v) in r {
++                if compact_layer_key(path, k) {
++                    continue;
++                }
++                let len = path.len();
++                if !path.is_empty() {
++                    path.push('.');
++                }
++                path.push_str(k);
++                match w.get(k) {
++                    Some(wv) => missing(v, wv, moved, path, out),
++                    None if !trivial(v) && !((v.is_array() || v.is_object()) && moved.contains(&shapes(v, &mut HashSet::new()))) => {
++                        out.push(path.clone())
++                    }
++                    None => {}
++                }
++                path.truncate(len);
++            }
++        }
++        (Value::Array(r), Value::Array(w)) if r.len() == w.len() => {
++            for (i, (rv, wv)) in r.iter().zip(w).enumerate() {
++                let len = path.len();
++                path.push_str(&format!("[{i}]"));
++                missing(rv, wv, moved, path, out);
++                path.truncate(len);
++            }
++        }
++        _ => {}
++    }
++}
++
++fn trivial(v: &Value) -> bool {
++    match v {
++        Value::Null => true,
++        Value::Bool(b) => !b,
++        Value::Number(n) => n.as_f64() == Some(0.0),
++        Value::String(s) => s.is_empty(),
++        Value::Array(a) => a.is_empty(),
++        Value::Object(o) => o.is_empty(),
++    }
++}
++
++/// Caps `notes` at [`MAX_NOTES`], counting the rest.
++pub(crate) fn capped(mut notes: Vec<String>) -> Vec<String> {
++    if notes.len() > MAX_NOTES {
++        let rest = notes.len() - (MAX_NOTES - 1);
++        notes.truncate(MAX_NOTES - 1);
++        notes.push(format!("{rest} more parts of the file are not kept"));
++    }
++    notes
++}
++
++#[cfg(test)]
++mod tests {
++    use super::*;
++
++    #[test]
++    fn known_members_are_kept() {
++        for n in ["document.json", "thumbnail.png", "images/ab", "versions/index.json", "branches/b/head.json", "library/manifest.json", "images/"] {
++            assert!(known_member(n), "{n}");
++        }
++        assert_eq!(unknown_members(["document.json", "x-future/data.bin", "notes.txt"]).len(), 2);
++    }
++
++    #[test]
++    fn a_saved_document_reports_nothing_and_unknown_keys_are_named() {
++        let doc = Document::new("Doc");
++        let mut bytes = Vec::new();
++        crate::write_json(&doc, &mut bytes).unwrap();
++        let text = String::from_utf8(bytes).unwrap();
++        let (read, _) = crate::from_json(&text).unwrap();
++        assert!(unknown_keys(&text, &read).is_empty(), "{:?}", unknown_keys(&text, &read));
++
++        let mut v: Value = serde_json::from_str(&text).unwrap();
++        v["xFuture"] = serde_json::json!({"a": 1});
++        v["xDefault"] = serde_json::json!(false);
++        v["xMoved"] = v["pages"].clone();
++        let text = v.to_string();
++        let (read, _) = crate::from_json(&text).unwrap();
++        let notes = unknown_keys(&text, &read);
++        assert_eq!(notes.len(), 1, "{notes:?}");
++        assert!(notes[0].contains("`xFuture`"), "{notes:?}");
++    }
++
++    #[test]
++    fn notes_are_capped() {
++        let notes = capped((0..30).map(|i| i.to_string()).collect());
++        assert_eq!(notes.len(), MAX_NOTES);
++        assert!(notes[MAX_NOTES - 1].starts_with("11 more"));
++    }
++}
+diff --git a/crates/mcp/src/backend.rs b/crates/mcp/src/backend.rs
+index 193e9dc5..93900d99 100644
+--- a/crates/mcp/src/backend.rs
++++ b/crates/mcp/src/backend.rs
+@@ -184,6 +184,12 @@ impl Attached {
+     }
+
+     /// The challenge handshake on a new connection (see [`Attached::signed_in`]).
++    #[cfg(target_os = "wasi")]
++    fn sign_in(&mut self, _token: &str) -> std::io::Result<()> {
++        Err(std::io::Error::new(std::io::ErrorKind::Unsupported, "no FigCraft window to attach to in this build"))
++    }
++
++    #[cfg(not(target_os = "wasi"))]
+     fn sign_in(&mut self, token: &str) -> std::io::Result<()> {
+         use craft_automation::security::{AUTH_METHOD, CHALLENGE_METHOD, ProofRole, generate_nonce, handshake_proof, proof_matches};
+         let refused = |why: String| std::io::Error::new(std::io::ErrorKind::PermissionDenied, why);
+@@ -266,7 +272,10 @@ impl Backend for Attached {
+         }
+         let line = line.to_string();
+         // The agents channel takes requests up to its limit; a longer one would only be refused.
++        #[cfg(not(target_os = "wasi"))]
+         let limit = craft_automation::security::MAX_REQUEST_BYTES;
++        #[cfg(target_os = "wasi")]
++        let limit = usize::MAX;
+         if self.challenge.is_some() && line.len() >= limit {
+             return Err(format!(
+                 "the request is {} bytes, more than the {} the open FigCraft window takes from agents (request was not sent): send less at a time, or put large images in a file in the agent folder and open it",
+diff --git a/crates/mcp/src/headless.rs b/crates/mcp/src/headless.rs
+index 9b87669e..4b2e2f0e 100644
+--- a/crates/mcp/src/headless.rs
++++ b/crates/mcp/src/headless.rs
+@@ -328,7 +328,10 @@ impl Backend for Headless {
+     }
+
+     fn agent_folders(&mut self) -> Result<Value, String> {
+-        Ok(figcraft_engine::file_access::folders_answer(figcraft_engine::file_access::current().as_deref()))
++        #[cfg(not(target_os = "wasi"))]
++        return Ok(figcraft_engine::file_access::folders_answer(figcraft_engine::file_access::current().as_deref()));
++        #[cfg(target_os = "wasi")]
++        return Err("agent folders are not available in this build".into());
+     }
+
+     fn render_png(&mut self, ids: &[u64], scale: f64) -> Result<Vec<u8>, String> {
+diff --git a/crates/mcp/src/tools.rs b/crates/mcp/src/tools.rs
+index c1f480ce..840f4393 100644
+--- a/crates/mcp/src/tools.rs
++++ b/crates/mcp/src/tools.rs
+@@ -513,7 +513,7 @@ fn tools() -> Vec<Value> {
+             ),
+             true,
+         ),
+-        tool(craft_control::agents::FOLDERS_TOOL, "Agent folders", craft_control::agents::FOLDERS_TOOL_DESCRIPTION, empty(), true),
++        tool(FOLDERS_TOOL, "Agent folders", FOLDERS_TOOL_DESCRIPTION, empty(), true),
+     ]
+ }
+
+@@ -1526,3 +1526,12 @@ fn type_text(b: &mut dyn Backend, a: &Map<String, Value>) -> Result<ToolResult,
+         None => b.call("ui.type", json!({"text": text})).map(|v| ToolResult::json(&v)),
+     }
+ }
++
++#[cfg(not(target_os = "wasi"))]
++const FOLDERS_TOOL: &str = craft_control::agents::FOLDERS_TOOL;
++#[cfg(not(target_os = "wasi"))]
++const FOLDERS_TOOL_DESCRIPTION: &str = craft_control::agents::FOLDERS_TOOL_DESCRIPTION;
++#[cfg(target_os = "wasi")]
++const FOLDERS_TOOL: &str = "agent_folders";
++#[cfg(target_os = "wasi")]
++const FOLDERS_TOOL_DESCRIPTION: &str = "Agent folders are not available in this build.";

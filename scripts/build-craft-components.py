@@ -29,6 +29,8 @@ import tomllib
 
 ROOT = Path(__file__).resolve().parents[1]
 RECIPE = ROOT / 'tools/craft-components'
+CANDIDATE = RECIPE / 'candidate'
+CANDIDATE_OUTPUT = ROOT / 'build/craft-candidate'
 OUTPUT = ROOT / 'build/craft-components/dist'
 # The pins this recipe is expected to produce. A build that produces others
 # fails: the recipe changed without its pins, or the build is not
@@ -62,8 +64,8 @@ def run(args, cwd=ROOT, env=None, capture=False):
     return None
 
 
-def load_recipe():
-    recipe = json.loads((RECIPE / 'components.json').read_text())
+def load_recipe(directory=RECIPE):
+    recipe = json.loads((directory / 'components.json').read_text())
     if recipe.get('schema_version') != 1:
         raise ValueError('unsupported components.json')
     if not HEX40.fullmatch(recipe['fonts']['commit']):
@@ -77,7 +79,7 @@ def load_recipe():
         seen.add(c['application'])
         if not HEX40.fullmatch(c['commit']) or not HEX64.fullmatch(c['patch_sha256']):
             raise ValueError(c['application'] + ': commit and patch must be pinned')
-        if sha256_bytes((RECIPE / c['patch']).read_bytes()) != c['patch_sha256']:
+        if sha256_bytes((directory / c['patch']).read_bytes()) != c['patch_sha256']:
             raise ValueError(c['application'] + ': patch does not match its pin')
         document_format(c)
     return recipe
@@ -147,11 +149,11 @@ def add_file(stage, relative, raw):
     return {'path': relative + '.zst', 'sha256': sha256_bytes(raw), 'size': len(raw)}
 
 
-def fetch_source(c, temp):
+def fetch_source(c, temp, directory=RECIPE):
     source = temp / (c['application'] + '-src')
     mooring.pinned_git(c['repository'], c['commit'], source)
     run(['git', '-C', source, 'checkout', '--quiet', 'FETCH_HEAD'], env=mooring.git_environment())
-    run(['git', '-C', source, 'apply', '--whitespace=nowarn', RECIPE / c['patch']], env=mooring.git_environment())
+    run(['git', '-C', source, 'apply', '--whitespace=nowarn', directory / c['patch']], env=mooring.git_environment())
     return source
 
 
@@ -467,14 +469,33 @@ LICENSE_EXCEPTIONS = [
 ]
 
 
-def check_licenses(crates, application=None, lock_path=None):
+# The candidate has its own CadCraft and PdfCraft dependency pins. Do not
+# broaden the release exceptions when qualifying a replacement package.
+CANDIDATE_LICENSES = [
+    ('cadcraft', WORD_JPEG_LICENSE, WORD_JPEG_LOCK_PIN, 'jpeg-encoder-0.7.1',
+     ('ATTRIBUTION.md', 'LICENSE-IJG', 'LICENSE-MIT')),
+    _exception('pdfcraft', 'jpeg-encoder', '0.6.1', '(MIT OR Apache-2.0) AND IJG',
+               'b454d911ac55068f53495488d8ccd0646eaa540c033a28ee15b07838afafb01f', 'pdfcraft-jpeg-encoder-0.6.1',
+               ('ATTRIBUTION.md', 'IJG-NOTICE.txt', 'SIMD-NOTICE.txt', 'LICENSE-MIT', 'LICENSE-APACHE', 'SOURCE.json')),
+    # The Mozilla root certificate data PdfCraft's signature check trusts (permissive data license).
+    _exception('pdfcraft', 'webpki-root-certs', '1.0.10', 'CDLA-Permissive-2.0',
+               '58ec80e73fd8baf57bf0d9615554c75348bda990d6d5bbeab964dd068319fecb',
+               'pdfcraft-webpki-root-certs-1.0.10', ('LICENSE', 'SOURCE.md')),
+    _exception('pdfcraft', 'webpki-roots', '1.0.11', 'CDLA-Permissive-2.0',
+               'f5f280bbb2b287bc8e7de7e3852945a0ff50d1bbcb5ed42b6c7a568c546df171',
+               'pdfcraft-webpki-roots-1.0.11', ('LICENSE', 'SOURCE.md')),
+] + [entry for entry in LICENSE_EXCEPTIONS if entry[0] not in ('cadcraft', 'pdfcraft')]
+
+
+def check_licenses(crates, application=None, lock_path=None, directory=RECIPE):
+    exceptions = CANDIDATE_LICENSES if directory == CANDIDATE else LICENSE_EXCEPTIONS
     notices = {}
     refused = []
     packages = None
     for crate in crates:
         if license_allowed(crate['license']):
             continue
-        exception = next((e for e in LICENSE_EXCEPTIONS if e[0] == application and e[1] == crate), None)
+        exception = next((e for e in exceptions if e[0] == application and e[1] == crate), None)
         if exception and lock_path is not None:
             _, _, lock_pin, folder, files = exception
             if packages is None:
@@ -483,8 +504,10 @@ def check_licenses(crates, application=None, lock_path=None):
             matches = [{k: p.get(k) for k in lock_pin} for p in packages
                        if p['name'] == crate['name'] and p['version'] == crate['version']]
             if matches == [lock_pin]:
-                directory = RECIPE / 'notices' / folder
-                notices.update({f'{folder}/{name}': (directory / name).read_bytes() for name in files})
+                source = directory / 'notices' / folder
+                if directory == CANDIDATE and not source.exists():
+                    source = RECIPE / 'notices' / folder
+                notices.update({f'{folder}/{name}': (source / name).read_bytes() for name in files})
                 continue
         refused.append(f'{crate["name"]} {crate["version"]}: {crate["license"]}')
     if refused:
@@ -597,7 +620,11 @@ def write_catalog(out, recipe, manifests):
 
 
 def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
-    recipe = load_recipe()
+    catalog = build_packages(rust_bin, keep, build_dir, out, load_recipe(), RECIPE)
+    check_expected(catalog, update_expected)
+
+
+def build_packages(rust_bin, keep, build_dir, out, recipe, directory):
     config = json.loads((ROOT / 'mooring/build-tools.json').read_text())
     cargo, env, rustc_version = rust_env(rust_bin, recipe['rust_version'], recipe['targets'])
     build_root = Path(build_dir).resolve() if build_dir else mooring.confined(ROOT / 'build/craft-components')
@@ -614,7 +641,7 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
             app = c['application']
             fonts = fetch_fonts(recipe, temp, component_fonts_commit(recipe, c))
             component_env = gridcraft_cargo_env(env) if app == 'gridcraft' else env
-            source = fetch_source(c, temp)
+            source = fetch_source(c, temp, directory)
             target_dir = build_root / ('target-' + app)
             version = tomllib.loads((source / 'Cargo.toml').read_text()).get('workspace', {}).get('package', {}).get('version') \
                 or tomllib.loads((source / 'apps' / c['cli_package'] / 'Cargo.toml').read_text())['package']['version']
@@ -628,7 +655,7 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
             for name, raw in font_notices(fonts).items():
                 notices.append(add_file(stage, f'{app}/licenses/craft-fonts/{name}', raw))
             crates = crate_inventory(c, source, cargo, component_env, artifacts)
-            for name, raw in check_licenses(crates, app, source / 'Cargo.lock').items():
+            for name, raw in check_licenses(crates, app, source / 'Cargo.lock', directory).items():
                 notices.append(add_file(stage, f'{app}/licenses/{name}', raw))
             notices.append(add_file(stage, f'{app}/licenses/crates.json', json.dumps(crates, indent=1).encode() + b'\n'))
             component = {
@@ -650,7 +677,42 @@ def build(rust_bin, keep, build_dir=None, out=None, update_expected=False):
             shutil.copytree(temp, Path(keep), dirs_exist_ok=False)
     print('Craft packages written to ' + str(out))
     print('catalog: ' + catalog.strip())
-    check_expected(catalog, update_expected)
+    return catalog
+
+
+def candidate_recipe():
+    recipe = load_recipe(CANDIDATE)
+    if {c['application'] for c in recipe['components']} != set(APPLICATIONS):
+        raise ValueError('candidate must include all five Craft applications')
+    return recipe
+
+
+def build_candidate(rust_bin, app):
+    recipe = candidate_recipe()
+    selected = [c for c in recipe['components'] if c['application'] == app]
+    if len(selected) != 1:
+        raise ValueError('unknown candidate application')
+    # Preserve the release build root so remapped source paths stay identical.
+    build_packages(rust_bin, None, None, CANDIDATE_OUTPUT / app,
+                   dict(recipe, components=selected), CANDIDATE)
+
+
+def assemble_candidate(directory):
+    recipe = candidate_recipe()
+    expected = {asset_name(c['application']) for c in recipe['components']}
+    if {p.name for p in directory.iterdir()} != expected:
+        raise ValueError('candidate packages do not match the recipe')
+    manifests = []
+    for name in sorted(expected):
+        with tarfile.open(directory / name, 'r:') as tar:
+            entry = tar.next()
+            if not entry or entry.name != 'manifest.json' or not entry.isfile() or entry.size > 16 << 20:
+                raise ValueError('missing or oversized Craft manifest')
+            raw = tar.extractfile(entry).read()
+            if asset_name(json.loads(raw)['component']['application']) != name:
+                raise ValueError('candidate archive name disagrees with manifest')
+            manifests.append(raw)
+    return write_catalog(directory, recipe, manifests)
 
 
 def check_expected(catalog, update=False, expected=None):
@@ -667,10 +729,23 @@ def check_expected(catalog, update=False, expected=None):
 
 if __name__ == '__main__':
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
-    parser.add_argument('--rust-bin', required=True, help='directory with the pinned rustc and cargo')
+    parser.add_argument('--rust-bin', help='directory with the pinned rustc and cargo')
     parser.add_argument('--build-dir', help='Cargo target and scratch directory (default build/craft-components)')
     parser.add_argument('--keep', help='copy the intermediate build tree here (debugging)')
     parser.add_argument('--out', help='package directory (default build/craft-components/dist)')
     parser.add_argument('--update-catalog', action='store_true', help='write the produced pins to ' + str(EXPECTED.relative_to(ROOT)))
+    candidates = parser.add_mutually_exclusive_group()
+    candidates.add_argument('--candidate-app', choices=APPLICATIONS)
+    candidates.add_argument('--assemble-candidate', action='store_true')
     args = parser.parse_args()
-    build(args.rust_bin, args.keep, args.build_dir, args.out, args.update_catalog)
+    if not args.assemble_candidate and not args.rust_bin:
+        parser.error('--rust-bin is required to build packages')
+    if args.candidate_app or args.assemble_candidate:
+        if args.update_catalog or args.out or args.keep or args.build_dir:
+            parser.error('candidate packages use a separate fixed output directory')
+        if args.assemble_candidate:
+            print(assemble_candidate(CANDIDATE_OUTPUT / 'dist').strip())
+        else:
+            build_candidate(args.rust_bin, args.candidate_app)
+    else:
+        build(args.rust_bin, args.keep, args.build_dir, args.out, args.update_catalog)

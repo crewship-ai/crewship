@@ -1,0 +1,72 @@
+{
+  "schema_version": 1,
+  "rust_version": "1.99.1",
+  "targets": ["wasm32-wasip1", "wasm32-unknown-unknown"],
+  "fonts": {
+    "repository": "https://github.com/storytold/craft-fonts.git",
+    "commit": "b076417b5880bd4154bd22f00695b1d28c6bea83"
+  },
+  "components": [
+    {
+      "application": "wordcraft",
+      "repository": "https://github.com/storytold/wordcraft.git",
+      "commit": "261c6192c03d90fe6de6ca2ccd4beae37f865159",
+      "patch": "patches/wordcraft-wasi.patch",
+      "patch_sha256": "3c9e07bcdfdfb31c982b9a72145cff2eaa9ebf2f53b8192723b8ab4122f53bac",
+      "cli_package": "wordcraft-cli",
+      "web_package": "wordcraft-web",
+      "license": {"name": "WordCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"]
+    },
+    {
+      "application": "gridcraft",
+      "repository": "https://github.com/storytold/gridcraft.git",
+      "commit": "fc9fd456b70041e7beced6d295085b83349c3ea3",
+      "patch": "patches/gridcraft-wasi.patch",
+      "document_format": "workbook",
+      "patch_sha256": "ab7f8e84f9c7a654b70f1166fa6baf2e1925d894dbe33ae98b955cf9eaa523ac",
+      "cli_package": "gridcraft-cli",
+      "web_package": "gridcraft-web",
+      "license": {"name": "GridCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"]
+    },
+    {
+      "application": "cadcraft",
+      "repository": "https://github.com/storytold/cadcraft.git",
+      "commit": "298515c692d8e90ad93683275c3fbb76b3a4a687",
+      "patch": "patches/cadcraft-wasi.patch",
+      "document_format": "file",
+      "cli_package": "cadcraft-cli",
+      "web_package": "cadcraft-web",
+      "license": {"name": "CADCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
+      "patch_sha256": "7ea53b6b6522f730dcb71cb715eac9cbf67151fd80a3d2421616228fe7937454"
+    },
+    {
+      "application": "figcraft",
+      "fonts_commit": "24784f1552471dad877558495d2f3acfc50430c5",
+      "repository": "https://github.com/storytold/figcraft.git",
+      "commit": "8484515ecdaaeb1da86e4a452cad52b4d9bd5857",
+      "patch": "patches/figcraft-wasi.patch",
+      "document_format": "file",
+      "cli_package": "figcraft-cli",
+      "web_package": "figcraft-web",
+      "license": {"name": "FigCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
+      "web_profile": "web-release",
+      "patch_sha256": "f0461c43360f3d59d6ab41ccbd2ee64a962b2efc06938fde6eb75a551cb21c52"
+    },
+    {
+      "application": "pdfcraft",
+      "repository": "https://github.com/storytold/pdfcraft.git",
+      "commit": "1955e5635f37405e001a086eb00f06762d3296a7",
+      "patch": "patches/pdfcraft-wasi.patch",
+      "document_format": "file",
+      "cli_package": "pdfcraft-cli",
+      "web_package": "pdfcraft-web",
+      "license": {"name": "PdfCraft", "spdx": "MIT OR Apache-2.0"},
+      "notices": ["LICENSE-MIT", "LICENSE-APACHE", "NOTICE", "ATTRIBUTION.md"],
+      "patch_sha256": "a4666102416e03df99e8492b03496281fae056db4eaa9d7bc6ee401ae1c098ca"
+    }
+  ]
+}

@@ -1,0 +1,90 @@
+diff --git a/apps/pdfcraft-cli/src/main.rs b/apps/pdfcraft-cli/src/main.rs
+index d45aad8..d223238 100644
+--- a/apps/pdfcraft-cli/src/main.rs
++++ b/apps/pdfcraft-cli/src/main.rs
+@@ -57,6 +57,7 @@ mod check;
+ mod commands;
+ mod options;
+ mod run;
++#[cfg(not(target_os = "wasi"))]
+ mod ui;
+ 
+ use check::{audit, check, check_one};
+@@ -65,6 +66,7 @@ use options::{OptionSpec, flag, validate_options};
+ #[cfg(feature = "mcp")]
+ use run::mcp;
+ use run::{automation, print_output, run, tools};
++#[cfg(not(target_os = "wasi"))]
+ use ui::ui;
+ 
+ /// The full usage, printed by `--help` (also after a command, e.g. `render --help`).
+@@ -104,6 +106,7 @@ fn main() -> ExitCode {
+         std::process::exit(code);
+     }
+     // aws-lc detects the CPU's features here, where it used to before `main` (`init_crypto`).
++    #[cfg(not(target_arch = "wasm32"))]
+     pdfcraft_engine::sign::init_crypto();
+     // `std::env::args` panics on an argument that is not UTF-8 ("called `Result::unwrap()` on an
+     // `Err` value"), which a Latin-1 file name is, and it panics while collecting them: even
+@@ -144,6 +147,7 @@ fn main() -> ExitCode {
+         Some("tools") => tools(),
+         Some("run") => run(&args[1..]),
+         Some("batch") => batch::run(&args[1..]),
++        #[cfg(not(target_os = "wasi"))]
+         Some("ui") => ui(&args[1..]),
+         #[cfg(feature = "mcp")]
+         Some("mcp") => mcp(&args[1..]),
+diff --git a/crates/cos/src/lib.rs b/crates/cos/src/lib.rs
+index b0abf69..d37f1b2 100644
+--- a/crates/cos/src/lib.rs
++++ b/crates/cos/src/lib.rs
+@@ -1,2 +1,35 @@
+ //! PDF object layer (`craft-pdf::cos`).
+ pub use craft_pdf::cos::*;
++
++#[cfg(target_os = "wasi")]
++pub use wasi::{write_full, write_incremental};
++
++/// On WASI the writer's WebAssembly path takes a rewrite's identifier entropy from a browser,
++/// which is not there, and stops. These two give it the WASI host's entropy instead (the standard
++/// library's random hash keys, seeded by `random_get`), unless the caller pinned it.
++#[cfg(target_os = "wasi")]
++mod wasi {
++    use super::{CosError, Document, SaveOptions};
++    use std::hash::BuildHasher;
++
++    fn with_entropy(opts: &SaveOptions) -> std::borrow::Cow<'_, SaveOptions> {
++        if opts.id_entropy.is_some() {
++            return std::borrow::Cow::Borrowed(opts);
++        }
++        let nanos = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_nanos());
++        let a = std::collections::hash_map::RandomState::new().hash_one(nanos);
++        let b = std::collections::hash_map::RandomState::new().hash_one(a);
++        let mut entropy = [0u8; 16];
++        entropy[..8].copy_from_slice(&a.to_le_bytes());
++        entropy[8..].copy_from_slice(&b.to_le_bytes());
++        std::borrow::Cow::Owned(SaveOptions { id_entropy: Some(entropy), ..opts.clone() })
++    }
++
++    pub fn write_full(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, CosError> {
++        craft_pdf::cos::write_full(doc, &with_entropy(opts))
++    }
++
++    pub fn write_incremental(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, CosError> {
++        craft_pdf::cos::write_incremental(doc, &with_entropy(opts))
++    }
++}
+diff --git a/crates/ocr/src/ocrs.rs b/crates/ocr/src/ocrs.rs
+index 03bbfef..5212fd1 100644
+--- a/crates/ocr/src/ocrs.rs
++++ b/crates/ocr/src/ocrs.rs
+@@ -82,6 +82,9 @@ impl Models {
+         if let Some(exe) = std::env::current_exe().ok().and_then(|e| e.parent().map(Path::to_path_buf)) {
+             dirs.extend(Self::dirs_beside_exe(&exe));
+         }
++        // A WebAssembly build has no source tree to look in, and the absolute path of the
++        // build's checkout would make its bytes depend on where it was built.
++        #[cfg(not(target_arch = "wasm32"))]
+         dirs.push(Path::new(env!("CARGO_MANIFEST_DIR")).join("../../assets/models"));
+         dirs
+     }

@@ -260,7 +260,10 @@ class Qualification(unittest.TestCase):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
         self.out = Path(directory.name)
-        self.recipe = build.load_recipe()
+        self.make_packages(build.load_recipe())
+
+    def make_packages(self, recipe):
+        self.recipe = recipe
         self.manifests = []
         # The same package writer as a real build, without fetching or compiling Rust.
         for r in self.recipe['components']:
@@ -281,6 +284,55 @@ class Qualification(unittest.TestCase):
                            'patch_sha256': r['patch_sha256']},
                 'engine': engine, 'editor': {'digest': digest, 'files': [editor]}, 'notices': []}
             self.manifests.append(build.write_package(self.out, component, 'test', self.out))
+
+    def test_candidate_assembly_rechecks_archive_contents(self):
+        before = build.EXPECTED.read_bytes()
+        self.make_packages(build.candidate_recipe())
+        pdf = self.out / build.asset_name('pdfcraft')
+        data = pdf.read_bytes()
+        pdf.unlink()
+        # The staging directory also contains fixture inputs. Only the archives
+        # are transferred from matrix jobs into the new assembly directory.
+        dist = self.out / 'dist'
+        dist.mkdir()
+        for archive in self.out.glob('*.craftpkg'):
+            archive.rename(dist / archive.name)
+        with self.assertRaisesRegex(ValueError, 'packages do not match'):
+            build.assemble_candidate(dist)
+        pdf = dist / pdf.name
+        pdf.write_bytes((dist / build.asset_name('wordcraft')).read_bytes())
+        with self.assertRaisesRegex(ValueError, 'archive name'):
+            build.assemble_candidate(dist)
+        pdf.write_bytes(data)
+        catalog = build.assemble_candidate(dist)
+        self.assertEqual(len(catalog.strip().split(',')), 5)
+        self.assertEqual(build.EXPECTED.read_bytes(), before)
+        self.assertEqual((dist / 'catalog.txt').read_text(), catalog)
+        for row in json.loads((dist / 'qualification.json').read_text())['components']:
+            self.assertIn(row['manifest_sha256'], catalog)
+
+    def test_candidate_build_is_scoped_to_one_application(self):
+        with mock.patch.object(build, 'build_packages') as package, mock.patch.object(build, 'check_expected') as pins:
+            build.build_candidate('/rust/bin', 'pdfcraft')
+            args = package.call_args.args
+            self.assertEqual(args[3], build.CANDIDATE_OUTPUT / 'pdfcraft')
+            self.assertEqual([c['application'] for c in args[4]['components']], ['pdfcraft'])
+            self.assertEqual(args[5], build.CANDIDATE)
+            pins.assert_not_called()
+            with self.assertRaises(ValueError):
+                build.build_candidate('/rust/bin', 'unknown')
+
+    def test_candidate_dependencies_remain_separate_from_release(self):
+        with tempfile.TemporaryDirectory() as d:
+            lock = Path(d) / 'Cargo.lock'
+            lock.write_text('[[package]]\n' + ''.join(
+                f'{key} = {json.dumps(value)}\n' for key, value in build.WORD_JPEG_LOCK_PIN.items()))
+            notices = build.check_licenses([build.WORD_JPEG_LICENSE], 'cadcraft', lock, build.CANDIDATE)
+            self.assertIn('jpeg-encoder-0.7.1/LICENSE-IJG', notices)
+            with self.assertRaises(ValueError):
+                build.check_licenses([build.WORD_JPEG_LICENSE], 'cadcraft', lock)
+            with self.assertRaises(ValueError):
+                build.check_licenses([build.CAD_JPEG_LICENSE], 'cadcraft', lock, build.CANDIDATE)
 
     def test_exact_package_bytes_stable_order_and_mismatch(self):
         with mock.patch('sys.stdout', new_callable=io.StringIO) as log:

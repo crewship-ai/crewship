@@ -175,3 +175,18 @@ with that file, check them with `sha256sum -c --ignore-missing checksums.txt`,
 and install each with `crewship admin instance applications install --file`.
 The server accepts a package only when its manifest is the one pinned in the
 binary, so a copied file that is not the matching one is refused.
+
+## Candidate packages
+
+The Craft candidate packages workflow runs when a pull request changes
+`candidate/` or the workflow itself. Each job builds one pinned application
+using the release builder, with separate input pins and output files.
+The final job reads the manifests from all five archives and produces
+`qualification.json`, `catalog.txt` and SHA-256 checksums. Download the
+five `candidate-package-*` artifacts and the matching `candidate-catalog-*`
+from the same run. Retention is two days.
+
+These artifacts are unsigned. Use them for qualification only. The workflow
+cannot publish a release or change the active pins. Promotion requires
+the usual release recipe, reproducibility checks, server and browser gates,
+and a verified signed release for the nightly source.
