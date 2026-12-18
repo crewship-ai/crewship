@@ -373,3 +373,13 @@ describe("invitation lifecycle presentation", () => {
     expect(JOURNAL_ENTRY_ICONS[type]).toBeDefined()
   })
 })
+
+it("shows native Craft calls alongside document events in both filters", () => {
+  const type = "craft.agent_tool"
+  expect(activitySource(type)).toBe("system")
+  expect(sourceEntryTypes("system")).toContain(type)
+  expect(groupOf(type)).toBe("page")
+  expect(entryTypesForGroups(new Set(["page"]))).toContain(type)
+  expect(pillLabelOf(type)).toBe("Craft tool")
+  expect(JOURNAL_ENTRY_ICONS[type]).toBeDefined()
+})
