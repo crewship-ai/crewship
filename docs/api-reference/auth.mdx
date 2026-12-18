@@ -20,7 +20,7 @@ All `/api/v1/auth/*` routes are mounted behind a rate limit of 10 req/min/IP. Ro
 |---|---|---|
 | POST | [`/api/auth/token/refresh`](#post-api-auth-token-refresh) | Rotate the browser session token |
 | GET | [`/api/auth/error`](#get-api-auth-error) | NextAuth error redirect target |
-| POST | [`/api/v1/bootstrap`](#post-api-v1-bootstrap) | Create the first owner with a one-time code |
+| POST | [`/api/v1/bootstrap`](#first-admin-setup) | Create the first owner with a one-time code |
 | POST | [`/api/v1/auth/signup`](#post-api-v1-auth-signup) | Email/password signup |
 | GET | [`/api/v1/auth/google/status`](#get-api-v1-auth-google-status) | Legacy compatibility metadata; always disabled |
 | GET | [`/api/v1/auth/google/redirect`](#get-api-v1-auth-google-redirect) | Unavailable; route is not registered |
@@ -166,7 +166,7 @@ address hashed.
 </Note>
 
 <Note>
-  Only [`POST /api/v1/bootstrap`](#post-api-v1-bootstrap) can create the first OWNER, regardless of `CREWSHIP_ALLOW_SIGNUP`. Public signup requires an initialized installation. Most production deployments leave signup off and onboard via [device pairing](#device-pairing) or direct admin invites.
+  Only [`POST /api/v1/bootstrap`](#first-admin-setup) can create the first OWNER, regardless of `CREWSHIP_ALLOW_SIGNUP`. Public signup requires an initialized installation. Most production deployments leave signup off and onboard via [device pairing](#device-pairing) or direct admin invites.
 </Note>
 
 ---

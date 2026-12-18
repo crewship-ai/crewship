@@ -83,7 +83,7 @@ Re-adding them through Settings → Members does *not* help: the linked provider
 
 On an empty installation the server writes a one-time code to `bootstrap-token` in its data directory. Only the server account can read this file. Open `/bootstrap` over HTTPS or on the local machine and enter the code with the first administrator's name, email and password. Headless installations can use `crewship init`.
 
-The code expires after 30 minutes by default. To issue a new code, restart the server while the database still has no users. The previous code stops working immediately. Successful setup removes the file. Further calls to [the bootstrap endpoint](/api-reference/auth#post-api-v1-bootstrap) return `410`. Public signup, when enabled, becomes available after setup.
+The code expires after 30 minutes by default. To issue a new code, restart the server while the database still has no users. The previous code stops working immediately. Successful setup removes the file. Further calls to [the bootstrap endpoint](/api-reference/auth#first-admin-setup) return `410`. Public signup, when enabled, becomes available after setup.
 
 ### 5. Sign in (day-to-day)
 
