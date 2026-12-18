@@ -17,6 +17,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -137,6 +138,8 @@ func (d *sidecarFakeDaemon) handler() http.HandlerFunc {
 			d.order = append(d.order, id)
 			if name == d.crewName {
 				d.record("create " + id)
+			} else if name == "" {
+				d.record("helper create")
 			}
 			writeJSON(map[string]any{"Id": id})
 		case strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/json"):
@@ -176,9 +179,21 @@ func (d *sidecarFakeDaemon) handler() http.HandlerFunc {
 		case strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/start"):
 			if c := d.containers[extractContainerID(path)]; c != nil {
 				c.status = "running"
+				if c.name == "" {
+					d.record("helper start")
+				}
 			}
 			w.WriteHeader(http.StatusNoContent)
 		case strings.Contains(path, "/containers/") && strings.HasSuffix(path, "/wait"):
+			// Only the unnamed ownership helper exits on its own. A successful
+			// wait must leave it removable without forcing a running container.
+			c := d.containers[extractContainerID(path)]
+			if c == nil || c.name != "" || c.status != "running" {
+				http.Error(w, "expected a running ownership helper", http.StatusConflict)
+				return
+			}
+			d.record("helper wait")
+			c.status = "exited"
 			writeJSON(map[string]any{"StatusCode": 0})
 		case strings.Contains(path, "/containers/") && r.Method == http.MethodDelete:
 			id := extractContainerID(path)
@@ -196,6 +211,8 @@ func (d *sidecarFakeDaemon) handler() http.HandlerFunc {
 			}
 			if c.name == d.crewName {
 				d.record(fmt.Sprintf("remove %s force=%v", id, force == "1" || force == "true"))
+			} else if c.name == "" {
+				d.record(fmt.Sprintf("helper remove force=%v", force == "1" || force == "true"))
 			}
 			delete(d.containers, id)
 		case strings.HasSuffix(path, "/volumes/fixture-crew-bind") && r.Method == http.MethodGet:
@@ -337,6 +354,10 @@ func TestSidecarRefreshNewContainerIsStamped(t *testing.T) {
 	c := d.crewContainer()
 	if c == nil {
 		t.Fatal("no crew container created")
+	}
+	want := []string{"helper create", "helper start", "helper wait", "helper remove force=false", "create " + c.id}
+	if got := d.snapshot(); !slices.Equal(got, want) || c.status != "running" {
+		t.Fatalf("crew status %q, calls %v; want running after %v", c.status, got, want)
 	}
 	if got := c.labels["crewship.sidecar-hash"]; got != hash {
 		t.Fatalf("crewship.sidecar-hash = %q, want %q", got, hash)
