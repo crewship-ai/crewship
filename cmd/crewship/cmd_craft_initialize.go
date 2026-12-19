@@ -1,9 +1,11 @@
 package main
 
 import (
+	"bufio"
 	"errors"
 	"fmt"
 	"io"
+	"net/http"
 	"os"
 
 	"github.com/crewship-ai/crewship/internal/cli"
@@ -32,13 +34,24 @@ func craftInitialize(cmd *cobra.Command, args []string) error {
 		return fmt.Errorf("native initialization requires --file")
 	}
 	input := cmd.InOrStdin()
+	var file *os.File
 	if name != "-" {
 		f, e := os.Open(name)
 		if e != nil {
 			return fmt.Errorf("cannot read native document file")
 		}
 		defer f.Close()
+		file = f
 		input = f
+	}
+	if application == "gridcraft" {
+		reader := bufio.NewReader(input)
+		// XLSX and XLSM both start with a ZIP local file header. Legacy Sheet
+		// JSON keeps its existing transport regardless of the file extension.
+		if prefix, _ := reader.Peek(4); string(prefix) == "PK\x03\x04" {
+			return craftInitializeWorkbook(cmd, args, file, reader)
+		}
+		input = reader
 	}
 	native, err := io.ReadAll(io.LimitReader(input, craftNativeBytesLimit+1))
 	if err != nil || len(native) == 0 || len(native) > craftNativeBytesLimit {
@@ -59,6 +72,10 @@ func craftInitializeBytes(cmd *cobra.Command, args []string, c *cli.Client, appl
 		Bytes       []byte `json:"bytes" yaml:"bytes"`
 	}{application, native}
 	response, err := c.Post("/api/v1/pages/"+pagePathEscape(args[0])+"/craft/initialize", body)
+	return craftInitializeResponse(cmd, args, c, application, response, err)
+}
+
+func craftInitializeResponse(cmd *cobra.Command, args []string, c *cli.Client, application string, response *http.Response, err error) error {
 	if err != nil {
 		return craftTransportError("native initialization request failed")
 	}
