@@ -1,4 +1,4 @@
-//go:build integration
+//go:build managed_image
 
 package server
 
@@ -37,7 +37,7 @@ import (
 func TestManagedServerImage(t *testing.T) {
 	image := os.Getenv("FIXTURE_IMAGE")
 	if image == "" {
-		t.Skip("requires the isolated PR image fixture")
+		t.Fatal("requires the isolated PR image fixture")
 	}
 	if os.Geteuid() != 1003 || os.Getenv("DOCKER_HOST") != "tcp://docker-socket-proxy:2375" {
 		t.Fatal("wrong server identity or proxy")

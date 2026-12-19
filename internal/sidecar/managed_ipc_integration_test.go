@@ -1,4 +1,4 @@
-//go:build integration
+//go:build managed_image
 
 package sidecar
 
@@ -17,7 +17,7 @@ import (
 // the error a failed TLS handshake or rejected authorization would return.
 func TestManagedIPCRunStatus(t *testing.T) {
 	if os.Getenv("FIXTURE_RUN_STATUS") != "1" {
-		t.Skip("requires the isolated Docker server fixture")
+		t.Fatal("requires the isolated Docker server fixture")
 	}
 	var ipc IPCConfig
 	if err := json.NewDecoder(io.LimitReader(os.Stdin, 16384)).Decode(&ipc); err != nil {

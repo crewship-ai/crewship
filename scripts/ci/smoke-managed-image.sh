@@ -68,7 +68,7 @@ pnpm --dir "$work" add --ignore-scripts --save-exact @openai/codex@0.177.4
 native=$(find "$work/node_modules" -type f -path '*/vendor/x86_64-unknown-linux-musl/bin/codex' -print -quit)
 test -x "$native"
 install -m 0555 "$native" "$work/crew/codex"
-CGO_ENABLED=0 go test -tags integration -c -o "$work/crew/ipc-test" ./internal/sidecar
+CGO_ENABLED=0 go test -tags managed_image -c -o "$work/crew/ipc-test" ./internal/sidecar
 cat > "$work/crew/Dockerfile" <<'DOCKERFILE'
 FROM node:24-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e
 RUN groupadd -g 1001 agent && useradd -m -u 1001 -g agent -s /bin/bash agent
@@ -79,7 +79,7 @@ docker build --network none -t crewship:managed-fixture "$work/crew"
 image=$(docker image inspect -f '{{.Id}}' crewship:managed-fixture)
 address=$(docker inspect -f '{{(index .NetworkSettings.Networks "crewship-agents").IPAddress}}' crewship)
 test -n "$address"
-CGO_ENABLED=0 go test -tags integration -c -o "$work/probe" ./internal/server
+CGO_ENABLED=0 go test -tags managed_image -c -o "$work/probe" ./internal/server
 docker cp "$work/probe" crewship:/tmp/probe
 docker cp "$work/crew/codex" crewship:/tmp/fixture-codex
 docker exec -e FIXTURE_RESTART=1 -e FIXTURE_IMAGE="$image" -e FIXTURE_COMMIT="$GITHUB_SHA" -e FIXTURE_ADDRESS="$address" \
