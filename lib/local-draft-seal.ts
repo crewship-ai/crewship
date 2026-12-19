@@ -18,7 +18,8 @@ export interface LocalDraftCipher {
 // binds its position, total length and the unique attachment id in the sealed row.
 const partSize = 8 * 1024 * 1024
 const overhead = 12 + 16 // IV and GCM tag
-export const MAX_SEALED_WORKBOOK = GRIDCRAFT_MAX_FILE_BYTES + Math.ceil(GRIDCRAFT_MAX_FILE_BYTES / partSize) * overhead
+export const sealedWorkbookSize = (size: number) => size + Math.ceil(size / partSize) * overhead
+export const MAX_SEALED_WORKBOOK = sealedWorkbookSize(GRIDCRAFT_MAX_FILE_BYTES)
 const format = "crewship-local-draft-v1" as const
 const unavailable = () => new LocalDraftProtectionError("Private draft protection is unavailable. Keep your open copy.")
 let principal: string | null | undefined
@@ -141,7 +142,7 @@ export async function createLocalDraftCipher(scope: LocalDraftScope, options?: {
       ready()
       // Only after open() authenticated the manifest and admitted its key.
       const key = await keys.get(envelope)
-      if (!key || !Number.isSafeInteger(size) || size < 1 || size > GRIDCRAFT_MAX_FILE_BYTES || file.size !== size + Math.ceil(size / partSize) * overhead) throw unavailable()
+      if (!key || !Number.isSafeInteger(size) || size < 1 || size > GRIDCRAFT_MAX_FILE_BYTES || file.size !== sealedWorkbookSize(size)) throw unavailable()
       const parts: Blob[] = []
       for (let at = 0, pos = 0; at < size; at += partSize, pos += partSize + overhead) {
         const part = new Uint8Array(await file.slice(pos, pos + partSize + overhead).arrayBuffer())

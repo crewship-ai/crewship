@@ -1,7 +1,7 @@
 import { readMergedSheetSave, sheetRecord, type MergedSheetSave } from "./sheet-realtime"
 import { compactNativeJson } from "./native-compact"
 import { SaveTraceRun, saveTraceEnabled, traceRequest } from "./save-trace"
-import { MAX_NATIVE_BYTES, MAX_WORKBOOK_BYTES, type NativeDraft, type NativeRecovery, type NativeDraftJournal, type NativeFileFormat, unionTouched, validNativeDraft, validNativeVersion, validWorkbookFormat } from "./native-draft"
+import { MAX_NATIVE_BYTES, MAX_WORKBOOK_BYTES, type NativeDraft, type NativeRecoveryEntry, type NativeDraftJournal, type NativeFileFormat, unionTouched, validNativeDraft, validNativeVersion, validWorkbookFormat } from "./native-draft"
 
 /** `attemptId` is a fresh nonce per transmitted save; reconcile sends the same
  * one so the server can retire an attempt that did not commit (#4899). */
@@ -80,7 +80,7 @@ export interface SingleEditorSaveOptions {
   }
   onState(state: NativeSaveState): void
   adoptMerged?(save: MergedSheetSave, captureId: string): Promise<{ nativeState: string; dirty: boolean }>
-  onConflict?(recovery: NativeRecovery): void
+  onConflict?(recovery: NativeRecoveryEntry): void
   onReceipt?(receipt: NativeSaveReceipt, captureId?: string): void | Promise<unknown>
   onTransportSettled?(): void
   onRetiredTicket?(requestId: string): void
