@@ -631,6 +631,9 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 		// PATCH ignores slug so strip before sending.
 		updateBody := copyMap(crewBody)
 		delete(updateBody, "slug")
+		if name == "" {
+			delete(updateBody, "name")
+		}
 		if err := checkCrewQuotaTransition(existing, crewBody); err != nil {
 			return fmt.Errorf("crew %q: %w", slug, err)
 		}
@@ -638,7 +641,7 @@ func (pb *planBuilder) planCrew(ctx context.Context, meta Metadata, spec *CrewSp
 		if consentChanged {
 			updateBody["allow_codex_outer_sandbox"] = bool(*specCopy.AllowCodexOuterSandbox)
 		}
-		if consentChanged || crewBodyDiffers(existing, crewBody) {
+		if consentChanged || crewBodyDiffers(existing, updateBody) {
 			existingID := existing.ID
 			pb.appendItem(ActionUpdate, "crew", slug,
 				func(ctx context.Context, client *Client, opts Options) error {

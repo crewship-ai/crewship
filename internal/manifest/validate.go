@@ -153,8 +153,10 @@ func (v *validator) checkCrewSpec(meta Metadata, spec *CrewSpec, wsCreds map[str
 	if err != nil {
 		v.errf("%s: %v", crewLabel, err)
 	}
-	if len(spec.Agents) == 0 && mise == "" && spec.AllowCodexOuterSandbox == nil {
-		v.errf("%s: at least one agent is required", crewLabel)
+	// Export writes agents: [] for an empty crew and deliberately omits
+	// consent. Accept that explicit list even without other settings.
+	if spec.Agents == nil && mise == "" && spec.AllowCodexOuterSandbox == nil {
+		v.errf("%s: at least one agent is required unless you declare agents: [], mise or Codex consent", crewLabel)
 	}
 
 	skills := mergeSkillIndex(wsSkills, spec.Skills)

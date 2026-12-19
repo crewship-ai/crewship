@@ -307,3 +307,62 @@ func TestCrewMiseLegacyTOML(t *testing.T) {
 		}
 	}
 }
+
+func TestCrewConsentOnlyExport(t *testing.T) {
+	ctx := context.Background()
+	for _, shape := range []string{"bundle", "workspace"} {
+		t.Run(shape, func(t *testing.T) {
+			f := &consentAPI{fakeAPIClient: newFakeAPI(t)}
+			b, err := Load([]byte(crewSettings(shape, "allow_codex_outer_sandbox: true")))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Apply(ctx, NewClient(f), b, Options{}); err != nil {
+				t.Fatal(err)
+			}
+			var exported string
+			if shape == "bundle" {
+				exported, err = ExportCrew(ctx, NewClient(f), "demo", DefaultExportOptions())
+			} else {
+				exported, err = ExportWorkspace(ctx, NewClient(f), DefaultExportOptions())
+			}
+			if err != nil || strings.Contains(exported, "allow_codex_outer_sandbox") {
+				t.Fatalf("export: %v %s", err, exported)
+			}
+			b, err = Load([]byte(exported))
+			if err != nil {
+				t.Fatal(err)
+			}
+			dest := newFakeAPI(t)
+			for i := 0; i < 2; i++ {
+				r, err := Apply(ctx, NewClient(dest), b, Options{})
+				if err != nil || dest.crewsBySlug["demo"] == nil || dest.crewsBySlug["demo"]["allow_codex_outer_sandbox"] != nil || (i == 1 && r.Unchanged != 1) {
+					t.Fatalf("import %d: %+v %v", i, r, err)
+				}
+			}
+		})
+	}
+}
+
+func TestCrewConsentRevokeWithoutName(t *testing.T) {
+	ctx := context.Background()
+	f := &consentAPI{fakeAPIClient: newFakeAPI(t)}
+	row := map[string]any{"slug": "demo", "id": "crew", "name": "Original", "allow_codex_outer_sandbox": true}
+	f.crewsBySlug["demo"] = row
+	doc := strings.Replace(crewSettings("workspace", "allow_codex_outer_sandbox: false"), "name: Demo, agents: [], ", "", 1)
+	b, err := Load([]byte(doc))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		r, err := Apply(ctx, NewClient(f), b, Options{})
+		if err != nil || row["allow_codex_outer_sandbox"] != false || row["name"] != "Original" || (i == 1 && r.Unchanged != 1) {
+			t.Fatalf("revoke %d: %+v %v %v", i, r, row, err)
+		}
+	}
+	for _, call := range f.Calls {
+		if _, ok := call.Body["name"]; call.Method == "PATCH" && ok {
+			t.Fatalf("unexpected name: %+v", call)
+		}
+	}
+}
