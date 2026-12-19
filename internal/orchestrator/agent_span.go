@@ -571,6 +571,9 @@ func (r *AgentSpanRecorder) Observe(ev AgentEvent) {
 			InputTruncated:  iTrunc,
 			OutputTruncated: oTrunc,
 		}
+		if meta["outcome"] == "unknown" {
+			span.Attributes["outcome"] = "unknown"
+		}
 		r.seq++
 		r.sink(span)
 	}

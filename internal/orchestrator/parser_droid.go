@@ -51,7 +51,7 @@ type droidStreamMessage struct {
 	Parameters json.RawMessage `json:"parameters,omitempty"`
 
 	// tool_result (camelCase isError, value)
-	IsError bool   `json:"isError,omitempty"`
+	IsError *bool  `json:"isError,omitempty"`
 	Value   string `json:"value,omitempty"`
 
 	// completion (camelCase)
@@ -128,16 +128,9 @@ func parseDroidStreamJSON(line []byte, handler EventHandler) {
 	case "tool_result":
 		// camelCase: value (NOT output). Pre-fix parser silently dropped tool
 		// outputs because it read item.Output.
-		handler(AgentEvent{
-			Type:    "tool_result",
-			Content: msg.Value,
-			Metadata: map[string]interface{}{
-				"tool_use_id": msg.ToolID,
-				"is_error":    msg.IsError,
-				"message_id":  msg.MessageID,
-			},
-			Timestamp: time.Now(),
-		})
+		meta := map[string]any{"tool_use_id": msg.ToolID, "message_id": msg.MessageID}
+		setToolEvidence(meta, msg.IsError != nil && *msg.IsError, msg.IsError != nil)
+		handler(AgentEvent{Type: "tool_result", Content: msg.Value, Metadata: meta, Timestamp: time.Now()})
 
 	case "completion":
 		// Droid's per-turn completion envelope. camelCase fields. Surface as
@@ -173,7 +166,7 @@ func parseDroidStreamJSON(line []byte, handler EventHandler) {
 				"subtype":     msg.Subtype,
 				"num_turns":   msg.NumTurnsSnake,
 				"duration_ms": msg.DurationMsSnk,
-				"is_error":    msg.IsErrorSnake || msg.IsError,
+				"is_error":    msg.IsErrorSnake || (msg.IsError != nil && *msg.IsError),
 			},
 			Timestamp: time.Now(),
 		})

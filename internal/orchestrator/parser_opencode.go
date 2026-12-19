@@ -236,10 +236,11 @@ func (d *opencodeTextDedup) clearSession(sessionID string) {
 }
 
 type opencodeState struct {
-	Status string          `json:"status,omitempty"` // pending | running | completed | error
-	Input  json.RawMessage `json:"input,omitempty"`
-	Output string          `json:"output,omitempty"`
-	Error  string          `json:"error,omitempty"`
+	Metadata json.RawMessage `json:"metadata,omitempty"`
+	Status   string          `json:"status,omitempty"` // pending | running | completed | error
+	Input    json.RawMessage `json:"input,omitempty"`
+	Output   string          `json:"output,omitempty"`
+	Error    string          `json:"error,omitempty"`
 }
 
 // opencodeModelString renders the resolved model in OpenCode's own
@@ -339,18 +340,25 @@ func (p *opencodeStreamParser) parseLine(line []byte, handler EventHandler) {
 		if failed && content == "" {
 			content = state.Error
 		}
-		handler(AgentEvent{
-			Type:    "tool_result",
-			Content: content,
-			Metadata: map[string]interface{}{
-				"tool_use_id": msg.Part.ID,
-				"tool_name":   msg.Part.ToolName,
-				"status":      state.Status,
-				"error":       state.Error,
-				"is_error":    failed,
-			},
-			Timestamp: time.Now(),
-		})
+		meta := map[string]any{"tool_use_id": msg.Part.ID, "tool_name": msg.Part.ToolName, "status": state.Status, "error": state.Error, "is_error": failed}
+		// A completed OpenCode 2 shell part describes the tool lifecycle.
+		// The process exit is nested inside the tool's own metadata.
+		if msg.Part.ToolName == "shell" {
+			var m struct {
+				Metadata struct {
+					Exit *int `json:"exit"`
+				} `json:"metadata"`
+			}
+			if err := json.Unmarshal(state.Metadata, &m); err != nil {
+				m.Metadata.Exit = nil
+			}
+			code := m.Metadata.Exit
+			if code != nil {
+				meta["exit_code"] = *code
+			}
+			setToolEvidence(meta, failed || code != nil && *code != 0, code != nil)
+		}
+		handler(AgentEvent{Type: "tool_result", Content: content, Metadata: meta, Timestamp: time.Now()})
 
 	case "step_finish":
 		// Per-turn usage envelope. Note the underscore name — older docs +
