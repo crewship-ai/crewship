@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -364,6 +365,51 @@ func TestPutBytes_UsesTheUploadClient(t *testing.T) {
 	if client.HTTPClient.Timeout != 50*time.Millisecond {
 		t.Fatal("the shared client was changed")
 	}
+}
+
+func TestChatMultipartContentLength(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		n, err := io.Copy(io.Discard, r.Body)
+		if err != nil || n == 0 || r.ContentLength != n || len(r.TransferEncoding) != 0 {
+			t.Errorf("%s: Content-Length %d, received %d, encoding %v, error %v", r.URL.Path, r.ContentLength, n, r.TransferEncoding, err)
+		}
+		io.WriteString(w, `{"path":"saved"}`)
+	}))
+	defer srv.Close()
+	client := cli.NewClient(srv.URL, "t", covWSCli3)
+	file := filepath.Join(t.TempDir(), "přehled.xlsx")
+	if err := os.WriteFile(file, []byte("PK\x03\x04"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, workbook := range []bool{false, true} {
+		if _, err := uploadChatFile(t.Context(), client, "agent", "chat", file, workbook); err != nil {
+			t.Fatal(err)
+		}
+	}
+	paths := []string{file, file}
+	if runtime.GOOS == "darwin" || runtime.GOOS == "linux" {
+		r, w, err := os.Pipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer r.Close()
+		_, err = io.WriteString(w, "pipe bytes")
+		w.Close()
+		if err != nil {
+			t.Fatal(err)
+		}
+		paths[1] = "/dev/fd/" + strconv.Itoa(int(r.Fd()))
+	}
+	form, ct, err := chatStartForm("request", "Přečti tabulku", paths, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer form.cleanup()
+	resp, err := postMultipart(t.Context(), client, "/api/v1/agents/agent/chats/start", ct, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
 }
 
 func TestChatWorkbookMultipartTransfer(t *testing.T) {

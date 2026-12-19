@@ -192,6 +192,7 @@ func craftVersion(cmd *cobra.Command, args []string) error {
 	}
 	if output != "" {
 		c = c.WithHeader("Accept", craftWorkbookMedia)
+		c.HTTPClient = uploadHTTPClient(c)
 	}
 	response, e := c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document/versions/" + args[1])
 	if output == "" {

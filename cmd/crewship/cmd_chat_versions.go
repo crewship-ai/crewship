@@ -287,8 +287,9 @@ type chatStartResult struct {
 // the headers with open files so preflight and transfer use the same handles.
 type chatUploadForm struct {
 	io.Reader
-	files     []*os.File
-	temporary []string
+	contentLength int64
+	files         []*os.File
+	temporary     []string
 }
 
 func (form *chatUploadForm) cleanup() {
@@ -400,12 +401,14 @@ func chatMultipartForm(paths []string, allowWorkbook bool, fields func(*multipar
 		if _, err := mw.CreateFormFile("file", filepath.Base(path)); err != nil {
 			return nil, "", err
 		}
+		form.contentLength += int64(buf.Len()) + size
 		parts = append(parts, bytes.NewReader(buf.Bytes()), &chatFilePart{file, size})
 		buf = bytes.Buffer{}
 	}
 	if err := mw.Close(); err != nil {
 		return nil, "", err
 	}
+	form.contentLength += int64(buf.Len()) // final boundary
 	form.Reader = io.MultiReader(append(parts, &buf)...)
 	return form, mw.FormDataContentType(), nil
 }

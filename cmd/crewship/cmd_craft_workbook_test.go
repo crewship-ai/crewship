@@ -13,7 +13,56 @@ import (
 	"strings"
 	"testing"
 	"testing/iotest"
+	"time"
 )
+
+func TestCraftCLIWorkbookTransferDeadline(t *testing.T) {
+	for _, tc := range []struct {
+		name, timeout string
+		want          time.Duration
+	}{
+		{"default", "", cliUploadTimeout},
+		{"explicit", "45", 45 * time.Second},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Setenv("CREWSHIP_HTTP_TIMEOUT", tc.timeout)
+			stub := pageStub(t)
+			const base = "/api/v1/pages/health/craft"
+			stub.OnPost(base+"/sessions", func(*http.Request, []byte) (int, []byte, string) {
+				return 201, []byte(`{"session_token":"` + strings.Repeat("d", 64) + `","session_id":"public"}`), "application/json"
+			})
+			// Inspect the actual request deadline without sleeping for the default timeout.
+			transport := http.DefaultTransport
+			t.Cleanup(func() { http.DefaultTransport = transport })
+			var transfers int
+			http.DefaultTransport = artifactAgentRoundTripper(func(r *http.Request) (*http.Response, error) {
+				switch r.URL.Path {
+				case base + "/initialize", base + "/document/versions/1":
+					transfers++
+					deadline, ok := r.Context().Deadline()
+					if left := time.Until(deadline); !ok || left > tc.want || left < tc.want-time.Second {
+						t.Errorf("%s: deadline in %v, want %v", r.URL.Path, left, tc.want)
+					}
+					if r.Body != nil {
+						r.Body.Close()
+					}
+					return &http.Response{StatusCode: http.StatusFound, Header: http.Header{"Location": {"/unexpected"}}, Body: http.NoBody, Request: r}, nil
+				default:
+					return transport.RoundTrip(r)
+				}
+			})
+			if _, err := runPageCLI(t, "PK\x03\x04test", "craft", "initialize", "health", "--application", "sheet", "--file", "-"); err == nil {
+				t.Fatal("accepted initialization redirect")
+			}
+			if _, err := runPageCLI(t, "", "craft", "version", "health", "1", "--output", "-"); err == nil {
+				t.Fatal("accepted download redirect")
+			}
+			if transfers != 2 {
+				t.Fatalf("got %d workbook requests, want 2", transfers)
+			}
+		})
+	}
+}
 
 func TestCraftCLIWorkbookTransfer(t *testing.T) {
 	// This tests the opaque transport. Workbook validation belongs to the server.

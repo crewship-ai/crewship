@@ -63,7 +63,7 @@ func craftInitializeWorkbook(cmd *cobra.Command, args []string, file *os.File, i
 	req.ContentLength = size
 	req.Header.Set("Content-Type", craftWorkbookMedia)
 	req.Header.Set("X-Craft-Metadata", base64.RawURLEncoding.EncodeToString([]byte(`{"application_id":"gridcraft"}`)))
-	client := *c.HTTPClient
+	client := uploadHTTPClient(c)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	response, err := client.Do(req)
 	return craftInitializeResponse(cmd, args, c, "gridcraft", response, err)
