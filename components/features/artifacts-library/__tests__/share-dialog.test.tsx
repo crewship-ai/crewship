@@ -220,3 +220,17 @@ it.each([
   expect(screen.getByText("Only people in this workspace. No public links.")).toBeTruthy()
   expect(screen.queryByText(/interactive apps/)).toBeNull()
 })
+
+it("sends a named workspace member’s Read grant for an App without granting workspace access", async () => {
+  flags.mock = false
+  serve([])
+  renderDialog(item({ kind: "project", projectBacked: true, sharedVersion: 4 }))
+  await within(list()).findByText("You")
+  const person = screen.getByRole("combobox", { name: "Share with" })
+  const level = screen.getByRole("combobox", { name: "Level" })
+  fireEvent.change(person, { target: { value: within(person).getByRole("option", { name: "Ada Lovelace" }).getAttribute("value") } })
+  fireEvent.change(level, { target: { value: within(level).getByRole("option", { name: "Read" }).getAttribute("value") } })
+  fireEvent.click(screen.getByRole("button", { name: "Share" }))
+  await waitFor(() => expect(flags.fetch.mock.calls.filter(([, init]) => init?.method === "PUT").map(([, init]) => JSON.parse(init.body)))
+    .toEqual([{ subject_type: "user", subject: "u2", level: "read" }]))
+})

@@ -1,1 +1,2 @@
 - **Interactive Apps could stay on “Loading…” in Artifacts or chat.** The preview now uses the isolated runtime when available and explains what to check when the app cannot run.
+- **Sharing an App left readers unsure which version they could open.** Share now explains version and access requirements, and guests see why an interactive preview is unavailable.
