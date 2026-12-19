@@ -66,6 +66,26 @@ func TestCLIStartupEvidence(t *testing.T) {
 			tc.Requested[0].Selector = "2.0.0"
 			tc.Requested[0].Exact = true
 			check(doctorWarn, req.Binary+" does not match", rebuild)
+			if req.Binary == "claude" {
+				for _, tcVersion := range []struct {
+					selector string
+					level    doctorLevel
+				}{
+					{"v2.0.0", doctorWarn}, {"2.0.0", doctorWarn}, {"v1.2.3", doctorOK}, {"1.2.3", doctorOK}, {"latest", doctorOK}, {"1.2", doctorOK},
+				} {
+					cfg := &devcontainer.Config{Features: map[string]map[string]any{"ghcr.io/devcontainers-extra/features/claude-code:2": {"version": tcVersion.selector}}}
+					feature, err := devcontainer.RequestedToolchain(cfg, "", []string{"CLAUDE_CODE"})
+					if err != nil || len(feature) != 1 || feature[0].Source != "devcontainer_feature" {
+						t.Fatalf("feature %q: %+v %v", tcVersion.selector, feature, err)
+					}
+					tc.Requested = feature
+					if tcVersion.level == doctorWarn {
+						check(doctorWarn, "claude does not match requested version "+tcVersion.selector, rebuild)
+					} else {
+						check(doctorOK, "claude passed offline --version", "")
+					}
+				}
+			}
 			tc.Requested[0] = req
 			inv.Tools[0].Status = "unrecognized_version"
 			check(doctorWarn, "unrecognized_version", rebuild)
