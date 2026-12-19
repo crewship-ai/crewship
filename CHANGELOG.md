@@ -9,6 +9,8 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 ## [Unreleased]
 
+- ⚠️ **Behaviour change:** Codex runs now report unresolved approval, sandbox and proxy failures even when the CLI exits successfully. Inspect shows chat tool outcomes. The built-in artifact creation tool uses Crewship consent, and subscription usage no longer incurs a second metered charge. Starting a busy crew after an image change returns a retryable conflict.
+
 - **Large Excel workbooks could upload but fail to open or save in Sheet.** Sheet now transfers workbook bytes directly. Administrators can raise the default 80 MiB upload limit to 256 MiB for XLSX and XLSM. Lowering it leaves existing workbooks editable within storage and resource limits.
 
 - **Open beta and privacy guidance.** All official software features remain free through release candidates until stable 1.0. Self-hosted Community stays free for commercial use after 1.0. The [privacy policy](PRIVACY.md) explains what providers and tools can receive.
