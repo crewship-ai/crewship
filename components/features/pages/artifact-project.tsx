@@ -11,6 +11,9 @@ import { Button } from "@/components/ui/button"
 import { useArtifactProject, type ArtifactAnchor, type ArtifactProjectSave } from "@/hooks/use-artifact-project"
 import { artifactProjectDocument, artifactProjectQuote } from "@/lib/pages/artifact-project-preview"
 import { artifactDashboards } from "@/lib/feature-flags"
+import { parseInteractive } from "@/components/features/chat/artifact-context/projects/client"
+import { ArtifactInteractivePreview } from "@/components/features/chat/artifact-context/viewer/artifact-interactive-preview"
+import { missingInteractiveRuntime } from "@/lib/pages/interactive-artifact"
 import { ArtifactDashboardPreview } from "@/components/features/chat/artifact-context/viewer/artifact-dashboard-preview"
 import { artifactSlidesMode } from "@/lib/pages/artifact-slides"
 import { ArtifactSlidesPreview } from "@/components/features/chat/artifact-context/viewer/artifact-slides-preview"
@@ -132,7 +135,11 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  const setAnchor = useCallback((value:ArtifactAnchor | undefined) => setSelection(previous => ({scope:selectionScope,selecting:previous?.scope === selectionScope && previous.selecting,anchor:value})), [selectionScope])
  useEffect(() => { setSelection(undefined) }, [selectionScope])
  const token = useMemo(() => [path, manifest?.version, selecting, typeof crypto !== "undefined" ? Array.from(crypto.getRandomValues(new Uint8Array(16)), value => value.toString(16).padStart(2, "0")).join("") : ""].join(":"), [path, manifest?.version, selecting])
- const source = useMemo(() => manifest && !slidesMode ? artifactProjectDocument(manifest.files, path, token, selecting) : "", [manifest, path, token, selecting, slidesMode])
+ // Only the hosted Artifacts view uses the broker. Selection always uses inert markup.
+ const runtime = hosted && !selecting ? parseInteractive(data?.interactive) : undefined
+ const unavailable = hosted && !selecting && !runtime && manifest && !slidesMode ? missingInteractiveRuntime(manifest.files) : null
+ const inert = !runtime && !unavailable && !slidesMode
+ const source = useMemo(() => manifest && inert ? artifactProjectDocument(manifest.files, path, token, selecting) : "", [manifest, path, token, selecting, inert])
  useEffect(() => {
   if (!draftKey) { setDraftState(null); return }
   let live = true
@@ -310,6 +317,11 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
     {sourceError?.scope===sourceScope&&sourceError.hidePreview ? <p role="alert">Project preview is unavailable. Reload to confirm access.</p> : slidesMode === "unsupported" ? <p role="alert" className="p-4">This Slides format is unsupported.</p>
      : slidesMode === "slides" && manifest ? <ArtifactSlidesPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} artifactKind={data.artifact_kind} path={screenPath} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
+     : unavailable ? <p role="alert" className="p-4 text-sm">{unavailable}</p>
+     : runtime && manifest
+     ? <ArtifactInteractivePreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview"
+       runtime={runtime} canWrite={changes && writable && manifest.version === data.latest_version}
+       rememberViewerPrefs={artifactDashboards() && runtime.viewer_filters === true && manifest.version === data.latest_version} />
      : artifactDashboards() && manifest?.files.some(file => file.path === "dashboard.json")
      ? <ArtifactDashboardPreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview" selectMode={selecting && canComment}
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />

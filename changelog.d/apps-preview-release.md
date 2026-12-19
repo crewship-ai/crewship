@@ -1,0 +1,1 @@
+- **Interactive Apps could stay on “Loading…” in Artifacts or chat.** The preview now uses the isolated runtime when available and explains what to check when the app cannot run.

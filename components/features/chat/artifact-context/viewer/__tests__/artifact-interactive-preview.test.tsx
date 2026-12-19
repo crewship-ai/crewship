@@ -103,3 +103,10 @@ it("removes the frame when the session ends", () => {
   act(() => { window.dispatchEvent(new Event("auth:session-expired")) })
   expect(screen.queryByTitle("Preview of Poll")).toBeNull()
 })
+
+it("explains the desktop browser requirement on mobile even with a runtime", () => {
+  Object.defineProperty(navigator, "userAgent", { configurable: true, value: "Android Chrome/130.0 Mobile" })
+  render(<ArtifactInteractivePreview {...props} />)
+  expect(screen.getByRole("alert")).toHaveTextContent("desktop Chrome or Edge")
+  expect(screen.queryByTitle(props.title)).toBeNull()
+})

@@ -14,6 +14,7 @@ export interface ArtifactComment { id: string; version: number; path: string; se
 export interface ArtifactProjectSnapshot {
  page_id: string
  artifact_kind?: "slides"
+ interactive?: unknown
  origin?: ArtifactOrigin
  can_write: boolean
  can_share?: boolean

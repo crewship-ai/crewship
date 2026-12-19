@@ -3,8 +3,7 @@ import { useEffect, useMemo, useRef, useState } from "react"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
-import { pageBrowserRequirement, supportsPageApplications } from "@/lib/pages/runtime-support"
-import { createInteractiveDataAccess, interactiveArtifactSource, InteractiveFrameSession, validateInteractiveRuntime } from "@/lib/pages/interactive-artifact"
+import { createInteractiveDataAccess, interactiveArtifactSource, InteractiveFrameSession, interactiveRuntimeProblem } from "@/lib/pages/interactive-artifact"
 import { browserStorage, createViewerPrefs, viewerPrefsKey } from "@/lib/pages/viewer-prefs"
 import type { ArtifactFile, ArtifactInteractiveRuntime } from "../projects/types"
 
@@ -31,12 +30,7 @@ export function ArtifactInteractivePreview(props: Props) {
     window.addEventListener(AUTH_EVENT, retire)
     return () => window.removeEventListener(AUTH_EVENT, retire)
   }, [])
-  let invalid: string | null = null
-  try {
-    if (!props.runtime.runtime_url) throw new Error("Interactive artifacts need a separate application domain. Ask an operator to set CREWSHIP_PAGE_RUNTIME_ORIGIN.")
-    validateInteractiveRuntime(props.runtime.runtime_url, window.location.href, props.runtime.development_same_origin)
-  } catch (cause) { invalid = cause instanceof Error ? cause.message : "Invalid runtime configuration." }
-  if (!supportsPageApplications(navigator.userAgent)) return <p role="alert" className="p-4 text-sm">{pageBrowserRequirement}</p>
+  const invalid = interactiveRuntimeProblem(props.runtime)
   if (invalid) return <p role="alert" className="p-4 text-sm">{invalid}</p>
   if (!user?.id || retired) return <p role="status" className="p-4 text-sm">Sign in again to open this interactive artifact.</p>
   return <InteractiveFrame key={JSON.stringify([user.id, props.workspaceId, props.pageId, props.codeVersion, props.path, props.canWrite, props.rememberViewerPrefs, props.runtime.runtime_url])} {...props} viewerName={user.name ?? ""} userId={user.id} />

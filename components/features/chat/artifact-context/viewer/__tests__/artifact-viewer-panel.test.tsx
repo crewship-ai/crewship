@@ -782,13 +782,18 @@ it("links the chat viewer, not the library detail, to the artifact's own address
   expect(screen.queryByRole("link", { name: /Open in Artifacts/ })).toBeNull()
 })
 
-it("keeps the inert preview for an interactive.json Project when the server sends no runtime (flag off)", async () => {
+it.each([
+  ['{"schema_version":1}', "dashboard.json"],
+  ['{"schema_version":2}', "invalid interactive.json"],
+  ['{"schema_version":1,"schema_version":1}', "invalid interactive.json"],
+])("explains a rejected declaration %s instead of silently showing an inert App", (content, reason) => {
   const snapshot = snap()
-  snapshot.manifest.files.push({ path: "interactive.json", media_type: "application/json", content: '{"schema_version":1}' })
+  snapshot.manifest.files.push({ path: "interactive.json", media_type: "application/json", content })
   state.snapshot.data = snapshot
   render(<ArtifactViewerPanel />)
   expect(screen.queryByText(/Interactive runtime/)).toBeNull()
-  expect(screen.getByTitle(/Preview of/)).toHaveAttribute("srcdoc")
+  expect(screen.queryByTitle(/Preview of/)).toBeNull()
+  expect(screen.getByRole("alert")).toHaveTextContent(reason)
 })
 
 it("runs an interactive artifact only when the server advertises its runtime, and keeps Select on the inert preview", async () => {
