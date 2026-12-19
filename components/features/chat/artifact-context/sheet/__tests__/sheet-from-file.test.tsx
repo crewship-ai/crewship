@@ -106,7 +106,7 @@ describe("SheetFromFileRow", () => {
     await act(async () => {})
     expect(h.mutateAsync, "over the Sheet limit nothing is created").not.toHaveBeenCalled()
   })
-  it("ties the Sheet to this chat from version 1, and says so when the chat is not this person's", async () => {
+  it("ties the Sheet to this chat from version 1 and reports a lost chat without guessing ownership", async () => {
     h.initializeNativeWorkbook.mockResolvedValue(new Response("{}"))
     throughUpload()
     row({ chatId: "chat_7" })
@@ -117,7 +117,7 @@ describe("SheetFromFileRow", () => {
     throughUpload()
     row({ chatId: "chat_x" })
     await open()
-    expect(screen.getByRole("alert").textContent).toContain("This chat is not yours to add a Sheet to.")
+    expect(screen.getByRole("alert").textContent).toContain("This chat is unavailable or you no longer have access to it.")
   })
   // A new chat whose first act is a workbook made the Sheet before the chat was on
   // the server, so it was tied to no chat, the next message carried only the attachment and the agent used Python.
