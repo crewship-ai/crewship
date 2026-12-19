@@ -301,7 +301,14 @@ func (d *craftNativeDocumentsHTTP) readSnapshot(w http.ResponseWriter, r *http.R
 	// check it again themselves before any write (craftAgentHost.Head).
 	dropped, _ := s.ImportLoss(r.Context(), entry.scope)
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeDocumentResponse{ImportDropped: dropped, Version: strconv.FormatInt(state.LatestVersion, 10), Bytes: file.Content, Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}})
+	out := craftNativeDocumentResponse{ImportDropped: dropped, Version: strconv.FormatInt(state.LatestVersion, 10), Bytes: file.Content, Format: craftWorkbookResponseFormat(file), LegacySource: s.HasWorkbookMigration(r.Context(), entry.scope), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorURL: profile.EditorURL, EditorBundle: profile.Store.EditorBundle, Quota: craftNativeDocumentQuotaResponse{UsedBytes: strconv.FormatInt(state.Quota.UsedBytes, 10), LimitBytes: strconv.FormatInt(state.Quota.LimitBytes, 10), Warning: state.Quota.Warning, Level: state.Quota.Level, Retention: state.Quota.Retention}}
+	w.Header().Add("Vary", "Accept")
+	if s.Workbook() && wantsWorkbookBinary(r) {
+		out.Bytes = nil
+		writeWorkbookBinary(w, out, file.Content)
+		return
+	}
+	writeJSON(w, 200, out)
 }
 
 // craftSheetRecord writes the audit row of a new revision on its saving
@@ -338,7 +345,25 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 		d.human.apps.refuse(w, r.Context(), entry.application)
 		return
 	}
-	bodyReader, reserve, bodyErr := craftNativeSnapshotBodyReader(w, r, 45<<20)
+	var body craftNativeSnapshotBody
+	binary := workbookBinaryRequest(r)
+	var bodyReader io.Reader
+	var reserve int64
+	var bodyErr error
+	if binary {
+		if operation != "save" || !s.Workbook() || decodeWorkbookMetadata(r, &body) != nil {
+			replyError(w, 400, "invalid workbook save metadata")
+			return
+		}
+		var ok bool
+		reserve, ok = admitWorkbookBody(w, r, mooring.MaxWorkbookBytes)
+		if !ok {
+			return
+		}
+		defer releaseUpload(reserve)
+	} else {
+		bodyReader, reserve, bodyErr = craftNativeSnapshotBodyReader(w, r, 45<<20)
+	}
 	if bodyErr != nil {
 		replyError(w, 400, "invalid native snapshot request")
 		return
@@ -371,21 +396,28 @@ func (d *craftNativeDocumentsHTTP) mutateSnapshotFrom(w http.ResponseWriter, r *
 		defer stop()
 		r = r.WithContext(ctx)
 	}
-	var body craftNativeSnapshotBody
-	decoder := json.NewDecoder(bodyReader)
-	decoder.DisallowUnknownFields()
-	if err = decoder.Decode(&body); err != nil {
-		replyError(w, 400, "invalid native snapshot request")
-		return
-	}
-	var trailing any
-	if decoder.Decode(&trailing) != io.EOF {
-		replyError(w, 400, "invalid native snapshot request")
-		return
-	}
-	if len(body.Bytes) > 32<<20 {
-		replyCode(w, 413, "too_large", "document file exceeds 32 MiB")
-		return
+	if binary {
+		var ok bool
+		body.Bytes, ok = readWorkbookBody(w, r, reserve)
+		if !ok {
+			return
+		}
+	} else {
+		decoder := json.NewDecoder(bodyReader)
+		decoder.DisallowUnknownFields()
+		if err = decoder.Decode(&body); err != nil {
+			replyError(w, 400, "invalid native snapshot request")
+			return
+		}
+		var trailing any
+		if decoder.Decode(&trailing) != io.EOF {
+			replyError(w, 400, "invalid native snapshot request")
+			return
+		}
+		if len(body.Bytes) > 32<<20 {
+			replyCode(w, 413, "too_large", "document file exceeds 32 MiB")
+			return
+		}
 	}
 	generation, err := craftNativeGeneration(body.Generation)
 	base, baseErr := craftNativeVersion(body.BaseVersion)

@@ -101,3 +101,25 @@ func readWorkbookBody(w http.ResponseWriter, r *http.Request, limit int64) ([]by
 	}
 	return data, true
 }
+
+// Unknown lengths reserve the whole permitted file until publication.
+func admitWorkbookBody(w http.ResponseWriter, r *http.Request, limit int64) (int64, bool) {
+	n := r.ContentLength
+	if n < 0 {
+		n = limit
+	}
+	if n > limit {
+		replyCode(w, 413, "too_large", "workbook exceeds the file size limit")
+		return 0, false
+	}
+	if n == 0 {
+		replyError(w, 400, "empty workbook upload")
+		return 0, false
+	}
+	if !reserveUpload(n) {
+		w.Header().Set("Retry-After", "60")
+		replyError(w, 503, "Other large uploads are in progress. Try again in a minute.")
+		return 0, false
+	}
+	return n, true
+}

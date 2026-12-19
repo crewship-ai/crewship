@@ -326,7 +326,7 @@ func TestSheetITWorkbookJustUnderTheLimitIsSaved(t *testing.T) {
 	body := workbookEdited(t, base, "", map[string]string{"xl/worksheets/sheet1.xml": sitSheetXML(cells)})
 	w := rig.sitSaveAttempt(body, "1", "sit-large")
 	if w.Code != 200 || rig.sitHead(t) != 2 {
-		t.Fatalf("BUG a %d-byte workbook (under the JSON editor limit) is refused: %d %s (saveWorkbook reserves ContentLength+256 KiB, ReserveUpload allows at most %d)", len(body), w.Code, w.Body, artifacts.MaxStorageUploadBytes)
+		t.Fatalf("BUG a %d-byte workbook (under the JSON editor limit) is refused: %d %s (saveWorkbook reserves ContentLength+256 KiB, ReserveUpload allows at most %d)", len(body), w.Code, w.Body, artifacts.MaxWorkbookUploadBytes)
 	}
 }
 
@@ -335,7 +335,7 @@ func TestSheetITWorkbookJustUnderTheLimitIsSaved(t *testing.T) {
 // Sheet ever reaches the engine.
 func TestSheetITAgentChangeReservationFitsTheStorageLimit(t *testing.T) {
 	store := mooring.NewNativeStore(nil, mooring.NativeStoreConfig{Application: "gridcraft", Format: mooring.NativeFormatWorkbook, EngineRevision: strings.Repeat("a", 40), EngineSHA256: strings.Repeat("b", 64), EditorBundle: strings.Repeat("c", 64)})
-	if reserved := int64(nativeAgentCandidateLimit(store)) + 256<<10; reserved > artifacts.MaxStorageUploadBytes {
-		t.Fatalf("BUG applyTool reserves %d bytes for a workbook Sheet, ReserveUpload admits at most %d: every agent apply of a workbook Sheet is refused with ErrVersionInvalid (422 engine_failed) before the engine runs (craft_native_agent_tool.go applyTool)", reserved, artifacts.MaxStorageUploadBytes)
+	if reserved := int64(nativeAgentCandidateLimit(store)) + 256<<10; reserved > artifacts.MaxWorkbookUploadBytes {
+		t.Fatalf("BUG applyTool reserves %d bytes for a workbook Sheet, ReserveUpload admits at most %d: every agent apply of a workbook Sheet is refused with ErrVersionInvalid (422 engine_failed) before the engine runs (craft_native_agent_tool.go applyTool)", reserved, artifacts.MaxWorkbookUploadBytes)
 	}
 }

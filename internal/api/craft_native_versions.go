@@ -62,7 +62,7 @@ type craftNativeVersionDocumentResponse struct {
 	EditorBundle   string                              `json:"editorBundle"`
 	EditorURL      string                              `json:"editorURL"`
 	Format         string                              `json:"format,omitempty"`
-	Bytes          []byte                              `json:"bytes"`
+	Bytes          []byte                              `json:"bytes,omitempty"`
 }
 type craftNativeVersionsResponse struct {
 	CurrentVersion string                       `json:"currentVersion"`
@@ -233,6 +233,12 @@ func (d *craftNativeDocumentsHTTP) readVersion(w http.ResponseWriter, r *http.Re
 		out.Proposal = &craftNativeVersionProposalResponse{ID: o.ID, Author: d.versionAuthor(r, entry.scope.WorkspaceID, o.AuthorActorID)}
 	}
 	w.Header().Set("Cache-Control", "no-store")
+	w.Header().Add("Vary", "Accept")
+	if (format == "xlsx" || format == "xlsm") && wantsWorkbookBinary(r) {
+		out.Bytes = nil
+		writeWorkbookBinary(w, out, file.Content)
+		return
+	}
 	writeJSON(w, 200, out)
 }
 

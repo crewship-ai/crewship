@@ -668,6 +668,10 @@ func (h *ProxyHandler) saveWithEvent(w http.ResponseWriter, r *http.Request, cre
 		return
 	}
 	defer closeUploadSpool(spool)
+	if size > maxChatAttachmentBytes && !validLargeWorkbook(key, spool, size) {
+		replyCode(w, 413, "too_large", "Only valid Excel workbooks can exceed 80 MiB.")
+		return
+	}
 	resp, err := h.ipcDoSized(r.Context(), http.MethodPut, ipcURL, spool, size, r, "If-Match", "If-None-Match", "Content-Type")
 	if err != nil {
 		replyError(w, http.StatusBadGateway, "Failed to save file")

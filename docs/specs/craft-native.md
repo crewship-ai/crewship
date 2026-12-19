@@ -91,9 +91,25 @@ acceptance. Agent proposals are described under "Agent proposals" below.
 A Sheet package whose manifest declares \`document_format: workbook\` uses
 GridCraft protocol 2. Each version stores one XLSX or XLSM file and reads
 include its \`format\`. The workspace document status advertises
-\`gridcraft_workbook\` when Sheet creation uses this profile. The native
-initialize and save requests still carry base64 bytes, with the existing
-32 MiB limit. Sheet agent changes require workbook-specific support.
+\`gridcraft_workbook\` when Sheet creation uses this profile. For workbook Sheets, initialize and save accept
+`Content-Type: application/octet-stream` with the raw XLSX or XLSM as the
+body, without gzip. Send `X-Craft-Metadata` as unpadded base64url of the
+UTF-8 request JSON with the `bytes` field omitted. For initialize this is
+`{"application_id":"gridcraft"}`. For save all existing binding fields,
+content hash, touched ranges and rebase headers still apply.
+
+Request `Accept: application/octet-stream` for current and historical
+workbook reads or a merged chat save or reconcile response. A binary
+response starts with a four-byte unsigned big-endian metadata length,
+then that many UTF-8 bytes of the usual JSON response without `bytes`,
+then the exact workbook. Check the response content type. Ordinary
+receipts, errors and legacy native versions still return JSON.
+
+New workbook uploads follow [the instance upload limit](crew-files.md#upload-size).
+Existing files can be opened and saved after the administrator lowers that
+limit. Each workbook version is bounded to 256 MiB on disk and 512 MiB
+unpacked. Archive checks, storage quotas and resource admission still apply.
+The original JSON/base64 requests and gzip save remain available for small files.
 
 On the first editor open of a Sheet written by GridCraft 0.12.1, a client
 with Edit authority requests conversion. The current engine exports the
@@ -149,10 +165,10 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/lease/handoff` | `{generation: "1", request_id: "public-request-id"}`. | New holder's lease status, 200. |
 | GET | `/api/v1/pages/{slug}/craft/events` | Craft admission header; keep the connection open. | `text/event-stream` with `lease`, chat workbook presence or `session_retired` events, 200. |
 | POST | `/api/v1/pages/{slug}/craft/initialize` | Existing empty personal Page owner, original human `pages:write`; Qualified Word or Grid native bytes. | Atomic native profile, lease and version1, with private admission, 201. |
-| GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete base64 native bytes, version and pinned editor/engine metadata, 200. |
+| GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete native bytes (base64 or binary workbook), version and pinned editor/engine metadata, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/migrate-workbook` | Craft admission and Edit authority. | `{version: "2"}`, 200, or 422 when fidelity cannot be confirmed. |
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
-| POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
+| POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON or binary workbook snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
 | GET | `/api/v1/pages/{slug}/craft/document/operations?from=` | Craft admission and private read of a workbook Sheet. | Versions after `from` through the head, and replayable operations where available, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, the current edit lease or writable chat admission generation in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/undo?operation_id=` | Current human credential and private workbook history read. Available with version history disabled. | Saved receipt for this operation with version and restored and skipped cell counts, 200. A missing receipt is 404. |
@@ -575,7 +591,7 @@ Save and import accept `workspaceId`, `pageId`, `applicationId`, `enginePin`,
 public `sessionId`, `generation`, `baseVersion`, opaque `editorRevision`,
 `contentHash` in `sha256:<hex>` form, and complete native `bytes` as base64.
 Versions and generations are canonical positive int64 decimal **strings**.
-Native bytes are bounded to 32 MiB; the encoded JSON body is bounded to 45 MiB.
+For JSON requests, native bytes are bounded to 32 MiB and the encoded body to 45 MiB.
 The lease and current original credential/Page rights are checked in publication
 transactions, and pins must match the Page's immutable native profile. No HTML
 or partial patch stands in for the native model.
@@ -1018,7 +1034,7 @@ request is reconciled. Only its pending candidate is retained for this purpose;
 completed or definitely refused candidates do not accumulate in memory.
 
 All retained proposal content, including rejected, stale and accepted rows,
-counts toward its own per-document proposal allowance (64 MiB by default,
+counts toward its own per-document proposal allowance (by default 256 MiB plus 256 KiB for workbook Sheets and 64 MiB for other documents,
 `NativeStoreConfig.MaxProposalBytes` for trusted host configuration). This
 allowance is separate from human version history: filling it refuses additional
 proposals while leaving the human's available history allowance intact. Accept

@@ -201,12 +201,39 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		uploadRefused = e != nil
 		return source.UserID, e
 	}
+	var body struct {
+		ApplicationID string `json:"application_id"`
+		Bytes         []byte `json:"bytes"`
+	}
+	binary := held == nil && workbookBinaryRequest(r)
+	workbook := d.workbookSheets() && (binary || held != nil && held.application == craftapps.Sheet)
+	opts := artifacts.VersionOptions{Enabled: true}
+	if workbook {
+		opts.ContentType = craftapps.Sheet
+		opts.MaxVersionBytes = mooring.MaxWorkbookBytes
+	}
+	store := artifacts.NewVersionStore(m.pages.db, opts)
 	var bound *http.Request
 	var cleanup func()
 	if held != nil {
-		bound, cleanup, e = artifactStorageUploadSized(w, r, artifacts.NewVersionStore(m.pages.db, artifacts.VersionOptions{Enabled: true}), uploadKey, int64(len(held.native)), authorizeUpload)
+		bound, cleanup, e = artifactStorageUploadSized(w, r, store, uploadKey, int64(len(held.native)), authorizeUpload)
+	} else if binary {
+		if !workbook || decodeWorkbookMetadata(r, &body) != nil || body.ApplicationID != craftapps.Sheet {
+			replyError(w, 400, "invalid workbook initialization metadata")
+			return
+		}
+		if !m.apps.allows(r.Context(), craftapps.Sheet, craftapps.OpCreate) {
+			m.apps.refuse(w, r.Context(), craftapps.Sheet)
+			return
+		}
+		reserve, ok := admitWorkbookBody(w, r, min(uploadLimit(r), mooring.MaxWorkbookBytes))
+		if !ok {
+			return
+		}
+		defer releaseUpload(reserve)
+		bound, cleanup, e = artifactStorageUploadSized(w, r, store, uploadKey, reserve, authorizeUpload)
 	} else {
-		bound, cleanup, e = artifactStorageUpload(w, r, artifacts.NewVersionStore(m.pages.db, artifacts.VersionOptions{Enabled: true}), uploadKey, 45<<20, authorizeUpload)
+		bound, cleanup, e = artifactStorageUpload(w, r, store, uploadKey, 45<<20, authorizeUpload)
 	}
 	if e != nil {
 		if uploadRefused {
@@ -218,11 +245,13 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	}
 	defer cleanup()
 	r = bound
-	var body struct {
-		ApplicationID string `json:"application_id"`
-		Bytes         []byte `json:"bytes"`
-	}
-	if held != nil {
+	if binary {
+		var ok bool
+		body.Bytes, ok = readWorkbookBody(w, r, min(uploadLimit(r), mooring.MaxWorkbookBytes))
+		if !ok {
+			return
+		}
+	} else if held != nil {
 		body.ApplicationID, body.Bytes = "gridcraft", held.native
 		if held.application != "" {
 			body.ApplicationID = held.application
@@ -240,8 +269,12 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 			return
 		}
 	}
-	if len(body.Bytes) > 32<<20 {
+	if !workbook && len(body.Bytes) > 32<<20 {
 		replyError(w, 413, "document file exceeds 32 MiB")
+		return
+	}
+	if held == nil && body.ApplicationID == craftapps.Sheet && d.workbookSheets() && int64(len(body.Bytes)) > uploadLimit(r) {
+		replyCode(w, 413, "too_large", "workbook exceeds the upload limit")
 		return
 	}
 	profile, qualified := d.creationProfile(body.ApplicationID)

@@ -13,10 +13,14 @@ import (
 )
 
 const (
-	maxChatAttachmentBytes = ratelimitcfg.MaxUploadFileMiB << 20
+	maxChatAttachmentBytes = ratelimitcfg.DefaultUploadFileMiB << 20
 	maxChatBatchBytes      = 2 * maxChatAttachmentBytes
 	chatFormOverhead       = 1 << 20
 )
+
+func chatBatchLimit(r *http.Request) int64 {
+	return max(maxChatBatchBytes, uploadLimit(r))
+}
 
 // Only multipart uploads need a larger body. JSON chat starts retain the API cap.
 func chatMultipartUpload(r *http.Request) bool {
@@ -66,14 +70,29 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 		}
 		return false
 	}
-	var total int64
+	var total, ordinary int64
 	for _, files := range r.MultipartForm.File {
 		for _, file := range files {
 			total += file.Size
-			if file.Size > uploadLimit(r) || total > maxChatBatchBytes {
+			if file.Size <= maxChatAttachmentBytes {
+				ordinary += file.Size
+			}
+			if file.Size > uploadLimit(r) || total > chatBatchLimit(r) || ordinary > maxChatBatchBytes {
 				_ = r.MultipartForm.RemoveAll()
-				replyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("chat attachments allow %d MiB per file and %d MiB per request", uploadLimit(r)>>20, maxChatBatchBytes>>20))
+				replyError(w, http.StatusRequestEntityTooLarge, fmt.Sprintf("chat attachments allow %d MiB per file and %d MiB per request", uploadLimit(r)>>20, chatBatchLimit(r)>>20))
 				return false
+			}
+			if file.Size > maxChatAttachmentBytes {
+				f, err := file.Open()
+				valid := err == nil && validLargeWorkbook(file.Filename, f, file.Size)
+				if err == nil {
+					_ = f.Close()
+				}
+				if !valid {
+					_ = r.MultipartForm.RemoveAll()
+					replyCode(w, 413, "too_large", "Only valid Excel workbooks can exceed 80 MiB.")
+					return false
+				}
 			}
 		}
 	}
@@ -85,7 +104,7 @@ func parseChatMultipart(w http.ResponseWriter, r *http.Request, maxBody int64) b
 func readChatUpload(header *multipart.FileHeader) ([]byte, error) {
 	// Enforce the hard ceiling here too, independently of form validation.
 	size := header.Size
-	if size < 0 || size > maxChatAttachmentBytes {
+	if size < 0 || size > ratelimitcfg.MaxWorkbookMiB<<20 || size > maxChatAttachmentBytes && !workbookFilename(header.Filename) {
 		return nil, multipart.ErrMessageTooLarge
 	}
 	f, err := header.Open()

@@ -253,9 +253,9 @@ func (d *craftNativeDocumentsHTTP) importStart(w http.ResponseWriter, r *http.Re
 	}
 	im.mu.Unlock()
 	release := func() { im.mu.Lock(); im.active--; delete(im.receiving, source.UserID); im.mu.Unlock() }
-	limit := int64(craftNativeImportMaxXLSX)
+	limit := min(int64(craftNativeImportMaxXLSX), uploadLimit(r))
 	if im.maxXLSX > 0 {
-		limit = im.maxXLSX
+		limit = min(limit, im.maxXLSX)
 	}
 	// The server's read timeout (15 s) is for ordinary requests: a 64 MiB workbook on a slow
 	// link needs longer, bounded here to a minimum rate of about 1 MiB/s plus a minute.

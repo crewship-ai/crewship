@@ -14,6 +14,8 @@ import (
 	"net/url"
 	"strconv"
 	"strings"
+
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 // Files from chats shared with a crew (owner decision 2026-12-08).
@@ -136,6 +138,7 @@ func (h *ProxyHandler) ListCrewSharedFiles(w http.ResponseWriter, r *http.Reques
 
 // crewSharedFileRow is one stored attachment shared with a crew.
 type crewSharedFileRow struct {
+	size                                               int64
 	filename, contentType, storage, storageKey, digest string
 }
 
@@ -145,9 +148,9 @@ type crewSharedFileRow struct {
 func loadCrewSharedFile(r *http.Request, db *sql.DB, crewID, workspaceID, attachmentID string) (crewSharedFileRow, error) {
 	var f crewSharedFileRow
 	var ct sql.NullString
-	err := db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage, storage_key, sha256 FROM attachments
+	err := db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage, storage_key, sha256, size_bytes FROM attachments
 		WHERE id = ? AND workspace_id = ? AND shared_crew_id = ? AND owner_type = ? AND state = ?`,
-		attachmentID, workspaceID, crewID, string(attachmentOwnerChat), attachmentStateStored).Scan(&f.filename, &ct, &f.storage, &f.storageKey, &f.digest)
+		attachmentID, workspaceID, crewID, string(attachmentOwnerChat), attachmentStateStored).Scan(&f.filename, &ct, &f.storage, &f.storageKey, &f.digest, &f.size)
 	if err != nil {
 		return crewSharedFileRow{}, err
 	}
@@ -216,7 +219,20 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 	// write: serve it only while it is still what its uploader shared. Chat
 	// attachments are at most crewSharedFileMaxBytes, so it is checked whole
 	// before anything is sent.
-	data, status, err := h.crewSharedFileBytes(r.Context(), crewID, workspaceID, f, crewSharedFileMaxBytes)
+	limit := int64(crewSharedFileMaxBytes)
+	if workbookFilename(f.filename) {
+		limit = mooring.MaxWorkbookBytes
+	}
+	if f.size < 0 || f.size > limit {
+		replyCode(w, 409, "source_changed", "The stored file no longer matches what was shared.")
+		return
+	}
+	if !reserveUpload(f.size) {
+		replyError(w, 503, "Other large uploads are in progress. Try again in a minute.")
+		return
+	}
+	defer releaseUpload(f.size)
+	data, status, err := h.crewSharedFileBytes(r.Context(), crewID, workspaceID, f, f.size)
 	if err != nil {
 		switch status {
 		case http.StatusNotFound:
@@ -230,7 +246,7 @@ func (h *ProxyHandler) DownloadCrewSharedFile(w http.ResponseWriter, r *http.Req
 		}
 		return
 	}
-	if sum := sha256.Sum256(data); len(data) > crewSharedFileMaxBytes || hex.EncodeToString(sum[:]) != digest {
+	if sum := sha256.Sum256(data); int64(len(data)) != f.size || hex.EncodeToString(sum[:]) != digest {
 		replyCode(w, http.StatusConflict, "source_changed", "The stored file no longer matches what was shared.")
 		return
 	}

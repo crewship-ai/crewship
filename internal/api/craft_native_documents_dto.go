@@ -13,7 +13,7 @@ type craftNativeDocumentResponse struct {
 	Version       string                           `json:"version"`
 	LegacySource  bool                             `json:"legacySource,omitempty"`
 	Format        string                           `json:"format,omitempty"`
-	Bytes         []byte                           `json:"bytes"`
+	Bytes         []byte                           `json:"bytes,omitempty"`
 	ApplicationID string                           `json:"applicationId"`
 	EngineBuild   string                           `json:"engineBuild,omitempty"`
 	EnginePin     string                           `json:"enginePin"`

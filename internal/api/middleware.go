@@ -255,11 +255,9 @@ func bodyCapExempt(r *http.Request) bool {
 	return r.Method == http.MethodPost && (r.URL.Path == instanceBackupUploadPath || craftPackageUploadPath(r.URL.Path) || craftNativeLargeBodyPath(r.URL.Path) || chatMultipartUpload(r))
 }
 
-// craftNativeLargeBodyPath names the three POST routes of a native Sheet that carry a whole
-// document: the xlsx import (own limit 64 MiB), initialize and the document save (own limit
-// 45 MiB; a 30 MB workbook is about 40 MB as base64 JSON). Reconcile carries no document. Each reads its body
-// through its own MaxBytesReader after authentication and authorization; no other route is
-// widened, and the 16 MiB cap still covers everything else.
+// The import, initialize and save handlers enforce their own limits after
+// authorization. Only workbook profiles admit raw Excel files. Reconcile
+// carries no document and remains subject to the ordinary API cap.
 func craftNativeLargeBodyPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/v1/pages/")
 	if !ok {

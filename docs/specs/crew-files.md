@@ -35,14 +35,19 @@ with `lib/crew-files/paths.ts`, one function per shape;
 ## Upload size
 
 Admin → Infrastructure → Limits → Uploads sets the instance limit for one
-new chat attachment or Files upload. The default and maximum are 80 MiB.
+new chat attachment, Files upload or Sheet workbook upload
+(`uploads.file_mib`). The default is 80 MiB. Administrators may raise it
+to 256 MiB for XLSX and XLSM. Other files retain the 80 MiB ceiling.
+Uploads above 80 MiB require a matching workbook type and archive checks.
 The minimum is 1 MiB. Changes apply to the next request and leave downloads
 of existing files available. The API reports the current size in
 `X-Crewship-Upload-Limit-MiB`.
 
 Files sends one raw file per PUT. Chat uses multipart requests and reserves
 another 1 MiB for form fields and framing. A first message accepts up to
-eight files totaling at most 160 MiB. Issue attachments keep their own limit.
+eight files totaling at most 160 MiB or the configured workbook size,
+whichever is larger. Files of up to 80 MiB together still have a 160 MiB
+allowance. Issue attachments keep their own limit.
 
 ## Who writes what
 
