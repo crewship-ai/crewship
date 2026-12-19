@@ -468,3 +468,36 @@ func TestStorageReservationsAreLimitedPerPerson(t *testing.T) {
 	}
 	held = append(held, u)
 }
+
+func TestWorkbookStorageReservation(t *testing.T) {
+	opts := VersionOptions{ContentType: "gridcraft", MaxVersionBytes: MaxWorkbookUploadBytes - (256 << 10)}
+	s, k, a, db := versionFixture(t, opts)
+	ctx := t.Context()
+	for _, other := range []VersionOptions{{ContentType: "gridcraft"}, {ContentType: "wordcraft", MaxVersionBytes: opts.MaxVersionBytes}, {MaxVersionBytes: opts.MaxVersionBytes}} {
+		other.Enabled = true
+		if _, err := NewVersionStore(db.DB, other).ReserveUpload(ctx, k, MaxStorageUploadBytes+1, a); !errors.Is(err, ErrVersionInvalid) {
+			t.Fatalf("unrelated store %+v admitted oversized upload: %v", other, err)
+		}
+	}
+	if _, err := s.ReserveUpload(ctx, k, MaxWorkbookUploadBytes+1, a); !errors.Is(err, ErrVersionInvalid) {
+		t.Fatalf("over limit: %v", err)
+	}
+	upload, err := s.ReserveUpload(ctx, k, MaxWorkbookUploadBytes, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upload.Close()
+	var pending int64
+	if err := db.QueryRow("SELECT reserved_bytes FROM artifact_storage_global").Scan(&pending); err != nil || pending != MaxWorkbookUploadBytes {
+		t.Fatalf("reserved %d: %v", pending, err)
+	}
+	if err := upload.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE artifact_storage_workspaces SET max_bytes=? WHERE workspace_id=?", 80<<20, k.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReserveUpload(ctx, k, (80<<20)+1, a); !errors.Is(err, ErrStorageQuota) {
+		t.Fatalf("workspace quota: %v", err)
+	}
+}

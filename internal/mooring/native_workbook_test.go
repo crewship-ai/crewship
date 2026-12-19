@@ -12,6 +12,8 @@ import (
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/crewship-ai/crewship/internal/artifacts"
 )
 
 // testWorkbook is a minimal workbook archive: main part xlsx, xlsm (with a VBA project) or xlsb.
@@ -129,7 +131,7 @@ func TestWorkbookStoreRefusesWhatIsNotAWorkbook(t *testing.T) {
 		{"legacy xls", ole, ErrWorkbookUnsupported},
 		{"xlsb", testWorkbook(t, "xlsb", nil), ErrWorkbookUnsupported},
 		{"ods", testWorkbook(t, "xlsx", map[string][]byte{"mimetype": []byte("application/vnd.oasis.opendocument.spreadsheet")}), ErrWorkbookUnsupported},
-		{"over 64 MiB", append(testWorkbook(t, "xlsx", nil), make([]byte, 64<<20)...), ErrWorkbookTooLarge},
+		{"above workbook limit", make([]byte, MaxWorkbookBytes+1), ErrWorkbookTooLarge},
 	} {
 		if _, _, err := s.Initialize(t.Context(), scope, p, tc.raw); !errors.Is(err, tc.want) {
 			t.Errorf("%s: %v, want %v", tc.name, err, tc.want)
@@ -220,5 +222,32 @@ func TestBlankGridCraftWorkbookPassesServerValidation(t *testing.T) {
 	file, err := store.DocumentFile(state.Manifest)
 	if err != nil || file.Format != "xlsx" || !bytes.Equal(file.Content, workbook.Bytes()) {
 		t.Fatalf("read initialized Sheet: format=%q, %v", file.Format, err)
+	}
+}
+
+func TestWorkbookProposalAllowance(t *testing.T) {
+	s, db, scope, human := workbookStoreFixture(t, NativeFormatWorkbook)
+	if s.config.MaxProposalBytes != MaxWorkbookBytes+(256<<10) || NewNativeStore(nil, NativeStoreConfig{}).config.MaxProposalBytes != DefaultNativeProposalBytes {
+		t.Fatal("proposal defaults must follow the document format")
+	}
+	original := testWorkbook(t, "xlsx", nil)
+	if _, _, err := s.Initialize(t.Context(), scope, human, original); err != nil {
+		t.Fatal(err)
+	}
+	opts := s.config
+	opts.Authorize = func(context.Context, *sql.Tx, EditLeaseScope, string) (EditLeasePrincipal, error) {
+		return nativeProposalAgent, nil
+	}
+	opts.MaxProposalBytes = int64(len(original))
+	agent := NewNativeStore(db, opts)
+	if _, err := agent.Propose(t.Context(), scope, 1, "too-large", "Review", original); !errors.Is(err, artifacts.ErrVersionQuota) {
+		t.Fatalf("explicit quota must cover content and metadata: %v", err)
+	}
+	if used, err := nativeProposalBytes(t.Context(), db, scope); err != nil || used != 0 {
+		t.Fatalf("refusal retained %d bytes: %v", used, err)
+	}
+	opts.MaxProposalBytes = 0
+	if _, err := NewNativeStore(db, opts).Propose(t.Context(), scope, 1, "accepted", "Review", original); err != nil {
+		t.Fatal(err)
 	}
 }

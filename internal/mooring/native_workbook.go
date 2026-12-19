@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/crewship-ai/crewship/internal/artifacts"
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
 
 // A workbook Sheet (NativeFormatWorkbook) keeps the xlsx or xlsm file itself as each version: the
@@ -23,7 +24,7 @@ const (
 	WorkbookMediaTypeXLSM = "application/vnd.ms-excel.sheet.macroEnabled.12"
 
 	// MaxWorkbookBytes bounds the compressed file of one version.
-	MaxWorkbookBytes = 64 << 20
+	MaxWorkbookBytes = ratelimitcfg.MaxWorkbookMiB << 20
 	// maxContentTypesBytes bounds the one part the store reads to tell the format.
 	maxContentTypesBytes = 1 << 20
 )
@@ -32,7 +33,7 @@ var (
 	ErrWorkbookNotWorkbook = errors.New("not an xlsx or xlsm workbook")
 	ErrWorkbookEncrypted   = errors.New("the workbook is password protected")
 	ErrWorkbookUnsupported = errors.New("workbook format not supported (xls, xlsb, ods)")
-	ErrWorkbookTooLarge    = errors.New("the workbook file is larger than 64 MiB")
+	ErrWorkbookTooLarge    = errors.New("the workbook exceeds the file or archive size limit")
 	// ErrNativeLegacy: a native JSON version of a Sheet that now keeps workbook files. It stays
 	// listed and readable as an exact historical download.
 	ErrNativeLegacy = errors.New("native JSON version of a workbook Sheet")
@@ -62,16 +63,32 @@ func DetectWorkbook(raw []byte) (format string, err error) {
 	if len(raw) > MaxWorkbookBytes {
 		return "", ErrWorkbookTooLarge
 	}
-	if bytes.HasPrefix(raw, oleMagic) {
-		if bytes.Contains(raw, utf16le("EncryptedPackage")) {
-			return "", ErrWorkbookEncrypted
-		}
-		return "", ErrWorkbookUnsupported // a legacy .xls
+	if bytes.HasPrefix(raw, oleMagic) && bytes.Contains(raw, utf16le("EncryptedPackage")) {
+		return "", ErrWorkbookEncrypted
 	}
-	if len(raw) < 22 || !bytes.HasPrefix(raw, []byte("PK")) {
+	return DetectWorkbookAt(bytes.NewReader(raw), int64(len(raw)))
+}
+
+// DetectWorkbookAt identifies a staged upload without loading the whole file.
+// OLE containers (including encrypted workbooks) are unsupported here.
+func DetectWorkbookAt(r io.ReaderAt, size int64) (string, error) {
+	if size > MaxWorkbookBytes {
+		return "", ErrWorkbookTooLarge
+	}
+	var magic [8]byte
+	if size < int64(len(magic)) {
 		return "", ErrWorkbookNotWorkbook
 	}
-	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
+	if _, err := r.ReadAt(magic[:], 0); err != nil {
+		return "", ErrWorkbookNotWorkbook
+	}
+	if bytes.Equal(magic[:], oleMagic) {
+		return "", ErrWorkbookUnsupported
+	}
+	if size < 22 || !bytes.HasPrefix(magic[:], []byte("PK")) {
+		return "", ErrWorkbookNotWorkbook
+	}
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return "", ErrWorkbookNotWorkbook
 	}
@@ -174,7 +191,7 @@ func (s *NativeStore) DocumentFile(m artifacts.VersionManifest) (NativeFile, err
 // Workbook reports whether this store keeps workbook files (NativeFormatWorkbook).
 func (s *NativeStore) Workbook() bool { return s != nil && s.workbookStore() }
 
-// maxVersionBytes is the per-version byte cap: a workbook file may use the whole 64 MiB, a native
+// maxVersionBytes is the per-version byte cap: a workbook file may use the whole file allowance, a native
 // document keeps the version store's default.
 func maxVersionBytes(c NativeStoreConfig) int64 {
 	if c.Format == NativeFormatWorkbook {
