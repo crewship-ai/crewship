@@ -559,6 +559,10 @@ func TestSelectCredentialSkipsCooldown(t *testing.T) {
 }
 
 func TestRunAgentScrubsCredentials(t *testing.T) {
+	const diagnostic = "WARNING human approval private-diagnostic"
+	const output = diagnostic + "\n" + `{"type":"item.completed","item":{"id":"msg-1","type":"agent_message","text":"Found key: sk-ant-api03-secretkey1234567890"}}
+{"type":"turn.completed","usage":{"input_tokens":10,"output_tokens":5}}
+`
 	// Detect agent CLI exec by tmux-session signature; see TestRunAgentSuccess
 	// for the rationale (canonical-memory writes shifted indexing).
 	mc := &mockContainer{
@@ -568,7 +572,7 @@ func TestRunAgentScrubsCredentials(t *testing.T) {
 			if strings.Contains(joined, "tmux new-session") && strings.Contains(joined, "agent-test-agent") {
 				return &provider.ExecResult{
 					ExecID: "exec-1",
-					Reader: io.NopCloser(strings.NewReader("Found key: sk-ant-api03-secretkey1234567890\n")),
+					Reader: io.NopCloser(strings.NewReader(output)),
 				}, nil
 			}
 			return &provider.ExecResult{ExecID: "noop", Reader: io.NopCloser(strings.NewReader(""))}, nil
@@ -591,7 +595,7 @@ func TestRunAgentScrubsCredentials(t *testing.T) {
 		ChatID:      "s1",
 		RunID:       "run-s1",
 		ContainerID: "c1",
-		CLIAdapter:  "CODEX_CLI", // non-JSON output for simplicity
+		CLIAdapter:  "CODEX_CLI",
 		UserMessage: "test",
 		TimeoutSecs: 30,
 	}, handler)
@@ -602,17 +606,20 @@ func TestRunAgentScrubsCredentials(t *testing.T) {
 		t.Fatal("expected at least one event")
 	}
 
-	foundRedacted := false
+	var reply strings.Builder
 	for _, e := range events {
-		if strings.Contains(e.Content, "sk-ant-") && e.Type != "system" {
-			t.Errorf("credential leaked in event content: %q", e.Content)
+		if strings.Contains(e.Content, "sk-ant-") {
+			t.Errorf("credential leaked in %s event", e.Type)
 		}
-		if strings.Contains(e.Content, "[REDACTED:anthropic_key]") {
-			foundRedacted = true
+		if strings.Contains(e.Content, "private-diagnostic") {
+			t.Errorf("raw Codex diagnostic leaked in %s event", e.Type)
+		}
+		if e.Type == "text" {
+			reply.WriteString(e.Content)
 		}
 	}
-	if !foundRedacted {
-		t.Error("expected at least one event with [REDACTED:anthropic_key] marker")
+	if strings.TrimSpace(reply.String()) != "Found key: [REDACTED:anthropic_key]" {
+		t.Error("expected only the redacted Codex agent message in chat")
 	}
 }
 

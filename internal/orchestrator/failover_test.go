@@ -186,22 +186,22 @@ func TestBuildCLICommand(t *testing.T) {
 			[]string{"claude", "--print", "--output-format", "stream-json", "--include-partial-messages", "--dangerously-skip-permissions", "--verbose", "--setting-sources", "", "--strict-mcp-config", "--no-session-persistence", "--system-prompt", crewshipSystemPreamble, "--tools", "Read,Glob,Grep,ToolSearch", "--max-turns", "50", "--mcp-config", "/crew/runs/.mcp.json", "--", "hello"},
 		},
 		{
-			// Codex Rust port (npm @openai/codex 0.128.x): non-interactive
+			// Codex Rust port: non-interactive
 			// is `codex exec --json`, NOT `codex --quiet`. --sandbox needs
 			// a value (workspace-write default for CODING profile).
 			"codex cli default (CODING-equivalent → workspace-write)",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", UserMessage: "hello"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "--", codexDroidPrompt("hello")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "--config", "approval_policy=never", "--config", "sandbox_workspace_write.network_access=false", "--", codexDroidPrompt("hello")},
 		},
 		{
 			"codex cli minimal profile downgrades sandbox to read-only",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", ToolProfile: "MINIMAL", UserMessage: "audit"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "read-only", "--", codexDroidPrompt("audit")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "read-only", "--config", "approval_policy=never", "--", codexDroidPrompt("audit")},
 		},
 		{
 			"codex cli with model override",
 			AgentRunRequest{CLIAdapter: "CODEX_CLI", LLMModel: "gpt-5", UserMessage: "hello"},
-			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "--model", "gpt-5", "--", codexDroidPrompt("hello")},
+			[]string{"codex", "exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "workspace-write", "--config", "approval_policy=never", "--config", "sandbox_workspace_write.network_access=false", "--model", "gpt-5", "--", codexDroidPrompt("hello")},
 		},
 		{
 			// gemini-cli has no documented --system-instruction flag in

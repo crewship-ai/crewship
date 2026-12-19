@@ -10,7 +10,7 @@ import (
 )
 
 // codexAdapter wires OpenAI's `codex` CLI (Rust port distributed as the
-// @openai/codex npm package, current as of 0.169.0). Two auth paths (#2428):
+// @openai/codex npm package, current as of 0.177.4). Two auth paths (#2428):
 //
 //   - API key: the dummy OPENAI_API_KEY in the env is sent to a custom
 //     model_provider pointing at the sidecar's /openai route, where the real
@@ -81,7 +81,14 @@ func (codexAdapter) BuildCommand(req AgentRunRequest) []string {
 	} else if req.codexOuterSandbox {
 		sandbox = "danger-full-access"
 	}
-	cmd = append(cmd, "--sandbox", sandbox)
+	// There is no interactive approver in exec. Deny escalation requests
+	// locally and leave Crewship authorization and proxy policy in force.
+	cmd = append(cmd, "--sandbox", sandbox, "--config", "approval_policy=never")
+	if sandbox == "workspace-write" {
+		network := codexSidecarTools(req) && req.runtimeNetworkKnown &&
+			(req.NetworkMode == "free" || req.NetworkMode == "restricted")
+		cmd = append(cmd, "--config", fmt.Sprintf("sandbox_workspace_write.network_access=%t", network))
+	}
 
 	if model != "" {
 		cmd = append(cmd, "--model", model)
@@ -112,6 +119,11 @@ func (codexAdapter) BuildCommand(req AgentRunRequest) []string {
 	// flag: --force" before reaching the model.
 	cmd = append(cmd, "--", prompt)
 	return cmd
+}
+
+func codexSidecarTools(req AgentRunRequest) bool {
+	return (req.ToolProfile == "CODING" || req.ToolProfile == "FULL") &&
+		req.sidecarActive && req.sidecarHealthy && !req.SkipSidecar
 }
 
 // UseStreamJSON returns true: --json emits newline-delimited events and

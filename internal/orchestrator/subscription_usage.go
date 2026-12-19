@@ -80,16 +80,18 @@ func subscriptionUsageForEvent(req AgentRunRequest, runID, model string, event A
 	}, true
 }
 
-func (o *Orchestrator) recordSubscriptionUsage(ctx context.Context, req AgentRunRequest, runID, model string, event AgentEvent) {
+// Return whether the subscription path owns this result, even if persistence
+// fails. A missing flat-rate observation must never become a dollar charge.
+func (o *Orchestrator) recordSubscriptionUsage(ctx context.Context, req AgentRunRequest, runID, model string, event AgentEvent) bool {
+	usage, ok := subscriptionUsageForEvent(req, runID, model, event)
+	if !ok {
+		return false
+	}
 	o.mu.RLock()
 	record := o.subscriptionUsageRecorder
 	o.mu.RUnlock()
 	if record == nil {
-		return
-	}
-	usage, ok := subscriptionUsageForEvent(req, runID, model, event)
-	if !ok {
-		return
+		return true
 	}
 	// An already-billed call must remain visible if the run is cancelled as
 	// its final envelope arrives. Bound persistence independently of the CLI.
@@ -98,4 +100,5 @@ func (o *Orchestrator) recordSubscriptionUsage(ctx context.Context, req AgentRun
 	if err := record(ctx, usage); err != nil {
 		o.loggerForRun(req).Warn("record subscription usage", "run_id", runID, "credential_id", usage.CredentialID, "error", err)
 	}
+	return true
 }

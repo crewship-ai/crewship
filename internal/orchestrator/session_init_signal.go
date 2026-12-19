@@ -65,6 +65,9 @@ func (o *Orchestrator) emitSessionInitSignal(ctx context.Context, req AgentRunRe
 	put("model", model)
 	put("cli_version", initMetaString(meta, "claude_code_version"))
 	put("session_id", initMetaString(meta, "session_id"))
+	if req.CLIAdapter == "CODEX_CLI" {
+		put("thread_id", initMetaString(meta, "thread_id"))
+	}
 	put("permission_mode", initMetaString(meta, "permissionMode"))
 	put("cwd", initMetaString(meta, "cwd"))
 	// apiKeySource is upstream free text that names WHERE the credential came
@@ -171,6 +174,9 @@ func sessionInitSummary(slug, model string, payload map[string]any) string {
 	}
 	if n, ok := payload["mcp_server_count"].(int); ok {
 		parts = append(parts, fmt.Sprintf("%d MCP servers", n))
+	}
+	if len(parts) == 0 && payload["thread_id"] != nil {
+		return fmt.Sprintf("%s Codex thread started — model and tool inventory not reported", slug)
 	}
 	if len(parts) == 0 {
 		return fmt.Sprintf("%s session started — the CLI reported no provenance", slug)

@@ -684,3 +684,17 @@ func TestEmitSessionInitSignal_DecodedEmptySkipListIsHealthy(t *testing.T) {
 		})
 	}
 }
+
+func TestSessionInitCodexThreadOnly(t *testing.T) {
+	o := New(nil, nil, slog.Default())
+	j := &captureJournal{}
+	o.SetJournal(j)
+	req := sessionInitReq()
+	req.CLIAdapter = "CODEX_CLI"
+	req.LLMModel = "requested"
+	o.emitSessionInitSignal(context.Background(), req, map[string]any{"thread_id": "thread-1"})
+	e := j.entries[0]
+	if e.Payload["thread_id"] != "thread-1" || e.Payload["model"] != nil || !strings.Contains(e.Summary, "not reported") {
+		t.Fatalf("%+v", e)
+	}
+}

@@ -726,3 +726,55 @@ func TestContractUpgradeSharesOneReplacement(t *testing.T) {
 		t.Fatal("replacement repeated")
 	}
 }
+
+func TestManualStartAfterImageChange(t *testing.T) {
+	p, daemon, hash := newSidecarRefreshFixture(t, "", "running")
+	daemon.containers[refreshOldID].labels[crewSidecarHashLabel] = hash
+	cfg := refreshCrew()
+	cfg.CachedImage = "crew/codex:updated"
+	calls := 0
+	p.SetRuntimeIdleVerifier(func(context.Context, string, string) error {
+		calls++
+		return provider.ErrRuntimeOccupied
+	})
+	ctx, cancel := context.WithTimeout(provider.WithManualRuntimeStart(t.Context()), 10*time.Second)
+	defer cancel()
+	gate := p.runtimeUseGate(cfg.ID)
+	unlock, ok := gate.TryExclusive()
+	if !ok {
+		t.Fatal("expected unused runtime gate")
+	}
+	use, err := p.AcquireCrewRuntimeUse(ctx, cfg)
+	unlock()
+	use.Release()
+	if !errors.Is(err, provider.ErrRuntimeUseBusy) {
+		t.Fatalf("concurrent replacement: %v", err)
+	}
+	release, err := gate.Use(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	use, err = p.AcquireCrewRuntimeUse(ctx, cfg)
+	release()
+	use.Release()
+	if !errors.Is(err, provider.ErrRuntimeOccupied) || calls != 0 {
+		t.Fatalf("active runtime reservation: %v, checks=%d", err, calls)
+	}
+	use, err = p.AcquireCrewRuntimeUse(ctx, cfg)
+	use.Release()
+	if !errors.Is(err, provider.ErrRuntimeOccupied) || ctx.Err() != nil || calls != 1 {
+		t.Fatalf("occupied replacement should return promptly: %v, checks=%d", err, calls)
+	}
+	if daemon.count("stop ") != 0 || daemon.count("remove ") != 0 {
+		t.Fatal("interrupted an occupied runtime")
+	}
+	p.SetRuntimeIdleVerifier(func(context.Context, string, string) error { return nil })
+	next, err := p.AcquireCrewRuntimeUse(ctx, cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer next.Release()
+	if next.ContainerID() == refreshOldID || daemon.count("stop ") != 1 {
+		t.Fatal("idle retry did not replace the old runtime")
+	}
+}

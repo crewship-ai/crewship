@@ -435,3 +435,28 @@ func TestContainerStart_DisallowedMountIs422(t *testing.T) {
 		}
 	}
 }
+
+type busyStartProvider struct{ startFakeProvider }
+
+func (p *busyStartProvider) EnsureCrewRuntime(ctx context.Context, cfg provider.CrewConfig) (string, error) {
+	if !provider.ManualRuntimeStart(ctx) {
+		return "", errors.New("missing manual start policy")
+	}
+	return p.startFakeProvider.EnsureCrewRuntime(ctx, cfg)
+}
+
+func TestContainerStart_BusyReplacement(t *testing.T) {
+	for _, cause := range []error{provider.ErrRuntimeUseBusy, provider.ErrRuntimeOccupied} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			cp := &busyStartProvider{startFakeProvider{ensureErr: fmt.Errorf("private observation: %w", cause)}}
+			h, wsID, crewID := startTestHandler(t, cp)
+			act := &startFakeActivity{}
+			h.SetActivityNoter(act)
+			rec := httptest.NewRecorder()
+			h.ContainerStart(rec, startRequest(crewID, wsID, "OWNER"))
+			if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "Retry") || strings.Contains(rec.Body.String(), "private observation") || act.calls != 0 {
+				t.Fatalf("busy start: %d %s activity=%d", rec.Code, rec.Body.String(), act.calls)
+			}
+		})
+	}
+}

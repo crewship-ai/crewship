@@ -13,10 +13,11 @@ import (
 // event. Both are read-only via getters so callers can pull them after a run
 // without touching the handler's internals.
 type Accumulator struct {
-	text          strings.Builder
-	resultMeta    map[string]any
-	resolvedModel string
-	sessionInit   map[string]any
+	text              strings.Builder
+	resultMeta        map[string]any
+	subscriptionUsage bool
+	resolvedModel     string
+	sessionInit       map[string]any
 }
 
 // Text returns the assistant text accumulated from "text" events. It is empty
@@ -26,6 +27,15 @@ func (a *Accumulator) Text() string {
 		return ""
 	}
 	return a.text.String()
+}
+
+// MeteredResultMeta excludes usage owned by the subscription recorder.
+// ResultMeta still includes the full result for run history and display.
+func (a *Accumulator) MeteredResultMeta() map[string]any {
+	if a == nil || a.subscriptionUsage {
+		return nil
+	}
+	return a.ResultMeta()
 }
 
 // ResultMeta returns the metadata map captured from the final "result" event,
@@ -106,6 +116,7 @@ func NewBufferingHandler(opts BufferingHandlerOpts) (EventHandler, *Accumulator)
 		if opts.CaptureResultMeta && event.Type == "result" {
 			if m, ok := event.Metadata.(map[string]any); ok {
 				acc.resultMeta = m
+				acc.subscriptionUsage = event.subscriptionUsage
 			}
 		}
 		// The session-init system event carries the model the run actually
