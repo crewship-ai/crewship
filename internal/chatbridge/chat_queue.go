@@ -1632,6 +1632,18 @@ func agentTurnContentWith(content, original, agentSlug string, stored []chatqueu
 	return block + rest
 }
 
+// A Document request can carry a plain workbook. Add its guidance after
+// selecting the admitted prompt so the Document instructions cannot erase it.
+func attachmentTurnPrompt(message, content string, opt ws.ChatMessageOption, stored []chatqueue.StoredAttachment) string {
+	switch {
+	case opt.DocumentCreationIntent != nil:
+		message = documentCreationRunPrompt(content, opt.DocumentCreationIntent)
+	case opt.DocumentIterationIntent != nil:
+		message = documentIterationRunPrompt(content, opt.DocumentIterationIntent)
+	}
+	return message + workbookAttachmentHint(stored)
+}
+
 // Only a readable file on this turn warrants a reminder about live edits.
 func workbookAttachmentHint(stored []chatqueue.StoredAttachment) string {
 	for _, a := range stored {
