@@ -511,9 +511,18 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       }
       if (race === "undeclared head edit") {
         await expect.poll(async () => (await adoptions()).at(-1)).toMatchObject({ code: "stale_base" })
-        await expect(panel.getByText("Review changes", { exact: true })).toBeVisible()
+        const alert = panel.getByRole("alert").filter({
+          has: page.getByText("The server saved a merged version. Load the latest version to see it and keep your local changes for comparison.", { exact: true }),
+        })
+        await expect(alert).toBeVisible()
+        const reload = alert.getByRole("button", { name: "Load the latest version", exact: true })
+        const downloadChanges = alert.getByRole("button", { name: "Download my changes", exact: true })
+        await expect(reload).toBeVisible()
+        await expect(reload).toBeEnabled()
+        await expect(downloadChanges).toBeVisible()
+        await expect(downloadChanges).toBeEnabled()
         const download = page.waitForEvent("download")
-        await panel.getByRole("button", { name: "Download my changes" }).click()
+        await downloadChanges.click()
         const stream = await (await download).createReadStream()
         expect((await workbookCell(page, Buffer.concat(await stream.toArray()), "Data", "B2")).value).toBe("human")
         return

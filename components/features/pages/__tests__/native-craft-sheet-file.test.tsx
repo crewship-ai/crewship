@@ -56,7 +56,7 @@ function makeClient(format:'xlsx'|'xlsm'){
  }
 }
 let realtimeCapabilities: boolean | readonly SheetRealtimeCapability[]
-let adoptRefusal: "head_range_conflict" | "too_large" | undefined
+let adoptRefusal: "head_range_conflict" | "too_large" | "stale_base" | undefined
 let adoptDelay=0
 let executed:Record<string,unknown>|null=null
 let client:ReturnType<typeof makeClient>
@@ -558,7 +558,7 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(confirm).not.toHaveBeenCalled()
   expect(sent.filter(m=>m.type==='gridcraft:open')).toHaveLength(2)
  },30_000)
- it.each(['head_range_conflict','too_large'] as const)('protects edits made during merge after an editor refusal (%s)',async code=>{
+ it.each(['head_range_conflict','too_large','stale_base'] as const)('protects edits made during merge after an editor refusal (%s)',async code=>{
   realtimeCapabilities=true
   adoptRefusal=code
   const persist=vi.fn()
@@ -578,7 +578,7 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(sent.find(message=>message.type==='gridcraft:adopt-merged')).toMatchObject({agentRanges:[],headRanges:[{sheet:'Data',a1:'C2'}]})
   expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({editorRevision:'doc:3',bytes:Uint8Array.of(80,75,3,4,3)}),false)
   expect(confirm).not.toHaveBeenCalled()
-  expect(screen.getByRole('alert')).toHaveTextContent(code==='too_large'?'The server saved a merged version.':'The same cell changed elsewhere. Your edit is still here.')
+  expect(screen.getByRole('alert')).toHaveTextContent(code==='head_range_conflict'?'The same cell changed elsewhere. Your edit is still here.':'The server saved a merged version. Load the latest version to see it and keep your local changes for comparison.')
   expect(screen.getByRole('button',{name:'Load the latest version'})).toBeEnabled()
   expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','draft')
