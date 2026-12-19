@@ -173,7 +173,7 @@ func TestManagedServerImage(t *testing.T) {
 				"--config", `model_providers.fixture.wire_api="responses"`, "--config", "model_providers.fixture.requires_openai_auth=false",
 				"exec", "--json", "--skip-git-repo-check", "--config", "check_for_update_on_startup=false", "--sandbox", "danger-full-access", "--config", "approval_policy=never", "--model", "gpt-5-mini", "Execute the fixture shell tool once."}
 			output := execute(t, args, env)
-			if !proof.Load() || !imageShellCompleted(output, tc.want) {
+			if !proof.Load() || !imageShellCompleted(output, tc.command, tc.want) {
 				t.Fatalf("missing shell proof: %s", output)
 			}
 			t.Logf("managed image shell verified uid=%d crew=%s image=%s version=%s sha256=%s command=%q result=%q", os.Geteuid(), id, image, d.Version, d.SHA256, tc.command, tc.want)
@@ -181,15 +181,15 @@ func TestManagedServerImage(t *testing.T) {
 	}
 }
 
-func imageShellCompleted(output, want string) bool {
+func imageShellCompleted(output, command, want string) bool {
 	done, ok := false, false
 	for _, line := range strings.Split(output, "\n") {
 		var event struct {
 			Type string
 			Item struct {
-				Type, Status string
-				Exit         *int   `json:"exit_code"`
-				Output       string `json:"aggregated_output"`
+				Type, Status, Command string
+				Exit                  *int   `json:"exit_code"`
+				Output                string `json:"aggregated_output"`
 			}
 		}
 		if json.Unmarshal([]byte(line), &event) != nil {
@@ -202,7 +202,16 @@ func imageShellCompleted(output, want string) bool {
 			done = true
 		case "item.completed":
 			if event.Item.Type == "command_execution" {
-				ok = event.Item.Status == "completed" && event.Item.Exit != nil && *event.Item.Exit == 0 && strings.TrimSpace(event.Item.Output) == want
+				if ok || done || event.Item.Status != "completed" || event.Item.Exit == nil || *event.Item.Exit != 0 || strings.TrimSpace(event.Item.Output) != want {
+					return false
+				}
+				// Accept the literal fixture command or its exact login shell wrapper.
+				switch event.Item.Command {
+				case command, "/bin/bash -lc '" + command + "'", "/bin/bash -lc " + command, "/bin/bash -lc " + fmt.Sprintf("%q", command):
+					ok = true
+				default:
+					return false
+				}
 			}
 		}
 	}
@@ -241,13 +250,16 @@ func imageResponses(command, want string, proof *atomic.Bool) http.HandlerFunc {
 }
 
 func TestImageShellProof(t *testing.T) {
-	const result = `{"type":"item.completed","item":{"type":"command_execution","status":"completed","aggregated_output":"proof\n","exit_code":0}}`
+	const result = `{"type":"item.completed","item":{"type":"command_execution","command":"ls","status":"completed","aggregated_output":"proof\n","exit_code":0}}`
 	const done = "\n" + `{"type":"turn.completed"}`
-	if !imageShellCompleted(result+done, "proof") {
+	if !imageShellCompleted(result+done, "ls", "proof") {
 		t.Fatal("valid shell proof rejected")
 	}
-	for _, bad := range []string{result, done, strings.Replace(result, `,"exit_code":0`, "", 1) + done, strings.Replace(result, ":0", ":null", 1) + done, result + "\n" + strings.Replace(result, ":0", ":1", 1) + done, result + done + "\n" + `{"type":"turn.failed"}`, strings.Replace(result, "proof", "other", 1) + done} {
-		if imageShellCompleted(bad, "proof") {
+	for _, bad := range []string{result, done,
+		result + "\n" + result + done,
+		strings.Replace(result, "ls", "ls && true", 1) + done,
+		strings.Replace(result, `,"exit_code":0`, "", 1) + done, strings.Replace(result, ":0", ":null", 1) + done, result + "\n" + strings.Replace(result, ":0", ":1", 1) + done, result + done + "\n" + `{"type":"turn.failed"}`, strings.Replace(result, "proof", "other", 1) + done} {
+		if imageShellCompleted(bad, "ls", "proof") {
 			t.Fatalf("false shell proof: %s", bad)
 		}
 	}

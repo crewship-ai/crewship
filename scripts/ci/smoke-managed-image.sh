@@ -2,6 +2,7 @@
 # Disposable GitHub-hosted Linux runner only. Never reuse installation data.
 set -euo pipefail
 [[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $PLATFORM == linux/amd64 ]]
+export CREWSHIP_MANAGED_LAUNCH_CREWS=crew-1
 export CREWSHIP_SERVER_IMAGE=crewship:pr-build
 NEXTAUTH_SECRET=$(openssl rand -hex 32)
 ENCRYPTION_KEY=$(openssl rand -hex 32)
@@ -42,6 +43,7 @@ refuse_start() {
 refuse_start "expected server 1003:1003" --user 1001:1001
 sudo install -d -o 1003 -g 1003 -m 0700 "$base/other"
 refuse_start "expected same-path storage bind" -v "$base/other:$base/storage"
+test "$(docker exec crewship printenv CREWSHIP_MANAGED_LAUNCH_CREWS)" = crew-1
 docker exec crewship docker version --format '{{.Server.Version}}'
 # Verify one denied endpoint without making any change to the daemon.
 docker exec crewship sh -ec '
@@ -68,7 +70,8 @@ CGO_ENABLED=0 go test -tags integration -c -o "$work/probe" ./internal/server
 docker cp "$work/probe" crewship:/tmp/probe
 docker cp "$work/crew/codex" crewship:/tmp/fixture-codex
 docker exec -e FIXTURE_IMAGE="$image" -e FIXTURE_COMMIT="$GITHUB_SHA" -e FIXTURE_ADDRESS="$address" \
-  crewship /tmp/probe -test.v -test.timeout=4m -test.run '^TestManagedServerImage$' | tee "$work/proof"
-for name in listing lookup; do
+  crewship /tmp/probe -test.v -test.timeout=4m -test.run '^Test(ManagedServerImage|ImageShellProof)$' | tee "$work/proof"
+grep -F -- "--- PASS: TestImageShellProof " "$work/proof"
+for name in listing lookup ipc; do
   grep -F -- "--- PASS: TestManagedServerImage/$name " "$work/proof"
 done
