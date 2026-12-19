@@ -112,8 +112,8 @@ func fetchInspectEntries(client *cli.Client, agentID, runID string, from time.Ti
 			"entry_type", types,
 		)
 		var body struct {
-			Entries []map[string]any `json:"entries"`
-			Next    string           `json:"next_cursor"`
+			Entries []map[string]any `json:"entries" yaml:"entries"`
+			Next    string           `json:"next_cursor" yaml:"next_cursor"`
 		}
 		if err := getJSON(client, path, &body); err != nil {
 			return nil, err
