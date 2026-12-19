@@ -173,3 +173,37 @@ func TestCLIToolOpenCodeProcess(t *testing.T) {
 		}
 	}
 }
+
+func TestCLIToolGeminiRetainedAnswer(t *testing.T) {
+	const stream = `{"type":"message","role":"user","content":"private prompt"}
+{"type":"message","role":"assistant","delta":true,"content":"answer fragment"}
+`
+	for _, tc := range []struct {
+		name, terminal string
+		code           int
+		want           string
+	}{
+		{"success", `{"type":"result","status":"success"}`, 0, "answer fragment"},
+		{"structured failure", `{"type":"result","status":"error","error":{"type":"quota","message":"quota exceeded"},"response":"partial answer"}`, 0, ""},
+		{"no detail", `{"type":"result","status":"error","response":"partial answer"}`, 0, ""},
+		{"process failure", `{"type":"result","status":"success"}`, 1, ""},
+		{"unconfirmed", "", 0, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			o, run := retainedAnalysisFixture(t, "GEMINI_CLI", stream+tc.terminal, "", tc.code)
+			a, err := o.AnalyzeRetainedRun(t.Context(), run)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if a.Metadata["assignment_result"] != tc.want {
+				t.Error("unexpected retained assignment answer")
+			}
+			if strings.Contains(a.ErrorMessage, "answer") || strings.Contains(a.ErrorMessage, "prompt") {
+				t.Error("conversation content was used as the error")
+			}
+			if tc.name == "structured failure" && !strings.Contains(a.ErrorMessage, "quota exceeded") {
+				t.Error("missing CLI error detail")
+			}
+		})
+	}
+}
