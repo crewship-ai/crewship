@@ -396,6 +396,9 @@ func TestCodexBlockedRecovery(t *testing.T) {
 ERROR approval request failed private
 {"type":"item.completed","item":{"type":"command_execution","id":"c","status":"declined"}}
 `
+	const mcpBlocked = `{"type":"item.started","item":{"type":"mcp_tool_call","id":"m","server":"crewship-routines","tool":"artifact_publish","arguments":{}}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"m","server":"crewship-routines","tool":"artifact_publish","result":null,"error":{"message":"MCP tool call requires approval, but approval policy is never"},"status":"failed"}}
+`
 	const retry = `{"type":"item.started","item":{"type":"command_execution","id":"d","command":"ls"}}
 {"type":"item.completed","item":{"type":"command_execution","id":"d","exit_code":0}}
 `
@@ -405,6 +408,7 @@ ERROR approval request failed private
 		stream string
 		failed bool
 	}{
+		{mcpBlocked + done, true},
 		{blocked + done, true}, {blocked + retry, true}, {blocked + retry + done, false},
 		{blocked + strings.Replace(retry, "ls", "pwd", 1) + done, true},
 		{"WARNING human approval private\n" + done, false},

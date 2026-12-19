@@ -169,7 +169,7 @@ func (s *scriptedContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*p
 			return nil, err
 		}
 		if strings.Contains(string(data), "crewship-preflight-done") {
-			return &provider.ExecResult{ExecID: "preflight", Reader: io.NopCloser(strings.NewReader("crewship-preflight-done\n"))}, nil
+			return &provider.ExecResult{ExecID: "setup", Reader: io.NopCloser(strings.NewReader("crewship-preflight-done\n"))}, nil
 		}
 	}
 	if execHasHome(cfg.Env) && cfg.Stdin == nil {

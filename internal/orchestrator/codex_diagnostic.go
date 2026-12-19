@@ -19,7 +19,8 @@ func codexDiagnostic(lower string) string {
 	switch {
 	case strings.Contains(lower, "bwrap") && strings.Contains(lower, "namespace") && (strings.Contains(lower, "not permitted") || strings.Contains(lower, "no permissions") || strings.Contains(lower, "failed") || strings.Contains(lower, "denied") || strings.Contains(lower, "can't create")):
 		return "namespace"
-	case strings.Contains(lower, "approval request failed") || strings.Contains(lower, "user rejected") || strings.Contains(lower, "rejected by user") || strings.Contains(lower, "approval request denied") || strings.Contains(lower, "approval denied"):
+	case strings.Contains(lower, "mcp tool call requires approval, but approval policy is never"),
+		strings.Contains(lower, "approval request failed") || strings.Contains(lower, "user rejected") || strings.Contains(lower, "rejected by user") || strings.Contains(lower, "approval request denied") || strings.Contains(lower, "approval denied"):
 		return "denied"
 	case strings.Contains(lower, "proxy") && (strings.Contains(lower, "proxy connect failed") || strings.Contains(lower, "proxy error") || strings.Contains(lower, "connect to proxy")):
 		return "proxy"
