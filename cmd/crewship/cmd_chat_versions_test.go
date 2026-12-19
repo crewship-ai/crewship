@@ -265,7 +265,7 @@ func TestChatStop_RestrictedChatStopsOverHTTP(t *testing.T) {
 }
 
 // The CLI checks a start's files against the server's ceilings before it
-// sends anything: 80 MiB per file, two such files per start.
+// sends anything. Small workbooks count toward the ordinary batch limit.
 func TestChatStartForm_FollowsTheUploadCeiling(t *testing.T) {
 	dir := t.TempDir()
 	sparse := func(name string, size int64) string {
@@ -283,13 +283,28 @@ func TestChatStartForm_FollowsTheUploadCeiling(t *testing.T) {
 	if chatStartFileLimit != 80<<20 || chatStartBatchLimit != 160<<20 {
 		t.Fatalf("limits %d/%d", chatStartFileLimit, chatStartBatchLimit)
 	}
-	over := sparse("over.xlsx", chatStartFileLimit+1)
+	over := sparse("over.xlsx.pdf", chatStartFileLimit+1)
 	if _, _, err := chatStartForm("k", "x", []string{over}, false); err == nil || !strings.Contains(err.Error(), binaryBytes(chatStartFileLimit)) {
 		t.Fatalf("over the file ceiling: %v", err)
 	}
 	big := sparse("big.xlsx", 60<<20)
 	if _, _, err := chatStartForm("k", "x", []string{big, big, big}, false); err == nil || !strings.Contains(err.Error(), binaryBytes(chatStartBatchLimit)) {
 		t.Fatalf("over the batch ceiling: %v", err)
+	}
+	large := sparse("large.XLSM", 176<<20)
+	normal := sparse("normal.pdf", 80<<20)
+	exact, _, err := chatStartForm("k", "x", []string{large, normal}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	exact.cleanup()
+	for _, paths := range [][]string{{large, normal, sparse("one.txt", 1)}, {sparse("huge.xlsx", (256<<20)+1)}} {
+		if _, _, err := chatStartForm("k", "x", paths, false); err == nil || !strings.Contains(err.Error(), binaryBytes(256<<20)) {
+			t.Fatalf("expected workbook ceiling: %v", err)
+		}
+	}
+	if _, _, err := chatMultipartForm([]string{large}, false, nil); err == nil {
+		t.Fatal("non-chat upload allowed a large workbook")
 	}
 }
 
@@ -315,7 +330,7 @@ func TestUploadChatAttachment_RefusesOverCeilingWithoutHTTP(t *testing.T) {
 	var hits int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { hits++ }))
 	defer srv.Close()
-	p := filepath.Join(t.TempDir(), "over.xlsx")
+	p := filepath.Join(t.TempDir(), "over.pdf")
 	f, err := os.Create(p)
 	if err != nil {
 		t.Fatal(err)
@@ -347,5 +362,110 @@ func TestPutBytes_UsesTheUploadClient(t *testing.T) {
 	}
 	if client.HTTPClient.Timeout != 50*time.Millisecond {
 		t.Fatal("the shared client was changed")
+	}
+}
+
+func TestChatWorkbookMultipartTransfer(t *testing.T) {
+	const size = 81 << 20
+	dir := t.TempDir()
+	workbook := filepath.Join(dir, "book.XlSx")
+	note := filepath.Join(dir, "note.txt")
+	if err := os.WriteFile(workbook, []byte("PK\x03\x04"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Truncate(workbook, size); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(note, []byte("note"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Query().Get("workspace_id") != covWSCli3 {
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		reader, err := r.MultipartReader()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		var files []string
+		for {
+			part, err := reader.NextPart()
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			if part.FileName() == "" {
+				continue
+			}
+			files = append(files, part.FileName())
+			var first [4]byte
+			if _, err := io.ReadFull(part, first[:]); err != nil {
+				t.Error(err)
+				return
+			}
+			n, err := io.Copy(io.Discard, part)
+			if err != nil || part.FormName() != "file" {
+				t.Errorf("bad part: %v", err)
+			}
+			switch part.FileName() {
+			case "book.XlSx":
+				if string(first[:]) != "PK\x03\x04" || n != size-4 {
+					t.Error("changed workbook")
+				}
+			case "note.txt":
+				if string(first[:]) != "note" || n != 0 {
+					t.Error("changed note")
+				}
+			}
+		}
+		want := "book.XlSx"
+		if strings.HasSuffix(r.URL.Path, "/start") {
+			want += ",note.txt"
+		}
+		if strings.Join(files, ",") != want {
+			t.Errorf("files %v, want %s", files, want)
+		}
+		io.WriteString(w, `{"path":"saved"}`)
+	}))
+	defer srv.Close()
+	client := cli.NewClient(srv.URL, "t", covWSCli3)
+	if _, err := uploadChatAttachment(t.Context(), client, "agent", "chat", workbook); err != nil {
+		t.Fatal(err)
+	}
+	form, ct, err := chatStartForm("k", "hello", []string{workbook, note}, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer form.cleanup()
+	resp, err := postMultipart(t.Context(), client, "/api/v1/agents/agent/chats/start", ct, form)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp.Body.Close()
+}
+
+func TestChatStartFormSizeChanged(t *testing.T) {
+	p := filepath.Join(t.TempDir(), "file.xlsx")
+	for _, size := range []int64{2, 6} {
+		if err := os.WriteFile(p, []byte("data"), 0600); err != nil {
+			t.Fatal(err)
+		}
+		form, _, err := chatStartForm("k", "hello", []string{p}, false)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer form.cleanup()
+		if err := os.Truncate(p, size); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := io.Copy(io.Discard, form); err == nil {
+			t.Fatal("sent a file whose size changed")
+		}
 	}
 }

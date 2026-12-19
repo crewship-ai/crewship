@@ -167,7 +167,9 @@ The transcript renders assistant / `model` messages through the markdown ANSI re
 | --- | --- | --- |
 | `--agent <slug-or-id>` | (auto) | Override the auto-resolved agent. By default the CLI walks `GET /api/v1/agents` and asks each agent for its chats until the chat id is found. |
 
-The upload is one multipart POST to `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments`. The default limit is 80 MiB per file. An instance administrator can lower it in Infrastructure → Limits → Uploads. The server allows 1 MiB more for multipart framing and fields. A single `chat start` request accepts up to eight files totaling at most 160 MiB, plus 1 MiB for the form. An upload may take up to 15 minutes to arrive, so a large file also gets through a slow connection.
+The upload is one multipart POST to `POST /api/v1/agents/{agentId}/chats/{chatId}/attachments`. The server defaults to 80 MiB per file. An administrator can lower the upload limit or allow larger Excel workbooks up to 256 MiB. For `chat attach` and `chat start --file`, the CLI checks the `.xlsx` or `.xlsm` extension case-insensitively for files above 80 MiB. The server validates the workbook contents. Use `chat attachments open-document` to open the upload as a Sheet.
+
+A single `chat start` accepts up to eight files. Files of 80 MiB or less together may total at most 160 MiB. The entire batch may total up to 160 MiB or the configured workbook limit, whichever is larger. The server allows another 1 MiB for multipart framing and fields. An upload may take up to 15 minutes to arrive, so a large file also gets through a slow connection.
 
 New uploads go to the server's blob store. The attachment ID identifies the file within the chat. The displayed `attachments/<chat-id>/<attachment-id>/<filename>` path is a reference. Older uploads can still have a path inside the container.
 
@@ -621,7 +623,7 @@ crewship chat memory undo c_abc123 cms_0f3a91c2
 | Flag | Default | Effect |
 | --- | --- | --- |
 | `-t`, `--text <text>` | — | The first message. Without it the chat is only prepared. |
-| `--file <path>` | — | Attach a file (repeatable; 25 MB per start). |
+| `--file <path>` | — | Attach a file (repeatable up to eight times, subject to the upload limits under `chat attach`). |
 | `--request-id <id>` | new per call | Retry an earlier start: the same id returns the same chat. |
 | `--queue-if-busy` | `false` | If the agent is busy, queue the first message (`state: queued`, with its `item_id`) instead of saving it unrun. |
 
