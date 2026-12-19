@@ -508,3 +508,54 @@ it("opens and saves a workbook above the new-upload default without serializing 
  expect(new Headers(init?.headers).get("X-Craft-Metadata")?.length).toBeLessThan(1024)
  client.close()
 },30_000)
+
+describe("native proposal comparison", () => {
+ const id = "ncp_" + "a".repeat(24)
+ const proposal = {id, base_version:1, summary:"Update A1", created_at:"2026-12-19", state:"open", author:{kind:"agent",display_name:"Editor"}}
+ const engine_pin = "e".repeat(64)
+ const sha = async (data:Uint8Array<ArrayBuffer>) => "sha256:"+Buffer.from(await crypto.subtle.digest("SHA-256",data)).toString("hex")
+ const packet = (metadata:object,bytes:Uint8Array<ArrayBuffer>) => {
+  const meta = new TextEncoder().encode(JSON.stringify(metadata))
+  const prefix = new ArrayBuffer(4)
+  new DataView(prefix).setUint32(0,meta.length)
+  return new Response(new Blob([prefix,meta,bytes]),{headers:{"Content-Type":"application/octet-stream"}})
+ }
+ const setup = async (app:string) => {
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({session_token:"b".repeat(64),session_id:"public-session",application_id:app,page_id:"page"}))
+  const client = createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+  await client.open(signal())
+  return {client,send}
+ }
+ it("returns exact large workbook bytes for comparison with the current snapshot",async()=>{
+  const {client,send}=await setup("gridcraft")
+  const data=new Uint8Array(process.env.CREWSHIP_TEST_LARGE_XLSX==="1"?80<<20:4096)
+  data.set([80,75,3,4])
+  data[data.length-1]=79
+  const content_hash=await sha(data)
+  send.mockResolvedValueOnce(packet({proposal,engine_pin,content_hash,applicationId:"gridcraft",format:"xlsx"},data))
+  const candidate=await client.proposalBytes(id,signal())
+  expect(new Headers(send.mock.calls[1][1]?.headers).get("Accept")).toBe("application/octet-stream")
+  expect(candidate.byteLength).toBe(data.length)
+  expect(await sha(new Uint8Array(candidate))).toBe(content_hash)
+  client.close()
+ },30_000)
+ it("binds the proposal to the request and refuses mismatched files, formats and hashes",async()=>{
+  const data=Uint8Array.of(80,75,3,4)
+  const meta={proposal,engine_pin,content_hash:await sha(data),applicationId:"gridcraft",format:"xlsm"}
+  for(const [app,metadata] of [["wordcraft",meta],["gridcraft",{...meta,format:"docx"}],["gridcraft",{...meta,proposal:{...proposal,id:"ncp_"+"f".repeat(24)}}],["gridcraft",{...meta,content_hash:"sha256:"+"0".repeat(64)}]] as const){
+   const {client,send}=await setup(app)
+   send.mockResolvedValueOnce(packet(metadata,data))
+   await expect(client.proposalBytes(id,signal())).rejects.toThrow("invalid_native_proposal")
+   client.close()
+  }
+ })
+ it("keeps the existing native JSON proposal shape",async()=>{
+  const data=new TextEncoder().encode('{"v":1}')
+  for(const app of ["wordcraft","gridcraft"]){
+   const {client,send}=await setup(app)
+   send.mockResolvedValueOnce(Response.json({proposal,engine_pin,content_hash:await sha(data),bytes:Buffer.from(data).toString("base64")}))
+   expect(await client.proposalBytes(id,signal())).toEqual(data)
+   client.close()
+  }
+ })
+})

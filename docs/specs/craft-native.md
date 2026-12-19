@@ -99,7 +99,7 @@ UTF-8 request JSON with the `bytes` field omitted. For initialize this is
 content hash, touched ranges and rebase headers still apply.
 
 Request `Accept: application/octet-stream` for current and historical
-workbook reads, shared previews or a merged chat save or reconcile response. A binary
+workbook reads, shared previews, proposal comparisons or a merged chat save or reconcile response. A binary
 response starts with a four-byte unsigned big-endian metadata length,
 then that many UTF-8 bytes of the usual JSON response without `bytes`,
 then the exact workbook. Check the response content type. Ordinary
@@ -177,7 +177,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/document/reconcile` | Exact original snapshot binding and hash, plus the attempt's `attemptId`; no blind retry. Current write rights and the original admission; the original lease may have expired or moved. | Original pinned commit receipt,200; never an arbitrary latest head. 410 when base+1 is not this attempt: the attempt is retired and can never commit. |
 | POST | `/api/v1/pages/{slug}/craft/document/restore` | Current binding and targetVersion. | New committed version and node durability, 200. |
 | GET | `/api/v1/pages/{slug}/craft/proposals` | Craft admission header; private read. | `{proposals: [...]}` open and decided agent proposals, 200. |
-| GET | `/api/v1/pages/{slug}/craft/proposals/{proposalID}` | Craft admission header; private read; `ncp_` id. | `{proposal, bytes, content_hash, engine_pin}` candidate, 200; 404 when absent. |
+| GET | `/api/v1/pages/{slug}/craft/proposals/{proposalID}` | Craft admission header; private read; `ncp_` id. | `{proposal, bytes, content_hash, engine_pin}` candidate or a binary workbook frame with `applicationId` and `format` in its metadata, 200. Missing proposals return 404. |
 | POST | `/api/v1/pages/{slug}/craft/proposals/{proposalID}/accept` | `{generation: "1"}` of this admission's lease; Page write. | `{proposal, receipt}` with the new committed version, 200; 409 `stale` when the content changed after base. |
 | POST | `/api/v1/pages/{slug}/craft/proposals/{proposalID}/reject` | `{}`; Page write, no lease. | Rejected proposal, 200; 409 when already decided. |
 

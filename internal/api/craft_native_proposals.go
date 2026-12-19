@@ -43,10 +43,12 @@ type craftNativeProposalListResponse struct {
 }
 
 type craftNativeProposalDocumentResponse struct {
-	Proposal    craftNativeProposalResponse `json:"proposal"`
-	Bytes       []byte                      `json:"bytes"`
-	ContentHash string                      `json:"content_hash"`
-	EnginePin   string                      `json:"engine_pin"`
+	Proposal      craftNativeProposalResponse `json:"proposal"`
+	Bytes         []byte                      `json:"bytes,omitempty"`
+	ApplicationID string                      `json:"applicationId,omitempty"`
+	Format        string                      `json:"format,omitempty"`
+	ContentHash   string                      `json:"content_hash"`
+	EnginePin     string                      `json:"engine_pin"`
 }
 
 type craftNativeProposalAcceptResponse struct {
@@ -130,7 +132,21 @@ func (d *craftNativeDocumentsHTTP) proposalDocument(w http.ResponseWriter, r *ht
 		return
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, craftNativeProposalDocumentResponse{Proposal: d.proposalView(r, entry.scope.WorkspaceID, p), Bytes: p.Content, ContentHash: p.ContentHash, EnginePin: s.EnginePin()})
+	w.Header().Add("Vary", "Accept")
+	out := craftNativeProposalDocumentResponse{Proposal: d.proposalView(r, entry.scope.WorkspaceID, p), ContentHash: p.ContentHash, EnginePin: s.EnginePin()}
+	if s.Workbook() && wantsWorkbookBinary(r) {
+		format, err := mooring.DetectWorkbook(p.Content)
+		if err != nil {
+			craftNativeDocumentError(w, err)
+			return
+		}
+		out.ApplicationID = entry.application
+		out.Format = format
+		writeWorkbookBinary(w, out, p.Content)
+		return
+	}
+	out.Bytes = p.Content
+	writeJSON(w, 200, out)
 }
 
 type craftNativeProposalDecisionBody struct {

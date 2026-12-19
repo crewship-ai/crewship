@@ -517,11 +517,21 @@ export function createNativeDocumentClient(options: NativeDocumentClientOptions)
   },
   async proposalBytes(id,signal){
    ready();if(!PROPOSAL_ID.test(id))throw new Error('invalid_native_proposal')
-   const response=await send(`${base}proposals/${id}?${query}`,{method:'GET',cache:'no-store',signal,headers:{'X-Craft-Session':token!}})
+   const headers:Record<string,string>={'X-Craft-Session':token!}
+   if(applicationId==="gridcraft")headers.Accept=WORKBOOK_MEDIA
+   const response=await send(`${base}proposals/${id}?${query}`,{method:'GET',cache:'no-store',signal,headers})
    ready();if(!response.ok)throw new Error('native_proposal_unavailable')
-   const value=await response.json() as {bytes?:unknown};ready()
-   if(typeof value?.bytes!=='string'||!value.bytes.length||value.bytes.length>44739244)throw new Error('invalid_native_proposal')
-   const binary=atob(value.bytes);return Uint8Array.from(binary,c=>c.charCodeAt(0))
+   const value=await readCraftResponse(response) as Record<string,unknown>;ready()
+   if(nativeProposal(value?.proposal)?.id!==id||typeof value.engine_pin!=="string"||!/^[a-f0-9]{64}$/.test(value.engine_pin)
+    ||typeof value.content_hash!=="string"||!/^sha256:[a-f0-9]{64}$/.test(value.content_hash))throw new Error("invalid_native_proposal")
+   // Only the workbook frame carries a format. Legacy JSON keeps the native byte limit.
+   const framed=value.bytes instanceof Uint8Array
+   if(framed?(applicationId!=="gridcraft"||value.applicationId!==applicationId||(value.format!=="xlsx"&&value.format!=="xlsm"))
+    :value.applicationId!==undefined||value.format!==undefined)throw new Error("invalid_native_proposal")
+   const bytes=documentBytes(value,true)
+   const digest=new Uint8Array(await crypto.subtle.digest("SHA-256",bytes));ready()
+   if("sha256:"+Array.from(digest,b=>b.toString(16).padStart(2,"0")).join("")!==value.content_hash)throw new Error("invalid_native_proposal")
+   return bytes
   },
   async decideProposal(id,decision,generation,signal){
    ready()
