@@ -64,7 +64,7 @@ type codexItem struct {
 	// command_execution
 	Command          string `json:"command,omitempty"`
 	AggregatedOutput string `json:"aggregated_output,omitempty"`
-	ExitCode         int    `json:"exit_code,omitempty"`
+	ExitCode         *int   `json:"exit_code,omitempty"`
 	Status           string `json:"status,omitempty"`
 
 	// file_change
@@ -75,6 +75,8 @@ type codexItem struct {
 	Tool      string          `json:"tool,omitempty"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 	Result    json.RawMessage `json:"result,omitempty"`
+
+	Error json.RawMessage `json:"error,omitempty"`
 
 	// error item
 	Message string `json:"message,omitempty"`
@@ -99,13 +101,8 @@ func parseCodexStreamJSON(line []byte, handler EventHandler) {
 
 	var msg codexEnvelope
 	if err := json.Unmarshal(line, &msg); err != nil {
-		// Codex prints this CLI progress line before its JSON events when
-		// stdin is piped. It is not an assistant answer and must not become
-		// a durable chat message.
-		if strings.TrimSpace(string(line)) == "Reading additional input from stdin..." {
-			return
-		}
-		handler(AgentEvent{Type: "text", Content: string(line) + "\n", Timestamp: time.Now()})
+		// stdout and stderr can be multiplexed. Only agent_message is an answer.
+		codexDiagnosticEvent(line, handler)
 		return
 	}
 
@@ -194,9 +191,7 @@ func parseCodexStreamJSON(line []byte, handler EventHandler) {
 		})
 
 	default:
-		// Forward-compat: surface raw line so future event types are visible
-		// in the journal even before we parse them.
-		handler(AgentEvent{Type: "text", Content: string(line) + "\n", Timestamp: time.Now()})
+		return
 	}
 }
 
@@ -222,6 +217,9 @@ func isCodexReconnectProgress(line []byte, message string) bool {
 }
 
 func codexErrorMessage(msg codexEnvelope) string {
+	if message := codexDiagnosis(codexDiagnostic(strings.ToLower(string(msg.Error) + " " + msg.Message))); message != "" {
+		return message
+	}
 	var plain string
 	if json.Unmarshal(msg.Error, &plain) == nil && plain != "" {
 		return plain
@@ -282,23 +280,15 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 				Type:    "tool_call",
 				Content: "shell",
 				Metadata: map[string]interface{}{
-					"tool_name": "shell",
-					"tool_id":   item.ID,
-					"input":     map[string]interface{}{"command": item.Command},
+					"tool_name":  "shell",
+					"codex_tool": true,
+					"tool_id":    item.ID,
+					"input":      map[string]interface{}{"command": item.Command},
 				},
 				Timestamp: time.Now(),
 			})
 		case "item.completed":
-			handler(AgentEvent{
-				Type:    "tool_result",
-				Content: item.AggregatedOutput,
-				Metadata: map[string]interface{}{
-					"tool_use_id": item.ID,
-					"status":      item.Status,
-					"exit_code":   item.ExitCode,
-				},
-				Timestamp: time.Now(),
-			})
+			handler(codexToolResult(item))
 		}
 
 	case "file_change":
@@ -340,6 +330,7 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 				Content: toolDisplay,
 				Metadata: map[string]interface{}{
 					"tool_name":  toolDisplay,
+					"codex_tool": true,
 					"tool_id":    item.ID,
 					"input":      input,
 					"transport":  "mcp",
@@ -349,24 +340,7 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 				Timestamp: time.Now(),
 			})
 		case "item.completed":
-			body := string(item.Result)
-			var legacy string
-			if json.Unmarshal(item.Result, &legacy) == nil {
-				body = legacy
-			}
-			if body == "" || body == "null" {
-				// some builds still use "output" — accept both
-				body = item.AggregatedOutput
-			}
-			handler(AgentEvent{
-				Type:    "tool_result",
-				Content: body,
-				Metadata: map[string]interface{}{
-					"tool_use_id": item.ID,
-					"transport":   "mcp",
-				},
-				Timestamp: time.Now(),
-			})
+			handler(codexToolResult(item))
 		}
 
 	case "todo_list":
@@ -414,6 +388,10 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 		})
 
 	case "error":
+		if codexDiagnostic(strings.ToLower(item.Message)) != "" {
+			codexDiagnosticEvent([]byte(item.Message), handler)
+			return
+		}
 		// Item-level error envelope (NOT the top-level "type":"error"). Codex
 		// emits these for non-fatal warnings like backpressure or transient
 		// upstream failures inside a turn. Classifying as a hard error would
@@ -472,4 +450,71 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 			Timestamp: time.Now(),
 		})
 	}
+}
+
+// Keep tool content on the existing tool channel for scanning and rendering.
+// Only bounded classifications are eligible for the run journal.
+func codexToolResult(item *codexItem) AgentEvent {
+	meta := map[string]any{"tool_use_id": item.ID, "codex_tool": true}
+	body := item.AggregatedOutput
+	var flags struct {
+		Error bool `json:"isError"`
+		Snake bool `json:"is_error"`
+	}
+	known := false
+	failed := len(item.Error) > 0 && string(item.Error) != "null"
+	if item.Type == "mcp_tool_call" {
+		meta["transport"] = "mcp"
+		if len(item.Result) > 0 && string(item.Result) != "null" {
+			known = true
+			if json.Unmarshal(item.Result, &body) != nil {
+				body = string(item.Result)
+			}
+			_ = json.Unmarshal(item.Result, &flags)
+			failed = failed || flags.Error || flags.Snake
+		}
+	} else if item.ExitCode != nil {
+		known = true
+		meta["exit_code"] = *item.ExitCode
+		failed = failed || *item.ExitCode != 0
+	}
+	status := strings.ToLower(item.Status)
+	switch status {
+	case "completed", "success", "succeeded":
+		known = true
+	case "":
+	default:
+		failed = true
+	}
+	reason := strings.ToLower(string(item.Error) + " " + item.Message)
+	if failed || !known {
+		reason += " " + strings.ToLower(body)
+	}
+	diagnostic := codexDiagnostic(reason)
+	switch {
+	case diagnostic != "":
+		status = diagnostic
+	case status == "declined" || status == "denied" || status == "rejected" || strings.Contains(reason, "approval was denied") || strings.Contains(reason, "user declined") || strings.Contains(reason, "approval rejected"):
+		status = "denied"
+	case failed:
+		status = "failed"
+	case !known:
+		status = "unknown"
+	default:
+		status = "completed"
+	}
+	if message := codexDiagnosis(status); message != "" {
+		body = message
+	} else if status == "failed" {
+		body = "Codex tool call failed."
+	} else if status == "unknown" {
+		body = "Codex did not report a tool outcome."
+	}
+	meta["outcome"] = status
+	if status == "completed" && (item.Status == "success" || item.Status == "succeeded") {
+		status = item.Status
+	}
+	meta["status"] = status
+	meta["is_error"] = meta["outcome"] != "completed"
+	return AgentEvent{Type: "tool_result", Content: body, Metadata: meta, Timestamp: time.Now()}
 }

@@ -43,7 +43,7 @@ func NewInBandFailureError(msg string) error { return &inBandError{msg: msg} }
 // green run, and the tokens were billed. The adapters already parsed the
 // signal — they just dropped it into journal metadata and nothing read it.
 //
-// Two signals count as run-level, and only these two:
+// Two signals count as permanent run-level failures:
 //
 //   - a terminal `result` event whose metadata carries is_error=true —
 //     CLAUDE_CODE (`{"type":"result","is_error":true}`), CURSOR_CLI (same
@@ -63,8 +63,9 @@ func NewInBandFailureError(msg string) error { return &inBandError{msg: msg} }
 // failed and then got fixed, a 404 from a fetch: the agent sees the failure and
 // works around it. Failing the run on those would redden nearly every real run.
 //
-// Codex retry-progress system events are the narrow exception: they remain
-// pending until that turn completes, and fail at EOF if completion never arrives.
+// Codex reconnects and blocked operations are provisional. A reconnect
+// requires turn completion. Approval, namespace and proxy failures also
+// require a confirmed retry of the blocked operation (see codexBlocks).
 //
 // Sticky, not last-one-wins: once a CLI has reported a failed turn we do not
 // let a later successful envelope erase it. Adapters emit several result
@@ -73,7 +74,8 @@ func NewInBandFailureError(msg string) error { return &inBandError{msg: msg} }
 // ordering is not guaranteed across versions, so last-one-wins would silently
 // drop real failures — the exact class of bug this type exists to close.
 type inBandFailure struct {
-	// Only Codex retry-progress envelopes are provisional. A missing terminal
+	blocks codexBlocks
+	// Codex retry-progress envelopes are provisional. A missing terminal
 	// completion still fails; an actual fatal error remains independently sticky.
 	pendingReconnect string
 	seen             bool
@@ -101,6 +103,7 @@ const maxTurnsSubtype = "error_max_turns"
 // failure it carries. Safe to call for every event; non-terminal events and
 // tool-level failures are ignored.
 func (f *inBandFailure) observe(e AgentEvent) {
+	f.blocks.observe(e)
 	switch e.Type {
 	case "system":
 		if meta, ok := e.Metadata.(map[string]interface{}); ok && meta["subtype"] == codexReconnectSubtype {
@@ -137,7 +140,7 @@ func (f *inBandFailure) observe(e AgentEvent) {
 }
 
 func (f *inBandFailure) failed() bool {
-	return f.seen || f.pendingReconnect != ""
+	return f.seen || f.pendingReconnect != "" || f.blocks.failure() != ""
 }
 
 // metaInt reads an integer out of event metadata, tolerating both the in-process
@@ -210,6 +213,9 @@ const inBandDetailCap = 300
 // is what downstream classifiers must key off.
 func (f *inBandFailure) Err() error {
 	if !f.seen {
+		if message := f.blocks.failure(); message != "" {
+			return NewInBandFailureError(message)
+		}
 		if f.pendingReconnect != "" {
 			detail := f.pendingReconnect
 			if len(detail) > inBandDetailCap {

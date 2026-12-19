@@ -415,9 +415,12 @@ func captureOutput(content string) (string, bool) {
 }
 
 type pendingToolUse struct {
-	name      string
-	input     map[string]any
-	startedAt time.Time
+	diagnostic string
+	codex      bool
+	mcp        bool
+	name       string
+	input      map[string]any
+	startedAt  time.Time
 }
 
 // AgentSpanRecorder watches an agent_run event stream and emits one
@@ -426,6 +429,7 @@ type pendingToolUse struct {
 // be driven from a single goroutine — the orchestrator delivers events
 // serially per run, so no locking is needed.
 type AgentSpanRecorder struct {
+	metadataOnly  bool
 	runID, stepID string
 	sink          func(RunAgentSpan)
 	pending       map[string]pendingToolUse
@@ -469,6 +473,14 @@ func (r *AgentSpanRecorder) Observe(ev AgentEvent) {
 	meta := metaMap(ev)
 	switch ev.Type {
 	case "system":
+		if kind, _ := meta["codex_diagnostic"].(string); codexDiagnosis(kind) != "" && len(r.pending) == 1 {
+			for id, p := range r.pending {
+				if p.codex {
+					p.diagnostic = kind
+					r.pending[id] = p
+				}
+			}
+		}
 		if r.model == "" && meta != nil {
 			if model, ok := meta["model"].(string); ok && model != "" {
 				r.model = model
@@ -487,7 +499,15 @@ func (r *AgentSpanRecorder) Observe(ev AgentEvent) {
 			name = ev.Content
 		}
 		input, _ := meta["input"].(map[string]any)
-		r.pending[toolID] = pendingToolUse{name: name, input: input, startedAt: ev.Timestamp}
+		if len(r.pending) >= RunAgentSpanMaxPerStep {
+			r.dropped++
+			return
+		}
+		codex := meta["codex_tool"] == true
+		if codex || r.metadataOnly {
+			input = nil
+		}
+		r.pending[toolID] = pendingToolUse{name: name, input: input, startedAt: ev.Timestamp, codex: codex, mcp: meta["transport"] == "mcp"}
 	case "tool_result":
 		if meta == nil {
 			return
@@ -509,6 +529,10 @@ func (r *AgentSpanRecorder) Observe(ev AgentEvent) {
 			return
 		}
 
+		if p.codex || r.metadataOnly {
+			r.emitMetadata(p, ev.Timestamp, meta)
+			return
+		}
 		input := p.input
 		if input == nil {
 			input = map[string]any{}

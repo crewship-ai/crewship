@@ -534,7 +534,9 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 		// full we still count totalBytes so the summary reflects the real
 		// volume even though the sample is capped.
 		totalBytes += int64(len(line)) + 1 // +1 for the newline the scanner strips
-		if len(captureBuf) < captureCap {
+		// Codex multiplexes tool inputs, outputs and stderr. Keep only the
+		// byte count for the journal and process exit diagnostics.
+		if req.CLIAdapter != "CODEX_CLI" && len(captureBuf) < captureCap {
 			remaining := captureCap - len(captureBuf)
 			if len(line) <= remaining {
 				captureBuf = append(captureBuf, line...)
@@ -699,7 +701,7 @@ func (o *Orchestrator) streamOutput(ctx context.Context, result *provider.ExecRe
 		payload["audit_status"] = auditStatus
 		payload["audit_ref"] = map[string]string{"chat_id": req.ChatID, "run_id": req.RunID}
 	}
-	if req.HostOutputDir != "" || req.RecordChatAudit != nil {
+	if req.CLIAdapter == "CODEX_CLI" || req.HostOutputDir != "" || req.RecordChatAudit != nil {
 		delete(payload, "output")
 	}
 	_, _ = o.journalForRun(req).Emit(emitCtx, JournalEntry{

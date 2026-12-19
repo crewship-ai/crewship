@@ -2305,7 +2305,12 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 		b.logger.Warn("cannot start durable chat audit", "run_id", runID, "error", auditErr)
 		runErr = orchestrator.ErrRunOutputIncomplete
 	} else {
-		runErr = b.orch.RunAgent(runCtx, req, handler)
+		spans := b.orch.ChatSpanRecorder(runCtx, req)
+		runErr = b.orch.RunAgent(runCtx, req, func(event orchestrator.AgentEvent) {
+			spans.Observe(event)
+			handler(event)
+		})
+		spans.Finish()
 	}
 	runReturnedAt := time.Now()
 	chatWork.Stop()

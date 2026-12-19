@@ -519,6 +519,7 @@ func (r *OrchestratorRunner) RunStep(ctx context.Context, req AgentStepRequest) 
 	defer endArtifactRun()
 	runReq.ArtifactRunCapability = capability
 	runErr := r.orch.RunAgent(ctx, runReq, finalHandler)
+	recorder.Finish()
 	if terminalErr := r.recordChildTerminal(ctx, childRunID, runErr); terminalErr != nil && runErr == nil {
 		runErr = fmt.Errorf("record routine child terminal: %w", terminalErr)
 	}

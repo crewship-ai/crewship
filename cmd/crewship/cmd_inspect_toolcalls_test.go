@@ -98,7 +98,7 @@ func setupInspectToolCallsServer(t *testing.T) *sql.DB {
 	insertJournal("itc_span2", "run.agent_span", "info", now.Add(-90*time.Second),
 		`{"run_id":"`+inspectToolCallsRunID+`","step_id":"s1","seq":2,"kind":"edit","name":"Edit","status":"ok"}`)
 	insertJournal("itc_span3", "run.agent_span", "warn", now.Add(-60*time.Second),
-		`{"run_id":"`+inspectToolCallsRunID+`","step_id":"s1","seq":3,"kind":"bash","name":"Bash","status":"error"}`)
+		`{"run_id":"`+inspectToolCallsRunID+`","attributes":{"outcome":"denied"},"seq":3,"kind":"bash","name":"Bash","status":"error"}`)
 	insertJournal("itc_completed", "run.completed", "info", now.Add(-1*time.Minute), `{"exit_code":0}`)
 
 	r, err := api.NewRouter(db, "this-is-a-32-char-test-secret-pad", logger)
@@ -138,6 +138,9 @@ func TestInspectRunE_CountsToolCallsFromAgentSpans(t *testing.T) {
 	// One of the three spans carries status:"error"; the errors: footer
 	// should count it even though its journal severity is "warn" (that's
 	// how agent_span failures are emitted — see agent_span_emit.go).
+	if !strings.Contains(out, "[error] denied") {
+		t.Errorf("missing denial: %s", out)
+	}
 	if !strings.Contains(out, "errors: 1") {
 		t.Errorf("expected 1 error (one failed run.agent_span), got:\n%s", out)
 	}

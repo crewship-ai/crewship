@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 
@@ -67,7 +68,7 @@ Examples:
 		// trace_id. Without the trace filter, a later run on the same agent
 		// would fold its events into this timeline (and its cost/tool
 		// totals), which is misleading.
-		entries, err := fetchInspectEntries(client, runMeta.AgentID, windowStart, typesFilter)
+		entries, err := fetchInspectEntries(client, runMeta.AgentID, runID, windowStart, typesFilter)
 		if err != nil {
 			return err
 		}
@@ -100,25 +101,31 @@ Examples:
 // fetchInspectEntries pulls journal entries for the agent since `from`,
 // optionally filtered by entry types. Returns entries in chronological
 // order (oldest first) so a timeline reads naturally.
-func fetchInspectEntries(client *cli.Client, agentID string, from time.Time, types string) ([]map[string]any, error) {
-	path := "/api/v1/journal" + queryString(
-		"agent_id", agentID,
-		"since", from.UTC().Format(time.RFC3339),
-		"limit", "200",
-		"entry_type", types,
-	)
-	var body struct {
-		Entries []map[string]any `json:"entries" yaml:"entries"`
+func fetchInspectEntries(client *cli.Client, agentID, runID string, from time.Time, types string) ([]map[string]any, error) {
+	var entries []map[string]any
+	var cursor string
+	for {
+		path := "/api/v1/journal" + queryString(
+			"agent_id", agentID, "trace_id", runID,
+			"since", from.UTC().Format(time.RFC3339),
+			"limit", "200", "cursor", cursor,
+			"entry_type", types,
+		)
+		var body struct {
+			Entries []map[string]any `json:"entries"`
+			Next    string           `json:"next_cursor"`
+		}
+		if err := getJSON(client, path, &body); err != nil {
+			return nil, err
+		}
+		entries = append(entries, body.Entries...)
+		if body.Next == "" || body.Next == cursor {
+			break
+		}
+		cursor = body.Next
 	}
-	if err := getJSON(client, path, &body); err != nil {
-		return nil, err
-	}
-	// Server returns newest-first; reverse for timeline display.
-	out := make([]map[string]any, len(body.Entries))
-	for i, e := range body.Entries {
-		out[len(body.Entries)-1-i] = e
-	}
-	return out, nil
+	slices.Reverse(entries)
+	return entries, nil
 }
 
 // filterEntriesByTrace narrows entries to those whose trace_id matches
@@ -201,8 +208,18 @@ func printInspectTable(runID, agentSlug, agentID, model string, entries []map[st
 		if entryType == string(journal.EntryRunAgentSpan) {
 			toolCalls++
 			if payload, ok := e["payload"].(map[string]any); ok {
-				if status, _ := payload["status"].(string); status == "error" {
+				status, _ := payload["status"].(string)
+				if status == "error" && severity != "error" {
 					errors++
+				}
+				switch status {
+				case "ok", "running", "error":
+					summary += " [" + status + "]"
+				}
+				attrs, _ := payload["attributes"].(map[string]any)
+				switch outcome, _ := attrs["outcome"].(string); outcome {
+				case "namespace", "proxy", "denied", "failed", "unknown", "incomplete":
+					summary += " " + outcome
 				}
 			}
 		}
