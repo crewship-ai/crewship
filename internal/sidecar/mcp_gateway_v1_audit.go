@@ -678,7 +678,7 @@ func (a *mcpAuditor) deliver(rec mcpAuditRecord) (permanent bool, err error) {
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Internal-Token", a.ipc.Token)
-	resp, err := ipcClient.Do(req)
+	resp, err := a.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		return false, errors.New("authority_unreachable")
 	}

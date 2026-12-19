@@ -397,7 +397,7 @@ func (g *mcpGatewayV1) fetchSnapshot(ctx context.Context, caller mcpGatewayCalle
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("X-Internal-Token", g.ipc.Token)
 	req.Header.Set("X-Crewship-Run-Token", caller.proof)
-	resp, err := ipcClient.Do(req)
+	resp, err := g.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		return nil, errors.New("authority_unreachable")
 	}

@@ -40,6 +40,9 @@ type MemoryConfig struct {
 // ContainerID is the Docker container where this agent is running; forwarded to
 // crewshipd so /keeper/execute can exec commands in the correct container.
 type IPCConfig struct {
+	InstallationRoot []byte `json:"installation_root,omitempty"`
+	transport        *http.Transport
+	trustID          string
 	GridCraftEnabled bool `json:"gridcraft_enabled,omitempty"`
 	// CraftSheetEnabled offers the chat run's native Sheet tools (craft_sheet_*).
 	CraftSheetEnabled bool `json:"craft_sheet_enabled,omitempty"`
@@ -480,6 +483,7 @@ func NewServer(cfg ServerConfig) *Server {
 		PolicyDomainsHash:  policyDomainsHash,
 		TokenFP:            tokenFP,
 		ConfigFingerprint:  cfg.ConfigFingerprint,
+		IPCFingerprint:     cfg.IPC.fingerprint,
 	})
 	s.proxy = proxy
 
@@ -1036,7 +1040,7 @@ func (s *Server) proxyIPCJSONHeaders(w http.ResponseWriter, r *http.Request, met
 	}
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{
 			"error": fmt.Sprintf("%s request failed: %v", label, err),

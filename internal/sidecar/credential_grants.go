@@ -67,7 +67,7 @@ func (s *Server) refreshCredentialGrants(ctx context.Context) {
 		return
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		s.logGrantRefreshFailure("authority_unreachable")
 		return

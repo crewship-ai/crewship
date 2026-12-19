@@ -15,6 +15,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/crewstart"
+	"github.com/crewship-ai/crewship/internal/managedipc"
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/providerlogin"
@@ -684,6 +685,7 @@ type Orchestrator struct {
 	sidecarEnabled bool
 	keeperEnabled  bool
 	ipcBaseURL     string
+	ipcRoot        []byte
 	ipcToken       string
 	// localModelBaseURL is the OpenAI-compatible local model endpoint
 	// (cfg.LocalModels.BaseURL) used only as a deprecated fallback when no
@@ -1839,6 +1841,19 @@ func (o *Orchestrator) SetIPCConfig(baseURL, token string) {
 	defer o.mu.Unlock()
 	o.ipcBaseURL = baseURL
 	o.ipcToken = token
+}
+
+// SetManagedIPC installs the public root before any dispatch is accepted.
+func (o *Orchestrator) SetManagedIPC(root []byte, token string) {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	o.ipcRoot = append([]byte(nil), root...)
+	o.ipcBaseURL = managedipc.Origin
+	o.ipcToken = token
+}
+
+func (o *Orchestrator) matchesIPC(health *sidecarHealth) bool {
+	return health != nil && health.IPCFingerprint == managedipc.Fingerprint(o.ipcRoot)
 }
 
 // ContainerProvider returns the underlying container provider.

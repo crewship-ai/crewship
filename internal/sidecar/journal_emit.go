@@ -236,7 +236,7 @@ func (s *Server) postCostRecord(ctx context.Context, usage LLMUsage, quota Quota
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		s.logger.Debug("cost record IPC failed", "err", err, "provider", usage.Provider)
 		return
@@ -313,7 +313,7 @@ func (s *Server) emitJournal(ctx context.Context, entryType, summary string, pay
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		s.logger.Debug("journal emit IPC failed", "err", err, "type", entryType)
 		return
@@ -351,7 +351,7 @@ func (s *Server) recordNetworkDenial(denied *http.Request, authority string, por
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
 	req.Header.Set("Content-Type", "application/json")
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		return ""
 	}

@@ -60,7 +60,7 @@ func (s *Server) reapRevokedCredentials(ctx context.Context) {
 	}
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		s.logger.Warn("credential reap: fetch failed, keeping current creds", "error", err)
 		return

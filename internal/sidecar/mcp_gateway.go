@@ -264,6 +264,7 @@ func NewMCPGateway(servers []MCPServerInput, ipc *IPCConfig, logger *slog.Logger
 			}
 		} else {
 			auditBaseURL = ipc.BaseURL
+			auditHTTP = ipc.client(auditHTTP)
 		}
 	}
 

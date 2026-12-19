@@ -299,10 +299,26 @@ replaces the entire port list with a single `127.0.0.1:8080` mapping.
 A local reverse proxy can use that address. For a remote reverse proxy,
 set `CREWSHIP_PUBLISH_ADDRESS` to a specific private host IP and
 `CREWSHIP_PORT` to the required host port. Restrict access at the host
-boundary. Loopback alone cannot serve crew IPC via `host.docker.internal:8080`.
-If using IPC, publish specifically on the Docker host gateway on port
-8080 and route the reverse proxy to that IP. Verify reachability from the
-crew before enabling chat. Only the server joins the additional outbound bridge.
+boundary. Only the server joins the additional outbound bridge.
+The crew uses a separate, unpublished TLS endpoint at
+`172.30.245.2:9443` on the internal `crewship-agents` bridge. The host
+port has no effect on IPC. Reserve `172.30.245.0/24` exclusively for this
+installation. Docker allocates dynamic addresses from the upper half.
+Check for existing networks and overlapping routes before startup. Stop on
+any conflict. Never replace another installation’s network or attach a crew
+to the proxy or outbound bridge.
+
+The first startup creates a private installation key and public root in
+`/data/managed-ipc/identity.pem`. Keep the directory private (0700), the
+file at 0600 and the backup encrypted with the rest of the installation.
+The server issues a seven-day leaf on startup and renews it on demand
+during the last day. Restarts and image replacements reuse the installation
+root for 30 years. Missing or damaged identity requires restoring the
+original file alongside its database. For root rotation, stop every crew
+and the server and plan a fresh trust enrollment before the root expires.
+Never replace trust under a running crew. The sidecar verifies the private
+server IP and installation root before use. This leaves Docker host gateway
+names and local model routing unchanged.
 Only the socket proxy sees the Docker socket. Its allowlist is unchanged.
 A validated cached image can be reused without committing a container.
 A fresh provisioning build needs the separately reviewed `COMMIT` opt-in
@@ -321,8 +337,7 @@ settings and volumes on upgrade. The overlay selects new empty state and
 does no migration. If a custom installation already uses a dedicated,
 non-colliding UID, trusted same-path binds and qualified provisioning, keep
 that identity and verify its launcher before recreating the selected crew.
-For an existing 1003:1003 installation matching the three mounts above,
-enable `CREWSHIP_MANAGED_BIND_CHECK=1` in place while preserving all paths.
+The managed overlay requires its own identity from first startup.
 If files belong to 1001, stop here and plan an offline, backup-verified
 migration separately. Reverting the configuration requires the original
 volumes and secrets. Never run two writers against the same state.

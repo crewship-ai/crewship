@@ -152,7 +152,7 @@ func (s *Server) handlePagePush(w http.ResponseWriter, r *http.Request) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		s.logger.Error("page push bridge: IPC request failed", "error", err, "page", page, "panel", panel)
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{

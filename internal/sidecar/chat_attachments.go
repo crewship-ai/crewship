@@ -114,7 +114,7 @@ func (s *Server) handleChatAttachmentContent(w http.ResponseWriter, r *http.Requ
 	}
 	req.Header.Set("X-Internal-Token", s.ipc.Token)
 	req.Header.Set("X-Crewship-Run-Token", proof)
-	resp, err := chatAttachmentStreamClient.Do(req)
+	resp, err := s.ipc.client(chatAttachmentStreamClient).Do(req)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{"error": "attachment unavailable"})
 		return

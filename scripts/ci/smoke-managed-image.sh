@@ -14,7 +14,12 @@ sudo mkdir -m 0755 "$base"
 sudo install -d -o 1003 -g 1003 -m 0700 "$base"/{data,logs,storage}
 work=$(mktemp -d)
 compose=(docker compose -p managed-smoke -f docker/docker-compose.prod.yml -f docker/docker-compose.managed.yml)
+crew_id=
 cleanup() {
+  if [[ $? != 0 ]]; then
+    docker logs crewship 2>&1 | grep -Ei 'managed IPC|managed Docker preflight|bind managed' || true
+  fi
+  if [[ "$crew_id" =~ ^[0-9a-f]{64}$ ]]; then docker rm -f "$crew_id" >/dev/null; fi
   "${compose[@]}" down --timeout 5
 }
 trap cleanup EXIT
@@ -27,11 +32,9 @@ check_port() {
 }
 check_port 127.0.0.1 8080
 CREWSHIP_PUBLISH_ADDRESS=192.0.2.10 CREWSHIP_PORT=18080 check_port 192.0.2.10 18080
+export CREWSHIP_PORT=18080
 "${compose[@]}" pull docker-socket-proxy
-"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 120
-test "$(docker port crewship 8080/tcp)" = 127.0.0.1:8080
-curl -fsS --max-time 5 http://127.0.0.1:8080/healthz >/dev/null
-test "$(docker network inspect managed-smoke_server-egress --format '{{len .Containers}}')" = 1
+"${compose[@]}" up -d --no-build --pull never docker-socket-proxy
 # Refuse both an identity collision and a writable but mismatched host bind.
 refuse_start() {
   local expected=$1 status=0
@@ -43,6 +46,10 @@ refuse_start() {
 refuse_start "expected server 1003:1003" --user 1001:1001
 sudo install -d -o 1003 -g 1003 -m 0700 "$base/other"
 refuse_start "expected same-path storage bind" -v "$base/other:$base/storage"
+"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 120
+test "$(docker port crewship 8080/tcp)" = 127.0.0.1:18080
+curl -fsS --max-time 5 http://127.0.0.1:18080/healthz >/dev/null
+test "$(docker network inspect managed-smoke_server-egress --format '{{len .Containers}}')" = 1
 test "$(docker exec crewship printenv CREWSHIP_MANAGED_LAUNCH_CREWS)" = crew-1
 docker exec crewship docker version --format '{{.Server.Version}}'
 # Verify one denied endpoint without making any change to the daemon.
@@ -69,9 +76,29 @@ test -n "$address"
 CGO_ENABLED=0 go test -tags integration -c -o "$work/probe" ./internal/server
 docker cp "$work/probe" crewship:/tmp/probe
 docker cp "$work/crew/codex" crewship:/tmp/fixture-codex
-docker exec -e FIXTURE_IMAGE="$image" -e FIXTURE_COMMIT="$GITHUB_SHA" -e FIXTURE_ADDRESS="$address" \
+docker exec -e FIXTURE_RESTART=1 -e FIXTURE_IMAGE="$image" -e FIXTURE_COMMIT="$GITHUB_SHA" -e FIXTURE_ADDRESS="$address" \
   crewship /tmp/probe -test.v -test.timeout=4m -test.run '^Test(ManagedServerImage|ImageShellProof)$' | tee "$work/proof"
 grep -F -- "--- PASS: TestImageShellProof " "$work/proof"
 for name in listing lookup ipc; do
   grep -F -- "--- PASS: TestManagedServerImage/$name " "$work/proof"
 done
+pair=$(sed -n 's/^.*restart_fixture=//p' "$work/proof")
+[[ "$pair" =~ ^[0-9a-f]{64},[0-9a-f]{64}$ ]]
+crew_id=${pair%,*}
+expected=${pair#*,}
+verify_identity() {
+  test "$(docker inspect -f '{{len .NetworkSettings.Networks}}' "$crew_id")" = 1
+  docker exec --user 1002:1002 "$crew_id" /usr/local/bin/crewship-sidecar --health-json --addr 127.0.0.1:9119 |
+    jq -e --arg id "$expected" '.ipc_fingerprint == $id'
+}
+verify_identity
+"${compose[@]}" restart crewship
+"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 90
+verify_identity
+old=$(docker inspect -f '{{.Id}}' crewship)
+"${compose[@]}" stop crewship
+docker run --rm --network crewship-agents --entrypoint /usr/local/bin/node crewship:managed-fixture \
+  -e 'if (Object.values(require("node:os").networkInterfaces()).flat().some(i => i.address === "172.30.245.2")) process.exit(1)'
+"${compose[@]}" up -d --no-build --pull never --force-recreate --no-deps --wait --wait-timeout 90 crewship
+test "$(docker inspect -f '{{.Id}}' crewship)" != "$old"
+verify_identity

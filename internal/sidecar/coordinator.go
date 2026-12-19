@@ -309,7 +309,7 @@ func (s *Server) proxyToAPIFiltered(
 		req.Header.Set("X-Caller-Source", callerSrc)
 	}
 
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{"error": "crewshipd request failed"})
 		return

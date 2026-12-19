@@ -246,7 +246,7 @@ func (s *Server) handleKeeperRequest(w http.ResponseWriter, r *http.Request) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		s.logger.Error("keeper bridge: IPC request failed", "error", err)
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{
@@ -415,7 +415,7 @@ func (s *Server) handleKeeperExecute(w http.ResponseWriter, r *http.Request) {
 	httpReq.Header.Set("Content-Type", "application/json")
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		s.logger.Error("keeper execute bridge: IPC request failed", "error", err)
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{
@@ -486,7 +486,7 @@ func (s *Server) handleKeeperRequestStatus(w http.ResponseWriter, r *http.Reques
 	}
 	httpReq.Header.Set("X-Internal-Token", s.ipc.Token)
 
-	resp, err := ipcClient.Do(httpReq)
+	resp, err := s.ipc.client(ipcClient).Do(httpReq)
 	if err != nil {
 		s.logger.Error("keeper bridge: IPC status request failed", "error", err)
 		writeJSONResponse(w, http.StatusBadGateway, map[string]string{

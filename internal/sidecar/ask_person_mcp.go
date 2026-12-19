@@ -280,7 +280,7 @@ func (s *Server) createEscalation(ctx context.Context, body []byte, runID, runTo
 	if runID != "" {
 		req.Header.Set("X-Crewship-Run-Token", runToken)
 	}
-	resp, err := ipcClient.Do(req)
+	resp, err := s.ipc.client(ipcClient).Do(req)
 	if err != nil {
 		return 0, nil, err
 	}

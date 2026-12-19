@@ -989,6 +989,7 @@ func writeCredentialFiles(
 
 // sidecarHealth holds the parsed health response from a running sidecar.
 type sidecarHealth struct {
+	IPCFingerprint string `json:"ipc_fingerprint,omitempty"`
 	// Live counts can shrink after a reaper pass even if the boot fingerprint stays the same.
 	ProviderCreds map[string]int `json:"provider_creds"`
 	Status        string         `json:"status"`
@@ -1183,7 +1184,8 @@ type SidecarMemoryConfig struct {
 // ContainerID is the Docker container ID where this agent is running; the sidecar
 // forwards it to crewshipd so /keeper/execute can run commands in the right container.
 type SidecarIPCConfig struct {
-	GridCraftEnabled bool `json:"gridcraft_enabled,omitempty"`
+	InstallationRoot []byte `json:"installation_root,omitempty"`
+	GridCraftEnabled bool   `json:"gridcraft_enabled,omitempty"`
 	// CraftSheetEnabled offers the chat run's native Sheet tools (craft_sheet_*).
 	CraftSheetEnabled   bool `json:"craft_sheet_enabled,omitempty"`
 	GridCraftMCPEnabled bool `json:"gridcraft_mcp_enabled,omitempty"`

@@ -161,7 +161,7 @@ func (s *Server) buildLLMAdmission() func(context.Context, string, string, strin
 		}
 		req.Header.Set("Content-Type", "application/json")
 		req.Header.Set("X-Internal-Token", s.ipc.Token)
-		resp, err := ipcClient.Do(req)
+		resp, err := s.ipc.client(ipcClient).Do(req)
 		if err != nil {
 			return admissionFailed(admissionTransport, err.Error())
 		}

@@ -34,8 +34,19 @@ services:
           create_host_path: false
     healthcheck:
       test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
-    networks:
-      - server-egress
+    networks: !override
+      crewship-agents:
+        ipv4_address: 172.30.245.2
+      crewship-internal: {}
+      server-egress: {}
 
 networks:
+  crewship-agents:
+    driver: bridge
+    internal: true
+    ipam:
+      config:
+        - subnet: 172.30.245.0/24
+          ip_range: 172.30.245.128/25
+          gateway: 172.30.245.1
   server-egress: {}

@@ -323,7 +323,11 @@ access. A second process inside the running server uses the production
 resolver against a disposable revision database and the Docker provider
 against a prebuilt crew fixture. The test checks the server-staged launcher,
 runtime attestation, native Codex 0.177.4, and two local Responses exchanges.
-Each command needs a completed turn, an explicit zero exit and matching
+The pilot selector alone grants no outer isolation. The test checks the
+stored consent separately. The crew-only sidecar must authenticate the
+server with its installation root before and after restart and replacement
+on the private bridge, independently of the public port and Responses fixture.
+Each run needs exactly one matching command, a completed turn, an explicit zero exit and matching
 output at the CLI and model boundary. The random listing marker stays out
 of the prompt. No model account is involved.
 

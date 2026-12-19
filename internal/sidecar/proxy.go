@@ -126,6 +126,7 @@ type Proxy struct {
 	// lets the orchestrator detect rotation/addition/removal
 	// without exposing a plain hash of credential material.
 	configFingerprint string
+	ipcFingerprint    func() string
 	// Set once by NewServer when a memory root is configured.
 	memoryConfigured bool
 
@@ -195,6 +196,7 @@ type ProxyConfig struct {
 	// ConfigFingerprint is an HMAC produced by crewshipd and echoed on health.
 	// The sidecar never computes it and therefore never needs the HMAC key.
 	ConfigFingerprint string
+	IPCFingerprint    func() string
 	// Transport overrides the outbound RoundTripper the proxy hands every
 	// forwarded request to (handleHTTP, handleReverseProxy). nil (the
 	// default) builds the real resolve-then-pin SSRF-guarded *http.Transport
@@ -229,6 +231,7 @@ func NewProxy(cfg ProxyConfig) *Proxy {
 		policyDomainsHash:  cfg.PolicyDomainsHash,
 		tokenFP:            cfg.TokenFP,
 		configFingerprint:  cfg.ConfigFingerprint,
+		ipcFingerprint:     cfg.IPCFingerprint,
 		dnsCache:           newDNSPositiveCache(ssrfDNSCacheTTL),
 		dnsResolve:         net.DefaultResolver.LookupIPAddr,
 		dialer:             &net.Dialer{Timeout: 10 * time.Second, KeepAlive: 30 * time.Second},
@@ -692,6 +695,7 @@ func (p *Proxy) handleLocal(w http.ResponseWriter, r *http.Request) {
 // restart-skip and the stale-sidecar / orphan-token checks all read it, and two
 // tests assert on raw substrings). Append new fields at the end.
 type healthPayload struct {
+	IPCFingerprint        string         `json:"ipc_fingerprint,omitempty"`
 	Status                string         `json:"status"`
 	AnthropicCreds        int            `json:"anthropic_creds"`
 	OpenAICreds           int            `json:"openai_creds"`
@@ -735,7 +739,12 @@ func (p *Proxy) writeHealth(w http.ResponseWriter) {
 		}
 	}
 
+	var ipcID string
+	if p.ipcFingerprint != nil {
+		ipcID = p.ipcFingerprint()
+	}
 	body, err := json.Marshal(healthPayload{
+		IPCFingerprint:        ipcID,
 		Status:                "ok",
 		AnthropicCreds:        legacy["anthropic_creds"],
 		OpenAICreds:           legacy["openai_creds"],

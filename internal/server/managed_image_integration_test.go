@@ -11,6 +11,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log/slog"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -23,8 +24,9 @@ import (
 
 	"github.com/moby/moby/client"
 
-	"github.com/crewship-ai/crewship/internal/config"
+	"github.com/crewship-ai/crewship/internal/managedipc"
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
+	"github.com/crewship-ai/crewship/internal/orchestrator"
 	"github.com/crewship-ai/crewship/internal/provider"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
 )
@@ -61,12 +63,21 @@ func TestManagedServerImage(t *testing.T) {
 	}
 	defer p.Close()
 	crew := provider.CrewConfig{ID: "crew-1", Slug: "fixture", CachedImage: image, MemoryMB: 1024, CPUs: 1}
-	defer p.RemoveCrewVolumes(context.Background(), crew.ID, crew.Slug)
+	retain := false
+	defer func() {
+		if !retain {
+			p.RemoveCrewVolumes(context.Background(), crew.ID, crew.Slug)
+		}
+	}()
 	id, err := p.EnsureCrewRuntime(ctx, crew)
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer p.RemoveCrewRuntime(context.Background(), id)
+	defer func() {
+		if !retain {
+			p.RemoveCrewRuntime(context.Background(), id)
+		}
+	}()
 	execute := func(t *testing.T, args, env []string) string {
 		t.Helper()
 		r, err := p.Exec(ctx, provider.ExecConfig{ContainerID: id, User: "1001:1001", WorkingDir: "/", Cmd: args, Env: env})
@@ -89,33 +100,27 @@ func TestManagedServerImage(t *testing.T) {
 	if networks == nil || len(networks.Networks) != 1 || networks.Networks["crewship-agents"] == nil {
 		t.Fatal("crew must be attached only to crewship-agents")
 	}
-	// This check carries no credentials. It is independent of the model
-	// fixture's listener, which is on a different port and has no IPC routes.
+	// The production crew-only boot sends the public root and scoped
+	// synthetic telemetry authority. This is separate from the model fixture.
+	identity, err := managedipc.Load("/data")
+	if err != nil {
+		t.Fatal(err)
+	}
+	ipcID := managedipc.Fingerprint(identity.Trust())
 	t.Run("ipc", func(t *testing.T) {
-		port := config.Default().Server.Port
-		if os.Getenv("CREWSHIP_PORT") != "" {
-			t.Fatal("unexpected override of server port")
+		if os.Getenv("FIXTURE_ADDRESS") != managedipc.IP || os.Getenv("CREWSHIP_PORT") != "" {
+			t.Fatal("unexpected server address or port override")
 		}
-		probe := func(host string) string {
-			return execute(t, []string{"/usr/local/bin/node", "-e", `
- const http = require("node:http");
- const req = http.get(process.argv[1], {signal: AbortSignal.timeout(5000)}, res => {
-   let data = "";
-   res.on("data", chunk => data += chunk);
-   res.on("end", () => {
-     const body = JSON.parse(data);
-     console.log(res.statusCode, body.service, body.status);
-   });
- });
- req.on("error", err => console.log(err.code));
- `, fmt.Sprintf("http://%s:%d/healthz", host, port)}, nil)
+		orch := orchestrator.New(p, nil, slog.Default())
+		orch.SetSidecarEnabled(true)
+		orch.SetManagedIPC(identity.Trust(), rand.Text())
+		spec := orchestrator.CrewSidecarSpec{ContainerID: id, CrewID: crew.ID, WorkspaceID: "ws-1", NetworkMode: "restricted"}
+		for range 2 {
+			if err := orch.EnsureCrewSidecar(ctx, spec); err != nil {
+				t.Fatal(err)
+			}
 		}
-		direct := probe(os.Getenv("FIXTURE_ADDRESS"))
-		actual := probe(p.HostAddress())
-		t.Logf("crew network=crewship-agents server health=%s IPC %s:%d health=%s", direct, p.HostAddress(), port, actual)
-		if direct != "200 crewshipd ok" || actual != "200 crewshipd ok" {
-			t.Error("crew cannot reach the server on its production IPC route")
-		}
+		t.Logf("verified IPC over %s, crew network=crewship-agents, identity=%s", managedipc.Origin, ipcID)
 	})
 	const native = "/opt/native/codex"
 	if got := execute(t, []string{native, "--version"}, nil); got != "codex-cli 0.177.4" {
@@ -135,6 +140,24 @@ func TestManagedServerImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
+	if os.Getenv("CREWSHIP_MANAGED_LAUNCH_CREWS") != crew.ID {
+		t.Fatal("pilot selector missing")
+	}
+	if _, err := db.Exec("ALTER TABLE crews ADD COLUMN allow_codex_outer_sandbox INTEGER DEFAULT 0"); err != nil {
+		t.Fatal(err)
+	}
+	policy := codexSandboxPolicyResolver(db)
+	if initial, err := policy(ctx, "ws-1", crew.ID); err != nil || initial.Enabled || initial.Launch != nil {
+		t.Fatal("pilot selection must not imply outer consent", err)
+	}
+	if _, err := db.Exec("UPDATE crews SET allow_codex_outer_sandbox=1 WHERE id=?", crew.ID); err != nil {
+		t.Fatal(err)
+	}
+	selected, err := policy(ctx, "ws-1", crew.ID)
+	if err != nil || !selected.Enabled || selected.Launch == nil || selected.Launch.SHA256 != d.SHA256 {
+		t.Fatal("stored consent and matching revision required", err)
+	}
+	d = selected.Launch
 	d.OuterSandbox = true
 	if err := p.AttestCodexOuterSandbox(ctx, id, crew.ID, *d); err != nil {
 		t.Fatal(err)
@@ -179,6 +202,12 @@ func TestManagedServerImage(t *testing.T) {
 			t.Logf("managed image shell verified uid=%d crew=%s image=%s version=%s sha256=%s command=%q result=%q", os.Geteuid(), id, image, d.Version, d.SHA256, tc.command, tc.want)
 		})
 	}
+	if !t.Failed() && os.Getenv("FIXTURE_RESTART") == "1" {
+		// Only the disposable runner continues this test after server replacement.
+		t.Logf("restart_fixture=%s,%s", id, ipcID)
+		retain = true
+	}
+
 }
 
 func imageShellCompleted(output, command, want string) bool {

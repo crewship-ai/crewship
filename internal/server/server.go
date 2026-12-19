@@ -34,6 +34,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/llmproxy"
 	"github.com/crewship-ai/crewship/internal/logcollector"
 	"github.com/crewship-ai/crewship/internal/logging"
+	"github.com/crewship-ai/crewship/internal/managedipc"
 	"github.com/crewship-ai/crewship/internal/pages"
 	"path/filepath"
 
@@ -83,6 +84,7 @@ type Server struct {
 	retainedOutputCursor    string
 
 	httpServer    *http.Server
+	managedServer *http.Server
 	ipcServer     *http.Server
 	mux           *http.ServeMux
 	ipcMux        *http.ServeMux
@@ -170,6 +172,7 @@ type Server struct {
 // Deps holds the external dependencies injected into the server at startup.
 
 type Deps struct {
+	ManagedIPC       *managedipc.Identity
 	ContainerCleanup *resourcelifecycle.Controller
 
 	Container        provider.ContainerProvider
@@ -232,6 +235,10 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	}
 
 	orch, ipcBase := buildOrchestrator(cfg, logger, ctr, sta)
+	if deps != nil && deps.ManagedIPC != nil {
+		ipcBase = managedipc.Origin
+		orch.SetManagedIPC(deps.ManagedIPC.Trust(), cfg.Auth.InternalToken)
+	}
 	logW := logcollector.NewWriter(cfg.Storage.LogPath, logger)
 	logR := logcollector.NewReader(cfg.Storage.LogPath)
 	// WithDB enables the conversation_messages search mirror (v111): every
@@ -485,6 +492,10 @@ func New(cfg *config.Config, logger *slog.Logger, deps *Deps) *Server {
 	// future header derivation path-traverses a nil request).
 	mainHandler = panicRecoveryMiddleware(logger, mainHandler)
 
+	if deps != nil && deps.ManagedIPC != nil {
+		s.managedServer = &http.Server{Addr: managedipc.Address, Handler: managedIPCHandler(mainHandler), TLSConfig: deps.ManagedIPC.ServerTLS(), ReadTimeout: 15 * time.Second, IdleTimeout: 120 * time.Second}
+		mainHandler = managedPublicHandler(mainHandler)
+	}
 	s.httpServer = &http.Server{
 		Addr:        fmt.Sprintf("%s:%d", cfg.Server.Host, cfg.Server.Port),
 		Handler:     mainHandler,

@@ -1878,9 +1878,15 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 	// A peer query reuses the running crew sidecar; it must never restart
 	// that process while its parent waits for the answer. The sidecar resolves
 	// the exact peer account from host authority when it was not boot-loaded.
+	if req.SkipSidecar && len(o.ipcRoot) != 0 {
+		h := checkSidecar(ctx, o.container, req.ContainerID)
+		if !o.matchesIPC(h) || h.Stale {
+			return nil, fmt.Errorf("peer sidecar managed IPC identity unavailable")
+		}
+	}
 	if bedrockRun(*req) && req.SkipSidecar {
 		health := checkSidecar(ctx, o.container, req.ContainerID)
-		if health == nil || health.Stale || health.ConfigFingerprint == "" || req.RunID == "" || req.CrewID == "" || ipcBaseURL == "" || ipcToken == "" {
+		if !o.matchesIPC(health) || health.Stale || health.ConfigFingerprint == "" || req.RunID == "" || req.CrewID == "" || ipcBaseURL == "" || ipcToken == "" {
 			return nil, fmt.Errorf("Amazon Bedrock peer query requires a healthy current crew sidecar and host authority")
 		}
 		mode := strings.ToLower(strings.TrimSpace(req.NetworkMode))
@@ -1998,6 +2004,7 @@ func (o *Orchestrator) ensureSidecar(ctx context.Context, req *AgentRunRequest, 
 		var ipcCfg *SidecarIPCConfig
 		if ipcBaseURL != "" {
 			ipcCfg = &SidecarIPCConfig{
+				InstallationRoot:    o.ipcRoot,
 				GridCraftEnabled:    o.gridCraftEnabled,
 				CraftSheetEnabled:   o.craftSheetEnabled,
 				GridCraftMCPEnabled: o.gridCraftMCPPilot != nil,
