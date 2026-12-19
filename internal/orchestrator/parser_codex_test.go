@@ -374,6 +374,10 @@ func TestCodexToolOutcomes(t *testing.T) {
 		{`{"type":"command_execution","exit_code":1,"aggregated_output":"user rejected payment"}`, "failed"},
 		{`{"type":"mcp_tool_call","result":{"isError":true,"content":"Expected proxy error"}}`, "failed"},
 		{`{"type":"command_execution","exit_code":null}`, "unknown"},
+		{`{"type":"command_execution","status":"success"}`, "unknown"},
+		{`{"type":"command_execution","status":"succeeded","exit_code":null}`, "unknown"},
+		{`{"type":"command_execution","status":"completed","aggregated_output":"bwrap: Creating new namespace failed: Operation not permitted private"}`, "namespace"},
+		{`{"type":"mcp_tool_call","status":"completed","result":{}}`, "completed"},
 		{`{"type":"command_execution","exit_code":1,"aggregated_output":"bwrap: Creating new namespace failed: Operation not permitted private"}`, "namespace"},
 		{`{"type":"command_execution","exit_code":1,"aggregated_output":"proxy error: private"}`, "proxy"},
 		{`{"type":"mcp_tool_call","result":{"isError":true,"content":"private"},"status":"completed"}`, "failed"},
@@ -442,5 +446,49 @@ func TestCodexProtectedStderr(t *testing.T) {
 	parseCodexStreamJSON(marker, f.observe)
 	if f.Err() == nil || f.Err().Error() != codexNamespace {
 		t.Fatalf("namespace cause: %v", f.Err())
+	}
+}
+
+func TestCodexNamespaceRetryEvidence(t *testing.T) {
+	const (
+		start   = `{"type":"item.started","item":{"type":"command_execution","id":"a","command":"ls"}}` + "\n"
+		failure = `{"type":"item.completed","item":{"type":"command_execution","id":"a","exit_code":1,"aggregated_output":"bwrap: Creating new namespace failed: Operation not permitted private"}}` + "\n"
+		retry   = `{"type":"item.started","item":{"type":"command_execution","id":"b","command":"ls"}}` + "\n"
+		answer  = `{"type":"item.completed","item":{"type":"agent_message","text":"Done"}}` + "\n" + `{"type":"turn.completed","usage":{"input_tokens":10}}`
+	)
+	for _, tc := range []struct{ name, exit, outcome string }{
+		{"missing", "", "unknown"},
+		{"null", `,"exit_code":null`, "unknown"},
+		{"zero", `,"exit_code":0`, "completed"},
+		{"nonzero", `,"exit_code":1`, "failed"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := start + failure + retry + `{"type":"item.completed","item":{"type":"command_execution","id":"b","status":"completed"` + tc.exit + "}}\n" + answer
+			var spans []RunAgentSpan
+			rec := NewAgentSpanRecorder("run", "", func(s RunAgentSpan) { spans = append(spans, s) })
+			var f inBandFailure
+			for _, line := range strings.Split(stream, "\n") {
+				parseCodexStreamJSON([]byte(line), func(e AgentEvent) {
+					if strings.Contains(e.Content, "private") {
+						t.Fatal("diagnostic leaked")
+					}
+					rec.Observe(e)
+					f.observe(e)
+				})
+			}
+			rec.Finish()
+			blocked := tc.outcome != "completed"
+			if f.failed() != blocked || (blocked && f.Err().Error() != codexNamespace) {
+				t.Errorf("failure: %v", f.Err())
+			}
+			if len(spans) != 2 || spans[0].Attributes["outcome"] != "namespace" {
+				t.Fatalf("expected a namespace failure and retry: %+v", spans)
+			}
+			got := spans[1]
+			if got.Attributes["outcome"] != tc.outcome || (got.Status == "error") != blocked ||
+				(got.Attributes["exit_code"] == "0") == blocked {
+				t.Errorf("spans: %+v", spans)
+			}
+		})
 	}
 }

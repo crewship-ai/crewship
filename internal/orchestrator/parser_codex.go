@@ -491,7 +491,11 @@ func codexToolResult(item *codexItem) AgentEvent {
 	status := strings.ToLower(item.Status)
 	switch status {
 	case "completed", "success", "succeeded":
-		known = true
+		// A shell item can finish without reporting a process exit. Only
+		// an explicit zero exit can prove a blocked command recovered.
+		if item.Type == "mcp_tool_call" {
+			known = true
+		}
 	case "":
 	default:
 		failed = true

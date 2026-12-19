@@ -245,6 +245,8 @@ func checkCodexRetryIdentity(t *testing.T) {
 		{"overlap denial first", a + b + denied + success, true},
 		{"overlap success first", a + b + success + denied, true},
 		{"later retry", a + denied + b + success, false},
+		{"retry without exit", a + denied + b + `{"type":"item.completed","item":{"type":"command_execution","id":"B","status":"completed"}}` + "\n", true},
+		{"model text only", `{"type":"item.completed","item":{"type":"agent_message","text":"bwrap: Creating new namespace failed: Operation not permitted"}}` + "\n", false},
 		{"new denial during retry", a + denied + b + a + denied + success, true},
 		{"MCP adjacent integers", mcpA + mcpDenied + strings.Replace(mcpB, "9007199254740992", "9007199254740993", 1) + mcpSuccess, true},
 		{"MCP different server", mcpA + mcpDenied + strings.Replace(mcpB, `"a.b","tool":"c"`, `"a","tool":"b.c"`, 1) + mcpSuccess, true},
