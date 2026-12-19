@@ -988,7 +988,7 @@ jobs:
           artifact_dir="$RUNNER_TEMP/codex-outer-native"
           mkdir -p "$artifact_dir"
           printf '{"private":true}\n' > "$artifact_dir/package.json"
-          pnpm --dir "$artifact_dir" add --ignore-scripts --save-exact @openai/codex@0.169.0 @anthropic-ai/claude-code-linux-x64@2.1.326 @opencode/cli-linux-x64-baseline@2.2.7
+          pnpm --dir "$artifact_dir" add --ignore-scripts --save-exact @openai/codex@0.177.4 @anthropic-ai/claude-code-linux-x64@2.1.326 @opencode/cli-linux-x64-baseline@2.2.7
           native=$(find "$artifact_dir/node_modules" -type f -path '*/vendor/x86_64-unknown-linux-musl/bin/codex' -print -quit)
           test -n "$native" && test -x "$native"
           printf 'CREWSHIP_TEST_CODEX_NATIVE=%s\n' "$native" >> "$GITHUB_ENV"

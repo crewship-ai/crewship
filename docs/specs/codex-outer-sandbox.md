@@ -112,7 +112,7 @@ go test -tags integration ./internal/orchestrator \
 
 An absent artifact fails the selected fixture, and a refused Docker gateway is
 an unmet test precondition. Neither is a successful release qualification.
-The required CI conformance lane provides the pinned native 0.169.0 artifact
+The required CI conformance lane provides the pinned native 0.177.4 artifact
 and rejects missing, skipped or failed fixture execution. A successful receipt
 includes the actual native version, immutable image ID and artifact SHA-256.
 
