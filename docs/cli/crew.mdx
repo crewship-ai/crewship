@@ -1044,7 +1044,9 @@ Columns: slug, name, state (`failed` or `needs_provision`) and the build error w
 
 ### `crewship crew provision status`
 
-Check provisioning status for a crew. Prints the current status, cached image tag, config hash, and resolved devcontainer config. Pass `--watch` to stream live progress until the build completes. Exit code is always `0` — branch on the `Status` field (`ready`, `building`, `failed`, `not-provisioned`) in downstream scripts rather than relying on the exit code.
+Check the build status, cached image and config hash. Pass `--watch` to follow the build. A `completed` build alone does not establish that an agent can start.
+
+The human view shows versions observed during installation and checks offline `--version` evidence for the requested CLIs against the cached image ID. Missing or inconsistent evidence produces an advisory with a next step. A passing check leaves authentication and tool execution unverified. For scripts, use the existing `status`, `cached_image`, `toolchain.requested` and `toolchain.built` fields in JSON.
 
 When the most recent build **failed**, the command also prints the persisted `Error` and a **Build log (tail)** — the last ~100 lines / 8 KB of BuildKit stderr (secret-scrubbed) that name the failing step. This is read back from the provisioning journal, so it survives a server restart and the live stream ending: you can debug a failed feature build after the fact without having watched it happen. `-f json` returns the same tail under `log_tail`.
 

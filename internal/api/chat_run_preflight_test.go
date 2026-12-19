@@ -77,6 +77,9 @@ func TestChatRunPreflightReadsPayerBudgetWithoutEffectsAndRevokes(t *testing.T) 
 	if out.Payer.Category != "connected_provider_account" || out.Payer.Label != "ANTHROPIC_API_KEY" || out.EstimateUSD != nil || out.EstimateState != "unknown" || len(out.Budgets) != 1 || out.Budgets[0].RemainingUSD != 90 {
 		t.Fatalf("incorrect current projection: %+v", out)
 	}
+	if !strings.Contains(strings.Join(out.Constraints, " "), "does not verify CLI startup or tool execution") {
+		t.Fatalf("missing payer scope: %v", out.Constraints)
+	}
 	if rec.Header().Get("Cache-Control") != "no-store" {
 		t.Fatal("cacheable private snapshot")
 	}

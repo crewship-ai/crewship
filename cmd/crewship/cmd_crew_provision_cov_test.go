@@ -127,7 +127,10 @@ func TestWatchProvision_CompletedFirstPoll(t *testing.T) {
 	client := newAPIClient()
 
 	var err error
-	covCaptureStdoutCli5(t, func() { err = watchProvision(t.Context(), client, covCrewIDCli5, "backend") })
+	out := covCaptureAll(t, func() { err = watchProvision(t.Context(), client, covCrewIDCli5, "backend") })
+	if strings.Contains(out, "container image ready") || !strings.Contains(out, "no cached image") {
+		t.Errorf("missing image: %s", out)
+	}
 	if err != nil {
 		t.Fatalf("watchProvision: %v", err)
 	}
@@ -596,5 +599,22 @@ func TestCrewProvisionSummaryRunE_APIError(t *testing.T) {
 	stub.OnGet("/api/v1/crews/provisioning-summary", clitest.ErrorResponse(500, "boom"))
 	if err := crewProvisionSummaryCmd.RunE(crewProvisionSummaryCmd, nil); err == nil {
 		t.Fatal("expected the API error to surface")
+	}
+}
+
+func TestCrewProvisionStatusRejectsStalePass(t *testing.T) {
+	stub := covSetupCli5(t)
+	flagFormat = "table"
+	stub.OnGet("/api/v1/crews/"+covCrewIDCli5+"/provision", clitest.JSONResponse(200, map[string]any{
+		"status": "completed", "cached_image": "sha256:" + strings.Repeat("b", 64),
+		"toolchain": map[string]any{"requested": []map[string]string{{"binary": "codex"}}, "built": map[string]any{"status": "recorded", "image_id": "old", "qualification": map[string]string{"status": "passed"}}},
+	}))
+	out := covCaptureStdoutCli5(t, func() {
+		if err := crewProvisionStatusCmd.RunE(crewProvisionStatusCmd, []string{covCrewIDCli5}); err != nil {
+			t.Error(err)
+		}
+	})
+	if strings.Contains(out, "passed") || !strings.Contains(out, "does not match") || !strings.Contains(out, "crew rebuild") {
+		t.Fatalf("status: %s", out)
 	}
 }

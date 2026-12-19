@@ -94,8 +94,8 @@ func TestCheckAuthorCrew_Branches(t *testing.T) {
 			getter: func(string) (*http.Response, error) {
 				return covHTTPResp(200, `{"status":"completed","devcontainer_config":"{}","cached_image":"crewship-cached-image-very-long"}`), nil
 			},
-			wantLevel:   doctorOK,
-			wantMessage: "provisioned (image cached:",
+			wantLevel:   doctorWarn,
+			wantMessage: "requested CLIs unavailable",
 		},
 		{
 			name:   "in progress",
@@ -115,7 +115,7 @@ func TestCheckAuthorCrew_Branches(t *testing.T) {
 			},
 			wantLevel:   doctorFail,
 			wantMessage: "crew provisioning failed",
-			wantHint:    "crew provision start " + crew,
+			wantHint:    "crew provision " + crew,
 		},
 		{
 			name:   "unknown status falls through",

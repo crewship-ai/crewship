@@ -43,30 +43,28 @@ func checkAuthorCrew(client doctorHTTPGetter, crewID string) doctorCheck {
 			Message: fmt.Sprintf("crew status returned HTTP %d", resp.StatusCode),
 		}
 	}
-	var status struct {
-		Status             string `json:"status" yaml:"status"`
-		DevcontainerConfig string `json:"devcontainer_config" yaml:"devcontainer_config"`
-		CachedImage        string `json:"cached_image" yaml:"cached_image"`
-	}
+	var status provisionStatusResponse
 	if err := json.NewDecoder(resp.Body).Decode(&status); err != nil {
 		return doctorCheck{Name: "author_crew", Level: doctorWarn, Message: "could not decode crew status response"}
 	}
-	if status.DevcontainerConfig == "" {
+	if status.DevcontainerConfig == nil || *status.DevcontainerConfig == "" {
 		return doctorCheck{
 			Name:    "author_crew",
 			Level:   doctorWarn,
-			Message: "crew has no devcontainer config — Claude Code CLI may not be available",
+			Message: "crew has no devcontainer config — CLI startup unverified",
 			Hint:    "set a devcontainer config on the crew so the OrchestratorRunner can spawn agents",
 		}
 	}
 	switch status.Status {
 	case "completed":
-		return doctorCheck{
-			Name:    "author_crew",
-			Level:   doctorOK,
-			Message: fmt.Sprintf("provisioned (image cached: %s)", truncCrewID(status.CachedImage)),
+		result := status.cliStartup(crewID)
+		if status.AgentsPendingRestart > 0 && result.Level == doctorOK {
+			result.Level = doctorWarn
+			result.Message += " Agents still use the previous image."
+			result.Hint = "when ready, run `crewship crew restart-agents " + crewID + "`"
 		}
-	case "in_progress":
+		return result
+	case "in_progress", "pending", "running":
 		return doctorCheck{
 			Name:    "author_crew",
 			Level:   doctorWarn,
@@ -78,7 +76,7 @@ func checkAuthorCrew(client doctorHTTPGetter, crewID string) doctorCheck {
 			Name:    "author_crew",
 			Level:   doctorFail,
 			Message: "crew provisioning failed",
-			Hint:    "re-trigger via `crewship crew provision start " + crewID + "` and inspect logs",
+			Hint:    "re-trigger via `crewship crew provision " + crewID + "` and inspect logs",
 		}
 	default:
 		return doctorCheck{
