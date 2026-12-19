@@ -1,5 +1,5 @@
 "use client"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useSessionSafe } from "@/hooks/use-auth"
 import { apiFetch, AUTH_EVENT } from "@/lib/api-fetch"
 import { cn } from "@/lib/utils"
@@ -48,7 +48,8 @@ function InteractiveFrame({ workspaceId, pageId, codeVersion, files, path, title
   }, [files, path])
   // Created on the frame's first load only, so a StrictMode re-run cannot end a live session.
   const session = useRef<InteractiveFrameSession | null>(null)
-  useEffect(() => () => { session.current?.close(); session.current = null }, [])
+  // Retire the broker during the commit that removes the old frame.
+  useLayoutEffect(() => () => { session.current?.close(); session.current = null }, [])
   const load = () => {
     if (typeof source === "string") return
     if (!session.current) {

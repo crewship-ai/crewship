@@ -40,7 +40,12 @@ export interface ArtifactProjectHost {
 
 export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: { workspaceId: string; slug: string; initialVersion?: number; hosted?: ArtifactProjectHost }) {
  const session = useSessionSafe()
- const [version, setVersion] = useState<number | undefined>(initialVersion)
+ // A URL pin change supersedes the local version picker before the next
+ // preview commits. Keep the editor mounted so unsaved work survives.
+ const [choice, setChoice] = useState({ pin: initialVersion, version: initialVersion })
+ const setVersion = (version: number | undefined) => setChoice({ pin: initialVersion, version })
+ const version = choice.pin === initialVersion ? choice.version : initialVersion
+ if (choice.pin !== initialVersion) setVersion(initialVersion)
  const { query, readAfter, restore, share, comment, save } = useArtifactProject(workspaceId, slug, version)
  const data = query.data
  const writable = !query.isError && data?.can_write === true
@@ -63,7 +68,14 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  }
  const [storageError, setStorageError] = useState(false)
  const frame = useRef<HTMLIFrameElement>(null)
- const sourceScope=useMemo(()=>({human,workspaceId,pageId:data?.page_id}),[human,workspaceId,data?.page_id])
+ const lastPage = useRef<{address:string;page?:string}>({address:""})
+ const address = JSON.stringify([human,workspaceId,slug])
+ if(lastPage.current.address!==address)lastPage.current={address}
+ if(data?.page_id&&!query.isError)lastPage.current.page=data.page_id
+ // A new version query temporarily has no data. Retain the draft identity
+ // through that gap, but only display it after the same page is authorized.
+ const sourcePage = lastPage.current.page
+ const sourceScope=useMemo(()=>({human,workspaceId,pageId:sourcePage}),[human,workspaceId,sourcePage])
  const [sourceDraft,setSourceDraft]=useState<{scope:object;body:ArtifactProjectSave;path:string}>()
  const [sourceError,setSourceError]=useState<{scope:object;message:string;hidePreview:boolean}>()
  const activeSource=!readDenied&&sourceDraft?.scope===sourceScope?sourceDraft:undefined
@@ -148,10 +160,6 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
   loadArtifactDraft(draftKey).then(text => { if (live) setDraftState(previous => previous?.key === draftKey ? previous : {key:draftKey,text}) }, error => { if (live) { setStorageError(true); if(error instanceof LocalDraftReadRevoked)setReadDeniedScope(pageScope) } })
   return () => { live = false }
  }, [draftKey,pageScope])
- const lastPage = useRef<{address:string;page?:string}>({address:""})
- const address = JSON.stringify([human,workspaceId,slug])
- if(lastPage.current.address!==address)lastPage.current={address}
- if(data?.page_id&&!query.isError)lastPage.current.page=data.page_id
  const accessStatus=(query.error as {status?:number}|null)?.status
  // A tab coming back heard nothing while away. Its draft leaves the screen in the
  // same turn, before the browser paints, and only a read asked after that return
@@ -235,6 +243,7 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
  if (readDenied) return <p role="alert" className="p-6">Page read access was removed. The local draft has been deleted where this browser could reach it.</p>
  if (query.isError) return <section className="p-6"><p role="alert">{query.error.message}</p></section>
  if (!data || query.isFetchedAfterMount === false) return <p role="status" className="p-6">Loading artifact project…</p>
+ if (hosted && version !== undefined && manifest?.version !== version) return <p role="alert" className="p-4">The requested version is unavailable. Reload to check this version.</p>
  const mutationError = restore.error ?? share.error ?? comment.error
  const viewedVersion = version ?? manifest?.version ?? data.latest_version
  const selectVersion = (value: number) => { setVersion(value); setAnchor(undefined); setSelecting(false) }
@@ -319,7 +328,7 @@ export function ArtifactProject({ workspaceId, slug, initialVersion, hosted }: {
        className="min-h-72 flex-1" onSelect={selection => { if (!canComment || !selecting) return; setAnchor({ version: manifest.version, path, ...selection }); setSelecting(false) }} onNavigate={next => { setScreenPath(next); setAnchor(undefined) }} />
      : unavailable ? <p role="alert" className="p-4 text-sm">{unavailable}</p>
      : runtime && manifest
-     ? <ArtifactInteractivePreview workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview"
+     ? <ArtifactInteractivePreview key={JSON.stringify([initialVersion, version, writable])} workspaceId={workspaceId} pageId={data.page_id} codeVersion={manifest.version} files={manifest.files} path={path} title="Artifact preview"
        runtime={runtime} canWrite={changes && writable && manifest.version === data.latest_version}
        rememberViewerPrefs={artifactDashboards() && runtime.viewer_filters === true && manifest.version === data.latest_version} />
      : artifactDashboards() && manifest?.files.some(file => file.path === "dashboard.json")

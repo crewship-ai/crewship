@@ -121,7 +121,11 @@ export function useArtifactProject(workspace: string, slug: string, version?: nu
  },[client,keyText,refetch])
  const invalidate = () => { if(valid())void client.invalidateQueries({ queryKey: key }) }
  const restore = useScopedProjectMutation<{version:number;base_version:number}>(scope,valid,body=>request("/restore",body),invalidate)
- const share = useScopedProjectMutation<{version:number;base_version:number}>(scope,valid,body=>request("/share",body),invalidate)
+ const share = useScopedProjectMutation<{version:number;base_version:number}>(scope,valid,body=>request("/share",body),()=>{
+  if (!valid()) return
+  invalidate()
+  void client.invalidateQueries({ queryKey: ["pages", workspace] })
+ })
  const save = useScopedProjectMutation<ArtifactProjectSave,{version:number;reconciled?:boolean}>(scope,valid,async body=>{
   try { return await request<{version:number}>("/versions",body) }
   catch(error) {
