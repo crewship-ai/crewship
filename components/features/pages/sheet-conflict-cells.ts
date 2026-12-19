@@ -1,4 +1,4 @@
-import { unpackBoundedWorkbook, workbookRefusal } from "@/components/features/chat/artifact/xlsx-archive"
+import { unpackBoundedWorkbook, unpackConflictWorkbook, workbookRefusal, XLSX_LIMITS } from "@/components/features/chat/artifact/xlsx-archive"
 import { inspectWorkbookXml } from "@/components/features/chat/artifact/xlsx-xml"
 import { NATIVE_EXECUTE_MAX_BYTES, NATIVE_EXECUTE_MAX_COMMANDS, type NativeExecuteCommand } from "@/lib/mooring/native-editor-port"
 import type { SheetRange } from "@/lib/mooring/sheet-realtime"
@@ -69,9 +69,12 @@ const AMBIGUOUS_TEXT = /^\s*$|^[=+\-@']|^[\d.,\s%$€£¥()/:-]+$|^(true|false)$
  * belongs in GridCraft, which loads the workbook anyway; move it there and drop this reader.
  */
 export function readConflictValues(bytes: Uint8Array, cells: readonly ConflictCell[]): Map<string, ConflictValue> {
-  const files = unpackBoundedWorkbook(bytes), cut = files.cut ?? new Set<string>()
+  const large = bytes.byteLength > XLSX_LIMITS.compressedBytes
+  // The ZIP can put all worksheets before the sheet names. For a large
+  // package, resolve the names first, then inflate only the requested sheets.
+  let files = large ? unpackConflictWorkbook(bytes, new Set(["xl/workbook.xml", "xl/_rels/workbook.xml.rels"]), XLSX_LIMITS.expandedBytes) : unpackBoundedWorkbook(bytes)
   // A part cut at the size limit (or a node budget reached in it) is not read whole: nothing in it proves a cell empty.
-  const part = (path: string) => { if (cut.has(path)) throw workbookRefusal("A workbook part is too large to compare here."); return files.get(path) }
+  const part = (path: string) => { if (files.cut?.has(path)) throw workbookRefusal("A workbook part is too large to compare here."); return files.get(path) }
   const relations = new Map<string, string>()
   const rels = part("xl/_rels/workbook.xml.rels")
   if (rels) inspectWorkbookXml(rels, { nodes: 0 }, { open(name, attrs) {
@@ -88,6 +91,15 @@ export function readConflictValues(bytes: Uint8Array, cells: readonly ConflictCe
     if (target) sheets.set(attrs.name, target)
   } })
   const sharedPath = [...relations.values()].find(v => v.startsWith("shared:"))?.slice(7) ?? "xl/sharedStrings.xml"
+  if (large) {
+    const parts = new Set([sharedPath])
+    for (const cell of cells) {
+      const path = sheets.get(cell.sheet)
+      if (path) parts.add(path)
+    }
+    const used = (rels?.byteLength ?? 0) + workbook.byteLength
+    files = unpackConflictWorkbook(bytes, parts, XLSX_LIMITS.expandedBytes - used)
+  }
   // undefined: a rich-text string (runs), which typing back as plain text would not restore.
   const strings: (string | undefined)[] = []
   const shared = part(sharedPath)

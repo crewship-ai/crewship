@@ -285,6 +285,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const history=React.useRef<{load:(signal:AbortSignal)=>Promise<NativeVersionList|null>;loadVersion:(version:string,signal:AbortSignal)=>Promise<NativeVersionDocument>;restore:(version:string)=>void}>({load:async()=>null,loadVersion:async()=>{throw Error('native_editor_closed')},restore:()=>{}}),[historyKey,setHistoryKey]=React.useState(0),[openedVersion,setOpenedVersion]=React.useState<string>()
  const [sheetHistoryOpen,setSheetHistoryOpen]=React.useState(false)
  // A2: the kept copy being compared (its row in `recoveries`) and what Compare read of both versions.
+ const [compareFailed,setCompareFailed]=React.useState(false)
  const [conflictOpen,setConflictOpen]=React.useState<{recovery:NativeRecovery;comparison?:ConflictComparison}>()
  const conflictLoad=React.useRef<AbortController>(undefined)
  const conflictTools=React.useRef<{load(recovery:NativeRecovery,signal:AbortSignal):Promise<ConflictComparison>;apply(recovery:NativeRecovery,batches:NativeExecuteCommand[][]):Promise<void>}>({load:async()=>({error:'The Sheet is closed.'}),apply:async()=>{throw Error('The Sheet is closed.')}})
@@ -319,7 +320,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  // An administrator turned this application off or it is draining (#5381): the label, once the server said so.
  const [appOff,setAppOff]=React.useState<string>()
  const [takeNotice,setTakeNotice]=React.useState<'taking'|'taken'|'held'|'viewer'|'dropped'|'reconnecting'>()
- const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[]}>()
+ const [saveTrace,setSaveTrace]=React.useState<{phase:string;reason?:string;parts?:NativeRefusedPart[];mergeBlocked?:boolean}>()
  // D15: back after a lost network, this tab is taking its editing back by itself (resumeAfterOutage).
  const [resuming,setResuming]=React.useState(false)
  const [handoffRequest,setHandoffRequest]=React.useState<{generation:string;holder:string}>()
@@ -354,14 +355,14 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
  const openProposals=proposals.filter(proposal=>proposal.state==='open').length
  const agentConflicts=realtimeSheet?recoveries.filter(row=>row.overlap).length:0
  const offlineText=offlineFor(offline,networkDown,ownsEditor,connectionRetired,dirty,localKept,uncertain,readVerified&&!offerWithdrawn&&recoveries.length>0)
- const conflictShown=saveTrace?.phase==='draft'&&(saveTrace.reason==='conflict'||saveTrace.reason==='merge_adoption'||saveTrace.reason==='head_range_conflict'||saveTrace.reason==='too_many_ranges'||saveTrace.reason==='moved'&&movedGaveUp&&rebaseNote?.kind!=='layout')&&!connectionRetired
+ const conflictShown=saveTrace?.phase==='draft'&&(saveTrace.mergeBlocked||saveTrace.reason==='conflict'||saveTrace.reason==='merge_adoption'||saveTrace.reason==='head_range_conflict'||saveTrace.reason==='too_many_ranges'||saveTrace.reason==='moved'&&movedGaveUp&&rebaseNote?.kind!=='layout')&&!connectionRetired
  const starting=realtimeSheet&&readVerified&&!connectionRetired&&!ownsEditor&&view.can_edit===true&&realtimeDetail===undefined&&error===undefined&&!offlineText&&!hostBlocked
  React.useEffect(()=>{statusSink.current?.({ready:readVerified&&!connectionRetired,phase:fidelityLoss?'draft':saveTrace?.phase,savedVersion,dirty:dirty||!!fidelityLoss,canEdit:view.can_edit===true,editing:ownsEditor,holder:view.holder?{kind:view.holder.kind,name:view.holder.display_name}:null,holderIsMe:!realtimeSheet&&view.mine,openProposals,recoveredDrafts:recoveries.length,version:savedVersion??openedVersion,...(conflictShown?{conflict:true}:{}),...(agentConflicts>0?{agentConflicts}:{}),...(offlineText?{offlineText}:{}),...(starting?{starting}:{})})},[readVerified,connectionRetired,fidelityLoss,saveTrace?.phase,savedVersion,openedVersion,dirty,view.can_edit,ownsEditor,view.holder,view.mine,realtimeSheet,openProposals,recoveries.length,conflictShown,agentConflicts,offlineText,starting])
  React.useEffect(()=>{
   if(!enabled||!humanId||!workspaceId||!pageId)return
   setOpenedFile(undefined);setFidelityAsk(false);setFidelityLoss(null);setFidelityKept(false);fidelity.current={warnings:0,accepted:false}
   setOfferWithdrawn(false);setAccessCheck(false);setStateScope(identityKey);setReadVerified(false);setRetainedBuffer(false);setAuthEnded(false);setView(vacant);setRecoveries([]);setComparison(undefined);setProposals([]);setQuota(undefined);setApplicationId(undefined);setExporting(false);setExportNote(undefined);setExportRefused(undefined);setPublishedVersion(undefined);setHistoryKey(0);setSheetHistoryOpen(false);setOpenedVersion(undefined);setSavedVersion(undefined);setDirty(false);setOwnsEditor(false);setError(undefined);setAppOff(undefined);setMismatch(undefined);setSaveTrace(undefined);setLocalKept(true);setLabel('Connecting…')
-  setRealtimeDetail(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
+  setRealtimeDetail(undefined);setPresenceNotice(undefined);setConflictOpen(undefined);setCompareFailed(false);setOffline(undefined);setResuming(false);setNetworkDown(typeof navigator!=='undefined'&&navigator.onLine===false);restoreRequest.current=undefined
   setBusy(true);setConnectionRetired(false);setHandoffRequest(undefined);setAgentNotice(undefined);setAgentWorking(false);setTakeNotice(undefined);setLegacySource(false)
   const lifetime=new AbortController()
   // Replaced only by a fresh read admission after the server retires write (#4348).
@@ -491,7 +492,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
    // "unretired": the server committed exactly the editor's content, only the
    // local recovery copy could not be removed yet. It stays dirty (leave guard,
    // no native ACK) but is not called unsaved (#4870).
-   setSaveTrace(phase?{phase,reason:r.phase?.reason,...(r.phase?.parts?{parts:r.phase.parts}:{})}:undefined)
+   setSaveTrace(phase?{phase,reason:r.phase?.reason,mergeBlocked:r.coordinator?.mergeBlocked(),...(r.phase?.parts?{parts:r.phase.parts}:{})}:undefined)
    setLabel(saved?'Saved':phase==='uncertain'?'Result not confirmed':phase==='saving'?'Saving…':r.blocked?'The draft stays in this editor':r.phase?.dirty?(phase==='draft'&&r.phase.reason==='unretired'?'Saved on the server · the local copy stays in this browser for now':phase==='draft'&&r.phase.reason==='storage'?'Unsaved draft · browser storage did not respond':'Unsaved draft'):r.writable?'Ready to edit':'Read-only')
    // Anything that waited for the person's work to be saved is handled now.
    deliverStreamedAgentVersion()
@@ -1005,8 +1006,12 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   downloadDraft.current=()=>{void(async()=>{
    const r=current,own=client,started=checkGeneration;if(!readable||offerStale)return;if(!r||!live(r)||!r.ready)throw Error('native_copy_unavailable')
    const snapshot=await r.port.snapshot(lifetime.signal)
-   if(!readable||offerStale||checkGeneration!==started||authSuspended||!live(r)||client!==own)return
-   copy({bytes:snapshot.bytes,applicationId:sessionApplication!,format:snapshot.format} as NativeDraft)
+   try{
+    if(!readable||offerStale||checkGeneration!==started||authSuspended||!live(r)||client!==own)return
+    copy({bytes:snapshot.bytes,applicationId:sessionApplication!,format:snapshot.format} as NativeDraft)
+   }finally{
+    if(snapshot.format&&snapshot.captureId&&live(r))r.port.saveFailed(snapshot.captureId,'This download does not save the Sheet.')
+   }
   })().catch(()=>{if(!dead)setError('The local copy could not be downloaded.')})}
   // A press, like Ctrl+S: asks the server again at the same base. Still full,
   // the alert stays and so does the draft; with space freed it saves (#5124).
@@ -1602,6 +1607,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
       throw error
      })
      if(!live(r)||!r.writable)throw Error('native_merge_retired')
+     setCompareFailed(false)
      r.savedRevision=adopted.savedRevision;r.revision=adopted.revision;r.version=save.receipt.version
      r.ackedVersion=save.receipt.version;setOpenedVersion(save.receipt.version)
      const adoptedClean=Promise.resolve(!adopted.dirty)
@@ -1746,6 +1752,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   // A2 Compare: the person's kept copy against the Sheet as it is now (the agent's values), and before both when
   // the version history can be read. Read in this page only. Keeping theirs puts their values back into this
   // editor as one unsaved change (Undo takes it back); the next save checks it against the head as any edit.
+  let compared:{signal:AbortSignal;edit:number;recovery:NativeRecovery}|undefined
   conflictTools.current={
    async load(recovery,signal){
     const cells=recovery.overlap?conflictCells(recovery.overlap):undefined
@@ -1753,19 +1760,39 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     try{
      // The editor could not take the merged version (a cell was being typed in): what it holds now is the
      // person's latest, so their values are read from a fresh local copy of it.
-     const r=current
-     let yours:Uint8Array|undefined
-     if(r&&live(r)&&r.writable&&!r.blocked&&r.coordinator?.mergeBlocked()){await r.coordinator.captureLocal();if(live(r)&&r.capture)yours=r.capture.bytes}
-     yours??=(await selectedDraft(recovery)).bytes
-     const head=await client.read(signal)
-     const before=await client.version(recovery.draft.baseVersion,signal).catch(()=>undefined)
-     const mine=readConflictValues(yours,cells),agent=readConflictValues(head.bytes,cells),was=before?readConflictValues(before.bytes,cells):undefined
+     const r=current,edit=r?.edit,owner=client,epoch=privateEpoch
+     const check=()=>{
+      if(signal.aborted||dead||!readable||offerStale||privacyRetirement||client!==owner||privateEpoch!==epoch||current!==r||r?.edit!==edit)throw Error('comparison_changed')
+     }
+     check()
+     // Read one workbook at a time. Never substitute the earlier submission
+     // for a live revision that changed or could not be captured.
+     const mine=await (async()=>{
+      if(r&&live(r)&&r.writable&&!r.blocked&&r.coordinator?.mergeBlocked()){
+       await r.coordinator.captureLocal()
+       check()
+       if(!r.capture||r.capture.editorRevision!==r.revision)throw Error('comparison_changed')
+       return readConflictValues(r.capture.bytes,cells)
+      }
+      const draft=await selectedDraft(recovery)
+      check()
+      return readConflictValues(draft.bytes,cells)
+     })()
+     const readValues=(snapshot:{bytes:Uint8Array})=>{check();return readConflictValues(snapshot.bytes,cells)}
+     const agent=await owner.read(signal).then(readValues)
+     const was=await owner.version(recovery.draft.baseVersion,signal).then(readValues).catch(()=>undefined)
+     check()
+     if(r)compared={signal:r.abort.signal,edit:r.edit,recovery}
      const rows:ConflictRow[]=cells.map(cell=>({...cell,mine:mine.get(cellKey(cell))??UNKNOWN,agent:agent.get(cellKey(cell))??UNKNOWN,...(was?{before:was.get(cellKey(cell))}:{})}))
      return {rows}
     }catch(error){if(signal.aborted)throw error;return {error:'The values could not be read here.'}}
    },
    async apply(recovery,batches){
     const r=current
+    const ensureCurrent=()=>{
+     if(!r||!live(r)||!readable||offerStale||privacyRetirement||compared?.signal!==r.abort.signal||compared.recovery!==recovery||compared.edit!==r.edit)throw Error('The Sheet changed. Compare again before applying your choices.')
+    }
+    ensureCurrent()
     // The editor never took the version the server merged (the person was typing in one of these cells), so
     // nothing has saved since. It takes that version now; the person's choices then go on top of it and the
     // next save goes against the head. The same conflict archived again on the way is this one, already decided.
@@ -1773,6 +1800,8 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      const caught:NativeRecovery[]=[];resolvingMerge=caught
      let moved=false
      try{moved=await r.coordinator.retryMerge()}finally{resolvingMerge=undefined}
+     if(live(r)&&r.edit!==compared?.edit)setRecoveries(rows=>[...rows,...caught])
+     ensureCurrent()
      const decided=new Set((recovery.overlap?conflictCells(recovery.overlap):undefined)?.map(cellKey)??[])
      for(const row of caught){
       const cells=row.overlap?conflictCells(row.overlap):undefined
@@ -1782,6 +1811,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      if(!moved||!live(r)||!r.writable)throw Error('The Sheet could not take the latest version yet (finish the cell you are typing in, then try again). Your copy is still kept.')
     }
     if(batches.length){
+     ensureCurrent()
      if(!r||!live(r)||!r.writable||r.blocked)throw Error('Start editing the Sheet to put your values back.')
      for(const batch of batches){
       try{await r.port.execute(batch,{asEdit:true},r.abort.signal)}
@@ -2024,10 +2054,15 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   conflictLoad.current?.abort()
   const abort=new AbortController();conflictLoad.current=abort
   setConflictOpen({recovery})
-  void conflictTools.current.load(recovery,abort.signal).then(comparison=>{if(!abort.signal.aborted)setConflictOpen(open=>open?.recovery===recovery?{recovery,comparison}:open)},()=>{})
+  void conflictTools.current.load(recovery,abort.signal).then(comparison=>{
+   if(abort.signal.aborted)return
+   if('error' in comparison||comparison.rows.some(row=>row.mine===UNKNOWN||row.agent===UNKNOWN))setCompareFailed(true)
+   setConflictOpen(open=>open?.recovery===recovery?{recovery,comparison}:open)
+  },()=>{})
  }
- // A2: a merged version the editor could not take is resolved in Compare; the older "Review changes" block would be a second conflict.
- const compareResolves=realtimeSheet&&agentConflicts>0&&(saveTrace?.reason==='merge_adoption'||saveTrace?.reason==='head_range_conflict')
+ // Only an ordinary cell collision can rely on Compare. An adoption
+ // refusal or failed comparison needs a way out with the live edits.
+ const compareResolves=realtimeSheet&&agentConflicts>0&&!compareFailed&&saveTrace?.reason==='head_range_conflict'
  const mayPublish=!connectionRetired&&view.can_edit===true&&view.can_share===true&&ownsEditor
  const mayDownload=readVerified&&!retainedBuffer&&!connectionRetired&&applicationId==='gridcraft'&&exportRefused?.reason!=='forbidden'
  const downloadBlocked=exporting||(exportRefused?.reason==='too_large'&&exportRefused.version===(savedVersion??openedVersion??''))
@@ -2174,7 +2209,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     <SheetConflictNotice agentName={agentName?.trim()||'The agent'} cells={`${recovery.overlap.slice(0,3).map(range=>`${range.sheet}!${range.a1}`).join(', ')}${recovery.overlap.length>3?` and ${recovery.overlap.length-3} more`:''}`}
      onCompare={()=>openConflict(recovery)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>
     {conflictOpen?.recovery===recovery&&<SheetConflictCompare agentName={agentName?.trim()||'the agent'} comparison={conflictOpen.comparison} editing={ownsEditor}
-     onApply={batches=>conflictTools.current.apply(recovery,batches).then(()=>setConflictOpen(undefined))} onLater={()=>setConflictOpen(undefined)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>}
+     onApply={batches=>conflictTools.current.apply(recovery,batches).then(()=>setConflictOpen(undefined),error=>{setCompareFailed(true);throw error})} onLater={()=>setConflictOpen(undefined)} onDownload={()=>copyRecovery.current(scopeKey,recovery)}/>}
    </React.Fragment>:recovery.draft.lossy?<div key={index} role="group" aria-label="Unsaved changes, incomplete file" className="flex flex-wrap items-center gap-2 px-2 py-1.5"><RotateCcw aria-hidden className="size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Unsaved changes on version {recovery.draft.baseVersion}, not saved: this copy lacks {fidelityPartsText(recovery.draft.lossy)}.<small className="block text-muted-foreground">The stored version keeps every part.</small></span><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Download incomplete copy</Button></div>:<div key={index} className="flex flex-wrap items-center gap-2 px-2 py-1.5"><RotateCcw aria-hidden className="size-4 shrink-0 text-warn"/><span className="min-w-0 flex-1">Local draft · version {recovery.draft.baseVersion}</span>{restorable.includes(recovery)&&mayEditLease&&<Button variant="outline" disabled={!mayRestore} onClick={()=>restoreDraft.current(recovery)}>Restore my changes</Button>}<Button variant="outline" onClick={()=>compare.current(recovery,scopeKey)}>Compare</Button><Button variant="outline" onClick={()=>copyRecovery.current(scopeKey,recovery)}>Keep a copy</Button></div>)}
   </div>}
   {readVerified&&!offerWithdrawn&&comparison&&<div className="grid gap-2 p-3 md:grid-cols-2"><p className="md:col-span-2">Server version {comparison.version} and {comparison.draftLabel?.toLowerCase()??'local draft'}: {comparison.equal?(comparison.files?'identical files':'identical data'):(comparison.files?'different files':'different data')}.{comparison.files?' Download the draft to open it next to the server version.':' The native data is read-only.'}</p>{comparison.files?<><span className="break-all text-xs">Server SHA256 {comparison.serverHash}</span><span className="break-all text-xs">{comparison.draftLabel??'Local draft'} SHA256 {comparison.draftHash}</span></>:<><label>Server version<textarea aria-label="Server version" readOnly value={comparison.server} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.serverHash}</span></label><label>{comparison.draftLabel??'Local draft'}<textarea aria-label={comparison.draftLabel??'Local draft'} readOnly value={comparison.draft} className="h-48 w-full font-mono text-xs"/><span className="break-all text-xs">SHA256 {comparison.draftHash}</span></label></>}<Button variant="outline" onClick={()=>setComparison(undefined)}>Close comparison</Button></div>}

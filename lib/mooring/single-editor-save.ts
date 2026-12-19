@@ -222,7 +222,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     // the original ticket live while later edits get their own local copy.
     // Worker backoff already uses the idle timer for local capture.
     const needsCopy = () => active && writable && !held && dirty && keptEdits < edits
-      && (!options.adoptMerged || offline || !pending?.waitingForWorker && (pending || unconfirmed || blocked === "merge_adoption"))
+      && (!options.adoptMerged || offline || !pending?.waitingForWorker && (pending || unconfirmed || blocked === "merge_adoption" || blocked === "head_range_conflict"))
     if (!offline && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
     if (!needsCopy()) return
     localTimer = setTimeout(() => {

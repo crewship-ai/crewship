@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs"
+import { unpackBoundedWorkbook, unpackConflictWorkbook } from "@/components/features/chat/artifact/xlsx-archive"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { strToU8, zipSync } from "fflate"
 import { describe, expect, it, vi } from "vitest"
@@ -19,6 +21,30 @@ function workbook(cells: string, parts: Record<string, Uint8Array | undefined> =
 }
 
 describe("reading the cells of an overlap (A2)", () => {
+  // Generate with e2e/craft-native/large_workbook.py <path> --mib 80.
+  it.runIf(process.env.GRIDCRAFT_CONFLICT_FIXTURE)("reads only the requested worksheets of an 80 MiB inventory workbook", () => {
+    const bytes = readFileSync(process.env.GRIDCRAFT_CONFLICT_FIXTURE!)
+    expect(bytes.byteLength).toBe(80 * 1024 * 1024)
+    expect(() => unpackBoundedWorkbook(bytes)).toThrow(/MiB input limit/)
+    const cells = ["Stock", "Returns"].map(sheet => ({ sheet, cell: "B2" }))
+    const values = readConflictValues(bytes, cells)
+    for (const cell of cells) expect(values.get(cellKey(cell))).toEqual({ text: "Pending", input: "Pending" })
+  }, 30_000)
+
+  it("charges only selected parts to the comparison budget and refuses truncated or corrupt data", () => {
+    const path = "xl/worksheets/sheet2.xml", parts = new Set([path])
+    const selected = strToU8("<worksheet/>")
+    const bytes = zipSync({ "xl/worksheets/sheet1.xml": new Uint8Array(4096), [path]: [selected, { level: 0 }] })
+    const files = unpackConflictWorkbook(bytes, parts, selected.length)
+    expect([...files.keys()]).toEqual([path])
+    expect(files.get(path)).toEqual(selected)
+    expect(() => unpackConflictWorkbook(bytes, parts, selected.length - 1)).toThrow(/too large/)
+    const position = Buffer.from(bytes).indexOf(selected)
+    expect(position).toBeGreaterThan(0)
+    bytes[position] ^= 1
+    expect(() => unpackConflictWorkbook(bytes, parts, selected.length)).toThrow(/checksum/)
+  })
+
   it("lists the cells of the ranges once, and refuses more than it can show", () => {
     expect(conflictCells([{ sheet: "Data", a1: "B2:C3" }, { sheet: "Data", a1: "B2" }])).toEqual([
       { sheet: "Data", cell: "B2" }, { sheet: "Data", cell: "C2" }, { sheet: "Data", cell: "B3" }, { sheet: "Data", cell: "C3" }])
