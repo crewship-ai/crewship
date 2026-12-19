@@ -138,7 +138,12 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 		return
 	}
 	// Making it: only the person who started the chat, as for every Sheet a chat references.
-	if !craftCallerOwnsChat(r.Context(), db, ws, chatID, source.UserID) {
+	owns, err := craftCallerOwnsChat(r.Context(), db, ws, chatID, source.UserID)
+	if err != nil {
+		craftNativeInitializeFault(w, "chat_owner", err)
+		return
+	}
+	if !owns {
 		replyCode(w, http.StatusForbidden, "chat_owner_only", "Only the person who started this chat can open its files in "+craftAppLabel(application)+".")
 		return
 	}

@@ -189,9 +189,16 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	// X-Craft-Chat: the Sheet is opened from a file in this chat and belongs to it from version 1.
 	// Only the caller's own chat; any other, or none, is the same 404 and nothing is created.
 	chat, chatNamed := r.Header.Get("X-Craft-Chat"), len(r.Header.Values("X-Craft-Chat")) > 0
-	if chatNamed && !craftCallerOwnsChat(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), chat, source.UserID) {
-		replyCode(w, 404, "chat_not_found", "Chat not found")
-		return
+	if chatNamed {
+		owns, err := craftCallerOwnsChat(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), chat, source.UserID)
+		if err != nil {
+			craftNativeInitializeFault(w, "chat_owner", err)
+			return
+		}
+		if !owns {
+			replyCode(w, 404, "chat_not_found", "Chat not found")
+			return
+		}
 	}
 	uploadKey := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context()), PageID: recForUpload.ID}
 	uploadScope := mooring.EditLeaseScope{WorkspaceID: uploadKey.WorkspaceID, ArtifactID: uploadKey.PageID}
@@ -525,12 +532,13 @@ var craftChatID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // craftCallerOwnsChat: chat is a chat of the workspace that userID started, the rule a message
 // reference follows (artifact_chat_refs_own_chat checks it again in the saving transaction).
-func craftCallerOwnsChat(ctx context.Context, db *sql.DB, workspaceID, chat, userID string) bool {
+func craftCallerOwnsChat(ctx context.Context, db *sql.DB, workspaceID, chat, userID string) (bool, error) {
 	if !craftChatID.MatchString(chat) || userID == "" {
-		return false
+		return false, nil
 	}
-	var one int
-	return db.QueryRowContext(ctx, `SELECT 1 FROM chats WHERE id=? AND workspace_id=? AND created_by=?`, chat, workspaceID, userID).Scan(&one) == nil
+	var owns bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats WHERE id=? AND workspace_id=? AND created_by=?)`, chat, workspaceID, userID).Scan(&owns)
+	return owns, err
 }
 
 // craftChatRefRecord adds the new Sheet to the chat in the transaction that stores its first
