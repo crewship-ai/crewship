@@ -327,6 +327,11 @@ The pilot selector alone grants no outer isolation. The test checks the
 stored consent separately. The crew-only sidecar must authenticate the
 server with its installation root before and after restart and replacement
 on the private bridge, independently of the public port and Responses fixture.
+The smoke checks the same crew and sidecar PID throughout. Each live health
+request verifies the server within a one-second budget. A separate probe in
+the crew requires HTTP 403 without authorization, then HTTP 200 for a
+synthetic crew-scoped run status request with a matching ID and an explicit
+inactive verdict. No user account or real model credential is needed.
 Each run needs exactly one matching command, a completed turn, an explicit zero exit and matching
 output at the CLI and model boundary. The random listing marker stays out
 of the prompt. No model account is involved.

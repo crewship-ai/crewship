@@ -6,14 +6,18 @@ export CREWSHIP_MANAGED_LAUNCH_CREWS=crew-1
 export CREWSHIP_SERVER_IMAGE=crewship:pr-build
 NEXTAUTH_SECRET=$(openssl rand -hex 32)
 ENCRYPTION_KEY=$(openssl rand -hex 32)
-export NEXTAUTH_SECRET ENCRYPTION_KEY
+CREWSHIP_INTERNAL_TOKEN="managed-fixture-$(openssl rand -hex 32)"
+export NEXTAUTH_SECRET ENCRYPTION_KEY CREWSHIP_INTERNAL_TOKEN
+echo "::add-mask::$CREWSHIP_INTERNAL_TOKEN"
 echo "::add-mask::$NEXTAUTH_SECRET"
 echo "::add-mask::$ENCRYPTION_KEY"
 base=/srv/crewship-managed
 sudo mkdir -m 0755 "$base"
 sudo install -d -o 1003 -g 1003 -m 0700 "$base"/{data,logs,storage}
 work=$(mktemp -d)
-compose=(docker compose -p managed-smoke -f docker/docker-compose.prod.yml -f docker/docker-compose.managed.yml)
+# The override contains only the environment variable name.
+printf 'services:\n  crewship:\n    environment:\n      - CREWSHIP_INTERNAL_TOKEN\n' > "$work/authority.yml"
+compose=(docker compose -p managed-smoke -f docker/docker-compose.prod.yml -f docker/docker-compose.managed.yml -f "$work/authority.yml")
 crew_id=
 cleanup() {
   if [[ $? != 0 ]]; then
@@ -64,9 +68,11 @@ pnpm --dir "$work" add --ignore-scripts --save-exact @openai/codex@0.177.4
 native=$(find "$work/node_modules" -type f -path '*/vendor/x86_64-unknown-linux-musl/bin/codex' -print -quit)
 test -x "$native"
 install -m 0555 "$native" "$work/crew/codex"
+CGO_ENABLED=0 go test -tags integration -c -o "$work/crew/ipc-test" ./internal/sidecar
 cat > "$work/crew/Dockerfile" <<'DOCKERFILE'
 FROM node:24-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e
 RUN groupadd -g 1001 agent && useradd -m -u 1001 -g agent -s /bin/bash agent
+COPY --chmod=0555 ipc-test /opt/native/ipc-test
 COPY --chmod=0555 codex /opt/native/codex
 DOCKERFILE
 docker build --network none -t crewship:managed-fixture "$work/crew"
@@ -86,7 +92,14 @@ pair=$(sed -n 's/^.*restart_fixture=//p' "$work/proof")
 [[ "$pair" =~ ^[0-9a-f]{64},[0-9a-f]{64}$ ]]
 crew_id=${pair%,*}
 expected=${pair#*,}
+sidecar_pid() {
+  docker top "$crew_id" -eo pid,uid,comm | awk '$2 == 1002 && $3 ~ /^crewship-sideca/ {print $1}'
+}
+original_pid=$(sidecar_pid)
+[[ "$original_pid" =~ ^[0-9]+$ ]]
 verify_identity() {
+  test "$(sidecar_pid)" = "$original_pid"
+  echo "Checking live IPC from crew $crew_id and sidecar PID $original_pid"
   test "$(docker inspect -f '{{len .NetworkSettings.Networks}}' "$crew_id")" = 1
   docker exec --user 1002:1002 "$crew_id" /usr/local/bin/crewship-sidecar --health-json --addr 127.0.0.1:9119 |
     jq -e --arg id "$expected" '.ipc_fingerprint == $id'

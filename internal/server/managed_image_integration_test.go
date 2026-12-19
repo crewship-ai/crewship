@@ -24,6 +24,7 @@ import (
 
 	"github.com/moby/moby/client"
 
+	"github.com/crewship-ai/crewship/internal/auth/internaltoken"
 	"github.com/crewship-ai/crewship/internal/managedipc"
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/orchestrator"
@@ -113,13 +114,37 @@ func TestManagedServerImage(t *testing.T) {
 		}
 		orch := orchestrator.New(p, nil, slog.Default())
 		orch.SetSidecarEnabled(true)
-		orch.SetManagedIPC(identity.Trust(), rand.Text())
+		master := os.Getenv("CREWSHIP_INTERNAL_TOKEN")
+		if !strings.HasPrefix(master, "managed-fixture-") {
+			t.Fatal("ephemeral fixture token required")
+		}
+		orch.SetManagedIPC(identity.Trust(), master)
 		spec := orchestrator.CrewSidecarSpec{ContainerID: id, CrewID: crew.ID, WorkspaceID: "ws-1", NetworkMode: "restricted"}
 		for range 2 {
 			if err := orch.EnsureCrewSidecar(ctx, spec); err != nil {
 				t.Fatal(err)
 			}
 		}
+		// Only the derived test-crew authority travels over stdin. The
+		// server master and CA signing key stay outside the crew.
+		boot, err := json.Marshal(orchestrator.SidecarIPCConfig{BaseURL: managedipc.Origin, InstallationRoot: identity.Trust(), Token: internaltoken.DeriveCrewToken(master, spec.WorkspaceID, spec.CrewID)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		check, err := p.Exec(ctx, provider.ExecConfig{
+			ContainerID: id, User: "1002:1002", WorkingDir: "/",
+			Cmd: []string{"/opt/native/ipc-test", "-test.v", "-test.run", "^TestManagedIPCRunStatus$", "-test.timeout=20s"},
+			Env: []string{"FIXTURE_RUN_STATUS=1"}, Stdin: bytes.NewReader(boot)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		out, readErr := io.ReadAll(io.LimitReader(check.Reader, 8192))
+		check.Reader.Close()
+		running, code, err := p.ExecInspect(ctx, check.ExecID)
+		if readErr != nil || err != nil || running || code != 0 || !bytes.Contains(out, []byte("--- PASS: TestManagedIPCRunStatus ")) {
+			t.Fatalf("crew-scoped run status failed code=%d read=%v inspect=%v output=%s", code, readErr, err, out)
+		}
+		t.Log("verified run status over TLS: unauthenticated 403, crew-scoped 200 with matching run ID and active=false")
 		t.Logf("verified IPC over %s, crew network=crewship-agents, identity=%s", managedipc.Origin, ipcID)
 	})
 	const native = "/opt/native/codex"
