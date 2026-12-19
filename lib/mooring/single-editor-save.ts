@@ -218,13 +218,16 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // reloaded page still offers it. Only a capture: nothing is sent from here.
   function keepSoon(delay = options.localCaptureMs ?? LOCAL_CAPTURE_MS) {
     clearTimeout(localTimer); localTimer = undefined
-    // A realtime Sheet keeps its own one capture per publication (busy retries included); offline, no
-    // publication goes out, so its edits are kept here like any other Sheet's (D12).
-    if (options.adoptMerged && !offline && blocked !== "merge_adoption" || !active || !writable || held || !dirty || keptEdits >= edits) return
+    // Only publication waits for the preceding package checkpoint. Keep
+    // the original ticket live while later edits get their own local copy.
+    // Worker backoff already uses the idle timer for local capture.
+    const needsCopy = () => active && writable && !held && dirty && keptEdits < edits
+      && (!options.adoptMerged || offline || !pending?.waitingForWorker && (pending || unconfirmed || blocked === "merge_adoption"))
     if (!offline && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
+    if (!needsCopy()) return
     localTimer = setTimeout(() => {
       localTimer = undefined
-      if (active && writable && !held && dirty && keptEdits < edits) void save(undefined, undefined, false, true).catch(() => {})
+      if (needsCopy()) void save(undefined, undefined, false, true).catch(() => {})
     }, delay)
   }
   // Set once read access is gone; every later refusal names it (#4721).
@@ -475,7 +478,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
           traceRequest(attempt.draft, trace)
           // Large merges also need upload progress and time to read back the canonical file.
           const largeMerge = options.adoptMerged && attempt.draft.bytes.byteLength > MAX_NATIVE_BYTES
-          const deadline = reconcile && !largeMerge ? timeoutMs : publicationTimeoutMs(attempt.draft.bytes.byteLength)
+          // A lost merge response can return the entire canonical workbook.
+          // Reconcile has no upload progress callback to extend its deadline.
+          const deadline = !reconcile ? publicationTimeoutMs(attempt.draft.bytes.byteLength)
+            : largeMerge ? options.publicationTimeoutMs ?? options.timeoutMs ?? MAX_WORKBOOK_TRANSFER_MS : timeoutMs
+          if (options.adoptMerged && edits > attempt.epoch && localTimer === undefined) keepSoon()
           const send = () => bounded((signal, progress) => reconcile ? options.transport.reconcile!(attempt.draft, signal) : progress ? options.transport.save(attempt.draft, signal, progress) : options.transport.save(attempt.draft, signal), operation.abort, deadline, reconcile || (options.adoptMerged && !largeMerge) ? undefined : attempt.draft.bytes.byteLength)
           result = await (trace ? trace.phase("roundTripMs", send) : send())
         } catch (error) {
@@ -583,14 +590,13 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (manual) manualCount++
     clearTimeout(timer)
     preparingCount++
-    const sequence = ++nextPreparation
     let captureId: string | undefined
     // GridCraft's merge and exact ACK both replace the package behind an export.
     // Start every publication from the package installed by the preceding one.
     // Local protection can still capture while an unresolved request is in flight.
     const serializePublication = Boolean(options.adoptMerged) && !localOnly
     const predecessor = serializePublication ? mergedPublications : undefined
-    async function capture(): Promise<Prepared | undefined> {
+    async function capture(sequence: number): Promise<Prepared | undefined> {
       // A newer idle request supersedes queued autosaves, but never an active
       // snapshot or an explicit manual ticket. Capture locally even while the
       // transport is pending/uncertain; those fences apply only to sending.
@@ -651,7 +657,10 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       }
     }
     function prepare() {
-      const preparing = preparations.then(capture)
+      // A manual publication may have waited behind an ACK while a newer
+      // local draft ran first. Fence journal writes in actual capture order.
+      const sequence = ++nextPreparation
+      const preparing = preparations.then(() => capture(sequence))
       preparations = preparing.then(() => {}, () => {})
       return preparing
     }
