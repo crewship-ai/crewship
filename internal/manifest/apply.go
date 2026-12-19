@@ -244,6 +244,14 @@ type Result struct {
 	NotApplied []string
 }
 
+func (s *CrewSpec) miseConfig() (string, error) {
+	var legacy string
+	if s.Devcontainer != nil {
+		legacy = s.Devcontainer.Mise
+	}
+	return s.Mise.ConfigJSON(legacy)
+}
+
 // buildCrewBody packs a CrewSpec into the body the /crews POST
 // endpoint expects. Returns an error when the services payload
 // can't be marshalled — silently dropping it would let apply
@@ -276,6 +284,13 @@ func buildCrewBody(name, slug string, spec *CrewSpec) (map[string]any, error) {
 		}
 		body["services_json"] = string(data)
 	}
+	mise, err := spec.miseConfig()
+	if err != nil {
+		return nil, err
+	}
+	if mise != "" {
+		body["mise_config"] = mise
+	}
 	if spec.Devcontainer != nil {
 		dc := spec.Devcontainer
 		if dc.MemoryMB != nil {
@@ -300,9 +315,6 @@ func buildCrewBody(name, slug string, spec *CrewSpec) (map[string]any, error) {
 			body["runtime_image"] = dc.RuntimeImage
 		} else if dc.Image != "" {
 			body["runtime_image"] = dc.Image
-		}
-		if dc.Mise != "" {
-			body["mise_config"] = dc.Mise
 		}
 		cfg, err := buildDevcontainerJSON(dc)
 		if err != nil {

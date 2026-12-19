@@ -149,8 +149,14 @@ func (v *validator) checkCrewSpec(meta Metadata, spec *CrewSpec, wsCreds map[str
 	v.checkAutoManagedCollisions(crewLabel, spec, mergeCredIndex(wsCreds, spec.Credentials))
 	v.checkFiles(crewLabel, spec.Files)
 
-	if len(spec.Agents) == 0 {
-		v.errf("%s: at least one agent is required", crewLabel)
+	mise, err := spec.miseConfig()
+	if err != nil {
+		v.errf("%s: %v", crewLabel, err)
+	}
+	// Export writes agents: [] for an empty crew and deliberately omits
+	// consent. Accept that explicit list even without other settings.
+	if spec.Agents == nil && mise == "" && spec.AllowCodexOuterSandbox == nil {
+		v.errf("%s: at least one agent is required unless you declare agents: [], mise or Codex consent", crewLabel)
 	}
 
 	skills := mergeSkillIndex(wsSkills, spec.Skills)

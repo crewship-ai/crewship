@@ -14,15 +14,11 @@ provenance and lifecycle. An exported workspace round-trips through
 `kind: Crew` for crews whose slug doesn't match a known template (the
 common case, since operators usually rename on deploy).
 
-The kind is implemented in `internal/manifest/kinds/crew.go`.
-
-> **Agents are separate documents.** A standalone `kind: Crew`
-> document defines only the crew row (and its sidecars / container
-> config). Its agents are authored either as standalone
-> [`kind: Agent`](/manifest/agent) documents that reference this crew by
-> `crew_slug`, or inline under a [`kind: Workspace`](/manifest/workspace)
-> bundle's nested crew shape. The standalone Crew document does **not**
-> carry an `agents:` list.
+A standalone Crew requires `spec.runtime_image`. Author its agents as
+[`kind: Agent`](/manifest/agent) documents referencing the crew by `crew_slug`.
+Adding any of `spec.agents` (even `[]`), `skills`, `credentials` or `mcp_servers`
+selects the bundled crew format used by [Workspace](/manifest/workspace).
+Both formats accept the same mise and Codex settings below.
 
 ## YAML schema
 
@@ -80,6 +76,7 @@ spec:
 | `spec.runtime_image` | string | **yes** | Base image the devcontainer build extends. No sane default exists, so the manifest requires it explicitly. |
 | `spec.devcontainer` | object | no | devcontainer.json overlay (see below). |
 | `spec.mise` | object | no | `.mise.toml` overlay (see below). |
+| `spec.allow_codex_outer_sandbox` | boolean | no | Explicit workspace owner or administrator consent for qualified Codex outer isolation. |
 | `spec.services` | []object | no | Sidecar containers (see below). `services: []` clears all sidecars; an absent key leaves them alone. |
 
 ### `spec.devcontainer`
@@ -145,7 +142,41 @@ Two caveats worth knowing:
 > `spec.devcontainer.image` is the same thing — set **one only**; a
 > divergent pair is rejected as a paste mistake.
 
+### `spec.allow_codex_outer_sandbox`
+
+Use the literal boolean `true` to grant consent or `false` to revoke it.
+Omission preserves the current setting on update. New crews start with
+consent off. Neither a Codex tool pin nor a `CODEX_CLI` agent grants consent.
+Exports omit the setting even when enabled.
+
+Changes use the same audited PATCH as `crew update` and require a workspace
+owner or administrator. Runtime qualification and preflight still apply.
+For a new crew, apply creates it first and sends explicit consent separately
+using the returned ID. If the server denies the change or fails to confirm
+the requested value, apply reports an error. The crew remains in place.
+Retry the same manifest as an authorized user in the default upsert mode.
+Apply matches the existing slug and skips writes once the settings match.
+
 ### `spec.mise`
+
+```yaml
+apiVersion: crewship/v1
+kind: Crew
+metadata: {slug: demo, name: Demo}
+spec:
+  runtime_image: node:22
+  mise:
+    tools:
+      node: "22"
+    ai_cli_check: required
+  allow_codex_outer_sandbox: false
+```
+
+Place the native lock bundle under `spec.mise.lock`, with `schema_version: 1`
+and a `files` map from paths such as `mise.lock` to complete file contents.
+The legacy `spec.devcontainer.mise` accepts a TOML or JSON string. Declaring
+both forms fails validation before any writes. Omitting both leaves the
+stored configuration unchanged on update.
 
 | Field | Type | Notes |
 |---|---|---|

@@ -134,6 +134,9 @@ func (c *Client) invalidateMCPs(crewID string)   { delete(c.mcpsByCrew, crewID) 
 // ---------- crews ----------
 
 type CrewResponse struct {
+	// Missing acknowledgements must be distinguishable from explicit false.
+	AllowCodexOuterSandbox *bool `json:"allow_codex_outer_sandbox"`
+
 	ID                    string   `json:"id"`
 	WorkspaceID           string   `json:"workspace_id"`
 	Name                  string   `json:"name"`
@@ -222,6 +225,9 @@ func (c *Client) UpdateCrew(ctx context.Context, crewID string, body map[string]
 		return nil, fmt.Errorf("decode crew: %w", err)
 	}
 	c.invalidateCrews()
+	if want, ok := body["allow_codex_outer_sandbox"].(bool); ok && (crew.AllowCodexOuterSandbox == nil || *crew.AllowCodexOuterSandbox != want) {
+		return nil, fmt.Errorf("server did not acknowledge Codex outer-isolation consent for crew %s", crewID)
+	}
 	return &crew, nil
 }
 

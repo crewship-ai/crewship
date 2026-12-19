@@ -25,7 +25,10 @@
 // behaviour.
 package manifest
 
-import "github.com/crewship-ai/crewship/internal/manifest/crewfile"
+import (
+	"github.com/crewship-ai/crewship/internal/manifest/crewfile"
+	"github.com/crewship-ai/crewship/internal/manifest/kinds"
+)
 
 // APIVersion is the version string the parser recognises. Future
 // breaking changes bump this to v2; v1 stays supported indefinitely
@@ -252,11 +255,13 @@ type CrewSpec struct {
 	Icon        string `yaml:"icon,omitempty"        json:"icon,omitempty"`
 	Color       string `yaml:"color,omitempty"       json:"color,omitempty"`
 
-	Devcontainer *Devcontainer `yaml:"devcontainer,omitempty" json:"devcontainer,omitempty"`
-	Credentials  []Credential  `yaml:"credentials,omitempty"  json:"credentials,omitempty"`
-	MCPServers   []MCPServer   `yaml:"mcp_servers,omitempty"  json:"mcp_servers,omitempty"`
-	Skills       []Skill       `yaml:"skills,omitempty"       json:"skills,omitempty"`
-	Agents       []Agent       `yaml:"agents"                 json:"agents"`
+	Mise                   *kinds.MiseConfig        `yaml:"mise,omitempty" json:"mise,omitempty"`
+	AllowCodexOuterSandbox *kinds.CodexOuterConsent `yaml:"allow_codex_outer_sandbox,omitempty" json:"allow_codex_outer_sandbox,omitempty"`
+	Devcontainer           *Devcontainer            `yaml:"devcontainer,omitempty" json:"devcontainer,omitempty"`
+	Credentials            []Credential             `yaml:"credentials,omitempty"  json:"credentials,omitempty"`
+	MCPServers             []MCPServer              `yaml:"mcp_servers,omitempty"  json:"mcp_servers,omitempty"`
+	Skills                 []Skill                  `yaml:"skills,omitempty"       json:"skills,omitempty"`
+	Agents                 []Agent                  `yaml:"agents"                 json:"agents"`
 
 	// Services describes sidecar containers (Postgres, Redis,
 	// MySQL, etc.) that run alongside the agent container on the
