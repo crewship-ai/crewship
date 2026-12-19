@@ -32,6 +32,7 @@ import (
 
 	"github.com/crewship-ai/crewship/internal/crewstart"
 	"github.com/crewship-ai/crewship/internal/devcontainer"
+	"github.com/crewship-ai/crewship/internal/provider"
 )
 
 // ContainerStart brings a crew's runtime container up and returns once
@@ -121,10 +122,15 @@ func (h *CrewHandler) ContainerStart(w http.ResponseWriter, r *http.Request) {
 	// postgres" is something they have to be told to their face.
 	var notices []string
 	containerID, err := crewstart.New(h.container, NewCrewConfigCompleter(h.db), h.logger).
-		StartNotify(ctx, cfg, func(n crewstart.Notice) {
+		StartNotify(provider.WithManualRuntimeStart(ctx), cfg, func(n crewstart.Notice) {
 			notices = append(notices, n.Message)
 		})
 	if err != nil {
+		if errors.Is(err, provider.ErrRuntimeOccupied) || errors.Is(err, provider.ErrRuntimeUseBusy) {
+			h.logger.Info("container start: runtime busy", "crew_id", crewID, "error", err)
+			replyError(w, http.StatusConflict, "The crew runtime is busy and cannot be updated yet. Retry after active work, terminals or runtime changes finish.")
+			return
+		}
 		// A mount the crew's stored configuration declares that the rules
 		// no longer allow is the crew owner's to fix, not a runtime failure:
 		// 422 with the repair message.
