@@ -182,14 +182,14 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
         return fallback(url, init)
       }) as typeof fetch
     })
-    async function attach(draft = false) {
+    async function attach(draft = false, extra = new File(["notes"], "notes.txt")) {
       if (!draft) rows.add(id)
       const view = render(<ChatPanel {...props} draft={draft} />)
       await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled())
       if (!draft) await waitFor(() => expect(reads.some(u => u.includes("/entity-refs"))).toBe(true))
-      const files = [new File(["PK"], name), new File(["notes"], "notes.txt")]
+      const files = [new File(["PK"], name), extra]
       fireEvent.change(view.container.querySelector('input[type="file"][multiple]')!, { target: { files } })
-      await screen.findByRole("button", { name: /Open Přehled čerpání.xlsx as a Sheet/ })
+      await screen.findAllByRole("button", { name: /Open Přehled čerpání.xlsx as a Sheet/ })
       await waitFor(() => expect(useComposerStore.getState().attachments[key]?.map(a => a.status)).toEqual(["ready", "ready"]))
       expect(check).not.toHaveBeenCalled()
       return view
@@ -235,6 +235,70 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
       expect(sendMessage).not.toHaveBeenCalled()
     })
 
+    it("replaces only the selected upload when two workbooks share a name and size", async () => {
+      await attach(false, new File(["XX"], name))
+      const [first, second] = useComposerStore.getState().attachments[key]
+      expect(first.id).not.toEqual(second.id)
+      fireEvent.click(screen.getAllByRole("button", { name: /Open Přehled čerpání.xlsx as a Sheet/ })[1])
+      await screen.findByTestId("opened-sheet")
+      expect(useComposerStore.getState().attachments[key]).toEqual([first])
+    })
+
+    it("requires a plain-file choice after returning to an interrupted Sheet", async () => {
+      initialize.mockResolvedValueOnce(Response.json({ code: "chat_not_found" }, { status: 404 }))
+      const view = await attach()
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      view.unmount()
+      render(<ChatPanel {...props} />)
+      await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled())
+      expect(useComposerStore.getState().attachments[key].map(a => a.name)).toEqual([name, "notes.txt"])
+      expect(useComposerStore.getState().attachments[key][0].file).toBeUndefined()
+      const { input } = await typeAndSend("Keep this draft")
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("interrupted Sheet")))
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Keep this draft")
+      fireEvent.click(screen.getByRole("button", { name: "Send as a plain file" }))
+      expect(sendMessage).not.toHaveBeenCalled()
+      await typeAndSend("Keep this draft")
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+      expect(sendMessage.mock.calls[0][0]).toContain(name)
+      expect(sendMessage.mock.calls[0][0]).toContain("notes.txt")
+    })
+
+    it("keeps an interrupted upload in its original chat and clears it on account change", async () => {
+      let finish!: (response: Response) => void
+      initialize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const view = await attach()
+      open()
+      await waitFor(() => expect(initialize).toHaveBeenCalledOnce())
+      view.rerender(<ChatPanel {...props} sessionId="other" />)
+      expect(screen.queryByText(/Check Artifacts before/)).toBeNull()
+      await act(async () => { finish(Response.json({ code: "chat_not_found" }, { status: 404 })) })
+      view.rerender(<ChatPanel {...props} />)
+      await screen.findByText(/Check Artifacts before/)
+      expect(screen.queryByRole("button", { name: /Open Přehled/ })).toBeNull()
+      access.user = "other"
+      view.rerender(<ChatPanel {...props} />)
+      expect(screen.queryByText(/Check Artifacts before/)).toBeNull()
+      expect(useComposerStore.getState().attachments[key]).toBeUndefined()
+      expect(sendMessage).not.toHaveBeenCalled()
+    })
+
+    it("does not restore a Sheet choice dismissed on purpose", async () => {
+      check.mockResolvedValueOnce(Response.json([]))
+      const view = await attach()
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss " + name }))
+      view.unmount()
+      render(<ChatPanel {...props} />)
+      await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled())
+      expect(screen.queryByText(/Check Artifacts before/)).toBeNull()
+      await typeAndSend("File only")
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+    })
+
     it("confirms a newly uploaded draft without a first message and retries a transient check", async () => {
       check.mockResolvedValueOnce(new Response(null, { status: 503 }))
       await attach(true)
@@ -247,6 +311,7 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
       expect(creates).toEqual([id])
       expect(requests).toEqual(["attach", "attach", "check", "check", "page", "initialize", "release"])
       expect(initChats).toEqual([id])
+      expect(useComposerStore.getState().attachments[key].map(a => a.name)).toEqual(["notes.txt"])
       expect(sendMessage).not.toHaveBeenCalled()
     })
 

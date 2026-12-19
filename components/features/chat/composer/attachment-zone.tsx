@@ -332,7 +332,12 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         return
       }
       // A workbook is also offered as a Sheet; one too large to attach is only offered.
-      const files = sheetIntake ? sheetIntake(added) : added
+      // Share the offer ID with its chip while we still have the original File.
+      // An upload drops the File on success. Never match chips by name or size.
+      const offerIds = new Map<File, string[]>()
+      const files = sheetIntake ? sheetIntake(added, (file, id) => {
+        offerIds.set(file, [...(offerIds.get(file) ?? []), id])
+      }) : added
       if (files.length === 0) return
       const epoch = currentScopeEpoch()
       // Optimistically add chips with status: uploading; flip to ready
@@ -362,7 +367,7 @@ export function useAttachmentUpload(agentId: string, sessionId: string) {
         queued.push({
           file: f,
           att: {
-            id: crypto.randomUUID(),
+            id: offerIds.get(f)?.shift() ?? crypto.randomUUID(),
             name: f.name,
             size: f.size,
             type: f.type || "application/octet-stream",
