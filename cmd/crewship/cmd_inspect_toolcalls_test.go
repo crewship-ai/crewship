@@ -145,3 +145,18 @@ func TestInspectRunE_CountsToolCallsFromAgentSpans(t *testing.T) {
 		t.Errorf("expected 1 error (one failed run.agent_span), got:\n%s", out)
 	}
 }
+
+func TestInspectCodexMissingShellExit(t *testing.T) {
+	entries := []map[string]any{
+		{"entry_type": "run.agent_span", "severity": "warn", "summary": "Tool call shell", "payload": map[string]any{
+			"status": "error", "attributes": map[string]any{"outcome": "unknown"},
+		}},
+		{"entry_type": "run.completed", "severity": "info"},
+	}
+	out := stripANSI(covCaptureStdoutCli9(t, func() {
+		printInspectTable("run", "agent", "id", "model", entries)
+	}))
+	if !strings.Contains(out, "[error] unknown") || !strings.Contains(out, "errors: 1") {
+		t.Errorf("missing shell outcome on a completed turn: %s", out)
+	}
+}

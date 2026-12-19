@@ -166,6 +166,20 @@ Recreate a stale runtime if its launcher mount fails qualification. Consent
 alone does not require a rebuild. A failed preflight refuses execution.
 Set the flag to false to revoke consent for new runs. MINIMAL stays read-only.
 
+### Verify a shell command
+
+A model can answer even when a command failed. After the run ends, use
+`crewship inspect "$RUN_ID" --format json` to check the `run.agent_span`
+entries. A successful Codex shell span has `payload.kind` set to `bash`,
+`payload.name` set to `shell`, `payload.status` set to `ok`, and
+`payload.attributes` with `outcome: "completed"` and `exit_code: "0"`.
+An absent span or missing exit code leaves execution unverified. A retry
+can clear a namespace failure only when the same command exits successfully
+and the turn completes. MCP calls have their own results.
+
+The journal omits command arguments and output. For a smoke test, verify
+the expected effect independently, especially when several commands ran.
+
 ## MCP
 
 Codex uses TOML, not JSON. Crewship writes `/crew/agents/<slug>/.codex/config.toml` (HOME, NOT workdir — Codex requires interactive trust ceremony for project-scoped configs).
