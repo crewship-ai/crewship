@@ -17,8 +17,20 @@ cleanup() {
   "${compose[@]}" down --timeout 5
 }
 trap cleanup EXIT
+check_port() {
+  "${compose[@]}" config --format json | jq -e --arg host "$1" --arg port "$2" '
+    .services.crewship.ports as $ports |
+    ($ports | length) == 1 and $ports[0].host_ip == $host and
+    $ports[0].published == $port and $ports[0].target == 8080 and
+    $ports[0].protocol == "tcp"'
+}
+check_port 127.0.0.1 8080
+CREWSHIP_PUBLISH_ADDRESS=192.0.2.10 CREWSHIP_PORT=18080 check_port 192.0.2.10 18080
 "${compose[@]}" pull docker-socket-proxy
 "${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 120
+test "$(docker port crewship 8080/tcp)" = 127.0.0.1:8080
+curl -fsS --max-time 5 http://127.0.0.1:8080/healthz >/dev/null
+test "$(docker network inspect managed-smoke_server-egress --format '{{len .Containers}}')" = 1
 # Refuse both an identity collision and a writable but mismatched host bind.
 refuse_start() {
   local expected=$1 status=0

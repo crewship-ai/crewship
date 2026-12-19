@@ -21,6 +21,9 @@ import (
 	"testing"
 	"time"
 
+	"github.com/moby/moby/client"
+
+	"github.com/crewship-ai/crewship/internal/config"
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
 	"github.com/crewship-ai/crewship/internal/provider"
 	dockerprovider "github.com/crewship-ai/crewship/internal/provider/docker"
@@ -78,6 +81,42 @@ func TestManagedServerImage(t *testing.T) {
 		}
 		return strings.TrimSpace(string(b))
 	}
+	inspection, err := p.DockerClient().ContainerInspect(ctx, id, client.ContainerInspectOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	networks := inspection.Container.NetworkSettings
+	if networks == nil || len(networks.Networks) != 1 || networks.Networks["crewship-agents"] == nil {
+		t.Fatal("crew must be attached only to crewship-agents")
+	}
+	// This check carries no credentials. It is independent of the model
+	// fixture's listener, which is on a different port and has no IPC routes.
+	t.Run("ipc", func(t *testing.T) {
+		port := config.Default().Server.Port
+		if os.Getenv("CREWSHIP_PORT") != "" {
+			t.Fatal("unexpected override of server port")
+		}
+		probe := func(host string) string {
+			return execute(t, []string{"/usr/local/bin/node", "-e", `
+ const http = require("node:http");
+ const req = http.get(process.argv[1], {signal: AbortSignal.timeout(5000)}, res => {
+   let data = "";
+   res.on("data", chunk => data += chunk);
+   res.on("end", () => {
+     const body = JSON.parse(data);
+     console.log(res.statusCode, body.service, body.status);
+   });
+ });
+ req.on("error", err => console.log(err.code));
+ `, fmt.Sprintf("http://%s:%d/healthz", host, port)}, nil)
+		}
+		direct := probe(os.Getenv("FIXTURE_ADDRESS"))
+		actual := probe(p.HostAddress())
+		t.Logf("crew network=crewship-agents server health=%s IPC %s:%d health=%s", direct, p.HostAddress(), port, actual)
+		if direct != "200 crewshipd ok" || actual != "200 crewshipd ok" {
+			t.Error("crew cannot reach the server on its production IPC route")
+		}
+	})
 	const native = "/opt/native/codex"
 	if got := execute(t, []string{native, "--version"}, nil); got != "codex-cli 0.177.4" {
 		t.Fatalf("unexpected CLI %q", got)

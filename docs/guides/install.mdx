@@ -294,9 +294,15 @@ docker compose -f docker/docker-compose.prod.yml -f docker/docker-compose.manage
 ```
 
 The first mkdir must fail if the root exists. For subsequent starts reuse
-only the Compose command with the same secrets and paths. Keep port 8080
-reachable from the crew host gateway and restrict external access at the
-host boundary. The additional bridge gives the server outbound connectivity.
+only the Compose command with the same secrets and paths. The overlay
+replaces the entire port list with a single `127.0.0.1:8080` mapping.
+A local reverse proxy can use that address. For a remote reverse proxy,
+set `CREWSHIP_PUBLISH_ADDRESS` to a specific private host IP and
+`CREWSHIP_PORT` to the required host port. Restrict access at the host
+boundary. Loopback alone cannot serve crew IPC via `host.docker.internal:8080`.
+If using IPC, publish specifically on the Docker host gateway on port
+8080 and route the reverse proxy to that IP. Verify reachability from the
+crew before enabling chat. Only the server joins the additional outbound bridge.
 Only the socket proxy sees the Docker socket. Its allowlist is unchanged.
 A validated cached image can be reused without committing a container.
 A fresh provisioning build needs the separately reviewed `COMMIT` opt-in

@@ -4,6 +4,11 @@ services:
   crewship:
     image: ${CREWSHIP_SERVER_IMAGE:?Set CREWSHIP_SERVER_IMAGE to the release image digest}
     user: "1003:1003"
+    ports: !override
+      - target: 8080
+        published: "${CREWSHIP_PORT:-8080}"
+        host_ip: "${CREWSHIP_PUBLISH_ADDRESS:-127.0.0.1}"
+        protocol: tcp
     environment:
       HOME: /home/managed
       CREWSHIP_DATA_DIR: /data
