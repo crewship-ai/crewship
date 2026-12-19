@@ -29,11 +29,10 @@ import (
 	"github.com/spf13/cobra"
 
 	"github.com/crewship-ai/crewship/internal/cli"
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
 
-// Keep the in-memory multipart builder within the chat upload budgets: the
-// server's ceiling per file (ratelimitcfg.MaxUploadFileMiB) and two such files
-// per start. An instance may set a lower limit; the server then refuses.
+// The server enforces the configured limit and validates large workbooks.
 const (
 	chatStartFileLimit  int64 = 80 << 20
 	chatStartBatchLimit       = 2 * chatStartFileLimit
@@ -284,45 +283,131 @@ type chatStartResult struct {
 	Attachments []map[string]any `json:"attachments" yaml:"attachments"`
 }
 
-// chatStartForm builds the multipart body of a start with files.
-func chatStartForm(requestID, text string, files []string, queueIfBusy bool) (*bytes.Buffer, string, error) {
+// chatUploadForm keeps only the multipart framing in memory. Interleave
+// the headers with open files so preflight and transfer use the same handles.
+type chatUploadForm struct {
+	io.Reader
+	files     []*os.File
+	temporary []string
+}
+
+func (form *chatUploadForm) cleanup() {
+	for _, file := range form.files {
+		file.Close()
+	}
+	for _, path := range form.temporary {
+		os.Remove(path)
+	}
+}
+
+// An early EOF must abort the request before the next multipart boundary.
+type chatFilePart struct {
+	file      *os.File
+	remaining int64
+}
+
+func (part *chatFilePart) Read(p []byte) (int, error) {
+	n, err := part.file.Read(p)
+	part.remaining -= int64(n)
+	if part.remaining < 0 || err == io.EOF && part.remaining != 0 {
+		return 0, fmt.Errorf("attachment size changed during upload")
+	}
+	return n, err
+}
+
+func chatStartForm(requestID, text string, files []string, queueIfBusy bool) (*chatUploadForm, string, error) {
+	return chatMultipartForm(files, true, func(mw *multipart.Writer) {
+		_ = mw.WriteField("client_request_id", requestID)
+		_ = mw.WriteField("content", text)
+		if strings.TrimSpace(text) != "" {
+			_ = mw.WriteField("send", "true")
+		}
+		if queueIfBusy {
+			_ = mw.WriteField("queue_if_busy", "true")
+		}
+	})
+}
+
+func chatMultipartForm(paths []string, allowWorkbook bool, fields func(*multipart.Writer)) (*chatUploadForm, string, error) {
+	if len(paths) > 8 {
+		return nil, "", fmt.Errorf("a chat start accepts at most 8 files")
+	}
+	form := &chatUploadForm{}
+	defer func() {
+		if form.Reader == nil {
+			form.cleanup()
+		}
+	}()
 	var buf bytes.Buffer
 	mw := multipart.NewWriter(&buf)
-	_ = mw.WriteField("client_request_id", requestID)
-	_ = mw.WriteField("content", text)
-	if strings.TrimSpace(text) != "" {
-		_ = mw.WriteField("send", "true")
+	if fields != nil {
+		fields(mw)
 	}
-	if queueIfBusy {
-		_ = mw.WriteField("queue_if_busy", "true")
-	}
-	var total int64
-	for _, path := range files {
-		fh, err := os.Open(path)
+	var parts []io.Reader
+	var total, ordinary int64
+	const workbookLimit = ratelimitcfg.MaxWorkbookMiB << 20
+	const batchLimit = max(chatStartBatchLimit, workbookLimit)
+	for _, path := range paths {
+		file, err := os.Open(path)
 		if err != nil {
 			return nil, "", err
 		}
-		fw, err := mw.CreateFormFile("file", filepath.Base(path))
-		if err != nil {
-			fh.Close()
-			return nil, "", err
-		}
-		n, err := io.Copy(fw, io.LimitReader(fh, min(chatStartFileLimit, chatStartBatchLimit-total)+1))
-		fh.Close()
+		form.files = append(form.files, file)
+		info, err := file.Stat()
 		if err != nil {
 			return nil, "", err
 		}
-		if n > chatStartFileLimit {
-			return nil, "", fmt.Errorf("file exceeds the %s limit", binaryBytes(chatStartFileLimit))
+		limit := chatStartFileLimit
+		if allowWorkbook {
+			switch strings.ToLower(filepath.Ext(path)) {
+			case ".xlsx", ".xlsm":
+				limit = workbookLimit
+			}
 		}
-		if total += n; total > chatStartBatchLimit {
+		size := info.Size()
+		if !info.Mode().IsRegular() {
+			// Pipes have no reliable size. Check them before sending the form
+			// without keeping their contents in memory.
+			tmp, err := os.CreateTemp("", "crewship-attachment-*")
+			if err != nil {
+				return nil, "", err
+			}
+			form.files = append(form.files, tmp)
+			form.temporary = append(form.temporary, tmp.Name())
+			size, err = io.Copy(tmp, io.LimitReader(file, min(limit, batchLimit-total)+1))
+			if err != nil {
+				return nil, "", err
+			}
+			if _, err = tmp.Seek(0, io.SeekStart); err != nil {
+				return nil, "", err
+			}
+			file = tmp
+		}
+		if size > limit {
+			return nil, "", fmt.Errorf("%s exceeds the %s limit", filepath.Base(path), binaryBytes(limit))
+		}
+		// The server counts all files through 80 MiB toward the ordinary budget.
+		if size <= chatStartFileLimit {
+			ordinary += size
+		}
+		if ordinary > chatStartBatchLimit {
 			return nil, "", fmt.Errorf("files exceed the %s limit of one start", binaryBytes(chatStartBatchLimit))
 		}
+		total += size
+		if total > batchLimit {
+			return nil, "", fmt.Errorf("files exceed the %s limit of one start", binaryBytes(batchLimit))
+		}
+		if _, err := mw.CreateFormFile("file", filepath.Base(path)); err != nil {
+			return nil, "", err
+		}
+		parts = append(parts, bytes.NewReader(buf.Bytes()), &chatFilePart{file, size})
+		buf = bytes.Buffer{}
 	}
 	if err := mw.Close(); err != nil {
 		return nil, "", err
 	}
-	return &buf, mw.FormDataContentType(), nil
+	form.Reader = io.MultiReader(append(parts, &buf)...)
+	return form, mw.FormDataContentType(), nil
 }
 
 var chatStartCmd = &cobra.Command{
@@ -368,11 +453,12 @@ Examples:
 				return err
 			}
 		} else {
-			buf, contentType, err := chatStartForm(requestID, text, files, queueIfBusy)
+			form, contentType, err := chatStartForm(requestID, text, files, queueIfBusy)
 			if err != nil {
 				return err
 			}
-			resp, err := postMultipart(cmd.Context(), client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", contentType, buf)
+			defer form.cleanup()
+			resp, err := postMultipart(cmd.Context(), client, "/api/v1/agents/"+url.PathEscape(agentID)+"/chats/start", contentType, form)
 			if err != nil {
 				return err
 			}

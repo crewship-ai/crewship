@@ -19,16 +19,12 @@ package main
 // touching the run loop.
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
-	"mime/multipart"
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/google/uuid"
@@ -245,7 +241,7 @@ func prepareRunExtras(ctx context.Context, client *cli.Client, agentID, chatID, 
 	}
 	var paths []string
 	for _, p := range f.attach {
-		up, err := uploadChatAttachment(ctx, client, agentID, chatID, p)
+		up, err := uploadChatFile(ctx, client, agentID, chatID, p, false)
 		if err != nil {
 			return "", fmt.Errorf("attach %s: %w", p, err)
 		}
@@ -320,40 +316,24 @@ type chatAttachmentUpload struct {
 	AgentPath string `json:"agent_path" yaml:"agent_path"`
 }
 
-// uploadChatAttachment uploads one local file into (agent, chat). Shared by
-// `chat attach` and `run|ask --attach` so the two cannot diverge.
 func uploadChatAttachment(ctx context.Context, client *cli.Client, agentID, chatID, localPath string) (chatAttachmentUpload, error) {
-	var result chatAttachmentUpload
-	fh, err := os.Open(localPath)
-	if err != nil {
-		return result, fmt.Errorf("open %s: %w", localPath, err)
-	}
-	defer fh.Close()
+	return uploadChatFile(ctx, client, agentID, chatID, localPath, true)
+}
 
-	// Multipart body assembled in memory, read no further than the server's
-	// ceiling per file, so a larger file is refused here before it is sent.
-	var buf bytes.Buffer
-	mw := multipart.NewWriter(&buf)
-	fw, err := mw.CreateFormFile("file", filepath.Base(localPath))
+// Run and ask keep their original per-file limit.
+func uploadChatFile(ctx context.Context, client *cli.Client, agentID, chatID, localPath string, allowWorkbook bool) (chatAttachmentUpload, error) {
+	var result chatAttachmentUpload
+	form, contentType, err := chatMultipartForm([]string{localPath}, allowWorkbook, nil)
 	if err != nil {
-		return result, fmt.Errorf("multipart form: %w", err)
+		return result, err
 	}
-	n, err := io.Copy(fw, io.LimitReader(fh, chatStartFileLimit+1))
-	if err != nil {
-		return result, fmt.Errorf("multipart copy: %w", err)
-	}
-	if n > chatStartFileLimit {
-		return result, fmt.Errorf("%s exceeds the %s limit", filepath.Base(localPath), binaryBytes(chatStartFileLimit))
-	}
-	if err := mw.Close(); err != nil {
-		return result, fmt.Errorf("multipart close: %w", err)
-	}
+	defer form.cleanup()
 	if ctx == nil {
 		ctx = context.Background()
 	}
 	path := "/api/v1/agents/" + url.PathEscape(agentID) +
 		"/chats/" + url.PathEscape(chatID) + "/attachments"
-	resp, err := postMultipart(ctx, client, path, mw.FormDataContentType(), &buf)
+	resp, err := postMultipart(ctx, client, path, contentType, form)
 	if err != nil {
 		return result, err
 	}
@@ -459,7 +439,7 @@ func buildAskSubmission(ctx context.Context, client *cli.Client, agentID, chatID
 			if strings.TrimSpace(local) == "" {
 				continue
 			}
-			up, err := uploadChatAttachment(ctx, client, agentID, chatID, local)
+			up, err := uploadChatFile(ctx, client, agentID, chatID, local, false)
 			if err != nil {
 				return "", env, fmt.Errorf("--var %s=%s: %w", field.Name, local, err)
 			}
