@@ -1,4 +1,4 @@
-import { act, cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { NativeCraftHostStatus } from "@/components/features/pages/native-craft-editor-host"
 
@@ -24,7 +24,7 @@ describe("a chat file opened from Files is the open document (P1b)", () => {
     it(`reports ${format}: the file at once, its page, version and view once the editor shows them`, async () => {
       const { unmount } = render(<ChatAttachmentOpen att={file(name)} workspaceId="w" agentId="a" onClose={() => {}} />)
       await screen.findByTestId("native-editor")
-      expect(currentOpenDocument("chat-1")).toEqual({ attachment_id: "att-1", page_id: "page-1", format, view: "viewing" })
+      await waitFor(() => expect(currentOpenDocument("chat-1")).toEqual({ attachment_id: "att-1", page_id: "page-1", format, view: "viewing" }))
       act(() => m.status?.(status({ version: "4", editing: true })))
       expect(withOpenDocument("chat-1", undefined)).toEqual({ open_document: { attachment_id: "att-1", page_id: "page-1", version: 4, format, view: "editing" } })
       // Another chat never gets it; closing the document forgets it.

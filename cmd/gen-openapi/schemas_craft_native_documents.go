@@ -1,5 +1,41 @@
 package main
 
+import (
+	"encoding/base64"
+
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
+)
+
+// Keep the JSON contract intact for existing clients. Workbook profiles
+// additionally accept raw files and return framed bytes on explicit opt-in.
+func addWorkbookTransfers(routes map[string]DomainSchema, prefix string) {
+	const media = "application/octet-stream"
+	for _, path := range []string{"/initialize", "/document/save"} {
+		key := "POST " + prefix + path
+		route := routes[key]
+		route.Parameters = append(route.Parameters, map[string]any{
+			"name": "X-Craft-Metadata", "in": "header", "schema": map[string]any{"type": "string", "maxLength": 16384, "pattern": "^[A-Za-z0-9_-]+$"},
+			"description": "Required for application/octet-stream. Unpadded base64url of the UTF-8 JSON request with bytes omitted. Only workbook Sheets support this encoding.",
+		})
+		route.AdditionalRequestSchemas = map[string]map[string]any{media: {"type": "string", "format": "binary", "description": "Raw XLSX or XLSM without gzip, up to 256 MiB. New uploads also follow uploads.file_mib (80 MiB by default)."}}
+		routes[key] = route
+	}
+	for _, key := range []string{"GET " + prefix + "/document", "GET " + prefix + "/preview", "GET " + prefix + "/document/versions/{version}", "GET " + prefix + "/proposals/{proposalID}", "POST " + prefix + "/document/save", "POST " + prefix + "/document/reconcile"} {
+		route := routes[key]
+		route.StatusResponses = map[string]map[string]any{"200": {"content": map[string]any{
+			"application/json": map[string]any{"schema": route.Response},
+			media:              map[string]any{"schema": map[string]any{"type": "string", "format": "binary", "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON."}},
+		}}}
+		routes[key] = route
+	}
+}
+
+// The 32 MiB native JSON request limit does not bound a saved workbook
+// returned as base64 to an older client.
+func craftDocumentResponseBytes() map[string]any {
+	return map[string]any{"type": "string", "format": "byte", "maxLength": base64.StdEncoding.EncodedLen(ratelimitcfg.MaxWorkbookMiB << 20), "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit."}
+}
+
 func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	str := func() map[string]any { return map[string]any{"type": "string"} }
 	ref := func(n string) map[string]any { return map[string]any{"$ref": "#/components/schemas/" + n} }
@@ -55,7 +91,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 			"namespaces": map[string]any{"type": "array", "items": str()},
 		}, "part", "namespaces"),
 	}
-	document := obj(map[string]any{"version": version(false), "bytes": bytes(), "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm"}}, "legacySource": map[string]any{"type": "boolean", "description": "The original native Sheet remains available for download."}, "quota": ref("NativeCraftDocumentQuota"), "importDropped": dropped}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL", "quota")
+	document := obj(map[string]any{"version": version(false), "bytes": craftDocumentResponseBytes(), "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm"}}, "legacySource": map[string]any{"type": "boolean", "description": "The original native Sheet remains available for download."}, "quota": ref("NativeCraftDocumentQuota"), "importDropped": dropped}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL", "quota")
 	saveReceipt := map[string]any{}
 	for k, v := range receipt {
 		saveReceipt[k] = v
@@ -87,7 +123,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 			"content_hash": receipt["contentHash"],
 		}, "attempt_id", "base_version", "editor_revision", "content_hash"),
 		"receipt": ref("NativeCraftSnapshotReceipt"), "head_content_hash": receipt["contentHash"],
-		"bytes": bytes(), "overlap": mergeRanges, "agent_ranges": mergeRanges,
+		"bytes": craftDocumentResponseBytes(), "overlap": mergeRanges, "agent_ranges": mergeRanges,
 		"head_ranges": map[string]any{"type": "array", "items": rangeName, "maxItems": 256,
 			"description": "Proved net cell changes from the authorized head that are outside the effective agent ranges. Excludes the submitting attempt and inputs restored to their base."},
 	}, "kind", "submitted", "receipt", "head_content_hash", "bytes", "overlap", "agent_ranges", "head_ranges")
@@ -122,7 +158,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 	schemas["NativeCraftDecider"] = obj(map[string]any{"actor_id": map[string]any{"type": "string", "description": "Recorded decider, `user:<id>` or `system:superseded`."}, "display_name": str(), "kind": map[string]any{"type": "string", "enum": []string{"human", "system"}}}, "actor_id", "display_name", "kind")
 	schemas["NativeCraftProposal"] = obj(map[string]any{"id": map[string]any{"type": "string", "pattern": "^ncp_[a-f0-9]{24}$"}, "author": ref("NativeCraftHolder"), "base_version": integer(), "summary": map[string]any{"type": "string", "maxLength": 500}, "created_at": str(), "state": proposalState, "result_version": integer(), "decided_by": map[string]any{"allOf": []any{ref("NativeCraftDecider")}, "description": "Who decided a non-open proposal. kind human: the person who accepted or rejected it, or whose accept found the document content changed and recorded it stale. kind system (system:superseded): only when a newer proposal's sweep marked it stale before anyone decided. Absent while open."}, "decided_at": map[string]any{"type": "string", "format": "date-time", "description": "When the proposal was decided. Absent while open."}}, "id", "author", "base_version", "summary", "created_at", "state")
 	schemas["NativeCraftProposalList"] = obj(map[string]any{"proposals": map[string]any{"type": "array", "maxItems": 16, "items": ref("NativeCraftProposal")}}, "proposals")
-	schemas["NativeCraftProposalDocument"] = obj(map[string]any{"proposal": ref("NativeCraftProposal"), "bytes": bytes(), "content_hash": hash(), "engine_pin": pin()}, "proposal", "bytes", "content_hash", "engine_pin")
+	schemas["NativeCraftProposalDocument"] = obj(map[string]any{"proposal": ref("NativeCraftProposal"), "bytes": craftDocumentResponseBytes(), "content_hash": hash(), "engine_pin": pin()}, "proposal", "bytes", "content_hash", "engine_pin")
 	schemas["NativeCraftProposalAcceptRequest"] = obj(map[string]any{"sessionId": str(), "generation": version(false)}, "sessionId", "generation")
 	schemas["NativeCraftProposalAcceptReceipt"] = obj(map[string]any{"proposal": ref("NativeCraftProposal"), "receipt": ref("NativeCraftSnapshotReceipt")}, "proposal", "receipt")
 	routes := map[string]DomainSchema{}
@@ -247,7 +283,7 @@ func craftNativeDocumentSchemaCatalog() (map[string]DomainSchema, map[string]any
 		"versions":          map[string]any{"type": "array", "maxItems": 50, "items": ref("NativeCraftOperationsVersion"), "description": "Oldest first, from+1 to the head."},
 	}, "from", "to", "head", "head_content_hash", "replayable", "versions")
 	add("GET", "/operations", "", "NativeCraftOperations")
-	schemas["NativeCraftVersionDocument"] = obj(map[string]any{"version": version(false), "currentVersion": version(false), "current": map[string]any{"type": "boolean", "description": "True when this version is the current head."}, "createdAt": str(), "author": ref("NativeCraftVersionAuthor"), "restoredFrom": version(false), "proposal": versionProposal, "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "bytes": bytes()}, "version", "currentVersion", "current", "createdAt", "author", "applicationId", "enginePin", "editorBundle", "editorURL", "bytes")
+	schemas["NativeCraftVersionDocument"] = obj(map[string]any{"version": version(false), "currentVersion": version(false), "current": map[string]any{"type": "boolean", "description": "True when this version is the current head."}, "createdAt": str(), "author": ref("NativeCraftVersionAuthor"), "restoredFrom": version(false), "proposal": versionProposal, "applicationId": properties()["applicationId"], "enginePin": pin(), "engineBuild": engineBuild, "editorBundle": pin(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "bytes": craftDocumentResponseBytes()}, "version", "currentVersion", "current", "createdAt", "author", "applicationId", "enginePin", "editorBundle", "editorURL", "bytes")
 	add("GET", "/versions/{version}", "", "NativeCraftVersionDocument")
 	exportVersion := map[string]any{"name": "version", "in": "query", "required": false, "schema": map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,18}$"}, "description": "Saved version to export; omitted, the confirmed head. Needs the `craft_version_history` workspace flag, like Read Craft document version."}
 	routes["GET /api/v1/pages/{slug}/craft/document/export.xlsx"] = DomainSchema{NoRequest: true, Response: map[string]any{"type": "string", "format": "binary"}, ResponseMedia: []string{"application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"}, SuccessStatuses: []string{"200"}, Parameters: []map[string]any{routes["GET /api/v1/pages/{slug}/craft/document"].Parameters[0], exportVersion}}

@@ -1,10 +1,13 @@
 package api
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 )
@@ -192,6 +195,49 @@ func TestCraftNativeAgentToolProposeGrammar(t *testing.T) {
 	} {
 		if _, err := parseCraftNativeAgentTool([]byte(raw)); err == nil {
 			t.Fatalf("invalid proposal accepted: %s", raw)
+		}
+	}
+}
+
+func TestCraftNativeWorkbookProposalComparison(t *testing.T) {
+	rig := workbookDocumentsFixture(t, craftTestWorkbook(t, "xlsx", "new"))
+	size := 1 << 20
+	if os.Getenv("CREWSHIP_TEST_LARGE_XLSX") == "1" {
+		size = 80 << 20
+	}
+	data := sizedExcelFile(t, size, "proposed")
+	id := "ncp_" + strings.Repeat("a", 24)
+	hash := workbookHash(data)
+	mustExec(t, rig.db, `INSERT INTO craft_native_proposals(id,page_id,workspace_id,application_id,engine_pin,author_actor_id,request_id,base_version,summary,content_hash,content) VALUES(?,'native-page',?,'gridcraft',?,'agent:proposal-agent','req-7',1,'',?,?)`, id, rig.ws, rig.pin, hash, data)
+	read := func(token string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest("GET", "/api/v1/pages/native-page/craft/proposals/"+id, nil).WithContext(rig.ctx)
+		r.SetPathValue("slug", "native-page")
+		r.SetPathValue("proposalID", id)
+		r.Header.Set("X-Craft-Session", token)
+		r.Header.Set("Accept", workbookBinary)
+		w := httptest.NewRecorder()
+		rig.d.proposalDocument(w, r)
+		return w
+	}
+	if w := read(""); w.Code == 200 || w.Header().Get("Content-Type") == workbookBinary {
+		t.Fatal("proposal exposed without admission")
+	}
+	w := read(rig.token)
+	if w.Code != 200 || w.Header().Get("Content-Type") != workbookBinary || w.Header().Get("Vary") != "Accept" || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("proposal: %d %.150s", w.Code, w.Body.Bytes())
+	}
+	n := binary.BigEndian.Uint32(w.Body.Next(4))
+	var doc craftWorkbookProposalMetadata
+	meta := w.Body.Next(int(n))
+	if bytes.Contains(meta, []byte(`"bytes"`)) || json.Unmarshal(meta, &doc) != nil || doc.Proposal.ID != id || doc.EnginePin != rig.pin || doc.ContentHash != hash || doc.ApplicationID != "gridcraft" || doc.Format != "xlsx" || !bytes.Equal(w.Body.Bytes(), data) {
+		t.Fatal("proposal metadata or workbook changed")
+	}
+	t.Logf("verified %d proposal bytes", size)
+	if size <= 32<<20 {
+		legacy := craftNativeProposalRoute(rig.d, rig.ctx, rig.token, "GET", "/"+id, id, "")
+		var old craftNativeProposalDocumentResponse
+		if legacy.Code != 200 || json.Unmarshal(legacy.Body.Bytes(), &old) != nil || !bytes.Equal(old.Bytes, data) || bytes.Contains(legacy.Body.Bytes(), []byte(`"format"`)) || bytes.Contains(legacy.Body.Bytes(), []byte(`"applicationId"`)) {
+			t.Fatal("legacy proposal response changed")
 		}
 	}
 }

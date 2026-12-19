@@ -1,4 +1,5 @@
-import { strFromU8, Unzip, UnzipInflate } from "fflate"
+import { strFromU8, Unzip, UnzipInflate, UnzipPassThrough } from "fflate"
+import { GRIDCRAFT_MAX_FILE_BYTES } from "@/lib/mooring/gridcraft-draft-file"
 
 import { XLSX_LIMITS } from "./xlsx-limits"
 export { XLSX_LIMITS } from "./xlsx-limits"
@@ -34,7 +35,23 @@ export interface UnpackedWorkbook extends Map<string, Uint8Array> {
 
 /** No ZIP size declaration is trusted as an allocation/expansion budget. */
 export function unpackBoundedWorkbook(bytes: Uint8Array, expandedLimit = XLSX_LIMITS.expandedBytes): UnpackedWorkbook {
-  if (bytes.byteLength > XLSX_LIMITS.compressedBytes) throw workbookSecurity(`Workbook exceeds the ${XLSX_LIMITS.compressedBytes / 1024 / 1024} MiB input limit.`)
+  return unpack(bytes, expandedLimit)
+}
+
+/** The editor already has this file. Only Compare may scan a larger input,
+ * with unchanged entry, expansion, part and integrity checks. */
+export function unpackConflictWorkbook(bytes: Uint8Array, parts: ReadonlySet<string>, expandedLimit: number): UnpackedWorkbook {
+  return unpack(bytes, expandedLimit, parts)
+}
+
+// fflate queues compressed chunks until start(). Drain skipped media without
+// retaining a view per chunk or ever passing those bytes to the inflater.
+class SkipStored extends UnzipPassThrough { override push() {} }
+class SkipDeflated extends SkipStored { static override compression = 8 }
+
+function unpack(bytes: Uint8Array, expandedLimit: number, parts?: ReadonlySet<string>): UnpackedWorkbook {
+  const inputLimit = parts ? GRIDCRAFT_MAX_FILE_BYTES : XLSX_LIMITS.compressedBytes
+  if (bytes.byteLength > inputLimit) throw workbookSecurity(`Workbook exceeds the ${inputLimit / 1024 / 1024} MiB input limit.`)
   if (bytes[0] === 0xd0 && bytes[1] === 0xcf) throw workbookSecurity("Encrypted or legacy workbooks cannot be previewed.")
   if (bytes.length < 22 || bytes[0] !== 0x50 || bytes[1] !== 0x4b || bytes[2] !== 3 || bytes[3] !== 4) throw workbookSecurity("Workbook is not a supported XLSX ZIP archive.")
   // Require a complete single-disk archive. ZIP64 is outside this bounded view.
@@ -73,7 +90,14 @@ export function unpackBoundedWorkbook(bytes: Uint8Array, expandedLimit = XLSX_LI
     if (/vbaProject|macrosheets|externalLinks/i.test(file.name)) throw workbookSecurity("Macros and external workbook links are not supported.")
     if (file.compression !== 0 && file.compression !== 8) throw workbookSecurity("Workbook uses unsupported ZIP compression.")
     // Parts the preview never reads are skipped, not inflated.
-    if (!readsPart(file.name)) return
+    if (!readsPart(file.name) || parts && !parts.has(file.name)) {
+      if (parts) {
+        file.ondata = () => {}
+        unzip.register(file.compression === 0 ? SkipStored : SkipDeflated)
+        try { file.start() } finally { unzip.register(file.compression === 0 ? UnzipPassThrough : UnzipInflate) }
+      }
+      return
+    }
     started++
     const chunks: Uint8Array[] = []
     let size = 0, crc = -1, done = false
@@ -91,6 +115,9 @@ export function unpackBoundedWorkbook(bytes: Uint8Array, expandedLimit = XLSX_LI
       // A reading budget: past it the part is cut where it is, and the inflater stops.
       const room = Math.min(XLSX_LIMITS.partBytes - size, limit - expanded)
       if (chunk.byteLength > room) {
+        // Every selected part must be complete for Compare. Stop the ZIP
+        // stream now instead of inflating the rest of an unusable entry.
+        if (parts) { failure = workbookRefusal("A workbook part is too large to compare here."); return }
         const part = chunk.subarray(0, Math.max(0, room))
         chunks.push(part); size += part.byteLength; expanded += part.byteLength
         keep(true)

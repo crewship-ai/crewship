@@ -28,10 +28,10 @@ vi.mock('@/lib/mooring/native-editor-port',async()=>({...await vi.importActual('
 vi.mock('@/lib/mooring/gridcraft-native-port',()=>({createGridcraftNativePort:mock.gridcraft}))
 vi.mock('../native-craft-agent-start',()=>({NativeCraftAgentStart:()=>null}))
 // Compare reads cells of real workbook files; these tests carry stand-in bytes, so the values are given here.
-const cellValues=vi.hoisted(()=>({mine:new Map<string,unknown>(),agent:new Map<string,unknown>()}))
+const cellValues=vi.hoisted(()=>({fail:false,mine:new Map<string,unknown>(),agent:new Map<string,unknown>()}))
 vi.mock('../sheet-conflict-cells',async()=>{
  const actual=await vi.importActual<typeof import('../sheet-conflict-cells')>('../sheet-conflict-cells')
- return {...actual,readConflictValues:(bytes:Uint8Array)=>bytes[0]===0x50?cellValues.mine:cellValues.agent}
+ return {...actual,readConflictValues:(bytes:Uint8Array)=>{if(cellValues.fail)throw Error('part too large');return bytes[0]===0x50?cellValues.mine:cellValues.agent}}
 })
 // The host's own requests go to the stubbed fetch, as the network of this test.
 vi.mock('@/lib/api-fetch',()=>({apiFetch:(input:RequestInfo|URL,init?:RequestInit)=>fetch(input,init)}))
@@ -56,7 +56,7 @@ function makeClient(format:'xlsx'|'xlsm'){
  }
 }
 let realtimeCapabilities: boolean | readonly SheetRealtimeCapability[]
-let adoptRefusal: "head_range_conflict" | undefined
+let adoptRefusal: "head_range_conflict" | "too_large" | "stale_base" | undefined
 let adoptDelay=0
 let executed:Record<string,unknown>|null=null
 let client:ReturnType<typeof makeClient>
@@ -94,7 +94,7 @@ beforeEach(()=>{
  vi.spyOn(webcrypto.subtle,'digest').mockImplementation((algorithm,data)=>{const hash=digest(algorithm,data);hashes.push(hash);return hash})
  // No network here: a draft key the journal might ask for is simply not given.
  network=vi.fn(async()=>new Response(null,{status:404}));vi.stubGlobal('fetch',network)
- refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
+ cellValues.fail=false;refuse=null;refuseFile=false;leaveRef=undefined;realtimeCapabilities=false;adoptRefusal=undefined;adoptDelay=0;executed=null;wires=[];revision='1';sent=[];adapters=[];seen=[];opened={calculated:false,warnings:[]}
  mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn().mockResolvedValue(undefined),eraseOwnRow:vi.fn()})
  mock.legacy.mockImplementation(()=>{throw Error('a workbook file never opens through the native JSON port')})
  mock.gridcraft.mockImplementation((options:GridcraftNativePortOptions)=>{
@@ -396,6 +396,17 @@ describe('a Sheet stored as its workbook file',()=>{
   await settle(100)
   const compare=screen.getByRole('region',{name:'Compare changes'})
   expect(compare.querySelector('[data-cell="Data!H4"]')).toHaveTextContent('MINE-H4AGENT-H4')
+  // An edit after opening Compare invalidates the displayed choices.
+  revision='4'
+  act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))
+  fireEvent.click(within(compare).getByRole('button',{name:'Keep all mine'}))
+  await settle(100)
+  expect(compare).toHaveTextContent('Compare again before applying your choices.')
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(discardRecovered).not.toHaveBeenCalled()
+  client.read.mockResolvedValueOnce({...await client.read(),bytes:Uint8Array.of(1,2,3)})
+  fireEvent.click(screen.getByRole('button',{name:'Compare'}))
+  await settle(100)
   executed={document:'doc',revision:'5',applied:1}
   fireEvent.click(within(compare).getByRole('button',{name:'Keep all mine'}))
   await settle(500)
@@ -493,9 +504,63 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(sent).toContainEqual(expect.objectContaining({type:'gridcraft:save-ack',version:'5',revision:'5'}))
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','saved')
  })
- it('keeps a late head-only edit, never marks it saved, and offers recovery',async()=>{
+ it.each(['too_large','head_range_conflict'] as const)('keeps the live revision available after an overlapping merge refusal and failed Compare (%s)',async code=>{
   realtimeCapabilities=true
-  adoptRefusal='head_range_conflict'
+  adoptRefusal=code
+  const ranges=[{sheet:'Stock',a1:'B2'}]
+  const persist=vi.fn(),readRecovery=vi.fn(),confirm=vi.fn()
+  const archiveConflict=vi.fn(async({bytes:_submitted,...draft}:NativeDraft)=>({draft,overlap:ranges,actions:['compare','copy'] as const,source:{id:'submitted',snapshot:'s'},workbookHash:'submitted'}))
+  mock.journal.mockResolvedValueOnce({persist,confirm,archiveConflict,readRecovery,discardRecovered:vi.fn(),recoveryIndex:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn()})
+  await mount('xlsx',undefined,'chat-1','1')
+  const bytes=new Uint8Array(code==='too_large'?80*1024*1024:5)
+  bytes.set([80,75,3,4,99])
+  const hash='sha256:'+createHash('sha256').update(bytes).digest('hex')
+  client.save.mockImplementation(async(request:NativeSaveRequest)=>{
+   const {bytes:_submitted,attemptId,...scope}=request
+   return {kind:'merged',submitted:{attempt_id:attemptId,base_version:'3',editor_revision:request.editorRevision,content_hash:request.contentHash},
+    receipt:{...scope,baseVersion:'4',version:'4',unchanged:true,contentHash:hash,candidateHash:hash,durability:'node',phase:'committed',issuedBy:'crewship'},
+    head_content_hash:hash,bytes,overlap:ranges,agent_ranges:ranges,head_ranges:ranges}
+  })
+  const edit=(next:string)=>{revision=next;act(()=>wires[0].onmessage?.({data:{type:'gridcraft:changed',document:'doc',revision,dirty:true}}))}
+  edit('2')
+  act(()=>publishAgentVersion({pageId:'diagnostic-page',version:'4'}))
+  await settle(1500)
+  expect(archiveConflict).toHaveBeenCalledWith(expect.objectContaining({editorRevision:'doc:2'}),ranges)
+  expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({editorRevision:'doc:3'}),false)
+  if(code==='too_large')expect(screen.getByRole('button',{name:'Load the latest version'})).toBeEnabled()
+  edit('4')
+  await settle(2500)
+  expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({editorRevision:'doc:4'}),false)
+  cellValues.fail=true
+  fireEvent.click(screen.getByRole('button',{name:'Compare'}))
+  await settle()
+  expect(screen.getByRole('region',{name:'Compare changes'})).toHaveTextContent('The values could not be read here.')
+  fireEvent.click(screen.getByRole('button',{name:'Decide later'}))
+  expect(readRecovery).not.toHaveBeenCalled()
+  const create=URL.createObjectURL,revoke=URL.revokeObjectURL
+  const download=vi.fn((_blob:Blob)=>'blob:live')
+  URL.createObjectURL=download;URL.revokeObjectURL=vi.fn()
+  vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  try{
+   edit('5')
+   fireEvent.click(screen.getByRole('button',{name:'Download my changes'}))
+   await settle()
+   const reader=new FileReader()
+   const contents=new Promise<ArrayBuffer>(resolve=>{reader.onload=()=>resolve(reader.result as ArrayBuffer)})
+   reader.readAsArrayBuffer(download.mock.calls[0][0])
+   expect(new Uint8Array(await contents)).toEqual(Uint8Array.of(80,75,3,4,5))
+  }finally{URL.createObjectURL=create;URL.revokeObjectURL=revoke}
+  edit('6')
+  fireEvent.click(screen.getByRole('button',{name:'Load the latest version'}))
+  await settle(1500)
+  expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({editorRevision:'doc:6',bytes:Uint8Array.of(80,75,3,4,6)}),true)
+  expect(client.save).toHaveBeenCalledOnce()
+  expect(confirm).not.toHaveBeenCalled()
+  expect(sent.filter(m=>m.type==='gridcraft:open')).toHaveLength(2)
+ },30_000)
+ it.each(['head_range_conflict','too_large','stale_base'] as const)('protects edits made during merge after an editor refusal (%s)',async code=>{
+  realtimeCapabilities=true
+  adoptRefusal=code
   const persist=vi.fn()
   const confirm=vi.fn()
   mock.journal.mockResolvedValueOnce({persist,confirm,discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn()})
@@ -513,7 +578,7 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(sent.find(message=>message.type==='gridcraft:adopt-merged')).toMatchObject({agentRanges:[],headRanges:[{sheet:'Data',a1:'C2'}]})
   expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({editorRevision:'doc:3',bytes:Uint8Array.of(80,75,3,4,3)}),false)
   expect(confirm).not.toHaveBeenCalled()
-  expect(screen.getByRole('alert')).toHaveTextContent('The same cell changed elsewhere. Your edit is still here.')
+  expect(screen.getByRole('alert')).toHaveTextContent(code==='head_range_conflict'?'The same cell changed elsewhere. Your edit is still here.':'The server saved a merged version. Load the latest version to see it and keep your local changes for comparison.')
   expect(screen.getByRole('button',{name:'Load the latest version'})).toBeEnabled()
   expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','draft')
@@ -712,6 +777,27 @@ describe('saving a workbook file',()=>{
   expect(bar).toHaveTextContent('Nothing was saved on the server. This browser keeps a copy of the file without those parts, to download only.')
   const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
   expect(leave.defaultPrevented,'the editor still holds more than the incomplete copy').toBe(true)
+ })
+ it('loads only the requested recovery and drops a late download after the Sheet closes',async()=>{
+  const draft={applicationId:'gridcraft',enginePin:'pin',baseVersion:'3',generation:'1',sessionId:'old',editorRevision:'doc:5',format:'xlsx' as const}
+  const entries=['first','second'].map(id=>({draft,actions:['compare','copy'],source:{id,snapshot:id},workbookHash:id}))
+  let finish!:()=>void
+  const readRecovery=vi.fn(()=>new Promise<NativeDraft>(resolve=>{finish=()=>resolve({...draft,bytes:new Uint8Array([80,75,1])})}))
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  const create=URL.createObjectURL
+  URL.createObjectURL=vi.fn(()=>'blob:workbook')
+  try{
+   mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recoveryIndex:vi.fn().mockResolvedValue(entries),readRecovery,onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn(),eraseOwnRow:vi.fn()})
+   await editing()
+   expect(readRecovery).not.toHaveBeenCalled()
+   fireEvent.click(screen.getAllByRole('button',{name:'Keep a copy'})[1])
+   expect(readRecovery).toHaveBeenCalledExactlyOnceWith(entries[1])
+   cleanup()
+   finish()
+   await settle()
+   expect(click).not.toHaveBeenCalled()
+   expect(URL.createObjectURL).not.toHaveBeenCalled()
+  }finally{URL.createObjectURL=create}
  })
  it('offers an incomplete copy kept from a refused save only for download, and names what it lacks',async()=>{
   const draft={applicationId:'gridcraft',enginePin:'pin',baseVersion:'3',generation:'1',sessionId:'old',editorRevision:'doc:5',format:'xlsx' as const,bytes:new Uint8Array([0x50,0x4b,1]),lossy:[{code:'pivot_formats',count:583},{code:'charts',count:2}]}

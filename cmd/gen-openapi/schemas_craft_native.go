@@ -41,7 +41,7 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"NativeCraftLease":             obj(map[string]any{"realtime_sheet": boolean(), "can_stop_agent": boolean(), "holder": nullableHolder, "mine": boolean(), "generation": generation(true), "expires_at": map[string]any{"type": "string", "format": "date-time", "nullable": true}, "can_write": boolean(), "can_share": boolean(), "can_edit": boolean(), "acquired_at": map[string]any{"type": "string", "nullable": true, "description": "Currently always null: acquisition wall time is not persisted."}, "handoff_requested_kind": map[string]any{"type": "string", "nullable": true, "enum": []any{"human", nil}}, "handoff_requested_by": map[string]any{"type": "array", "items": ref("NativeCraftRequest")}}, "holder", "mine", "generation", "expires_at", "can_stop_agent", "can_write", "can_edit", "acquired_at", "handoff_requested_kind", "handoff_requested_by", "can_share"),
 	}
 
-	schemas["NativeCraftPreview"] = obj(map[string]any{"version": generation(false), "bytes": map[string]any{"type": "string", "format": "byte"}, "applicationId": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}}, "enginePin": str(), "editorBundle": str(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "latest": map[string]any{"type": "boolean", "description": "Set only for a crew reader of the crew's document: the bytes are the latest saved version, not a published one."}}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL")
+	schemas["NativeCraftPreview"] = obj(map[string]any{"version": generation(false), "bytes": craftDocumentResponseBytes(), "applicationId": map[string]any{"type": "string", "enum": []string{"wordcraft", "gridcraft"}}, "enginePin": str(), "editorBundle": str(), "editorURL": str(), "format": map[string]any{"type": "string", "enum": []string{"xlsx", "xlsm", "native"}}, "latest": map[string]any{"type": "boolean", "description": "Set only for a crew reader of the crew's document: the bytes are the latest saved version, not a published one."}}, "version", "bytes", "applicationId", "enginePin", "editorBundle", "editorURL")
 	schemas["NativeCraftShareRequest"] = obj(map[string]any{"workspaceId": str(), "pageId": str(), "applicationId": str(), "enginePin": str(), "sessionId": str(), "generation": generation(false), "baseVersion": generation(false), "targetVersion": generation(false)}, "workspaceId", "pageId", "applicationId", "enginePin", "sessionId", "generation", "baseVersion", "targetVersion")
 	schemas["NativeCraftShareRequest"].(map[string]any)["additionalProperties"] = false
 	schemas["NativeCraftShareReceipt"] = obj(map[string]any{"version": generation(false), "durability": map[string]any{"type": "string", "enum": []string{"node"}}, "issuedBy": map[string]any{"type": "string", "enum": []string{"crewship"}}, "phase": map[string]any{"type": "string", "enum": []string{"shared"}}}, "version", "durability", "issuedBy", "phase")
@@ -56,6 +56,8 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"head_version":    map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "The Sheet's latest confirmed revision, the one an agent would start from, allowed or not. Only for a caller who may read it (not Read or Comment grantees); absent before the first revision."},
 		"saved_at":        map[string]any{"type": "string", "description": "When that revision was saved (ISO 8601 UTC)."},
 		"saved_by_name":   map[string]any{"type": "string", "description": "Who saved it, named as in the version history."},
+
+		"structural_edits_unavailable": map[string]any{"type": "boolean", "description": "True only for an allowed Sheet whose installed GridCraft profile cannot offer agents new worksheets or charts. Absence does not imply support."},
 	}, "allowed", "max_sheets", "default_allowed")
 	schemas["ChatArtifactReference"] = obj(map[string]any{
 		"message_id":  str(),
@@ -135,5 +137,6 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 	for key, value := range documentSchemas {
 		schemas[key] = value
 	}
+	addWorkbookTransfers(routes, prefix)
 	return routes, schemas
 }

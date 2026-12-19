@@ -4,8 +4,8 @@ import { useEffect, useRef, useState } from "react"
 import { FileSpreadsheet, X } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { XLSX_IMPORT_LIMIT, XlsxImportError } from "@/lib/craft-xlsx-import"
-import { uploadWorkbook, WORKBOOK_REFUSAL, WORKBOOK_UPLOAD_LIMIT } from "./workbook-upload"
-import { PROVISIONAL_ATTACHMENT_LIMITS } from "@/lib/chat-attachment-queue"
+import { uploadWorkbook, WORKBOOK_REFUSAL, workbookUploadLimitBytes } from "./workbook-upload"
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { useWordDocumentCreation } from "@/components/features/pages/use-word-document-creation"
 import { artifactsItemHref } from "../artifacts-href"
 import { clearUnfinishedImport, noteUnfinishedImport } from "./unfinished-imports"
@@ -32,7 +32,9 @@ const NEXT: Record<string, string> = {
   unsupported: "Save it as .xlsx in Excel (or .xlsm, to keep its macros) and try again.",
   quota: "Ask whoever runs Crewship here for more space, or delete Sheets you no longer need.",
   storage_headroom: "Try again once server storage is available.",
-  chat_not_found: "Open the workbook as a Sheet from your own chat, or from Artifacts.",
+  chat_not_found: "Check your access and try again, or open the workbook from Artifacts.",
+  chat_not_owner: "Open the workbook in a chat you started or from Artifacts.",
+  chat_check_failed: "Check your connection and try again.",
 }
 /** The import client speaks of pages and XML elements; in the chat the same refusals say Sheet and cells. */
 const OWN_WORDS: Record<string, string> = {
@@ -55,15 +57,16 @@ function nextStep(error: unknown): string {
   return NEXT[code] ?? "Try again. If it fails again, the workbook may hold something the Sheet cannot read yet."
 }
 
-type Phase = { at: "offer" } | { at: "working"; state?: "uploading" } | { at: "failed"; message: string; next: string; final?: boolean } | { at: "done"; pageId: string }
+type Phase = { at: "offer" } | { at: "working"; state?: "uploading" } | { at: "failed"; message: string; next: string; final?: boolean; newChat?: boolean } | { at: "done"; pageId: string }
 
 /**
  * One workbook added to a message, offered as a Sheet. The attachment itself is
  * not touched: whatever happens here, the message and the file stay. The server
  * decides who may create the Sheet; this only says beforehand what it knows.
  */
-export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWorking, onFailed, onSendPlain, file, attached, sideBySide, sheetName, onOpen, onDismiss }: {
+export function SheetFromFileRow({ workspaceId, agentId, userId, chatId, ensureChat, onWorking, onFailed, onSendPlain, file, attached, sideBySide, sheetName, onOpen, onDismiss }: {
   workspaceId: string
+  agentId?: string
   /** True once the Sheet could not be made, false when it is tried again or made: the message waits for the person's choice. */
   onFailed?: (failed: boolean) => void
   /** The person chose to send the attached workbook as a plain file after all. */
@@ -72,8 +75,8 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
   sheetName?: string
   /** The chat the workbook was added to: the Sheet belongs to it from version 1. */
   chatId?: string
-  /** A chat not on the server yet is started first and named here, so the Sheet is tied to it; undefined when it could not be. */
-  ensureChat?: () => Promise<string | undefined>
+  /** Confirm the current chat before creating or retrying a Sheet, including after a draft became a chat. */
+  ensureChat?: (signal: AbortSignal) => Promise<string | undefined>
   /** True while the Sheet is being made, false once that stopped: Send waits for it. */
   onWorking?: (working: boolean) => void
   /** Whose unfinished upload is noted when the row goes away mid-upload. */
@@ -98,11 +101,11 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
   leftBehind.current = () => { if (phase.at === "working" && creation.emptyPage && userId) noteUnfinishedImport({ userId, workspaceId }, creation.emptyPage.id) }
   useEffect(() => { mounted.current = true; return () => { mounted.current = false; leftBehind.current(); abort.current?.abort() } }, [])
   const available = creation.availability.gridcraftNative === true
-  const workbookLimit = creation.availability.gridcraftWorkbook === true ? WORKBOOK_UPLOAD_LIMIT : XLSX_IMPORT_LIMIT
+  const workbookLimit = creation.availability.gridcraftWorkbook === true ? workbookUploadLimitBytes() : XLSX_IMPORT_LIMIT
   const name = sheetName ?? workbookBaseName(file.name)
   // Whether the attachment itself arrived is its own chip's to say.
   const kept = " Your original file did not change, and neither did your message or its files."
-  const tooLarge = attached ? "" : ` Too large to attach (limit ${mb(PROVISIONAL_ATTACHMENT_LIMITS.maxBytes)}).`
+  const tooLarge = attached ? "" : ` Too large to attach (limit ${mb(uploadLimitBytes(file.name))}).`
 
   const start = async () => {
     if (phase.at === "working") return
@@ -112,8 +115,9 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
     onWorking?.(true)
     try {
       // The chat comes first: a Sheet tied to it is carried by the next message, and stays with the agent.
-      const chat = chatId ?? (ensureChat ? await ensureChat() : undefined)
+      const chat = ensureChat ? await ensureChat(controller.signal) : chatId
       if (!mounted.current) return
+      if (chatId && chat && chat !== chatId) throw new XlsxImportError("chat_check_failed", WORKBOOK_REFUSAL.chat_check_failed)
       if (ensureChat && !chat) { setPhase({ at: "failed", message: "The chat could not be started, so no Sheet was created.", next: "Try again." }); onFailed?.(true); return }
       // The workbook itself becomes version 1, as it is: nothing is converted.
       const made = await creation.create.mutateAsync({ name, slug: freeSlug(name), format: "sheet", prepareImport: async pageId => async () => {
@@ -128,7 +132,12 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
     } catch (error) {
       if (!mounted.current) return
       const cancelled = error instanceof Error && error.name === "AbortError"
-      setPhase({ at: "failed", message: cancelled ? "The upload was cancelled." : readable(error, "The Sheet could not be created."), next: cancelled ? "Open it as a Sheet again whenever you want." : nextStep(error), final: error instanceof XlsxImportError && error.code === "sheet_off" })
+      const code = error instanceof XlsxImportError ? error.code : ""
+      setPhase({
+        at: "failed", message: cancelled ? "The upload was cancelled." : readable(error, "The Sheet could not be created."),
+        next: cancelled ? "Open it as a Sheet again whenever you want." : nextStep(error),
+        final: code === "sheet_off", newChat: code === "chat_not_owner" || code === "chat_not_found",
+      })
       onFailed?.(true)
     } finally { abort.current = null; onWorking?.(false) }
   }
@@ -165,10 +174,15 @@ export function SheetFromFileRow({ workspaceId, userId, chatId, ensureChat, onWo
       {phase.at === "done" && <p>{sideBySide ? "Opened beside the chat." : "The Sheet is ready."}</p>}
     </div>
     {phase.at === "offer" && <p className="basis-full text-muted-foreground">{reason ? `${reason}${tooLarge}`
-      : attached ? `Edit it together with the agent. Files up to ${mb(PROVISIONAL_ATTACHMENT_LIMITS.maxBytes)} can be attached, workbooks up to ${mb(workbookLimit)} opened as a Sheet.`
-      : `Too large to attach (limit ${mb(PROVISIONAL_ATTACHMENT_LIMITS.maxBytes)}). It can still be opened as a Sheet (limit ${mb(workbookLimit)}).`}</p>}
+      : attached ? `Edit it together with the agent. Files up to ${mb(uploadLimitBytes(file.name))} can be attached, workbooks up to ${mb(workbookLimit)} opened as a Sheet.`
+      : `Too large to attach (limit ${mb(uploadLimitBytes(file.name))}). It can still be opened as a Sheet (limit ${mb(workbookLimit)}).`}</p>}
     {phase.at === "failed" && <div role="alert" className="flex basis-full flex-wrap items-center gap-2 text-destructive">
       <p>{phase.message} {phase.next}{kept}{attached && onSendPlain ? " The message waits until you try again or send the workbook as a plain file." : ""}</p>
+      {phase.newChat && agentId && <p>
+        <a className="underline" href={`/chat?${new URLSearchParams({ new: "1", agent: agentId, workspace_id: workspaceId })}`}
+          target="_blank" rel="noopener noreferrer">Start a new chat</a>{" "}
+        and attach the workbook again in the new tab. Your message and files stay here.
+      </p>}
       {attached && onSendPlain && <Button type="button" size="xs" variant="outline" className="coarse:min-h-[44px]" onClick={onSendPlain}>Send as a plain file</Button>}
       {creation.emptyPage && <Button type="button" size="xs" variant="outline" className="coarse:min-h-[44px]" onClick={() => void discard()}>Delete the empty Sheet</Button>}
     </div>}

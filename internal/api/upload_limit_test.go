@@ -17,7 +17,7 @@ func TestUploadLimitLive(t *testing.T) {
 	user := seedTestUser(t, db)
 	store := ratelimitcfg.New(db)
 	key := ratelimitcfg.KeyUploadFileMiB
-	if err := store.Set(t.Context(), key, 81, user); err == nil {
+	if err := store.Set(t.Context(), key, ratelimitcfg.MaxUploadFileMiB+1, user); err == nil {
 		t.Fatal("accepted over hard ceiling")
 	}
 	if err := store.Set(t.Context(), key, 0, user); err == nil {
@@ -77,6 +77,10 @@ func TestUploadLimitLive(t *testing.T) {
 	for _, other := range []string{files + "/more", "/api/v1/crews/a/b/files/save", "/api/v1/agents//files/save", "/api/v1/agents/a/files/delete"} {
 		send(other, 17*mib, true, "80", 413)
 	}
+	if err := store.Set(t.Context(), key, 128, user); err != nil {
+		t.Fatal(err)
+	}
+	send(files, 81*mib, true, "128", 204)
 	if err := store.Set(t.Context(), key, 1, user); err != nil {
 		t.Fatal(err)
 	}

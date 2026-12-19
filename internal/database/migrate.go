@@ -2236,6 +2236,7 @@ END;
 	// Account addresses unique without regard to letter case. See
 	// migrate_users_email_nocase.go.
 	{version: 20261217182900, name: "users_email_nocase", fn: migrationUsersEmailNocase},
+	{version: 20261219091006, name: "craft_workbook_proposals", fn: migrationCraftWorkbookProposals},
 }
 
 // restoreBackfillOverrides lets tests wire a hook without touching the

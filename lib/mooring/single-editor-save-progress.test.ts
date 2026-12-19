@@ -188,3 +188,156 @@ describe("uploadWithProgress", () => {
     await expect(uploadWithProgress("https://elsewhere.example/api/x", { method: "POST", headers: {}, body: "a", signal: new AbortController().signal }, () => {})).rejects.toThrow("native_upload_refused")
   })
 })
+
+it("keeps a large realtime workbook moving beyond ten minutes and stops it at fifteen", async () => {
+  vi.useFakeTimers()
+  const bytes = new Uint8Array(33 * 1024 * 1024)
+  bytes.set([80, 75])
+  const journal = { async persist() {}, async confirm() {}, async recovery() { return [] }, onRetire: () => () => {}, async close() {}, async revokeRead() {}, async discardRecovered() {} }
+  let progress: SaveProgress | undefined
+  let signal: AbortSignal | undefined
+  const controller = createSingleEditorSave({
+    workspaceId: "w", pageId: "p", applicationId: "gridcraft", enginePin: "engine", generation: "1", sessionId: "tab", baseVersion: "1", format: "xlsx",
+    journal, engine: { async snapshot() { return { bytes, editorRevision: "doc:2", captureId: "c1" } } },
+    transport: { save(_request, abort, report) { signal = abort; progress = report; return new Promise(() => {}) } },
+    onState() {}, async adoptMerged() { throw Error("unexpected merge") },
+  })
+  try {
+    controller.edited()
+    const saving = controller.save().catch(() => {})
+    await vi.waitFor(() => expect(progress).toBeTypeOf("function"))
+    for (let i = 1; i <= 10; i++) {
+      expect(signal?.aborted).toBe(false)
+      progress!(i * 1024, bytes.length)
+      await vi.advanceTimersByTimeAsync(90_000)
+    }
+    expect(signal?.aborted).toBe(true)
+    await saving
+  } finally { await controller.close() }
+})
+
+function realtimeRig(size = 4) {
+  let revision = 1, captures = 0
+  let row: { editorRevision: string; baseVersion: string } | undefined
+  const ack = deferred<unknown>(), lookup = deferred<unknown>()
+  const save = vi.fn(async (_request: NativeSaveRequest) => ack.promise)
+  const reconcile = vi.fn(async (_request: NativeSaveRequest, _signal: AbortSignal) => lookup.promise)
+  const onReceipt = vi.fn(), discard = vi.fn(), onKept = vi.fn()
+  const adoptMerged = vi.fn(async () => ({ nativeState: "merged", dirty: true }))
+  const controller = createSingleEditorSave({
+    workspaceId: "w", pageId: "p", applicationId: "gridcraft", enginePin: "engine", generation: "1", sessionId: "tab", baseVersion: "1", format: "xlsx",
+    idleMs: 30_000, reconcileBackoffMs: [2_000],
+    journal: {
+      async persist(d) { row = { editorRevision: d.editorRevision, baseVersion: d.baseVersion } },
+      async confirm(d) { if (row?.editorRevision === d.editorRevision && row.baseVersion === d.baseVersion) row = undefined },
+      async recovery() { return [] }, onRetire: () => () => {}, async close() {}, async revokeRead() {}, async discardRecovered() {},
+    },
+    engine: { async snapshot() {
+      const bytes = new Uint8Array(revision === 1 ? size : 4)
+      bytes.set([80, 75, 3, revision])
+      return { bytes, editorRevision: `doc:${revision}`, captureId: `capture-${++captures}` }
+    } },
+    transport: { save, reconcile }, adoptMerged, onReceipt, onDiscardCapture: discard, onKept, onState() {},
+  })
+  return { controller, ack, lookup, save, reconcile, onReceipt, discard, onKept, adoptMerged, get row() { return row },
+    edit() { controller.edited(`doc:${++revision}`) } }
+}
+
+it("keeps later realtime edits during transfer and fences an older ACK from the new draft", async () => {
+  vi.useFakeTimers()
+  const r = realtimeRig()
+  try {
+    const first = r.controller.save("first")
+    await vi.advanceTimersByTimeAsync(0)
+    const original = r.save.mock.calls[0][0]
+    r.edit()
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(r.row).toEqual({ editorRevision: "doc:2", baseVersion: "1" })
+    expect(r.onKept).toHaveBeenLastCalledWith(true)
+    expect(r.discard.mock.calls).toEqual([["capture-2"]])
+    expect(r.save).toHaveBeenCalledOnce()
+    r.ack.resolve(receipt(original))
+    await first
+    expect(r.onReceipt).toHaveBeenCalledWith(expect.objectContaining({ editorRevision: "doc:1" }), "capture-1")
+    expect(r.row).toEqual({ editorRevision: "doc:2", baseVersion: "1" })
+    expect(r.controller.confirmedVersion()).toBeUndefined()
+    expect(r.controller.currentBase()).toBe("2")
+  } finally { await r.controller.close() }
+})
+
+it("persists a queued manual save after a local capture overtakes its ticket", async () => {
+  vi.useFakeTimers()
+  const r = realtimeRig()
+  try {
+    const first = r.controller.save("first")
+    await vi.advanceTimersByTimeAsync(0)
+    const original = r.save.mock.calls[0][0]
+    r.edit()
+    const second = r.controller.save("second")
+    await vi.advanceTimersByTimeAsync(1_000)
+    expect(r.row?.editorRevision).toBe("doc:2")
+    expect(r.save).toHaveBeenCalledOnce()
+    r.edit()
+    r.save.mockImplementationOnce(async request => receipt(request))
+    r.ack.resolve(receipt(original))
+    await Promise.all([first, second])
+    expect(r.save.mock.calls[1][0]).toMatchObject({ editorRevision: "doc:3", baseVersion: "2" })
+    expect(r.row).toBeUndefined()
+    expect(r.controller.confirmedVersion()).toBe("3")
+  } finally { await r.controller.close() }
+})
+
+it("downloads a lost realtime merge beyond a minute using the original ticket while protecting later edits", async () => {
+  vi.useFakeTimers()
+  const r = realtimeRig(33 << 20)
+  try {
+    const first = r.controller.save("first")
+    await vi.advanceTimersByTimeAsync(0)
+    const original = r.save.mock.calls[0][0]
+    r.ack.reject(Error("response lost"))
+    await expect(first).rejects.toThrow("unconfirmed")
+    await vi.advanceTimersByTimeAsync(2_000)
+    const [request, signal] = r.reconcile.mock.calls[0]
+    expect(request).toBe(original)
+    r.edit()
+    await vi.advanceTimersByTimeAsync(120_000)
+    expect(signal.aborted).toBe(false)
+    expect(r.row?.editorRevision).toBe("doc:2")
+    expect(r.controller.keepsTicket("first")).toBe(true)
+    expect(r.discard).not.toHaveBeenCalledWith("capture-1")
+    const bytes = Uint8Array.of(80, 75, 3, 5)
+    const hash = "sha256:" + createHash("sha256").update(bytes).digest("hex")
+    r.lookup.resolve({
+      kind: "merged", bytes, head_content_hash: hash, overlap: [], agent_ranges: [], head_ranges: [],
+      submitted: { attempt_id: request.attemptId, base_version: "1", editor_revision: "doc:1", content_hash: request.contentHash },
+      receipt: { ...receipt(request), baseVersion: "2", version: "3", contentHash: hash, candidateHash: hash },
+    })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(r.adoptMerged).toHaveBeenCalledWith(expect.objectContaining({ contentHash: hash }), "capture-1")
+    expect(r.controller.currentBase()).toBe("3")
+    expect(r.row?.editorRevision).toBe("doc:2")
+    expect(r.onReceipt).not.toHaveBeenCalled()
+    expect(r.save).toHaveBeenCalledOnce()
+    expect(r.reconcile).toHaveBeenCalledOnce()
+  } finally { await r.controller.close() }
+})
+
+it("bounds a stalled large merge lookup and retains the original attempt for the next poll", async () => {
+  vi.useFakeTimers()
+  const r = realtimeRig(33 << 20)
+  try {
+    const first = r.controller.save("first")
+    await vi.advanceTimersByTimeAsync(0)
+    r.ack.reject(Error("response lost"))
+    await expect(first).rejects.toThrow("unconfirmed")
+    await vi.advanceTimersByTimeAsync(2_000)
+    const [request, signal] = r.reconcile.mock.calls[0]
+    await vi.advanceTimersByTimeAsync(15 * 60_000)
+    expect(signal.aborted).toBe(true)
+    expect(r.controller.keepsTicket("first")).toBe(true)
+    expect(r.row?.editorRevision).toBe("doc:1")
+    await vi.advanceTimersByTimeAsync(2_000)
+    expect(r.reconcile.mock.calls[1][0]).toBe(request)
+    expect(r.save).toHaveBeenCalledOnce()
+  } finally { await r.controller.close() }
+})

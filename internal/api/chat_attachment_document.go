@@ -98,9 +98,9 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 	db := m.pages.db
 	var f crewSharedFileRow
 	var ct sql.NullString
-	err = db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage, storage_key, sha256 FROM attachments
+	err = db.QueryRowContext(r.Context(), `SELECT filename, content_type, storage, storage_key, sha256, size_bytes FROM attachments
 		WHERE id = ? AND chat_id = ? AND workspace_id = ? AND owner_type = ? AND state = ?`,
-		attachmentID, chatID, ws, string(attachmentOwnerChat), attachmentStateStored).Scan(&f.filename, &ct, &f.storage, &f.storageKey, &f.digest)
+		attachmentID, chatID, ws, string(attachmentOwnerChat), attachmentStateStored).Scan(&f.filename, &ct, &f.storage, &f.storageKey, &f.digest, &f.size)
 	if errors.Is(err, sql.ErrNoRows) || err == nil && f.storage != attachmentStorageBlob && !chatAttachmentKeyInChat(f.storageKey, chatID, scope) {
 		replyError(w, http.StatusNotFound, "Attachment not found")
 		return
@@ -138,7 +138,12 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 		return
 	}
 	// Making it: only the person who started the chat, as for every Sheet a chat references.
-	if !craftCallerOwnsChat(r.Context(), db, ws, chatID, source.UserID) {
+	owns, err := craftCallerOwnsChat(r.Context(), db, ws, chatID, source.UserID)
+	if err != nil {
+		craftNativeInitializeFault(w, "chat_owner", err)
+		return
+	}
+	if !owns {
 		replyCode(w, http.StatusForbidden, "chat_owner_only", "Only the person who started this chat can open its files in "+craftAppLabel(application)+".")
 		return
 	}
@@ -162,16 +167,17 @@ func (d *craftNativeDocumentsHTTP) chatAttachmentDocument(w http.ResponseWriter,
 	}
 
 	// The stored bytes, checked against what was recorded at upload.
-	data, _, err := d.sharedFiles.crewSharedFileBytes(r.Context(), scope.crewID, ws, f, crewSharedDocumentMaxBytes)
+	limit, ok := f.admitDocument(w, application)
+	if !ok {
+		return
+	}
+	defer releaseUpload(limit)
+	data, _, err := d.sharedFiles.crewSharedFileBytes(r.Context(), scope.crewID, ws, f, limit)
 	if err != nil {
 		replyError(w, http.StatusBadGateway, "The file could not be read")
 		return
 	}
-	if len(data) > crewSharedDocumentMaxBytes {
-		replyCode(w, http.StatusRequestEntityTooLarge, "too_large", "The file is larger than 32 MiB.")
-		return
-	}
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != f.digest {
+	if sum := sha256.Sum256(data); int64(len(data)) != limit || hex.EncodeToString(sum[:]) != f.digest {
 		replyCode(w, http.StatusConflict, "source_changed", "The stored file no longer matches what was attached.")
 		return
 	}

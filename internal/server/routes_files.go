@@ -20,6 +20,7 @@ import (
 	"github.com/crewship-ai/crewship/internal/api"
 	"github.com/crewship-ai/crewship/internal/provider"
 	"github.com/crewship-ai/crewship/internal/provider/localfs"
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
 
 // execProbeTimeout bounds waiting for a crew-file exec to report its status.
@@ -366,6 +367,7 @@ const maxCrewFileReadBytes = 32 << 20 // 32 MiB
 // exec slot — a workspace member with read access could starve agent work by
 // opening the Files panel in a loop. Four in flight caps that at 128 MiB.
 var crewFileReadSem = make(chan struct{}, 4)
+var workbookReadSem = make(chan struct{}, 1)
 
 var errCrewFileNotFound = errors.New("crew file not found")
 
@@ -400,9 +402,14 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 
 	// Wait for a slot, or give up if the client goes away — the same shape
 	// handleContainerGitDiff uses.
+	limit := crewFileLimit(containerPath, maxCrewFileReadBytes)
+	sem := crewFileReadSem
+	if limit > maxCrewFileReadBytes {
+		sem = workbookReadSem
+	}
 	select {
-	case crewFileReadSem <- struct{}{}:
-		defer func() { <-crewFileReadSem }()
+	case sem <- struct{}{}:
+		defer func() { <-sem }()
 	case <-ctx.Done():
 		return nil, fmt.Errorf("%w: %v", errCrewContainerUnavailable, ctx.Err())
 	}
@@ -417,12 +424,12 @@ func (s *Server) readCrewFileViaContainer(ctx context.Context, crewID, container
 	}
 	defer result.Reader.Close()
 
-	content, rerr := io.ReadAll(io.LimitReader(result.Reader, maxCrewFileReadBytes+1))
+	content, rerr := io.ReadAll(io.LimitReader(result.Reader, limit+1))
 	if rerr != nil {
 		return nil, fmt.Errorf("read container file stream: %w", rerr)
 	}
-	if len(content) > maxCrewFileReadBytes {
-		return nil, fmt.Errorf("file exceeds %d bytes", maxCrewFileReadBytes)
+	if int64(len(content)) > limit {
+		return nil, fmt.Errorf("file exceeds %d bytes", limit)
 	}
 
 	code, ierr := provider.WaitExecExit(ctx, s.container, result.ExecID, execProbeTimeout)
@@ -502,8 +509,9 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 	// past the cap the capture is dropped and only the replay is lost, never
 	// the write.
 	cpath, fence, replayable := crewContainerPath(crewID, storageKey)
+	limit := crewFileLimit(filePath, maxCrewFileSaveBytes)
 	if fence != containerCrewSharedRoot {
-		capture := &captureReader{r: r.Body, limit: maxCrewFileSaveBytes}
+		capture := &captureReader{r: r.Body, limit: limit}
 		werr := s.storage.Write(r.Context(), storageKey, capture)
 		if werr == nil {
 			s.dropStaged(r.Context(), crewID, storageKey)
@@ -521,15 +529,15 @@ func (s *Server) handleFileSave(w http.ResponseWriter, r *http.Request) {
 
 	// Shared tree: buffer (capped) so an EACCES overwrite can be replayed
 	// through the container as UID 1001 (the reader is single-use).
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxCrewFileSaveBytes+1))
+	body, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if err != nil {
 		s.logger.Error("file save read failed", "path", sanitizeLogPath(filePath), "error", err)
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "failed to read request body"})
 		return
 	}
-	if int64(len(body)) > maxCrewFileSaveBytes {
+	if int64(len(body)) > limit {
 		writeJSON(w, http.StatusRequestEntityTooLarge,
-			map[string]string{"error": fmt.Sprintf("file exceeds %d byte limit", maxCrewFileSaveBytes)})
+			map[string]string{"error": fmt.Sprintf("file exceeds %d byte limit", limit)})
 		return
 	}
 
@@ -614,10 +622,10 @@ func (s *Server) saveViaContainer(ctx context.Context, w http.ResponseWriter,
 	body, ok := content()
 	if !ok {
 		s.logger.Error("file save failed: too large to replay through the crew container",
-			"path", sanitizeLogPath(filePath), "limit_bytes", maxCrewFileSaveBytes)
+			"path", sanitizeLogPath(filePath), "limit_bytes", crewFileLimit(filePath, maxCrewFileSaveBytes))
 		writeJSON(w, http.StatusRequestEntityTooLarge, map[string]string{
 			"error": fmt.Sprintf("this file is owned by the crew runtime, so it has to be written through the "+
-				"crew container, which accepts at most %d bytes — the upload is larger", maxCrewFileSaveBytes)})
+				"crew container, which accepts at most %d bytes — the upload is larger", crewFileLimit(filePath, maxCrewFileSaveBytes))})
 		return
 	}
 	if cerr := s.writeCrewFileViaContainer(ctx, crewID, containerPath, fence, body); cerr != nil {
@@ -894,9 +902,16 @@ func (s *Server) deleteCrewFileViaContainer(ctx context.Context, crewID, contain
 
 // maxCrewFileSaveBytes bounds a single crew-file save. The API applies the
 // instance upload limit first; this is the hard ceiling behind it, the same
-// 80 MiB as ratelimitcfg.MaxUploadFileMiB, so a buffered body can't exhaust
-// server memory.
-const maxCrewFileSaveBytes int64 = 80 << 20 // 80 MiB
+// limit as the API for ordinary files.
+const maxCrewFileSaveBytes int64 = ratelimitcfg.DefaultUploadFileMiB << 20
+
+func crewFileLimit(path string, ordinary int64) int64 {
+	switch strings.ToLower(filepath.Ext(path)) {
+	case ".xlsx", ".xlsm":
+		return ratelimitcfg.MaxWorkbookMiB << 20
+	}
+	return ordinary
+}
 
 var (
 	errCrewNotFound             = errors.New("crew not found")

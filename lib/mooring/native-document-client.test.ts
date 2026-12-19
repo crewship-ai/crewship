@@ -371,7 +371,7 @@ describe("workbook Sheet transport",()=>{
   expect(seen).toEqual(['["\'Rozpo\\u010det\'!B2","\'L\'!A1:C9"]',"[]","unknown",null,"unknown"])
   expect(JSON.parse(seen[0]!)).toEqual(["'Rozpočet'!B2","'L'!A1:C9"])
  })
- it("saves the file and its binding as JSON, and names refusals by code",async()=>{
+ it("saves the raw file and its binding, and names refusals by code",async()=>{
   const calls:Array<{url:string;init?:RequestInit}>=[]
   const answers=[new Response(JSON.stringify({version:"4"}),{status:200}),new Response(JSON.stringify({code:"quota",error:"x"}),{status:413}),new Response(JSON.stringify({code:"unpacked_too_large",error:"x"}),{status:413}),new Response(JSON.stringify({code:"encrypted",error:"x"}),{status:415}),new Response(JSON.stringify({code:"conflict",error:"x"}),{status:409})]
   const send=vi.fn(async(url:RequestInfo|URL,init?:RequestInit)=>{if(String(url).includes("sessions"))return opened();calls.push({url:String(url),init});return answers.shift()!})
@@ -382,8 +382,9 @@ describe("workbook Sheet transport",()=>{
   expect(calls[0].url).toBe("/api/v1/pages/%40page/craft/document/save?workspace_id=ws")
   const {format,...binding}=save
   expect(format).toBe("xlsx")
-  expect(JSON.parse(calls[0].init?.body as string)).toEqual({...binding,bytes:base64})
-  expect(h.get("Content-Type")).toBe("application/json")
+  expect(calls[0].init?.body).toBe(file)
+  expect(JSON.parse(atob(h.get("X-Craft-Metadata")!))).toEqual({...binding,bytes:undefined})
+  expect(h.get("Content-Type")).toBe("application/octet-stream")
   expect(h.get("X-Craft-Session")).toBe("b".repeat(64))
   for(const reason of ["quota","too_large","unsupported","conflict"]){
    try{await client.save(save,signal());expect.fail(reason)}catch(error){expect(error).toBeInstanceOf(NativeSaveError);expect((error as NativeSaveError).reason).toBe(reason)}
@@ -410,7 +411,7 @@ describe("workbook Sheet transport",()=>{
  // D11: a draft restored over a newer version names its cells from the version it was made on.
  it("sends X-Craft-Touched-Base only with a list of cells counted from an older version, never in the body",async()=>{
   const seen:Array<{base:string|null;body:Record<string,unknown>}>=[]
-  const send=vi.fn(async(url:RequestInfo|URL,init?:RequestInit)=>{if(String(url).includes("sessions"))return opened();seen.push({base:new Headers(init?.headers).get("X-Craft-Touched-Base"),body:JSON.parse(String(init?.body))});return new Response(JSON.stringify({version:"4"}),{status:200})})
+  const send=vi.fn(async(url:RequestInfo|URL,init?:RequestInit)=>{if(String(url).includes("sessions"))return opened();seen.push({base:new Headers(init?.headers).get("X-Craft-Touched-Base"),body:JSON.parse(atob(new Headers(init?.headers).get("X-Craft-Metadata")!))});return new Response(JSON.stringify({version:"4"}),{status:200})})
   const client=createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send as unknown as typeof fetch});await client.open(signal())
   const save:NativeSaveRequest={workspaceId:"ws",pageId:"page",applicationId:"gridcraft",enginePin:"e".repeat(64),baseVersion:"3",generation:"2",sessionId:"public-session",editorRevision:"doc-1:7",contentHash:await hash(file),format:"xlsx",bytes:file}
   await client.save({...save,touched:["'L'!B2"],touchedBase:"2"},signal())
@@ -444,9 +445,10 @@ describe("workbook Sheet transport",()=>{
   const [url,sent]=init.mock.calls[0]
   expect(String(url)).toBe("/api/v1/pages/%40page/craft/initialize?workspace_id=ws")
   const h=new Headers(sent?.headers)
-  expect(h.get("Content-Type")).toBe("application/json")
-  expect(JSON.parse(sent?.body as string)).toEqual({application_id:"gridcraft",bytes:base64})
-  await expect(initializeNativeWorkbook({workspaceId:"ws",pageId:"page",file:new Blob([new Uint8Array(32*1024*1024+1)]),fetch:init as unknown as typeof fetch})).rejects.toThrow("native_workbook_too_large")
+  expect(h.get("Content-Type")).toBe("application/octet-stream")
+  expect(sent?.body).toBeInstanceOf(Blob)
+  expect(JSON.parse(atob(h.get("X-Craft-Metadata")!))).toEqual({application_id:"gridcraft"})
+  await expect(initializeNativeWorkbook({workspaceId:"ws",pageId:"page",file:Object.create(Blob.prototype,{size:{value:80*1024*1024+1}}),fetch:init as unknown as typeof fetch})).rejects.toThrow("native_workbook_too_large")
   expect(init).toHaveBeenCalledTimes(1)
   expect(h.has("X-Craft-Chat")).toBe(false)
   await initializeNativeWorkbook({workspaceId:"ws",pageId:"page",file:new Blob([file]),chatId:"chat_1",fetch:init as unknown as typeof fetch})
@@ -475,5 +477,85 @@ describe('undo of an agent change',()=>{
   const client=createNativeDocumentClient({workspaceId:'ws',pageId:'page',fetch:send});await client.open(signal())
   for(const [op,gen] of [['bad id','7'],['op','0x'],['','7']])await expect(client.undo(op,gen,signal())).rejects.toThrow('native_undo_invalid')
   expect(send).toHaveBeenCalledTimes(1)
+ })
+})
+
+it("opens and saves a workbook above the new-upload default without serializing its bytes", async () => {
+ const size = 80 * 1024 * 1024 + 1
+ const file = new Uint8Array(size)
+ file.set([80,75,3,4])
+ file[size-1] = 77
+ const meta = new TextEncoder().encode(JSON.stringify({
+  version:"3",applicationId:"gridcraft",format:"xlsx",enginePin:"e".repeat(64),editorBundle:"c".repeat(64),
+  editorURL:"/_editor/b/"+"c".repeat(64)+"/index.html",quota:{usedBytes:String(size),limitBytes:String(size*3),warning:false,retention:"keep"},
+ }))
+ const prefix = new ArrayBuffer(4)
+ new DataView(prefix).setUint32(0,meta.length)
+ const send = vi.fn<typeof fetch>()
+  .mockResolvedValueOnce(Response.json({session_token:"b".repeat(64),session_id:"public-session",application_id:"gridcraft",page_id:"page"}))
+  .mockResolvedValueOnce(new Response(new Blob([prefix,meta,file]),{headers:{"Content-Type":"application/octet-stream"}}))
+  .mockResolvedValueOnce(Response.json({version:"4"}))
+ const client = createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+ await client.open(signal())
+ const opened = await client.read(signal())
+ expect(new Headers(send.mock.calls[1][1]?.headers).get("Accept")).toBe("application/octet-stream")
+ expect(opened.bytes.length).toBe(size)
+ expect(opened.bytes.at(-1)).toBe(77)
+ opened.bytes[size-1] = 78
+ await client.save({...request,applicationId:"gridcraft",baseVersion:"3",format:"xlsx",bytes:opened.bytes},signal())
+ const init = send.mock.calls[2][1]
+ expect(init?.body).toBe(opened.bytes)
+ expect(new Headers(init?.headers).get("X-Craft-Metadata")?.length).toBeLessThan(1024)
+ client.close()
+},30_000)
+
+describe("native proposal comparison", () => {
+ const id = "ncp_" + "a".repeat(24)
+ const proposal = {id, base_version:1, summary:"Update A1", created_at:"2026-12-19", state:"open", author:{kind:"agent",display_name:"Editor"}}
+ const engine_pin = "e".repeat(64)
+ const sha = async (data:Uint8Array<ArrayBuffer>) => "sha256:"+Buffer.from(await crypto.subtle.digest("SHA-256",data)).toString("hex")
+ const packet = (metadata:object,bytes:Uint8Array<ArrayBuffer>) => {
+  const meta = new TextEncoder().encode(JSON.stringify(metadata))
+  const prefix = new ArrayBuffer(4)
+  new DataView(prefix).setUint32(0,meta.length)
+  return new Response(new Blob([prefix,meta,bytes]),{headers:{"Content-Type":"application/octet-stream"}})
+ }
+ const setup = async (app:string) => {
+  const send = vi.fn<typeof fetch>().mockResolvedValueOnce(Response.json({session_token:"b".repeat(64),session_id:"public-session",application_id:app,page_id:"page"}))
+  const client = createNativeDocumentClient({workspaceId:"ws",pageId:"page",fetch:send})
+  await client.open(signal())
+  return {client,send}
+ }
+ it("returns exact large workbook bytes for comparison with the current snapshot",async()=>{
+  const {client,send}=await setup("gridcraft")
+  const data=new Uint8Array(process.env.CREWSHIP_TEST_LARGE_XLSX==="1"?80<<20:4096)
+  data.set([80,75,3,4])
+  data[data.length-1]=79
+  const content_hash=await sha(data)
+  send.mockResolvedValueOnce(packet({proposal,engine_pin,content_hash,applicationId:"gridcraft",format:"xlsx"},data))
+  const candidate=await client.proposalBytes(id,signal())
+  expect(new Headers(send.mock.calls[1][1]?.headers).get("Accept")).toBe("application/octet-stream")
+  expect(candidate.byteLength).toBe(data.length)
+  expect(await sha(new Uint8Array(candidate))).toBe(content_hash)
+  client.close()
+ },30_000)
+ it("binds the proposal to the request and refuses mismatched files, formats and hashes",async()=>{
+  const data=Uint8Array.of(80,75,3,4)
+  const meta={proposal,engine_pin,content_hash:await sha(data),applicationId:"gridcraft",format:"xlsm"}
+  for(const [app,metadata] of [["wordcraft",meta],["gridcraft",{...meta,format:"docx"}],["gridcraft",{...meta,proposal:{...proposal,id:"ncp_"+"f".repeat(24)}}],["gridcraft",{...meta,content_hash:"sha256:"+"0".repeat(64)}]] as const){
+   const {client,send}=await setup(app)
+   send.mockResolvedValueOnce(packet(metadata,data))
+   await expect(client.proposalBytes(id,signal())).rejects.toThrow("invalid_native_proposal")
+   client.close()
+  }
+ })
+ it("keeps the existing native JSON proposal shape",async()=>{
+  const data=new TextEncoder().encode('{"v":1}')
+  for(const app of ["wordcraft","gridcraft"]){
+   const {client,send}=await setup(app)
+   send.mockResolvedValueOnce(Response.json({proposal,engine_pin,content_hash:await sha(data),bytes:Buffer.from(data).toString("base64")}))
+   expect(await client.proposalBytes(id,signal())).toEqual(data)
+   client.close()
+  }
  })
 })

@@ -2,7 +2,7 @@
 
 import { createContext, useContext } from "react"
 import { XLSX_IMPORT_LIMIT } from "@/lib/craft-xlsx-import"
-import { PROVISIONAL_ATTACHMENT_LIMITS } from "@/lib/chat-attachment-queue"
+import { uploadLimitBytes } from "@/lib/upload-limit"
 import { isWorkbookName } from "./workbook-file"
 import { abortIfPending } from "@/lib/chat-attachment-jobs"
 import { useComposerStore } from "@/stores/composer-store"
@@ -14,7 +14,7 @@ export function splitForSheets(files: File[], workbookLimit = XLSX_IMPORT_LIMIT)
   const offers: SheetOffer[] = [], attach: File[] = []
   for (const file of files) {
     const workbook = isWorkbookName(file.name) && file.size > 0 && file.size <= workbookLimit
-    const attached = file.size <= PROVISIONAL_ATTACHMENT_LIMITS.maxBytes
+    const attached = file.size <= uploadLimitBytes(file.name)
     if (workbook) offers.push({ file, attached })
     // Too large for both stays here too, so the ordinary refusal says so.
     if (!workbook || attached) attach.push(file)
@@ -23,21 +23,21 @@ export function splitForSheets(files: File[], workbookLimit = XLSX_IMPORT_LIMIT)
 }
 
 /** Set by a chat that can open Sheets; the upload path hands it the added files and attaches what comes back. */
-const SheetIntakeContext = createContext<((files: File[]) => File[]) | null>(null)
+const SheetIntakeContext = createContext<((files: File[], identify?: (file: File, id: string) => void) => File[]) | null>(null)
 export const SheetIntakeProvider = SheetIntakeContext.Provider
 export const useSheetIntake = () => useContext(SheetIntakeContext)
 
 /**
  * A workbook that opened as a Sheet is the Sheet now: its attachment chip goes, so the composer shows
- * it once and the message does not also hand the agent the file. The first attachment of that name and size.
+ * it once and the message does not also hand the agent the file. Use the chip ID because two different files can have the same name and size.
  */
-export function withdrawSheetAttachment(storeKey: string, file: File): boolean {
+export function withdrawSheetAttachment(storeKey: string, id: string): string | undefined {
   const store = useComposerStore.getState()
-  const match = (store.attachments[storeKey] ?? []).find(a => a.name === file.name && a.size === file.size)
-  if (!match) return false
+  const match = (store.attachments[storeKey] ?? []).find(a => a.id === id && !a.owner)
+  if (!match) return
   abortIfPending(storeKey, match.id)
   store.removeAttachment(storeKey, match.id)
-  return true
+  return match.path
 }
 
 /**

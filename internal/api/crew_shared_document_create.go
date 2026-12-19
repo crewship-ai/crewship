@@ -39,8 +39,7 @@ import (
 // stays half made.
 
 const (
-	// A document made from a shared file is a native Sheet or Word document,
-	// whose own limit is 32 MiB, whatever a chat attachment may be.
+	// Native Word imports retain their own limit.
 	crewSharedDocumentMaxBytes = 32 << 20
 	// A shared file itself is served whole, checked against its digest first.
 	crewSharedFileMaxBytes = maxChatAttachmentBytes
@@ -162,16 +161,17 @@ func (d *craftNativeDocumentsHTTP) crewSharedDocument(w http.ResponseWriter, r *
 	}
 
 	// The stored bytes, checked against what was recorded at upload.
-	data, _, err := d.sharedFiles.crewSharedFileBytes(r.Context(), crewID, ws, shared, crewSharedDocumentMaxBytes)
+	limit, ok := shared.admitDocument(w, application)
+	if !ok {
+		return
+	}
+	defer releaseUpload(limit)
+	data, _, err := d.sharedFiles.crewSharedFileBytes(r.Context(), crewID, ws, shared, limit)
 	if err != nil {
 		replyError(w, http.StatusBadGateway, "The file could not be read")
 		return
 	}
-	if len(data) > crewSharedDocumentMaxBytes {
-		replyError(w, http.StatusRequestEntityTooLarge, "document file exceeds 32 MiB")
-		return
-	}
-	if sum := sha256.Sum256(data); hex.EncodeToString(sum[:]) != digest {
+	if sum := sha256.Sum256(data); int64(len(data)) != limit || hex.EncodeToString(sum[:]) != digest {
 		replyCode(w, http.StatusConflict, "source_changed", "The stored file no longer matches what was shared.")
 		return
 	}

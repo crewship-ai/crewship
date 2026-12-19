@@ -2,6 +2,7 @@ package main
 
 import (
 	"reflect"
+	"strings"
 	"testing"
 )
 
@@ -89,5 +90,39 @@ func TestCraftNativeProposalsHaveConcreteSchemas(t *testing.T) {
 	accept := doc["components"].(map[string]any)["schemas"].(map[string]any)["NativeCraftProposalAcceptRequest"].(map[string]any)
 	if accept["additionalProperties"] != false || accept["properties"].(map[string]any)["generation"].(map[string]any)["type"] != "string" {
 		t.Fatal("accept request must be closed and keep the generation as a string")
+	}
+}
+
+func TestCraftNativeWorkbookMedia(t *testing.T) {
+	const base = "/api/v1/pages/{slug}/craft"
+	for _, tc := range []struct {
+		method, path     string
+		upload, download bool
+	}{
+		{"POST", "/initialize", true, false},
+		{"POST", "/document/save", true, true},
+		{"POST", "/document/reconcile", false, true},
+		{"GET", "/document", false, true},
+		{"GET", "/document/versions/{version}", false, true},
+		{"GET", "/preview", false, true},
+		{"GET", "/proposals/{proposalID}", false, true},
+	} {
+		path := base + tc.path
+		doc := buildDocument([]route{{method: tc.method, path: path}})
+		operation := doc["paths"].(map[string]any)[path].(map[string]any)[strings.ToLower(tc.method)].(map[string]any)
+		check := func(body any, want bool) {
+			t.Helper()
+			content := body.(map[string]any)["content"].(map[string]any)
+			frame, ok := content["application/octet-stream"].(map[string]any)
+			if content["application/json"] == nil || ok != want || ok && frame["schema"].(map[string]any)["format"] != "binary" {
+				t.Fatalf("incorrect media on %s: %v", path, content)
+			}
+		}
+		if tc.method == "POST" {
+			check(operation["requestBody"], tc.upload)
+		}
+		if tc.download {
+			check(operation["responses"].(map[string]any)["200"], true)
+		}
 	}
 }

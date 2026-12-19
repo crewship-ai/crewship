@@ -25,6 +25,11 @@ func ExecLauncher(application, modulePath, sha256Hex string, memoryMiB int) Laun
 			return nil, craftengine.ErrUnavailable
 		}
 		hosted := application == "gridcraft" && slices.Contains(engineArgs, "--crewship-hosted")
+		workbook := application == "gridcraft" && (slices.Contains(engineArgs, craftengine.GuestRoot+"/doc.xlsx") || slices.Contains(engineArgs, craftengine.GuestRoot+"/doc.xlsm"))
+		lineLimit := maxToolAnswer
+		if workbook {
+			lineLimit = maxWorkbookAnswer
+		}
 		memory := memoryMiB
 		if hosted && memory > hostedGridCraftMemoryMiB {
 			memory = hostedGridCraftMemoryMiB
@@ -33,7 +38,7 @@ func ExecLauncher(application, modulePath, sha256Hex string, memoryMiB int) Laun
 			Exe: exe, Args: []string{WorkerFlag}, Env: []string{"LANG=C.UTF-8"},
 			Application: application, ModulePath: modulePath, SHA256: sha256Hex, Dir: dir,
 			ReadOnlyDir: hosted,
-			MemoryMiB:   memory, MaxLineBytes: 256 << 20, EngineArgs: engineArgs,
+			MemoryMiB:   memory, MaxLineBytes: lineLimit, RPCOnly: workbook, EngineArgs: engineArgs,
 		})
 	}
 }

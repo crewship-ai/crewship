@@ -49,6 +49,11 @@ type craftNativeVersionResponse struct {
 // its bytes: the same profile fields as the whole document read, so a client
 // can render it read-only in the qualified editor bundle, plus its metadata.
 type craftNativeVersionDocumentResponse struct {
+	craftNativeVersionDocumentMetadata
+	Bytes []byte `json:"bytes"`
+}
+
+type craftNativeVersionDocumentMetadata struct {
 	Version        string                              `json:"version"`
 	CurrentVersion string                              `json:"currentVersion"`
 	Current        bool                                `json:"current"`
@@ -62,7 +67,6 @@ type craftNativeVersionDocumentResponse struct {
 	EditorBundle   string                              `json:"editorBundle"`
 	EditorURL      string                              `json:"editorURL"`
 	Format         string                              `json:"format,omitempty"`
-	Bytes          []byte                              `json:"bytes"`
 }
 type craftNativeVersionsResponse struct {
 	CurrentVersion string                       `json:"currentVersion"`
@@ -225,7 +229,7 @@ func (d *craftNativeDocumentsHTTP) readVersion(w http.ResponseWriter, r *http.Re
 		craftNativeDocumentError(w, err)
 		return
 	}
-	out := craftNativeVersionDocumentResponse{Version: strconv.FormatInt(m.Version, 10), CurrentVersion: strconv.FormatInt(latest, 10), Current: m.Version == latest, CreatedAt: m.CreatedAt, Author: d.versionAuthor(r, entry.scope.WorkspaceID, m.Actor), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorBundle: profile.Store.EditorBundle, EditorURL: profile.EditorURL, Bytes: file.Content, Format: format}
+	out := craftNativeVersionDocumentMetadata{Version: strconv.FormatInt(m.Version, 10), CurrentVersion: strconv.FormatInt(latest, 10), Current: m.Version == latest, CreatedAt: m.CreatedAt, Author: d.versionAuthor(r, entry.scope.WorkspaceID, m.Actor), ApplicationID: entry.application, EnginePin: s.EnginePin(), EngineBuild: profile.EngineBuild, EditorBundle: profile.Store.EditorBundle, EditorURL: profile.EditorURL, Format: format}
 	if m.RestoredFrom > 0 {
 		out.RestoredFrom = strconv.FormatInt(m.RestoredFrom, 10)
 	}
@@ -233,7 +237,12 @@ func (d *craftNativeDocumentsHTTP) readVersion(w http.ResponseWriter, r *http.Re
 		out.Proposal = &craftNativeVersionProposalResponse{ID: o.ID, Author: d.versionAuthor(r, entry.scope.WorkspaceID, o.AuthorActorID)}
 	}
 	w.Header().Set("Cache-Control", "no-store")
-	writeJSON(w, 200, out)
+	w.Header().Add("Vary", "Accept")
+	if (format == "xlsx" || format == "xlsm") && wantsWorkbookBinary(r) {
+		writeWorkbookBinary(w, out, file.Content)
+		return
+	}
+	writeJSON(w, 200, craftNativeVersionDocumentResponse{craftNativeVersionDocumentMetadata: out, Bytes: file.Content})
 }
 
 // versionAuthor names a recorded actor the way the lease bar names a holder.

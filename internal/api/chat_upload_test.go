@@ -6,10 +6,12 @@ import (
 	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/auth"
 	"github.com/crewship-ai/crewship/internal/auth/sessions"
+	"github.com/crewship-ai/crewship/internal/ratelimitcfg"
 )
 
 func TestChatUploadRejectsInvalidSizeBeforeOpen(t *testing.T) {
@@ -57,7 +59,8 @@ func TestChatUploadRouterLimits(t *testing.T) {
 	ws := seedTestWorkspace(t, db, user)
 	agent, chat := seedChatForAttachment(t, proxy, ws, user)
 	const secret = "test-secret-for-jwt-signing-32chars!!"
-	router, err := NewRouter(db, secret, newTestLogger(), WithStoragePath(proxy.storagePath), WithSocketPath("/tmp/chat-upload-test.sock"))
+	limits := ratelimitcfg.New(db)
+	router, err := NewRouter(db, secret, newTestLogger(), WithRateLimitStore(limits), WithStoragePath(proxy.storagePath), WithSocketPath("/tmp/chat-upload-test.sock"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,11 +84,12 @@ func TestChatUploadRouterLimits(t *testing.T) {
 	for _, n := range []int{20_000_000, 30_000_000, 30 * mib, limit} {
 		data[n-1] = 42
 	}
-	for _, tc := range []struct {
+	type uploadCase struct {
 		name  string
 		sizes []int
 		want  int
-	}{
+	}
+	cases := []uploadCase{
 		{"twenty", []int{20_000_000}, 201},
 		{"thirty", []int{30_000_000}, 201},
 		{"thirtyMiB", []int{30 * mib}, 201},
@@ -94,7 +98,17 @@ func TestChatUploadRouterLimits(t *testing.T) {
 		{"batch", []int{limit, limit}, 201},
 		{"batchOver", []int{limit, limit, 1}, 413},
 		{"badSecond", []int{1, limit + 1}, 413},
-	} {
+	}
+	if os.Getenv("CREWSHIP_TEST_LARGE_XLSX") == "1" {
+		cases = append(cases, uploadCase{"configured", []int{81 * mib}, 201})
+	}
+	for _, tc := range cases {
+		if tc.name == "configured" {
+			if err := limits.Set(t.Context(), ratelimitcfg.KeyUploadFileMiB, 81, user); err != nil {
+				t.Fatal(err)
+			}
+			data = sizedExcelFile(t, 81*mib, "attached")
+		}
 		for _, route := range []string{"start", chat + "/attachments"} {
 			if len(tc.sizes) > 1 && route != "start" {
 				continue

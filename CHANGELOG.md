@@ -9,6 +9,8 @@ Pre-1.0 releases may introduce breaking changes in minor versions
 
 ## [Unreleased]
 
+- **Large Excel workbooks could upload but fail to open or save in Sheet.** Sheet now transfers workbook bytes directly. Administrators can raise the default 80 MiB upload limit to 256 MiB for XLSX and XLSM. Lowering it leaves existing workbooks editable within storage and resource limits.
+
 - **Open beta and privacy guidance.** All official software features remain free through release candidates until stable 1.0. Self-hosted Community stays free for commercial use after 1.0. The [privacy policy](PRIVACY.md) explains what providers and tools can receive.
 
 - **Diagnostics stay local by default on all builds.** Instance administrators can preview and save a support file from Admin → Runtime or `crewship diagnostics`. The browser reporter and public telemetry endpoint are removed. Optional server reports require a customer DSN and fresh approval after a legacy enabled setting. Offline `telemetry on` and `off` now honor `DATABASE_URL`.

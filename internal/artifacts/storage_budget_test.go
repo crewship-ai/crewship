@@ -10,6 +10,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/crewship-ai/crewship/internal/storageheadroom"
 )
@@ -467,4 +468,75 @@ func TestStorageReservationsAreLimitedPerPerson(t *testing.T) {
 		t.Fatalf("after one finished: %v", err)
 	}
 	held = append(held, u)
+}
+
+func TestWorkbookStorageReservation(t *testing.T) {
+	opts := VersionOptions{ContentType: "gridcraft", MaxVersionBytes: MaxWorkbookUploadBytes - (256 << 10)}
+	s, k, a, db := versionFixture(t, opts)
+	ctx := t.Context()
+	for _, other := range []VersionOptions{{ContentType: "gridcraft"}, {ContentType: "wordcraft", MaxVersionBytes: opts.MaxVersionBytes}, {MaxVersionBytes: opts.MaxVersionBytes}} {
+		other.Enabled = true
+		if _, err := NewVersionStore(db.DB, other).ReserveUpload(ctx, k, MaxStorageUploadBytes+1, a); !errors.Is(err, ErrVersionInvalid) {
+			t.Fatalf("unrelated store %+v admitted oversized upload: %v", other, err)
+		}
+	}
+	if _, err := s.ReserveUpload(ctx, k, MaxWorkbookUploadBytes+1, a); !errors.Is(err, ErrVersionInvalid) {
+		t.Fatalf("over limit: %v", err)
+	}
+	upload, err := s.ReserveUpload(ctx, k, MaxWorkbookUploadBytes, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer upload.Close()
+	var pending int64
+	if err := db.QueryRow("SELECT reserved_bytes FROM artifact_storage_global").Scan(&pending); err != nil || pending != MaxWorkbookUploadBytes {
+		t.Fatalf("reserved %d: %v", pending, err)
+	}
+	if err := upload.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.Exec("UPDATE artifact_storage_workspaces SET max_bytes=? WHERE workspace_id=?", 80<<20, k.WorkspaceID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.ReserveUpload(ctx, k, (80<<20)+1, a); !errors.Is(err, ErrStorageQuota) {
+		t.Fatalf("workspace quota: %v", err)
+	}
+}
+
+func TestWorkbookTransferDeadline(t *testing.T) {
+	opts := VersionOptions{ContentType: "gridcraft", MaxVersionBytes: MaxWorkbookUploadBytes - (256 << 10)}
+	s, k, a, db := versionFixture(t, opts)
+	const large = 80 << 20
+	for _, tc := range []struct {
+		name  string
+		size  int64
+		store *VersionStore
+		ttl   time.Duration
+	}{
+		{"binary", large, s, 15 * time.Minute},
+		{"small", 32 << 20, s, StorageUploadTTL},
+		{"ordinary", 33 << 20, NewVersionStore(db.DB, VersionOptions{Enabled: true}), StorageUploadTTL},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			start := time.Now()
+			u, err := tc.store.ReserveUpload(WithWorkbookTransfer(t.Context(), tc.size), k, tc.size+(256<<10), a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer u.Close()
+			if u.ExpiresAt().Before(start.Add(tc.ttl)) || u.ExpiresAt().After(time.Now().Add(tc.ttl)) {
+				t.Fatalf("expiry %v", u.ExpiresAt())
+			}
+		})
+	}
+	ctx, cancel := context.WithTimeout(t.Context(), time.Minute)
+	defer cancel()
+	u, err := s.ReserveUpload(WithWorkbookTransfer(ctx, large), k, large, a)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer u.Close()
+	if end, _ := ctx.Deadline(); !end.Equal(u.ExpiresAt()) {
+		t.Fatal("reservation outlived caller")
+	}
 }

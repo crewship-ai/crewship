@@ -1,3 +1,4 @@
+import { GRIDCRAFT_MAX_FILE_BYTES } from "./mooring/gridcraft-draft-file"
 import { apiFetch } from "./api-fetch"
 
 export interface LocalDraftScope { human: string; workspace: string; page: string }
@@ -9,8 +10,16 @@ export class PendingSheetDraftCapture extends Error {}
 export interface LocalDraftCipher {
   seal(text: string, purpose: string): Promise<string>
   open(sealed: string, purpose: string): Promise<string>
+  sealWorkbook(file: Blob, purpose: string): Promise<Blob>
+  openWorkbook(file: Blob, purpose: string, envelope: string, size: number): Promise<Blob>
   close(): void
 }
+// A workbook is a single atomic IndexedDB Blob. Each independently sealed part
+// binds its position, total length and the unique attachment id in the sealed row.
+const partSize = 8 * 1024 * 1024
+const overhead = 12 + 16 // IV and GCM tag
+export const sealedWorkbookSize = (size: number) => size + Math.ceil(size / partSize) * overhead
+export const MAX_SEALED_WORKBOOK = sealedWorkbookSize(GRIDCRAFT_MAX_FILE_BYTES)
 const format = "crewship-local-draft-v1" as const
 const unavailable = () => new LocalDraftProtectionError("Private draft protection is unavailable. Keep your open copy.")
 let principal: string | null | undefined
@@ -113,6 +122,36 @@ export async function createLocalDraftCipher(scope: LocalDraftScope, options?: {
   } catch (error) { handle.close(); throw error }
   finally { options?.signal?.removeEventListener("abort", abandon) }
   return {
+    async sealWorkbook(file, purpose) {
+      ready(false)
+      if (!writer || !file.size || file.size > GRIDCRAFT_MAX_FILE_BYTES) throw unavailable()
+      const parts: Blob[] = []
+      for (let at = 0; at < file.size; at += partSize) {
+        const iv = crypto.getRandomValues(new Uint8Array(12))
+        const plain = new Uint8Array(await file.slice(at, at + partSize).arrayBuffer())
+        try {
+          ready(false)
+          const encrypted = await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: aad(JSON.stringify(["workbook", purpose, file.size, at])) }, writer, plain)
+          ready(false)
+          parts.push(new Blob([iv, encrypted]))
+        } finally { plain.fill(0) }
+      }
+      return new Blob(parts)
+    },
+    async openWorkbook(file, purpose, envelope, size) {
+      ready()
+      // Only after open() authenticated the manifest and admitted its key.
+      const key = await keys.get(envelope)
+      if (!key || !Number.isSafeInteger(size) || size < 1 || size > GRIDCRAFT_MAX_FILE_BYTES || file.size !== sealedWorkbookSize(size)) throw unavailable()
+      const parts: Blob[] = []
+      for (let at = 0, pos = 0; at < size; at += partSize, pos += partSize + overhead) {
+        const part = new Uint8Array(await file.slice(pos, pos + partSize + overhead).arrayBuffer())
+        ready()
+        const plain = await crypto.subtle.decrypt({ name: "AES-GCM", iv: part.subarray(0, 12), additionalData: aad(JSON.stringify(["workbook", purpose, size, at])) }, key, part.subarray(12))
+        try { ready(); parts.push(new Blob([plain])) } finally { new Uint8Array(plain).fill(0) }
+      }
+      return new Blob(parts)
+    },
     async seal(text, purpose) {
       // Old admitted writers may finish encrypted persistence during identity
       // retirement; no plaintext read is released across that transition.

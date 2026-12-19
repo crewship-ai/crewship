@@ -22,9 +22,9 @@ type uploadLimitKey struct{}
 // normal API responses, including a refusal after an administrator lowers it.
 func withUploadLimit(store *ratelimitcfg.Store, next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		mib := ratelimitcfg.MaxUploadFileMiB
+		mib := ratelimitcfg.DefaultUploadFileMiB
 		if store != nil {
-			mib = min(mib, max(1, store.Value(ratelimitcfg.KeyUploadFileMiB)))
+			mib = min(ratelimitcfg.MaxUploadFileMiB, max(1, store.Value(ratelimitcfg.KeyUploadFileMiB)))
 		}
 		w.Header().Set("X-Crewship-Upload-Limit-MiB", strconv.Itoa(mib))
 		if r.Method == http.MethodPost || r.Method == http.MethodPut {
@@ -101,9 +101,9 @@ func uploadBody(w http.ResponseWriter, body io.ReadCloser) io.ReadCloser {
 
 // Large uploads are held in memory and on temporary disk while they are
 // stored, so the bytes of uploads in flight share one budget: four files at
-// the ceiling. Over it, an upload is refused at once with 503 rather than
+// the default size. Over it, an upload is refused at once with 503 rather than
 // queued behind a connection the server cannot see the end of.
-const uploadInFlightBudget = 4 * (ratelimitcfg.MaxUploadFileMiB << 20)
+const uploadInFlightBudget = 4 * (ratelimitcfg.DefaultUploadFileMiB << 20)
 
 var uploadInFlight struct {
 	sync.Mutex
@@ -133,7 +133,7 @@ func uploadReservation(r *http.Request) int64 {
 	if chatMultipartUpload(r) {
 		most += chatFormOverhead
 		if strings.HasSuffix(r.URL.EscapedPath(), "/chats/start") {
-			most = maxChatBatchBytes + chatFormOverhead
+			most = chatBatchLimit(r) + chatFormOverhead
 		}
 	}
 	if r.ContentLength >= 0 && r.ContentLength < most {

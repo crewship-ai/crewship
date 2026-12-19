@@ -1136,6 +1136,11 @@ func postMultipart(ctx context.Context, client *cli.Client, path, contentType st
 	if err != nil {
 		return nil, err
 	}
+	// net/http cannot infer the size of a streaming multipart reader.
+	// An unknown length makes the server reserve the entire batch budget.
+	if form, ok := body.(*chatUploadForm); ok {
+		req.ContentLength = form.contentLength
+	}
 	req.Header.Set("Content-Type", contentType)
 	return uploadHTTPClient(client).Do(req)
 }

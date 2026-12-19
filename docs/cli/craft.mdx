@@ -20,7 +20,7 @@ crewship craft version <page> <version> [--output FILE]
 crewship craft original-workbook <page> [--output FILE]
 crewship craft agent-access <page> --chat <chat-id>
 crewship craft connect <page>
-crewship craft initialize <page> [--application word|sheet] --file <native.json>
+crewship craft initialize <page> [--application word|sheet] --file <file|->
 crewship craft import <page> --file <workbook.xlsx> [--wait 10m]
 crewship craft task instruction|start|status|stop ...
 ```
@@ -161,8 +161,16 @@ open it read-only. Use it to preview or diagnose an old version without
 touching the document: it never acquires the lease, never writes and never
 changes the shared version.
 
-With `--output FILE` the decoded document is written to `FILE` (mode `0600`;
-`-` writes it to stdout) and only the metadata is printed.
+For large workbooks use `--output FILE`. The CLI requests a binary response,
+reads up to 1 MiB of framed metadata and streams the saved XLSX or XLSM
+unchanged (up to 256 MiB). It replaces the destination atomically with a
+private file (mode `0600`) and prints only metadata. With `--output -` it
+streams only document bytes to stdout. Check the exit status before using
+piped data because a failed transfer can leave partial output.
+
+Servers returning JSON still work within the existing limits of 45 MiB for
+the response and 32 MiB for decoded file output. Without `--output` the
+command requests JSON and keeps the 45 MiB response limit.
 
 The version must be a canonical positive decimal integer within the signed
 64-bit range. A non-positive, non-canonical or overflowing version returns
@@ -175,6 +183,7 @@ than parsed as a flag.
 ```bash
 crewship craft version @PAGE_ID 2 --format json
 crewship craft version @PAGE_ID 2 --output v2.json --format json
+crewship craft version @SHEET_ID 3 --output saved.xlsm
 ```
 
 ```json
@@ -234,7 +243,7 @@ never an actor supplied by the CLI. Unknown fields, including a different Page
 or session, are rejected. Lease/control action lines are limited to 16 KiB. Document mutation lines use
 `{"action":"save","snapshot":{...}}` (or import/restore/reconcile) with the exact
 [whole-document binding](/specs/craft-native); the decoded native bytes are
-bounded to 32 MiB and the encoded NDJSON line to45MiB. A document `read` response
+bounded to 32 MiB and the encoded NDJSON line to 45 MiB. A document `read` response
 may also use 45 MiB; other responses and SSE events remain bounded to 64 KiB. A
 connection accepts at most 4096 actions. Native bytes are base64, never HTML
 exports. The snapshot public session ID must match this connection; private
@@ -298,10 +307,26 @@ and cannot revive an expired admission or replace its original authority.
 
 ## crewship craft initialize
 
-`crewship craft initialize <page> [--application word|sheet] --file <native.json>`
-calls `POST /api/v1/pages/{slug}/craft/initialize` with native bytes (at most
-32 MiB). `--application` defaults to `word`; any other value than `word` or
-`sheet` exits 2 before a request. The Page must already exist, be empty, and be personally owned by the
+`crewship craft initialize <page> [--application word|sheet] --file <file|->`
+calls `POST /api/v1/pages/{slug}/craft/initialize`. Word (the default) and
+legacy Sheet JSON accept up to 32 MiB. The aliases `wordcraft` and `gridcraft`
+select Word and Sheet respectively. Unknown applications exit 2 before a request.
+
+For a workbook Sheet, supply the original XLSX or XLSM. The CLI recognizes the
+ZIP signature and streams the file unchanged as `application/octet-stream` to
+a server supporting binary initialization. The server defaults to 80 MiB for
+new uploads. Administrators can configure a different limit up to the 256 MiB
+technical ceiling. Quotas, available resources and archive validation still
+apply. Stdin and pipes require temporary disk space for a private copy to
+check the size before upload. For slow transfers, set `CREWSHIP_HTTP_TIMEOUT`
+in seconds (default 30).
+
+```bash
+crewship craft initialize @PAGE_ID --application sheet --file workbook.xlsx
+crewship craft initialize @OTHER_PAGE_ID --application sheet --file - < workbook.xlsm
+```
+
+The Page must already exist, be empty, and be personally owned by the
 current human with `pages:write`. The server chooses all qualified pins and
 atomically creates its initial native version and lease. This does not convert
 legacy content or create a Page.

@@ -29,6 +29,7 @@ function merged(request: NativeSaveRequest) {
 
 it("binds the merged reply to the original attempt and verifies the canonical bytes and footprint", async () => {
   const value = merged(submitted)
+  expect((await readMergedSheetSave({ ...value, bytes: Uint8Array.of(80, 75, 4) }, submitted))?.receipt.version).toBe("3")
   const { head_ranges: _head, ...legacy } = value
   expect(await readMergedSheetSave(legacy, submitted)).toBeUndefined()
   expect((await readMergedSheetSave({ ...value, head_ranges: [] }, submitted))?.headRanges).toEqual([])
@@ -324,7 +325,7 @@ it("keeps the draft after too_many_ranges and never retries that base automatica
 })
 
 
-it.each(["head_range_conflict", "stale_base"])("protects edits entered after capture when the editor refuses %s", async code => {
+it.each(["head_range_conflict", "stale_base", "too_large"])("protects edits entered after capture when the editor refuses %s", async code => {
   const save = vi.fn(async (request: NativeSaveRequest) => merged(request))
   const r = saveRig({ save })
   r.adoptMerged.mockImplementationOnce(async () => {

@@ -10,10 +10,14 @@ type craftNativeDocumentQuotaResponse struct {
 	Retention  string `json:"retention"`
 }
 type craftNativeDocumentResponse struct {
+	craftNativeDocumentMetadata
+	Bytes []byte `json:"bytes"`
+}
+
+type craftNativeDocumentMetadata struct {
 	Version       string                           `json:"version"`
 	LegacySource  bool                             `json:"legacySource,omitempty"`
 	Format        string                           `json:"format,omitempty"`
-	Bytes         []byte                           `json:"bytes"`
 	ApplicationID string                           `json:"applicationId"`
 	EngineBuild   string                           `json:"engineBuild,omitempty"`
 	EnginePin     string                           `json:"enginePin"`

@@ -107,3 +107,18 @@ func TestBlobAttachmentLine_SizeAndShellSafeSaveTarget(t *testing.T) {
 		t.Errorf("empty name fallback = %q", got)
 	}
 }
+
+func TestWorkbookAttachmentHintOnlyForReadableExcelFiles(t *testing.T) {
+	for _, ext := range []string{".xlsx", ".XLSM"} {
+		file := chatqueue.StoredAttachment{RelPath: "attachments/chat/id/Příloha" + ext}
+		got := workbookAttachmentHint([]chatqueue.StoredAttachment{file, file})
+		if strings.Count(got, "Excel attachment alone") != 1 || !strings.Contains(got, "Before promising") ||
+			!strings.Contains(got, "write access with craft_documents") || !strings.Contains(got, "exact tool name with craft_tools") {
+			t.Fatalf("%s: %q", ext, got)
+		}
+		file.Withheld = true
+		if got := workbookAttachmentHint([]chatqueue.StoredAttachment{file, {RelPath: "attachments/chat/id/file.xlsx.pdf"}}); got != "" {
+			t.Fatalf("unexpected hint for withheld or unrelated files: %q", got)
+		}
+	}
+}

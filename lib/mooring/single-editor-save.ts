@@ -1,7 +1,7 @@
 import { readMergedSheetSave, sheetRecord, type MergedSheetSave } from "./sheet-realtime"
 import { compactNativeJson } from "./native-compact"
 import { SaveTraceRun, saveTraceEnabled, traceRequest } from "./save-trace"
-import { MAX_NATIVE_BYTES, MAX_WORKBOOK_BYTES, type NativeDraft, type NativeRecovery, type NativeDraftJournal, type NativeFileFormat, unionTouched, validNativeDraft, validNativeVersion, validWorkbookFormat } from "./native-draft"
+import { MAX_NATIVE_BYTES, MAX_WORKBOOK_BYTES, type NativeDraft, type NativeRecoveryEntry, type NativeDraftJournal, type NativeFileFormat, unionTouched, validNativeDraft, validNativeVersion, validWorkbookFormat } from "./native-draft"
 
 /** `attemptId` is a fresh nonce per transmitted save; reconcile sends the same
  * one so the server can retire an attempt that did not commit (#4899). */
@@ -80,7 +80,7 @@ export interface SingleEditorSaveOptions {
   }
   onState(state: NativeSaveState): void
   adoptMerged?(save: MergedSheetSave, captureId: string): Promise<{ nativeState: string; dirty: boolean }>
-  onConflict?(recovery: NativeRecovery): void
+  onConflict?(recovery: NativeRecoveryEntry): void
   onReceipt?(receipt: NativeSaveReceipt, captureId?: string): void | Promise<unknown>
   onTransportSettled?(): void
   onRetiredTicket?(requestId: string): void
@@ -130,6 +130,8 @@ export const UPLOAD_STALL_MS = 15_000
 export function serverDeadlineMs(bytes: number): number { return MIN_PUBLICATION_TIMEOUT_MS + serverWorkMs(bytes) }
 /** With upload progress: moving bytes extend a save, never past this. */
 export const MAX_PROGRESS_DEADLINE_MS = 10 * 60_000
+const MAX_WORKBOOK_TRANSFER_MS = 15 * 60_000
+const WORKBOOK_STALL_MS = 2 * 60_000
 const WORKER_BUSY_BACKOFF_MS = [250, 500, 1_000, 2_000, 2_000, 2_000, 2_000, 2_000]
 const RECONCILE_BACKOFF_MS = [2_000, 10_000, 30_000, 60_000]
 
@@ -216,13 +218,16 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // reloaded page still offers it. Only a capture: nothing is sent from here.
   function keepSoon(delay = options.localCaptureMs ?? LOCAL_CAPTURE_MS) {
     clearTimeout(localTimer); localTimer = undefined
-    // A realtime Sheet keeps its own one capture per publication (busy retries included); offline, no
-    // publication goes out, so its edits are kept here like any other Sheet's (D12).
-    if (options.adoptMerged && !offline || !active || !writable || held || !dirty || keptEdits >= edits) return
+    // Only publication waits for the preceding package checkpoint. Keep
+    // the original ticket live while later edits get their own local copy.
+    // Worker backoff already uses the idle timer for local capture.
+    const needsCopy = () => active && writable && !held && dirty && keptEdits < edits
+      && (!options.adoptMerged || offline || !pending?.waitingForWorker && (pending || unconfirmed || blocked === "merge_adoption" || blocked === "head_range_conflict"))
     if (!offline && !pending && !unconfirmed && !(blocked && blocked !== "storage")) return
+    if (!needsCopy()) return
     localTimer = setTimeout(() => {
       localTimer = undefined
-      if (active && writable && !held && dirty && keptEdits < edits) void save(undefined, undefined, false, true).catch(() => {})
+      if (needsCopy()) void save(undefined, undefined, false, true).catch(() => {})
     }, delay)
   }
   // Set once read access is gone; every later refusal names it (#4721).
@@ -240,7 +245,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
   // differently, so it simply never matches and is saved.
   const seedVersion = options.baseVersion
   const seeding: Promise<void> = options.loaded
-    ? crypto.subtle.digest("SHA-256", new Uint8Array(options.loaded.bytes)).then(digest => {
+    ? crypto.subtle.digest("SHA-256", options.loaded.bytes as BufferSource).then(digest => {
       if (active && !confirmed && !baselineStale) confirmed = { nativeState: undefined, seeded: true, mountedState: options.loaded?.mountedState, version: seedVersion, contentHash: `sha256:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")}` }
     }, () => {})
     : Promise.resolve()
@@ -327,7 +332,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         emit("draft", blocked)
         // The conflict can be a cell typed after the submitted capture. The
         // rejected RPC leaves it in the editor, so protect its current bytes.
-        if (headConflict || code === "stale_base") {
+        if (headConflict || code === "stale_base" || code === "too_large") {
           const reason = blocked
           await save(undefined, undefined, false, true).catch(() => {})
           if (active && writable && blocked === reason) emit("draft", reason)
@@ -414,8 +419,11 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       abort.signal.addEventListener("abort", onAbort, { once: true })
       if (abort.signal.aborted) onAbort()
     })
-    let deadline = setTimeout(() => abort.abort(), deadlineMs)
-    const started = Date.now(), cap = Math.max(deadlineMs, MAX_PROGRESS_DEADLINE_MS)
+    const largeUpload = workbook && documentBytes !== undefined && documentBytes > MAX_NATIVE_BYTES
+    const stallMs = largeUpload ? WORKBOOK_STALL_MS : UPLOAD_STALL_MS
+    const initialMs = largeUpload && options.timeoutMs === undefined && options.publicationTimeoutMs === undefined ? stallMs : deadlineMs
+    let deadline = setTimeout(() => abort.abort(), initialMs)
+    const started = Date.now(), cap = largeUpload ? MAX_WORKBOOK_TRANSFER_MS : Math.max(deadlineMs, MAX_PROGRESS_DEADLINE_MS)
     let sent = -1, uploaded = false
     const progress: SaveProgress | undefined = documentBytes === undefined ? undefined : (loaded, total) => {
       if (abort.signal.aborted || uploaded || !Number.isFinite(loaded) || !Number.isFinite(total) || loaded < 0) return
@@ -423,7 +431,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (!done && loaded <= sent) return
       sent = loaded; uploaded = done
       clearTimeout(deadline)
-      deadline = setTimeout(() => abort.abort(), Math.max(0, Math.min(cap - (Date.now() - started), done ? serverDeadlineMs(documentBytes) : UPLOAD_STALL_MS)))
+      deadline = setTimeout(() => abort.abort(), Math.max(0, Math.min(cap - (Date.now() - started), done ? serverDeadlineMs(documentBytes) : stallMs)))
     }
     try {
       return await Promise.race([Promise.resolve().then(() => { if (abort.signal.aborted) throw new Error("save_retired"); return callback(abort.signal, progress) }), aborted])
@@ -468,8 +476,14 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         try {
           const trace = reconcile ? undefined : attempt.trace
           traceRequest(attempt.draft, trace)
-          // A realtime save keeps its fixed deadline: its server work is a merge, not proportional to the size.
-          const send = () => bounded((signal, progress) => reconcile ? options.transport.reconcile!(attempt.draft, signal) : progress ? options.transport.save(attempt.draft, signal, progress) : options.transport.save(attempt.draft, signal), operation.abort, reconcile ? timeoutMs : publicationTimeoutMs(attempt.draft.bytes.byteLength), reconcile || options.adoptMerged ? undefined : attempt.draft.bytes.byteLength)
+          // Large merges also need upload progress and time to read back the canonical file.
+          const largeMerge = options.adoptMerged && attempt.draft.bytes.byteLength > MAX_NATIVE_BYTES
+          // A lost merge response can return the entire canonical workbook.
+          // Reconcile has no upload progress callback to extend its deadline.
+          const deadline = !reconcile ? publicationTimeoutMs(attempt.draft.bytes.byteLength)
+            : largeMerge ? options.publicationTimeoutMs ?? options.timeoutMs ?? MAX_WORKBOOK_TRANSFER_MS : timeoutMs
+          if (options.adoptMerged && edits > attempt.epoch && localTimer === undefined) keepSoon()
+          const send = () => bounded((signal, progress) => reconcile ? options.transport.reconcile!(attempt.draft, signal) : progress ? options.transport.save(attempt.draft, signal, progress) : options.transport.save(attempt.draft, signal), operation.abort, deadline, reconcile || (options.adoptMerged && !largeMerge) ? undefined : attempt.draft.bytes.byteLength)
           result = await (trace ? trace.phase("roundTripMs", send) : send())
         } catch (error) {
           if (reconcile || !options.adoptMerged || !(error instanceof NativeSaveError) || error.reason !== "busy" || retry >= WORKER_BUSY_BACKOFF_MS.length) throw error
@@ -576,14 +590,13 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
     if (manual) manualCount++
     clearTimeout(timer)
     preparingCount++
-    const sequence = ++nextPreparation
     let captureId: string | undefined
     // GridCraft's merge and exact ACK both replace the package behind an export.
     // Start every publication from the package installed by the preceding one.
     // Local protection can still capture while an unresolved request is in flight.
     const serializePublication = Boolean(options.adoptMerged) && !localOnly
     const predecessor = serializePublication ? mergedPublications : undefined
-    async function capture(): Promise<Prepared | undefined> {
+    async function capture(sequence: number): Promise<Prepared | undefined> {
       // A newer idle request supersedes queued autosaves, but never an active
       // snapshot or an explicit manual ticket. Capture locally even while the
       // transport is pending/uncertain; those fences apply only to sending.
@@ -629,7 +642,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
         stage = "engine"
         if (!workbook) await options.engine.validate!({ ...draft, bytes: draft.bytes.slice() }, lifetime.signal)
         if (!active) return
-        const digest = await timed("sha256Ms", () => crypto.subtle.digest("SHA-256", new Uint8Array(draft.bytes)))
+        const digest = await timed("sha256Ms", () => crypto.subtle.digest("SHA-256", draft.bytes as BufferSource))
         if (!active) return
         const contentHash = `sha256:${Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, "0")).join("")}`
         if (!workbook && latest && draft.editorRevision === latest.draft.editorRevision && contentHash !== latest.draft.contentHash) throw new Error("unstable_editor_revision")
@@ -644,7 +657,10 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       }
     }
     function prepare() {
-      const preparing = preparations.then(capture)
+      // A manual publication may have waited behind an ACK while a newer
+      // local draft ran first. Fence journal writes in actual capture order.
+      const sequence = ++nextPreparation
+      const preparing = preparations.then(() => capture(sequence))
       preparations = preparing.then(() => {}, () => {})
       return preparing
     }
@@ -914,7 +930,7 @@ export function createSingleEditorSave(options: SingleEditorSaveOptions) {
       if (held) firstHeldRevision ??= revision
       lastRevision = revision
       edits++; dirty = true
-      if (writable && (blocked === "too_many_ranges" || blocked === "head_range_conflict")) emit("draft", blocked)
+      if (writable && (blocked === "too_many_ranges" || blocked === "head_range_conflict" || blocked === "merge_adoption")) emit("draft", blocked)
       // D13: while a save's bytes are still on their way it says "saving"; the edit is saved after it.
       else emit(!writable ? "read-only" : pending && !pending.waitingForWorker ? "saving" : "dirty")
       schedule()

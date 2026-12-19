@@ -92,11 +92,20 @@ type ArchiveReport struct {
 // the archive reader stops at the declared size, and the cell count reads at
 // most MaxPartBytes of each part.
 func CheckArchive(data []byte, lim ArchiveLimits) (*ArchiveReport, error) {
+	return CheckArchiveAt(bytes.NewReader(data), int64(len(data)), lim)
+}
+
+// CheckArchiveAt checks the same archive limits directly on a staged upload.
+func CheckArchiveAt(r io.ReaderAt, size int64, lim ArchiveLimits) (*ArchiveReport, error) {
 	lim = lim.resolved()
-	if len(data) < 22 || !bytes.HasPrefix(data, []byte("PK")) {
-		return nil, ErrNotXLSX // includes the OLE container an encrypted workbook uses
+	var magic [2]byte
+	if size < 22 {
+		return nil, ErrNotXLSX
 	}
-	zr, err := zip.NewReader(bytes.NewReader(data), int64(len(data)))
+	if _, err := r.ReadAt(magic[:], 0); err != nil || string(magic[:]) != "PK" {
+		return nil, ErrNotXLSX
+	}
+	zr, err := zip.NewReader(r, size)
 	if err != nil {
 		return nil, ErrNotXLSX
 	}

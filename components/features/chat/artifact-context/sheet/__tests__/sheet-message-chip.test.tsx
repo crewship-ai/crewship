@@ -14,6 +14,22 @@ const chip = (over: Partial<Parameters<typeof SheetMessageChip>[0]> = {}) => {
 describe("SheetMessageChip", () => {
   beforeEach(() => { cleanup(); usePage.mockReset(); usePage.mockReturnValue({ page: { id: "pg_1", name: "Quarterly plan" }, notFound: false }) })
 
+  const limitation = "The agent can’t add worksheets or charts with this version of GridCraft."
+  it("shows the limitation alongside consent on the phone without an open editor or hover", () => {
+    chip({ allowed: true, standing: true, seen: { version: "2" }, structuralEditsUnavailable: true })
+    expect(screen.getByText(limitation)).toBeVisible()
+    expect(screen.getByText("Version 2")).toBeVisible()
+    const choice = screen.getByRole("switch", { name: "Allow agent edits" })
+    expect(choice).toBeChecked()
+    expect(choice).toBeEnabled()
+    expect(choice).toHaveAccessibleDescription("The agent may change this Sheet in this chat until you turn this off. " + limitation)
+  })
+
+  it.each([{ offline: true }, { checking: true }, { refusal: "Not available" }, { blocked: "Unavailable" }, { allowed: false }])("omits the limitation when edits are unavailable or off (%j)", over => {
+    chip({ allowed: true, structuralEditsUnavailable: true, ...over })
+    expect(screen.queryByText(limitation)).toBeNull()
+  })
+
   it("says the choice holds for the chat when it stays on for every message", () => {
     chip({ allowed: true, standing: true })
     expect(screen.getByRole("group", { name: "Sheet for this message" })).toHaveTextContent("The agent may change this Sheet in this chat until you turn this off.")
@@ -71,7 +87,8 @@ describe("SheetMessageChip", () => {
 
   it("shows no name of a Sheet the reader cannot open, and cannot be chosen", () => {
     usePage.mockReturnValue({ page: null, notFound: true })
-    chip()
+    chip({ allowed: true, structuralEditsUnavailable: true })
+    expect(screen.queryByText(limitation)).toBeNull()
     expect(screen.queryByText("Quarterly plan")).toBeNull()
     expect(screen.getByRole("switch")).toBeDisabled()
   })

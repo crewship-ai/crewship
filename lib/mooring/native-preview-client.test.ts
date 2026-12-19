@@ -7,7 +7,7 @@ it('fetches only the published preview without admission, custody, or mutation',
  const signal=new AbortController().signal
  const result=await readNativePreview({workspaceId:'w',pageId:'p'},signal,fetch)
  expect(fetch).toHaveBeenCalledOnce()
- expect(fetch).toHaveBeenCalledWith('/api/v1/pages/%40p/craft/preview?workspace_id=w',{method:'GET',cache:'no-store',redirect:'error',signal})
+ expect(fetch).toHaveBeenCalledWith('/api/v1/pages/%40p/craft/preview?workspace_id=w',{method:'GET',cache:'no-store',redirect:'error',signal,headers:{Accept:'application/octet-stream'}})
  expect(result.version).toBe('2');expect(new TextDecoder().decode(result.bytes)).toBe('{"shared":true}')
 })
 it.each([403,404,503])('never falls back to latest or creates a session after %s',async status=>{

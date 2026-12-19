@@ -489,6 +489,13 @@ func (s *VersionStore) publish(ctx context.Context, tx *sql.Tx, k VersionKey, r 
 	if q.UsedBytes+additional > s.opts.MaxHistoryBytes {
 		return VersionReceipt{}, ErrVersionQuota
 	}
+	// The transaction's 32 MiB preflight cannot cover a large new blob. A
+	// merge or engine snapshot can also grow beyond its upload reservation.
+	if additional > 32<<20 && s.uploadLimit() == MaxWorkbookUploadBytes {
+		if err := s.CheckWriteHeadroom(ctx, tx, additional); err != nil {
+			return VersionReceipt{}, err
+		}
+	}
 	for hash, content := range blobs {
 		if content == nil {
 			content = []byte{}

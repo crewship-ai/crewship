@@ -206,11 +206,18 @@ export function splitAttachmentBlock(content: string): { text: string; files: { 
   return { text: content.slice(0, Math.max(0, at - 2)), files }
 }
 
-/** The message as composed without the named files (by file name); text without our block comes back as it is. */
-export function withoutAttachedFiles(content: string, names: string[]): string {
+/** The message as composed without the named files or one upload per supplied path; text without our block comes back as it is. */
+export function withoutAttachedFiles(content: string, paths: string[]): string {
   const parts = splitAttachmentBlock(content)
   if (parts.files.length === 0) return content
-  const kept = parts.files.filter(file => !names.includes(file.name))
+  const withdrawn = paths.map(cleanPath)
+  const kept = parts.files.filter(file => {
+    if (withdrawn.includes(file.name)) return false
+    const index = withdrawn.indexOf(file.path)
+    if (index < 0) return true
+    withdrawn.splice(index, 1)
+    return false
+  })
   if (kept.length === parts.files.length) return content
   return composeMessageWithAttachments(parts.text, kept.map(file => ({ name: file.name, status: "ready" as const, path: file.path })))
 }

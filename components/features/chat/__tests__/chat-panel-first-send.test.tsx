@@ -17,8 +17,9 @@ import { render, screen, waitFor, fireEvent, act } from "@testing-library/react"
 // connected because they are HTTP.
 // =============================================================================
 
-const access = vi.hoisted(()=>({restricted:false}))
+const access = vi.hoisted(()=>({restricted:false, user: "user-1"}))
 const sendMessage = vi.fn()
+const run = { active: false, dirty: false, enqueue: vi.fn(() => true) }
 const resubscribeSession = vi.fn()
 const socket = vi.hoisted(() => ({ outcome: "connected" as "connected" | "error" | "never", delayMs: 30 }))
 
@@ -37,16 +38,24 @@ vi.mock("@/hooks/use-chat", async () => {
       }, [profile])
       return {
         turns: [], sendMessage, stopGeneration: vi.fn(), regenerateLastTurn: vi.fn(), editAndResend: vi.fn(),
-        loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession, isStreaming: false,
+        loadHistory: vi.fn(), markHistoryUnavailable: vi.fn(), markHistoryDenied: vi.fn(), resubscribeSession, isStreaming: run.active,
+        queue: { enqueue: run.enqueue, state: { items: [] } },
         connectionStatus: profile === "restricted" ? "connected" : status,
       }
     },
   }
 })
 vi.mock("@/hooks/use-auth", () => ({
-  useSessionSafe: () => ({ data: { user: { id: "user-1" } } }), useSession: () => ({ data: { user: { id: "user-1" } } }),
+  useSessionSafe: () => ({ data: { user: { id: access.user } } }), useSession: () => ({ data: { user: { id: access.user } } }),
 }))
-vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test", loading: false, workspaces: access.restricted ? [{id:"ws-test",currentUserAccessMode:"restricted",restricted_session:true}] : [] }) }))
+vi.mock("@/hooks/use-workspace", () => ({ useWorkspace: () => ({ workspaceId: "ws-test", role: "OWNER", loading: false, workspaces: access.restricted ? [{id:"ws-test",currentUserAccessMode:"restricted",restricted_session:true}] : [] }) }))
+vi.mock("../artifact-context/sheet/sheet-side-panel", () => ({
+  SheetSidePanel: ({ pageId, dirtyRef, onStatus }: { pageId: string; dirtyRef: { current: boolean }; onStatus: (value: unknown) => void }) => {
+    dirtyRef.current = run.dirty
+    React.useEffect(() => { onStatus({ ready: true, version: "1" }) }, []) // eslint-disable-line react-hooks/exhaustive-deps -- one report per editor mount
+    return <div data-testid="opened-sheet">{pageId}</div>
+  },
+}))
 vi.mock("../right-panel", () => ({ RightPanel: () => null }))
 vi.mock("../right-rail", () => ({ RightRail: () => null }))
 vi.mock("../right-drawer", () => ({ RightDrawer: () => null }))
@@ -55,9 +64,10 @@ vi.mock("../composer/slash-palette", () => ({ SlashPalette: () => null }))
 vi.mock("../search/conversation-search", () => ({ ConversationSearch: () => null }))
 vi.mock("../export/export-dialog", () => ({ ExportDialog: () => null }))
 vi.mock("../composer/mention-autocomplete", () => ({ MentionAutocomplete: () => null }))
-const { toastError } = vi.hoisted(() => ({ toastError: vi.fn() }))
-vi.mock("sonner", () => ({ toast: { error: toastError, success: vi.fn(), info: vi.fn(), warning: vi.fn(), message: vi.fn() } }))
+const { toastError, toastInfo, dismiss } = vi.hoisted(() => ({ toastError: vi.fn(), toastInfo: vi.fn(), dismiss: vi.fn() }))
+vi.mock("sonner", () => ({ toast: { error: toastError, success: vi.fn(), info: toastInfo, dismiss, warning: vi.fn(), message: vi.fn() } }))
 
+import { useComposerStore } from "@/stores/composer-store"
 import { ChatPanel } from "../chat-panel"
 
 const panelProps = { agentId: "agent-1", sessionId: "draft-1", agentName: "Riley", agentSlug: "riley", agentRole: "Data Analyst", askForms: null }
@@ -118,6 +128,8 @@ async function typeAndSend(text: string) {
 
 describe("ChatPanel — the first send of a draft (#2898)", () => {
   beforeEach(() => {
+    run.active = run.dirty = false
+    access.user = "user-1"
     access.restricted=false
     vi.clearAllMocks()
     rows = new Set()
@@ -130,6 +142,370 @@ describe("ChatPanel — the first send of a draft (#2898)", () => {
     socket.outcome = "connected"
     socket.delayMs = 30
     installFetch()
+  })
+
+  describe("opening a workbook from the ordinary composer", () => {
+    const id = "book-chat"
+    const key = "user-1::ws-test::" + id
+    const name = "Přehled čerpání.xlsx"
+    const owner = { id, workspace_id: "ws-test", agent_id: "agent-1", created_by_caller: true }
+    const check = vi.fn<() => Promise<Response>>()
+    const initialize = vi.fn<() => Promise<Response>>()
+    const requests: string[] = []
+    const initChats: string[] = []
+    const props = { ...panelProps, sessionId: id }
+    const open = () => fireEvent.click(screen.getByRole("button", { name: /Open Přehled čerpání.xlsx as a Sheet/ }))
+    beforeEach(() => {
+      check.mockReset().mockImplementation(async () => Response.json([owner]))
+      initialize.mockReset().mockImplementation(async () => Response.json({
+        application_id: "gridcraft", version: "1", page_id: "pg_9", generation: "7", session_token: "b".repeat(64),
+      }, { status: 201 }))
+      requests.length = initChats.length = 0
+      useComposerStore.getState().clearAttachments(key)
+      const fallback = global.fetch
+      global.fetch = vi.fn(async (url: RequestInfo | URL, init?: RequestInit) => {
+        const path = String(url)
+        if (path.includes("/craft/agent-access")) return Response.json({ allowed: true, max_sheets: 1 })
+        if (path.includes("/documents/status")) return Response.json({ gridcraft_native: true, gridcraft_workbook: true })
+        if (path.endsWith("/agents/agent-1/chats?workspace_id=ws-test&chat_id=" + id)) {
+          requests.push("check")
+          return check()
+        }
+        if (path.endsWith("/chats/" + id + "/attachments?workspace_id=ws-test") && init?.method === "POST") {
+          requests.push("attach")
+          const file = (init.body as FormData).get("file") as File
+          return Response.json({ path: "attachments/" + id + "/" + file.name, agent_path: "/output/" + file.name })
+        }
+        if (path === "/api/v1/pages?workspace_id=ws-test" && init?.method === "POST") {
+          requests.push("page")
+          return Response.json({ id: requests.filter(r => r === "page").length === 1 ? "pg_9" : "pg_10" }, { status: 201 })
+        }
+        if (path.includes("%40pg_10/craft/initialize")) return Response.json({
+          application_id: "gridcraft", version: "1", page_id: "pg_10", generation: "7", session_token: "c".repeat(64),
+        }, { status: 201 })
+        if (path.includes("%40pg_10/craft/lease/release")) return Response.json({})
+        if (path === "/api/v1/pages/%40pg_9/craft/initialize?workspace_id=ws-test") {
+          requests.push("initialize")
+          initChats.push(new Headers(init?.headers).get("X-Craft-Chat") ?? "")
+          return initialize()
+        }
+        if (path === "/api/v1/pages/%40pg_9/craft/lease/release?workspace_id=ws-test") {
+          requests.push("release")
+          return Response.json({})
+        }
+        return fallback(url, init)
+      }) as typeof fetch
+    })
+    async function attach(draft = false, extra = new File(["notes"], "notes.txt"), design?: "v5") {
+      if (!draft) rows.add(id)
+      const view = render(<ChatPanel {...props} draft={draft} design={design} />)
+      await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled())
+      if (!draft) await waitFor(() => expect(reads.some(u => u.includes("/entity-refs"))).toBe(true))
+      const files = [new File(["PK"], name), extra]
+      fireEvent.change(view.container.querySelector('input[type="file"][multiple]')!, { target: { files } })
+      await screen.findAllByRole("button", { name: /Open Přehled čerpání.xlsx as a Sheet/ })
+      await waitFor(() => expect(useComposerStore.getState().attachments[key]?.map(a => a.status)).toEqual(["ready", "ready"]))
+      expect(check).not.toHaveBeenCalled()
+      return view
+    }
+
+    it("blocks Enter on a failed Sheet while V5 is running, then queues only an explicit plain file", async () => {
+      check.mockResolvedValueOnce(Response.json([]))
+      const view = await attach(false, undefined, "v5")
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      run.active = true
+      view.rerender(<ChatPanel {...props} design="v5" />)
+      const input = await screen.findByRole("textbox")
+      fireEvent.change(input, { target: { value: "Queue later" } })
+      fireEvent.keyDown(input, { key: "Enter" })
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("cannot be queued")))
+      expect(run.enqueue).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Queue later")
+      expect(useComposerStore.getState().attachments[key]).toHaveLength(2)
+      fireEvent.click(screen.getByRole("button", { name: "Send as a plain file" }))
+      await waitFor(() => expect(useComposerStore.getState().attachments[key][0].sheetPending).toBe(false))
+      fireEvent.keyDown(input, { key: "Enter" })
+      await waitFor(() => expect(run.enqueue).toHaveBeenCalledOnce())
+      expect(run.enqueue).toHaveBeenCalledWith(expect.stringContaining(name))
+    })
+
+    it("does not queue an interrupted import after returning to a running V5 chat", async () => {
+      check.mockResolvedValueOnce(Response.json([]))
+      const view = await attach()
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      view.unmount()
+      run.active = true
+      render(<ChatPanel {...props} design="v5" />)
+      const input = await screen.findByRole("textbox")
+      await waitFor(() => expect(input).toBeEnabled())
+      fireEvent.change(input, { target: { value: "Leave here" } })
+      fireEvent.keyDown(input, { key: "Enter" })
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("interrupted Sheet")))
+      expect(run.enqueue).not.toHaveBeenCalled()
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Leave here")
+      expect(useComposerStore.getState().attachments[key]).toHaveLength(2)
+    })
+
+    it.each(["during", "after"])("removes only the workbook path when initialization finishes %s the send profile check", async timing => {
+      let finish!: (response: Response) => void
+      const pending = new Promise<Response>(resolve => { finish = resolve })
+      const view = await attach()
+      const previous = global.fetch
+      const probe = vi.fn(() => pending)
+      global.fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
+        String(url).includes("/execution-profile") ? probe() : previous(url, init)) as typeof fetch
+      let complete!: () => void
+      initialize.mockImplementationOnce(() => new Promise(resolve => {
+        complete = () => resolve(Response.json({ application_id: "gridcraft", version: "1", page_id: "pg_9", generation: "7", session_token: "b".repeat(64) }, { status: 201 }))
+      }))
+      open()
+      await waitFor(() => expect(initialize).toHaveBeenCalledOnce())
+      await typeAndSend("Edit this")
+      await waitFor(() => expect(probe).toHaveBeenCalledOnce())
+      if (timing === "after") {
+        await act(async () => { finish(Response.json({ mode: "trusted" })) })
+        await waitFor(() => expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining("Opening the Sheet"), expect.anything()))
+      }
+      await act(async () => { complete() })
+      await waitFor(() => expect(view.getByRole("switch", { name: /Allow agent edits/ })).toBeChecked())
+      if (timing === "during") await act(async () => { finish(Response.json({ mode: "trusted" })) })
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+      expect(sendMessage).toHaveBeenCalledWith(expect.stringContaining("notes.txt"), { artifact_refs: [{ page_id: "pg_9", version: "1" }] })
+      expect(sendMessage.mock.calls[0][0]).not.toContain(name)
+    })
+
+    it("does not retarget an earlier Send to an import started during its session check", async () => {
+      await attach()
+      let finish!: (response: Response) => void
+      const pending = new Promise<Response>(resolve => { finish = resolve })
+      const previous = global.fetch
+      const probe = vi.fn(() => pending)
+      global.fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
+        String(url).includes("/execution-profile") ? probe() : previous(url, init)) as typeof fetch
+      const { input } = await typeAndSend("Review only")
+      await waitFor(() => expect(probe).toHaveBeenCalledOnce())
+      open()
+      await waitFor(() => expect(screen.getByRole("switch", { name: /Allow agent edits/ })).toBeChecked())
+      await act(async () => { finish(Response.json({ mode: "trusted" })) })
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("selected Sheet changed")))
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Review only")
+      expect(useComposerStore.getState().attachments[key].map(a => a.name)).toEqual(["notes.txt"])
+    })
+
+    it("never edits the previous dirty Sheet when switching to the imported Sheet was refused", async () => {
+      run.dirty = true
+      const view = await attach()
+      open()
+      await screen.findByTestId("opened-sheet")
+      await typeAndSend("First edit")
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+      fireEvent.change(view.container.querySelector('input[type="file"][multiple]')!, { target: { files: [new File(["PK"], "Other.xlsx")] } })
+      fireEvent.click(await screen.findByRole("button", { name: "Open Other.xlsx as a Sheet" }))
+      const { input } = await typeAndSend("Second edit")
+      await screen.findByText(/Other.xlsx is saved in Artifacts/)
+      expect(screen.getByTestId("opened-sheet")).toHaveTextContent("pg_9")
+      expect(sendMessage).toHaveBeenCalledOnce()
+      expect(input).toHaveValue("Second edit")
+    })
+
+    it.each([true, false])("holds two imports for an explicit choice, including when leaving a dirty Sheet is refused (%s)", async dirty => {
+      run.dirty = dirty
+      await attach(false, new File(["PK"], "Other.xlsx"))
+      open()
+      await screen.findByTestId("opened-sheet")
+      fireEvent.click(screen.getByRole("button", { name: "Open Other.xlsx as a Sheet" }))
+      await waitFor(() => expect(useComposerStore.getState().attachments[key] ?? []).toHaveLength(0))
+      const { input } = await typeAndSend("Edit one")
+      await screen.findAllByText(/Send one Sheet at a time/)
+      expect(screen.getByTestId("opened-sheet")).toHaveTextContent(dirty ? "pg_9" : "pg_10")
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Edit one")
+      fireEvent.click(screen.getAllByRole("button", { name: "Leave out of message" })[dirty ? 1 : 0])
+      await typeAndSend("Edit one")
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledWith("Edit one", { artifact_refs: [{ page_id: dirty ? "pg_9" : "pg_10", version: "1" }] }))
+    })
+
+    it("keeps the message and both uploads when a readable chat belongs to someone else", async () => {
+      check.mockResolvedValueOnce(Response.json([{ ...owner, created_by_caller: false }]))
+      await attach()
+      open()
+      const { input } = await typeAndSend("Zkontroluj prosím tabulku")
+      await screen.findByText(/Only the person who started this chat/)
+      expect(requests).toEqual(["attach", "attach", "check"])
+      expect(creates).toEqual([])
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Zkontroluj prosím tabulku")
+      expect(useComposerStore.getState().attachments[key].map(a => a.name)).toEqual([name, "notes.txt"])
+      const link = screen.getByRole("link", { name: "Start a new chat" })
+      expect(link).toHaveAttribute("href", "/chat?new=1&agent=agent-1&workspace_id=ws-test")
+      expect(link).toHaveAttribute("target", "_blank")
+      expect(link).toHaveAttribute("rel", "noopener noreferrer")
+      expect(screen.getByText(/attach the workbook again in the new tab/)).toBeVisible()
+      fireEvent.click(screen.getByRole("button", { name: "Send as a plain file" }))
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce(), { timeout: 2500 })
+      expect(sendMessage.mock.calls[0][0]).toContain("Zkontroluj prosím tabulku")
+      expect(sendMessage.mock.calls[0][0]).toContain(name)
+      expect(sendMessage.mock.calls[0][0]).toContain("notes.txt")
+    })
+
+    it("keeps a held message and both uploads if plain sending also lost access", async () => {
+      check.mockResolvedValueOnce(Response.json([]))
+      await attach()
+      open()
+      const { input } = await typeAndSend("Keep this message")
+      await screen.findByText(/This chat is unavailable/)
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("The Sheet could not"), expect.anything()))
+      rows.delete(id)
+      fireEvent.click(screen.getByRole("button", { name: "Send as a plain file" }))
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("Couldn't start this conversation")))
+      expect(input).toHaveValue("Keep this message")
+      expect(useComposerStore.getState().attachments[key].map(a => a.name)).toEqual([name, "notes.txt"])
+      expect(requests).toEqual(["attach", "attach", "check"])
+      expect(creates).toEqual([])
+      expect(sendMessage).not.toHaveBeenCalled()
+    })
+
+    it("replaces only the selected upload when two workbooks share a name and size", async () => {
+      await attach(false, new File(["XX"], name))
+      const [first, second] = useComposerStore.getState().attachments[key]
+      expect(first.id).not.toEqual(second.id)
+      fireEvent.click(screen.getAllByRole("button", { name: /Open Přehled čerpání.xlsx as a Sheet/ })[1])
+      await screen.findByTestId("opened-sheet")
+      expect(useComposerStore.getState().attachments[key]).toEqual([first])
+    })
+
+    it("requires a plain-file choice after returning to an interrupted Sheet", async () => {
+      initialize.mockResolvedValueOnce(Response.json({ code: "chat_not_found" }, { status: 404 }))
+      const view = await attach()
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      view.unmount()
+      render(<ChatPanel {...props} />)
+      await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled())
+      expect(useComposerStore.getState().attachments[key].map(a => a.name)).toEqual([name, "notes.txt"])
+      expect(useComposerStore.getState().attachments[key][0].file).toBeUndefined()
+      const { input } = await typeAndSend("Keep this draft")
+      await waitFor(() => expect(toastError).toHaveBeenCalledWith(expect.stringContaining("interrupted Sheet")))
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(input).toHaveValue("Keep this draft")
+      fireEvent.click(screen.getByRole("button", { name: "Send as a plain file" }))
+      expect(sendMessage).not.toHaveBeenCalled()
+      await typeAndSend("Keep this draft")
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+      expect(sendMessage.mock.calls[0][0]).toContain(name)
+      expect(sendMessage.mock.calls[0][0]).toContain("notes.txt")
+    })
+
+    it("keeps an interrupted upload in its original chat and clears it on account change", async () => {
+      let finish!: (response: Response) => void
+      initialize.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const view = await attach()
+      open()
+      await waitFor(() => expect(initialize).toHaveBeenCalledOnce())
+      view.rerender(<ChatPanel {...props} sessionId="other" />)
+      expect(screen.queryByText(/Check Artifacts before/)).toBeNull()
+      await act(async () => { finish(Response.json({ code: "chat_not_found" }, { status: 404 })) })
+      view.rerender(<ChatPanel {...props} />)
+      await screen.findByText(/Check Artifacts before/)
+      expect(screen.queryByRole("button", { name: /Open Přehled/ })).toBeNull()
+      access.user = "other"
+      view.rerender(<ChatPanel {...props} />)
+      expect(screen.queryByText(/Check Artifacts before/)).toBeNull()
+      expect(useComposerStore.getState().attachments[key]).toBeUndefined()
+      expect(sendMessage).not.toHaveBeenCalled()
+    })
+
+    it("does not restore a Sheet choice dismissed on purpose", async () => {
+      check.mockResolvedValueOnce(Response.json([]))
+      const view = await attach()
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      fireEvent.click(screen.getByRole("button", { name: "Dismiss " + name }))
+      view.unmount()
+      render(<ChatPanel {...props} />)
+      await waitFor(() => expect(screen.getByRole("textbox")).toBeEnabled())
+      expect(screen.queryByText(/Check Artifacts before/)).toBeNull()
+      await typeAndSend("File only")
+      await waitFor(() => expect(sendMessage).toHaveBeenCalledOnce())
+    })
+
+    it("confirms a newly uploaded draft without a first message and retries a transient check", async () => {
+      check.mockResolvedValueOnce(new Response(null, { status: 503 }))
+      await attach(true)
+      open()
+      await screen.findByText(/could not confirm whether you can add a Sheet/)
+      expect(screen.queryByRole("link", { name: "Start a new chat" })).toBeNull()
+      expect(requests).toEqual(["attach", "attach", "check"])
+      open()
+      await screen.findByTestId("opened-sheet")
+      expect(creates).toEqual([id])
+      expect(requests).toEqual(["attach", "attach", "check", "check", "page", "initialize", "release"])
+      expect(initChats).toEqual([id])
+      expect(useComposerStore.getState().attachments[key].map(a => a.name)).toEqual(["notes.txt"])
+      expect(sendMessage).not.toHaveBeenCalled()
+    })
+
+    it("rechecks before retrying the original Page after a lost chat during initialization", async () => {
+      initialize.mockResolvedValueOnce(Response.json({ code: "chat_not_found" }, { status: 404 }))
+      await attach()
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      check.mockResolvedValueOnce(Response.json([]))
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      expect(screen.getByRole("link", { name: "Start a new chat" })).toBeVisible()
+      open()
+      await screen.findByTestId("opened-sheet")
+      expect(requests).toEqual(["attach", "attach", "check", "page", "initialize", "check", "check", "initialize", "release"])
+      expect(initChats).toEqual([id, id])
+      expect(creates).toEqual([])
+    })
+
+    it.each(["id", "workspace_id", "agent_id", "created_by_caller"])("rejects an incorrect %s before creating a Page", async field => {
+      check.mockResolvedValueOnce(Response.json([{ ...owner, [field]: "other" }]))
+      await attach()
+      open()
+      await screen.findByText(/could not confirm whether you can add a Sheet/)
+      expect(requests).toEqual(["attach", "attach", "check"])
+    })
+
+    it("does not start a held send if the agent changes during the send profile check", async () => {
+      const view = await attach()
+      check.mockResolvedValueOnce(Response.json([]))
+      open()
+      await screen.findByText(/This chat is unavailable/)
+      let finish!: (response: Response) => void
+      const profile = new Promise<Response>(resolve => { finish = resolve })
+      const previous = global.fetch
+      const probe = vi.fn(() => profile)
+      global.fetch = vi.fn((url: RequestInfo | URL, init?: RequestInit) =>
+        String(url).includes("/execution-profile") ? probe() : previous(url, init)) as typeof fetch
+      await typeAndSend("Keep this draft")
+      await waitFor(() => expect(probe).toHaveBeenCalledOnce())
+      view.rerender(<ChatPanel {...props} agentId="other" />)
+      await act(async () => { finish(Response.json({ mode: "trusted" })) })
+      expect(sendMessage).not.toHaveBeenCalled()
+      expect(toastInfo).not.toHaveBeenCalledWith(expect.stringContaining("Opening the Sheet"), expect.anything())
+    })
+
+    it.each(["sessionId", "agentId", "user"] as const)("cancels the pending check and held send when %s changes", async field => {
+      let finish!: (response: Response) => void
+      check.mockImplementationOnce(() => new Promise(resolve => { finish = resolve }))
+      const view = await attach()
+      open()
+      await typeAndSend("Keep this draft")
+      await waitFor(() => expect(toastInfo).toHaveBeenCalledWith(expect.stringContaining("Opening the Sheet"), expect.anything()))
+      if (field === "user") access.user = "other"
+      view.rerender(<ChatPanel {...props} agentId={field === "agentId" ? "other" : props.agentId} sessionId={field === "sessionId" ? "other" : id} />)
+      await act(async () => { finish(Response.json([owner])) })
+      await waitFor(() => expect(dismiss).toHaveBeenCalledWith("sheet-send-hold"))
+      expect(requests).toEqual(["attach", "attach", "check"])
+      expect(sendMessage).not.toHaveBeenCalled()
+    })
   })
 
   it("offers no send or first-session mutation for a discover-only Guest", async () => {

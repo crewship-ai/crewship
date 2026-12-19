@@ -189,9 +189,16 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	// X-Craft-Chat: the Sheet is opened from a file in this chat and belongs to it from version 1.
 	// Only the caller's own chat; any other, or none, is the same 404 and nothing is created.
 	chat, chatNamed := r.Header.Get("X-Craft-Chat"), len(r.Header.Values("X-Craft-Chat")) > 0
-	if chatNamed && !craftCallerOwnsChat(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), chat, source.UserID) {
-		replyCode(w, 404, "chat_not_found", "Chat not found")
-		return
+	if chatNamed {
+		owns, err := craftCallerOwnsChat(r.Context(), m.pages.db, WorkspaceIDFromContext(r.Context()), chat, source.UserID)
+		if err != nil {
+			craftNativeInitializeFault(w, "chat_owner", err)
+			return
+		}
+		if !owns {
+			replyCode(w, 404, "chat_not_found", "Chat not found")
+			return
+		}
 	}
 	uploadKey := artifacts.VersionKey{WorkspaceID: WorkspaceIDFromContext(r.Context()), PageID: recForUpload.ID}
 	uploadScope := mooring.EditLeaseScope{WorkspaceID: uploadKey.WorkspaceID, ArtifactID: uploadKey.PageID}
@@ -201,12 +208,40 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 		uploadRefused = e != nil
 		return source.UserID, e
 	}
+	var body struct {
+		ApplicationID string `json:"application_id"`
+		Bytes         []byte `json:"bytes"`
+	}
+	binary := held == nil && workbookBinaryRequest(r)
+	workbook := d.workbookSheets() && (binary || held != nil && held.application == craftapps.Sheet)
+	opts := artifacts.VersionOptions{Enabled: true}
+	if workbook {
+		opts.ContentType = craftapps.Sheet
+		opts.MaxVersionBytes = mooring.MaxWorkbookBytes
+	}
+	store := artifacts.NewVersionStore(m.pages.db, opts)
 	var bound *http.Request
 	var cleanup func()
 	if held != nil {
-		bound, cleanup, e = artifactStorageUploadSized(w, r, artifacts.NewVersionStore(m.pages.db, artifacts.VersionOptions{Enabled: true}), uploadKey, int64(len(held.native)), authorizeUpload)
+		bound, cleanup, e = artifactStorageUploadSized(w, r, store, uploadKey, int64(len(held.native)), authorizeUpload)
+	} else if binary {
+		if !workbook || decodeWorkbookMetadata(r, &body) != nil || body.ApplicationID != craftapps.Sheet {
+			replyError(w, 400, "invalid workbook initialization metadata")
+			return
+		}
+		if !m.apps.allows(r.Context(), craftapps.Sheet, craftapps.OpCreate) {
+			m.apps.refuse(w, r.Context(), craftapps.Sheet)
+			return
+		}
+		reserve, ok := admitWorkbookBody(w, r, min(uploadLimit(r), mooring.MaxWorkbookBytes))
+		if !ok {
+			return
+		}
+		defer releaseUpload(reserve)
+		r = r.WithContext(artifacts.WithWorkbookTransfer(r.Context(), reserve))
+		bound, cleanup, e = artifactStorageUploadSized(w, r, store, uploadKey, reserve, authorizeUpload)
 	} else {
-		bound, cleanup, e = artifactStorageUpload(w, r, artifacts.NewVersionStore(m.pages.db, artifacts.VersionOptions{Enabled: true}), uploadKey, 45<<20, authorizeUpload)
+		bound, cleanup, e = artifactStorageUpload(w, r, store, uploadKey, 45<<20, authorizeUpload)
 	}
 	if e != nil {
 		if uploadRefused {
@@ -218,11 +253,13 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 	}
 	defer cleanup()
 	r = bound
-	var body struct {
-		ApplicationID string `json:"application_id"`
-		Bytes         []byte `json:"bytes"`
-	}
-	if held != nil {
+	if binary {
+		var ok bool
+		body.Bytes, ok = readWorkbookBody(w, r, min(uploadLimit(r), mooring.MaxWorkbookBytes))
+		if !ok {
+			return
+		}
+	} else if held != nil {
 		body.ApplicationID, body.Bytes = "gridcraft", held.native
 		if held.application != "" {
 			body.ApplicationID = held.application
@@ -240,8 +277,12 @@ func (d *craftNativeDocumentsHTTP) initializeFrom(w http.ResponseWriter, r *http
 			return
 		}
 	}
-	if len(body.Bytes) > 32<<20 {
+	if !workbook && len(body.Bytes) > 32<<20 {
 		replyError(w, 413, "document file exceeds 32 MiB")
+		return
+	}
+	if held == nil && body.ApplicationID == craftapps.Sheet && d.workbookSheets() && int64(len(body.Bytes)) > uploadLimit(r) {
+		replyCode(w, 413, "too_large", "workbook exceeds the upload limit")
 		return
 	}
 	profile, qualified := d.creationProfile(body.ApplicationID)
@@ -491,12 +532,13 @@ var craftChatID = regexp.MustCompile(`^[A-Za-z0-9_-]{1,128}$`)
 
 // craftCallerOwnsChat: chat is a chat of the workspace that userID started, the rule a message
 // reference follows (artifact_chat_refs_own_chat checks it again in the saving transaction).
-func craftCallerOwnsChat(ctx context.Context, db *sql.DB, workspaceID, chat, userID string) bool {
+func craftCallerOwnsChat(ctx context.Context, db *sql.DB, workspaceID, chat, userID string) (bool, error) {
 	if !craftChatID.MatchString(chat) || userID == "" {
-		return false
+		return false, nil
 	}
-	var one int
-	return db.QueryRowContext(ctx, `SELECT 1 FROM chats WHERE id=? AND workspace_id=? AND created_by=?`, chat, workspaceID, userID).Scan(&one) == nil
+	var owns bool
+	err := db.QueryRowContext(ctx, `SELECT EXISTS(SELECT 1 FROM chats WHERE id=? AND workspace_id=? AND created_by=?)`, chat, workspaceID, userID).Scan(&owns)
+	return owns, err
 }
 
 // craftChatRefRecord adds the new Sheet to the chat in the transaction that stores its first

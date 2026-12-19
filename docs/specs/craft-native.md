@@ -91,9 +91,26 @@ acceptance. Agent proposals are described under "Agent proposals" below.
 A Sheet package whose manifest declares \`document_format: workbook\` uses
 GridCraft protocol 2. Each version stores one XLSX or XLSM file and reads
 include its \`format\`. The workspace document status advertises
-\`gridcraft_workbook\` when Sheet creation uses this profile. The native
-initialize and save requests still carry base64 bytes, with the existing
-32 MiB limit. Sheet agent changes require workbook-specific support.
+\`gridcraft_workbook\` when Sheet creation uses this profile. For workbook Sheets, initialize and save accept
+`Content-Type: application/octet-stream` with the raw XLSX or XLSM as the
+body, without gzip. Send `X-Craft-Metadata` as unpadded base64url of the
+UTF-8 request JSON with the `bytes` field omitted. For initialize this is
+`{"application_id":"gridcraft"}`. For save all existing binding fields,
+content hash, touched ranges and rebase headers still apply.
+
+Request `Accept: application/octet-stream` for current and historical
+workbook reads, shared previews, proposal comparisons or a merged chat save or reconcile response. A binary
+response starts with a four-byte unsigned big-endian metadata length,
+then that many UTF-8 bytes of the usual JSON response without `bytes`,
+then the exact workbook. The JSON representation always includes base64
+`bytes` for these file responses. Check the response content type. Ordinary
+receipts, errors and legacy native versions still return JSON.
+
+New workbook uploads follow [the instance upload limit](crew-files.md#upload-size).
+Existing files can be opened and saved after the administrator lowers that
+limit. Each workbook version is bounded to 256 MiB on disk and 512 MiB
+unpacked. Archive checks, storage quotas and resource admission still apply.
+The original JSON/base64 requests and gzip save remain available for small files.
 
 On the first editor open of a Sheet written by GridCraft 0.12.1, a client
 with Edit authority requests conversion. The current engine exports the
@@ -137,7 +154,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | Method | Path | Request | Response / success status |
 |---|---|---|---|
 | GET | `/api/v1/pages/{slug}/craft/availability` | No Craft admission. | `{enabled: boolean, can_edit: boolean, preview_enabled: boolean, agents_enabled: boolean, applications?: {wordcraft, gridcraft: "open" \| "draining" \| "closed"}, application?: "wordcraft" \| "gridcraft", edit_refusal?: "app_draining" \| "app_disabled"}`, 200. `can_edit` is false while the document's application is not `open`. |
-| GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=` | No Craft admission. | `{allowed: boolean, reason?: "feature_off" \| "agent_policy" \| "not_attached" \| "holder_human" \| "engine_failed" \| "preview_only", message?: string, detail?: string, holder?: {kind: "human" \| "agent", mine: boolean}, max_sheets: 1}`, 200. Human only; an unreadable page is 403 like a missing one. `reason` is what the agent of this chat would be told if the Sheet were attached to the next message; it is advice and grants nothing. |
+| GET | `/api/v1/pages/{slug}/craft/agent-access?chat_id=` | No Craft admission. | `{allowed: boolean, reason?: "feature_off" \| "agent_policy" \| "not_attached" \| "holder_human" \| "engine_failed" \| "preview_only", message?: string, detail?: string, holder?: {kind: "human" \| "agent", mine: boolean}, max_sheets: 1, structural_edits_unavailable?: true}`, 200. Only an allowed Sheet with a verified workbook profile lacking structural edits reports this limitation. Omission makes no promise about agent tools. Human only; an unreadable page is 403 like a missing one. `reason` is what the agent of this chat would be told if the Sheet were attached to the next message; it is advice and grants nothing. |
 | POST | `/api/v1/pages/{slug}/craft/sessions` | `{}` or `{chat_id}` for a workbook attached to the caller's private chat. | `session_token`, public `session_id`, `application_id`, `page_id`, `realtime_sheet`, `can_write` and a `generation` for a writable chat workbook, 201. |
 | POST | `/api/v1/pages/{slug}/craft/sessions/reauthorize` | Separately refreshed original authentication; no body consumed. | `{renewed: boolean}`, 200. |
 | GET | `/api/v1/pages/{slug}/craft/lease` | Craft admission header; Page read or Edit. | Lease status described below, 200. |
@@ -149,10 +166,10 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/lease/handoff` | `{generation: "1", request_id: "public-request-id"}`. | New holder's lease status, 200. |
 | GET | `/api/v1/pages/{slug}/craft/events` | Craft admission header; keep the connection open. | `text/event-stream` with `lease`, chat workbook presence or `session_retired` events, 200. |
 | POST | `/api/v1/pages/{slug}/craft/initialize` | Existing empty personal Page owner, original human `pages:write`; Qualified Word or Grid native bytes. | Atomic native profile, lease and version1, with private admission, 201. |
-| GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete base64 native bytes, version and pinned editor/engine metadata, 200. |
+| GET | `/api/v1/pages/{slug}/craft/document` | Craft admission header; private read (see Shared previews). | Complete native bytes (base64 or binary workbook), version and pinned editor/engine metadata, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/migrate-workbook` | Craft admission and Edit authority. | `{version: "2"}`, 200, or 422 when fidelity cannot be confirmed. |
 | GET | `/api/v1/pages/{slug}/craft/document/original-workbook` | Craft admission and private read authority. | Exact original Sheet JSON as an attachment, 200. |
-| POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
+| POST | `/api/v1/pages/{slug}/craft/document/save` | Bound JSON or binary workbook snapshot. Workbook Sheets accept `X-Craft-Touched` and `X-Craft-Rebase` headers. | Exact snapshot receipt or a real-time chat merge receipt, 200. Ordinary workbook sessions receive 409 `moved` with the head version and operations URL when their base moved. |
 | GET | `/api/v1/pages/{slug}/craft/document/operations?from=` | Craft admission and private read of a workbook Sheet. | Versions after `from` through the head, and replayable operations where available, 200. |
 | POST | `/api/v1/pages/{slug}/craft/document/undo` | Craft admission, the current edit lease or writable chat admission generation in `X-Craft-Generation`, and JSON `{operation_id}`. | New version and restored and skipped cell counts, 201. A repeat returns the saved result, 200. |
 | GET | `/api/v1/pages/{slug}/craft/document/undo?operation_id=` | Current human credential and private workbook history read. Available with version history disabled. | Saved receipt for this operation with version and restored and skipped cell counts, 200. A missing receipt is 404. |
@@ -161,7 +178,7 @@ mutation is disabled or unavailable. A generic denial does not prove read loss.
 | POST | `/api/v1/pages/{slug}/craft/document/reconcile` | Exact original snapshot binding and hash, plus the attempt's `attemptId`; no blind retry. Current write rights and the original admission; the original lease may have expired or moved. | Original pinned commit receipt,200; never an arbitrary latest head. 410 when base+1 is not this attempt: the attempt is retired and can never commit. |
 | POST | `/api/v1/pages/{slug}/craft/document/restore` | Current binding and targetVersion. | New committed version and node durability, 200. |
 | GET | `/api/v1/pages/{slug}/craft/proposals` | Craft admission header; private read. | `{proposals: [...]}` open and decided agent proposals, 200. |
-| GET | `/api/v1/pages/{slug}/craft/proposals/{proposalID}` | Craft admission header; private read; `ncp_` id. | `{proposal, bytes, content_hash, engine_pin}` candidate, 200; 404 when absent. |
+| GET | `/api/v1/pages/{slug}/craft/proposals/{proposalID}` | Craft admission header; private read; `ncp_` id. | `{proposal, bytes, content_hash, engine_pin}` candidate or a binary workbook frame with `applicationId` and `format` in its metadata, 200. Missing proposals return 404. |
 | POST | `/api/v1/pages/{slug}/craft/proposals/{proposalID}/accept` | `{generation: "1"}` of this admission's lease; Page write. | `{proposal, receipt}` with the new committed version, 200; 409 `stale` when the content changed after base. |
 | POST | `/api/v1/pages/{slug}/craft/proposals/{proposalID}/reject` | `{}`; Page write, no lease. | Rejected proposal, 200; 409 when already decided. |
 
@@ -575,7 +592,7 @@ Save and import accept `workspaceId`, `pageId`, `applicationId`, `enginePin`,
 public `sessionId`, `generation`, `baseVersion`, opaque `editorRevision`,
 `contentHash` in `sha256:<hex>` form, and complete native `bytes` as base64.
 Versions and generations are canonical positive int64 decimal **strings**.
-Native bytes are bounded to 32 MiB; the encoded JSON body is bounded to 45 MiB.
+For JSON requests, native bytes are bounded to 32 MiB and the encoded body to 45 MiB.
 The lease and current original credential/Page rights are checked in publication
 transactions, and pins must match the Page's immutable native profile. No HTML
 or partial patch stands in for the native model.
@@ -628,7 +645,7 @@ row; the editor retries once and then delivers the owed confirmation.
 Restore supplies the current binding and
 `targetVersion`, producing a new version rather than replacing history.
 
-Read returns `version`, base64 `bytes`, `applicationId`, `enginePin`,
+A JSON read returns `version`, base64 `bytes`, `applicationId`, `enginePin`,
 `editorBundle`, `editorURL` and quota (`usedBytes`, `limitBytes`, `warning`,
 `level`, `retention`). Quota byte counters are strings. `level` is `none`,
 `near` (from 80%), `critical` (from 95%) or `full` (at the limit) so the editor
@@ -658,7 +675,7 @@ The server checks the resulting workbook against the head's preserved parts
 and compares the head again in the publication transaction. Unproved changes
 leave the local draft available for recovery.
 
-A merge answers 200 with `kind: "merged"`, the original `submitted`
+A JSON merge answers 200 with `kind: "merged"`, the original `submitted`
 attempt ID, base, editor revision and content hash, the actual `receipt`,
 `head_content_hash`, canonical base64 `bytes`, `overlap`, `agent_ranges` and
 `head_ranges`. Each list contains up to 256 precise `{sheet, a1}` pairs.
@@ -1018,7 +1035,7 @@ request is reconciled. Only its pending candidate is retained for this purpose;
 completed or definitely refused candidates do not accumulate in memory.
 
 All retained proposal content, including rejected, stale and accepted rows,
-counts toward its own per-document proposal allowance (64 MiB by default,
+counts toward its own per-document proposal allowance (by default 256 MiB plus 256 KiB for workbook Sheets and 64 MiB for other documents,
 `NativeStoreConfig.MaxProposalBytes` for trusted host configuration). This
 allowance is separate from human version history: filling it refuses additional
 proposals while leaving the human's available history allowance intact. Accept

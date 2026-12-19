@@ -8,6 +8,7 @@ import { expect } from "@playwright/test"
 import { createHash } from "node:crypto"
 import { strFromU8, unzipSync } from "fflate"
 import * as net from "node:net"
+import { readCraftResponse, WORKBOOK_MEDIA } from "../../../../lib/mooring/workbook-wire"
 import { emptyGridCraftNativeDocument } from "../../../../lib/mooring/gridcraft-empty"
 import { readFileSync } from "node:fs"
 import { lockControls } from "../craft-session/frame"
@@ -120,6 +121,23 @@ export interface Op {
   failed?: string
 }
 
+/** Workbook saves carry metadata in a header. Reconcile and legacy saves use JSON. */
+export function saveMetadata(req: Request): Record<string, unknown> {
+  const headers = req.headers()
+  if (headers["content-type"] !== WORKBOOK_MEDIA) return req.postDataJSON()
+  const encoded = headers["x-craft-metadata"]
+  if (!encoded || encoded.length > 16 * 1024 || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error("Missing or invalid workbook metadata")
+  const data = Buffer.from(encoded, "base64url")
+  if (data.toString("base64url") !== encoded) throw new Error("Non-canonical workbook metadata")
+  return JSON.parse(new TextDecoder("utf-8", { fatal: true }).decode(data))
+}
+
+/** Playwright exposes buffered bytes instead of a Fetch response. */
+export async function workbookResponse(res: { body(): Promise<Buffer> }) {
+  const body = await res.body()
+  return await readCraftResponse(new Response(new Uint8Array(body), { headers: { "Content-Type": WORKBOOK_MEDIA } })) as Record<string, unknown>
+}
+
 /** Records every native save/reconcile request of a context and its reply or failure. */
 export function instrument(ctx: BrowserContext): Op[] {
   const ops: Op[] = []
@@ -130,7 +148,7 @@ export function instrument(ctx: BrowserContext): Op[] {
     if (req.method() !== "POST" || !kind) return
     let body: { baseVersion?: unknown; contentHash?: string; editorRevision?: string; sessionId?: string; attemptId?: string } | undefined
     try {
-      body = req.postDataJSON()
+      body = saveMetadata(req)
     } catch {}
     const raw = req.postDataBuffer()
     const op: Op = { n: ops.length + 1, kind, sentAt: new Date().toISOString(), baseVersion: body?.baseVersion === undefined ? undefined : String(body.baseVersion), contentHash: body?.contentHash, editorRevision: body?.editorRevision, sessionId: body?.sessionId, attemptId: body?.attemptId, bodySha256: raw ? sha256(raw) : undefined }
@@ -141,8 +159,10 @@ export function instrument(ctx: BrowserContext): Op[] {
     const op = byReq.get(res.request())
     if (!op) return
     op.status = res.status()
-    void res
-      .json()
+    const receipt = res.headers()["content-type"] === WORKBOOK_MEDIA
+      ? workbookResponse(res).then(merged => merged.receipt)
+      : res.json()
+    void receipt
       .then((b: { version?: unknown; phase?: string; unchanged?: unknown }) => {
         op.version = b?.version === undefined ? undefined : String(b.version)
         op.phase = b?.phase

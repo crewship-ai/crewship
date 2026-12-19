@@ -345,7 +345,12 @@ func TestChatStartForm_QueueIfBusy(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got := strings.Contains(buf.String(), `name="queue_if_busy"`); got != on {
+		body, err := io.ReadAll(buf)
+		buf.cleanup()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := strings.Contains(string(body), `name="queue_if_busy"`); got != on {
 			t.Errorf("queueIfBusy=%v: form carries queue_if_busy = %v", on, got)
 		}
 	}

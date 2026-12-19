@@ -10,6 +10,7 @@ import (
 	"testing"
 
 	"github.com/crewship-ai/crewship/internal/chataudience"
+	"github.com/crewship-ai/crewship/internal/chatqueue"
 	"github.com/crewship-ai/crewship/internal/conversation"
 	"github.com/crewship-ai/crewship/internal/documents"
 	"github.com/crewship-ai/crewship/internal/runauthority"
@@ -354,5 +355,29 @@ func TestDocumentCreationComposerPersistsExplicitHumanConsent(t *testing.T) {
 				t.Fatalf("original human consent not persisted: %v", err)
 			}
 		})
+	}
+}
+
+func TestDocumentCreationWithWorkbookKeepsAttachmentHint(t *testing.T) {
+	const path = "attachments/chat/id/budget.xlsx"
+	const content = "Write a budget report.\n\n" + attachmentOneLead + "\n\n- " + path
+	info := &ChatInfo{Visibility: "private", AgentID: "agent", WorkspaceID: "workspace",
+		HumanAuthority: &chataudience.Receipt{UserID: "human", ChatID: "chat", AgentID: "agent", WorkspaceID: "workspace"}}
+	opt := ws.ChatMessageOption{Metadata: map[string]any{"document_creation_intent": map[string]any{"submission_id": "composer", "drafting": true}}}
+	intent, err := documentCreationForSend(true, opt, info, "human", "chat", content, false, "trigger")
+	if err != nil || intent == nil {
+		t.Fatalf("document with attachment not admitted: %v", err)
+	}
+	opt.DocumentCreationIntent = intent
+	stored := []chatqueue.StoredAttachment{{RelPath: path}}
+	message := agentTurnContentWith(content, content, "agent", stored)
+	want := documentCreationRunPrompt(content, intent)
+	got := attachmentTurnPrompt(message, content, opt, stored)
+	if got != want+workbookAttachmentHint(stored) || strings.Count(got, "Excel attachment alone") != 1 {
+		t.Fatalf("wrong document prompt or missing workbook guidance: %q", got)
+	}
+	stored[0].Withheld = true
+	if got := attachmentTurnPrompt(message, content, opt, stored); got != want {
+		t.Fatal("a withheld workbook changed the document prompt")
 	}
 }

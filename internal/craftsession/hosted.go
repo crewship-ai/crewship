@@ -218,29 +218,29 @@ func (s *Session) callHosted(ctx context.Context, method string, args any, maxRe
 	return res, nil
 }
 
-func (s *Session) hostedWorkbookSnapshot(ctx context.Context) (json.RawMessage, error) {
-	raw, err := s.callHosted(ctx, "crewship.snapshot", struct{}{}, maxToolAnswer)
+func (s *Session) hostedWorkbookSnapshot(ctx context.Context) (*workbookSnapshot, error) {
+	raw, err := s.callHosted(ctx, "crewship.snapshot", struct{}{}, maxWorkbookAnswer)
 	if err != nil {
 		return nil, err
 	}
 	var reply struct {
-		OK       bool            `json:"ok"`
-		Reason   string          `json:"reason"`
-		Parts    json.RawMessage `json:"parts"`
-		Snapshot json.RawMessage `json:"snapshot"`
+		OK       bool              `json:"ok"`
+		Reason   string            `json:"reason"`
+		Parts    json.RawMessage   `json:"parts"`
+		Snapshot *workbookSnapshot `json:"snapshot"`
 	}
 	if json.Unmarshal(raw, &reply) != nil {
 		return nil, ErrInvalidOutput
 	}
-	if reply.OK && len(reply.Snapshot) != 0 && reply.Reason == "" && len(reply.Parts) == 0 {
+	if reply.OK && reply.Snapshot != nil && reply.Reason == "" && len(reply.Parts) == 0 {
 		return reply.Snapshot, nil
 	}
-	if !reply.OK && reply.Reason == "fidelity_loss" && len(reply.Snapshot) == 0 {
+	if !reply.OK && reply.Reason == "fidelity_loss" && reply.Snapshot == nil {
 		if parts, ok := fidelityParts([]byte(`{"parts":` + string(reply.Parts) + `}`)); ok && len(parts) != 0 {
 			return nil, &FidelityLossError{Parts: parts}
 		}
 	}
-	if !reply.OK && reply.Reason != "" && reply.Reason != "fidelity_loss" && len(reply.Snapshot) == 0 {
+	if !reply.OK && reply.Reason != "" && reply.Reason != "fidelity_loss" && reply.Snapshot == nil {
 		return nil, ErrRefused
 	}
 	return nil, ErrInvalidOutput

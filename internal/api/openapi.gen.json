@@ -17477,6 +17477,10 @@
           "saved_by_name": {
             "description": "Who saved it, named as in the version history.",
             "type": "string"
+          },
+          "structural_edits_unavailable": {
+            "description": "True only for an allowed Sheet whose installed GridCraft profile cannot offer agents new worksheets or charts. Absence does not imply support.",
+            "type": "boolean"
           }
         },
         "required": [
@@ -17779,9 +17783,9 @@
             "type": "string"
           },
           "bytes": {
-            "description": "Base64 of the complete native document, at most 32 MiB decoded; never an HTML export.",
+            "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit.",
             "format": "byte",
-            "maxLength": 44739244,
+            "maxLength": 357913944,
             "type": "string"
           },
           "editorBundle": {
@@ -18156,9 +18160,9 @@
             "type": "array"
           },
           "bytes": {
-            "description": "Base64 of the complete native document, at most 32 MiB decoded; never an HTML export.",
+            "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit.",
             "format": "byte",
-            "maxLength": 44739244,
+            "maxLength": 357913944,
             "type": "string"
           },
           "head_content_hash": {
@@ -18360,7 +18364,9 @@
             "type": "string"
           },
           "bytes": {
+            "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit.",
             "format": "byte",
+            "maxLength": 357913944,
             "type": "string"
           },
           "editorBundle": {
@@ -18499,9 +18505,9 @@
         "additionalProperties": false,
         "properties": {
           "bytes": {
-            "description": "Base64 of the complete native document, at most 32 MiB decoded; never an HTML export.",
+            "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit.",
             "format": "byte",
-            "maxLength": 44739244,
+            "maxLength": 357913944,
             "type": "string"
           },
           "content_hash": {
@@ -19319,9 +19325,9 @@
             "$ref": "#/components/schemas/NativeCraftVersionAuthor"
           },
           "bytes": {
-            "description": "Base64 of the complete native document, at most 32 MiB decoded; never an HTML export.",
+            "description": "Complete file as base64. Workbook Sheets allow up to 256 MiB decoded. Other documents retain the 32 MiB limit.",
             "format": "byte",
-            "maxLength": 44739244,
+            "maxLength": 357913944,
             "type": "string"
           },
           "createdAt": {
@@ -158173,6 +158179,13 @@
                 "schema": {
                   "$ref": "#/components/schemas/NativeCraftDocument"
                 }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON.",
+                  "format": "binary",
+                  "type": "string"
+                }
               }
             },
             "description": "OK"
@@ -159320,6 +159333,13 @@
                     }
                   ]
                 }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON.",
+                  "format": "binary",
+                  "type": "string"
+                }
               }
             },
             "description": "OK"
@@ -159726,6 +159746,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Required for application/octet-stream. Unpadded base64url of the UTF-8 JSON request with bytes omitted. Only workbook Sheets support this encoding.",
+            "in": "header",
+            "name": "X-Craft-Metadata",
+            "schema": {
+              "maxLength": 16384,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -159733,6 +159763,13 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NativeCraftSnapshotRequest"
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "description": "Raw XLSX or XLSM without gzip, up to 256 MiB. New uploads also follow uploads.file_mib (80 MiB by default).",
+                "format": "binary",
+                "type": "string"
               }
             }
           },
@@ -159751,6 +159788,13 @@
                       "$ref": "#/components/schemas/NativeCraftMergedSheetSave"
                     }
                   ]
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON.",
+                  "format": "binary",
+                  "type": "string"
                 }
               }
             },
@@ -160777,6 +160821,13 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NativeCraftVersionDocument"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON.",
+                  "format": "binary",
+                  "type": "string"
                 }
               }
             },
@@ -161852,6 +161903,16 @@
             "schema": {
               "type": "string"
             }
+          },
+          {
+            "description": "Required for application/octet-stream. Unpadded base64url of the UTF-8 JSON request with bytes omitted. Only workbook Sheets support this encoding.",
+            "in": "header",
+            "name": "X-Craft-Metadata",
+            "schema": {
+              "maxLength": 16384,
+              "pattern": "^[A-Za-z0-9_-]+$",
+              "type": "string"
+            }
           }
         ],
         "requestBody": {
@@ -161859,6 +161920,13 @@
             "application/json": {
               "schema": {
                 "$ref": "#/components/schemas/NativeCraftInitializeRequest"
+              }
+            },
+            "application/octet-stream": {
+              "schema": {
+                "description": "Raw XLSX or XLSM without gzip, up to 256 MiB. New uploads also follow uploads.file_mib (80 MiB by default).",
+                "format": "binary",
+                "type": "string"
               }
             }
           },
@@ -163107,6 +163175,13 @@
                 "schema": {
                   "$ref": "#/components/schemas/NativeCraftPreview"
                 }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON.",
+                  "format": "binary",
+                  "type": "string"
+                }
               }
             },
             "description": "OK"
@@ -163438,6 +163513,13 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/NativeCraftProposalDocument"
+                }
+              },
+              "application/octet-stream": {
+                "schema": {
+                  "description": "With Accept: application/octet-stream, workbook reads and merged save receipts carry a four-byte unsigned big-endian metadata length, the UTF-8 JSON response without bytes, then the XLSX or XLSM. Proposal metadata also includes applicationId and format. Ordinary receipts remain JSON.",
+                  "format": "binary",
+                  "type": "string"
                 }
               }
             },

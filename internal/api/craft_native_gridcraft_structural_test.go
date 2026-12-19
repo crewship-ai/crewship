@@ -286,6 +286,28 @@ func TestGridCraftChartPromptOnAnEngineWithoutTheStructuralWriter(t *testing.T) 
 	}
 }
 
+func TestGridCraftMCPWorksheetRefusalNamesExactCraftTool(t *testing.T) {
+	for _, params := range []string{
+		`{"name":"insert_sheet","arguments":{"name":"Prices"}}`,
+		`{"name":"execute_command","arguments":{"command":"home.insertSheet","params":{"name":"Prices"}}}`,
+	} {
+		raw := json.RawMessage(params)
+		_, reason := parseGridCraftMCPTool(raw, true)
+		if reason != gridCraftMCPCapabilityUnavailable {
+			t.Fatalf("%s: %q", params, reason)
+		}
+		var body map[string]string
+		if err := json.Unmarshal(gridCraftStructuralUnavailableText(reason, raw), &body); err != nil {
+			t.Fatal(err)
+		}
+		if body["tool"] != "home.insertSheet" || !strings.Contains(body["message"], "a new worksheet") ||
+			!strings.Contains(body["message"], "nothing was changed") || !strings.Contains(body["hint"], `craft_tools with tool="insert_sheet"`) ||
+			!strings.Contains(body["hint"], "craft_call only if the catalog offers") {
+			t.Fatalf("%s: %v", params, body)
+		}
+	}
+}
+
 // D10: craft_tools on a GridCraft document answered engine_error because the
 // handler ran the catalog with the request's own context, not the chat run's
 // bound one; the hosted read could not authorize the document read. The
@@ -417,19 +439,23 @@ func TestGridCraftMCPListCommandsNamesWithheldStructuralOperations(t *testing.T)
 		if err != nil || json.Unmarshal(raw, &out) != nil {
 			t.Fatalf("%s %v", raw, err)
 		}
-		if out.IsError || len(out.Content) != 2 || out.Content[0].Text != `[{"id":"cell.set"}]` || len(out.Withheld.Withheld) != 3 {
+		if out.IsError || len(out.Content) != 2 || out.Content[0].Text != `[{"id":"cell.set"}]` || len(out.Withheld.Withheld) != len(gridCraftStructuralOps) {
 			t.Fatalf("%s", raw)
 		}
 		var note struct {
 			Withheld []map[string]string `json:"withheld"`
 		}
-		if json.Unmarshal([]byte(out.Content[1].Text), &note) != nil || len(note.Withheld) != 3 {
+		if json.Unmarshal([]byte(out.Content[1].Text), &note) != nil || len(note.Withheld) != len(gridCraftStructuralOps) {
 			t.Fatalf("note %s", out.Content[1].Text)
 		}
-		for i, op := range []string{"insert_chart", "home.columnWidth", "home.rowHeight"} {
+		for i, op := range []string{"insert_chart", "home.columnWidth", "home.rowHeight", "home.insertSheet"} {
 			w := note.Withheld[i]
-			if w["operation"] != op || w["code"] != tc.code || w["reason"] == "" || out.Withheld.Withheld[i]["code"] != tc.code {
+			if w["operation"] != op || w["what"] == "" || w["code"] != tc.code || w["reason"] == "" || out.Withheld.Withheld[i]["code"] != tc.code {
 				t.Fatalf("%d: %v", i, w)
+			}
+			tool := []string{"insert_chart", "set_column_width", "set_row_height", "insert_sheet"}[i]
+			if tc.structural && (!strings.Contains(w["reason"], `craft_tools with tool="`+tool+`"`) || !strings.Contains(w["reason"], "only if")) {
+				t.Fatalf("missing conditional lookup for %s: %v", tool, w)
 			}
 		}
 		if !tc.structural && !strings.Contains(note.Withheld[0]["reason"], "newer GridCraft engine") {

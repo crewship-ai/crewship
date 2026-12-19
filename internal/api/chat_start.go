@@ -403,7 +403,7 @@ func (h *ChatStartHandler) readInput(w http.ResponseWriter, r *http.Request) (ch
 	var rawMeta string
 	media, _, _ := mime.ParseMediaType(r.Header.Get("Content-Type"))
 	if media == "multipart/form-data" {
-		if !parseChatMultipart(w, r, maxChatBatchBytes+chatFormOverhead) {
+		if !parseChatMultipart(w, r, chatBatchLimit(r)+chatFormOverhead) {
 			return in, false
 		}
 		in.key = r.FormValue("client_request_id")

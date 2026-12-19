@@ -119,6 +119,7 @@ var responseShapeContracts = []struct {
 	{name: "NativeCraftVersionAuthor", pointer: "/components/schemas/NativeCraftVersionAuthor", value: craftNativeVersionAuthorResponse{}},
 	{name: "NativeCraftDecider", pointer: "/components/schemas/NativeCraftDecider", value: craftNativeDeciderResponse{}},
 	{name: "NativeCraftVersionProposal", pointer: "/components/schemas/NativeCraftVersionProposal", value: craftNativeVersionProposalResponse{}},
+	{name: "NativeCraftMergedSheetSave", pointer: "/components/schemas/NativeCraftMergedSheetSave", value: craftRealtimeMerged{}},
 	{name: "NativeCraftProposalDocument", pointer: "/components/schemas/NativeCraftProposalDocument", value: craftNativeProposalDocumentResponse{}},
 	{name: "NativeCraftProposalAcceptReceipt", pointer: "/components/schemas/NativeCraftProposalAcceptReceipt", value: craftNativeProposalAcceptResponse{}},
 	{name: "NativeCraftRequest", pointer: "/components/schemas/NativeCraftRequest", value: craftNativeRequestResponse{}},

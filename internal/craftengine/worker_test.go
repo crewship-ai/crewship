@@ -354,3 +354,12 @@ func TestProcessEngineSurvivesAKilledOrOverLimitWorker(t *testing.T) {
 		t.Fatalf("over the memory limit: %v", err)
 	}
 }
+
+func TestWorkerRPCOnlyTransfersCompleteLines(t *testing.T) {
+	w := &Worker{rpcOnly: true, lines: make(chan []byte, 2), done: make(chan struct{})}
+	first, second := strings.Repeat("x", 130<<10), strings.Repeat("y", 130<<10)
+	w.readLines(strings.NewReader(first+"\r\n"+second+"\n"+"unfinished"), len(first)+2)
+	if len(w.lines) != 2 || string(<-w.lines) != first || string(<-w.lines) != second || w.last != nil {
+		t.Fatal("RPC worker lost or retained a reply")
+	}
+}

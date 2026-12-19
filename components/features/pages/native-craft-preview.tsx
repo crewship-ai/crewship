@@ -7,7 +7,7 @@ import {readNativePreview,NativePreviewError,type NativePreviewSnapshot} from '@
 import {confirmNativeRead} from '@/lib/mooring/native-read-loss'
 import {createNativeEditorPort,type NativeEditorPort} from '@/lib/mooring/native-editor-port'
 import {downloadNativeExport} from '@/lib/mooring/native-export-download'
-import {nativeCraftFrameURL} from './native-craft-editor-host'
+import {nativeCraftFrameURL,nativeOpenBudget} from './native-craft-editor-host'
 import {createEditorFrame,editorFrameSupported} from './workbook-editor-host'
 
 interface Props {
@@ -69,14 +69,16 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
    let ready=false
    // This is only an ephemeral port binding, never a server admission/lease.
    // No draft journal, write transition, save API, or custody callback exists.
+   const budget=format?nativeOpenBudget(snapshot.bytes.byteLength,"file"):undefined
    const ownPort=createNativeEditorPort({applicationId:snapshot.applicationId as "wordcraft"|"gridcraft",workbookFormat:format,enginePin:snapshot.enginePin,bundle:snapshot.editorBundle,frame:frame.contentWindow,scope:{workspaceId,pageId,baseVersion:snapshot.version,generation:'1',sessionId:`preview:${crypto.randomUUID()}`},requireAccessProtocol:true,
     onChanged(){if(frame===mountedFrame&&ready)fail()},
     onSaveRequest(request){if(frame===mountedFrame&&request.requestId)port?.saveFailed(request.requestId,`${label} is read-only.`)},
-    onExport(file){if(!dead&&frame===mountedFrame)try{downloadNativeExport(file)}catch{fail()}},
+    onExport(file){if(!dead&&frame===mountedFrame)try{downloadNativeExport(file,Boolean(budget))}catch{fail()}},
     onError(){if(frame===mountedFrame)fail()},
     onReady(){void Promise.resolve().then(async()=>{
      if(dead||port!==ownPort)return
-     await ownPort.bootstrap(snapshot.bytes,abort.signal)
+     if(budget)await ownPort.bootstrap(snapshot.bytes,abort.signal,budget.stepMs)
+     else await ownPort.bootstrap(snapshot.bytes,abort.signal)
      if(dead||port!==ownPort)return
      if(await ownPort.setReadOnly(true,abort.signal)!==true)throw Error('readonly_unconfirmed')
      if(dead||port!==ownPort)return
@@ -84,7 +86,7 @@ function PreviewSession({humanId,workspaceId,pageId,retry,read:source,label='Sha
     }).catch(cause=>{if(frame===mountedFrame)fail(cause)})},
    })
    port=ownPort;current=snapshot
-   deadline=setTimeout(()=>fail(),20000)
+   deadline=setTimeout(()=>fail(),budget?.totalMs??20000)
   }
   async function read(){
    if(dead)return

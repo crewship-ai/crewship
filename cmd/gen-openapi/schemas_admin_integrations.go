@@ -20,9 +20,12 @@ type DomainSchema struct {
 	// RequestMedia lists the media types accepted by the request body. When
 	// omitted, the generator uses application/json for backwards-compatible
 	// JSON endpoints.
-	RequestMedia  []string
-	Response      map[string]any
-	ResponseMedia []string
+	RequestMedia []string
+	// AdditionalRequestSchemas describes alternative encodings with a different
+	// schema from the default request, keyed by media type.
+	AdditionalRequestSchemas map[string]map[string]any
+	Response                 map[string]any
+	ResponseMedia            []string
 	// SuccessStatuses replaces inferred success statuses for handlers whose
 	// success path is deliberately no-content (for example DELETE → 204).
 	// A non-nil slice is significant; an empty slice means no success status.

@@ -40,6 +40,9 @@ const (
 	MaxInputBytes    = 32 << 10
 	MaxSnapshotBytes = 256 << 20
 	maxToolAnswer    = 256 << 20
+	// The released engine returns a base64 string inside a JSON-RPC envelope.
+	// Allow its encoded size and bounded metadata only for workbook snapshots.
+	maxWorkbookAnswer = ((mooring.MaxWorkbookBytes+2)/3)*4 + (1 << 20)
 )
 
 var (
@@ -191,7 +194,11 @@ func (s *Session) callLocked(ctx context.Context, tool string, args map[string]a
 		s.Close()
 		return nil, ErrLost
 	}
-	if len(res) > maxToolAnswer {
+	limit := maxToolAnswer
+	if s.format != "" && tool == "execute_command" && args["command"] == "file.saveBytes" {
+		limit = maxWorkbookAnswer
+	}
+	if len(res) > limit {
 		s.Close()
 		return nil, ErrLost
 	}
@@ -845,29 +852,52 @@ func abs(v int) int {
 // Format is "xlsx" or "xlsm" for a Sheet kept as its workbook file, "" for a native document.
 func (s *Session) Format() string { return s.format }
 
+// Decode the engine's string directly into bytes. Unmarshalling a []byte
+// alone would also accept JSON arrays of numbers.
+type workbookBytes []byte
+
+func (b *workbookBytes) UnmarshalJSON(raw []byte) error {
+	if len(raw) < 2 || raw[0] != '"' || len(raw)-2 > base64.StdEncoding.EncodedLen(mooring.MaxWorkbookBytes) {
+		return ErrInvalidOutput
+	}
+	var data []byte
+	if err := json.Unmarshal(raw, &data); err != nil || len(data) > mooring.MaxWorkbookBytes {
+		return ErrInvalidOutput
+	}
+	*b = data
+	return nil
+}
+
+type workbookSnapshot struct {
+	Data        workbookBytes           `json:"base64"`
+	Format      string                  `json:"format"`
+	Parts       json.RawMessage         `json:"parts"`
+	Changed     []string                `json:"changed"`
+	Added       []string                `json:"added"`
+	Unrefreshed []UnrefreshedChartCache `json:"unrefreshed_chart_caches"`
+}
+
 // snapshotWorkbook asks the engine for the workbook file with its fidelity check: the bytes when
 // nothing would be lost, a *FidelityLossError naming the parts otherwise (the engine keeps the
 // document open and unchanged, so the session stays usable).
 func (s *Session) snapshotWorkbook(ctx context.Context) ([]byte, error) {
-	var raw json.RawMessage
-	var err error
+	var out workbookSnapshot
 	if s.hosted {
-		raw, err = s.hostedWorkbookSnapshot(ctx)
+		snap, err := s.hostedWorkbookSnapshot(ctx)
+		if err != nil {
+			return nil, err
+		}
+		out = *snap
 	} else {
-		raw, err = s.call(ctx, "execute_command", map[string]any{"command": "file.saveBytes", "params": map[string]any{"format": s.format, "fidelity": true}})
+		raw, err := s.call(ctx, "execute_command", map[string]any{"command": "file.saveBytes", "params": map[string]any{"format": s.format, "fidelity": true}})
+		if err != nil {
+			return nil, err
+		}
+		if json.Unmarshal(raw, &out) != nil {
+			return nil, ErrInvalidOutput
+		}
 	}
-	if err != nil {
-		return nil, err
-	}
-	var out struct {
-		Base64      string                  `json:"base64"`
-		Format      string                  `json:"format"`
-		Parts       json.RawMessage         `json:"parts"`
-		Changed     []string                `json:"changed"`
-		Added       []string                `json:"added"`
-		Unrefreshed []UnrefreshedChartCache `json:"unrefreshed_chart_caches"`
-	}
-	if json.Unmarshal(raw, &out) != nil || out.Format != s.format || len(out.Changed)+len(out.Added) > 4096 || len(out.Unrefreshed) > 4096 {
+	if out.Format != s.format || len(out.Changed)+len(out.Added) > 4096 || len(out.Unrefreshed) > 4096 {
 		return nil, ErrInvalidOutput
 	}
 	s.notesMu.Lock()
@@ -878,17 +908,13 @@ func (s *Session) snapshotWorkbook(ctx context.Context) ([]byte, error) {
 	case !ok:
 		return nil, ErrInvalidOutput
 	case len(parts) > 0:
-		if out.Base64 != "" {
+		if len(out.Data) != 0 {
 			return nil, ErrInvalidOutput
 		}
 		return nil, &FidelityLossError{Parts: parts}
 	}
-	if base64.StdEncoding.DecodedLen(len(out.Base64)) > mooring.MaxWorkbookBytes+3 {
+	if !bytes.HasPrefix(out.Data, []byte("PK")) {
 		return nil, ErrInvalidOutput
 	}
-	data, err := base64.StdEncoding.DecodeString(out.Base64)
-	if err != nil || len(data) == 0 || len(data) > mooring.MaxWorkbookBytes || !bytes.HasPrefix(data, []byte("PK")) {
-		return nil, ErrInvalidOutput
-	}
-	return data, nil
+	return out.Data, nil
 }

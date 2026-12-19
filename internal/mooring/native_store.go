@@ -71,6 +71,9 @@ const DefaultNativeProposalBytes int64 = 64 << 20
 func NewNativeStore(db *sql.DB, c NativeStoreConfig) *NativeStore {
 	if c.MaxProposalBytes <= 0 {
 		c.MaxProposalBytes = DefaultNativeProposalBytes
+		if c.Format == NativeFormatWorkbook {
+			c.MaxProposalBytes = artifacts.MaxWorkbookUploadBytes
+		}
 	}
 	if c.MaxHistoryBytes <= 0 {
 		c.MaxHistoryBytes = DefaultNativeHistoryBytes

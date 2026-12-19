@@ -53,7 +53,7 @@ func replyCode(w http.ResponseWriter, status int, code, message string) {
 func craftWorkbookError(w http.ResponseWriter, err error) bool {
 	switch {
 	case errors.Is(err, mooring.ErrWorkbookTooLarge):
-		replyCode(w, 413, "too_large", "the workbook file is larger than 64 MiB")
+		replyCode(w, 413, "too_large", mooring.ErrWorkbookTooLarge.Error())
 	case errors.Is(err, craftsession.ErrTooLarge):
 		replyCode(w, 413, "unpacked_too_large", "the workbook unpacks past the server's limit")
 	case errors.Is(err, mooring.ErrWorkbookEncrypted):
@@ -75,7 +75,7 @@ func craftContentHash(b []byte) string {
 	return "sha256:" + hex.EncodeToString(sum[:])
 }
 
-// saveWorkbook publishes an already decoded JSON snapshot with the workbook
+// saveWorkbook publishes an already decoded snapshot with the workbook
 // audit and the touched ranges used by Undo.
 func (d *craftNativeDocumentsHTTP) saveWorkbook(w http.ResponseWriter, r *http.Request, entry *craftNativeSession, s *mooring.NativeStore, lease mooring.EditLease, base int64, snapshot craftNativeSnapshotBody, source string) {
 	ctx := r.Context()

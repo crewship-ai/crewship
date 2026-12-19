@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime"
 	"net/http"
 	"strconv"
 	"strings"
@@ -189,6 +190,10 @@ func craftVersion(cmd *cobra.Command, args []string) error {
 	if e != nil {
 		return e
 	}
+	if output != "" {
+		c = c.WithHeader("Accept", craftWorkbookMedia)
+		c.HTTPClient = uploadHTTPClient(c)
+	}
 	response, e := c.Get("/api/v1/pages/" + pagePathEscape(args[0]) + "/craft/document/versions/" + args[1])
 	if output == "" {
 		return craftResponseLimit(cmd, response, e, token, craftNativeJSONLimit)
@@ -199,6 +204,9 @@ func craftVersion(cmd *cobra.Command, args []string) error {
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
 		return craftHTTPError(response, token)
+	}
+	if media, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type")); media == craftWorkbookMedia {
+		return craftWorkbookVersion(cmd, response, args[1], output, token)
 	}
 	raw, e := craftReadJSONLimit(response.Body, craftNativeJSONLimit)
 	if e != nil {
