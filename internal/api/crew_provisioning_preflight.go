@@ -102,7 +102,7 @@ func (c buildStorageCheck) measure(ctx context.Context) error {
 	if c.dockerMinFree > 0 && c.dockerRoot != nil {
 		root, err := c.dockerRoot(ctx)
 		if err != nil {
-			report("Docker image", err)
+			report("Docker image", c.imageStorageDiagnostic(err))
 		} else if root == "" {
 			report("Docker image", errors.New("image storage path unavailable"))
 		} else if st, err := c.usage(root); err != nil {
@@ -113,6 +113,32 @@ func (c buildStorageCheck) measure(ctx context.Context) error {
 		}
 	}
 	return nil
+}
+
+const podmanGraphRoot = "/var/lib/containers/storage"
+
+var errPrivatePodmanRoot = errors.New("Podman graph root inaccessible")
+
+// The mount table describes this process's namespace. A hidden symlink or a
+// separate daemon namespace can put the actual store elsewhere. Only annotate
+// the server warning, never supply a path to the build floor or image reclaim.
+func (c buildStorageCheck) imageStorageDiagnostic(err error) error {
+	if !errors.Is(err, errPrivatePodmanRoot) {
+		return err
+	}
+	table, readErr := readMountinfo()
+	if readErr != nil {
+		return err
+	}
+	mount := diskusage.CoveringMount(table, podmanGraphRoot)
+	if mount == "" || mount == podmanGraphRoot {
+		return err
+	}
+	st, probeErr := c.usage(mount)
+	if probeErr != nil {
+		return err
+	}
+	return fmt.Errorf("%w; graph root capacity unknown; %s free on local covering mount %q", err, gib(st.FreeBytes), mount)
 }
 
 // buildFailureAdvice closes the chat message for a failed build with what the
@@ -198,6 +224,10 @@ func measurableDockerRoot(ctx context.Context, daemonHost string, storage docker
 		return "", errors.New("daemon did not report an absolute storage path")
 	}
 	if err := stat(info.RootDir); err != nil {
+		if daemonHost == "unix:///run/podman/podman.sock" && info.Driver == "overlay" &&
+			info.RootDir == podmanGraphRoot && errors.Is(err, fs.ErrPermission) {
+			return "", fmt.Errorf("%w: %w", errPrivatePodmanRoot, err)
+		}
 		return "", fmt.Errorf("daemon storage path not accessible: %w", err)
 	}
 	return info.RootDir, nil
