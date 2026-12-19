@@ -1632,6 +1632,20 @@ func agentTurnContentWith(content, original, agentSlug string, stored []chatqueu
 	return block + rest
 }
 
+// Only a readable file on this turn warrants a reminder about live edits.
+func workbookAttachmentHint(stored []chatqueue.StoredAttachment) string {
+	for _, a := range stored {
+		if a.Withheld {
+			continue
+		}
+		switch strings.ToLower(path.Ext(a.RelPath)) {
+		case ".xlsx", ".xlsm":
+			return "\n\nAn Excel attachment alone grants no live Sheet edits. Before promising a change, verify write access with craft_documents and check the exact tool name with craft_tools."
+		}
+	}
+	return ""
+}
+
 // blobAttachmentLine names a blob-stored attachment for the agent: the file's
 // name, its id and size, and the command that saves the whole file into the
 // run's own HOME (deleted when the run ends, so the copy does not join the

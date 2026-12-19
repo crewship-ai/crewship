@@ -2163,6 +2163,8 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	if hasArtifactRefs {
 		admitted := len(artifactRefs) == 1 && b.orch.GridCraftMCPReadEnabled(ctx, req.AgentID, req.CrewID, req.CLIAdapter)
 		req.UserMessage, req.GridCraftMCPRead = AttachedCraftRun(req.UserMessage, artifactRefs, b.craftAttachedApps(ctx, info, artifactRefs), admitted)
+	} else {
+		req.UserMessage += workbookAttachmentHint(turnStored)
 	}
 	if documentCreation != nil {
 		req.UserMessage = documentCreationRunPrompt(content, documentCreation)
