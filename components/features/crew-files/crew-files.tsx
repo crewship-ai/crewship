@@ -1,5 +1,6 @@
 "use client"
 
+import dynamic from "next/dynamic"
 import { useCallback, useEffect, useMemo, useRef, useState, type ChangeEvent, type DragEvent, type KeyboardEvent as ReactKeyboardEvent, type MouseEvent as ReactMouseEvent, type ReactNode } from "react"
 import { AlertCircle, ArrowDown, ArrowUp, Bot, Check, ChevronRight, Copy, Download, Expand, File, Folder, FolderInput, FolderOpen, FolderPlus, Link2, Lock, MessageSquare, MoreHorizontal, Pencil, Plus, RefreshCw, RotateCcw, Search, Share2, SlidersHorizontal, Trash2, Upload, Users, type LucideIcon } from "lucide-react"
 
@@ -97,6 +98,7 @@ export function formatWhen(iso?: string): string {
 }
 
 const WORKBOOK = /\.(xlsx|xlsm)$/i
+const OpenInGridCraft = dynamic(() => import("./open-in-craft"))
 
 /** "untitled folder", or "untitled folder 2" when that name is taken. */
 export function freeFolderName(taken: ReadonlySet<string>): string {
@@ -893,32 +895,19 @@ function FilePane({ item, props, place, lastChange, onClose, fail, onShare, onMo
   onSaved: () => void
 }) {
   const { workspaceId, crewId } = props
-  const [opening, setOpening] = useState(false)
   // The editor reports "no changes" when it opens; only a change that was
   // there and is gone (saved) refreshes the list.
   const wasDirty = useRef(false)
   const content = crewContentPath(crewId, item.path) ?? item.path
   const download = `/api/v1/crews/${encodeURIComponent(crewId)}/files/download?workspace_id=${encodeURIComponent(workspaceId)}&path=${encodeURIComponent(content)}`
-  const openInGridCraft = async () => {
-    setOpening(true)
-    try {
-      const response = await apiFetch(download)
-      if (!response.ok) throw new Error("The workbook could not be downloaded from Files.")
-      const bytes = await response.blob()
-      const file = new globalThis.File([bytes], item.name)
-      const { importWorkbookFile } = await import("./open-in-craft")
-      const pageId = await importWorkbookFile(workspaceId, file, props.chatId ?? undefined)
-      window.location.assign(`/pages/craft/editor?page_id=${encodeURIComponent(pageId)}&workspace_id=${encodeURIComponent(workspaceId)}`)
-    } catch (error) { fail(error, "It couldn’t be opened in GridCraft: ") } finally { setOpening(false) }
-  }
   const button = "inline-flex h-8 items-center gap-1 rounded-md border px-2 text-xs hover:bg-accent"
   const subtitle = [place.label, `visible to ${place.who}`, formatSize(item.size), lastChange ?? (item.mod_time ? `changed ${formatWhen(item.mod_time)}` : null)].filter(Boolean).join(" · ")
   return <FileWorkspace key={`${item.path}:${item.etag ?? item.mod_time ?? ""}`} file={{ path: content, name: item.name, scope: { kind: "crew", crewId } }}
     agentId={props.agentId ?? ""} workspaceId={workspaceId} canEdit={has(item, "write")} readOnly={!has(item, "write")}
     closeLabel="Close file" onClose={onClose} subtitle={subtitle} onDirtyChange={dirty => { if (wasDirty.current && !dirty) onSaved(); wasDirty.current = dirty }}
     actions={<>
-      {WORKBOOK.test(item.name) && <button type="button" onClick={() => void openInGridCraft()} disabled={opening} className={button}>
-        {opening ? <Spinner className="size-3" /> : <Folder className="size-3" aria-hidden />}Open in GridCraft</button>}
+      {has(item, "read") && WORKBOOK.test(item.name) && <OpenInGridCraft key={JSON.stringify([workspaceId, props.chatId, download, item.etag, item.mod_time])}
+        workspaceId={workspaceId} chatId={props.chatId ?? undefined} download={download} name={item.name} className={button} fail={fail} />}
       {props.onAddToChat && <button type="button" onClick={() => { props.onAddToChat?.({ path: content, name: item.name, size: item.size, crewId }) }}
         className={button}>+ Add to chat</button>}
       {has(item, "share") && <button type="button" onClick={onShare} className={button}><Share2 className="size-3" aria-hidden />Share</button>}
