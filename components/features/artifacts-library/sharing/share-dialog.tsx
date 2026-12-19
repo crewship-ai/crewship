@@ -8,6 +8,7 @@ import {
 } from "@/components/layout/create-surface"
 import { StatusPill } from "@/components/ui/status-pill"
 import { useIssuePeople } from "@/hooks/use-issue-people"
+import { kindOf } from "../kinds"
 import type { LibraryItem } from "../library-items"
 import { accessVia, AGENT_LEVELS_DESC, byAccess, LEVEL_TONE, LEVELS_DESC, lockedReason } from "./access-reason"
 import {
@@ -30,13 +31,18 @@ export interface ShareDialogProps {
 export function ShareDialog({ workspaceId, item, open, onOpenChange }: ShareDialogProps) {
   // A new session or item starts a new form: nothing typed or read for the previous one carries over.
   const { humanId } = useSharingHuman()
+  const app = item.projectBacked && kindOf(item).kind === "app"
   const close = () => onOpenChange(false)
   return <CreateSurface open={open} onOpenChange={onOpenChange} size="md" restoreOpenerFocus>
     <CreateSurfaceHeader icon={Share2} title={`Share “${item.name}”`} description="Choose who in this workspace can open it, and how." onClose={close} />
     <CreateSurfaceBody>
+      {open && app && <p className="mb-3 text-xs text-muted-foreground">
+        {item.sharedVersion ? `Readers see only the shared version (v${item.sharedVersion}).` : "The owner must share a version before readers can open it."}{" "}
+        {item.private ? "Guests can’t access private apps." : "For guest access, select the guest by name and choose Read. Guests can’t preview interactive apps."}
+      </p>}
       {open && <ShareBody key={`${humanId ?? ""}:${workspaceId}:${item.slug}`} workspaceId={workspaceId} item={item} />}
     </CreateSurfaceBody>
-    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">Only people in this workspace. No public links.</p>} onCancel={close} cancelLabel="Done" />
+    <CreateSurfaceFooter hint={null} lead={<p className="mr-auto text-micro text-muted-foreground-soft">{app ? "Workspace only. A link alone doesn’t grant access." : "Only people in this workspace. No public links."}</p>} onCancel={close} cancelLabel="Done" />
   </CreateSurface>
 }
 
