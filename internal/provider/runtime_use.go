@@ -11,6 +11,19 @@ var ErrRuntimeUseReleased = errors.New("runtime use reservation has been release
 var ErrRuntimeUseBusy = errors.New("runtime admission is waiting for an exclusive lifecycle change")
 var ErrRuntimeUsesInvalidated = errors.New("revoked runtime users have not released their reservations")
 
+type manualRuntimeStartKey struct{}
+
+// WithManualRuntimeStart allows an idle replacement, but reports occupancy
+// to the operator immediately. Agent runs still wait for work to drain.
+func WithManualRuntimeStart(ctx context.Context) context.Context {
+	return context.WithValue(ctx, manualRuntimeStartKey{}, true)
+}
+
+func ManualRuntimeStart(ctx context.Context) bool {
+	manual, _ := ctx.Value(manualRuntimeStartKey{}).(bool)
+	return manual
+}
+
 type runtimeUseNoWaitKey struct{}
 
 // WithRuntimeUseNoWait prevents a synchronous child from waiting behind an
@@ -80,7 +93,7 @@ func (g *RuntimeUseGate) UseNotify(ctx context.Context, onWait func()) (func(), 
 				})
 			}, nil
 		}
-		if RuntimeUseNoWait(ctx) {
+		if RuntimeUseNoWait(ctx) || ManualRuntimeStart(ctx) {
 			g.mu.Unlock()
 			return nil, ErrRuntimeUseBusy
 		}

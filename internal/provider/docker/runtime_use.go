@@ -120,6 +120,9 @@ func (p *Provider) AcquireCrewRuntimeUse(ctx context.Context, cfg provider.CrewC
 			return nil, fmt.Errorf("%w: runtime did not converge after three activations", provider.ErrRuntimeImageUpdatePending)
 		}
 		unlock, immediate := gate.TryExclusive()
+		if !immediate && provider.ManualRuntimeStart(ctx) {
+			return nil, provider.ErrRuntimeOccupied
+		}
 		if !immediate {
 			emitUpgrade(devcontainer.ProvStepRuntimeDrain)
 			unlock, err = gate.Exclusive(ctx)
@@ -192,6 +195,9 @@ func (p *Provider) activateUnusedCrewRuntime(ctx context.Context, cfg provider.C
 		}
 		delay := time.Second
 		if errors.Is(err, provider.ErrRuntimeOccupied) {
+			if provider.ManualRuntimeStart(ctx) {
+				return err
+			}
 			if !waiting && cfg.ProvisionSink != nil {
 				cfg.ProvisionSink(devcontainer.ProvisionEvent{Phase: devcontainer.ProvisionPhase, Step: devcontainer.ProvStepRuntimeDrain, Status: devcontainer.ProvStatusStarted})
 			}

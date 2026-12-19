@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -188,5 +190,36 @@ func TestCrewStartCmd_IsRegisteredUnderCrew(t *testing.T) {
 	}
 	if !found {
 		t.Error("`crewship crew start` is not registered — the 409 and the provision hint both name it")
+	}
+}
+
+func TestCrewStartRunE_CancellationAndTimeout(t *testing.T) {
+	for _, cause := range []error{context.Canceled, context.DeadlineExceeded} {
+		t.Run(cause.Error(), func(t *testing.T) {
+			stub := covSetupCli4(t)
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			c := covFreshCmd(crewStartCmd, nil)
+			c.SetContext(ctx)
+			timeout := time.Second
+			if cause == context.DeadlineExceeded {
+				timeout = 200 * time.Millisecond
+			}
+			c.Flags().Duration("timeout", timeout, "")
+			stub.OnPost("/api/v1/crews/"+covCrewIDCli4+"/container-start", func(r *http.Request, _ []byte) (int, []byte, string) {
+				if cause == context.Canceled {
+					cancel()
+				}
+				select {
+				case <-r.Context().Done():
+				case <-time.After(2 * time.Second):
+					t.Error("server did not observe cancellation")
+				}
+				return 200, []byte(`{"status":"running"}`), "application/json"
+			})
+			if err := c.RunE(c, []string{covCrewIDCli4}); !errors.Is(err, cause) {
+				t.Fatalf("start error = %v, want %v", err, cause)
+			}
+		})
 	}
 }
