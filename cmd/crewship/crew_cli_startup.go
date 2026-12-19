@@ -39,7 +39,8 @@ func (s provisionStatusResponse) cliStartup(crew string) doctorCheck {
 	if inv.ImageID != *s.CachedImage {
 		return warn("cached image does not match the recorded image ID")
 	}
-	for _, bin := range bins {
+	for _, req := range tc.Requested {
+		bin := req.Binary
 		found := false
 		for _, tool := range inv.Tools {
 			if tool.Binary != bin {
@@ -48,6 +49,11 @@ func (s provisionStatusResponse) cliStartup(crew string) doctorCheck {
 			found = true
 			if tool.Status != "observed" {
 				return warn(fmt.Sprintf("%s installation unconfirmed (%s)", bin, tool.Status))
+			}
+			// RequireExactPins enforces mise policy. The status endpoint also
+			// reports exact versions from the stock Claude Code feature.
+			if req.Source == "devcontainer_feature" && req.Exact && strings.TrimPrefix(req.Selector, "v") != tool.Version {
+				return warn(fmt.Sprintf("%s does not match requested version %s (observed %s)", bin, req.Selector, tool.Version))
 			}
 		}
 		if !found {
