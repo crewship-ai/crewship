@@ -81,6 +81,7 @@ address=$(docker inspect -f '{{(index .NetworkSettings.Networks "crewship-agents
 test -n "$address"
 CGO_ENABLED=0 go test -tags managed_image -c -o "$work/probe" ./internal/server
 docker cp "$work/probe" crewship:/tmp/probe
+docker cp internal/devcontainer/testdata/codex-v5.lock crewship:/tmp/codex-v5.lock
 docker cp "$work/crew/codex" crewship:/tmp/fixture-codex
 docker exec -e FIXTURE_RESTART=1 -e FIXTURE_IMAGE="$image" -e FIXTURE_COMMIT="$GITHUB_SHA" -e FIXTURE_ADDRESS="$address" \
   crewship /tmp/probe -test.v -test.timeout=4m -test.run '^Test(ManagedServerImage|ImageShellProof)$' | tee "$work/proof"

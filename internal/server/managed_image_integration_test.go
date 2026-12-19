@@ -160,7 +160,7 @@ func TestManagedServerImage(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	db, _, _ := storedCodexRevision(t, image, "0.177.4", artifact)
+	db, _, _ := storedCodexRevision(t, image, "/tmp/codex-v5.lock", artifact)
 	d, err := managedLaunchResolver(db)(ctx, "ws-1", crew.ID, "CODEX_CLI")
 	if err != nil {
 		t.Fatal(err)
