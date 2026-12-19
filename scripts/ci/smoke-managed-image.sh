@@ -1,0 +1,62 @@
+#!/usr/bin/env bash
+# Disposable GitHub-hosted Linux runner only. Never reuse installation data.
+set -euo pipefail
+[[ ${GITHUB_ACTIONS:-} == true && ${RUNNER_ENVIRONMENT:-} == github-hosted && $PLATFORM == linux/amd64 ]]
+export CREWSHIP_SERVER_IMAGE=crewship:pr-build
+NEXTAUTH_SECRET=$(openssl rand -hex 32)
+ENCRYPTION_KEY=$(openssl rand -hex 32)
+export NEXTAUTH_SECRET ENCRYPTION_KEY
+echo "::add-mask::$NEXTAUTH_SECRET"
+echo "::add-mask::$ENCRYPTION_KEY"
+base=/srv/crewship-managed
+sudo mkdir -m 0755 "$base"
+sudo install -d -o 1003 -g 1003 -m 0700 "$base"/{data,logs,storage}
+work=$(mktemp -d)
+compose=(docker compose -p managed-smoke -f docker/docker-compose.prod.yml -f docker/docker-compose.managed.yml)
+cleanup() {
+  "${compose[@]}" down --timeout 5
+}
+trap cleanup EXIT
+"${compose[@]}" pull docker-socket-proxy
+"${compose[@]}" up -d --no-build --pull never --wait --wait-timeout 120
+# Refuse both an identity collision and a writable but mismatched host bind.
+refuse_start() {
+  local expected=$1 status=0
+  shift
+  timeout 30 "${compose[@]}" run --rm --no-deps "$@" crewship start > "$work/refusal" 2>&1 || status=$?
+  test "$status" = 78
+  grep -F "$expected" "$work/refusal"
+}
+refuse_start "expected server 1003:1003" --user 1001:1001
+sudo install -d -o 1003 -g 1003 -m 0700 "$base/other"
+refuse_start "expected same-path storage bind" -v "$base/other:$base/storage"
+docker exec crewship docker version --format '{{.Server.Version}}'
+# Verify one denied endpoint without making any change to the daemon.
+docker exec crewship sh -ec '
+  test ! -e /var/run/docker.sock
+  if result=$(wget -T 5 -S -O /dev/null http://docker-socket-proxy:2375/secrets 2>&1); then exit 1; fi
+  echo "$result" | grep "403"
+'
+mkdir "$work/crew"
+printf '{"private":true}\n' > "$work/package.json"
+pnpm --dir "$work" add --ignore-scripts --save-exact @openai/codex@0.177.4
+native=$(find "$work/node_modules" -type f -path '*/vendor/x86_64-unknown-linux-musl/bin/codex' -print -quit)
+test -x "$native"
+install -m 0555 "$native" "$work/crew/codex"
+cat > "$work/crew/Dockerfile" <<'DOCKERFILE'
+FROM node:24-bookworm-slim@sha256:ba849c60be29959425b8734d57b8b4b7d56f98edd9504c9af091d5281095a71e
+RUN groupadd -g 1001 agent && useradd -m -u 1001 -g agent -s /bin/bash agent
+COPY --chmod=0555 codex /opt/native/codex
+DOCKERFILE
+docker build --network none -t crewship:managed-fixture "$work/crew"
+image=$(docker image inspect -f '{{.Id}}' crewship:managed-fixture)
+address=$(docker inspect -f '{{(index .NetworkSettings.Networks "crewship-agents").IPAddress}}' crewship)
+test -n "$address"
+CGO_ENABLED=0 go test -tags integration -c -o "$work/probe" ./internal/server
+docker cp "$work/probe" crewship:/tmp/probe
+docker cp "$work/crew/codex" crewship:/tmp/fixture-codex
+docker exec -e FIXTURE_IMAGE="$image" -e FIXTURE_COMMIT="$GITHUB_SHA" -e FIXTURE_ADDRESS="$address" \
+  crewship /tmp/probe -test.v -test.timeout=4m -test.run '^TestManagedServerImage$' | tee "$work/proof"
+for name in listing lookup; do
+  grep -F -- "--- PASS: TestManagedServerImage/$name " "$work/proof"
+done

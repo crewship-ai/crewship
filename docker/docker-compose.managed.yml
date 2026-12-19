@@ -1,0 +1,35 @@
+# Explicit compatibility overlay for a dedicated Linux Docker host.
+# See docs/guides/install.mdx before creating any directories.
+services:
+  crewship:
+    image: ${CREWSHIP_SERVER_IMAGE:?Set CREWSHIP_SERVER_IMAGE to the release image digest}
+    user: "1003:1003"
+    environment:
+      HOME: /home/managed
+      CREWSHIP_DATA_DIR: /data
+      DATABASE_URL: file:/data/crewship.db
+      CREWSHIP_STORAGE_BASE_PATH: /srv/crewship-managed/storage
+      CREWSHIP_MANAGED_BIND_CHECK: "1"
+    volumes: !override
+      - type: bind
+        source: /srv/crewship-managed/storage
+        target: /srv/crewship-managed/storage
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/crewship-managed/data
+        target: /data
+        bind:
+          create_host_path: false
+      - type: bind
+        source: /srv/crewship-managed/logs
+        target: /var/log/crewship
+        bind:
+          create_host_path: false
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-T", "3", "-O", "/dev/null", "http://127.0.0.1:8080/healthz"]
+    networks:
+      - server-egress
+
+networks:
+  server-egress: {}

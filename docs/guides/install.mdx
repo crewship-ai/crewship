@@ -222,11 +222,11 @@ xattr -d com.apple.quarantine ./crewship
 ## Docker Compose
 
 <Warning>
-  With this Compose file the Docker daemon cannot see the server's runtime
+  With the default Compose file the Docker daemon cannot see the server's runtime
   files, so agents do not start; see
   [#5418](https://github.com/crewship-ai/crewship/issues/5418) and
   [#5420](https://github.com/crewship-ai/crewship/issues/5420). Use the signed
-  installer to run agents.
+  installer to run agents. A separate [managed launch overlay](#managed-launch-in-docker) is available for dedicated Linux Docker hosts.
 </Warning>
 
 The repo ships a production-grade compose file at
@@ -272,6 +272,54 @@ healthcheck (`/healthz`) reports healthy — typically within 10 seconds.
 `${VAR:?... is required}`, so an unset value aborts `up`). Set them in
 `.env` and they persist across restarts because Compose reads `.env`
 each time the stack starts.
+
+### Managed launch in Docker
+
+Use the signed installer for the standard installation. For a **new, isolated**
+rootful Linux Docker host with the default Docker AppArmor profile, the
+compatibility overlay selects the official image's dedicated server user
+1003:1003. Reserve that identity exclusively for Crewship. Use Compose with
+`!override` support. Keep the host and daemon on the same machine without
+user namespace remapping. Check that `/srv` is a real root-owned directory,
+unwritable by other users, with no symlink or additional mount below the
+new root. Set the two secrets above and set `CREWSHIP_SERVER_IMAGE` to a
+verified release digest containing this overlay's entrypoint checks.
+
+```bash
+set -e
+base=/srv/crewship-managed
+sudo mkdir -m 0755 "$base"
+sudo install -d -o 1003 -g 1003 -m 0700 "$base/data" "$base/logs" "$base/storage"
+docker compose -f docker/docker-compose.prod.yml -f docker/docker-compose.managed.yml up -d --no-build
+```
+
+The first mkdir must fail if the root exists. For subsequent starts reuse
+only the Compose command with the same secrets and paths. Keep port 8080
+reachable from the crew host gateway and restrict external access at the
+host boundary. The additional bridge gives the server outbound connectivity.
+Only the socket proxy sees the Docker socket. Its allowlist is unchanged.
+A validated cached image can be reused without committing a container.
+A fresh provisioning build needs the separately reviewed `COMMIT` opt-in
+for its final image snapshot. See [socket proxy permissions](/guides/docker-socket-proxy)
+before enabling any build operations.
+
+The daemon resolves launcher, entrypoint, native client and crew volume
+sources on the host. Storage therefore uses the same canonical absolute
+bind path on both sides. The entrypoint checks the three private roots and
+inspects its own mounts via the proxy. Use Docker's default container hostname.
+The server must retain ownership of storage and its protected ancestors.
+Crew subdirectories have separate ownership. Never recursively change them.
+
+**Existing installations** should keep their current user, paths, database
+settings and volumes on upgrade. The overlay selects new empty state and
+does no migration. If a custom installation already uses a dedicated,
+non-colliding UID, trusted same-path binds and qualified provisioning, keep
+that identity and verify its launcher before recreating the selected crew.
+For an existing 1003:1003 installation matching the three mounts above,
+enable `CREWSHIP_MANAGED_BIND_CHECK=1` in place while preserving all paths.
+If files belong to 1001, stop here and plan an offline, backup-verified
+migration separately. Reverting the configuration requires the original
+volumes and secrets. Never run two writers against the same state.
 
 ### How the image is built
 

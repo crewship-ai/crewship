@@ -2,7 +2,9 @@ package server
 
 import (
 	"context"
+	"database/sql"
 	"encoding/json"
+	"fmt"
 	"strings"
 	"testing"
 
@@ -12,9 +14,10 @@ import (
 	"github.com/crewship-ai/crewship/internal/managedlaunch"
 )
 
-func TestManagedLaunchResolverBindsStoredRevisionAndCurrentLock(t *testing.T) {
+func storedCodexRevision(t *testing.T, image, version string, artifact *managedlaunch.Artifact) (*sql.DB, devcontainer.MiseConfig, devcontainer.ToolchainInventory) {
+	t.Helper()
 	db, close := newTestDB(t)
-	defer close()
+	t.Cleanup(close)
 	db.SetMaxOpenConns(1)
 	for _, query := range []string{
 		`ALTER TABLE crews ADD COLUMN deleted_at TEXT`, `ALTER TABLE crews ADD COLUMN mise_config TEXT`,
@@ -28,10 +31,13 @@ func TestManagedLaunchResolverBindsStoredRevisionAndCurrentLock(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	mise := devcontainer.MiseConfig{Tools: map[string]string{"codex": "0.160.0"}, Lock: &devcontainer.MiseLockBundle{SchemaVersion: 1, Files: map[string]string{"mise.lock": "lockfile_version = 3\n[[tools.codex]]\nversion = \"0.160.0\"\n"}}}
+	mise := devcontainer.MiseConfig{Tools: map[string]string{"codex": version}, Lock: &devcontainer.MiseLockBundle{SchemaVersion: 1, Files: map[string]string{"mise.lock": fmt.Sprintf("lockfile_version = 3\n[[tools.codex]]\nversion = %q\n", version)}}}
 	miseRaw, _ := json.Marshal(mise)
-	image := "sha256:" + strings.Repeat("a", 64)
-	inventory := devcontainer.ToolchainInventory{SchemaVersion: 1, Status: "recorded", ImageID: image, Tools: []devcontainer.ToolchainTool{{Binary: "codex", Version: "0.160.0", Status: "observed", Path: "/opt/native/codex", ManagedPath: "/opt/native/codex", ManagedVersion: "0.160.0", LaunchArtifact: &managedlaunch.Artifact{Path: "/opt/native/codex", SHA256: strings.Repeat("b", 64), Format: "static_elf"}}}, Qualification: &devcontainer.ToolchainQualification{Status: "passed", ImageID: image, Tools: []devcontainer.ToolchainProbe{{Binary: "codex", Status: "passed"}}}}
+	inventory := devcontainer.ToolchainInventory{
+		SchemaVersion: 1, Status: "recorded", ImageID: image,
+		Tools:         []devcontainer.ToolchainTool{{Binary: "codex", Version: version, Status: "observed", Path: artifact.Path, ManagedPath: artifact.Path, ManagedVersion: version, LaunchArtifact: artifact}},
+		Qualification: &devcontainer.ToolchainQualification{Status: "passed", ImageID: image, Tools: []devcontainer.ToolchainProbe{{Binary: "codex", Status: "passed"}}},
+	}
 	inventoryRaw, _ := json.Marshal(inventory)
 	requirements, _ := json.Marshal(devcontainer.AggregatedRequirements{Toolchain: &inventory})
 	if _, err := db.Exec(`UPDATE crews SET mise_config=?,cached_requirements=?,config_hash='build-1'`, string(miseRaw), string(requirements)); err != nil {
@@ -41,6 +47,13 @@ func TestManagedLaunchResolverBindsStoredRevisionAndCurrentLock(t *testing.T) {
 	if _, err := db.Exec(`INSERT INTO environment_revisions VALUES('r1','ws-1','crew-1',?,'build-1',?,?, 'now')`, image, definition, string(inventoryRaw)); err != nil {
 		t.Fatal(err)
 	}
+	return db, mise, inventory
+}
+
+func TestManagedLaunchResolverBindsStoredRevisionAndCurrentLock(t *testing.T) {
+	image := "sha256:" + strings.Repeat("a", 64)
+	db, mise, inventory := storedCodexRevision(t, image, "0.160.0", &managedlaunch.Artifact{Path: "/opt/native/codex", SHA256: strings.Repeat("b", 64), Format: "static_elf"})
+	inventoryRaw, _ := json.Marshal(inventory)
 	resolve := managedLaunchResolver(db)
 	d, err := resolve(context.Background(), "ws-1", "crew-1", "CODEX_CLI")
 	if err != nil || d.Version != "0.160.0" || d.RevisionID != "r1" || d.ImageID != image {
@@ -84,7 +97,7 @@ func TestManagedLaunchResolverBindsStoredRevisionAndCurrentLock(t *testing.T) {
 	} {
 		mise.Lock.Files["mise.lock"] = nativeLock
 		current, _ := json.Marshal(mise)
-		definition = api.EnvironmentDefinitionHash(database.EffectiveCrewDevcontainerConfig("", false), string(current), "", []string{"CODEX_CLI"})
+		definition := api.EnvironmentDefinitionHash(database.EffectiveCrewDevcontainerConfig("", false), string(current), "", []string{"CODEX_CLI"})
 		if _, err := db.Exec(`UPDATE crews SET mise_config=?`, string(current)); err != nil {
 			t.Fatal(err)
 		}
