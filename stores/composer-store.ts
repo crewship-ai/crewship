@@ -33,6 +33,8 @@ export type ComposerAttachment = Attachment & {
    * only `modelId` and `drafts`, so nothing here is ever serialised.
    */
   file?: File
+  /** Open as a Sheet was requested. Keep the choice on this chip until resolved. */
+  sheetPending?: boolean
   /**
    * Which ask-form field this upload answers, if any.
    *

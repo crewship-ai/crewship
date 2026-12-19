@@ -361,9 +361,9 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // `owner` belongs to an ask-form field, not to the message being typed, and
   // filling in a form is not a reason to take the follow-up chips away.
   const { key: attachmentKey } = useAttachmentScope(sessionId)
-  const hasStagedAttachment = useComposerStore(
-    (s) => messageOwnAttachments(s.attachments[attachmentKey] ?? []).length > 0,
-  )
+  const stagedAttachments = useComposerStore(s => s.attachments[attachmentKey])
+  const messageAttachments = messageOwnAttachments(stagedAttachments ?? [])
+  const hasStagedAttachment = messageAttachments.length > 0
 
   // Sessions whose `chats` row this panel has CONFIRMED exists. Confirmed
   // means we created the row, loaded real messages, or received a current
@@ -885,6 +885,12 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
   // person tries again or sends the workbook as a plain file; it never goes as a plain file by itself. The person can
   // cancel the wait; the message then stays in the composer.
   const sendFromComposer = useCallback((text: string, metadata?: Record<string, unknown>): boolean | Promise<boolean> => {
+    // A previous panel may have gone away during import. Its File is gone,
+    // but the chip still records the choice. Never resume this send implicitly.
+    if (messageOwnAttachments(useComposerStore.getState().attachments[attachmentKey] ?? []).some(a => a.sheetPending && !sheetOfferIds.current.has(a.id))) {
+      toast.error("Choose what to do with the interrupted Sheet before sending.")
+      return false
+    }
     // Just made: the Sheet's chip and its check start on the next render, so give them a moment unless it already rides along.
     const gate = () => sheetSendGate({ making: [...sheetsMaking.current].filter(id => sheetOfferIds.current.has(id)).length, checking: sheetAccessCheckingRef.current, sinceMadeMs: Date.now() - sheetMadeAt.current,
       ridesAlong: Boolean(sheetMessageRef.current.metadata()), failed: [...sheetsFailed.current].filter(id => sheetOfferIds.current.has(id)).length, opening: sheetOpeningRef.current })
@@ -911,7 +917,7 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         return sendNow(sheetMessageRef.current.metadata() && replaced.length ? withoutAttachedFiles(text, replaced) : text, metadata)
       })
     }).finally(() => { if (sheetHold.current === stop) sheetHold.current = null })
-  }, []) // sendNow is read through its ref below
+  }, [attachmentKey]) // sendNow is read through its ref below
   const sendNowRef = useRef<(text: string, metadata?: Record<string, unknown>) => boolean | Promise<boolean>>(() => false)
   const sendNow = (text: string, metadata?: Record<string, unknown>) => sendNowRef.current(text, metadata)
   const sendNowImpl = useCallback((text: string, metadata?: Record<string, unknown>) => {
@@ -1551,19 +1557,29 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
         standing={sheetDefaultAllowed} onAllowedChange={setSheetAllowed} onRemove={() => { sheetMessage.setAllowed(false); setSheetDetached(sheetForMessage); focusComposer() }} /> : null
   // Workbooks added to the message, each offered as a Sheet; another conversation starts with none.
   const [sheetOffers, setSheetOffers] = useState<(SheetOffer & { id: string; scope: string })[]>([])
+  useEffect(() => {
+    setSheetOffers(previous => previous.some(o => o.scope !== artifactScope) ? previous.filter(o => o.scope === artifactScope) : previous)
+  }, [artifactScope])
   const sheetIntakeOn = Boolean(workspaceId && currentUserId) && verifiedChatReadScope && sessionKind === "direct" && canChat
   // A new chat starts with no row and no confirmed profile. A workbook added there creates the
   // conversation the way the first send does; its offer is shown only once the server confirmed
   // a trusted profile for it (sheetIntakeOn), never for a refused, restricted or foreign one.
   const sheetIntakeDraft = !sheetIntakeOn && isDraft && executionProfile === "pending" && profileProbeSettled && !historyDenied && accessMode === "trusted"
     && !refusedScopes.has(chatReadScope) && Boolean(workspaceId && currentUserId && sessionId) && sessionKind === "direct" && canChat
-  const takeSheetFiles = useCallback((files: File[]) => {
+  const takeSheetFiles = useCallback((files: File[], identify?: (file: File, id: string) => void) => {
     const split = splitForSheets(files, documentsAvailability.gridcraftWorkbook ? workbookUploadLimitBytes() : undefined)
     // Until the conversation is confirmed, only a workbook that is also attached is offered; one too
     // large to attach is refused as usual, so it is never silently dropped if the server says no.
     const offers = sheetIntakeOn ? split.offers : split.offers.filter(offer => offer.attached)
     const attach = sheetIntakeOn ? split.attach : files
-    if (offers.length) setSheetOffers(previous => [...previous.filter(offer => offer.scope === artifactScope), ...offers.map(offer => ({ ...offer, id: crypto.randomUUID(), scope: artifactScope }))])
+    if (offers.length) {
+      const additions = offers.map(offer => {
+        const id = crypto.randomUUID()
+        if (offer.attached) identify?.(offer.file, id)
+        return { ...offer, id, scope: artifactScope }
+      })
+      setSheetOffers(previous => [...previous.filter(offer => offer.scope === artifactScope), ...additions])
+    }
     if (offers.length && !sheetIntakeOn) void ensureSessionForSend()
     return attach
   }, [artifactScope, sheetIntakeOn, ensureSessionForSend, documentsAvailability.gridcraftWorkbook])
@@ -1639,10 +1655,28 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
     if (!signal.aborted && currentChatReadScopeRef.current === chatReadScope) return id
   }, [sheetIntakeOn, sessionId, workspaceId, waitingForSignIn, isDraft, ensureSessionForUpload, chatReadScope, agentId])
   // Only an offer still shown can hold a message: one gone with an earlier message never holds the next.
-  sheetOfferIds.current = new Set(sheetIntakeOn && workspaceId ? sheetOffers.filter(offer => offer.scope === artifactScope).map(offer => offer.id) : [])
-  const sheetFileRows = sheetIntakeOn && workspaceId ? sheetOffers.filter(offer => offer.scope === artifactScope).map(offer =>
+  const visibleOffers = sheetIntakeOn ? sheetOffers.filter(offer => offer.scope === artifactScope) : []
+  const visibleIds = new Set(visibleOffers.map(offer => offer.id))
+  sheetOfferIds.current = visibleIds
+  const markSheetPending = (id: string, sheetPending: boolean) => useComposerStore.getState().updateAttachment(attachmentKey, id, { sheetPending })
+  const interrupted = messageAttachments.filter(a => a.sheetPending && !visibleIds.has(a.id))
+  const sheetFileRows = <>
+    {interrupted.map(a => <div key={a.id} role="alert" className="mx-auto flex w-full max-w-3xl flex-wrap items-center gap-2 px-4 py-1 text-xs">
+      <p className="break-all">Opening {a.name} as a Sheet was interrupted. Check Artifacts before trying again. To retry, remove this attachment and attach the workbook again.</p>
+      <Button type="button" size="xs" variant="outline" className="coarse:min-h-[44px]" onClick={() => markSheetPending(a.id, false)}>Send as a plain file</Button>
+      <span>Then press Send to send your message.</span>
+    </div>)}
+    {workspaceId && visibleOffers.map(offer =>
     <SheetFromFileRow key={offer.id} workspaceId={workspaceId} agentId={agentId} userId={currentUserId ?? undefined} chatId={sheetChat} ensureChat={ensureSheetChat}
-      onWorking={working => { if (working) sheetsMaking.current.add(offer.id); else { sheetsMaking.current.delete(offer.id); sheetMadeAt.current = Date.now() } }}
+      onWorking={working => {
+        if (working) {
+          sheetsMaking.current.add(offer.id)
+          markSheetPending(offer.id, true)
+        } else {
+          sheetsMaking.current.delete(offer.id)
+          sheetMadeAt.current = Date.now()
+        }
+      }}
       onFailed={failed => { if (failed) sheetsFailed.current.add(offer.id); else sheetsFailed.current.delete(offer.id) }}
       onSendPlain={async () => {
         // A send may have been waiting since before access to this chat was lost.
@@ -1651,11 +1685,22 @@ function ChatPanelBody({ agentId, sessionId, draft, agentName, agentSlug, agentR
           if (!(await ensureSessionForSend())) { held.abort(); return }
           if (held.signal.aborted || sheetHold.current !== held) return
         }
+        markSheetPending(offer.id, false)
         sheetsFailed.current.delete(offer.id)
       }} file={offer.file} attached={offer.attached} sideBySide={sheetSession}
-      onOpen={(pageId, chat) => { if (sheetReplacesAttachment(offer, chat) && withdrawSheetAttachment(attachmentKey, offer.file)) sheetWithdrawn.current = [...sheetWithdrawn.current, offer.file.name]; if (chat) onSheetFromFile?.(chat, offer.file.name); openSheet(pageId) }}
+      onOpen={(pageId, chat) => {
+        const path = sheetReplacesAttachment(offer, chat) && withdrawSheetAttachment(attachmentKey, offer.id)
+        if (path) sheetWithdrawn.current.push(path)
+        if (chat) onSheetFromFile?.(chat, offer.file.name)
+        openSheet(pageId)
+      }}
       // Dismissed without a choice: a message held for it is not sent; it stays in the composer.
-      onDismiss={() => { if (sheetsFailed.current.delete(offer.id)) sheetHold.current?.abort(); setSheetOffers(previous => previous.filter(entry => entry.id !== offer.id)) }} />) : null
+      onDismiss={() => {
+        markSheetPending(offer.id, false)
+        if (sheetsFailed.current.delete(offer.id)) sheetHold.current?.abort()
+        setSheetOffers(previous => previous.filter(entry => entry.id !== offer.id))
+      }} />)}
+  </>
   // The agent's first change of a Sheet opens it; after the person closed it, or
   // it was opened once, a later change never opens it again.
   const noteSheetChanged = useCallback((pageId: string) => {
