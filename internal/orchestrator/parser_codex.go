@@ -1,6 +1,7 @@
 package orchestrator
 
 import (
+	"bytes"
 	"encoding/json"
 	"regexp"
 	"strconv"
@@ -217,23 +218,28 @@ func isCodexReconnectProgress(line []byte, message string) bool {
 }
 
 func codexErrorMessage(msg codexEnvelope) string {
-	if message := codexDiagnosis(codexDiagnostic(strings.ToLower(string(msg.Error) + " " + msg.Message))); message != "" {
+	detail := codexErrorDetail(msg.Error, msg.Message)
+	if message := codexDiagnosis(codexDiagnostic(strings.ToLower(detail))); message != "" {
 		return message
 	}
+	if detail != "" {
+		return detail
+	}
+	return "Codex run failed"
+}
+
+func codexErrorDetail(raw json.RawMessage, fallback string) string {
 	var plain string
-	if json.Unmarshal(msg.Error, &plain) == nil && plain != "" {
+	if json.Unmarshal(raw, &plain) == nil && plain != "" {
 		return plain
 	}
 	var nested struct {
 		Message string `json:"message"`
 	}
-	if json.Unmarshal(msg.Error, &nested) == nil && nested.Message != "" {
+	if json.Unmarshal(raw, &nested) == nil && nested.Message != "" {
 		return nested.Message
 	}
-	if msg.Message != "" {
-		return msg.Message
-	}
-	return "Codex run failed"
+	return fallback
 }
 
 // handleCodexItem fans the nested item out by item.type, mapping each into
@@ -318,12 +324,16 @@ func handleCodexItem(envelopeType string, item *codexItem, handler EventHandler)
 		}
 		switch envelopeType {
 		case "item.started":
+			raw := item.Arguments
+			if len(raw) == 0 {
+				raw = item.Args
+			}
 			var input any
-			if len(item.Arguments) > 0 {
-				_ = json.Unmarshal(item.Arguments, &input)
-			} else if len(item.Args) > 0 {
-				// fallback for older Codex builds
-				_ = json.Unmarshal(item.Args, &input)
+			if len(raw) > 0 {
+				// Retry identity must preserve integers beyond float64 precision.
+				decoder := json.NewDecoder(bytes.NewReader(raw))
+				decoder.UseNumber()
+				_ = decoder.Decode(&input)
 			}
 			handler(AgentEvent{
 				Type:    "tool_call",
@@ -486,16 +496,15 @@ func codexToolResult(item *codexItem) AgentEvent {
 	default:
 		failed = true
 	}
-	reason := strings.ToLower(string(item.Error) + " " + item.Message)
-	if failed || !known {
-		reason += " " + strings.ToLower(body)
+	diagnostic := codexDiagnostic(strings.ToLower(codexErrorDetail(item.Error, item.Message)))
+	if diagnostic == "" && item.Type == "command_execution" && (failed || !known) {
+		diagnostic = codexCommandDiagnostic(body)
 	}
-	diagnostic := codexDiagnostic(reason)
 	switch {
+	case status == "declined" || status == "denied" || status == "rejected":
+		status = "denied"
 	case diagnostic != "":
 		status = diagnostic
-	case status == "declined" || status == "denied" || status == "rejected" || strings.Contains(reason, "approval was denied") || strings.Contains(reason, "user declined") || strings.Contains(reason, "approval rejected"):
-		status = "denied"
 	case failed:
 		status = "failed"
 	case !known:
