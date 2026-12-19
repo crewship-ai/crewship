@@ -166,6 +166,33 @@ class ManagedEnvironmentEvidenceTests(unittest.TestCase):
             events = others + [dict(Package=key[0], Test=name, Action=a) for a in actions]
             self.assertTrue(any(name in error for error in managed.failures(events, 0)))
 
+    def test_chat_receipt_must_come_from_its_own_process_in_order(self):
+        binary = '/toolchain/go'
+        chat = managed.chat_command(binary)
+        legacy = managed.commands(binary)[0]
+        cleanup = managed.cleanup_command(binary)
+
+        for actions in ((), ('run',), ('pass',), ('pass', 'run'), ('run', 'run', 'pass'),
+                        ('run', 'pass', 'pass'), ('run', 'skip'), ('run', 'pass')):
+            def read(suite):
+                # Even perfect chat evidence from another process cannot count.
+                if legacy in suite:
+                    return self.passing(), False, 0
+                if cleanup in suite:
+                    return [e for e in self.passing() if e['Test'] == managed.CLEANUP_TEST], False, 0
+                if chat in suite:
+                    return [dict(Package=managed.PREFIX + 'internal/api', Test=managed.CHAT_TEST,
+                                 Action=a) for a in actions], False, 0
+                return [], False, 0
+
+            with self.subTest(actions=actions), mock.patch.object(
+                    managed.os, 'geteuid', return_value=1001), mock.patch.object(
+                    managed, 'host_source_inventory_errors', return_value=[]), mock.patch.object(
+                    managed, 'active_go_binary', return_value=binary), mock.patch.object(
+                    managed, 'prepared_host_commands'), mock.patch.object(
+                    managed, 'read_suite', side_effect=read), mock.patch('builtins.print'):
+                self.assertEqual(managed.main(), actions != ('run', 'pass'))
+
     def test_runner_executes_export_command_and_rejects_missing_pass(self):
         command = managed.export_command('/toolchain/go')
         package = managed.PREFIX + 'internal/backup'

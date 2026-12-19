@@ -40,16 +40,56 @@ import (
 type artifactSyntheticRuntime struct {
 	mockContainerExec
 	nativeExec func(context.Context, provider.ExecConfig, string) (*provider.ExecResult, error)
+	startProxy func() (string, error)
 	sidecarURL string
 	starts     atomic.Int32
 }
 
 func (p *artifactSyntheticRuntime) Exec(ctx context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	// The sidecar probe and launch also carry PATH. They are never agent
+	// executions. Start the in-process proxy on the launch request and only
+	// acknowledge readiness after checking its actual listener.
+	if p.nativeExec != nil && cfg.User == "1002:1002" {
+		if len(cfg.Cmd) == 3 && strings.Contains(cfg.Cmd[2], "--health-json") {
+			if p.sidecarURL == "" {
+				return nil, fmt.Errorf("sidecar has not started")
+			}
+			return artifactProxyHealth(ctx, p.sidecarURL)
+		}
+		if len(cfg.Cmd) != 1 || cfg.Cmd[0] != "/bin/sh" || cfg.Stdin == nil || p.startProxy == nil || p.sidecarURL != "" {
+			return nil, fmt.Errorf("unexpected sidecar command")
+		}
+		addr, err := p.startProxy()
+		if err != nil {
+			return nil, err
+		}
+		health, err := artifactProxyHealth(ctx, addr)
+		if err != nil {
+			return nil, err
+		}
+		health.Reader.Close()
+		p.sidecarURL = addr
+		return &provider.ExecResult{ExecID: "fixture-sidecar", Reader: io.NopCloser(strings.NewReader("crewship-sidecar launch: ready\n"))}, nil
+	}
+	if p.nativeExec != nil && cfg.User == "1001:1001" && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" && cfg.Stdin != nil {
+		// Execute the merged preflight in the Docker child's disposable directories.
+		// Its completion marker must come from the script itself.
+		cmd := exec.CommandContext(ctx, "/bin/sh")
+		cmd.Stdin = cfg.Stdin
+		output, err := cmd.Output()
+		if err != nil {
+			return nil, fmt.Errorf("container preflight: %w", err)
+		}
+		return &provider.ExecResult{ExecID: "native-preflight", Reader: io.NopCloser(bytes.NewReader(output))}, nil
+	}
 	if len(cfg.Env) == 0 {
 		if p.nativeExec != nil && strings.Contains(strings.Join(cfg.Cmd, " "), "command -v tmux") {
 			return nil, fmt.Errorf("Alpine fixture has no tmux")
 		}
 		return &provider.ExecResult{ExecID: "synthetic-setup", Reader: io.NopCloser(strings.NewReader(""))}, nil
+	}
+	if p.nativeExec != nil && (cfg.User != "1001:1001" || p.sidecarURL == "") {
+		return nil, fmt.Errorf("unexpected agent context")
 	}
 	if p.nativeExec != nil {
 		p.starts.Add(1)
@@ -77,6 +117,25 @@ func (p *artifactSyntheticRuntime) Exec(ctx context.Context, cfg provider.ExecCo
 		return nil, fmt.Errorf("synthetic agent subprocess failed: %w: %s", err, output)
 	}
 	return &provider.ExecResult{ExecID: "synthetic-agent", Reader: io.NopCloser(bytes.NewReader(bytes.TrimSuffix(output, []byte("PASS\n"))))}, nil
+}
+
+func artifactProxyHealth(ctx context.Context, mcp string) (*provider.ExecResult, error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, strings.TrimSuffix(mcp, "/mcp/routines")+"/health", nil)
+	if err != nil {
+		return nil, err
+	}
+	client := http.Client{Timeout: 3 * time.Second}
+	res, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer res.Body.Close()
+	data, err := io.ReadAll(res.Body)
+	var status struct{ Status string }
+	if err != nil || res.StatusCode != 200 || json.Unmarshal(data, &status) != nil || status.Status != "ok" {
+		return nil, fmt.Errorf("sidecar health check failed (HTTP %d)", res.StatusCode)
+	}
+	return &provider.ExecResult{ExecID: "fixture-health", Reader: io.NopCloser(bytes.NewReader(data))}, nil
 }
 
 // Capture the production sidecar's selected ephemeral address without adding a
@@ -242,19 +301,25 @@ func exerciseArtifactAgent(t *testing.T, native *nativeChatHooks) {
 	}
 	proxy := sidecar.NewServer(proxyConfig)
 	proxyDone := make(chan error, 1)
-	go func() { proxyDone <- proxy.Start(ctx) }()
-	select {
-	case addr := <-address.address:
-		runtime.sidecarURL = "http://" + addr + "/mcp/routines"
-	case err := <-proxyDone:
-		t.Fatal(err)
-	case <-time.After(10 * time.Second):
-		t.Fatal("sidecar did not start")
+	runtime.startProxy = func() (string, error) {
+		go func() { proxyDone <- proxy.Start(ctx) }()
+		select {
+		case addr := <-address.address:
+			t.Cleanup(func() { cancel(); <-proxyDone })
+			return "http://" + addr + "/mcp/routines", nil
+		case err := <-proxyDone:
+			return "", fmt.Errorf("sidecar exited during startup: %v", err)
+		case <-time.After(10 * time.Second):
+			return "", fmt.Errorf("sidecar did not start")
+		}
 	}
-	t.Cleanup(func() { cancel(); <-proxyDone })
 	if native != nil {
 		native.exercise(f, host.URL, tokens[owner])
 		return
+	}
+	runtime.sidecarURL, err = runtime.startProxy()
+	if err != nil {
+		t.Fatal(err)
 	}
 	fixture, _ := json.Marshal(map[string]any{"server": host.URL, "workspace": workspace, "chat": f.a.ChatID, "owner": owner, "reader": reader, "tokens": tokens})
 	fixturePath := filepath.Join(dir, "fixture.json")

@@ -35,6 +35,7 @@ func TestNativeChatJournalDocker(t *testing.T) {
 		if _, err := os.Stat("/.dockerenv"); err != nil || os.Getuid() != 1001 {
 			t.Fatal("requires isolated Docker child")
 		}
+		checkSidecarOnly(t)
 		runNativeChat(t)
 		t.Log(marker)
 		return
@@ -51,6 +52,8 @@ func TestNativeChatJournalDocker(t *testing.T) {
 	ctx, cancel := context.WithTimeout(t.Context(), 145*time.Second)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, "docker", "run", "--rm", "--pull=never", "--name", name, "--network=none", "--user=1001:1001", "--cap-drop=ALL", "--security-opt=no-new-privileges", "--read-only", "--tmpfs", "/tmp:rw,mode=1777", "-w", "/tmp",
+		"--tmpfs", "/crew:rw,mode=1777", "--tmpfs", "/workspace:rw,mode=1777",
+		"--tmpfs", "/output:rw,mode=1777", "--tmpfs", "/secrets:rw,mode=1777",
 		"--mount", "type=bind,src="+binary+",dst=/fixture,readonly",
 		"--mount", "type=bind,src="+native+",dst=/bin/codex,readonly",
 		"-e", "NATIVE_CHAT_CHILD=1", "alpine:3", "/fixture", "-test.run=^TestNativeChatJournalDocker$", "-test.v", "-test.timeout=130s")
@@ -82,6 +85,35 @@ func (a chatJournal) Emit(ctx context.Context, e orchestrator.JournalEntry) (str
 	return a.w.Emit(ctx, journal.Entry{WorkspaceID: e.WorkspaceID, CrewID: e.CrewID, AgentID: e.AgentID, MissionID: e.MissionID, Type: journal.EntryType(e.Type), Severity: journal.Severity(e.Severity), ActorType: journal.ActorType(e.ActorType), ActorID: e.ActorID, Summary: e.Summary, Payload: e.Payload, Refs: e.Refs})
 }
 
+// A healthy sidecar alone cannot satisfy the agent proof, and a failed
+// listener must not produce the orchestrator's readiness acknowledgement.
+func checkSidecarOnly(t *testing.T) {
+	t.Helper()
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.URL.Path != "/health" {
+				http.NotFound(w, r)
+				return
+			}
+			w.WriteHeader(status)
+			fmt.Fprint(w, `{"status":"ok"}`)
+		}))
+		defer srv.Close()
+		runtime := &artifactSyntheticRuntime{startProxy: func() (string, error) { return srv.URL + "/mcp/routines", nil }, nativeExec: func(context.Context, provider.ExecConfig, string) (*provider.ExecResult, error) {
+			t.Fatal("sidecar command reached agent executor")
+			return nil, nil
+		}}
+		cfg := provider.ExecConfig{User: "1002:1002", Cmd: []string{"/bin/sh"}, Env: []string{"PATH=/bin"}, Stdin: strings.NewReader("launch")}
+		result, err := runtime.Exec(t.Context(), cfg)
+		if result != nil {
+			result.Reader.Close()
+		}
+		if (status == 200) != (err == nil) || runtime.starts.Load() != 0 || (status == 200) != (runtime.sidecarURL != "") {
+			t.Fatalf("sidecar-only status=%d starts=%d error=%v", status, runtime.starts.Load(), err)
+		}
+	}
+}
+
 func runNativeChat(t *testing.T) {
 	proof, nonce := generateCUID(), generateCUID()
 	var hits atomic.Int32
@@ -96,7 +128,7 @@ func runNativeChat(t *testing.T) {
 	defer upstream.Close()
 	endpoint, _ := url.Parse(upstream.URL)
 	var verified atomic.Bool
-	model := nativeChatModel(nonce, proof, &verified)
+	model := nativeChatModel(t, nonce, proof, &verified)
 	defer model.Close()
 	runtime := &artifactSyntheticRuntime{}
 	runtime.nativeExec = func(ctx context.Context, cfg provider.ExecConfig, mcp string) (*provider.ExecResult, error) {
@@ -108,17 +140,21 @@ func runNativeChat(t *testing.T) {
 		}
 		argv := slices.Clone(cfg.Cmd[i+1:])
 		sandbox := slices.Index(argv, "--sandbox")
-		if sandbox < 0 || argv[sandbox+1] != "workspace-write" {
+		if sandbox < 0 || sandbox+1 >= len(argv) || argv[sandbox+1] != "workspace-write" {
 			return nil, fmt.Errorf("unexpected Codex profile")
 		}
 		argv[sandbox+1] = "danger-full-access"
 		argv = append([]string{"--config", `model_provider="fixture"`, "--config", `model_providers.fixture.name="Fixture"`, "--config", fmt.Sprintf("model_providers.fixture.base_url=%q", model.URL), "--config", `model_providers.fixture.wire_api="responses"`, "--config", "model_providers.fixture.requires_openai_auth=false"}, argv...)
 		cmd := exec.CommandContext(ctx, "/bin/codex", argv...)
+		cmd.Dir = cfg.WorkingDir
 		cmd.Env = []string{"HOME=" + os.Getenv("HOME"), "PATH=/bin:/usr/bin", "SHELL=/bin/sh", "CREWSHIP_ARTIFACT_SYNTHETIC_MCP=" + mcp}
 		for _, v := range cfg.Env {
 			if token, ok := strings.CutPrefix(v, "CREWSHIP_AGENT_TOKEN="); ok && strings.HasPrefix(token, "agtv2.") {
 				cmd.Env = append(cmd.Env, "FIXTURE_AUTH="+token)
 			}
+		}
+		if len(cmd.Env) != 5 {
+			return nil, fmt.Errorf("expected exactly one signed agent token")
 		}
 		out, err := cmd.Output()
 		if err != nil || !verified.Load() || !bytes.Contains(out, []byte("DRAFT_CONFIRMED")) {
@@ -138,7 +174,7 @@ func runNativeChat(t *testing.T) {
 
 // Only the model is scripted. Its second turn requires evidence unavailable
 // in the prompt or command: the fresh nonce returned by the allowed upstream.
-func nativeChatModel(nonce, proof string, verified *atomic.Bool) *httptest.Server {
+func nativeChatModel(t *testing.T, nonce, proof string, verified *atomic.Bool) *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var body struct {
 			Input []struct {
@@ -156,6 +192,11 @@ func nativeChatModel(nonce, proof string, verified *atomic.Bool) *httptest.Serve
 			prompt = prompt || bytes.Contains(in.Content, []byte(nonce))
 			if in.Type == "function_call_output" {
 				if !bytes.Contains(in.Output, []byte("saved-"+proof)) {
+					for _, step := range []string{"sidecar-connected", "allowed-200", "denied-403", "signed-run", "draft-saved"} {
+						if bytes.Contains(in.Output, []byte(step)) {
+							t.Log("native tool reached", step)
+						}
+					}
 					w.WriteHeader(422)
 					return
 				}
@@ -188,6 +229,7 @@ func TestNativeChatTool(t *testing.T) {
 	if err != nil || proxy.Hostname() != "127.0.0.1" {
 		t.Fatal("missing loopback sidecar")
 	}
+	fmt.Println("sidecar-connected")
 	proxy.Path = ""
 	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{Proxy: http.ProxyURL(proxy)}}
 	request := func(addr string, status int) string {
@@ -203,11 +245,14 @@ func TestNativeChatTool(t *testing.T) {
 		return string(data)
 	}
 	proof := request("http://allowed.test/proof", 200)
+	fmt.Println("allowed-200")
 	request("http://denied.test/blocked", 403)
+	fmt.Println("denied-403")
 	t.Setenv("CREWSHIP_AGENT_TOKEN", os.Getenv("FIXTURE_AUTH"))
 	call := artifactAgentMCP(t)
+	fmt.Println("signed-run")
 	call("artifact_create", map[string]any{"slug": "native-draft", "name": "Native draft", "entrypoint": "index.html", "files": []map[string]string{{"path": "index.html", "media_type": "text/html", "content": "<main>" + proof + "</main>"}}, "message": "Create private draft"})
-	fmt.Println("saved-" + proof)
+	fmt.Println("draft-saved", "saved-"+proof)
 }
 
 func nativeOwnerGet(t *testing.T, addr, cookie string, out any) {
