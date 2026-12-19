@@ -56,6 +56,8 @@ func craftNativeSchemaCatalog() (map[string]DomainSchema, map[string]any) {
 		"head_version":    map[string]any{"type": "string", "pattern": "^[1-9][0-9]{0,17}$", "description": "The Sheet's latest confirmed revision, the one an agent would start from, allowed or not. Only for a caller who may read it (not Read or Comment grantees); absent before the first revision."},
 		"saved_at":        map[string]any{"type": "string", "description": "When that revision was saved (ISO 8601 UTC)."},
 		"saved_by_name":   map[string]any{"type": "string", "description": "Who saved it, named as in the version history."},
+
+		"structural_edits_unavailable": map[string]any{"type": "boolean", "description": "True only for an allowed Sheet whose installed GridCraft profile cannot offer agents new worksheets or charts. Absence does not imply support."},
 	}, "allowed", "max_sheets", "default_allowed")
 	schemas["ChatArtifactReference"] = obj(map[string]any{
 		"message_id":  str(),

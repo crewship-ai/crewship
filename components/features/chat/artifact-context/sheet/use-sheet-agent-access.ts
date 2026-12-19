@@ -21,13 +21,18 @@ export interface AgentAccessAdvice {
   handOver: boolean
   /** The server starts the choice on (own private chat, a Sheet uploaded there); present only when true. Never a permission. */
   defaultAllowed?: true
+  structuralEditsUnavailable?: true
 }
 
 /** Reads the server's advice. It is never a permission: the server checks every agent call again. */
 export function agentAccessAdvice(value: unknown, editingHere: boolean): AgentAccessAdvice {
   const v = value && typeof value === "object" && !Array.isArray(value) ? value as Record<string, unknown> : null
   if (!v || typeof v.allowed !== "boolean") return { refusal: UNCHECKED, handOver: false }
-  if (v.allowed) return { refusal: null, handOver: false, ...(v.default_allowed === true ? { defaultAllowed: true as const } : {}) }
+  if (v.allowed) return {
+    refusal: null, handOver: false,
+    ...(v.default_allowed === true ? { defaultAllowed: true as const } : {}),
+    ...(v.structural_edits_unavailable === true ? { structuralEditsUnavailable: true as const } : {}),
+  }
   const holder = v.holder && typeof v.holder === "object" ? v.holder as Record<string, unknown> : null
   if (v.reason === "holder_human" && holder?.mine === true) {
     return editingHere ? { refusal: null, handOver: true, ...(v.default_allowed === true ? { defaultAllowed: true as const } : {}) }
