@@ -178,15 +178,19 @@ function mockApi({
 }
 
 async function renderPanel() {
-  render(<RoutinesDetailPanel {...defaultProps} />)
+  // The heading can paint before the banner's initial effect clears its
+  // selection. Flush that effect before a Stop click selects a run.
+  await act(async () => { render(<RoutinesDetailPanel {...defaultProps} />) })
   await waitFor(() => expect(screen.getByText("Daily report")).toBeInTheDocument())
 }
 
 /** Stop lives in the live-run banner and asks first. */
 async function stopFromBanner() {
-  fireEvent.click(screen.getByRole("button", { name: "Stop" }))
-  expect(await screen.findByText("Stop this run?")).toBeInTheDocument()
-  fireEvent.click(screen.getByRole("button", { name: "Stop run" }))
+  const banner = screen.getByTestId("routine-live-run-banner")
+  fireEvent.click(within(banner).getByRole("button", { name: "Stop" }))
+  const dialog = await screen.findByRole("alertdialog", { name: "Stop this run?" })
+  expect(within(dialog).getByText("Stop this run?")).toBeInTheDocument()
+  fireEvent.click(within(dialog).getByRole("button", { name: "Stop run" }))
 }
 
 describe("<RoutinesDetailPanel> — live-run banner and Stop", () => {
@@ -243,6 +247,10 @@ describe("<RoutinesDetailPanel> — live-run banner and Stop", () => {
     await renderPanel()
     await stopFromBanner()
     await waitFor(() => {
+      expect(apiFetch).toHaveBeenCalledWith(
+        "/api/v1/workspaces/ws-1/pipelines/runs/run-live-1/cancel",
+        expect.objectContaining({ method: "POST" }),
+      )
       expect(toast.error).toHaveBeenCalledWith(
         "Stop failed",
         expect.objectContaining({
