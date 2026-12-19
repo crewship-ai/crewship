@@ -7,6 +7,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -130,6 +131,7 @@ func TestRetainedAnalysisIgnoresStderrAndRequiresStructuredTerminal(t *testing.T
 		}
 	})
 	t.Run("captured Codex reconnect", checkRetainedCodexCapturedReconnect)
+	t.Run("Codex retry identity", checkCodexRetryIdentity)
 }
 
 func TestRetainedAcknowledgementRefusesActiveOwnerAndForeignRoot(t *testing.T) {
@@ -220,6 +222,51 @@ func requireProtectedHostTestUID(t *testing.T) {
 		// SKIP-WAIVER(#3055): workload identities cannot own protected spools;
 		// every guarded fixture runs in the required distinct-UID lane.
 		t.Skip("protected capture requires host UID distinct from workload/sidecar; required qualification uses distinct unprivileged UID")
+	}
+}
+
+// Exercise the same event sequences through live RunAgent and retained replay.
+func checkCodexRetryIdentity(t *testing.T) {
+	const (
+		a          = `{"type":"item.started","item":{"type":"command_execution","id":"A","command":"ls"}}` + "\n"
+		b          = `{"type":"item.started","item":{"type":"command_execution","id":"B","command":"ls"}}` + "\n"
+		denied     = `{"type":"item.completed","item":{"type":"command_execution","id":"A","status":"declined"}}` + "\n"
+		success    = `{"type":"item.completed","item":{"type":"command_execution","id":"B","exit_code":0}}` + "\n"
+		done       = `{"type":"turn.completed","usage":{"input_tokens":10}}` + "\n"
+		mcpA       = `{"type":"item.started","item":{"type":"mcp_tool_call","id":"A","server":"a.b","tool":"c","arguments":{"n":9007199254740992}}}` + "\n"
+		mcpDenied  = `{"type":"item.completed","item":{"type":"mcp_tool_call","id":"A","status":"declined"}}` + "\n"
+		mcpSuccess = `{"type":"item.completed","item":{"type":"mcp_tool_call","id":"B","status":"completed","result":{}}}` + "\n"
+	)
+	mcpB := strings.Replace(mcpA, `"A"`, `"B"`, 1)
+	for _, tc := range []struct {
+		name, stream string
+		blocked      bool
+	}{
+		{"overlap denial first", a + b + denied + success, true},
+		{"overlap success first", a + b + success + denied, true},
+		{"later retry", a + denied + b + success, false},
+		{"new denial during retry", a + denied + b + a + denied + success, true},
+		{"MCP adjacent integers", mcpA + mcpDenied + strings.Replace(mcpB, "9007199254740992", "9007199254740993", 1) + mcpSuccess, true},
+		{"MCP different server", mcpA + mcpDenied + strings.Replace(mcpB, `"a.b","tool":"c"`, `"a","tool":"b.c"`, 1) + mcpSuccess, true},
+		{"MCP same operation", mcpA + mcpDenied + mcpB + mcpSuccess, false},
+		{"ordinary test failure", a + `{"type":"item.completed","item":{"type":"command_execution","id":"A","exit_code":1,"aggregated_output":"Expected user rejected payment\nExpected proxy error"}}` + "\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stream := tc.stream + done
+			status, err := runInBandCase(t, "CODEX_CLI", stream, 0)
+			if tc.blocked {
+				if status != "error" || err == nil || !strings.Contains(err.Error(), codexApproval) {
+					t.Errorf("live: %s %v", status, err)
+				}
+			} else if status != "completed" || err != nil {
+				t.Errorf("live: %s %v", status, err)
+			}
+			o, run := retainedAnalysisFixture(t, "CODEX_CLI", stream, "", 0)
+			result, err := o.AnalyzeRetainedRun(t.Context(), run)
+			if err != nil || result.Failed != tc.blocked || result.Unknown || (tc.blocked && result.ErrorMessage != codexApproval) {
+				t.Fatalf("retained: %+v %v", result, err)
+			}
+		})
 	}
 }
 

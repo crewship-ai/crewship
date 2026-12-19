@@ -3,6 +3,7 @@ package orchestrator
 import (
 	"crypto/sha256"
 	"encoding/json"
+	"regexp"
 	"strings"
 	"time"
 )
@@ -13,17 +14,40 @@ const (
 	codexProxy     = "Codex could not connect through the proxy."
 )
 
-// Accept only fixed diagnostics from unframed lines. Neither the line nor
-// arbitrary JSON on stderr is allowed to supply a result or assistant text.
+// Allow only a diagnostic at the start of a line, optionally preceded by
+// the Codex logger's timestamp, severity and module path.
+var codexLogPrefix = regexp.MustCompile(`^(?:[0-9]{4}-[0-9]{2}-[0-9]{2}t[0-9:.+-]+z?\s+)?(?:error|warn|warning):?\s+(?:codex[_a-z0-9]*(?:::[_a-z0-9]+)*:\s+)?`)
+
 func codexDiagnostic(lower string) string {
+	line := codexLogPrefix.ReplaceAllString(strings.TrimSpace(lower), "")
 	switch {
-	case strings.Contains(lower, "bwrap") && strings.Contains(lower, "namespace") && (strings.Contains(lower, "not permitted") || strings.Contains(lower, "no permissions") || strings.Contains(lower, "failed") || strings.Contains(lower, "denied") || strings.Contains(lower, "can't create")):
+	case strings.HasPrefix(line, "bwrap:") && strings.Contains(line, "namespace") && (strings.Contains(line, "not permitted") || strings.Contains(line, "no permissions") || strings.Contains(line, "failed") || strings.Contains(line, "denied") || strings.Contains(line, "can't create")):
 		return "namespace"
-	case strings.Contains(lower, "mcp tool call requires approval, but approval policy is never"),
-		strings.Contains(lower, "approval request failed") || strings.Contains(lower, "user rejected") || strings.Contains(lower, "rejected by user") || strings.Contains(lower, "approval request denied") || strings.Contains(lower, "approval denied"):
-		return "denied"
-	case strings.Contains(lower, "proxy") && (strings.Contains(lower, "proxy connect failed") || strings.Contains(lower, "proxy error") || strings.Contains(lower, "connect to proxy")):
+	case line == "proxy error" || strings.HasPrefix(line, "proxy error:") || strings.HasPrefix(line, "proxy connect failed") || strings.HasPrefix(line, "failed to connect to proxy"):
 		return "proxy"
+	}
+	for _, prefix := range []string{
+		"mcp tool call requires approval, but approval policy is never",
+		"approval request failed", "approval request denied", "approval denied",
+		"approval was denied", "approval rejected", "user rejected", "rejected by user", "user declined",
+	} {
+		if line == prefix || strings.HasPrefix(line, prefix+":") || strings.HasPrefix(line, prefix+" ") {
+			return "denied"
+		}
+	}
+	return ""
+}
+
+// Arbitrary program output cannot establish an approval decision. Preserve
+// only standalone sandbox and proxy diagnostics on a failed shell command.
+func codexCommandDiagnostic(output string) string {
+	line := strings.ToLower(strings.TrimSpace(output))
+	if strings.ContainsAny(line, "\r\n") {
+		return ""
+	}
+	switch kind := codexDiagnostic(line); kind {
+	case "namespace", "proxy":
+		return kind
 	}
 	return ""
 }
@@ -56,10 +80,19 @@ func codexDiagnosticEvent(line []byte, handler EventHandler) {
 // A blocked operation requires a successful retry of the same tool and
 // arguments followed by a valid turn completion. Ordinary command failures
 // remain tool-local. Keep only a digest for correlation, never journal it.
+type codexAttempt struct {
+	key [32]byte
+	// Only a denial already present at start may be cleared by this attempt.
+	// Each new denial replaces the pointer, even if its kind is unchanged.
+	retryOf *codexBlock
+}
+
+type codexBlock struct{ kind string }
+
 type codexBlocks struct {
-	active        map[string][32]byte
+	active        map[string]codexAttempt
 	diagnosticID  string
-	blocked       map[[32]byte]string
+	blocked       map[[32]byte]*codexBlock
 	unpaired      string
 	needsTerminal bool
 }
@@ -69,9 +102,9 @@ func (b *codexBlocks) observe(e AgentEvent) {
 	if e.Type == "system" {
 		if kind, _ := m["codex_diagnostic"].(string); codexDiagnosis(kind) != "" {
 			if len(b.active) == 1 {
-				for id, key := range b.active {
+				for id, attempt := range b.active {
 					b.diagnosticID = id
-					b.blocked[key] = kind
+					b.blocked[attempt.key] = &codexBlock{kind: kind}
 				}
 			} else {
 				b.unpaired = kind
@@ -90,18 +123,19 @@ func (b *codexBlocks) observe(e AgentEvent) {
 	switch e.Type {
 	case "tool_call":
 		if b.active == nil {
-			b.active = make(map[string][32]byte)
-			b.blocked = make(map[[32]byte]string)
+			b.active = make(map[string]codexAttempt)
+			b.blocked = make(map[[32]byte]*codexBlock)
 		}
 		id, _ := m["tool_id"].(string)
 		if id == "" || len(b.active) >= RunAgentSpanMaxPerStep {
 			return
 		}
-		data, _ := json.Marshal([]any{m["transport"], m["tool_name"], m["input"]})
-		b.active[id] = sha256.Sum256(data)
+		data, _ := json.Marshal([]any{m["transport"], m["tool_name"], m["mcp_server"], m["mcp_tool"], m["input"]})
+		key := sha256.Sum256(data)
+		b.active[id] = codexAttempt{key: key, retryOf: b.blocked[key]}
 	case "tool_result":
 		id, _ := m["tool_use_id"].(string)
-		key, paired := b.active[id]
+		attempt, paired := b.active[id]
 		delete(b.active, id)
 		kind, _ := m["outcome"].(string)
 		if id != "" && id == b.diagnosticID {
@@ -112,13 +146,13 @@ func (b *codexBlocks) observe(e AgentEvent) {
 		}
 		if codexDiagnosis(kind) != "" {
 			if paired {
-				b.blocked[key] = kind
+				b.blocked[attempt.key] = &codexBlock{kind: kind}
 			} else {
 				b.unpaired = kind
 			}
 			b.needsTerminal = true
-		} else if paired && kind == "completed" && b.blocked[key] != "" {
-			delete(b.blocked, key)
+		} else if paired && kind == "completed" && attempt.retryOf != nil && b.blocked[attempt.key] == attempt.retryOf {
+			delete(b.blocked, attempt.key)
 			b.needsTerminal = true
 		}
 	}
@@ -129,9 +163,9 @@ func (b *codexBlocks) failure() string {
 		return codexDiagnosis(b.unpaired)
 	}
 	for _, candidate := range []string{"namespace", "denied", "proxy"} {
-		for _, kind := range b.blocked {
-			if kind == candidate {
-				return codexDiagnosis(kind)
+		for _, block := range b.blocked {
+			if block.kind == candidate {
+				return codexDiagnosis(candidate)
 			}
 		}
 	}
