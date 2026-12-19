@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/crewship-ai/crewship/internal/craftengine"
+	"github.com/crewship-ai/crewship/internal/mooring"
 )
 
 // The tests run the test binary as the engine worker: a small fake MCP server
@@ -854,5 +855,20 @@ func TestWorkbookSessionSavesTheFileWithTheFidelityCheck(t *testing.T) {
 	}
 	if !s.Alive() {
 		t.Fatal("a refused save closed the session")
+	}
+}
+
+func TestWorkbookSnapshotEncoding(t *testing.T) {
+	if maxWorkbookAnswer <= base64.StdEncoding.EncodedLen(mooring.MaxWorkbookBytes) {
+		t.Fatal("no room for snapshot metadata")
+	}
+	var out workbookSnapshot
+	if err := json.Unmarshal([]byte(`{"base64":"UEsA/w=="}`), &out); err != nil || string(out.Data) != "PK\x00\xff" {
+		t.Fatalf("invalid snapshot %q: %v", out.Data, err)
+	}
+	for _, bad := range []string{`{"base64":[80,75]}`, `{"base64":"!!!"}`, `{"base64":null}`} {
+		if json.Unmarshal([]byte(bad), &out) == nil {
+			t.Fatalf("accepted %s", bad)
+		}
 	}
 }
