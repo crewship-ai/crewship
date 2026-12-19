@@ -1034,7 +1034,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 				}
 			}
 		}
-		o.recordSubscriptionUsage(execCtx, req, runState.ID, usageModel, event)
+		event.subscriptionUsage = o.recordSubscriptionUsage(execCtx, req, runState.ID, usageModel, event)
 		// A line that decoded partially kept whatever matched and dropped the
 		// rest; the parser records which field it could not read. Say so once
 		// per run: the dropped field is data the CLI sent us and nothing else

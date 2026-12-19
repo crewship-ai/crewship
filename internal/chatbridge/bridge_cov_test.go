@@ -139,6 +139,7 @@ func (c *capResolver) RecordCost(ctx context.Context, usage RunCostUsage) error 
 // ExecInspect for BOTH the tmux probe and the final agent exec, so exitCode=0
 // means "tmux available + agent exited 0".
 type scriptedContainer struct {
+	preflightOK  bool
 	mu           sync.Mutex
 	ensureCfgs   []provider.CrewConfig
 	agentOutput  string
@@ -159,6 +160,9 @@ func (s *scriptedContainer) ContainerStatus(context.Context, string) (*provider.
 	return &provider.ContainerStatus{ID: "container-abcdef123456", State: "running"}, nil
 }
 func (s *scriptedContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*provider.ExecResult, error) {
+	if s.preflightOK && cfg.Stdin != nil && len(cfg.Cmd) == 1 && cfg.Cmd[0] == "sh" {
+		return &provider.ExecResult{ExecID: "setup", Reader: io.NopCloser(strings.NewReader("crewship-preflight-done\n"))}, nil
+	}
 	// Both the tmux snapshot writer and CLI carry the fresh run Env.
 	// The writer supplies its bootstrap on stdin; only the subsequent CLI
 	// invocation represents the agent process whose lifecycle we simulate.
@@ -182,6 +186,9 @@ func (s *scriptedContainer) Exec(_ context.Context, cfg provider.ExecConfig) (*p
 func (s *scriptedContainer) ExecInspect(_ context.Context, id string) (bool, int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if id == "setup" {
+		return false, 0, nil
+	}
 	if id == "agent-exec" && s.stopObserved {
 		return false, 143, nil
 	}
@@ -1236,4 +1243,60 @@ func TestHandleChatMessage_CancelledRunStillBillsTheLedger(t *testing.T) {
 
 func (r *capResolver) ResolveHumanChat(ctx context.Context, user, chat string) (*ChatInfo, error) {
 	return r.ResolveChat(ctx, chat)
+}
+
+func TestHandleChatMessageCodexBilling(t *testing.T) {
+	for _, mode := range []string{"subscription", "write_error", "api_key", "failed", "cancel"} {
+		t.Run(mode, func(t *testing.T) {
+			info := baseInfo()
+			info.CLIAdapter = "CODEX_CLI"
+			info.LLMProvider = "OPENAI"
+			info.LLMModel = "gpt-5.5"
+			login := orchestrator.Credential{ID: "login", Type: "PROVIDER_LOGIN", Provider: "OPENAI", EnvVarName: "OPENAI_API_KEY", PlainValue: "fixture-access", Fields: []orchestrator.CredentialField{
+				{Key: "mode", Value: "subscription"}, {Key: "plan", Value: "plus"}, {Key: "id_token", Value: "fixture-id"}, {Key: "account_id", Value: "fixture-account"}, {Key: "refresh_token", Value: "fixture-refresh"},
+			}}
+			if mode == "api_key" {
+				login.Fields = []orchestrator.CredentialField{{Key: "mode", Value: "api_key"}}
+			}
+			info.Credentials = []orchestrator.Credential{login}
+			resolver := &capResolver{info: info}
+			ctr := &scriptedContainer{preflightOK: true, agentOutput: `{"type":"item.completed","item":{"type":"agent_message","text":"Hello"}}
+{"type":"turn.completed","usage":{"input_tokens":100,"output_tokens":20,"cached_input_tokens":30}}
+`}
+			if mode == "failed" {
+				ctr.exitCode = 1
+			}
+			b := testBridgeWithContainer(t, resolver, ctr)
+			var calls []orchestrator.SubscriptionUsage
+			b.orch.SetSubscriptionUsageRecorder(func(ctx context.Context, u orchestrator.SubscriptionUsage) error {
+				if ctx.Err() != nil {
+					t.Errorf("cancelled billing context: %v", ctx.Err())
+				}
+				calls = append(calls, u)
+				if mode == "write_error" {
+					return errors.New("ledger unavailable")
+				}
+				return nil
+			})
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			err := b.HandleChatMessage(ctx, "user-1", "sess-codex", "hello", func(e ws.ChatEvent) {
+				if mode == "cancel" && e.Type == "text" {
+					cancel()
+				}
+			})
+			if (err != nil) != (mode == "failed" || mode == "cancel") {
+				t.Fatalf("unexpected run outcome: %v", err)
+			}
+			if mode == "api_key" {
+				if len(calls) != 0 || len(resolver.costCalls) != 1 || resolver.costCalls[0].InputTokens != 100 {
+					t.Fatalf("subscription=%+v metered=%+v", calls, resolver.costCalls)
+				}
+				return
+			}
+			if len(calls) != 1 || calls[0].Plan != "ChatGPT Plus" || calls[0].InputTokens != 100 || calls[0].OutputTokens != 20 || calls[0].CachedInputTokens != 30 || len(resolver.costCalls) != 0 {
+				t.Fatalf("subscription=%+v metered=%+v err=%v", calls, resolver.costCalls, err)
+			}
+		})
+	}
 }

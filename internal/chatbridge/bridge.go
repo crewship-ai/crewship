@@ -2357,7 +2357,7 @@ func (b *Bridge) handleChatMessage(ctx context.Context, userID, chatID, content 
 	// below uses for its own writes, and the same one crew_sidecar_teardown.go
 	// uses for post-request cleanup.
 	if usage, ok := ResultUsageForLedger(info.WorkspaceID, info.CrewID, info.AgentID,
-		orchestrator.EffectiveModel(acc, info.LLMModel), acc.ResultMeta()); ok {
+		orchestrator.EffectiveModel(acc, info.LLMModel), acc.MeteredResultMeta()); ok {
 		costCtx, costCancel := context.WithTimeout(context.WithoutCancel(ctx), ledgerWriteTimeout)
 		if err := b.resolver.RecordCost(costCtx, usage); err != nil {
 			b.logger.Warn("failed to record run cost usage", "run_id", runID, "error", err)
