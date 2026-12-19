@@ -83,11 +83,15 @@ func (ipc *IPCConfig) client(base *http.Client) *http.Client {
 	return &http.Client{Timeout: base.Timeout, Transport: ipcTransport{ipc.transport}, CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
 }
 
-func (ipc *IPCConfig) fingerprint() string {
+func (ipc *IPCConfig) fingerprint(ctx context.Context) string {
 	if ipc == nil || ipc.transport == nil {
 		return ""
 	}
-	if !ipc.ready(context.Background()) {
+	// The outer --health-json client gives the whole request two seconds.
+	// Report a live but unverified sidecar before that client times out.
+	ctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	if !ipc.ready(ctx) {
 		return "unavailable"
 	}
 	return ipc.trustID

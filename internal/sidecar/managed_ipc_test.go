@@ -60,7 +60,7 @@ func TestManagedIPCClients(t *testing.T) {
 		}
 		return (&net.Dialer{}).DialContext(ctx, network, target)
 	}
-	if cfg.transport.Proxy != nil || cfg.fingerprint() != managedipc.Fingerprint(id.Trust()) {
+	if cfg.transport.Proxy != nil || cfg.fingerprint(t.Context()) != managedipc.Fingerprint(id.Trust()) {
 		t.Fatal("unverified peer or ambient proxy")
 	}
 	t.Setenv(runAuthorityEnv, "1")
@@ -96,7 +96,7 @@ func TestManagedIPCClients(t *testing.T) {
 			}
 		}
 	}
-	if cfg.fingerprint() == managedipc.Fingerprint(id.Trust()) {
+	if cfg.fingerprint(t.Context()) == managedipc.Fingerprint(id.Trust()) {
 		t.Fatal("foreign peer reported ready")
 	}
 	r := newRunRegistry()
@@ -116,7 +116,34 @@ func TestManagedIPCRefusesFallback(t *testing.T) {
 		}
 	}
 	legacy := &IPCConfig{BaseURL: "http://host.docker.internal:8080"}
-	if legacy.PrepareManagedIPC(t.Context()) != nil || legacy.client(ipcClient) != ipcClient || legacy.fingerprint() != "" {
+	if legacy.PrepareManagedIPC(t.Context()) != nil || legacy.client(ipcClient) != ipcClient || legacy.fingerprint(t.Context()) != "" {
 		t.Fatal("legacy transport changed")
+	}
+}
+
+func TestManagedIPCSlowHealth(t *testing.T) {
+	id, err := managedipc.Load(t.TempDir())
+	if err != nil {
+		t.Fatal(err)
+	}
+	ipc := &IPCConfig{BaseURL: managedipc.Origin, InstallationRoot: id.Trust()}
+	if err := ipc.configureTrust(); err != nil {
+		t.Fatal(err)
+	}
+	// The server accepts TCP but never answers the TLS handshake.
+	ipc.transport.DialContext = func(context.Context, string, string) (net.Conn, error) {
+		local, peer := net.Pipe()
+		go func() { defer peer.Close(); io.Copy(io.Discard, peer) }()
+		return local, nil
+	}
+	for _, budget := range []time.Duration{2 * time.Second, 100 * time.Millisecond} {
+		ctx, cancel := context.WithTimeout(t.Context(), budget)
+		start := time.Now()
+		got := ipc.fingerprint(ctx)
+		elapsed := time.Since(start)
+		cancel()
+		if got != "unavailable" || elapsed > min(time.Second, budget)+500*time.Millisecond {
+			t.Fatalf("health=%s elapsed=%v budget=%v", got, elapsed, budget)
+		}
 	}
 }

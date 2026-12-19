@@ -126,7 +126,7 @@ type Proxy struct {
 	// lets the orchestrator detect rotation/addition/removal
 	// without exposing a plain hash of credential material.
 	configFingerprint string
-	ipcFingerprint    func() string
+	ipcFingerprint    func(context.Context) string
 	// Set once by NewServer when a memory root is configured.
 	memoryConfigured bool
 
@@ -196,7 +196,7 @@ type ProxyConfig struct {
 	// ConfigFingerprint is an HMAC produced by crewshipd and echoed on health.
 	// The sidecar never computes it and therefore never needs the HMAC key.
 	ConfigFingerprint string
-	IPCFingerprint    func() string
+	IPCFingerprint    func(context.Context) string
 	// Transport overrides the outbound RoundTripper the proxy hands every
 	// forwarded request to (handleHTTP, handleReverseProxy). nil (the
 	// default) builds the real resolve-then-pin SSRF-guarded *http.Transport
@@ -678,7 +678,7 @@ func (p *Proxy) handleConnect(w http.ResponseWriter, r *http.Request) {
 // not a provider.
 func (p *Proxy) handleLocal(w http.ResponseWriter, r *http.Request) {
 	if r.URL.Path == "/health" || r.URL.Path == "/healthz" {
-		p.writeHealth(w)
+		p.writeHealth(w, r.Context())
 		return
 	}
 	if s, ok := llmroute.MatchPath(r.URL.Path); ok {
@@ -719,7 +719,7 @@ type healthPayload struct {
 // LegacyHealthKey rather than hardcoded, so they stay wired to the providers
 // they name without inviting a fourth `openrouter_creds` sibling: a new
 // provider is reported only under provider_creds.
-func (p *Proxy) writeHealth(w http.ResponseWriter) {
+func (p *Proxy) writeHealth(w http.ResponseWriter, ctx context.Context) {
 	networkMode := "free"
 	if !p.freeMode {
 		networkMode = "restricted"
@@ -741,7 +741,7 @@ func (p *Proxy) writeHealth(w http.ResponseWriter) {
 
 	var ipcID string
 	if p.ipcFingerprint != nil {
-		ipcID = p.ipcFingerprint()
+		ipcID = p.ipcFingerprint(ctx)
 	}
 	body, err := json.Marshal(healthPayload{
 		IPCFingerprint:        ipcID,
