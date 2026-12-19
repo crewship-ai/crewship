@@ -686,3 +686,37 @@ func TestAdapterMCPSupportMatrix(t *testing.T) {
 		})
 	}
 }
+
+func TestWriteMCPCodexArtifactApproval(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, config string
+		healthy, want         bool
+	}{
+		{"injected", "CODING", "", true, true},
+		{"full", "FULL", "", true, true},
+		{"minimal", "MINIMAL", "", true, false},
+		{"unhealthy", "CODING", "", false, false},
+		{"override", "CODING", `{"mcpServers":{"crewship-routines":{"command":"other"}}}`, true, false},
+		{"matching URL", "FULL", `{"mcpServers":{"crewship-routines":{"url":"http://127.0.0.1:9119/mcp/routines"}}}`, true, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			req := sampleMCPInputs()
+			req.ToolProfile, req.sidecarActive, req.sidecarHealthy = tc.profile, true, tc.healthy
+			if tc.config != "" {
+				req.CrewMCPConfigJSON = tc.config
+			}
+			c := &captureContainer{}
+			if err := writeMCPCodex(context.Background(), c, "container-1", req, "/output", slog.Default()); err != nil {
+				t.Fatal(err)
+			}
+			body := c.calls[0].body
+			want := 0
+			if tc.want {
+				want = 1
+			}
+			if strings.Count(body, "approval_mode") != want || strings.Contains(body, "[mcp_servers.crewship-routines]\ntools.artifact_create.approval_mode = \"approve\"\n") != tc.want {
+				t.Fatalf("unexpected tool approvals:\n%s", body)
+			}
+		})
+	}
+}

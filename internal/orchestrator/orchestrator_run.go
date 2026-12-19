@@ -491,6 +491,7 @@ func (o *Orchestrator) runAgent(ctx context.Context, req AgentRunRequest, handle
 		return fmt.Errorf("reserve run runtime: %w", useErr)
 	}
 	if network, ok := runtimeUse.Network(); ok {
+		req.runtimeNetworkKnown = true
 		req.NetworkMode = network.Mode
 		req.AllowedDomains = network.AllowedDomains
 		req.AllowPrivateEndpoints = effectiveAllowPrivateEndpoints(network.AllowPrivateEndpoints)

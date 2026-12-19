@@ -180,6 +180,9 @@ type AgentRunRequest struct {
 	// peer-reuse decision have been applied. Adapter command builders use it to
 	// emit provider-specific routing only when the loopback proxy really exists.
 	sidecarActive bool
+	// runtimeNetworkKnown records policy from the retained container reservation.
+	// Request fields alone cannot grant Codex shell network access.
+	runtimeNetworkKnown bool
 	// sidecarHealthy is set by ensureSidecar once THIS run has confirmed a
 	// healthy crew sidecar: settleSidecar returned nil, or the Bedrock peer
 	// branch's checkSidecar passed. The MCP writers then advertise the memory
