@@ -443,7 +443,7 @@ func (g *gridCraftAgentAdapter) undoStructural(ctx context.Context, b craftagent
 }
 
 // gridCraftStructuralUnavailableText is the tools/call refusal of the gridcraft MCP route
-// for a structural operation (a chart, a column width, a row height). That route saves cell
+// for a structural operation. That route saves cell
 // changes only; structural ones need craft_call and an engine whose writer saves them. The
 // agent gets words it can pass on, so it tells the person instead of rebuilding the change
 // some other way. Any other refusal keeps its bare reason.
@@ -452,15 +452,29 @@ func gridCraftStructuralUnavailableText(reason string, params json.RawMessage) [
 	if reason == gridCraftMCPCapabilityUnavailable {
 		if what := gridCraftStructuralRequested(params); what != "" {
 			body["tool"] = what
-			body["message"] = "This GridCraft engine cannot save " + gridCraftStructuralWords[what] + " in this workbook without losing other parts of it, so nothing was changed."
-			body["hint"] = "Tell the person the " + gridCraftStructuralWords[what] + " was not made and that it needs a newer GridCraft engine on this server. Do not rebuild it from cells or with another tool."
+			body["message"] = "Direct GridCraft tools cannot save " + gridCraftStructuralWords[what] + ", so nothing was changed."
+			body["hint"] = gridCraftStructuralDiscovery(what) + " If unavailable, tell the person and stop. A newer GridCraft engine may be needed. Do not rebuild it from cells or with another tool."
 		}
 	}
 	text, _ := json.Marshal(body)
 	return text
 }
 
-var gridCraftStructuralWords = map[string]string{"insert_chart": "a chart", "home.columnWidth": "a column width", "home.rowHeight": "a row height"}
+var gridCraftStructuralWords = map[string]string{
+	"insert_chart": "a chart", "home.insertSheet": "a new worksheet",
+	"home.columnWidth": "a column width", "home.rowHeight": "a row height",
+}
+
+// A command ID is not necessarily the public name. An exact lookup also
+// reaches tools beyond the first page of the workbook's catalog.
+func gridCraftStructuralDiscovery(op string) string {
+	for _, t := range craftagent.MustPolicy(craftapps.Sheet).Tools {
+		if t.Class == craftagent.ClassStructure && t.EngineName() == op {
+			return fmt.Sprintf("Check craft_tools with tool=%q for this workbook. Use craft_call only if the catalog offers that operation.", t.Name)
+		}
+	}
+	return "Check craft_tools for this workbook before offering this change."
+}
 
 // gridCraftStructuralRequested names the structural operation a tools/call asks for, by the
 // tool or by execute_command's command, or "".
@@ -490,12 +504,12 @@ func gridCraftStructuralRequested(params json.RawMessage) string {
 }
 
 // gridCraftMCPWithheldOrder lists the structural operations in a fixed order for the note.
-var gridCraftMCPWithheldOrder = []string{"insert_chart", "home.columnWidth", "home.rowHeight"}
+var gridCraftMCPWithheldOrder = []string{"insert_chart", "home.columnWidth", "home.rowHeight", "home.insertSheet"}
 
 // gridCraftMCPAddWithheld adds to a list_commands or inspect_workbook answer of the gridcraft
 // MCP route the structural operations this route does not run, with a code the run records:
 // needs_newer_engine when this server's engine has no structural writer, craft_call_only when
-// it has one (they are then offered through craft_call). An error answer is left as it is.
+// it has one (craft_tools determines availability). An error answer is left as it is.
 func gridCraftMCPAddWithheld(result any, structuralEngine bool) any {
 	raw, ok := result.(json.RawMessage)
 	var envelope map[string]json.RawMessage
@@ -506,12 +520,12 @@ func gridCraftMCPAddWithheld(result any, structuralEngine bool) any {
 	if json.Unmarshal(envelope["content"], &content) != nil || string(envelope["isError"]) == "true" {
 		return result
 	}
-	code, reason := "needs_newer_engine", "needs a newer GridCraft engine on this server; nothing like it can be saved here"
-	if structuralEngine {
-		code, reason = "craft_call_only", "available through craft_call, not through this server"
-	}
 	withheld := make([]map[string]string, 0, len(gridCraftMCPWithheldOrder))
 	for _, op := range gridCraftMCPWithheldOrder {
+		code, reason := "needs_newer_engine", "Structural edits are unavailable here. A newer GridCraft engine may be needed."
+		if structuralEngine {
+			code, reason = "craft_call_only", gridCraftStructuralDiscovery(op)
+		}
 		withheld = append(withheld, map[string]string{"operation": op, "what": gridCraftStructuralWords[op], "code": code, "reason": reason})
 	}
 	list, _ := json.Marshal(map[string]any{"withheld": withheld})
