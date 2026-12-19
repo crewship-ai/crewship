@@ -747,13 +747,28 @@ describe("active recipe sample testing", () => {
       steps: [{ id: "value", name: "Prepare value", type: "transform", transform: { input: "1", expression: "." } }],
     } }))
   }
-  it("opens captured-data testing from the actual recipe step without starting a run", async () => {
+  async function openSampleStep() {
     sampleRoutine()
-    await renderPanel()
-    fireEvent.click(screen.getByRole("tab", { name: "Steps" }))
-    const details = document.querySelector('[data-step-id="value"]') as HTMLDetailsElement
+    // Flush the initial URL selection effect before changing tabs. The heading
+    // can already be visible while that effect still has Overview to apply.
+    await act(async () => { render(<RoutinesDetailPanel {...defaultProps} />) })
+    expect(await screen.findByText("Daily report")).toBeInTheDocument()
+    const tab = screen.getByRole("tab", { name: "Steps" })
+    fireEvent.click(tab)
+    const details = await waitFor(() => {
+      expect(tab).toHaveAttribute("aria-selected", "true")
+      const step = document.querySelector<HTMLDetailsElement>('details[data-step-id="value"]')
+      expect(step).toHaveTextContent("Prepare value")
+      return step!
+    })
     details.open = true
     fireEvent(details, new Event("toggle"))
+    expect(details).toBeInTheDocument()
+    expect(details).toHaveAttribute("open")
+    return details
+  }
+  it("opens captured-data testing from the actual recipe step without starting a run", async () => {
+    const details = await openSampleStep()
     fireEvent.click(screen.getByRole("button", { name: "Test step" }))
     expect(details).toHaveAttribute("open")
     expect(screen.getByLabelText("Use captured run data")).toBeInTheDocument()
@@ -773,12 +788,7 @@ describe("active recipe sample testing", () => {
   })
   it("does not offer author-only sample testing to a MEMBER", async () => {
     h.access.role = "MEMBER"
-    sampleRoutine()
-    await renderPanel()
-    fireEvent.click(screen.getByRole("tab", { name: "Steps" }))
-    const details = document.querySelector('[data-step-id="value"]') as HTMLDetailsElement
-    details.open = true
-    fireEvent(details, new Event("toggle"))
+    await openSampleStep()
     expect(screen.queryByRole("button", { name: "Test step" })).toBeNull()
   })
 })
