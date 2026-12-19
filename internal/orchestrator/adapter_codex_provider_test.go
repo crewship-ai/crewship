@@ -102,3 +102,41 @@ func TestBuildEnvVarsSidecar_CodexCustomProviderKeepsRealKeyOut(t *testing.T) {
 		t.Fatalf("Codex disposable key missing:\n%s", joined)
 	}
 }
+
+func TestCodexAdapterNonInteractiveNetwork(t *testing.T) {
+	for _, tc := range []struct {
+		name, profile, mode                 string
+		known, active, healthy, skip, outer bool
+		want                                string
+	}{
+		{"restricted", "CODING", "restricted", true, true, true, false, false, "true"},
+		{"free", "FULL", "free", true, true, true, false, false, "true"},
+		{"request only", "CODING", "free", false, true, true, false, false, "false"},
+		{"unknown policy", "FULL", "", true, true, true, false, false, "false"},
+		{"missing sidecar", "FULL", "restricted", true, false, false, false, false, "false"},
+		{"unhealthy", "CODING", "restricted", true, true, false, false, false, "false"},
+		{"peer", "CODING", "restricted", true, true, true, true, false, "false"},
+		{"unknown profile", "", "restricted", true, true, true, false, false, "false"},
+		{"minimal", "MINIMAL", "free", true, true, true, false, true, ""},
+		{"outer", "FULL", "restricted", true, true, true, false, true, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			cmd := (codexAdapter{}).BuildCommand(AgentRunRequest{
+				ToolProfile: tc.profile, NetworkMode: tc.mode, runtimeNetworkKnown: tc.known,
+				sidecarActive: tc.active, sidecarHealthy: tc.healthy, SkipSidecar: tc.skip, codexOuterSandbox: tc.outer,
+			})
+			if !slices.Contains(cmd, "approval_policy=never") {
+				t.Fatal("missing non-interactive approval policy")
+			}
+			var got string
+			for _, arg := range cmd {
+				if value, ok := strings.CutPrefix(arg, "sandbox_workspace_write.network_access="); ok {
+					got = value
+				}
+			}
+			if got != tc.want {
+				t.Fatalf("network = %q, want %q", got, tc.want)
+			}
+		})
+	}
+}

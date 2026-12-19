@@ -180,6 +180,9 @@ type AgentRunRequest struct {
 	// peer-reuse decision have been applied. Adapter command builders use it to
 	// emit provider-specific routing only when the loopback proxy really exists.
 	sidecarActive bool
+	// runtimeNetworkKnown records policy from the retained container reservation.
+	// Request fields alone cannot grant Codex shell network access.
+	runtimeNetworkKnown bool
 	// sidecarHealthy is set by ensureSidecar once THIS run has confirmed a
 	// healthy crew sidecar: settleSidecar returned nil, or the Bedrock peer
 	// branch's checkSidecar passed. The MCP writers then advertise the memory
@@ -577,10 +580,12 @@ type RunOutputState struct {
 // AgentEvent is a streaming event emitted during an agent run, such as text
 // output, tool calls, thinking steps, or completion signals.
 type AgentEvent struct {
-	Type      string    `json:"type"`
-	Content   string    `json:"content"`
-	Metadata  any       `json:"metadata,omitempty"`
-	Timestamp time.Time `json:"ts"`
+	// Host-only payer decision. CLI metadata cannot suppress metered billing.
+	subscriptionUsage bool
+	Type              string    `json:"type"`
+	Content           string    `json:"content"`
+	Metadata          any       `json:"metadata,omitempty"`
+	Timestamp         time.Time `json:"ts"`
 }
 
 // EventHandler is a callback that receives streaming events during an agent run.

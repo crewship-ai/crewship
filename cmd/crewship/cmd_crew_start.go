@@ -36,7 +36,8 @@ Use it before writing into a crew-owned tree: files under shared/ are
 owned by the container user, so 'crewship crew files save' can only
 overwrite them while the crew is running.
 
-Starting an already-running crew is a no-op that succeeds.`,
+Starting a current running crew reuses it. If an update is needed and the
+runtime is busy, retry after active work finishes.`,
 	Args: cobra.ExactArgs(1),
 	RunE: func(cmd *cobra.Command, args []string) error {
 		if err := requireAuth(); err != nil {
@@ -46,7 +47,7 @@ Starting an already-running crew is a no-op that succeeds.`,
 			return err
 		}
 
-		client := newAPIClient()
+		client := newAPIClient().WithContext(cmd.Context())
 
 		crewID, err := resolveCrewID(client, args[0])
 		if err != nil {

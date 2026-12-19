@@ -110,7 +110,7 @@ Examples:
 
 		// 3. journal entries
 		if skip, _ := cmd.Flags().GetBool("no-journal"); !skip {
-			entries, err := fetchInspectEntries(client, runMeta.AgentID, windowStart, "")
+			entries, err := fetchInspectEntries(client, runMeta.AgentID, runID, windowStart, "")
 			if err != nil {
 				fmt.Fprintf(os.Stderr, "%s[warn] could not fetch journal: %v%s\n", cli.Yellow, err, cli.Reset)
 			} else {

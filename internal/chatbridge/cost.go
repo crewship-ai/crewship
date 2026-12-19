@@ -20,7 +20,8 @@ type RunCostUsage struct {
 // ResultUsageForLedger derives a RunCostUsage from a completed run's parsed
 // CLI "result" metadata (the same map orchestrator.ParseResultUsage/
 // MergeResultUsageMeta already consume), or ok=false when there's no usable
-// signal to record.
+// signal to record. Pass Accumulator.MeteredResultMeta here so subscription
+// results stay with the orchestrator's flat-rate recorder, even on write errors.
 //
 // Why this exists (#1205): every live agent run — chat-driven (bridge.go)
 // and routine/scheduled (scheduler.go) — already captures accurate

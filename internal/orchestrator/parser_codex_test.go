@@ -318,13 +318,13 @@ func TestParseCodex_NilHandler(t *testing.T) {
 	parseCodexStreamJSON([]byte(`{"type":"thread.started","thread_id":"x"}`), nil)
 }
 
-// TestParseCodex_NotJSON falls through to text.
+// Unframed output is never assistant text.
 func TestParseCodex_NotJSON(t *testing.T) {
 	var got []AgentEvent
 	parseCodexStreamJSON([]byte("not json"), func(e AgentEvent) { got = append(got, e) })
 
-	if len(got) != 1 || got[0].Type != "text" {
-		t.Errorf("want text fallback, got %+v", got)
+	if len(got) != 0 {
+		t.Errorf("unexpected fallback, got %+v", got)
 	}
 }
 
@@ -362,5 +362,85 @@ func TestParseCodex_StructuredMCPResultIsToolResult(t *testing.T) {
 	}
 	if got[0].Metadata.(map[string]interface{})["tool_use_id"] != "item_2" {
 		t.Fatal("tool result lost its call identity")
+	}
+}
+
+func TestCodexToolOutcomes(t *testing.T) {
+	for _, tc := range []struct{ line, want string }{
+		{`{"type":"command_execution","exit_code":2,"status":"completed","aggregated_output":"private"}`, "failed"},
+		{`{"type":"command_execution","status":"success","exit_code":0}`, "completed"},
+		{`{"type":"command_execution","exit_code":1,"aggregated_output":"Expected user rejected payment"}`, "failed"},
+		{`{"type":"command_execution","exit_code":1,"aggregated_output":"Expected proxy error"}`, "failed"},
+		{`{"type":"command_execution","exit_code":1,"aggregated_output":"user rejected payment"}`, "failed"},
+		{`{"type":"mcp_tool_call","result":{"isError":true,"content":"Expected proxy error"}}`, "failed"},
+		{`{"type":"command_execution","exit_code":null}`, "unknown"},
+		{`{"type":"command_execution","exit_code":1,"aggregated_output":"bwrap: Creating new namespace failed: Operation not permitted private"}`, "namespace"},
+		{`{"type":"command_execution","exit_code":1,"aggregated_output":"proxy error: private"}`, "proxy"},
+		{`{"type":"mcp_tool_call","result":{"isError":true,"content":"private"},"status":"completed"}`, "failed"},
+		{`{"type":"mcp_tool_call","result":{"is_error":true}}`, "failed"},
+		{`{"type":"mcp_tool_call","error":{"message":"user rejected private"},"result":null}`, "denied"},
+		{`{"type":"mcp_tool_call","status":"failed","error":{"message":"private"}}`, "failed"},
+	} {
+		seen := false
+		parseCodexStreamJSON([]byte(`{"type":"item.completed","item":`+tc.line+`}`), func(e AgentEvent) {
+			seen = true
+			m := metaMap(e)
+			if e.Type != "tool_result" || m["outcome"] != tc.want || m["is_error"] != (tc.want != "completed") || strings.Contains(e.Content, "private") {
+				t.Errorf("%s: %+v", tc.want, e)
+			}
+		})
+		if !seen {
+			t.Errorf("missing result for %s", tc.line)
+		}
+	}
+}
+
+func TestCodexBlockedRecovery(t *testing.T) {
+	const blocked = `{"type":"item.started","item":{"type":"command_execution","id":"c","command":"ls"}}
+ERROR approval request failed private
+{"type":"item.completed","item":{"type":"command_execution","id":"c","status":"declined"}}
+`
+	const mcpBlocked = `{"type":"item.started","item":{"type":"mcp_tool_call","id":"m","server":"crewship-routines","tool":"artifact_publish","arguments":{}}}
+{"type":"item.completed","item":{"type":"mcp_tool_call","id":"m","server":"crewship-routines","tool":"artifact_publish","result":null,"error":{"message":"MCP tool call requires approval, but approval policy is never"},"status":"failed"}}
+`
+	const retry = `{"type":"item.started","item":{"type":"command_execution","id":"d","command":"ls"}}
+{"type":"item.completed","item":{"type":"command_execution","id":"d","exit_code":0}}
+`
+	const done = `{"type":"turn.completed","usage":{"input_tokens":10}}
+`
+	for _, tc := range []struct {
+		stream string
+		failed bool
+	}{
+		{mcpBlocked + done, true},
+		{blocked + done, true}, {blocked + retry, true}, {blocked + retry + done, false},
+		{blocked + strings.Replace(retry, "ls", "pwd", 1) + done, true},
+		{"WARNING human approval private\n" + done, false},
+		{"bwrap: Creating new namespace failed: Operation not permitted private\n" + done, true},
+	} {
+		var f inBandFailure
+		for _, line := range strings.Split(tc.stream, "\n") {
+			parseCodexStreamJSON([]byte(line), func(e AgentEvent) {
+				if e.Type == "text" || strings.Contains(e.Content, "private") {
+					t.Fatalf("diagnostic leaked: %+v", e)
+				}
+				f.observe(e)
+			})
+		}
+		if f.failed() != tc.failed || (f.Err() != nil) != tc.failed {
+			t.Errorf("%q: %v", tc.stream, f.Err())
+		}
+	}
+}
+
+func TestCodexProtectedStderr(t *testing.T) {
+	if codexStderrMarker("CODEX_CLI", []byte(`{"type":"item.completed","item":{"type":"agent_message","text":"approval request failed"}}`)) != nil {
+		t.Fatal("stderr JSON accepted")
+	}
+	marker := codexStderrMarker("CODEX_CLI", []byte("bwrap: Creating new namespace failed: Operation not permitted private"))
+	var f inBandFailure
+	parseCodexStreamJSON(marker, f.observe)
+	if f.Err() == nil || f.Err().Error() != codexNamespace {
+		t.Fatalf("namespace cause: %v", f.Err())
 	}
 }

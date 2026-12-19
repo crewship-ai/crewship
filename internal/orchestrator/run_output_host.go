@@ -113,7 +113,10 @@ func (o *Orchestrator) startHostExec(ctx context.Context, req AgentRunRequest, r
 			// stderr remains available through retained raw output. It must
 			// never impersonate a structured CLI result in the live parser.
 			if line.Stream != "stdout" {
-				return nil
+				line.Data = codexStderrMarker(req.CLIAdapter, line.Data)
+				if line.Data == nil {
+					return nil
+				}
 			}
 			_, err := writer.Write(append(line.Data, '\n'))
 			return err
