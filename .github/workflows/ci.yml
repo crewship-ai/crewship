@@ -952,8 +952,8 @@ jobs:
           set -euo pipefail
           native_mise_dir="$RUNNER_TEMP/native-mise-builder"
           mkdir -p "$native_mise_dir"
-          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 https://github.com/jdx/mise/releases/download/v2026.11.9/mise-v2026.11.9-linux-x64-musl.tar.gz --output "$native_mise_dir/mise.tar.gz"
-          printf '%s *%s\n' 3ec9f5dcb28da4280107d6904fc399b0c9c3d319d99b6b3c2de8e51e8e7200c1 "$native_mise_dir/mise.tar.gz" | sha256sum --check -
+          curl --fail --silent --show-error --location --proto '=https' --proto-redir '=https' --tlsv1.2 --connect-timeout 15 --max-time 120 https://github.com/jdx/mise/releases/download/v2026.12.3/mise-v2026.12.3-linux-x64-musl.tar.gz --output "$native_mise_dir/mise.tar.gz"
+          printf '%s *%s\n' 17e3120b67781b93da3d49c0dc62e287f2576e338b32f5d1c3095c9de7d2ba1e "$native_mise_dir/mise.tar.gz" | sha256sum --check -
           tar -xOf "$native_mise_dir/mise.tar.gz" mise/bin/mise > "$native_mise_dir/mise"
           chmod 0755 "$native_mise_dir/mise"
           cat > "$native_mise_dir/Dockerfile" <<'DOCKERFILE'
