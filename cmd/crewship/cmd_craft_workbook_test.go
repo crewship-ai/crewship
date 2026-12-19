@@ -109,9 +109,11 @@ func TestCraftCLIWorkbookTransfer(t *testing.T) {
 }
 
 func TestCraftCLIWorkbookStdin(t *testing.T) {
+	checkTemp := checkUploadScratch(t, "crewship-workbook-*")
 	stub := pageStub(t)
 	const data = "PK\x03\x04\xff\x00\n"
 	stub.OnPost("/api/v1/pages/health/craft/initialize", func(r *http.Request, b []byte) (int, []byte, string) {
+		checkTemp(1)
 		if string(b) != data || r.ContentLength != int64(len(data)) || r.Header.Get("Content-Type") != craftWorkbookMedia {
 			t.Error("stdin changed")
 		}
@@ -120,6 +122,7 @@ func TestCraftCLIWorkbookStdin(t *testing.T) {
 	if _, err := runPageCLI(t, data, "craft", "initialize", "health", "--application", "sheet", "--file", "-"); err != nil {
 		t.Fatal(err)
 	}
+	checkTemp(0)
 }
 
 func TestCraftWorkbookRejectsInvalidFrame(t *testing.T) {

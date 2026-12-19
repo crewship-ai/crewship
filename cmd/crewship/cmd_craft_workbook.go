@@ -80,9 +80,9 @@ func craftWorkbookVersion(cmd *cobra.Command, response *http.Response, version, 
 		return invalid
 	}
 	var header struct {
-		Application string          `json:"applicationId"`
-		Version     string          `json:"version"`
-		Bytes       json.RawMessage `json:"bytes"`
+		Application string          `json:"applicationId" yaml:"applicationId"`
+		Version     string          `json:"version" yaml:"version"`
+		Bytes       json.RawMessage `json:"bytes" yaml:"bytes"`
 	}
 	if json.Unmarshal(meta, &header) != nil || header.Application != "gridcraft" || header.Version != version || header.Bytes != nil {
 		return invalid

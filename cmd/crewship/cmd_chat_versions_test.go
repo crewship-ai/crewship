@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"sync"
 	"testing"
@@ -468,4 +469,59 @@ func TestChatStartFormSizeChanged(t *testing.T) {
 			t.Fatal("sent a file whose size changed")
 		}
 	}
+}
+
+// Observe only this test's temporary uploads, including inside the HTTP stub.
+func checkUploadScratch(t *testing.T, pattern string) func(int) {
+	t.Helper()
+	dir := t.TempDir()
+	for _, key := range []string{"TMPDIR", "TMP", "TEMP"} {
+		t.Setenv(key, dir)
+	}
+	return func(want int) {
+		t.Helper()
+		entries, err := os.ReadDir(dir)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		count := 0
+		for _, entry := range entries {
+			if match, _ := filepath.Match(pattern, entry.Name()); !match {
+				continue
+			}
+			count++
+			info, err := entry.Info()
+			if err != nil {
+				t.Error(err)
+				continue
+			}
+			if !info.Mode().IsRegular() || runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0 {
+				t.Errorf("upload scratch file mode %v", info.Mode())
+			}
+		}
+		if count != want {
+			t.Errorf("found %d upload scratch files, want %d", count, want)
+		}
+	}
+}
+
+func TestChatStartFormTemporaryInput(t *testing.T) {
+	checkTemp := checkUploadScratch(t, "crewship-attachment-*")
+	// The null device exercises the non-regular input path without a blocking pipe.
+	form, _, err := chatStartForm("k", "x", []string{os.DevNull}, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTemp(1)
+	_, err = io.Copy(io.Discard, form)
+	form.cleanup()
+	if err != nil {
+		t.Fatal(err)
+	}
+	checkTemp(0)
+	if _, _, err := chatStartForm("k", "x", []string{os.DevNull, filepath.Join(t.TempDir(), "missing")}, false); err == nil {
+		t.Fatal("accepted a missing attachment")
+	}
+	checkTemp(0)
 }
