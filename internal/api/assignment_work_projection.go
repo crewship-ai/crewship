@@ -125,6 +125,13 @@ func (rt *AssignmentRuntime) project(ctx context.Context, id string) error {
 		}
 	}
 	result, _ := observed.Metadata["assignment_result"].(string)
+	// Older retained observations included partial stdout even on failure.
+	// The final work decision can also cancel an otherwise successful attempt.
+	// Filter the projection only. Live assignments have a separate diagnostic
+	// summary contract and do not carry the capture marker.
+	if _, retained := observed.Metadata["semantic_terminal_observed"]; retained && status != "COMPLETED" {
+		result = ""
+	}
 	if status == "COMPLETED" && (!resultJSON.Valid || observed.ExitCode == nil || *observed.ExitCode != 0 || (observed.ErrorMessage != nil && *observed.ErrorMessage != "")) {
 		return errors.New("successful assignment lacks observed terminal result")
 	}

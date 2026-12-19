@@ -188,9 +188,14 @@ func TestCLIToolGeminiRetainedAnswer(t *testing.T) {
 		{"no detail", `{"type":"result","status":"error","response":"partial answer"}`, 0, ""},
 		{"process failure", `{"type":"result","status":"success"}`, 1, ""},
 		{"unconfirmed", "", 0, ""},
+		{"cancelled", `{"type":"result","status":"success"}`, 0, ""},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			o, run := retainedAnalysisFixture(t, "GEMINI_CLI", stream+tc.terminal, "", tc.code)
+			reason := "exited"
+			if tc.name == "cancelled" {
+				reason = "execution_cancelled"
+			}
+			o, run := retainedAnalysisFixture(t, "GEMINI_CLI", stream+tc.terminal, "", tc.code, reason)
 			a, err := o.AnalyzeRetainedRun(t.Context(), run)
 			if err != nil {
 				t.Fatal(err)

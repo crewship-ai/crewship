@@ -107,7 +107,13 @@ func (o *Orchestrator) AnalyzeRetainedRun(ctx context.Context, run RunState) (Re
 	// Structured adapters should report a terminal result. Unknown success is
 	// parked for reconciliation rather than fabricating a successful envelope.
 	analysis.Unknown = adapter.UseStreamJSON() && !analysis.TerminalObserved && !analysis.Failed
-	analysis.Metadata["assignment_result"] = text.String()
+	// Streams can contain a complete-looking handoff before the CLI fails.
+	// Keep diagnostics and the protected capture, but only publish a confirmed
+	// answer for assignment projection.
+	analysis.Metadata["assignment_result"] = ""
+	if !analysis.Failed && !analysis.Unknown {
+		analysis.Metadata["assignment_result"] = text.String()
+	}
 	analysis.Metadata["semantic_terminal_observed"] = analysis.TerminalObserved
 	if analysis.Unknown {
 		analysis.Metadata["terminal_envelope_missing"] = true
