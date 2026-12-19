@@ -164,18 +164,20 @@ for (const scenario of SCENARIOS) {
         const ref = await N.createNative(api, ws.id, app, `PRD native walk ${label}`)
         out.initVersion = ref.initVersion
         const ops = (opsRef.ops = N.instrument(context))
-        // Sheet only: the workbook each save or reconcile sent, by attempt, to tell a move of the active
-        // cell from a content change (sheet-versions.mjs). Word versions are all judged as content.
+        // Compare XLSX files by digest without interpreting ZIP bytes as text. Legacy Sheet
+        // JSON still lets sheet-versions.mjs distinguish cursor-only changes from content.
         const sentBytes = new Map<string, string>()
-        const opened = app === "gridcraft" ? (await N.readHead(api, ref)).text : undefined
+        const opened = app === "gridcraft" ? await N.readDocument(api, ref) : undefined
+        const comparable = (bytes: Buffer) => opened?.format ? N.sha256(bytes) : bytes.toString("utf8")
         if (app === "gridcraft") context.on("request", (req) => {
-          if (req.method() !== "POST" || !/\/craft\/document\/(save|reconcile)$/.test(new URL(req.url()).pathname)) return
+          if (req.method() !== "POST" || !new URL(req.url()).pathname.endsWith("/craft/document/save")) return
           try {
-            const b = req.postDataJSON() as { attemptId?: unknown; bytes?: unknown }
-            if (typeof b?.attemptId === "string" && typeof b.bytes === "string") sentBytes.set(b.attemptId, Buffer.from(b.bytes, "base64").toString("utf8"))
+            const b = N.saveMetadata(req)
+            const bytes = typeof b.bytes === "string" ? Buffer.from(b.bytes, "base64") : req.postDataBuffer()
+            if (typeof b.attemptId === "string" && bytes) sentBytes.set(b.attemptId, comparable(bytes))
           } catch { /* unreadable: judged as content */ }
         })
-        const versionKinds = () => classifyVersions({ version: ref.initVersion, text: opened },
+        const versionKinds = () => classifyVersions({ version: ref.initVersion, text: opened && comparable(opened.raw) },
           ops.filter((o) => (o.kind === "save" || o.kind === "reconcile") && o.status === 200 && o.version !== undefined && o.unchanged !== true && o.baseVersion !== undefined)
             .map((o) => ({ version: o.version as string, base: o.baseVersion as string, text: o.attemptId === undefined ? undefined : sentBytes.get(o.attemptId) })))
         page.on("pageerror", (e) => pageErrors.push({ at: new Date().toISOString(), step: steps.at(-1)?.name ?? "before the first step", message: String(e).slice(0, 240) }))

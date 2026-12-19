@@ -1,6 +1,7 @@
-import { createHash, randomUUID } from "node:crypto"
-import { expect, test, type APIRequestContext, type Frame, type Page, type WebSocketRoute } from "@playwright/test"
+import { randomUUID } from "node:crypto"
+import { expect, test, type APIRequestContext, type Frame, type Page, type Request, type WebSocketRoute } from "@playwright/test"
 import { strToU8, unzipSync, strFromU8, zipSync } from "fflate"
+import { workbookHeaders, WORKBOOK_MEDIA } from "../../lib/mooring/workbook-wire"
 import { loginStorageState } from "../acceptance/prd/auth"
 import * as native from "../acceptance/prd/outage-lostack/native"
 
@@ -8,6 +9,29 @@ const origin = process.env.CRAFT_GATE_ORIGIN!
 const workspace = process.env.CRAFT_GATE_WORKSPACE!
 const account = { email: process.env.CRAFT_GATE_EMAIL!, password: process.env.CRAFT_GATE_PASSWORD! }
 const query = new URLSearchParams({ workspace_id: workspace })
+
+function workbookSave(req: Request) {
+  const headers = req.headers()
+  expect(headers["content-type"]).toBe(WORKBOOK_MEDIA)
+  expect(headers.accept).toBe(WORKBOOK_MEDIA)
+  expect(headers["content-encoding"]).toBeUndefined()
+  expect(Boolean(headers["x-craft-session"])).toBe(true)
+  const metadata = native.saveMetadata(req)
+  for (const key of ["bytes", "format", "rebase", "touched", "touchedBase"]) expect(metadata).not.toHaveProperty(key)
+  for (const key of ["attemptId", "baseVersion", "editorRevision", "sessionId", "generation"]) expect(metadata[key]).toMatch(/.+/)
+  const bytes = req.postDataBuffer()
+  if (!bytes || bytes.readUInt32BE(0) !== 0x504b0304) throw Error("Expected a raw XLSX save")
+  expect(metadata).toMatchObject({ applicationId: "gridcraft", workspaceId: workspace, contentHash: native.sha256(bytes) })
+  return { metadata: metadata as Record<string, string>, bytes }
+}
+
+// Match writeWorkbookBinary: the length counts UTF-8 bytes, excluding the prefix and workbook.
+function mergedResponse(metadata: object, bytes: Buffer) {
+  const json = Buffer.from(JSON.stringify(metadata))
+  const prefix = Buffer.alloc(4)
+  prefix.writeUInt32BE(json.length)
+  return { contentType: WORKBOOK_MEDIA, headers: { Vary: "Accept", "Cache-Control": "no-store" }, body: Buffer.concat([prefix, json, bytes]) }
+}
 
 function workbook(): Buffer {
   const types = "http://schemas.openxmlformats.org/package/2006/content-types"
@@ -91,8 +115,8 @@ async function createWorkbook(api: APIRequestContext, chatId: string) {
   const { id: pageId } = await creation.json() as { id: string }
   const craft = (path: string) => `/api/v1/pages/${encodeURIComponent("@" + pageId)}/craft/${path}?${query}`
   const init = await api.post(craft("initialize"), {
-    headers: { "X-Craft-Chat": chatId },
-    data: { application_id: "gridcraft", bytes: workbook().toString("base64") },
+    headers: { "X-Craft-Chat": chatId, ...workbookHeaders({ application_id: "gridcraft" }) },
+    data: workbook(),
   })
   expect(init.status(), await init.text()).toBe(201)
   const { generation, session_token, version } = await init.json() as { generation: string; session_token: string; version: string }
@@ -126,13 +150,14 @@ async function readWorkbook(api: APIRequestContext, craft: (path: string) => str
   const session = await api.post(craft("sessions"), { data: {} })
   expect(session.status()).toBe(201)
   const { session_token } = await session.json() as { session_token: string }
-  const stored = await api.get(craft("document"), { headers: { "X-Craft-Session": session_token } })
+  const stored = await api.get(craft("document"), { headers: { "X-Craft-Session": session_token, Accept: WORKBOOK_MEDIA } })
   expect(stored.status()).toBe(200)
-  const { bytes, version, enginePin, format } = await stored.json() as { bytes: string; version: string; enginePin: string; format: string }
+  expect(stored.headers()["content-type"]).toBe(WORKBOOK_MEDIA)
+  const { bytes, version, enginePin, format } = await native.workbookResponse(stored) as { bytes: Uint8Array; version: string; enginePin: string; format: string }
   expect(format).toBe("xlsx")
   expect(version).toMatch(/^[1-9][0-9]*$/)
   expect(enginePin).toMatch(/^[a-f0-9]{64}$/)
-  return { bytes: Buffer.from(bytes, "base64"), version, pin: enginePin }
+  return { bytes: Buffer.from(bytes), version, pin: enginePin }
 }
 
 test("Sheet reconciles a committed save whose reply was lost", async ({ browser }, info) => {
@@ -143,9 +168,11 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     await watchEditor(page)
     let saves = 0
     let lostVersion: string | undefined
+    let lostAttempt: Record<string, string> | undefined
     await page.route("**/craft/document/save?**", async route => {
       saves++
       if (saves > 1) { await route.continue(); return }
+      lostAttempt = workbookSave(route.request()).metadata
       const reply = await route.fetch()
       expect(reply.ok(), "the server committed before the browser lost the reply").toBe(true)
       lostVersion = (await reply.json() as { version: string }).version
@@ -157,7 +184,13 @@ test("Sheet reconciles a committed save whose reply was lost", async ({ browser 
     await editCell(page, frame, "lost acknowledgement cell", "B2")
     const reconcile = page.waitForResponse(response => response.request().method() === "POST" && new URL(response.url()).pathname.endsWith("/craft/document/reconcile"))
     await page.keyboard.press("Control+s")
-    expect((await reconcile).ok()).toBe(true)
+    const reconciled = await reconcile
+    expect(reconciled.ok()).toBe(true)
+    expect(reconciled.request().headers().accept).toBe(WORKBOOK_MEDIA)
+    expect(reconciled.request().headers()["content-type"]).toBe("application/json")
+    expect(lostAttempt).toBeDefined()
+    expect(reconciled.request().postDataJSON()).toEqual(lostAttempt)
+    expect(await reconciled.json()).toMatchObject({ version: lostVersion, candidateHash: lostAttempt!.contentHash })
     expect(lostVersion).toBe(String(Number(ref.initVersion) + 1))
     await expect.poll(() => page.evaluate(() => window.sheetTestEvents.find(event => event.type === "gridcraft:save-ack")?.version)).toBe(lostVersion)
     const panel = page.getByTestId("sheet-side-panel")
@@ -311,11 +344,15 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       await page.keyboard.press("Control+s")
       await expect(panel.getByTestId("sheet-panel-state")).toHaveText("Saved", { timeout: 15_000 })
       const saved = await firstSave
-      const binding = saved.request().postDataJSON() as Record<string, unknown>
+      const { metadata: binding, bytes: seed } = workbookSave(saved.request())
+      expect(binding).toMatchObject({ enginePin: pin, pageId: ref.pageId, baseVersion: ref.initVersion })
+      expect((await workbookCell(page, seed, "Data", "A3")).value).toBe("human seed")
       const session = await saved.request().headerValue("X-Craft-Session")
       expect(session).toBeTruthy()
-      const headers = { "X-Craft-Session": session! }
-      const { version: savedVersion } = await saved.json() as { version: string }
+      const headers = { "X-Craft-Session": session!, Accept: WORKBOOK_MEDIA }
+      const receipt = await saved.json()
+      expect(receipt).toMatchObject({ candidateHash: binding.contentHash, phase: "committed" })
+      const savedVersion = receipt.version
       const base = Number(savedVersion)
       const agentFootprints = new Map<number, { sheet: string; a1: string }>()
       const headFootprints = new Map<number, { sheet: string; a1: string }>()
@@ -334,10 +371,10 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         const [, sheet, address] = /^'([^']+)'!([A-Z]+\d+)$/.exec(command.params.cell)!
         const { bytes } = await workbookCell(page, head.bytes, sheet, address, command.params.input)
         expect(bytes).toBeDefined()
-        const hash = "sha256:" + createHash("sha256").update(bytes!).digest("hex")
+        const hash = native.sha256(bytes!)
         const commit = await context.request.post(craft("document/save"), {
-          headers,
-          data: { ...binding, baseVersion: head.version, editorRevision: "fixture:" + randomUUID(), attemptId: randomUUID(), bytes: bytes!.toString("base64"), contentHash: hash },
+          headers: { ...headers, ...workbookHeaders({ ...binding, baseVersion: head.version, editorRevision: "fixture:" + randomUUID(), attemptId: randomUUID(), contentHash: hash }) },
+          data: bytes!,
         })
         expect(commit.status(), await commit.text()).toBe(200)
         expect(await commit.json()).toMatchObject({ version: String(version), candidateHash: hash })
@@ -356,7 +393,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       if (race === "slow save during reauthorization") page.on("requestfailed", request => {
         if (new URL(request.url()).pathname.endsWith("/craft/document/save")) failedSaves.push(request.failure()?.errorText ?? "")
       })
-      const busyAttempts: string[] = []
+      const busyAttempts: ReturnType<typeof workbookSave>[] = []
       let reconciles = 0
       let capturesBeforeBusy = 0
       if (busy) {
@@ -366,13 +403,12 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       }
       const operation = cellSet(race === "other sheet" ? "'Other'!B2" : race === "other cell" || race === "after local captures" || busy || slowSave || headOnly ? "'Data'!C2" : "'Data'!B2", "agent")
       await page.route("**/craft/document/save?**", async route => {
-        const request = route.request().postDataJSON() as typeof binding & {
-          attemptId: string; baseVersion: string; editorRevision: string; contentHash: string; bytes: string
-        }
+        const { metadata: request, bytes } = workbookSave(route.request())
+        expect(request).toMatchObject({ enginePin: pin, pageId: ref.pageId, sessionId: binding.sessionId })
         const head = await readWorkbook(context.request, craft)
         if (head.version === request.baseVersion) return route.continue()
         if (busy && busyAttempts.length < 6) {
-          busyAttempts.push(JSON.stringify([request.attemptId, request.baseVersion, request.editorRevision, request.contentHash, request.bytes]))
+          busyAttempts.push({ metadata: request, bytes })
           if (lateEdit && busyAttempts.length === 2) {
             receivedStaleSave()
             await holdResponse
@@ -384,7 +420,7 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
         const headRanges = race === "undeclared head edit" ? [] : [...headFootprints].filter(([version]) => version > Number(request.baseVersion)).map(([, range]) => range)
         if (race === "late head-only edit" || slowSave) { receivedStaleSave(); await holdResponse }
         if (slowSave && failedSaves.length > 0) return
-        const captured = await workbookCell(page, Buffer.from(request.bytes, "base64"), "Data", "B2")
+        const captured = await workbookCell(page, bytes, "Data", "B2")
         if (busy || race === "after local captures") {
           expect(captured.value, "the submitted workbook includes the replacement edit").toBe("human")
         }
@@ -395,22 +431,23 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
           const preserved = await workbookCell(page, canonical, "Data", "B2", "human")
           if (!preserved.bytes) throw Error("The fixture could not preserve the independent edit")
           canonical = preserved.bytes
-          const hash = "sha256:" + createHash("sha256").update(canonical).digest("hex")
+          const hash = native.sha256(canonical)
           const reply = await context.request.post(craft("document/save"), {
-            headers, data: { ...request, baseVersion: head.version, attemptId: randomUUID(), bytes: canonical.toString("base64"), contentHash: hash },
+            headers: { ...headers, ...workbookHeaders({ ...request, baseVersion: head.version, attemptId: randomUUID(), contentHash: hash }) },
+            data: canonical,
           })
           expect(reply.status(), await reply.text()).toBe(200)
           version = (await reply.json() as { version: string }).version
         }
-        const hash = "sha256:" + createHash("sha256").update(canonical).digest("hex")
-        const { attemptId, bytes: _bytes, touched: _touched, ...scope } = request
-        await route.fulfill({ json: {
+        const hash = native.sha256(canonical)
+        const { attemptId, ...scope } = request
+        await route.fulfill(mergedResponse({
           kind: "merged",
           submitted: { attempt_id: attemptId, base_version: request.baseVersion, editor_revision: request.editorRevision, content_hash: request.contentHash },
           receipt: { ...scope, baseVersion: head.version, version, ...(version === head.version ? { unchanged: true } : {}),
             contentHash: hash, candidateHash: hash, durability: "node", issuedBy: "crewship", phase: "committed" },
-          head_content_hash: hash, bytes: canonical.toString("base64"), overlap, agent_ranges: agentRanges, head_ranges: headRanges,
-        } })
+          head_content_hash: hash, overlap, agent_ranges: agentRanges, head_ranges: headRanges,
+        }, canonical))
       })
 
       if (race === "after local captures" || busy) {
@@ -498,7 +535,10 @@ for (const race of ["saved revision", "same cell", "other cell", "other sheet", 
       expect((await workbookCell(page, head.bytes, sheet, address)).value).toBe("agent")
       if (busy) {
         expect(busyAttempts).toHaveLength(6)
-        expect(new Set(busyAttempts).size).toBe(1)
+        for (const retry of busyAttempts.slice(1)) {
+          expect(retry.metadata).toEqual(busyAttempts[0].metadata)
+          expect(retry.bytes.equals(busyAttempts[0].bytes), "identical workbook bytes on retry").toBe(true)
+        }
         expect(reconciles).toBe(0)
         if (!lateEdit) expect(await page.evaluate(() => window.sheetTestFiles.length)).toBe(capturesBeforeBusy + 1)
       }
