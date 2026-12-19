@@ -112,10 +112,52 @@ it("recovers an encrypted workbook over 80 MiB and retains it on a stale acknowl
     raw.close()
     await navigator.locks.request(`crewship-document-drafts:${JSON.stringify([sheet.human, sheet.workspace, sheet.page])}`, () => {})
     const reopened = await w.nativeDraft.openNativeDraftJournal(sheet)
-    const [recovered] = await reopened.recovery()
+    const [entry] = await reopened.recoveryIndex!()
+    const recovered = await reopened.readRecovery!(entry)
     await reopened.close()
-    return { sealed: JSON.parse(row.snapshot).format, encryptedSize: row.workbook?.size, size: recovered.draft.bytes.length, last: recovered.draft.bytes.at(-1), touched: recovered.draft.touched }
+    return { sealed: JSON.parse(row.snapshot).format, encryptedSize: row.workbook?.size, size: recovered.bytes.length, last: recovered.bytes.at(-1), touched: recovered.touched }
   }, { scope, fixture })
   expect(result).toMatchObject({ sealed: "crewship-local-draft-v1", size: 80 * 1024 * 1024 + 1, last: 123, touched: ["A1"] })
   expect(result.encryptedSize).toBeGreaterThan(result.size)
 }), 60_000)
+
+it("lists and discards conflict archives without decrypting workbook contents", () => withBrowser(async a => {
+  const result = await a.evaluate(async ({ scope, fixture }) => {
+    const w = window as unknown as NativeWindow
+    const sheet = { ...scope, applicationId: "gridcraft" }
+    const writer = await w.nativeDraft.openNativeDraftJournal(sheet)
+    const bytes = new Uint8Array(1024 * 1024)
+    let target: string | undefined
+    for (let i = 1; i <= 6; i++) {
+      bytes.set([80, 75, i])
+      const entry = await writer.archiveConflict!({ ...fixture, applicationId: sheet.applicationId, bytes, format: "xlsx" }, [{ sheet: "Data", a1: "B2" }])
+      if (i === 3) target = entry.source?.id
+      if ("bytes" in entry.draft) throw Error("Archive retained plaintext")
+    }
+    await writer.close()
+    const decrypt = crypto.subtle.decrypt.bind(crypto.subtle)
+    let loads = 0, manifests = 0
+    crypto.subtle.decrypt = (algorithm, key, data) => {
+      if (data.byteLength > bytes.length) loads++
+      else manifests++
+      return decrypt(algorithm, key, data)
+    }
+    const journal = await w.nativeDraft.openNativeDraftJournal(sheet)
+    const entries = await journal.recoveryIndex!()
+    const listed = loads
+    const chosen = entries.find(entry => entry.source?.id === target)!
+    manifests = 0
+    const selected = await journal.readRecovery!(chosen)
+    await journal.discardRecovered(chosen)
+    const accessed = manifests
+    const remaining = await journal.recoveryIndex!()
+    const stale = await journal.readRecovery!(chosen).then(() => false, () => true)
+    await journal.close()
+    const retired = await journal.readRecovery!(remaining[0]).then(() => false, () => true)
+    return {
+      count: entries.length, deferred: entries.every(entry => !("bytes" in entry.draft)), listed, loads, accessed,
+      selected: selected.bytes[2], remaining: remaining.length, stale, retired,
+    }
+  }, { scope, fixture })
+  expect(result).toEqual({ count: 6, deferred: true, listed: 0, loads: 1, accessed: 2, selected: 3, remaining: 5, stale: true, retired: true })
+}), 30_000)

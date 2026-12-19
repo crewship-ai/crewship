@@ -1,5 +1,5 @@
 import { MAX_DRAFT_STORE_BYTES, openDocumentDrafts, purgeDocumentDrafts, captureDocumentDrafts, removeCapturedDocumentDrafts, type DocumentDraft, type DocumentDraftStore } from "./document-queue"
-import { createLocalDraftCipher, isSealedLocalDraft, LocalDraftProtectionError, LocalDraftReadRevoked } from "./local-draft-seal"
+import { createLocalDraftCipher, isSealedLocalDraft, LocalDraftProtectionError, LocalDraftReadRevoked, sealedWorkbookSize } from "./local-draft-seal"
 
 /** The raw IDB layer keeps its locking and strict transactions; only encrypted
  * document payloads cross that boundary in production. */
@@ -26,7 +26,7 @@ export async function openProtectedDocumentDrafts(human: string, workspace: stri
   const purpose = (draft: DocumentDraft) => JSON.stringify(["document", draft.id, draft.schema, draft.epoch])
   const close = () => { cipher.close(); closeRaw() }
   const protect = async (draft: DocumentDraft) => {
-    const { workbook, ...metadata } = draft
+    const { workbook, workbookSize: _size, ...metadata } = draft
     const attachment = workbook ? { id: crypto.randomUUID(), size: workbook.size } : undefined
     const text = JSON.stringify({ ...metadata, attachment })
     if (new TextEncoder().encode(text).length > limit) throw new LocalDraftProtectionError("Private draft exceeds its storage limit.")
@@ -34,16 +34,17 @@ export async function openProtectedDocumentDrafts(human: string, workspace: stri
       ...(attachment && workbook ? { workbook: await cipher.sealWorkbook(workbook, attachment.id) } : {}) }
   }
   return {
-    async load() {
-      const rows = await raw.load(), drafts: DocumentDraft[] = []
+    async load(options) {
+      const rows = await raw.load(options), drafts: DocumentDraft[] = []
       try {
         for (const row of rows) {
           if (isSealedLocalDraft(row.snapshot)) {
             const { attachment, ...draft }: DocumentDraft & { attachment?: { id: string; size: number } } = JSON.parse(await cipher.open(row.snapshot, purpose(row)))
             if (!draft || draft.id !== row.id || draft.schema !== row.schema || draft.epoch !== row.epoch) throw new LocalDraftProtectionError("Draft scope changed.")
             if (attachment || row.workbook) {
-              if (!attachment || typeof attachment.id !== "string" || !(row.workbook instanceof Blob) || row.epoch !== "native-v1") throw new LocalDraftProtectionError("Incomplete workbook draft.")
-              draft.workbook = await cipher.openWorkbook(row.workbook, attachment.id, JSON.parse(row.snapshot).envelope, attachment.size)
+              if (!attachment || typeof attachment.id !== "string" || !(row.workbook instanceof Blob) || row.epoch !== "native-v1" || row.workbook.size !== sealedWorkbookSize(attachment.size)) throw new LocalDraftProtectionError("Incomplete workbook draft.")
+              if (options?.metadataOnly) draft.workbookSize = attachment.size
+              else draft.workbook = await cipher.openWorkbook(row.workbook, attachment.id, JSON.parse(row.snapshot).envelope, attachment.size)
             }
             drafts.push(draft)
           } else {

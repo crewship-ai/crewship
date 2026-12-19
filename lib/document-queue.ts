@@ -10,11 +10,13 @@ export interface DocumentDraft {
   epoch: string
   snapshot: string
   workbook?: Blob
+  /** Authenticated attachment length when only listing protected rows. */
+  workbookSize?: number
   baselineRev?: number
   request?: { id: string; update: string; schema: number; epoch: string; kind: string; page_id?: string }
 }
 export interface DocumentDraftStore {
-  load(): Promise<DocumentDraft[]>
+  load(options?: { row?: Pick<DocumentDraft, "schema" | "epoch" | "id">; metadataOnly?: boolean }): Promise<DocumentDraft[]>
   /** `final`: the editor's last capture as it retires, not a new edit. */
   put(draft: DocumentDraft, options?: { final?: boolean }): Promise<void>
   remove(id: string): Promise<void>
@@ -141,14 +143,15 @@ export async function openDocumentDrafts(human: string, workspace: string, page:
     })
   }
   return {
-    async load() {
+    async load({ row } = {}) {
       // The compound prefix keeps other people, workspaces and Pages out of
       // this read, including drafts from another tab of the same document.
       // A transaction that never completes must not keep the caller polling.
       let timer: ReturnType<typeof setTimeout> | undefined
       const expired = new Promise<never>((_, reject) => { timer = setTimeout(() => reject(new DocumentStorageError(message)), STORAGE_OPEN_TIMEOUT_MS) })
       try {
-        const rows = await Promise.race([transaction("readonly", store => store.getAll(IDBKeyRange.bound([owner, ""], [owner, "\uffff"]))), expired])
+        const range = row ? IDBKeyRange.only([owner, JSON.stringify([row.schema, row.epoch, row.id])]) : IDBKeyRange.bound([owner, ""], [owner, "\uffff"])
+        const rows = await Promise.race([transaction("readonly", store => store.getAll(range)), expired])
         return rows.map((row: { key: [string,string]; draft: DocumentDraft }) => {
           keys.set(row.draft.id,row.key)
           return row.draft

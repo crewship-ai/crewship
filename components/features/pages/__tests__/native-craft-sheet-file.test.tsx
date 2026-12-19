@@ -713,6 +713,27 @@ describe('saving a workbook file',()=>{
   const leave=new Event('beforeunload',{cancelable:true});window.dispatchEvent(leave)
   expect(leave.defaultPrevented,'the editor still holds more than the incomplete copy').toBe(true)
  })
+ it('loads only the requested recovery and drops a late download after the Sheet closes',async()=>{
+  const draft={applicationId:'gridcraft',enginePin:'pin',baseVersion:'3',generation:'1',sessionId:'old',editorRevision:'doc:5',format:'xlsx' as const}
+  const entries=['first','second'].map(id=>({draft,actions:['compare','copy'],source:{id,snapshot:id},workbookHash:id}))
+  let finish!:()=>void
+  const readRecovery=vi.fn(()=>new Promise<NativeDraft>(resolve=>{finish=()=>resolve({...draft,bytes:new Uint8Array([80,75,1])})}))
+  const click=vi.spyOn(HTMLAnchorElement.prototype,'click').mockImplementation(()=>{})
+  const create=URL.createObjectURL
+  URL.createObjectURL=vi.fn(()=>'blob:workbook')
+  try{
+   mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recoveryIndex:vi.fn().mockResolvedValue(entries),readRecovery,onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn(),eraseOwnRow:vi.fn()})
+   await editing()
+   expect(readRecovery).not.toHaveBeenCalled()
+   fireEvent.click(screen.getAllByRole('button',{name:'Keep a copy'})[1])
+   expect(readRecovery).toHaveBeenCalledExactlyOnceWith(entries[1])
+   cleanup()
+   finish()
+   await settle()
+   expect(click).not.toHaveBeenCalled()
+   expect(URL.createObjectURL).not.toHaveBeenCalled()
+  }finally{URL.createObjectURL=create}
+ })
  it('offers an incomplete copy kept from a refused save only for download, and names what it lacks',async()=>{
   const draft={applicationId:'gridcraft',enginePin:'pin',baseVersion:'3',generation:'1',sessionId:'old',editorRevision:'doc:5',format:'xlsx' as const,bytes:new Uint8Array([0x50,0x4b,1]),lossy:[{code:'pivot_formats',count:583},{code:'charts',count:2}]}
   mock.journal.mockResolvedValue({persist:vi.fn(),confirm:vi.fn(),discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([{draft,actions:['download']}]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn(),eraseOwnRow:vi.fn()})
