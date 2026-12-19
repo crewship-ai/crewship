@@ -1,7 +1,7 @@
 "use client"
 
 import { V5NewChatPage, type V5NewChatPageProps } from "./new-chat/v5-new-chat-page"
-import { useWorkbookImporter } from "./new-chat/use-workbook-importer"
+import { useWorkbookImporter } from "../artifact-context/sheet/use-workbook-importer"
 import { handOffFiles } from "./composer/handed-off-files"
 
 /**
