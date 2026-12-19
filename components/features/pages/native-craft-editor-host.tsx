@@ -886,7 +886,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     ...({onEditAttempt(kind:'pointer'|'key'){if(r&&liveMount())editAttempt(r,kind)},onHeldInputDropped(reason:string){if(r&&liveMount()){r.held=false;if(reason!=='refused')setTakeNotice('dropped')}}}),
     onExport(file){
      if(!r||!liveMount()||!r.ready||r.blocked||!readable||offerStale||networkRetired)return
-     try{downloadNativeExport(file)}catch{setError('The export could not be downloaded. The document stays open.')}
+     try{downloadNativeExport(file,Boolean(workbookFile(snapshot)))}catch{setError('The export could not be downloaded. The document stays open.')}
     },
     onChanged(revision){if(!r||!liveMount()||sessionApplication==='gridcraft'&&r.revision===revision)return;r.revision=revision;if(r.ready&&r.writable&&!r.blocked){r.edit++;r.ackedVersion=undefined;r.coordinator?.edited(revision);display(r)}},
     onSaveRequest(request){
@@ -924,7 +924,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      console.warn(code==='editor_error'&&message?`native_bootstrap_failed cause=editor_error text="${editorSentence(message)}"`:`native_bootstrap_failed cause=${code}`)
      reject(Error('native_bootstrap_failed'))
      const kind=snapshot.applicationId==='gridcraft'?'workbook':'document'
-     if(liveMount())stop(code==='native_request_timeout'?`This ${kind} took too long to open in the editor. Reload the page to try again; a very large one may not open in this browser.`:code==='native_document_too_large'?`This ${kind} is larger than the 32 MiB ${kind==='workbook'?'a Sheet':'a document'} can hold once opened, so it cannot be opened in the editor.`:'The document cannot be opened safely.')
+     if(liveMount())stop(code==='native_request_timeout'?`This ${kind} took too long to open in the editor. Reload the page to try again; a very large one may not open in this browser.`:file&&(code==='native_document_too_large'||code==='too_large')?'The workbook exceeds the editor’s size limit. Your original file is unchanged.':code==='native_document_too_large'?`This ${kind} is larger than the 32 MiB ${kind==='workbook'?'a Sheet':'a document'} can hold once opened, so it cannot be opened in the editor.`:'The document cannot be opened safely.')
     })},
    })}catch(cause){finish();frame.remove();throw cause}
    r={loadedBytes:snapshot.bytes,format:snapshot.format,engineBuild:snapshot.engineBuild,enginePin:snapshot.enginePin,sessionId:admittedSession,port,frame,abort,version:snapshot.version,mountedVersion:snapshot.version,bundle:JSON.stringify(snapshot.editorBundle??null),generation,ready:false,writable:false,nativeReadOnly:true,edit:0,blocked:false};current=r
@@ -1033,7 +1033,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   window.addEventListener('message',windowMessage)
   const unregisterPrivacy=registerDocumentDraftWriter(humanId,retirePrivacy,{suspend:suspendForAuth,hasDraft:()=>Boolean(metadataOnly||current?.phase?.dirty||current?.capture)})
   function wrapJournal(journal:NativeDraftJournal,r:Runtime):NativeDraftJournal{return {...journal,
-   async persist(draft,final=Boolean(r.retiring)){await journal.persist(draft,final);if(live(r))r.capture={...draft,bytes:draft.bytes.slice()}},
+   async persist(draft,final=Boolean(r.retiring)){await journal.persist(draft,final);if(live(r))r.capture={...draft,bytes:draft.format?draft.bytes:draft.bytes.slice()}},
    confirm:async(draft)=>{await journal.confirm(draft);if(r.capture?.editorRevision===draft.editorRevision)r.capture=undefined},
   }}
   function retireWrite(r:Runtime,closeJournal=true):Promise<boolean>{
@@ -1576,7 +1576,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
      // Adoption imports the canonical XLSX just as opening a workbook does.
      const adoptionBudget=nativeOpenBudget(save.bytes.byteLength,'file').stepMs
      const adopted=await r.port.adoptMerged(save,captureId,r.abort.signal,adoptionBudget).catch((error:unknown)=>{
-      if(live(r)&&error instanceof Error&&(error.message==='head_range_conflict'||error.message==='stale_base'))r.port.saveFailed(captureId,'The updated Sheet could not be opened.')
+      if(live(r)&&error instanceof Error&&(error.message==='head_range_conflict'||error.message==='stale_base'||error.message==='too_large'))r.port.saveFailed(captureId,'The updated Sheet could not be opened.')
       throw error
      })
      if(!live(r)||!r.writable)throw Error('native_merge_retired')
@@ -1994,7 +1994,7 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
   const ext=zip?(named.format==='xlsm'?'xlsm':'xlsx'):'json'
   const type=ext==='xlsm'?'application/vnd.ms-excel.sheet.macroEnabled.12':ext==='xlsx'?'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet':'application/json'
   const base=zip&&typeof named.name==='string'&&named.name.length>0&&named.name.length<=255?named.name.replace(/\.(xlsx|xlsm)$/i,''):draft.applicationId
-  const blob=new Blob([new Uint8Array(draft.bytes)],{type}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`${base}-${draft.lossy?'incomplete':'recovery'}.${ext}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),0)}
+  const blob=new Blob([draft.bytes as BlobPart],{type}),url=URL.createObjectURL(blob),link=document.createElement('a');link.href=url;link.download=`${base}-${draft.lossy?'incomplete':'recovery'}.${ext}`;link.click();setTimeout(()=>URL.revokeObjectURL(url),0)}
  const shownProposals=readVerified&&!retainedBuffer&&!connectionRetired?proposals:[],shownRecoveries=readVerified&&!offerWithdrawn?recoveries:[]
  // Compare reads both versions once per opening; a newer opening supersedes an older read.
  const openConflict=(recovery:NativeRecovery)=>{
@@ -2120,10 +2120,10 @@ export function NativeCraftEditorHost({workspaceId,pageId,humanId,enabled=false,
     </CreateSurface>
    : placeHistory?placeHistory(versionHistory):versionHistory)}
   {saveTrace?.reason==='storage_headroom'&&<div role="alert" className="border-y px-3 py-2">{STORAGE_HEADROOM_MESSAGE} Your draft stays in this editor.</div>}
-  {saveTrace?.reason==='document_too_large'&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>This workbook is larger than the 32 MiB a Sheet can save, so it is NOT saved on the server.</b> Your changes stay in this editor. Do not close the tab; remove data or split the workbook, or download it as a file.</p></div>}
+  {saveTrace?.reason==='document_too_large'&&<div role="alert" className="space-y-2 border-y px-3 py-2"><p><b>The workbook exceeds the save limit. Your changes have not been saved on the server.</b> Your changes stay in this editor. Do not close the tab; remove data or split the workbook, or download it as a file.</p></div>}
   {/* One sentence and two actions; the detail folded, so the grid keeps its room. */}
   {conflictShown&&!compareResolves&&<div role="alert" className="flex flex-wrap items-center gap-x-3 gap-y-1 border-y px-3 py-1.5 text-sm">
-   <p className="min-w-0 flex-1 basis-56">{saveTrace?.reason==='too_many_ranges'?'This change covers too many ranges. Try a smaller area.':saveTrace?.reason==='head_range_conflict'?'The same cell changed elsewhere. Your edit is still here.':realtimeSheet?'Review changes':'Not saved: this Sheet changed on the server meanwhile. Your changes are kept here.'}</p>
+   <p className="min-w-0 flex-1 basis-56">{saveTrace?.reason==='too_many_ranges'?'This change covers too many ranges. Try a smaller area.':saveTrace?.reason==='head_range_conflict'?'The same cell changed elsewhere. Your edit is still here.':saveTrace?.reason==='merge_adoption'?'The server saved a merged version. Load the latest version to see it and keep your local changes for comparison.':realtimeSheet?'Review changes':'Not saved: this Sheet changed on the server meanwhile. Your changes are kept here.'}</p>
    <div className="flex shrink-0 flex-wrap gap-2"><Button size="sm" onClick={()=>{if(realtimeSheet)void prepareLeave.current({keepLocal:true}).then(outcome=>{if(nativeLeaveCloses(outcome))setReopened(n=>n+1)});else setReopened(n=>n+1)}}>Load the latest version</Button><Button size="sm" variant="outline" onClick={()=>downloadDraft.current()}>Download my changes</Button></div>
    <details className="basis-full text-xs text-muted-foreground"><summary className="cursor-pointer">What happens</summary>{realtimeSheet?'Your changes stay in this editor. Loading the latest version keeps a local draft for comparison or download.':'Your changes stay in this editor and in this browser. Load the latest version to see what changed; your changes are offered beside it to compare or keep as a copy. Saving again here would be refused, because the server already holds a newer version.'}</details>
   </div>}

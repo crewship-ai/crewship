@@ -46,7 +46,8 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
   }
   const revisionOf = (file: { document: string; revision: string }) => `${file.document}:${file.revision}`
   function remember(file: GridcraftSavedFile) {
-    const capture: Capture = { file: { ...file, bytes: file.bytes.slice() }, checkpoint }
+    // MessagePort transferred this buffer to us. Only snapshotOf exposes a copy.
+    const capture: Capture = { file, checkpoint }
     files.set(file.requestId, capture)
     if (files.size > 16) files.delete(files.keys().next().value!)
     return capture
@@ -95,7 +96,7 @@ export function createGridcraftNativePort(options: GridcraftNativePortOptions): 
       try { options.onOpened?.(result) } catch { /* reporting only */ }
       const revision = revisionOf(result)
       current = revision
-      return { bytes: bytes.slice(), editorRevision: revision, documentId: result.document, revision, nativeState: revision }
+      return { bytes, editorRevision: revision, documentId: result.document, revision, nativeState: revision }
     },
     async snapshot(signal, requestId) {
       if (!opened) throw new Error("native_bootstrap_required")

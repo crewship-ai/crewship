@@ -6,11 +6,13 @@ import { uploadLimitBytes } from "./upload-limit"
 export interface AttachmentLimits {
   maxCount: number
   maxBytes: number
+  fileLimit?: (name: string) => number
 }
 
 /** Chat upload size matches the server. Count applies to the composer queue. */
 export const PROVISIONAL_ATTACHMENT_LIMITS: AttachmentLimits = {
   maxCount: 10,
+  fileLimit: uploadLimitBytes,
   get maxBytes() { return uploadLimitBytes() },
 }
 
@@ -47,7 +49,7 @@ export function validateAttachmentBatch(
   const rejected: RejectedFile[] = []
   for (const file of files) {
     if (file.size === 0) rejected.push({ file, reason: "empty" })
-    else if (file.size > limits.maxBytes) rejected.push({ file, reason: "too_large" })
+    else if (file.size > (limits.fileLimit?.(file.name) ?? limits.maxBytes)) rejected.push({ file, reason: "too_large" })
     else if (existingCount + accepted.length >= limits.maxCount) rejected.push({ file, reason: "too_many" })
     else accepted.push(file)
   }
@@ -61,7 +63,7 @@ export function refusalMessage(
 ): string {
   switch (reason) {
     case "too_large":
-      return `${name} exceeds ${Math.round(limits.maxBytes / 1024 / 1024)} MiB`
+      return `${name} exceeds ${Math.round((limits.fileLimit?.(name) ?? limits.maxBytes) / 1024 / 1024)} MiB`
     case "empty":
       return `${name} is empty`
     case "too_many":
@@ -132,9 +134,9 @@ export function createUploadQueue(onIdle?: () => void) {
 /** A short, sanitized reason class for a failed upload, from the closed set the
  *  client already classifies into. Never the server's own words, which can name
  *  a path or echo a driver error. Safe to show and to announce. */
-export function uploadFailureLabel(reason: string | undefined): string {
+export function uploadFailureLabel(reason: string | undefined, name?: string): string {
   switch (reason) {
-    case "too_large": return `too large (file limit ${uploadLimitBytes() / 1048576} MiB)`
+    case "too_large": return `too large (file limit ${uploadLimitBytes(name) / 1048576} MiB)`
     case "unsupported_type": return "type not allowed"
     case "empty": return "empty file"
     case "too_many": return "too many files"

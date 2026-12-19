@@ -56,7 +56,7 @@ function makeClient(format:'xlsx'|'xlsm'){
  }
 }
 let realtimeCapabilities: boolean | readonly SheetRealtimeCapability[]
-let adoptRefusal: "head_range_conflict" | undefined
+let adoptRefusal: "head_range_conflict" | "too_large" | undefined
 let adoptDelay=0
 let executed:Record<string,unknown>|null=null
 let client:ReturnType<typeof makeClient>
@@ -493,9 +493,9 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(sent).toContainEqual(expect.objectContaining({type:'gridcraft:save-ack',version:'5',revision:'5'}))
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','saved')
  })
- it('keeps a late head-only edit, never marks it saved, and offers recovery',async()=>{
+ it.each(['head_range_conflict','too_large'] as const)('protects edits made during merge after an editor refusal (%s)',async code=>{
   realtimeCapabilities=true
-  adoptRefusal='head_range_conflict'
+  adoptRefusal=code
   const persist=vi.fn()
   const confirm=vi.fn()
   mock.journal.mockResolvedValueOnce({persist,confirm,discardRecovered:vi.fn(),recovery:vi.fn().mockResolvedValue([]),onRetire:vi.fn(()=>()=>{}),close:vi.fn(),revokeRead:vi.fn()})
@@ -513,7 +513,7 @@ describe('a Sheet stored as its workbook file',()=>{
   expect(sent.find(message=>message.type==='gridcraft:adopt-merged')).toMatchObject({agentRanges:[],headRanges:[{sheet:'Data',a1:'C2'}]})
   expect(persist).toHaveBeenLastCalledWith(expect.objectContaining({editorRevision:'doc:3',bytes:Uint8Array.of(80,75,3,4,3)}),false)
   expect(confirm).not.toHaveBeenCalled()
-  expect(screen.getByRole('alert')).toHaveTextContent('The same cell changed elsewhere. Your edit is still here.')
+  expect(screen.getByRole('alert')).toHaveTextContent(code==='too_large'?'The server saved a merged version.':'The same cell changed elsewhere. Your edit is still here.')
   expect(screen.getByRole('button',{name:'Load the latest version'})).toBeEnabled()
   expect(screen.getByRole('button',{name:'Download my changes'})).toBeEnabled()
   expect(document.querySelector('[data-save-phase]')).toHaveAttribute('data-save-phase','draft')

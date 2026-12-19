@@ -207,3 +207,15 @@ describe("reading a limit", () => {
     expect(screen.queryByRole("region", { name: "Unsaved changes" })).toBeNull()
   })
 })
+
+it("allows only the server's advertised range for new workbook uploads", async () => {
+  const limit = makeLimiter({ key: "uploads.file_mib", group: "Uploads", display_name: "File size", unit: "MiB", value: 80, default: 80, max: 256 })
+  h.apiFetch.mockResolvedValue(ok({ limiters: [limit] }))
+  render(<RateLimitsTab workspaceId="ws1" />)
+  const input = await screen.findByLabelText("File size value")
+  expect(screen.getByText(/Only .xlsx and .xlsm workbooks can exceed 80 MiB/)).toBeInTheDocument()
+  fireEvent.change(input, { target: { value: "257" } })
+  expect(screen.getByRole("button", { name: "Save" })).toBeDisabled()
+  fireEvent.change(input, { target: { value: "256" } })
+  expect(screen.getByRole("button", { name: "Save" })).toBeEnabled()
+})

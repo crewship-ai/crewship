@@ -597,7 +597,7 @@ export function CrewFilesPanel(props: Omit<CrewFilesProps, "layout" | "initialPl
 
   const existing = (target: string, name: string) => (folders[target]?.items ?? []).find(i => i.name === name) ?? null
   const fileCheck = (file: File, target: string): { state: "ready" | "script" | "taken" | "blocked"; text: string; item?: CrewFileItem } => {
-    if (file.size > uploadLimitBytes()) return { state: "blocked", text: `${formatSize(file.size)} is over the ${formatSize(uploadLimitBytes())} limit. It won’t be uploaded.` }
+    if (file.size > uploadLimitBytes(file.name)) return { state: "blocked", text: `${formatSize(file.size)} is over the ${formatSize(uploadLimitBytes(file.name))} limit. It won’t be uploaded.` }
     const refusal = fileDropRefusal(crewId, target, file.name)
     if (refusal) return { state: "blocked", text: DROP_REFUSAL_TEXT[refusal] }
     const item = existing(target, file.name)

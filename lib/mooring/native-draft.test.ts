@@ -1,3 +1,4 @@
+import { GRIDCRAFT_MAX_FILE_BYTES } from "./gridcraft-draft-file"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { Buffer } from "node:buffer"
 import type { DocumentDraft } from "../document-queue"
@@ -34,7 +35,7 @@ it("reuses the existing journal with bounded native opt-in and offers reload dra
   await first.close()
   const reloaded = await openNativeDraftJournal(scope)
   const recovered = await reloaded.recovery()
-  // Base64 of a 64 MiB workbook (about 85.4 MiB) plus the row fits; the protected store seals it within 128 MiB.
+  // The encoded budget still admits the old base64 rows.
   expect(mock.open).toHaveBeenCalledWith("h", "w", "p", { maxDraftBytes: 96 * 1024 * 1024, requireExclusive: true })
   expect(recovered).toHaveLength(1)
   expect(recovered[0].actions).toEqual(["compare", "copy"])
@@ -209,11 +210,11 @@ it("keeps the file of a refused save as a lossy draft that is only offered for d
   expect(Array.from(recovered.draft.bytes)).toEqual([0x50, 0x4b, 7])
   await reopened.close()
 })
-it("keeps a workbook file draft up to 64 MiB, only when it is a zip, and carries its format through the journal", async () => {
+it("keeps a workbook file draft up to the workbook limit, only when it is a zip, and carries its format through the journal", async () => {
   const pk = (n: number) => { const b = new Uint8Array(n); b[0] = 0x50; b[1] = 0x4b; return b }
   const wb = (bytes: Uint8Array, format: "xlsx" | "xlsm" = "xlsm"): NativeDraft => ({ ...draft(), applicationId: "gridcraft", format, bytes })
   expect(validNativeDraft(wb(pk(40 * 1024 * 1024)))).toBe(true)
-  expect(validNativeDraft(wb(pk(64 * 1024 * 1024 + 1)))).toBe(false)
+  expect(validNativeDraft(wb(pk(GRIDCRAFT_MAX_FILE_BYTES + 1)))).toBe(false)
   expect(validNativeDraft(wb(new Uint8Array([0x7b, 0x7d])))).toBe(false)
   expect(validNativeDraft({ ...wb(pk(4)), format: "xls" as never })).toBe(false)
   // The file format, its limit and signature belong to the application's adapter; a format no adapter
@@ -291,4 +292,24 @@ it("keeps a workbook draft's touched cells through the journal, and retires the 
   expect(lenient?.draft.touched).toBe("unknown")
   expect(lenient?.draft.touchedBase).toBeUndefined()
   await again.close()
+})
+
+it("reads legacy workbook rows and preserves the previous row after a failed replacement", async () => {
+  const sheet = { ...scope, applicationId: "gridcraft" }
+  const store = storage()
+  mock.open.mockResolvedValue(store)
+  const { bytes: _ignored, ...metadata } = draft()
+  const file = { ...metadata, applicationId: "gridcraft", format: "xlsx" as const }
+  rows.set("old", { id: "old", schema: 1, epoch: "native-v1", attempted: true, update: "", snapshot: JSON.stringify({ ...file, kind: "native-whole-document-v1", nativeBase64: "UEsDBA==" }) })
+  const journal = await openNativeDraftJournal(sheet)
+  expect((await journal.recovery())[0].draft.bytes).toEqual(Uint8Array.of(80, 75, 3, 4))
+  await journal.persist({ ...file, bytes: Uint8Array.of(80, 75, 1) })
+  store.put.mockRejectedValueOnce(new DOMException("full", "QuotaExceededError"))
+  const next = { ...file, bytes: Uint8Array.of(80, 75, 2) }
+  await expect(journal.persist(next)).rejects.toThrow("full")
+  await journal.confirm(next)
+  await journal.close()
+  const reopened = await openNativeDraftJournal(sheet)
+  expect((await reopened.recovery())[1].draft.bytes).toEqual(Uint8Array.of(80, 75, 1))
+  await reopened.close()
 })

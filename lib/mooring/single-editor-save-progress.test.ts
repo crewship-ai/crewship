@@ -188,3 +188,30 @@ describe("uploadWithProgress", () => {
     await expect(uploadWithProgress("https://elsewhere.example/api/x", { method: "POST", headers: {}, body: "a", signal: new AbortController().signal }, () => {})).rejects.toThrow("native_upload_refused")
   })
 })
+
+it("keeps a large realtime workbook moving beyond ten minutes and stops it at fifteen", async () => {
+  vi.useFakeTimers()
+  const bytes = new Uint8Array(33 * 1024 * 1024)
+  bytes.set([80, 75])
+  const journal = { async persist() {}, async confirm() {}, async recovery() { return [] }, onRetire: () => () => {}, async close() {}, async revokeRead() {}, async discardRecovered() {} }
+  let progress: SaveProgress | undefined
+  let signal: AbortSignal | undefined
+  const controller = createSingleEditorSave({
+    workspaceId: "w", pageId: "p", applicationId: "gridcraft", enginePin: "engine", generation: "1", sessionId: "tab", baseVersion: "1", format: "xlsx",
+    journal, engine: { async snapshot() { return { bytes, editorRevision: "doc:2", captureId: "c1" } } },
+    transport: { save(_request, abort, report) { signal = abort; progress = report; return new Promise(() => {}) } },
+    onState() {}, async adoptMerged() { throw Error("unexpected merge") },
+  })
+  try {
+    controller.edited()
+    const saving = controller.save().catch(() => {})
+    await vi.waitFor(() => expect(progress).toBeTypeOf("function"))
+    for (let i = 1; i <= 10; i++) {
+      expect(signal?.aborted).toBe(false)
+      progress!(i * 1024, bytes.length)
+      await vi.advanceTimersByTimeAsync(90_000)
+    }
+    expect(signal?.aborted).toBe(true)
+    await saving
+  } finally { await controller.close() }
+})

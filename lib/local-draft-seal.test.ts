@@ -94,3 +94,19 @@ it("a cipher already returned is not closed by a later abort of its construction
   caller.abort()
   await expect(cipher.seal("text", "source")).resolves.toBeTypeOf("string")
 })
+
+it("binds encrypted workbook chunks to their manifest and rejects damaged or truncated bytes", async () => {
+  const cipher = await createLocalDraftCipher(scope)
+  const envelope = JSON.parse(await cipher.seal("metadata", "draft")).envelope
+  const blob = new Blob(["PK-private"])
+  const sealed = await cipher.sealWorkbook(blob, "file-id")
+  await expect(cipher.openWorkbook(sealed, "file-id", envelope, blob.size)).rejects.toThrow()
+  const manifest = await cipher.seal("metadata", "draft")
+  await cipher.open(manifest, "draft")
+  await expect(cipher.openWorkbook(sealed, "another-file", envelope, blob.size)).rejects.toThrow()
+  await expect(cipher.openWorkbook(sealed.slice(1), "file-id", envelope, blob.size)).rejects.toThrow()
+  const changed = new Blob([sealed.slice(0, -1), Uint8Array.of(new Uint8Array(await sealed.slice(-1).arrayBuffer())[0] ^ 1)])
+  await expect(cipher.openWorkbook(changed, "file-id", envelope, blob.size)).rejects.toThrow()
+  expect(await (await cipher.openWorkbook(sealed, "file-id", envelope, blob.size)).text()).toBe("PK-private")
+  cipher.close()
+})

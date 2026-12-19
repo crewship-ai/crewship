@@ -59,7 +59,7 @@ function sentence(text: string): string {
 export type FileRequestKind = "read" | "write"
 
 /** The next step for a status, independent of what the server said. */
-function nextStep(status: number, kind: FileRequestKind = "write"): string {
+function nextStep(status: number, kind: FileRequestKind = "write", name?: string): string {
   switch (status) {
     case 400: return kind === "write" ? "Pick a folder in the agent’s home or in Crew shared and try again." : "Refresh the list and try again."
     case 401: return "Sign in again and retry."
@@ -67,7 +67,7 @@ function nextStep(status: number, kind: FileRequestKind = "write"): string {
     case 404: return "The folder may have been moved or deleted. Refresh the list and try again."
     case 409: return "Something with that name is in the way. Rename the file and try again."
     case 412: return "The file changed since you opened it. Refresh and try again."
-    case 413: return `One upload can be at most ${formatLimit(uploadLimitBytes())}. Split the file or compress it.`
+    case 413: return `One upload can be at most ${formatLimit(uploadLimitBytes(name))}. Split the file or compress it.`
     case 507: return "The server is out of space. Free some space or ask an admin."
     default:
       return status >= 500 ? "The server had a problem. Try again in a moment." : "Try again."
@@ -112,7 +112,7 @@ export function networkFileError(cause: unknown): FileRequestError {
 
 /** The error for a file refused before sending because it exceeds the single-request cap. */
 export function tooLargeFileError(name: string, size: number): FileRequestError {
-  return new FileRequestError(413, `${name} is ${formatLimit(size)}. ${nextStep(413)}`, null)
+  return new FileRequestError(413, `${name} is ${formatLimit(size)}. ${nextStep(413, "write", name)}`, null)
 }
 
 /** Message of whatever a file request threw. */

@@ -1,3 +1,5 @@
+import { GRIDCRAFT_MAX_FILE_BYTES } from "./gridcraft-draft-file"
+import { decodeBytes } from "./workbook-wire"
 import type { NativeSaveReceipt, NativeSaveRequest } from "./single-editor-save"
 
 import { validNativeVersion } from "./native-draft"
@@ -23,7 +25,7 @@ export const sheetRecord = (value: unknown): value is Record<string, unknown> =>
 const label = (value: unknown, limit: number): value is string => typeof value === "string" && value.length > 0 && value.length <= limit && !/[\x00-\x1f\x7f]/.test(value)
 const range = /^\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6}(?::\$?[A-Z]{1,3}\$?[1-9][0-9]{0,6})?$/
 const hash = /^sha256:[a-f0-9]{64}$/
-const MAX_WORKBOOK_BYTES = 64 * 1024 * 1024
+
 
 export function readSheetRealtimeAuthority(raw: unknown, generation: string | undefined): { canEdit: boolean; generation?: string } | undefined {
   if (!sheetRecord(raw) || raw.realtime_sheet !== true || typeof raw.can_edit !== "boolean" || typeof raw.can_write !== "boolean" || raw.holder !== null) return
@@ -64,11 +66,9 @@ export async function readMergedSheetSave(raw: unknown, submitted: NativeSaveReq
   const agentRanges = sheetRanges(raw.agent_ranges, SHEET_MERGE_RANGE_LIMIT)
   const overlap = sheetRanges(raw.overlap, SHEET_MERGE_RANGE_LIMIT)
   const headRanges = sheetRanges(raw.head_ranges, SHEET_MERGE_RANGE_LIMIT)
-  if (!agentRanges || !headRanges || !overlap || typeof raw.bytes !== "string" || raw.bytes.length > Math.ceil(MAX_WORKBOOK_BYTES / 3) * 4) return
+  if (!agentRanges || !headRanges || !overlap) return
   try {
-    const decoded = atob(raw.bytes)
-    if (!decoded.length || decoded.length > MAX_WORKBOOK_BYTES) return
-    const bytes = Uint8Array.from(decoded, c => c.charCodeAt(0))
+    const bytes = decodeBytes(raw.bytes, GRIDCRAFT_MAX_FILE_BYTES)
     const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes))
     const actual = "sha256:" + Array.from(digest, b => b.toString(16).padStart(2, "0")).join("")
     if (actual !== contentHash) return

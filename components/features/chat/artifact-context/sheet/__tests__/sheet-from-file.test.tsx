@@ -329,6 +329,14 @@ describe("SheetFromFileRow", () => {
     expect(screen.getByText(/not available on this server/)).toBeInTheDocument()
   })
 
+  it("offers a large workbook under the administrator's current limit", () => {
+    h.workbook = true
+    withUploadLimit(128, () => {
+      row({ file: xlsx("Budget.xlsx", 100 * MiB) })
+      expect(screen.getByRole("button", { name: /Open Budget.xlsx as a Sheet/ })).toBeEnabled()
+    })
+  })
+
   it("says a large workbook is not attached and what the limits are", () => {
     withUploadLimit(32, () => {
       row({ attached: false, file: xlsx("Budget.xlsx", 33 * MiB) })

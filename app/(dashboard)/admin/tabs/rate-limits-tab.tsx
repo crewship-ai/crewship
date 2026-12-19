@@ -252,7 +252,7 @@ function validDraft(l: Limiter, raw: string): boolean {
 /** What each area protects, in one line, and its tile. Unknown groups fall
  *  back to the gauge. */
 const GROUP_META: Record<string, { icon: LucideIcon; tint: string; about: string }> = {
-  Uploads: { icon: FileText, tint: "var(--primary)", about: "Set the maximum size of each new file across all workspaces" },
+  Uploads: { icon: FileText, tint: "var(--primary)", about: "Set the size limit for new uploads across all workspaces. Only .xlsx and .xlsm workbooks can exceed 80 MiB. Lowering this limit does not prevent saving an existing Sheet." },
   "HTTP (per-IP)": { icon: Globe, tint: "var(--primary)", about: "Requests per client address, before anything else runs" },
   Login: { icon: KeyRound, tint: "var(--destructive)", about: "When repeated failed sign-ins lock an account, and for how long" },
   Notifications: { icon: Bell, tint: "var(--purple)", about: "How many messages one recipient can get before throttling" },

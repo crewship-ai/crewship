@@ -10,9 +10,9 @@ export interface RefusedFile {
 }
 
 /** The chip's short reason for a file refused before upload. */
-export function refusalReason(reason: AttachmentRefusal, limits: AttachmentLimits = PROVISIONAL_ATTACHMENT_LIMITS): string {
+export function refusalReason(reason: AttachmentRefusal, limits: AttachmentLimits = PROVISIONAL_ATTACHMENT_LIMITS, name = ""): string {
   switch (reason) {
-    case "too_large": return `Larger than ${Math.round(limits.maxBytes / 1024 / 1024)} MB`
+    case "too_large": return `Larger than ${Math.round((limits.fileLimit?.(name) ?? limits.maxBytes) / 1024 / 1024)} MB`
     case "empty": return "The file is empty"
     case "too_many": return `At most ${limits.maxCount} files per message`
   }
@@ -28,7 +28,7 @@ export function V5AttachmentRefusals({ refused, onRemove }: { refused: RefusedFi
   return (
     <div data-testid="v5-attachment-refusals" className="flex flex-wrap gap-1.5">
       {refused.map((f) => (
-        <V5AttachmentFailedChip key={f.id} name={f.name} reason={refusalReason(f.reason)} onRemove={() => onRemove(f.id)} />
+        <V5AttachmentFailedChip key={f.id} name={f.name} reason={refusalReason(f.reason, PROVISIONAL_ATTACHMENT_LIMITS, f.name)} onRemove={() => onRemove(f.id)} />
       ))}
     </div>
   )

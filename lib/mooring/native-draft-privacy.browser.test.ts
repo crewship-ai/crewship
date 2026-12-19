@@ -93,3 +93,29 @@ it("rejects read revocation from a closed lifecycle and preserves a fresh author
   }, scope)
   expect({ retiredRejected, bytes }).toEqual({ retiredRejected: true, bytes: [[7]] })
 }))
+
+it("recovers an encrypted workbook over 80 MiB and retains it on a stale acknowledgement", () => withBrowser(async a => {
+  const result = await a.evaluate(async ({ scope, fixture }) => {
+    const w = window as unknown as NativeWindow
+    const sheet = { ...scope, applicationId: "gridcraft" }
+    const journal = await w.nativeDraft.openNativeDraftJournal(sheet)
+    const bytes = new Uint8Array(80 * 1024 * 1024 + 1)
+    bytes.set([80, 75, 3, 4])
+    bytes[bytes.length - 1] = 123
+    const draft = { ...fixture, applicationId: sheet.applicationId, bytes, format: "xlsx" as const, touched: ["A1"] }
+    await journal.persist(draft)
+    bytes[bytes.length - 1] = 44
+    await journal.confirm(draft)
+    await journal.close()
+    const raw = await w.legacyDraft.openDocumentDrafts(sheet.human, sheet.workspace, sheet.page)
+    const [row] = await raw.load()
+    raw.close()
+    await navigator.locks.request(`crewship-document-drafts:${JSON.stringify([sheet.human, sheet.workspace, sheet.page])}`, () => {})
+    const reopened = await w.nativeDraft.openNativeDraftJournal(sheet)
+    const [recovered] = await reopened.recovery()
+    await reopened.close()
+    return { sealed: JSON.parse(row.snapshot).format, encryptedSize: row.workbook?.size, size: recovered.draft.bytes.length, last: recovered.draft.bytes.at(-1), touched: recovered.draft.touched }
+  }, { scope, fixture })
+  expect(result).toMatchObject({ sealed: "crewship-local-draft-v1", size: 80 * 1024 * 1024 + 1, last: 123, touched: ["A1"] })
+  expect(result.encryptedSize).toBeGreaterThan(result.size)
+}), 60_000)
