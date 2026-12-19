@@ -28,7 +28,7 @@ func (d *craftNativeDocumentsHTTP) mutateRealtimeWorkbook(w http.ResponseWriter,
 	ctx := context.WithValue(r.Context(), craftRealtimeWriteKey{}, true)
 	if operation == "reconcile" {
 		out, err := a.lookup(ctx, s, lease, d.human.clock, true)
-		craftRealtimeWorkbookResult(w, out, err)
+		craftRealtimeWorkbookResult(w, r, out, err)
 		return
 	}
 	if craftContentHash(body.Bytes) != body.ContentHash {
@@ -41,10 +41,11 @@ func (d *craftNativeDocumentsHTTP) mutateRealtimeWorkbook(w http.ResponseWriter,
 		return
 	}
 	out, err := d.saveRealtimeWorkbook(ctx, s, lease, a, body.Bytes, touched)
-	craftRealtimeWorkbookResult(w, out, err)
+	craftRealtimeWorkbookResult(w, r, out, err)
 }
 
-func craftRealtimeWorkbookResult(w http.ResponseWriter, out any, err error) {
+func craftRealtimeWorkbookResult(w http.ResponseWriter, r *http.Request, out any, err error) {
+	w.Header().Add("Vary", "Accept")
 	var loss *craftsession.FidelityLossError
 	switch {
 	case errors.As(err, &loss):
@@ -58,6 +59,12 @@ func craftRealtimeWorkbookResult(w http.ResponseWriter, out any, err error) {
 	case err != nil:
 		craftNativeDocumentError(w, err)
 	default:
+		if merged, ok := out.(craftRealtimeMerged); ok && wantsWorkbookBinary(r) {
+			data := merged.Bytes
+			merged.Bytes = nil
+			writeWorkbookBinary(w, merged, data)
+			return
+		}
 		writeJSON(w, 200, out)
 	}
 }

@@ -677,7 +677,7 @@ func (m *craftNativeAgentManager) applyTool(ctx context.Context, e *craftNativeA
 		attempt.replacementSummary = &summary
 	}
 	if len(commands) > 0 {
-		upload, err := store.ReserveUpload(active, e.grant.Scope, craftNativeReservation(int64(limit)))
+		upload, err := store.ReserveUpload(active, e.grant.Scope, nativeAgentReservation(store, len(native)))
 		if err != nil {
 			// Refused before the engine wrote, so the request ID stays retryable.
 			forgetNativeAgentAttempt(e, input.RequestID, attempt)
@@ -903,7 +903,7 @@ func (m *craftNativeAgentManager) proposeTool(ctx context.Context, e *craftNativ
 	active, cancel := context.WithTimeout(ctx, proposeWindow)
 	defer cancel()
 	limit := nativeAgentCandidateLimit(store)
-	upload, err := store.ReserveUpload(active, e.grant.Scope, craftNativeReservation(int64(limit)))
+	upload, err := store.ReserveUpload(active, e.grant.Scope, nativeAgentReservation(store, len(native)))
 	if err != nil {
 		forgetNativeAgentAttempt(e, input.RequestID, attempt)
 		return mooring.NativeProposal{}, err
@@ -1027,11 +1027,19 @@ func craftNativeAgentSheetRecord(e *craftNativeAgentEntry) mooring.NativeRecord 
 	}
 }
 
-// nativeAgentCandidateLimit is the largest document an agent change may save: a workbook file
-// up to one storage upload less the manifest room (64 MiB - 256 KiB), a native document 32 MiB.
+// A workbook snapshot can grow beyond its base when the engine saves an edit.
+// Reserve the base up front and charge the actual candidate under the writer
+// fence, so a small edit does not need a full-size workbook of free quota.
+func nativeAgentReservation(store *mooring.NativeStore, baseBytes int) int64 {
+	if store.Workbook() {
+		return craftNativeReservation(int64(baseBytes))
+	}
+	return craftNativeReservation(int64(nativeAgentCandidateLimit(store)))
+}
+
 func nativeAgentCandidateLimit(store *mooring.NativeStore) int {
 	if store.Workbook() {
-		return int(artifacts.MaxStorageUploadBytes) - (256 << 10)
+		return mooring.MaxWorkbookBytes
 	}
 	return 32 << 20
 }
@@ -1197,10 +1205,10 @@ func nativeAgentChangeRefused(w http.ResponseWriter, err error) bool {
 	return true
 }
 
-// craftNativeReservation is the storage reservation for a document of at most size bytes: its
-// size and room for the manifest, never more than one storage upload admits (64 MiB).
+// Include room for the manifest and row metadata. The store enforces the
+// upload limit for its own format.
 func craftNativeReservation(size int64) int64 {
-	return min(size+(256<<10), artifacts.MaxStorageUploadBytes)
+	return size + (256 << 10)
 }
 
 // nativeAgentOperationID names one agent change on the server: the request ID is the model's
