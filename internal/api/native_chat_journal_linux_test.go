@@ -164,11 +164,11 @@ func runNativeChat(t *testing.T) {
 		return &provider.ExecResult{ExecID: "native-chat", Reader: io.NopCloser(bytes.NewReader(out))}, nil
 	}
 	exerciseArtifactAgent(t, &nativeChatHooks{runtime: runtime, journal: func(w *journal.Writer) orchestrator.JournalEmitter { return chatJournal{w} }, proxyTransport: proxyAuditFixtureTransport{endpoint}, exercise: func(f *artifactPrincipalFixture, host, cookie string) {
-		exerciseNativeSocket(t, f, host, cookie, nonce)
+		messageID := exerciseNativeSocket(t, f, host, cookie, nonce)
 		if hits.Load() != 1 || runtime.starts.Load() != 1 || !verified.Load() {
 			t.Fatalf("upstream=%d launches=%d verified=%t", hits.Load(), runtime.starts.Load(), verified.Load())
 		}
-		verifyNativeDraft(t, f, host, cookie, proof)
+		verifyNativeDraft(t, f, host, cookie, proof, messageID)
 	}})
 }
 
@@ -276,7 +276,7 @@ func nativeOwnerGet(t *testing.T, addr, cookie string, out any) {
 	}
 }
 
-func exerciseNativeSocket(t *testing.T, f *artifactPrincipalFixture, host, cookie, nonce string) {
+func exerciseNativeSocket(t *testing.T, f *artifactPrincipalFixture, host, cookie, nonce string) string {
 	var ticket struct{ Token string }
 	nativeOwnerGet(t, host+"/api/v1/ws-token?workspace_id="+f.a.WorkspaceID, cookie, &ticket)
 	conn, _, err := websocket.DefaultDialer.DialContext(t.Context(), "ws"+strings.TrimPrefix(host, "http")+"/ws", nil)
@@ -303,7 +303,12 @@ func exerciseNativeSocket(t *testing.T, f *artifactPrincipalFixture, host, cooki
 		if err = conn.ReadJSON(&frame); err != nil {
 			t.Fatal(err)
 		}
-		var payload struct{ Type string }
+		var payload struct {
+			Type     string
+			Metadata struct {
+				MessageID string `json:"message_id"`
+			}
+		}
 		_ = json.Unmarshal(frame.Payload, &payload)
 		if frame.Type == "error" || payload.Type == "error" {
 			t.Fatal("chat returned error")
@@ -314,12 +319,15 @@ func exerciseNativeSocket(t *testing.T, f *artifactPrincipalFixture, host, cooki
 			send(map[string]any{"type": "send_message", "payload": map[string]any{"session_id": f.a.ChatID, "content": "Create a private HTML project using artifact_create. Check both network routes. " + nonce, "metadata": map[string]any{"artifact_project_intent": map[string]string{"submission_id": "native-" + nonce}}}})
 		}
 		if sent && payload.Type == "done" {
-			return
+			if payload.Metadata.MessageID == "" {
+				t.Fatal("terminal chat event has no assistant message ID")
+			}
+			return payload.Metadata.MessageID
 		}
 	}
 }
 
-func verifyNativeDraft(t *testing.T, f *artifactPrincipalFixture, host, cookie, proof string) {
+func verifyNativeDraft(t *testing.T, f *artifactPrincipalFixture, host, cookie, proof, messageID string) {
 	var draft struct {
 		PageID   string `json:"page_id"`
 		Latest   int    `json:"latest_version"`
@@ -341,6 +349,15 @@ func verifyNativeDraft(t *testing.T, f *artifactPrincipalFixture, host, cookie, 
 	if err != nil {
 		t.Fatal("admitted chat run did not create owner draft", err)
 	}
+	// The bridge may send done after an unsuccessful status update. Check
+	// the committed assistant message and journal projection independently.
+	var reply string
+	err = f.rig.db.QueryRow(`SELECT content FROM conversation_messages
+ WHERE id=? AND session_id=? AND run_id=? AND agent_id=? AND role='assistant'`,
+		messageID, f.a.ChatID, run, f.a.AgentID).Scan(&reply)
+	if err != nil || reply != "DRAFT_CONFIRMED" {
+		t.Fatalf("missing or incorrect persisted assistant response for the admitted run: %v", err)
+	}
 	// Egress is attributed to the crew and agent, not a per-run trace. The
 	// fresh database and single CLI invocation isolate the two requests.
 	deadline := time.Now().Add(8 * time.Second)
@@ -355,11 +372,16 @@ func verifyNativeDraft(t *testing.T, f *artifactPrincipalFixture, host, cookie, 
 		if err != nil {
 			t.Fatal(err)
 		}
-		if start == 1 && end == 1 && allowed == 1 && denied == 1 {
+		record, err := journal.GetRunByID(t.Context(), f.rig.db, f.a.WorkspaceID, run)
+		if err != nil {
+			t.Fatal(err)
+		}
+		completed := record != nil && record.ID == run && record.AgentID == f.a.AgentID && record.ChatID == f.a.ChatID && record.Status == journal.RunStatusCompleted
+		if completed && start == 1 && end == 1 && allowed == 1 && denied == 1 {
 			return
 		}
 		if time.Now().After(deadline) {
-			t.Fatalf("journal start=%d end=%d allowed=%d denied=%d", start, end, allowed, denied)
+			t.Fatalf("journal completed=%t start=%d end=%d allowed=%d denied=%d", completed, start, end, allowed, denied)
 		}
 		time.Sleep(50 * time.Millisecond)
 	}
