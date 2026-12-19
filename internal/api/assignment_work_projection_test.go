@@ -294,7 +294,7 @@ func TestAssignmentProjectionRetainedAnswer(t *testing.T) {
 				}
 			}
 			var result, outcome, message, stored string
-			if err = db.QueryRow(`SELECT result_summary,outcome,COALESCE(error_message,''),json_extract(t.run_result_json,'$.assignment_result') FROM assignments a JOIN work_attempts t ON t.run_id=? WHERE a.id='projection'`, a.RunID).Scan(&result, &outcome, &message, &stored); err != nil {
+			if err = db.QueryRow(`SELECT result_summary,outcome,COALESCE(error_message,''),json_extract(t.run_result_json,'$.metadata.assignment_result') FROM assignments a JOIN work_attempts t ON t.run_id=? WHERE a.id='projection'`, a.RunID).Scan(&result, &outcome, &message, &stored); err != nil {
 				t.Fatal(err)
 			}
 			if outcome != tc.wantOutcome || stored != answer || tc.state != work.StateSucceeded && message != detail {
