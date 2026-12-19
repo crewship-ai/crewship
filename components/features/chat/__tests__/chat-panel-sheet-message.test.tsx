@@ -325,6 +325,14 @@ describe("sent while the Sheet's editor is still opening", () => {
     act(() => editor.status?.(opened))
     await waitFor(() => expect(chat.sendMessage).toHaveBeenCalledWith("Update it", { artifact_refs: [{ page_id: "pg_1", version: "3" }] }))
   })
+  it("cancels the held send if another Sheet opens before the version arrives", async () => {
+    await openingSheet()
+    send()
+    editor.silent = false
+    fireEvent.click(screen.getByRole("button", { name: "Open second workbook" }))
+    await waitFor(() => expect(toast.error).toHaveBeenCalledWith(expect.stringContaining("selected Sheet changed")))
+    expect(chat.sendMessage).not.toHaveBeenCalled()
+  })
   it("waits while no version is known yet, then goes with the one the editor shows", async () => {
     access.value = { allowed: true, default_allowed: true, max_sheets: 1 }
     await openingSheet()
