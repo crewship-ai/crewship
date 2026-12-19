@@ -16,6 +16,8 @@ reports are ignored build output, not an operational procedure.
 
 ## Contents
 
+- [Check historical subscription charges](subscription-ledger.md) — read-only SQL for possible duplicate CLI billing.
+
 - [`ci-cd-implementation-2026-09-11.md`](ci-cd-implementation-2026-09-11.md) —
   the CI/CD publication runbook: CI Result composition, image and binary
   publication, exact-SHA gates, nightly/smoke verification, signing and

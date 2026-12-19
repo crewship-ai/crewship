@@ -199,7 +199,7 @@ func (rt *ScheduledRuntime) Run(ctx context.Context, a dispatch.Assignment, star
 	if err := launch.RecordResult(settleCtx, work.RunResult{ExitCode: exitCode, ErrorMessage: errMsg, Metadata: meta}); err != nil {
 		return fmt.Errorf("scheduled run result not preserved: %w: %w", work.ErrRunResultUnstored, err)
 	}
-	if usage, ok := chatbridge.ResultUsageForLedger(info.WorkspaceID, info.CrewID, in.AgentID, resolvedModel, acc.ResultMeta()); ok {
+	if usage, ok := chatbridge.ResultUsageForLedger(info.WorkspaceID, info.CrewID, in.AgentID, resolvedModel, acc.MeteredResultMeta()); ok {
 		if err := h.resolver.RecordCost(settleCtx, usage); err != nil {
 			h.logger.Warn("failed to record scheduled cost", "run_id", a.RunID, "error", err)
 		}

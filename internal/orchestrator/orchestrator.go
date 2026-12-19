@@ -580,10 +580,12 @@ type RunOutputState struct {
 // AgentEvent is a streaming event emitted during an agent run, such as text
 // output, tool calls, thinking steps, or completion signals.
 type AgentEvent struct {
-	Type      string    `json:"type"`
-	Content   string    `json:"content"`
-	Metadata  any       `json:"metadata,omitempty"`
-	Timestamp time.Time `json:"ts"`
+	// Host-only payer decision. CLI metadata cannot suppress metered billing.
+	subscriptionUsage bool
+	Type              string    `json:"type"`
+	Content           string    `json:"content"`
+	Metadata          any       `json:"metadata,omitempty"`
+	Timestamp         time.Time `json:"ts"`
 }
 
 // EventHandler is a callback that receives streaming events during an agent run.
