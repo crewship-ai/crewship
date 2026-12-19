@@ -116,6 +116,6 @@ The required CI conformance lane provides the pinned native 0.169.0 artifact
 and rejects missing, skipped or failed fixture execution. A successful receipt
 includes the actual native version, immutable image ID and artifact SHA-256.
 
-The product catalog selects Codex 0.177.4. The CI fixture above exercises a
-different version. To qualify a deployed image, repeat the shell check with
+The product catalog selects Codex 0.177.4 independently of the CI fixture pin.
+To qualify a deployed image, repeat the shell check with
 the exact native artifact selected for that image and retain its receipt.

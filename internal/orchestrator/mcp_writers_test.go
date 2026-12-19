@@ -712,9 +712,9 @@ func TestWriteMCPCodexArtifactApproval(t *testing.T) {
 			body := c.calls[0].body
 			want := 0
 			if tc.want {
-				want = 1
+				want = 2
 			}
-			if strings.Count(body, "approval_mode") != want || strings.Contains(body, "[mcp_servers.crewship-routines]\ntools.artifact_create.approval_mode = \"approve\"\n") != tc.want {
+			if strings.Count(body, "approval_mode") != want || strings.Contains(body, "[mcp_servers.crewship-routines]\ntools.artifact_create.approval_mode = \"approve\"\ntools.artifact_versions.approval_mode = \"approve\"\n") != tc.want {
 				t.Fatalf("unexpected tool approvals:\n%s", body)
 			}
 		})

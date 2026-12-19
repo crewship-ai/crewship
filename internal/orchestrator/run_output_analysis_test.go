@@ -105,6 +105,13 @@ func TestRetainedAnalysisUsesSemanticFailureInsteadOfZeroExit(t *testing.T) {
 			}
 		})
 	}
+	t.Run("codex namespace denied", func(t *testing.T) {
+		o, run := retainedAnalysisFixture(t, "CODEX_CLI", `{"type":"turn.completed","usage":{"input_tokens":10}}`+"\n", "bwrap: No permissions to create new namespace private\n", 0)
+		a, err := o.AnalyzeRetainedRun(t.Context(), run)
+		if err != nil || !a.Failed || a.ErrorMessage != codexNamespace || a.Metadata["assignment_result"] != "" {
+			t.Fatalf("analysis=%+v err=%v", a, err)
+		}
+	})
 }
 
 func TestRetainedAnalysisIgnoresStderrAndRequiresStructuredTerminal(t *testing.T) {
@@ -225,13 +232,5 @@ func checkRetainedCodexCapturedReconnect(t *testing.T) {
 	analysis, err := o.AnalyzeRetainedRun(t.Context(), run)
 	if err != nil || analysis.Failed || analysis.Unknown {
 		t.Fatalf("recovered retained turn: analysis=%+v err=%v", analysis, err)
-	}
-}
-
-func TestRetainedCodexNamespaceFailure(t *testing.T) {
-	o, run := retainedAnalysisFixture(t, "CODEX_CLI", `{"type":"turn.completed","usage":{"input_tokens":10}}`+"\n", "bwrap: No permissions to create new namespace private\n", 0)
-	a, err := o.AnalyzeRetainedRun(t.Context(), run)
-	if err != nil || !a.Failed || a.ErrorMessage != codexNamespace || a.Metadata["assignment_result"] != "" {
-		t.Fatalf("analysis=%+v err=%v", a, err)
 	}
 }

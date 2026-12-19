@@ -507,6 +507,7 @@ func writeMCPCodex(
 		// using the same name and URL, must keep its own approval policy.
 		if i == beforeRoutines && injectedRoutines && codexSidecarTools(req) {
 			b.WriteString("tools.artifact_create.approval_mode = \"approve\"\n")
+			b.WriteString("tools.artifact_versions.approval_mode = \"approve\"\n")
 		}
 		if s.Command != "" {
 			fmt.Fprintf(&b, "command = %s\n", tomlString(s.Command))

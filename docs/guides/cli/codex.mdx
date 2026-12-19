@@ -192,9 +192,11 @@ when [memory](/guides/agent-memory) is enabled for the run and the sidecar is
 healthy. If the sidecar reports `memory_configured: false`, Crewship skips
 the built-in memory server. Both servers use HTTP. A user-declared server of
 the same name wins. For CODING and FULL with a healthy active sidecar,
-only the injected routines server gets a per-tool Codex approval for
-`artifact_create`. Crewship still checks the live run, requester and creation
-limits. Overrides and other tools receive no automatic approval setting.
+only the injected routines server gets per-tool Codex approvals for
+`artifact_create` and the read-only `artifact_versions`. Crewship still checks
+the live run, requester, access to the requested artifact and creation limits.
+Overrides and other tools, including `artifact_publish`, receive no automatic
+approval setting.
 </Note>
 
 ## Memory
